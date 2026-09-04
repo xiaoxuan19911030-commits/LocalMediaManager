@@ -268,6 +268,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) {
+                SqliteLockDiagnostics.ObserveException(error, "metadata completion worker", worker: "MetadataCompletionWorkflow");
                 Console.Error.WriteLine($"Metadata completion worker: {error}");
                 await Task.Delay(750, stoppingToken);
             }

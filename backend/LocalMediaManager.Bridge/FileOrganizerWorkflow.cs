@@ -44,7 +44,7 @@ public sealed class FileOrganizerService(
                 finally { cancellations.TryRemove(taskId.Value, out _); }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception error) { Console.Error.WriteLine($"Organizer runner: {error}"); await Task.Delay(1000, stoppingToken); }
+            catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "organizer worker", worker: "FileOrganizerService"); Console.Error.WriteLine($"Organizer runner: {error}"); await Task.Delay(1000, stoppingToken); }
         }
     }
 

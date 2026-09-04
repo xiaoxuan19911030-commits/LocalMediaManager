@@ -116,6 +116,7 @@ public sealed class MetadataRepairWorkflow(
                 finally { cancellations.TryRemove(taskId.Value, out _); }
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) {
+                SqliteLockDiagnostics.ObserveException(error, "metadata repair worker", worker: "MetadataRepairWorkflow");
                 Console.Error.WriteLine($"Metadata repair worker: {error}");
                 await Task.Delay(750, stoppingToken);
             }

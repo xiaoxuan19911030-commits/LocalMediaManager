@@ -76,6 +76,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
                 break;
             } catch (Exception error) {
+                SqliteLockDiagnostics.ObserveException(error, "library worker", worker: "LibraryWorkflowService");
                 Console.Error.WriteLine($"Library scan runner: {error}");
                 await Task.Delay(1000, stoppingToken);
             }

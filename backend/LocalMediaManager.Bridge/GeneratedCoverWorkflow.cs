@@ -97,6 +97,7 @@ public sealed class GeneratedCoverTaskService(
             await SqliteBusyRetry.ExecuteAsync(action, token);
             return true;
         } catch (SqliteException error) when (SqliteBusyRetry.IsBusy(error)) {
+            SqliteLockDiagnostics.ObserveException(error, operation, worker: "GeneratedCoverTaskService");
             string message = $"GeneratedCover skipped {operation} after SQLite busy/locked retries: {error.Message}";
             if (warning is null) Console.Error.WriteLine(message);
             else warning(message);

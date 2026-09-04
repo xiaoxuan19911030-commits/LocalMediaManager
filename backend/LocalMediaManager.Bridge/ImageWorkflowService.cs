@@ -559,7 +559,7 @@ public sealed class ImageGenerationTaskService(
                 finally { cancellations.TryRemove(taskId.Value, out _); }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception error) { Console.Error.WriteLine($"Image generation runner: {error}"); await Task.Delay(1000, stoppingToken); }
+            catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "image generation worker", worker: "ImageGenerationTaskService"); Console.Error.WriteLine($"Image generation runner: {error}"); await Task.Delay(1000, stoppingToken); }
         }
     }
 

@@ -148,7 +148,7 @@ public sealed class SafeDeleteWorkflowService(
                 finally { cancellations.TryRemove(taskId.Value, out _); }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception error) { Console.Error.WriteLine($"Safe delete runner: {error}"); await Task.Delay(1000, stoppingToken); }
+            catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "safe delete worker", worker: "SafeDeleteWorkflowService"); Console.Error.WriteLine($"Safe delete runner: {error}"); await Task.Delay(1000, stoppingToken); }
         }
     }
 
