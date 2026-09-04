@@ -21,6 +21,7 @@ export function WorkspacePage({
   title,
   description,
   stats,
+  headerSearch,
   primaryActions,
   secondaryActions,
   filters,
@@ -34,6 +35,7 @@ export function WorkspacePage({
   title: string
   description?: string
   stats?: ReactNode
+  headerSearch?: ReactNode
   primaryActions?: WorkspaceAction[]
   secondaryActions?: WorkspaceAction[]
   filters?: ReactNode
@@ -46,11 +48,12 @@ export function WorkspacePage({
 }) {
   return <Box>
     <Paper variant="outlined" sx={{ p: { xs: 1.25, md: 1.5 }, borderRadius: 2.25, mb: 1.25 }}>
-      <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25} sx={{ alignItems: { xs: 'stretch', md: 'center' }, justifyContent: 'space-between' }}>
-        <Box sx={{ minWidth: 0 }}>
+      <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.25} sx={{ alignItems: { xs: 'stretch', lg: 'center' }, justifyContent: 'space-between' }}>
+        <Box sx={{ minWidth: 0, flex: '0 1 auto' }}>
           <Typography variant="h6" sx={{ fontWeight: 900 }}>{title}</Typography>
           {description && <Typography variant="body2" color="text.secondary" sx={{ mt: .25, maxWidth: 840 }}>{description}</Typography>}
         </Box>
+        {headerSearch && <Box sx={{ width: 'min(600px, 100%)', maxWidth: '100%', minWidth: 0, flex: '0 1 600px' }}>{headerSearch}</Box>}
         <WorkspaceToolbar primaryActions={primaryActions} secondaryActions={secondaryActions}/>
       </Stack>
       {stats && <Box sx={{ mt: 1 }}>{stats}</Box>}

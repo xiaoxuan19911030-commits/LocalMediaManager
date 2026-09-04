@@ -19,7 +19,9 @@ import { SmartImage } from '@/components/SmartImage'
 import { StatusBadge, type StatusTone } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
 import OrganizerPage from '@/pages/OrganizerPage'
-import { BRIDGE_ORIGIN, bridge } from '@/services/bridge'
+import { bridge, serverOrigin } from '@/services/bridge'
+import { desktopPlatform } from '@/services/desktopPlatform'
+import { clientCapabilities } from '@/services/clientPlatform'
 import type { MaintenanceIssue, MaintenanceReport, MetadataOverview } from '@/types/media'
 
 type DataCenterTab = 'overview' | 'problems' | 'duplicates'
@@ -340,7 +342,7 @@ function ProblemCard({ item, selected, onSelect, onOpen, onRepair, onProfile, on
 
 function ProblemPoster({ movieId, title }: { movieId?: number; title: string }) {
   return <Box sx={{ width: 46, height: 62, borderRadius: 1.25, overflow: 'hidden', bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}>
-    {movieId ? <SmartImage src={`${BRIDGE_ORIGIN}/api/images/${movieId}/primary?variant=thumbnail`} alt={title}/> : <BrokenImageRoundedIcon color="disabled"/>}
+    {movieId ? <SmartImage src={`${serverOrigin()}/api/images/${movieId}/primary?variant=thumbnail`} alt={title}/> : <BrokenImageRoundedIcon color="disabled"/>}
   </Box>
 }
 
@@ -527,7 +529,7 @@ function actionsFor(item: MaintenanceIssue, type: ProblemType) {
     ...(type === 'actor-profile-missing' ? [{ label: '补全演员资料', kind: 'profile' as const, enabled: Boolean(item.actorId), primary: true, disabledReason: '仅处理明确匹配的单一候选' }] : []),
     { label: '重新同步', kind: 'sync', enabled: hasMovie && canSyncIssue(type), primary: true, disabledReason: '当前问题暂不支持通过元数据同步直接处理' },
     { label: '使用 JavBus 补充', kind: 'javbus', enabled: hasMovie && canJavBusRepair(type), disabledReason: 'JavBus 仅用于补充缺失元数据和封面' },
-    { label: '打开所在文件夹', kind: 'open-path', enabled: hasPath, color: 'inherit', disabledReason: '没有可打开的相关路径' },
+    ...(clientCapabilities().canOpenLocalFolder ? [{ label: '打开所在文件夹', kind: 'open-path' as const, enabled: hasPath, color: 'inherit' as const, disabledReason: '没有可打开的相关路径' }] : []),
     { label: '复制路径', kind: 'copy-path', enabled: hasPath, color: 'inherit', disabledReason: '没有可复制的相关路径' },
   ]
   const unsupported: UnsupportedProblemAction[] = unsupportedActionsFor(type)
@@ -557,10 +559,11 @@ function copyPath(path: string | undefined, setNotice: (value: string) => void) 
 }
 
 function openPath(path: string | undefined, setNotice: (value: string) => void) {
+  if (!clientCapabilities().canOpenLocalFolder) { setNotice('远程媒体无法直接打开文件位置。'); return }
   if (!path) { setNotice('没有可打开的路径'); return }
   const target = path.includes('.') ? path : `${path}\\`
-  const action = path.includes('.') ? bridge.revealFile(target) : bridge.openDirectory(target)
-  action.then((result) => setNotice(result.message)).catch((reason: Error) => setNotice(reason.message))
+  const action = path.includes('.') ? desktopPlatform.revealFile(target) : desktopPlatform.openDirectory(target)
+  action.then((result) => setNotice(result)).catch((reason: unknown) => setNotice(reason instanceof Error ? reason.message : String(reason)))
 }
 
 function isLegacyIssue(item: MaintenanceIssue) {

@@ -602,7 +602,7 @@ sprint/0.5.0-17-media-resource-write
 - Loopback `http://127.0.0.1:47831`
 - 公开 **DTO**，不暴露 Entity / SQL
 - 写操作：`X-LMM-Session` + 输入校验
-- 新端点：GET 可匿名；POST/PUT/DELETE 须 Session
+- 新端点：除 `/health` 与图片字节流外，JSON GET 与 POST/PUT/DELETE 均须 Session；见 DEC-027
 - 错误 JSON：`{ code, message }`
 - 长任务：入 Tasks，不在 HTTP 请求内批处理
 
@@ -708,7 +708,8 @@ sprint/0.5.0-17-media-resource-write
 ## 23. Security
 
 - Bridge 仅 loopback
-- Session Token 写操作鉴权
+- Session Token 保护 JSON API；仅 `/health` 与图片字节流允许匿名读取（DEC-027）
+- CORS 仅允许 Tauri 正式来源和项目 Vite 开发来源，禁止 `AllowAnyOrigin`
 - API Key / Cookies / Headers：**不**入普通 JSON；见 `docs/database/SETTINGS_STORAGE_STRATEGY.md`
 - 危险写：Preview → Confirm → Audit
 - **不**提交 secrets

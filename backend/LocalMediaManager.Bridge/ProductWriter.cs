@@ -8,8 +8,8 @@ public sealed record UserStateCommand(bool? Favorite, double? Rating, bool Clear
 public sealed record BatchFavoriteCommand(IReadOnlyList<long> MovieIds, bool Favorite);
 public sealed record BatchRatingCommand(IReadOnlyList<long> MovieIds, double? Rating, bool ClearRating = false);
 public sealed record TagCommand(string Name, string? Description, string? Color);
-public sealed record MovieTagsCommand(IReadOnlyList<long> AddTagIds, IReadOnlyList<long> RemoveTagIds);
-public sealed record BatchTagsCommand(IReadOnlyList<long> MovieIds, IReadOnlyList<long> AddTagIds, IReadOnlyList<long> RemoveTagIds);
+public sealed record MovieTagsCommand(IReadOnlyList<long>? AddTagIds = null, IReadOnlyList<long>? RemoveTagIds = null);
+public sealed record BatchTagsCommand(IReadOnlyList<long> MovieIds, IReadOnlyList<long>? AddTagIds = null, IReadOnlyList<long>? RemoveTagIds = null);
 public sealed record ActorCommand(string Name, string? Alias, int? Gender, string? BirthDate, string? Description,
     int? HeightCm = null, string? Cup = null, string? BirthPlace = null, string? ActivityPeriod = null);
 public sealed record MovieActorsCommand(IReadOnlyList<long> ActorIds);
@@ -71,11 +71,21 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         ]);
     }
 
-    public async Task<MutationResult> DeleteMovieAsync(long movieId, ConfirmCommand input)
+    public Task<MutationResult> DeleteMovieAsync(long movieId, ConfirmCommand input) =>
+        DeleteMovieAsync(movieId, input, null);
+
+    internal async Task<MutationResult> DeleteMovieAsync(long movieId, ConfirmCommand input, string? existingBackupPath, Action<long, long>? backupObserver = null)
     {
         Consume(input.ConfirmationToken, "MovieDelete", movieId);
         if (ratingHistory is not null) await ratingHistory.RememberAsync(movieId);
-        string backupPath = await BackupDatabaseAsync("movie-delete");
+        if (existingBackupPath is null && backupObserver is not null)
+        {
+            var backupTimer = System.Diagnostics.Stopwatch.StartNew();
+            string generatedBackupPath = await CreateMovieDeleteBackupAsync();
+            try { backupObserver(backupTimer.ElapsedMilliseconds, new FileInfo(generatedBackupPath).Length); } catch { }
+            existingBackupPath = generatedBackupPath;
+        }
+        string backupPath = existingBackupPath ?? await CreateMovieDeleteBackupAsync();
         await using var connection = await OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await using var command = connection.CreateCommand(); command.Transaction = (SqliteTransaction)transaction;
@@ -235,11 +245,11 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
     public Task<MutationResult> UpdateBatchTagsAsync(BatchTagsCommand input) =>
         UpdateTagsCoreAsync(input.MovieIds, input.AddTagIds, input.RemoveTagIds);
 
-    private async Task<MutationResult> UpdateTagsCoreAsync(IReadOnlyList<long> movieIds, IReadOnlyList<long> addTagIds, IReadOnlyList<long> removeTagIds)
+    private async Task<MutationResult> UpdateTagsCoreAsync(IReadOnlyList<long> movieIds, IReadOnlyList<long>? addTagIds, IReadOnlyList<long>? removeTagIds)
     {
         long[] movies = movieIds.Distinct().Where(id => id > 0).ToArray();
-        long[] adds = addTagIds.Distinct().Where(id => id > 0).ToArray();
-        long[] removes = removeTagIds.Distinct().Where(id => id > 0 && !adds.Contains(id)).ToArray();
+        long[] adds = (addTagIds ?? []).Distinct().Where(id => id > 0).ToArray();
+        long[] removes = (removeTagIds ?? []).Distinct().Where(id => id > 0 && !adds.Contains(id)).ToArray();
         if (movies.Length is 0 or > 500) throw new ArgumentException("请选择 1 到 500 部影片。");
         await using var connection = await OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
@@ -407,17 +417,46 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         return connection;
     }
 
+    internal Task<string> CreateMovieDeleteBackupAsync() => BackupDatabaseAsync("movie-delete");
+
     private async Task<string> BackupDatabaseAsync(string operation)
     {
         string databaseDirectory = Path.GetDirectoryName(databasePath) ?? throw new InvalidOperationException("无法确定数据库目录。");
-        string backupDirectory = Path.Combine(databaseDirectory, "backups", "operations", DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss_fff"));
+        string operationsRoot = Path.Combine(databaseDirectory, "backups", "operations");
+        string backupDirectory = Path.Combine(operationsRoot, DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss_fff"));
         Directory.CreateDirectory(backupDirectory);
         string backupPath = Path.Combine(backupDirectory, $"{operation}-LocalMediaManager.db");
         await using var source = await OpenAsync();
         await using var destination = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = backupPath, Mode = SqliteOpenMode.ReadWriteCreate }.ToString());
         await destination.OpenAsync();
         source.BackupDatabase(destination);
+        if (string.Equals(operation, "movie-delete", StringComparison.Ordinal))
+            PruneOperationBackups(operationsRoot, operation, 10);
         return backupPath;
+    }
+
+    internal static void PruneOperationBackups(string operationsRoot, string operation, int retainCount)
+    {
+        if (retainCount < 1) throw new ArgumentOutOfRangeException(nameof(retainCount));
+        string root = Path.GetFullPath(operationsRoot);
+        if (!Directory.Exists(root)) return;
+        string expectedFileName = $"{operation}-LocalMediaManager.db";
+        FileInfo[] backups = Directory.EnumerateFiles(root, expectedFileName, SearchOption.AllDirectories)
+            .Select(path => new FileInfo(path))
+            .OrderByDescending(file => file.LastWriteTimeUtc)
+            .ThenByDescending(file => file.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        foreach (FileInfo backup in backups.Skip(retainCount)) {
+            string fullPath = Path.GetFullPath(backup.FullName);
+            string relative = Path.GetRelativePath(root, fullPath);
+            if (relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) || Path.IsPathRooted(relative))
+                throw new InvalidOperationException("备份清理目标超出操作备份目录。");
+            File.Delete(fullPath);
+            string? directory = Path.GetDirectoryName(fullPath);
+            if (directory is not null && !string.Equals(directory, root, StringComparison.OrdinalIgnoreCase) &&
+                !Directory.EnumerateFileSystemEntries(directory).Any())
+                Directory.Delete(directory);
+        }
     }
 
     private static async Task SyncLegacyFavoriteTagAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId, bool favorite)

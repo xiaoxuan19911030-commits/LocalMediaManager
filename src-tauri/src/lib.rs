@@ -1,12 +1,77 @@
-use std::{fs::{self, OpenOptions}, net::{SocketAddr, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::Mutex, time::Duration};
+use std::{fs::{self, OpenOptions}, io::{Read, Write}, net::{SocketAddr, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::Mutex, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}};
 use uuid::Uuid;
+use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 struct BridgeProcess(Mutex<Option<Child>>);
 struct BridgeSessionToken(String);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientRuntimeSettings {
+    server_mode: String,
+    server_url: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientPlaybackSettings {
+    player_path: String,
+    use_system_default: bool,
+}
+
+impl Default for ClientPlaybackSettings {
+    fn default() -> Self { Self { player_path: String::new(), use_system_default: true } }
+}
+
+impl Default for ClientRuntimeSettings {
+    fn default() -> Self { Self { server_mode: "Local".into(), server_url: "http://127.0.0.1:47831".into() } }
+}
+
+fn runtime_root(app: &AppHandle) -> PathBuf {
+    std::env::var_os("LMM_RUNTIME_ROOT").map(PathBuf::from).unwrap_or_else(|| app.path().app_config_dir().unwrap_or_else(|_| PathBuf::from("runtime")).join("runtime"))
+}
+
+fn read_runtime(app: &AppHandle) -> ClientRuntimeSettings {
+    let path = runtime_root(app).join("client-runtime.json");
+    let Ok(bytes) = fs::read(&path) else { return ClientRuntimeSettings::default() };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+#[tauri::command]
+fn get_client_runtime(app: AppHandle) -> ClientRuntimeSettings { read_runtime(&app) }
+
+#[tauri::command]
+fn save_client_runtime(app: AppHandle, settings: ClientRuntimeSettings) -> Result<ClientRuntimeSettings, String> {
+    let mode = if settings.server_mode.eq_ignore_ascii_case("Remote") { "Remote" } else { "Local" };
+    let url = settings.server_url.trim().trim_end_matches('/').to_string();
+    if mode == "Remote" && !(url.starts_with("http://") || url.starts_with("https://")) { return Err("Remote Server URL 必须使用 http 或 https。".into()); }
+    let value = ClientRuntimeSettings { server_mode: mode.into(), server_url: if mode == "Local" { "http://127.0.0.1:47831".into() } else { url } };
+    let root = runtime_root(&app); fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let path = root.join("client-runtime.json"); let tmp = root.join("client-runtime.json.tmp");
+    let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?; fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(value)
+}
+
+fn playback_settings_path(app: &AppHandle) -> PathBuf { runtime_root(app).join("client-playback.json") }
+
+#[tauri::command]
+fn get_client_playback(app: AppHandle) -> ClientPlaybackSettings {
+    fs::read(playback_settings_path(&app)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn save_client_playback(app: AppHandle, settings: ClientPlaybackSettings) -> Result<ClientPlaybackSettings, String> {
+    let value = ClientPlaybackSettings { player_path: settings.player_path.trim().to_string(), use_system_default: settings.use_system_default };
+    let root = runtime_root(&app); fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let path = playback_settings_path(&app); let tmp = root.join("client-playback.json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())?; Ok(value)
+}
 
 #[tauri::command]
 fn bridge_session_token(token: tauri::State<'_, BridgeSessionToken>) -> String {
@@ -61,19 +126,28 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 }
 
 #[tauri::command]
-fn choose_file() -> Result<Option<String>, String> {
-    let script = r#"
+fn choose_file(file_kind: Option<String>) -> Result<Option<String>, String> {
+    let filter = match file_kind.as_deref() {
+        Some("backup") => "Local Media Manager backup (*.zip)|*.zip|All files (*.*)|*.*",
+        Some("image") => "Image files|*.jpg;*.jpeg;*.png;*.webp;*.gif;*.bmp|All files (*.*)|*.*",
+        Some("video") => "Video files|*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.m4v;*.ts;*.webm|All files (*.*)|*.*",
+        Some("nfo") => "NFO files (*.nfo)|*.nfo|All files (*.*)|*.*",
+        Some("executable") => "Applications (*.exe)|*.exe|All files (*.*)|*.*",
+        Some("config") => "Configuration files|*.json;*.zip|All files (*.*)|*.*",
+        _ => "All files (*.*)|*.*",
+    };
+    let script = format!(r#"
 Add-Type -AssemblyName System.Windows.Forms
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $dialog = New-Object System.Windows.Forms.OpenFileDialog
-$dialog.Filter = 'Local Media Manager backup (*.zip)|*.zip|All files (*.*)|*.*'
+$dialog.Filter = '{filter}'
 $dialog.Multiselect = $false
-if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
     Write-Output $dialog.FileName
-}
-"#;
+}}
+"#);
     let mut command = Command::new("powershell.exe");
-    command.args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", script]);
+    command.args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", &script]);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
     let output = command.output().map_err(|error| format!("文件选择器启动失败：{error}"))?;
@@ -144,25 +218,251 @@ fn rotate_log(path: &Path) -> std::io::Result<()> {
     fs::rename(path, rotated)
 }
 
-fn bridge_port_is_in_use() -> bool {
+#[derive(Debug, PartialEq)]
+enum BridgePortState {
+    Available,
+    LocalMediaManager,
+    UnknownService,
+}
+
+#[tauri::command]
+fn choose_save_file(suggested_name: String) -> Result<Option<String>, String> {
+    let safe_name = suggested_name
+        .chars()
+        .filter(|character| !matches!(character, '\\' | '/' | ':' | '*' | '?' | '"' | '\'' | '<' | '>' | '|'))
+        .collect::<String>();
+    let safe_name = if safe_name.trim().is_empty() { "export.csv".to_string() } else { safe_name };
+    let script = format!(r#"
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$dialog = New-Object System.Windows.Forms.SaveFileDialog
+$dialog.Filter = 'CSV files (*.csv)|*.csv|All files (*.*)|*.*'
+$dialog.FileName = '{safe_name}'
+$dialog.OverwritePrompt = $true
+if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
+    Write-Output $dialog.FileName
+}}
+"#);
+    let mut command = Command::new("powershell.exe");
+    command.args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", &script]);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let output = command.output().map_err(|error| format!("保存位置选择器启动失败：{error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if detail.is_empty() { "保存位置选择器已取消或启动失败。".to_string() } else { detail });
+    }
+    let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok(if selected.is_empty() { None } else { Some(selected) })
+}
+
+#[tauri::command]
+fn write_download_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
+    let target = PathBuf::from(path);
+    if !target.is_absolute() {
+        return Err("保存位置必须是绝对路径。".to_string());
+    }
+    std::fs::write(target, bytes).map_err(|error| format!("保存文件失败：{error}"))
+}
+
+#[tauri::command]
+fn choose_image_file() -> Result<Option<String>, String> {
+    let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$dialog = New-Object System.Windows.Forms.OpenFileDialog
+$dialog.Filter = 'Images (*.jpg;*.jpeg;*.png;*.webp;*.gif)|*.jpg;*.jpeg;*.png;*.webp;*.gif'
+$dialog.Multiselect = $false
+if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.FileName }
+"#;
+    let mut command = Command::new("powershell.exe"); command.args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", script]);
+    #[cfg(windows)] command.creation_flags(0x0800_0000);
+    let output = command.output().map_err(|e| format!("图片选择器启动失败：{e}"))?;
+    if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).trim().to_string()); }
+    let selected = String::from_utf8_lossy(&output.stdout).trim().to_string(); Ok((!selected.is_empty()).then_some(selected))
+}
+
+#[tauri::command]
+fn read_image_file(path: String) -> Result<Vec<u8>, String> {
+    let path = PathBuf::from(path);
+    let extension = path.extension().and_then(|value| value.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(extension.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif") { return Err("不支持的图片扩展名。".into()); }
+    let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
+    if metadata.len() > 64 * 1024 * 1024 { return Err("图片超过 64 MB 安全限制。".into()); }
+    fs::read(path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_directory_local(path: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let value = path.trim();
+        if value.is_empty() { return Err("目录路径为空。".into()); }
+        let directory = PathBuf::from(value);
+        if !directory.is_absolute() { return Err("目录路径必须是绝对路径。".into()); }
+        if !directory.is_dir() { return Err("目录不存在或不可访问。".into()); }
+        Command::new("explorer.exe").arg(directory.as_os_str()).spawn().map_err(|_| "无法启动 Windows 文件资源管理器。".to_string())?;
+        return Ok("已打开目录。".into());
+    }
+    #[cfg(not(windows))]
+    { let _ = path; Err("当前平台不支持打开本地目录。".into()) }
+}
+
+#[tauri::command]
+fn reveal_file_local(path: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let value = path.trim();
+        if value.is_empty() { return Err("文件路径为空。".into()); }
+        let file = PathBuf::from(value);
+        if !file.is_absolute() { return Err("文件路径必须是绝对路径。".into()); }
+        if !file.is_file() { return Err("文件不存在或不可访问。".into()); }
+        let argument = format!("/select,{}", file.display());
+        Command::new("explorer.exe").arg(argument).spawn().map_err(|_| "无法启动 Windows 文件资源管理器。".to_string())?;
+        return Ok("已定位文件。".into());
+    }
+    #[cfg(not(windows))]
+    { let _ = path; Err("当前平台不支持定位本地文件。".into()) }
+}
+
+#[tauri::command]
+fn open_url_local(url: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let value = url.trim();
+        let Some((scheme, remainder)) = value.split_once("://") else { return Err("仅支持有效的 HTTP 或 HTTPS 网址。".into()); };
+        if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+            || remainder.is_empty()
+            || remainder.chars().any(|character| character.is_whitespace() || character.is_control())
+            || remainder.split(['/', '?', '#']).next().is_none_or(|host| host.is_empty())
+        { return Err("仅支持有效的 HTTP 或 HTTPS 网址。".into()); }
+        Command::new("cmd").args(["/C", "start", "", value]).spawn().map_err(|_| "无法使用系统默认程序打开网址。".to_string())?;
+        return Ok("已用系统默认程序打开网址。".into());
+    }
+    #[cfg(not(windows))]
+    { let _ = url; Err("当前平台不支持打开本地网址。".into()) }
+}
+
+#[tauri::command]
+fn open_media(player_path: String, source: String, extension: String, remote: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if remote && !(source.starts_with("http://") || source.starts_with("https://")) { return Err("远程播放地址无效。".into()); }
+        if !remote && !Path::new(&source).is_file() { return Err("本地视频文件不存在。".into()); }
+        let path = if !player_path.trim().is_empty() {
+            PathBuf::from(player_path.trim())
+        } else {
+            match default_player_for_extension(&extension) {
+                Some(path) => path,
+                None => {
+                    use windows_sys::Win32::UI::Shell::{SHOpenWithDialog, OPENASINFO, OAIF_ALLOW_REGISTRATION};
+                    let chooser_file = format!("LMM playback{}", extension);
+                    let chooser_wide: Vec<u16> = chooser_file.encode_utf16().chain(std::iter::once(0)).collect();
+                    let info = OPENASINFO { pcszFile: chooser_wide.as_ptr(), pcszClass: std::ptr::null(), oaifInFlags: OAIF_ALLOW_REGISTRATION };
+                    let result = unsafe { SHOpenWithDialog(std::ptr::null_mut(), &info) };
+                    if result < 0 { return Err(format!("Windows 选择应用界面启动失败：HRESULT 0x{:08X}", result as u32)); }
+                    return Ok(())
+                }
+            }
+        };
+        let exists = path.is_file();
+        if std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1") {
+            let safe_source = if remote { format!("{}?ticket=REDACTED", source.split('?').next().unwrap_or(&source)) } else { source.clone() };
+            eprintln!("PlaybackSourceType={} PlayerPath={} PlayerExists={} LaunchAttempt=true Source={}", if remote { "HttpStream" } else { "LocalFile" }, path.display(), exists, safe_source);
+        }
+        if !exists { return Err("配置的外部播放器不存在。".into()); }
+        let child = Command::new(path).arg(&source).spawn().map_err(|e| format!("外部播放器启动失败：{e}"))?;
+        if std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1") {
+            eprintln!("LaunchResult=success PlayerPID={}", child.id());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    { let _ = (source, extension, remote); Err("PlatformNotSupported: Windows 外部播放器仅支持 Windows Desktop。".into()) }
+}
+
+#[cfg(windows)]
+fn default_player_for_extension(extension: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_NONE, ASSOCSTR_EXECUTABLE};
+    let ext = if extension.starts_with('.') { extension.to_ascii_lowercase() } else { format!(".{extension}").to_ascii_lowercase() };
+    let wide: Vec<u16> = ext.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut chars = 0u32;
+    let hr = unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, wide.as_ptr(), std::ptr::null(), std::ptr::null_mut(), &mut chars) };
+    if chars == 0 || (hr < 0 && hr != 0x8007007a_u32 as i32) { return None; }
+    let mut buffer = vec![0u16; chars as usize + 1];
+    let mut capacity = buffer.len() as u32;
+    let hr = unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, wide.as_ptr(), std::ptr::null(), buffer.as_mut_ptr(), &mut capacity) };
+    if hr < 0 { return None; }
+    let end = buffer.iter().position(|value| *value == 0).unwrap_or(buffer.len());
+    let path = PathBuf::from(String::from_utf16_lossy(&buffer[..end]));
+    path.is_file().then_some(path)
+}
+
+fn bridge_port_state() -> BridgePortState {
     let address = SocketAddr::from(([127, 0, 0, 1], 47831));
-    TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok()
+    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(250)) else {
+        return BridgePortState::Available;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if stream.write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:47831\r\nConnection: close\r\n\r\n").is_err() {
+        return BridgePortState::UnknownService;
+    }
+
+    let mut response = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    while response.len() < 16 * 1024 {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => response.extend_from_slice(&chunk[..read]),
+            Err(_) => break,
+        }
+    }
+    if is_local_media_manager_health(&response) { BridgePortState::LocalMediaManager } else { BridgePortState::UnknownService }
+}
+
+fn is_local_media_manager_health(response: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(response);
+    text.starts_with("HTTP/1.1 200")
+        && text.contains("\"product\":\"Local Media Manager\"")
+        && text.contains("\"status\":\"ok\"")
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![bridge_session_token, close_local_media_manager, hide_main_window, show_main_window, choose_directory, choose_file])
+        .invoke_handler(tauri::generate_handler![bridge_session_token, get_client_runtime, save_client_runtime, get_client_playback, save_client_playback, close_local_media_manager, hide_main_window, show_main_window, open_media, choose_directory, choose_file, choose_save_file, write_download_file, choose_image_file, read_image_file, open_directory_local, reveal_file_local, open_url_local])
         .setup(|app| {
+            let test_mode = std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1");
+            if test_mode {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_title("Local Media Manager [Docker Test]");
+                }
+            }
+            // A configured remote Server owns its own workers and database. In that mode
+            // the desktop shell must not start the bundled Bridge or Migration process.
+            let runtime = read_runtime(&app.handle());
+            let remote = runtime.server_mode.eq_ignore_ascii_case("Remote") || std::env::var("LMM_REMOTE_SERVER_URL").ok().filter(|value| !value.trim().is_empty()).is_some();
+            if remote {
+                println!("ClientRuntime mode=Remote ServerUrl={}", runtime.server_url);
+                app.manage(BridgeSessionToken(String::new()));
+                return Ok(());
+            }
             let token = Uuid::new_v4().simple().to_string();
-            let bridge_already_running = bridge_port_is_in_use();
+            match bridge_port_state() {
+                BridgePortState::Available => {}
+                BridgePortState::LocalMediaManager => return Err("检测到另一个 Local Media Manager Bridge 正在使用端口 47831。请先退出已有程序或结束残留进程。".into()),
+                BridgePortState::UnknownService => return Err("端口 47831 已被其他程序占用，Local Media Manager 无法安全启动。".into()),
+            }
             let data_root = app.path().resource_dir()
                 .ok()
                 .map(|path| path.join("数据"))
                 .expect("application data directory");
-            let log_dir = PathBuf::from(r"D:\自用软件\部署安装目录\本地媒体管理器\数据\logs");
+            let log_dir = std::env::var_os("LMM_LOG_ROOT")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"D:\自用软件\部署安装目录\本地媒体管理器\数据\logs"));
             // Existing installations must apply bundled schema upgrades before the Bridge opens the database.
-            if !bridge_already_running && data_root.join("data").join("LocalMediaManager.db").is_file() {
+            if data_root.join("data").join("LocalMediaManager.db").is_file() {
                 if let Some(path) = migration_candidates(app).into_iter().find(|path| path.is_file()) {
                     let mut command = Command::new(path);
                     command.args(["upgrade", "--confirm"]);
@@ -173,22 +473,18 @@ pub fn run() {
                     if !status.success() { return Err(format!("数据库升级失败：{status}").into()); }
                 }
             }
-            let child = if bridge_already_running {
-                None
-            } else {
-                bridge_candidates(app)
-                    .into_iter()
-                    .find(|path| path.is_file())
-                    .and_then(|path| {
-                        let mut command = Command::new(path);
-                        command.env("LMM_BRIDGE_TOKEN", &token);
-                        command.env("LMM_DATA_ROOT", &data_root);
-                        command.env("LMM_LEGACY_ROOT", &data_root);
-                        configure_release_process(&mut command, &log_dir.join("bridge.log")).ok()?;
-                        command.spawn().ok()
-                    })
-            };
-            if !bridge_already_running && child.is_none() {
+            let child = bridge_candidates(app)
+                .into_iter()
+                .find(|path| path.is_file())
+                .and_then(|path| {
+                    let mut command = Command::new(path);
+                    command.env("LMM_BRIDGE_TOKEN", &token);
+                    command.env("LMM_DATA_ROOT", &data_root);
+                    command.env("LMM_LEGACY_ROOT", &data_root);
+                    configure_release_process(&mut command, &log_dir.join("bridge.log")).ok()?;
+                    command.spawn().ok()
+                });
+            if child.is_none() {
                 return Err("Bridge 启动失败，请查看日志目录中的 bridge.log。".into());
             }
             app.manage(BridgeSessionToken(token));
@@ -238,7 +534,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::rotate_log;
+    use super::{is_local_media_manager_health, rotate_log};
     use std::{fs::{self, OpenOptions}, path::PathBuf};
     use uuid::Uuid;
 
@@ -255,5 +551,12 @@ mod tests {
         assert!(!log.exists());
         assert!(root.join("bridge.log.1").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn health_probe_accepts_only_local_media_manager_identity() {
+        assert!(is_local_media_manager_health(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"product\":\"Local Media Manager\",\"status\":\"ok\"}"));
+        assert!(!is_local_media_manager_health(b"HTTP/1.1 200 OK\r\n\r\n{\"product\":\"Other Service\",\"status\":\"ok\"}"));
+        assert!(!is_local_media_manager_health(b"HTTP/1.1 503 Service Unavailable\r\n\r\n{\"product\":\"Local Media Manager\",\"status\":\"ok\"}"));
     }
 }

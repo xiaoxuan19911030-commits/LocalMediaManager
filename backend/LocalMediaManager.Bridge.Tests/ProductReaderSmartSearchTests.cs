@@ -14,7 +14,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Directory.CreateDirectory(root);
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0005_MetadataSyncWorkflow.sql", "0015_LibraryTypesAndLocalMedia.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0005_MetadataSyncWorkflow.sql", "0015_LibraryTypesAndLocalMedia.sql", "0020_MediaFileIdentity.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -87,6 +87,76 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         MediaPageDto result = await Search("办公室 长发");
 
         Assert.Equal([1], result.Items.Select(item => item.DataId).ToArray());
+    }
+
+    [Theory]
+    [InlineData("actor:\"三上悠亚\"|\"不存在演员\"")]
+    [InlineData("tag:长发|不存在标签")]
+    [InlineData("director:导演A|不存在导演")]
+    [InlineData("series:SONE|不存在系列")]
+    [InlineData("studio:S1|不存在厂商")]
+    [InlineData("title:办公室长发故事|不存在标题")]
+    [InlineData("intro:办公室里的长发主题|不存在简介")]
+    public async Task FieldAlternativesUseOrInsideTheField(string query)
+    {
+        MediaPageDto result = await Search(query);
+
+        Assert.Equal([1], result.Items.Select(item => item.DataId).ToArray());
+    }
+
+    [Fact]
+    public async Task OrGroupAndAnotherFieldUseAnd()
+    {
+        MediaPageDto matching = await Search("actor:三上悠亚|其他演员 tag:长发");
+        MediaPageDto missing = await Search("actor:三上悠亚|其他演员 tag:不存在标签");
+
+        Assert.Equal([1], matching.Items.Select(item => item.DataId).ToArray());
+        Assert.Empty(missing.Items);
+    }
+
+    [Fact]
+    public async Task MultipleOrGroupsAreCombinedWithAnd()
+    {
+        MediaPageDto result = await Search("actor:三上悠亚|不存在演员 tag:长发|不存在标签");
+
+        Assert.Equal([1], result.Items.Select(item => item.DataId).ToArray());
+    }
+
+    [Fact]
+    public async Task CodeAlternativesNormalizeEachCandidateIndependently()
+    {
+        MediaPageDto first = await Search("code:SONE104|ABC999");
+        MediaPageDto second = await Search("code:missing|\"abp 001\"");
+
+        Assert.Equal([1], first.Items.Select(item => item.DataId).ToArray());
+        Assert.Equal([3], second.Items.Select(item => item.DataId).ToArray());
+    }
+
+    [Fact]
+    public async Task OrGroupWithNoMatchReturnsEmpty()
+    {
+        MediaPageDto result = await Search("actor:不存在A|不存在B");
+
+        Assert.Empty(result.Items);
+    }
+
+    [Theory]
+    [InlineData("actor:三上悠亚|")]
+    [InlineData("actor:|三上悠亚")]
+    [InlineData("actor:三上悠亚||不存在演员")]
+    public async Task EmptyOrItemsAreIgnored(string query)
+    {
+        MediaPageDto result = await Search(query);
+
+        Assert.Equal([1], result.Items.Select(item => item.DataId).ToArray());
+    }
+
+    [Fact]
+    public async Task AllEmptyOrItemsDoNotCrashOrFilterEverything()
+    {
+        MediaPageDto result = await Search("actor:|");
+
+        Assert.Equal([1, 2, 3], result.Items.Select(item => item.DataId).Order().ToArray());
     }
 
     [Fact]
@@ -194,6 +264,26 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task NeighborsStayInsideFavoriteWallScope()
+    {
+        NeighborsDto result = await ProductReader.ReadNeighborsAsync(Database, 1,
+            "", null, null, null, null, null, null, true, null, 0, "all", "all", "all", "all", null, "newest");
+
+        Assert.Equal(3, result.PreviousId);
+        Assert.Null(result.NextId);
+    }
+
+    [Fact]
+    public async Task NeighborsRespectCombinedWallFiltersAndSort()
+    {
+        NeighborsDto result = await ProductReader.ReadNeighborsAsync(Database, 1,
+            "SONE", null, null, null, null, null, null, null, null, 0, "all", "all", "all", "all", 1, "code");
+
+        Assert.Null(result.PreviousId);
+        Assert.Equal(2, result.NextId);
+    }
+
+    [Fact]
     public async Task DuplicateCodeSearchAndWallPreferPresentMovieRecords()
     {
         await using (var connection = new SqliteConnection($"Data Source={Database}")) {
@@ -209,6 +299,18 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
 
         Assert.Equal(1, global.Movies.First().DataId);
         Assert.Equal(1, wall.Items.First().DataId);
+    }
+
+    [Theory]
+    [InlineData("ABP001", 3)]
+    [InlineData("abp 001", 3)]
+    [InlineData("S1", 1)]
+    [InlineData("Office Long Hair", 1)]
+    public async Task GlobalSearchUsesTheSameMetadataAndNormalizedCodeMatching(string query, long expectedMovieId)
+    {
+        GlobalSearchDto result = await ProductReader.SearchAsync(Database, "http://localhost", query, 10);
+
+        Assert.Contains(result.Movies, item => item.DataId == expectedMovieId);
     }
 
     [Fact]
@@ -355,6 +457,20 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.Contains("收藏", movie.RecommendationReasons);
         Assert.Contains("已评分", movie.RecommendationReasons);
         Assert.Contains("元数据更完整", movie.RecommendationReasons);
+    }
+
+    [Fact]
+    public async Task DuplicateRecommendationPrioritizesLmmOrganizedFile()
+    {
+        await using var connection = new SqliteConnection($"Data Source={Database}");
+        await connection.OpenAsync();
+        await Execute(connection, "UPDATE Movies SET Code='DUP-002' WHERE Id IN (1,2)");
+        await Execute(connection, "UPDATE MediaFiles SET RenamedByLmm=1,FileSize=1 WHERE Id=2");
+        DuplicateResultsDto result = await ProductReader.ReadDuplicateResultsAsync(Database, "code", 10);
+        DuplicateGroupDto group = Assert.Single(result.Groups);
+        DuplicateMovieDto organized = Assert.Single(group.Items, item => item.MovieId == 2);
+        Assert.Equal("建议保留", organized.Recommendation);
+        Assert.Contains("已由 LMM 重命名/整理", organized.RecommendationReasons);
     }
 
     [Fact]

@@ -25,7 +25,7 @@ export interface SettingsSnapshot {
 
 export interface MetaTubeSettings {
   enabled: boolean; baseUrl: string; timeoutSeconds: number; downloadImages: boolean
-  writeNfo: boolean; autoExecute: boolean; nonDestructive: boolean
+  writeNfo: boolean; autoExecute: boolean; nonDestructive: boolean; skipRepeatedResourceFailures: boolean
 }
 export interface MdcNgSettings {
   enabled: boolean; serviceUrl: string; apiUrl: string; timeoutSeconds: number
@@ -109,6 +109,25 @@ export interface UnifiedSettings {
   system: SystemSettings
   rename: RenameSettings
 }
+
+export interface RuntimeStorageInfo {
+  fnosManaged: boolean
+  dataContainerPath: string
+  mediaStorageContainerPath: string
+  hostDataPath?: string
+  storagePool?: string
+  changeMethod: 'FnosAppStorage' | 'DesktopManaged'
+}
+export interface FnosMediaPathSelection {
+  supported: boolean
+  accessible: boolean
+  requiresRemount: boolean
+  serverPath?: string
+  displayPath: string
+  message: string
+}
+export interface MediaDirectoryItem { name: string; path: string }
+export interface MediaDirectoryListing { available: boolean; path: string; name: string; directories: MediaDirectoryItem[]; message?: string }
 export interface UnifiedSettingsSaveResult { settings: UnifiedSettings; changedFields: string[]; message: string }
 
 export interface DataSafetyOverview {
@@ -165,6 +184,7 @@ export interface FfmpegPluginSettings {
   filterDarkFrames: boolean
   filterBlurredFrames: boolean
   filterDuplicateFrames: boolean
+  settingsVersion?: number
 }
 export interface PersonDetectionStatus { available: boolean; unavailableReason?: string }
 export interface RenameSettings {
@@ -183,4 +203,5 @@ export interface MdcNgToolStatus {
   version?: string
   lastCheckedAt: string
   message: string
+  status?: 'Connected' | 'NotInstalled' | 'Unknown'
 }

@@ -2,10 +2,11 @@ import CheckRoundedIcon from '@mui/icons-material/CheckRounded'
 import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
 import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
-import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
+import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
-import { Box, Button, Divider, IconButton, InputAdornment, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { Box, Button, Divider, IconButton, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { MovieResultContainer, useMovieActions } from '@/components/workspace/MovieResults'
 import { WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
@@ -30,6 +31,15 @@ const controlSx = {
     borderColor: 'primary.main',
     bgcolor: 'action.hover',
   },
+}
+
+function FloatingFilterButton({ label, value, onClick, minWidth = 104 }: { label: string; value: string; onClick: (event: MouseEvent<HTMLButtonElement>) => void; minWidth?: number }) {
+  return <Box sx={{ position: 'relative', pt: 0.65, flex: '0 0 auto' }}>
+    <Typography component="span" variant="caption" sx={{ position: 'absolute', top: 0, left: 9, zIndex: 1, px: 0.45, bgcolor: 'background.paper', color: 'text.secondary', lineHeight: 1.1 }}>{label}</Typography>
+    <Button size="small" variant="outlined" color="inherit" endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>} onClick={onClick} sx={{ ...controlSx, minWidth, px: 1.25, pt: 0.35, fontWeight: 750 }}>
+      {value}
+    </Button>
+  </Box>
 }
 
 export interface MovieWallDefaults {
@@ -202,12 +212,13 @@ export function MovieWall({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [randomLoading, setRandomLoading] = useState(false)
+  const [screenshotLoading, setScreenshotLoading] = useState(false)
   const [ratingSavingId, setRatingSavingId] = useState<number>()
   const [pageInputFocusSignal, setPageInputFocusSignal] = useState(0)
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   const [menuKind, setMenuKind] = useState<MenuKind>()
   const loadSeq = useRef(0)
-  const movieActions = useMovieActions({ onNotice: setNotice, play: bridge.play })
+  const movieActions = useMovieActions({ onNotice: setNotice })
 
   const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, view }), [defaultsSignature, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
   const shouldRestoreScroll = useRef(saved.restoreScroll === true && saved.restoreSignature === stateSignature)
@@ -237,6 +248,7 @@ export function MovieWall({
     if (import.meta.env.DEV) console.debug('[MovieWall] Loading Start', { query, page, seq })
     setLoading(true)
     setError('')
+    const advancedSearchStartedAt = performance.now()
     bridge.advancedSearch(buildSearchFilters())
       .then((result) => {
         if (seq === loadSeq.current) {
@@ -247,6 +259,21 @@ export function MovieWall({
       .catch((reason: Error) => { if (seq === loadSeq.current) { if (import.meta.env.DEV) console.debug('[MovieWall] Search Error', reason); setError(reason.message) } })
       .finally(() => { if (seq === loadSeq.current) { if (import.meta.env.DEV) console.debug('[MovieWall] Loading End', { seq }); setLoading(false) } })
   }, [buildSearchFilters])
+
+  useEffect(() => {
+    const onDeleteSubmitted = (event: Event) => {
+      const detail = (event as CustomEvent<{ movieIds: number[]; startedAt: number; executeRequestMs: number }>).detail
+      if (!detail?.movieIds?.length) return
+      const ids = new Set(detail.movieIds)
+      setItems(current => current.filter(item => !ids.has(item.dataId)))
+      window.requestAnimationFrame(() => {
+        const userVisibleTotalMs = Math.round(performance.now() - detail.startedAt)
+        console.debug('[Delete UI Performance]', { PreviewRequestMs: 0, ExecuteRequestMs: detail.executeRequestMs, AdvancedSearchMs: 0, UiUpdateMs: Math.max(0, userVisibleTotalMs - detail.executeRequestMs), UserVisibleTotalMs: userVisibleTotalMs })
+      })
+    }
+    window.addEventListener('lmm:delete-submitted', onDeleteSubmitted)
+    return () => window.removeEventListener('lmm:delete-submitted', onDeleteSubmitted)
+  }, [])
 
   useEffect(load, [load, reloadSignal])
   useEffect(() => {
@@ -290,13 +317,6 @@ export function MovieWall({
     window.scrollTo(0, pendingScrollY.current)
     window.sessionStorage.setItem(stateKey, JSON.stringify(buildSavedState()))
   }, [buildSavedState, error, items.length, loading, stateKey, total])
-  useEffect(() => {
-    const next = normalizeSearch(search)
-    if (next === query) return
-    const timer = window.setTimeout(() => { setPage(1); setQuery(next) }, 300)
-    return () => window.clearTimeout(timer)
-  }, [query, search])
-
   const rememberScrollForDetail = useCallback(() => {
     window.sessionStorage.setItem(stateKey, JSON.stringify({ ...buildSavedState(), scrollY: window.scrollY, restoreScroll: true, restoreSignature: stateSignature }))
   }, [buildSavedState, stateKey, stateSignature])
@@ -334,7 +354,7 @@ export function MovieWall({
   const openMovie = (item: MediaItem) => {
     const openDefault = () => {
       rememberScrollForDetail()
-      movieActions.openMovie(item, { source: 'movie-wall', search: query, sort })
+      movieActions.openMovie(item, { source: 'movie-wall', filters: buildSearchFilters(1, 0) })
     }
     if (onOpenItem) onOpenItem(item, openDefault)
     else openDefault()
@@ -357,6 +377,16 @@ export function MovieWall({
       .catch((reason: Error) => setNotice(reason.message))
       .finally(() => setRandomLoading(false))
   }
+  const createFilteredScreenshots = () => {
+    if (screenshotLoading) return
+    if (total === 0) { setNotice('当前筛选结果没有可生成截图的影片。'); return }
+    if (!window.confirm(`将为当前筛选结果的 ${total} 部影片创建截图任务。任务会在后台按顺序执行。`)) return
+    setScreenshotLoading(true)
+    bridge.createFilteredScreenshots(buildSearchFilters(1, 0))
+      .then((result) => setNotice(result.message))
+      .catch((reason: Error) => setNotice(reason.message))
+      .finally(() => setScreenshotLoading(false))
+  }
   const saveRating = (item: MediaItem, value: number | null) => {
     if (ratingSavingId) return
     setRatingSavingId(item.dataId)
@@ -370,14 +400,15 @@ export function MovieWall({
   }
   const submitSearch = () => { setPage(1); setQuery(normalizeSearch(search)) }
   const clearSearch = () => { setSearch(''); setQuery(''); setPage(1) }
-  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') { event.preventDefault(); submitSearch() }
-    else if (event.key === 'Escape') { if (search) clearSearch(); else event.currentTarget.blur() }
-  }
   const context = { total, items, loading, query, filters: buildSearchFilters(1, 0), reload: load } satisfies MovieWallRenderContext
   const stats = defaultLabel || renderStats ? <Stack spacing={1}>{defaultLabel}{renderStats?.(context)}</Stack> : undefined
 
-  const actionItems: WorkspaceAction[] = [...(primaryActions?.(context) ?? []), { key: 'random', label: '随机', icon: <ShuffleRoundedIcon/>, variant: 'text', disabled: randomLoading, onClick: openRandomMovie }, refreshAction(load, '刷新')]
+  const actionItems: WorkspaceAction[] = [
+    ...(primaryActions?.(context) ?? []),
+    ...(title === '影片墙' ? [{ key: 'filtered-screenshot', label: screenshotLoading ? '创建截图中' : '生成截图', icon: <PhotoCameraRoundedIcon/>, variant: 'outlined' as const, disabled: screenshotLoading, onClick: createFilteredScreenshots }] : []),
+    { key: 'random', label: '随机', icon: <ShuffleRoundedIcon/>, variant: 'outlined', disabled: randomLoading, onClick: openRandomMovie },
+    refreshAction(load, '刷新'),
+  ]
   const menuOptions = menuKind === 'sort'
     ? sortOptions
     : menuKind === 'rating'
@@ -408,30 +439,25 @@ export function MovieWall({
     closeMenu()
   }
 
-  const filters = <Stack component="form" onSubmit={(event) => { event.preventDefault(); submitSearch() }} direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'nowrap', minWidth: 0, ...toolbarScrollSx }}>
-    <TextField
-      size="small"
-      value={search}
-      onChange={(event) => setSearch(event.target.value)}
-      onKeyDown={handleSearchKeyDown}
-      placeholder="搜索标题、番号、演员、标签……"
-      sx={{ flex: '1 0 360px', minWidth: 280, '& .MuiInputBase-root': { height: 36, borderRadius: 1.25, bgcolor: 'background.paper', boxShadow: 'inset 0 1px 0 rgba(255,255,255,.04)' } }}
-      slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment> } }}
-    />
-    <Divider flexItem orientation="vertical" sx={{ mx: .25 }} />
-    {[{ key: 'rating', label: labelForRating(rating) }, { key: 'metadata', label: labelForMetadata(metadataStatus) }, { key: 'image', label: labelForImage(imageStatus) }, { key: 'library', label: labelForLibrary(libraryId, libraries) }, { key: 'sort', label: labelForSort(sort) }].map((item, index, array) => <Box key={item.key} sx={{ display: 'flex', alignItems: 'center', flex: '0 0 auto' }}>
-      <Button size="small" variant="outlined" color="inherit" endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)} sx={{ ...controlSx, minWidth: item.key === 'metadata' || item.key === 'library' ? 126 : 104, px: 1.25, fontWeight: 750 }}>
-        {item.label}
-      </Button>
-      {index < array.length - 1 && <Box sx={{ width: 2 }} />}
-    </Box>)}
-    <Divider flexItem orientation="vertical" sx={{ mx: .25 }} />
-    {actionItems.map((action, index, array) => <Box key={action.key} sx={{ display: 'flex', alignItems: 'center', flex: '0 0 auto' }}>
-      <Button size="small" variant="outlined" color={action.color ?? 'inherit'} disabled={action.disabled} onClick={action.onClick} startIcon={action.icon} sx={{ ...controlSx, minWidth: 0, px: 1.15, fontWeight: 750 }}>
-        {action.label}
-      </Button>
-      {index < array.length - 1 && <Box sx={{ width: 2 }} />}
-    </Box>)}
+  const headerSearch = <UnifiedSearchField
+    value={search}
+    onChange={setSearch}
+    onSubmit={submitSearch}
+    onClear={clearSearch}
+    placeholder="搜索标题、番号、演员、标签……"
+    sx={{ width: 'min(600px, 100%)', maxWidth: '100%', '& .MuiInputBase-root': { height: 36, borderRadius: 1.25, bgcolor: 'background.paper', boxShadow: 'inset 0 1px 0 rgba(255,255,255,.04)' } }}
+  />
+
+  const filters = <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'nowrap', minWidth: 0, ...toolbarScrollSx }}>
+    {[
+      { key: 'rating', caption: '评分', value: labelForRating(rating) },
+      { key: 'metadata', caption: '元数据', value: labelForMetadata(metadataStatus) },
+      { key: 'image', caption: '图片', value: labelForImage(imageStatus) },
+      { key: 'library', caption: '媒体库', value: labelForLibrary(libraryId, libraries) },
+    ].map((item) => <FloatingFilterButton key={item.key} label={item.caption} value={item.value} minWidth={item.key === 'metadata' || item.key === 'library' ? 126 : 104} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)}/>)}
+    <Button size="small" variant="outlined" color="inherit" endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>} onClick={(event) => openMenu(event.currentTarget, 'sort')} sx={{ ...controlSx, minWidth: 104, px: 1.25, fontWeight: 750 }}>
+      {labelForSort(sort)}
+    </Button>
     <Menu open={Boolean(menuAnchor && menuKind)} anchorEl={menuAnchor} onClose={closeMenu}>
       {menuOptions.map((item) => <MenuItem key={item.value} selected={menuValue === item.value} onClick={() => menuKind && applyMenuValue(menuKind, item.value)}>
         {menuValue === item.value && <CheckRoundedIcon fontSize="small" sx={{ mr: 1 }}/>}
@@ -440,7 +466,7 @@ export function MovieWall({
     </Menu>
   </Stack>
 
-  return <WorkspacePage title={title} description={description?.(total)} stats={stats} filters={filters} activeFilterCount={activeFilterCount} loading={loading} error={error}>
+  return <WorkspacePage title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} loading={loading} error={error}>
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
       <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} onPlay={movieActions.playMovie} onOpen={openMovie} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
     </Box>
@@ -474,7 +500,7 @@ function isMovieWallShortcutBlocked(event: globalThis.KeyboardEvent) {
   return Boolean(target.closest('[contenteditable="true"], input, textarea, select, [role="textbox"], [role="combobox"], [role="spinbutton"]'))
 }
 
-function FloatingPagination({ page, totalPages, onPageChange, focusSignal }: { page: number; totalPages: number; onPageChange: (page: number) => void; focusSignal: number }) {
+export function FloatingPagination({ page, totalPages, onPageChange, focusSignal = 0 }: { page: number; totalPages: number; onPageChange: (page: number) => void; focusSignal?: number }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(String(page))
   const inputRef = useRef<HTMLInputElement | null>(null)

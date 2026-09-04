@@ -61,10 +61,19 @@ public sealed class SettingsSaveCoordinator(
     RatingHistoryService ratings)
 {
     private static readonly Regex TemplateTokenRegex = new("\\{([^}]+)\\}", RegexOptions.Compiled);
+    private readonly SemaphoreSlim legacyMigrationGate = new(1, 1);
 
     public async Task<UnifiedSettingsDto> ReadAsync(CancellationToken token = default)
     {
-        await MigrateLegacySettingsOnceAsync(token);
+        await legacyMigrationGate.WaitAsync(token);
+        try
+        {
+            await MigrateLegacySettingsOnceAsync(token);
+        }
+        finally
+        {
+            legacyMigrationGate.Release();
+        }
         AppearanceSettingsDto appearance = await ReadAppearanceAsync(token);
         MovieWallDisplaySettingsDto movieWallDisplay = await ReadMovieWallDisplayAsync(token);
         MediaStorageSettingsDto mediaStorage = await ReadMediaStorageAsync(token);
@@ -113,6 +122,7 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "metadata.metatube.writeNfo", clean.MetaTube.WriteNfo, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.autoExecute", clean.MetaTube.AutoExecute, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.nonDestructive", true, "boolean", token);
+        await StoreAsync(connection, transaction, "metadata.metatube.skipRepeatedResourceFailures", clean.MetaTube.SkipRepeatedResourceFailures, "boolean", token);
         await MetadataProviderSettingsService.StoreMdcNgAsync(connection, transaction, clean.MdcNg);
         await MetadataProviderSettingsService.StoreJavBusAsync(connection, transaction, clean.JavBus);
         await MetadataProviderSettingsService.StoreWebAsync(connection, transaction, "dmm", clean.Dmm!);
@@ -638,7 +648,17 @@ public sealed class SettingsSaveCoordinator(
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         string? migrated = await ScalarTextAsync(connection, "SELECT ValueJson FROM AppSettings WHERE Key='legacySettings.migration.completedAt'", token);
-        if (!string.IsNullOrWhiteSpace(migrated)) return;
+        if (!string.IsNullOrWhiteSpace(migrated)) {
+            try
+            {
+                await MigrateLegacyJavBusCookieIfMissingAsync(connection, token);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"Legacy JavBus cookie migration skipped: {error.Message}");
+            }
+            return;
+        }
 
         var migratedKeys = new List<string>();
         try {
@@ -651,6 +671,9 @@ public sealed class SettingsSaveCoordinator(
             await StoreIfMissingOrDefaultAsync(connection, transaction, "metadata.metatube.writeNfo", ReadLegacyBool(legacy, "WindowConfig.Settings", "SaveInfoToNFO", SettingsDefaults.Unified.MetaTube.WriteNfo), SettingsDefaults.Unified.MetaTube.WriteNfo, "boolean", migratedKeys, token);
             await StoreIfMissingOrDefaultAsync(connection, transaction, "metadata.metatube.autoExecute", ReadLegacyBool(legacy, "DownloadConfig", "AutoDownloadAfterScan", SettingsDefaults.Unified.MetaTube.AutoExecute), SettingsDefaults.Unified.MetaTube.AutoExecute, "boolean", migratedKeys, token);
             await StoreIfMissingOrDefaultAsync(connection, transaction, "metadata.javbus.baseUrl", JavBusProvider.DefaultBaseUrl, SettingsDefaults.JavBus.BaseUrl, "string", migratedKeys, token);
+            string legacyJavBusCookie = ReadLegacyJavBusCookie(legacy);
+            if (!string.IsNullOrWhiteSpace(legacyJavBusCookie))
+                await StoreIfMissingOrDefaultAsync(connection, transaction, "metadata.javbus.cookie", legacyJavBusCookie, SettingsDefaults.JavBus.Cookie, "secret", migratedKeys, token);
             string legacyPlayer = ReadLegacyText(legacy, "WindowConfig.Settings", "VideoPlayerPath", "");
             if (!string.IsNullOrWhiteSpace(legacyPlayer) && File.Exists(legacyPlayer))
                 await StoreIfMissingOrDefaultAsync(connection, transaction, "playback.playerPath", Path.GetFullPath(legacyPlayer), "", "string", migratedKeys, token);
@@ -659,10 +682,17 @@ public sealed class SettingsSaveCoordinator(
             await transaction.CommitAsync(token);
         } catch (Exception error) {
             Console.Error.WriteLine($"Legacy settings migration skipped: {error.Message}");
-            await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
-            await StoreAsync(connection, transaction, "legacySettings.migration.completedAt", DateTimeOffset.UtcNow.ToString("O"), "string", token);
-            await StoreAsync(connection, transaction, "legacySettings.migration.error", error.Message, "string", token);
-            await transaction.CommitAsync(token);
+            try
+            {
+                await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+                await StoreAsync(connection, transaction, "legacySettings.migration.completedAt", DateTimeOffset.UtcNow.ToString("O"), "string", token);
+                await StoreAsync(connection, transaction, "legacySettings.migration.error", error.Message, "string", token);
+                await transaction.CommitAsync(token);
+            }
+            catch (Exception markerError)
+            {
+                Console.Error.WriteLine($"Legacy settings migration marker skipped: {markerError.Message}");
+            }
         }
     }
 
@@ -685,6 +715,7 @@ public sealed class SettingsSaveCoordinator(
             if (string.IsNullOrWhiteSpace(json)) continue;
             try {
                 if (JsonNode.Parse(json) is JsonObject obj) result[name] = obj;
+                else if (JsonNode.Parse(json) is JsonArray array) result[name] = new JsonObject { ["items"] = array };
             } catch (JsonException error) {
                 Console.Error.WriteLine($"Legacy settings migration ignored invalid config {name}: {error.Message}");
             }
@@ -731,6 +762,34 @@ public sealed class SettingsSaveCoordinator(
 
     private static string ReadLegacyText(IReadOnlyDictionary<string, JsonObject> values, string config, string property, string fallback) =>
         values.TryGetValue(config, out JsonObject? obj) && TryGetLegacyProperty(obj, property, out JsonNode? node) ? node?.ToString() ?? fallback : fallback;
+
+    private static string ReadLegacyJavBusCookie(IReadOnlyDictionary<string, JsonObject> values)
+    {
+        if (!values.TryGetValue("Servers", out JsonObject? root) || !root.TryGetPropertyValue("items", out JsonNode? raw) || raw is not JsonArray servers) return "";
+        foreach (JsonNode? item in servers)
+        {
+                if (item is not JsonObject server) continue;
+                string plugin = ReadNode(server, "PluginID");
+                if (!plugin.Contains("javbus", StringComparison.OrdinalIgnoreCase)) continue;
+                string cookie = ReadNode(server, "Cookies");
+                if (!string.IsNullOrWhiteSpace(cookie)) return cookie.Trim();
+        }
+        return "";
+    }
+
+    private async Task MigrateLegacyJavBusCookieIfMissingAsync(SqliteConnection connection, CancellationToken token)
+    {
+        Dictionary<string, JsonObject> legacy = await ReadLegacyConfigObjectsAsync(token);
+        string cookie = ReadLegacyJavBusCookie(legacy);
+        if (string.IsNullOrWhiteSpace(cookie)) return;
+        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+        var ignored = new List<string>();
+        await StoreIfMissingOrDefaultAsync(connection, transaction, "metadata.javbus.cookie", cookie, SettingsDefaults.JavBus.Cookie, "secret", ignored, token);
+        await transaction.CommitAsync(token);
+    }
+
+    private static string ReadNode(JsonObject source, string name) =>
+        TryGetLegacyProperty(source, name, out JsonNode? node) ? node?.ToString() ?? "" : "";
 
     private static string ReadLegacyLanguage(IReadOnlyDictionary<string, JsonObject> values)
     {

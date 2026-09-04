@@ -17,7 +17,7 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         service = new LibraryWorkflowService(Database);
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0008_FileOrganizerWorkflow.sql", "0009_PlaybackSettings.sql", "0010_DeletedMovieRatings.sql", "0015_LibraryTypesAndLocalMedia.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0008_FileOrganizerWorkflow.sql", "0009_PlaybackSettings.sql", "0010_DeletedMovieRatings.sql", "0015_LibraryTypesAndLocalMedia.sql", "0019_LibrarySourceAvailability.sql", "0020_MediaFileIdentity.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -46,6 +46,36 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task LocalLibraryQueuesOneScreenshotTaskWhenAutomaticScreenshotsAreEnabled()
+    {
+        string path = Path.Combine(MediaRoot, "家庭视频 2026.mp4");
+        await File.WriteAllBytesAsync(path, [1, 2, 3]);
+        var ffmpegSettings = new FfmpegPluginSettingsService(Database);
+        await ffmpegSettings.SaveAsync(FfmpegPluginSettingsDto.Default with { AutoScreenshotAfterLocalImport = true });
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var imageTasks = new ImageGenerationTaskService(Database, resolver,
+            new ImageWorkflowService(Database, Path.Combine(root, "images"), resolver), new TaskLogService(Database),
+            new FfmpegLocator(Database, root), ffmpegSettings,
+            new OnnxPersonDetectionService(Path.Combine(root, "missing-person-detection.onnx")));
+        var autoScreenshotService = new LibraryWorkflowService(Database, null, null, ffmpegSettings, imageTasks);
+        LibraryMutationResult library = await autoScreenshotService.CreateLibraryAsync(new(
+            "普通媒体", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
+
+        ScanLaunchResult first = await autoScreenshotService.StartScanAsync(library.Id, new(AutoSync: false));
+        Assert.True(await autoScreenshotService.RunQueuedScanForTestsAsync(first.TaskId));
+        Assert.Equal("Completed", await WaitForTask(first.TaskId));
+
+        await using (var connection = await Open())
+            Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Screenshot' AND Status='Pending'"));
+
+        ScanLaunchResult second = await autoScreenshotService.StartScanAsync(library.Id, new(AutoSync: false));
+        Assert.True(await autoScreenshotService.RunQueuedScanForTestsAsync(second.TaskId));
+        Assert.Equal("Completed", await WaitForTask(second.TaskId));
+        await using var verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Screenshot'"));
+    }
+
+    [Fact]
     public async Task StandardLibraryUsesRuleEngineAndQueuesOnlyConfidentNumbers()
     {
         await File.WriteAllBytesAsync(Path.Combine(MediaRoot, "WAAA-448+五星+娇小可爱清纯+小坂七香.mp4"), [1, 2, 3]);
@@ -61,8 +91,9 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
 
         await using var connection = await Open();
         Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Movies WHERE Code='WAAA-448'"));
-        Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM Movies WHERE Code='SONE-454'"));
-        Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync'"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Movies WHERE Code='SONE-454'"));
+        Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM MediaFiles WHERE FileName LIKE 'SONE%'"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync'"));
         Assert.Equal(3, await Scalar(connection, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId=$id AND Message LIKE '影片番号识别：%'", ("$id", scan.TaskId)));
         Assert.True(File.Exists(Path.Combine(MediaRoot, "WAAA-448+五星+娇小可爱清纯+小坂七香.mp4")));
     }
@@ -103,10 +134,164 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ScanCopyCreatesSecondMediaFileForSameMovie()
+    {
+        string original = Path.Combine(MediaRoot, "copy-source.mp4");
+        string copy = Path.Combine(MediaRoot, "copy-target.mp4");
+        await File.WriteAllBytesAsync(original, Enumerable.Range(0, 4096).Select(value => (byte)(value % 251)).ToArray());
+        LibraryMutationResult library = await service.CreateLibraryAsync(new("Copies", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
+        ScanLaunchResult first = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        await service.RunQueuedScanForTestsAsync(first.TaskId);
+        File.Copy(original, copy);
+        ScanLaunchResult second = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        await service.RunQueuedScanForTestsAsync(second.TaskId);
+        await using var connection = await Open();
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=1"));
+    }
+
+    [Fact]
+    public async Task ScanReportsPerFileTransactionTimingForContentionBaseline()
+    {
+        const int fileCount = 12;
+        byte[] content = Enumerable.Range(0, 1024 * 1024).Select(index => (byte)(index % 251)).ToArray();
+        for (int index = 0; index < fileCount; index++)
+            await File.WriteAllBytesAsync(Path.Combine(MediaRoot, $"timing-{index:D2}.mp4"), content);
+
+        var timings = new List<TimeSpan>();
+        var measuredService = new LibraryWorkflowService(Database, transactionTiming: timings.Add);
+        LibraryMutationResult library = await measuredService.CreateLibraryAsync(new(
+            "Timing", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
+
+        ScanLaunchResult scan = await measuredService.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        var scanStopwatch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.True(await measuredService.RunQueuedScanForTestsAsync(scan.TaskId));
+        Assert.Equal("Completed", await WaitForTask(scan.TaskId));
+        Assert.Equal(fileCount, timings.Count);
+        await using var verify = await Open();
+        Assert.Equal(fileCount, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$library", ("$library", library.Id)));
+
+        Console.WriteLine($"LIBRARY_SCAN_TRANSACTION_TIMING count={timings.Count} averageMs={timings.Average(value => value.TotalMilliseconds):F3} maxMs={timings.Max(value => value.TotalMilliseconds):F3} totalScanMs={scanStopwatch.Elapsed.TotalMilliseconds:F3}");
+    }
+
+    [Fact]
+    public async Task ScanAcrossLibrariesRelinksMissingFileWithoutCreatingMovie()
+    {
+        string firstRoot = Path.Combine(root, "library-a");
+        string secondRoot = Path.Combine(root, "library-b");
+        Directory.CreateDirectory(firstRoot); Directory.CreateDirectory(secondRoot);
+        string first = Path.Combine(firstRoot, "cross-library.mp4");
+        string second = Path.Combine(secondRoot, "cross-library.mp4");
+        await File.WriteAllBytesAsync(first, Enumerable.Range(0, 4096).Select(value => (byte)(value % 251)).ToArray());
+        LibraryMutationResult firstLibrary = await service.CreateLibraryAsync(new("A", null, true, [new(firstRoot)], nameof(LibraryType.Local)));
+        LibraryMutationResult secondLibrary = await service.CreateLibraryAsync(new("B", null, true, [new(secondRoot)], nameof(LibraryType.Local)));
+        ScanLaunchResult initial = await service.StartScanAsync(firstLibrary.Id, new(FullScan: true, AutoSync: false));
+        await service.RunQueuedScanForTestsAsync(initial.TaskId);
+        long movieId;
+        long fileId;
+        await using (var before = await Open()) { movieId = await Scalar(before, "SELECT Id FROM Movies LIMIT 1"); fileId = await Scalar(before, "SELECT Id FROM MediaFiles LIMIT 1"); }
+        File.Move(first, second);
+        ScanLaunchResult oldScan = await service.StartScanAsync(firstLibrary.Id, new(FullScan: true, AutoSync: false));
+        await service.RunQueuedScanForTestsAsync(oldScan.TaskId);
+        ScanLaunchResult newScan = await service.StartScanAsync(secondLibrary.Id, new(FullScan: true, AutoSync: false));
+        await service.RunQueuedScanForTestsAsync(newScan.TaskId);
+        await using var after = await Open();
+        Assert.Equal(1, await Scalar(after, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(movieId, await Scalar(after, "SELECT MovieId FROM MediaFiles WHERE FilePath=$path", ("$path", second)));
+        Assert.Equal(fileId, await Scalar(after, "SELECT Id FROM MediaFiles WHERE FilePath=$path", ("$path", second)));
+        Assert.Equal(secondLibrary.Id, await Scalar(after, "SELECT LibraryId FROM MediaFiles WHERE Id=$id", ("$id", fileId)));
+    }
+
+    [Fact]
     public async Task LibraryTypeValidationRejectsUnknownValues()
     {
         await Assert.ThrowsAsync<ArgumentException>(() => service.CreateLibraryAsync(new(
             "Invalid", null, true, [new(MediaRoot)], "Music")));
+    }
+
+    [Fact]
+    public async Task LibrarySourceValidationRejectsUnknownValues()
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateLibraryAsync(new(
+            "Invalid source", null, true, [new(MediaRoot)], SourceType: "CloudDrive")));
+    }
+
+    [Fact]
+    public async Task ServerLibraryRootRejectsPathsOutsideMediaMount()
+    {
+        string allowed = Path.Combine(root, "allowed-media");
+        string child = Path.Combine(allowed, "nas");
+        Directory.CreateDirectory(child);
+        var restricted = new LibraryWorkflowService(Database, allowedLibraryRoot: allowed);
+
+        LibraryMutationResult created = await restricted.CreateLibraryAsync(new(
+            "Allowed", null, true, [new(child)]));
+        Assert.True(created.Id > 0);
+        await Assert.ThrowsAsync<ArgumentException>(() => restricted.CreateLibraryAsync(new(
+            "Rejected", null, true, [new(MediaRoot)])));
+    }
+
+    [Fact]
+    public async Task RemoteMountOfflineSkipsFullScanAndPreservesAllExistingUserData()
+    {
+        string path = Path.Combine(MediaRoot, "REMOTE-001.mp4");
+        await File.WriteAllBytesAsync(path, [1, 2, 3, 4]);
+        LibraryMutationResult library = await service.CreateLibraryAsync(new(
+            "电脑电影", null, true, [new(MediaRoot)], SourceType: nameof(LibrarySourceType.RemoteMount)));
+
+        ScanLaunchResult initial = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(initial.TaskId));
+        await using (var seed = await Open()) {
+            long movieId = await Scalar(seed, "SELECT Id FROM Movies LIMIT 1");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(seed, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,UpdatedAt) VALUES($movie,1,4.5,1,$at)", ("$movie", movieId), ("$at", at));
+            await Execute(seed, "INSERT INTO Tags(Id,Name,NormalizedName,CreatedAt,UpdatedAt) VALUES(100,'自定义标签','自定义标签',$at,$at)", ("$at", at));
+            await Execute(seed, "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,100,$at)", ("$movie", movieId), ("$at", at));
+        }
+
+        Directory.Delete(MediaRoot, recursive: true);
+        ScanLaunchResult offline = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(offline.TaskId));
+
+        await using (var verify = await Open()) {
+            Assert.Equal("Completed", await TextScalar(verify, "SELECT Status FROM Tasks WHERE Id=$id", ("$id", offline.TaskId)));
+            Assert.Equal("Offline", await TextScalar(verify, "SELECT AvailabilityStatus FROM Libraries WHERE Id=$id", ("$id", library.Id)));
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$id AND ExistsState='Present'", ("$id", library.Id)));
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$id AND ExistsState='Missing'", ("$id", library.Id)));
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM UserMovieState WHERE IsFavorite=1 AND HasUserRating=1 AND UserRating=4.5"));
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.TagId=100 AND t.Source='User'"));
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId=$id AND Message='远程媒体库当前不可访问，已跳过扫描，现有影片不会删除。'", ("$id", offline.TaskId)));
+        }
+        LibraryDto[] libraries = (await ProductReader.ReadLibrariesAsync(Database)).ToArray();
+        Assert.Equal(nameof(LibrarySourceType.RemoteMount), Assert.Single(libraries).SourceType);
+        Assert.Equal(nameof(LibraryAvailabilityStatus.Offline), libraries[0].AvailabilityStatus);
+
+        Directory.CreateDirectory(MediaRoot);
+        await File.WriteAllBytesAsync(path, [1, 2, 3, 4]);
+        ScanLaunchResult recovered = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(recovered.TaskId));
+        await using var online = await Open();
+        Assert.Equal("Online", await TextScalar(online, "SELECT AvailabilityStatus FROM Libraries WHERE Id=$id", ("$id", library.Id)));
+        Assert.Equal("Present", await TextScalar(online, "SELECT ExistsState FROM MediaFiles WHERE LibraryId=$id", ("$id", library.Id)));
+    }
+
+    [Fact]
+    public async Task LocalStorageFullScanMarksOnlyActuallyMissingFilesWhenRootIsAccessible()
+    {
+        string path = Path.Combine(MediaRoot, "LOCAL-001.mp4");
+        await File.WriteAllBytesAsync(path, [1, 2, 3]);
+        LibraryMutationResult library = await service.CreateLibraryAsync(new(
+            "NAS 电影", null, true, [new(MediaRoot)], SourceType: nameof(LibrarySourceType.LocalStorage)));
+        ScanLaunchResult initial = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(initial.TaskId));
+
+        File.Delete(path);
+        ScanLaunchResult refresh = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(refresh.TaskId));
+
+        await using var verify = await Open();
+        Assert.Equal("Online", await TextScalar(verify, "SELECT AvailabilityStatus FROM Libraries WHERE Id=$id", ("$id", library.Id)));
+        Assert.Equal("Missing", await TextScalar(verify, "SELECT ExistsState FROM MediaFiles WHERE LibraryId=$id", ("$id", library.Id)));
     }
 
     [Fact]

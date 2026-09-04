@@ -1,0 +1,139 @@
+param(
+  [string]$ComposeFile = "fnos\app\docker\docker-compose.yaml",
+  [string]$FpkFile = "",
+  [string]$ServerImage = ""
+)
+$ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($ServerImage)) {
+  $version = (Get-Content -Raw 'VERSION').Trim()
+  if ($version -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid VERSION (must be x.y.z with single digits): $version" }
+  $ServerImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:$version"
+}
+if (-not (Test-Path $ComposeFile)) { throw "Compose not found: $ComposeFile" }
+$env:TRIM_DATA_ACCESSIBLE_PATHS = '/vol1/1000/A'
+$json = docker compose -f $ComposeFile config --format json
+if ($LASTEXITCODE -ne 0) { throw 'docker compose config failed' }
+$cfg = $json | ConvertFrom-Json
+$volumes = @($cfg.services.'localmediamanager-server'.volumes | ForEach-Object { $_ }) + @($cfg.services.'localmediamanager-gateway-proxy'.volumes | ForEach-Object { $_ })
+foreach ($v in $volumes) {
+  if (-not $v.target.StartsWith('/')) { throw "invalid container target: $($v.target)" }
+  if ([string]::IsNullOrWhiteSpace($v.source)) { throw "empty volume source for $($v.target)" }
+}
+$dataMounts = @($volumes | Where-Object { $_.target -eq '/data' })
+if ($dataMounts.Count -ne 1) { throw '/data mount must be unique' }
+if ($json -match '/var/packages/localmediamanager/target|fnos-test|pull_policy:\s*never') { throw 'forbidden release reference found' }
+docker pull $ServerImage
+if ($LASTEXITCODE -ne 0) { throw "image pull failed: $ServerImage" }
+Write-Output 'COMPOSE_CONFIG=PASS'
+Write-Output 'VOLUME_CHECK=PASS'
+Write-Output 'IMAGE_PULL=PASS'
+if ($FpkFile) {
+  $resolvedFpk = (Resolve-Path $FpkFile).Path
+  $fpkAudit = Join-Path $env:TEMP ('lmm-final-fpk-' + [guid]::NewGuid().ToString('N'))
+  $payload = Join-Path $fpkAudit 'app'
+  New-Item -ItemType Directory -Path $payload -Force | Out-Null
+  try {
+    tar -xzf $resolvedFpk -C $fpkAudit
+    if ($LASTEXITCODE -ne 0) { throw 'final FPK archive extraction failed' }
+    $appArchive = Join-Path $fpkAudit 'app.tgz'
+    if (-not (Test-Path -LiteralPath $appArchive -PathType Leaf)) { throw 'final FPK is missing app.tgz' }
+    tar -xzf $appArchive -C $payload
+    if ($LASTEXITCODE -ne 0) { throw 'final FPK app payload extraction failed' }
+    $finalCompose = Join-Path $payload 'docker\docker-compose.yaml'
+    if (-not (Test-Path -LiteralPath $finalCompose -PathType Leaf)) {
+      throw 'FINAL_FPK_MISSING_APP_DOCKER_COMPOSE: app/docker/docker-compose.yaml'
+    }
+    $composeInfo = Get-Item -LiteralPath $finalCompose
+    if ($composeInfo.Length -eq 0) { throw 'FINAL_FPK_APP_DOCKER_COMPOSE_EMPTY' }
+    docker compose -f $finalCompose config *> $null
+    if ($LASTEXITCODE -ne 0) { throw 'final FPK app/docker/docker-compose.yaml config failed' }
+    $composeHash = (Get-FileHash -LiteralPath $finalCompose -Algorithm SHA256).Hash
+    Write-Output 'FINAL_FPK_CONTAINS_APP_DOCKER_COMPOSE=PASS'
+    Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_CONFIG=PASS'
+    Write-Output "FINAL_FPK_APP_DOCKER_COMPOSE_SIZE=$($composeInfo.Length)"
+    Write-Output "FINAL_FPK_APP_DOCKER_COMPOSE_SHA256=$composeHash"
+    Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_HEAD_BEGIN'
+    Get-Content -LiteralPath $finalCompose -TotalCount 30
+    Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_HEAD_END'
+  }
+  finally {
+    if (Test-Path -LiteralPath $fpkAudit) { Remove-Item -LiteralPath $fpkAudit -Recurse -Force }
+  }
+  Write-Output "FPK=$resolvedFpk"
+}
+
+function ConvertTo-BashPath([string]$Path) {
+  $normalized = $Path.Replace('\', '/')
+  if ($normalized -match '^[A-Za-z]:') {
+    return '/mnt/' + $normalized.Substring(0, 1).ToLowerInvariant() + $normalized.Substring(2)
+  }
+  return $normalized
+}
+
+function Get-RootId([string]$Root) {
+  $sha256 = [Security.Cryptography.SHA256]::Create()
+  try { $hash = $sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($Root)) }
+  finally { $sha256.Dispose() }
+  return ([BitConverter]::ToString($hash) -replace '-','').ToLowerInvariant().Substring(0,12)
+}
+
+function Test-Lifecycle([string[]]$Roots, [string]$Callback) {
+  $root = Join-Path $env:TEMP ('lmm-fnos-lifecycle-' + [guid]::NewGuid().ToString('N'))
+  $appdest = Join-Path $root 'appdest'
+  Copy-Item -LiteralPath 'fnos\app' -Destination $appdest -Recurse -Force
+  $cmd = ConvertTo-BashPath (Resolve-Path (Join-Path 'fnos\cmd' $Callback)).Path
+  $bashRoot = ConvertTo-BashPath (Resolve-Path $root).Path
+  $bashAppdest = "$bashRoot/appdest"
+  bash -c "PATH=/usr/bin:/bin TRIM_APPDEST='$bashAppdest' TRIM_DATA_ACCESSIBLE_PATHS='$($Roots[0])' bash '$cmd'"
+  if ($LASTEXITCODE -ne 0) { throw "${Callback} failed without Docker CLI" }
+  $generated = Join-Path $appdest 'docker\docker-compose.yaml'
+  if (-not (Test-Path $generated)) { throw "${Callback} generated Compose in the wrong location" }
+  if (Test-Path (Join-Path $appdest 'docker\docker-compose.override.yaml')) { throw 'lifecycle must not generate compose override' }
+  $text = Get-Content -LiteralPath $generated -Raw
+  if ($text -match 'pathA:pathB:/media|docker-compose\.override\.yaml') { throw 'invalid multi-root compose output' }
+  if ($text -match 'pathA:pathB:/media|docker-compose\.override\.yaml|root-[0-9a-f]{12}') { throw 'dynamic multi-root compose output found' }
+  docker compose -f $generated config *> $null
+  if ($LASTEXITCODE -ne 0) { throw "generated compose config failed: ${Callback}" }
+  return $generated
+}
+$one = Test-Lifecycle @('/vol1/1000/A') 'install_callback'
+Write-Output 'LIFECYCLE_INSTALL=PASS'
+$two = Test-Lifecycle @('/vol1/1000/A') 'upgrade_callback'
+Write-Output 'LIFECYCLE_UPGRADE=PASS'
+$three = Test-Lifecycle @('/vol1/1000/A') 'config_callback'
+Write-Output 'LIFECYCLE_CONFIG=PASS'
+Write-Output 'SINGLE_ROOT_MEDIA=PASS'
+if (-not (Test-Path $one) -or -not (Test-Path $two) -or -not (Test-Path $three)) { throw 'lifecycle compose location check failed' }
+Remove-Item -LiteralPath (Split-Path $one -Parent | Split-Path -Parent) -Recurse -Force
+Remove-Item -LiteralPath (Split-Path $two -Parent | Split-Path -Parent) -Recurse -Force
+Remove-Item -LiteralPath (Split-Path $three -Parent | Split-Path -Parent) -Recurse -Force
+Write-Output 'LIFECYCLE_NO_DOCKER=PASS'
+$mainStart = bash -c 'PATH=/usr/bin:/bin bash fnos/cmd/main start'; if ($LASTEXITCODE -ne 0) { throw 'cmd/main start failed without Docker CLI' }
+$mainStop = bash -c 'PATH=/usr/bin:/bin bash fnos/cmd/main stop'; if ($LASTEXITCODE -ne 0) { throw 'cmd/main stop failed without Docker CLI' }
+bash -c 'PATH=/usr/bin:/bin bash fnos/cmd/main status' *> $null
+if ($LASTEXITCODE -ne 3) { throw 'cmd/main status did not return 3 without Docker CLI' }
+$mockDir = Join-Path $env:TEMP ('lmm-status-docker-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $mockDir -Force | Out-Null
+$mockDocker = Join-Path $mockDir 'docker'
+@'
+#!/bin/sh
+printf '%s\n' "$*" >> "$LMM_DOCKER_ARGS"
+if [ "$1" = "ps" ]; then printf '%s\n' fake-container-id; exit 0; fi
+if [ "$1" = "inspect" ]; then printf '%s\n' "${LMM_MOCK_RUNNING}"; exit 0; fi
+exit 1
+'@ | Set-Content -LiteralPath $mockDocker -NoNewline -Encoding utf8
+$argsFile = Join-Path $mockDir 'args'
+$bashMock = ConvertTo-BashPath (Resolve-Path $mockDir).Path
+$bashArgs = ConvertTo-BashPath $argsFile
+$main = ConvertTo-BashPath (Resolve-Path 'fnos\cmd\main').Path
+bash -c "PATH='$bashMock`:/usr/bin:/bin' LMM_DOCKER_ARGS='$bashArgs' LMM_MOCK_RUNNING=true bash '$main' status" *> $null
+if ($LASTEXITCODE -ne 0) { throw 'cmd/main status did not return 0 for label-selected running container' }
+$dockerArgs = Get-Content -LiteralPath $argsFile -Raw
+if ($dockerArgs -notmatch 'label=com\.docker\.compose\.project=localmediamanager' -or $dockerArgs -notmatch 'label=com\.docker\.compose\.service=localmediamanager-server') { throw 'status did not filter containers by Compose labels' }
+Clear-Content -LiteralPath $argsFile
+bash -c "PATH='$bashMock`:/usr/bin:/bin' LMM_DOCKER_ARGS='$bashArgs' LMM_MOCK_RUNNING=false bash '$main' status" *> $null
+if ($LASTEXITCODE -ne 3) { throw 'cmd/main status did not return 3 for stopped container' }
+Remove-Item -LiteralPath $mockDir -Recurse -Force
+Write-Output 'STATUS_RUNNING=PASS'
+Write-Output 'STATUS_STOPPED=PASS'
+Write-Output 'STATUS_NO_DOCKER=PASS'

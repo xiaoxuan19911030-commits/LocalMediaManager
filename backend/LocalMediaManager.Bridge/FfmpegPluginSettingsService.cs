@@ -19,10 +19,11 @@ public sealed record FfmpegPluginSettingsDto(
     bool FilterBlackFrames,
     bool FilterDarkFrames,
     bool FilterBlurredFrames,
-    bool FilterDuplicateFrames)
+    bool FilterDuplicateFrames,
+    int SettingsVersion = 0)
 {
     public static FfmpegPluginSettingsDto Default => new("", Math.Max(1, Environment.ProcessorCount / 2), false, true,
-        12, 8, 30, 5, "Percent", 10, "Percent", true, true, true, true, true);
+        30, 12, 30, 5, "Percent", 10, "Percent", true, true, true, true, true, 2);
 }
 
 public sealed class FfmpegPluginSettingsService(string databasePath)
@@ -64,12 +65,14 @@ public sealed class FfmpegPluginSettingsService(string databasePath)
         string endUnit = NormalizeUnit(input.SkipEndUnit);
         double start = ClampSkip(input.SkipStartValue, startUnit);
         double end = ClampSkip(input.SkipEndValue, endUnit);
+        bool migrateLegacyDefaults = input.SettingsVersion < 2 && input.CandidateCount == 12 && input.RetainedCount == 8;
         return input with {
             ExecutablePath = path,
             ThreadCount = Math.Clamp(input.ThreadCount, 1, 64),
-            CandidateCount = Math.Clamp(input.CandidateCount, 6, 30),
-            RetainedCount = Math.Clamp(input.RetainedCount, 1, 30),
-            MaximumAttempts = Math.Clamp(input.MaximumAttempts, 6, 100),
+            CandidateCount = migrateLegacyDefaults ? 30 : Math.Clamp(input.CandidateCount, 10, 100),
+            RetainedCount = migrateLegacyDefaults ? 12 : Math.Clamp(input.RetainedCount, 1, 30),
+            MaximumAttempts = Math.Clamp(input.MaximumAttempts, 10, 100),
+            SettingsVersion = 2,
             SkipStartValue = start,
             SkipStartUnit = startUnit,
             SkipEndValue = end,

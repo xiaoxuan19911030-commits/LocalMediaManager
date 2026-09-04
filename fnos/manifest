@@ -1,0 +1,21 @@
+appname               = localmediamanager
+version               = 1.1.2
+display_name          = 本地媒体管理器
+desc                  = Local Media Manager Unified Docker Server
+author                = Local Media Manager
+platform              = x86
+source                = thirdparty
+maintainer            = Local Media Manager
+distributor           = Local Media Manager
+desktop_uidir         = ui
+desktop_applaunchname = localmediamanager.main
+service_port          = 47831
+micro_app             = true
+checksum              = 4643e8166655dc8d822bd0860945d0ab
+
+
+
+
+
+
+

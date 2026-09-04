@@ -55,6 +55,7 @@ docs/               → 证据、Release 验收、字段映射、矩阵
 | [DEC-023](#dec-023-offline-metadata-repair-safety-boundary) | 离线元数据修复安全边界 | Metadata Repair / Audit | 0.7.4-B | `feat(metadata)` |
 | [DEC-024](#dec-024-targeted-metadata-completion) | 按字段定向元数据补全 | Metadata Completion / Providers | 0.7.4-C | `feat(metadata)` |
 | [DEC-025](#dec-025-production-metadata-completion-gates) | 生产补全分阶段门禁与部分错误状态 | Metadata Completion / Tasks | 0.7.5-P1 | `feat(metadata)` |
+| [DEC-028](#dec-028-fnos-storage-ownership-and-remote-library-offline-safety) | fnOS 存储归属与远程媒体库离线保护 | fnOS / Libraries / Data Safety | 0.9.x | `feat(fnos)` |
 
 ---
 
@@ -1673,3 +1674,57 @@ The Settings -> Developer -> Provider Playground is read-only. It may call Provi
 - Do not persist raw Provider bodies, credentials, cache entries, or request history in the production database.
 - Do not change the current Standard Provider order or Merge/Writer policy as part of Provider Engine maintenance.
 - Do not treat parser fixtures or Mock Provider results as live-site acceptance evidence.
+
+---
+
+### DEC-027: Local Bridge Read Authentication and Port Identity
+
+| Field | Value |
+|------|-----|
+| **Decision ID** | DEC-027 |
+| **Module** | Tauri / Bridge / React Bridge Client |
+| **Sprint** | 0.9.0 Security Hardening |
+| **Date** | 2026-08-23 |
+| **Status** | Accepted |
+
+#### Decision
+
+The loopback binding is not by itself a browser trust boundary. Bridge CORS accepts only the Tauri production origins and the project's local Vite development origins. Except for `/health` and browser-loaded image byte streams, JSON GET requests require the same `X-LMM-Session` token as mutations. The React Bridge client attaches the token to every protected JSON request and retains one-time refresh on an invalid session.
+
+Anonymous image access is limited to the existing cover, primary image, image-asset content, and actor-image routes because browser image elements cannot attach the session header. These routes remain read-only and CORS does not expose their bytes to untrusted script origins. No database schema, media path, Settings save model, synchronization behavior, or user data is changed.
+
+Before spawning the Bridge, Tauri probes port 47831. If an LMM Bridge or another service already occupies the port, startup stops with an explicit error. A fresh desktop token must never be sent to a silently reused process whose lifecycle and session are not owned by the current Tauri instance.
+
+#### Prohibited
+
+- Do not restore `AllowAnyOrigin` on the Bridge.
+- Do not expose settings, library, search, task, diagnostic, or other JSON APIs anonymously.
+- Do not put the session token in a URL, image source, log, or persisted browser storage.
+- Do not require custom headers on browser image elements without first replacing the image delivery design.
+- Do not silently reuse any process that already occupies port 47831.
+
+---
+
+### DEC-028: fnOS Storage Ownership and Remote Library Offline Safety
+
+| Field | Value |
+|------|-----|
+| **Decision ID** | DEC-028 |
+| **Module** | fnOS / Libraries / Data Safety |
+| **Sprint** | 0.9.x |
+| **Date** | 2026-08-31 |
+| **Status** | Accepted |
+
+#### Decision
+
+fnOS owns the physical storage location of application data. The container contract remains `/data` and `/data/MediaStorage`, while Compose binds `/data` to `${TRIM_PKGVAR}/data`. The selected app installation storage space, or an official fnOS app migration operation when available, is the only authority allowed to change that physical location. The Web client may display the reported host path and inferred storage space, but it must not pretend that a database setting can move a Docker bind mount. Host `/vol*` paths are never persisted as the business MediaStoragePath; `/cache`, `/media`, and `/models` remain separate mounts.
+
+Libraries explicitly distinguish local storage from remote mounts. Before a remote-mount scan can enumerate movies or refresh missing states, every enabled root must be proven accessible and enumerable. An inaccessible root transitions the library to Offline and completes the scan as skipped before any missing/deletion logic. Existing movie rows, metadata, artwork, ratings, favorites, and custom tags remain untouched. A later successful preflight transitions the library back to Online and permits the normal scan. Existing libraries migrate to LocalStorage and Online without rebuilding their data.
+
+#### Prohibited
+
+- Do not add a Web storage-pool selector that cannot change the `/data` bind mount.
+- Do not store fnOS host `/vol*` paths in MediaStoragePath or media-library container paths.
+- Do not treat an unreachable remote library root as an empty directory.
+- Do not run bulk missing/deletion evaluation after a remote-root preflight fails.
+- Do not move `/media`, `/models`, or cache data as a side effect of changing `/data` storage.

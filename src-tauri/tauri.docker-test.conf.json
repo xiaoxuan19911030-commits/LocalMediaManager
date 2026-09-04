@@ -1,0 +1,21 @@
+{
+  "productName": "Local Media Manager [Docker Test]",
+  "identifier": "local.media.manager.dockertest",
+  "app": {
+    "windows": [{
+      "title": "Local Media Manager [Docker Test]",
+      "width": 1200,
+      "height": 760,
+      "minWidth": 900,
+      "minHeight": 600,
+      "decorations": true,
+      "resizable": true
+    }],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://127.0.0.1:47833 data:; connect-src 'self' http://127.0.0.1:47833 http://localhost:1420; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

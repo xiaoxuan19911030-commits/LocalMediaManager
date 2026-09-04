@@ -25,6 +25,7 @@ import { MediaCard, MediaCardGrid } from '@/components/MediaCard'
 import { EmptyState, HealthMeter, StatCard, SurfaceSection } from '@/components/ProductComponents'
 import { WorkspaceLoading } from '@/components/workspace/Workspace'
 import { bridge, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
+import { playMovie } from '@/services/desktopPlayback'
 import type { DashboardActivity, DashboardEntity, DashboardLibrary, DashboardSummary, MediaItem } from '@/types/media'
 
 function formatBytes(value: number) {
@@ -181,7 +182,7 @@ export default function HomePage() {
     }
   }, [load])
 
-  const play = (item: MediaItem) => bridge.play(item.dataId).then(() => setNotice(`已交给系统播放器：${item.code}`)).catch((reason: Error) => setNotice(reason.message))
+  const play = (item: MediaItem) => playMovie(item.dataId).then(() => setNotice(`正在打开：${item.code}`)).catch((reason: Error) => setNotice(reason.message))
   const openMovie = (id?: number) => { if (id) navigate(`/movies/${id}`) }
   const searchEntity = (name: string) => navigate(`/search?q=${encodeURIComponent(name)}`)
   const openRandom = () => {

@@ -254,7 +254,9 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await RecoverInterruptedAsync(stoppingToken);
+        try { await SqliteBusyRetry.ExecuteAsync(RecoverInterruptedAsync, stoppingToken); }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+        catch (Exception error) { Console.Error.WriteLine($"Metadata completion recovery skipped: {error}"); }
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 long? taskId = await ClaimNextAsync(stoppingToken);
@@ -1512,7 +1514,10 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
 
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token, bool registerFileFunctions = false)
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode }.ToString());
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = databasePath, Mode = mode,
+            Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared,
+        }.ToString());
         if (registerFileFunctions) MetadataHealthDefinition.RegisterFileFunctions(connection);
         await connection.OpenAsync(token);
         if (mode != SqliteOpenMode.ReadOnly) {

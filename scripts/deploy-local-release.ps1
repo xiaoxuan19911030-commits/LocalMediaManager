@@ -2,12 +2,19 @@
     [string]$InstallDir = 'D:\自用软件\部署安装目录\本地媒体管理器',
     [string]$DataDir = 'D:\自用软件\部署安装目录\本地媒体管理器\数据',
     [string]$BackupRoot = 'D:\自用软件\备份目录\本地媒体管理器',
-    [string]$ReleaseVersion = 'v0.7.9',
+  [string]$ReleaseVersion = '',
     [switch]$SkipBuild,
     [switch]$Launch
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($ReleaseVersion)) {
+  $releaseSource = Join-Path $PSScriptRoot '..\VERSION'
+  $releaseVersionValue = (Get-Content -Raw -LiteralPath $releaseSource).Trim()
+  if ($releaseVersionValue -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid VERSION (must be x.y.z with single digits): $releaseVersionValue" }
+  $ReleaseVersion = "v$releaseVersionValue"
+}
 
 function Resolve-StrictPath([string]$Path) {
     return (Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path
@@ -99,7 +106,7 @@ function Build-ReleaseArtifacts([string]$RepoRoot) {
 
 $repoRoot = Resolve-StrictPath (Join-Path $PSScriptRoot '..')
 $installFull = Resolve-StrictPath $InstallDir
-if ($ReleaseVersion -notmatch '^v\d+\.\d+\.\d+$') {
+if ($ReleaseVersion -notmatch '^v[0-9]\.[0-9]\.[0-9]$') {
     throw "ReleaseVersion must use a versioned backup name such as v0.7.9."
 }
 $backupDir = Join-Path $BackupRoot $ReleaseVersion

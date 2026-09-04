@@ -484,7 +484,8 @@ internal static class MigrationRunner
         ("$entity", entity), ("$id", id), ("$provider", provider), ("$external", external));
 
     private static SqliteConnection Open(string path, bool readOnly) => new(new SqliteConnectionStringBuilder {
-        DataSource=path, Mode=readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate, Cache=SqliteCacheMode.Shared
+        DataSource=path, Mode=readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
+        Cache=readOnly ? SqliteCacheMode.Shared : SqliteCacheMode.Private
     }.ToString());
     private static async Task ExecuteAsync(SqliteConnection connection, string sql, System.Data.Common.DbTransaction? tx = null,
         params (string Name, object? Value)[] parameters) { await using var c=connection.CreateCommand(); c.Transaction=(SqliteTransaction?)tx; c.CommandText=sql; Add(c,parameters); await c.ExecuteNonQueryAsync(); }

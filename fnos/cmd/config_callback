@@ -1,0 +1,5 @@
+#!/bin/bash
+
+diagnostic_script="${TRIM_APPDEST}/diagnostics/check_authorized_paths.sh"
+[ ! -f "$diagnostic_script" ] || /bin/bash "$diagnostic_script" config_callback || true
+exit 0

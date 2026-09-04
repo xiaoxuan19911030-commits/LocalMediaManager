@@ -12,6 +12,8 @@ import { DuplicateStatusBadge, MaintenanceStatusBadge, StatusBadge } from '@/com
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { metadataHealthFilters, type MetadataHealthFilter } from '@/features/metadataHealth'
 import { bridge } from '@/services/bridge'
+import { desktopPlatform } from '@/services/desktopPlatform'
+import { clientCapabilities } from '@/services/clientPlatform'
 import type { MaintenanceReport, MediaStorageAvailability, MetadataHealthAnalysisState, MetadataHealthSummary } from '@/types/media'
 
 const pageSize = 50
@@ -21,12 +23,14 @@ const repairTargets: Partial<Record<MetadataHealthFilter, string[]>> = {
   'missing-poster': ['Poster'], 'missing-fanart': ['Fanart'], 'missing-preview': ['Preview'], 'missing-nfo': ['NFO'],
 }
 const openDirectory = (path?: string) => {
+  if (!clientCapabilities().canOpenLocalFolder) return
   if (!path) return
   const directory = path.includes('.') ? path.replace(/[\\/][^\\/]*$/, '') : path
-  bridge.openDirectory(directory).catch(() => undefined)
+  desktopPlatform.openDirectory(directory).catch(() => undefined)
 }
 
 export default function MaintenancePage() {
+  const canOpenLocalFolder = clientCapabilities().canOpenLocalFolder
   const navigate = useNavigate()
   const [page, setPage] = useState(1)
   const [data, setData] = useState<MaintenanceReport>()
@@ -63,15 +67,15 @@ export default function MaintenancePage() {
     <StatCard label="缺 Metadata" value={data.stats.missingMetadata} icon={<BuildRoundedIcon/>} tone="warning.main"/><StatCard label="孤立文件" value={data.stats.orphanFiles} icon={<FolderRoundedIcon/>} tone="info.main"/>
   </Box>
 
-  return <WorkspacePage title="Maintenance" description="统一维护中心：健康检查、孤立文件、目录问题、重复影片和缓存维护。" stats={stats} loading={!data && !error} error={error} primaryActions={[refreshAction(() => load(page), '重新扫描')]}>
+  return <WorkspacePage title="维护中心" description="统一维护中心：健康检查、孤立文件、目录问题、重复影片和缓存维护。" stats={stats} loading={!data && !error} error={error} primaryActions={[refreshAction(() => load(page), '重新扫描')]}>
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
     {data && <Stack spacing={2.25}>
       {health && <HealthSection health={health} analysis={analysis} navigate={navigate} onAnalyze={() => bridge.startMetadataHealthAnalysis().then(setAnalysis).catch((reason: Error) => setError(reason.message))} onCancel={() => bridge.cancelMetadataHealthAnalysis().then(setAnalysis)} onRepair={previewRepair}/>} 
       <SurfaceSection title="一键维护" description="调用已有安全接口，不新增删除或修复逻辑。"><Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
         <Button variant="outlined" onClick={() => action(bridge.metadataOverview(), 'Metadata 状态已刷新')}>刷新 Metadata</Button><Button variant="outlined" onClick={() => action(bridge.rebuildImageCache(), 'Thumbnail 重建任务已创建')}>重新生成 Thumbnail</Button><Button variant="outlined" onClick={() => action(bridge.imageCachePreview(), '缓存状态已刷新')}>刷新缓存</Button>
       </Stack></SurfaceSection>
-      <SurfaceSection title="Library Health" description="分页展示扫描结果；文件定位只打开目录，不执行删除。">
-        {data.issues.length ? <Stack spacing={1} sx={{ maxHeight: 520, overflowY: 'auto' }}>{data.issues.map((item, index) => <Card key={`${item.category}-${item.movieId}-${item.path}-${index}`} variant="outlined"><CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}><Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}><MaintenanceStatusBadge severity={item.severity} label={item.category}/><Typography sx={{ fontWeight: 800 }}>{item.title}</Typography>{item.movieId && <Button size="small" onClick={() => navigate(`/movies/${item.movieId}`)}>详情</Button>}{item.path && <Button size="small" onClick={() => openDirectory(item.path)}>定位目录</Button>}</Stack><Typography variant="body2" color="text.secondary" sx={{ mt: .5, overflowWrap: 'anywhere' }}>{item.detail}{item.path ? ` · ${item.path}` : ''}</Typography></CardContent></Card>)}</Stack> : <EmptyState title="未发现健康问题" description="当前分页没有媒体库健康检查问题。"/>}
+      <SurfaceSection title="媒体库健康" description="分页展示扫描结果；桌面端可定位目录，浏览器模式只显示服务器路径。">
+        {data.issues.length ? <Stack spacing={1} sx={{ maxHeight: 520, overflowY: 'auto' }}>{data.issues.map((item, index) => <Card key={`${item.category}-${item.movieId}-${item.path}-${index}`} variant="outlined"><CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}><Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}><MaintenanceStatusBadge severity={item.severity} label={item.category}/><Typography sx={{ fontWeight: 800 }}>{item.title}</Typography>{item.movieId && <Button size="small" onClick={() => navigate(`/movies/${item.movieId}`)}>详情</Button>}{canOpenLocalFolder && item.path && <Button size="small" onClick={() => openDirectory(item.path)}>定位目录</Button>}</Stack><Typography variant="body2" color="text.secondary" sx={{ mt: .5, overflowWrap: 'anywhere' }}>{item.detail}{item.path ? ` · ${item.path}` : ''}</Typography></CardContent></Card>)}</Stack> : <EmptyState title="未发现健康问题" description="当前分页没有媒体库健康检查问题。"/>}
         <Box sx={{ display: 'flex', justifyContent: 'center', mt: 1.5 }}><Pagination count={Math.max(1, Math.ceil(data.stats.problemMovies / pageSize))} page={page} onChange={(_, value) => setPage(value)}/></Box>
       </SurfaceSection>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 2.25 }}><PathSection title="孤立文件" items={data.orphanFiles}/><PathSection title="目录问题" items={data.directories}/></Box>
@@ -93,4 +97,4 @@ function RepairDialog({ value, onClose, onConfirm }: { value?: { filter: Metadat
   return <Dialog open={Boolean(value)} onClose={onClose} maxWidth="sm" fullWidth><DialogTitle>确认精确修复</DialogTitle>{value && <DialogContent><Stack spacing={1}><Typography>问题类型：{metadataHealthFilters[value.filter]}</Typography><Typography>将处理：{value.count} 部影片</Typography><Typography>目标字段：{value.targets.join('、')}</Typography><Typography>网络 Provider：是（MDC-NG → MetaTube → JavBus）</Typography><Typography>下载图片：{value.targets.some(item => ['Poster', 'Fanart', 'Preview'].includes(item)) ? '是' : '否'}</Typography><Typography>生成 NFO：{value.targets.includes('NFO') ? '是' : '否'}</Typography><Alert severity={value.storage.available ? 'success' : 'warning'}>MediaStorage：{value.storage.available ? '可用' : `不可用：${value.storage.rootPath} ${value.storage.error ?? ''}`}</Alert></Stack></DialogContent>}<DialogActions><Button onClick={onClose}>取消</Button><Button variant="contained" disabled={!value || value.count === 0 || (writesFiles && !value.storage.available)} onClick={onConfirm}>创建修复任务</Button></DialogActions></Dialog>
 }
 
-function PathSection({ title, items }: { title: string; items: { path: string; reason?: string }[] }) { return <SurfaceSection title={title} description="只显示诊断结果，不自动修改文件。"><Stack spacing={1} sx={{ maxHeight: 360, overflowY: 'auto' }}>{items.length ? items.map(item => <Card key={item.path} variant="outlined"><CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}><Typography sx={{ fontWeight: 750, overflowWrap: 'anywhere' }}>{item.path}</Typography>{item.reason && <Typography variant="body2" color="text.secondary">{item.reason}</Typography>}<Button size="small" onClick={() => openDirectory(item.path)}>定位目录</Button></CardContent></Card>) : <Typography color="text.secondary">无</Typography>}</Stack></SurfaceSection> }
+function PathSection({ title, items }: { title: string; items: { path: string; reason?: string }[] }) { const canOpenLocalFolder = clientCapabilities().canOpenLocalFolder; return <SurfaceSection title={title} description="只显示诊断结果，不自动修改文件。"><Stack spacing={1} sx={{ maxHeight: 360, overflowY: 'auto' }}>{items.length ? items.map(item => <Card key={item.path} variant="outlined"><CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}><Typography sx={{ fontWeight: 750, overflowWrap: 'anywhere' }}>{item.path}</Typography>{item.reason && <Typography variant="body2" color="text.secondary">{item.reason}</Typography>}{canOpenLocalFolder && <Button size="small" onClick={() => openDirectory(item.path)}>定位目录</Button>}</CardContent></Card>) : <Typography color="text.secondary">无</Typography>}</Stack></SurfaceSection> }

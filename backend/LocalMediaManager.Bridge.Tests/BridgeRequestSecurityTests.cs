@@ -1,0 +1,46 @@
+using LocalMediaManager.Bridge;
+using Xunit;
+
+namespace LocalMediaManager.Bridge.Tests;
+
+public sealed class BridgeRequestSecurityTests
+{
+    [Theory]
+    [InlineData("http://tauri.localhost")]
+    [InlineData("https://tauri.localhost")]
+    [InlineData("tauri://localhost")]
+    [InlineData("http://localhost:1420")]
+    [InlineData("http://127.0.0.1:1420")]
+    public void DesktopAndDevelopmentOriginsAreAllowed(string origin) =>
+        Assert.True(BridgeRequestSecurity.IsAllowedBrowserOrigin(origin));
+
+    [Theory]
+    [InlineData("https://example.com")]
+    [InlineData("http://localhost:3000")]
+    [InlineData("null")]
+    public void UntrustedBrowserOriginsAreRejected(string origin) =>
+        Assert.False(BridgeRequestSecurity.IsAllowedBrowserOrigin(origin));
+
+    [Theory]
+    [InlineData("GET", "/health")]
+    [InlineData("HEAD", "/health")]
+    [InlineData("OPTIONS", "/api/settings/all")]
+    [InlineData("GET", "/api/covers/ABF-205")]
+    [InlineData("GET", "/api/images/42/primary")]
+    [InlineData("GET", "/api/image-assets/42/content")]
+    [InlineData("GET", "/api/actors/42/image")]
+    public void HealthPreflightAndImageBytesRemainAnonymous(string method, string path) =>
+        Assert.False(BridgeRequestSecurity.RequiresSession(method, path));
+
+    [Theory]
+    [InlineData("GET", "/api/settings/all")]
+    [InlineData("GET", "/api/search/advanced")]
+    [InlineData("GET", "/api/videos/42")]
+    [InlineData("GET", "/api/videos/42/images")]
+    [InlineData("GET", "/api/images/cache/cleanup-preview")]
+    [InlineData("POST", "/api/videos/42/play")]
+    [InlineData("GET", "/api/resources/movie/42/image-ticket")]
+    [InlineData("POST", "/api/videos/42/images/Poster/upload")]
+    public void JsonAndMutationEndpointsRequireSession(string method, string path) =>
+        Assert.True(BridgeRequestSecurity.RequiresSession(method, path));
+}

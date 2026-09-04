@@ -76,15 +76,19 @@ public static class ProviderNetworkDiagnostics
             configure?.Invoke(request);
             using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             lines.Add($"HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
-            if (response.Headers.Location is Uri location)
+            Uri? location = response.Headers.Location;
+            if (location is not null)
                 lines.Add($"Redirect: {location}");
             string? server = response.Headers.Server.Count > 0 ? string.Join(" ", response.Headers.Server) : null;
             if (!string.IsNullOrWhiteSpace(server)) lines.Add($"Server: {server}");
 
             string sample = await ReadSampleAsync(response, token);
-            bool cloudflareChallenge = CloudflareChallenge.IsMatch(sample);
+            bool cloudflareChallenge = CloudflareChallenge.IsMatch(sample)
+                || (location is not null && CloudflareChallenge.IsMatch(location.AbsoluteUri));
             if (cloudflareChallenge)
-                lines.Add("Cloudflare: detected");
+                lines.Add(location is not null && CloudflareChallenge.IsMatch(location.AbsoluteUri)
+                    ? "Cloudflare: verification redirect detected"
+                    : "Cloudflare: detected");
             if (Blocked.IsMatch(sample))
                 lines.Add("Blocked Page: login/age/region/captcha signal detected");
             if (response.IsSuccessStatusCode && !cloudflareChallenge && !Blocked.IsMatch(sample))
@@ -106,7 +110,7 @@ public static class ProviderNetworkDiagnostics
 
     public static void JsonHeaders(HttpRequestMessage request)
     {
-        request.Headers.UserAgent.ParseAdd("LocalMediaManager/0.7.8");
+        request.Headers.UserAgent.ParseAdd($"LocalMediaManager/{ProductVersion.Current}");
         request.Headers.Accept.ParseAdd("application/json,*/*;q=0.8");
     }
 

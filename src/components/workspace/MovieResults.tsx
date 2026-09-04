@@ -10,13 +10,12 @@ import { StatusBadge } from '@/components/workspace/StatusBadges'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import type { MediaItem } from '@/types/media'
 import type { WorkspaceViewMode } from '@/components/workspace/Workspace'
+import { playMovie } from '@/services/desktopPlayback'
 
 export function useMovieActions({
   onNotice,
-  play,
 }: {
   onNotice: (message: string) => void
-  play: (id: number) => Promise<unknown>
 }) {
   const navigate = useNavigate()
   return {
@@ -24,7 +23,7 @@ export function useMovieActions({
       const id = 'dataId' in item ? item.dataId : item.movieId
       if (id) navigate(`/movies/${id}`, context ? { state: { context } } : undefined)
     },
-    playMovie: (item: MediaItem) => play(item.dataId).then(() => onNotice(`正在打开：${item.code || item.title || item.dataId}`)).catch((reason: Error) => onNotice(reason.message)),
+    playMovie: (item: MediaItem) => playMovie(item.dataId).then(() => onNotice(`正在打开：${item.code || item.title || item.dataId}`)).catch((reason: Error) => onNotice(reason.message)),
   }
 }
 

@@ -11,6 +11,8 @@ public sealed record BackupCreateCommand(bool IncludeConfig = true, bool Include
 public sealed record BackupResultDto(string BackupPath, long Bytes, string CreatedAt, IReadOnlyList<string> Included, IReadOnlyList<string> Warnings);
 public sealed record BackupValidationDto(bool Valid, string BackupPath, long Bytes, string CreatedAt, bool HasDatabase,
     bool HasConfig, IReadOnlyList<string> Entries, IReadOnlyList<string> Errors);
+public sealed record BackupUploadResultDto(string BackupPath, long Bytes, string CreatedAt, bool HasDatabase,
+    bool HasConfig, IReadOnlyList<string> Entries, IReadOnlyList<string> Errors, bool Valid);
 public sealed record RestorePlanCommand(string BackupPath, string Mode);
 public sealed record RestorePlanDto(string PlanPath, string BackupPath, string Mode, string CreatedAt, IReadOnlyList<string> Steps, IReadOnlyList<string> Warnings);
 public sealed record SettingsExportDto(string ExportedAt, string Product, string Version, JsonElement Settings);
@@ -20,6 +22,7 @@ public sealed record DiagnosticCheckDto(string Key, string Label, string Status,
 
 public sealed class DataSafetyService(string databasePath, string configDatabasePath, string imageRoot)
 {
+    public const long MaximumUploadedBackupBytes = 2L * 1024 * 1024 * 1024;
     private string DataRoot => Path.GetDirectoryName(databasePath) ?? AppContext.BaseDirectory;
     private string BackupRoot => Path.Combine(DataRoot, "backups");
     private string CacheRoot => Path.Combine(imageRoot, ".lmm-cache");
@@ -62,7 +65,7 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
                 }
                 var manifest = new {
                     product = "Local Media Manager",
-                    version = "0.7.8",
+                    version = ProductVersion.Current,
                     createdAt = DateTime.UtcNow,
                     includes = included,
                     excludes = new[] { "original media files", "original images", "cookies", "tokens" },
@@ -128,6 +131,37 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
         return new(errors.Count == 0, backupPath, Size(backupPath), File.GetCreationTimeUtc(backupPath).ToString("O"), hasDatabase, hasConfig, entries, errors);
     }
 
+    public async Task<BackupUploadResultDto> StoreUploadedBackupAsync(Stream content, string originalFileName,
+        long length, CancellationToken token = default)
+    {
+        if (length <= 0) throw new InvalidDataException("备份文件为空。");
+        if (length > MaximumUploadedBackupBytes) throw new InvalidDataException("备份文件超过 2 GB 上限。");
+        if (!Path.GetExtension(originalFileName).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("只允许上传 Local Media Manager 的 ZIP 备份文件。");
+
+        string uploadRoot = Path.Combine(BackupRoot, "uploads");
+        Directory.CreateDirectory(uploadRoot);
+        string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
+        string target = Path.Combine(uploadRoot, $"uploaded-backup-{stamp}-{Guid.NewGuid():N}.zip");
+        try {
+            await using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan)) {
+                await content.CopyToAsync(output, token);
+            }
+            if (Size(target) != length) throw new InvalidDataException("上传的备份文件长度不一致。");
+            BackupValidationDto validation = await ValidateBackupAsync(target, token);
+            if (!validation.Valid) {
+                try { File.Delete(target); } catch { }
+            }
+            return new(validation.BackupPath, validation.Bytes, validation.CreatedAt, validation.HasDatabase,
+                validation.HasConfig, validation.Entries, validation.Errors, validation.Valid);
+        }
+        catch {
+            try { File.Delete(target); } catch { }
+            throw;
+        }
+    }
+
     public async Task<RestorePlanDto> CreateRestorePlanAsync(RestorePlanCommand command, CancellationToken token = default)
     {
         var validation = await ValidateBackupAsync(command.BackupPath, token);
@@ -158,7 +192,7 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
             fields = snapshot.Fields.Where(field => !field.Sensitive).Select(field => new { field.Key, field.Category, field.ValueType, field.Value, field.DefaultValue, field.Mapped }),
             metaTube = metaTube with { BaseUrl = metaTube.BaseUrl },
         };
-        return new(DateTime.UtcNow.ToString("O"), "Local Media Manager", "0.7.8", JsonSerializer.SerializeToElement(safe));
+        return new(DateTime.UtcNow.ToString("O"), "Local Media Manager", ProductVersion.Current, JsonSerializer.SerializeToElement(safe));
     }
 
     public Task<SettingsImportPreviewDto> PreviewSettingsImportAsync(JsonElement payload)
@@ -180,7 +214,7 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
         }
         if (JsonSerializer.Serialize(payload).Contains("token", StringComparison.OrdinalIgnoreCase))
             warnings.Add("导入内容疑似包含敏感字段，预览不会应用这些内容。");
-        return Task.FromResult(new SettingsImportPreviewDto(changes.Count > 0, "0.7.8", categories.Order().ToList(), changes.Take(100).ToList(), warnings));
+        return Task.FromResult(new SettingsImportPreviewDto(changes.Count > 0, ProductVersion.Current, categories.Order().ToList(), changes.Take(100).ToList(), warnings));
     }
 
     public async Task<SystemDiagnosticDto> DiagnosticsAsync(CancellationToken token = default)

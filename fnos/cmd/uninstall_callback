@@ -1,0 +1,4 @@
+#!/bin/bash
+set -eu
+# Keep /data, /models and /cache by default. fnOS uninstall wizard owns any explicit deletion choice.
+exit 0

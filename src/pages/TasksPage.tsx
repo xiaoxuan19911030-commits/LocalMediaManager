@@ -368,5 +368,8 @@ function labelForType(type: string) {
 }
 
 function formatDate(value: string) {
-  return value.slice(0, 19).replace('T', ' ')
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  const twoDigits = (part: number) => part.toString().padStart(2, '0')
+  return `${date.getFullYear()}-${twoDigits(date.getMonth() + 1)}-${twoDigits(date.getDate())} ${twoDigits(date.getHours())}:${twoDigits(date.getMinutes())}:${twoDigits(date.getSeconds())}`
 }

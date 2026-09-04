@@ -39,4 +39,46 @@ public sealed class FaceDetectionResultTests
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
+
+    [Fact]
+    public void ModelRegistryUsesOneConfiguredRootForAllModels()
+    {
+        string root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var registry = new AiModelRegistry(root);
+
+        Assert.Equal(Path.Combine(root, "AppResources", "AI", "Models", "face_detection_yunet_2023mar.onnx"),
+            registry.GetRequiredPath(AiModelRegistry.YuNetFaceDetector.Id));
+        Assert.Equal(Path.Combine(root, "models", "ssd_mobilenet_v1_12-int8.onnx"),
+            registry.GetRequiredPath(AiModelRegistry.PersonDetector.Id));
+    }
+
+    [Fact]
+    public void SessionManagerReusesTheLoadedYuNetSession()
+    {
+        using var sessions = new AiModelSessionManager(new AiModelRegistry(AppContext.BaseDirectory));
+
+        var first = sessions.GetRequiredSession(AiModelRegistry.YuNetFaceDetector.Id);
+        var second = sessions.GetRequiredSession(AiModelRegistry.YuNetFaceDetector.Id);
+
+        Assert.Same(first, second);
+        Assert.Equal(1, sessions.CreatedSessionCount);
+        Assert.Equal(1, sessions.ActiveSessionCount);
+    }
+
+    [Fact]
+    public async Task InferenceQueueLimitsConcurrencyAndCompletesEveryItem()
+    {
+        using var queue = new AiInferenceQueue();
+        Task<int>[] work = Enumerable.Range(1, 6).Select(value => queue.ExecuteAsync(async token => {
+            await Task.Delay(30, token);
+            return value;
+        })).ToArray();
+
+        int[] results = await Task.WhenAll(work);
+
+        Assert.Equal(Enumerable.Range(1, 6), results);
+        Assert.Equal(6, queue.ExecutionCount);
+        Assert.InRange(queue.MaximumObservedConcurrency, 1, 2);
+        Assert.Equal(0, queue.ActiveCount);
+    }
 }

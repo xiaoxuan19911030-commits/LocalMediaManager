@@ -9,8 +9,10 @@ import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { MovieWall, type MovieWallDefaults } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge } from '@/services/bridge'
+import { desktopPlatform } from '@/services/desktopPlatform'
+import { clientCapabilities } from '@/services/clientPlatform'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
-import type { AdvancedSearchFilters, MediaItem, SafeDeletePreview, SafeDeletePreviewCommand } from '@/types/media'
+import type { AdvancedSearchFilters, MediaItem, SafeDeletePreviewCommand } from '@/types/media'
 
 const numericParam = (params: URLSearchParams, name: string) => {
   const value = Number(params.get(name) || 0)
@@ -49,7 +51,6 @@ export default function MediaPage() {
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const cropSubmenuRef = useRef<HTMLDivElement>(null)
   const [cropSubmenuOpen, setCropSubmenuOpen] = useState(false)
-  const [deletePreview, setDeletePreview] = useState<SafeDeletePreview>()
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
   const refresh = () => setReloadSignal((value) => value + 1)
   const closeContextMenu = () => { setContextMenu(undefined); setCropSubmenuOpen(false) }
@@ -137,17 +138,20 @@ export default function MediaPage() {
   const openContextLocation = () => {
     const item = contextMenu?.item
     closeContextMenu()
-    if (item?.path) bridge.revealFile(item.path).then((result) => setNotice(result.message)).catch((reason: Error) => setNotice(reason.message))
+    if (!clientCapabilities().canRevealLocalFile) {
+      setNotice('远程媒体无法直接打开文件位置。')
+      return
+    }
+    if (item?.path) desktopPlatform.revealFile(item.path).then((message) => setNotice(message)).catch((reason: Error) => setNotice(reason.message))
     else setNotice('没有可定位的影片文件')
   }
   const openSafeDelete = (movieIds: number[]) => {
     closeContextMenu()
     const command = { movieIds, mode: 'media', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
-    bridge.previewSafeDelete(command).then(setDeletePreview).catch((reason: Error) => setNotice(reason.message))
   }
-  const closeDeleteDialog = () => { setDeletePreview(undefined); setDeleteCommand(undefined) }
-  const handleDeleteLaunched = (result: { message: string }) => { setNotice(`${result.message} 可在任务中心查看结果。`); closeDeleteDialog(); setSelected([]); refresh() }
+  const closeDeleteDialog = () => setDeleteCommand(undefined)
+  const handleDeleteLaunched = (result: { message: string }) => { setNotice(`${result.message} 可在任务中心查看结果。`); closeDeleteDialog(); setSelected([]) }
 
   return <>
     <MovieWall title="影片墙" description={(total) => `共 ${total} 部影片`} stateKey="lmm.movieWall.media" defaults={category.defaults} defaultLabel={category.label ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><StatusBadge tone="info" label={category.label}/></Stack> : undefined}
@@ -187,7 +191,7 @@ export default function MediaPage() {
         <MenuItem key="screenshot" onClick={() => generateContextImage('Screenshot')}>生成截图</MenuItem>,
         <MenuItem key="gif" onClick={() => generateContextImage('GIF')}>生成 GIF</MenuItem>,
         <Divider key="divider-2"/>,
-        <MenuItem key="location" onClick={openContextLocation}>打开位置</MenuItem>,
+        ...(clientCapabilities().canRevealLocalFile ? [<MenuItem key="location" onClick={openContextLocation}>打开位置</MenuItem>] : []),
         <MenuItem key="delete-file" onClick={() => contextMenu?.item && openSafeDelete([contextMenu.item.dataId])}>删除影片</MenuItem>,
       ]}
       </MenuList>
@@ -198,6 +202,6 @@ export default function MediaPage() {
       </MenuList>
     </Paper>}
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
-    <SafeDeleteDialog preview={deletePreview} command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>
+    <SafeDeleteDialog command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>
   </>
 }

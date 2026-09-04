@@ -161,7 +161,9 @@ public sealed class ImageCacheTaskService(
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token = default)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
-            DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Shared
+            DataSource = databasePath,
+            Mode = mode,
+            Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared,
         }.ToString());
         await connection.OpenAsync(token);
         return connection;

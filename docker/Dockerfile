@@ -1,0 +1,30 @@
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+WORKDIR /src
+COPY Directory.Build.props VERSION ./
+COPY backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj backend/LocalMediaManager.Bridge/
+RUN dotnet restore backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj
+COPY backend/LocalMediaManager.Bridge/ backend/LocalMediaManager.Bridge/
+RUN dotnet publish backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj -c Release -r linux-x64 --self-contained false -o /out \
+    && rm -rf /out/AppResources/AI/Models \
+    && rm -f /out/models/*.onnx \
+    && rm -f /out/onnxruntime.dll /out/onnxruntime_providers_shared.dll
+COPY backend/LocalMediaManager.Migration/LocalMediaManager.Migration.csproj backend/LocalMediaManager.Migration/
+COPY backend/LocalMediaManager.Migration/ backend/LocalMediaManager.Migration/
+RUN dotnet publish backend/LocalMediaManager.Migration/LocalMediaManager.Migration.csproj -c Release -r linux-x64 --self-contained false -o /migration
+
+FROM mcr.microsoft.com/dotnet/aspnet:8.0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl ffmpeg libfontconfig1 libfreetype6 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=build /out/ ./
+COPY --from=build /migration/ /migration/
+COPY docker/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+ENV ASPNETCORE_URLS=http://0.0.0.0:47831 \
+    LMM_BRIDGE_URL=http://0.0.0.0:47831 \
+    LMM_LEGACY_ROOT=/data \
+    LMM_MODEL_ROOT=/models
+VOLUME ["/data", "/media", "/models", "/cache"]
+EXPOSE 47831
+ENTRYPOINT ["/entrypoint.sh"]

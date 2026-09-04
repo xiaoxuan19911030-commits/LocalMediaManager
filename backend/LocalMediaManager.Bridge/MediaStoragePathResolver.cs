@@ -19,7 +19,7 @@ public static class MetadataNamingPolicy
     }
 }
 
-public sealed class MediaStoragePathResolver(string databasePath, string installRoot)
+public sealed class MediaStoragePathResolver(string databasePath, string installRoot, string? runtimeRootOverride = null)
 {
     public async Task<MediaStorageResourcePath> ResolveForLocalMovieAsync(
         long movieId,
@@ -130,7 +130,9 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         command.CommandText = "SELECT Key,ValueJson FROM AppSettings WHERE Key LIKE 'mediaStorage.%'";
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token)) values[reader.GetString(0)] = reader.GetString(1);
-        string root = TextSetting(values, "mediaStorage.rootPath", "");
+        string root = !string.IsNullOrWhiteSpace(runtimeRootOverride)
+            ? Path.GetFullPath(runtimeRootOverride)
+            : TextSetting(values, "mediaStorage.rootPath", "");
         if (string.IsNullOrWhiteSpace(root)) root = defaults.RootPath;
         return new(
             root,
@@ -206,7 +208,7 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         {
             DataSource = databasePath,
             Mode = mode,
-            Cache = SqliteCacheMode.Shared,
+            Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared,
         }.ToString());
         await connection.OpenAsync(token);
         return connection;

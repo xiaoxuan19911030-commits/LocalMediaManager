@@ -30,5 +30,8 @@
     <Content Include="..\LocalMediaManager.Migration\migrations\0015_LibraryTypesAndLocalMedia.sql" Link="migrations\0015_LibraryTypesAndLocalMedia.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0016_MovieCoverCropSettings.sql" Link="migrations\0016_MovieCoverCropSettings.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0017_GeneratedCoverFallback.sql" Link="migrations\0017_GeneratedCoverFallback.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0018_MetadataAutoSyncFailureStats.sql" Link="migrations\0018_MetadataAutoSyncFailureStats.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0019_LibrarySourceAvailability.sql" Link="migrations\0019_LibrarySourceAvailability.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0020_MediaFileIdentity.sql" Link="migrations\0020_MediaFileIdentity.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

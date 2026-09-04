@@ -7,7 +7,7 @@ public sealed class RatingHistoryService(string databasePath)
 {
     public async Task<RatingRetentionSettingsDto> ReadSettingsAsync(CancellationToken token = default)
     {
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
         return new(await EnabledAsync(connection, token));
     }
 

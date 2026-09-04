@@ -1,0 +1,60 @@
+name: lmm-test
+
+services:
+  server:
+    image: ${LMM_TEST_IMAGE:-ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.1.2}
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/app/target/docker/server-entrypoint.sh"]
+    ports:
+      - "127.0.0.1:47851:47831"
+    environment:
+      LMM_BRIDGE_URL: http://0.0.0.0:47831
+      LMM_DATA_ROOT: /data
+      LMM_DATABASE_PATH: /data/data/LocalMediaManager.db
+      LMM_CONFIG_DATABASE_PATH: /data/config/app_configs.sqlite
+      LMM_IMAGE_ROOT: /data/MediaStorage
+      LMM_LIBRARY_ROOT: /media
+      LMM_LEGACY_ROOT: /data
+      LMM_MODEL_ROOT: /models
+      LMM_PUBLIC_SERVER_ORIGIN: http://127.0.0.1:47851
+    volumes:
+      - lmm-test-data:/data
+      - lmm-test-media:/media:ro
+      - lmm-test-models:/models:ro
+      - lmm-test-cache:/cache
+      - lmm-test-run:/run/localmediamanager
+      - ../fnos/app/docker:/app/target/docker:ro
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:47831/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      default:
+        aliases:
+          - localmediamanager-server
+
+  gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/app/target/docker/gateway-entrypoint.sh"]
+    ports:
+      - "127.0.0.1:47852:80"
+    volumes:
+      - ../fnos/app/docker:/app/target/docker:ro
+      - ../fnos/app/docker/nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ../fnos/app/docker/web:/usr/share/nginx/html:ro
+      - lmm-test-run:/run/localmediamanager
+    environment:
+      NGINX_ENVSUBST_VARS: LMM_BRIDGE_TOKEN
+
+volumes:
+  lmm-test-data:
+  lmm-test-media:
+  lmm-test-models:
+  lmm-test-cache:
+  lmm-test-run:

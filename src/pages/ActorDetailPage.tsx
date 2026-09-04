@@ -4,12 +4,13 @@ import CakeRoundedIcon from '@mui/icons-material/CakeRounded'
 import FitnessCenterRoundedIcon from '@mui/icons-material/FitnessCenterRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import PlaceRoundedIcon from '@mui/icons-material/PlaceRounded'
-import { Alert, Avatar, Box, Button, CircularProgress, Paper, Stack, Typography } from '@mui/material'
+import { Alert, Box, Button, CircularProgress, Paper, Stack, Typography } from '@mui/material'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { MovieWall } from '@/components/workspace/MovieWall'
+import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
-import { BRIDGE_ORIGIN, bridge } from '@/services/bridge'
+import { bridge, serverOrigin } from '@/services/bridge'
 import type { ActorDetail } from '@/types/media'
 
 const fallbackText = (value?: string | number) => value === undefined || value === null || value === '' ? '暂无' : String(value)
@@ -51,7 +52,7 @@ export default function ActorDetailPage() {
   if (loading) return <Box sx={{ minHeight: 360, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box>
   if (error || !actor) return <Alert severity="error">{error || '演员不存在。'}</Alert>
 
-  const avatarUrl = `${BRIDGE_ORIGIN}/api/actors/${actor.id}/image`
+  const avatarUrl = `${serverOrigin()}/api/actors/${actor.id}/image`
 
   return <Stack spacing={2.25}>
     <Box>
@@ -60,13 +61,13 @@ export default function ActorDetailPage() {
 
     <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.5 }, borderRadius: 1 }}>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '132px minmax(0,1fr)' }, gap: 2.25, alignItems: 'start' }}>
-        <Avatar
+        <ResourceAvatar
           src={avatarUrl}
           alt={actor.name}
           sx={{ width: 116, height: 116, bgcolor: 'action.selected', color: 'text.secondary', border: 1, borderColor: 'divider', mx: { xs: 'auto', md: 0 }, fontSize: 42, fontWeight: 850 }}
         >
           {actor.name.slice(0, 1)}
-        </Avatar>
+        </ResourceAvatar>
         <Stack spacing={1.5} sx={{ minWidth: 0 }}>
           <Box sx={{ minWidth: 0 }}>
             <Typography variant="h5" sx={{ fontWeight: 850, overflowWrap: 'anywhere' }}>{actor.name}</Typography>

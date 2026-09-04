@@ -27,6 +27,8 @@ import {
   DialogContentText,
   DialogTitle,
   Divider,
+  Menu,
+  MenuItem,
   Paper,
   Rating,
   Snackbar,
@@ -36,13 +38,20 @@ import {
   ToggleButtonGroup,
   Typography,
 } from '@mui/material'
-import type { ReactNode, WheelEvent } from 'react'
+import type { ReactNode, WheelEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { SmartImage, clearImageMemoryCache } from '@/components/SmartImage'
-import { BRIDGE_ORIGIN, bridge } from '@/services/bridge'
-import type { ImageAsset, ImageCenterStatus, MovieDetail, NamedItem, NfoPreview, OrganizerPreview, SafeDeletePreview, SafeDeletePreviewCommand } from '@/types/media'
+import { ResourceAvatar } from '@/components/ResourceAvatar'
+import { bridge, serverOrigin } from '@/services/bridge'
+import { desktopPlatform } from '@/services/desktopPlatform'
+import { playMovie } from '@/services/desktopPlayback'
+import { useResolvedImageResource } from '@/services/imageResources'
+import { chooseAndReplaceMovieImage } from '@/services/imageReplacement'
+import { clientCapabilities } from '@/services/clientPlatform'
+import { selectFolder } from '@/services/pathPicker'
+import type { AdvancedSearchFilters, ImageAsset, ImageCenterStatus, MovieDetail, NamedItem, NfoPreview, OrganizerPreview, SafeDeletePreviewCommand } from '@/types/media'
 
 const date = (value?: string) => value?.slice(0, 10) || '未知'
 const formatSize = (bytes: number) => bytes ? `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB` : '未知'
@@ -54,6 +63,7 @@ const formatDuration = (seconds: number) => {
 }
 
 function horizontalWheel(event: WheelEvent<HTMLElement>) {
+  event.stopPropagation()
   if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
   event.currentTarget.scrollLeft += event.deltaY
   event.preventDefault()
@@ -62,25 +72,28 @@ function horizontalWheel(event: WheelEvent<HTMLElement>) {
 const horizontalScrollSx = {
   scrollbarWidth: 'none',
   msOverflowStyle: 'none',
+  overscrollBehaviorX: 'contain',
+  overscrollBehaviorY: 'none',
   '&::-webkit-scrollbar': { display: 'none' },
 }
 
 function DetailActorRail({ actors, onOpen }: { actors: NamedItem[]; onOpen: (actorId: number) => void }) {
   return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 2, overflowX: 'auto', pb: .25, scrollBehavior: 'smooth', ...horizontalScrollSx }}>
     {actors.length ? actors.map(actor => <Box key={actor.id} onClick={() => onOpen(actor.id)} sx={{ flex: '0 0 84px', textAlign: 'center', cursor: 'pointer', color: 'primary.main', '&:hover': { color: 'primary.light' } }}>
-      <Avatar src={`${BRIDGE_ORIGIN}/api/actors/${actor.id}/image`} alt={actor.name} sx={{ width: 64, height: 64, mx: 'auto', mb: .75, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</Avatar>
+      <ResourceAvatar src={`${serverOrigin()}/api/actors/${actor.id}/image`} alt={actor.name} sx={{ width: 64, height: 64, mx: 'auto', mb: .75, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
       <Typography variant="body2" noWrap sx={{ fontWeight: 750 }}>{actor.name}</Typography>
     </Box>) : <Typography variant="body2" color="text.secondary">暂无演员信息</Typography>}
   </Box>
 }
 
-function DetailImageRail({ imageTab, displayedImages, heroImageUrl, heroOverrideUrl, onImageTabChange, onSelect }: {
+function DetailImageRail({ imageTab, displayedImages, heroImageUrl, heroOverrideUrl, onImageTabChange, onSelect, onScreenshotContextMenu }: {
   imageTab: 'stills' | 'screenshots'
   displayedImages: ImageAsset[]
   heroImageUrl?: string
   heroOverrideUrl?: string
   onImageTabChange: (_: unknown, value: 'stills' | 'screenshots' | null) => void
   onSelect: (asset: ImageAsset) => void
+  onScreenshotContextMenu?: (event: ReactMouseEvent<HTMLElement>, asset: ImageAsset) => void
 }) {
   return <Box>
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'flex-start', mb: .5 }}>
@@ -90,7 +103,7 @@ function DetailImageRail({ imageTab, displayedImages, heroImageUrl, heroOverride
       </ToggleButtonGroup>
     </Stack>
     <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 1.25, overflowX: 'auto', pb: .5, minHeight: 185, scrollBehavior: 'smooth', ...horizontalScrollSx }}>
-      {displayedImages.length ? displayedImages.map(asset => <Box key={`${asset.type}-${asset.id}`} onClick={() => onSelect(asset)} sx={{ flex: '0 0 189px', height: 180, bgcolor: 'background.default', border: 1, borderColor: heroOverrideUrl === asset.url ? 'primary.main' : 'divider', borderRadius: 1, overflow: 'hidden', cursor: 'pointer' }}>
+      {displayedImages.length ? displayedImages.map(asset => <Box key={`${asset.type}-${asset.id}`} onClick={() => onSelect(asset)} onContextMenu={(event) => { if (asset.type === 'Screenshot') onScreenshotContextMenu?.(event, asset) }} sx={{ flex: '0 0 189px', height: 180, bgcolor: 'background.default', border: 1, borderColor: heroOverrideUrl === asset.url ? 'primary.main' : 'divider', borderRadius: 1, overflow: 'hidden', cursor: 'pointer' }}>
         <SmartImage src={asset.url} alt={asset.type}/>
       </Box>) : <Box sx={{ width: '100%', minHeight: 128, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
         <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : '暂无截图'}</Typography>
@@ -138,7 +151,7 @@ function DetailField({ label, children }: { label: string; children: ReactNode }
     gridTemplateColumns: { xs: '82px minmax(0,1fr)', sm: '96px minmax(0,1fr)' },
     columnGap: 1.5,
     alignItems: 'start',
-    py: .85,
+    py: .5,
     borderBottom: 1,
     borderColor: 'divider',
   }}>
@@ -183,10 +196,11 @@ function InlineEntityList({ items, empty = '暂无', onOpen }: { items: NamedIte
 }
 
 export default function MovieDetailPage() {
+  const capabilities = clientCapabilities()
   const { id } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
-  const context = (location.state as { context?: { search?: string; sort?: string } } | null)?.context
+  const context = (location.state as { context?: { source?: string; filters?: AdvancedSearchFilters; search?: string; sort?: string } } | null)?.context
 
   const [movie, setMovie] = useState<MovieDetail>()
   const [imageAssets, setImageAssets] = useState<ImageAsset[]>([])
@@ -199,6 +213,8 @@ export default function MovieDetailPage() {
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
   const [imageTab, setImageTab] = useState<'stills' | 'screenshots'>('stills')
   const [heroOverrideUrl, setHeroOverrideUrl] = useState<string>()
+  const [screenshotContext, setScreenshotContext] = useState<{ asset: ImageAsset; x: number; y: number }>()
+  const [displayConfirmation, setDisplayConfirmation] = useState<ImageAsset>()
   const [numberDialog, setNumberDialog] = useState(false)
   const [manualNumber, setManualNumber] = useState('')
 
@@ -211,7 +227,6 @@ export default function MovieDetailPage() {
   const [selectedActors, setSelectedActors] = useState<NamedItem[]>([])
   const [actorSearch, setActorSearch] = useState('')
 
-  const [deletePreview, setDeletePreview] = useState<SafeDeletePreview>()
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
   const [nfoPreview, setNfoPreview] = useState<NfoPreview>()
   const [nfoMode, setNfoMode] = useState<'import' | 'export'>('export')
@@ -220,6 +235,13 @@ export default function MovieDetailPage() {
   const [organizerTemplate, setOrganizerTemplate] = useState('{Code}')
   const [organizerDestination, setOrganizerDestination] = useState('')
 
+  const chooseOrganizerDestination = async () => {
+    try {
+      const selected = await selectFolder({ purpose: 'media-library', title: '选择整理目标文件夹' })
+      if (selected) { setOrganizerDestination(selected.path); setOrganizerPreview(undefined) }
+    } catch (reason) { setNotice((reason as Error).message) }
+  }
+
   const [viewerItems, setViewerItems] = useState<ImageAsset[]>([])
   const [viewerIndex, setViewerIndex] = useState(0)
   const [zoom, setZoom] = useState(1)
@@ -227,6 +249,7 @@ export default function MovieDetailPage() {
   const heroGridRef = useRef<HTMLDivElement | null>(null)
   const [preservedHeroHeight, setPreservedHeroHeight] = useState<number>()
   const currentViewer = viewerItems[viewerIndex]
+  const currentViewerImage = useResolvedImageResource(currentViewer?.url)
 
   const loadMovie = (movieId: number) => Promise.all([
     bridge.movie(movieId).then(setMovie),
@@ -247,7 +270,8 @@ export default function MovieDetailPage() {
     setDescriptionExpanded(false)
     setError('')
     loadMovie(movieId).catch((reason: Error) => setError(reason.message))
-    bridge.neighbors(movieId, context?.search, context?.sort).then(setNeighbors).catch(() => setNeighbors({}))
+    const filters = context?.filters ?? { query: context?.search ?? '', sort: context?.sort ?? 'newest' }
+    bridge.neighbors(movieId, filters).then(setNeighbors).catch(() => setNeighbors({}))
   }, [id])
 
   useEffect(() => {
@@ -283,7 +307,8 @@ export default function MovieDetailPage() {
     setImageTab(stills.length ? 'stills' : screenshots.length ? 'screenshots' : 'stills')
   }, [screenshots.length, stills.length])
 
-  const heroImageUrl = imageAssets.find(asset => asset.type === 'Fanart' && asset.primary && asset.url)?.url
+  const heroImageUrl = imageAssets.find(asset => asset.type === 'Preview' && asset.provider === 'ManualDisplay' && asset.url)?.url
+    ?? imageAssets.find(asset => asset.type === 'Fanart' && asset.primary && asset.url)?.url
     ?? imageAssets.find(asset => asset.type === 'Fanart' && asset.url)?.url
     ?? imageAssets.find(asset => ['Landscape', 'Banner'].includes(asset.type) && asset.url)?.url
     ?? imageAssets.find(asset => asset.type === 'Preview' && asset.url)?.url
@@ -336,7 +361,10 @@ export default function MovieDetailPage() {
     navigate(`/media?${new URLSearchParams({ [param]: String(item.id), [nameParam]: item.name })}`)
   }
   const go = (movieId?: number) => movieId && navigate(`/movies/${movieId}`, { state: { context }, replace: true })
-  const play = () => movie && bridge.play(movie.id).then(() => setNotice(`正在打开：${movie.code || movie.title}`)).catch((reason: Error) => setNotice(reason.message))
+  const play = () => {
+    if (!movie) return
+    playMovie(movie.id).then(() => setNotice(`正在打开：${movie.code || movie.title}`)).catch((reason: Error) => setNotice(reason.message))
+  }
   const mutate = (action: Promise<unknown>) => {
     if (!movie) return
     setBusy(true)
@@ -359,21 +387,55 @@ export default function MovieDetailPage() {
     if (movie) loadMovie(movie.id).then(() => setNotice('图片状态已刷新')).catch((reason: Error) => setNotice(reason.message))
   }
   const rebuildCache = () => bridge.rebuildImageCache().then(result => setNotice(`${result.message}，${result.totalItems} 部影片`)).catch((reason: Error) => setNotice(reason.message))
+  const setScreenshotAsDisplay = async (asset: ImageAsset, confirmed = false) => {
+    if (!movie) return
+    setScreenshotContext(undefined)
+    setBusy(true)
+    try {
+      const result = await bridge.setScreenshotAsDisplay(movie.id, asset.id, confirmed)
+      if (result.requiresConfirmation) {
+        setDisplayConfirmation(asset)
+        return
+      }
+      clearImageMemoryCache()
+      setHeroOverrideUrl(undefined)
+      await loadMovie(movie.id)
+      window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: movie.id }))
+      setNotice(result.message)
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const replacePoster = () => {
+    if (!movie) return
+    setBusy(true)
+    chooseAndReplaceMovieImage(movie.id, 'Poster').then(result => result && loadMovie(movie.id).then(() => setNotice(result.message))).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
+  }
   const openMovieFolder = () => {
+    if (!capabilities.canRevealLocalFile) {
+      setNotice('远程媒体无法直接打开文件位置。')
+      return
+    }
     const path = primaryFile?.path
     if (!path) {
       setNotice('没有可打开的文件目录')
       return
     }
-    bridge.revealFile(path).then((result) => setNotice(result.message)).catch((reason: Error) => setNotice(reason.message))
+    desktopPlatform.revealFile(path).then((message) => setNotice(message)).catch((reason: Error) => setNotice(reason.message))
   }
   const openImageFolder = () => {
+    if (!capabilities.canOpenLocalFolder) {
+      setNotice('远程媒体无法直接打开文件位置。')
+      return
+    }
     const directory = imageAssets.find(asset => asset.directory)?.directory
     if (!directory) {
       openMovieFolder()
       return
     }
-    bridge.openDirectory(directory).then((result) => setNotice(result.message)).catch((reason: Error) => setNotice(reason.message))
+    desktopPlatform.openDirectory(directory).then((message) => setNotice(message)).catch((reason: Error) => setNotice(reason.message))
   }
   const openTags = () => {
     if (!movie) return
@@ -407,10 +469,8 @@ export default function MovieDetailPage() {
     if (!movie) return
     const command = { movieIds: [movie.id], mode: 'metadata', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
-    bridge.previewSafeDelete(command).then(setDeletePreview).catch((reason: Error) => setNotice(reason.message))
   }
   const closeDeleteDialog = () => {
-    setDeletePreview(undefined)
     setDeleteCommand(undefined)
   }
   const handleDeleteLaunched = (result: { message: string }) => {
@@ -494,27 +554,15 @@ export default function MovieDetailPage() {
           <Box sx={{ aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 250, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1 }}>
           {displayedHeroImageUrl && !posterFailed ? <SmartImage src={displayedHeroImageUrl} alt={movie.code || movie.title || ''} fit="contain" eager bgcolor="background.default" onError={() => setPosterFailed(true)}/> : <Typography color="text.disabled">{posterFailed ? '图片损坏或不可用' : '暂无图片'}</Typography>}
           </Box>
-          <DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)}/>
-          <Divider sx={{ my: -.25 }}/>
-          <DetailImageRail imageTab={imageTab} displayedImages={displayedImages} heroImageUrl={heroImageUrl} heroOverrideUrl={heroOverrideUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }}/>
+          <DetailImageRail imageTab={imageTab} displayedImages={displayedImages} heroImageUrl={heroImageUrl} heroOverrideUrl={heroOverrideUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }}/>
         </Stack>
-        <Stack spacing={2} sx={{ minWidth: 0, p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', borderRadius: 1 }}>
+        <Stack spacing={.75} sx={{ minWidth: 0, p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', borderRadius: 1 }}>
           <Box sx={{ minWidth: 0 }}>
             <Typography variant="h5" sx={{ fontWeight: 850 }}>{movie.code || '番号未知'}</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: .75, lineHeight: 1.7, overflowWrap: 'anywhere' }}>{movie.title || movie.originalTitle || movie.code || `影片 ${movie.id}`}</Typography>
           </Box>
+          <DetailField label="演员"><DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)}/></DetailField>
           <DetailField label="发行日期"><Typography variant="body2">{date(movie.releaseDate)}</Typography></DetailField>
-          <DetailField label="时长"><Typography variant="body2">{formatDuration(movie.durationSeconds)}</Typography></DetailField>
-          <DetailField label="文件大小"><Typography variant="body2">{formatSize(primaryFile?.fileSize ?? 0)}</Typography></DetailField>
-          {movie.numberRecognition && <>
-            <DetailField label="原始文件名"><Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{movie.numberRecognition.originalFileName}</Typography></DetailField>
-            <DetailField label="识别番号"><Typography variant="body2">{movie.numberRecognition.detectedNumber || '未识别'}</Typography></DetailField>
-            <DetailField label="标准番号"><Typography variant="body2">{movie.numberRecognition.normalizedNumber || '未识别'}</Typography></DetailField>
-            <DetailField label="识别规则"><Typography variant="body2">{movie.numberRecognition.matchedRule || '无匹配规则'}</Typography></DetailField>
-            <DetailField label="识别置信度"><Typography variant="body2">{Math.round(movie.numberRecognition.confidence * 100)}%</Typography></DetailField>
-          </>}
-          <DetailField label="厂商"><InlineEntityList items={movie.studios} onOpen={(item) => openFilteredWall('studioId', 'studioName', item)}/></DetailField>
-          <DetailField label="导演"><InlineEntityList items={movie.directors} onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}/></DetailField>
           <DetailField label="简介">
             <Typography
               component={movie.description ? 'button' : 'p'}
@@ -538,9 +586,20 @@ export default function MovieDetailPage() {
               }}
             >{movie.description || '暂无简介'}</Typography>
           </DetailField>
+          <DetailField label="时长"><Typography variant="body2">{formatDuration(movie.durationSeconds)}</Typography></DetailField>
+          <DetailField label="文件大小"><Typography variant="body2">{formatSize(primaryFile?.fileSize ?? 0)}</Typography></DetailField>
+          {movie.numberRecognition && <>
+            <DetailField label="原始文件名"><Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{movie.numberRecognition.originalFileName}</Typography></DetailField>
+            <DetailField label="识别番号"><Typography variant="body2">{movie.numberRecognition.detectedNumber || '未识别'}</Typography></DetailField>
+            <DetailField label="标准番号"><Typography variant="body2">{movie.numberRecognition.normalizedNumber || '未识别'}</Typography></DetailField>
+            <DetailField label="识别规则"><Typography variant="body2">{movie.numberRecognition.matchedRule || '无匹配规则'}</Typography></DetailField>
+            <DetailField label="识别置信度"><Typography variant="body2">{Math.round(movie.numberRecognition.confidence * 100)}%</Typography></DetailField>
+          </>}
+          <DetailField label="厂商"><InlineEntityList items={movie.studios} onOpen={(item) => openFilteredWall('studioId', 'studioName', item)}/></DetailField>
+          <DetailField label="导演"><InlineEntityList items={movie.directors} onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}/></DetailField>
           <DetailField label="系列"><InlineEntityList items={movie.series} onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}/></DetailField>
           <DetailField label="标签"><InlineEntityList items={movie.genres} onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}/></DetailField>
-          <DetailField label="来源页"><SourceLink value={movie.sourceUrl} onOpen={(url) => bridge.openUrl(url).catch((reason: Error) => setNotice(reason.message))}/></DetailField>
+          <DetailField label="来源页"><SourceLink value={movie.sourceUrl} onOpen={(url) => capabilities.isWeb ? window.open(url, '_blank', 'noopener,noreferrer') : desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))}/></DetailField>
           <DetailField label="评分">
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
               <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={.5} disabled={busy} onChange={(_, value) => mutate(bridge.setUserState(movie.id, value === null ? { clearRating: true } : { rating: value }))}/>
@@ -553,13 +612,13 @@ export default function MovieDetailPage() {
               <Button size="small" variant="text" startIcon={<AddRoundedIcon/>} onClick={openTags} sx={{ alignSelf: 'flex-start', px: 0 }}>添加标签</Button>
             </Stack>
           </DetailField>
-          <Box sx={{ mt: 'auto', pt: 2 }}>
+          <Box sx={{ position: 'sticky', bottom: 0, zIndex: 1, mt: 'auto', pt: 1, pb: .5, bgcolor: 'background.paper', borderTop: 1, borderColor: 'divider' }}>
             <Stack direction="row" spacing={1.25} useFlexGap sx={{ flexWrap: 'wrap' }}>
               <Button variant="outlined" color={movie.favorite ? 'error' : 'primary'} startIcon={movie.favorite ? <FavoriteRoundedIcon/> : <FavoriteBorderRoundedIcon/>} disabled={busy} onClick={() => mutate(bridge.setUserState(movie.id, { favorite: !movie.favorite }))}>{movie.favorite ? '已收藏' : '收藏'}</Button>
               <Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play}>播放影片</Button>
               <Button variant="outlined" startIcon={<SyncRoundedIcon/>} onClick={syncMetadata}>重新同步</Button>
-              {movie.numberRecognition && <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
-              {movie.numberRecognition && <Button variant="outlined" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>手动修改番号</Button>}
+              <Button variant="outlined" startIcon={<NavigateBeforeRoundedIcon/>} disabled={!neighbors.previousId} onClick={() => go(neighbors.previousId)}>上一步</Button>
+              <Button variant="outlined" endIcon={<NavigateNextRoundedIcon/>} disabled={!neighbors.nextId} onClick={() => go(neighbors.nextId)}>下一步</Button>
             </Stack>
           </Box>
         </Stack>
@@ -579,7 +638,7 @@ export default function MovieDetailPage() {
           <Typography color="text.secondary">路径：</Typography><Typography sx={{ overflowWrap: 'anywhere' }}>{primaryFile?.path || '暂无'}</Typography>
         </Box>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mt: 2 }}>
-          <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={openMovieFolder}>打开目录</Button>
+          {capabilities.canRevealLocalFile && <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={openMovieFolder}>打开目录</Button>}
           <Button variant="outlined" disabled={busy} onClick={() => previewNfo('import')}>导入 NFO</Button>
           <Button variant="outlined" disabled={busy} onClick={() => previewNfo('export')}>导出 NFO</Button>
           <Button variant="outlined" disabled={busy} onClick={() => { setOrganizerOpen(true); setOrganizerPreview(undefined) }}>整理文件</Button>
@@ -602,15 +661,13 @@ export default function MovieDetailPage() {
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mt: 2 }}>
           <Button size="small" startIcon={<RefreshRoundedIcon/>} onClick={refreshStatus}>刷新状态</Button>
           <Button size="small" startIcon={<RefreshRoundedIcon/>} onClick={refreshImages}>刷新图片</Button>
+          <Button size="small" disabled={busy} onClick={replacePoster}>替换 Poster</Button>
           <Button size="small" onClick={rebuildCache}>重新生成缓存</Button>
-          <Button size="small" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>
+          {capabilities.canOpenLocalFolder && <Button size="small" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>}
+          {movie.numberRecognition && <Button size="small" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
+          {movie.numberRecognition && <Button size="small" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>手动修改番号</Button>}
         </Stack>
       </Box>
-
-      <Stack direction="row" spacing={1.25} sx={{ justifyContent: 'space-between' }}>
-        <Button startIcon={<NavigateBeforeRoundedIcon/>} disabled={!neighbors.previousId} onClick={() => go(neighbors.previousId)}>上一部</Button>
-        <Button endIcon={<NavigateNextRoundedIcon/>} disabled={!neighbors.nextId} onClick={() => go(neighbors.nextId)}>下一部</Button>
-      </Stack>
     </Stack>}
 
     <Dialog open={numberDialog} onClose={() => !busy && setNumberDialog(false)} fullWidth maxWidth="xs">
@@ -656,7 +713,27 @@ export default function MovieDetailPage() {
       <DialogActions><Button onClick={() => setActorDialog(false)}>取消</Button><Button variant="contained" onClick={saveActors}>保存</Button></DialogActions>
     </Dialog>
 
-    <SafeDeleteDialog preview={deletePreview} command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>
+    <SafeDeleteDialog command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>
+
+    <Menu
+      open={Boolean(screenshotContext)}
+      onClose={() => setScreenshotContext(undefined)}
+      anchorReference="anchorPosition"
+      anchorPosition={screenshotContext ? { top: screenshotContext.y, left: screenshotContext.x } : undefined}
+    >
+      <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset)}>设为影片墙和详情页展示图</MenuItem>
+    </Menu>
+
+    <Dialog open={Boolean(displayConfirmation)} onClose={() => !busy && setDisplayConfirmation(undefined)} maxWidth="sm" fullWidth>
+      <DialogTitle>确认替换展示图</DialogTitle>
+      <DialogContent>
+        <DialogContentText>该影片已有番号和同步图片。确认后，所选截图会覆盖影片墙和详情页大图的展示选择，原始截图和同步图片文件仍会保留。</DialogContentText>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setDisplayConfirmation(undefined)} disabled={busy}>取消</Button>
+        <Button variant="contained" color="warning" disabled={busy || !displayConfirmation} onClick={() => { const asset = displayConfirmation; setDisplayConfirmation(undefined); if (asset) void setScreenshotAsDisplay(asset, true) }}>确认设置</Button>
+      </DialogActions>
+    </Dialog>
 
     <Dialog open={Boolean(nfoPreview)} onClose={() => setNfoPreview(undefined)} maxWidth="sm" fullWidth>
       <DialogTitle>{nfoMode === 'import' ? '导入 NFO 预览' : '导出 NFO 预览'}</DialogTitle>
@@ -678,7 +755,11 @@ export default function MovieDetailPage() {
       <DialogContent>
         <Stack spacing={2} sx={{ mt: 1 }}>
           <TextField label="文件名模板" value={organizerTemplate} onChange={event => { setOrganizerTemplate(event.target.value); setOrganizerPreview(undefined) }} helperText="支持 {Code}、{Title}、{Year}、{Actors}"/>
-          <TextField label="目标目录" value={organizerDestination} onChange={event => { setOrganizerDestination(event.target.value); setOrganizerPreview(undefined) }} helperText="留空时只在原目录重命名；不会覆盖任何已有目标。"/>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+            <TextField fullWidth label="目标文件夹" value={organizerDestination ? organizerDestination.split(/[\\/]/).filter(Boolean).at(-1) : '原文件夹（仅重命名）'} slotProps={{ input: { readOnly: true } }} helperText="不会覆盖任何已有目标。"/>
+            <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => void chooseOrganizerDestination()}>选择文件夹</Button>
+            {organizerDestination && <Button variant="text" onClick={() => { setOrganizerDestination(''); setOrganizerPreview(undefined) }}>使用原文件夹</Button>}
+          </Stack>
           {organizerPreview && <>
             <Alert severity={organizerPreview.conflictItems ? 'error' : 'success'}>Dry Run：{organizerPreview.validItems} 项可执行，{organizerPreview.conflictItems} 项冲突。尚未修改文件。</Alert>
             {organizerPreview.items.map(item => <Paper key={item.mediaFileId} variant="outlined" sx={{ p: 1.5 }}>
@@ -697,7 +778,9 @@ export default function MovieDetailPage() {
     <Dialog open={Boolean(currentViewer)} onClose={() => setViewerItems([])} maxWidth="lg" fullWidth>
       <DialogTitle>{imageTab === 'stills' ? '剧照' : '截图'} {viewerItems.length ? `${viewerIndex + 1} / ${viewerItems.length}` : ''}</DialogTitle>
       <DialogContent onWheel={event => { event.preventDefault(); setZoom(value => Math.max(.4, Math.min(4, value + (event.deltaY < 0 ? .15 : -.15)))) }} sx={{ height: '72vh', display: 'grid', placeItems: 'center', overflow: 'auto', bgcolor: 'background.default' }}>
-        {currentViewer?.url && <Box component="img" ref={viewerImageRef} src={currentViewer.url} alt={currentViewer.type} onDoubleClick={enterFullscreen} sx={{ maxWidth: zoom === 1 ? '100%' : 'none', maxHeight: zoom === 1 ? '100%' : 'none', transform: `scale(${zoom})`, transformOrigin: 'center', transition: 'transform .12s ease' }}/>}
+        {currentViewerImage.url && (
+          <Box component="img" ref={viewerImageRef} src={currentViewerImage.url} alt={currentViewer?.type} onError={() => { void currentViewerImage.retryOnce() }} onDoubleClick={enterFullscreen} sx={{ maxWidth: zoom === 1 ? '100%' : 'none', maxHeight: zoom === 1 ? '100%' : 'none', transform: `scale(${zoom})`, transformOrigin: 'center', transition: 'transform .12s ease' }}/>
+        )}
       </DialogContent>
       <DialogActions>
         <Button startIcon={<NavigateBeforeRoundedIcon/>} disabled={viewerIndex <= 0} onClick={() => setViewerIndex(value => Math.max(0, value - 1))}>上一张</Button>

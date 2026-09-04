@@ -16,6 +16,8 @@ import { SurfaceSection } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
+import { desktopPlatform } from '@/services/desktopPlatform'
+import { clientCapabilities } from '@/services/clientPlatform'
 import type { MetadataCompletionItem, MetadataCompletionPreview, MetadataCompletionScanCommand } from '@/types/media'
 
 const taskStorageKey = 'lmm.metadataCompletionTaskId.v1'
@@ -79,9 +81,14 @@ export default function MetadataCompletionPage() {
     if (!preview?.items.length) return
     setBusy(true); setError('')
     try {
+      if (clientCapabilities().isWeb) {
+        await bridge.downloadMetadataCompletion(preview.taskId)
+        setNotice('补全报告已下载。')
+        return
+      }
       const result = await bridge.exportMetadataCompletion(preview.taskId)
       setNotice(`${result.message} ${result.csvPath}`)
-      await bridge.openDirectory(result.csvPath.replace(/[\\/][^\\/]+$/, ''))
+      await desktopPlatform.openDirectory(result.csvPath.replace(/[\\/][^\\/]+$/, ''))
     } catch (reason) { setError((reason as Error).message) }
     finally { setBusy(false) }
   }

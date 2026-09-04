@@ -137,6 +137,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         Verify(preview.ConfirmationToken, confirmationToken);
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        using var diagnostics = SqliteLockDiagnostics.Begin("Nfo", nameof(ImportAsync), null, movieId);
         string before = JsonSerializer.Serialize(await ReadMovieAsync(connection, movieId, cancellationToken));
         await ExecuteAsync(connection, transaction, """
             UPDATE Movies SET
@@ -155,6 +156,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         foreach (string value in preview.Data.Actors) await AddRelationAsync(connection, transaction, movieId, "Actors", "MovieActors", "ActorId", value, cancellationToken);
         foreach (string value in preview.Data.Tags) await AddRelationAsync(connection, transaction, movieId, "Tags", "MovieTags", "TagId", value, cancellationToken);
         foreach (string value in preview.Data.Genres) await AddRelationAsync(connection, transaction, movieId, "Genres", "MovieGenres", "GenreId", value, cancellationToken);
+        if (!string.IsNullOrWhiteSpace(preview.Data.Director)) await AddRelationAsync(connection, transaction, movieId, "Directors", "MovieDirectors", "DirectorId", preview.Data.Director!, cancellationToken);
         foreach (string value in preview.Data.Series) await AddRelationAsync(connection, transaction, movieId, "Series", "MovieSeries", "SeriesId", value, cancellationToken);
         if (!string.IsNullOrWhiteSpace(preview.Data.Studio)) await AddRelationAsync(connection, transaction, movieId, "Studios", "MovieStudios", "StudioId", preview.Data.Studio!, cancellationToken);
         await UpsertDocumentAsync(connection, transaction, movieId, preview.Path, "User", true,
@@ -164,6 +166,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
             "INSERT INTO OperationAudit(OperationType,EntityType,EntityId,BeforeJson,AfterJson,CreatedAt) VALUES('NfoImport','Movie',$id,$before,$after,$at)",
             ("$id", movieId), ("$before", before), ("$after", after), ("$at", Now()));
         await transaction.CommitAsync(cancellationToken);
+        diagnostics?.Complete("commit");
         return new(true, preview.Path, "User", true, $"NFO 已导入；{preview.Conflicts.Count} 个冲突字段保持原值。");
     }
 
@@ -208,15 +211,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
                 await document.SaveAsync(writer, cancellationToken); await writer.FlushAsync(); await output.FlushAsync(cancellationToken);
             }
             _ = await ParseAsync(temporary, cancellationToken);
-            if (existed) {
-                try {
-                    File.Replace(temporary, path, backup, true);
-                } catch (IOException) when (backup is not null && File.Exists(backup) && !File.Exists(path) && File.Exists(temporary)) {
-                    // File.Replace can leave the original at the backup name on network shares.
-                    // The validated temporary file can still be installed without discarding that backup.
-                    File.Move(temporary, path, false);
-                }
-            } else File.Move(temporary, path, false);
+            await InstallWithRetryAsync(temporary, path, backup, existed, cancellationToken);
             installed = true;
             string hash = await HashAsync(path, cancellationToken);
             await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
@@ -224,7 +219,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
             await UpsertDocumentAsync(connection, transaction, movieId, path, "LMM", false, hash, provider, true, cancellationToken);
             await ExecuteAsync(connection, transaction, "UPDATE Movies SET NfoPath=CASE WHEN trim(ifnull(NfoPath,''))='' THEN $path ELSE NfoPath END,UpdatedAt=$at WHERE Id=$id", ("$path", path), ("$at", Now()), ("$id", movieId));
             await transaction.CommitAsync(cancellationToken);
-            if (backup is not null && File.Exists(backup)) File.Delete(backup);
+            try { if (backup is not null && File.Exists(backup)) File.Delete(backup); } catch (IOException) { }
             return (path, !existed);
         }
         catch {
@@ -286,7 +281,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     }
     private async Task<string?> ResolveExistingPathAsync(long movieId, CancellationToken token) { await using SqliteConnection c=await OpenAsync(SqliteOpenMode.ReadOnly,token);string? stored=await ScalarTextAsync(c,"SELECT NfoPath FROM Movies WHERE Id=$id",token,("$id",movieId));if(!string.IsNullOrWhiteSpace(stored)&&File.Exists(stored))return stored;string? media=await ScalarTextAsync(c,"SELECT FilePath FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 ORDER BY Id LIMIT 1",token,("$id",movieId));if(string.IsNullOrWhiteSpace(media))return null;string adjacent=Path.ChangeExtension(media,".nfo");return File.Exists(adjacent)?adjacent:null; }
     private async Task<(string Ownership,bool Locked)> ReadOwnershipAsync(long movieId,string path,CancellationToken token) { await using SqliteConnection c=await OpenAsync(SqliteOpenMode.ReadOnly,token);await using SqliteCommand x=c.CreateCommand();x.CommandText="SELECT Ownership,IsLocked FROM NfoDocuments WHERE MovieId=$movie AND FilePath=$path ORDER BY Id DESC LIMIT 1";x.Parameters.AddWithValue("$movie",movieId);x.Parameters.AddWithValue("$path",path);await using SqliteDataReader r=await x.ExecuteReaderAsync(token);return await r.ReadAsync(token)?(r.GetString(0),r.GetInt64(1)==1):(File.Exists(path)?"User":"LMM",File.Exists(path)); }
-    private async Task RegisterExistingUserDocumentAsync(long movieId,string path,CancellationToken token) { await using SqliteConnection c=await OpenAsync(SqliteOpenMode.ReadWrite,token);await using var tx=await c.BeginTransactionAsync(token);await UpsertDocumentAsync(c,tx,movieId,path,"User",true,await HashAsync(path,token),null,false,token);await tx.CommitAsync(token); }
+    private async Task RegisterExistingUserDocumentAsync(long movieId,string path,CancellationToken token) { await using SqliteConnection c=await OpenAsync(SqliteOpenMode.ReadWrite,token);await using var tx=await c.BeginTransactionAsync(token);using var diagnostics=SqliteLockDiagnostics.Begin("Nfo",nameof(RegisterExistingUserDocumentAsync),null,movieId);await UpsertDocumentAsync(c,tx,movieId,path,"User",true,await HashAsync(path,token),null,false,token);await tx.CommitAsync(token);diagnostics?.Complete("commit"); }
     private static async Task UpsertDocumentAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,long movieId,string path,string ownership,bool locked,string hash,string? provider,bool written,CancellationToken token) { await ExecuteAsync(c,tx,"""INSERT INTO NfoDocuments(MovieId,FilePath,Ownership,IsLocked,FileHash,EncodingName,SourceProvider,LastReadAt,LastWrittenAt,CreatedAt,UpdatedAt) VALUES($movie,$path,$owner,$locked,$hash,'utf-8',$provider,$read,$written,$at,$at) ON CONFLICT(MovieId,FilePath) DO UPDATE SET Ownership=excluded.Ownership,IsLocked=excluded.IsLocked,FileHash=excluded.FileHash,SourceProvider=COALESCE(excluded.SourceProvider,NfoDocuments.SourceProvider),LastReadAt=COALESCE(excluded.LastReadAt,NfoDocuments.LastReadAt),LastWrittenAt=COALESCE(excluded.LastWrittenAt,NfoDocuments.LastWrittenAt),UpdatedAt=excluded.UpdatedAt""",("$movie",movieId),("$path",path),("$owner",ownership),("$locked",locked?1:0),("$hash",hash),("$provider",provider),("$read",written?null:Now()),("$written",written?Now():null),("$at",Now())); }
     private static async Task AddRelationAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,long movieId,string table,string relation,string key,string value,CancellationToken token) { string clean=value.Trim();if(clean.Length==0)return;string normalized=Normalize(clean);long id=await ScalarLongAsync(c,tx,$"SELECT COALESCE(MAX(Id),0) FROM {table} WHERE NormalizedName=$name",token,("$name",normalized));if(id==0){(string columns,string values)=table switch{"Actors"=>("Name,NormalizedName,LegacySource,CreatedAt,UpdatedAt","$name,$normalized,'NFO',$at,$at"),"Tags"=>("Name,NormalizedName,Source,CreatedAt,UpdatedAt","$name,$normalized,'NFO',$at,$at"),_=>("Name,NormalizedName","$name,$normalized")};id=await InsertIdAsync(c,tx,$"INSERT INTO {table}({columns}) VALUES({values});SELECT last_insert_rowid();",token,("$name",clean),("$normalized",normalized),("$at",Now()));}string extra=relation switch{"MovieActors"=>",RoleName,SortOrder","MovieTags"=>",CreatedAt","MovieSeries"=>",SortOrder","MovieStudios"=>",RelationType",_=>""};string extraValues=relation switch{"MovieActors"=>",'',999","MovieTags"=>",$at","MovieSeries"=>",999","MovieStudios"=>",'Studio'",_=>""};await ExecuteAsync(c,tx,$"INSERT OR IGNORE INTO {relation}(MovieId,{key}{extra}) VALUES($movie,$id{extraValues})",("$movie",movieId),("$id",id),("$at",Now())); }
     private static async Task<IReadOnlyList<string>> RelationsAsync(SqliteConnection c,long movieId,string table,string relation,string key,CancellationToken token) { await using SqliteCommand x=c.CreateCommand();x.CommandText=$"SELECT e.Name FROM {table} e JOIN {relation} r ON r.{key}=e.Id WHERE r.MovieId=$movie ORDER BY e.Name";x.Parameters.AddWithValue("$movie",movieId);var values=new List<string>();await using SqliteDataReader r=await x.ExecuteReaderAsync(token);while(await r.ReadAsync(token))values.Add(r.GetString(0));return values; }
@@ -295,6 +290,27 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         var actor = new XElement("actor", new XElement("name", name), new XElement("type", "Actor"));
         if (imagePaths.TryGetValue(name, out string? path) && !string.IsNullOrWhiteSpace(path)) actor.Add(new XElement("thumb", path));
         return actor;
+    }
+
+    private static async Task InstallWithRetryAsync(string temporary, string path, string? backup, bool existed, CancellationToken token)
+    {
+        const int attempts = 3;
+        for (int attempt = 0; ; attempt++) {
+            token.ThrowIfCancellationRequested();
+            try {
+                if (existed) {
+                    try {
+                        File.Replace(temporary, path, backup, true);
+                    } catch (IOException) when (backup is not null && File.Exists(backup) && !File.Exists(path) && File.Exists(temporary)) {
+                        // Network shares can move the original to the backup name before finishing File.Replace.
+                        File.Move(temporary, path, false);
+                    }
+                } else File.Move(temporary, path, false);
+                return;
+            } catch (IOException) when (attempt < attempts - 1) {
+                await Task.Delay(TimeSpan.FromMilliseconds(150 * (attempt + 1)), token);
+            }
+        }
     }
     private static async Task<string?> ImagePathAsync(SqliteConnection c,long movieId,string type,CancellationToken token) { await using SqliteCommand x=c.CreateCommand();x.CommandText="SELECT FilePath FROM Images WHERE MovieId=$movie AND ImageType=$type AND trim(ifnull(FilePath,''))<>'' ORDER BY IsPrimary DESC,Id LIMIT 1";x.Parameters.AddWithValue("$movie",movieId);x.Parameters.AddWithValue("$type",type);return(await x.ExecuteScalarAsync(token))?.ToString(); }
     private static async Task<IReadOnlyDictionary<string,string>> ActorImagePathsAsync(SqliteConnection c,long movieId,CancellationToken token) { await using SqliteCommand x=c.CreateCommand();x.CommandText="SELECT a.Name,i.FilePath FROM MovieActors ma JOIN Actors a ON a.Id=ma.ActorId JOIN Images i ON i.ActorId=a.Id WHERE ma.MovieId=$movie AND i.ImageType='ActorAvatar' AND trim(ifnull(i.FilePath,''))<>'' ORDER BY i.IsPrimary DESC,i.Id";x.Parameters.AddWithValue("$movie",movieId);var values=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);await using SqliteDataReader r=await x.ExecuteReaderAsync(token);while(await r.ReadAsync(token))values.TryAdd(r.GetString(0),r.GetString(1));return values; }
@@ -311,8 +327,8 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     private static void Verify(string expected,string supplied){if(!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected),Encoding.UTF8.GetBytes(supplied??"")))throw new UnauthorizedAccessException("NFO 内容或目标已变化，请重新预览后确认。");}
     private static async Task<string> HashAsync(string path,CancellationToken token){await using FileStream stream=new(path,FileMode.Open,FileAccess.Read,FileShare.Read);return Convert.ToHexString(await SHA256.HashDataAsync(stream,token)).ToLowerInvariant();}
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode,CancellationToken token){var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=mode,Cache=SqliteCacheMode.Private}.ToString());await c.OpenAsync(token);return c;}
-    private static async Task ExecuteAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);await x.ExecuteNonQueryAsync();}
-    private static async Task<long> InsertIdAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,CancellationToken token,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync(token));}
+    private static async Task ExecuteAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,params(string,object?)[] p){SqliteLockDiagnostics.ObserveSql(tx,sql,"nfo");await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);try{await x.ExecuteNonQueryAsync();}catch(Exception e){SqliteLockDiagnostics.ObserveException(e,"nfo");throw;}}
+    private static async Task<long> InsertIdAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,CancellationToken token,params(string,object?)[] p){SqliteLockDiagnostics.ObserveSql(tx,sql,"nfo");await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);try{return Convert.ToInt64(await x.ExecuteScalarAsync(token));}catch(Exception e){SqliteLockDiagnostics.ObserveException(e,"nfo");throw;}}
     private static async Task<long> ScalarLongAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,CancellationToken token,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync(token)??0L);}
     private static async Task<string?> ScalarTextAsync(SqliteConnection c,string sql,CancellationToken token,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return(await x.ExecuteScalarAsync(token))?.ToString();}
     private static string? Text(SqliteDataReader reader,int index)=>reader.IsDBNull(index)?null:reader.GetString(index);

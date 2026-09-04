@@ -381,7 +381,7 @@ Impact Preview → User Confirmation → Backup/Audit → Execute → Verify →
 └────────────────────────┬────────────────────────────────┘
                          │ HTTP JSON
                          │ http://127.0.0.1:47831
-                         │ X-LMM-Session token (写操作)
+                         │ X-LMM-Session token (受保护 JSON API)
                          ▼
 ┌─────────────────────────────────────────────────────────┐
 │           LocalMediaManager.Bridge (.NET 8)              │
@@ -487,7 +487,7 @@ Impact Preview → User Confirmation → Backup/Audit → Execute → Verify →
 **Bridge Client（`src/services/bridge.ts`）：**
 
 - 固定 origin：`http://127.0.0.1:47831`
-- GET 请求无需 token；POST/PUT/DELETE 自动附加 `X-LMM-Session`
+- 除 `/health` 外，Bridge Client 的 JSON 请求自动附加 `X-LMM-Session`；图片字节流由浏览器资源标签直接读取
 - Session token 从 Tauri `bridge_session_token` 命令获取，401 时自动刷新重试
 - 统一错误解析（`parseBridgeError`），不静默吞掉异常
 
@@ -527,8 +527,10 @@ Impact Preview → User Confirmation → Backup/Audit → Execute → Verify →
 **Session 鉴权：**
 
 - 环境变量 `LMM_BRIDGE_TOKEN` 设置 session token
-- 非 GET/HEAD/OPTIONS 请求必须携带匹配的 `X-LMM-Session` header
+- 除 `/health` 与图片字节流外，JSON GET 与 POST/PUT/DELETE 必须携带匹配的 `X-LMM-Session` header
 - Token 由 Tauri 在启动 Bridge 时生成并通过 `bridge_session_token` 命令提供给 React
+- CORS 只允许 Tauri 正式来源和项目 Vite 开发来源；任意网页来源不得读取 loopback API
+- 端口 47831 已被占用时，Tauri 必须探测 `/health` 身份并明确停止启动，不得静默复用未知或残留进程
 
 **默认路径**（可通过环境变量覆盖）：
 
@@ -643,9 +645,9 @@ Bridge **不是** Windows 服务常驻公网 API；它是桌面会话的子进�
 ```text
 HTTP Request
     ↓
-CORS（AllowAnyOrigin — 仅 loopback 可达）
+CORS（仅 Tauri 正式来源与项目 Vite 开发来源）
     ↓
-Session 中间件（非 GET/HEAD/OPTIONS → 校验 X-LMM-Session）
+Session 中间件（除 /health、图片字节流与 OPTIONS 外 → 校验 X-LMM-Session）
     ↓
 Minimal API Route Handler
     ↓
@@ -665,7 +667,7 @@ JSON DTO Response
 | `UnauthorizedAccessException` | 409 | `CONFIRMATION_REQUIRED` |
 | `InvalidOperationException` | 409 | `CONFLICT` |
 | Session 无效 | 401 | `INVALID_SESSION` |
-| 无 Session 配置 | 503 | `WRITE_SESSION_UNAVAILABLE` |
+| 无 Session 配置 | 503 | `SESSION_UNAVAILABLE` |
 | 其他 | 500 | `INTERNAL_ERROR` |
 
 500 响应消息对用户友好（「数据库未提交更改」），详细堆栈写 stderr。
@@ -1787,6 +1789,10 @@ Local Media Manager
 | **File Organizer** | 详情/Maintenance | `POST /api/organizer/dry-run` → preview → execute | → `FileOrganizerService` → Tasks |
 
 **Library 删除：** `GET .../delete-preview` → `POST .../delete`（ConfirmCommand）
+
+**媒体库来源与离线保护：** `Libraries.SourceType` 区分 `LocalStorage`（NAS/本机本地）与 `RemoteMount`（SMB、VPN 等远程挂载），`AvailabilityStatus` 保存 `Online` / `Offline`。远程挂载每次扫描前必须先探测所有启用根目录是否真实可枚举；任一根目录不可达时，扫描任务以“离线跳过”完成，并在进入影片缺失/删除计算前返回。已有影片、评分、收藏、自定义标签、元数据和图片均保持不变。恢复可达后，下一次扫描将媒体库恢复为在线并执行正常扫描。现有媒体库通过正式 Migration 默认归为 `LocalStorage + Online`。
+
+**fnOS 数据位置：** 容器内部持久路径固定为 `/data`，媒体资源固定为 `/data/MediaStorage`；Compose 将 `/data` 绑定到 fnOS 管理的 `${TRIM_PKGVAR}/data`。实际存储池由 fnOS 安装位置或官方应用迁移能力决定，Web 只读取并展示当前宿主数据路径/存储空间，不提供无法改变 Docker 挂载的伪选择器，也不把 `/vol1/...`、`/vol2/...` 写入业务数据库。`/cache`、`/media`、`/models` 均保持独立挂载。
 
 ### 16.4 元数据
 

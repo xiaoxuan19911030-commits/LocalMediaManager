@@ -9,8 +9,6 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
 import VerifiedRoundedIcon from '@mui/icons-material/VerifiedRounded'
 import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, TextField, Typography } from '@mui/material'
-import { invoke } from '@tauri-apps/api/core'
-import { getCurrentWindow } from '@tauri-apps/api/window'
 import { FormEvent, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useBlocker, useNavigate } from 'react-router'
 import { BrandMark } from '@/components/BrandMark'
@@ -21,15 +19,20 @@ import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { buildInfo } from '@/buildInfo'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay } from '@/components/workspace/movieWallDisplay'
-import { bridge } from '@/services/bridge'
+import { bridge, currentClientRuntime, initializeClientRuntime, type ClientRuntimeSettings } from '@/services/bridge'
+import { desktopPlatform } from '@/services/desktopPlatform'
+import { clientCapabilities, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
+import { readFnosAuthorizationDiagnostics, type FnosAuthorizationDiagnostics } from '@/services/fnosAuthorizationDiagnostics'
+import { openFnosAppSettings, selectFile, selectFolder } from '@/services/pathPicker'
+import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
 import { testMdcPathMapping } from '@/features/mdcPathMapping'
 import { useColorMode } from '@/themes/ThemeContext'
 import type { BridgeHealth, TaskItem } from '@/types/media'
-import type { BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
+import type { BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 
 const categories = [
-  ['general', '常规'], ['appearance', '外观'], ['search', '搜索与筛选'], ['metadata', '元数据'],
+  ['general', '常规'], ['dataServer', '数据服务器'], ['appearance', '外观'], ['search', '搜索与筛选'], ['metadata', '元数据'],
   ['plugins', '插件中心'], ['rename', '重命名'], ['mediaStorage', '媒体资源'], ['shortcuts', '快捷键'], ['data', '数据与备份'], ['developer', '开发者'], ['about', '关于'],
 ] as const
 
@@ -59,6 +62,7 @@ export default function SettingsPage() {
   const [category, setCategory] = useState<Category>('general')
   const [snapshot, setSnapshot] = useState<SettingsSnapshot>()
   const [health, setHealth] = useState<BridgeHealth>()
+  const [runtimeStorage, setRuntimeStorage] = useState<RuntimeStorageInfo>()
   const [overview, setOverview] = useState<DataSafetyOverview>()
   const [original, setOriginal] = useState<UnifiedSettings>()
   const [draft, setDraft] = useState<UnifiedSettings>()
@@ -102,11 +106,12 @@ export default function SettingsPage() {
 
   const load = useCallback(() => {
     setError('')
-    return Promise.all([bridge.settings(), bridge.dataSafetyOverview(), bridge.allSettings(), bridge.defaultSettings(), bridge.health()])
-      .then(([settings, data, all, defaultValues, healthValue]) => {
+    return Promise.all([bridge.settings(), bridge.dataSafetyOverview(), bridge.allSettings(), bridge.defaultSettings(), bridge.health(), bridge.runtimeStorage()])
+      .then(([settings, data, all, defaultValues, healthValue, storageValue]) => {
         setSnapshot(settings); setOverview(data); setOriginal(clone(all)); setDraft(clone(all)); setDefaults(defaultValues); setHealth(healthValue)
+        setRuntimeStorage(storageValue)
         setMode(all.appearance.themeMode)
-        if (all.mediaStorage.usingFallbackDefault && window.localStorage.getItem(mediaStorageFallbackNoticeKey) !== 'shown') {
+        if (clientCapabilities().isDesktop && all.mediaStorage.usingFallbackDefault && window.localStorage.getItem(mediaStorageFallbackNoticeKey) !== 'shown') {
           setNotice('检测到软件安装在 Windows 受保护目录。媒体资源默认保存到：我的文档\\Local Media Manager\\MediaStorage。你可以随时在：设置 → 媒体存储 修改保存位置。')
           window.localStorage.setItem(mediaStorageFallbackNoticeKey, 'shown')
         }
@@ -135,8 +140,9 @@ export default function SettingsPage() {
   }, [hasUnsavedChanges])
 
   useEffect(() => {
+    if (!clientCapabilities().isDesktop) return
     let unlisten: (() => void) | undefined
-    getCurrentWindow().onCloseRequested(async (event) => {
+    onDesktopCloseRequested(async (event) => {
       if (allowWindowCloseRef.current) {
         allowWindowCloseRef.current = false
         return
@@ -145,13 +151,13 @@ export default function SettingsPage() {
         event.preventDefault()
         const system = systemSettingsRef.current
         if (system?.closeBehavior === 'minimizeToTray') {
-          await invoke('hide_main_window').catch(() => getCurrentWindow().hide())
+          await hideDesktopWindow()
           return
         }
         const canExit = await confirmExitIfTasksRunning()
         if (!canExit) return
         closingAppRef.current = true
-        await invoke('close_local_media_manager').catch(() => getCurrentWindow().destroy())
+        await closeDesktopApp()
         return
       }
       event.preventDefault()
@@ -171,7 +177,10 @@ export default function SettingsPage() {
     if (!draft || !original) return false
     setBusy(true); setError('')
     try {
-      const result = await bridge.saveAllSettings(draft, createMissingMediaStorageRoot)
+      const preparedDraft = clientCapabilities().isWeb
+        ? { ...draft, mediaStorage: { ...draft.mediaStorage, rootPath: SERVER_MEDIA_STORAGE_ROOT, usingFallbackDefault: false } }
+        : draft
+      const result = await bridge.saveAllSettings(preparedDraft, createMissingMediaStorageRoot)
       setOriginal(clone(result.settings))
       setDraft(clone(result.settings))
       setMode(result.settings.appearance.themeMode)
@@ -251,9 +260,9 @@ export default function SettingsPage() {
       closingAppRef.current = true
       allowWindowCloseRef.current = true
       try {
-        await invoke('close_local_media_manager')
+        await closeDesktopApp()
       } catch {
-        await getCurrentWindow().destroy()
+        await destroyDesktopWindow()
       }
       return
     }
@@ -280,11 +289,12 @@ export default function SettingsPage() {
             {hasUnsavedChanges ? <StatusBadge tone="warning" label="有未保存更改"/> : <StatusBadge tone="success" label="已保存"/>}
           </Stack>
         </Paper>
-        {category === 'general' && <GeneralSection snapshot={snapshot} system={draft.system} setSystem={(value) => updateDraft('system', value)}/>}
-        {category === 'metadata' && <MetadataSection/>}
+        {category === 'general' && <><GeneralSection snapshot={snapshot} system={draft.system} setSystem={(value) => updateDraft('system', value)}/>{clientCapabilities().isWeb && <FnosAuthorizationDiagnosticsSection/>}</>}
+        {category === 'dataServer' && <DataServerSection/>}
+        {category === 'metadata' && <MetadataSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)}/>}
         {category === 'plugins' && <><MdcPathMappingsSection value={draft.mdcNg} onChange={(value) => updateDraft('mdcNg', value)}/><PluginsSection snapshot={snapshot} mdcNg={draft.mdcNg} setMdcNg={(value) => updateDraft('mdcNg', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} setNotice={setNotice}/></>}
         {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
-        {category === 'mediaStorage' && <MediaStorageSection mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>}
+        {category === 'mediaStorage' && <MediaStorageSection mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>}
         {category === 'search' && <SearchSection search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
         {category === 'shortcuts' && <ShortcutSection system={draft.system} setSystem={(value) => updateDraft('system', value)}/>}
         {category === 'appearance' && <Stack spacing={2}>
@@ -350,6 +360,68 @@ export default function SettingsPage() {
   </WorkspacePage>
 }
 
+function DataServerSection() {
+  if (!clientCapabilities().canConfigureRuntime) return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1}><Typography variant="h6">数据服务器</Typography><Typography>当前通过 fnOS Unified Gateway 连接服务器。</Typography><Typography color="text.secondary">浏览器模式不需要配置 ClientRuntime，也不会保存 NAS 访问 Token。</Typography></Stack></Paper>
+  const [runtime, setRuntime] = useState<ClientRuntimeSettings>(currentClientRuntime() ?? { serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' })
+  const [url, setUrl] = useState(runtime.serverUrl)
+  const [info, setInfo] = useState<BridgeHealth & Partial<{ version: string; platform: string; databaseSchemaVersion: number }>>()
+  const [message, setMessage] = useState('')
+  const test = async () => {
+    const normalized = url.trim().replace(/\/$/, '')
+    if (!/^https?:\/\/[^\s]+$/i.test(normalized)) { setMessage('请输入有效的 http/https Server 地址。'); return }
+    try {
+      const health = await fetch(`${normalized}/health`).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<BridgeHealth> })
+      const server = await fetch(`${normalized}/api/server-info`).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<{ version: string; platform: string; databaseSchemaVersion: number }> })
+      if (health.product !== 'Local Media Manager') throw new Error('Server 类型不兼容。')
+      const next: ClientRuntimeSettings = { serverMode: 'Remote', serverUrl: normalized }
+      await bridge.saveClientRuntime(next); setRuntime(next); setInfo({ ...health, ...server }); setMessage('已连接，重启客户端后生效。')
+    } catch (error) { setMessage(`连接失败：${error instanceof Error ? error.message : String(error)}`) }
+  }
+  const local = async () => { const next: ClientRuntimeSettings = { serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' }; await bridge.saveClientRuntime(next); setRuntime(next); setUrl(next.serverUrl); setMessage('已切换为本机服务，重启客户端后生效。') }
+  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => setRuntime({ ...runtime, serverMode: 'Remote' })}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth/><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button>{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('已连接') || message.startsWith('已切换') ? 'success' : 'error'}>{message}</Alert>}</Stack></Paper>
+}
+
+function FnosAuthorizationDiagnosticsSection() {
+  const [result, setResult] = useState<FnosAuthorizationDiagnostics>()
+  const [loading, setLoading] = useState(false)
+  const [message, setMessage] = useState('')
+  const check = async () => {
+    setLoading(true)
+    setMessage('')
+    try { setResult(await readFnosAuthorizationDiagnostics()) }
+    catch (error) { setMessage(error instanceof Error ? error.message : String(error)) }
+    finally { setLoading(false) }
+  }
+  const answer = (value: boolean | null) => value === null ? '未找到普通文件' : value ? '是' : '否'
+  const identityMatches = Boolean(result?.process.actualUsername && result.process.actualUsername === result.process.trimUsername)
+  return <SurfaceSection title="fnOS 授权目录" description="由 fnOS package 生命周期以应用身份完成只读检查。">
+    <Stack spacing={1.5}>
+      <Box><Button variant="outlined" startIcon={<VerifiedRoundedIcon/>} disabled={loading} onClick={() => void check()}>{loading ? '读取中...' : '检查 fnOS 授权目录'}</Button></Box>
+      {message && <Alert severity="info">{message}</Alert>}
+      {result && <Stack spacing={1.25}>
+        <Alert severity={identityMatches ? 'success' : 'warning'}>
+          运行身份：{result.process.actualUsername || '未知'} · UID {result.process.actualUid ?? '未知'} · GID {result.process.actualGid ?? '未知'}
+          {result.process.trimUsername ? `；fnOS 应用身份：${result.process.trimUsername} · UID ${result.process.trimUid ?? '未知'} · GID ${result.process.trimGid ?? '未知'}` : ''}
+        </Alert>
+        <Typography variant="body2" color="text.secondary">生命周期：{result.lifecycle} · 检查时间：{result.generatedAt ? new Date(result.generatedAt).toLocaleString() : '未知'}</Typography>
+        <Box><Typography variant="caption" color="text.secondary">TRIM_DATA_ACCESSIBLE_PATHS</Typography><Typography sx={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{result.environment.trimDataAccessiblePaths || '（空）'}</Typography></Box>
+        {result.paths.length === 0 ? <Alert severity="warning">当前生命周期未读取到授权目录。</Alert> : result.paths.map(path => <Paper key={path.path} variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+          <Stack spacing={0.75}>
+            <Typography sx={{ fontWeight: 800, overflowWrap: 'anywhere' }}>{path.path}</Typography>
+            <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+              <StatusBadge tone={path.exists ? 'success' : 'warning'} label={`存在：${answer(path.exists)}`}/>
+              <StatusBadge tone={path.canEnter ? 'success' : 'warning'} label={`可进入：${answer(path.canEnter)}`}/>
+              <StatusBadge tone={path.canList ? 'success' : 'warning'} label={`可列目录：${answer(path.canList)}`}/>
+              <StatusBadge tone={path.canReadSampleFile ? 'success' : 'warning'} label={`可读取：${answer(path.canReadSampleFile)}`}/>
+            </Stack>
+            {path.sampleFile && <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>测试文件：{path.sampleFile}</Typography>}
+          </Stack>
+        </Paper>)}
+      </Stack>}
+    </Stack>
+  </SurfaceSection>
+}
+
 function GeneralSection({ snapshot, system, setSystem }: { snapshot: SettingsSnapshot; system: SystemSettings; setSystem: (value: SystemSettings) => void }) {
   return <Stack spacing={2}>
     <SurfaceSection title="系统" description="应用界面语言与窗口关闭行为。语言设置只影响 Local Media Manager 界面，不影响刮削、元数据或字幕语言。">
@@ -369,10 +441,13 @@ function GeneralSection({ snapshot, system, setSystem }: { snapshot: SettingsSna
     </SurfaceSection>
   </Stack>
 }
-function MetadataSection() {
+function MetadataSection({ metaTube, setMetaTube }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void }) {
   return <Stack spacing={2}>
     <SurfaceSection title="同步行为" description="元数据由 MetaTube、NFO 和同步流程统一维护，普通设置页不暴露内部字段。">
       <Stack spacing={1}>
+        <FormControlLabel control={<Switch checked={metaTube.autoExecute} onChange={event => setMetaTube({ ...metaTube, autoExecute: event.target.checked })}/>} label="扫描后自动同步"/>
+        <FormControlLabel disabled={!metaTube.autoExecute} control={<Switch checked={metaTube.skipRepeatedResourceFailures} onChange={event => setMetaTube({ ...metaTube, skipRepeatedResourceFailures: event.target.checked })}/>} label="同一番号或资源问题连续 3 次失败后，不再自动同步"/>
+        <Typography variant="body2" color="text.secondary">仅统计自动同步中的番号不可用、无匹配结果和资源不存在。代理未开启、Docker 未启动、网络或网络盘异常、图片与 NFO 写入失败均不计入；手动同步始终可用。</Typography>
         <StatusBadge tone="info" label="同步元数据：只补缺"/>
         <StatusBadge tone="warning" label="重新刮削：覆盖刮削元数据和刮削资源"/>
         <StatusBadge tone="success" label="收藏、评分、自定义标签、播放记录受保护"/>
@@ -402,6 +477,7 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, metaTube, setMetaTube, prov
   setWikipediaJp: (value: WebMetadataSettings) => void
   setNotice: (value: string) => void
 }) {
+  const capabilities = clientCapabilities()
   const [ffmpeg, setFfmpeg] = useState<FfmpegToolStatus>()
   const [ffmpegError, setFfmpegError] = useState('')
   const [ffmpegSettingsOpen, setFfmpegSettingsOpen] = useState(false)
@@ -420,7 +496,20 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, metaTube, setMetaTube, prov
   const saveFfmpegSettings = () => ffmpegSettings && bridge.saveFfmpegSettings(ffmpegSettings)
     .then(value => { setFfmpegSettings(value); setFfmpegSettingsOpen(false); setNotice('FFmpeg 插件设置已保存') })
     .catch((reason: Error) => setNotice(reason.message))
-  const refreshMdcNg = () => bridge.mdcNgStatus().then(status => { setMdcNgStatus(status); setMdcNgError('') }).catch((reason: Error) => setMdcNgError(reason.message))
+  const refreshMdcNg = () => bridge.mdcNgStatus()
+    .then(status => { setMdcNgStatus(status); setMdcNgError('') })
+    .catch((reason: Error) => {
+      setMdcNgStatus({
+        serviceUrl: mdcNg.serviceUrl || 'http://127.0.0.1:5800/',
+        apiUrl: mdcNg.apiUrl || 'http://127.0.0.1:5800/',
+        serviceReachable: false,
+        apiReachable: false,
+        lastCheckedAt: new Date().toISOString(),
+        message: reason.message,
+        status: 'NotInstalled',
+      })
+      setMdcNgError(reason.message)
+    })
   const refreshDiagnostics = useCallback(() => {
     setDiagnosticsBusy(true)
     setDiagnosticsError('')
@@ -443,6 +532,9 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, metaTube, setMetaTube, prov
     if (result.reachable) return '已连接'
     const text = result.message.toLowerCase()
     if (text.includes('timeout')) return '连接超时'
+    if (provider === 'JavBus' && (text.includes('cloudflare') || text.includes('driver-verify') || text.includes('verification'))) {
+      return javBus.cookie ? 'Cookie可能已失效 / 需要重新验证' : '需要验证 / 未配置 Cookie'
+    }
     if (text.includes('auth') || text.includes('401') || text.includes('403')) return '认证失败'
     if (text.includes('json') || text.includes('format')) return '返回异常'
     return '不可用'
@@ -466,9 +558,9 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, metaTube, setMetaTube, prov
   }
   const mdcServiceUrl = mdcNg.serviceUrl || mdcNgStatus?.serviceUrl || 'http://127.0.0.1:5800/'
   const mdcStatusLabel = mdcNgStatus
-    ? mdcNgStatus.serviceReachable ? '已连接' : '未连接'
+    ? mdcNgStatus.status === 'NotInstalled' ? '未检测到 / 未安装' : mdcNgStatus.serviceReachable ? '已连接' : '未连接'
     : mdcNgError ? '未连接' : '检测中'
-  const mdcStatusTone: 'success' | 'info' | 'neutral' | 'error' | 'warning' = mdcStatusLabel === '已连接' ? 'success' : mdcStatusLabel === '检测中' ? 'info' : 'error'
+  const mdcStatusTone: 'success' | 'info' | 'neutral' | 'error' | 'warning' = mdcStatusLabel === '已连接' ? 'success' : mdcStatusLabel === '检测中' ? 'info' : mdcStatusLabel === '未检测到 / 未安装' ? 'neutral' : 'error'
   return <Stack spacing={2}>
     <SurfaceSection title="外部刮削服务" description="同步时按 MDC-NG、MetaTube、JavBus 顺序调用；测试操作不会写入影片数据库。">
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', xl: 'repeat(3,minmax(0,1fr))' }, gap: 1.5 }}>
@@ -489,7 +581,7 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, metaTube, setMetaTube, prov
               </Box>
               <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>服务地址：{mdcServiceUrl}</Typography>
               <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-                <Button variant="outlined" onClick={() => window.open('http://127.0.0.1:5800/settings/common', '_blank')}>设置</Button>
+                <Button variant="outlined" onClick={() => window.open(`${mdcServiceUrl.replace(/\/$/, '')}/settings/common`, '_blank')}>设置</Button>
                 <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshMdcNg(); refreshDiagnostics() }}>刷新检测</Button>
                 <Button variant="outlined" onClick={() => updateTestResult('MDC-NG', bridge.testMdcNg(mdcNg))}>测试刮削</Button>
               </Stack>
@@ -531,11 +623,11 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, metaTube, setMetaTube, prov
         <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{ffmpeg?.message || ffmpegError || '正在检测 FFmpeg...'}</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>插件目录：{ffmpeg?.pluginDirectory || 'plugins\\ffmpeg'}</Typography>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => {
+          {capabilities.canOpenLocalFolder && <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => {
             const directory = ffmpeg?.pluginDirectory
             if (!directory) return
-            bridge.openDirectory(directory).then(result => setNotice(result.message)).catch((reason: Error) => setNotice(reason.message))
-          }}>打开插件目录</Button>
+            desktopPlatform.openDirectory(directory).then(setNotice).catch((reason: Error) => setNotice(reason.message))
+          }}>打开插件目录</Button>}
           <Button variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => window.open('https://www.gyan.dev/ffmpeg/builds/', '_blank')}>下载</Button>
           <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={refreshFfmpeg}>重新检测</Button>
           <Button variant="outlined" onClick={openFfmpegSettings}>设置</Button>
@@ -605,11 +697,11 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, metaTube, setMetaTube, prov
         <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{ffmpeg?.message || ffmpegError || '正在检测 FFmpeg...'}</Typography>
         <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>请将 ffmpeg.exe 与 ffprobe.exe 复制到：{ffmpeg?.pluginDirectory || 'plugins\\ffmpeg'}。升级软件不会删除该目录。</Typography>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => {
+          {capabilities.canOpenLocalFolder && <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => {
             const directory = ffmpeg?.pluginDirectory
             if (!directory) return
-            bridge.openDirectory(directory).then(result => setNotice(result.message)).catch((reason: Error) => setNotice(reason.message))
-          }}>打开插件目录</Button>
+            desktopPlatform.openDirectory(directory).then(setNotice).catch((reason: Error) => setNotice(reason.message))
+          }}>打开插件目录</Button>}
           <Button variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => window.open('https://www.gyan.dev/ffmpeg/builds/', '_blank')}>下载</Button>
           <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={refreshFfmpeg}>刷新检测</Button>
         </Stack>
@@ -745,17 +837,22 @@ function ProviderDiagnosticCard({ provider, result, busy }: { provider: string; 
 function ImagesSection({ cachePreview, setCachePreview, onClean, onThumbs }: { cachePreview?: ImageCachePreview; setCachePreview: (v: ImageCachePreview) => void; onClean: () => void; onThumbs: () => void }) {
   return <SurfaceSection title="图片与缓存" description="清理只影响 .lmm-cache 中可重建缩略图，不删除源图。"><Stack spacing={1.5}>{cachePreview && <Alert severity="warning">预计可清理 {cachePreview.entries} 条，{size(cachePreview.bytes)}，缺失记录 {cachePreview.missingEntries} 条。</Alert>}<Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button variant="outlined" onClick={() => bridge.imageCachePreview().then(setCachePreview)}>检查缓存</Button><Button color="error" variant="outlined" disabled={!cachePreview} onClick={onClean}>清理缓存</Button><Button variant="outlined" onClick={onThumbs}>重建 Thumbnail</Button></Stack></Stack></SurfaceSection>
 }
-function MediaStorageSection({ mediaStorage, defaults, setMediaStorage, setNotice }: { mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
+function MediaStorageSection({ mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
+  const capabilities = clientCapabilities()
   const chooseRoot = async () => {
     try {
-      const selected = await invoke<string | null>('choose_directory')
-      if (selected) setMediaStorage({ ...mediaStorage, rootPath: selected })
+      const selected = await selectFolder({ purpose: 'local-directory', title: '选择媒体资源存储文件夹' })
+      if (selected) setMediaStorage({ ...mediaStorage, rootPath: selected.path })
     } catch (reason) {
       setNotice((reason as Error).message)
     }
   }
   const openRoot = () => {
-    bridge.openDirectory(mediaStorage.rootPath).then((result) => setNotice(result.message)).catch((reason: Error) => setNotice(reason.message))
+    if (!capabilities.canOpenLocalFolder) {
+      setNotice('远程媒体无法直接打开文件位置。')
+      return
+    }
+    desktopPlatform.openDirectory(mediaStorage.rootPath).then(setNotice).catch((reason: Error) => setNotice(reason.message))
   }
   const update = <K extends keyof MediaStorageSettings>(key: K, value: MediaStorageSettings[K]) => setMediaStorage({ ...mediaStorage, [key]: value })
   const rows: [keyof MediaStorageSettings, string][] = [
@@ -769,15 +866,23 @@ function MediaStorageSection({ mediaStorage, defaults, setMediaStorage, setNotic
     ['nfoDirectory', 'NFO 目录'],
   ]
   return <Stack spacing={2}>
-    {mediaStorage.usingFallbackDefault && <Alert severity="info">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Alert>}
-    <SurfaceSection title="媒体资源根目录" description="用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。修改后不会自动移动现有文件。">
+    {capabilities.isDesktop && mediaStorage.usingFallbackDefault && <Alert severity="info">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Alert>}
+    <SurfaceSection title={capabilities.isWeb ? '媒体资源存储目录' : '媒体资源根目录'} description={capabilities.isWeb ? '由 Docker 持久卷提供，用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。' : '用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。修改后不会自动移动现有文件。'}>
       <Stack spacing={1.5}>
-        <TextField size="small" label="根目录路径" value={mediaStorage.rootPath} onChange={event => update('rootPath', event.target.value)} helperText="建议使用独立数据目录，不要放在程序安装目录、resources 或 Web assets 内。"/>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          <Button variant="outlined" onClick={chooseRoot}>浏览文件夹</Button>
+        <TextField size="small" label="当前存储位置" value={capabilities.isWeb ? '默认位置（跟随应用）' : (mediaStorage.rootPath.split(/[\\/]/).filter(Boolean).at(-1) || '默认位置')} slotProps={{ input: { readOnly: true } }} helperText={capabilities.isWeb ? '海报、缩略图、背景图、截图、GIF、GeneratedCover 与 NFO 跟随 fnOS 应用数据保存。' : '使用“更换文件夹”选择位置，不需要手工填写路径。'}/>
+        {capabilities.isWeb && <>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            <StatusBadge tone="success" label={runtimeStorage?.storagePool || 'fnOS 管理的应用存储'}/>
+            <Button variant="outlined" onClick={() => void openFnosAppSettings().catch((reason: Error) => setNotice(reason.message))}>打开 fnOS 应用设置</Button>
+          </Stack>
+          <Alert severity="info">该位置包含数据库与正式资源，不能在运行中只切换一个文件夹。请通过 fnOS 的应用存储/迁移能力安全移动；本页不会显示一个无法改变 Docker 挂载的假选择框。</Alert>
+        </>}
+        {capabilities.isDesktop && <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Button variant="outlined" onClick={chooseRoot}>更换文件夹</Button>
           <Button variant="outlined" onClick={openRoot}>打开文件夹</Button>
           <Button variant="text" onClick={() => update('rootPath', defaults.rootPath)}>使用默认路径</Button>
-        </Stack>
+        </Stack>}
+        {capabilities.isDesktop && mediaStorage.rootPath && <Box component="details"><Typography component="summary" variant="caption" color="text.secondary" sx={{ cursor: 'pointer' }}>高级信息</Typography><Typography variant="caption" color="text.secondary">本机路径：{mediaStorage.rootPath}</Typography></Box>}
       </Stack>
     </SurfaceSection>
     <SurfaceSection title="资源目录结构" description="编辑相对目录名；不支持绝对路径、盘符、.. 或 Windows 保留设备名。">
@@ -788,7 +893,22 @@ function MediaStorageSection({ mediaStorage, defaults, setMediaStorage, setNotic
   </Stack>
 }
 function PlaybackSection({ playback, setPlayback }: { playback: PlaybackSettings; setPlayback: (v: PlaybackSettings) => void }) {
-  return <SurfaceSection title="播放器" description="复用现有播放服务，不新增播放器内核。"><Stack spacing={1.5}><FormControlLabel control={<Switch checked={playback.useSystemDefault} onChange={event => setPlayback({ ...playback, useSystemDefault: event.target.checked })}/>} label="使用系统默认播放器"/><TextField disabled={playback.useSystemDefault} size="small" label="外部播放器路径" value={playback.playerPath} onChange={event => setPlayback({ ...playback, playerPath: event.target.value })}/></Stack></SurfaceSection>
+  const capabilities = clientCapabilities()
+  const [pickerError, setPickerError] = useState('')
+  if (capabilities.isWeb) return <SurfaceSection title="播放器" description="播放器由访问当前 Server 的客户端管理。"><Alert severity="info">fnOS Web 不配置 Windows 播放器路径；Desktop 播放器设置保存在对应电脑的客户端配置中。</Alert></SurfaceSection>
+  const choosePlayer = async () => {
+    try {
+      setPickerError('')
+      const selected = await selectFile('executable', '.exe')
+      if (selected?.path) setPlayback({ playerPath: selected.path, useSystemDefault: false })
+    } catch (reason) { setPickerError((reason as Error).message) }
+  }
+  const playerName = playback.playerPath.split(/[\\/]/).filter(Boolean).at(-1) || '尚未选择'
+  return <SurfaceSection title="播放器" description="复用现有播放服务，不新增播放器内核。"><Stack spacing={1.5}>
+    <FormControlLabel control={<Switch checked={playback.useSystemDefault} onChange={event => setPlayback({ ...playback, useSystemDefault: event.target.checked })}/>} label="跟随 Windows 默认播放器"/>
+    {!playback.useSystemDefault && <><TextField size="small" label="指定播放器" value={playerName} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={() => void choosePlayer()}>选择播放器</Button></>}
+    {pickerError && <Alert severity="warning">{pickerError}</Alert>}
+  </Stack></SurfaceSection>
 }
 function MovieWallSection({ value, setValue }: { value: MovieWallDisplaySettings; setValue: (value: MovieWallDisplaySettings) => void }) {
   const sizes: { key: MovieWallDisplaySettings['posterSize']; label: string; width: number; height: number }[] = [
@@ -947,13 +1067,28 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
   onBackup: () => void
   onRestore: () => void
 }) {
+  const uploadBackup = async (file?: File) => {
+    if (!file) return
+    try {
+      const result = await bridge.uploadBackup(file)
+      setBackupPath(result.backupPath)
+      setValidation(result)
+      setNotice(result.valid ? '备份文件已上传并校验通过。' : result.errors.join('；'))
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    }
+  }
   const chooseBackup = async () => {
     try {
-      const selected = await invoke<string | null>('choose_file')
+      const selected = await selectFile('backup', '.zip,application/zip')
       if (!selected) return
-      setBackupPath(selected)
-      const result = await bridge.validateBackup(selected)
-      setValidation(result)
+      if (selected.file) {
+        await uploadBackup(selected.file)
+      } else if (selected.path) {
+        setBackupPath(selected.path)
+        const result = await bridge.validateBackup(selected.path)
+        setValidation(result)
+      }
     } catch (reason) {
       setNotice((reason as Error).message)
     }
@@ -988,7 +1123,7 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
         </TextField>
         <Button color="error" variant="outlined" startIcon={<RestoreRoundedIcon/>} disabled={!validation?.valid} onClick={onRestore}>恢复备份</Button>
       </Stack>
-      {backupPath && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, overflowWrap: 'anywhere' }}>已选择：{backupPath}</Typography>}
+      {backupPath && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, overflowWrap: 'anywhere' }}>已选择：{backupPath.split(/[\\/]/).filter(Boolean).at(-1)}</Typography>}
       {validation && <Alert severity={validation.valid ? 'success' : 'error'} sx={{ mt: 1 }}>{validation.valid ? '备份校验通过' : validation.errors.join('；')}</Alert>}
     </SurfaceSection>
     <SurfaceSection title="个人数据保护" description="评分和收藏属于用户个人数据，不会被重新刮削覆盖。">
@@ -1032,35 +1167,40 @@ function DiagnosticRow({ check }: { check: DiagnosticCheck }) {
   return <Card variant="outlined"><CardContent sx={{ py: 1, '&:last-child': { pb: 1 } }}><Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><StatusBadge tone={check.status === 'success' ? 'success' : check.status === 'error' ? 'error' : 'warning'} label={check.label}/><Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{check.detail}</Typography></Stack></CardContent></Card>
 }
 function MdcPathMappingsSection({ value, onChange }: { value: MdcNgSettings; onChange: (value: MdcNgSettings) => void }) {
+  const capabilities = clientCapabilities()
   const mappings = value.pathMappings ?? []
   const [testPath, setTestPath] = useState('')
   const [testFileExists, setTestFileExists] = useState<boolean>()
   const testResult = testMdcPathMapping(testPath, mappings)
   const update = (index: number, patch: Partial<(typeof mappings)[number]>) => onChange({ ...value, pathMappings: mappings.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item) })
   const chooseMappingDirectory = async (index: number) => {
-    const selected = await invoke<string | null>('choose_directory')
-    if (selected) update(index, { localPathPrefix: selected })
+    const selected = await selectFolder({ purpose: 'local-directory', title: '选择本机媒体文件夹' })
+    if (selected) update(index, { localPathPrefix: selected.path, providerPathPrefix: mappings[index].providerPathPrefix.trim() && mappings[index].providerPathPrefix !== '/' ? mappings[index].providerPathPrefix : '/media' })
   }
   const chooseTestFile = async () => {
-    const selected = await invoke<string | null>('choose_file')
-    if (!selected) return
-    setTestPath(selected)
+    const selected = await selectFile('video', '.mp4,.mkv,.avi,.mov,.wmv,.m4v,.ts,.webm')
+    if (!selected?.path) return
+    setTestPath(selected.path)
     setTestFileExists(true)
   }
+  if (!capabilities.canConfigureWindowsPathMappings) return <SurfaceSection title="MDC-NG 媒体路径" description="fnOS 中 LMM 与 MDC-NG 使用相同的容器媒体路径。">
+    <Alert severity="info">LMM 与 MDC-NG 使用同一份已授权媒体挂载，Web 页面无需填写 Windows、NAS 或容器路径。</Alert>
+  </SurfaceSection>
   return <SurfaceSection title="MDC-NG 路径映射" description="当 MDC-NG 运行在 Docker 中时，需要把本机媒体目录映射为容器内目录。该路径必须与 Docker Volume 配置一致。">
     <Stack spacing={1}>
       {mappings.map((mapping, index) => <Stack key={index} direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ alignItems: { md: 'center' } }}>
-        <TextField size="small" label="Windows 路径" value={mapping.localPathPrefix} onChange={event => update(index, { localPathPrefix: event.target.value })}/>
-        <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => chooseMappingDirectory(index)}>选择</Button>
-        <TextField size="small" label="容器路径" value={mapping.providerPathPrefix} onChange={event => update(index, { providerPathPrefix: event.target.value })}/>
+        <TextField size="small" label="本地媒体文件夹" value={mapping.localPathPrefix.split(/[\\/]/).filter(Boolean).at(-1) || '尚未选择'} slotProps={{ input: { readOnly: true } }}/>
+        <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => chooseMappingDirectory(index)}>{mapping.localPathPrefix ? '更换文件夹' : '选择文件夹'}</Button>
+        <TextField size="small" label="服务器路径（自动）" value={mapping.providerPathPrefix || '/media'} slotProps={{ input: { readOnly: true } }}/>
         <FormControlLabel control={<Switch checked={mapping.enabled} onChange={event => update(index, { enabled: event.target.checked })}/>} label="启用"/>
         <Button color="error" onClick={() => onChange({ ...value, pathMappings: mappings.filter((_, itemIndex) => itemIndex !== index).map((item, order) => ({ ...item, order })) })}>删除</Button>
       </Stack>)}
-      <Button variant="outlined" onClick={() => onChange({ ...value, pathMappings: [...mappings, { localPathPrefix: '', providerPathPrefix: '/', enabled: true, order: mappings.length }] })}>添加映射</Button>
+      <Button variant="outlined" onClick={() => onChange({ ...value, pathMappings: [...mappings, { localPathPrefix: '', providerPathPrefix: '/media', enabled: true, order: mappings.length }] })}>添加映射</Button>
+      {mappings.some(mapping => mapping.localPathPrefix) && <Box component="details"><Typography component="summary" variant="caption" color="text.secondary" sx={{ cursor: 'pointer' }}>高级路径信息</Typography>{mappings.map((mapping, index) => <Typography key={index} variant="caption" color="text.secondary" sx={{ display: 'block' }}>{mapping.localPathPrefix} → {mapping.providerPathPrefix}</Typography>)}</Box>}
       <Divider sx={{ my: 1 }}/>
       <Typography sx={{ fontWeight: 850 }}>测试路径映射</Typography>
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={1}>
-        <TextField fullWidth size="small" label="Windows 文件路径" value={testPath} onChange={event => { setTestPath(event.target.value); setTestFileExists(undefined) }}/>
+        <TextField fullWidth size="small" label="测试文件" value={testPath.split(/[\\/]/).filter(Boolean).at(-1) || '尚未选择'} slotProps={{ input: { readOnly: true } }}/>
         <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={chooseTestFile}>选择文件</Button>
         <Button variant="contained" disabled={!testPath.trim()} onClick={() => bridge.pathExists(testPath).then(result => setTestFileExists(result.exists))}>测试</Button>
       </Stack>
@@ -1079,15 +1219,21 @@ function MdcPathMappingsSection({ value, onChange }: { value: MdcNgSettings; onC
 function GeneratedCoverSettingsSection() {
   const [value, setValue] = useState<GeneratedCoverSettings>()
   const [saving, setSaving] = useState(false)
-  useEffect(() => { void bridge.generatedCoverSettings().then(setValue).catch(() => undefined) }, [])
+  useEffect(() => {
+    void bridge.generatedCoverSettings()
+      .then(setValue)
+      .catch(() => undefined)
+  }, [])
   const save = async () => {
     if (!value) return
     setSaving(true)
-    try { setValue(await bridge.saveGeneratedCoverSettings(value)) }
+    try {
+      setValue(await bridge.saveGeneratedCoverSettings(value))
+    }
     finally { setSaving(false) }
   }
   if (!value) return null
-  return <SurfaceSection title="自动生成备用封面" description="仅在没有正式 Poster 时从本地视频生成展示截图。同步得到 Poster 后会自动优先显示正式海报；不会修改视频、Poster、NFO 或上传图片。">
+  return <SurfaceSection title="AI / 封面生成" description="仅在没有正式 Poster 时从本地视频生成智能截图池。同步得到 Poster 后会自动优先显示正式海报；不会修改视频、Poster、NFO 或上传图片。">
     <Stack spacing={1.25}>
       <FormControlLabel control={<Switch checked={value.enabled} onChange={event => setValue({ ...value, enabled: event.target.checked })}/>} label="自动生成备用封面"/>
       <FormControlLabel disabled={!value.enabled} control={<Switch checked={value.checkOnStartup} onChange={event => setValue({ ...value, checkOnStartup: event.target.checked })}/>} label="启动时检查无海报影片"/>
@@ -1096,7 +1242,7 @@ function GeneratedCoverSettingsSection() {
         <MenuItem value="Recent">最近新增影片</MenuItem><MenuItem value="All">全部影片</MenuItem>
       </TextField>
       <TextField size="small" type="number" disabled={!value.enabled || !value.backgroundGeneration} label="后台并发数（1-4）" value={value.maxConcurrentJobs} onChange={event => setValue({ ...value, maxConcurrentJobs: Math.max(1, Math.min(4, Number(event.target.value) || 1)) })}/>
-      <Box><Button variant="outlined" disabled={saving} onClick={() => void save()}>保存备用封面设置</Button></Box>
+      <Box><Button variant="outlined" disabled={saving} onClick={() => void save()}>保存 AI / 封面生成设置</Button></Box>
     </Stack>
   </SurfaceSection>
 }
@@ -1176,20 +1322,26 @@ function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSav
   onClose: () => void
   onSave: () => void
 }) {
+  const capabilities = clientCapabilities()
   const set = <K extends keyof FfmpegPluginSettings>(key: K, next: FfmpegPluginSettings[K]) => value && onChange({ ...value, [key]: next })
+  const chooseExecutable = async () => {
+    const selected = await selectFile('executable', '.exe')
+    if (selected?.path) set('executablePath', selected.path)
+  }
   return <Dialog open={open} onClose={onClose} fullWidth maxWidth="md">
     <DialogTitle>FFmpeg 插件设置</DialogTitle>
     <DialogContent dividers>
       {!value ? <Typography color="text.secondary">正在加载...</Typography> : <Stack spacing={2}>
-        <TextField label="FFmpeg.exe 路径" value={value.executablePath} onChange={event => set('executablePath', event.target.value)} helperText="留空时自动检测插件目录和系统 PATH。"/>
+        {capabilities.isWeb
+          ? <Alert severity="info">FFmpeg 由 Server 容器自动检测和管理，Web 页面不暴露 Docker 内部路径。</Alert>
+          : <Stack spacing={1}><TextField label="FFmpeg" value={value.executablePath.split(/[\\/]/).filter(Boolean).at(-1) || '自动检测'} slotProps={{ input: { readOnly: true } }} helperText="默认自动检测；只有需要覆盖时才指定 FFmpeg.exe。"/><Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => void chooseExecutable()}>选择 FFmpeg.exe</Button><Button variant="text" onClick={() => set('executablePath', '')}>恢复自动检测</Button></Stack></Stack>}
         <TextField type="number" label="线程数" value={value.threadCount} onChange={event => set('threadCount', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 64 } }}/>
         <Divider/><Typography variant="subtitle2">截图</Typography>
-        <FormControlLabel control={<Switch checked={value.autoScreenshotAfterLocalImport} onChange={event => set('autoScreenshotAfterLocalImport', event.target.checked)}/>} label="导入普通媒体后自动生成截图（当前仅保存配置，尚未接入导入流程）"/>
+        <FormControlLabel control={<Switch checked={value.autoScreenshotAfterLocalImport} onChange={event => set('autoScreenshotAfterLocalImport', event.target.checked)}/>} label="导入普通媒体后自动生成截图"/>
         <FormControlLabel control={<Switch checked={value.skipWhenScreenshotsExist} onChange={event => set('skipWhenScreenshotsExist', event.target.checked)}/>} label="已有截图时跳过"/>
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3,minmax(0,1fr))' }, gap: 1.5 }}>
-          <TextField type="number" label="候选截图数量" value={value.candidateCount} onChange={event => set('candidateCount', Number(event.target.value))} slotProps={{ htmlInput: { min: 6, max: 30 } }}/>
-          <TextField type="number" label="最终保留数量" value={value.retainedCount} onChange={event => set('retainedCount', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 30 } }}/>
-          <TextField type="number" label="最大截图尝试次数" value={value.maximumAttempts} onChange={event => set('maximumAttempts', Number(event.target.value))} slotProps={{ htmlInput: { min: 6, max: 100 } }}/>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))' }, gap: 1.5 }}>
+          <TextField type="number" label="候选截图数量" value={value.candidateCount} onChange={event => set('candidateCount', Number(event.target.value) || 10)} slotProps={{ htmlInput: { min: 10, max: 100, step: 1 } }} helperText="默认 30 张，支持 10-100。"/>
+          <TextField type="number" label="保留最佳截图数量" value={value.retainedCount} onChange={event => set('retainedCount', Number(event.target.value) || 1)} slotProps={{ htmlInput: { min: 1, max: 30, step: 1 } }} helperText="默认 12 张，保存到详情页截图。"/>
         </Box>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 140px 1fr 140px' }, gap: 1.5 }}>
           <TextField type="number" label="跳过开头" value={value.skipStartValue} onChange={event => set('skipStartValue', Number(event.target.value))}/>

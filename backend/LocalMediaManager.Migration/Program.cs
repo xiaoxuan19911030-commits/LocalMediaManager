@@ -9,6 +9,19 @@ string configDb = Environment.GetEnvironmentVariable("LMM_LEGACY_CONFIG_DATABASE
 string output = args.Length > 1 ? Path.GetFullPath(args[1]) : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "analysis"));
 string command = args.FirstOrDefault()?.ToLowerInvariant() ?? "analyze";
 
+if (command == "init") {
+    if (OperatingSystem.IsLinux() && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LMM_NEXT_DATA_ROOT"))) {
+        Console.Error.WriteLine("LMM_NEXT_DATA_ROOT is required in Linux/Docker mode; refusing to use a host fallback path.");
+        return 2;
+    }
+    string root = Environment.GetEnvironmentVariable("LMM_NEXT_DATA_ROOT") ?? dataRoot;
+    Directory.CreateDirectory(Path.Combine(root, "config"));
+    Directory.CreateDirectory(Path.Combine(root, "MediaStorage"));
+    var applied = await DatabaseUpgradeRunner.InitializeFreshAsync(root);
+    Console.WriteLine(JsonSerializer.Serialize(new { database = Path.Combine(root, "data", "LocalMediaManager.db"), applied }, new JsonSerializerOptions { WriteIndented = true }));
+    return 0;
+}
+
 if (command == "migrate") {
     bool confirmSwitch = args.Contains("--confirm-switch", StringComparer.OrdinalIgnoreCase);
     string imageRoot = Environment.GetEnvironmentVariable("LMM_IMAGE_ROOT") ?? Path.Combine(dataRoot, "MediaStorage");

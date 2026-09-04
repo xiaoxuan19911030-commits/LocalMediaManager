@@ -1,0 +1,25 @@
+{
+  "docker-project": {
+    "projects": [
+      {
+        "name": "localmediamanager",
+        "path": "docker"
+      }
+    ]
+  },
+  "data-share": {
+    "shares": [
+      {
+        "name": "localmediamanager"
+      },
+      {
+        "name": "localmediamanager/data"
+      }
+    ]
+  },
+  "api-scope": [
+    "trim.file.sharedAccess",
+    "trim.file.userAccess",
+    "trim.file.path"
+  ]
+}

@@ -71,7 +71,8 @@ public sealed record MdcNgToolStatusDto(
     bool ApiReachable,
     string? Version,
     string LastCheckedAt,
-    string Message);
+    string Message,
+    string Status = "Unknown");
 
 public sealed class MdcNgProvider(IHttpClientFactory? clients = null) : IMetadataProvider
 {
@@ -240,7 +241,8 @@ public sealed class MdcNgProvider(IHttpClientFactory? clients = null) : IMetadat
             : serviceReachable
                 ? $"MDC-NG web is reachable, but API is not reachable. Map 9207:9207 and confirm API URL {settings.ApiUrl}."
                 : $"MDC-NG is not reachable. Check service URL {settings.ServiceUrl} and API URL {settings.ApiUrl}.";
-        return new(settings.ServiceUrl, apiUrl, serviceReachable, apiReachable, version, DateTimeOffset.Now.ToString("O"), message);
+        string state = apiReachable ? "Connected" : "NotInstalled";
+        return new(settings.ServiceUrl, apiUrl, serviceReachable, apiReachable, version, DateTimeOffset.Now.ToString("O"), message, state);
     }
 
     private static async Task<bool> IsReachableAsync(HttpClient client, Uri uri, CancellationToken cancellationToken)
@@ -417,7 +419,10 @@ public sealed class MdcNgProvider(IHttpClientFactory? clients = null) : IMetadat
     }
 }
 
-public sealed class MetadataNoResultException(string message) : InvalidOperationException(message);
+public sealed class MetadataNoResultException(string message, bool stableResourceFailure = true) : InvalidOperationException(message)
+{
+    public bool StableResourceFailure { get; } = stableResourceFailure;
+}
 public sealed class MetadataProviderBlockedException(string message) : InvalidOperationException(message);
 
 public static class MetadataProviderCapabilities
@@ -563,7 +568,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
             : ProviderHttpClients.Create(settings.TimeoutSeconds, network);
         client.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
         client.DefaultRequestHeaders.UserAgent.Clear();
-        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", "0.7.8"));
+        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         return client;
     }
@@ -1036,10 +1041,9 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
     {
         var watch = Stopwatch.StartNew();
         try {
-            using HttpClient client = CreateClient(context.JavBus, context.NetworkSettings);
             Uri uri = new(context.JavBus.BaseUrl);
             string trace = await ProviderNetworkDiagnostics.ProbeAsync(Name, uri, context.JavBus.TimeoutSeconds,
-                request => ProviderNetworkDiagnostics.BrowserHeaders(request, context.JavBus.Cookie, context.JavBus.BaseUrl), cancellationToken, context.NetworkSettings);
+                request => ProviderNetworkDiagnostics.BrowserHeaders(request, context.JavBus.Cookie, context.JavBus.BaseUrl), cancellationToken, EffectiveNetwork(context.NetworkSettings));
             watch.Stop();
             bool success = trace.Contains("HTTP 200", StringComparison.OrdinalIgnoreCase)
                 && !trace.Contains("Cloudflare: detected", StringComparison.OrdinalIgnoreCase)
@@ -1053,9 +1057,10 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
 
     private HttpClient CreateClient(JavBusSettingsDto settings, ProviderNetworkSettingsDto network)
     {
-        HttpClient client = network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
+        ProviderNetworkSettingsDto effectiveNetwork = EffectiveNetwork(network);
+        HttpClient client = effectiveNetwork.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("JavBus")
-            : ProviderHttpClients.Create(settings.TimeoutSeconds, network);
+            : ProviderHttpClients.Create(settings.TimeoutSeconds, effectiveNetwork);
         client.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36");
@@ -1064,6 +1069,12 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         if (!string.IsNullOrWhiteSpace(settings.Cookie))
             client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie", settings.Cookie);
         return client;
+    }
+
+    private static ProviderNetworkSettingsDto EffectiveNetwork(ProviderNetworkSettingsDto network)
+    {
+        string dedicatedProxy = Environment.GetEnvironmentVariable("LMM_JAVBUS_PROXY_URL")?.Trim() ?? "";
+        return !string.IsNullOrWhiteSpace(dedicatedProxy) ? new("Manual", dedicatedProxy) : network;
     }
 
     private static IReadOnlyList<JavBusSettingsDto> Candidates(JavBusSettingsDto settings) =>
@@ -1097,7 +1108,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
             }
         }
         string trace = await ProviderNetworkDiagnostics.ProbeAsync("JavBus", uri, settings.TimeoutSeconds,
-            request => ProviderNetworkDiagnostics.BrowserHeaders(request, settings.Cookie, settings.BaseUrl), CancellationToken.None);
+            request => ProviderNetworkDiagnostics.BrowserHeaders(request, settings.Cookie, settings.BaseUrl), CancellationToken.None, EffectiveNetwork(ProviderNetworkSettingsDto.Default));
         throw new ProviderNetworkException("JavBus", uri,
             lastError is TaskCanceledException ? $"JavBus 请求超时，请检查网络或代理。{trace}" : $"JavBus 网络错误：{lastError?.Message ?? "未知错误"}。{trace}", lastError);
     }

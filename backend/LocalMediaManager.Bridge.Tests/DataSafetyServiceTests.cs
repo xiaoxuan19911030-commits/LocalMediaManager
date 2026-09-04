@@ -72,6 +72,30 @@ public sealed class DataSafetyServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task BrowserBackupUploadStagesAndValidatesExistingBackup()
+    {
+        BackupResultDto created = await Service.CreateBackupAsync(new(true, false));
+        await using FileStream input = File.OpenRead(created.BackupPath);
+
+        BackupUploadResultDto uploaded = await Service.StoreUploadedBackupAsync(input, "browser-backup.zip", input.Length);
+
+        Assert.True(uploaded.Valid);
+        Assert.True(uploaded.HasDatabase);
+        Assert.True(uploaded.HasConfig);
+        Assert.StartsWith(Path.Combine(root, "data", "backups", "uploads"), uploaded.BackupPath);
+        Assert.True(File.Exists(uploaded.BackupPath));
+    }
+
+    [Fact]
+    public async Task BrowserBackupUploadRejectsNonZipFile()
+    {
+        await using var input = new MemoryStream("not-a-backup"u8.ToArray());
+
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Service.StoreUploadedBackupAsync(input, "backup.exe", input.Length));
+    }
+
+    [Fact]
     public async Task BackupIncludesCommittedWalRowsThroughSqliteSnapshot()
     {
         await using var writer = new SqliteConnection($"Data Source={Database}");

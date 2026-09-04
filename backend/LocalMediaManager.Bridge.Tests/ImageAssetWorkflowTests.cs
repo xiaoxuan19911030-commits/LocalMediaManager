@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using LocalMediaManager.Bridge;
 using Microsoft.Data.Sqlite;
@@ -325,6 +326,32 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ReplaceRollsBackPrimaryAndRemovesNewFileWhenDatabaseInsertFails()
+    {
+        string oldPoster = Path.Combine(root, "old-poster.png");
+        string replacement = Path.Combine(root, "replacement.png");
+        await File.WriteAllBytesAsync(oldPoster, CreatePng(64, 96, SKColors.DarkGray));
+        await File.WriteAllBytesAsync(replacement, CreatePng(64, 96, SKColors.Orange));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 33, "ROLLBACK-033", "Rollback");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,IsDerived,ValidationStatus,CreatedAt,UpdatedAt) VALUES(33,'Poster',$path,1,'Provider','Provider',0,0,'Valid',$at,$at)", ("$path", oldPoster), ("$at", at));
+            await Execute(connection, "CREATE TRIGGER force_local_replace_failure BEFORE INSERT ON Images WHEN NEW.SourceProvider='LocalReplace' BEGIN SELECT RAISE(ABORT,'forced insert failure'); END;");
+        }
+        string mediaRoot = Path.Combine(root, "MediaStorage");
+        int before = Directory.Exists(mediaRoot) ? Directory.EnumerateFiles(mediaRoot, "*", SearchOption.AllDirectories).Count() : 0;
+
+        await Assert.ThrowsAsync<SqliteException>(() => new ImageWorkflowService(Database, ImageRoot, Resolver()).ReplaceAsync(33, "Poster", replacement));
+
+        int after = Directory.Exists(mediaRoot) ? Directory.EnumerateFiles(mediaRoot, "*", SearchOption.AllDirectories).Count() : 0;
+        Assert.Equal(before, after);
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=33"));
+        Assert.Equal(1, await Scalar(verify, "SELECT IsPrimary FROM Images WHERE MovieId=33"));
+        Assert.Equal(oldPoster, await Text(verify, "SELECT FilePath FROM Images WHERE MovieId=33"));
+    }
+
+    [Fact]
     public async Task ImageGenerationEnqueuesTaskCenterItem()
     {
         string video = Path.Combine(root, "movie.mp4");
@@ -405,6 +432,97 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task GeneratedCoverScreenshotPoolReplacesOnlyItsOwnDetailScreenshots()
+    {
+        await using (SqliteConnection connection = await Open()) await InsertMovie(connection, 1, "POOL-001", "Pool");
+        string first = Path.Combine(root, "still-01.jpg");
+        string second = Path.Combine(root, "still-02.jpg");
+        string replacement = Path.Combine(root, "still-next.jpg");
+        await File.WriteAllBytesAsync(first, CreatePng(320, 180, SKColors.Teal));
+        await File.WriteAllBytesAsync(second, CreatePng(320, 180, SKColors.Purple));
+        await File.WriteAllBytesAsync(replacement, CreatePng(320, 180, SKColors.Orange));
+
+        var images = new ImageWorkflowService(Database, ImageRoot, Resolver());
+        await images.ReplaceGeneratedScreenshotsAsync(1, [first, second], first);
+        await images.ReplaceGeneratedScreenshotsAsync(1, [replacement], replacement);
+
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Screenshot' AND SourceProvider='GeneratedCover'"));
+        Assert.Equal(replacement, await Text(verify, "SELECT FilePath FROM Images WHERE MovieId=1 AND ImageType='Screenshot' AND SourceProvider='GeneratedCover' AND IsPrimary=1"));
+    }
+
+    [Fact]
+    public async Task ScreenshotPoolSettingsMigrateLegacyDefaultsWithoutOverwritingNewCustomValues()
+    {
+        var settings = new FfmpegPluginSettingsService(Database);
+        FfmpegPluginSettingsDto defaults = await settings.ReadAsync();
+        Assert.Equal(30, defaults.CandidateCount);
+        Assert.Equal(12, defaults.RetainedCount);
+
+        await using (SqliteConnection connection = await Open()) {
+            string legacy = System.Text.Json.JsonSerializer.Serialize(new {
+                ExecutablePath = "", ThreadCount = 1, AutoScreenshotAfterLocalImport = false, SkipWhenScreenshotsExist = true,
+                CandidateCount = 12, RetainedCount = 8, MaximumAttempts = 30, SkipStartValue = 5, SkipStartUnit = "Percent",
+                SkipEndValue = 10, SkipEndUnit = "Percent", FilterNoPerson = true, FilterBlackFrames = true,
+                FilterDarkFrames = true, FilterBlurredFrames = true, FilterDuplicateFrames = true,
+            });
+            await Execute(connection, "INSERT INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES('plugins.ffmpeg.settings',$value,'json',$at)", ("$value", legacy), ("$at", DateTimeOffset.UtcNow.ToString("O")));
+        }
+        FfmpegPluginSettingsDto migrated = await settings.ReadAsync();
+        Assert.Equal(30, migrated.CandidateCount);
+        Assert.Equal(12, migrated.RetainedCount);
+        FfmpegPluginSettingsDto custom = await settings.SaveAsync(migrated with { CandidateCount = 20, RetainedCount = 6 });
+        Assert.Equal(20, custom.CandidateCount);
+        Assert.Equal(6, custom.RetainedCount);
+    }
+
+    [Fact]
+    public async Task ScreenshotCanBecomePersistentWallAndDetailDisplayWithoutRemovingOriginal()
+    {
+        string source = Path.Combine(root, "selected-screenshot.png");
+        await File.WriteAllBytesAsync(source, CreatePng(320, 180, SKColors.Orange));
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 8, "LOCAL-008", "Local");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,IsDerived,ValidationStatus,CreatedAt,UpdatedAt) VALUES(8,8,'Screenshot',$path,1,'GeneratedCover','Generated',0,1,'Valid',$at,$at)", ("$path", source), ("$at", at));
+        }
+
+        ImageWorkflowService service = new(Database, ImageRoot, Resolver());
+        ImageDisplaySelectionResult result = await service.SetDisplayFromScreenshotAsync(8, 8, new());
+
+        Assert.True(result.Changed);
+        Assert.False(result.RequiresConfirmation);
+        Assert.True(File.Exists(source));
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=8 AND ImageType='Screenshot'"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=8 AND ImageType='GeneratedCard' AND SourceProvider='ManualDisplay' AND Ownership='User' AND IsLocked=1"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=8 AND ImageType='Preview' AND SourceProvider='ManualDisplay' AND Ownership='User' AND IsLocked=1"));
+        Assert.Equal("Manual", (await new CoverResolver(Database).ResolveAsync(8))?.Source);
+    }
+
+    [Fact]
+    public async Task ProviderBackedStandardMovieRequiresConfirmationBeforeDisplayOverride()
+    {
+        string source = Path.Combine(root, "provider-screenshot.png");
+        await File.WriteAllBytesAsync(source, CreatePng(320, 180, SKColors.CadetBlue));
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 9, "STD-009", "Standard");
+            await Execute(connection, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType) VALUES(1,'Standard',1,0,$at,$at,'Standard')", ("$at", at));
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(9,1,$path,$path,'STD-009.mp4',1,'Video','Test',1,'Present',$at,$at)", ("$path", source), ("$at", at));
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,IsDerived,ValidationStatus,CreatedAt,UpdatedAt) VALUES(90,9,'Poster',$path,1,'MetaTube','Provider',0,0,'Valid',$at,$at),(91,9,'Screenshot',$path,1,'GeneratedCover','Generated',0,1,'Valid',$at,$at)", ("$path", source), ("$at", at));
+        }
+
+        ImageWorkflowService service = new(Database, ImageRoot, Resolver());
+        ImageDisplaySelectionResult pending = await service.SetDisplayFromScreenshotAsync(9, 91, new());
+        ImageDisplaySelectionResult applied = await service.SetDisplayFromScreenshotAsync(9, 91, new(true));
+
+        Assert.True(pending.RequiresConfirmation);
+        Assert.False(pending.Changed);
+        Assert.True(applied.Changed);
+    }
+
+    [Fact]
     public void GeneratedCoverScoreRewardsFacesButBlackFramesAreRejectedByThreshold()
     {
         var quality = new ScreenshotQuality(.50, .10, .10, 0);
@@ -412,6 +530,52 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         double withFace = GeneratedCoverTaskService.Score(quality, new([new FaceRectangle(.25, .2, .35, .4, .95)], "test"));
         Assert.True(withFace > withoutFace);
         Assert.True(new ScreenshotQuality(.02, .90, .10, 0).BlackRatio >= .85);
+    }
+
+    [Fact]
+    public async Task GeneratedCoverFallsBackWhenYuNetIsUnavailable()
+    {
+        var warnings = new List<string>();
+        (FaceDetectionResult first, bool available) = await GeneratedCoverTaskService.DetectFacesOrFallbackAsync(
+            new UnavailableFaceDetection(), "candidate.jpg", true,
+            (warning, _) => { warnings.Add(warning); return Task.CompletedTask; }, CancellationToken.None);
+        (FaceDetectionResult second, bool stillAvailable) = await GeneratedCoverTaskService.DetectFacesOrFallbackAsync(
+            new UnavailableFaceDetection(), "candidate-2.jpg", available,
+            (warning, _) => { warnings.Add(warning); return Task.CompletedTask; }, CancellationToken.None);
+
+        Assert.Empty(first.Faces);
+        Assert.Empty(second.Faces);
+        Assert.False(available);
+        Assert.False(stillAvailable);
+        Assert.Single(warnings);
+        Assert.Contains("继续使用基础截图评分", warnings[0]);
+        Assert.True(GeneratedCoverTaskService.Score(new ScreenshotQuality(.50, .10, .10, 0), first) > 0);
+    }
+
+    [Fact]
+    public void GeneratedCoverCaptureDisablesInputAndLimitsDiagnosticOutput()
+    {
+        ProcessStartInfo startInfo = GeneratedCoverTaskService.CreateCaptureStartInfo("ffmpeg.exe", @"Z:\media\movie.mp4", @"D:\cache\candidate.jpg", 12.5);
+        string[] arguments = startInfo.ArgumentList.ToArray();
+
+        Assert.True(startInfo.RedirectStandardError);
+        Assert.False(startInfo.UseShellExecute);
+        Assert.Contains("-nostdin", arguments);
+        Assert.Contains("-loglevel", arguments);
+        Assert.Contains("error", arguments);
+        Assert.True(Array.IndexOf(arguments, "-ss") < Array.IndexOf(arguments, "-i"));
+    }
+
+    [Fact]
+    public void GeneratedCoverDiagnosticRemovesFullPathsAndBoundsLength()
+    {
+        string video = @"Z:\private\movie.mp4";
+        string output = @"D:\cache\candidate.jpg";
+        string result = GeneratedCoverTaskService.SummarizeFfmpegError($"{video} {output} {new string('x', 800)}", video, output);
+
+        Assert.DoesNotContain(@"Z:\private", result, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"D:\cache", result, StringComparison.OrdinalIgnoreCase);
+        Assert.True(result.Length <= 509);
     }
 
     [Fact]
@@ -431,6 +595,24 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Assert.Equal(0, await service.EnqueueEligibleAsync(new(true, false, true, "All")));
         await using SqliteConnection verify = await Open();
         Assert.Equal(100, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='GeneratedCover' AND Status='Pending'"));
+    }
+
+    [Fact]
+    public async Task GeneratedCoverCancellationMarksTheTaskTerminal()
+    {
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 1, "CANCEL-001", "Cancel");
+            await Execute(connection, "INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CurrentMovieId,CreatedAt,UpdatedAt) VALUES(1,'GeneratedCover','Running','Running',20,1,0,'{}',1,$at,$at)", ("$at", at));
+        }
+        var service = new GeneratedCoverTaskService(Database, ImageRoot, new CoverResolver(Database), new GeneratedCoverSettingsService(Database), new FfmpegLocator(Database, root), new TaskLogService(Database), new FakeFaceDetection());
+
+        TaskMutationResult result = await service.CancelAsync(1);
+
+        Assert.Equal("Cancelled", result.Status);
+        await using SqliteConnection verify = await Open();
+        Assert.Equal("Cancelled", await Text(verify, "SELECT Status FROM Tasks WHERE Id=1"));
+        Assert.Equal(1, await Scalar(verify, "SELECT CancellationRequested FROM Tasks WHERE Id=1"));
     }
 
     public Task DisposeAsync() { try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
@@ -455,4 +637,5 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         }
     }
     private sealed class FakeFaceDetection : IFaceDetectionService { public Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default) => Task.FromResult(new FaceDetectionResult([], "test")); }
+    private sealed class UnavailableFaceDetection : IFaceDetectionService { public Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default) => throw new FileNotFoundException("AI model is unavailable: face-detection-yunet"); }
 }

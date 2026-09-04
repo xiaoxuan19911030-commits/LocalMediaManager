@@ -4,7 +4,7 @@ import { execSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 
-const packageJson = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version?: string }
+const projectVersion = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()
 const gitCommit = () => {
   try {
     return execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || 'unknown'
@@ -14,9 +14,10 @@ const gitCommit = () => {
 }
 
 export default defineConfig({
+  base: process.env.VITE_LMM_WEB_BASE || '/',
   plugins: [react()],
   define: {
-    'import.meta.env.VITE_LMM_VERSION': JSON.stringify(packageJson.version ?? 'unknown'),
+    'import.meta.env.VITE_LMM_VERSION': JSON.stringify(projectVersion || 'unknown'),
     'import.meta.env.VITE_LMM_COMMIT': JSON.stringify(gitCommit()),
     'import.meta.env.VITE_LMM_BUILD_TIME': JSON.stringify(new Date().toLocaleString()),
   },

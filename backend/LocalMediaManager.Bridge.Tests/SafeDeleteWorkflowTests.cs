@@ -57,6 +57,51 @@ public sealed class SafeDeleteWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public void MovieDeleteBackupsRetainOnlyNewestTenAndLeaveOtherOperationsUntouched()
+    {
+        string operationsRoot = Path.Combine(root, "backups", "operations");
+        var expected = new List<string>();
+        for (int index = 0; index < 12; index++) {
+            string directory = Path.Combine(operationsRoot, $"20260823_1200{index:D2}_000");
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "movie-delete-LocalMediaManager.db");
+            File.WriteAllText(path, index.ToString());
+            File.SetLastWriteTimeUtc(path, new DateTime(2026, 8, 23, 12, 0, 0, DateTimeKind.Utc).AddMinutes(index));
+            if (index >= 2) expected.Add(path);
+        }
+        string otherDirectory = Path.Combine(operationsRoot, "other-operation");
+        Directory.CreateDirectory(otherDirectory);
+        string otherBackup = Path.Combine(otherDirectory, "tag-delete-LocalMediaManager.db");
+        File.WriteAllText(otherBackup, "keep");
+
+        ProductWriter.PruneOperationBackups(operationsRoot, "movie-delete", 10);
+
+        string[] remaining = Directory.EnumerateFiles(operationsRoot, "movie-delete-LocalMediaManager.db", SearchOption.AllDirectories).ToArray();
+        Assert.Equal(10, remaining.Length);
+        Assert.All(expected, path => Assert.Contains(path, remaining));
+        Assert.True(File.Exists(otherBackup));
+    }
+
+    [Fact]
+    public async Task SharedBatchBackupCanBeReusedForMultipleMovieDeletes()
+    {
+        await using (SqliteConnection connection = await Open()) {
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'TEST-002','Second',0,0,'pending','Test',$at,$at)", ("$at", at));
+        }
+        string backupPath = await writer.CreateMovieDeleteBackupAsync();
+        MovieDeletePreview first = await writer.PreviewDeleteMovieAsync(1);
+        MovieDeletePreview second = await writer.PreviewDeleteMovieAsync(2);
+
+        await writer.DeleteMovieAsync(1, new(first.ConfirmationToken), backupPath);
+        await writer.DeleteMovieAsync(2, new(second.ConfirmationToken), backupPath);
+
+        string operationsRoot = Path.Combine(root, "backups", "operations");
+        Assert.Single(Directory.EnumerateFiles(operationsRoot, "movie-delete-LocalMediaManager.db", SearchOption.AllDirectories));
+        Assert.True(File.Exists(backupPath));
+    }
+
+    [Fact]
     public async Task SafeDeletePlanIncludesNfoButExcludesOtherMovieResources()
     {
         string other = Path.Combine(root, "OTHER-001.jpg");
@@ -72,6 +117,41 @@ public sealed class SafeDeleteWorkflowTests : IAsyncLifetime
 
         Assert.Contains(preview.Items[0].Files, file => file.Kind == "NFO" && file.Path == nfo && file.WillDelete);
         Assert.DoesNotContain(preview.Items[0].Files, file => file.Path == other);
+    }
+
+    [Fact]
+    public async Task DeletePerformanceDiagnosticsDoNotChangeDeletePlan()
+    {
+        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), ratings);
+        SafeDeletePreview preview = await service.PreviewAsync(new([1], "media"));
+
+        Assert.Equal(1, preview.MovieCount);
+        Assert.Contains(preview.Items[0].Files, file => file.Path == media && file.WillDelete);
+        Assert.True(preview.FileCheckMs >= 0);
+        Assert.True(preview.MovieQueryMs >= 0);
+        Assert.True(preview.MediaFileQueryMs >= 0);
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+    }
+
+    [Fact]
+    public async Task ExecuteReturnsAfterCreatingTaskWithoutRunningDeleteWorkflow()
+    {
+        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), ratings);
+        SafeDeletePreview preview = await service.PreviewAsync(new([1], "media"));
+
+        SafeDeleteLaunchResult result = await service.ExecuteAsync(
+            new SafeDeletePreviewCommand([1], "media"),
+            new SafeDeleteExecuteCommand(preview.ConfirmationToken, ConfirmOriginalMedia: true));
+
+        Assert.Equal("Pending", result.Status);
+        Assert.True(result.TaskId > 0);
+        Assert.True(File.Exists(media));
+        Assert.True(File.Exists(nfo));
+        await using SqliteConnection verify = await Open();
+        Assert.Equal("Pending", await Text(verify, "SELECT Status FROM Tasks WHERE Id=$id", ("$id", result.TaskId)));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=1"));
     }
 
     [Fact]
@@ -163,6 +243,7 @@ public sealed class SafeDeleteWorkflowTests : IAsyncLifetime
     public Task DisposeAsync() { SqliteConnection.ClearAllPools(); try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
     private async Task<SqliteConnection> Open() { var connection = new SqliteConnection($"Data Source={Database}"); await connection.OpenAsync(); return connection; }
     private static async Task<long> Scalar(SqliteConnection connection, string sql) { await using var command = connection.CreateCommand(); command.CommandText = sql; return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L); }
+    private static async Task<string?> Text(SqliteConnection connection, string sql, params (string, object?)[] values) { await using var command = connection.CreateCommand(); command.CommandText = sql; foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value); return (await command.ExecuteScalarAsync())?.ToString(); }
     private static async Task Execute(SqliteConnection connection, string sql, params (string, object?)[] values) { await using var command = connection.CreateCommand(); command.CommandText = sql; foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value); await command.ExecuteNonQueryAsync(); }
     private static async Task Execute(SqliteConnection connection, SqliteTransaction transaction, string sql, params (string, object?)[] values) { await using var command = connection.CreateCommand(); command.Transaction = transaction; command.CommandText = sql; foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value); await command.ExecuteNonQueryAsync(); }
 }

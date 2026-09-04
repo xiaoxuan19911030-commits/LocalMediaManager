@@ -10,7 +10,8 @@ public sealed record MetaTubeSettingsDto(
     bool DownloadImages,
     bool WriteNfo,
     bool AutoExecute,
-    bool NonDestructive);
+    bool NonDestructive,
+    bool SkipRepeatedResourceFailures = true);
 
 public sealed record MdcNgSettingsDto(
     bool Enabled,
@@ -83,14 +84,28 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         command.CommandText = "SELECT Key,ValueJson FROM AppSettings WHERE Key LIKE 'metadata.metatube.%'";
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) values[reader.GetString(0)] = reader.GetString(1);
+        string configuredBaseUrl = Text(values, "metadata.metatube.baseUrl", defaults.BaseUrl);
+        string baseUrl = ResolveDockerMetaTubeUrl(configuredBaseUrl, defaults.BaseUrl);
         return new(
             Bool(values, "metadata.metatube.enabled", defaults.Enabled),
-            NormalizeBaseUrl(Text(values, "metadata.metatube.baseUrl", defaults.BaseUrl)),
+            NormalizeBaseUrl(baseUrl),
             Math.Clamp(Int(values, "metadata.metatube.timeoutSeconds", defaults.TimeoutSeconds), 15, 180),
             Bool(values, "metadata.metatube.downloadImages", defaults.DownloadImages),
             true,
             Bool(values, "metadata.metatube.autoExecute", defaults.AutoExecute),
-            Bool(values, "metadata.metatube.nonDestructive", defaults.NonDestructive));
+            Bool(values, "metadata.metatube.nonDestructive", defaults.NonDestructive),
+            Bool(values, "metadata.metatube.skipRepeatedResourceFailures", defaults.SkipRepeatedResourceFailures));
+    }
+
+    private static string ResolveDockerMetaTubeUrl(string configured, string fallback)
+    {
+        string normalized = configured.Trim().TrimEnd('/');
+        bool legacyLoopback = normalized.Equals("http://127.0.0.1:8080", StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals("http://localhost:8080", StringComparison.OrdinalIgnoreCase);
+        if (!legacyLoopback || !string.Equals(Environment.GetEnvironmentVariable("LMM_DOCKER_PROVIDER_MODE"), "1", StringComparison.Ordinal))
+            return string.IsNullOrWhiteSpace(configured) ? fallback : configured;
+        string dockerUrl = Environment.GetEnvironmentVariable("LMM_DOCKER_PROVIDER_METATUBE_URL")?.Trim() ?? "";
+        return string.IsNullOrWhiteSpace(dockerUrl) ? configured : dockerUrl;
     }
 
     public async Task<JavBusSettingsDto> ReadJavBusAsync()
@@ -172,6 +187,7 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         await StoreAsync(connection, transaction, "metadata.metatube.writeNfo", clean.WriteNfo, "boolean");
         await StoreAsync(connection, transaction, "metadata.metatube.autoExecute", clean.AutoExecute, "boolean");
         await StoreAsync(connection, transaction, "metadata.metatube.nonDestructive", true, "boolean");
+        await StoreAsync(connection, transaction, "metadata.metatube.skipRepeatedResourceFailures", clean.SkipRepeatedResourceFailures, "boolean");
         await transaction.CommitAsync();
         return clean;
     }
@@ -324,7 +340,9 @@ public sealed class MetadataProviderSettingsService(string databasePath)
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
-            DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Shared,
+            DataSource = databasePath,
+            Mode = mode,
+            Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared,
         }.ToString());
         await connection.OpenAsync();
         return connection;

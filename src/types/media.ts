@@ -150,9 +150,14 @@ export interface MediaLibrary {
   missingCount: number
   folders: LibraryFolder[]
   libraryType: LibraryType
+  sourceType: LibrarySourceType
+  availabilityStatus: LibraryAvailabilityStatus
+  lastAvailabilityCheckAt?: string
 }
 
 export type LibraryType = 'Standard' | 'Local'
+export type LibrarySourceType = 'LocalStorage' | 'RemoteMount'
+export type LibraryAvailabilityStatus = 'Online' | 'Offline'
 export type ScreenshotStatus = 'None' | 'Pending' | 'Processing' | 'Completed' | 'Failed'
 export type CoverSource = 'None' | 'Uploaded' | 'Screenshot' | 'Scraped'
 
@@ -193,6 +198,7 @@ export interface LibraryInput {
   enabled: boolean
   folders: LibraryFolderInput[]
   libraryType: LibraryType
+  sourceType: LibrarySourceType
 }
 
 export interface LibraryMutationResult extends MutationResult { id: number }
@@ -231,6 +237,10 @@ export interface MediaFileItem {
   sourceType: string
   existsState: string
   primary: boolean
+  fileHash?: string
+  renamedByLmm?: boolean
+  originalFileName?: string
+  managedFileName?: string
 }
 
 export interface MovieDetail {
@@ -399,6 +409,7 @@ export interface DuplicateMovie {
   libraryName: string
   sourceType: string
   metadataScore: number
+  renamedByLmm?: boolean
 }
 export interface DuplicateGroup {
   rule: 'code' | 'path' | 'hash'
@@ -508,6 +519,10 @@ export interface ImageCenterStatus {
   assets: ImageAssetStatus[]
 }
 export interface ImageMutationResult { changed: boolean; message: string }
+export interface PlaybackSource { type: 'LocalFile' | 'HttpStream'; path?: string; url?: string; mediaFileId?: number; extension?: string }
+export interface ServerInfo { product: string; version: string; apiVersion: string; platform: string; databaseSchemaVersion: number; capabilities: Record<string, boolean> }
+export interface PlaybackRecordCommand { mediaFileId: number; startedAt: string; endedAt: string; playerName?: string }
+export interface ImageDisplaySelectionResult { changed: boolean; requiresConfirmation: boolean; message: string }
 export interface ImageCropCommand { sourceImageId?: number; aspectRatio: number; anchor?: 'left' | 'center' | 'right' }
 export interface CoverCrop { mode: 'AutoFace' | 'Left' | 'Center' | 'Right'; focusX: number; focusY: number; manual: boolean }
 export interface ImageDeletePreview { imageId: number; type: string; fileName: string; path?: string; fileWillBeDeleted: boolean; confirmationToken: string; warnings: string[] }

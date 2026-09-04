@@ -1,13 +1,16 @@
 {
   "name": "local-media-manager",
   "private": true,
-  "version": "0.7.8",
+  "version": "1.1.2",
   "license": "GPL-3.0-only",
   "type": "module",
   "packageManager": "pnpm@11.3.0",
   "scripts": {
     "dev": "vite",
     "build:web": "tsc --noEmit && vite build",
+    "build:web:fnos": "tsc --noEmit && vite build --base /app/localmediamanager/ --outDir fnos/app/docker/web --emptyOutDir",
+    "test:image-resources": "node --experimental-strip-types --test tests/image-ticket-cache.test.ts",
+    "test:web-media-directory": "node --experimental-strip-types --test tests/media-library-directory.test.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
@@ -22,6 +25,7 @@
     "@mui/icons-material": "^9.0.1",
     "@mui/material": "^9.0.1",
     "@tauri-apps/api": "2.11.1",
+    "@trimjs/web-app": "0.4.2",
     "react": "19.2.7",
     "react-dom": "19.2.7",
     "react-router": "^8.0.0"
@@ -36,3 +40,10 @@
     "vite": "^8.0.14"
   }
 }
+
+
+
+
+
+
+

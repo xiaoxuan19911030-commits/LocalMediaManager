@@ -103,7 +103,9 @@ public sealed class MetadataRepairWorkflow(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await RecoverInterruptedAsync(stoppingToken);
+        try { await SqliteBusyRetry.ExecuteAsync(RecoverInterruptedAsync, stoppingToken); }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+        catch (Exception error) { Console.Error.WriteLine($"Metadata repair recovery skipped: {error}"); }
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 long? taskId = await ClaimNextAsync(stoppingToken);
@@ -303,6 +305,7 @@ public sealed class MetadataRepairWorkflow(
         RepairPlanDocument committedPlan;
         string summary;
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+        using var diagnostics = SqliteLockDiagnostics.Begin("MetadataRepair", nameof(RunApplyAsync), taskId);
         try {
             foreach (MetadataRepairCandidate item in safe) {
                 token.ThrowIfCancellationRequested();
@@ -334,9 +337,11 @@ public sealed class MetadataRepairWorkflow(
                  WHERE Id=$id
                 """, token, ("$done", applied + skipped), ("$result", JsonSerializer.Serialize(committedPlan, JsonOptions)),
                 ("$summary", summary), ("$at", at), ("$id", taskId));
-            await transaction.CommitAsync(token);
+        await transaction.CommitAsync(token);
+        diagnostics?.Complete("commit");
         } catch {
             await transaction.RollbackAsync(CancellationToken.None);
+            diagnostics?.Complete("rollback");
             throw;
         }
 
@@ -1219,24 +1224,27 @@ public sealed class MetadataRepairWorkflow(
 
     private static async Task<int> ExecuteAsync(SqliteConnection connection, SqliteTransaction? transaction, string sql, CancellationToken token, params (string Name, object? Value)[] parameters)
     {
+        SqliteLockDiagnostics.ObserveSql(transaction, sql, "metadata-repair");
         await using SqliteCommand command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = sql;
         foreach ((string name, object? value) in parameters) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        return await command.ExecuteNonQueryAsync(token);
+        try { return await command.ExecuteNonQueryAsync(token); } catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "metadata-repair"); throw; }
     }
 
     private static async Task<long> InsertIdAsync(SqliteConnection connection, SqliteTransaction? transaction, string sql, CancellationToken token, params (string Name, object? Value)[] parameters)
     {
+        SqliteLockDiagnostics.ObserveSql(transaction, sql, "metadata-repair");
         await using SqliteCommand command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = sql;
         foreach ((string name, object? value) in parameters) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        return Convert.ToInt64(await command.ExecuteScalarAsync(token));
+        try { return Convert.ToInt64(await command.ExecuteScalarAsync(token)); } catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "metadata-repair"); throw; }
     }
 
     private static async Task<long> ScalarLongAsync(SqliteConnection connection, SqliteTransaction? transaction, string sql, CancellationToken token, params (string Name, object? Value)[] parameters)
     {
+        SqliteLockDiagnostics.ObserveSql(transaction, sql, "metadata-repair");
         await using SqliteCommand command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = sql;

@@ -1,0 +1,10 @@
+.git
+.vs
+node_modules
+dist
+src-tauri/target
+backend/**/bin
+backend/**/obj
+数据
+tmp
+.codex-temp

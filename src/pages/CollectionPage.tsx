@@ -9,7 +9,9 @@ import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { MovieWall } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge } from '@/services/bridge'
-import type { AdvancedSearchFilters, MediaItem, SafeDeletePreview, SafeDeletePreviewCommand } from '@/types/media'
+import { desktopPlatform } from '@/services/desktopPlatform'
+import { clientCapabilities } from '@/services/clientPlatform'
+import type { AdvancedSearchFilters, MediaItem, SafeDeletePreviewCommand } from '@/types/media'
 
 const FAVORITES_DEFAULTS = { favorite: true, fileStatus: 'include-missing' } as const
 const HISTORY_DEFAULTS = { watched: true, fileStatus: 'include-missing' } as const
@@ -25,7 +27,6 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const cropSubmenuRef = useRef<HTMLDivElement>(null)
   const [cropSubmenuOpen, setCropSubmenuOpen] = useState(false)
-  const [deletePreview, setDeletePreview] = useState<SafeDeletePreview>()
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
   const closeContextMenu = () => { setContextMenu(undefined); setCropSubmenuOpen(false) }
   const openContextMenu = (event: MouseEvent, item: MediaItem) => {
@@ -77,15 +78,14 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
   const syncContextMovie = () => { const item = contextMenu?.item; closeContextMenu(); if (item) bridge.syncMovie(item.dataId).then((result) => setNotice(`${result.message} 可在任务中心查看进度。`)).catch((reason: Error) => setNotice(reason.message)) }
   const setContextCropMode = (mode: 'AutoFace' | 'Left' | 'Center' | 'Right') => { const item = contextMenu?.item; closeContextMenu(); if (item) bridge.setCoverCrop(item.dataId, mode).then(() => { window.dispatchEvent(new CustomEvent('lmm:cover-crop-updated', { detail: item.dataId })); setNotice('封面裁切已更新'); refresh() }).catch((reason: Error) => setNotice(reason.message)) }
   const generateContextImage = (type: string) => { const item = contextMenu?.item; closeContextMenu(); if (item) bridge.generateMovieImage(item.dataId, type).then((result) => setNotice(`${result.message} 可在任务中心查看进度。`)).catch((reason: Error) => setNotice(reason.message)) }
-  const openContextLocation = () => { const item = contextMenu?.item; closeContextMenu(); if (item?.path) bridge.revealFile(item.path).then((result) => setNotice(result.message)).catch((reason: Error) => setNotice(reason.message)); else setNotice('没有可定位的影片文件') }
+  const openContextLocation = () => { const item = contextMenu?.item; closeContextMenu(); if (!clientCapabilities().canRevealLocalFile) { setNotice('远程媒体无法直接打开文件位置。'); return } if (item?.path) desktopPlatform.revealFile(item.path).then((message) => setNotice(message)).catch((reason: Error) => setNotice(reason.message)); else setNotice('没有可定位的影片文件') }
   const openSafeDelete = (movieIds: number[]) => {
     closeContextMenu()
     const command = { movieIds, mode: 'media', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
-    bridge.previewSafeDelete(command).then(setDeletePreview).catch((reason: Error) => setNotice(reason.message))
   }
-  const closeDeleteDialog = () => { setDeletePreview(undefined); setDeleteCommand(undefined) }
-  const handleDeleteLaunched = (result: { message: string }) => { setNotice(`${result.message} 可在任务中心查看结果。`); closeDeleteDialog(); refresh() }
+  const closeDeleteDialog = () => setDeleteCommand(undefined)
+  const handleDeleteLaunched = (result: { message: string }) => { setNotice(`${result.message} 可在任务中心查看结果。`); closeDeleteDialog() }
   const createFilteredSync = async (filters: AdvancedSearchFilters) => {
     if (syncAllBusy) return
     setSyncAllBusy(true)
@@ -134,7 +134,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
       }}
       onContextMenu={openContextMenu}
       emptyTitle={favorite ? '暂无收藏' : '暂无播放历史'}
-      emptyDescription="数据存在时会通过 Bridge 显示在这里。"/>
+      emptyDescription="数据存在时会显示在这里。"/>
     {contextMenu && <Paper ref={contextMenuRef} elevation={8} onContextMenu={(event) => event.preventDefault()} sx={{ position: 'fixed', top: contextMenu.mouseY, left: contextMenu.mouseX, zIndex: (theme) => theme.zIndex.modal, minWidth: 148, py: .5, borderRadius: 1.5, '& .MuiMenuItem-root': { minHeight: 34, py: .75, fontSize: 14 } }}>
       <MenuList dense autoFocusItem={false}>
         {editMode && selected.length > 0 ? [
@@ -152,7 +152,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
           <MenuItem key="screenshot" onClick={() => generateContextImage('Screenshot')}>生成截图</MenuItem>,
           <MenuItem key="gif" onClick={() => generateContextImage('GIF')}>生成 GIF</MenuItem>,
           <Divider key="divider-2"/>,
-          <MenuItem key="location" onClick={openContextLocation}>打开位置</MenuItem>,
+        ...(clientCapabilities().canRevealLocalFile ? [<MenuItem key="location" onClick={openContextLocation}>打开位置</MenuItem>] : []),
           <MenuItem key="delete-file" onClick={() => openSafeDelete([contextMenu.item.dataId])}>删除影片</MenuItem>,
         ]}
       </MenuList>
@@ -163,6 +163,6 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
       </MenuList>
     </Paper>}
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
-    <SafeDeleteDialog preview={deletePreview} command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>
+    <SafeDeleteDialog command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>
   </>
 }

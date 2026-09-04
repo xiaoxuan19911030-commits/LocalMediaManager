@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <LmmVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</LmmVersion>
+    <Version Condition="'$(Version)' == ''">$(LmmVersion)</Version>
+    <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">$(LmmVersion)</AssemblyVersion>
+    <FileVersion Condition="'$(FileVersion)' == ''">$(LmmVersion)</FileVersion>
+    <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(LmmVersion)</InformationalVersion>
+  </PropertyGroup>
+</Project>

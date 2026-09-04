@@ -11,7 +11,7 @@ public sealed class CoverResolver(string databasePath)
     {
         await using SqliteConnection connection = await OpenAsync(token);
         await using (SqliteCommand manualCrop = connection.CreateCommand()) {
-            manualCrop.CommandText = "SELECT Id,FilePath,ContentType FROM Images WHERE MovieId=$movie AND ImageType='GeneratedCard' AND SourceProvider='ManualCrop' AND FilePath IS NOT NULL ORDER BY IsPrimary DESC,Id DESC";
+            manualCrop.CommandText = "SELECT Id,FilePath,ContentType FROM Images WHERE MovieId=$movie AND ImageType='GeneratedCard' AND SourceProvider IN ('ManualCrop','ManualDisplay') AND FilePath IS NOT NULL ORDER BY CASE SourceProvider WHEN 'ManualDisplay' THEN 0 ELSE 1 END,IsPrimary DESC,Id DESC";
             manualCrop.Parameters.AddWithValue("$movie", movieId);
             await using SqliteDataReader reader = await manualCrop.ExecuteReaderAsync(token);
             while (await reader.ReadAsync(token)) {

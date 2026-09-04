@@ -105,8 +105,17 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
     {
         await AddSecondStandardMovieAsync();
         var delays = new DelayRecorder();
-        var provider = new FakeProviderClient(DefaultMetadata("JavBus", "SONE-001", actors: ["Actor A"]));
-        MetadataCompletionPreview completed = await ExecuteAsync(CreateService(provider, delays.DelayAsync), Only("Actors") with { Concurrency = 2 });
+        var firstStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new FakeProviderClient(DefaultMetadata("JavBus", "SONE-001", actors: ["Actor A"]))
+        {
+            FirstCallStarted = firstStarted,
+            ReleaseFirstCall = releaseFirst,
+        };
+        Task<MetadataCompletionPreview> execution = ExecuteAsync(CreateService(provider, delays.DelayAsync), Only("Actors") with { Concurrency = 2 });
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        releaseFirst.TrySetResult(true);
+        MetadataCompletionPreview completed = await execution;
 
         Assert.Equal(2, completed.Counts.Completed);
         Assert.Contains(delays.Values, value => value > TimeSpan.Zero);
@@ -503,13 +512,21 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
     private sealed class FakeProviderClient(ProviderMetadata? metadata) : IMetadataCompletionProviderClient
     {
         private int failuresRemaining;
+        private int callCount;
         public ConcurrentQueue<string> Calls { get; } = new();
         public int FailuresRemaining { get => failuresRemaining; set => failuresRemaining = value; }
+        public TaskCompletionSource<bool>? FirstCallStarted { get; init; }
+        public TaskCompletionSource<bool>? ReleaseFirstCall { get; init; }
 
         public async Task<ProviderMetadata?> GetMetadataAsync(string provider, string code, string moviePath,
             MetadataProviderContext context, CancellationToken cancellationToken)
         {
             Calls.Enqueue(provider);
+            if (Interlocked.Increment(ref callCount) == 1 && FirstCallStarted is not null)
+            {
+                FirstCallStarted.TrySetResult(true);
+                if (ReleaseFirstCall is not null) await ReleaseFirstCall.Task.WaitAsync(cancellationToken);
+            }
             if (Interlocked.Decrement(ref failuresRemaining) >= 0) throw new HttpRequestException("transient network failure");
             await (context.ProviderLog?.Invoke(provider, "Detail HTTP 200", cancellationToken) ?? Task.CompletedTask);
             ProviderMetadata? result = metadata is null ? null : metadata with { Provider = provider, ExternalId = code, Code = code };

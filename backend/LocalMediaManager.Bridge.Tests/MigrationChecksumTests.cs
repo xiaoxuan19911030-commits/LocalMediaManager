@@ -52,6 +52,111 @@ public sealed class MigrationChecksumTests
         });
     }
 
+    [Fact]
+    public async Task RepeatedConfirmedUpgradeWithoutPendingMigrationsDoesNotCreateAnotherBackup()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lmm-upgrade-noop-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            await DatabaseUpgradeRunner.InitializeFreshAsync(root);
+
+            DatabaseUpgradeReport report = await DatabaseUpgradeRunner.UpgradeAsync(root, confirm: true);
+
+            Assert.Equal("Completed", report.Status);
+            Assert.Null(report.Backup);
+            Assert.Empty(report.AppliedVersions);
+            Assert.Equal("No pending migrations.", report.Validation);
+        } finally {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WalDatabaseCanBeOpenedRepeatedlyWithoutReapplyingMigrationsOrChangingData()
+    {
+        string fixtureRoot = Path.Combine(Path.GetTempPath(), "lmm-upgrade-wal-fixture", Guid.NewGuid().ToString("N"));
+        string testRoot = Path.Combine(Path.GetTempPath(), "lmm-upgrade-wal-tests", Guid.NewGuid().ToString("N"));
+        string fixtureDatabase = Path.Combine(fixtureRoot, "data", "LocalMediaManager.db");
+        string testDataDirectory = Path.Combine(testRoot, "data");
+        string testDatabase = Path.Combine(testDataDirectory, "LocalMediaManager.db");
+        Directory.CreateDirectory(testDataDirectory);
+        try {
+            await DatabaseUpgradeRunner.InitializeFreshAsync(fixtureRoot);
+            await using (var writer = new SqliteConnection($"Data Source={fixtureDatabase};Mode=ReadWrite")) {
+                await writer.OpenAsync();
+                await ExecuteAsync(writer, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;");
+                await ExecuteAsync(writer, "INSERT OR REPLACE INTO DatabaseMetadata(Key,Value) VALUES('WalRecoveryProbe','preserved')");
+
+                File.Copy(fixtureDatabase, testDatabase);
+                File.Copy(fixtureDatabase + "-wal", testDatabase + "-wal");
+            }
+            SqliteConnection.ClearAllPools();
+
+            Assert.True(File.Exists(testDatabase + "-wal"));
+            for (int attempt = 0; attempt < 3; attempt++) {
+                DatabaseUpgradeReport report = await DatabaseUpgradeRunner.UpgradeAsync(testRoot, confirm: true);
+                Assert.Equal("Completed", report.Status);
+                Assert.Null(report.Backup);
+                Assert.Empty(report.AppliedVersions);
+            }
+
+            await using var verify = new SqliteConnection($"Data Source={testDatabase};Mode=ReadOnly");
+            await verify.OpenAsync();
+            Assert.Equal("preserved", await ScalarAsync(verify,
+                "SELECT Value FROM DatabaseMetadata WHERE Key='WalRecoveryProbe'"));
+            Assert.Equal("20", await ScalarAsync(verify,
+                "SELECT Value FROM DatabaseMetadata WHERE Key='SchemaVersion'"));
+            Assert.Equal("20", await ScalarAsync(verify,
+                "SELECT MAX(Version) FROM SchemaMigrations"));
+            Assert.Equal(
+                Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "migrations"), "*.sql").Length.ToString(),
+                await ScalarAsync(verify, "SELECT COUNT(*) FROM SchemaMigrations"));
+        } finally {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(fixtureRoot)) Directory.Delete(fixtureRoot, recursive: true);
+            if (Directory.Exists(testRoot)) Directory.Delete(testRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ConfirmedUpgradeFromSchema18CreatesBackupAndAppliesIdentityMigrations()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lmm-upgrade-18-to-19-tests", Guid.NewGuid().ToString("N"));
+        string dataDirectory = Path.Combine(root, "data");
+        string database = Path.Combine(dataDirectory, "LocalMediaManager.db");
+        Directory.CreateDirectory(dataDirectory);
+        try {
+            await using (var connection = new SqliteConnection($"Data Source={database}")) {
+                await connection.OpenAsync();
+                string migrations = Path.Combine(AppContext.BaseDirectory, "migrations");
+                for (int version = 1; version <= 18; version++) {
+                    string file = Directory.GetFiles(migrations, $"{version:0000}_*.sql").Single();
+                    string sql = await File.ReadAllTextAsync(file);
+                    await ExecuteAsync(connection, sql);
+                    await RecordMigrationAsync(connection, version, MigrationChecksum.Canonical(sql));
+                }
+                await ExecuteAsync(connection, "INSERT INTO Libraries(Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType) VALUES('Existing',1,0,'now','now','Standard')");
+            }
+            SqliteConnection.ClearAllPools();
+
+            DatabaseUpgradeReport report = await DatabaseUpgradeRunner.UpgradeAsync(root, confirm: true);
+
+            Assert.Equal([19, 20], report.AppliedVersions);
+            Assert.NotNull(report.Backup);
+            Assert.True(File.Exists(report.Backup));
+            await using var verify = new SqliteConnection($"Data Source={database};Mode=ReadOnly");
+            await verify.OpenAsync();
+            Assert.Equal("LocalStorage", await ScalarAsync(verify, "SELECT SourceType FROM Libraries"));
+            Assert.Equal("Online", await ScalarAsync(verify, "SELECT AvailabilityStatus FROM Libraries"));
+            Assert.Equal("20", await ScalarAsync(verify, "SELECT Value FROM DatabaseMetadata WHERE Key='SchemaVersion'"));
+            Assert.Equal(string.Empty, await ScalarAsync(verify, "SELECT RenamedByLmm FROM MediaFiles LIMIT 1"));
+        } finally {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static async Task WithDatabaseAsync(Func<SqliteConnection, string, Task> action)
     {
         string directory = Path.Combine(Path.GetTempPath(), "lmm-migration-checksum-tests", Guid.NewGuid().ToString("N"));

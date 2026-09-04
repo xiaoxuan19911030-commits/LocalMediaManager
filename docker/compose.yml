@@ -1,0 +1,25 @@
+services:
+  localmediamanager-server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: localmediamanager-server:local
+    restart: unless-stopped
+    ports:
+      - "47831:47831"
+    environment:
+      LMM_BRIDGE_URL: http://0.0.0.0:47831
+      LMM_DATA_ROOT: /data
+      LMM_LIBRARY_ROOT: /media
+      LMM_DATABASE_PATH: /data/data/LocalMediaManager.db
+      LMM_CONFIG_DATABASE_PATH: /data/config/app_configs.sqlite
+      LMM_IMAGE_ROOT: /data/MediaStorage
+      LMM_LEGACY_ROOT: /data
+      LMM_MODEL_ROOT: /models
+      LMM_PUBLIC_SERVER_ORIGIN: ${LMM_PUBLIC_SERVER_ORIGIN:-http://127.0.0.1:47831}
+      LMM_BRIDGE_TOKEN: ${LMM_BRIDGE_TOKEN:-}
+    volumes:
+      - ${LMM_DATA_DIR:-./volumes/data}:/data
+      - ${LMM_MEDIA_DIR:-./volumes/media}:/media:ro
+      - ${LMM_MODELS_DIR:-./volumes/models}:/models:ro
+      - ${LMM_CACHE_DIR:-./volumes/cache}:/cache

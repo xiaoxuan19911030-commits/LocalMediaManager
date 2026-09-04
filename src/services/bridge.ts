@@ -1,19 +1,73 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { ActorDetail, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRepairPreview, AdvancedSearchFilters, BridgeHealth, CoverCrop, DashboardSummary, DiagnosticsResult, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EntityPageResult, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageCenterStatus, ImageCropCommand, ImageDeletePreview, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, LibrarySummary, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDeletePreview, MovieDetail, MovieNumberUpdateResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerPreview, PlatformOpenResult, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult } from '@/types/media'
+import { isDesktopClient, webServerOrigin } from '@/services/clientPlatform'
+import { selectLocalSaveLocation, writeLocalDownload } from '@/services/desktopFileDialogs'
+import type { ActorDetail, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRepairPreview, AdvancedSearchFilters, BridgeHealth, CoverCrop, DashboardSummary, DiagnosticsResult, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EntityPageResult, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageCenterStatus, ImageCropCommand, ImageDeletePreview, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, LibrarySummary, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDeletePreview, MovieDetail, MovieNumberUpdateResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, ServerInfo, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult } from '@/types/media'
 import type { JavBusSettings } from '@/types/settings'
 import type { MediaStorageAvailability, MetadataHealthAnalysisState, MetadataHealthSummary } from '@/types/media'
-import type { BackupCreateCommand, BackupResult, BackupValidation, DataSafetyOverview, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MetaTubeSettings, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
+import type { BackupCreateCommand, BackupResult, BackupValidation, DataSafetyOverview, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MetaTubeSettings, MediaDirectoryListing, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
 import type { ProviderDashboardItem, ProviderPlaygroundResult } from '@/types/providerEngine'
 
-export const BRIDGE_ORIGIN = 'http://127.0.0.1:47831'
+export const DEFAULT_SERVER_ORIGIN = 'http://127.0.0.1:47831'
+let configuredServerOrigin: string | undefined
+let remoteAuthHeader: { name: string; value: string } | undefined
+export interface ClientRuntimeSettings { serverMode: 'Local' | 'Remote'; serverUrl: string }
+export interface ClientPlaybackSettings { playerPath: string; useSystemDefault: boolean }
+let clientRuntime: ClientRuntimeSettings | undefined
+
+export async function initializeClientRuntime() {
+  if (!isDesktopClient()) {
+    configuredServerOrigin = webServerOrigin()
+    clientRuntime = { serverMode: 'Remote', serverUrl: configuredServerOrigin }
+    return clientRuntime
+  }
+  try {
+    const value = await invoke<ClientRuntimeSettings>('get_client_runtime')
+    clientRuntime = value
+    configuredServerOrigin = value.serverMode === 'Remote' ? value.serverUrl.trim().replace(/\/$/, '') : DEFAULT_SERVER_ORIGIN
+  } catch {
+    configuredServerOrigin = import.meta.env.VITE_LMM_SERVER_ORIGIN?.trim().replace(/\/$/, '') || DEFAULT_SERVER_ORIGIN
+  }
+  return clientRuntime
+}
+
+export function configureServerOrigin(origin?: string) {
+  const value = origin?.trim().replace(/\/$/, '')
+  configuredServerOrigin = value || DEFAULT_SERVER_ORIGIN
+}
+
+export function serverOrigin() {
+  if (!isDesktopClient()) return webServerOrigin()
+  if (configuredServerOrigin) return configuredServerOrigin
+  configuredServerOrigin = DEFAULT_SERVER_ORIGIN
+  return configuredServerOrigin
+}
+
+export function currentClientRuntime() { return clientRuntime }
+
+export function configureRemoteAuthHeader(name: string, value: string) {
+  remoteAuthHeader = name.trim() && value.trim() ? { name: name.trim(), value: value.trim() } : undefined
+}
+
+/** Backwards-compatible alias for existing image URL callers. */
+export const BRIDGE_ORIGIN = DEFAULT_SERVER_ORIGIN
 export const LMM_DATA_CHANGED_EVENT = 'lmm:data-changed'
 
 const bridgeRequestTimeoutMs = 15_000
 
+function performanceDiagnosticsEnabled() {
+  try { return window.localStorage.getItem('lmm.performanceDiagnostics') === '1' } catch { return false }
+}
+
 let tokenPromise: Promise<string> | undefined
 const sessionToken = (refresh = false) => {
+  if (!isDesktopClient()) return Promise.resolve('')
   if (refresh) tokenPromise = undefined
-  return tokenPromise ??= invoke<string>('bridge_session_token').catch(() => import.meta.env.VITE_LMM_BRIDGE_TOKEN || '')
+  if (clientRuntime?.serverMode === 'Remote' && import.meta.env.VITE_LMM_BRIDGE_TOKEN) {
+    return Promise.resolve(import.meta.env.VITE_LMM_BRIDGE_TOKEN)
+  }
+  return tokenPromise ??= invoke<string>('bridge_session_token')
+    .then(token => token || import.meta.env.VITE_LMM_BRIDGE_TOKEN || '')
+    .catch(() => import.meta.env.VITE_LMM_BRIDGE_TOKEN || '')
 }
 
 function parseBridgeError(body: string, status: number) {
@@ -29,42 +83,80 @@ function parseBridgeError(body: string, status: number) {
 }
 
 async function request<T>(path: string, init?: RequestInit, retrySession = true, timeoutMs = bridgeRequestTimeoutMs): Promise<T> {
+  const startedAt = performanceDiagnosticsEnabled() ? performance.now() : 0
   const headers = new Headers(init?.headers)
   const method = (init?.method ?? 'GET').toUpperCase()
-  if (method !== 'GET') {
+  if (path !== '/health') {
+    const origin = serverOrigin()
+    // All protected APIs use the same session/remote credential path. In Remote
+    // mode the Tauri bridge token is normally empty, so the test/profile build
+    // may provide VITE_LMM_BRIDGE_TOKEN without putting it in the runtime URL.
     const token = await sessionToken()
     if (token) headers.set('X-LMM-Session', token)
+    if (remoteAuthHeader) headers.set(remoteAuthHeader.name, remoteAuthHeader.value)
   }
-  if (init?.body) headers.set('Content-Type', 'application/json')
+  if (init?.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json')
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const response = await fetch(`${BRIDGE_ORIGIN}${path}`, { ...init, headers, signal: controller.signal })
+    const response = await fetch(`${serverOrigin()}${path}`, { ...init, headers, signal: controller.signal })
     if (!response.ok) {
     const body = await response.text()
     const error = parseBridgeError(body, response.status)
-    if (response.status === 401 && retrySession && method !== 'GET' && error.code === 'INVALID_SESSION') {
+    if (response.status === 401 && retrySession && error.code === 'INVALID_SESSION') {
       console.warn('[bridge] Session token was rejected; refreshing once and retrying.', { path, method, status: response.status })
       await sessionToken(true)
       return request<T>(path, init, false, timeoutMs)
     }
     if (response.status === 401 && error.code === 'INVALID_SESSION') {
-      throw new Error('本地服务会话已失效，设置没有保存。请关闭残留的 Local Media Manager 进程后重新打开。')
+      throw new Error('本地服务会话已失效。请关闭残留的 Local Media Manager 进程后重新打开。')
     }
     throw new Error(error.message)
     }
     const result = await response.json() as T
+    if (startedAt) console.info('[LMM perf]', path, `${Math.round(performance.now() - startedAt)}ms`, response.status)
     if (method !== 'GET' && !path.startsWith('/api/metadata/health/analysis') && !path.startsWith('/api/developer/providers')) {
       window.dispatchEvent(new CustomEvent(LMM_DATA_CHANGED_EVENT, { detail: { path, method } }))
     }
     return result
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new Error('Local Bridge request timed out. Restart Local Media Manager and try again.')
+      throw new Error('服务连接超时，请稍后重试。')
     }
     throw error
   } finally {
     window.clearTimeout(timeout)
+  }
+}
+
+async function download(path: string, fileName: string): Promise<void> {
+  const headers = new Headers()
+  const token = await sessionToken()
+  if (token) headers.set('X-LMM-Session', token)
+  if (remoteAuthHeader) headers.set(remoteAuthHeader.name, remoteAuthHeader.value)
+  const response = await fetch(`${serverOrigin()}${path}`, { headers })
+  if (!response.ok) {
+    const error = parseBridgeError(await response.text(), response.status)
+    throw new Error(error.message)
+  }
+  const blob = await response.blob()
+  if (isDesktopClient()) {
+    const path = await selectLocalSaveLocation(fileName)
+    if (!path) return
+    await writeLocalDownload(path, new Uint8Array(await blob.arrayBuffer()))
+    return
+  }
+  const url = URL.createObjectURL(blob)
+  try {
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = fileName
+    anchor.style.display = 'none'
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
   }
 }
 
@@ -79,6 +171,7 @@ function searchParams(filters: AdvancedSearchFilters, includePaging = true) {
 }
 
 export const bridge = {
+  serverInfo: () => request<ServerInfo>('/api/server-info'),
   health: () => request<BridgeHealth>('/health'),
   metadataHealth: () => request<MetadataHealthSummary>('/api/metadata/health', undefined, true, 30_000),
   metadataHealthAnalysis: () => request<MetadataHealthAnalysisState>('/api/metadata/health/analysis'),
@@ -99,6 +192,11 @@ export const bridge = {
   saveAllSettings: (value: UnifiedSettings, createMissingMediaStorageRoot = false) => request<UnifiedSettingsSaveResult>(`/api/settings/all?${new URLSearchParams({ createMissingMediaStorageRoot: String(createMissingMediaStorageRoot) })}`, { method: 'PUT', body: JSON.stringify(value) }),
   dataSafetyOverview: () => request<DataSafetyOverview>('/api/settings/data-safety/overview'),
   createBackup: (value: BackupCreateCommand) => request<BackupResult>('/api/settings/data-safety/backup', { method: 'POST', body: JSON.stringify(value) }),
+  uploadBackup: (file: File) => {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    return request<BackupValidation>('/api/settings/data-safety/backup/upload', { method: 'POST', body: form }, true, 10 * 60_000)
+  },
   validateBackup: (path: string) => request<BackupValidation>(`/api/settings/data-safety/backup/validate?${new URLSearchParams({ path })}`),
   createRestorePlan: (backupPath: string, mode: string) => request<RestorePlan>('/api/settings/data-safety/restore-plan', { method: 'POST', body: JSON.stringify({ backupPath, mode }) }),
   exportSettings: () => request<SettingsExport>('/api/settings/export'),
@@ -129,9 +227,12 @@ export const bridge = {
   updateMovieNumber: (id: number, number: string) => request<MovieNumberUpdateResult>(`/api/videos/${id}/number`, { method: 'PUT', body: JSON.stringify({ number }) }),
   movieImages: (id: number) => request<ImageAsset[]>(`/api/videos/${id}/images`),
   movieImageStatus: (id: number) => request<ImageCenterStatus>(`/api/videos/${id}/images/status`),
+  imageTicket: (resourceType: 'movie' | 'asset' | 'actor', resourceId: number) => request<{ token: string; expiresAt: string }>(`/api/resources/${resourceType}/${resourceId}/image-ticket`),
   setImageLock: (imageId: number, locked: boolean) => request<ImageMutationResult>(`/api/image-assets/${imageId}/lock`, { method: 'PUT', body: JSON.stringify({ locked }) }),
   replaceMovieImage: (movieId: number, type: string, path: string) => request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/replace`, { method: 'POST', body: JSON.stringify({ path }) }),
+  uploadMovieImage: (movieId: number, type: string, file: Blob, fileName: string) => { const form = new FormData(); form.append('file', file, fileName); return request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/upload`, { method: 'POST', body: form }, true, 120_000) },
   cropMovieCard: (movieId: number, command: ImageCropCommand) => request<ImageMutationResult>(`/api/videos/${movieId}/images/crop-card`, { method: 'POST', body: JSON.stringify(command) }),
+  setScreenshotAsDisplay: (movieId: number, imageId: number, confirmed = false) => request<ImageDisplaySelectionResult>(`/api/videos/${movieId}/images/${imageId}/set-display`, { method: 'POST', body: JSON.stringify({ confirmed }) }),
   coverCrop: (movieId: number) => request<CoverCrop>(`/api/videos/${movieId}/cover-crop`),
   setCoverCrop: (movieId: number, mode: CoverCrop['mode']) => request<CoverCrop>(`/api/videos/${movieId}/cover-crop`, { method: 'PUT', body: JSON.stringify({ mode }) }),
   generateMovieImage: (movieId: number, type: string) => request<ImageTaskLaunchResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/generate`, { method: 'POST' }),
@@ -155,6 +256,7 @@ export const bridge = {
   cancelMetadataRepair: (taskId: number) => request<TaskMutationResult>(`/api/metadata/repair/${taskId}/cancel`, { method: 'POST' }),
   rollbackMetadataRepair: (taskId: number) => request<MetadataRepairLaunchResult>(`/api/metadata/repair/${taskId}/rollback`, { method: 'POST' }),
   exportMetadataRepair: (taskId: number) => request<MetadataRepairExportResult>(`/api/metadata/repair/${taskId}/export`, { method: 'POST' }),
+  downloadMetadataRepair: (taskId: number) => download(`/api/metadata/repair/${taskId}/export/download`, `metadata-repair-${taskId}.csv`),
   startMetadataCompletionDryRun: (value: MetadataCompletionScanCommand) => request<MetadataCompletionLaunchResult>('/api/metadata/completion/dry-run', { method: 'POST', body: JSON.stringify(value) }),
   metadataCompletion: (taskId: number) => request<MetadataCompletionPreview>(`/api/metadata/completion/${taskId}`, undefined, true, 30_000),
   executeMetadataCompletion: (taskId: number, confirmationToken: string) => request<MetadataCompletionLaunchResult>(`/api/metadata/completion/${taskId}/execute`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
@@ -162,6 +264,7 @@ export const bridge = {
   resumeMetadataCompletion: (taskId: number) => request<MetadataCompletionLaunchResult>(`/api/metadata/completion/${taskId}/resume`, { method: 'POST' }),
   rollbackMetadataCompletion: (taskId: number) => request<MetadataCompletionLaunchResult>(`/api/metadata/completion/${taskId}/rollback`, { method: 'POST' }),
   exportMetadataCompletion: (taskId: number) => request<MetadataCompletionExportResult>(`/api/metadata/completion/${taskId}/export`, { method: 'POST' }),
+  downloadMetadataCompletion: (taskId: number) => download(`/api/metadata/completion/${taskId}/export/download`, `metadata-completion-${taskId}.csv`),
   previewDuplicateDelete: (groups: DuplicateDeleteGroupCommand[], mode: 'metadata' | 'media' = 'media', deleteDatabaseInfo = true) =>
     request<DuplicateDeletePreview>('/api/organizer/duplicates/preview-delete', { method: 'POST', body: JSON.stringify({ groups, mode, deleteDatabaseInfo }) }),
   executeDuplicateDelete: (groups: DuplicateDeleteGroupCommand[], mode: 'metadata' | 'media', deleteDatabaseInfo: boolean, confirmationToken: string, confirmOriginalMedia = false) =>
@@ -170,9 +273,13 @@ export const bridge = {
   rescrapeMovie: (id: number) => request<ScanLaunchResult>(`/api/videos/${id}/rescrape`, { method: 'POST' }),
   previewHealthRepair: (metadataStatus: string, targetFields: string[]) => request<FilteredMovieSyncPreview>('/api/videos/filter-sync/preview', { method: 'POST', body: JSON.stringify({ metadataStatus, targetFields }) }),
   launchHealthRepair: (metadataStatus: string, targetFields: string[]) => request<FilteredMovieSyncResult>('/api/videos/filter-sync', { method: 'POST', body: JSON.stringify({ metadataStatus, targetFields }) }),
-  neighbors: (id: number, search = '', sort = 'newest') => request<NeighborResult>(`/api/videos/${id}/neighbors?${new URLSearchParams({ search, sort })}`),
+  neighbors: (id: number, filters: AdvancedSearchFilters = { query: '' }) => request<NeighborResult>(`/api/videos/${id}/neighbors?${searchParams(filters, false)}`),
   search: (query: string, limit = 12) => request<GlobalSearchResult>(`/api/search?${new URLSearchParams({ q: query, limit: String(limit) })}`),
   libraries: () => request<MediaLibrary[]>('/api/libraries'),
+  runtimeStorage: () => request<RuntimeStorageInfo>('/api/runtime/storage'),
+  describeFnosMediaFolder: (path: string) => request<FnosMediaPathSelection>(`/api/platform/fnos/media-folder?${new URLSearchParams({ path })}`),
+  resolveFnosMediaFolder: (path: string) => request<FnosMediaPathSelection>('/api/platform/fnos/media-folder/resolve', { method: 'POST', body: JSON.stringify({ path }) }),
+  mediaDirectories: (path = '/media') => request<MediaDirectoryListing>(`/api/media-directories?${new URLSearchParams({ path })}`),
   createLibrary: (value: LibraryInput) => request<LibraryMutationResult>('/api/libraries', { method: 'POST', body: JSON.stringify(value) }),
   updateLibrary: (libraryId: number, value: LibraryInput) => request<LibraryMutationResult>(`/api/libraries/${libraryId}`, { method: 'PUT', body: JSON.stringify(value) }),
   previewDeleteLibrary: (libraryId: number) => request<LibraryDeletePreview>(`/api/libraries/${libraryId}/delete-preview`),
@@ -216,6 +323,13 @@ export const bridge = {
     request<{ started: boolean; path: string }>(`/api/videos/${dataId}/play`, {
       method: 'POST',
     }),
+  playSource: (dataId: number) => request<PlaybackSource>(`/api/videos/${dataId}/play-source`),
+  streamTicket: (dataId: number) => request<{ token: string; expiresAt: string; url: string }>(`/api/videos/${dataId}/stream-ticket`),
+  clientPlaybackSettings: () => invoke<ClientPlaybackSettings>('get_client_playback'),
+  saveClientPlaybackSettings: (settings: ClientPlaybackSettings) => invoke<ClientPlaybackSettings>('save_client_playback', { settings }),
+  saveClientRuntime: (settings: ClientRuntimeSettings) => invoke<ClientRuntimeSettings>('save_client_runtime', { settings }),
+  openMedia: (playerPath: string, source: string, extension = '.mp4', remote = false) => invoke<void>('open_media', { playerPath, source, extension, remote }),
+  recordPlayback: (dataId: number, value: PlaybackRecordCommand) => request<{ recorded: boolean }>(`/api/videos/${dataId}/playback-record`, { method: 'POST', body: JSON.stringify(value) }),
   setUserState: (movieId: number, value: { favorite?: boolean; rating?: number; clearRating?: boolean }) =>
     request<MutationResult>(`/api/videos/${movieId}/state`, { method: 'PATCH', body: JSON.stringify(value) }),
   setBatchFavorite: (movieIds: number[], favorite: boolean) => request<MutationResult>('/api/videos/batch/favorite', { method: 'POST', body: JSON.stringify({ movieIds, favorite }) }),
@@ -224,7 +338,8 @@ export const bridge = {
   createLibrarySync: (libraryId?: number) => request<{ count: number; message: string }>('/api/videos/library/sync', { method: 'POST', body: JSON.stringify({ libraryId: libraryId ?? null }) }),
   previewFilteredSync: (filters: AdvancedSearchFilters) => request<FilteredMovieSyncPreview>('/api/videos/filter-sync/preview', { method: 'POST', body: JSON.stringify(filters) }),
   createFilteredSync: (filters: AdvancedSearchFilters) => request<FilteredMovieSyncResult>('/api/videos/filter-sync', { method: 'POST', body: JSON.stringify(filters) }),
-  previewSafeDelete: (value: SafeDeletePreviewCommand) => request<SafeDeletePreview>('/api/delete/preview', { method: 'POST', body: JSON.stringify(value) }),
+  createFilteredScreenshots: (filters: AdvancedSearchFilters) => request<FilteredMovieSyncResult>('/api/videos/filter-images/screenshot', { method: 'POST', body: JSON.stringify(filters) }),
+  previewSafeDelete: (value: SafeDeletePreviewCommand) => request<SafeDeletePreview>('/api/delete/preview', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   executeSafeDelete: (preview: SafeDeletePreviewCommand, confirmationToken: string, confirmOriginalMedia = false) =>
     request<SafeDeleteLaunchResult>('/api/delete/execute', { method: 'POST', body: JSON.stringify({ ...preview, confirmationToken, confirmOriginalMedia }) }),
   createTag: (value: { name: string; description?: string; color?: string }) => request<MutationResult & { id: number }>('/api/tags', { method: 'POST', body: JSON.stringify(value) }),

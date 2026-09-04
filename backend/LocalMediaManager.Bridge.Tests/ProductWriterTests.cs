@@ -74,6 +74,31 @@ public sealed class ProductWriterTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MovieTagRelationsHandleAddDuplicateRemoveMultipleAndNullCollections()
+    {
+        var first = await writer.CreateTagAsync(new("First Tag", null, null));
+        var second = await writer.CreateTagAsync(new("Second Tag", null, null));
+
+        await writer.UpdateMovieTagsAsync(1, new([first.Id], []));
+        await writer.UpdateMovieTagsAsync(1, new([first.Id], []));
+        await writer.UpdateMovieTagsAsync(1, new([second.Id], []));
+        await using (var connection = await Open()) {
+            Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM MovieTags WHERE MovieId=1"));
+            Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM Tags WHERE Source='User'"));
+        }
+
+        await writer.UpdateMovieTagsAsync(1, new([], [first.Id]));
+        await writer.UpdateMovieTagsAsync(1, new(null, null));
+        await using (var connection = await Open()) {
+            Assert.Equal(0, await Scalar(connection, $"SELECT COUNT(*) FROM MovieTags WHERE MovieId=1 AND TagId={first.Id}"));
+            Assert.Equal(1, await Scalar(connection, $"SELECT COUNT(*) FROM MovieTags WHERE MovieId=1 AND TagId={second.Id}"));
+        }
+
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => writer.UpdateMovieTagsAsync(9999, new([first.Id], [])));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => writer.UpdateMovieTagsAsync(1, new([9999], [])));
+    }
+
+    [Fact]
     public async Task DeletedRatingRestoresOnlyWhenTargetHasNoNewRating()
     {
         await writer.SetUserStateAsync(1, new(null, 4.5));

@@ -1,0 +1,51 @@
+using Microsoft.AspNetCore.Http;
+
+namespace LocalMediaManager.Bridge;
+
+public sealed class StagedImageUpload(string path, ImageValidationResult validation) : IAsyncDisposable
+{
+    public string Path { get; } = path;
+    public ImageValidationResult Validation { get; } = validation;
+
+    public ValueTask DisposeAsync()
+    {
+        try { if (File.Exists(Path)) File.Delete(Path); } catch { }
+        return ValueTask.CompletedTask;
+    }
+}
+
+public static class ImageUploadStaging
+{
+    public const long MaximumBytes = 64L * 1024 * 1024;
+    private static readonly HashSet<string> AllowedContentTypes = new(StringComparer.OrdinalIgnoreCase)
+        { "image/jpeg", "image/png", "image/webp", "image/gif" };
+    private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
+        { ".jpg", ".jpeg", ".png", ".webp", ".gif" };
+
+    public static async Task<StagedImageUpload> StageAsync(IFormFile file, CancellationToken token = default,
+        string? temporaryRoot = null)
+    {
+        if (file.Length <= 0 || file.Length > MaximumBytes)
+            throw new ArgumentException("图片文件缺失或超过 64 MB 限制。", nameof(file));
+        string declaredType = file.ContentType?.Split(';', 2)[0].Trim() ?? string.Empty;
+        if (!AllowedContentTypes.Contains(declaredType))
+            throw new ArgumentException("不支持的图片 MIME。", nameof(file));
+        string extension = System.IO.Path.GetExtension(file.FileName).ToLowerInvariant();
+        if (!AllowedExtensions.Contains(extension))
+            throw new ArgumentException("不支持的图片扩展名。", nameof(file));
+
+        string root = temporaryRoot is null ? System.IO.Path.GetTempPath() : System.IO.Path.GetFullPath(temporaryRoot);
+        Directory.CreateDirectory(root);
+        string temporary = System.IO.Path.Combine(root, $"lmm-upload-{Guid.NewGuid():N}{extension}");
+        try {
+            await using (FileStream output = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                await file.CopyToAsync(output, token);
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, declaredType, token);
+            if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "图片实际内容校验失败。");
+            return new StagedImageUpload(temporary, validation);
+        } catch {
+            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+            throw;
+        }
+    }
+}

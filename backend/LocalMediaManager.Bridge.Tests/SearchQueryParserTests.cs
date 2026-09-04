@@ -62,13 +62,13 @@ public sealed class SearchQueryParserTests
     {
         SearchCriteria criteria = SearchQueryParser.Parse("演员:三上悠亚 导演:导演A 标签:长发 自定义标签:收藏候选 系列:SONE 厂商:S1 媒体库:本地影片 年份>=2024");
 
-        Assert.Equal(["三上悠亚"], criteria.Actors);
-        Assert.Equal(["导演A"], criteria.Directors);
-        Assert.Equal(["长发"], criteria.Tags);
-        Assert.Equal(["收藏候选"], criteria.CustomTags);
-        Assert.Equal(["SONE"], criteria.Series);
-        Assert.Equal(["S1"], criteria.Studios);
-        Assert.Equal(["本地影片"], criteria.Libraries);
+        Assert.Equal(["三上悠亚"], Assert.Single(criteria.Actors).Alternatives);
+        Assert.Equal(["导演A"], Assert.Single(criteria.Directors).Alternatives);
+        Assert.Equal(["长发"], Assert.Single(criteria.Tags).Alternatives);
+        Assert.Equal(["收藏候选"], Assert.Single(criteria.CustomTags).Alternatives);
+        Assert.Equal(["SONE"], Assert.Single(criteria.Series).Alternatives);
+        Assert.Equal(["S1"], Assert.Single(criteria.Studios).Alternatives);
+        Assert.Equal(["本地影片"], Assert.Single(criteria.Libraries).Alternatives);
         Assert.Equal(SearchComparison.GreaterThanOrEqual, criteria.Year!.Comparison);
         Assert.Equal(2024, criteria.Year.Value);
     }
@@ -81,7 +81,7 @@ public sealed class SearchQueryParserTests
         Assert.Equal(["办公室"], criteria.Keywords);
         Assert.True(criteria.Favorite);
         Assert.Equal(4, criteria.Rating!.Value);
-        Assert.Equal(["三上悠亚"], criteria.Actors);
+        Assert.Equal(["三上悠亚"], Assert.Single(criteria.Actors).Alternatives);
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public sealed class SearchQueryParserTests
 
         Assert.True(criteria.Favorite);
         Assert.Equal(4, criteria.Rating!.Value);
-        Assert.Equal(["Yua"], criteria.Actors);
+        Assert.Equal(["Yua"], Assert.Single(criteria.Actors).Alternatives);
     }
 
     [Fact]
@@ -109,5 +109,50 @@ public sealed class SearchQueryParserTests
         SearchCriteria criteria = SearchQueryParser.Parse("SONE104");
 
         Assert.Equal(["SONE104"], criteria.Keywords);
+    }
+
+    [Fact]
+    public void ParsesQuotedFieldAlternativesWithoutSplittingSpaces()
+    {
+        SearchCriteria criteria = SearchQueryParser.Parse("actor:\"Docker Actor One\"|\"Docker Actor Two\" tag:测试标签A");
+
+        Assert.Equal(["Docker Actor One", "Docker Actor Two"], Assert.Single(criteria.Actors).Alternatives);
+        Assert.Equal(["测试标签A"], Assert.Single(criteria.Tags).Alternatives);
+        Assert.Empty(criteria.Keywords);
+    }
+
+    [Fact]
+    public void ParsesAllSupportedTextFieldsWithOrGroups()
+    {
+        SearchCriteria criteria = SearchQueryParser.Parse("code:TEST001|ABC123 title:A|B intro:C|D actor:E|F tag:G|H director:I|J series:K|L studio:M|N customtag:O|P library:Q|R");
+
+        Assert.Equal(["TEST001", "ABC123"], Assert.Single(criteria.Codes).Alternatives);
+        Assert.Equal(["A", "B"], Assert.Single(criteria.Titles).Alternatives);
+        Assert.Equal(["C", "D"], Assert.Single(criteria.Intros).Alternatives);
+        Assert.Equal(["E", "F"], Assert.Single(criteria.Actors).Alternatives);
+        Assert.Equal(["G", "H"], Assert.Single(criteria.Tags).Alternatives);
+        Assert.Equal(["I", "J"], Assert.Single(criteria.Directors).Alternatives);
+        Assert.Equal(["K", "L"], Assert.Single(criteria.Series).Alternatives);
+        Assert.Equal(["M", "N"], Assert.Single(criteria.Studios).Alternatives);
+        Assert.Equal(["O", "P"], Assert.Single(criteria.CustomTags).Alternatives);
+        Assert.Equal(["Q", "R"], Assert.Single(criteria.Libraries).Alternatives);
+    }
+
+    [Theory]
+    [InlineData("actor:A|", "A")]
+    [InlineData("actor:|A", "A")]
+    [InlineData("actor:A||B", "A,B")]
+    public void IgnoresEmptyOrAlternatives(string query, string expected)
+    {
+        Assert.Equal(expected.Split(','), Assert.Single(SearchQueryParser.Parse(query).Actors).Alternatives);
+    }
+
+    [Fact]
+    public void AllEmptyOrAlternativesProduceNoCondition()
+    {
+        SearchCriteria criteria = SearchQueryParser.Parse("actor:|");
+
+        Assert.Empty(criteria.Actors);
+        Assert.Empty(criteria.Keywords);
     }
 }

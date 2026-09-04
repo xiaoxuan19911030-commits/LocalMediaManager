@@ -62,6 +62,18 @@ public sealed class MediaStoragePathResolverTests : IAsyncLifetime
         Assert.True(Directory.Exists(Path.GetDirectoryName(result.FullPath)!));
     }
 
+    [Fact]
+    public async Task ExplicitRuntimeRootOverridesPersistedDesktopRootForDocker()
+    {
+        string dockerRoot = Path.Combine(root, "docker-volume", "MediaStorage");
+        var resolver = new MediaStoragePathResolver(Database, InstallRoot, dockerRoot);
+
+        MediaStorageResourcePath result = await resolver.ResolveForMovieAsync(1, "Poster", ".png");
+
+        Assert.Equal(Path.Combine(dockerRoot, "Posters", "ABC-123.png"), result.FullPath);
+        Assert.DoesNotContain(MediaRoot, result.FullPath, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Theory]
     [InlineData("Poster", 1, "Posters", "42.jpg")]
     [InlineData("Screenshot", 1, "Screenshots", "42", "01.jpg")]

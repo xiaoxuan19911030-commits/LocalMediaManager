@@ -6,6 +6,7 @@ public sealed class PlatformCommandService
 {
     public PlatformOpenResult OpenDirectory(string path)
     {
+        EnsureWindowsClientFileAccess();
         string directory = ResolveDirectory(path);
         if (!Directory.Exists(directory))
             throw new KeyNotFoundException($"目录不存在：{directory}");
@@ -19,6 +20,7 @@ public sealed class PlatformCommandService
 
     public PlatformOpenResult RevealFile(string path)
     {
+        EnsureWindowsClientFileAccess();
         if (string.IsNullOrWhiteSpace(path))
             throw new ArgumentException("路径不能为空。");
 
@@ -36,6 +38,8 @@ public sealed class PlatformCommandService
 
     public PlatformOpenResult OpenUrl(string url)
     {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("远程服务器不负责打开本机网址。请由 Desktop 客户端执行此操作。");
         if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || uri.Scheme is not ("http" or "https"))
             throw new ArgumentException("网址无效。");
 
@@ -44,6 +48,12 @@ public sealed class PlatformCommandService
             UseShellExecute = true,
         });
         return new(uri.ToString(), "已用浏览器打开。");
+    }
+
+    private static void EnsureWindowsClientFileAccess()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("远程媒体无法直接打开文件位置。");
     }
 
     private static string ResolveDirectory(string path)

@@ -324,19 +324,21 @@ public sealed class ActorProfileCompleteTaskService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await RecoverInterruptedAsync(stoppingToken);
+        try { await SqliteBusyRetry.ExecuteAsync(RecoverInterruptedAsync, stoppingToken); }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
+        catch (Exception error) { Console.Error.WriteLine($"Actor profile recovery skipped: {error}"); }
         while (!stoppingToken.IsCancellationRequested) {
-            long? id = await ClaimAsync(stoppingToken);
-            if (id is null) {
-                await Task.Delay(1000, stoppingToken);
-                continue;
-            }
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            cancellations[id.Value] = linked;
-            try { await RunAsync(id.Value, linked.Token); }
-            catch (OperationCanceledException) { await MarkCancelledAsync(id.Value); }
-            catch (Exception error) { await FailAsync(id.Value, error); }
-            finally { cancellations.Remove(id.Value); }
+            try {
+                long? id = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
+                if (id is null) { await Task.Delay(1000, stoppingToken); continue; }
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                cancellations[id.Value] = linked;
+                try { await RunAsync(id.Value, linked.Token); }
+                catch (OperationCanceledException) { await MarkCancelledAsync(id.Value); }
+                catch (Exception error) { await FailAsync(id.Value, error); }
+                finally { cancellations.Remove(id.Value); }
+            } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception error) { Console.Error.WriteLine($"Actor profile worker: {error}"); await Task.Delay(1000, stoppingToken); }
         }
     }
 
@@ -418,8 +420,19 @@ public sealed class ActorProfileCompleteTaskService(
     }
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token = default)
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Shared }.ToString());
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = databasePath,
+            Mode = mode,
+            // A read-only shared-cache connection can otherwise make this process's
+            // subsequent write connection fail with SQLITE_READONLY.
+            Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared,
+        }.ToString());
         await connection.OpenAsync(token);
+        if (mode != SqliteOpenMode.ReadOnly) {
+            await using SqliteCommand pragma = connection.CreateCommand();
+            pragma.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
+            await pragma.ExecuteNonQueryAsync(token);
+        }
         return connection;
     }
     private static async Task ExecuteAsync(SqliteConnection connection, string sql, params (string Name, object? Value)[] parameters)

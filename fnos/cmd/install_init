@@ -1,0 +1,5 @@
+#!/bin/bash
+
+# Docker creates the private bind-mount directories. Runtime credentials are
+# generated inside the Server container and shared only with the Gateway.
+exit 0

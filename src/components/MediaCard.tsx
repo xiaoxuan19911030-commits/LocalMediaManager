@@ -3,7 +3,7 @@ import NewReleasesRoundedIcon from '@mui/icons-material/NewReleasesRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import { Box, Card, CardContent, Checkbox, Chip, IconButton, Rating, Tooltip, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { SmartImage } from '@/components/SmartImage'
 import { movieWallGridTemplate } from '@/components/workspace/movieWallGrid'
 import { defaultMovieWallDisplay, movieWallAspectRatio, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
@@ -53,17 +53,23 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
 export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void }) {
   const [coverFailed, setCoverFailed] = useState(false)
   const [coverPosition, setCoverPosition] = useState('50% 50%')
+  const coverVisible = useRef(false)
   if (import.meta.env.DEV) console.debug('[MediaCard] Render Start', { id: item.dataId, code: item.code })
   const clickTimer = useRef<number | undefined>(undefined)
   useEffect(() => setCoverFailed(false), [item.coverUrl])
   useEffect(() => setCoverPosition('50% 50%'), [item.coverUrl])
-  const resolveCoverFocus = () => bridge.coverCrop(item.dataId)
+  const resolveCoverFocus = useCallback(() => bridge.coverCrop(item.dataId)
     .then(crop => setCoverPosition(`${(crop.focusX * 100).toFixed(2)}% ${(crop.focusY * 100).toFixed(2)}%`))
-    .catch(() => undefined)
-  useEffect(() => { void resolveCoverFocus() }, [item.coverUrl, item.dataId])
+    .catch(() => undefined), [item.dataId])
+  const handleCoverVisible = useCallback(() => {
+    if (coverVisible.current) return
+    coverVisible.current = true
+    void resolveCoverFocus()
+  }, [resolveCoverFocus])
+  useEffect(() => { coverVisible.current = false }, [item.coverUrl, item.dataId])
   useEffect(() => {
     const refreshCoverFocus = (event: Event) => {
-      if ((event as CustomEvent<number>).detail === item.dataId) resolveCoverFocus()
+      if ((event as CustomEvent<number>).detail === item.dataId && coverVisible.current) resolveCoverFocus()
     }
     window.addEventListener('lmm:cover-crop-updated', refreshCoverFocus)
     return () => window.removeEventListener('lmm:cover-crop-updated', refreshCoverFocus)
@@ -82,7 +88,7 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
       <Box sx={{ position: 'relative', aspectRatio: movieWallAspectRatio[display.posterOrientation], bgcolor: 'action.hover', overflow: 'hidden' }}>
         {item.coverUrl && !coverFailed ? (
           <Box className="media-image" sx={{ position: 'absolute', inset: 0, transition: 'transform .35s cubic-bezier(.2,.8,.2,1)' }}>
-            <SmartImage src={item.coverUrl} alt={primaryText} position={coverPosition} onError={() => setCoverFailed(true)}/>
+            <SmartImage src={item.coverUrl} alt={primaryText} position={coverPosition} onVisible={handleCoverVisible} onError={() => setCoverFailed(true)}/>
           </Box>
         ) : (
           <Box sx={{ height: '100%', display: 'grid', placeItems: 'center', color: 'text.disabled', px: 1.5, textAlign: 'center', bgcolor: 'action.hover' }}>暂无海报</Box>

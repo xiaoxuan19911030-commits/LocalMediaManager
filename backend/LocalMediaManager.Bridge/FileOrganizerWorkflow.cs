@@ -61,10 +61,12 @@ public sealed class FileOrganizerService(
         string now = Now();
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        using var diagnostics = SqliteLockDiagnostics.Begin("FileOrganizer", nameof(DryRunAsync), null, movieIds.Length == 1 ? movieIds[0] : null);
         long taskId = await InsertIdAsync(connection, transaction, """
             INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
             VALUES('Organizer','PreviewReady','DryRun',0,0,0,$payload,$at,$at); SELECT last_insert_rowid();
             """, cancellationToken, ("$payload", JsonSerializer.Serialize(new { MovieIds=movieIds, FileNameTemplate=template, DestinationDirectory=destination })), ("$at", now));
+        SqliteLockDiagnostics.MarkRead();
         IReadOnlyList<OrganizerItem> items = await BuildItemsAsync(connection, transaction, movieIds, template, destination,
             NormalizeSeparator(input.InformationSeparator), NormalizeSeparator(input.ListSeparator), input.TrimTitle, cancellationToken);
         foreach (OrganizerItem item in items) {
@@ -79,6 +81,7 @@ public sealed class FileOrganizerService(
             "UPDATE Tasks SET TotalItems=$total,ResultSummary=$summary WHERE Id=$id",
             ("$total", items.Count), ("$summary", $"Dry Run：{items.Count(item => item.Valid)} 可执行，{items.Count(item => !item.Valid)} 冲突。"), ("$id", taskId));
         await transaction.CommitAsync(cancellationToken);
+        diagnostics?.Complete("commit");
         await logs.WriteAsync(taskId, "Info", "文件整理 Dry Run 已完成；尚未修改任何文件路径。", cancellationToken);
         return await PreviewAsync(taskId, cancellationToken);
     }
@@ -158,10 +161,12 @@ public sealed class FileOrganizerService(
         await MarkJournalAsync(connection,row.Id,"Moved",null,token);
         try {
             await using var transaction=await connection.BeginTransactionAsync(token);
-            await using(SqliteCommand update=connection.CreateCommand()){update.Transaction=(SqliteTransaction)transaction;update.CommandText="UPDATE MediaFiles SET FilePath=$path,NormalizedPath=$normalized,FileName=$name,UpdatedAt=$at WHERE Id=$id AND FilePath=$source";update.Parameters.AddWithValue("$path",row.DestinationPath);update.Parameters.AddWithValue("$normalized",NormalizePath(row.DestinationPath));update.Parameters.AddWithValue("$name",Path.GetFileName(row.DestinationPath));update.Parameters.AddWithValue("$at",Now());update.Parameters.AddWithValue("$id",row.MediaFileId);update.Parameters.AddWithValue("$source",row.SourcePath);if(await update.ExecuteNonQueryAsync(token)!=1)throw new InvalidOperationException("数据库路径在预览后发生变化，文件已恢复原路径。");}
+            using var diagnostics = SqliteLockDiagnostics.Begin("FileOrganizer", nameof(ExecuteItemAsync), taskId, row.MovieId);
+            await using(SqliteCommand update=connection.CreateCommand()){update.Transaction=(SqliteTransaction)transaction;bool identityColumns=await HasIdentityColumnsAsync(connection,transaction,token);update.CommandText=identityColumns?"UPDATE MediaFiles SET FilePath=$path,NormalizedPath=$normalized,FileName=$name,RenamedByLmm=1,OriginalFileName=COALESCE(NULLIF(OriginalFileName,''),$original),ManagedFileName=$managed,UpdatedAt=$at WHERE Id=$id AND FilePath=$source":"UPDATE MediaFiles SET FilePath=$path,NormalizedPath=$normalized,FileName=$name,UpdatedAt=$at WHERE Id=$id AND FilePath=$source";update.Parameters.AddWithValue("$path",row.DestinationPath);update.Parameters.AddWithValue("$normalized",NormalizePath(row.DestinationPath));update.Parameters.AddWithValue("$name",Path.GetFileName(row.DestinationPath));update.Parameters.AddWithValue("$original",Path.GetFileName(row.SourcePath));update.Parameters.AddWithValue("$managed",Path.GetFileName(row.DestinationPath));update.Parameters.AddWithValue("$at",Now());update.Parameters.AddWithValue("$id",row.MediaFileId);update.Parameters.AddWithValue("$source",row.SourcePath);if(await update.ExecuteNonQueryAsync(token)!=1)throw new InvalidOperationException("数据库路径在预览后发生变化，文件已恢复原路径。");}
             await ExecuteAsync(connection,transaction,"UPDATE FileOperationJournal SET Status='DbUpdated',UpdatedAt=$at,CompletedAt=$at WHERE Id=$id",("$at",Now()),("$id",row.Id));
             await ExecuteAsync(connection,transaction,"INSERT INTO OperationAudit(OperationType,EntityType,EntityId,BeforeJson,AfterJson,CreatedAt) VALUES('FileOrganize','MediaFile',$id,$before,$after,$at)",("$id",row.MediaFileId),("$before",JsonSerializer.Serialize(new{Path=row.SourcePath})),("$after",JsonSerializer.Serialize(new{Path=row.DestinationPath,TaskId=taskId})),("$at",Now()));
             await transaction.CommitAsync(token);
+            diagnostics?.Complete("commit");
         } catch {
             if(File.Exists(row.DestinationPath)&&!File.Exists(row.SourcePath))File.Move(row.DestinationPath,row.SourcePath,false);
             await MarkJournalAsync(connection,row.Id,"RolledBack","数据库更新失败，文件已恢复原路径。",CancellationToken.None);
@@ -212,8 +217,9 @@ public sealed class FileOrganizerService(
     private static Task MarkJournalAsync(SqliteConnection c,long id,string status,string? error,CancellationToken token)=>ExecutePlainAsync(c,"UPDATE FileOperationJournal SET Status=$status,ErrorMessage=$error,UpdatedAt=$at,CompletedAt=CASE WHEN $done=1 THEN $at ELSE CompletedAt END WHERE Id=$id",token,("$status",status),("$error",error),("$at",Now()),("$done",status is "DbUpdated" or "RolledBack" or "Failed"?1:0),("$id",id));
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode,CancellationToken token=default){var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=mode,Cache=SqliteCacheMode.Private}.ToString());await c.OpenAsync(token);await using SqliteCommand x=c.CreateCommand();x.CommandText="PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";await x.ExecuteNonQueryAsync(token);return c;}
     private static async Task<int> ExecutePlainAsync(SqliteConnection c,string sql,CancellationToken token,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return await x.ExecuteNonQueryAsync(token);}
-    private static async Task ExecuteAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);await x.ExecuteNonQueryAsync();}
-    private static async Task<long> InsertIdAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,CancellationToken token,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync(token));}
+    private static async Task ExecuteAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,params(string,object?)[] p){SqliteLockDiagnostics.ObserveSql(tx,sql,"organizer");await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);try{await x.ExecuteNonQueryAsync();}catch(Exception e){SqliteLockDiagnostics.ObserveException(e,"organizer");throw;}}
+    private static async Task<bool> HasIdentityColumnsAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, CancellationToken token){await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText="SELECT COUNT(*) FROM pragma_table_info('MediaFiles') WHERE name='RenamedByLmm'";return Convert.ToInt64(await x.ExecuteScalarAsync(token)??0)>0;}
+    private static async Task<long> InsertIdAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,CancellationToken token,params(string,object?)[] p){SqliteLockDiagnostics.ObserveSql(tx,sql,"organizer");await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);try{return Convert.ToInt64(await x.ExecuteScalarAsync(token));}catch(Exception e){SqliteLockDiagnostics.ObserveException(e,"organizer");throw;}}
     private static async Task<long> ScalarLongAsync(SqliteConnection c,string sql,CancellationToken token,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync(token)??0L);}
     private static async Task<string?> ScalarTextAsync(SqliteConnection c,string sql,CancellationToken token,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return(await x.ExecuteScalarAsync(token))?.ToString();}
     private static string NormalizePath(string path)=>Path.GetFullPath(path).Replace(Path.AltDirectorySeparatorChar,Path.DirectorySeparatorChar).TrimEnd(Path.DirectorySeparatorChar).ToUpperInvariant();

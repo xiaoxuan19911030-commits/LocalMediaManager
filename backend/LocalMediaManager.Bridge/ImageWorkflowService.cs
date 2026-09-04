@@ -11,6 +11,8 @@ namespace LocalMediaManager.Bridge;
 
 public sealed record ImageReplaceCommand(string Path);
 public sealed record ImageCropCommand(long? SourceImageId, double AspectRatio, string? Anchor);
+public sealed record ImageDisplaySelectionCommand(bool Confirmed = false);
+public sealed record ImageDisplaySelectionResult(bool Changed, bool RequiresConfirmation, string Message);
 public sealed record ImageDeletePreview(long ImageId, string Type, string FileName, string? Path, bool FileWillBeDeleted,
     string ConfirmationToken, IReadOnlyList<string> Warnings);
 public sealed record ImageDeleteCommand(string ConfirmationToken);
@@ -43,11 +45,26 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
         string suffix = $"user-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
         string target = (await pathResolver.ResolveForMovieAsync(movieId, normalized, Extension(validation.ContentType), null, suffix, cancellationToken)).FullPath;
         pathResolver.EnsureDirectoryForWrite(target);
-        File.Copy(fullSource, target, false);
-        await RegisterImageAsync(connection, movieId, normalized, target, validation, "User", false,
-            normalized is "Poster" or "Thumbnail" or "Fanart" or "Preview" or "GeneratedCard", "LocalReplace", cancellationToken);
-        await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
-        return new(true, $"{Label(normalized)} 已替换并锁定，缓存已刷新。");
+        bool committed = false;
+        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        using var diagnostics = SqliteLockDiagnostics.Begin("ImageWorkflow", nameof(ReplaceAsync), null, movieId);
+        try {
+            File.Copy(fullSource, target, false);
+            await RegisterImageAsync(connection, movieId, normalized, target, validation, "User", false,
+                normalized is "Poster" or "Thumbnail" or "Fanart" or "Preview" or "GeneratedCard", "LocalReplace", cancellationToken, transaction);
+            await transaction.CommitAsync(cancellationToken);
+            committed = true;
+            diagnostics?.Complete("commit");
+            await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
+            return new(true, $"{Label(normalized)} 已替换并锁定，缓存已刷新。");
+        } catch {
+            if (!committed) {
+                try { await transaction.RollbackAsync(CancellationToken.None); } catch { }
+                diagnostics?.Complete("rollback");
+                TryDelete(target);
+            }
+            throw;
+        }
     }
 
     public async Task<ImageMutationResult> CropCardAsync(long movieId, ImageCropCommand command,
@@ -96,6 +113,49 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
             return new(true, "卡图已裁切并保存到 WallCrops，缓存已刷新。");
         } catch {
             try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+            throw;
+        }
+    }
+
+    public async Task<ImageDisplaySelectionResult> SetDisplayFromScreenshotAsync(long movieId, long imageId,
+        ImageDisplaySelectionCommand command, CancellationToken cancellationToken = default)
+    {
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
+        ImageRow source = await ReadImageRowAsync(connection, imageId, cancellationToken);
+        if (source.MovieId != movieId || !string.Equals(source.Type, "Screenshot", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("只能将当前影片的截图设为展示图。", nameof(imageId));
+        if (string.IsNullOrWhiteSpace(source.Path) || !File.Exists(source.Path))
+            throw new KeyNotFoundException("所选截图文件不存在。");
+
+        bool requiresConfirmation = await RequiresDisplaySelectionConfirmationAsync(connection, movieId, cancellationToken);
+        if (requiresConfirmation && !command.Confirmed)
+            return new(false, true, "该影片已有同步图片，确认后将使用所选截图覆盖影片墙和详情页的展示图。");
+
+        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(source.Path, null, cancellationToken);
+        if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "所选截图校验失败。");
+
+        string suffix = $"display-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
+        string cardPath = (await pathResolver.ResolveForMovieAsync(movieId, "GeneratedCard", Extension(validation.ContentType), null, suffix, cancellationToken)).FullPath;
+        string detailPath = (await pathResolver.ResolveForMovieAsync(movieId, "Preview", Extension(validation.ContentType), null, suffix, cancellationToken)).FullPath;
+        pathResolver.EnsureDirectoryForWrite(cardPath);
+        pathResolver.EnsureDirectoryForWrite(detailPath);
+        File.Copy(source.Path, cardPath, false);
+        try {
+            File.Copy(source.Path, detailPath, false);
+        } catch {
+            TryDelete(cardPath);
+            throw;
+        }
+
+        try {
+            await RemovePreviousManualDisplayAsync(connection, movieId, cancellationToken);
+            await RegisterImageAsync(connection, movieId, "GeneratedCard", cardPath, validation, "User", false, true, "ManualDisplay", cancellationToken);
+            await RegisterImageAsync(connection, movieId, "Preview", detailPath, validation, "User", false, true, "ManualDisplay", cancellationToken);
+            await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
+            return new(true, false, "已将所选截图设为影片墙和详情页展示图，原截图保持不变。");
+        } catch {
+            TryDelete(cardPath);
+            TryDelete(detailPath);
             throw;
         }
     }
@@ -157,6 +217,31 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
         await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
     }
 
+    public async Task ReplaceGeneratedScreenshotsAsync(long movieId, IReadOnlyList<string> paths, string primaryPath,
+        CancellationToken cancellationToken = default)
+    {
+        if (paths.Count == 0) throw new ArgumentException("至少需要一张截图。", nameof(paths));
+        var validated = new List<(string Path, ImageValidationResult Validation)>();
+        foreach (string path in paths.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken);
+            if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "生成截图校验失败。");
+            validated.Add((path, validation));
+        }
+
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
+        await ExecuteAsync(connection,
+            "DELETE FROM Images WHERE MovieId=$movie AND ImageType='Screenshot' AND SourceProvider='GeneratedCover'",
+            cancellationToken, ("$movie", movieId));
+        foreach ((string path, ImageValidationResult validation) in validated)
+        {
+            bool primary = string.Equals(path, primaryPath, StringComparison.OrdinalIgnoreCase);
+            await RegisterImageAsync(connection, movieId, "Screenshot", path, validation, "Generated", true, primary,
+                "GeneratedCover", cancellationToken);
+        }
+        await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
+    }
+
     public async Task InvalidateMovieCacheAsync(long movieId, CancellationToken cancellationToken = default)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
@@ -165,12 +250,12 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
 
     private async Task RegisterImageAsync(SqliteConnection connection, long movieId, string type, string path,
         ImageValidationResult validation, string ownership, bool derived, bool primary, string provider,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, SqliteTransaction? transaction = null)
     {
         string at = Now();
-        if (primary) await ExecuteAsync(connection, "UPDATE Images SET IsPrimary=0,UpdatedAt=$at WHERE MovieId=$movie AND ImageType=$type AND IsLocked=0",
+        if (primary) await ExecuteAsync(connection, transaction, "UPDATE Images SET IsPrimary=0,UpdatedAt=$at WHERE MovieId=$movie AND ImageType=$type AND IsLocked=0",
             cancellationToken, ("$at", at), ("$movie", movieId), ("$type", type));
-        await ExecuteAsync(connection, """
+        await ExecuteAsync(connection, transaction, """
             INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,Width,Height,FileSize,FileHash,IsPrimary,SourceProvider,
                 DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt)
             VALUES($movie,NULL,$type,$path,$width,$height,$size,$hash,$primary,$provider,$at,$at,$at,$ownership,
@@ -179,6 +264,41 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
             ("$height", validation.Height), ("$size", validation.FileSize), ("$hash", validation.Sha256),
             ("$primary", primary ? 1 : 0), ("$provider", provider), ("$at", at), ("$ownership", ownership),
             ("$derived", derived ? 1 : 0), ("$content", validation.ContentType));
+    }
+
+    private static async Task<bool> RequiresDisplaySelectionConfirmationAsync(SqliteConnection connection, long movieId,
+        CancellationToken cancellationToken)
+    {
+        long standardWithCode = await ScalarLongAsync(connection, """
+            SELECT COUNT(*)
+              FROM Movies m
+             WHERE m.Id=$movie
+               AND trim(COALESCE(m.Code,''))<>''
+               AND EXISTS(
+                   SELECT 1 FROM MediaFiles f
+                   JOIN Libraries l ON l.Id=f.LibraryId
+                  WHERE f.MovieId=m.Id AND l.LibraryType='Standard')
+            """, cancellationToken, ("$movie", movieId));
+        if (standardWithCode == 0) return false;
+        return await ScalarLongAsync(connection, """
+            SELECT COUNT(*) FROM Images
+             WHERE MovieId=$movie AND Ownership='Provider' AND FilePath IS NOT NULL
+            """, cancellationToken, ("$movie", movieId)) > 0;
+    }
+
+    private async Task RemovePreviousManualDisplayAsync(SqliteConnection connection, long movieId, CancellationToken cancellationToken)
+    {
+        var paths = new List<string>();
+        await using (SqliteCommand query = connection.CreateCommand()) {
+            query.CommandText = "SELECT FilePath FROM Images WHERE MovieId=$movie AND SourceProvider='ManualDisplay'";
+            query.Parameters.AddWithValue("$movie", movieId);
+            await using SqliteDataReader reader = await query.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) if (!reader.IsDBNull(0)) paths.Add(reader.GetString(0));
+        }
+        await ExecuteAsync(connection, "DELETE FROM Images WHERE MovieId=$movie AND SourceProvider='ManualDisplay'", cancellationToken, ("$movie", movieId));
+        foreach (string path in paths.Distinct(StringComparer.OrdinalIgnoreCase)) {
+            if (await pathResolver.IsInsideMediaStorageAsync(path, cancellationToken)) TryDelete(path);
+        }
     }
 
     private async Task InvalidateMovieCacheAsync(SqliteConnection connection, long movieId, CancellationToken cancellationToken)
@@ -314,11 +434,17 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
 
     private static async Task ExecuteAsync(SqliteConnection connection, string sql, CancellationToken token,
         params (string Name, object? Value)[] parameters)
+        => await ExecuteAsync(connection, null, sql, token, parameters);
+
+    private static async Task ExecuteAsync(SqliteConnection connection, SqliteTransaction? transaction, string sql, CancellationToken token,
+        params (string Name, object? Value)[] parameters)
     {
+        SqliteLockDiagnostics.ObserveSql(transaction, sql, "image");
         await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = sql;
         foreach ((string name, object? value) in parameters) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        await command.ExecuteNonQueryAsync(token);
+        try { await command.ExecuteNonQueryAsync(token); } catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "image"); throw; }
     }
 
     private static async Task<long> ScalarLongAsync(SqliteConnection connection, string sql, CancellationToken token,
@@ -331,6 +457,7 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
     }
 
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
+    private static void TryDelete(string path) { try { if (File.Exists(path)) File.Delete(path); } catch { } }
     private sealed record ImageRow(long Id, long? MovieId, string Type, string? Path, bool Locked, string UpdatedAt, long FileSize);
 }
 
@@ -376,6 +503,22 @@ public sealed class ImageGenerationTaskService(
         long id = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
         await logs.WriteAsync(id, "Info", $"{ImageWorkflowService.Label(normalized)} 生成任务已创建。", cancellationToken);
         return new(id, "Pending", normalized, $"{ImageWorkflowService.Label(normalized)} 任务已进入任务中心。");
+    }
+
+    public async Task<FilteredMovieSyncResult> EnqueueFilteredScreenshotsAsync(FilteredMovieSyncCommand command, CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<long> ids = await ProductReader.ReadAdvancedSearchMovieIdsAsync(databasePath, command.Query ?? "", command.ActorId,
+            command.TagId, command.DirectorId, command.MovieTagId, command.CustomTagId, command.SeriesId, command.Favorite,
+            command.Watched, Math.Clamp(command.RatingMin ?? 0, 0, 5), command.RatingFilter ?? "all", command.Metadata ?? "all",
+            command.FileStatus ?? "all", command.MetadataStatus ?? "all", command.LibraryId, command.Sort ?? "newest",
+            command.GenreId, command.StudioId);
+        if (ids.Count == 0) return new(0, "当前筛选结果没有匹配影片，未创建截图任务。");
+
+        foreach (long id in ids) {
+            cancellationToken.ThrowIfCancellationRequested();
+            await EnqueueAsync(id, "Screenshot", cancellationToken);
+        }
+        return new(ids.Count, $"已为当前筛选结果的 {ids.Count} 部影片创建截图任务。");
     }
 
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "图片生成任务已暂停。", false);
@@ -505,8 +648,8 @@ public sealed class ImageGenerationTaskService(
         SafeIntervalResult interval = SafeInterval(totalSeconds, duration.HasValue, settings);
         double start = interval.Start;
         double end = interval.End;
-        const int desired = 12;
-        const int attempts = 30;
+        int desired = Math.Min(settings.RetainedCount, settings.CandidateCount);
+        int attempts = settings.CandidateCount;
         var retained = new List<ScreenshotCandidate>();
         var candidates = new List<ScreenshotCandidate>();
         bool detectorWarningLogged = false;
@@ -757,7 +900,7 @@ public sealed class ImageGenerationTaskService(
 
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token = default)
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Shared }.ToString());
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared }.ToString());
         await connection.OpenAsync(token);
         return connection;
     }

@@ -27,7 +27,7 @@ public sealed class FfmpegLocator
         return new(false, null, "Missing", "FFmpeg 不存在。请下载 ffmpeg.exe 和 ffprobe.exe，并放入 plugins\\ffmpeg。");
     }
 
-    public string? LocateProbe() => Candidates("ffprobe.exe")
+    public string? LocateProbe() => Candidates(OperatingSystem.IsWindows() ? "ffprobe.exe" : "ffprobe")
         .Select(item => item.Path)
         .FirstOrDefault(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path));
 
@@ -47,7 +47,7 @@ public sealed class FfmpegLocator
             ffmpeg.Found && probe is not null ? "FFmpeg 截图工具已就绪。" : ffmpeg.Message);
     }
 
-    private IEnumerable<(string Source, string? Path)> Candidates() => Candidates("ffmpeg.exe");
+    private IEnumerable<(string Source, string? Path)> Candidates() => Candidates(OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg");
 
     private IEnumerable<(string Source, string? Path)> Candidates(string executable)
     {

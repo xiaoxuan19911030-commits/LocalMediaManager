@@ -23,7 +23,7 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
         DuplicateDeleteGroupCommand[] groups = NormalizeGroups(command.Groups);
         long[] deleteIds = groups.SelectMany(group => group.CandidateMovieIds.Where(id => id != group.KeepMovieId)).Distinct().Order().ToArray();
         if (deleteIds.Length == 0) throw new ArgumentException("请选择至少 1 部待处理重复影片。");
-        SafeDeletePreview safePreview = await safeDelete.PreviewAsync(new(deleteIds, command.Mode, command.DeleteDatabaseInfo), token);
+        SafeDeletePreview safePreview = await safeDelete.PreviewAsync(new(deleteIds, command.Mode, command.DeleteDatabaseInfo, PreserveMovies: command.Mode.Equals("media", StringComparison.OrdinalIgnoreCase)), token);
 
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
         var merges = new List<DuplicateMergePreview>();
@@ -55,7 +55,7 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
 
         await ApplyMergesAsync(preview.Merges, token);
         long[] deleteIds = preview.Merges.SelectMany(merge => merge.DeleteMovieIds).Distinct().Order().ToArray();
-        return await safeDelete.ExecuteAsync(new(deleteIds, request.Mode, request.DeleteDatabaseInfo),
+        return await safeDelete.ExecuteAsync(new(deleteIds, request.Mode, request.DeleteDatabaseInfo, PreserveMovies: request.Mode.Equals("media", StringComparison.OrdinalIgnoreCase)),
             new(preview.SafeDelete.ConfirmationToken, request.ConfirmOriginalMedia), token);
     }
 
