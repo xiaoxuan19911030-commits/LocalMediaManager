@@ -1,5 +1,13 @@
 # 当前状态
 
+## 2026-09-04 - 新唯一源码发布基线
+
+- Git commit：`3d6c4901b174a4107f0b47fceb566338c8e49c1e`
+- baseline tag：`baseline-1.1.2-20260904`
+- 说明：当前正式源码、测试、fnOS 发布源码和维护文档已纳入 Git；本地临时目录、历史产物、TestResults 和 FPK 已通过 `.gitignore` 排除但保留在磁盘。
+- 验证：Bridge 605/605；Server/Migration build；Web build；Tauri cargo check；lmm-test `/health=200`；GeneratedCover/Library 专项 24/24；fnOS Compose config PASS。
+- 发布限制：尚未发布 GHCR、生成 FPK 或部署 fnOS。
+
 最后核对日期：2026-09-01。以下状态来自当前工作树、本地隔离容器、最终 FPK payload 和 GHCR 只读检查；真实 fnOS 部署仍待用户更新验收。
 
 ## 当前版本
