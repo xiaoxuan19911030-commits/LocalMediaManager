@@ -36,6 +36,7 @@ builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
     policy.SetIsOriginAllowed(BridgeRequestSecurity.IsAllowedBrowserOrigin).AllowAnyHeader().AllowAnyMethod()));
 builder.Services.AddSingleton(new RatingHistoryService(databasePath));
 builder.Services.AddSingleton<ResourceAccessTicketService>();
+builder.Services.AddSingleton(new RemoteDeviceAuthService(databasePath));
 builder.Services.AddSingleton<IMovieNumberExtractor>(_ => new MovieNumberExtractor(
     Path.Combine(AppContext.BaseDirectory, "movie-number-rules.json")));
 builder.Services.AddSingleton(serviceProvider => new MovieNumberManagementService(
@@ -167,7 +168,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     serviceProvider.GetRequiredService<MovieImageImporter>(),
     serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
-    serviceProvider.GetRequiredService<MetadataAutoSyncFailureService>()));
+    serviceProvider.GetRequiredService<MetadataAutoSyncFailureService>(),
+    serviceProvider.GetRequiredService<ImageGenerationTaskService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataSyncExecutor>());
 builder.Services.AddSingleton(serviceProvider => new ImageCacheTaskService(
     databasePath,
@@ -240,16 +242,33 @@ app.Use(async (context, next) => {
              || context.Request.Path.Value?.EndsWith("/primary", StringComparison.OrdinalIgnoreCase) == true
              || context.Request.Path.Value?.EndsWith("/content", StringComparison.OrdinalIgnoreCase) == true
              || context.Request.Path.Value?.EndsWith("/image", StringComparison.OrdinalIgnoreCase) == true);
-        if (BridgeRequestSecurity.RequiresSession(context.Request.Method, context.Request.Path) && !ticketAccess) {
-            if (string.IsNullOrWhiteSpace(sessionToken)) {
-                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                await context.Response.WriteAsJsonAsync(new { code = "SESSION_UNAVAILABLE", message = "Bridge 未由受信任的桌面会话启动，受保护的本地接口已禁用。" });
-                return;
-            }
-            if (!context.Request.Headers.TryGetValue("X-LMM-Session", out var supplied) || supplied != sessionToken) {
-                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                await context.Response.WriteAsJsonAsync(new { code = "INVALID_SESSION", message = "Bridge 会话凭据无效。" });
-                return;
+        string path = context.Request.Path.Value ?? string.Empty;
+        bool remotePublic = BridgeRequestSecurity.IsRemoteAuthPublicPath(context.Request.Method, path);
+        bool remoteManagement = BridgeRequestSecurity.IsRemoteAuthManagementPath(path);
+        if (BridgeRequestSecurity.RequiresSession(context.Request.Method, path) && !ticketAccess) {
+            bool validInternalSession = !string.IsNullOrWhiteSpace(sessionToken)
+                && context.Request.Headers.TryGetValue("X-LMM-Session", out var supplied)
+                && supplied == sessionToken;
+            if (remoteManagement) {
+                if (!validInternalSession) {
+                    context.Response.StatusCode = string.IsNullOrWhiteSpace(sessionToken) ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status401Unauthorized;
+                    await context.Response.WriteAsJsonAsync(new { code = validInternalSession ? "SESSION_UNAVAILABLE" : "INVALID_SESSION", message = "仅受信任的 fnOS/桌面会话可管理 Remote 设备。" });
+                    return;
+                }
+            } else if (!validInternalSession) {
+                string? bearer = context.Request.Headers.Authorization.ToString();
+                if (bearer.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+                    bearer = bearer[7..].Trim();
+                else
+                    bearer = null;
+                RemoteDeviceAuthService auth = context.RequestServices.GetRequiredService<RemoteDeviceAuthService>();
+                RemoteDevicePrincipal? principal = await auth.ValidateAccessTokenAsync(bearer, context.RequestAborted);
+                if (principal is null) {
+                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    await context.Response.WriteAsJsonAsync(new { code = "INVALID_SESSION", message = "Bridge 会话或 Remote 设备凭据无效。" });
+                    return;
+                }
+                context.Items["LMM.RemoteDevice"] = principal;
             }
         }
         bool playbackStream = context.Request.Path.Value?.Contains("/api/videos/", StringComparison.OrdinalIgnoreCase) == true && context.Request.Path.Value.EndsWith("/stream", StringComparison.OrdinalIgnoreCase);
@@ -278,6 +297,9 @@ app.Use(async (context, next) => {
     } catch (InvalidOperationException error) {
         context.Response.StatusCode = StatusCodes.Status409Conflict;
         await context.Response.WriteAsJsonAsync(new { code = "CONFLICT", message = error.Message });
+    } catch (RemoteAuthException error) {
+        context.Response.StatusCode = error.StatusCode;
+        await context.Response.WriteAsJsonAsync(new { code = error.Code, message = error.Message });
     } catch (Exception error) {
         Console.Error.WriteLine(error);
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
@@ -301,8 +323,19 @@ app.MapGet("/health", () => Results.Ok(new {
     legacyDatabaseUsedForRuntime = false,
 }));
 
+app.MapPost("/api/remote-auth/pairing-requests", async (RemotePairingCreateCommand command, RemoteDeviceAuthService auth, CancellationToken token) =>
+    Results.Ok(await auth.CreatePairingRequestAsync(command.DeviceName, token)));
+app.MapGet("/api/remote-auth/pairing-requests", async (int? limit, RemoteDeviceAuthService auth, CancellationToken token) => Results.Ok(await auth.GetPairingHistoryAsync(limit ?? 50, token)));
+app.MapGet("/api/remote-auth/pairing-requests/pending", async (RemoteDeviceAuthService auth, CancellationToken token) => Results.Ok(await auth.GetPendingPairingsAsync(token)));
+app.MapPost("/api/remote-auth/pairing-requests/{pairingId}/approve", async (string pairingId, RemoteDeviceAuthService auth, CancellationToken token) => { await auth.ApprovePairingAsync(pairingId, true, token); return Results.Ok(); });
+app.MapPost("/api/remote-auth/pairing-requests/{pairingId}/reject", async (string pairingId, RemoteDeviceAuthService auth, CancellationToken token) => { await auth.ApprovePairingAsync(pairingId, false, token); return Results.Ok(); });
+app.MapPost("/api/remote-auth/pairing-requests/{pairingId}/complete", async (string pairingId, RemotePairingCompleteCommand command, RemoteDeviceAuthService auth, CancellationToken token) => Results.Ok(await auth.CompletePairingAsync(pairingId, command.DeviceCode, token)));
+app.MapPost("/api/remote-auth/token/refresh", async (RemoteRefreshCommand command, RemoteDeviceAuthService auth, CancellationToken token) => Results.Ok(await auth.RefreshAsync(command.RefreshToken, token)));
+app.MapGet("/api/remote-auth/devices", async (RemoteDeviceAuthService auth, CancellationToken token) => Results.Ok(await auth.ListDevicesAsync(token)));
+app.MapPost("/api/remote-auth/devices/{deviceId}/revoke", async (string deviceId, RemoteDeviceAuthService auth, CancellationToken token) => { await auth.RevokeDeviceAsync(deviceId, token); return Results.Ok(); });
+
 app.MapGet("/api/server-info", () => Results.Ok(new ServerInfoDto(
-    "Local Media Manager", ProductVersion.Current, "v1", RuntimeInformation.OSDescription, 20,
+    "Local Media Manager", ProductVersion.Current, "v1", RuntimeInformation.OSDescription, 21,
     new Dictionary<string, bool> { ["scan"] = true, ["metadata"] = true, ["ffmpeg"] = true, ["ai"] = true, ["image"] = true, ["stream"] = true })));
 
 app.MapGet("/api/runtime/storage", () => Results.Ok(
@@ -550,6 +583,10 @@ app.MapGet("/api/duplicates", async (string? rule, int? limit) => File.Exists(da
 
 app.MapGet("/api/maintenance/report", async (int? limit, int? offset) => File.Exists(databasePath)
     ? Results.Ok(await MaintenanceReader.ReadAsync(databasePath, imageRoot, bridgeUrl, Math.Clamp(limit ?? 50, 1, 200), Math.Max(offset ?? 0, 0)))
+    : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+
+app.MapGet("/api/smart-organization", async (string? category, int? limit) => File.Exists(databasePath)
+    ? Results.Ok(await SmartOrganizationReader.ReadAsync(databasePath, category, Math.Clamp(limit ?? 200, 1, 500)))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
 app.MapGet("/api/metadata/health", async (MetadataHealthAnalysisService service, CancellationToken token) => File.Exists(databasePath)
@@ -827,7 +864,7 @@ app.MapGet("/api/videos/{dataId:long}/play-source", async (long dataId) => {
         : Results.Ok(new PlaybackSourceDto("LocalFile", Path: path, MediaFileId: mediaFileId, Extension: Path.GetExtension(path)));
 });
 
-app.MapGet("/api/videos/{dataId:long}/stream", async (long dataId, HttpContext context, ResourceAccessTicketService tickets) => {
+app.MapMethods("/api/videos/{dataId:long}/stream", new[] { "GET", "HEAD" }, async (long dataId, HttpContext context, ResourceAccessTicketService tickets) => {
     string suppliedTicket = context.Items["LMM.ResourceTicket"] as string ?? string.Empty;
     if (!tickets.Validate(suppliedTicket, dataId, "stream"))
         return Results.Unauthorized();
@@ -985,4 +1022,7 @@ static bool IsVideoFile(string path) => Path.GetExtension(path).ToLowerInvariant
 
 public sealed record PlaybackSourceDto(string Type, string? Path = null, string? Url = null, long? MediaFileId = null, string? Extension = null);
 public sealed record PlaybackRecordCommand(long MediaFileId, DateTimeOffset StartedAt, DateTimeOffset EndedAt, string? PlayerName = null);
+public sealed record RemotePairingCreateCommand(string? DeviceName);
+public sealed record RemotePairingCompleteCommand(string? DeviceCode);
+public sealed record RemoteRefreshCommand(string? RefreshToken);
 public sealed record ServerInfoDto(string Product, string Version, string ApiVersion, string Platform, int DatabaseSchemaVersion, IReadOnlyDictionary<string, bool> Capabilities);

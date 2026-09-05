@@ -1,4 +1,4 @@
-use std::{fs::{self, OpenOptions}, io::{Read, Write}, net::{SocketAddr, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::Mutex, time::Duration};
+use std::{fs::{self, OpenOptions}, io::{Read, Write}, net::{SocketAddr, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::Mutex, thread, time::{Duration, Instant}};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, menu::{Menu, MenuItem}, tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}};
 use uuid::Uuid;
 use serde::{Deserialize, Serialize};
@@ -7,7 +7,17 @@ use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 
 struct BridgeProcess(Mutex<Option<Child>>);
-struct BridgeSessionToken(String);
+struct BridgeSessionToken(Mutex<String>);
+struct BridgeLifecycle(Mutex<()>);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteAuthSecrets {
+    server_url: String,
+    device_id: String,
+    access_token: String,
+    refresh_token: String,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,19 +51,151 @@ fn read_runtime(app: &AppHandle) -> ClientRuntimeSettings {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
+fn remote_secrets_path(app: &AppHandle) -> PathBuf { runtime_root(app).join("remote-device-secrets.dpapi") }
+
+#[tauri::command]
+fn get_remote_auth_secrets(app: AppHandle) -> Result<Option<RemoteAuthSecrets>, String> {
+    let path = remote_secrets_path(&app);
+    let Ok(bytes) = fs::read(path) else { return Ok(None) };
+    let encrypted = decode_hex(&bytes).map_err(|error| format!("Remote 凭据读取失败：{error}"))?;
+    let plain = unprotect_secret(&encrypted)?;
+    serde_json::from_slice(&plain).map(Some).map_err(|error| format!("Remote 凭据格式无效：{error}"))
+}
+
+#[tauri::command]
+fn save_remote_auth_secrets(app: AppHandle, secrets: RemoteAuthSecrets) -> Result<(), String> {
+    if secrets.server_url.trim().is_empty() || secrets.device_id.trim().is_empty()
+        || secrets.access_token.trim().is_empty() || secrets.refresh_token.trim().is_empty() {
+        return Err("Remote 凭据不完整。".into());
+    }
+    let encrypted = protect_secret(&serde_json::to_vec(&secrets).map_err(|error| error.to_string())?)?;
+    let root = runtime_root(&app); fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let path = remote_secrets_path(&app); let tmp = path.with_extension("dpapi.tmp");
+    fs::write(&tmp, encode_hex(&encrypted)).map_err(|error| error.to_string())?;
+    fs::rename(&tmp, &path).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn clear_remote_auth_secrets(app: AppHandle) -> Result<(), String> {
+    let path = remote_secrets_path(&app);
+    match fs::remove_file(path) { Ok(()) => Ok(()), Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()), Err(error) => Err(error.to_string()) }
+}
+
 #[tauri::command]
 fn get_client_runtime(app: AppHandle) -> ClientRuntimeSettings { read_runtime(&app) }
 
-#[tauri::command]
-fn save_client_runtime(app: AppHandle, settings: ClientRuntimeSettings) -> Result<ClientRuntimeSettings, String> {
+fn persist_runtime(app: &AppHandle, value: &ClientRuntimeSettings) -> Result<(), String> {
+    let root = runtime_root(app); fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let path = root.join("client-runtime.json"); let tmp = root.join("client-runtime.json.tmp");
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?; fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+fn normalized_runtime(settings: ClientRuntimeSettings) -> Result<ClientRuntimeSettings, String> {
     let mode = if settings.server_mode.eq_ignore_ascii_case("Remote") { "Remote" } else { "Local" };
     let url = settings.server_url.trim().trim_end_matches('/').to_string();
     if mode == "Remote" && !(url.starts_with("http://") || url.starts_with("https://")) { return Err("Remote Server URL 必须使用 http 或 https。".into()); }
-    let value = ClientRuntimeSettings { server_mode: mode.into(), server_url: if mode == "Local" { "http://127.0.0.1:47831".into() } else { url } };
-    let root = runtime_root(&app); fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let path = root.join("client-runtime.json"); let tmp = root.join("client-runtime.json.tmp");
-    let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
-    fs::write(&tmp, bytes).map_err(|e| e.to_string())?; fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(ClientRuntimeSettings { server_mode: mode.into(), server_url: if mode == "Local" { "http://127.0.0.1:47831".into() } else { url } })
+}
+
+fn data_root(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().resource_dir().map(|path| path.join("数据")).map_err(|error| format!("无法确定本地数据目录：{error}"))
+}
+
+fn log_root() -> PathBuf {
+    std::env::var_os("LMM_LOG_ROOT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"D:\自用软件\部署安装目录\本地媒体管理器\数据\logs"))
+}
+
+fn run_local_migration(app: &AppHandle, root: &Path) -> Result<(), String> {
+    if !root.join("data").join("LocalMediaManager.db").is_file() { return Ok(()); }
+    let Some(path) = migration_candidates_from(app).into_iter().find(|path| path.is_file()) else { return Ok(()); };
+    let mut command = Command::new(path);
+    command.args(["upgrade", "--confirm"]);
+    command.env("LMM_NEXT_DATA_ROOT", root);
+    command.env("LMM_LEGACY_ROOT", root);
+    configure_release_process(&mut command, &log_root().join("migration.log")).map_err(|error| format!("数据库升级日志初始化失败：{error}"))?;
+    let status = command.status().map_err(|error| format!("数据库升级启动失败：{error}"))?;
+    if !status.success() { return Err(format!("数据库升级失败：{status}")); }
+    Ok(())
+}
+
+fn spawn_local_bridge(app: &AppHandle, root: &Path) -> Result<(Child, String), String> {
+    let token = Uuid::new_v4().simple().to_string();
+    let path = bridge_candidates_from(app).into_iter().find(|path| path.is_file()).ok_or_else(|| "Bridge 启动失败：未找到 Bridge 程序。".to_string())?;
+    let mut command = Command::new(path);
+    command.env("LMM_BRIDGE_TOKEN", &token);
+    command.env("LMM_DATA_ROOT", root);
+    command.env("LMM_LEGACY_ROOT", root);
+    configure_release_process(&mut command, &log_root().join("bridge.log")).map_err(|error| format!("Bridge 日志初始化失败：{error}"))?;
+    let child = command.spawn().map_err(|error| format!("Bridge 启动失败：{error}"))?;
+    Ok((child, token))
+}
+
+fn wait_for_local_bridge(process: &BridgeProcess, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if bridge_port_state() == BridgePortState::LocalMediaManager { return Ok(()); }
+        if let Ok(mut guard) = process.0.lock() {
+            if let Some(child) = guard.as_mut() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    *guard = None;
+                    return Err(format!("Bridge 启动后退出：{status}"));
+                }
+            } else {
+                return Err("本地 Bridge 未运行。".into());
+            }
+        } else {
+            return Err("无法检查本地 Bridge 状态。".into());
+        }
+        if Instant::now() >= deadline { return Err("等待本地 Bridge 健康超时，请查看 bridge.log。".into()); }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn stop_managed_bridge(process: &BridgeProcess) {
+    if let Ok(mut guard) = process.0.lock() {
+        if let Some(mut child) = guard.take() { let _ = child.kill(); let _ = child.wait(); }
+    }
+}
+
+#[tauri::command]
+fn save_client_runtime(app: AppHandle, settings: ClientRuntimeSettings, process: tauri::State<'_, BridgeProcess>, token: tauri::State<'_, BridgeSessionToken>, lifecycle: tauri::State<'_, BridgeLifecycle>) -> Result<ClientRuntimeSettings, String> {
+    let value = normalized_runtime(settings)?;
+    let _transition = lifecycle.0.lock().map_err(|_| "运行时切换锁不可用。".to_string())?;
+    let current = read_runtime(&app);
+    let mut started_here = false;
+    if value.server_mode == "Local" && current.server_mode.eq_ignore_ascii_case("Remote") {
+        let root = data_root(&app)?;
+        let managed_running = if let Ok(mut guard) = process.0.lock() {
+            if let Some(child) = guard.as_mut() {
+                match child.try_wait() { Ok(None) => true, Ok(Some(_)) | Err(_) => { *guard = None; false } }
+            } else { false }
+        } else { return Err("无法检查本地 Bridge 状态。".into()); };
+        if !managed_running {
+            match bridge_port_state() {
+                BridgePortState::LocalMediaManager => return Err("检测到其他 Local Media Manager Bridge 正在使用端口 47831，请先关闭它。".into()),
+                BridgePortState::UnknownService => return Err("端口 47831 已被其他程序占用，无法安全切回本机服务。".into()),
+                BridgePortState::Available => {
+                    run_local_migration(&app, &root)?;
+                    let (child, new_token) = spawn_local_bridge(&app, &root)?;
+                    if let Ok(mut guard) = process.0.lock() { *guard = Some(child); } else { return Err("无法保存本地 Bridge 状态。".into()); }
+                    if let Ok(mut value) = token.0.lock() { *value = new_token; } else { stop_managed_bridge(&process); return Err("无法保存本地 Bridge 会话。".into()); }
+                    started_here = true;
+                }
+            }
+        }
+        if let Err(error) = wait_for_local_bridge(&process, Duration::from_secs(15)) {
+            if started_here { stop_managed_bridge(&process); if let Ok(mut value) = token.0.lock() { value.clear(); } }
+            return Err(error);
+        }
+    }
+    if let Err(error) = persist_runtime(&app, &value) {
+        if started_here {
+            stop_managed_bridge(&process);
+            if let Ok(mut value) = token.0.lock() { value.clear(); }
+        }
+        return Err(format!("保存运行时配置失败：{error}"));
+    }
     Ok(value)
 }
 
@@ -75,8 +217,49 @@ fn save_client_playback(app: AppHandle, settings: ClientPlaybackSettings) -> Res
 
 #[tauri::command]
 fn bridge_session_token(token: tauri::State<'_, BridgeSessionToken>) -> String {
-    token.0.clone()
+    token.0.lock().map(|value| value.clone()).unwrap_or_default()
 }
+
+fn encode_hex(bytes: &[u8]) -> Vec<u8> { bytes.iter().flat_map(|byte| format!("{byte:02x}").into_bytes()).collect() }
+
+fn decode_hex(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() % 2 != 0 { return Err("加密凭据长度无效。".into()); }
+    (0..bytes.len()).step_by(2).map(|index| u8::from_str_radix(std::str::from_utf8(&bytes[index..index + 2]).map_err(|_| "加密凭据不是文本。" )?, 16).map_err(|_| "加密凭据不是有效十六进制。".to_string())).collect()
+}
+
+#[cfg(windows)]
+fn protect_secret(plain: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ptr::null;
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN};
+    use windows_sys::Win32::Foundation::LocalFree;
+    let mut input = CRYPT_INTEGER_BLOB { cbData: plain.len() as u32, pbData: plain.as_ptr() as *mut u8 };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let ok = unsafe { CryptProtectData(&mut input, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
+    if ok == 0 { return Err("Windows DPAPI 加密失败。".into()); }
+    let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    unsafe { LocalFree(output.pbData as _); }
+    Ok(bytes)
+}
+
+#[cfg(windows)]
+fn unprotect_secret(encrypted: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ptr::null;
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN};
+    use windows_sys::Win32::Foundation::LocalFree;
+    let mut input = CRYPT_INTEGER_BLOB { cbData: encrypted.len() as u32, pbData: encrypted.as_ptr() as *mut u8 };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let ok = unsafe { CryptUnprotectData(&mut input, std::ptr::null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
+    if ok == 0 { return Err("Windows DPAPI 解密失败。".into()); }
+    let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+    unsafe { LocalFree(output.pbData as _); }
+    Ok(bytes)
+}
+
+#[cfg(not(windows))]
+fn protect_secret(_: &[u8]) -> Result<Vec<u8>, String> { Err("Remote 凭据安全存储仅支持 Windows。".into()) }
+
+#[cfg(not(windows))]
+fn unprotect_secret(_: &[u8]) -> Result<Vec<u8>, String> { Err("Remote 凭据安全存储仅支持 Windows。".into()) }
 
 #[tauri::command]
 fn close_local_media_manager(app: AppHandle) {
@@ -159,7 +342,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
     Ok(if selected.is_empty() { None } else { Some(selected) })
 }
 
-fn bridge_candidates(app: &tauri::App) -> Vec<PathBuf> {
+fn bridge_candidates_from(app: &impl Manager<tauri::Wry>) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(path) = std::env::var_os("LMM_BRIDGE_PATH") {
         candidates.push(PathBuf::from(path));
@@ -187,7 +370,7 @@ fn bridge_candidates(app: &tauri::App) -> Vec<PathBuf> {
     candidates
 }
 
-fn migration_candidates(app: &tauri::App) -> Vec<PathBuf> {
+fn migration_candidates_from(app: &impl Manager<tauri::Wry>) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(path) = std::env::var_os("LMM_MIGRATION_PATH") { candidates.push(PathBuf::from(path)); }
     if let Ok(resources) = app.path().resource_dir() {
@@ -431,7 +614,7 @@ fn is_local_media_manager_health(response: &[u8]) -> bool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![bridge_session_token, get_client_runtime, save_client_runtime, get_client_playback, save_client_playback, close_local_media_manager, hide_main_window, show_main_window, open_media, choose_directory, choose_file, choose_save_file, write_download_file, choose_image_file, read_image_file, open_directory_local, reveal_file_local, open_url_local])
+        .invoke_handler(tauri::generate_handler![bridge_session_token, get_client_runtime, save_client_runtime, get_remote_auth_secrets, save_remote_auth_secrets, clear_remote_auth_secrets, get_client_playback, save_client_playback, close_local_media_manager, hide_main_window, show_main_window, open_media, choose_directory, choose_file, choose_save_file, write_download_file, choose_image_file, read_image_file, open_directory_local, reveal_file_local, open_url_local])
         .setup(|app| {
             let test_mode = std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1");
             if test_mode {
@@ -439,56 +622,29 @@ pub fn run() {
                     let _ = window.set_title("Local Media Manager [Docker Test]");
                 }
             }
+            app.manage(BridgeProcess(Mutex::new(None)));
+            app.manage(BridgeSessionToken(Mutex::new(String::new())));
+            app.manage(BridgeLifecycle(Mutex::new(())));
             // A configured remote Server owns its own workers and database. In that mode
             // the desktop shell must not start the bundled Bridge or Migration process.
             let runtime = read_runtime(&app.handle());
             let remote = runtime.server_mode.eq_ignore_ascii_case("Remote") || std::env::var("LMM_REMOTE_SERVER_URL").ok().filter(|value| !value.trim().is_empty()).is_some();
             if remote {
                 println!("ClientRuntime mode=Remote ServerUrl={}", runtime.server_url);
-                app.manage(BridgeSessionToken(String::new()));
                 return Ok(());
             }
-            let token = Uuid::new_v4().simple().to_string();
             match bridge_port_state() {
                 BridgePortState::Available => {}
                 BridgePortState::LocalMediaManager => return Err("检测到另一个 Local Media Manager Bridge 正在使用端口 47831。请先退出已有程序或结束残留进程。".into()),
                 BridgePortState::UnknownService => return Err("端口 47831 已被其他程序占用，Local Media Manager 无法安全启动。".into()),
             }
-            let data_root = app.path().resource_dir()
-                .ok()
-                .map(|path| path.join("数据"))
-                .expect("application data directory");
-            let log_dir = std::env::var_os("LMM_LOG_ROOT")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(r"D:\自用软件\部署安装目录\本地媒体管理器\数据\logs"));
-            // Existing installations must apply bundled schema upgrades before the Bridge opens the database.
-            if data_root.join("data").join("LocalMediaManager.db").is_file() {
-                if let Some(path) = migration_candidates(app).into_iter().find(|path| path.is_file()) {
-                    let mut command = Command::new(path);
-                    command.args(["upgrade", "--confirm"]);
-                    command.env("LMM_NEXT_DATA_ROOT", &data_root);
-                    command.env("LMM_LEGACY_ROOT", &data_root);
-                    configure_release_process(&mut command, &log_dir.join("migration.log"))?;
-                    let status = command.status()?;
-                    if !status.success() { return Err(format!("数据库升级失败：{status}").into()); }
-                }
-            }
-            let child = bridge_candidates(app)
-                .into_iter()
-                .find(|path| path.is_file())
-                .and_then(|path| {
-                    let mut command = Command::new(path);
-                    command.env("LMM_BRIDGE_TOKEN", &token);
-                    command.env("LMM_DATA_ROOT", &data_root);
-                    command.env("LMM_LEGACY_ROOT", &data_root);
-                    configure_release_process(&mut command, &log_dir.join("bridge.log")).ok()?;
-                    command.spawn().ok()
-                });
-            if child.is_none() {
-                return Err("Bridge 启动失败，请查看日志目录中的 bridge.log。".into());
-            }
-            app.manage(BridgeSessionToken(token));
-            app.manage(BridgeProcess(Mutex::new(child)));
+            let process = app.state::<BridgeProcess>();
+            let token_state = app.state::<BridgeSessionToken>();
+            let data_root = match data_root(&app.handle()) { Ok(root) => root, Err(error) => return Err(error.into()) };
+            if let Err(error) = run_local_migration(&app.handle(), &data_root) { return Err(error.into()); }
+            let (child, token) = match spawn_local_bridge(&app.handle(), &data_root) { Ok(value) => value, Err(error) => return Err(error.into()) };
+            *process.0.lock().map_err(|_| "无法保存本地 Bridge 状态。")? = Some(child);
+            *token_state.0.lock().map_err(|_| "无法保存本地 Bridge 会话。")? = token;
             let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let hide = MenuItem::with_id(app, "hide", "隐藏主窗口", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;

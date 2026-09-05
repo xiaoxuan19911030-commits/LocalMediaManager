@@ -78,6 +78,10 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
   const recent = isRecent(item.importedAt)
   const displayTitle = item.title && !item.title.includes('\uFFFD') ? item.title : ''
   const primaryText = item.code || displayTitle || `影片 ${item.dataId}`
+  const metadataStatus = item.metadataStatus
+  const metadataStatusTooltip = metadataStatus.state === 'partial' && metadataStatus.missingItems.length > 0
+    ? `${metadataStatus.label}：${metadataStatus.missingItems.join('、')}`
+    : metadataStatus.label
   return (
     <Card role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onContextMenu={(event) => onContextMenu?.(event, item)} onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); if (clickTimer.current) window.clearTimeout(clickTimer.current); onPlay(item) }} onKeyDown={(event) => { if (onOpen && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(item) } }}
       onClick={() => { if (!onOpen) return; if (clickTimer.current) window.clearTimeout(clickTimer.current); clickTimer.current = window.setTimeout(() => onOpen(item), 180) }} sx={{ overflow: 'hidden', minWidth: 0, cursor: onOpen ? 'pointer' : 'default', position: 'relative', borderColor: selected ? 'primary.main' : undefined,
@@ -103,6 +107,9 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
           {item.favorite && (
             <Chip size="small" color="error" icon={<FavoriteRoundedIcon/>} label="已收藏" sx={{ fontWeight: 750 }}/>
           )}
+          <Tooltip title={metadataStatusTooltip}>
+            <Chip size="small" variant="outlined" color={metadataStatus.state === 'complete' ? 'success' : metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white', borderColor: 'rgba(255,255,255,.42)' }}/>
+          </Tooltip>
         </Box>
         <Tooltip title="播放">
           <IconButton className="media-play" onClick={(event) => { event.stopPropagation(); onPlay(item) }} color="primary"

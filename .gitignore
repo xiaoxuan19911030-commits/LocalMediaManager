@@ -9,6 +9,8 @@ src-tauri/resources/migration/*
 !src-tauri/resources/migration/.gitkeep
 backend/**/bin/
 backend/**/obj/
+**/bin/
+**/obj/
 docs/database/generated/
 docs/database/legacy-database-analysis.json
 docs/database/LEGACY_DATABASE_DICTIONARY.md

@@ -103,8 +103,9 @@ const ratingOptions = [
 ]
 
 const metadataOptions = [
-  { value: 'all', label: '全部元数据' },
-  { value: 'complete', label: '已完成' },
+  { value: 'all', label: '全部' },
+  { value: 'complete', label: '已刮削' },
+  { value: 'incomplete', label: '缺少信息' },
   { value: 'unscraped', label: '未刮削' },
   { value: 'missing-nfo', label: '缺 NFO' },
   { value: 'missing-actors', label: '缺演员' },
@@ -136,7 +137,7 @@ function labelForRating(value: string) {
 }
 
 function labelForMetadata(value: string) {
-  return metadataOptions.find((item) => item.value === value)?.label ?? '全部元数据'
+  return metadataOptions.find((item) => item.value === value)?.label ?? '全部'
 }
 
 function labelForImage(value: string) {
@@ -451,7 +452,7 @@ export function MovieWall({
   const filters = <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'nowrap', minWidth: 0, ...toolbarScrollSx }}>
     {[
       { key: 'rating', caption: '评分', value: labelForRating(rating) },
-      { key: 'metadata', caption: '元数据', value: labelForMetadata(metadataStatus) },
+      { key: 'metadata', caption: '资料状态', value: labelForMetadata(metadataStatus) },
       { key: 'image', caption: '图片', value: labelForImage(imageStatus) },
       { key: 'library', caption: '媒体库', value: labelForLibrary(libraryId, libraries) },
     ].map((item) => <FloatingFilterButton key={item.key} label={item.caption} value={item.value} minWidth={item.key === 'metadata' || item.key === 'library' ? 126 : 104} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)}/>)}

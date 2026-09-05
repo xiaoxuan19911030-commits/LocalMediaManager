@@ -10,6 +10,7 @@ import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded'
 import { Alert, Box, Button, Card, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { EmptyState, StatCard } from '@/components/ProductComponents'
 import { TaskStatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
@@ -60,6 +61,7 @@ const statusOptions = [
   { value: 'active', label: '执行中' },
   { value: 'completed', label: '已完成' },
   { value: 'warning', label: '部分错误' },
+  { value: 'attention', label: '需要处理' },
   { value: 'failed', label: '已失败' },
   { value: 'cancelled', label: '已取消' },
 ] as const
@@ -145,10 +147,11 @@ const preferredTypeOptions: TaskTypeOption[] = [
 ]
 
 export default function TasksPage() {
+  const [params] = useSearchParams()
   const [tasks, setTasks] = useState<TaskItem[]>()
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(() => params.get('status') === 'attention' ? 'attention' : 'all')
   const [typeFilter, setTypeFilter] = useState('all')
   const [busy, setBusy] = useState<number>()
   const [cancelTarget, setCancelTarget] = useState<TaskItem>()
@@ -163,6 +166,7 @@ export default function TasksPage() {
     return bridge.tasks().then(setTasks).catch((reason: Error) => setError(reason.message))
   }, [])
   useEffect(() => { void load(true) }, [load])
+  useEffect(() => { setStatusFilter(params.get('status') === 'attention' ? 'attention' : 'all') }, [params])
 
   const typeOptions = useMemo(() => {
     const knownTypes = new Set(preferredTypeOptions.flatMap(item => item.types))
@@ -346,6 +350,7 @@ function matchesStatus(task: TaskItem, filter: StatusFilter) {
   if (filter === 'active') return activeStates.includes(task.status)
   if (filter === 'completed') return task.status === 'Completed'
   if (filter === 'warning') return ['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'].includes(task.status)
+  if (filter === 'attention') return ['Failed', 'Blocked', 'NoResult'].includes(task.status)
   if (filter === 'failed') return task.status === 'Failed'
   return task.status === 'Cancelled'
 }

@@ -14,7 +14,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Directory.CreateDirectory(root);
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0005_MetadataSyncWorkflow.sql", "0015_LibraryTypesAndLocalMedia.sql", "0020_MediaFileIdentity.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0005_MetadataSyncWorkflow.sql", "0007_NfoWorkflow.sql", "0015_LibraryTypesAndLocalMedia.sql", "0020_MediaFileIdentity.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -180,6 +180,75 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
 
         long[] expected = expectedIds.Split(',').Select(long.Parse).ToArray();
         Assert.Equal(expected.Order(), result.Items.Select(item => item.DataId).Order());
+    }
+
+    [Fact]
+    public async Task MetadataStatusSeparatesCompleteIncompleteAndUnscrapedMovies()
+    {
+        string assets = Path.Combine(root, "metadata-status-assets");
+        Directory.CreateDirectory(assets);
+        string video = Path.Combine(assets, "META-004.mp4");
+        string poster = Path.Combine(assets, "META-004-poster.jpg");
+        string fanart = Path.Combine(assets, "META-004-fanart.jpg");
+        string nfo = Path.Combine(assets, "META-004.nfo");
+        await File.WriteAllBytesAsync(video, [1]);
+        await File.WriteAllBytesAsync(poster, [1]);
+        await File.WriteAllBytesAsync(fanart, [1]);
+        await File.WriteAllTextAsync(nfo, "<movie />");
+
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "INSERT INTO Movies(Id,Code,Title,ReleaseDate,IsScraped,ScrapeStatus,NfoPath,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(4,'META-004','完整影片','2024-06-01',1,'complete',$nfo,'Test',$at,$at,$at),(5,'META-005','未刮削影片','2024-06-02',0,'pending',NULL,'Test',$at,$at,$at)", ("$nfo", nfo), ("$at", At));
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(4,1,$video,$video,'META-004.mp4',1,'Video','Local',1,'Present',0,$at,$at),(5,1,'C:\\media\\META-005.mp4','c:\\media\\meta-005.mp4','META-005.mp4',1,'Video','Local',1,'Present',0,$at,$at)", ("$video", video), ("$at", At));
+            await Execute(connection, "INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt) VALUES(4,'Poster',$poster,1,$at,$at),(4,'Fanart',$fanart,0,$at,$at)", ("$poster", poster), ("$fanart", fanart), ("$at", At));
+            await Execute(connection, "INSERT INTO NfoDocuments(MovieId,FilePath,Ownership,IsLocked,EncodingName,CreatedAt,UpdatedAt) VALUES(4,$nfo,'User',1,'utf-8',$at,$at)", ("$nfo", nfo), ("$at", At));
+            await Execute(connection, "INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES(4,1,'',0); INSERT INTO MovieGenres(MovieId,GenreId) VALUES(4,1); INSERT INTO MovieStudios(MovieId,StudioId,RelationType) VALUES(4,1,'Studio')");
+        }
+
+        MediaPageDto complete = await SearchByMetadataStatus("complete");
+        MediaPageDto incomplete = await SearchByMetadataStatus("incomplete");
+        MediaPageDto unscraped = await SearchByMetadataStatus("unscraped");
+
+        Assert.Equal([4], complete.Items.Select(item => item.DataId).ToArray());
+        Assert.Equal("已刮削", complete.Items.Single().MetadataStatus.Label);
+        Assert.Equal([1, 2, 3], incomplete.Items.Select(item => item.DataId).Order().ToArray());
+        Assert.All(incomplete.Items, item => Assert.Equal("缺少信息", item.MetadataStatus.Label));
+        Assert.Equal([5], unscraped.Items.Select(item => item.DataId).ToArray());
+        Assert.Equal("未刮削", unscraped.Items.Single().MetadataStatus.Label);
+    }
+
+    [Fact]
+    public async Task PersonalRecommendationsUsePositiveHistoryExplainSimilarityAndExcludeDuplicates()
+    {
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "INSERT INTO Movies(Id,Code,Title,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(4,'LIKE-004','可能喜欢',1,'complete','Test',$at,$at,$at),(5,'SONE-104','重复番号',1,'complete','Test',$at,$at,$at),(6,'MISSING-006','文件缺失',1,'complete','Test',$at,$at,$at)", ("$at", At));
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(4,1,'C:\\media\\LIKE-004.mp4','c:\\media\\like-004.mp4','LIKE-004.mp4',1,'Video','Local',1,'Present',0,$at,$at),(5,1,'C:\\media\\SONE-104-duplicate.mp4','c:\\media\\sone-104-duplicate.mp4','SONE-104-duplicate.mp4',1,'Video','Local',1,'Present',0,$at,$at),(6,1,'C:\\media\\MISSING-006.mp4','c:\\media\\missing-006.mp4','MISSING-006.mp4',1,'Video','Local',1,'Missing',0,$at,$at)", ("$at", At));
+            await Execute(connection, "INSERT INTO Actors(Id,Name,NormalizedName,LegacySource,CreatedAt,UpdatedAt) VALUES(3,'共同演员','共同演员','Test',$at,$at); INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES(1,3,'',1),(4,1,'',0),(4,3,'',1); INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(4,1,$at),(4,2,$at); INSERT INTO MovieGenres(MovieId,GenreId) VALUES(4,1); INSERT INTO MovieStudios(MovieId,StudioId,RelationType) VALUES(4,1,'Studio'); INSERT INTO MovieSeries(MovieId,SeriesId,SortOrder) VALUES(4,1,0); INSERT INTO MovieDirectors(MovieId,DirectorId) VALUES(4,1)", ("$at", At));
+        }
+
+        IReadOnlyList<PersonalRecommendationDto> result = await ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost");
+
+        PersonalRecommendationDto recommendation = Assert.Single(result);
+        Assert.Equal(4, recommendation.Item.DataId);
+        Assert.Contains("同演员偏好", recommendation.Reasons);
+        Assert.Contains("相似标签", recommendation.Reasons);
+        Assert.Contains("同系列", recommendation.Reasons);
+        Assert.True(recommendation.Score >= 60);
+        Assert.DoesNotContain(result, item => item.Item.DataId is 5 or 6);
+    }
+
+    [Fact]
+    public async Task PersonalRecommendationsAreEmptyWithoutPositiveHistory()
+    {
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "DELETE FROM UserMovieState");
+        }
+
+        IReadOnlyList<PersonalRecommendationDto> result = await ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost");
+
+        Assert.Empty(result);
     }
 
     [Fact]
@@ -519,9 +588,49 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.Equal(0, result.Total);
     }
 
+    [Fact]
+    public async Task SmartOrganizationDetectsOnlyReadOnlyProblemsAndKeepsHealthyMovieOutOfResults()
+    {
+        string assets = Path.Combine(root, "smart-organization-assets");
+        Directory.CreateDirectory(assets);
+        string video = Path.Combine(assets, "healthy.mp4");
+        string poster = Path.Combine(assets, "healthy-poster.jpg");
+        string fanart = Path.Combine(assets, "healthy-fanart.jpg");
+        string nfo = Path.Combine(assets, "healthy.nfo");
+        await File.WriteAllBytesAsync(video, [1]);
+        await File.WriteAllBytesAsync(poster, [1]);
+        await File.WriteAllBytesAsync(fanart, [1]);
+        await File.WriteAllTextAsync(nfo, "<movie />");
+
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "UPDATE MediaFiles SET FileHash='same-hash' WHERE Id=1");
+            await Execute(connection, "INSERT INTO Movies(Id,Code,Title,ReleaseDate,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(4,'SONE104','重复番号', '2024-02-01',1,'complete','Test',$at,$at,$at),(5,'MISS-005','缺失文件','2024-02-01',1,'complete','Test',$at,$at,$at),(6,'RAW-006','未刮削','2024-02-01',0,'pending','Test',$at,$at,$at),(7,'GOOD-007','正常影片','2024-02-01',1,'complete','Test',$at,$at,$at)", ("$at", At));
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileHash,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(4,1,'C:\\media\\duplicate.mp4','c:\\media\\duplicate.mp4','duplicate.mp4','same-hash',1,'Video','Local',1,'Present',0,$at,$at),(5,1,'C:\\media\\missing.mp4','c:\\media\\missing.mp4','missing.mp4',NULL,1,'Video','Local',1,'Missing',0,$at,$at),(6,1,'C:\\media\\raw.mp4','c:\\media\\raw.mp4','raw.mp4',NULL,1,'Video','Local',1,'Present',0,$at,$at),(7,1,$video,$video,'healthy.mp4',NULL,1,'Video','Local',1,'Present',0,$at,$at)", ("$video", video), ("$at", At));
+            await Execute(connection, "INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt) VALUES(7,'Poster',$poster,1,$at,$at),(7,'Fanart',$fanart,0,$at,$at),(4,'Poster','C:\\media\\missing-poster.jpg',1,$at,$at)", ("$poster", poster), ("$fanart", fanart), ("$at", At));
+            await Execute(connection, "INSERT INTO NfoDocuments(MovieId,FilePath,Ownership,IsLocked,EncodingName,CreatedAt,UpdatedAt) VALUES(7,$nfo,'User',1,'utf-8',$at,$at)", ("$nfo", nfo), ("$at", At));
+            await Execute(connection, "INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES(7,1,'',0); INSERT INTO MovieGenres(MovieId,GenreId) VALUES(7,1); INSERT INTO MovieStudios(MovieId,StudioId,RelationType) VALUES(7,1,'Studio')");
+            await Execute(connection, "INSERT INTO Tasks(TaskType,Status,Progress,TotalItems,CompletedItems,CreatedAt,CurrentMovieId) VALUES('Sync','Failed',0,1,0,$at,6),('Screenshot','Blocked',0,1,0,$at,4)", ("$at", At));
+        }
+
+        SmartOrganizationReportDto all = await SmartOrganizationReader.ReadAsync(Database, null, 200);
+        SmartOrganizationReportDto tasks = await SmartOrganizationReader.ReadAsync(Database, "tasks", 200);
+
+        Assert.True(all.Categories.Single(item => item.Key == "duplicates").Count >= 2);
+        Assert.Equal(1, all.Categories.Single(item => item.Key == "missing-media").Count);
+        Assert.Contains(all.Issues, item => item.Category == "metadata" && item.MovieId == 6 && item.Title == "未刮削");
+        Assert.Contains(all.Issues, item => item.Category == "images" && item.MovieId == 4 && item.Detail.Contains("图片文件丢失"));
+        Assert.Contains(tasks.Issues, item => item.TaskId is not null && item.Detail.Contains("当前状态"));
+        Assert.DoesNotContain(all.Issues, item => item.MovieId == 7);
+    }
+
     private Task<MediaPageDto> Search(string query) =>
         ProductReader.AdvancedSearchAsync(Database, "http://localhost",
             query, null, null, null, null, null, null, null, null, 0, "all", "all", "all", "all", null, "newest", 24, 0);
+
+    private Task<MediaPageDto> SearchByMetadataStatus(string metadataStatus) =>
+        ProductReader.AdvancedSearchAsync(Database, "http://localhost",
+            "", null, null, null, null, null, null, null, null, 0, "all", "all", "all", metadataStatus, null, "newest", 24, 0);
 
     private Task<RandomMovieDto> RandomMovie(string query = "", long? directorId = null, long? movieTagId = null, long? customTagId = null, long? seriesId = null,
         bool? favorite = null, string ratingFilter = "all", long? libraryId = null, long? genreId = null, long? studioId = null) =>

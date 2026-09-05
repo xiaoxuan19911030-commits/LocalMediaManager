@@ -1,5 +1,69 @@
 # 更新与修复记录
 
+## 2026-09-04 - 更新：首页需要处理入口与导航收口
+
+- 授权/任务依据：用户要求撤回侧栏“智能整理/数据中心”入口，把问题、重复影片和失败任务收口到首页已确认方案。
+- 范围：首页仅保留核心总览、需要处理、资料状态和可能喜欢；侧栏移除数据中心与智能整理；任务中心增加只读 `attention` URL 筛选。未修改智能整理 Reader/API 规则、数据库、Remote、SQLite、封面、fnOS 或媒体目录。
+- 结果：首页“问题”进入既有数据中心问题列表，“重复影片”进入既有数据中心重复影片页，“失败任务”进入任务中心的 Failed/Blocked/NoResult 筛选；数据中心和智能整理路由仍保留，供既有链接和首页调用。
+- 验证：Bridge 全量 617/617 通过；`npm.cmd run build:web` 通过；未生成安装包、FPK 或部署。
+- 未完成项/风险：首页的问题数量来自已有只读智能整理汇总；没有触发或改变任何修复动作。
+
+## 2026-09-04 - 更新：智能整理第一阶段只读检测
+
+- 授权/任务依据：用户要求统一扫描重复、缺失媒体、资料、图片和失败任务，只展示和筛选，不自动修复。
+- 范围：新增只读 `SmartOrganizationReader`、Server 查询接口、桌面/Web 入口与隔离 SQLite 回归测试；未修改数据库结构、文件、任务状态、刮削、封面、推荐、Remote、SQLite 配置、fnOS 或媒体目录。
+- 结果：智能整理按相同番号/文件 hash/路径、`Missing` 媒体、既有资料完整度规则、Poster/Fanart 实体与失败/阻塞/无结果任务汇总计数，并为每条记录显示具体原因及影片/任务入口。
+- 验证：智能整理专项 1/1、ProductReader 专项 57/57、Bridge 全量 617/617、`npm.cmd run build:web` 通过，`git diff --check` 通过。
+- 未完成项/风险：第一阶段没有自动修复或批量操作；任务关联不到影片时仅提供任务中心入口。
+
+## 2026-09-04 - 更新：个人化“可能喜欢”本地规则推荐
+
+- 授权/任务依据：用户要求基于现有影片资料和收藏、评分、播放行为生成可解释的本地推荐，不接入外部 AI。
+- 范围：`ProductReader` 实时读取推荐、Dashboard 契约、首页复用影片墙及隔离回归测试；未修改数据库结构、用户行为记录、刮削、封面、Remote、SQLite、fnOS 或媒体目录。
+- 结果：首页新增“可能喜欢”影片墙，按本地交集规则返回带原因的候选；没有正向历史时保持空集合。
+- 验证：推荐专项 2/2 通过；ProductReader 专项 56/56 通过；Bridge 全量测试通过；`npm.cmd run build:web` 通过。
+- 未完成项/风险：推荐仅由本地数据库当前状态计算，不保存推荐结果。
+
+## 2026-09-04 - 更新：影片元数据状态与影片墙筛选
+
+- 授权/任务依据：用户要求以现有元数据计算“已刮削 / 缺少信息 / 未刮削”状态，并在影片墙筛选和轻量提示中呈现。
+- 范围：仅调整 `ProductReader` 的状态读取、筛选与汇总语义，增加影片墙筛选入口、卡片状态提示及隔离回归测试；未修改同步/NFO 导入任务、封面流程、SQLite、数据库结构、fnOS、Remote 或媒体目录。
+- 结果：Metadata Sync 成功或已导入 NFO 均视为资料来源证据；核心字段完整为“已刮削”，已有来源但缺核心字段为“缺少信息”，无来源证据为“未刮削”。
+- 验证：ProductReader/NFO/Metadata Sync 专项测试通过；Bridge 全量测试通过；`npm.cmd run build:web` 通过；`git diff --check` 通过。
+- 未完成项/风险：不写入既有影片状态；旧数据仅在读取时按当前事实重新计算。
+
+## 2026-09-04 - 更新：ClientRuntime 动态切换本地 Bridge 生命周期
+
+- 授权/任务依据：用户明确要求 Local / Remote 在 Windows 客户端运行中即时切换，并在 Remote 切回 Local 时按原有安全流程启动本地 Bridge。
+- 范围：`src-tauri/src/lib.rs` 的本地 Bridge/Migration 生命周期协调，以及 `src/services/bridge.ts` 的运行时会话分流；未修改 Server、SQLite、数据库、fnOS、播放、媒体目录或用户数据。
+- 结果：Remote 到 Local 会串行化切换、检查现有受管 Bridge、检查端口、执行既有 Migration、启动 Bridge 并等待本地健康检查成功后才保存 Local 配置。失败时保留 Remote 配置；Local 到 Remote 立即切换 API 端点且保留受管本地 Bridge，避免频繁启停和重复实例。
+- 验证：Tauri `cargo check`、Tauri 单元测试 2/2、Web build、PlaybackSource 回归 4/4 通过，`git diff --check` 通过。
+- 未完成项/风险：未从正式安装目录启动桌面壳做端到端进程 Smoke，避免当前脏工作树直接触碰安装资源或用户数据；未生成安装包、FPK 或部署 fnOS。
+
+## 2026-09-04 - 更新：新影片封面任务按同步结果调度
+
+- 授权/任务依据：用户明确要求新影片先完成 Metadata Sync，再按正式封面结果决定截图兜底。
+- 范围：`LibraryWorkflowService`、`MetadataSyncWorkflow`、`GeneratedCoverWorkflow`、`ImageWorkflowService` 及封面调度专项测试。
+- 结果：ScanImport 同步未结束时不提前生成封面；同步成功且有正式 Poster 时跳过截图，成功无封面或同步失败时创建 Screenshot 兜底；手动、Provider、NFO 封面保持优先。
+- 验证：Metadata/Image 相关专项测试通过；新增封面调度策略测试覆盖同步成功、有无封面、失败/处理中及既有封面保护。
+- 未完成项/风险：未生成 FPK，未部署 fnOS；真实 Provider 与 FFmpeg 联合流程仍依赖运行环境配置。
+
+## 2026-09-04 - 更新：统一 Local/Remote PlaybackSource 播放源解析
+
+- 授权/任务依据：用户明确要求完成 PlaybackSource 播放源链路，支持 Local/Remote 分流且不改 fnOS、SQLite 或数据库。
+- 范围：`src/services/playbackSource.ts`、`src/services/desktopPlayback.ts`、`src/types/media.ts` 及播放源专项测试；兼容现有 Server `HttpStream` wire contract。
+- 结果：所有现有播放入口继续通过 `playMovie`，由统一解析层产生 `LocalFile`、`RemoteStream` 或明确 `Unavailable`；远程模式不会把 `/media` 路径交给 Windows 播放器，短期 ticket URL 仍由正式 API 提供。
+- 验证：PlaybackSource 专项 4/4；Web build PASS；Tauri `cargo check` PASS；未生成 FPK、未部署 fnOS。
+- 未完成项/风险：远程播放仍依赖 Server/Gateway 的正式 stream-ticket、网络可达性和播放器对 HTTP Range 的支持；未修改后端播放 API。
+
+## 2026-09-04 - 更新：Remote 视频流显式支持 HEAD
+
+- 授权/任务依据：用户明确要求完成 Remote Playback Server 链路并验证 Range、206、HEAD 与 ticket 安全。
+- 范围：播放流路由和 Bridge 请求安全回归测试；未修改流查询、ticket、认证、路径或文件响应逻辑。
+- 结果：`/api/videos/{movieId}/stream` 继续使用带 Range 的 `Results.File`，并显式同时映射 GET/HEAD，便于播放器探测媒体长度和能力。
+- 验证：Bridge 全量测试 606/606、Server build、Web build 通过；未生成 FPK、未部署 fnOS。
+- 未完成项/风险：真实 Range/206/HEAD 端到端结果仍需在带测试视频和有效 session/ticket 的隔离 Server/Gateway 环境执行。
+
 ## 2026-09-04 - 更新：建立新唯一发布基线（准备阶段）
 
 - 授权/任务依据：用户要求以当前源码建立唯一可追溯发布基线，并纳入正式源码、测试、fnOS 发布文件和项目维护文档。
@@ -107,3 +171,63 @@
 - 结果：完成；新增未授权不修改、单问题处理、数据保护、失败即停止、正式安装版验证和基线重新授权要求。
 - 验证：已核对五个配套规则文件、基线模板、授权门禁和包装 Skill 内容一致。
 - 未完成项/风险：具体功能只有在用户确认完成后才能登记为基线；未修改业务代码、构建或部署产物。
+
+## 2026-09-05 - 实施：Server Remote Device 认证第一阶段
+
+- 授权/任务依据：用户明确要求只实现 Server 端 Remote Device 身份、独立迁移与自动化测试，不接 Windows UI、不部署 fnOS。
+- 范围：Bridge RemoteDeviceAuthService、认证请求边界、Remote Auth 独立表迁移及回归测试；现有 `X-LMM-Session` 路径保持兼容。
+- 结果：完成；配对批准、Access/Refresh 签发与轮换、Refresh 重用废弃 token family、设备撤销已实现，token 仅保存哈希。
+- 回归验证：Remote Device 专项及安全边界测试通过；Bridge 全量 625/625 通过。
+- 防复发措施：新增迁移校验、未批准/重放/撤销测试和管理 API 必须使用内部会话的路径测试。
+- 未完成项/风险：Windows 配对 UI、安全凭据存储、DPoP、Remote Edge、公网部署和视频 ticket 改造均未实现。
+
+## 2026-09-05 - 实施：Windows Remote Device 客户端接入第二阶段
+
+- 授权/任务依据：用户明确要求仅在隔离环境接入 Windows Remote 配对、凭据保存、自动认证与刷新，不部署 fnOS。
+- 范围：Tauri DPAPI 凭据存储命令、ClientRuntime Remote Bearer 认证/单次刷新、Remote 配对设置界面；Local 会话与 Bridge 生命周期保持原逻辑。
+- 结果：完成；Remote URL/设备信息保存在运行时配置，Access/Refresh 仅写入 Windows DPAPI 保护文件，运行时配置与日志不包含明文 token。
+- 回归验证：Web build、Tauri cargo check、Bridge 全量 625/625 通过。
+- 防复发措施：Remote 401 单次刷新并串行化、刷新失败清除凭据并提示重新配对；Local/Remote 切换保留远程凭据但不向 Local 请求注入。
+- 未完成项/风险：尚未做 Windows 安装版 Smoke、公网 TLS、DPoP、fnOS 配对批准 UI 和 Remote Edge。
+
+## 2026-09-05 - 实施：fnOS Web Remote 设备管理界面
+
+- 授权/任务依据：用户授权补齐 Remote Device 管理查询契约与确认码展示，并在设置内实现设备管理 UI。
+- 范围：Remote Auth 独立迁移 0022、配对历史查询、短期确认码管理字段、设置页远程设备区域；未改变 Token 协议或 Gateway。
+- 结果：完成；管理端可查看 Pending/Approved/Rejected/Expired/Completed 历史，批准/拒绝和撤销设备操作复用内部会话。
+- 安全处理：确认码仅在配对请求有效期间可见，拒绝或完成时清除；Access/Refresh/Bridge Token 不返回管理接口。
+- 回归验证：Web build 通过；Bridge 全量 625/625 通过。
+- 未完成项/风险：尚未在真实 fnOS Web 与 Windows 设备之间执行端到端联调；Remote Edge 仍未实现。
+
+## 2026-09-05 - 实施：Remote Device 管理查询契约补齐
+
+- 授权/任务依据：用户授权补齐确认码展示和配对历史查询，并完成设置内远程设备管理 UI。
+- 范围：Remote Auth 独立迁移 0022、配对历史 API、确认码生命周期处理、设置页批准/拒绝/撤销操作。
+- 结果：完成；历史接口区分 Pending、Approved、Rejected、Expired、Completed；过期请求返回空确认码，拒绝/完成后清除确认码。
+- 回归验证：Web build 通过；Bridge 全量 626/626 通过；过期确认码专项测试通过。
+- 未完成项/风险：真实 fnOS Web ↔ Windows 设备联调及 Remote Edge 仍未执行。
+
+## 2026-09-05 - 实施：Windows Remote Edge 第一阶段
+
+- 授权/任务依据：用户明确要求在隔离 Docker 环境建立独立 HTTPS/TCP Remote Edge，不改 fnOS Gateway、Server 认证协议或业务数据。
+- 范围：新增独立 `remote-edge` ASP.NET 代理、Dockerfile 和隔离 compose；仅转发 `/api` 与 `/health`，透传 Bearer/Range/HEAD 流式响应。
+- 安全处理：删除外部 `X-LMM-Session`、`Forwarded` 和 `X-Forwarded-*`，限制请求体 64 MiB，固定窗口限流，Edge 不读取或注入 `LMM_BRIDGE_TOKEN`，不参与设备授权决定。
+- 验证：Remote Edge 项目构建通过；隔离 Docker/真实 fnOS 联调、TLS 证书和公网入口尚未执行。
+- 未完成项/风险：需在隔离环境用测试 Server 验证配对、Bearer、撤销、HEAD/Range 及旧 fnOS Gateway 回归后，才能进入真实 fnOS 公网入口阶段。
+
+## 2026-09-05 - Bug：Remote Edge 请求日志泄露短期媒体 ticket
+
+- 授权/任务依据：用户要求完成 Remote Edge 隔离端到端验收；验收中确认默认 ASP.NET 请求日志和命名 HttpClient 信息日志会输出完整查询串。
+- 受影响范围：仅 `remote-edge/Program.cs` 的日志筛选；未修改 Server、认证协议、Gateway、数据库、媒体业务或 fnOS 配置。
+- 已确认根因：默认 Information 级别请求与出站请求日志包含 stream 查询参数，短期资源 ticket 因而可能写入 Edge 日志。
+- 处理方式/当前状态：将这两个日志类别限制为 Warning；正常请求不会记录完整 URL 查询串，错误和警告仍保留。
+- 回归验证：重新构建并启动隔离 Edge；配对、Bearer API、Refresh/撤销、伪造内部会话拒绝、play-source、HEAD 200、Range 206、无效 ticket 401、缺失文件 404 均通过，日志中未发现 `ticket=`；Bridge 全量 626/626 通过。
+- 防复发措施：Remote Edge 流媒体验收必须检查日志不含资源 ticket；不得以提高全局日志级别恢复请求查询串记录。
+
+## 2026-09-05 - 更新：fnOS Remote Edge 1.1.3 部署准备
+
+- 授权/任务依据：用户要求将已隔离验收的 Remote Edge 纳入真实 fnOS 部署准备，先做 NAS 内部验证且不开放公网。
+- 范围：新增 Remote Edge 独立镜像运行入口和 OCI revision 标签，fnOS Compose 新增无主机端口的 HTTPS Edge 服务；Server 移除旧的主机 47831 端口映射。未修改 Gateway、`/data`、`/media`、媒体授权、生命周期、认证协议或业务数据库。
+- 安全处理：Edge 仅在默认 Docker 网络暴露 47931，向 Server 使用内部服务名；不读取或注入 Bridge token。HTTPS 证书保存在应用持久目录的 Edge 专用路径，首次内部启动生成短期自签名证书，不进入镜像、FPK 或日志。
+- 验证：Remote Edge/Server 编译、fnOS Web 构建、Compose config 和 Bridge 全量 626/626 通过；真机部署、镜像 digest、FPK SHA256 和 NAS 状态尚未完成。
+- 未完成项/风险：本机 Docker Desktop 在回收构建缓存后持续阻塞 Docker CLI/buildx，无法安全构建或推送 1.1.3 镜像、生成 FPK 或执行真机升级；不得在未恢复 Docker 前进行 NAS 部署。

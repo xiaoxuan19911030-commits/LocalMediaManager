@@ -714,6 +714,11 @@ public sealed class ImageGenerationTaskService(
 
     private async Task<bool> ApplyRecommendedCoverAsync(long movieId, string recommendedPath, CancellationToken token)
     {
+        // Automatic screenshots are a fallback only. A manual or formal
+        // poster must remain the effective cover and must not be demoted.
+        ResolvedCover? existing = await new CoverResolver(databasePath).ResolveAsync(movieId, token);
+        if (existing is not null && existing.Source is "Manual" or "Provider" or "NFO")
+            return false;
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await ExecuteAsync(connection,
             "UPDATE Images SET IsPrimary=CASE WHEN lower(FilePath)=lower($path) THEN 1 ELSE 0 END,UpdatedAt=$at WHERE MovieId=$movie AND ImageType='Screenshot'",

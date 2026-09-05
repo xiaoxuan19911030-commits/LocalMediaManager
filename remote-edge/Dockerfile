@@ -1,0 +1,16 @@
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+WORKDIR /app
+COPY . .
+RUN dotnet publish LocalMediaManager.RemoteEdge.csproj -c Release -o /out
+FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+ARG SOURCE_REVISION=unknown
+LABEL org.opencontainers.image.source="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" \
+      org.opencontainers.image.revision=$SOURCE_REVISION
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl openssl \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=build /out .
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+ENTRYPOINT ["/entrypoint.sh"]

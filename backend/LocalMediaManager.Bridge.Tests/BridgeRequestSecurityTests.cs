@@ -36,6 +36,7 @@ public sealed class BridgeRequestSecurityTests
     [InlineData("GET", "/api/settings/all")]
     [InlineData("GET", "/api/search/advanced")]
     [InlineData("GET", "/api/videos/42")]
+    [InlineData("HEAD", "/api/videos/42/stream")]
     [InlineData("GET", "/api/videos/42/images")]
     [InlineData("GET", "/api/images/cache/cleanup-preview")]
     [InlineData("POST", "/api/videos/42/play")]
@@ -43,4 +44,21 @@ public sealed class BridgeRequestSecurityTests
     [InlineData("POST", "/api/videos/42/images/Poster/upload")]
     public void JsonAndMutationEndpointsRequireSession(string method, string path) =>
         Assert.True(BridgeRequestSecurity.RequiresSession(method, path));
+
+    [Theory]
+    [InlineData("POST", "/api/remote-auth/pairing-requests")]
+    [InlineData("POST", "/api/remote-auth/token/refresh")]
+    [InlineData("POST", "/api/remote-auth/pairing-requests/abc/complete")]
+    public void RemoteCredentialBootstrapEndpointsArePublic(string method, string path) =>
+        Assert.False(BridgeRequestSecurity.RequiresSession(method, path));
+
+    [Theory]
+    [InlineData("GET", "/api/remote-auth/pairing-requests/pending")]
+    [InlineData("POST", "/api/remote-auth/pairing-requests/abc/approve")]
+    [InlineData("POST", "/api/remote-auth/devices/device/revoke")]
+    public void RemoteDeviceManagementRemainsInternal(string method, string path)
+    {
+        Assert.True(BridgeRequestSecurity.RequiresSession(method, path));
+        Assert.True(BridgeRequestSecurity.IsRemoteAuthManagementPath(path));
+    }
 }

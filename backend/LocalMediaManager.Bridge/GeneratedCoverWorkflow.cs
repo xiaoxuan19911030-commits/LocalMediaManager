@@ -141,6 +141,7 @@ public sealed class GeneratedCoverTaskService(
         int queued = 0;
         foreach (long movieId in movies) {
             token.ThrowIfCancellationRequested();
+            if (await HasActiveScanImportSyncAsync(movieId, token)) continue;
             if (await covers.HasFormalPosterAsync(movieId, token) || !await NeedsGenerationAsync(connection, movieId, token)) continue;
             long active = await ScalarAsync(connection, "SELECT COUNT(*) FROM Tasks WHERE TaskType=$type AND CurrentMovieId=$movie AND Status IN ('Pending','Preparing','Running')", token, ("$type", TaskType), ("$movie", movieId));
             if (active > 0) continue;
@@ -172,6 +173,11 @@ public sealed class GeneratedCoverTaskService(
     {
         long movieId = await ScalarAsync(await OpenAsync(SqliteOpenMode.ReadOnly, token), "SELECT CurrentMovieId FROM Tasks WHERE Id=$id", token, ("$id", taskId));
         try {
+            if (movieId > 0 && await HasActiveScanImportSyncAsync(movieId, token))
+            {
+                await CompleteAsync(taskId, "影片正在等待元数据同步，暂不生成截图兜底封面。", token);
+                return;
+            }
             if (movieId <= 0 || await covers.HasFormalPosterAsync(movieId, token)) { await CompleteAsync(taskId, "已存在正式海报，跳过备用封面生成。", token); return; }
             await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
             string? video = await TextAsync(connection, "SELECT FilePath FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' AND ExistsState<>'Missing' ORDER BY IsPrimary DESC,Id LIMIT 1", token, ("$movie", movieId));
@@ -260,6 +266,18 @@ public sealed class GeneratedCoverTaskService(
             await writeWarning($"face-detection-yunet 不可用，已跳过人脸评分并继续使用基础截图评分。原因：{error.Message}", token);
             return (new([], "unavailable"), false);
         }
+    }
+
+    private async Task<bool> HasActiveScanImportSyncAsync(long movieId, CancellationToken token)
+    {
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        long count = await ScalarAsync(connection, """
+            SELECT COUNT(*) FROM Tasks
+             WHERE TaskType='Sync' AND CurrentMovieId=$movie
+               AND Status IN ('Pending','Preparing','FetchingMetadata','DownloadingImages','WritingMetadata','WritingNfo','Running')
+               AND json_extract(PayloadJson,'$.Trigger')='ScanImport'
+            """, token, ("$movie", movieId));
+        return count > 0;
     }
 
     private static string? RejectReason(ScreenshotQuality quality, int duplicateDistance)

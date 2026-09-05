@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { isDesktopClient, webServerOrigin } from '@/services/clientPlatform'
 import { selectLocalSaveLocation, writeLocalDownload } from '@/services/desktopFileDialogs'
-import type { ActorDetail, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRepairPreview, AdvancedSearchFilters, BridgeHealth, CoverCrop, DashboardSummary, DiagnosticsResult, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EntityPageResult, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageCenterStatus, ImageCropCommand, ImageDeletePreview, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, LibrarySummary, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDeletePreview, MovieDetail, MovieNumberUpdateResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, ServerInfo, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult } from '@/types/media'
+import type { ActorDetail, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRepairPreview, AdvancedSearchFilters, BridgeHealth, CoverCrop, DashboardSummary, DiagnosticsResult, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EntityPageResult, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageCenterStatus, ImageCropCommand, ImageDeletePreview, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, LibrarySummary, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDeletePreview, MovieDetail, MovieNumberUpdateResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult } from '@/types/media'
 import type { JavBusSettings } from '@/types/settings'
 import type { MediaStorageAvailability, MetadataHealthAnalysisState, MetadataHealthSummary } from '@/types/media'
 import type { BackupCreateCommand, BackupResult, BackupValidation, DataSafetyOverview, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MetaTubeSettings, MediaDirectoryListing, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
@@ -9,10 +9,13 @@ import type { ProviderDashboardItem, ProviderPlaygroundResult } from '@/types/pr
 
 export const DEFAULT_SERVER_ORIGIN = 'http://127.0.0.1:47831'
 let configuredServerOrigin: string | undefined
-let remoteAuthHeader: { name: string; value: string } | undefined
 export interface ClientRuntimeSettings { serverMode: 'Local' | 'Remote'; serverUrl: string }
+export interface RemoteAuthSecrets { serverUrl: string; deviceId: string; accessToken: string; refreshToken: string }
+export interface RemotePairingRequest { pairingId: string; deviceCode: string; userCode: string; expiresAt: string }
+export interface RemoteTokenResponse { accessToken: string; accessTokenExpiresAt: string; refreshToken: string; refreshTokenExpiresAt: string; deviceId: string }
 export interface ClientPlaybackSettings { playerPath: string; useSystemDefault: boolean }
 let clientRuntime: ClientRuntimeSettings | undefined
+let remoteAuth: RemoteAuthSecrets | undefined
 
 export async function initializeClientRuntime() {
   if (!isDesktopClient()) {
@@ -24,8 +27,14 @@ export async function initializeClientRuntime() {
     const value = await invoke<ClientRuntimeSettings>('get_client_runtime')
     clientRuntime = value
     configuredServerOrigin = value.serverMode === 'Remote' ? value.serverUrl.trim().replace(/\/$/, '') : DEFAULT_SERVER_ORIGIN
+    try {
+      const secrets = await invoke<RemoteAuthSecrets | null>('get_remote_auth_secrets')
+      remoteAuth = secrets && (value.serverMode !== 'Remote' || secrets.serverUrl === configuredServerOrigin) ? secrets : undefined
+      if (secrets && value.serverMode === 'Remote' && !remoteAuth) await invoke('clear_remote_auth_secrets')
+    } catch { remoteAuth = undefined }
   } catch {
     configuredServerOrigin = import.meta.env.VITE_LMM_SERVER_ORIGIN?.trim().replace(/\/$/, '') || DEFAULT_SERVER_ORIGIN
+    clientRuntime = { serverMode: 'Local', serverUrl: DEFAULT_SERVER_ORIGIN }
   }
   return clientRuntime
 }
@@ -33,6 +42,31 @@ export async function initializeClientRuntime() {
 export function configureServerOrigin(origin?: string) {
   const value = origin?.trim().replace(/\/$/, '')
   configuredServerOrigin = value || DEFAULT_SERVER_ORIGIN
+}
+
+function normalizeRuntimeUrl(value: string) {
+  const normalized = value.trim().replace(/\/$/, '')
+  if (!/^https?:\/\/[^\s]+$/i.test(normalized)) throw new Error('请输入有效的 http/https Server 地址。')
+  const parsed = new URL(normalized)
+  if (!parsed.hostname) throw new Error('Server 地址必须包含主机名。')
+  return normalized
+}
+
+export async function saveClientRuntime(settings: ClientRuntimeSettings) {
+  const next: ClientRuntimeSettings = settings.serverMode === 'Local'
+    ? { serverMode: 'Local', serverUrl: DEFAULT_SERVER_ORIGIN }
+    : { serverMode: 'Remote', serverUrl: normalizeRuntimeUrl(settings.serverUrl) }
+  const saved = isDesktopClient() ? await invoke<ClientRuntimeSettings>('save_client_runtime', { settings: next }) : next
+  clientRuntime = saved
+  configuredServerOrigin = saved.serverMode === 'Remote' ? saved.serverUrl : DEFAULT_SERVER_ORIGIN
+  tokenPromise = undefined
+  if (saved.serverMode === 'Local') {
+    // Keep the remote credential encrypted on disk so switching back does not require pairing again.
+  } else if (remoteAuth && remoteAuth.serverUrl !== saved.serverUrl) {
+    remoteAuth = undefined
+    if (isDesktopClient()) await invoke('clear_remote_auth_secrets').catch(() => undefined)
+  }
+  return saved
 }
 
 export function serverOrigin() {
@@ -43,10 +77,6 @@ export function serverOrigin() {
 }
 
 export function currentClientRuntime() { return clientRuntime }
-
-export function configureRemoteAuthHeader(name: string, value: string) {
-  remoteAuthHeader = name.trim() && value.trim() ? { name: name.trim(), value: value.trim() } : undefined
-}
 
 /** Backwards-compatible alias for existing image URL callers. */
 export const BRIDGE_ORIGIN = DEFAULT_SERVER_ORIGIN
@@ -59,15 +89,58 @@ function performanceDiagnosticsEnabled() {
 }
 
 let tokenPromise: Promise<string> | undefined
+let remoteRefreshPromise: Promise<void> | undefined
 const sessionToken = (refresh = false) => {
   if (!isDesktopClient()) return Promise.resolve('')
   if (refresh) tokenPromise = undefined
-  if (clientRuntime?.serverMode === 'Remote' && import.meta.env.VITE_LMM_BRIDGE_TOKEN) {
-    return Promise.resolve(import.meta.env.VITE_LMM_BRIDGE_TOKEN)
-  }
+  if (clientRuntime?.serverMode === 'Remote') return Promise.resolve('')
   return tokenPromise ??= invoke<string>('bridge_session_token')
     .then(token => token || import.meta.env.VITE_LMM_BRIDGE_TOKEN || '')
     .catch(() => import.meta.env.VITE_LMM_BRIDGE_TOKEN || '')
+}
+
+async function refreshRemoteAuth() {
+  if (!remoteAuth?.refreshToken) throw new Error('Remote 设备尚未配对，请先完成配对。')
+  if (remoteRefreshPromise) return remoteRefreshPromise
+  remoteRefreshPromise = (async () => {
+    const response = await fetch(`${serverOrigin()}/api/remote-auth/token/refresh`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: remoteAuth?.refreshToken }),
+    })
+    if (!response.ok) {
+      remoteAuth = undefined
+      if (isDesktopClient()) await invoke('clear_remote_auth_secrets').catch(() => undefined)
+      throw new Error('Remote 设备凭据已失效或已撤销，请重新配对。')
+    }
+    const next = await response.json() as RemoteTokenResponse
+    remoteAuth = { serverUrl: serverOrigin(), deviceId: next.deviceId, accessToken: next.accessToken, refreshToken: next.refreshToken }
+    if (isDesktopClient()) await invoke('save_remote_auth_secrets', { secrets: remoteAuth })
+  })().finally(() => { remoteRefreshPromise = undefined })
+  return remoteRefreshPromise
+}
+
+export async function completeRemotePairing(pairingId: string, deviceCode: string) {
+  const response = await fetch(`${serverOrigin()}/api/remote-auth/pairing-requests/${encodeURIComponent(pairingId)}/complete`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceCode }),
+  })
+  const body = await response.text()
+  if (!response.ok) {
+    const error = parseBridgeError(body, response.status)
+    throw new Error(error.message)
+  }
+  const tokens = JSON.parse(body) as RemoteTokenResponse
+  remoteAuth = { serverUrl: serverOrigin(), deviceId: tokens.deviceId, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken }
+  if (isDesktopClient()) await invoke('save_remote_auth_secrets', { secrets: remoteAuth })
+  return tokens
+}
+
+export async function createRemotePairingRequest(deviceName: string) {
+  const response = await fetch(`${serverOrigin()}/api/remote-auth/pairing-requests`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceName }),
+  })
+  const body = await response.text()
+  if (!response.ok) throw new Error(parseBridgeError(body, response.status).message)
+  return JSON.parse(body) as RemotePairingRequest
 }
 
 function parseBridgeError(body: string, status: number) {
@@ -87,13 +160,12 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
   const headers = new Headers(init?.headers)
   const method = (init?.method ?? 'GET').toUpperCase()
   if (path !== '/health') {
-    const origin = serverOrigin()
-    // All protected APIs use the same session/remote credential path. In Remote
-    // mode the Tauri bridge token is normally empty, so the test/profile build
-    // may provide VITE_LMM_BRIDGE_TOKEN without putting it in the runtime URL.
-    const token = await sessionToken()
-    if (token) headers.set('X-LMM-Session', token)
-    if (remoteAuthHeader) headers.set(remoteAuthHeader.name, remoteAuthHeader.value)
+    if (clientRuntime?.serverMode === 'Remote') {
+      if (remoteAuth?.accessToken) headers.set('Authorization', `Bearer ${remoteAuth.accessToken}`)
+    } else {
+      const token = await sessionToken()
+      if (token) headers.set('X-LMM-Session', token)
+    }
   }
   if (init?.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json')
   const controller = new AbortController()
@@ -103,6 +175,10 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
     if (!response.ok) {
     const body = await response.text()
     const error = parseBridgeError(body, response.status)
+    if (response.status === 401 && clientRuntime?.serverMode === 'Remote' && retrySession) {
+      await refreshRemoteAuth()
+      return request<T>(path, init, false, timeoutMs)
+    }
     if (response.status === 401 && retrySession && error.code === 'INVALID_SESSION') {
       console.warn('[bridge] Session token was rejected; refreshing once and retrying.', { path, method, status: response.status })
       await sessionToken(true)
@@ -131,9 +207,12 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
 
 async function download(path: string, fileName: string): Promise<void> {
   const headers = new Headers()
-  const token = await sessionToken()
-  if (token) headers.set('X-LMM-Session', token)
-  if (remoteAuthHeader) headers.set(remoteAuthHeader.name, remoteAuthHeader.value)
+  if (clientRuntime?.serverMode === 'Remote') {
+    if (remoteAuth?.accessToken) headers.set('Authorization', `Bearer ${remoteAuth.accessToken}`)
+  } else {
+    const token = await sessionToken()
+    if (token) headers.set('X-LMM-Session', token)
+  }
   const response = await fetch(`${serverOrigin()}${path}`, { headers })
   if (!response.ok) {
     const error = parseBridgeError(await response.text(), response.status)
@@ -319,6 +398,7 @@ export const bridge = {
   diagnostics: () => request<DiagnosticsResult>('/api/diagnostics'),
   duplicates: (rule: 'all' | 'code' | 'path' | 'hash' = 'all', limit = 100) => request<DuplicateResults>(`/api/duplicates?${new URLSearchParams({ rule, limit: String(limit) })}`),
   maintenanceReport: (limit = 50, offset = 0) => request<MaintenanceReport>(`/api/maintenance/report?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`),
+  smartOrganization: (category?: SmartOrganizationCategoryKey, limit = 200) => request<SmartOrganizationReport>(`/api/smart-organization?${new URLSearchParams({ category: category ?? 'all', limit: String(limit) })}`),
   play: (dataId: number) =>
     request<{ started: boolean; path: string }>(`/api/videos/${dataId}/play`, {
       method: 'POST',
@@ -327,7 +407,13 @@ export const bridge = {
   streamTicket: (dataId: number) => request<{ token: string; expiresAt: string; url: string }>(`/api/videos/${dataId}/stream-ticket`),
   clientPlaybackSettings: () => invoke<ClientPlaybackSettings>('get_client_playback'),
   saveClientPlaybackSettings: (settings: ClientPlaybackSettings) => invoke<ClientPlaybackSettings>('save_client_playback', { settings }),
-  saveClientRuntime: (settings: ClientRuntimeSettings) => invoke<ClientRuntimeSettings>('save_client_runtime', { settings }),
+  createRemotePairingRequest,
+  completeRemotePairing,
+  remotePairings: (limit = 50) => request<Array<{ pairingId:string; deviceName:string; confirmationCode?:string; status:string; createdAt:string; expiresAt:string }>>(`/api/remote-auth/pairing-requests?limit=${limit}`),
+  decideRemotePairing: (id: string, approve: boolean) => request<void>(`/api/remote-auth/pairing-requests/${encodeURIComponent(id)}/${approve ? 'approve' : 'reject'}`, { method: 'POST' }),
+  remoteDevices: () => request<Array<{ deviceId:string; deviceName:string; status:string; createdAt:string; lastUsedAt?:string; revokedAt?:string }>>('/api/remote-auth/devices'),
+  revokeRemoteDevice: (id: string) => request<void>(`/api/remote-auth/devices/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
+  saveClientRuntime,
   openMedia: (playerPath: string, source: string, extension = '.mp4', remote = false) => invoke<void>('open_media', { playerPath, source, extension, remote }),
   recordPlayback: (dataId: number, value: PlaybackRecordCommand) => request<{ recorded: boolean }>(`/api/videos/${dataId}/playback-record`, { method: 'POST', body: JSON.stringify(value) }),
   setUserState: (movieId: number, value: { favorite?: boolean; rating?: number; clearRating?: boolean }) =>

@@ -1,35 +1,62 @@
 import { bridge, currentClientRuntime, serverOrigin } from '@/services/bridge'
 import { isWebClient } from '@/services/clientPlatform'
+import type { PlaybackSource } from '@/types/media'
+import { resolvePlaybackSource, type PlaybackMode } from '@/services/playbackSource'
+
+function playbackMode(): PlaybackMode {
+  if (isWebClient()) return 'Web'
+  return currentClientRuntime()?.serverMode === 'Remote' ? 'Remote' : 'Local'
+}
+
+function isConnectivityError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error)
+  return /超时|不可达|failed to fetch|networkerror|load failed|连接失败|连接被拒绝/i.test(message)
+}
+
+function absoluteServerUrl(url: string) {
+  try { return new URL(url, serverOrigin()).toString() } catch { return '' }
+}
 
 export async function playMovie(movieId: number) {
-  const source = await bridge.playSource(movieId)
-  const runtime = currentClientRuntime()
-  if (runtime?.serverMode === 'Remote' && source.type === 'LocalFile') {
-    throw new Error('远程服务器返回了不支持的本地播放源。')
+  let source: PlaybackSource
+  try { source = await bridge.playSource(movieId) } catch (error) {
+    if (isConnectivityError(error)) throw new Error('Server 不可达，无法获取播放源。')
+    throw error
   }
+  const resolved = resolvePlaybackSource(source, playbackMode())
+  if (resolved.type === 'Unavailable') throw new Error(resolved.message)
   if (isWebClient()) {
-    if (source.type !== 'HttpStream' || !source.url) throw new Error('Web 播放需要服务器返回 HTTP Stream。')
-    const ticket = await bridge.streamTicket(movieId)
+    let ticket: Awaited<ReturnType<typeof bridge.streamTicket>>
+    try { ticket = await bridge.streamTicket(movieId) } catch (error) {
+      if (isConnectivityError(error)) throw new Error('Server 不可达，无法取得播放授权。')
+      throw error
+    }
+    const url = absoluteServerUrl(ticket.url)
+    if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
     window.dispatchEvent(new CustomEvent('lmm:web-playback', { detail: {
-      movieId, mediaFileId: source.mediaFileId ?? 0, url: `${serverOrigin()}${ticket.url}`,
+      movieId, mediaFileId: resolved.mediaFileId ?? 0, url,
     }}))
     return
   }
   const playback = await bridge.clientPlaybackSettings()
-  if (source.type === 'LocalFile') {
-    if (!source.path) throw new Error('服务端没有返回本地文件路径。')
-    const extension = source.extension || source.path.match(/\.[a-z0-9]+$/i)?.[0] || '.mp4'
-    await bridge.openMedia(playback.useSystemDefault ? '' : playback.playerPath, source.path, extension, false)
+  if (resolved.type === 'LocalFile') {
+    const extension = resolved.extension || resolved.path.match(/\.[a-z0-9]+$/i)?.[0] || '.mp4'
+    await bridge.openMedia(playback.useSystemDefault ? '' : playback.playerPath, resolved.path, extension, false)
     return
   }
-  if (!source.url) throw new Error('服务端没有返回可播放地址。')
-  const ticket = await bridge.streamTicket(movieId)
-  const extension = source.extension || (source.path || '.mp4').match(/\.[a-z0-9]+$/i)?.[0] || '.mp4'
-  await bridge.openMedia(playback.useSystemDefault ? '' : playback.playerPath, `${serverOrigin()}${ticket.url}`, extension, true)
+  let ticket: Awaited<ReturnType<typeof bridge.streamTicket>>
+  try { ticket = await bridge.streamTicket(movieId) } catch (error) {
+    if (isConnectivityError(error)) throw new Error('Server 不可达，无法取得播放授权。')
+    throw error
+  }
+  const url = absoluteServerUrl(ticket.url)
+  if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
+  const extension = resolved.extension || '.mp4'
+  await bridge.openMedia(playback.useSystemDefault ? '' : playback.playerPath, url, extension, true)
   return bridge.recordPlayback(movieId, {
-    mediaFileId: source.mediaFileId ?? 0,
+    mediaFileId: resolved.mediaFileId ?? 0,
     startedAt: new Date().toISOString(),
     endedAt: new Date().toISOString(),
-    playerName: source.type === 'HttpStream' ? 'windows-external-http-stream' : 'windows-external-file',
+    playerName: 'windows-external-http-stream',
   })
 }

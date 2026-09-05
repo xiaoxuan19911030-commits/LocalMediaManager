@@ -689,7 +689,12 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         }
         await CommitTransactionAsync(transaction, transactionStopwatch, transactionTiming);
         diagnostics?.Complete("commit");
-        if (autoScreenshotAfterLocalImport && imageTasks is not null)
+        // A standard import with an automatic sync task must wait for sync to
+        // reach a terminal state before scheduling a cover fallback. Local
+        // imports (and imports where no sync task was created) keep their
+        // existing post-import screenshot behavior.
+        bool syncScheduled = autoSync && numberAllowsSync;
+        if (autoScreenshotAfterLocalImport && !syncScheduled && imageTasks is not null)
         {
             try
             {

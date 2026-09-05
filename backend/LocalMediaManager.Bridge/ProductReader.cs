@@ -14,6 +14,7 @@ public sealed record DashboardMaintenanceDto(long HealthyMovies, long PendingMov
     long MissingImages, long MissingNfo, long CacheProblems, long InvalidResourceRecords, long UnregisteredResources);
 public sealed record DashboardMetadataCompletionDto(long? PendingCompletion, long? ProviderAllFailed,
     long? NumberAnomalies, long? OfflineRepairable, long? EligiblePool, long? SelectedBatch, string? EvidenceAt);
+public sealed record PersonalRecommendationDto(MediaCardDto Item, IReadOnlyList<string> Reasons, int Score);
 public sealed record DashboardDto(long MovieCount, long StandardMovieCount, long LocalMovieCount, long UnassignedMovieCount,
     long FavoriteCount, long PlayedCount, long MissingFileCount,
     long LibraryCount, long ActiveTaskCount, long CompleteMetadataCount, long PendingMetadataCount, long UnscrapedCount,
@@ -23,7 +24,8 @@ public sealed record DashboardDto(long MovieCount, long StandardMovieCount, long
     IReadOnlyList<DashboardActivityDto> RecentActivity, IReadOnlyList<DashboardLibraryDto> Libraries,
     IReadOnlyList<DashboardEntityDto> TopTags, IReadOnlyList<DashboardEntityDto> TopActors,
     IReadOnlyList<DashboardEntityDto> TopDirectors, IReadOnlyList<DashboardEntityDto> TopStudios,
-    IReadOnlyList<DashboardEntityDto> TopSeries, IReadOnlyList<MediaCardDto> RecentImports, IReadOnlyList<MediaCardDto> RecentPlays);
+    IReadOnlyList<DashboardEntityDto> TopSeries, IReadOnlyList<PersonalRecommendationDto> Recommendations,
+    IReadOnlyList<MediaCardDto> RecentImports, IReadOnlyList<MediaCardDto> RecentPlays);
 public sealed record SearchEntityDto(long Id, string Name, long MovieCount);
 public sealed record GlobalSearchDto(string Query, IReadOnlyList<MediaCardDto> Movies,
     IReadOnlyList<SearchEntityDto> Actors, IReadOnlyList<SearchEntityDto> Tags);
@@ -93,9 +95,7 @@ public static class ProductReader
         long missing = await ScalarAsync(connection, "SELECT COUNT(DISTINCT MovieId) FROM MediaFiles WHERE ExistsState='Missing'");
         long libraries = await ScalarAsync(connection, "SELECT COUNT(*) FROM Libraries WHERE IsEnabled=1");
         long tasks = await ScalarAsync(connection, "SELECT COUNT(*) FROM Tasks WHERE Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')");
-        long complete = health.CompleteMovies;
-        long pending = health.IncompleteMovies;
-        long unscraped = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.StandardMovie("m")} AND COALESCE(m.IsScraped,0)=0");
+        (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection);
         long actors = await ScalarAsync(connection, "SELECT COUNT(*) FROM Actors");
         long directors = hasDirectors ? await ScalarAsync(connection, "SELECT COUNT(*) FROM Directors") : 0;
         long tags = await ScalarAsync(connection, "SELECT COUNT(*) FROM Tags");
@@ -121,12 +121,142 @@ public static class ProductReader
         var topDirectors = hasDirectors ? await ReadTopEntitiesAsync(connection, "Directors", "MovieDirectors", "DirectorId") : [];
         var topStudios = await ReadTopEntitiesAsync(connection, "Studios", "MovieStudios", "StudioId");
         var topSeries = await ReadTopEntitiesAsync(connection, "Series", "MovieSeries", "SeriesId");
+        var recommendations = await ReadPersonalRecommendationsAsync(databasePath, bridgeUrl);
         var recentImports = await ReadCardsAsync(connection, bridgeUrl, "m.ImportedAt DESC, m.Id DESC", 8, false, false, token);
         var recentPlays = await ReadCardsAsync(connection, bridgeUrl, "s.LastPlayedAt DESC, m.Id DESC", 8, true, false, token);
         return new(movies, health.Scope.StandardMovies, health.Scope.LocalMovies, health.Scope.UnassignedMovies,
             favorites, played, missing, libraries, tasks, complete, pending, unscraped,
             actors, directors, tags, series, studios, maintenance, health, metadataCompletion, recentActivity, libraryStats,
-            topTags, topActors, topDirectors, topStudios, topSeries, recentImports, recentPlays);
+            topTags, topActors, topDirectors, topStudios, topSeries, recommendations, recentImports, recentPlays);
+    }
+
+    public static async Task<IReadOnlyList<PersonalRecommendationDto>> ReadPersonalRecommendationsAsync(
+        string databasePath, string bridgeUrl, int limit = 12)
+    {
+        await using var connection = await OpenAsync(databasePath);
+        bool hasDirectors = await HasDirectorsAsync(connection);
+        string directorCtes = hasDirectors
+            ? """
+              , DirectorPreferences AS (
+                    SELECT md.DirectorId,MAX(p.Affinity) AS Affinity
+                      FROM MovieDirectors md JOIN Positive p ON p.MovieId=md.MovieId
+                     GROUP BY md.DirectorId
+                ), DirectorScores AS (
+                    SELECT md.MovieId,MIN(8,SUM(MIN(dp.Affinity,8))) AS Score
+                      FROM MovieDirectors md JOIN DirectorPreferences dp ON dp.DirectorId=md.DirectorId
+                      JOIN Candidates c ON c.MovieId=md.MovieId
+                     GROUP BY md.MovieId
+                )
+              """
+            : ", DirectorScores AS (SELECT NULL AS MovieId,0 AS Score WHERE 0)";
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            WITH Positive AS (
+                SELECT s.MovieId,
+                    (CASE WHEN COALESCE(s.IsFavorite,0)=1 THEN 12 ELSE 0 END
+                     + CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=3.5 THEN CAST((s.UserRating-3)*4 AS INTEGER) ELSE 0 END
+                     + MIN(COALESCE(s.PlayCount,0),3)*2
+                     + CASE WHEN COALESCE(s.PlayCount,0)>0 THEN 2 ELSE 0 END) AS Affinity
+                  FROM UserMovieState s
+                 WHERE COALESCE(s.IsFavorite,0)=1
+                    OR (COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=3.5)
+                    OR COALESCE(s.PlayCount,0)>0
+            ), Candidates AS (
+                SELECT DISTINCT m.Id AS MovieId
+                  FROM Movies m JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState<>'Missing'
+                 WHERE NOT EXISTS(SELECT 1 FROM Positive p WHERE p.MovieId=m.Id)
+                   AND NOT EXISTS(
+                       SELECT 1 FROM Movies dm JOIN MediaFiles df ON df.MovieId=dm.Id AND df.IsPrimary=1 AND df.MediaType='Video' AND df.ExistsState<>'Missing'
+                        WHERE dm.Id<>m.Id AND trim(COALESCE(m.Code,''))<>''
+                          AND lower(trim(dm.Code))=lower(trim(m.Code)))
+                   AND NOT EXISTS(
+                       SELECT 1 FROM MediaFiles df
+                        WHERE df.MovieId<>m.Id AND df.IsPrimary=1 AND df.MediaType='Video' AND df.ExistsState<>'Missing'
+                          AND trim(COALESCE(f.FileHash,''))<>'' AND lower(trim(df.FileHash))=lower(trim(f.FileHash)))
+            ), ActorPreferences AS (
+                SELECT ma.ActorId,MAX(p.Affinity) AS Affinity
+                  FROM MovieActors ma JOIN Positive p ON p.MovieId=ma.MovieId
+                 GROUP BY ma.ActorId
+            ), ActorScores AS (
+                SELECT ma.MovieId,MIN(16,SUM(MIN(ap.Affinity,8))) AS Score
+                  FROM MovieActors ma JOIN ActorPreferences ap ON ap.ActorId=ma.ActorId
+                  JOIN Candidates c ON c.MovieId=ma.MovieId
+                 GROUP BY ma.MovieId
+            ), TagPreferences AS (
+                SELECT mt.TagId,MAX(p.Affinity) AS Affinity
+                  FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId JOIN Positive p ON p.MovieId=mt.MovieId
+                 WHERE {NotStatusBadgeTagCondition("t")}
+                 GROUP BY mt.TagId
+            ), TagScores AS (
+                SELECT mt.MovieId,MIN(12,SUM(MIN(tp.Affinity,6))) AS Score
+                  FROM MovieTags mt JOIN TagPreferences tp ON tp.TagId=mt.TagId
+                  JOIN Candidates c ON c.MovieId=mt.MovieId
+                 GROUP BY mt.MovieId
+            ), GenrePreferences AS (
+                SELECT mg.GenreId,MAX(p.Affinity) AS Affinity
+                  FROM MovieGenres mg JOIN Positive p ON p.MovieId=mg.MovieId
+                 GROUP BY mg.GenreId
+            ), GenreScores AS (
+                SELECT mg.MovieId,MIN(12,SUM(MIN(gp.Affinity,6))) AS Score
+                  FROM MovieGenres mg JOIN GenrePreferences gp ON gp.GenreId=mg.GenreId
+                  JOIN Candidates c ON c.MovieId=mg.MovieId
+                 GROUP BY mg.MovieId
+            ), SeriesPreferences AS (
+                SELECT ms.SeriesId,MAX(p.Affinity) AS Affinity
+                  FROM MovieSeries ms JOIN Positive p ON p.MovieId=ms.MovieId
+                 GROUP BY ms.SeriesId
+            ), SeriesScores AS (
+                SELECT ms.MovieId,MIN(12,SUM(MIN(sp.Affinity,12))) AS Score
+                  FROM MovieSeries ms JOIN SeriesPreferences sp ON sp.SeriesId=ms.SeriesId
+                  JOIN Candidates c ON c.MovieId=ms.MovieId
+                 GROUP BY ms.MovieId
+            ), StudioPreferences AS (
+                SELECT ms.StudioId,MAX(p.Affinity) AS Affinity
+                  FROM MovieStudios ms JOIN Positive p ON p.MovieId=ms.MovieId
+                 GROUP BY ms.StudioId
+            ), StudioScores AS (
+                SELECT ms.MovieId,MIN(6,SUM(MIN(sp.Affinity,6))) AS Score
+                  FROM MovieStudios ms JOIN StudioPreferences sp ON sp.StudioId=ms.StudioId
+                  JOIN Candidates c ON c.MovieId=ms.MovieId
+                 GROUP BY ms.MovieId
+            )
+            {directorCtes}
+            SELECT c.MovieId,
+                   COALESCE(a.Score,0),COALESCE(t.Score,0),COALESCE(g.Score,0),COALESCE(s.Score,0),COALESCE(d.Score,0),COALESCE(st.Score,0)
+              FROM Candidates c
+              LEFT JOIN ActorScores a ON a.MovieId=c.MovieId
+              LEFT JOIN TagScores t ON t.MovieId=c.MovieId
+              LEFT JOIN GenreScores g ON g.MovieId=c.MovieId
+              LEFT JOIN SeriesScores s ON s.MovieId=c.MovieId
+              LEFT JOIN DirectorScores d ON d.MovieId=c.MovieId
+              LEFT JOIN StudioScores st ON st.MovieId=c.MovieId
+             WHERE COALESCE(a.Score,0)+COALESCE(t.Score,0)+COALESCE(g.Score,0)+COALESCE(s.Score,0)+COALESCE(d.Score,0)+COALESCE(st.Score,0)>0
+             ORDER BY COALESCE(a.Score,0)+COALESCE(t.Score,0)+COALESCE(g.Score,0)+COALESCE(s.Score,0)+COALESCE(d.Score,0)+COALESCE(st.Score,0) DESC,c.MovieId DESC
+             LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 24));
+        var scores = new List<(long MovieId, int Actor, int Tag, int Genre, int Series, int Director, int Studio)>();
+        await using (SqliteDataReader reader = await command.ExecuteReaderAsync()) {
+            while (await reader.ReadAsync()) scores.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetInt32(4), reader.GetInt32(5), reader.GetInt32(6)));
+        }
+        if (scores.Count == 0) return [];
+        IReadOnlyList<MediaCardDto> cards = await ReadCardsByIdsAsync(databasePath, bridgeUrl, scores.Select(item => item.MovieId));
+        var cardsById = cards.ToDictionary(item => item.DataId);
+        return scores.Where(item => cardsById.ContainsKey(item.MovieId)).Select(item => new PersonalRecommendationDto(
+            cardsById[item.MovieId], RecommendationReasons(item.Actor, item.Tag, item.Genre, item.Series, item.Director, item.Studio),
+            item.Actor + item.Tag + item.Genre + item.Series + item.Director + item.Studio)).ToList();
+    }
+
+    private static IReadOnlyList<string> RecommendationReasons(int actor, int tag, int genre, int series, int director, int studio)
+    {
+        var reasons = new List<string> { "基于收藏、评分和观看记录" };
+        if (series > 0) reasons.Add("同系列");
+        if (actor > 0) reasons.Add("同演员偏好");
+        if (tag > 0) reasons.Add("相似标签");
+        if (genre > 0) reasons.Add("相似类型");
+        if (director > 0) reasons.Add("同导演");
+        if (studio > 0) reasons.Add("同片商");
+        return reasons;
     }
 
     private static async Task<DashboardMetadataCompletionDto> ReadMetadataCompletionDashboardAsync(SqliteConnection connection)
@@ -694,7 +824,7 @@ public static class ProductReader
         string standard = MetadataHealthDefinition.StandardMovie("m");
         return new(
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard}"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND IsScraped=1"),
+            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND ({MetadataSourceEvidenceSql("m", hasNfoDocuments)})"),
             complete,
             pending,
             unscraped,
@@ -1207,8 +1337,12 @@ public static class ProductReader
     private static string MissingFanartSql() => $"NOT ({MetadataHealthDefinition.ImagePhysical("m", "Fanart")})";
     private static string MissingPreviewSql() => $"NOT ({MetadataHealthDefinition.ImagePhysical("m", "Preview")})";
     private static string MissingDirectorSql(bool hasDirectors) => $"NOT ({MetadataHealthDefinition.Directors("m", hasDirectors)})";
+    private static string MetadataSourceEvidenceSql(string movieAlias, bool hasNfoDocuments) => hasNfoDocuments
+        ? $"(COALESCE({movieAlias}.IsScraped,0)=1 OR EXISTS(SELECT 1 FROM NfoDocuments hnd WHERE hnd.MovieId={movieAlias}.Id))"
+        : $"COALESCE({movieAlias}.IsScraped,0)=1";
+
     private static string MetadataColumnsSql(bool hasDirectors, bool hasNfoDocuments, bool allowNetworkAccess = true) => $"""
-        CASE WHEN COALESCE(m.IsScraped,0)=1 THEN 1 ELSE 0 END AS MetadataScraped,
+        CASE WHEN {MetadataSourceEvidenceSql("m", hasNfoDocuments)} THEN 1 ELSE 0 END AS MetadataScraped,
         CASE WHEN {MetadataHealthDefinition.Number("m")} THEN 1 ELSE 0 END AS MetadataCode,
         CASE WHEN {MetadataHealthDefinition.Title("m")} THEN 1 ELSE 0 END AS MetadataTitle,
         CASE WHEN {MetadataHealthDefinition.ReleaseDate("m")} THEN 1 ELSE 0 END AS MetadataReleaseDate,
@@ -1251,8 +1385,8 @@ public static class ProductReader
         var required = new HashSet<string>(["code","title","releaseDate","studio","cover","fanart","nfo","actors","tags"]);
         var missing = checks.Where(item => !item.Complete && required.Contains(item.Key)).Select(item => item.Label).ToList();
         if (!scraped) return new("unscraped","✕","未刮削",missing,checks);
-        if (missing.Count == 0) return new("complete","✓","已完整",missing,checks);
-        return new("partial","⚠","待完善",missing,checks);
+        if (missing.Count == 0) return new("complete","✓","已刮削",missing,checks);
+        return new("partial","⚠","缺少信息",missing,checks);
     }
     private static async Task<string> ReadImageSourceSettingAsync(SqliteConnection connection, string key, string fallback)
     {
@@ -1292,11 +1426,12 @@ public static class ProductReader
         bool hasNfoDocuments)
     {
         string complete = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
+        string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
         if (metadataStatus != "all") conditions.Add(MetadataHealthDefinition.StandardMovie("m"));
         switch (metadataStatus) {
-            case "complete": conditions.Add(complete); break;
-            case "incomplete": conditions.Add($"NOT ({complete})"); break;
-            case "unscraped": conditions.Add("COALESCE(m.IsScraped,0)=0"); break;
+            case "complete": conditions.Add($"({sourceEvidence}) AND ({complete})"); break;
+            case "incomplete": conditions.Add($"({sourceEvidence}) AND NOT ({complete})"); break;
+            case "unscraped": conditions.Add($"NOT ({sourceEvidence})"); break;
             case "missing-images": conditions.Add($"({MissingCoverSql()} OR {MissingFanartSql()} OR {MissingPreviewSql()})"); break;
             case "missing-poster": conditions.Add(MissingCoverSql()); break;
             case "missing-fanart": conditions.Add(MissingFanartSql()); break;
@@ -1319,10 +1454,11 @@ public static class ProductReader
         bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
         string standard = MetadataHealthDefinition.StandardMovie("m");
         string completeCondition = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
-        long complete = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND ({completeCondition})");
-        long unscraped = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND COALESCE(m.IsScraped,0)=0");
-        long total = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard}");
-        return (complete, Math.Max(0, total - complete), unscraped);
+        string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
+        long complete = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND ({sourceEvidence}) AND ({completeCondition})");
+        long pending = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND ({sourceEvidence}) AND NOT ({completeCondition})");
+        long unscraped = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({sourceEvidence})");
+        return (complete, pending, unscraped);
     }
     private static string EscapeLike(string value)=>value.Replace("\\","\\\\").Replace("%","\\%").Replace("_","\\_");
     private static long? NullableLong(SqliteDataReader reader, int index) =>

@@ -1,7 +1,7 @@
 {
   "name": "local-media-manager",
   "private": true,
-  "version": "1.1.2",
+  "version": "1.1.3",
   "license": "GPL-3.0-only",
   "type": "module",
   "packageManager": "pnpm@11.3.0",
@@ -10,6 +10,7 @@
     "build:web": "tsc --noEmit && vite build",
     "build:web:fnos": "tsc --noEmit && vite build --base /app/localmediamanager/ --outDir fnos/app/docker/web --emptyOutDir",
     "test:image-resources": "node --experimental-strip-types --test tests/image-ticket-cache.test.ts",
+    "test:playback-source": "node --experimental-strip-types --test tests/playback-source.test.ts",
     "test:web-media-directory": "node --experimental-strip-types --test tests/media-library-directory.test.ts",
     "preview": "vite preview",
     "tauri": "tauri",

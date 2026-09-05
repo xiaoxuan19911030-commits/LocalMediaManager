@@ -71,6 +71,7 @@ export interface DashboardSummary {
   topDirectors: DashboardEntity[]
   topStudios: DashboardEntity[]
   topSeries: DashboardEntity[]
+  recommendations: PersonalRecommendation[]
   recentImports: MediaItem[]
   recentPlays: MediaItem[]
 }
@@ -116,6 +117,11 @@ export interface DashboardEntity {
   id: number
   name: string
   movieCount: number
+}
+export interface PersonalRecommendation {
+  item: MediaItem
+  reasons: string[]
+  score: number
 }
 
 export interface SearchEntity {
@@ -453,6 +459,10 @@ export interface MaintenanceReport {
   limit: number
   offset: number
 }
+export type SmartOrganizationCategoryKey = 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks'
+export interface SmartOrganizationCategory { key: SmartOrganizationCategoryKey; label: string; count: number }
+export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number }
+export interface SmartOrganizationReport { categories: SmartOrganizationCategory[]; issues: SmartOrganizationIssue[] }
 export interface MutationResult { changed: boolean; auditId: number; message: string }
 export interface ImpactPreview { operation: string; entityId: number; name: string; affectedMovies: number; confirmationToken: string; warnings: string[] }
 export interface ActorRepairPreview { candidateActors: number; affectedRelations: number; confirmationToken: string; warnings: string[] }
@@ -519,7 +529,14 @@ export interface ImageCenterStatus {
   assets: ImageAssetStatus[]
 }
 export interface ImageMutationResult { changed: boolean; message: string }
-export interface PlaybackSource { type: 'LocalFile' | 'HttpStream'; path?: string; url?: string; mediaFileId?: number; extension?: string }
+export type PlaybackUnavailableReason = 'MissingFile' | 'RemoteUnsupported' | 'ServerUnreachable' | 'NoSource'
+/** Wire contract returned by /api/videos/{movieId}/play-source. */
+export type PlaybackSource =
+  | { type: 'LocalFile'; path?: string; url?: never; mediaFileId?: number; extension?: string }
+  // HttpStream is retained for compatibility with the current Server contract;
+  // the client normalizes it to RemoteStream before any player is invoked.
+  | { type: 'HttpStream' | 'RemoteStream'; path?: never; url?: string; mediaFileId?: number; extension?: string }
+  | { type: 'Unavailable'; reason?: PlaybackUnavailableReason; message?: string; mediaFileId?: number; extension?: string }
 export interface ServerInfo { product: string; version: string; apiVersion: string; platform: string; databaseSchemaVersion: number; capabilities: Record<string, boolean> }
 export interface PlaybackRecordCommand { mediaFileId: number; startedAt: string; endedAt: string; playerName?: string }
 export interface ImageDisplaySelectionResult { changed: boolean; requiresConfirmation: boolean; message: string }

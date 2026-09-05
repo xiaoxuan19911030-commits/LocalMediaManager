@@ -29,6 +29,12 @@ public sealed record ImageDownloadFailure(
     Exception Error);
 public sealed record ImageDownloadBatchResult(IReadOnlyList<SavedImage> Images, IReadOnlyList<ImageDownloadFailure> Failures);
 public sealed record PreparedFiles(IReadOnlyList<SavedImage> Images, string? NfoPath, IReadOnlyList<string> CreatedPaths);
+
+internal static class CoverFallbackPolicy
+{
+    public static bool ShouldQueue(bool scanImport, bool syncTerminal, bool hasFormalPoster) =>
+        scanImport && syncTerminal && !hasFormalPoster;
+}
 public sealed record ImageDownloadOptions(string? Cookie = null, string? Referer = null, string? RestrictedHost = null);
 
 public sealed class TaskLogService(string databasePath)
@@ -463,7 +469,8 @@ public sealed class MetadataSyncExecutor(
     MovieImageImporter? actorImageImporter = null,
     MetadataHealthAnalysisService? health = null,
     IMovieNumberExtractor? movieNumberExtractor = null,
-    MetadataAutoSyncFailureService? autoSyncFailures = null) : BackgroundService
+    MetadataAutoSyncFailureService? autoSyncFailures = null,
+    ImageGenerationTaskService? imageTasks = null) : BackgroundService
 {
     private const int MaxConcurrentSyncTasks = 6;
     private static readonly string[] ActiveStates = ["Preparing", "FetchingMetadata", "DownloadingImages", "WritingMetadata", "WritingNfo", "Running"];
@@ -751,6 +758,7 @@ public sealed class MetadataSyncExecutor(
                     await logs.WriteAsync(taskId, "Info", $"演员头像已下载：{actorImages.ActorImagesDownloaded} 张。", cancellationToken);
             }
             await CompleteAsync(taskId, summary, partialFailures, cancellationToken);
+            await QueueCoverFallbackAsync(movie.Id, automatic, cancellationToken);
             if (automatic && autoSyncFailures is not null)
                 await autoSyncFailures.RecordSuccessfulAutomaticSyncAsync(movie.Id, cancellationToken);
         } catch (OperationCanceledException) {
@@ -759,16 +767,38 @@ public sealed class MetadataSyncExecutor(
         } catch (MetadataProviderBlockedException error) {
             await SafeDeleteAsync(createdPaths);
             await FinishWithoutWriteAsync(taskId, "Blocked", "同步被 Provider 可用性检查阻断", error.Message);
+            await QueueCoverFallbackAsync(movieId, automatic, CancellationToken.None);
             if (automatic && movieId > 0 && autoSyncFailures is not null && IsInvalidNumberFailure(error))
                 await autoSyncFailures.RecordResourceFailureAsync(movieId, "InvalidNumber", error.Message, cancellationToken);
         } catch (MetadataNoResultException error) {
             await SafeDeleteAsync(createdPaths);
             await FinishWithoutWriteAsync(taskId, "NoResult", "Provider 没有返回匹配结果", error.Message);
+            await QueueCoverFallbackAsync(movieId, automatic, CancellationToken.None);
             if (automatic && movieId > 0 && autoSyncFailures is not null && error.StableResourceFailure)
                 await autoSyncFailures.RecordResourceFailureAsync(movieId, "ProviderNoResult", error.Message, cancellationToken);
         } catch (Exception error) {
             await SafeDeleteAsync(createdPaths);
             await FailAsync(taskId, error);
+            await QueueCoverFallbackAsync(movieId, automatic, CancellationToken.None);
+        }
+    }
+
+    private async Task QueueCoverFallbackAsync(long movieId, bool automaticScanImport, CancellationToken token)
+    {
+        if (imageTasks is null || movieId <= 0)
+            return;
+        try
+        {
+            CoverResolver covers = new(databasePath);
+            bool hasFormalPoster = await covers.HasFormalPosterAsync(movieId, token);
+            if (!CoverFallbackPolicy.ShouldQueue(automaticScanImport, syncTerminal: true, hasFormalPoster)) return;
+            ImageTaskLaunchResult result = await imageTasks.EnqueueAsync(movieId, "Screenshot", token);
+            await logs.WriteAsync(result.TaskId, "Info", $"同步任务已结束且没有可用正式封面，已创建截图兜底任务：MovieId={movieId}。", token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Could not queue screenshot fallback for MovieId={movieId}: {error}");
         }
     }
 

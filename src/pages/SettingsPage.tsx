@@ -19,7 +19,7 @@ import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { buildInfo } from '@/buildInfo'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay } from '@/components/workspace/movieWallDisplay'
-import { bridge, currentClientRuntime, initializeClientRuntime, type ClientRuntimeSettings } from '@/services/bridge'
+import { bridge, completeRemotePairing, createRemotePairingRequest, currentClientRuntime, initializeClientRuntime, type ClientRuntimeSettings, type RemotePairingRequest } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
 import { readFnosAuthorizationDiagnostics, type FnosAuthorizationDiagnostics } from '@/services/fnosAuthorizationDiagnostics'
@@ -290,7 +290,7 @@ export default function SettingsPage() {
           </Stack>
         </Paper>
         {category === 'general' && <><GeneralSection snapshot={snapshot} system={draft.system} setSystem={(value) => updateDraft('system', value)}/>{clientCapabilities().isWeb && <FnosAuthorizationDiagnosticsSection/>}</>}
-        {category === 'dataServer' && <DataServerSection/>}
+        {category === 'dataServer' && <><DataServerSection/><RemoteDeviceManagement/></>}
         {category === 'metadata' && <MetadataSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)}/>}
         {category === 'plugins' && <><MdcPathMappingsSection value={draft.mdcNg} onChange={(value) => updateDraft('mdcNg', value)}/><PluginsSection snapshot={snapshot} mdcNg={draft.mdcNg} setMdcNg={(value) => updateDraft('mdcNg', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} setNotice={setNotice}/></>}
         {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
@@ -366,19 +366,53 @@ function DataServerSection() {
   const [url, setUrl] = useState(runtime.serverUrl)
   const [info, setInfo] = useState<BridgeHealth & Partial<{ version: string; platform: string; databaseSchemaVersion: number }>>()
   const [message, setMessage] = useState('')
+  const [deviceName, setDeviceName] = useState('Windows Desktop')
+  const [pairing, setPairing] = useState<RemotePairingRequest>()
+  const [pairingStatus, setPairingStatus] = useState('')
   const test = async () => {
     const normalized = url.trim().replace(/\/$/, '')
     if (!/^https?:\/\/[^\s]+$/i.test(normalized)) { setMessage('请输入有效的 http/https Server 地址。'); return }
     try {
       const health = await fetch(`${normalized}/health`).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<BridgeHealth> })
-      const server = await fetch(`${normalized}/api/server-info`).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<{ version: string; platform: string; databaseSchemaVersion: number }> })
       if (health.product !== 'Local Media Manager') throw new Error('Server 类型不兼容。')
       const next: ClientRuntimeSettings = { serverMode: 'Remote', serverUrl: normalized }
-      await bridge.saveClientRuntime(next); setRuntime(next); setInfo({ ...health, ...server }); setMessage('已连接，重启客户端后生效。')
+      const saved = await bridge.saveClientRuntime(next); setRuntime(saved); setInfo(health); setMessage('地址可达。Remote API 需要先完成设备配对。')
     } catch (error) { setMessage(`连接失败：${error instanceof Error ? error.message : String(error)}`) }
   }
-  const local = async () => { const next: ClientRuntimeSettings = { serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' }; await bridge.saveClientRuntime(next); setRuntime(next); setUrl(next.serverUrl); setMessage('已切换为本机服务，重启客户端后生效。') }
-  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => setRuntime({ ...runtime, serverMode: 'Remote' })}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth/><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button>{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('已连接') || message.startsWith('已切换') ? 'success' : 'error'}>{message}</Alert>}</Stack></Paper>
+  const pair = async () => {
+    try {
+      const normalized = url.trim().replace(/\/$/, '')
+      if (!/^https?:\/\/[^\s]+$/i.test(normalized)) throw new Error('请输入有效的 http/https Server 地址。')
+      const saved = runtime.serverMode === 'Remote' && runtime.serverUrl === normalized ? runtime : await bridge.saveClientRuntime({ serverMode: 'Remote', serverUrl: normalized })
+      setRuntime(saved); setPairing(await createRemotePairingRequest(deviceName)); setPairingStatus('待 fnOS Web 批准')
+    } catch (error) { setMessage(`创建配对失败：${error instanceof Error ? error.message : String(error)}`) }
+  }
+  const finishPairing = async () => {
+    if (!pairing) return
+    try {
+      const tokens = await completeRemotePairing(pairing.pairingId, pairing.deviceCode)
+      const server = await bridge.serverInfo()
+      setInfo({ ...(info ?? { product: 'Local Media Manager', status: 'ok' } as BridgeHealth), ...server }); setPairingStatus(`已配对设备 ${tokens.deviceId}`); setMessage('Remote 设备已配对，可立即访问。')
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error)
+      setPairingStatus(text.includes('尚未批准') ? '等待批准' : text)
+      setMessage(`配对未完成：${text}`)
+    }
+  }
+  const local = async () => { try { const saved = await bridge.saveClientRuntime({ serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' }); setRuntime(saved); setUrl(saved.serverUrl); setInfo(undefined); setMessage('已切换为本机服务，已立即生效。') } catch (error) { setMessage(`切换失败：${error instanceof Error ? error.message : String(error)}`) } }
+  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => setRuntime({ ...runtime, serverMode: 'Remote' })}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth/><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button>{runtime.serverMode === 'Remote' && <><TextField label="设备名称" value={deviceName} onChange={e => setDeviceName(e.target.value)} fullWidth/><Button variant="outlined" onClick={() => void pair()}>配对新设备</Button>{pairing && <Paper variant="outlined" sx={{ p: 1.5 }}><Typography variant="body2">配对确认码：<strong>{pairing.userCode}</strong></Typography><Typography variant="caption" color="text.secondary">请在 fnOS Web 的远程设备页面批准后继续。</Typography><Typography variant="body2">状态：{pairingStatus}</Typography><Button size="small" onClick={() => void finishPairing()}>完成配对</Button></Paper>}</>}{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('地址可达') || message.startsWith('Remote 设备') || message.startsWith('已切换') ? 'success' : 'error'}>{message}</Alert>}</Stack></Paper>
+}
+
+function RemoteDeviceManagement() {
+  const [pairings, setPairings] = useState<Array<{ pairingId:string; deviceName:string; confirmationCode?:string; status:string; createdAt:string; expiresAt:string }>>([])
+  const [devices, setDevices] = useState<Array<{ deviceId:string; deviceName:string; status:string; createdAt:string; lastUsedAt?:string; revokedAt?:string }>>([])
+  const [message, setMessage] = useState('')
+  const load = useCallback(async () => { try { const [p, d] = await Promise.all([bridge.remotePairings(), bridge.remoteDevices()]); setPairings(p); setDevices(d) } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) } }, [])
+  useEffect(() => { void load() }, [load])
+  const decide = async (id:string, approve:boolean) => { await bridge.decideRemotePairing(id, approve); await load() }
+  const revoke = async (id:string) => { if (window.confirm('撤销后该设备凭据立即失效，确定继续吗？')) { await bridge.revokeRemoteDevice(id); await load() } }
+  const status = (value:string) => ({ Pending:'待批准', Approved:'已批准', Rejected:'已拒绝', Completed:'已完成', Expired:'已过期', Active:'正常', Revoked:'已撤销' }[value] ?? value)
+  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1}><Typography variant="h6">远程设备</Typography>{pairings.map(item => <Paper key={item.pairingId} variant="outlined" sx={{ p: 1 }}><Typography>{item.deviceName} · {status(item.status)}</Typography><Typography variant="body2">确认码：{item.confirmationCode || '已清除'} · 创建：{new Date(item.createdAt).toLocaleString()}</Typography>{item.status === 'Pending' && <Stack direction="row"><Button size="small" onClick={() => void decide(item.pairingId, true)}>批准</Button><Button size="small" color="error" onClick={() => void decide(item.pairingId, false)}>拒绝</Button></Stack>}</Paper>)}{devices.map(item => <Paper key={item.deviceId} variant="outlined" sx={{ p: 1 }}><Typography>{item.deviceName} · {status(item.status)}</Typography><Typography variant="caption">DeviceId：{item.deviceId} · 首次配对：{new Date(item.createdAt).toLocaleString()} · 最近使用：{item.lastUsedAt ? new Date(item.lastUsedAt).toLocaleString() : '暂无'}</Typography>{item.status === 'Active' && <Button size="small" color="error" onClick={() => void revoke(item.deviceId)}>撤销设备</Button>}</Paper>)}{message && <Alert severity="error">{message}</Alert>}</Stack></Paper>
 }
 
 function FnosAuthorizationDiagnosticsSection() {

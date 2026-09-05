@@ -15,6 +15,7 @@ import DataCenterPage from '@/pages/DataCenterPage'
 import AiProvidersPage from '@/pages/AiProvidersPage'
 import MetadataRepairPage from '@/pages/MetadataRepairPage'
 import MetadataCompletionPage from '@/pages/MetadataCompletionPage'
+import SmartOrganizationPage from '@/pages/SmartOrganizationPage'
 
 export const router = createHashRouter([{ path: '/', Component: AppShell, children: [
   { index: true, Component: HomePage },
@@ -34,6 +35,7 @@ export const router = createHashRouter([{ path: '/', Component: AppShell, childr
   { path: 'favorites', element: <CollectionPage kind="favorites" /> },
   { path: 'history', element: <CollectionPage kind="history" /> },
   { path: 'data-center', Component: DataCenterPage },
+  { path: 'smart-organization', Component: SmartOrganizationPage },
   { path: 'metadata-repair', Component: MetadataRepairPage },
   { path: 'metadata-completion', Component: MetadataCompletionPage },
   { path: 'metadata', element: <Navigate to="/data-center?tab=overview" replace /> },

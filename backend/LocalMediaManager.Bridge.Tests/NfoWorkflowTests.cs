@@ -129,6 +129,27 @@ public sealed class NfoWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ImportedNfoCountsAsMetadataSourceWhenSyncHasNotRun()
+    {
+        string path = Path.ChangeExtension(Video, ".nfo");
+        await File.WriteAllTextAsync(path, "<movie><title>NFO source</title><id>SPECIAL-001</id></movie>");
+        await using (SqliteConnection connection = await Open())
+            await Execute(connection, "UPDATE Movies SET IsScraped=0,ScrapeStatus='pending',NfoPath=$path WHERE Id=1", ("$path", path));
+
+        var service = Service();
+        NfoPreview preview = await service.PreviewImportAsync(1);
+        await service.ImportAsync(1, preview.ConfirmationToken);
+
+        MovieDetailDto? movie = await ProductReader.ReadMovieAsync(Database, "http://localhost", 1);
+
+        Assert.NotNull(movie);
+        Assert.Equal("partial", movie.MetadataStatus.State);
+        Assert.Equal("缺少信息", movie.MetadataStatus.Label);
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM NfoDocuments WHERE MovieId=1"));
+    }
+
+    [Fact]
     public async Task MalformedNfoDoesNotModifyDatabase()
     {
         string path = Path.ChangeExtension(Video, ".nfo");
