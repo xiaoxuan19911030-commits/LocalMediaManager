@@ -2,7 +2,7 @@ name: localmediamanager
 
 services:
   localmediamanager-server:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.1.4
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.1.5
     restart: unless-stopped
     expose:
       - "47831"
@@ -64,20 +64,22 @@ services:
       start_period: 5s
 
   localmediamanager-remote-edge:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:1.1.4
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:1.1.5
     restart: unless-stopped
     depends_on:
       localmediamanager-server:
         condition: service_healthy
     expose:
       - "47931"
+    ports:
+      - "192.168.3.17:47931:47931"
     environment:
       LMM_EDGE_SERVER_ORIGIN: http://localmediamanager-server:47831
       LMM_EDGE_URL: https://0.0.0.0:47931
       LMM_EDGE_CERTIFICATE_PATH: /certs/edge.crt
       LMM_EDGE_CERTIFICATE_KEY_PATH: /certs/edge.key
     volumes:
-      - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/remote-edge/tls:/certs
+      - /vol1/@appdata/localmediamanager/tls:/certs:ro
     healthcheck:
       test: ["CMD", "curl", "--insecure", "--fail", "--silent", "--show-error", "https://127.0.0.1:47931/health"]
       interval: 15s

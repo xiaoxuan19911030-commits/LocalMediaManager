@@ -1,5 +1,22 @@
 # 当前状态
 
+## 2026-09-07 - fnOS 1.1.5 局域网 Remote Edge HTTPS Smoke 候选
+
+- 目标版本：`1.1.5`；仅为局域网真机联调新增 Remote Edge `192.168.3.17:47931` 主机映射和 `/vol1/@appdata/localmediamanager/tls:/certs:ro`。
+- Server 继续仅内部 `expose: 47831`，Gateway、app.sock、`/data`、`/media`、`TRIM_DATA_ACCESSIBLE_PATHS`、认证协议和媒体业务未修改。
+- 测试 CA 根证书已安装到 Windows 当前用户受信任根；Edge 证书 SAN 包含 `IP:192.168.3.17`。证书/私钥不在 Git、镜像、FPK 或 Compose 中；NAS 私钥为 `0600 root:root`。
+- 发布门禁：Compose config、Web、Server、Remote Edge、Tauri cargo check 与 Bridge 626/626 已通过。
+- 当前限制：镜像、FPK、fnOS 原地升级及 Windows 真机 Remote Smoke 尚未执行；公网入口仍禁止开放。
+
+## 2026-09-06 - fnOS 1.1.4 发布准备与真机升级阻塞
+
+- 发布源码提交：`120c99ce8f105230e524260f511cb7a3eacb1f48`；版本：`1.1.4`。
+- Server OCI index digest：`sha256:9328d0d466b0cfd83aad74f6460632eeeb3ea9059a3795533493056753d35975`；linux/amd64 manifest：`sha256:74bad440c26058a729f679a06e32772aba544827dde2eddd88800ffd84022074`。
+- Remote Edge OCI index digest：`sha256:bbb44c9bb43c199ed5b2379ea6e56940aa7ffa0311cbb5acb448b9d26492329b`；linux/amd64 manifest：`sha256:36630d99d354fa171a509281eeecc8078816b988861fe0a0df04edebd253c9f0`。
+- 两个镜像的 OCI source revision 均为上述发布源码提交；FPK：`artifacts/fnos-1.1.4-release-20260906/localmediamanager-1.1.4.fpk`，SHA256：`773A055B8CF4412E70E76D5ADF5AA4A14E7F3D53C17DE39A86E53DF318797314`。
+- 发布前验证：Web、Bridge、Remote Edge 构建通过；Registry 拉取、Compose、FPK payload/preflight 和隔离持久数据升级模拟通过。
+- 真机状态：首次升级因 Remote Edge GHCR 包为 Private 而在拉取阶段被安全中止；包已改为 Public 并经匿名 Registry 拉取验证。第二次原地升级进入 80% 后持续无进展，未出现成功或失败终态。未执行卸载、重建数据库、清理 WAL/SHM 或媒体操作；真机健康、页面、RestartCount、日志回归均未完成，禁止宣称部署成功。
+
 ## 2026-09-04 - 新唯一源码发布基线
 
 - Git commit：`3d6c4901b174a4107f0b47fceb566338c8e49c1e`

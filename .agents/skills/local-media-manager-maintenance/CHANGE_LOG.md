@@ -1,5 +1,21 @@
 # 更新与修复记录
 
+## 2026-09-07 - 更新：fnOS 1.1.5 局域网 Remote Edge HTTPS Smoke 准备
+
+- 授权/任务依据：用户明确授权仅为同一局域网 Windows 真机联调提供可信 HTTPS Edge 入口，通过正常原地升级应用；禁止公网、DDNS、FRP、路由器映射、Server 47831 暴露及数据清理。
+- 范围：版本由 1.1.4 递增至 1.1.5；Remote Edge 仅新增 NAS 主机 `192.168.3.17:47931` 映射，并只读挂载 `/vol1/@appdata/localmediamanager/tls`。Server、Gateway、认证协议、`/data`、`/media` 和媒体业务不变。
+- 安全处理：测试 CA 与 Edge 私钥仅保存在本机忽略目录和 NAS TLS 持久目录，未进入 Git、镜像、FPK 或 Compose；Windows 当前用户根证书库已安装测试 CA。
+- 验证：证书 SAN 含 `IP:192.168.3.17`，本地与 NAS 文件 SHA256 一致，NAS 私钥权限为 `0600 root:root`；Compose config、Web、Server、Remote Edge、Tauri cargo check、Bridge 626/626 通过。
+- 未完成项/风险：镜像构建/推送、FPK、fnOS 原地升级及 Windows 配对/API/播放/刷新/撤销/Local↔Remote 真机 Smoke 待执行，不得提前宣称通过。
+
+## 2026-09-06 - 更新：fnOS 1.1.4 发布产物与升级阻塞记录
+
+- 授权/任务依据：用户授权构建、推送、生成 FPK 并通过 fnOS 应用中心进行原地升级验证；禁止卸载、清空数据或媒体。
+- 范围：版本由 1.1.3 递增至 1.1.4，正式 Server/Remote Edge 镜像、FPK 和发布前验证；未修改业务逻辑、数据库、媒体目录、Gateway、生命周期或网络配置。
+- 结果：镜像与 FPK 已生成并通过 Registry、Compose、FPK payload/preflight 和隔离升级模拟。首次真机拉取发现 Remote Edge GHCR 包不可匿名拉取，已按 NAS 无 Registry 凭据的正式分发需要设为公开并完成匿名拉取验证；第二次升级在 80% 持续无进展，真机验收未完成。
+- 验证：Server/Edge 均标记同一 OCI source revision；FPK manifest、Server/Edge tag、`/data`、`/media`、单一授权根、Gateway 和生命周期检查通过；隔离持久数据 sentinel 保留。真机健康、页面和日志检查未执行完成。
+- 未完成项/风险：不得在更新对话尚未返回终态时取消、重启或清理 NAS；需在 fnOS 提供明确完成/失败状态后再做容器、页面、媒体目录及日志回归。
+
 ## 2026-09-04 - 更新：首页需要处理入口与导航收口
 
 - 授权/任务依据：用户要求撤回侧栏“智能整理/数据中心”入口，把问题、重复影片和失败任务收口到首页已确认方案。
