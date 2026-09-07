@@ -1,5 +1,20 @@
 # 当前状态
 
+## 2026-09-07 - Remote Device 管理 UI 空响应解析阻塞
+
+- 真机手动 Smoke 已确认 Windows 能通过 Remote Edge 创建配对请求，fnOS Web 能显示相同请求。
+- fnOS Web 执行批准后，Server 操作已先完成，但前端将成功的空响应强制作为 JSON 解析，显示 `Unexpected end of JSON input`，并阻止列表立即刷新。
+- 当前结论：已在 1.1.7 源码中完成最小前端修复，成功空响应不再强制解析 JSON；原认证协议、Remote Auth 表、Gateway、媒体和数据库业务未修改。
+- 验证：空响应/正常 JSON 专项 2/2、远程设备筛选 2/2、Web build、Tauri cargo check、Bridge 全量 626/626 通过。1.1.7 镜像、FPK、fnOS 原地升级与真机管理操作刷新仍待执行，完成前 Windows ↔ NAS 客户端不得正式收尾。
+
+## 2026-09-07 - Windows Desktop 1.1.6 正式目录部署候选
+
+- 源码提交：`7808ef4413c13a295631ba59302e00198ef9627b`；正式部署目录：`D:\自用软件\部署安装目录\本地媒体管理器`。
+- Desktop 为 `1.1.6`；Bridge/Migration 均为 `1.1.6+7808ef4413c13a295631ba59302e00198ef9627b`，三者来自同一次 Release 构建。
+- 实际运行 Desktop 与唯一 Bridge 均来自正式部署目录；本机 `/health` 返回 `1.1.6`、数据库可用。`数据`、`plugins`、`backups`、`tmp` 未被替换。
+- 旧程序资源备份位于 `D:\自用软件\备份目录\本地媒体管理器\desktop-deploy-pre-1.1.6-correct-20260907-122839`；三个现有快捷方式均已指向正式目录。
+- 当前限制：Local→Remote→Local→Remote 仍需用户在正式安装版手动完成，未通过前不得宣称 Windows ↔ NAS 客户端正式收尾。错误安装目录 `D:\Local Media Manager Next` 尚未删除，也不作为正式验收来源。
+
 ## 2026-09-07 - fnOS 1.1.5 局域网 Remote Edge HTTPS Smoke 候选
 
 - 目标版本：`1.1.5`；仅为局域网真机联调新增 Remote Edge `192.168.3.17:47931` 主机映射和 `/vol1/@appdata/localmediamanager/tls:/certs:ro`。

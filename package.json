@@ -1,7 +1,7 @@
 {
   "name": "local-media-manager",
   "private": true,
-  "version": "1.1.6",
+  "version": "1.1.7",
   "license": "GPL-3.0-only",
   "type": "module",
   "packageManager": "pnpm@11.3.0",
@@ -12,6 +12,7 @@
     "test:image-resources": "node --experimental-strip-types --test tests/image-ticket-cache.test.ts",
     "test:playback-source": "node --experimental-strip-types --test tests/playback-source.test.ts",
     "test:web-media-directory": "node --experimental-strip-types --test tests/media-library-directory.test.ts",
+    "test:bridge-response": "node --experimental-strip-types --test tests/bridge-response.test.ts",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

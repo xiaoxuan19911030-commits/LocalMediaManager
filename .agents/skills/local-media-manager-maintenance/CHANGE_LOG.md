@@ -1,5 +1,23 @@
 # 更新与修复记录
 
+## 2026-09-07 - Bug：Remote Device 管理成功空响应被前端当作 JSON 解析
+
+- 授权/任务依据：Windows ↔ fnOS Remote Device 手动 Smoke 中，用户在 fnOS Web 批准设备后页面显示 `Unexpected end of JSON input`。
+- 受影响范围：fnOS Web 的 Remote Device 批准、拒绝和撤销操作完成后的客户端响应解析与列表刷新；未发现认证协议、Remote Auth 数据或 Token 生命周期异常。
+- 已确认根因：三个管理接口先完成服务操作并返回无正文的 `Results.Ok()`；前端 `request<T>` 对所有成功响应无条件调用 `response.json()`，因此在操作已经成功后解析空正文失败，后续 `load()` 未执行。
+- 处理方式/当前状态：前端请求层现在先读取成功响应正文；正文为空时返回 `undefined`，有内容时继续按原逻辑解析 JSON。原 Server 接口、认证、数据库和设备生命周期保持不变；版本按规则递增为 `1.1.7`。
+- 回归验证：空响应/正常 JSON 专项 2/2、远程设备筛选 2/2、Web build、Tauri cargo check、Bridge 全量 626/626 通过；真机批准/拒绝/撤销后的即时列表刷新仍需在 1.1.7 原地升级后验收。
+- 防复发措施：为成功空响应增加前端请求层测试，管理操作 Smoke 必须同时验证后端状态和页面列表刷新。
+
+## 2026-09-07 - Bug：Windows Release 混入旧 Bridge/Migration 资源
+
+- 授权/任务依据：用户要求将最新 Windows 客户端部署到项目规定的正式部署目录，并指出必须遵循项目开发规范。
+- 受影响范围：Windows Release 构建与本机程序部署；未修改业务代码、数据库、媒体、fnOS、Gateway 或 Remote Device 协议。
+- 已确认根因：首次 Tauri Release 构建前未重新执行 Bridge/Migration publish，`src-tauri/resources` 仍为 `0.9.4`，且误将 NSIS 注册表旧路径 `D:\Local Media Manager Next` 当作项目正式部署目录。
+- 处理方式/当前状态：在启动混合版本前由版本门禁拦截并恢复正式目录原程序；随后按 Bridge publish → Migration publish → Web/Tauri Release build 顺序重建，将 Desktop、Bridge、Migration 同步为 `1.1.6` / `7808ef4`，再部署到 `D:\自用软件\部署安装目录\本地媒体管理器`。三个现有快捷方式已备份并改指正式目录；错误安装目录未删除。
+- 回归验证：正式目录 Desktop 为 `1.1.6`，Bridge/Migration 为 `1.1.6+7808ef4413c13a295631ba59302e00198ef9627b`；源/目标 EXE SHA256 一致，资源清单一致；实际 Desktop 与唯一 Bridge 均从正式目录运行，`/health` 返回 `1.1.6` 且数据库可用。Local→Remote→Local→Remote 手动 Smoke 仍待用户执行。
+- 防复发措施：Windows Release/部署前强制核对 Desktop、Bridge、Migration 的版本与提交；禁止依据卸载注册表推断项目正式部署目录；资源版本不一致时先恢复并停止启动。
+
 ## 2026-09-07 - Bug：版本同步脚本错误转码 fnOS 中文 manifest
 
 - 授权/任务依据：用户要求将最新 UI 打包并原地升级 fnOS；发布前版本同步复核发现 manifest 中文显示名被 PowerShell 默认编码错误读取。
