@@ -28,6 +28,7 @@ import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopClos
 import { testMdcPathMapping } from '@/features/mdcPathMapping'
 import { visibleConnectedDevices, visiblePendingPairings, type RemoteDeviceManagementItem, type RemotePairingManagementItem } from '@/features/remoteDeviceManagement'
 import { useColorMode } from '@/themes/ThemeContext'
+import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
 import type { BridgeHealth, TaskItem } from '@/types/media'
 import type { BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
@@ -271,6 +272,15 @@ export default function SettingsPage() {
     if (blocker.state === 'blocked') blocker.proceed()
   }
 
+  const remoteRecovery = shouldShowRemoteRecovery(clientCapabilities().canConfigureRuntime, currentClientRuntime(), error)
+  if (remoteRecovery && (!snapshot || !overview || !draft || !original || !defaults)) {
+    return <WorkspacePage title="设置" description="设置与数据安全中心" primaryActions={[refreshAction(() => void load())]}>
+      <Stack spacing={2}>
+        <Alert severity="warning">Remote 当前未完成认证或暂时不可达。你仍可以切回本机、修改 Remote 地址或重新配对。</Alert>
+        <DataServerSection onRuntimeReady={() => void load()}/>
+      </Stack>
+    </WorkspacePage>
+  }
   if (!snapshot || !overview || !draft || !original || !defaults) {
     return <WorkspacePage title="设置" description="设置与数据安全中心" error={error} loading={!error}/>
   }
@@ -291,7 +301,7 @@ export default function SettingsPage() {
           </Stack>
         </Paper>
         {category === 'general' && <><GeneralSection snapshot={snapshot} system={draft.system} setSystem={(value) => updateDraft('system', value)}/>{clientCapabilities().isWeb && <FnosAuthorizationDiagnosticsSection/>}</>}
-        {category === 'dataServer' && <><DataServerSection/>{clientCapabilities().isWeb && <RemoteDeviceManagement/>}</>}
+        {category === 'dataServer' && <><DataServerSection onRuntimeReady={() => void load()}/>{clientCapabilities().isWeb && <RemoteDeviceManagement/>}</>}
         {category === 'metadata' && <MetadataSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)}/>}
         {category === 'plugins' && <><MdcPathMappingsSection value={draft.mdcNg} onChange={(value) => updateDraft('mdcNg', value)}/><PluginsSection snapshot={snapshot} mdcNg={draft.mdcNg} setMdcNg={(value) => updateDraft('mdcNg', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} setNotice={setNotice}/></>}
         {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
@@ -361,7 +371,7 @@ export default function SettingsPage() {
   </WorkspacePage>
 }
 
-function DataServerSection() {
+function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } = {}) {
   if (!clientCapabilities().canConfigureRuntime) return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1}><Typography variant="h6">数据服务器</Typography><Typography>当前通过 fnOS Unified Gateway 连接服务器。</Typography><Typography color="text.secondary">浏览器模式不需要配置 ClientRuntime，也不会保存 NAS 访问 Token。</Typography></Stack></Paper>
   const [runtime, setRuntime] = useState<ClientRuntimeSettings>(currentClientRuntime() ?? { serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' })
   const [url, setUrl] = useState(runtime.serverUrl)
@@ -393,14 +403,14 @@ function DataServerSection() {
     try {
       const tokens = await completeRemotePairing(pairing.pairingId, pairing.deviceCode)
       const server = await bridge.serverInfo()
-      setInfo({ ...(info ?? { product: 'Local Media Manager', status: 'ok' } as BridgeHealth), ...server }); setPairingStatus(`已配对设备 ${tokens.deviceId}`); setMessage('Remote 设备已配对，可立即访问。')
+      setInfo({ ...(info ?? { product: 'Local Media Manager', status: 'ok' } as BridgeHealth), ...server }); setPairingStatus(`已配对设备 ${tokens.deviceId}`); setMessage('Remote 设备已配对，可立即访问。'); onRuntimeReady?.()
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error)
       setPairingStatus(text.includes('尚未批准') ? '等待批准' : text)
       setMessage(`配对未完成：${text}`)
     }
   }
-  const local = async () => { try { const saved = await bridge.saveClientRuntime({ serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' }); setRuntime(saved); setUrl(saved.serverUrl); setInfo(undefined); setMessage('已切换为本机服务，已立即生效。') } catch (error) { setMessage(`切换失败：${error instanceof Error ? error.message : String(error)}`) } }
+  const local = async () => { try { const saved = await bridge.saveClientRuntime({ serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' }); setRuntime(saved); setUrl(saved.serverUrl); setInfo(undefined); setMessage('已切换为本机服务，已立即生效。'); onRuntimeReady?.() } catch (error) { setMessage(`切换失败：${error instanceof Error ? error.message : String(error)}`) } }
   return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => setRuntime({ ...runtime, serverMode: 'Remote' })}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth/><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button>{runtime.serverMode === 'Remote' && <><TextField label="设备名称" value={deviceName} onChange={e => setDeviceName(e.target.value)} fullWidth/><Button variant="outlined" onClick={() => void pair()}>配对新设备</Button>{pairing && <Paper variant="outlined" sx={{ p: 1.5 }}><Typography variant="body2">配对确认码：<strong>{pairing.userCode}</strong></Typography><Typography variant="caption" color="text.secondary">请在 fnOS Web 的远程设备页面批准后继续。</Typography><Typography variant="body2">状态：{pairingStatus}</Typography><Button size="small" onClick={() => void finishPairing()}>完成配对</Button></Paper>}</>}{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('地址可达') || message.startsWith('Remote 设备') || message.startsWith('已切换') ? 'success' : 'error'}>{message}</Alert>}</Stack></Paper>
 }
 

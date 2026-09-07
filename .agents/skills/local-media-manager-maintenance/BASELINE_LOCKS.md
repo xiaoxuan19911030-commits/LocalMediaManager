@@ -30,3 +30,11 @@
 - 已验收的页面、导航、详情、播放和返回流程；
 - 已验收的影片墙、设置、任务和搜索交互；
 - 已验收的 Desktop、Web、Bridge、Docker、fnOS 和发布部署流程。
+
+## Remote 未认证恢复入口
+
+- 状态：已完成，长期保护
+- 保护范围：Remote 未认证、凭据丢失或服务暂时不可达时，Windows 设置页必须仍显示运行模式、Remote 地址、切换 Local 和重新配对入口；不得用认证失败遮蔽恢复操作。
+- 允许修改条件：仅为明确的可恢复性问题，并保持现有 Device Auth、DPAPI、Access/Refresh 和 Remote Edge 协议不变。
+- 回归要求：缺失凭据时设置页可打开、可切 Local、可修改地址、可重新配对；配对成功后凭据恢复且 Remote 立即可用。
+- 关联记录：CHANGE_LOG.md「Remote 未认证阻断 Windows 设置恢复入口」
