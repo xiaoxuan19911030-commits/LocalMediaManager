@@ -1,5 +1,21 @@
 # 更新与修复记录
 
+## 2026-09-07 - Bug：版本同步脚本错误转码 fnOS 中文 manifest
+
+- 授权/任务依据：用户要求将最新 UI 打包并原地升级 fnOS；发布前版本同步复核发现 manifest 中文显示名被 PowerShell 默认编码错误读取。
+- 受影响范围：仅 `tools/sync-version.ps1` 的文本读取编码；未修改 fnOS 生命周期、Compose 结构、Gateway、数据库或媒体。
+- 已确认根因：脚本未显式指定 UTF-8，读取 UTF-8 manifest 后再写回时产生乱码。
+- 处理方式/当前状态：版本同步读取显式使用 UTF-8，并恢复 manifest 的中文显示名。
+- 回归验证：需重复运行版本同步并确认 manifest 中文、版本一致性和最终 FPK payload 均正确后才可部署。
+- 防复发措施：发布审计继续检查最终 manifest 显示名和版本，不允许仅依据源码模板判断 FPK 内容。
+
+## 2026-09-07 - 更新：远程设备日常管理列表收口
+
+- 授权/任务依据：用户要求保留现有 Remote Device 配对、DPAPI、Access/Refresh、Remote Edge 与撤销协议，只收口 fnOS 设置中的远程设备日常管理 UI。
+- 范围：设置页只显示未过期的 Pending 配对请求和未撤销的 Active 设备；Completed、Approved、Rejected、Expired 及 Revoked 审计记录仍保留在数据库和后端查询契约中，但不再显示于普通 UI。
+- 交互：批准、拒绝和撤销成功后立即重新读取并筛选列表；当前页面停留期间，Pending 请求到期也会自动消失。Windows 默认配对流程与凭据生命周期未修改。
+- 验证：远程设备显示规则专项测试、Web build、Tauri cargo check 和 Bridge 全量回归按本轮结果记录；未生成安装包、FPK，未部署 fnOS，未修改媒体或数据库结构。
+
 ## 2026-09-07 - 更新：fnOS 1.1.5 局域网 Remote Edge HTTPS Smoke 准备
 
 - 授权/任务依据：用户明确授权仅为同一局域网 Windows 真机联调提供可信 HTTPS Edge 入口，通过正常原地升级应用；禁止公网、DDNS、FRP、路由器映射、Server 47831 暴露及数据清理。

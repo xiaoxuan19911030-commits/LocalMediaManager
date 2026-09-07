@@ -26,6 +26,7 @@ import { readFnosAuthorizationDiagnostics, type FnosAuthorizationDiagnostics } f
 import { openFnosAppSettings, selectFile, selectFolder } from '@/services/pathPicker'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
 import { testMdcPathMapping } from '@/features/mdcPathMapping'
+import { visibleConnectedDevices, visiblePendingPairings, type RemoteDeviceManagementItem, type RemotePairingManagementItem } from '@/features/remoteDeviceManagement'
 import { useColorMode } from '@/themes/ThemeContext'
 import type { BridgeHealth, TaskItem } from '@/types/media'
 import type { BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
@@ -290,7 +291,7 @@ export default function SettingsPage() {
           </Stack>
         </Paper>
         {category === 'general' && <><GeneralSection snapshot={snapshot} system={draft.system} setSystem={(value) => updateDraft('system', value)}/>{clientCapabilities().isWeb && <FnosAuthorizationDiagnosticsSection/>}</>}
-        {category === 'dataServer' && <><DataServerSection/><RemoteDeviceManagement/></>}
+        {category === 'dataServer' && <><DataServerSection/>{clientCapabilities().isWeb && <RemoteDeviceManagement/>}</>}
         {category === 'metadata' && <MetadataSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)}/>}
         {category === 'plugins' && <><MdcPathMappingsSection value={draft.mdcNg} onChange={(value) => updateDraft('mdcNg', value)}/><PluginsSection snapshot={snapshot} mdcNg={draft.mdcNg} setMdcNg={(value) => updateDraft('mdcNg', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} setNotice={setNotice}/></>}
         {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
@@ -404,15 +405,66 @@ function DataServerSection() {
 }
 
 function RemoteDeviceManagement() {
-  const [pairings, setPairings] = useState<Array<{ pairingId:string; deviceName:string; confirmationCode?:string; status:string; createdAt:string; expiresAt:string }>>([])
-  const [devices, setDevices] = useState<Array<{ deviceId:string; deviceName:string; status:string; createdAt:string; lastUsedAt?:string; revokedAt?:string }>>([])
+  const [pairings, setPairings] = useState<RemotePairingManagementItem[]>([])
+  const [devices, setDevices] = useState<RemoteDeviceManagementItem[]>([])
   const [message, setMessage] = useState('')
-  const load = useCallback(async () => { try { const [p, d] = await Promise.all([bridge.remotePairings(), bridge.remoteDevices()]); setPairings(p); setDevices(d) } catch (e) { setMessage(e instanceof Error ? e.message : String(e)) } }, [])
+  const load = useCallback(async () => {
+    try {
+      const [pairingHistory, deviceHistory] = await Promise.all([bridge.remotePairings(), bridge.remoteDevices()])
+      setPairings(visiblePendingPairings(pairingHistory))
+      setDevices(visibleConnectedDevices(deviceHistory))
+      setMessage('')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : String(error))
+    }
+  }, [])
   useEffect(() => { void load() }, [load])
-  const decide = async (id:string, approve:boolean) => { await bridge.decideRemotePairing(id, approve); await load() }
-  const revoke = async (id:string) => { if (window.confirm('撤销后该设备凭据立即失效，确定继续吗？')) { await bridge.revokeRemoteDevice(id); await load() } }
-  const status = (value:string) => ({ Pending:'待批准', Approved:'已批准', Rejected:'已拒绝', Completed:'已完成', Expired:'已过期', Active:'正常', Revoked:'已撤销' }[value] ?? value)
-  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1}><Typography variant="h6">远程设备</Typography>{pairings.map(item => <Paper key={item.pairingId} variant="outlined" sx={{ p: 1 }}><Typography>{item.deviceName} · {status(item.status)}</Typography><Typography variant="body2">确认码：{item.confirmationCode || '已清除'} · 创建：{new Date(item.createdAt).toLocaleString()}</Typography>{item.status === 'Pending' && <Stack direction="row"><Button size="small" onClick={() => void decide(item.pairingId, true)}>批准</Button><Button size="small" color="error" onClick={() => void decide(item.pairingId, false)}>拒绝</Button></Stack>}</Paper>)}{devices.map(item => <Paper key={item.deviceId} variant="outlined" sx={{ p: 1 }}><Typography>{item.deviceName} · {status(item.status)}</Typography><Typography variant="caption">DeviceId：{item.deviceId} · 首次配对：{new Date(item.createdAt).toLocaleString()} · 最近使用：{item.lastUsedAt ? new Date(item.lastUsedAt).toLocaleString() : '暂无'}</Typography>{item.status === 'Active' && <Button size="small" color="error" onClick={() => void revoke(item.deviceId)}>撤销设备</Button>}</Paper>)}{message && <Alert severity="error">{message}</Alert>}</Stack></Paper>
+  useEffect(() => {
+    const nextExpiry = pairings.reduce<number | undefined>((nearest, item) => {
+      const expiry = new Date(item.expiresAt).getTime()
+      return nearest === undefined || expiry < nearest ? expiry : nearest
+    }, undefined)
+    if (nextExpiry === undefined) return
+    const timer = window.setTimeout(
+      () => setPairings(current => visiblePendingPairings(current)),
+      Math.max(0, nextExpiry - Date.now()) + 50,
+    )
+    return () => window.clearTimeout(timer)
+  }, [pairings])
+  const decide = async (id: string, approve: boolean) => {
+    try { await bridge.decideRemotePairing(id, approve); await load() }
+    catch (error) { setMessage(error instanceof Error ? error.message : String(error)) }
+  }
+  const revoke = async (id: string) => {
+    if (!window.confirm('撤销后该设备凭据立即失效，Windows 需要重新配对。确定继续吗？')) return
+    try { await bridge.revokeRemoteDevice(id); await load() }
+    catch (error) { setMessage(error instanceof Error ? error.message : String(error)) }
+  }
+  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={2}>
+    <Typography variant="h6">远程设备</Typography>
+    <Stack spacing={1}>
+      <Typography sx={{ fontWeight: 800 }}>待批准设备</Typography>
+      {pairings.length === 0 && <Typography variant="body2" color="text.secondary">当前没有待批准的配对请求。</Typography>}
+      {pairings.map(item => <Paper key={item.pairingId} variant="outlined" sx={{ p: 1.5 }}><Stack spacing={0.75}>
+        <Typography>{item.deviceName}</Typography>
+        <Typography variant="body2">确认码：<strong>{item.confirmationCode}</strong></Typography>
+        <Typography variant="caption" color="text.secondary">创建时间：{new Date(item.createdAt).toLocaleString()}</Typography>
+        <Stack direction="row" spacing={1}><Button size="small" onClick={() => void decide(item.pairingId, true)}>批准</Button><Button size="small" color="error" onClick={() => void decide(item.pairingId, false)}>拒绝</Button></Stack>
+      </Stack></Paper>)}
+    </Stack>
+    <Divider/>
+    <Stack spacing={1}>
+      <Typography sx={{ fontWeight: 800 }}>已连接设备</Typography>
+      {devices.length === 0 && <Typography variant="body2" color="text.secondary">当前没有已连接的远程设备。</Typography>}
+      {devices.map(item => <Paper key={item.deviceId} variant="outlined" sx={{ p: 1.5 }}><Stack spacing={0.75}>
+        <Typography>{item.deviceName}</Typography>
+        <Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>DeviceId：{item.deviceId}</Typography>
+        <Typography variant="caption" color="text.secondary">首次配对：{new Date(item.createdAt).toLocaleString()} · 最近使用：{item.lastUsedAt ? new Date(item.lastUsedAt).toLocaleString() : '暂无'}</Typography>
+        <Box><Button size="small" color="error" onClick={() => void revoke(item.deviceId)}>撤销设备</Button></Box>
+      </Stack></Paper>)}
+    </Stack>
+    {message && <Alert severity="error">{message}</Alert>}
+  </Stack></Paper>
 }
 
 function FnosAuthorizationDiagnosticsSection() {

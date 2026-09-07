@@ -7,7 +7,7 @@ $version = (Get-Content -Raw -LiteralPath $VersionFile).Trim()
 if ($version -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid VERSION (must be x.y.z with single digits): $version" }
 
 function Update-Text([string]$Path, [string]$Pattern, [string]$Replacement) {
-  $text = Get-Content -Raw -LiteralPath $Path
+  $text = Get-Content -Raw -LiteralPath $Path -Encoding utf8
   if (-not [regex]::IsMatch($text, $Pattern)) { throw "Version marker not found: $Path" }
   $updated = [regex]::Replace($text, $Pattern, $Replacement, 1)
   if ($updated -ne $text) { [IO.File]::WriteAllText($Path, $updated, [Text.UTF8Encoding]::new($false)) }
