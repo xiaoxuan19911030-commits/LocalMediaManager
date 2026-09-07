@@ -126,6 +126,15 @@ MetaTube、MDC-NG 和 `scraper-proxy` 是独立 Docker 应用，不打进 LMM FP
 - Server 镜像格式：`ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:<应用版本>`。
 - fnOS 发布必须遵循 [FNOS_RUNBOOK.md](FNOS_RUNBOOK.md)，不得手工重压或二次修改 FPK。
 
+### fnOS 手动导入发布基线
+
+- fnOS 正式发布采用“用户手动上传安装”流程：Codex 完成代码、测试、正式 Git 提交、Server/Remote Edge 构建、完整 OCI revision/digest 校验、合并镜像 tar、FPK、预检和 SHA-256 后停止，不自动上传或部署 NAS。
+- 正式发布必须同时交付 `localmediamanager-images-<版本>.tar` 和 `localmediamanager-<版本>.fpk`。镜像 tar 由 `docker save` 将同一 Release 的 Server 与 Remote Edge 合并生成；两者必须使用同一完整 40 位 Git revision。镜像 tar 不进入 Git、FPK、镜像或源码。
+- 用户先在 fnOS Docker 的“本地镜像”中导入镜像 tar，并确认 Server/Remote Edge 两个与 Compose tag 完全一致的本地 Release 镜像都已存在；再在应用中心手动上传 FPK 并执行原地升级。
+- FPK 不内置镜像，lifecycle 不执行 `docker load`，正式安装不把 GHCR 网络可达作为前置条件；Compose 使用已导入的本地 Release 镜像。GHCR Push 仅作为可选备份和发布记录。
+- Codex 完成产物后只报告完整路径、两个文件 SHA-256、完整 Git revision、Server/Edge Image ID 和发布门禁；仅在用户明确确认 fnOS 已安装完成后，才进行真机版本、容器、Web 和日志验收。
+- 禁止 Chrome/浏览器自动上传、Codex 自动操作 fnOS 文件上传、因上传失败重复构建合格产物，或在用户未确认安装完成前宣称 NAS 已升级。
+
 ## 已封板能力
 
 除非任务明确要求，不得对下列能力做无关修改：Range Streaming、Remote Playback、PlaybackRecord、Remote Image/ImageUpload、ONNX/YuNet、Screenshot、GeneratedCover、Smart Search、NFO、Docker Persistence、fnOS Web/iframe、HTML5 播放、Browser 上传/下载和 Desktop-only 平台分流。

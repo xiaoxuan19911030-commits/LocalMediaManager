@@ -8,9 +8,9 @@
 
 **根因：** 正式 Compose 引用了开发机局部存在的 `localmediamanager-server:fnos-test`，把本地镜像状态误当成可发布依赖。
 
-**修复：** 正式 Compose 使用版本化 GHCR 镜像，并发布 linux/amd64 manifest；发布前执行真实 inspect 和 pull。
+**修复：** 正式 Compose 使用版本化 linux/amd64 Release tag；默认由用户先导入经校验的合并镜像 tar，再上传 FPK。GHCR 可保留同 tag 备份，但不是 fnOS 安装前置条件。
 
-**以后禁止：** 正式 FPK 出现 `fnos-test`、未发布 tag、`pull_policy: never`，或仅以本机已有镜像宣称可安装。
+**以后禁止：** 正式 FPK 出现 `fnos-test`、未校验 tag，或未确认合并镜像 tar 中 Server/Remote Edge 的 Image ID 与完整 revision 就宣称可安装；不得用安装阶段临时拉取 GHCR 代替用户预先导入本地 Release 镜像。
 
 ## 2. FPK 缺少主 Compose
 

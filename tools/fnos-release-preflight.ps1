@@ -1,7 +1,11 @@
 param(
   [string]$ComposeFile = "fnos\app\docker\docker-compose.yaml",
   [string]$FpkFile = "",
-  [string]$ServerImage = ""
+  [string]$ImageTar = "",
+  [string]$ServerImage = "",
+  [string]$EdgeImage = "",
+  [string]$SourceRevision = "",
+  [switch]$VerifyRegistryBackup
 )
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($ServerImage)) {
@@ -9,6 +13,15 @@ if ([string]::IsNullOrWhiteSpace($ServerImage)) {
   if ($version -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid VERSION (must be x.y.z with single digits): $version" }
   $ServerImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:$version"
 }
+if ([string]::IsNullOrWhiteSpace($EdgeImage)) {
+  if (-not $version) { $version = (Get-Content -Raw 'VERSION').Trim() }
+  $EdgeImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:$version"
+}
+if ([string]::IsNullOrWhiteSpace($SourceRevision)) {
+  $SourceRevision = (git rev-parse HEAD).Trim()
+  if ($LASTEXITCODE -ne 0) { throw 'git rev-parse HEAD failed' }
+}
+if ($SourceRevision -notmatch '^[0-9a-f]{40}$') { throw "Invalid full source revision: $SourceRevision" }
 if (-not (Test-Path $ComposeFile)) { throw "Compose not found: $ComposeFile" }
 $env:TRIM_DATA_ACCESSIBLE_PATHS = '/vol1/1000/A'
 $json = docker compose -f $ComposeFile config --format json
@@ -22,11 +35,56 @@ foreach ($v in $volumes) {
 $dataMounts = @($volumes | Where-Object { $_.target -eq '/data' })
 if ($dataMounts.Count -ne 1) { throw '/data mount must be unique' }
 if ($json -match '/var/packages/localmediamanager/target|fnos-test|pull_policy:\s*never') { throw 'forbidden release reference found' }
-docker pull $ServerImage
-if ($LASTEXITCODE -ne 0) { throw "image pull failed: $ServerImage" }
+if ([string]$cfg.services.'localmediamanager-server'.image -ne $ServerImage) { throw 'Compose Server image does not match the release image tag' }
+if ([string]$cfg.services.'localmediamanager-remote-edge'.image -ne $EdgeImage) { throw 'Compose Remote Edge image does not match the release image tag' }
+
+function Test-ReleaseImage([string]$Reference) {
+  $inspectJson = docker image inspect $Reference
+  if ($LASTEXITCODE -ne 0) { throw "release image is not available locally: $Reference" }
+  $item = @($inspectJson | ConvertFrom-Json)[0]
+  if ($null -eq $item) { throw "image inspect returned no data: $Reference" }
+  $revision = [string]$item.Config.Labels.'org.opencontainers.image.revision'
+  if ($revision -ne $SourceRevision) { throw "release image revision mismatch: $Reference expected=$SourceRevision actual=$revision" }
+  if ([string]$item.Os -ne 'linux' -or [string]$item.Architecture -ne 'amd64') { throw "release image platform mismatch: $Reference" }
+  if (@($item.RepoTags) -notcontains $Reference) { throw "release image tag is missing: $Reference" }
+  Write-Output "IMAGE=$Reference"
+  Write-Output "IMAGE_ID=$($item.Id)"
+  Write-Output "IMAGE_REVISION=$revision"
+}
+
+Test-ReleaseImage $ServerImage
+Test-ReleaseImage $EdgeImage
+if ($ImageTar) {
+  $resolvedTar = (Resolve-Path $ImageTar).Path
+  $tarAudit = Join-Path $env:TEMP ('lmm-release-tar-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Path $tarAudit -Force | Out-Null
+  try {
+    tar -xf $resolvedTar -C $tarAudit manifest.json
+    if ($LASTEXITCODE -ne 0) { throw 'image tar manifest extraction failed' }
+    $tarManifest = @(Get-Content -Raw (Join-Path $tarAudit 'manifest.json') | ConvertFrom-Json)
+    $tarTags = @($tarManifest | ForEach-Object { @($_.RepoTags) })
+    $expectedTags = @($ServerImage, $EdgeImage)
+    if ($tarManifest.Count -ne 2 -or $tarTags.Count -ne 2) { throw 'image tar must contain exactly two tagged images' }
+    foreach ($tag in $expectedTags) { if ($tarTags -notcontains $tag) { throw "image tar is missing expected tag: $tag" } }
+    foreach ($tag in $tarTags) { if ($expectedTags -notcontains $tag) { throw "image tar contains unexpected tag: $tag" } }
+    Write-Output "IMAGE_TAR=$resolvedTar"
+    Write-Output "IMAGE_TAR_SHA256=$((Get-FileHash -LiteralPath $resolvedTar -Algorithm SHA256).Hash)"
+    Write-Output 'IMAGE_TAR_CONTENTS=PASS'
+  }
+  finally {
+    if (Test-Path -LiteralPath $tarAudit) { Remove-Item -LiteralPath $tarAudit -Recurse -Force }
+  }
+}
+if ($VerifyRegistryBackup) {
+  docker buildx imagetools inspect $ServerImage *> $null
+  if ($LASTEXITCODE -ne 0) { throw "registry backup inspect failed: $ServerImage" }
+  docker buildx imagetools inspect $EdgeImage *> $null
+  if ($LASTEXITCODE -ne 0) { throw "registry backup inspect failed: $EdgeImage" }
+  Write-Output 'REGISTRY_BACKUP=PASS'
+}
 Write-Output 'COMPOSE_CONFIG=PASS'
 Write-Output 'VOLUME_CHECK=PASS'
-Write-Output 'IMAGE_PULL=PASS'
+Write-Output 'LOCAL_RELEASE_IMAGES=PASS'
 if ($FpkFile) {
   $resolvedFpk = (Resolve-Path $FpkFile).Path
   $fpkAudit = Join-Path $env:TEMP ('lmm-final-fpk-' + [guid]::NewGuid().ToString('N'))
@@ -48,8 +106,11 @@ if ($FpkFile) {
     docker compose -f $finalCompose config *> $null
     if ($LASTEXITCODE -ne 0) { throw 'final FPK app/docker/docker-compose.yaml config failed' }
     $composeHash = (Get-FileHash -LiteralPath $finalCompose -Algorithm SHA256).Hash
+    $embeddedImages = @(Get-ChildItem -LiteralPath $payload -Recurse -File | Where-Object { $_.Name -match 'localmediamanager-images-.*\.tar$|release-images\.tar' })
+    if ($embeddedImages.Count -ne 0) { throw 'final FPK must not contain Docker image archives' }
     Write-Output 'FINAL_FPK_CONTAINS_APP_DOCKER_COMPOSE=PASS'
     Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_CONFIG=PASS'
+    Write-Output 'FINAL_FPK_EXCLUDES_DOCKER_IMAGES=PASS'
     Write-Output "FINAL_FPK_APP_DOCKER_COMPOSE_SIZE=$($composeInfo.Length)"
     Write-Output "FINAL_FPK_APP_DOCKER_COMPOSE_SHA256=$composeHash"
     Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_HEAD_BEGIN'

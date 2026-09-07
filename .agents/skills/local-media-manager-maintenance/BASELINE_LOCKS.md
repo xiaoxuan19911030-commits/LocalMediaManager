@@ -38,3 +38,11 @@
 - 允许修改条件：仅为明确的可恢复性问题，并保持现有 Device Auth、DPAPI、Access/Refresh 和 Remote Edge 协议不变。
 - 回归要求：缺失凭据时设置页可打开、可切 Local、可修改地址、可重新配对；配对成功后凭据恢复且 Remote 立即可用。
 - 关联记录：CHANGE_LOG.md「Remote 未认证阻断 Windows 设置恢复入口」
+
+## fnOS 手动镜像导入与 FPK 升级流程
+
+- 状态：用户确认，长期保护
+- 保护范围：fnOS 正式发布同时交付合并镜像 tar 与 FPK；Codex 只负责构建、校验和交付产物，不自动操作 fnOS 上传。用户先手动导入镜像 tar，再手动上传 FPK 原地升级；FPK 不内置镜像，lifecycle 不执行 `docker load`，GHCR 不是安装前置条件。
+- 允许修改条件：仅在用户明确要求变更 fnOS 正式发布方式，并重新确认镜像分发、数据保护和失败边界后。
+- 回归要求：Server/Remote Edge tag 与完整 revision 一致；合并 tar/FPK SHA-256、Image ID 和门禁结果可核验；安装流程不修改 `/data`、`/media`、数据库或用户数据。
+- 关联记录：CHANGE_LOG.md「fnOS 正式发布改为手动导入合并镜像 tar」

@@ -38,7 +38,7 @@ fnpack 输入必须采用官方 Docker App 结构：
 - Project 名永远固定为 `localmediamanager`；`fnos/config/resource` 与 Compose `name` 必须一致。
 - Server service 固定为 `localmediamanager-server`；状态判断依靠 Compose labels，不依赖完整容器名。
 - Gateway service 保持稳定实现，依赖 Server healthy。
-- Server 镜像必须是可拉取的版本化 GHCR linux/amd64 镜像；禁止正式包使用 `fnos-test` 或 `pull_policy: never`。
+- Server/Remote Edge 必须是与 Compose tag 一致、由用户先导入 fnOS Docker 本地镜像库的版本化 linux/amd64 Release 镜像；禁止正式包使用 `fnos-test`。FPK 不内置镜像，lifecycle 不执行 `docker load`；GHCR 仅作可选备份，不是安装前置条件。
 - `/data` 绑定 `${TRIM_PKGVAR}/data`；`/app/target` 绑定 `${TRIM_APPDEST}`。不要混淆 `/var/packages` 的持久目录与 `/var/apps` 的应用目标目录。
 - FPK 必须在没有媒体授权时也有合法启动路径；媒体目录不能成为 Project 创建和 APP 打开的前置条件。
 - 当前稳定范围是单 Root 到 `/media:ro`。多个授权路径不得拼成 `pathA:pathB:/media`，也不得未经专门验收自动生成多个 mount。
@@ -71,9 +71,9 @@ fnOS 负责 Docker Project 的创建、启动、更新和停止。package lifecy
 
 发布前核对：
 
-1. 镜像 tag 与 manifest/Server/Web 目标版本一致。
-2. `docker buildx imagetools inspect <image>` 有 `linux/amd64` manifest，并记录 index Digest。
-3. `docker pull <image>` 成功。
+1. 镜像 tag 与 manifest/Server/Web 目标版本一致；Server 与 Remote Edge 使用同一完整 Git revision。
+2. 对两个本地镜像执行 `docker image inspect`，确认 `linux/amd64`、完整 OCI revision、tag 与 Image ID；若同时发布 GHCR 备份，再执行 `docker buildx imagetools inspect <image>` 并记录 Registry Digest。
+3. `docker save` 生成单一 `localmediamanager-images-<版本>.tar`，归档内恰含 Server 与 Remote Edge 两个 Release 镜像；计算 SHA-256。该 tar 不得进入 FPK。
 4. Server entrypoint `/app/target/docker/server-entrypoint.sh` 与 Gateway entrypoint 都在最终 FPK payload 中。
 5. Server healthcheck 所用 `curl` 在镜像内存在，实际地址为 `http://127.0.0.1:47831/health`，返回 200。
 
@@ -103,11 +103,11 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 2. 使用 `SKILL.md` 的统一三段单数位版本规则。历史 `0.9.20` 之后禁止生成 `0.9.21`；未另行指定时使用 `1.0.0`。
 3. 统一 About、Web、Server、manifest 和 Compose image tag。
 4. 只构建任务涉及的 Server/Web；禁止夹带未验收修改。
-5. 发布 linux/amd64 Server 镜像，记录 GHCR 地址和 Digest，执行真实 pull。
-6. 从干净 staging 运行 `fnpack build`，不得覆盖旧包。
+5. 构建 linux/amd64 Server 与 Remote Edge，确认相同完整 Git revision，生成合并镜像 tar 并记录 Image ID、Digest 和 SHA-256；GHCR Push 可作为备份，但不是 fnOS 安装前置。
+6. 从干净 staging 运行 `fnpack build`，不得覆盖旧包；FPK 不得包含镜像 tar。
 7. 对最终 FPK 做只读 payload 检查和 SHA-256 计算；生成后不得二次修改。
-8. 用户未明确要求时不部署 NAS，不上传 FPK，不触碰正式数据。
-9. 将确证的版本、镜像、产物和真机结果更新到 `CURRENT_STATE.md`。
+8. 产物完成后停止自动部署，只向用户交付 tar/FPK 路径、SHA-256、revision、Image ID 和门禁结果；用户自行先导入镜像 tar，再手动上传 FPK 原地升级。
+9. 仅在用户确认安装完成后，记录并核验真实 fnOS 版本、容器和真机结果到 `CURRENT_STATE.md`。
 
 ## 发布前强制检查
 
@@ -117,7 +117,8 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 - Server/Gateway entrypoint 和 Web assets 存在。
 - Project 固定 `localmediamanager`。
 - 无 `fnos-test`、无 `pull_policy: never`、无错误 `/var/packages/.../target`、无 `pathA:pathB:/media`、无 override 依赖。
-- GHCR linux/amd64 manifest 和真实 pull PASS。
+- 合并镜像 tar 存在、只含本轮 Server/Remote Edge、两者完整 revision 一致，且 SHA-256 已记录；用户导入前不得开始 fnOS 安装验收。
+- GHCR manifest/digest 检查为可选备份发布项，不得把 GHCR pull 作为 fnOS 安装门禁。
 - lifecycle 无 Docker CLI 时不阻断 install/upgrade；status Running=0、Stopped=3、无 Docker=3。
 - `/data` 挂载和 Migration 不因安装壳更新而改变。
 
@@ -132,7 +133,7 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 3. 将 `app.tgz` 解到另一个临时目录。
 4. 验证 `docker/docker-compose.yaml`、entrypoint、nginx template 和 Web assets。
 5. 对解出的主 Compose 执行 `docker compose config`。
-6. 记录主 Compose大小/SHA-256 和 FPK 大小/SHA-256。
+6. 确认最终 FPK 未包含 `localmediamanager-images-*.tar`、镜像层或私有凭据；记录主 Compose 大小/SHA-256 和 FPK 大小/SHA-256。
 7. 删除临时审计目录，不修改原 FPK。
 
 发布门禁必须明确输出：`FINAL_FPK_CONTAINS_APP_DOCKER_COMPOSE=PASS`。
@@ -140,13 +141,14 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 ## 真机验收顺序
 
 1. 记录升级前版本、Project 名、容器状态和 `/data` 基本存在性；不输出敏感内容。
-2. 由用户在 fnOS 上传并更新唯一一个候选 FPK。
-3. 确认 Project 仍为 `localmediamanager`，没有 `localmediamanager2/3`。
-4. 检查 Server 是否持续 Running、RestartCount 是否稳定、Health 是否 healthy、`/health` 是否 200。
-5. 检查 Gateway Running、Unix socket 存在、APP 可打开且无 502/白屏。
-6. 检查更新后数据库、Migration 版本、评分、收藏、标签和既有影片仍在；禁止删除或重建数据来通过验收。
-7. 验证当前支持的单媒体 Root 可浏览和扫描；多 Root 在未明确发布支持前不作为通过条件。
-8. 将用户实际确认的结果写入 `CURRENT_STATE.md`；本地模拟不得记为真机 PASS。
+2. 用户先在 fnOS Docker“本地镜像”中导入唯一的合并镜像 tar，并确认 Compose 所需 Server/Remote Edge 本地 tag 均存在。
+3. 用户再在 fnOS 应用中心手动上传并更新唯一一个候选 FPK；Codex 不自动上传。
+4. 确认 Project 仍为 `localmediamanager`，没有 `localmediamanager2/3`。
+5. 检查 Server 是否持续 Running、RestartCount 是否稳定、Health 是否 healthy、`/health` 是否 200；确认未因 GHCR 不可访问而触发安装失败。
+6. 检查 Gateway Running、Unix socket 存在、APP 可打开且无 502/白屏；检查 Remote Edge 状态（若本版本包含）。
+7. 检查更新后数据库、Migration 版本、评分、收藏、标签和既有影片仍在；禁止删除或重建数据来通过验收。
+8. 验证当前支持的单媒体 Root 可浏览和扫描；多 Root 在未明确发布支持前不作为通过条件。
+9. 将用户实际确认的结果写入 `CURRENT_STATE.md`；本地模拟不得记为真机 PASS。
 
 ## 日志诊断停止条件
 

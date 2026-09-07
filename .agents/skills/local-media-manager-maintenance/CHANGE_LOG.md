@@ -326,3 +326,19 @@
 - 处理方式/当前状态：撤回未交付的 loader、构建脚本和 callback 改动，保留现有稳定发布链路；未生成可发布的内置镜像 FPK，GHCR 仍是当前 Compose 镜像来源。
 - 回归验证：callback shell 语法与工作树差异检查通过；内置镜像隔离升级测试失败于 `install_callback` 的无 Docker 门禁，未进入 NAS 验证。
 - 防复发措施：在获得 fnOS 官方、可验证的预加载钩子和更新后的 lifecycle 契约前，不得把 `docker load` 放入安装/升级 callback，也不得将试验 FPK 当作正式产物。
+
+## 2026-09-07 - 更新：fnOS 正式发布改为手动导入合并镜像 tar
+
+- 授权/任务依据：用户明确要求今后 FPK 与 Docker 镜像均由用户手动上传，GHCR 不再作为 fnOS 正式安装必经流程。
+- 范围：更新项目维护 Skill、已安装规则入口、fnOS Runbook、事故防复发规则和基线保护；未修改 Compose、lifecycle、构建脚本、NAS、数据库或媒体数据。
+- 结果：完成；默认交付物固定为 `localmediamanager-images-<版本>.tar` 与 `localmediamanager-<版本>.fpk`。Codex 完成构建、revision/Image ID/SHA-256/门禁后停止；用户先导入镜像 tar，再手动上传 FPK 原地升级。
+- 验证：已检索并消除维护文档中“GHCR pull 是正式安装硬门禁”的冲突表述；维护 Skill 结构与引用关系通过检查。
+- 未完成项/风险：无；合并镜像 tar 的生成与本地预检已在后续正式发布任务中补齐。
+
+## 2026-09-08 - 更新：fnOS 手动发布产物工具链
+
+- 授权/任务依据：用户要求按最新 fnOS 发布规范生成当前正式产物，并部署同版本 Windows 正式客户端。
+- 范围：新增合并 Server/Remote Edge 镜像 tar 构建工具，更新 fnOS 发布预检为本地 Release 镜像、tar 内容与 FPK 不含镜像校验；未修改 Compose、lifecycle、认证协议、数据库或媒体数据。
+- 结果：实现 `localmediamanager-images-<版本>.tar` 的固定产物生成，校验两个 tag、linux/amd64、Image ID、完整 OCI revision 与 Compose 引用一致；GHCR 仅作为可选备份检查。
+- 验证：PowerShell 语法、专项测试、Bridge 全量 626/626、Web build 与 Tauri cargo check 通过；正式镜像、tar、FPK、隔离 load 和 Windows Release 结果在本次发布完成后补录。
+- 未完成项/风险：本条记录创建时正式产物尚在构建阶段，完成前不得宣称发布门禁通过。
