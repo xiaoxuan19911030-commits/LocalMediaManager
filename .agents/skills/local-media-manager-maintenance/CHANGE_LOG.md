@@ -1,5 +1,15 @@
 # 更新与修复记录
 
+## 2026-09-07 - Bug：Remote Edge 正常浏览触发 EDGE_RATE_LIMIT
+
+- 授权/任务依据：用户报告 Windows `1.1.7` Remote 模式在正常打开设置、浏览影片墙、加载图片和刷新任务时返回 `EDGE_RATE_LIMIT`，并明确授权只调整 Remote Edge 限流。
+- 受影响范围：仅 `remote-edge` 的请求限流和对应自动化测试；未修改 Remote Device 认证、DPAPI、播放协议、Bridge 生命周期、fnOS Gateway、SQLite、媒体数据库或媒体数据。
+- 已确认根因：原实现以进程全局固定窗口统一限制所有请求为每分钟 60 次，未区分客户端 IP、认证、普通 API、图片、媒体流、HEAD/Range 或健康检查。现有 Edge 日志未记录拒绝请求，因此无法从历史日志可靠还原具体路径分布；客户端收到的结构化 `EDGE_RATE_LIMIT` 证明了该窗口已耗尽。
+- 处理方式/当前状态：改为按来源 IP 和请求类别独立计数：敏感 Remote Auth 为 20 次/分钟，普通 API 为 1200 次/分钟，图片/媒体 ticket/流为 6000 次/分钟，健康检查为 120 次/分钟。429 仅记录类别、无查询串路径、计数、额度和窗口，并携带 `Retry-After`；不会记录 Authorization、Refresh Token 或媒体 ticket。
+- 回归验证：Remote Edge 限流专项 7/7、Release build、Bridge 全量测试、Web build 通过。本机隔离 Edge Smoke 中设置、影片墙、图片、任务和流 HEAD 各连续 80 次均为 200；Range 透传为 206，保留 `Content-Range` 和 `Accept-Ranges`。
+- 防复发措施：保留按类别独立额度和跨类别隔离测试；后续 Remote Edge 发布前，必须针对普通 API、图片、任务和流量验证不会互相耗尽额度，且拒绝日志不得包含敏感查询参数。
+- 未完成项/风险：尚未构建镜像、FPK 或部署 fnOS；NAS 仍运行旧 Edge 镜像，需发布更新包后才能获得该修复。
+
 ## 2026-09-07 - Bug：Remote Device 管理成功空响应被前端当作 JSON 解析
 
 - 授权/任务依据：Windows ↔ fnOS Remote Device 手动 Smoke 中，用户在 fnOS Web 批准设备后页面显示 `Unexpected end of JSON input`。
@@ -281,3 +291,11 @@
 - 安全处理：Edge 仅在默认 Docker 网络暴露 47931，向 Server 使用内部服务名；不读取或注入 Bridge token。HTTPS 证书保存在应用持久目录的 Edge 专用路径，首次内部启动生成短期自签名证书，不进入镜像、FPK 或日志。
 - 验证：Remote Edge/Server 编译、fnOS Web 构建、Compose config 和 Bridge 全量 626/626 通过；真机部署、镜像 digest、FPK SHA256 和 NAS 状态尚未完成。
 - 未完成项/风险：本机 Docker Desktop 在回收构建缓存后持续阻塞 Docker CLI/buildx，无法安全构建或推送 1.1.3 镜像、生成 FPK 或执行真机升级；不得在未恢复 Docker 前进行 NAS 部署。
+
+## 2026-09-07 - 更新：固定 Docker 测试环境与发布后清理规则
+
+- 授权/任务依据：用户明确要求新增本地 Docker 测试环境长期规则。
+- 范围：项目维护 Skill 的 Docker 测试复用、临时环境清理、Volume 保护及正式发布后检查要求。
+- 结果：完成；默认复用 `lmm-test`，仅在必要时创建隔离环境，并要求清理无用途容器、无引用镜像和对应 BuildKit 缓存；Volume 默认不删除。
+- 验证：已核对规则与现有数据安全、发布和回滚边界一致；未修改源码、容器、镜像、Volume 或 NAS。
+- 未完成项/风险：无。

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using LocalMediaManager.RemoteEdge;
 
 var builder = WebApplication.CreateBuilder(args);
 // Request and HttpClient information logs include query strings; stream tickets must never reach logs.
@@ -26,10 +27,21 @@ builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
     .AllowAnyHeader().AllowAnyMethod()));
 builder.Services.AddHttpClient("upstream", client => client.BaseAddress = new Uri(upstream));
 var app = builder.Build();
-var window = new RateWindow(60, TimeSpan.FromMinutes(1));
+var rateLimiter = new EdgeRateLimiter();
 app.UseCors();
 app.Use(async (context, next) => {
-    if (!window.TryEnter()) { context.Response.StatusCode = 429; await context.Response.WriteAsJsonAsync(new { code = "EDGE_RATE_LIMIT" }); return; }
+    string clientAddress = context.Connection.RemoteIpAddress?.MapToIPv4().ToString() ?? "unknown";
+    EdgeRateLimitDecision decision = rateLimiter.TryEnter(clientAddress, context.Request.Path.Value);
+    if (!decision.Allowed)
+    {
+        app.Logger.LogWarning(
+            "Remote Edge rate limit rejected {Category} request. path={Path} count={Count} limit={Limit} windowSeconds={WindowSeconds}",
+            decision.Category, context.Request.Path.Value, decision.Count, decision.Limit, decision.Window.TotalSeconds);
+        context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.Response.Headers.RetryAfter = Math.Max(1, Math.Ceiling(decision.RetryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        await context.Response.WriteAsJsonAsync(new { code = "EDGE_RATE_LIMIT" });
+        return;
+    }
     if (context.Request.ContentLength is > 64 * 1024 * 1024) { context.Response.StatusCode = 413; return; }
     context.Request.Headers.Remove("X-LMM-Session");
     foreach (string header in context.Request.Headers.Keys.Where(k => k.StartsWith("X-Forwarded-", StringComparison.OrdinalIgnoreCase) || k.Equals("Forwarded", StringComparison.OrdinalIgnoreCase)).ToArray()) context.Request.Headers.Remove(header);
@@ -53,10 +65,3 @@ app.Run(async context => {
     await response.Content.CopyToAsync(context.Response.Body, context.RequestAborted);
 });
 await app.RunAsync();
-
-sealed class RateWindow
-{
-    private readonly int _limit; private readonly TimeSpan _period; private int _count; private DateTimeOffset _reset = DateTimeOffset.UtcNow;
-    public RateWindow(int limit, TimeSpan period) { _limit = limit; _period = period; }
-    public bool TryEnter() { lock (this) { if (DateTimeOffset.UtcNow >= _reset + _period) { _count = 0; _reset = DateTimeOffset.UtcNow; } return ++_count <= _limit; } }
-}
