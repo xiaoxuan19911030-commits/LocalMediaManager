@@ -316,3 +316,13 @@
 - 结果：完成；默认复用 `lmm-test`，仅在必要时创建隔离环境，并要求清理无用途容器、无引用镜像和对应 BuildKit 缓存；Volume 默认不删除。
 - 验证：已核对规则与现有数据安全、发布和回滚边界一致；未修改源码、容器、镜像、Volume 或 NAS。
 - 未完成项/风险：无。
+
+## 2026-09-07 - 评估：fnOS FPK 内置 Release 镜像
+
+- 授权/任务依据：用户要求评估并实现 FPK 内置 Server/Remote Edge 镜像，降低 fnOS 升级对 GHCR 网络的依赖。
+- 范围：仅在隔离环境评估 FPK 载荷、镜像归档和 fnOS lifecycle 兼容性；未部署 NAS、未修改数据库或媒体数据。
+- 证据：实验性 `docker save | gzip` 归档约 264,025,119 字节，试验 FPK 约 281,070,478 字节；未找到 fnOS 官方明确的包大小上限或保证在 Compose 启动前自动 `docker load` 的生命周期钩子。
+- 已确认根因：在 `install_callback`/`upgrade_callback` 强制执行 `docker load` 会违反本项目受保护的 `LIFECYCLE_NO_DOCKER` 约束；隔离 preflight 在无 Docker CLI 的 lifecycle 环境中因此失败。
+- 处理方式/当前状态：撤回未交付的 loader、构建脚本和 callback 改动，保留现有稳定发布链路；未生成可发布的内置镜像 FPK，GHCR 仍是当前 Compose 镜像来源。
+- 回归验证：callback shell 语法与工作树差异检查通过；内置镜像隔离升级测试失败于 `install_callback` 的无 Docker 门禁，未进入 NAS 验证。
+- 防复发措施：在获得 fnOS 官方、可验证的预加载钩子和更新后的 lifecycle 契约前，不得把 `docker load` 放入安装/升级 callback，也不得将试验 FPK 当作正式产物。

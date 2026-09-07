@@ -1,24 +1,12 @@
 param(
   [string]$Version = "",
   [string]$Fnpack = ".codex-temp\fnpack.exe",
-  [string]$OutputDirectory = "artifacts\fnpack-installfix",
-  [string]$ServerImage = "",
-  [string]$EdgeImage = "",
-  [string]$SourceRevision = ""
+  [string]$OutputDirectory = "artifacts\fnpack-installfix"
 )
 
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($Version)) { $Version = (Get-Content -Raw 'VERSION').Trim() }
 if ($Version -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid release version (must be x.y.z with single digits): $Version" }
-if ([string]::IsNullOrWhiteSpace($ServerImage)) { $ServerImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:$Version" }
-if ([string]::IsNullOrWhiteSpace($EdgeImage)) { $EdgeImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:$Version" }
-if ([string]::IsNullOrWhiteSpace($SourceRevision)) {
-  $SourceRevision = (git rev-parse HEAD).Trim()
-  $gitExitCode = $LASTEXITCODE
-} else {
-  $gitExitCode = 0
-}
-if ($gitExitCode -ne 0 -or $SourceRevision -notmatch '^[0-9a-f]{40}$') { throw "Invalid full source revision: $SourceRevision" }
 $syncScript = Join-Path (Get-Location) 'tools\sync-version.ps1'
 if (Test-Path -LiteralPath $syncScript) { & $syncScript }
 $source = (Resolve-Path 'fnos').Path
@@ -33,48 +21,6 @@ if (Test-Path -LiteralPath $output) { throw "Output already exists: $output" }
 New-Item -ItemType Directory -Path $staging | Out-Null
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 Copy-Item -Path (Join-Path $source '*') -Destination $staging -Recurse -Force
-
-$imageDirectory = Join-Path $staging 'app\docker\images'
-$imageTar = Join-Path (Get-Location) ("tmp\release-images-{0}-{1}.tar" -f $Version, (Get-Date -Format 'yyyyMMddHHmmssfff'))
-$imageBundle = Join-Path $imageDirectory 'release-images.tar.gz'
-New-Item -ItemType Directory -Path $imageDirectory -Force | Out-Null
-
-foreach ($image in @($ServerImage, $EdgeImage)) {
-  $inspect = docker image inspect $image | ConvertFrom-Json
-  if ($LASTEXITCODE -ne 0 -or $null -eq $inspect) { throw "Required release image is unavailable: $image" }
-  $revision = [string]$inspect[0].Config.Labels.'org.opencontainers.image.revision'
-  if ($revision -ne $SourceRevision) { throw "Release image revision mismatch: $image expected=$SourceRevision actual=$revision" }
-}
-
-try {
-  docker image save --output $imageTar $ServerImage $EdgeImage
-  if ($LASTEXITCODE -ne 0) { throw 'docker image save failed' }
-  $input = [IO.File]::OpenRead($imageTar)
-  try {
-    $outputStream = [IO.File]::Create($imageBundle)
-    try {
-      $gzip = [IO.Compression.GZipStream]::new($outputStream, [IO.Compression.CompressionLevel]::Optimal, $false)
-      try { $input.CopyTo($gzip) } finally { $gzip.Dispose() }
-    }
-    finally { $outputStream.Dispose() }
-  }
-  finally { $input.Dispose() }
-}
-finally {
-  if (Test-Path -LiteralPath $imageTar) { Remove-Item -LiteralPath $imageTar -Force }
-}
-
-$bundleHash = (Get-FileHash -LiteralPath $imageBundle -Algorithm SHA256).Hash.ToLowerInvariant()
-$metadata = @(
-  "SERVER_IMAGE=$ServerImage"
-  "EDGE_IMAGE=$EdgeImage"
-  "SOURCE_REVISION=$SourceRevision"
-  "BUNDLE_SHA256=$bundleHash"
-) -join "`n"
-[IO.File]::WriteAllText((Join-Path $imageDirectory 'release-images.env'), $metadata + "`n", [Text.UTF8Encoding]::new($false))
-Write-Output "BUNDLED_IMAGES_SIZE=$((Get-Item -LiteralPath $imageBundle).Length)"
-Write-Output "BUNDLED_IMAGES_SHA256=$bundleHash"
-Write-Output "BUNDLED_IMAGES_REVISION=$SourceRevision"
 
 $required = @(
   'app\docker\docker-compose.yaml'
