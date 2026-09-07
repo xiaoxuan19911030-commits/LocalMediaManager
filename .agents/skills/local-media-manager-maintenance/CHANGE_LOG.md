@@ -1,5 +1,13 @@
 # 更新与修复记录
 
+## 2026-09-07 - 更新：恢复 Docker Desktop 发布环境
+
+- 授权/任务依据：用户明确授权重新安装干净 Docker Desktop，并继续 Remote Edge 限流修复发布链路。
+- 范围：本机 Docker Desktop/BuildKit 环境；未恢复历史容器、镜像、缓存或 Volume，未修改 NAS、数据库或媒体数据。
+- 结果：Docker Desktop 4.90.0、Engine 29.7.2、buildx 0.36.1 恢复；hello-world、Server 1.1.8 和 Remote Edge 1.1.8 本地构建通过，OCI revision 为提交 `2f233e9`。
+- 验证：Remote Edge 专项 7/7、Bridge 全量 626/626、Web build、Tauri cargo check 均通过；GHCR Push 因当前凭据认证失败而未完成。
+- 未完成项/风险：需提供有效 GHCR 登录凭据后重试 Push；在 Push 成功前不得生成正式 FPK 或部署 NAS。
+
 ## 2026-09-07 - Bug：Remote Edge 正常浏览触发 EDGE_RATE_LIMIT
 
 - 授权/任务依据：用户报告 Windows `1.1.7` Remote 模式在正常打开设置、浏览影片墙、加载图片和刷新任务时返回 `EDGE_RATE_LIMIT`，并明确授权只调整 Remote Edge 限流。

@@ -1,5 +1,12 @@
 # 当前状态
 
+## 2026-09-07 - Remote Edge 限流修复 1.1.8 发布阻塞
+
+- 当前源码提交：`2f233e9`；版本已递增为 `1.1.8`。
+- 本地 Docker Desktop 4.90.0 / Engine 29.7.2 / buildx 0.36.1 已恢复；Server 与 Remote Edge 镜像本地构建通过，OCI revision 为 `2f233e9`。
+- GHCR Push 因当前登录凭据无效返回 `unauthenticated: User cannot be authenticated with the token provided.`；未生成 FPK、未部署或升级 NAS。
+- Remote Edge 专项 7/7、Bridge 全量 626/626、Web build、Tauri cargo check 均通过。
+
 ## 2026-09-07 - Remote Device 管理 UI 空响应解析阻塞
 
 - 真机手动 Smoke 已确认 Windows 能通过 Remote Edge 创建配对请求，fnOS Web 能显示相同请求。
