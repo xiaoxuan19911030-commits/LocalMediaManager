@@ -8,6 +8,14 @@
 - 回归要求：执行 FNOS_RUNBOOK.md 定义的 `fnOS media authorization regression` 六类场景，核验实际 Source、Destination、ReadOnly 与 API；失败或证据缺失禁止发布。
 - 关联记录：CHANGE_LOG.md「FNOS-MEDIA-AUTH-FALLBACK」。
 
+## fnOS Web 媒体目录选择分流
+
+- 状态：已恢复，长期保护
+- 保护范围：已授权且 `/media` 可访问时，媒体库“选择媒体文件夹”必须打开 LMM 深色 `MediaDirectoryBrowser`，以 `/media` 为根浏览、展开和选择子目录；不得调用 fnOS 白色系统授权选择器。仅后端明确报告未授权或未挂载时，才可调用 `trim.pickSharedFile()` 完成授权恢复。
+- 允许修改条件：仅为明确的媒体目录选择回归修复，并保持 fnOS 授权路径 → `/media:ro`、数据库和媒体数据不变。
+- 回归要求：未授权显示白色系统授权界面；已授权显示黑色 LMM 选择器；子目录可展开、选择并应用；重启、升级、Compose 重建后分流保持不变；非授权类网络/代理错误不得伪装成未授权。
+- 关联记录：CHANGE_LOG.md「FNOS-MEDIA-PICKER-ROUTING」。
+
 ## Remote Edge TLS 持久凭据保护
 
 - 状态：用户明确要求，长期保护。

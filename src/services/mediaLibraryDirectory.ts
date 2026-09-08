@@ -1,5 +1,15 @@
 export const NAS_MEDIA_ROOT = '/media'
 
+/**
+ * The fnOS picker is a recovery path only when the server explicitly reports
+ * that its authorized media mount is unavailable. Do not turn transient API,
+ * auth, or proxy failures into a misleading white system picker.
+ */
+export function isMediaDirectoryUnavailableError(reason: unknown): boolean {
+  const message = reason instanceof Error ? reason.message : String(reason ?? '')
+  return message.includes('当前媒体目录未授权') || message.includes('当前媒体存储尚未挂载')
+}
+
 export function normalizeNasMediaPath(value: string): string {
   const normalized = value.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/$/, '') || NAS_MEDIA_ROOT
   const segments = normalized.split('/').filter(Boolean)

@@ -17,7 +17,7 @@ import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
 import { isWebClient } from '@/services/clientPlatform'
 import { describeFolder, selectFolder } from '@/services/pathPicker'
-import { NAS_MEDIA_ROOT, normalizeNasMediaPath } from '@/services/mediaLibraryDirectory'
+import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT, normalizeNasMediaPath } from '@/services/mediaLibraryDirectory'
 import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, LibraryMissingCleanupPreview, MediaLibrary } from '@/types/media'
 
 const blankFolder = (path = ''): LibraryFolderInput => ({ path, includeSubfolders: true, enabled: true, scanMode: 'normal', excludePatterns: [] })
@@ -193,8 +193,10 @@ function LibraryEditor({ editor, busy, setEditor, updateEditor, updateFolder, sa
           const listing = await bridge.mediaDirectories(NAS_MEDIA_ROOT)
           setDirectoryPicker({ index, path: listing.path, name: listing.name, directories: listing.directories, loading: false })
           return
-        } catch {
-          // /media is unavailable; use fnOS authorization as the recovery path.
+        } catch (reason) {
+          // Only an explicit unauthorized/unmounted response may open the
+          // fnOS white authorization picker. Keep other failures visible.
+          if (!isMediaDirectoryUnavailableError(reason)) throw reason
         }
       }
       const selected = await selectFolder({ purpose: 'media-library', title: '选择媒体文件夹' })

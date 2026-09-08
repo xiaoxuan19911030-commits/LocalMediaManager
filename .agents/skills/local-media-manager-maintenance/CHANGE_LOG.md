@@ -1,5 +1,15 @@
 # 更新与修复记录
 
+## 2026-09-08 - Bug：FNOS-MEDIA-PICKER-ROUTING - 已授权媒体目录误弹白色选择器
+
+- 授权/任务依据：用户要求恢复 2026-09-03 已确认的黑色 `MediaDirectoryBrowser` 流程，允许修改 `LibrariesPage.tsx`，并禁止重新设计。
+- 受影响范围：fnOS Web 媒体库文件夹选择分流；未修改数据库、媒体、Remote、Gateway、SQLite、封面或刮削。
+- 当前证据：`3d6c4901b174a4107f0b47fceb566338c8e49c1e`（2026-09-04 基线提交）首次包含 `bridge.mediaDirectories('/media')`、`MediaDirectoryBrowser` 和仅在不可用时的系统授权 fallback；其后 `LibrariesPage.tsx` 无提交覆盖。当前代码对所有异常统一 fallback，可能把超时、代理/认证错误误判为未授权。
+- 已确认根因：源文件未被 Git 提交退化；分流逻辑的宽泛异常 fallback 是白色选择器回归的可证实风险，另需确保 fnOS Web 资产来自当前构建。
+- 处理方式/当前状态：新增 `isMediaDirectoryUnavailableError`，只有后端明确返回“当前媒体目录未授权”或“当前媒体存储尚未挂载”时才调用 `trim.pickSharedFile()`；已授权且 `/media` 可访问时继续进入黑色 `MediaDirectoryBrowser`，其他错误显示为页面错误而不改变授权状态。
+- 回归验证：媒体目录分流测试 4/4 通过；Web TypeScript/Vite fnOS build 通过；新 bundle 已包含 `media-directories`、黑色选择器提示与显式未授权文案；`FNOS_MEDIA_AUTHORIZATION_REGRESSION=PASS`（六类生命周期、实际 Docker `RW=false`、授权/未授权 API 均通过）。未执行真实 fnOS 安装验收。
+- 防复发措施：将“已授权 `/media` 严禁系统白色选择器、仅明确未授权/未挂载可 fallback”登记为受保护基线；发布前检查 Web bundle 与当前源码一致。
+
 ## 2026-09-08 - 更新：修正 fnOS 媒体授权修复发布版本
 
 - 授权/任务依据：用户确认 `1.1.9` 已存在，要求使用更高版本。
