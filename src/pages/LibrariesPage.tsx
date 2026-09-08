@@ -194,9 +194,11 @@ function LibraryEditor({ editor, busy, setEditor, updateEditor, updateFolder, sa
           setDirectoryPicker({ index, path: listing.path, name: listing.name, directories: listing.directories, loading: false })
           return
         } catch (reason) {
-          // Only an explicit unauthorized/unmounted response may open the
-          // fnOS white authorization picker. Keep other failures visible.
-          if (!isMediaDirectoryUnavailableError(reason)) throw reason
+          if (isMediaDirectoryUnavailableError(reason)) {
+            setPickerError('媒体目录未授权，请先到 fnOS 应用设置中授权媒体目录。')
+            return
+          }
+          throw reason
         }
       }
       const selected = await selectFolder({ purpose: 'media-library', title: '选择媒体文件夹' })

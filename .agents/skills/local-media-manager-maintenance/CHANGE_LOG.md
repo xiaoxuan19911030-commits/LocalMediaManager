@@ -413,6 +413,12 @@
 - 处理方式：改为 `COPY remote-edge/entrypoint.sh /entrypoint.sh` 并从 `remote-edge/LocalMediaManager.RemoteEdge.csproj` 发布，保持运行时入口内容不变。
 - 验证：修复后重新执行 linux/amd64 Release build，并核对完整 OCI revision 与 Server 一致。
 
+## 2026-09-08 - 修复：媒体库选择器取消 fnOS 白色授权回退
+
+- 范围：仅 `LibrariesPage.tsx` 媒体库文件夹选择分流与保护基线。
+- 处理：已授权路径继续打开深色 `MediaDirectoryBrowser`；未授权仅显示明确提示；超时、502、认证和代理错误显示原始错误，均不再调用 `trim.pickSharedFile()`。
+- 验证：待执行媒体目录选择专项回归。
+
 ### 发布结果（1.2.2）
 
 - 验证结果：Remote Edge 7/7、Bridge 626/626、fnOS media authorization regression、发布预检、合并镜像 tar 导入验证均通过；FPK 不含 Docker 镜像且 lifecycle 不执行 `docker load`。
