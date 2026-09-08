@@ -1,7 +1,7 @@
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /app
 COPY . .
-RUN dotnet publish LocalMediaManager.RemoteEdge.csproj -c Release -o /out
+RUN dotnet publish remote-edge/LocalMediaManager.RemoteEdge.csproj -c Release -o /out
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 ARG SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" \

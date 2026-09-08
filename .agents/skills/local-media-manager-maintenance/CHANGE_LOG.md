@@ -409,6 +409,6 @@
 
 - 授权/任务依据：本轮正式 1.2.2 发布构建在仓库根目录 context 下执行。
 - 受影响范围：仅 `remote-edge/Dockerfile` 的 entrypoint 复制路径；未修改 Edge 运行逻辑、认证、媒体、数据库或 fnOS 配置。
-- 已确认根因：Dockerfile 使用根 context 时写成 `COPY entrypoint.sh`，实际文件位于 `remote-edge/entrypoint.sh`，导致构建阶段 checksum 失败。
-- 处理方式：改为 `COPY remote-edge/entrypoint.sh /entrypoint.sh`，保持运行时入口内容不变。
+- 已确认根因：Dockerfile 使用根 context 时项目文件和入口脚本均位于 `remote-edge/` 子目录，原路径导致 checksum/MSBuild 找不到文件。
+- 处理方式：改为 `COPY remote-edge/entrypoint.sh /entrypoint.sh` 并从 `remote-edge/LocalMediaManager.RemoteEdge.csproj` 发布，保持运行时入口内容不变。
 - 验证：修复后重新执行 linux/amd64 Release build，并核对完整 OCI revision 与 Server 一致。
