@@ -40,7 +40,8 @@ fnpack 输入必须采用官方 Docker App 结构：
 - Gateway service 保持稳定实现，依赖 Server healthy。
 - Server/Remote Edge 必须是与 Compose tag 一致、由用户先导入 fnOS Docker 本地镜像库的版本化 linux/amd64 Release 镜像；禁止正式包使用 `fnos-test`。FPK 不内置镜像，lifecycle 不执行 `docker load`；GHCR 仅作可选备份，不是安装前置条件。
 - `/data` 绑定 `${TRIM_PKGVAR}/data`；`/app/target` 绑定 `${TRIM_APPDEST}`。不要混淆 `/var/packages` 的持久目录与 `/var/apps` 的应用目标目录。
-- FPK 必须在没有媒体授权时也有合法启动路径；媒体目录不能成为 Project 创建和 APP 打开的前置条件。
+- FPK 必须在没有媒体授权时也有合法启动路径；合法启动不等于创建假的 `/media` 回退挂载。未授权时允许应用启动，媒体 UI/API 明确显示未授权，不得将应用自身 media 目录伪装为授权目录。
+- 已授权时实际挂载 Source 必须与 fnOS 授权目录一致、Destination 必须为 `/media`、ReadOnly 必须为 true。Source 不一致、挂载失败或实际可写必须明确报错，禁止静默回退。
 - 当前稳定范围是单 Root 到 `/media:ro`。多个授权路径不得拼成 `pathA:pathB:/media`，也不得未经专门验收自动生成多个 mount。
 - 禁止依赖未经 fnOS 真实确认的 `docker-compose.override.yaml`。
 
@@ -110,6 +111,8 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 9. 仅在用户确认安装完成后，记录并核验真实 fnOS 版本、容器和真机结果到 `CURRENT_STATE.md`。
 
 ## 发布前强制检查
+
+- 必须通过 `fnOS media authorization regression`：覆盖无授权新安装、有授权新安装、原地升级、禁用后启用、Compose 重建、Docker 存储迁移后重建。每项记录授权状态、实际 Source/Destination/ReadOnly 和目录 API 结果；无授权时应用可启动且明确未授权，有授权时只读挂载真实目录且 API 返回其子目录。发布产物门禁必须有隔离生命周期和真实 Docker mount/API 证据，不得将六个相同模板渲染冒充回归；真机结果在用户手动安装后另行记录，失败则不得标记发布验收完成。
 
 - FPK 格式、manifest、版本一致。
 - `app/docker/docker-compose.yaml` 在 staging 和最终 FPK payload 中均存在、非空。

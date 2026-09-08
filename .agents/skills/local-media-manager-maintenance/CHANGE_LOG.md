@@ -1,5 +1,24 @@
 # 更新与修复记录
 
+## 2026-09-08 - Bug：FNOS-MEDIA-AUTH-FALLBACK - 授权目录未映射与 RW 差异
+
+- 授权/任务依据：用户明确要求禁止假媒体回退、保护授权目录到 `/media:ro` 的映射，并以六类生命周期专项回归作为发布门禁。
+- 受影响范围：fnOS 授权路径、Compose、生命周期和媒体目录未授权响应；未修改 NAS、媒体、数据库、`/data`、Remote、Gateway 或其他业务。
+- 当前证据：Docker UI 中当前项目 YAML 与源码均声明授权变量为空时回退到应用自身 media 目录，并附带 `:ro`；容器详情却显示该回退目录到 `/media` 为读写。应用访问权限列表另有用户影片目录。install/upgrade/config callbacks 仅记录授权诊断，main start 不重建挂载；预检脚本手工注入测试授权变量，不能证明真机变量传递。
+- 已确认根因：变量为空被 Compose 默认值静默替换为应用自身 media 目录；callbacks 原先只记录诊断，`main start` 也不依据本次生命周期变量生成实际 Compose，导致安装、升级或重建继续复用错误挂载。旧源码中的短格式 `:ro` 只是期望配置，不是运行容器证据；真机 RW 表明已创建容器的 Mounts 未落实该标志，旧流程又没有实际 Mounts 门禁，因此一直未被阻断。
+- 处理方式/当前状态：删除应用 media 回退与镜像 `/media` VOLUME；增加稳定模板和生命周期渲染器，无授权生成无 `/media` mount 的 Compose，单一有效授权生成 `create_host_path=false` 的 long-syntax `/media` 只读 bind；install、upgrade、config 和 start 均重新渲染。Server 通过 `LMM_MEDIA_AUTHORIZED=0` 明确返回未授权状态。
+- 回归验证：Bridge 626/626、Web build、Tauri cargo check通过；专项隔离回归覆盖新安装未授权/已授权、原地升级、禁用启用、Compose 重建、Docker 存储迁移后重建，真实 Docker inspect 确认授权 mount `RW=false`，授权 API 返回真实子目录，未授权应用正常启动且 API 明确返回未授权。真机 Source/ReadOnly/API 待用户手动安装新包后验收。
+- 防复发措施：发布必须通过 `fnOS media authorization regression`，覆盖新安装授权/未授权、原地升级、禁用启用、Compose 重建和 Docker 存储迁移后重建；证据不足须保留未通过状态。
+
+## 2026-09-08 - Bug：REMOTE-EDGE-TLS-MISSING - TLS 持久目录为空
+
+- 授权/任务依据：用户确认 NAS TLS 目录为空，要求仅查找原凭据并交由用户手动上传，同时固化保护规则。
+- 受影响范围：Remote Edge 启动所需 edge.crt/edge.key；本轮仅修改维护文档，未修改代码、Compose、NAS 或用户数据。
+- 已确认根因：据用户真机确认，Compose 所需证书和私钥缺失；造成文件丢失的具体操作未独立确认。
+- 处理方式/当前状态：在本机既有忽略诊断目录找到原 Edge 证书、私钥及 CA；不重新生成，不复制或上传凭据。用户手动恢复尚待执行。
+- 回归验证：本机证书/私钥匹配，SAN 含目标 NAS IP，有效期至 2027-09-07；Windows 根证书库已信任对应 CA，证书链验证通过。未输出私钥内容，未验收 NAS 启动。
+- 防复发措施：TLS 持久凭据不得随卸载、重装或运行层重建作为临时数据清理，必须保护并安全备份；规则写入 SKILL.md 和基线保护清单。
+
 ## 2026-09-07 - Bug：Remote 未认证阻断 Windows 设置恢复入口
 
 - 授权/任务依据：用户明确要求修复正式客户端 Remote 凭据丢失或未认证时无法重新配对的死循环，仅调整设置页恢复入口。

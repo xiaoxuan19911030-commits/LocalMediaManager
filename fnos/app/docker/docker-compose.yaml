@@ -15,7 +15,8 @@ services:
       LMM_IMAGE_ROOT: /data/MediaStorage
       LMM_LIBRARY_ROOT: /media
       LMM_FNOS_DATA_HOST_PATH: ${TRIM_PKGVAR:-/var/packages/localmediamanager}/data
-      LMM_FNOS_MEDIA_HOST_PATH: ${TRIM_DATA_ACCESSIBLE_PATHS:-${TRIM_PKGVAR:-/var/packages/localmediamanager}/media}
+      LMM_FNOS_MEDIA_HOST_PATH: ""
+      LMM_MEDIA_AUTHORIZED: "0"
       TRIM_API_TOKEN: ${TRIM_API_TOKEN:-}
       LMM_LEGACY_ROOT: /data
       LMM_MODEL_ROOT: /models
@@ -28,7 +29,6 @@ services:
       - default
       - scraper-proxy-net
     volumes:
-      - ${TRIM_DATA_ACCESSIBLE_PATHS:-${TRIM_PKGVAR:-/var/packages/localmediamanager}/media}:/media:ro
       - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/data:/data
       - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/models:/models:ro
       - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/cache:/cache

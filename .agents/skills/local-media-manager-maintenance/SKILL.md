@@ -47,6 +47,8 @@ Unified Server API
 
 ### 固定容器路径
 
+fnOS 授权媒体目录 → `/media:ro` 是受保护基线。未授权时允许应用启动，但媒体 UI/API 必须明确表示未授权，不得创建应用自身 media 目录的假挂载。已授权时必须核验实际 Source 与授权目录一致、Destination 为 `/media`、ReadOnly 为 true；不一致必须明确报错。涉及 `TRIM_DATA_ACCESSIBLE_PATHS`、fnOS 授权或 Compose media volume 的修改必须有明确授权，并通过 `fnOS media authorization regression` 才能发布；不可用模板检查代替实际挂载验证。
+
 - `/data`：持久数据和数据库
 - `/media`：媒体库根目录
 - `/models`：模型
@@ -69,6 +71,8 @@ Web/fnOS 只保存容器路径，不保存 `C:\`、`D:\`、`/vol*` 等宿主路�
 MetaTube、MDC-NG 和 `scraper-proxy` 是独立 Docker 应用，不打进 LMM FPK，也不与 LMM 绑定发布。迁移时分别保留各自数据库、WAL/SHM、配置和 volume。代理网络只允许指定刮削服务加入，LMM、fnOS 系统和其他容器不得自动加入。
 
 ## 安全红线
+
+Remote Edge TLS 持久目录及其证书、私钥属于需要保护和安全备份的运行凭据。fnOS 卸载、重装、升级或运行层重建不得将其当作临时数据清理；恢复优先使用原证书和原 CA。私钥不得进入 Git、源码、FPK、镜像或日志。
 
 未经用户明确授权，禁止：
 

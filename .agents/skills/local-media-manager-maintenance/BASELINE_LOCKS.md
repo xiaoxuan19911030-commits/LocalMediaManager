@@ -1,5 +1,21 @@
 # 已完成基线保护清单
 
+## fnOS 授权媒体目录映射
+
+- 状态：已实现并通过隔离专项回归；真机结果须在用户手动安装后单独验收。
+- 保护范围：fnOS 实际授权媒体目录必须映射为 `/media:ro`；未授权允许应用启动但必须明确未授权，不得创建应用自身 media 目录的假回退挂载。
+- 允许修改条件：涉及 `TRIM_DATA_ACCESSIBLE_PATHS`、`/media`、fnOS 授权及 Compose media volume 必须明确授权；保留用户数据与其他受保护模块。
+- 回归要求：执行 FNOS_RUNBOOK.md 定义的 `fnOS media authorization regression` 六类场景，核验实际 Source、Destination、ReadOnly 与 API；失败或证据缺失禁止发布。
+- 关联记录：CHANGE_LOG.md「FNOS-MEDIA-AUTH-FALLBACK」。
+
+## Remote Edge TLS 持久凭据保护
+
+- 状态：用户明确要求，长期保护。
+- 保护范围：TLS 持久目录、Edge 证书和私钥及对应 CA 备份；卸载、重装、升级或运行层重建不得将其作为临时数据删除。
+- 允许修改条件：用户明确授权证书恢复或轮换；优先恢复原凭据，私钥不进入源码、Git、FPK、镜像或日志。
+- 回归要求：证书/私钥匹配、SAN 与访问地址一致、有效期和客户端 CA 信任正确；本机验证不代替 NAS 启动验收。
+- 关联记录：CHANGE_LOG.md「REMOTE-EDGE-TLS-MISSING」。
+
 本文件用于保护用户已经确认正常或已经验收的功能。登记在此处的功能默认冻结：未经用户明确授权，不得修改其行为、数据流程、页面结构、交互、样式或相关依赖。发现疑似问题时先记录证据并请求授权，不得顺手修复或重构。
 
 ## 使用规则

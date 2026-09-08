@@ -28,6 +28,6 @@ ENV ASPNETCORE_URLS=http://0.0.0.0:47831 \
     LMM_BRIDGE_URL=http://0.0.0.0:47831 \
     LMM_LEGACY_ROOT=/data \
     LMM_MODEL_ROOT=/models
-VOLUME ["/data", "/media", "/models", "/cache"]
+VOLUME ["/data", "/models", "/cache"]
 EXPOSE 47831
 ENTRYPOINT ["/entrypoint.sh"]

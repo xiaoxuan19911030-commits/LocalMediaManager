@@ -34,6 +34,8 @@ foreach ($v in $volumes) {
 }
 $dataMounts = @($volumes | Where-Object { $_.target -eq '/data' })
 if ($dataMounts.Count -ne 1) { throw '/data mount must be unique' }
+$unauthorizedMediaMounts = @($volumes | Where-Object { $_.target -eq '/media' })
+if ($unauthorizedMediaMounts.Count -ne 0) { throw 'unauthorized baseline must not create a false /media mount' }
 if ($json -match '/var/packages/localmediamanager/target|fnos-test|pull_policy:\s*never') { throw 'forbidden release reference found' }
 if ([string]$cfg.services.'localmediamanager-server'.image -ne $ServerImage) { throw 'Compose Server image does not match the release image tag' }
 if ([string]$cfg.services.'localmediamanager-remote-edge'.image -ne $EdgeImage) { throw 'Compose Remote Edge image does not match the release image tag' }
@@ -103,6 +105,11 @@ if ($FpkFile) {
     }
     $composeInfo = Get-Item -LiteralPath $finalCompose
     if ($composeInfo.Length -eq 0) { throw 'FINAL_FPK_APP_DOCKER_COMPOSE_EMPTY' }
+    foreach ($requiredMediaFilenub in @('docker-compose.media-template.yaml', 'render-media-compose.sh')) {
+      if (-not (Test-Path -LiteralPath (Join-Path $payload "docker\$requiredMediaFilenub") -PathType Leaf)) {
+        throw "FINAL_FPK_MISSING_MEDIA_AUTHORIZATION_FILE: $requiredMediaFilenub"
+      }
+    }
     docker compose -f $finalCompose config *> $null
     if ($LASTEXITCODE -ne 0) { throw 'final FPK app/docker/docker-compose.yaml config failed' }
     $composeHash = (Get-FileHash -LiteralPath $finalCompose -Algorithm SHA256).Hash
@@ -111,6 +118,7 @@ if ($FpkFile) {
     Write-Output 'FINAL_FPK_CONTAINS_APP_DOCKER_COMPOSE=PASS'
     Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_CONFIG=PASS'
     Write-Output 'FINAL_FPK_EXCLUDES_DOCKER_IMAGES=PASS'
+    Write-Output 'FINAL_FPK_MEDIA_AUTHORIZATION_FILES=PASS'
     Write-Output "FINAL_FPK_APP_DOCKER_COMPOSE_SIZE=$($composeInfo.Length)"
     Write-Output "FINAL_FPK_APP_DOCKER_COMPOSE_SHA256=$composeHash"
     Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_HEAD_BEGIN'
@@ -145,7 +153,10 @@ function Test-Lifecycle([string[]]$Roots, [string]$Callback) {
   $cmd = ConvertTo-BashPath (Resolve-Path (Join-Path 'fnos\cmd' $Callback)).Path
   $bashRoot = ConvertTo-BashPath (Resolve-Path $root).Path
   $bashAppdest = "$bashRoot/appdest"
-  bash -c "PATH=/usr/bin:/bin TRIM_APPDEST='$bashAppdest' TRIM_DATA_ACCESSIBLE_PATHS='$($Roots[0])' bash '$cmd'"
+  $authorized = Join-Path $root 'authorized'
+  New-Item -ItemType Directory -Path $authorized -Force | Out-Null
+  $bashAuthorized = ConvertTo-BashPath (Resolve-Path $authorized).Path
+  bash -c "PATH=/usr/bin:/bin TRIM_APPDEST='$bashAppdest' TRIM_DATA_ACCESSIBLE_PATHS='$bashAuthorized' bash '$cmd'"
   if ($LASTEXITCODE -ne 0) { throw "${Callback} failed without Docker CLI" }
   $generated = Join-Path $appdest 'docker\docker-compose.yaml'
   if (-not (Test-Path $generated)) { throw "${Callback} generated Compose in the wrong location" }
@@ -169,7 +180,11 @@ Remove-Item -LiteralPath (Split-Path $one -Parent | Split-Path -Parent) -Recurse
 Remove-Item -LiteralPath (Split-Path $two -Parent | Split-Path -Parent) -Recurse -Force
 Remove-Item -LiteralPath (Split-Path $three -Parent | Split-Path -Parent) -Recurse -Force
 Write-Output 'LIFECYCLE_NO_DOCKER=PASS'
-$mainStart = bash -c 'PATH=/usr/bin:/bin bash fnos/cmd/main start'; if ($LASTEXITCODE -ne 0) { throw 'cmd/main start failed without Docker CLI' }
+$mainRoot = Join-Path $env:TEMP ('lmm-main-start-' + [guid]::NewGuid().ToString('N'))
+$mainApp = Join-Path $mainRoot 'app'
+Copy-Item -LiteralPath 'fnos\app' -Destination $mainApp -Recurse -Force
+$bashMainApp = ConvertTo-BashPath (Resolve-Path $mainApp).Path
+$mainStart = bash -c "PATH=/usr/bin:/bin TRIM_APPDEST='$bashMainApp' TRIM_PKGTMP='/tmp/lmm-main-state' TRIM_DATA_ACCESSIBLE_PATHS='' bash fnos/cmd/main start"; if ($LASTEXITCODE -ne 0) { throw 'cmd/main start failed without Docker CLI' }
 $mainStop = bash -c 'PATH=/usr/bin:/bin bash fnos/cmd/main stop'; if ($LASTEXITCODE -ne 0) { throw 'cmd/main stop failed without Docker CLI' }
 bash -c 'PATH=/usr/bin:/bin bash fnos/cmd/main status' *> $null
 if ($LASTEXITCODE -ne 3) { throw 'cmd/main status did not return 3 without Docker CLI' }
@@ -198,3 +213,7 @@ Remove-Item -LiteralPath $mockDir -Recurse -Force
 Write-Output 'STATUS_RUNNING=PASS'
 Write-Output 'STATUS_STOPPED=PASS'
 Write-Output 'STATUS_NO_DOCKER=PASS'
+Remove-Item -LiteralPath $mainRoot -Recurse -Force
+
+& (Join-Path $PSScriptRoot 'fnos-media-authorization-regression.ps1') -ServerImage $ServerImage
+if ($LASTEXITCODE -ne 0) { throw 'fnOS media authorization regression failed' }

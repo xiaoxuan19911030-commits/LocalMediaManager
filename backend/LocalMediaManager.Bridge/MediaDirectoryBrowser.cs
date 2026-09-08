@@ -18,6 +18,8 @@ public sealed class MediaDirectoryBrowser
         string? path = Normalize(requestedPath);
         if (path is null)
             throw new ArgumentException("媒体目录必须位于 /media 下。", nameof(requestedPath));
+        if (string.Equals(Environment.GetEnvironmentVariable("LMM_MEDIA_AUTHORIZED"), "0", StringComparison.Ordinal))
+            return new(false, path, path == Root ? "媒体文件" : Path.GetFileName(path), Array.Empty<MediaDirectoryItem>(), "当前媒体目录未授权，请先在 fnOS 应用设置中授权媒体目录。");
         if (!Directory.Exists(path))
             return new(false, path, path == Root ? "媒体文件" : Path.GetFileName(path), Array.Empty<MediaDirectoryItem>(), "当前媒体存储尚未挂载，请先在 fnOS 应用设置中配置媒体目录。");
 
