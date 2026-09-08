@@ -404,3 +404,11 @@
 - 结果：后续 Server/Remote Edge 构建只发送源码所需上下文。
 - 验证：待重新执行两镜像 Release build。
 - 未完成项/风险：无。
+
+## 2026-09-08 - 修复：Remote Edge 根目录构建入口路径
+
+- 授权/任务依据：本轮正式 1.2.2 发布构建在仓库根目录 context 下执行。
+- 受影响范围：仅 `remote-edge/Dockerfile` 的 entrypoint 复制路径；未修改 Edge 运行逻辑、认证、媒体、数据库或 fnOS 配置。
+- 已确认根因：Dockerfile 使用根 context 时写成 `COPY entrypoint.sh`，实际文件位于 `remote-edge/entrypoint.sh`，导致构建阶段 checksum 失败。
+- 处理方式：改为 `COPY remote-edge/entrypoint.sh /entrypoint.sh`，保持运行时入口内容不变。
+- 验证：修复后重新执行 linux/amd64 Release build，并核对完整 OCI revision 与 Server 一致。
