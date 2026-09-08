@@ -8,4 +8,7 @@ backend/**/obj
 数据
 tmp
 .codex-temp
+artifacts
+*.fpk
+*.tar
 docker/volumes

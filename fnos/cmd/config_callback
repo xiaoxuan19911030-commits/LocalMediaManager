@@ -1,5 +1,6 @@
 #!/bin/bash
 set -eu
+. "${TRIM_APPDEST}/authorization/resolve-authorized-media.sh"
 
 /bin/sh "${TRIM_APPDEST}/docker/render-media-compose.sh"
 

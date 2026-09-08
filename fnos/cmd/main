@@ -23,6 +23,7 @@ stop_marker="$state_root/.localmediamanager-stop-requested"
 case $1 in
 start)
     rm -f "$stop_marker"
+    . "${TRIM_APPDEST}/authorization/resolve-authorized-media.sh"
     /bin/sh "${TRIM_APPDEST}/docker/render-media-compose.sh"
     exit 0
     ;;

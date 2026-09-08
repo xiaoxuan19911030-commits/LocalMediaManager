@@ -55,6 +55,13 @@ fnOS 授权媒体目录 → `/media:ro` 是受保护基线。未授权时允许�
 - `/cache`：缓存
 - `/data/MediaStorage`：海报、缩略图、Fanart、预览、截图、GIF、NFO 等媒体资源
 
+fnOS 授权路径持久化规则：lifecycle 不得把某一次回调临时注入的
+`TRIM_DATA_ACCESSIBLE_PATHS` 当作唯一来源。收到 `TRIM_API_TOKEN` 时，必须通过 fnOS 官方
+Unix socket API `trim.file.getSharedAccessibleFolders` 重新读取当前共享授权，并仅将返回
+路径缓存到应用 `run` 目录供无 token 的后续 `main start` 使用；API 返回空或错误时保持明确
+未授权状态，禁止回退到 `${TRIM_PKGVAR}/media` 或其他伪造挂载。任何涉及此解析层的修改都
+必须运行 resolver 回归和完整 `fnOS media authorization regression`。
+
 Web/fnOS 只保存容器路径，不保存 `C:\`、`D:\`、`/vol*` 等宿主路径。宿主路径只能出现在经确认的 Docker/Compose volume mapping 中。fnOS `/data` 必须绑定应用持久目录，由 fnOS 安装位置和官方迁移能力管理；Web 不得伪造数据存储池切换。
 
 ### 媒体身份与数据归属

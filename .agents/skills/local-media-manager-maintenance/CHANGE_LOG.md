@@ -387,3 +387,20 @@
 - 结果：实现 `localmediamanager-images-<版本>.tar` 的固定产物生成，校验两个 tag、linux/amd64、Image ID、完整 OCI revision 与 Compose 引用一致；GHCR 仅作为可选备份检查。
 - 验证：PowerShell 语法、专项测试、Bridge 全量 626/626、Web build 与 Tauri cargo check 通过；正式镜像、tar、FPK、隔离 load 和 Windows Release 结果在本次发布完成后补录。
 - 未完成项/风险：本条记录创建时正式产物尚在构建阶段，完成前不得宣称发布门禁通过。
+
+## 2026-09-08 - Bug：FNOS-MEDIA-AUTH-PERSISTENCE - 已授权目录在 lifecycle 中丢失
+
+- 授权/任务依据：用户授权修复 fnOS 已授权媒体目录但 `TRIM_DATA_ACCESSIBLE_PATHS` 为空的问题。
+- 受影响范围：fnOS lifecycle 授权路径获取、Compose media bind 渲染与授权诊断；未修改前端选择器、数据库、媒体、Remote、Gateway 或 SQLite。
+- 已确认根因：包只读取临时 `TRIM_DATA_ACCESSIBLE_PATHS`，未使用 fnOS 官方 `trim.file.getSharedAccessibleFolders` 后端 API，也未持久化路径；因此回调/重建阶段变量为空时错误进入未授权状态。
+- 处理方式/当前状态：新增授权解析脚本；有 `TRIM_API_TOKEN` 时经官方 Unix socket API 查询并缓存真实路径，无 token 启动读取缓存；API 空/错误保持未授权，禁止伪造 `/media` 回退。诊断记录授权来源但不记录 token。
+- 回归验证：官方 API resolver（API 查询、缓存写入、无 token 读取）通过；`fnOS media authorization regression` 六类场景及实际只读挂载/API 检查通过。真机新 FPK 安装后的 Source、ReadOnly 与 API 结果待用户手动升级后验收。
+- 防复发措施：规则已写入 `SKILL.md`、`FNOS_RUNBOOK.md`、`BASELINE_LOCKS.md` 与 `INCIDENTS.md`；发布门禁强制运行 resolver 与媒体授权专项回归。
+
+## 2026-09-08 - 更新：Docker 发布上下文隔离
+
+- 授权/任务依据：本轮 1.2.2 fnOS 正式镜像构建；构建上下文曾包含本地历史产物，影响构建稳定性。
+- 范围：`.dockerignore` 增加 `artifacts`、FPK 和镜像 tar 排除；未改变镜像内容、运行配置或用户数据。
+- 结果：后续 Server/Remote Edge 构建只发送源码所需上下文。
+- 验证：待重新执行两镜像 Release build。
+- 未完成项/风险：无。

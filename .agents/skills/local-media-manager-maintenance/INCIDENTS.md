@@ -102,6 +102,23 @@
 
 **以后禁止：** `/var/packages/localmediamanager/target`、把 `/data` 绑定到应用 target、在 Web/Gateway 中发明新的宿主路径。
 
+## 11. fnOS 授权路径只在临时 lifecycle 环境可见
+
+**现象：** fnOS UI 已保存共享媒体目录，但 `config_callback`/启动阶段收到的
+`TRIM_DATA_ACCESSIBLE_PATHS` 为空，Server 没有 `/media` 挂载，媒体目录 API 返回未授权。
+
+**根因：** 包把一次 lifecycle 注入的环境变量当作唯一授权来源；未调用 fnOS 官方
+`trim.file.getSharedAccessibleFolders` API，也没有持久化授权路径，因此停用→启用或
+Compose 重建时无法恢复 UI 中已有授权。
+
+**修复：** 在带 `TRIM_API_TOKEN` 的 callback 中通过
+`/var/run/trim_open_gateway_apiscope.socket` 查询官方共享授权并缓存路径；无 token 的
+`main start` 读取该缓存，空结果保持明确未授权。Compose 继续只生成真实 Source →
+`/media:ro`，不创建应用自身 media 假回退。
+
+**以后禁止：** 仅凭模板或单次 `TRIM_DATA_ACCESSIBLE_PATHS` 宣称授权已生效；不得硬编码用户
+路径、把 token 写入缓存/日志，或在 API 空/错误时静默回退到 `${TRIM_PKGVAR}/media`。
+
 ## 事故处理模板
 
 新增事故时记录：

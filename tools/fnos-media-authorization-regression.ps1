@@ -17,10 +17,18 @@ function Invoke-Native([string]$Name, [scriptblock]$Command) {
   if ($LASTEXITCODE -ne 0) { throw "$Name failed with exit code $LASTEXITCODE" }
 }
 
+function ConvertTo-BashPath([string]$Path) {
+  $normalized = $Path.Replace('\', '/')
+  if ($normalized -match '^[A-Za-z]:') { return '/mnt/' + $normalized.Substring(0, 1).ToLowerInvariant() + $normalized.Substring(2) }
+  return $normalized
+}
+
 function Copy-Fixture([string]$Destination) {
+  $targetRoot = Split-Path -Parent $Destination
   New-Item -ItemType Directory -Path $Destination -Force | Out-Null
   Copy-Item -LiteralPath (Join-Path $repoRoot 'fnos\app\docker\docker-compose.media-template.yaml') -Destination $Destination -Force
   Copy-Item -LiteralPath (Join-Path $repoRoot 'fnos\app\docker\render-media-compose.sh') -Destination $Destination -Force
+  Copy-Item -LiteralPath (Join-Path $repoRoot 'fnos\app\authorization') -Destination (Join-Path $targetRoot 'authorization') -Recurse -Force
 }
 
 function Invoke-Render([string]$PhaseScript, [string]$AccessiblePath, [string]$TargetDockerDir = $dockerDir) {
@@ -72,8 +80,17 @@ function Assert-Authorized([string]$Name, [string]$ComposePath) {
   Write-Output "$Name=PASS"
 }
 
+function Test-OfficialAuthorizationResolver {
+  $bash = (Get-Command bash).Source
+  $script = ConvertTo-BashPath (Resolve-Path (Join-Path $repoRoot 'tools\fnos-authorization-resolver-regression.sh')).Path
+  & $bash $script
+  if ($LASTEXITCODE -ne 0) { throw 'official authorization resolver regression failed' }
+}
+
 try {
   New-Item -ItemType Directory -Path (Join-Path $authorizedDir 'movie-folder'), $dataDir -Force | Out-Null
+
+  Test-OfficialAuthorizationResolver
 
   Invoke-Render 'install_callback' ''
   Assert-NoAuthorization 'NEW_INSTALL_NO_AUTHORIZATION' (Join-Path $dockerDir 'docker-compose.yaml')

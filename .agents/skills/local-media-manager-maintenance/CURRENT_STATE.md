@@ -1,5 +1,11 @@
 # 当前状态
 
+## 2026-09-08 - fnOS 授权路径持久化修复 1.2.2 发布准备
+
+- 当前版本基线提升为 `1.2.2`。修复 lifecycle 在 `TRIM_DATA_ACCESSIBLE_PATHS` 为空时通过 fnOS 官方 `trim.file.getSharedAccessibleFolders` 重新读取共享授权，并将真实路径缓存到应用 run 目录供后续启动使用。
+- 已授权时仍只生成真实 Source → `/media:ro`；API 空/错误时保持明确未授权，不创建应用自身 media 假回退。未修改前端媒体选择器、数据库、媒体数据、Remote、Gateway 或 SQLite。
+- 官方 resolver 回归与 `fnOS media authorization regression` 隔离测试通过；Server/Edge 新镜像、合并 tar、FPK 与真机结果待本轮发布后补录，Codex 不上传 NAS。
+
 ## 2026-09-08 - fnOS 媒体授权修复 1.2.0 发布准备
 
 - `1.1.9` 已存在，当前修复版本按单数字进位规则调整为 `1.2.0`。

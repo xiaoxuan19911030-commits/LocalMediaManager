@@ -8,6 +8,10 @@
 - 回归要求：执行 FNOS_RUNBOOK.md 定义的 `fnOS media authorization regression` 六类场景，核验实际 Source、Destination、ReadOnly 与 API；失败或证据缺失禁止发布。
 - 关联记录：CHANGE_LOG.md「FNOS-MEDIA-AUTH-FALLBACK」。
 
+- 持久化来源：lifecycle 在有 `TRIM_API_TOKEN` 时通过 fnOS 官方
+  `trim.file.getSharedAccessibleFolders` 读取共享授权并更新应用 run 缓存；后续启动不得仅
+  依赖一次性 `TRIM_DATA_ACCESSIBLE_PATHS` 环境变量。API 空结果不得产生任何 `/media` 回退挂载。
+
 ## fnOS Web 媒体目录选择分流
 
 - 状态：已恢复，长期保护

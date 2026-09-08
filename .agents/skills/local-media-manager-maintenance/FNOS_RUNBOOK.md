@@ -60,6 +60,13 @@ fnOS 负责 Docker Project 的创建、启动、更新和停止。package lifecy
 
 生命周期脚本不得因 Docker CLI 不存在而阻断安装或升级。不得产生 `localmediamanager2`、`localmediamanager3`。
 
+授权路径持久化：fnOS 可能只在特定 callback 注入 `TRIM_DATA_ACCESSIBLE_PATHS`。每个收到
+`TRIM_API_TOKEN` 的 callback 必须通过 `/var/run/trim_open_gateway_apiscope.socket` 调用
+`trim.file.getSharedAccessibleFolders`（`appName=localmediamanager`），以 API 返回值更新
+应用 `run/fnos-authorized-media-path` 缓存；无 token 的 `main start` 只能读取该缓存并继续做
+存在性/可读性校验。API 空结果、错误或路径不一致必须进入明确未授权/失败状态，不得静默使用
+`${TRIM_PKGVAR}/media` 或其他应用自身目录。缓存不得包含 API token。
+
 ## Gateway
 
 - fnOS 入口为 `/app/localmediamanager`，Gateway 通过 Unix socket `/app/target/app.sock` 对接平台。
