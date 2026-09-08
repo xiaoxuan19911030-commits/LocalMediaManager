@@ -412,3 +412,8 @@
 - 已确认根因：Dockerfile 使用根 context 时项目文件和入口脚本均位于 `remote-edge/` 子目录，原路径导致 checksum/MSBuild 找不到文件。
 - 处理方式：改为 `COPY remote-edge/entrypoint.sh /entrypoint.sh` 并从 `remote-edge/LocalMediaManager.RemoteEdge.csproj` 发布，保持运行时入口内容不变。
 - 验证：修复后重新执行 linux/amd64 Release build，并核对完整 OCI revision 与 Server 一致。
+
+### 发布结果（1.2.2）
+
+- 验证结果：Remote Edge 7/7、Bridge 626/626、fnOS media authorization regression、发布预检、合并镜像 tar 导入验证均通过；FPK 不含 Docker 镜像且 lifecycle 不执行 `docker load`。
+- 产物：镜像 tar 与 FPK 已生成并完成 SHA-256 校验；未上传或安装 NAS，等待用户手动导入和原地升级。
