@@ -133,6 +133,9 @@ Remote Edge TLS 持久目录及其证书、私钥属于需要保护和安全备�
 - 禁止改成传统 SemVer 的无限 patch 递增；尤其禁止 `0.9.20 → 0.9.21`。
 - 历史中的 `0.9.12`、`0.9.18`、`0.9.20` 是既有开发过程遗留，不改变此长期规则。当前遗留版本之后的默认新版本应使用下一个符合本规则的版本 `1.0.0`；用户明确指定其他合法版本时服从用户。
 - 不得生成与当前已安装版本相同的更新包。
+- 每次生成新的正式安装包前，必须以当前 `VERSION` 为基准自动递增一个补丁版本，
+  遵循三段单数字规则及十进位进位，并同步镜像 tag、Compose、FPK manifest
+  与产物目录；不得重复生成已使用的正式版本。
 - 发布前统一 About、Web、Server、FPK manifest 和 Compose Server image tag。
 - Server 镜像格式：`ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:<应用版本>`。
 - fnOS 发布必须遵循 [FNOS_RUNBOOK.md](FNOS_RUNBOOK.md)，不得手工重压或二次修改 FPK。

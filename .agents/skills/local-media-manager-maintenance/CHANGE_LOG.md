@@ -419,6 +419,10 @@
 - 处理：已授权路径继续打开深色 `MediaDirectoryBrowser`；未授权仅显示明确提示；超时、502、认证和代理错误显示原始错误，均不再调用 `trim.pickSharedFile()`。
 - 验证：待执行媒体目录选择专项回归。
 
+## 2026-09-08 - 规范：正式包版本自动递增
+
+- 以后生成正式安装包时，自动从当前 `VERSION` 递增补丁版本，并同步所有发布产物，避免重复版本包。
+
 ### 发布结果（1.2.2）
 
 - 验证结果：Remote Edge 7/7、Bridge 626/626、fnOS media authorization regression、发布预检、合并镜像 tar 导入验证均通过；FPK 不含 Docker 镜像且 lifecycle 不执行 `docker load`。
