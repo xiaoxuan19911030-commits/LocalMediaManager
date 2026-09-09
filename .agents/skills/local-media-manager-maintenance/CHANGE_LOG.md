@@ -423,6 +423,14 @@
 
 - 以后生成正式安装包时，自动从当前 `VERSION` 递增补丁版本，并同步所有发布产物，避免重复版本包。
 
+## 2026-09-09 - 修复：FNOS-MEDIA-AUTH-PERSISTENCE 官方授权结果优先级
+
+- 授权依据：用户批准彻底修复已授权目录在 lifecycle/Compose 中丢失的问题。
+- 根因：resolver 在同时存在临时环境变量和官方 API token 时优先采用临时变量，可能掩盖授权变化；官方 API 返回空时也未覆盖旧值的回归场景。
+- 处理：有 `TRIM_API_TOKEN` 时始终以 `trim.file.getSharedAccessibleFolders` 为权威来源；路径变更原子替换缓存，空结果清除缓存；仅无 token 时读取持久缓存。
+- 范围：仅 fnOS 授权路径解析与回归脚本，未修改前端、数据库、媒体、Remote 或 SQLite。
+- 验证：官方 resolver（授权、换目录/空结果清除、无 token 状态）及 `fnOS media authorization regression` 全部 PASS。
+
 ### 发布结果（1.2.2）
 
 - 验证结果：Remote Edge 7/7、Bridge 626/626、fnOS media authorization regression、发布预检、合并镜像 tar 导入验证均通过；FPK 不含 Docker 镜像且 lifecycle 不执行 `docker load`。

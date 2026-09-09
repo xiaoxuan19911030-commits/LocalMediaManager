@@ -25,9 +25,9 @@ write_cache() {
   fi
 }
 
-if [ -n "$raw_paths" ]; then
-  source_kind='lifecycle-environment'
-elif [ -n "${TRIM_API_TOKEN:-}" ] && command -v curl >/dev/null 2>&1; then
+# The official API is authoritative whenever the platform injects a token.
+# Do not let a stale callback environment value mask authorization changes.
+if [ -n "${TRIM_API_TOKEN:-}" ] && command -v curl >/dev/null 2>&1; then
   request='{"reqId":"lmm-media-paths","req":"trim.file.getSharedAccessibleFolders","appName":"localmediamanager","data":{}}'
   response=$(curl --silent --show-error \
     --unix-socket /var/run/trim_open_gateway_apiscope.socket \
@@ -43,8 +43,13 @@ elif [ -n "${TRIM_API_TOKEN:-}" ] && command -v curl >/dev/null 2>&1; then
     raw_paths=$(printf '%s' "$compact_response" |
       sed -n 's/.*"paths"[[:space:]]*:[[:space:]]*\[[[:space:]]*"\([^"\\]*\)".*/\1/p' |
       head -n 1)
-    source_kind='official-open-api'
-    write_cache "$raw_paths"
+    if [ -n "$raw_paths" ]; then
+      source_kind='official-open-api'
+      write_cache "$raw_paths"
+    else
+      source_kind='official-open-api-empty'
+      write_cache ''
+    fi
   elif [ -n "$response" ]; then
     # Keep the explicit unauthorized state when the platform reports no
     # accessible folders or an authorization error; never use a fake fallback.
@@ -52,6 +57,8 @@ elif [ -n "${TRIM_API_TOKEN:-}" ] && command -v curl >/dev/null 2>&1; then
     source_kind='official-open-api-empty'
     write_cache ''
   fi
+elif [ -n "$raw_paths" ]; then
+  source_kind='lifecycle-environment'
 fi
 
 if [ -z "$raw_paths" ] && [ -n "$cache_file" ] && [ -f "$cache_file" ] && [ -z "${TRIM_API_TOKEN:-}" ]; then
