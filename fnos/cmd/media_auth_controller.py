@@ -1,0 +1,391 @@
+#!/usr/bin/python3
+"""Native fnOS media reconciliation. No caller-supplied commands or Compose.
+
+Keep this file and its template in root-owned cmd/, outside app/target (which
+the existing Gateway mounts writable). Docker receives the trusted document
+on stdin, never the application-writable copy published for fnOS.
+"""
+import contextlib
+import fcntl
+import http.client
+import json
+import os
+import pathlib
+import pwd
+import re
+import socket
+import stat
+import subprocess
+import sys
+import time
+import uuid
+
+PROJECT = 'localmediamanager'
+SERVER = 'localmediamanager-server'
+GATEWAY = 'localmediamanager-gateway-proxy'
+CONTROL = '/run/localmediamanager-media-auth'
+API_SOCKET = '/var/run/trim_open_gateway_apiscope.socket'
+POLL_SECONDS = 15
+DOCKER = '/usr/bin/docker'
+SCRIPT = pathlib.Path(__file__).resolve()
+
+
+class SyncError(Exception):
+    pass
+
+
+def trusted_file(path):
+    path = pathlib.Path(path)
+    for item in (path, *path.parents):
+        info = item.lstat()
+        if stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise SyncError('untrusted-native-code')
+    if not path.is_file():
+        raise SyncError('missing-native-code')
+    return path.read_text(encoding='utf-8')
+
+
+@contextlib.contextmanager
+def directory(path, create=False):
+    """Walk directory fds without following links, including writable parents."""
+    if not os.path.isabs(path) or '..' in pathlib.PurePath(path).parts:
+        raise SyncError('invalid-runtime-directory')
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in pathlib.PurePath(path).parts[1:]:
+            if create:
+                try:
+                    os.mkdir(part, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def atomic(path, content, mode=0o644):
+    parent, name = os.path.split(path)
+    with directory(parent, create=True) as fd:
+        temporary = '.media-auth-' + uuid.uuid4().hex
+        handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=fd)
+        try:
+            with os.fdopen(handle, 'w', encoding='utf-8') as stream:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+            os.fsync(fd)
+        finally:
+            try:
+                os.unlink(temporary, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+
+
+def remove(path):
+    with directory(os.path.dirname(path)) as fd:
+        try:
+            os.unlink(os.path.basename(path), dir_fd=fd)
+        except FileNotFoundError:
+            pass
+
+
+@contextlib.contextmanager
+def lock(name, timeout=90):
+    fd = os.open(CONTROL + '/' + name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise SyncError('synchronizer-busy')
+                time.sleep(0.1)
+        yield
+    finally:
+        os.close(fd)
+
+
+def unix_request(path, url, method='GET', body=None, token=None):
+    connection = http.client.HTTPConnection('localhost', timeout=5)
+    connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.sock.settimeout(5)
+    try:
+        connection.sock.connect(path)
+        headers = {'Content-Type': 'application/json'}
+        if token:
+            headers['Authorization'] = 'Bearer ' + token
+        connection.request(method, url, body=body, headers=headers)
+        response = connection.getresponse()
+        data = response.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            raise SyncError('response-too-large')
+        return response.status, data
+    finally:
+        connection.close()
+
+
+def parse_paths(status, data):
+    try:
+        value = json.loads(data)
+        paths = value['data']['paths']
+        if status != 200 or type(value['code']) is not int or value['code'] != 0 or not isinstance(paths, list):
+            raise ValueError()
+        if len(paths) > 1:
+            raise SyncError('multiple-media-roots-not-supported')
+        for path in paths:
+            if not isinstance(path, str) or not path.startswith('/') or path == '/' or ':' in path or os.path.normpath(path) != path or any(ord(c) < 32 or ord(c) == 127 for c in path):
+                raise SyncError('invalid-authorized-path')
+        return paths
+    except (ValueError, KeyError, TypeError):
+        raise SyncError('official-authorization-query-failed') from None
+
+
+def query():
+    token = os.environ.get('TRIM_API_TOKEN', '')
+    if not token:
+        raise SyncError('missing-current-api-token')
+    body = json.dumps({'reqId': 'lmm-media-sync', 'req': 'trim.file.getSharedAccessibleFolders', 'appName': PROJECT, 'data': {}})
+    paths = parse_paths(*unix_request(API_SOCKET, '/api/v1/trimapp', 'POST', body, token))
+    for path in paths:
+        if os.path.realpath(path) != path or not os.path.isdir(path) or not os.access(path, os.R_OK | os.X_OK):
+            raise SyncError('authorized-directory-inaccessible')
+    return paths
+
+
+def render(template, paths):
+    if template.count('      # LMM_MEDIA_VOLUME') != 1:
+        raise SyncError('invalid-trusted-template')
+    if not paths:
+        return template.replace('      # LMM_MEDIA_VOLUME\n', '')
+    # Compose interpolation is independent of YAML quoting: escape both.
+    path = paths[0].replace('$', '$$').replace("'", "''")
+    volume = "      - type: bind\n        source: '" + path + "'\n        target: /media\n        read_only: true\n        bind:\n          create_host_path: false"
+    return (template.replace('      # LMM_MEDIA_VOLUME', volume)
+            .replace('LMM_FNOS_MEDIA_HOST_PATH: ""', "LMM_FNOS_MEDIA_HOST_PATH: '" + path + "'")
+            .replace('LMM_MEDIA_AUTHORIZED: "0"', 'LMM_MEDIA_AUTHORIZED: "1"'))
+
+
+class Controller:
+    def __init__(self):
+        self.app = os.path.realpath(os.environ['TRIM_APPDEST'])
+        self.var = os.path.realpath(os.environ['TRIM_PKGVAR'])
+        if self.app == '/' or self.var == '/' or self.app == self.var or SCRIPT.is_relative_to(self.app):
+            raise SyncError('unsafe-package-layout')
+        self.template = trusted_file(SCRIPT.with_name('media-auth.compose.yaml'))
+        images = re.findall(r'^    image: (ghcr\.io/xiaoxuan19911030-commits/localmediamanager-server:[0-9]\.[0-9]\.[0-9])$', self.template, re.M)
+        if len(images) != 1:
+            raise SyncError('invalid-release-image')
+        self.image = images[0]
+        self.env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'DOCKER_HOST': 'unix:///var/run/docker.sock',
+                    'DOCKER_CONFIG': CONTROL + '/docker-config', 'TRIM_APPDEST': self.app, 'TRIM_PKGVAR': self.var,
+                    'TRIM_API_TOKEN': os.environ.get('TRIM_API_TOKEN', ''),
+                    'TRIM_SERVICE_PORT': os.environ.get('TRIM_SERVICE_PORT', '47831')}
+        if not self.env['TRIM_SERVICE_PORT'].isdigit():
+            raise SyncError('invalid-service-port')
+
+    def docker(self, *args, document=None, timeout=10):
+        result = subprocess.run([DOCKER, *args], input=document, text=True, capture_output=True, timeout=timeout,
+                                env=self.env, cwd=CONTROL)
+        if result.returncode:
+            # Never forward Docker stderr/config output: it can contain environment credentials.
+            raise SyncError('docker-operation-failed')
+        return result.stdout
+
+    def container(self, service):
+        ids = self.docker('ps', '-aq', '--filter', 'label=com.docker.compose.project=' + PROJECT,
+                          '--filter', 'label=com.docker.compose.service=' + service).split()
+        if len(ids) > 1:
+            raise SyncError('ambiguous-project-service')
+        if not ids:
+            return None
+        return json.loads(self.docker('inspect', ids[0]))[0]
+
+    def current_paths(self):
+        account = pwd.getpwnam(PROJECT)
+        if account.pw_uid == 0:
+            raise SyncError('package-query-user-must-not-be-root')
+        result = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT), 'query'], text=True, capture_output=True,
+                                timeout=10, env={'PATH': self.env['PATH'], 'TRIM_API_TOKEN': self.env['TRIM_API_TOKEN']},
+                                user=account.pw_uid, group=account.pw_gid,
+                                extra_groups=os.getgrouplist(PROJECT, account.pw_gid), cwd='/')
+        if result.returncode:
+            raise SyncError('official-authorization-query-failed')
+        # Validate the child result again across the privilege boundary.
+        return parse_paths(200, json.dumps({'code': 0, 'data': {'paths': json.loads(result.stdout)}}))
+
+    def matches(self, container, paths):
+        mounts = [m for m in container['Mounts'] if m['Destination'] == '/media']
+        env = container['Config']['Env']
+        expected = paths[0] if paths else ''
+        correct = (not mounts) if not paths else (len(mounts) == 1 and mounts[0]['Type'] == 'bind' and mounts[0]['Source'] == expected and mounts[0]['RW'] is False)
+        return correct and ('LMM_MEDIA_AUTHORIZED=' + ('1' if paths else '0')) in env and ('LMM_FNOS_MEDIA_HOST_PATH=' + expected) in env
+
+    def status(self, state):
+        atomic(self.var + '/run/fnos-media-sync-status.json', json.dumps({'state': state, 'time': int(time.time())}) + '\n')
+
+    def compose_args(self):
+        return ('compose', '--env-file', '/dev/null', '-p', PROJECT, '--project-directory', self.app + '/docker', '-f', '-')
+
+    def protect_existing_mounts(self, server, document):
+        config = json.loads(self.docker(*self.compose_args(), 'config', '--format', 'json', document=document))
+        expected = {v['target']: (v['type'], v['source'], bool(v.get('read_only', False)))
+                    for v in config['services'][SERVER].get('volumes', []) if v['target'] != '/media'}
+        actual = {v['Destination']: (v['Type'], v['Source'], not v['RW'])
+                  for v in server['Mounts'] if v['Destination'] != '/media' and v['Type'] != 'tmpfs'}
+        if actual != expected:
+            raise SyncError('non-media-mount-change-refused')
+
+    def reconcile(self, allowed=lambda: True):
+        query_error = False
+        try:
+            paths = self.current_paths()
+        except (SyncError, subprocess.TimeoutExpired, ValueError):
+            paths, query_error = [], True
+        document = render(self.template, paths)
+        docker_unavailable = False
+        try:
+            server = self.container(SERVER)
+        except (OSError, subprocess.TimeoutExpired):
+            server, docker_unavailable = None, True
+        except SyncError as exc:
+            if str(exc) != 'docker-operation-failed':
+                raise
+            server, docker_unavailable = None, True
+        own_running = bool(server and server['State']['Running'] and server['Config']['Image'] == self.image)
+        if own_running:
+            data = [m for m in server['Mounts'] if m['Destination'] == '/data']
+            if len(data) != 1 or data[0]['Source'] != self.var + '/data' or data[0]['Type'] != 'bind':
+                raise SyncError('persistent-data-mount-mismatch')
+            if not self.matches(server, paths):
+                self.protect_existing_mounts(server, document)
+        atomic(self.app + '/docker/docker-compose.yaml', document)
+        cache = self.var + '/run/fnos-authorized-media-path'
+        if paths:
+            atomic(cache, paths[0] + '\n', 0o600)
+        else:
+            with directory(self.var + '/run', create=True):
+                pass
+            remove(cache)
+        if not own_running or not allowed():
+            self.status('staged-docker-unavailable' if docker_unavailable else 'staged-awaiting-platform-start')
+            return
+        if self.matches(server, paths):
+            self.status('authorization-query-failed' if query_error else 'synchronized')
+            return
+        gateway = self.container(GATEWAY)
+        if gateway and gateway['Config']['Image'] != 'nginx:1.27-alpine':
+            raise SyncError('unexpected-gateway-image')
+        if not allowed():
+            return
+        self.status('synchronizing')
+        self.docker(*self.compose_args(), 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', SERVER, document=document, timeout=35)
+        if not allowed():
+            return
+        updated = self.container(SERVER)
+        if not updated or not self.matches(updated, paths):
+            raise SyncError('actual-media-mount-mismatch')
+        ready = False
+        for _ in range(20):
+            if not allowed():
+                return
+            try:
+                self.docker('exec', updated['Id'], 'curl', '--max-time', '2', '--fail', '--silent', 'http://127.0.0.1:47831/health', timeout=4)
+                ready = True
+                break
+            except SyncError:
+                time.sleep(0.5)
+        if not ready:
+            raise SyncError('server-health-failed')
+        if gateway and gateway['State']['Running']:
+            if not allowed():
+                return
+            self.docker('kill', '--signal', 'HUP', gateway['Id'])
+            for attempt in range(10):
+                if not allowed():
+                    return
+                try:
+                    if unix_request(self.app + '/app.sock', '/app/localmediamanager/health')[0] == 200:
+                        break
+                except (OSError, http.client.HTTPException):
+                    pass
+                if attempt == 9:
+                    raise SyncError('gateway-reconnect-failed')
+                time.sleep(0.5)
+        self.status('authorization-query-failed' if query_error else 'synchronized')
+
+
+def generation():
+    try:
+        return pathlib.Path(CONTROL + '/enabled').read_text()
+    except FileNotFoundError:
+        return ''
+
+
+def run(mode):
+    if mode == 'query':
+        print(json.dumps(query()))
+        return 0
+    if os.geteuid() != 0:
+        raise SyncError('native-lifecycle-requires-root')
+    trusted_file(SCRIPT)
+    os.makedirs(CONTROL, mode=0o700, exist_ok=True)
+    info = os.lstat(CONTROL)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise SyncError('unsafe-control-directory')
+    controller = Controller()
+    if mode == 'status':
+        server = controller.container(SERVER)
+        return 0 if server and server['State']['Running'] else 3
+    if mode == 'daemon':
+        current = os.environ.pop('LMM_MEDIA_GENERATION')
+        with lock('worker.lock'):
+            while generation() == current:
+                try:
+                    controller.reconcile(lambda: generation() == current)
+                except Exception:
+                    # An update failure is terminal for this worker. No automatic
+                    # rollback or retry loop that repeatedly recreates containers.
+                    controller.status('synchronization-failed-restart-required')
+                    return 1
+                for _ in range(POLL_SECONDS * 5):
+                    if generation() != current:
+                        return 0
+                    time.sleep(0.2)
+        return 0
+    with lock('lifecycle.lock'):
+        active = bool(generation())
+        remove(CONTROL + '/enabled')
+        with lock('worker.lock'):
+            if mode == 'stop':
+                atomic(CONTROL + '/stopped', '1', 0o600)
+                return 0
+            if mode == 'start' or active:
+                remove(CONTROL + '/stopped')
+                current = uuid.uuid4().hex
+                atomic(CONTROL + '/enabled', current, 0o600)
+                env = dict(controller.env, LMM_MEDIA_GENERATION=current)
+                subprocess.Popen(['/usr/bin/python3', '-I', str(SCRIPT), 'daemon'], env=env, cwd='/',
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True, close_fds=True)
+            elif mode == 'refresh':
+                controller.reconcile(lambda: not os.path.exists(CONTROL + '/stopped'))
+            else:
+                raise SyncError('invalid-lifecycle-action')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        if len(sys.argv) != 2 or sys.argv[1] not in {'start', 'stop', 'status', 'refresh', 'daemon', 'query'}:
+            raise SyncError('invalid-lifecycle-action')
+        sys.exit(run(sys.argv[1]))
+    except Exception as exc:
+        # Codes only: exception details may include API tokens or personal paths.
+        print(str(exc) if isinstance(exc, SyncError) else 'media-synchronization-failed', file=sys.stderr)
+        sys.exit(3 if len(sys.argv) == 2 and sys.argv[1] == 'status' else 1)

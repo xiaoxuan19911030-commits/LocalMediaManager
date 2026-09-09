@@ -1,41 +1,10 @@
 #!/bin/bash
 set -eu
-
-is_running () {
-  command -v docker >/dev/null 2>&1 || return 1
-  ids=$(docker ps -q \
-    --filter label=com.docker.compose.project=localmediamanager \
-    --filter label=com.docker.compose.service=localmediamanager-server 2>/dev/null) || return 1
-  [ -n "$ids" ] || return 1
-  for id in $ids; do
-    docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null | grep -qx true && return 0
-  done
-  return 1
-}
-
-# fnOS owns Docker Compose lifecycle.  Keep a per-application transient marker
-# so the platform can complete its stop/upgrade transaction without this
-# package invoking Docker directly (which is not permitted in fnOS lifecycle
-# hooks).  The marker is removed on the next start and never touches /data.
-state_root="${TRIM_PKGTMP:-${TRIM_PKGVAR:-/tmp}}"
-stop_marker="$state_root/.localmediamanager-stop-requested"
-
-case $1 in
-start)
-    rm -f "$stop_marker"
-    . "${TRIM_APPDEST}/authorization/resolve-authorized-media.sh"
-    /bin/sh "${TRIM_APPDEST}/docker/render-media-compose.sh"
-    exit 0
+# Only the root-owned native controller accesses Docker. Official authorization
+# queries run as the package user; no caller-supplied commands are accepted.
+case "${1:-}" in
+  start|stop|status)
+    exec /usr/bin/python3 -I "$(dirname "$0")/media_auth_controller.py" "$1"
     ;;
-stop)
-    mkdir -p "$state_root"
-    : > "$stop_marker"
-    exit 0
-    ;;
-status)
-    is_running && exit 0 || exit 3
-    ;;
-*)
-    exit 1
-    ;;
+  *) exit 1 ;;
 esac

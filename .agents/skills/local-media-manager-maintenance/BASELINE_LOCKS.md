@@ -8,9 +8,10 @@
 - 回归要求：执行 FNOS_RUNBOOK.md 定义的 `fnOS media authorization regression` 六类场景，核验实际 Source、Destination、ReadOnly 与 API；失败或证据缺失禁止发布。
 - 关联记录：CHANGE_LOG.md「FNOS-MEDIA-AUTH-FALLBACK」。
 
-- 持久化来源：lifecycle 在有 `TRIM_API_TOKEN` 时通过 fnOS 官方
-  `trim.file.getSharedAccessibleFolders` 读取共享授权并更新应用 run 缓存；后续启动不得仅
-  依赖一次性 `TRIM_DATA_ACCESSIBLE_PATHS` 环境变量。API 空结果不得产生任何 `/media` 回退挂载。
+- 应用顺序验证：授权状态缓存和生成 Compose 不等于运行容器已生效；必须覆盖容器先创建、回调后写入，以及更换/取消授权的实际 Mount/API。根目录内新增子目录应直接可见，不应重新授权或重建。不得用手工正确 bind 或普通 restart 冒充更新验证；参见 `FNOS-MEDIA-AUTH-APPLY-ORDER`。
+
+- 持久化来源：通过 fnOS 官方 `trim.file.getSharedAccessibleFolders` 读取当前授权并更新 run 缓存；不得永久信任一次性环境变量或旧缓存。API 空/失败不得产生假挂载或沿用过期授权。
+- 已批准同步实现的安全边界：普通查询降权，root 仅控制固定 Server 媒体映射与固定 Gateway HUP；cmd 控制器/模板必须 root 保护，禁止执行应用可写 YAML、改用户 Docker 权限、改其他持久挂载或自动回滚。此条保护用户指定的约束，不表示新实现已获真机验收。
 
 ## fnOS Web 媒体目录选择分流
 

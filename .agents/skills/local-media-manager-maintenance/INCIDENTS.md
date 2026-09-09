@@ -54,6 +54,8 @@
 
 ## 6. lifecycle 中 Docker 不可用
 
+本节历史“不接管 Docker”现有窄例外为用户批准的媒体同步器，详见 Runbook；禁止任意 Compose 操作的约束不变。Docker 暂不可用时只暂存配置/明确状态，不因调用 status 失败中断安装，也不创建替代项目。
+
 **现象：** 安装/升级阶段输出 Docker 不可用并返回失败，导致 fnOS 中断事务。
 
 **根因：** 假设 package lifecycle 环境始终能调用 Docker CLI，或把 status 失败传播到 install/upgrade。
@@ -112,8 +114,8 @@
 Compose 重建时无法恢复 UI 中已有授权。
 
 **修复：** 在带 `TRIM_API_TOKEN` 的 callback 中通过
-`/var/run/trim_open_gateway_apiscope.socket` 查询官方共享授权并缓存路径；无 token 的
-`main start` 读取该缓存，空结果保持明确未授权。Compose 继续只生成真实 Source →
+`/var/run/trim_open_gateway_apiscope.socket` 查询官方共享授权并缓存路径；新原生同步器以当前
+查询为权威，不永久沿用无 token 的旧缓存，空/失败保持明确未授权。Compose 继续只生成真实 Source →
 `/media:ro`，不创建应用自身 media 假回退。
 
 **以后禁止：** 仅凭模板或单次 `TRIM_DATA_ACCESSIBLE_PATHS` 宣称授权已生效；不得硬编码用户

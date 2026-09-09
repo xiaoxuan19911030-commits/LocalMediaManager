@@ -1,0 +1,93 @@
+name: localmediamanager
+
+services:
+  localmediamanager-server:
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.2.5
+    restart: unless-stopped
+    expose:
+      - "47831"
+    entrypoint: ["/bin/sh", "/app/target/docker/server-entrypoint.sh"]
+    environment:
+      LMM_BRIDGE_URL: http://0.0.0.0:47831
+      LMM_DATA_ROOT: /data
+      LMM_DATABASE_PATH: /data/data/LocalMediaManager.db
+      LMM_CONFIG_DATABASE_PATH: /data/config/app_configs.sqlite
+      LMM_IMAGE_ROOT: /data/MediaStorage
+      LMM_LIBRARY_ROOT: /media
+      LMM_FNOS_DATA_HOST_PATH: ${TRIM_PKGVAR:-/var/packages/localmediamanager}/data
+      LMM_FNOS_MEDIA_HOST_PATH: ""
+      LMM_MEDIA_AUTHORIZED: "0"
+      TRIM_API_TOKEN: ${TRIM_API_TOKEN:-}
+      LMM_LEGACY_ROOT: /data
+      LMM_MODEL_ROOT: /models
+      LMM_PUBLIC_SERVER_ORIGIN: http://127.0.0.1:${TRIM_SERVICE_PORT:-47831}
+      LMM_DOCKER_PROVIDER_METATUBE_URL: http://metatube:8080/
+      LMM_DOCKER_PROVIDER_MODE: "1"
+      LMM_EXTERNAL_IMAGE_PROXY: http://scraper-proxy:17890
+      LMM_JAVBUS_PROXY_URL: http://scraper-proxy:17890
+    networks:
+      - default
+      - scraper-proxy-net
+    volumes:
+      # LMM_MEDIA_VOLUME
+      - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/data:/data
+      - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/models:/models:ro
+      - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/cache:/cache
+      - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/run:/run/localmediamanager
+      - ${TRIM_APPDEST:-/var/apps/localmediamanager/target}:/app/target:ro
+      - /var/run/trim_open_gateway_apiscope.socket:/var/run/trim_open_gateway_apiscope.socket
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:47831/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  localmediamanager-gateway-proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      localmediamanager-server:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/app/target/docker/gateway-entrypoint.sh"]
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${TRIM_APPDEST:-/var/apps/localmediamanager/target}:/app/target
+      - ${TRIM_APPDEST:-/var/apps/localmediamanager/target}/docker/web:/usr/share/nginx/html:ro
+      - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/run:/run/localmediamanager
+    environment:
+      NGINX_ENVSUBST_VARS: LMM_BRIDGE_TOKEN
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /app/target/app.sock"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  localmediamanager-remote-edge:
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:1.2.5
+    restart: unless-stopped
+    depends_on:
+      localmediamanager-server:
+        condition: service_healthy
+    expose:
+      - "47931"
+    ports:
+      - "192.168.3.17:47931:47931"
+    environment:
+      LMM_EDGE_SERVER_ORIGIN: http://localmediamanager-server:47831
+      LMM_EDGE_URL: https://0.0.0.0:47931
+      LMM_EDGE_CERTIFICATE_PATH: /certs/edge.crt
+      LMM_EDGE_CERTIFICATE_KEY_PATH: /certs/edge.key
+    volumes:
+      - /vol1/@appdata/localmediamanager/tls:/certs:ro
+    healthcheck:
+      test: ["CMD", "curl", "--insecure", "--fail", "--silent", "--show-error", "https://127.0.0.1:47931/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+networks:
+  scraper-proxy-net:
+    external: true

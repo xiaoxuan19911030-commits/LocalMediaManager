@@ -95,10 +95,40 @@ if ($FpkFile) {
   try {
     tar -xzf $resolvedFpk -C $fpkAudit
     if ($LASTEXITCODE -ne 0) { throw 'final FPK archive extraction failed' }
+    $archiveListing = @(tar -tvzf $resolvedFpk)
+    if ($LASTEXITCODE -ne 0) { throw 'final FPK metadata listing failed' }
+    foreach ($protectedEntry in @('cmd', 'cmd/media_auth_controller.py', 'cmd/media-auth.compose.yaml')) {
+      $escapedEntry = [regex]::Escape($protectedEntry)
+      $rows = @($archiveListing | Where-Object { $_ -match "\s(?:\./)?$escapedEntry/?$" })
+      if ($rows.Count -ne 1) { throw "FINAL_FPK_NATIVE_METADATA_MISSING: $protectedEntry" }
+      $fields = $rows[0].Trim() -split '\s+'
+      $mode = $fields[0]
+      if ($mode.Length -ne 10 -or $mode[0] -notin @('-', 'd') -or $mode[5] -eq 'w' -or $mode[8] -eq 'w' -or
+          $fields[2] -notin @('0', 'root') -or $fields[3] -notin @('0', 'root')) {
+        throw "FINAL_FPK_NATIVE_UNSAFE_PERMISSIONS: $protectedEntry"
+      }
+    }
     $appArchive = Join-Path $fpkAudit 'app.tgz'
     if (-not (Test-Path -LiteralPath $appArchive -PathType Leaf)) { throw 'final FPK is missing app.tgz' }
     tar -xzf $appArchive -C $payload
     if ($LASTEXITCODE -ne 0) { throw 'final FPK app payload extraction failed' }
+    foreach ($nativeFile in @('cmd/media_auth_controller.py', 'cmd/media-auth.compose.yaml', 'cmd/main', 'cmd/install_callback', 'cmd/upgrade_callback', 'cmd/config_callback', 'config/privilege')) {
+      $nativePath = Join-Path $fpkAudit $nativeFile
+      if (-not (Test-Path -LiteralPath $nativePath -PathType Leaf) -or (Get-Item -LiteralPath $nativePath).Length -eq 0) {
+        throw "FINAL_FPK_MISSING_NATIVE_FILE: $nativeFile"
+      }
+      if ((Get-FileHash -LiteralPath $nativePath).Hash -ne (Get-FileHash -LiteralPath (Join-Path 'fnos' $nativeFile)).Hash) {
+        throw "FINAL_FPK_STALE_NATIVE_FILE: $nativeFile"
+      }
+    }
+    if ((Get-Content -Raw -Encoding utf8 (Join-Path $fpkAudit 'config/privilege') | ConvertFrom-Json).defaults.'run-as' -ne 'root') {
+      throw 'FINAL_FPK_NATIVE_ROOT_DECLARATION_MISSING'
+    }
+    if ((Get-Content -Raw -Encoding utf8 (Join-Path $fpkAudit 'cmd/media-auth.compose.yaml')) -cne
+        (Get-Content -Raw -Encoding utf8 (Join-Path $payload 'docker/docker-compose.media-template.yaml'))) {
+      throw 'FINAL_FPK_NATIVE_TEMPLATE_MISMATCH'
+    }
+    Write-Output 'FINAL_FPK_NATIVE_CONTROLLER_CONTENT=PASS'
     $finalCompose = Join-Path $payload 'docker\docker-compose.yaml'
     if (-not (Test-Path -LiteralPath $finalCompose -PathType Leaf)) {
       throw 'FINAL_FPK_MISSING_APP_DOCKER_COMPOSE: app/docker/docker-compose.yaml'
@@ -131,89 +161,8 @@ if ($FpkFile) {
   Write-Output "FPK=$resolvedFpk"
 }
 
-function ConvertTo-BashPath([string]$Path) {
-  $normalized = $Path.Replace('\', '/')
-  if ($normalized -match '^[A-Za-z]:') {
-    return '/mnt/' + $normalized.Substring(0, 1).ToLowerInvariant() + $normalized.Substring(2)
-  }
-  return $normalized
-}
-
-function Get-RootId([string]$Root) {
-  $sha256 = [Security.Cryptography.SHA256]::Create()
-  try { $hash = $sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($Root)) }
-  finally { $sha256.Dispose() }
-  return ([BitConverter]::ToString($hash) -replace '-','').ToLowerInvariant().Substring(0,12)
-}
-
-function Test-Lifecycle([string[]]$Roots, [string]$Callback) {
-  $root = Join-Path $env:TEMP ('lmm-fnos-lifecycle-' + [guid]::NewGuid().ToString('N'))
-  $appdest = Join-Path $root 'appdest'
-  Copy-Item -LiteralPath 'fnos\app' -Destination $appdest -Recurse -Force
-  $cmd = ConvertTo-BashPath (Resolve-Path (Join-Path 'fnos\cmd' $Callback)).Path
-  $bashRoot = ConvertTo-BashPath (Resolve-Path $root).Path
-  $bashAppdest = "$bashRoot/appdest"
-  $authorized = Join-Path $root 'authorized'
-  New-Item -ItemType Directory -Path $authorized -Force | Out-Null
-  $bashAuthorized = ConvertTo-BashPath (Resolve-Path $authorized).Path
-  bash -c "PATH=/usr/bin:/bin TRIM_APPDEST='$bashAppdest' TRIM_DATA_ACCESSIBLE_PATHS='$bashAuthorized' bash '$cmd'"
-  if ($LASTEXITCODE -ne 0) { throw "${Callback} failed without Docker CLI" }
-  $generated = Join-Path $appdest 'docker\docker-compose.yaml'
-  if (-not (Test-Path $generated)) { throw "${Callback} generated Compose in the wrong location" }
-  if (Test-Path (Join-Path $appdest 'docker\docker-compose.override.yaml')) { throw 'lifecycle must not generate compose override' }
-  $text = Get-Content -LiteralPath $generated -Raw
-  if ($text -match 'pathA:pathB:/media|docker-compose\.override\.yaml') { throw 'invalid multi-root compose output' }
-  if ($text -match 'pathA:pathB:/media|docker-compose\.override\.yaml|root-[0-9a-f]{12}') { throw 'dynamic multi-root compose output found' }
-  docker compose -f $generated config *> $null
-  if ($LASTEXITCODE -ne 0) { throw "generated compose config failed: ${Callback}" }
-  return $generated
-}
-$one = Test-Lifecycle @('/vol1/1000/A') 'install_callback'
-Write-Output 'LIFECYCLE_INSTALL=PASS'
-$two = Test-Lifecycle @('/vol1/1000/A') 'upgrade_callback'
-Write-Output 'LIFECYCLE_UPGRADE=PASS'
-$three = Test-Lifecycle @('/vol1/1000/A') 'config_callback'
-Write-Output 'LIFECYCLE_CONFIG=PASS'
-Write-Output 'SINGLE_ROOT_MEDIA=PASS'
-if (-not (Test-Path $one) -or -not (Test-Path $two) -or -not (Test-Path $three)) { throw 'lifecycle compose location check failed' }
-Remove-Item -LiteralPath (Split-Path $one -Parent | Split-Path -Parent) -Recurse -Force
-Remove-Item -LiteralPath (Split-Path $two -Parent | Split-Path -Parent) -Recurse -Force
-Remove-Item -LiteralPath (Split-Path $three -Parent | Split-Path -Parent) -Recurse -Force
-Write-Output 'LIFECYCLE_NO_DOCKER=PASS'
-$mainRoot = Join-Path $env:TEMP ('lmm-main-start-' + [guid]::NewGuid().ToString('N'))
-$mainApp = Join-Path $mainRoot 'app'
-Copy-Item -LiteralPath 'fnos\app' -Destination $mainApp -Recurse -Force
-$bashMainApp = ConvertTo-BashPath (Resolve-Path $mainApp).Path
-$mainStart = bash -c "PATH=/usr/bin:/bin TRIM_APPDEST='$bashMainApp' TRIM_PKGTMP='/tmp/lmm-main-state' TRIM_DATA_ACCESSIBLE_PATHS='' bash fnos/cmd/main start"; if ($LASTEXITCODE -ne 0) { throw 'cmd/main start failed without Docker CLI' }
-$mainStop = bash -c 'PATH=/usr/bin:/bin bash fnos/cmd/main stop'; if ($LASTEXITCODE -ne 0) { throw 'cmd/main stop failed without Docker CLI' }
-bash -c 'PATH=/usr/bin:/bin bash fnos/cmd/main status' *> $null
-if ($LASTEXITCODE -ne 3) { throw 'cmd/main status did not return 3 without Docker CLI' }
-$mockDir = Join-Path $env:TEMP ('lmm-status-docker-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $mockDir -Force | Out-Null
-$mockDocker = Join-Path $mockDir 'docker'
-@'
-#!/bin/sh
-printf '%s\n' "$*" >> "$LMM_DOCKER_ARGS"
-if [ "$1" = "ps" ]; then printf '%s\n' fake-container-id; exit 0; fi
-if [ "$1" = "inspect" ]; then printf '%s\n' "${LMM_MOCK_RUNNING}"; exit 0; fi
-exit 1
-'@ | Set-Content -LiteralPath $mockDocker -NoNewline -Encoding utf8
-$argsFile = Join-Path $mockDir 'args'
-$bashMock = ConvertTo-BashPath (Resolve-Path $mockDir).Path
-$bashArgs = ConvertTo-BashPath $argsFile
-$main = ConvertTo-BashPath (Resolve-Path 'fnos\cmd\main').Path
-bash -c "PATH='$bashMock`:/usr/bin:/bin' LMM_DOCKER_ARGS='$bashArgs' LMM_MOCK_RUNNING=true bash '$main' status" *> $null
-if ($LASTEXITCODE -ne 0) { throw 'cmd/main status did not return 0 for label-selected running container' }
-$dockerArgs = Get-Content -LiteralPath $argsFile -Raw
-if ($dockerArgs -notmatch 'label=com\.docker\.compose\.project=localmediamanager' -or $dockerArgs -notmatch 'label=com\.docker\.compose\.service=localmediamanager-server') { throw 'status did not filter containers by Compose labels' }
-Clear-Content -LiteralPath $argsFile
-bash -c "PATH='$bashMock`:/usr/bin:/bin' LMM_DOCKER_ARGS='$bashArgs' LMM_MOCK_RUNNING=false bash '$main' status" *> $null
-if ($LASTEXITCODE -ne 3) { throw 'cmd/main status did not return 3 for stopped container' }
-Remove-Item -LiteralPath $mockDir -Recurse -Force
-Write-Output 'STATUS_RUNNING=PASS'
-Write-Output 'STATUS_STOPPED=PASS'
-Write-Output 'STATUS_NO_DOCKER=PASS'
-Remove-Item -LiteralPath $mainRoot -Recurse -Force
+# Native lifecycle requires Linux identity/locks, not Windows bash mocks.
+# The regression below exercises production controller with real Docker.
 
 & (Join-Path $PSScriptRoot 'fnos-media-authorization-regression.ps1') -ServerImage $ServerImage
 if ($LASTEXITCODE -ne 0) { throw 'fnOS media authorization regression failed' }

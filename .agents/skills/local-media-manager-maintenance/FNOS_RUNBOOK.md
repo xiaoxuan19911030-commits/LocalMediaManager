@@ -33,6 +33,10 @@ fnpack 输入必须采用官方 Docker App 结构：
 
 当前标准构建入口：`tools/build-fnos-fpk.ps1`。当前发布前检查入口：`tools/fnos-release-preflight.ps1`。使用前先读脚本并核对其默认版本参数，不能直接相信过期默认值。
 
+原生 root 控制器版本使用官方 Linux fnpack：构建入口通过无网络、无 Docker socket 的临时容器，将发布 staging 复制到 Linux 临时文件系统，设置 cmd 目录/程序 755、模板 644，再执行原版 fnpack。不得使用 Windows 宽权限 staging 直接交付 root 代码。`tools/fnos-linux-package.sh check` 只验证 staging，不生成 FPK；最终归档仍须独立预检。工具下载源以官方 fnpack 页面链接为准，不将工具二进制纳入 Git。
+
+隔离构建必须为 fnpack 提供临时 /tmp 写入空间；仅 staging check 或 --help 不足以证明能打包。build 模式输出前须解包核验原生文件所有权/权限与内容、主 Compose 和模板一致，不得改变最终归档本身。
+
 ## Compose
 
 - Project 名永远固定为 `localmediamanager`；`fnos/config/resource` 与 Compose `name` 必须一致。
@@ -49,23 +53,24 @@ fnpack 输入必须采用官方 Docker App 结构：
 
 ## Lifecycle
 
-fnOS 负责 Docker Project 的创建、启动、更新和停止。package lifecycle 不直接接管 Compose。
+fnOS 仍负责整个 Docker Project 的安装、启动和停止。经用户明确批准，媒体同步器是窄例外：
+只对固定 `localmediamanager` 项目的固定 Server 应用授权挂载变化，不启动不存在、停止或其他版本的 Server。
+Server 健康后只允许向同项目、预期 nginx 镜像的固定 Gateway 发送 HUP；不改配置、不重建 Gateway、不操作 Edge。
 
-- `install_init`、`install_callback`：不得首次生成主 Compose，不得要求 Docker CLI 可用。
-- `upgrade_init`、`upgrade_callback`：不得删除数据或创建新 Project 名，不得用动态 Compose 改写稳定安装壳。
-- `config_callback`：只做明确批准且不破坏安装的动作；当前实现仅写应用自身目录中的只读授权诊断。
-- `uninstall_callback`：默认保留 `/data`、models 和 cache；任何删除选择由 fnOS 卸载界面和用户决定。
-- `cmd/main start|stop`：让 fnOS 完成 Docker 生命周期，不自行运行 `docker compose up/down`。
-- `cmd/main status`：Running 返回 0；Stopped、容器不存在或 Docker CLI 不可用返回 3；其他非法参数返回 1。
+- FPK 必须预带未授权主 Compose；不能依赖 callback 首次创建。原生同步器将最终配置原子发布到 `${TRIM_APPDEST}/docker/docker-compose.yaml`，即 resource 的 `docker` 项目路径。
+- `config/privilege.defaults.run-as=root` 仅用于受限控制器；官方 API 查询子进程必须使用 package UID/GID/附加组，不授予包用户 Docker socket 或 docker 组权限。
+- 控制器与可信模板放在 root 拥有且组/其他用户不可写的 `cmd` 及祖先目录；不得放进 Gateway 可写的 app/target。拒绝软链接和不可信权限。最终 FPK 内容与安装后的权限必须分别核实。
+- Docker 只接受内存中从可信模板生成的文档，固定项目/服务，`--no-deps --no-build --pull never`，禁用环境文件并白名单环境；不得执行磁盘上应用可写 YAML 或用户输入命令。更新前核对 /data 与全部非媒体挂载不变。
+- install/upgrade/config callback 调用 refresh；main start 启动原生查询 worker，stop 以代际标记和锁等待 worker 退出。刷新当前 token 时替换 worker；token 仅存在内存/环境，不进入路径缓存、普通配置、命令行或日志。
+- 官方 Unix socket API 查询周期为 15 秒；官方 token 有效性与 fnOS 平台原生事件需真机验证，不假设设置授权变更一定触发 callback。无当前 token 或查询失败按未授权处理，不能以旧缓存掩盖错误。
+- 官方调用文档 `https://developer.fnnas.com/api/calling/` 明确系统调用 cmd/main 等脚本时注入当前 TRIM_API_TOKEN，重装/重新注册/环境变化可能更新；新的 lifecycle 进程须用本次环境启动或刷新 worker，不从文件恢复 token。此官方契约不代替当前 NAS 实际事件验证。
+- API 单 Root：更新 `${TRIM_PKGVAR}/run/fnos-authorized-media-path`，生成真实 Source → /media:ro、LMM_MEDIA_AUTHORIZED=1；空/失败清除旧缓存，无 /media bind，授权标志为 0。状态位于同目录 `fnos-media-sync-status.json`。
+- 只有实际 Mount/环境不匹配时更新；同根新增子目录直接可见，无变化不重建。取消授权不能继续保留旧挂载。
+- Docker 查询暂不可用时只暂存配置并记录状态，安装回调不因此失败。运行更新失败停止该 worker，不无限重建、不自动回滚、不删除数据。status Running=0，Stopped/不存在/Docker 不可用=3。
+- 本地进程锁只协调本应用 worker/callback，不证明与 fnOS 安装事务跨进程串行。真实升级、启停、NAS 重启与存储迁移仍须验收。
+- init/uninstall 脚本不得借 root 身份新增数据删除；卸载数据选择仍由 fnOS 和用户决定。禁止 docker load/pull/down、第二个 Project 和任何数据权限旁路。
 
-生命周期脚本不得因 Docker CLI 不存在而阻断安装或升级。不得产生 `localmediamanager2`、`localmediamanager3`。
-
-授权路径持久化：fnOS 可能只在特定 callback 注入 `TRIM_DATA_ACCESSIBLE_PATHS`。每个收到
-`TRIM_API_TOKEN` 的 callback 必须通过 `/var/run/trim_open_gateway_apiscope.socket` 调用
-`trim.file.getSharedAccessibleFolders`（`appName=localmediamanager`），以 API 返回值更新
-应用 `run/fnos-authorized-media-path` 缓存；无 token 的 `main start` 只能读取该缓存并继续做
-存在性/可读性校验。API 空结果、错误或路径不一致必须进入明确未授权/失败状态，不得静默使用
-`${TRIM_PKGVAR}/media` 或其他应用自身目录。缓存不得包含 API token。
+授权解析、配置发布与实际容器更新必须分别验收。回调写入正确配置或普通 restart 不能证明 Mounts 已改变。
 
 ## Gateway
 
@@ -98,7 +103,7 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 
 ## 权限与授权目录
 
-- package 身份以 `fnos/config/privilege` 和真实 `id` 结果为准，当前配置用户名/组名为 `localmediamanager`。
+- package 身份以 `fnos/config/privilege` 和真实 `id` 结果为准，用户名/组名为 `localmediamanager`；root lifecycle 中的授权查询必须显式降权，不能用 root 可读性代替应用权限。
 - `TRIM_DATA_ACCESSIBLE_PATHS` 由 fnOS 应用访问权限提供；多个路径以冒号分隔。只有在真实生命周期环境中读到的值才可作为证据。
 - 授权诊断必须在 fnOS package/native lifecycle 身份下运行，不能用 Docker 内 root 或宿主 root 代替。
 - 诊断只可检查路径存在、进入、列目录和读取一个普通样本文件；结果只写 `${TRIM_PKGVAR}/run` 等应用自身目录。
@@ -119,6 +124,10 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 
 ## 发布前强制检查
 
+- 涉及 Server 重建的授权更新必须验证现有 Gateway/Edge 上游重连，包括 Docker 分配不同 Server IP 的场景。Server 直连 200 不等于 Web/Remote 已恢复；任何代理运行时操作都须在批准的范围内，不能默认扩大为改配置、重建其他服务或接管整个项目。
+
+- 媒体授权回归必须覆盖“容器先创建，授权 callback 后完成”的真实顺序；从本次实际生成的 Compose 创建/更新容器，再检查 Mounts、环境与目录 API。手工 `docker run --mount` 指定预期路径的测试只能证明 Server 能读取该路径，不能证明 lifecycle 正确。授权、换目录、取消授权分别核验运行态；同根新增子目录不应要求重建，配置未变不应重复重建。`tools/fnos-media-lifecycle-order-experiment.ps1` 仅验证本地 Docker 行为，不替代 fnOS 原生生命周期、Gateway/Edge 或发布门禁。
+
 - 必须通过 `fnOS media authorization regression`：覆盖无授权新安装、有授权新安装、原地升级、禁用后启用、Compose 重建、Docker 存储迁移后重建。每项记录授权状态、实际 Source/Destination/ReadOnly 和目录 API 结果；无授权时应用可启动且明确未授权，有授权时只读挂载真实目录且 API 返回其子目录。发布产物门禁必须有隔离生命周期和真实 Docker mount/API 证据，不得将六个相同模板渲染冒充回归；真机结果在用户手动安装后另行记录，失败则不得标记发布验收完成。
 
 - FPK 格式、manifest、版本一致。
@@ -129,7 +138,8 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 - 无 `fnos-test`、无 `pull_policy: never`、无错误 `/var/packages/.../target`、无 `pathA:pathB:/media`、无 override 依赖。
 - 合并镜像 tar 存在、只含本轮 Server/Remote Edge、两者完整 revision 一致，且 SHA-256 已记录；用户导入前不得开始 fnOS 安装验收。
 - GHCR manifest/digest 检查为可选备份发布项，不得把 GHCR pull 作为 fnOS 安装门禁。
-- lifecycle 无 Docker CLI 时不阻断 install/upgrade；status Running=0、Stopped=3、无 Docker=3。
+- lifecycle 无 Docker CLI 时只暂存配置，不阻断 install/upgrade；status Running=0、Stopped=3、无 Docker=3。原 Windows bash lifecycle mocks 已废弃，门禁使用 Linux 原生控制器测试。
+- 最终 FPK 必须含与本次源码一致的 cmd 控制器、可信模板及 root privilege 声明；cmd 原生文件/目录不可组或全局写入，并单独核验真机祖先路径权限。Windows fnpack 宽权限归档不得静默放行，也不得通过解包重压规避标准构建。
 - `/data` 挂载和 Migration 不因安装壳更新而改变。
 
 其中任何硬检查失败都必须停止，不得向用户交付 FPK。

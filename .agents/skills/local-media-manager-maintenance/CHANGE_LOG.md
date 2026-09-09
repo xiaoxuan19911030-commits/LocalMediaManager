@@ -1,5 +1,74 @@
 # 更新与修复记录
 
+## 2026-09-09 - 发布准备：1.2.5 原生媒体授权同步
+
+- 授权：用户明确要求交付安装包；开始正式本地发布，版本从已安装 1.2.4 递增至 1.2.5。此前“仅本地验证、不生成包”的阶段已结束；仍不自动上传或安装 NAS。
+- 范围：汇总已通过本地回归的原生授权同步、受限 Server 更新、Gateway HUP、Linux fnpack 及对应测试规范；不新增业务功能，不改变媒体、数据库、Remote 或前端选择器。
+- 发布要求：提交最终代码，以同一完整 SHA 构建 Server/Edge，交付合并镜像 tar 和不含镜像的 FPK；执行最终 payload/权限、revision、目录分流和真实 Docker 门禁，记录 SHA256。失败则停止交付，不将临时包当正式版本。
+- 真机边界：本条为发布准备，不表示 NAS 已升级；用户先导入镜像再手动安装 FPK，安装后验证平台原生 token、启停和挂载。
+
+## 2026-09-09 - 修复：FNOS-NATIVE-PACKAGING-TMP 与最终载荷验证
+
+- 授权：用户继续剩余本地打包门禁；本轮仅临时容器内构建验证，不交付重复版本或部署 NAS。
+- 实际失败：官方 Linux fnpack 在只读容器内创建 /tmp/fnpack.* 返回 read-only file system；此前 staging check 和 build --help 没有覆盖实际构建。
+- 最小修复：build-fnos-fpk.ps1 为构建容器增加受限 tmpfs /tmp，不开放网络、Docker socket 或宿主目录写入。fnos-linux-package.sh 在复制输出前只读解包验证 cmd 程序 root:root 755、模板 644，并逐项 cmp 原生文件、主 Compose 和可信模板；不二次重压产物。
+- 验证：实际官方 fnpack build 成功，FINAL_FPK_NATIVE_PERMISSIONS_AND_CONTENT=PASS；验证包及解包目录仅存在 --rm 容器 tmpfs，退出后自动清理。未修改版本、未生成宿主正式 FPK、未提交/Push/NAS。原有 27/27 与 Docker 授权/Edge 回归结果不重复冒充本轮新运行。
+- 剩余：正式 release revision/镜像/tar/FPK 交付及真实平台生命周期验收仍未完成；临时包通过不等于正式发布或 NAS 恢复。
+
+## 2026-09-09 - 回归：FNOS-MEDIA-AUTH-EDGE-RECONNECT
+
+- 授权：继续本地媒体授权同步门禁；仅扩展隔离测试，不改 Edge/Gateway 生产实现，不操作 NAS。
+- 修改：原生集成 fixture 加入同版本现有 Edge，证书/私钥仅留在测试容器 tmpfs；回归入口预检本地 Edge 镜像，禁止临时拉取。先建立 Edge 上游连接，再将 Server 测试 IP 从 .10 改为 .11。
+- 结果：27/27 单元测试及完整原生 Docker 联调 PASS。四次授权变化同步完成后，原 Edge 的 HTTPS /health 均返回 200，单次探测 0.053–0.060 秒；这是同步完成后的请求耗时，不是完整重建中断时长。Edge 容器 ID 不变，未重启/重建/发信号；curl 使用 --cacert 校验测试证书，没有忽略 TLS 错误。
+- 范围限制：仅证明现有 Edge 在本地 Server 重建后能重新转发健康请求，不替代真实 Remote 配对/播放或 NAS 生命周期验收。测试容器/网络及本次 fixture 已由成功清理路径移除，不删除 Volume，不生成安装包。
+
+## 2026-09-09 - 更新：FNOS-NATIVE-PACKAGING-PERMISSIONS
+
+- 授权：用户继续本地原生同步器修复与剩余发布门禁；不生成正式包、不部署 NAS。
+- 证据：既有 Windows fnpack 归档权限过宽；官方 fnpack 页面提供 Linux amd64 工具，标准入口仍为 build --directory。官方 API calling 页面明确 cmd/main 注入 TRIM_API_TOKEN，重新注册/安装/环境变化时可能更新。
+- 修改：build-fnos-fpk.ps1 改为 Linux 工具和临时 Linux staging，新增 fnos-linux-package.sh，仅修改本地临时发布副本权限、不触碰 NAS/媒体；固定无网络、无 Docker socket、只读输入、只输出未二次处理的官方 fnpack 产物。Windows exe 打包入口拒绝执行。原生测试增加 refresh 更换 worker token 且不落盘。
+- 验证：Linux staging check PASS，cmd 程序 root:root 755、模板 644；官方 Linux fnpack build --help PASS；专项 27/27，真实 Docker Mount/API/授权更换取消/后台停止联调 PASS。未执行 build 模式或最终包校验，不声称完整打包 PASS。
+- 防复发：Runbook 固化 Linux staging 与最终归档分别验证、token 当前环境来源；保留 root 权限拒绝门禁，不因工具问题放宽校验。当前状态记录剩余真机边界。未改业务、数据库、前端、Remote、用户媒体或版本。
+
+## 2026-09-09 - 实施：FNOS-MEDIA-AUTH-NATIVE-SYNC（本地候选）
+
+- 授权：用户批准 Root lifecycle 受限同步、package 用户降权查询、定时刷新及固定 Gateway HUP；仅本地实现/测试，不发布、不部署 NAS。
+- 根因延续 APPLY-ORDER：真实回调晚于 Server 创建，正确缓存/Compose 未改变已有挂载；普通 package 用户无 Docker 权限；Server IP 改变后 nginx 需要重新解析。
+- 修改：新增 cmd/media_auth_controller.py 和 root 保护模板，main 与三个 callback 接入；privilege 切换已批准 root 引导；版本同步/打包预检纳入新模板和原生载荷。API 查询降权，固定 Server 只同步媒体映射，固定 Gateway HUP；不改前端、数据库、媒体、Remote、Gateway 配置。
+- 安全：15 秒查询，空/失败清除授权缓存；原子写入路径缓存/Compose，拒绝任意 YAML/命令、路径注入与软链接，保护非媒体挂载。root 私有锁/代际停止、白名单环境、错误日志不含凭据；更新失败停止 worker，不自动回滚。Docker 暂不可用只暂存状态。新查询失败不沿用旧缓存；无 token 重启恢复仍需平台实际 token 事件验收。
+- 验证：本地 26/26 原生单元测试通过；模拟官方 Unix API + 真实 Docker Server/Gateway 覆盖授权、换目录、取消、重新授权、真实 Mount/API、Server IP 改变后 HUP 恢复、数据标记及其他容器保持、无变化/新子目录不重建、后台轮询/停止通过。Bridge 626/626、Web build 通过。后台集成采用测试 fork 调度，生产 Popen 启停由单元测试覆盖；不得称为真实 fnOS 平台验收。
+- 门禁修正：旧 Windows bash callback/status mocks 及旧顺序实验已废弃，正式媒体门禁执行原生控制器；FPK 预检增加 cmd 文件内容、模板一致性和归档权限检查。只读查看旧 1.2.4 包发现 cmd 归档为宽权限，而此前真机 main 为 root:root 755；新 Python/模板权限不能类推，正式发布前必须解决/核验可信交付，不得放宽 root 校验或二次重压 FPK。
+- 规范：维护 Skill、BASELINE_LOCKS、Runbook、事故和当前状态已更新窄权限例外及验证边界；未将本地候选标成用户验收完成基线。未改版本/提交/Push/生成包/NAS。
+- 未完成：真实 token 生命周期、平台安装事务协调、Edge 重连、NAS 重启/升级/迁移验收和最终 FPK 原生权限门禁。旧有工作树版本修改及审计报告保持；本轮成功测试容器/网络/fixture 清理，不删除 Volume。
+- 最终检查：修正同步中状态后再次运行原生门禁通过；五个 PowerShell 脚本语法及 git diff --check 通过，测试项目容器/网络已确认清空。Skill validator 因缺少 PyYAML 未运行，未新增依赖；frontmatter/引用人工核验，未把该项计为自动测试 PASS。
+
+## 2026-09-09 - 前置回归：FNOS-MEDIA-AUTH-GATEWAY-RECONNECT
+
+- 授权依据：用户批准实施 Root 生命周期受限更新、普通逻辑降权及官方授权定时查询，先本地测试不部署 NAS；既有范围不修改 Gateway。实施前先验证此前未覆盖的代理重连边界。
+- 范围：只扩展 `tools/fnos-media-lifecycle-order-experiment.ps1` 和测试 Compose fixture；复用原版 nginx 模板、Gateway entrypoint、1.2.4 Server 与 nginx 镜像。未修改 `fnos/config/privilege`、正式 lifecycle、Gateway 配置、Remote 或用户数据。
+- 证据：隔离 Gateway 初始 health 为 200；强制 Server 从测试网络地址 .10 换为 .11，Server 挂载正确且目录 API 为 200，但原 Gateway 请求依次为 curl 28/HTTP 000、502、502。仅发送 HUP 后恢复 200，Gateway 容器 ID 不变，无配置或代码变更。
+- 结论：仅更新 Server 的方案未通过 Gateway 重连门禁；静态上游在 Server 地址变化后需重新解析。平滑重载为本地验证的最小恢复动作，非真机已验证修复。未以测试同网段地址替代实际授权路径或写入正式配置。
+- 处理：按关键回归失败及范围边界暂停正式特权接入；需将固定 Gateway 的 HUP 平滑重载明确纳入受限操作清单，不开放任意命令，不重建 Gateway，不变更 nginx 配置。其他 root helper 安全、权限、并发、原生 token 与轮询测试尚未实施，不能宣称 Root 方案完成。
+- 测试与清理：无 HUP 的重连测试 FAIL；带 HUP 的恢复探测通过且继续执行授权/换目录/取消授权测试。失败运行保留诊断 fixture，所有测试容器/网络由 finally 清理，不创建或删除 Docker Volume，不构建或拉取镜像。无 NAS 操作、无发布包、无版本变更。
+
+## 2026-09-09 - Bug：FNOS-MEDIA-AUTH-APPLY-ORDER - 授权回调晚于容器创建
+
+- 授权依据：用户在获知 lifecycle 不接管 Docker 的规范冲突后，回复“继续”，批准先在本地隔离环境验证同一项目 Server 的受控更新；不授权本轮操作 NAS 或修改正式 lifecycle。
+- 真机证据：1.2.4 Server 创建时间为 04:04:11 UTC；官方授权成功诊断、持久缓存及正确 Compose 写入时间为 04:04:15 UTC。运行容器仍无 `/media`，`LMM_MEDIA_AUTHORIZED=0`，目录 API 为 404 / available=false / 空目录列表。宿主缓存与 Compose 已正确，不应继续归因为用户未授权或缓存未写入。
+- 准确根因：后置 callback 更新配置文件不改变先前已创建容器的 Mounts/环境；普通 restart 也不会应用新增 bind mount。
+- 测试缺口：原 `fnos-media-authorization-regression.ps1` 先渲染，再用手工 `docker run --mount` 验证 API；该结果不能证明 fnOS lifecycle 顺序或实际项目自动更新成功。
+- 本轮范围：新增 `tools/fnos-media-lifecycle-order-experiment.ps1` 及其隔离 fixtures；复用空闲 `lmm-test`，使用本地已有 1.2.4 Server，不改 fnos/cmd、正式 Compose、前端、数据库实现、Remote、Gateway 或版本。
+- 回归结果：真实 Docker 复现后置回调/普通重启仍 404；同一项目仅 Server 的 `compose up --no-deps --no-build --pull never` 使首次授权、换目录、取消授权、重新授权符合实际 Mount/API 预期；已授权均 Source 正确、RW=false、API 200，取消授权无 mount、API 404。新增子目录无需重建即返回；相同配置不重建。测试数据标记与 /data Source 保持，旁路 witness 容器 ID 不变，Server RestartCount=0。
+- 清理：两次运行的测试容器和网络均已清理；未创建或删除 Docker Volume，未构建或拉取镜像。最终脚本运行的测试目录已清理；首次运行保留的测试目录因执行策略拒绝删除而留存，不绕过该限制。
+- 文档检查：`git diff --check` 通过；Skill 自带 validator 因当前 Python 缺少 PyYAML 未能运行，未安装额外依赖。此次仅更新配套 Markdown，未修改 Skill frontmatter 或入口元数据。
+- 未完成：fnOS package 用户 Docker 权限、授权变更触发机制、与平台安装事务的协调、Gateway/Edge 上游重连和真实生命周期验收均未验证。此次不是正式修复或发布门禁 PASS。
+- 后续真机只读核对：应用用户不在 docker 组；Docker socket 为 `0660 root:docker`，以应用用户运行按项目过滤的 `docker ps` 明确返回 `permission denied`。本地实验不能直接接入 package callback。当前 `appcenter-cli` 帮助仅列出安装/卸载/启动/停止等命令，未列出可验证的授权挂载刷新操作；授权变化是否触发 package callback 仍无证据。不修改 socket/用户组/运行身份，不以 root 旁路执行重建；涉及宿主特权执行机制须单独确认。
+- 受限机制设计评估（用户批准评估，不代表已接入）：不能仅白名单 `docker compose up <service>`，因为应用可写 Compose、环境、entrypoint 或构建来源仍可扩大宿主访问。候选需使用 root 保护且应用不可改写的 helper/发布配置，固定项目和 Server 身份，以本次官方授权查询为依据，只允许媒体 Source/授权状态变化；拒绝任意命令、任意 YAML、可执行入口/镜像/其他挂载等变更。不得向包用户开放 Docker socket 或 docker 组。
+- 触发机制评估：已查官方文档提供查询 API、前端授权路由回调及一般 config callback，但没有证明“应用设置授权变化必触发 package config_callback”，不能把它写成实现保证。若采用原生轻量轮询，应另行明确有限查询频率、当前内存 token 的更新/失效处理和进程停止边界，不持久化 token；当前未创建轮询进程。
+- 接入前仍需验证：特权 helper 的 fnOS 官方安装/启动入口和可信文件所有权、当前授权查询上下文、平台事务串行化，以及 Server 地址变化后现有 Gateway/Edge 的真实重连。静态 nginx 上游存在地址刷新风险，仅属待测风险，未证明真机发生。结论：候选方案设计已梳理，不能将本地重建 PASS 升格为可发布的自动授权同步修复；未修改正式功能或权限。
+- 在线官方文档复核：直接读取 `https://developer.fnnas.com/docs/core-concepts/privilege`，确认官方支持 `config/privilege` 的 `defaults.run-as=root`，并建议只用于特权准备、再通过 `runuser` 降权启动普通进程；页面未提供“仅某条命令提权”的声明。直接读取 `https://developer.fnnas.com/api/authorization/shared-access`，确认提供授权查询/删除与前端回调，没有文档化的应用设置授权变化订阅。可研究以 Root lifecycle 作为受限 helper 引导入口及有界原生查询，但这改变现有 package 身份与运行机制，不能把设计评估许可视为正式接入/部署许可。
+- 防复发：按真机顺序从生成的 Compose 实际创建/更新容器，不再以手工正确挂载或普通 restart 代替授权应用测试。正式 lifecycle 的 Docker 禁令未因本地实验而普遍解除。
+
 ## 2026-09-08 - 更新：黑色媒体目录选择器修复发布版本纠正
 
 - 授权/任务依据：发布检查确认 `1.2.0` 已在本轮选择器修复前生成过正式产物；依据“不得用同一版本发布不同内容”的版本规则纠正。

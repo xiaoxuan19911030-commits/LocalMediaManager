@@ -1,9 +1,3 @@
 #!/bin/bash
 set -eu
-. "${TRIM_APPDEST}/authorization/resolve-authorized-media.sh"
-
-/bin/sh "${TRIM_APPDEST}/docker/render-media-compose.sh"
-
-diagnostic_script="${TRIM_APPDEST}/diagnostics/check_authorized_paths.sh"
-[ ! -f "$diagnostic_script" ] || /bin/bash "$diagnostic_script" upgrade_callback || true
-exit 0
+exec /usr/bin/python3 -I "$(dirname "$0")/media_auth_controller.py" refresh
