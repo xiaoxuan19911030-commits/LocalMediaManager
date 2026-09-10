@@ -186,6 +186,7 @@ class ControllerTests(unittest.TestCase):
               patch.object(m, 'CONTROL', str(control)),
               patch.object(m, 'Controller', return_value=self.c),
               patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(m.os, 'lstat', return_value=type('Info', (), {'st_mode': 0o040700, 'st_uid': 1000})()),
               patch.object(m.subprocess, 'Popen')):
             self.assertEqual(m.run('start'), 0)
 
