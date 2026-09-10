@@ -1,5 +1,20 @@
 # 更新与修复记录
 
+## 2026-09-10 - 发布准备：1.2.6 FNOS-MEDIA-AUTH-SINGLE-SOURCE
+
+- 授权/任务依据：用户要求基于已通过回归的授权单一真源修复生成正式 fnOS 产物，不再修改授权业务逻辑，不上传或安装 NAS。
+- 范围：版本从 `1.2.5` 唯一递增到 `1.2.6`，同步 Web、Tauri、fnOS manifest、Compose 和可信模板；重建 fnOS Web，并移除 59 个未被当前入口引用的历史哈希 bundle。未修改前端选择器、数据库、用户媒体、Remote、SQLite、刮削或封面逻辑。
+- 发布前验证：授权 controller 37/37、媒体选择器 4/4、Remote Edge 7/7、Bridge 626/626、fnOS Web build、Cargo check、Python/Shell 语法均通过。
+- 发布边界：最终提交后以同一完整 40 位 SHA 构建 Server/Remote Edge，再生成合并镜像 tar 与不含镜像的 FPK，并执行原生 Docker 授权和最终 payload 门禁；失败则停止交付。Codex 不上传、不安装 NAS，真机 `/media` 与授权状态仍待用户手动安装后验收。
+
+## 2026-09-09 - 交付：1.2.5 合并镜像 tar 与 FPK
+
+- 用户明确要求安装包，结束仅测试阶段；已提交 cd036f05c1a781aa561825325d7b94ab30a01a87，构建同 revision Server/Edge 1.2.5，生成 artifacts/fnos-1.2.5-release 下唯一 tar 与 FPK，不重复发布 1.2.4。
+- 最终验证：Web build、目录分流 4/4、Edge 7/7、Bridge 626/626、原生同步 27/27、真实 Docker 授权与 Gateway/Edge 重连、FPK 原生权限及 payload 门禁 PASS；本机 docker load 成功，两个 Image ID/revision 不变。归档和包 SHA256 见 CURRENT_STATE 与产物目录发布校验信息.md。
+- 构建首轮 Server 遇 Docker context meta.json 短暂文件占用，未修改 Docker 设置，后续原命令构建成功。首次 Bridge 进程句柄失效，重新运行全量 Release 测试取得 626/626 成功终态。
+- 清理检查：本地测试容器已清空；未删 Volume。Docker dangling 列表含仍有正式 tag 的镜像身份，不能盲目 prune；保留正式历史镜像和本次可复用 Release build cache，未扩大清理范围。未跟踪审计报告未纳入提交。
+- 未上传/安装 NAS，未 Push GHCR/Git；用户手动导入镜像并原地安装后再验证真实授权目录和原生生命周期。本地发布门禁不等于真机验收。
+
 ## 2026-09-09 - 发布准备：1.2.5 原生媒体授权同步
 
 - 授权：用户明确要求交付安装包；开始正式本地发布，版本从已安装 1.2.4 递增至 1.2.5。此前“仅本地验证、不生成包”的阶段已结束；仍不自动上传或安装 NAS。
@@ -504,3 +519,48 @@
 
 - 验证结果：Remote Edge 7/7、Bridge 626/626、fnOS media authorization regression、发布预检、合并镜像 tar 导入验证均通过；FPK 不含 Docker 镜像且 lifecycle 不执行 `docker load`。
 - 产物：镜像 tar 与 FPK 已生成并完成 SHA-256 校验；未上传或安装 NAS，等待用户手动导入和原地升级。
+# 2026-09-09 — FNOS-UPGRADE-DIAGNOSTICS
+
+- Scope: diagnostic-only enhancement for fnOS upgrade callbacks.
+- Change: `cmd/upgrade_callback` now reports start/success/failure and exit code; `media_auth_controller.py` records lifecycle stages, external command rc/stdout/stderr (with credential redaction), and uncaught tracebacks to the existing `${TRIM_PKGVAR}/run/fnos-upgrade-diagnostic.log` path.
+- Business behavior unchanged; no Compose, media, database, or authentication changes.
+
+## 2026-09-09 — FNOS-UPGRADE-IDENTITY
+
+- Evidence: fnOS 1.2.5 upgrade log stopped at `stage=INIT` with `native-lifecycle-requires-root`; the real `upgrade_callback` process was non-root.
+- Root cause: controller treated the documented privilege default as a guarantee about every lifecycle invocation and rejected before context loading.
+- Fix: removed the global root gate; non-root lifecycle selects an application runtime control directory under `TRIM_PKGVAR/run`, validates ownership at that specific operation, and keeps Docker/API failures explicit at their actual stage. Root uses the existing `/run/localmediamanager-media-auth` path.
+- Scope: `fnos/cmd/media_auth_controller.py`, `fnos/cmd/upgrade_callback`, and controller regression test only. Media mounts, Compose business settings, database, Remote, and image tags unchanged.
+- Verification: controller unit suite and FPK preflight passed; real fnOS upgrade remains pending user installation.
+
+## 2026-09-09 — FNOS-UPGRADE-TRUSTED-NATIVE-PACKAGE
+
+- Evidence: fnOS unpacked `media_auth_controller.py` and `upgrade_callback` under `/vol1/appcenter-downloads/localmediamanager-1.2.5-tpk/` with package UID/GID `984/979`; upgrade stopped at `INIT` with `untrusted-native-code`.
+- Root cause: `trusted_file()` required every file and parent to have UID 0, although fnOS's official TPK extraction uses the `localmediamanager` package owner.
+- Fix: accept root-owned files or files owned by the resolved `localmediamanager` package UID when no symlink and no group/world write bits are present; retain the tamper-resistance checks.
+- Scope: trusted native-file validation and regression tests only. No media, authorization, Compose business settings, database, Remote, or image-tag changes.
+- Verification: 30 controller tests and FPK preflight passed; real fnOS upgrade remains pending user installation.
+
+## 2026-09-10 — FNOS-UPGRADE-CONTROL-PATH
+
+- Evidence: fnOS euid=984 reached `CONTROL=/vol1/@appdata/localmediamanager/run/media-auth-control` but failed in `directory()` while opening `/vol1` with `O_RDONLY|O_DIRECTORY`.
+- Official mapping: `TRIM_PKGVAR` is the fnOS runtime-data directory (`/vol1/@appdata/localmediamanager` on this NAS); it is the correct persistent application-private location. The failure was the directory walker, not the location.
+- Fix: retain `CONTROL` under `${TRIM_PKGVAR}/run`; when a storage root denies read-open but permits safe traversal, use `O_PATH|O_DIRECTORY|O_NOFOLLOW` for that component, then continue normal descriptor operations. No system permissions are widened.
+- Scope: native directory traversal and regression tests only. No media, authorization, Compose business settings, database, Remote, or image-tag changes.
+- Verification: 31 controller tests, Python/Shell checks passed; real fnOS upgrade remains pending user installation.
+
+## 2026-09-10 — FNOS-UPGRADE-AUTH-SUBPROCESS
+
+- Evidence: real euid=984 reached `RESOLVE_AUTH`; `subprocess.run` failed with `PermissionError: [Errno 1] Operation not permitted: '/'`.
+- Cause: a non-root parent re-applied `user`, `group`, and `extra_groups` in `Popen`; real-identity probes showed plain `cwd='/'` succeeds, while `extra_groups` (with or without the other identity parameters) triggers EPERM.
+- Fix: authorization query now inherits the already-correct lifecycle identity and uses only fixed argv, a minimal PATH/token environment, capture, and timeout. No forced cwd, uid/gid, supplementary groups, chroot, or other pre-exec hardening is applied.
+- Scope: current_paths() subprocess launch only. Authorization API request, media mounts, Compose, database, Remote, and image tags unchanged.
+- Verification: 31 controller tests plus real euid=984 launch matrix passed; real API success remains pending the next FPK installation.
+
+## 2026-09-10 — FNOS-MEDIA-AUTH-SINGLE-SOURCE
+
+- Evidence: official authorization succeeded previously, but `current_paths()` launched `query` with only PATH/token; when the token was absent it failed and the controller cleared the compose path. The separate `fnos/app/authorization/resolve-authorized-media.sh` had an unconnected cache implementation.
+- Fix: canonicalized resolution in `media_auth_controller.query()` with atomic `${TRIM_PKGVAR}/run/fnos-authorized-media-path` persistence. Official API success replaces the cache; explicit empty success clears it; token/socket/API failures fall back to the last successful cache. `current_paths()` now passes `TRIM_PKGVAR` to the child; `reconcile()` no longer writes or clears authorization persistence, so `query()` is the only state owner.
+- Cleanup: removed the duplicate shell resolver and its standalone regression script; controller tests now cover success, no-token recovery, temporary failure retention, explicit cancellation, and directory replacement.
+- Scope: fnOS authorization resolution only. No frontend, media, database, Remote, SQLite, or Compose business configuration changes.
+- Verification: 36 controller tests passed; FPK generation intentionally deferred until requested.

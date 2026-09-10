@@ -1,5 +1,20 @@
 # 当前状态
 
+## 2026-09-10 - 1.2.6 FNOS-MEDIA-AUTH-SINGLE-SOURCE 发布准备
+
+- `VERSION` 已按单数字三段规则从 `1.2.5` 唯一递增为 `1.2.6`；Web、Tauri、fnOS manifest、正式 Compose 与可信模板已同步。
+- 授权解析由 `media_auth_controller.py::query()` 唯一维护：官方成功结果原子写入 `${TRIM_PKGVAR}/run/fnos-authorized-media-path`；无 token 或临时 API/socket 失败沿用最后成功路径；仅官方成功空结果清除。重复 Shell resolver 已删除。
+- 发布前源码门禁：controller 37/37、媒体选择器 4/4、Remote Edge 7/7、Bridge 626/626、fnOS Web build、Cargo check、Python/Shell 语法 PASS；Web payload 只保留当前入口引用的 JS/CSS。
+- 正式镜像、合并 tar、FPK 与最终 payload/原生 Docker 门禁须在最终提交后执行；本条不表示 NAS 已升级或真机授权已恢复。Codex 不上传、不安装 NAS。
+
+## 2026-09-09 - 1.2.5 正式本地产物已交付，NAS 待用户安装
+
+- 发布 revision：cd036f05c1a781aa561825325d7b94ab30a01a87；Server/Edge OCI revision 一致。
+- 产物目录：artifacts/fnos-1.2.5-release。合并 tar：localmediamanager-images-1.2.5.tar，SHA256 780EA5E9F95981F5895B44ACBF6A46A5713C998C8BC91DCF1CA7D22057317E9D；FPK：localmediamanager-1.2.5.fpk，SHA256 C3509BA8B352C3DBF02B961AAFB401FFF02FFEC0832D5F496A1BE8AF8E5018D4。
+- Server Image ID：sha256:2faef29b20935a2f2220a9933eec468ac7ad01957ac3741c4bd33e48c5d86a32；Edge Image ID：sha256:5f4ca3c0f161111078ea5f0c38b1fc24e6f696e620c330c015c47e6a46aa84ee。
+- 本轮最终测试：fnOS Web build、目录分流 4/4、Edge 7/7、Bridge 626/626、原生 27/27、真实 Docker 授权与代理重连全部 PASS。最终 FPK payload/权限、镜像 tar 内容、本机 docker load 后身份一致性 PASS。
+- 用户先手动导入 tar，再上传 FPK 原地升级；NAS 未上传/安装，真机挂载与原生事件仍待验。未 Push Git/GHCR。同目录发布校验信息.md 含完整交付信息。
+
 ## 2026-09-09 - 实际 Linux fnpack 构建/解包门禁通过
 
 - 已完成临时容器内实际 fnpack build，修复只读 /tmp 导致工具创建临时目录失败；最终归档解包实测原生程序 root:root 755、可信模板 644，文件内容与 staging 一致，主 Compose/模板完整。
@@ -21,7 +36,7 @@
 ## 2026-09-09 - 原生受限授权同步器：本地实现，未发布
 
 - 用户已批准 Root lifecycle、package 用户降权查询、定时同步及固定 Gateway HUP；下方“等待批准/尚未实现”属于此前阶段记录，不再代表本地源码状态。
-- 已接入 root 保护的 cmd 控制器/模板，15 秒查询官方授权；固定 Server 媒体挂载变化才更新，更新后核验 Mounts/健康并 HUP 原 Gateway。缓存不作为绕过当前授权的依据，查询失败清除旧缓存并明确失败。
+- 已接入受保护的 cmd 控制器/模板，15 秒查询官方授权；固定 Server 媒体挂载变化才更新，更新后核验 Mounts/健康并 HUP 原 Gateway。授权解析由 controller 单一实现维护：官方成功结果原子更新持久路径；无短期 token 或临时查询失败沿用最后一次成功结果；仅官方成功空结果清除授权。
 - 本地 26 项单元测试、真实 Docker 授权/换目录/取消/重新授权与后台轮询停止测试通过；Bridge 626/626、Web build 通过。官方 API 使用模拟 Unix socket，测试并非 fnOS 平台事件验收。
 - 发布前仍须核验原生 token 在真实启动/升级中的生命周期、cmd 新文件及祖先目录权限、平台事务协调、Edge 重连，以及真实 NAS 重启/存储迁移路径。旧 Windows fnpack 归档显示宽权限，不能以历史 cmd/main 安装后 755 推断新 Python/模板文件也安全。
 - 本轮未改版本、未提交/Push、未构建镜像/FPK、未部署 NAS。真机仍为此前 1.2.4 现场，不能宣称 /media 或深色选择器已恢复。
@@ -43,7 +58,7 @@
 ## 2026-09-08 - fnOS 授权路径持久化修复 1.2.2 发布准备
 
 - 当前版本基线提升为 `1.2.2`。修复 lifecycle 在 `TRIM_DATA_ACCESSIBLE_PATHS` 为空时通过 fnOS 官方 `trim.file.getSharedAccessibleFolders` 重新读取共享授权，并将真实路径缓存到应用 run 目录供后续启动使用。
-- 已授权时仍只生成真实 Source → `/media:ro`；API 空/错误时保持明确未授权，不创建应用自身 media 假回退。未修改前端媒体选择器、数据库、媒体数据、Remote、Gateway 或 SQLite。
+- 已授权时仍只生成真实 Source → `/media:ro`；官方成功空结果保持明确未授权，临时 API/socket 错误不清除最后成功授权；始终不创建应用自身 media 假回退。未修改前端媒体选择器、数据库、媒体数据、Remote、Gateway 或 SQLite。
 - 官方 resolver 回归与 `fnOS media authorization regression` 隔离测试通过；Server/Edge 新镜像、合并 tar、FPK 与真机结果待本轮发布后补录，Codex 不上传 NAS。
 
 ## 2026-09-08 - fnOS 媒体授权修复 1.2.0 发布准备

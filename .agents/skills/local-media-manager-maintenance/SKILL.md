@@ -57,8 +57,11 @@ fnOS 授权媒体目录 → `/media:ro` 是受保护基线。未授权时允许�
 
 fnOS 授权路径持久化规则：lifecycle 不得把某一次回调临时注入的
 `TRIM_DATA_ACCESSIBLE_PATHS` 当作唯一来源。收到 `TRIM_API_TOKEN` 时，必须通过 fnOS 官方
-Unix socket API `trim.file.getSharedAccessibleFolders` 重新读取当前共享授权。缓存仅为运行状态，
-不能作为永久沿用旧授权的依据；查询为空或失败时明确未授权，禁止伪造挂载或持久化 API token。
+Unix socket API `trim.file.getSharedAccessibleFolders` 重新读取当前共享授权，并原子更新应用私有
+持久状态。后续生命周期没有短期 token，或 socket/API 临时失败时，继续使用最后一次成功的官方
+授权路径；只有官方 API 成功且明确返回空授权时才清除该路径并进入未授权状态。不得把临时查询
+失败解释为取消授权，也不得伪造挂载或持久化 API token。授权解析和持久状态必须由同一实现维护，
+禁止再建立互不相通的第二套 resolver。
 经明确批准的原生同步器可使用 root lifecycle，但官方查询必须降权到 package 用户；特权操作
 仅限固定项目 Server 的媒体挂载同步及固定 Gateway 的 HUP，禁止开放 Docker socket 权限或任意命令。
 控制器及其模板必须在 root 保护的 `cmd` 中，不得从应用可写 Compose 执行特权操作；详见

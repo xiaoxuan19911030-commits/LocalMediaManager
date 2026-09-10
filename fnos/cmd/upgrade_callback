@@ -1,3 +1,18 @@
 #!/bin/bash
 set -eu
-exec /usr/bin/python3 -I "$(dirname "$0")/media_auth_controller.py" refresh
+started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+python=/usr/bin/python3
+controller="$(dirname "$0")/media_auth_controller.py"
+echo "LMM-UPGRADE-START time=$started action=upgrade/refresh python=$python controller=$controller" >&2
+set +e
+"$python" -I "$controller" refresh
+rc=$?
+set -e
+if [ "$rc" -eq 0 ]; then
+  echo "LMM-UPGRADE-SUCCESS rc=0" >&2
+else
+  log="${TRIM_PKGVAR:-/var/packages/localmediamanager}/run/fnos-upgrade-diagnostic.log"
+  stage=$(sed -n 's/.*stage=\([^ ]*\).*/\1/p' "$log" 2>/dev/null | tail -n 1)
+  echo "LMM-UPGRADE-FAILED stage=${stage:-UNKNOWN} rc=$rc log=$log" >&2
+fi
+exit "$rc"

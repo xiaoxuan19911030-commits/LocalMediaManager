@@ -18,12 +18,14 @@ import stat
 import subprocess
 import sys
 import time
+import traceback
 import uuid
 
 PROJECT = 'localmediamanager'
 SERVER = 'localmediamanager-server'
 GATEWAY = 'localmediamanager-gateway-proxy'
-CONTROL = '/run/localmediamanager-media-auth'
+DEFAULT_CONTROL = '/run/localmediamanager-media-auth'
+CONTROL = os.environ.get('LMM_CONTROL_DIR', DEFAULT_CONTROL)
 API_SOCKET = '/var/run/trim_open_gateway_apiscope.socket'
 POLL_SECONDS = 15
 DOCKER = '/usr/bin/docker'
@@ -34,15 +36,73 @@ class SyncError(Exception):
     pass
 
 
+AUTH_CACHE_NAME = 'fnos-authorized-media-path'
+
+STAGE = 'INIT'
+LOG_PATH = os.path.join(os.environ.get('TRIM_PKGVAR', '/var/packages/localmediamanager'), 'run', 'fnos-upgrade-diagnostic.log')
+def stage(name):
+    global STAGE
+    STAGE = name
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), mode=0o755, exist_ok=True)
+        with open(LOG_PATH, 'a', encoding='utf-8') as f:
+            f.write('%s stage=%s\n' % (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), name))
+    except OSError:
+        pass
+def safe_text(value):
+    text = value or ''
+    return re.sub(r'(?i)(token|password|secret|authorization)[^=:\n]*[=:][^\s\n]+', r'\1=<redacted>', text)
+def diagnostic(message):
+    try:
+        with open(LOG_PATH, 'a', encoding='utf-8') as f:
+            f.write(safe_text(message) + '\n')
+    except OSError:
+        pass
+
+
+def configure_control():
+    """Select a writable state directory without assuming lifecycle is root."""
+    global CONTROL
+    if os.geteuid() == 0 or CONTROL != DEFAULT_CONTROL:
+        return
+    pkgvar = os.environ.get('TRIM_PKGVAR', '')
+    if not pkgvar or not os.path.isabs(pkgvar) or '..' in pathlib.PurePath(pkgvar).parts:
+        raise SyncError('missing-package-runtime-directory')
+    pkgvar = os.path.realpath(pkgvar)
+    if pkgvar == '/':
+        raise SyncError('unsafe-package-runtime-directory')
+    CONTROL = os.path.join(pkgvar, 'run', 'media-auth-control')
+    os.environ['LMM_CONTROL_DIR'] = CONTROL
+
+
 def trusted_file(path):
     path = pathlib.Path(path)
+    try:
+        package_uid = pwd.getpwnam(PROJECT).pw_uid
+    except KeyError:
+        package_uid = None
     for item in (path, *path.parents):
         info = item.lstat()
-        if stat.S_ISLNK(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        owner_allowed = info.st_uid == 0 or (package_uid is not None and info.st_uid == package_uid)
+        if stat.S_ISLNK(info.st_mode) or not owner_allowed or info.st_mode & 0o022:
             raise SyncError('untrusted-native-code')
     if not path.is_file():
         raise SyncError('missing-native-code')
     return path.read_text(encoding='utf-8')
+
+
+def open_directory_component(part, fd):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        return os.open(part, flags, dir_fd=fd)
+    except PermissionError:
+        # fnOS storage roots such as /vol1 may deny read-open while still
+        # allowing safe path traversal. O_PATH keeps O_NOFOLLOW and does not
+        # grant any additional filesystem permission.
+        path_flags = getattr(os, 'O_PATH', 0)
+        if not path_flags:
+            raise
+        return os.open(part, path_flags | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
 
 
 @contextlib.contextmanager
@@ -58,7 +118,7 @@ def directory(path, create=False):
                     os.mkdir(part, 0o755, dir_fd=fd)
                 except FileExistsError:
                     pass
-            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            next_fd = open_directory_component(part, fd)
             os.close(fd)
             fd = next_fd
         yield fd
@@ -148,13 +208,50 @@ def parse_paths(status, data):
 
 def query():
     token = os.environ.get('TRIM_API_TOKEN', '')
+    cache_root = os.environ.get('TRIM_PKGVAR', '')
+    cache = os.path.join(cache_root, 'run', AUTH_CACHE_NAME) if cache_root else ''
+
+    def read_cache():
+        if not cache:
+            return []
+        try:
+            value = pathlib.Path(cache).read_text(encoding='utf-8').splitlines()[0].strip()
+        except (FileNotFoundError, IndexError, OSError):
+            return []
+        try:
+            return parse_paths(200, json.dumps({'code': 0, 'data': {'paths': [value]}}))
+        except SyncError:
+            return []
+
+    def write_cache(paths):
+        if not cache:
+            return
+        if paths:
+            atomic(cache, paths[0] + '\n', 0o600)
+        else:
+            remove(cache)
+
     if not token:
-        raise SyncError('missing-current-api-token')
+        # Lifecycle workers frequently have no short-lived API token. The
+        # last successful official result remains authoritative in that case.
+        return read_cache()
+
     body = json.dumps({'reqId': 'lmm-media-sync', 'req': 'trim.file.getSharedAccessibleFolders', 'appName': PROJECT, 'data': {}})
-    paths = parse_paths(*unix_request(API_SOCKET, '/api/v1/trimapp', 'POST', body, token))
-    for path in paths:
-        if os.path.realpath(path) != path or not os.path.isdir(path) or not os.access(path, os.R_OK | os.X_OK):
-            raise SyncError('authorized-directory-inaccessible')
+    try:
+        status, data = unix_request(API_SOCKET, '/api/v1/trimapp', 'POST', body, token)
+        paths = parse_paths(status, data)
+        for path in paths:
+            if os.path.realpath(path) != path or not os.path.isdir(path) or not os.access(path, os.R_OK | os.X_OK):
+                raise SyncError('authorized-directory-inaccessible')
+    except (OSError, TimeoutError, http.client.HTTPException, ValueError, SyncError):
+        cached = read_cache()
+        if cached:
+            return cached
+        raise SyncError('authorization-query-temporary-failed') from None
+
+    # A successful official response is the only event allowed to replace or
+    # clear persisted authorization. Empty paths explicitly revoke access.
+    write_cache(paths)
     return paths
 
 
@@ -184,14 +281,17 @@ class Controller:
         self.image = images[0]
         self.env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'DOCKER_HOST': 'unix:///var/run/docker.sock',
                     'DOCKER_CONFIG': CONTROL + '/docker-config', 'TRIM_APPDEST': self.app, 'TRIM_PKGVAR': self.var,
+                    'LMM_CONTROL_DIR': CONTROL,
                     'TRIM_API_TOKEN': os.environ.get('TRIM_API_TOKEN', ''),
                     'TRIM_SERVICE_PORT': os.environ.get('TRIM_SERVICE_PORT', '47831')}
         if not self.env['TRIM_SERVICE_PORT'].isdigit():
             raise SyncError('invalid-service-port')
 
     def docker(self, *args, document=None, timeout=10):
+        diagnostic('command=' + ' '.join([DOCKER, *args]))
         result = subprocess.run([DOCKER, *args], input=document, text=True, capture_output=True, timeout=timeout,
                                 env=self.env, cwd=CONTROL)
+        diagnostic('rc=%s stdout=%s stderr=%s' % (result.returncode, result.stdout, result.stderr))
         if result.returncode:
             # Never forward Docker stderr/config output: it can contain environment credentials.
             raise SyncError('docker-operation-failed')
@@ -210,10 +310,12 @@ class Controller:
         account = pwd.getpwnam(PROJECT)
         if account.pw_uid == 0:
             raise SyncError('package-query-user-must-not-be-root')
+        # The lifecycle already runs as the package user. Re-applying uid/gid
+        # and supplementary groups from a non-root parent causes Python's
+        # Popen pre-exec setup to raise EPERM on fnOS; inherit that identity.
         result = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT), 'query'], text=True, capture_output=True,
-                                timeout=10, env={'PATH': self.env['PATH'], 'TRIM_API_TOKEN': self.env['TRIM_API_TOKEN']},
-                                user=account.pw_uid, group=account.pw_gid,
-                                extra_groups=os.getgrouplist(PROJECT, account.pw_gid), cwd='/')
+                                timeout=10, env={'PATH': self.env['PATH'], 'TRIM_API_TOKEN': self.env['TRIM_API_TOKEN'],
+                                                'TRIM_PKGVAR': self.var})
         if result.returncode:
             raise SyncError('official-authorization-query-failed')
         # Validate the child result again across the privilege boundary.
@@ -242,12 +344,16 @@ class Controller:
             raise SyncError('non-media-mount-change-refused')
 
     def reconcile(self, allowed=lambda: True):
+        stage('LOAD_CONTEXT')
         query_error = False
         try:
+            stage('RESOLVE_AUTH')
             paths = self.current_paths()
         except (SyncError, subprocess.TimeoutExpired, ValueError):
             paths, query_error = [], True
+        stage('RESOLVE_PATHS')
         document = render(self.template, paths)
+        stage('PREPARE_COMPOSE')
         docker_unavailable = False
         try:
             server = self.container(SERVER)
@@ -264,14 +370,11 @@ class Controller:
                 raise SyncError('persistent-data-mount-mismatch')
             if not self.matches(server, paths):
                 self.protect_existing_mounts(server, document)
+        stage('COMPOSE_CONFIG')
         atomic(self.app + '/docker/docker-compose.yaml', document)
-        cache = self.var + '/run/fnos-authorized-media-path'
-        if paths:
-            atomic(cache, paths[0] + '\n', 0o600)
-        else:
-            with directory(self.var + '/run', create=True):
-                pass
-            remove(cache)
+        # Authorization persistence belongs exclusively to query(). Keeping
+        # Compose reconciliation read-only with respect to that state ensures
+        # only an explicit successful empty official response can clear it.
         if not own_running or not allowed():
             self.status('staged-docker-unavailable' if docker_unavailable else 'staged-awaiting-platform-start')
             return
@@ -283,10 +386,12 @@ class Controller:
             raise SyncError('unexpected-gateway-image')
         if not allowed():
             return
+        stage('DOCKER_ACTION')
         self.status('synchronizing')
         self.docker(*self.compose_args(), 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', SERVER, document=document, timeout=35)
         if not allowed():
             return
+        stage('HEALTH_CHECK')
         updated = self.container(SERVER)
         if not updated or not self.matches(updated, paths):
             raise SyncError('actual-media-mount-mismatch')
@@ -328,16 +433,19 @@ def generation():
 
 
 def run(mode):
+    stage('INIT')
     if mode == 'query':
+        stage('RESOLVE_AUTH')
         print(json.dumps(query()))
         return 0
-    if os.geteuid() != 0:
-        raise SyncError('native-lifecycle-requires-root')
+    configure_control()
     trusted_file(SCRIPT)
     os.makedirs(CONTROL, mode=0o700, exist_ok=True)
     info = os.lstat(CONTROL)
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+    expected_owner = 0 if os.geteuid() == 0 else os.geteuid()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_owner or stat.S_IMODE(info.st_mode) != 0o700:
         raise SyncError('unsafe-control-directory')
+    diagnostic('identity=euid=%s control=%s' % (os.geteuid(), CONTROL))
     controller = Controller()
     if mode == 'status':
         server = controller.container(SERVER)
@@ -349,6 +457,7 @@ def run(mode):
                 try:
                     controller.reconcile(lambda: generation() == current)
                 except Exception:
+                    diagnostic('stage=%s traceback=\n%s' % (STAGE, traceback.format_exc()))
                     # An update failure is terminal for this worker. No automatic
                     # rollback or retry loop that repeatedly recreates containers.
                     controller.status('synchronization-failed-restart-required')
@@ -387,5 +496,6 @@ if __name__ == '__main__':
         sys.exit(run(sys.argv[1]))
     except Exception as exc:
         # Codes only: exception details may include API tokens or personal paths.
+        diagnostic('LMM-UPGRADE-FAILED stage=%s rc=1 exception=%s\n%s' % (STAGE, str(exc), traceback.format_exc()))
         print(str(exc) if isinstance(exc, SyncError) else 'media-synchronization-failed', file=sys.stderr)
         sys.exit(3 if len(sys.argv) == 2 and sys.argv[1] == 'status' else 1)

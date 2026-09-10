@@ -10,7 +10,7 @@
 
 - 应用顺序验证：授权状态缓存和生成 Compose 不等于运行容器已生效；必须覆盖容器先创建、回调后写入，以及更换/取消授权的实际 Mount/API。根目录内新增子目录应直接可见，不应重新授权或重建。不得用手工正确 bind 或普通 restart 冒充更新验证；参见 `FNOS-MEDIA-AUTH-APPLY-ORDER`。
 
-- 持久化来源：通过 fnOS 官方 `trim.file.getSharedAccessibleFolders` 读取当前授权并更新 run 缓存；不得永久信任一次性环境变量或旧缓存。API 空/失败不得产生假挂载或沿用过期授权。
+- 持久化来源：由 `media_auth_controller.py` 这一唯一真源通过 fnOS 官方 `trim.file.getSharedAccessibleFolders` 读取当前授权，并原子更新 `${TRIM_PKGVAR}/run/fnos-authorized-media-path`。无短期 token 或 socket/API 临时失败时保留并使用最后一次成功的官方授权路径；只有官方 API 成功且明确返回空授权时才清除。不得永久信任一次性环境变量、把临时失败误判为取消授权、产生假挂载，或引入第二套独立 resolver。
 - 已批准同步实现的安全边界：普通查询降权，root 仅控制固定 Server 媒体映射与固定 Gateway HUP；cmd 控制器/模板必须 root 保护，禁止执行应用可写 YAML、改用户 Docker 权限、改其他持久挂载或自动回滚。此条保护用户指定的约束，不表示新实现已获真机验收。
 
 ## fnOS Web 媒体目录选择分流

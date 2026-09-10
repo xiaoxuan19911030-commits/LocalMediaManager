@@ -62,9 +62,9 @@ Server 健康后只允许向同项目、预期 nginx 镜像的固定 Gateway 发
 - 控制器与可信模板放在 root 拥有且组/其他用户不可写的 `cmd` 及祖先目录；不得放进 Gateway 可写的 app/target。拒绝软链接和不可信权限。最终 FPK 内容与安装后的权限必须分别核实。
 - Docker 只接受内存中从可信模板生成的文档，固定项目/服务，`--no-deps --no-build --pull never`，禁用环境文件并白名单环境；不得执行磁盘上应用可写 YAML 或用户输入命令。更新前核对 /data 与全部非媒体挂载不变。
 - install/upgrade/config callback 调用 refresh；main start 启动原生查询 worker，stop 以代际标记和锁等待 worker 退出。刷新当前 token 时替换 worker；token 仅存在内存/环境，不进入路径缓存、普通配置、命令行或日志。
-- 官方 Unix socket API 查询周期为 15 秒；官方 token 有效性与 fnOS 平台原生事件需真机验证，不假设设置授权变更一定触发 callback。无当前 token 或查询失败按未授权处理，不能以旧缓存掩盖错误。
+- 官方 Unix socket API 查询周期为 15 秒；官方 token 有效性与 fnOS 平台原生事件需真机验证，不假设设置授权变更一定触发 callback。有 token 时以官方结果更新持久状态；无当前 token或 socket/API 临时失败时使用最后一次成功的官方授权路径。只有官方查询成功并明确返回空授权时才清除持久路径并进入未授权状态。
 - 官方调用文档 `https://developer.fnnas.com/api/calling/` 明确系统调用 cmd/main 等脚本时注入当前 TRIM_API_TOKEN，重装/重新注册/环境变化可能更新；新的 lifecycle 进程须用本次环境启动或刷新 worker，不从文件恢复 token。此官方契约不代替当前 NAS 实际事件验证。
-- API 单 Root：更新 `${TRIM_PKGVAR}/run/fnos-authorized-media-path`，生成真实 Source → /media:ro、LMM_MEDIA_AUTHORIZED=1；空/失败清除旧缓存，无 /media bind，授权标志为 0。状态位于同目录 `fnos-media-sync-status.json`。
+- 授权状态单一真源：`media_auth_controller.py` 负责官方查询及 `${TRIM_PKGVAR}/run/fnos-authorized-media-path` 的原子更新。有效路径生成真实 Source → /media:ro、LMM_MEDIA_AUTHORIZED=1；官方成功空结果清除持久路径，无 /media bind，授权标志为 0；临时查询失败保留最后成功路径。状态位于同目录 `fnos-media-sync-status.json`，不得再建立独立 shell resolver。
 - 只有实际 Mount/环境不匹配时更新；同根新增子目录直接可见，无变化不重建。取消授权不能继续保留旧挂载。
 - Docker 查询暂不可用时只暂存配置并记录状态，安装回调不因此失败。运行更新失败停止该 worker，不无限重建、不自动回滚、不删除数据。status Running=0，Stopped/不存在/Docker 不可用=3。
 - 本地进程锁只协调本应用 worker/callback，不证明与 fnOS 安装事务跨进程串行。真实升级、启停、NAS 重启与存储迁移仍须验收。

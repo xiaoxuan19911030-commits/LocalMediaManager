@@ -114,8 +114,9 @@
 Compose 重建时无法恢复 UI 中已有授权。
 
 **修复：** 在带 `TRIM_API_TOKEN` 的 callback 中通过
-`/var/run/trim_open_gateway_apiscope.socket` 查询官方共享授权并缓存路径；新原生同步器以当前
-查询为权威，不永久沿用无 token 的旧缓存，空/失败保持明确未授权。Compose 继续只生成真实 Source →
+`/var/run/trim_open_gateway_apiscope.socket` 查询官方共享授权并缓存路径。此处早期“无 token 或
+查询失败即未授权”的处理已被 `FNOS-MEDIA-AUTH-SINGLE-SOURCE` 取代：无 token 或临时失败使用
+最后一次成功的官方授权路径，仅官方成功空结果清除。Compose 继续只生成真实 Source →
 `/media:ro`，不创建应用自身 media 假回退。
 
 **以后禁止：** 仅凭模板或单次 `TRIM_DATA_ACCESSIBLE_PATHS` 宣称授权已生效；不得硬编码用户
@@ -134,3 +135,52 @@ Compose 重建时无法恢复 UI 中已有授权。
 ```
 
 证据不足时写入 `CURRENT_STATE.md` 的“待验证事项”，不要提前收录为已确认事故。
+## 2026-09-09 — FNOS-UPGRADE-IDENTITY
+
+**现象：** fnOS 1.2.5 更新在 `INIT` 阶段报 `native-lifecycle-requires-root`。
+
+**根因：** lifecycle 实际调用 `upgrade_callback` 时为非 root；controller 把 `config/privilege` 的默认运行身份误当成所有回调的运行时保证。
+
+**修复：** 移除 INIT 全局 root 门禁。根据实际 UID 选择受保护的运行状态目录；需要 Docker socket、官方 API 或受保护文件时在具体阶段返回明确错误并写入诊断日志。
+
+**永久规则：** 不得在 lifecycle 入口假设 root；权限检查必须贴近具体操作，且保留阶段、命令、返回码和 traceback 诊断。
+
+## 2026-09-09 — FNOS-UPGRADE-TRUSTED-NATIVE-PACKAGE
+
+**现象：** root 门禁移除后，fnOS 更新仍在 `INIT` 报 `untrusted-native-code`。
+
+**根因：** 官方 TPK 解包文件由 `localmediamanager` 包用户 UID/GID 持有，不是 root；原校验把“非 root 所有”误判为可篡改。
+
+**修复：** `trusted_file()` 允许 root 或解析得到的 package UID，继续拒绝符号链接及 group/world writable 文件和目录。
+
+**永久规则：** fnOS 原生包校验不得假设 root owner；必须基于官方 package UID，并保留不可写与路径完整性检查。
+
+## 2026-09-10 — FNOS-UPGRADE-CONTROL-PATH
+
+**现象：** 非 root lifecycle 通过身份和 trusted-file 校验后，在访问 `media-auth-control` 时于 `/vol1` 报 `Permission denied`。
+
+**根因：** `TRIM_PKGVAR` 是正确的官方运行时持久目录，但自定义安全 walker 要求每个挂载根都能以可读目录 fd 打开；fnOS 的 `/vol1` 只允许 O_PATH 穿越。
+
+**修复：** 保留 `${TRIM_PKGVAR}/run/media-auth-control`，仅在 `O_RDONLY` 被拒绝时使用 `O_PATH|O_DIRECTORY|O_NOFOLLOW` 穿越该组件，不修改系统目录权限。
+
+**永久规则：** fnOS 存储挂载根的权限模型必须通过 descriptor 方式适配，不能为了 lifecycle 状态放宽 `/vol1` 或 @appdata 权限，也不能把控制状态迁移到硬编码目录。
+
+## 2026-09-10 — FNOS-UPGRADE-AUTH-SUBPROCESS
+
+**现象：** `RESOLVE_AUTH` 启动授权查询子进程时报 `Operation not permitted: '/'`。
+
+**根因：** 父进程已是 euid=984，仍在 `subprocess.run()` 中重复设置 `user/group/extra_groups`；fnOS 非 root 进程不能执行该组切换，异常来源是 Popen 的 pre-exec，而不是授权 API。
+
+**修复：** 查询子进程继承 lifecycle 身份，保留固定脚本/固定 `query` 参数、最小环境、超时和输出捕获；移除重复身份切换及强制 cwd。
+
+**永久规则：** lifecycle 已以 package UID 运行时，不得在子进程再次设置 uid/gid/附加组；只有实际需要且拥有提权上下文时才允许身份切换。
+
+## 2026-09-10 — FNOS-MEDIA-AUTH-SINGLE-SOURCE
+
+**现象：** 官方授权查询曾成功，但后续 worker 因无 token 将其解释为查询失败，清空 `/media`；另一份 shell resolver 的缓存与 Python controller 脱节。
+
+**根因：** 两套授权解析实现各自维护状态，且 controller 子进程未传入 `TRIM_PKGVAR`，无法读取持久授权文件。
+
+**修复：** 以 Python controller 的 `query()` 为唯一授权真源和持久状态写入者，官方 API 成功结果原子写入 `${TRIM_PKGVAR}/run/fnos-authorized-media-path`；无 token 或临时 API 失败读取最后成功值；仅官方成功空结果清除；`reconcile()` 不再写入或清除该状态，并删除重复 shell 实现。
+
+**永久规则：** fnOS 授权解析必须只有一个状态真源；临时查询失败不得清除最后一次成功授权，只有官方明确空授权才允许清除。

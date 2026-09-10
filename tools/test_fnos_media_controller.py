@@ -102,7 +102,6 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.c.operations[0][0], ('compose', '--env-file', '/dev/null', '-p', m.PROJECT,
             '--project-directory', self.c.app + '/docker', '-f', '-', 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', m.SERVER))
         self.assertIn((('kill', '--signal', 'HUP', 'gateway-fixed'), None), self.c.operations)
-        self.assertEqual((self.root / 'state/run/fnos-authorized-media-path').read_text(), '/authorized\n')
         self.assertNotIn('test-token-never-persist', (self.root / 'app/docker/docker-compose.yaml').read_text())
 
     def test_changed_and_revoked_authorization(self):
@@ -110,7 +109,6 @@ class ControllerTests(unittest.TestCase):
             self.c.paths = paths
             self.c.reconcile()
             self.assertTrue(self.c.matches(self.c.server, paths))
-        self.assertFalse((self.root / 'state/run/fnos-authorized-media-path').exists())
         self.assertNotIn('target: /media', (self.root / 'app/docker/docker-compose.yaml').read_text())
 
     def test_unchanged_does_not_recreate_or_hup(self):
@@ -180,17 +178,120 @@ class ControllerTests(unittest.TestCase):
                     with m.lock('worker.lock', timeout=0):
                         self.fail('double lock')
 
-    def test_non_root_cannot_invoke_lifecycle(self):
-        with patch.object(m.os, 'geteuid', return_value=1000), self.assertRaises(m.SyncError):
-            m.run('start')
+    def test_non_root_lifecycle_is_not_rejected_at_init(self):
+        control = self.root.joinpath('control')
+        control.mkdir()
+        control.chmod(0o700)
+        with (patch.object(m.os, 'geteuid', return_value=1000),
+              patch.object(m, 'CONTROL', str(control)),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(m.subprocess, 'Popen')):
+            self.assertEqual(m.run('start'), 0)
 
-    def test_query_subprocess_is_demoted_and_token_not_on_command_line(self):
+    def test_non_root_selects_package_runtime_control_directory(self):
+        expected = self.root / 'pkgvar' / 'run' / 'media-auth-control'
+        with (patch.object(m.os, 'geteuid', return_value=1000),
+              patch.object(m, 'CONTROL', m.DEFAULT_CONTROL),
+              patch.dict(m.os.environ, {'TRIM_PKGVAR': str(self.root / 'pkgvar')}, clear=False)):
+            m.configure_control()
+            self.assertEqual(Path(m.CONTROL), expected)
+
+    def test_trusted_file_accepts_fnOS_package_owner_without_write_bits(self):
+        path = self.root / 'native.py'
+        path.write_text('ok')
+        account = type('Account', (), {'pw_uid': 1000})()
+        def lstat(item):
+            mode = 0o100755 if item == path else 0o040755
+            return type('Info', (), {'st_mode': mode, 'st_uid': 1000 if item == path else 0})()
+        with patch.object(m.pwd, 'getpwnam', return_value=account), patch.object(Path, 'lstat', lstat):
+            self.assertEqual(m.trusted_file(path), 'ok')
+
+    def test_trusted_file_rejects_group_or_world_writable_native_code(self):
+        path = self.root / 'native.py'
+        path.write_text('ok')
+        path.chmod(0o775)
+        account = type('Account', (), {'pw_uid': 1000})()
+        with patch.object(m.pwd, 'getpwnam', return_value=account), self.assertRaises(m.SyncError):
+            m.trusted_file(path)
+
+    def test_directory_component_falls_back_to_opath_for_fnOS_mount_root(self):
+        calls = []
+        def fake_open(part, flags, dir_fd=None):
+            calls.append((part, flags, dir_fd))
+            if len(calls) == 1:
+                raise PermissionError(13, 'permission denied')
+            return 42
+        with patch.object(m.os, 'open', side_effect=fake_open):
+            self.assertEqual(m.open_directory_component('vol1', 7), 42)
+        self.assertEqual(calls[0][0], 'vol1')
+        self.assertTrue(calls[1][1] & m.os.O_PATH)
+        self.assertTrue(calls[1][1] & m.os.O_NOFOLLOW)
+
+    def test_query_subprocess_inherits_lifecycle_identity_and_hides_token(self):
         result = type('Result', (), {'returncode': 0, 'stdout': '["/one"]'})()
         account = type('Account', (), {'pw_uid': 984, 'pw_gid': 979})()
-        with patch.object(m.pwd, 'getpwnam', return_value=account), patch.object(m.os, 'getgrouplist', return_value=[979]), patch.object(m.subprocess, 'run', return_value=result) as call:
+        with patch.object(m.pwd, 'getpwnam', return_value=account), patch.object(m.subprocess, 'run', return_value=result) as call:
             self.assertEqual(m.Controller.current_paths(self.c), ['/one'])
-            self.assertEqual(call.call_args.kwargs['user'], 984)
+            self.assertNotIn('user', call.call_args.kwargs)
+            self.assertNotIn('group', call.call_args.kwargs)
+            self.assertNotIn('extra_groups', call.call_args.kwargs)
+            self.assertNotIn('cwd', call.call_args.kwargs)
+            self.assertEqual(call.call_args.kwargs['env']['TRIM_PKGVAR'], self.c.var)
             self.assertNotIn('test-token-never-persist', ' '.join(call.call_args.args[0]))
+
+    def test_official_query_success_persists_authorized_path(self):
+        authorized = self.root / 'authorized'
+        authorized.mkdir()
+        state = self.root / 'state'
+        response = self.response([str(authorized)])
+        with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state), 'TRIM_API_TOKEN': 'token'}, clear=False),
+              patch.object(m, 'unix_request', return_value=(200, response.encode()))):
+            self.assertEqual(m.query(), [str(authorized)])
+        self.assertEqual((state / 'run/fnos-authorized-media-path').read_text(), str(authorized) + '\n')
+
+    def test_query_without_token_reads_persisted_path(self):
+        authorized = self.root / 'authorized'
+        state = self.root / 'state/run'
+        state.mkdir(parents=True)
+        (state / 'fnos-authorized-media-path').write_text(str(authorized) + '\n')
+        with patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state.parent), 'TRIM_API_TOKEN': ''}, clear=False):
+            self.assertEqual(m.query(), [str(authorized)])
+
+    def test_temporary_query_failure_preserves_persisted_path(self):
+        authorized = self.root / 'authorized'
+        state = self.root / 'state/run'
+        state.mkdir(parents=True)
+        cache = state / 'fnos-authorized-media-path'
+        cache.write_text(str(authorized) + '\n')
+        with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state.parent), 'TRIM_API_TOKEN': 'token'}, clear=False),
+              patch.object(m, 'unix_request', side_effect=OSError('socket unavailable'))):
+            self.assertEqual(m.query(), [str(authorized)])
+        self.assertEqual(cache.read_text(), str(authorized) + '\n')
+
+    def test_explicit_empty_query_clears_persisted_path(self):
+        authorized = self.root / 'authorized'
+        state = self.root / 'state/run'
+        state.mkdir(parents=True)
+        cache = state / 'fnos-authorized-media-path'
+        cache.write_text(str(authorized) + '\n')
+        with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state.parent), 'TRIM_API_TOKEN': 'token'}, clear=False),
+              patch.object(m, 'unix_request', return_value=(200, self.response([]).encode()))):
+            self.assertEqual(m.query(), [])
+        self.assertFalse(cache.exists())
+
+    def test_official_query_change_replaces_persisted_path(self):
+        old = self.root / 'old'
+        new = self.root / 'new'
+        new.mkdir()
+        state = self.root / 'state/run'
+        state.mkdir(parents=True)
+        cache = state / 'fnos-authorized-media-path'
+        cache.write_text(str(old) + '\n')
+        with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state.parent), 'TRIM_API_TOKEN': 'token'}, clear=False),
+              patch.object(m, 'unix_request', return_value=(200, self.response([str(new)]).encode()))):
+            self.assertEqual(m.query(), [str(new)])
+        self.assertEqual(cache.read_text(), str(new) + '\n')
 
     def test_ambiguous_service_rejected(self):
         with patch.object(self.c, 'docker', return_value='one\ntwo\n'), self.assertRaises(m.SyncError):
@@ -209,15 +310,27 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("source: '/one'", (self.root / 'app/docker/docker-compose.yaml').read_text())
         self.assertEqual(self.c.operations, [])
 
-    def test_query_failure_clears_previous_authorization(self):
+    def test_query_failure_preserves_previous_authorization(self):
+        cache = self.root / 'state/run/fnos-authorized-media-path'
+        cache.parent.mkdir(parents=True)
+        cache.write_text('/one\n')
         self.c.paths = ['/one']
         self.c.reconcile()
         self.c.paths = []
         with patch.object(self.c, 'current_paths', side_effect=m.SyncError('missing-current-api-token')):
             self.c.reconcile()
         self.assertTrue(self.c.matches(self.c.server, []))
-        self.assertFalse((self.root / 'state/run/fnos-authorized-media-path').exists())
+        self.assertEqual(cache.read_text(), '/one\n')
         self.assertEqual(self.c.states[-1], 'authorization-query-failed')
+
+    def test_reconcile_never_writes_or_clears_authorization_state(self):
+        cache = self.root / 'state/run/fnos-authorized-media-path'
+        cache.parent.mkdir(parents=True)
+        cache.write_text('/official\n')
+        for paths in [['/changed-outside-query'], []]:
+            self.c.paths = paths
+            self.c.reconcile()
+            self.assertEqual(cache.read_text(), '/official\n')
 
     def test_query_user_cannot_be_root(self):
         account = type('Account', (), {'pw_uid': 0})()
