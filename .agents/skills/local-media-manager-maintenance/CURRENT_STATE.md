@@ -1,5 +1,19 @@
 # 当前状态
 
+## 2026-09-10 - 1.2.8 FNOS-MEDIA-STAGED-NO-CONSUMER 发布准备
+
+- 用户已授权基于 41/41 回归通过的 staged privileged reconcile 闭环生成正式产物；版本依单数字三段规则从 `1.2.7` 唯一递增为 `1.2.8`。
+- 正确规则：`cmd/main status` 正常状态下只读；仅当 root 身份且状态精确为 `staged-docker-unavailable` 或 `staged-awaiting-platform-start` 时，允许消费 staged 并执行一次 privileged reconcile。
+- Web、Tauri、fnOS manifest、正式 Compose 与可信模板已同步到 `1.2.8`；最终提交后须使用同一完整 Git SHA 构建 Server/Remote Edge、合并镜像 tar 与不含镜像的 FPK。
+- Codex 不上传、不安装 NAS；本地发布门禁不替代用户安装后的真机验收。
+
+## 2026-09-10 - FNOS-MEDIA-STAGED-NO-CONSUMER 本地闭环修复通过，未出包
+
+- 1.2.7 真机证明 package 用户 upgrade callback 能生成正确 Compose 但无 Docker 权限；后续 root status 只检查 Running，导致 staged 永远无人消费。
+- 本地实现已让 root `cmd/main status` 仅在精确 staged 状态下调用同一 Controller 的 privileged reconcile；正常/非 root status 保持只读。状态流转为 `staged → privileged-reconciling → synchronizing → synchronized`，Docker/权限失败改写明确失败状态。
+- Controller 41/41 与真实 Docker 生命周期模拟 PASS；第二次 status 不重复重建，privileged 目标缺失/权限失败不会继续遗留 staged；原媒体授权、Gateway 顺序、Remote Edge、数据保护和 worker 回归保持 PASS。
+- 当前仅为源码和测试完成；未生成新镜像/FPK，未上传或安装 NAS，真机闭环待下一正式版本验收。
+
 ## 2026-09-10 - 1.2.7 FNOS-MEDIA-AUTH-APPLY-RECONCILE 发布准备
 
 - 已修复原生 reconcile 只生成正确 Compose、但未强制应用现有容器的问题：仅在 Server 实际 Mount/环境不一致时强制重建固定 Server；Server healthy 后，若 Gateway 原本运行，再强制重建固定 Gateway 并等待 socket/health 恢复；无变化不重建，Remote Edge、Volume、`/data`、数据库和媒体不触碰。

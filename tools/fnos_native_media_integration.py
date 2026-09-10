@@ -147,10 +147,46 @@ try:
     edge_id = inspect_service('localmediamanager-remote-edge')['Id']
     edge_health(edge_id)  # Establish a live upstream connection before Server IP changes.
     (STATE / 'data/sentinel.txt').write_text('preserve-test-data')
-    for index, paths in enumerate([[str(APP.parent / 'media-a')], [str(APP.parent / 'media-b')], [], [str(APP.parent / 'media-a')]]):
+
+    # Reproduce the real fnOS order: a package-user upgrade callback can query
+    # and stage Compose but cannot access Docker.  A later root status poll is
+    # the guaranteed privileged handoff and must consume that state once.
+    desired[:] = [str(APP.parent / 'media-a')]
+    (CMD / 'media-auth.compose.yaml').write_text(template.replace('172.30.247.10', '172.30.247.11'))
+    os.chown(APP / 'docker', 984, 979)
+    os.chown(APP / 'docker/docker-compose.yaml', 984, 979)
+    os.chown(STATE / 'run', 984, 979)
+    lifecycle_pid = os.fork()
+    if lifecycle_pid == 0:
+        class NoDockerController(m.Controller):
+            def container(self, service):
+                raise PermissionError('simulated non-root Docker socket denial')
+        m.Controller = NoDockerController
+        m.CONTROL = str(STATE / 'run/media-auth-control')
+        os.environ['LMM_CONTROL_DIR'] = m.CONTROL
+        os.setgroups([979])
+        os.setgid(979)
+        os.setuid(984)
+        os._exit(m.run('refresh'))
+    _, lifecycle_status = os.waitpid(lifecycle_pid, 0)
+    check(os.waitstatus_to_exitcode(lifecycle_status) == 0, 'NONROOT_UPGRADE_CALLBACK_STAGED')
+    staged = json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state']
+    check(staged == 'staged-docker-unavailable', 'LIFECYCLE_STATE_STAGED')
+    check(m.run('status') == 0, 'PRIVILEGED_STATUS_CONSUMED_STAGED')
+    check(m.Controller().matches(inspect_service('localmediamanager-server'), desired), 'STAGED_MEDIA_MOUNT_APPLIED')
+    check(json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state'] == 'synchronized', 'LIFECYCLE_STATE_SYNCHRONIZED')
+    refreshed_gateway_id = inspect_service('localmediamanager-gateway-proxy')['Id']
+    check(refreshed_gateway_id != gateway_id, 'STAGED_GATEWAY_RECREATED')
+    gateway_id = refreshed_gateway_id
+    server_after_staged = inspect_service('localmediamanager-server')['Id']
+    gateway_after_staged = gateway_id
+    check(m.run('status') == 0, 'READONLY_STATUS_POLL')
+    check(inspect_service('localmediamanager-server')['Id'] == server_after_staged and
+          inspect_service('localmediamanager-gateway-proxy')['Id'] == gateway_after_staged,
+          'STATUS_POLL_DOES_NOT_RECREATE')
+
+    for index, paths in enumerate([[str(APP.parent / 'media-b')], [], [str(APP.parent / 'media-a')]]):
         desired[:] = paths
-        if index == 0:
-            (CMD / 'media-auth.compose.yaml').write_text(template.replace('172.30.247.10', '172.30.247.11'))
         check(m.run('refresh') == 0, 'NATIVE_CALLBACK_' + str(index))
         controller = m.Controller()
         server = inspect_service('localmediamanager-server')

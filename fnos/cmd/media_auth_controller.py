@@ -331,6 +331,35 @@ class Controller:
     def status(self, state):
         atomic(self.var + '/run/fnos-media-sync-status.json', json.dumps({'state': state, 'time': int(time.time())}) + '\n')
 
+    def sync_state(self):
+        try:
+            value = json.loads(pathlib.Path(self.var + '/run/fnos-media-sync-status.json').read_text(encoding='utf-8'))
+            return value.get('state', '') if isinstance(value, dict) else ''
+        except (FileNotFoundError, OSError, ValueError):
+            return ''
+
+    def consume_staged(self):
+        """Consume a callback-staged Compose exactly from a privileged poll."""
+        try:
+            with lock('privileged-reconcile.lock', timeout=0):
+                if self.sync_state() not in {'staged-docker-unavailable', 'staged-awaiting-platform-start'}:
+                    return False
+                diagnostic('privileged-reconcile=consume-staged')
+                stage('PRIVILEGED_RECONCILE')
+                self.status('privileged-reconciling')
+                try:
+                    self.reconcile(require_docker=True)
+                    if self.sync_state() in {'staged-docker-unavailable', 'staged-awaiting-platform-start'}:
+                        raise SyncError('privileged-reconcile-target-unavailable')
+                except Exception:
+                    self.status('synchronization-failed-privileged-reconcile')
+                    raise
+                return True
+        except SyncError as exc:
+            if str(exc) == 'synchronizer-busy':
+                return False
+            raise
+
     def compose_args(self):
         return ('compose', '--env-file', '/dev/null', '-p', PROJECT, '--project-directory', self.app + '/docker', '-f', '-')
 
@@ -343,7 +372,7 @@ class Controller:
         if actual != expected:
             raise SyncError('non-media-mount-change-refused')
 
-    def reconcile(self, allowed=lambda: True):
+    def reconcile(self, allowed=lambda: True, require_docker=False):
         stage('LOAD_CONTEXT')
         query_error = False
         try:
@@ -363,6 +392,8 @@ class Controller:
             if str(exc) != 'docker-operation-failed':
                 raise
             server, docker_unavailable = None, True
+        if docker_unavailable and require_docker:
+            raise SyncError('privileged-docker-unavailable')
         own_running = bool(server and server['State']['Running'] and server['Config']['Image'] == self.image)
         if own_running:
             data = [m for m in server['Mounts'] if m['Destination'] == '/data']
@@ -459,6 +490,11 @@ def run(mode):
     diagnostic('identity=euid=%s control=%s' % (os.geteuid(), CONTROL))
     controller = Controller()
     if mode == 'status':
+        # fnOS has been observed to poll status as root after a non-root
+        # upgrade callback.  Keep ordinary status read-only; the exact staged
+        # states are a one-shot handoff to the already constrained reconciler.
+        if os.geteuid() == 0:
+            controller.consume_staged()
         server = controller.container(SERVER)
         return 0 if server and server['State']['Running'] else 3
     if mode == 'daemon':

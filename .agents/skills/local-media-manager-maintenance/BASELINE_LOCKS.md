@@ -14,6 +14,7 @@
 - 已批准同步实现的安全边界：普通查询降权，root 仅控制固定 Server 媒体映射与固定 Gateway 刷新；cmd 控制器/模板必须 root 保护，禁止执行应用可写 YAML、改用户 Docker 权限、改其他持久挂载或自动回滚。此条保护用户指定的约束，不表示新实现已获真机验收。
 
 - 运行态应用基线：授权状态变化后，仅生成正确 Compose 不算完成；实际运行容器必须自动 reconcile 到相同状态。仅在 Server 实际 Mount/环境与最终 Compose 不一致时，按固定项目参数强制重建 Server；Server healthy 后，如 Gateway 原本运行，再强制重建并等待 Gateway 恢复。无变化不得重建；不得依赖用户手工 `force-recreate`。不得重建 Remote Edge、删除 Volume 或触碰 `/data`、数据库、媒体、TLS。
+- 生命周期闭环基线：package 用户 callback 因无 Docker 权限产生的 staged 状态，必须由升级后确定存在的 root `cmd/main status` 精确消费；普通/非 root status 仍只读，只有 `staged-docker-unavailable` 或 `staged-awaiting-platform-start` 才允许进入现有 privileged reconcile。消费成功必须 `synchronized`，执行失败必须写明确失败状态；禁止依赖未发生的 main start 或让 staged 永久无人消费。后续 status 轮询不得重复重建已同步容器。
 
 ## fnOS Web 媒体目录选择分流
 

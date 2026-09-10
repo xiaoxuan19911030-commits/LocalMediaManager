@@ -1,5 +1,12 @@
 # 更新与修复记录
 
+## 2026-09-10 - 发布准备：1.2.8 FNOS-MEDIA-STAGED-NO-CONSUMER
+
+- 用户授权依据：基于已通过全部回归的 fnOS 媒体授权与 staged privileged reconcile 修复生成正式产物；不再修改授权、挂载、选择器或 reconcile 业务逻辑，不上传或安装 NAS。
+- 范围：版本从 `1.2.7` 唯一递增为 `1.2.8`，同步 Web、Tauri、fnOS manifest、Compose、可信模板与最新 fnOS Web bundle；历史哈希 bundle 不进入本次 payload。
+- 规范修正：`cmd/main status` 正常状态下只读；仅 root 且状态精确为 `staged-docker-unavailable` 或 `staged-awaiting-platform-start` 时，允许消费 staged 并执行一次 privileged reconcile，不得表述为 status 永远只读。
+- 发布边界：最终提交后使用同一完整 40 位 SHA 构建 Server/Remote Edge，生成合并镜像 tar 与不含镜像的 FPK并完成发布门禁；失败即停止交付。
+
 ## 2026-09-10 - 交付：1.2.6 FNOS-MEDIA-AUTH-SINGLE-SOURCE
 
 - 用户授权依据：基于已通过 37/37 回归的授权单一真源修复生成正式产物；不上传、不安装 NAS。
@@ -582,3 +589,12 @@
 - 回归验证：controller 37/37 PASS；真实 Docker fnOS media authorization regression PASS，覆盖授权/换目录/取消/重新授权、Server force-recreate、Gateway 随后重建与健康恢复、Remote Edge 不重建、旁路容器与 `/data` 保持、无变化及根目录子目录不重建、worker 轮询和停止；未操作 NAS，未生成发布包。
 - 防复发：配置生成与运行态应用分开验收；仅生成 Compose 不再视为完成，禁止依赖用户手工 force-recreate。
 - 发布授权：用户确认全部回归后要求生成正式产物，版本依规则从 `1.2.6` 递增为 `1.2.7`；最终提交后使用同一完整 SHA 构建 Server/Remote Edge、合并镜像 tar 与不含镜像的 FPK。Codex 不上传或安装 NAS。
+
+## 2026-09-10 - 修复：FNOS-MEDIA-STAGED-NO-CONSUMER - staged 无 privileged 消费者
+
+- 授权/任务依据：用户提供 1.2.7 真机 callback euid=984 Docker socket 被拒、Compose/授权状态正确、后续 root status 只读且长期 staged 的完整证据；授权仅限生命周期闭环，不修改授权解析、`/media` 规则、选择器、数据库、媒体、Remote Edge 或 SQLite。
+- 准确根因：非 root refresh 进入 staged 后，现有代码只假设平台后续 start；真机升级后只发生 root status polling，而 status 仅检查容器 Running，不消费 staged，所以永远不进入 `DOCKER_ACTION`。
+- 处理方式：增加现有 Controller 的 `consume_staged()`；root status 仅在状态精确为 `staged-docker-unavailable`/`staged-awaiting-platform-start` 时，以非阻塞专用锁一次性调用原 reconcile。成功沿既有 Server force-recreate → healthy → Gateway force-recreate → health 链写 `synchronized`；失败写 `synchronization-failed-privileged-reconcile`。非 root/普通 status 仍只读，无变化不重建。
+- 修改文件：`fnos/cmd/media_auth_controller.py`、`tools/test_fnos_media_controller.py`、`tools/fnos_native_media_integration.py` 及对应 Skill/Runbook/Baseline/Incident/Current State/Change Log。
+- 回归验证：Controller 41/41 PASS；真实 Docker 生命周期模拟 PASS：package UID callback 无 Docker → Compose/staged → root status 消费 → `/media:ro` → Gateway 重建恢复 → synchronized；第二次 status 不重建，privileged Docker/目标不可用均改写明确失败状态。原授权/换目录/取消/重授权、Edge 不重建、数据与旁路容器保护、worker 停止均 PASS。
+- 发布边界：本轮按要求不生成新包、不上传/安装 NAS；真机新闭环仍待后续正式版本安装验收。

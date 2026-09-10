@@ -194,3 +194,13 @@ Compose 重建时无法恢复 UI 中已有授权。
 **修复：** 仅在实际 Mount/环境不一致时，由现有受限 reconcile 固定强制重建 Server；Server healthy 后，若 Gateway 原本运行，再强制重建固定 Gateway 并等待 socket/health 恢复。无变化不重建，不操作 Remote Edge、Volume、`/data`、数据库或媒体。
 
 **永久规则：** 仅凭 Compose 文件正确不得宣称授权已应用；不得依赖用户手工 force-recreate，不得以 `down -v`、删除 Volume 或重启 Edge 绕过同步问题。
+
+## 2026-09-10 — FNOS-MEDIA-STAGED-NO-CONSUMER
+
+**现象：** 1.2.7 的 package 用户 upgrade callback 正确生成授权 Compose，但因无 Docker socket 权限写入 `staged-awaiting-platform-start` 后退出；随后 root `status` 只执行 `docker ps/inspect`，运行容器长期无 `/media`。
+
+**根因：** `reconcile()` 的 staged 分支没有绑定任何升级后确定会运行的 privileged 消费者；`main start` 未再次发生，现有 root status 路径只读检查 Running，未调用 reconcile。
+
+**修复：** 复用同一 Controller，把升级后真实存在的 root `cmd/main status` 设为精确 staged 状态的一次性消费者：锁内流转 `staged → privileged-reconciling → synchronizing → synchronized`；普通 status 不触发 reconcile。Docker/权限失败写 `synchronization-failed-privileged-reconcile` 和现有诊断日志。
+
+**永久规则：** 异步 staged 状态必须有真实、确定、可测试的 privileged 消费入口；不得假设平台会再次 start，不得让每次 status 任意重建，也不得另建第二套同步系统。

@@ -55,6 +55,7 @@ class FakeController(m.Controller):
 
     def status(self, state):
         self.states.append(state)
+        m.atomic(self.var + '/run/fnos-media-sync-status.json', json.dumps({'state': state}) + '\n')
 
 
 class ControllerTests(unittest.TestCase):
@@ -118,7 +119,7 @@ class ControllerTests(unittest.TestCase):
             self.assertTrue(self.c.matches(self.c.server, paths))
         self.assertNotIn('target: /media', (self.root / 'app/docker/docker-compose.yaml').read_text())
 
-    def test_unchanged_does_not_recreate_or_hup(self):
+    def test_unchanged_does_not_recreate_server_or_gateway(self):
         self.c.paths = ['/one']
         self.c.reconcile()
         self.c.operations.clear()
@@ -316,6 +317,55 @@ class ControllerTests(unittest.TestCase):
             self.c.reconcile()
         self.assertEqual(self.c.states[-1], 'staged-docker-unavailable')
         self.assertIn("source: '/one'", (self.root / 'app/docker/docker-compose.yaml').read_text())
+        self.assertEqual(self.c.operations, [])
+
+    def test_privileged_status_consumes_staged_reconcile_once(self):
+        self.c.paths = ['/one']
+        with patch.object(self.c, 'container', side_effect=PermissionError('docker denied')):
+            self.c.reconcile()
+        self.assertEqual(self.c.sync_state(), 'staged-docker-unavailable')
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(m.os, 'geteuid', return_value=0)):
+            self.assertEqual(m.run('status'), 0)
+        self.assertTrue(self.c.matches(self.c.server, ['/one']))
+        self.assertEqual(self.c.sync_state(), 'synchronized')
+        first_count = len(self.c.operations)
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(m.os, 'geteuid', return_value=0)):
+            self.assertEqual(m.run('status'), 0)
+        self.assertEqual(len(self.c.operations), first_count)
+
+    def test_privileged_staged_failure_is_not_left_pending(self):
+        self.c.status('staged-awaiting-platform-start')
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(self.c, 'container', side_effect=PermissionError('docker denied')),
+              self.assertRaisesRegex(m.SyncError, '^privileged-docker-unavailable$')):
+            self.c.consume_staged()
+        self.assertEqual(self.c.sync_state(), 'synchronization-failed-privileged-reconcile')
+
+    def test_privileged_missing_target_is_not_left_staged(self):
+        self.c.status('staged-awaiting-platform-start')
+        def still_staged(*args, **kwargs):
+            self.c.status('staged-awaiting-platform-start')
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(self.c, 'reconcile', side_effect=still_staged),
+              self.assertRaisesRegex(m.SyncError, '^privileged-reconcile-target-unavailable$')):
+            self.c.consume_staged()
+        self.assertEqual(self.c.sync_state(), 'synchronization-failed-privileged-reconcile')
+
+    def test_non_root_status_does_not_consume_staged(self):
+        self.c.status('staged-awaiting-platform-start')
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(m.os, 'geteuid', return_value=984),
+              patch.object(m.os, 'lstat', return_value=type('Info', (), {'st_mode': 0o040700, 'st_uid': 984})())):
+            self.assertEqual(m.run('status'), 0)
+        self.assertEqual(self.c.sync_state(), 'staged-awaiting-platform-start')
         self.assertEqual(self.c.operations, [])
 
     def test_query_failure_preserves_previous_authorization(self):
