@@ -388,7 +388,11 @@ class Controller:
             return
         stage('DOCKER_ACTION')
         self.status('synchronizing')
-        self.docker(*self.compose_args(), 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', SERVER, document=document, timeout=35)
+        # Compose can keep an existing container when only the rendered bind
+        # source/RO flag changed.  Force recreation is deliberately limited to
+        # this fixed Server service and is reached only after matches() proved
+        # the running container differs from the desired media state.
+        self.docker(*self.compose_args(), 'up', '-d', '--force-recreate', '--no-deps', '--no-build', '--pull', 'never', SERVER, document=document, timeout=35)
         if not allowed():
             return
         stage('HEALTH_CHECK')
@@ -410,12 +414,19 @@ class Controller:
         if gateway and gateway['State']['Running']:
             if not allowed():
                 return
-            self.docker('kill', '--signal', 'HUP', gateway['Id'])
+            # Recreate the fixed Gateway after Server is healthy.  A HUP keeps
+            # stale upstream/socket state after Docker assigns the recreated
+            # Server a new container IP; force-recreate is still scoped to the
+            # expected nginx service and never touches Edge or volumes.
+            stage('GATEWAY_RECREATE')
+            self.docker(*self.compose_args(), 'up', '-d', '--force-recreate', '--no-deps', '--no-build', '--pull', 'never', GATEWAY, document=document, timeout=35)
             for attempt in range(10):
                 if not allowed():
                     return
                 try:
-                    if unix_request(self.app + '/app.sock', '/app/localmediamanager/health')[0] == 200:
+                    refreshed = self.container(GATEWAY)
+                    if (refreshed and refreshed['State']['Running'] and
+                            unix_request(self.app + '/app.sock', '/app/localmediamanager/health')[0] == 200):
                         break
                 except (OSError, http.client.HTTPException):
                     pass

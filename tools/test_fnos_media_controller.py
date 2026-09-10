@@ -42,7 +42,9 @@ class FakeController(m.Controller):
                 {'type': v['Type'], 'source': v['Source'], 'target': v['Destination'], 'read_only': not v['RW']}
                 for v in self.server['Mounts'] if v['Destination'] != '/media']}}})
         self.operations.append((args, document))
-        if args[0] == 'compose':
+        if args[0] == 'compose' and m.GATEWAY in args:
+            self.gateway['Id'] = 'gateway-updated'
+        elif args[0] == 'compose':
             self.server['Id'] = 'server-updated'
             self.server['Mounts'] = [v for v in self.server['Mounts'] if v['Destination'] != '/media']
             if self.paths:
@@ -95,13 +97,18 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('read_only: true', text)
         self.assertIn('create_host_path: false', text)
 
-    def test_first_authorization_and_gateway_hup(self):
+    def test_first_authorization_recreates_server_then_gateway(self):
         self.c.paths = ['/authorized']
         self.c.reconcile()
         self.assertTrue(self.c.matches(self.c.server, self.c.paths))
         self.assertEqual(self.c.operations[0][0], ('compose', '--env-file', '/dev/null', '-p', m.PROJECT,
-            '--project-directory', self.c.app + '/docker', '-f', '-', 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', m.SERVER))
-        self.assertIn((('kill', '--signal', 'HUP', 'gateway-fixed'), None), self.c.operations)
+            '--project-directory', self.c.app + '/docker', '-f', '-', 'up', '-d', '--force-recreate', '--no-deps',
+            '--no-build', '--pull', 'never', m.SERVER))
+        gateway_operation = next(operation for operation in self.c.operations if operation[0][-1:] == (m.GATEWAY,))
+        self.assertEqual(gateway_operation[0], ('compose', '--env-file', '/dev/null', '-p', m.PROJECT,
+            '--project-directory', self.c.app + '/docker', '-f', '-', 'up', '-d', '--force-recreate', '--no-deps',
+            '--no-build', '--pull', 'never', m.GATEWAY))
+        self.assertEqual(self.c.gateway['Id'], 'gateway-updated')
         self.assertNotIn('test-token-never-persist', (self.root / 'app/docker/docker-compose.yaml').read_text())
 
     def test_changed_and_revoked_authorization(self):

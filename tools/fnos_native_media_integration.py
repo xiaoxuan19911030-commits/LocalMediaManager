@@ -164,7 +164,10 @@ try:
         elapsed = edge_health(edge_id)
         check(inspect_service('localmediamanager-remote-edge')['Id'] == edge_id, 'EDGE_UNCHANGED_' + str(index))
         print('EDGE_TLS_UPSTREAM_RECOVERY_SECONDS_' + str(index) + '=' + str(elapsed), flush=True)
-        check(inspect_service('localmediamanager-gateway-proxy')['Id'] == gateway_id and inspect_service('witness')['Id'] == witness_id, 'OTHER_CONTAINERS_PRESERVED_' + str(index))
+        refreshed_gateway_id = inspect_service('localmediamanager-gateway-proxy')['Id']
+        check(refreshed_gateway_id != gateway_id, 'GATEWAY_RECREATED_' + str(index))
+        gateway_id = refreshed_gateway_id
+        check(inspect_service('witness')['Id'] == witness_id, 'OTHER_CONTAINERS_PRESERVED_' + str(index))
         check((STATE / 'data/sentinel.txt').read_text() == 'preserve-test-data', 'DATA_PRESERVED_' + str(index))
     before = inspect_service('localmediamanager-server')['Id']
     m.run('refresh')

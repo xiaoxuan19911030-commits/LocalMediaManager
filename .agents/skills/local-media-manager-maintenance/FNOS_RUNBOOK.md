@@ -55,7 +55,7 @@ fnpack 输入必须采用官方 Docker App 结构：
 
 fnOS 仍负责整个 Docker Project 的安装、启动和停止。经用户明确批准，媒体同步器是窄例外：
 只对固定 `localmediamanager` 项目的固定 Server 应用授权挂载变化，不启动不存在、停止或其他版本的 Server。
-Server 健康后只允许向同项目、预期 nginx 镜像的固定 Gateway 发送 HUP；不改配置、不重建 Gateway、不操作 Edge。
+Server 健康后，如本次确实发生了 Server 媒体挂载重建，只允许按固定顺序强制重建同项目、预期 nginx 镜像的 Gateway，并等待其 Unix socket/health 恢复；不操作 Edge。无挂载变化时不得重建 Server 或 Gateway。
 
 - FPK 必须预带未授权主 Compose；不能依赖 callback 首次创建。原生同步器将最终配置原子发布到 `${TRIM_APPDEST}/docker/docker-compose.yaml`，即 resource 的 `docker` 项目路径。
 - `config/privilege.defaults.run-as=root` 仅用于受限控制器；官方 API 查询子进程必须使用 package UID/GID/附加组，不授予包用户 Docker socket 或 docker 组权限。
@@ -65,7 +65,7 @@ Server 健康后只允许向同项目、预期 nginx 镜像的固定 Gateway 发
 - 官方 Unix socket API 查询周期为 15 秒；官方 token 有效性与 fnOS 平台原生事件需真机验证，不假设设置授权变更一定触发 callback。有 token 时以官方结果更新持久状态；无当前 token或 socket/API 临时失败时使用最后一次成功的官方授权路径。只有官方查询成功并明确返回空授权时才清除持久路径并进入未授权状态。
 - 官方调用文档 `https://developer.fnnas.com/api/calling/` 明确系统调用 cmd/main 等脚本时注入当前 TRIM_API_TOKEN，重装/重新注册/环境变化可能更新；新的 lifecycle 进程须用本次环境启动或刷新 worker，不从文件恢复 token。此官方契约不代替当前 NAS 实际事件验证。
 - 授权状态单一真源：`media_auth_controller.py` 负责官方查询及 `${TRIM_PKGVAR}/run/fnos-authorized-media-path` 的原子更新。有效路径生成真实 Source → /media:ro、LMM_MEDIA_AUTHORIZED=1；官方成功空结果清除持久路径，无 /media bind，授权标志为 0；临时查询失败保留最后成功路径。状态位于同目录 `fnos-media-sync-status.json`，不得再建立独立 shell resolver。
-- 只有实际 Mount/环境不匹配时更新；同根新增子目录直接可见，无变化不重建。取消授权不能继续保留旧挂载。
+- 只有实际 Mount/环境不匹配时更新；同根新增子目录直接可见，无变化不重建。取消授权不能继续保留旧挂载。配置文件已正确生成不等于运行态已应用：Server 必须使用固定 Compose 参数 `up -d --force-recreate --no-deps --no-build --pull never localmediamanager-server`，健康后若 Gateway 原本运行，再以同样边界重建 `localmediamanager-gateway-proxy` 并等待恢复；不得依赖用户手工 force-recreate。
 - Docker 查询暂不可用时只暂存配置并记录状态，安装回调不因此失败。运行更新失败停止该 worker，不无限重建、不自动回滚、不删除数据。status Running=0，Stopped/不存在/Docker 不可用=3。
 - 本地进程锁只协调本应用 worker/callback，不证明与 fnOS 安装事务跨进程串行。真实升级、启停、NAS 重启与存储迁移仍须验收。
 - init/uninstall 脚本不得借 root 身份新增数据删除；卸载数据选择仍由 fnOS 和用户决定。禁止 docker load/pull/down、第二个 Project 和任何数据权限旁路。

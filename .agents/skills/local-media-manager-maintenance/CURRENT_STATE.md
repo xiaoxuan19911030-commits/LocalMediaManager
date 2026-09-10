@@ -1,5 +1,11 @@
 # 当前状态
 
+## 2026-09-10 - 1.2.7 FNOS-MEDIA-AUTH-APPLY-RECONCILE 发布准备
+
+- 已修复原生 reconcile 只生成正确 Compose、但未强制应用现有容器的问题：仅在 Server 实际 Mount/环境不一致时强制重建固定 Server；Server healthy 后，若 Gateway 原本运行，再强制重建固定 Gateway 并等待 socket/health 恢复；无变化不重建，Remote Edge、Volume、`/data`、数据库和媒体不触碰。
+- controller 37/37 与真实 Docker `fnOS media authorization regression` PASS，覆盖授权、换目录、取消、重新授权、Gateway 顺序恢复、Edge/旁路容器保持、数据保护、无变化和 worker 停止。
+- 用户已要求正式交付，版本从 `1.2.6` 自动递增为 `1.2.7`；授权解析语义保持不变。最终提交后须以同一完整 SHA 构建 Server/Edge、合并镜像 tar 与不含镜像的 FPK并通过发布门禁；不上传或安装 NAS。
+
 ## 2026-09-10 - 1.2.6 正式产物候选（待最终发布记录提交重建）
 
 - 版本已为 `1.2.6`。授权单一真源修复与 37/37 回归通过；媒体选择器 4/4、Remote Edge 7/7、Bridge 626/626、Web/Cargo/FPK 门禁通过。

@@ -571,3 +571,14 @@
 - Cleanup: removed the duplicate shell resolver and its standalone regression script; controller tests now cover success, no-token recovery, temporary failure retention, explicit cancellation, and directory replacement.
 - Scope: fnOS authorization resolution only. No frontend, media, database, Remote, SQLite, or Compose business configuration changes.
 - Verification: 36 controller tests passed; FPK generation intentionally deferred until requested.
+
+## 2026-09-10 - 修复：FNOS-MEDIA-AUTH-APPLY-RECONCILE - Compose 已更新但运行容器未应用
+
+- 授权/任务依据：用户明确批准修复 1.2.6 真机中授权状态与运行容器挂载不一致的问题；禁止修改授权解析、前端选择器、数据库、媒体、Remote、Edge 业务或持久数据。
+- 真机证据：持久授权状态与最终 Compose 已正确写入，但旧 Server 容器仍无 `/media`；用户手动 `docker compose ... up -d --force-recreate localmediamanager-server` 后挂载恢复，随后 Gateway 保留旧上游状态，需再次重建才恢复。
+- 准确根因：控制器只生成 Compose，并使用未带 `--force-recreate` 的 Server `compose up`；Server 重新创建后仅向 Gateway 发送 HUP，未刷新 Gateway 容器运行态，导致 Docker 未应用新的 Mount/环境及旧 Gateway 上游状态残留。
+- 处理方式：仅在实际 Server Mount/环境不匹配时，复用现有受限 Docker reconcile，固定调用 `up -d --force-recreate --no-deps --no-build --pull never localmediamanager-server`；Server health 通过后，若 Gateway 原本运行，再以相同边界强制重建 Gateway 并等待 Unix socket/health 恢复。Remote Edge、Volume、`/data`、数据库、媒体、TLS 和授权持久状态不触碰；无变化直接 `synchronized`，不重建。
+- 修改文件：`fnos/cmd/media_auth_controller.py`、`tools/test_fnos_media_controller.py`、`tools/fnos_native_media_integration.py`；Runbook、Baseline 和本日志同步固化该运行态规则。
+- 回归验证：controller 37/37 PASS；真实 Docker fnOS media authorization regression PASS，覆盖授权/换目录/取消/重新授权、Server force-recreate、Gateway 随后重建与健康恢复、Remote Edge 不重建、旁路容器与 `/data` 保持、无变化及根目录子目录不重建、worker 轮询和停止；未操作 NAS，未生成发布包。
+- 防复发：配置生成与运行态应用分开验收；仅生成 Compose 不再视为完成，禁止依赖用户手工 force-recreate。
+- 发布授权：用户确认全部回归后要求生成正式产物，版本依规则从 `1.2.6` 递增为 `1.2.7`；最终提交后使用同一完整 SHA 构建 Server/Remote Edge、合并镜像 tar 与不含镜像的 FPK。Codex 不上传或安装 NAS。

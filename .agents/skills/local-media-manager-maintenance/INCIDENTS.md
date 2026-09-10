@@ -184,3 +184,13 @@ Compose 重建时无法恢复 UI 中已有授权。
 **修复：** 以 Python controller 的 `query()` 为唯一授权真源和持久状态写入者，官方 API 成功结果原子写入 `${TRIM_PKGVAR}/run/fnos-authorized-media-path`；无 token 或临时 API 失败读取最后成功值；仅官方成功空结果清除；`reconcile()` 不再写入或清除该状态，并删除重复 shell 实现。
 
 **永久规则：** fnOS 授权解析必须只有一个状态真源；临时查询失败不得清除最后一次成功授权，只有官方明确空授权才允许清除。
+
+## 2026-09-10 — FNOS-MEDIA-AUTH-APPLY-RECONCILE
+
+**现象：** 授权缓存和 `docker-compose.yaml` 已包含正确的媒体 Source、`/media:ro` 与授权环境变量，但现有 Server 容器仍无 `/media`；Server 手工 force-recreate 后 Gateway 仍保留旧上游状态。
+
+**根因：** 原生控制器只发布配置并调用未带 `--force-recreate` 的 Compose `up`，Docker 可能复用旧容器；Server 重新创建后仅向 Gateway 发送 HUP，未刷新 Gateway 容器运行态。
+
+**修复：** 仅在实际 Mount/环境不一致时，由现有受限 reconcile 固定强制重建 Server；Server healthy 后，若 Gateway 原本运行，再强制重建固定 Gateway 并等待 socket/health 恢复。无变化不重建，不操作 Remote Edge、Volume、`/data`、数据库或媒体。
+
+**永久规则：** 仅凭 Compose 文件正确不得宣称授权已应用；不得依赖用户手工 force-recreate，不得以 `down -v`、删除 Volume 或重启 Edge 绕过同步问题。

@@ -63,7 +63,7 @@ Unix socket API `trim.file.getSharedAccessibleFolders` 重新读取当前共享�
 失败解释为取消授权，也不得伪造挂载或持久化 API token。授权解析和持久状态必须由同一实现维护，
 禁止再建立互不相通的第二套 resolver。
 经明确批准的原生同步器可使用 root lifecycle，但官方查询必须降权到 package 用户；特权操作
-仅限固定项目 Server 的媒体挂载同步及固定 Gateway 的 HUP，禁止开放 Docker socket 权限或任意命令。
+仅限固定项目 Server 的媒体挂载同步及固定 Gateway 的受控刷新/重建，禁止开放 Docker socket 权限或任意命令。仅在实际状态不一致时重建，Server healthy 后才刷新运行中的 Gateway；无变化不得重建。
 控制器及其模板必须在 root 保护的 `cmd` 中，不得从应用可写 Compose 执行特权操作；详见
 `FNOS_RUNBOOK.md`。修改后必须运行完整 `fnOS media authorization regression`，本地结果不替代真机验收。
 
