@@ -1,5 +1,12 @@
 # 更新与修复记录
 
+## 2026-09-10 - 交付：1.2.6 FNOS-MEDIA-AUTH-SINGLE-SOURCE
+
+- 用户授权依据：基于已通过 37/37 回归的授权单一真源修复生成正式产物；不上传、不安装 NAS。
+- 最终版本：`1.2.6`；发布源代码基线初始提交 `f12fd350174507872119a1c78beacb4a3ac5ed2c`，随后加入测试稳定性修正，当前发布记录待最终提交重新取得完整 SHA。
+- 已核验产物（在发布记录提交前的候选构建）：合并镜像 tar SHA256 `FC2AA7C5C43455081E99F61D04AFF524A68E281530ED7CB6E1E03677C17ED78B`；Server Image ID `sha256:8d09b31599ebfeff9b8cae6ef592ae8cc0957f46e3152cc60fb141eead775b4f`；Remote Edge Image ID `sha256:166f6cbac4f6e05ff1fdac991a46badcff3e1a4014801777319e9fa32b01afc6`。发布记录提交后会重新构建并覆盖候选产物。
+- 门禁：controller 37/37、媒体选择器 4/4、Remote Edge 7/7、Bridge 626/626、fnOS Web build、Cargo check、原生 Docker 授权/换目录/取消/Gateway 重连/worker 停止、FPK 原生权限/主 Compose/无内置镜像均 PASS；真实 fnOS 安装仍待用户手动验收。
+
 ## 2026-09-10 - 发布准备：1.2.6 FNOS-MEDIA-AUTH-SINGLE-SOURCE
 
 - 授权/任务依据：用户要求基于已通过回归的授权单一真源修复生成正式 fnOS 产物，不再修改授权业务逻辑，不上传或安装 NAS。

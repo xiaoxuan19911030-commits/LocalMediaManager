@@ -1,5 +1,12 @@
 # 当前状态
 
+## 2026-09-10 - 1.2.6 正式产物候选（待最终发布记录提交重建）
+
+- 版本已为 `1.2.6`。授权单一真源修复与 37/37 回归通过；媒体选择器 4/4、Remote Edge 7/7、Bridge 626/626、Web/Cargo/FPK 门禁通过。
+- 候选合并 tar：`artifacts/fnos-1.2.6-release/localmediamanager-images-1.2.6.tar`，SHA256 `FC2AA7C5C43455081E99F61D04AFF524A68E281530ED7CB6E1E03677C17ED78B`。
+- 候选 Server/Edge Image ID：`sha256:8d09b31599ebfeff9b8cae6ef592ae8cc7ad01957ac3741c4bd33e48c5d86a32`（旧候选，发布记录提交后作废）与 `sha256:166f6cbac4f6e05ff1fdac991a46badcff3e1a4014801777319e9fa32b01afc6`；最终交付前必须以最终 Git SHA 重建并覆盖候选。
+- FPK 候选已通过 payload/权限/Compose/无镜像检查；NAS 未上传或安装，真机授权路径、持久状态、`/media:ro` 和深色选择器仍待用户手动安装后验收。
+
 ## 2026-09-10 - 1.2.6 FNOS-MEDIA-AUTH-SINGLE-SOURCE 发布准备
 
 - `VERSION` 已按单数字三段规则从 `1.2.5` 唯一递增为 `1.2.6`；Web、Tauri、fnOS manifest、正式 Compose 与可信模板已同步。
