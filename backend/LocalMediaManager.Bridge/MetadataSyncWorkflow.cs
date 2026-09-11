@@ -58,9 +58,7 @@ public sealed class TaskLogService(string databasePath)
             DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync(token);
-        await using var pragma = connection.CreateCommand();
-        pragma.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
-        await pragma.ExecuteNonQueryAsync(token);
+        await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadWrite, token);
         return connection;
     }
 }
@@ -442,9 +440,7 @@ public sealed class MetadataWriteService(string databasePath)
             DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private,
         }.ToString());
         await c.OpenAsync();
-        await using var pragma = c.CreateCommand();
-        pragma.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
-        await pragma.ExecuteNonQueryAsync();
+        await SqlitePriority.ConfigureConnectionAsync(c, SqliteOpenMode.ReadWrite);
         return c;
     }
     private static string Normalize(string value) => string.Join(' ', value.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
@@ -472,7 +468,9 @@ public sealed class MetadataSyncExecutor(
     MetadataAutoSyncFailureService? autoSyncFailures = null,
     ImageGenerationTaskService? imageTasks = null) : BackgroundService
 {
-    private const int MaxConcurrentSyncTasks = 6;
+    // Automatic metadata writes are deliberately serialized so foreground
+    // reads/saves are not starved by several concurrent SQLite writers.
+    private const int MaxConcurrentSyncTasks = 1;
     private static readonly string[] ActiveStates = ["Preparing", "FetchingMetadata", "DownloadingImages", "WritingMetadata", "WritingNfo", "Running"];
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
 
@@ -484,6 +482,7 @@ public sealed class MetadataSyncExecutor(
         var running = new List<Task>();
         while (!stoppingToken.IsCancellationRequested) {
             try {
+                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 MetadataProviderContext settings = await ReadProviderContextAsync(stoppingToken);
                 foreach (Task completed in running.Where(task => task.IsCompleted).ToArray()) {
                     running.Remove(completed);
@@ -911,7 +910,7 @@ public sealed class MetadataSyncExecutor(
          WHERE Id=$id AND (Status='Cancelled' OR Status IN ({active}))
         """;x.Parameters.AddWithValue("$at",Now());x.Parameters.AddWithValue("$id",id);for(int index=0;index<ActiveStates.Length;index++)x.Parameters.AddWithValue("$state"+index,ActiveStates[index]);await x.ExecuteNonQueryAsync();}catch(Exception e){Console.Error.WriteLine(e);}}
     private async Task UpdateTaskAsync(long id,string status,string stage,double? progress,string? error,bool cancel){await using var c=await OpenAsync();if(await ScalarLongAsync(c,"SELECT COUNT(*) FROM Tasks WHERE Id=$id AND TaskType='Sync'",("$id",id))==0)throw new KeyNotFoundException("同步任务不存在。");await ExecuteAsync(c,"UPDATE Tasks SET Status=$status,Stage=$stage,Progress=COALESCE($progress,Progress),ErrorMessage=$error,CancellationRequested=$cancel,UpdatedAt=$at WHERE Id=$id",("$status",status),("$stage",stage),("$progress",progress),("$error",error),("$cancel",cancel?1:0),("$at",Now()),("$id",id));}
-    private async Task<SqliteConnection> OpenAsync(){var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=SqliteOpenMode.ReadWrite,Cache=SqliteCacheMode.Private}.ToString());await c.OpenAsync();await ExecuteAsync(c,"PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");return c;}
+    private async Task<SqliteConnection> OpenAsync(){var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=SqliteOpenMode.ReadWrite,Cache=SqliteCacheMode.Private}.ToString());await c.OpenAsync();await SqlitePriority.ConfigureConnectionAsync(c,SqliteOpenMode.ReadWrite);return c;}
     private static async Task SafeDeleteAsync(IEnumerable<string> paths){foreach(string p in paths.Reverse())try{if(File.Exists(p))File.Delete(p);}catch{await Task.Yield();}}
     private static string Comparable(string value)=>JavBusCode.Normalize(value);
     private static string Now()=>DateTimeOffset.UtcNow.ToString("O");

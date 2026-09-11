@@ -413,7 +413,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         // downgrade the command connection to SQLITE_READONLY.
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync();
-        await ExecuteAsync(connection, null, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadWrite);
         return connection;
     }
 

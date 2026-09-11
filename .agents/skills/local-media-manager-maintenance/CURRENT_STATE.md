@@ -1,5 +1,17 @@
 # 当前状态
 
+## 2026-09-11 - 1.3.0 SQLITE-FOREGROUND-PRIORITY 正式发布准备
+
+- 用户已要求基于已通过本地回归的 SQLite 前台优先修复生成正式安装产物；版本按规则由 `1.2.9` 递增为 `1.3.0`。
+- 发布范围冻结为本次 SQLite 并发保护修复及其测试/文档；授权、`/media`、reconcile、前端、数据库结构和用户数据不变。
+- Codex 仅构建、校验并交付合并镜像 tar 与 FPK，不上传、不安装 NAS；用户负责手动导入镜像与上传 FPK 后进行真机体验验收。
+
+## 2026-09-11 - SQLITE-FOREGROUND-PRIORITY 本地修复完成，待真机验收
+
+- 已针对 fnOS 1.2.9 真机报告的 SQLite 锁竞争加入统一前台活跃/后台让路机制、bounded busy retry/timeout、后台 claim 保护与元数据同步串行化；未修改授权、`/media`、reconcile、Remote Edge、数据库 schema 或用户数据。
+- 本地 `LocalMediaManager.Bridge.Tests` 结果为 628/628 PASS，新增 SQLite 前台优先专项 2/2 PASS，`git diff --check` 通过。
+- 当前不递增版本、不生成镜像/FPK、不上传或安装 NAS。真实 fnOS 全导航前台体验、后台任务并发期间的延迟及 `database is locked` 日志是否清零，待用户后续部署验收。
+
 ## 2026-09-11 - 1.2.9 FNOS-MEDIA-STAGED-PREMATURE-FAILURE 正式发布准备
 
 - 用户已确认基于通过 42/42、A/B/C/D 时序回归的 staged privileged reconcile 临时未就绪修复生成正式产物；版本按三段单数字规则从 `1.2.8` 递增为 `1.2.9`。

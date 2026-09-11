@@ -540,6 +540,7 @@ public sealed class SettingsSaveCoordinator(
             Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync(token);
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, mode, token);
         return connection;
     }
 

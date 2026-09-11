@@ -27,7 +27,7 @@ public sealed class ProviderDiagnosticsService(
 
         using var timer = new PeriodicTimer(CacheTtl);
         while (await timer.WaitForNextTickAsync(stoppingToken)) {
-            try { await RefreshAsync(stoppingToken); }
+            try { await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken); await RefreshAsync(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) { Console.Error.WriteLine($"Provider diagnostics refresh failed: {error.Message}"); }
         }

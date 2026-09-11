@@ -1,5 +1,18 @@
 # 更新与修复记录
 
+## 2026-09-11 - 正式发布准备：1.3.0 SQLITE-FOREGROUND-PRIORITY
+
+- 基于本地 SQLite 前台优先修复及 628/628 Bridge 回归通过，按三段单数字版本规则由 `1.2.9` 递增为 `1.3.0`。
+- 本轮仅同步发布版本资源、构建并校验正式 Server/Remote Edge 合并镜像 tar 与不含镜像的 FPK；不修改授权、`/media`、reconcile、前端、数据库结构或用户数据，不上传/安装 NAS。
+
+## 2026-09-11 - 修复：SQLITE-FOREGROUND-PRIORITY
+
+- **现象/证据：** fnOS 1.2.9 真机在影片墙、媒体库保存和导航页面出现长时间等待；同一时段日志持续出现 `SQLite Error 5: 'database is locked'`。受影响的前台读取/保存与多个后台维护 worker 同时访问同一 SQLite。
+- **根因：** 部分后台 claim 路径未统一使用既有 `SqliteBusyRetry`，多个 worker 可并发高频抢写；若干连接仍使用 5000ms busy timeout；前台请求没有统一的优先级协调窗口。未改变数据库 schema 或用户数据。
+- **处理：** 新增进程内 `SqlitePriority` 协调器；所有非健康 API 请求进入前台活跃窗口；后台 worker 在 claim 前让路并在 `SQLITE_BUSY/LOCKED` 时有限退避；后台连接使用短 bounded timeout，前台读写使用独立 750ms timeout；元数据自动同步并发降为 1；补齐受影响 claim/连接路径的统一保护。事务语义保持不变，元数据修复整批 rollback 语义未拆除。
+- **验证：** `LocalMediaManager.Bridge.Tests` 共 628/628 PASS，其中新增前台让路与 bounded busy retry 回归 2/2 PASS；`git diff --check` 无内容错误。本轮仅完成本地隔离回归，未生成发布包、未部署 NAS；真实 fnOS 前台体验与 `database is locked` 日志需后续真机验收。
+- **预防：** 以后所有 P2 后台任务必须遵守 `BASELINE_LOCKS.md` 的用户前台优先规则；不得用无限 busy timeout、前端超时、重启容器、清库或永久禁用后台任务掩盖 SQLite 竞争。
+
 ## 2026-09-11 - 发布准备：1.2.9 FNOS-MEDIA-STAGED-PREMATURE-FAILURE
 
 - 用户授权依据：基于已通过 42/42 Controller、A/B/C/D 真时序和数据保护回归的临时未就绪重试修复生成正式 fnOS 产物；不再修改业务逻辑，不上传或安装 NAS。

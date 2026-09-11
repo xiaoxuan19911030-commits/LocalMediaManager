@@ -18,7 +18,8 @@ public sealed class ImageCacheTaskService(
         catch (Exception error) { Console.Error.WriteLine($"Image cache recovery skipped: {error}"); }
         while (!stoppingToken.IsCancellationRequested) {
             try {
-                long? taskId = await ClaimAsync(stoppingToken);
+                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
                 if (taskId is null) { await Task.Delay(750, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;

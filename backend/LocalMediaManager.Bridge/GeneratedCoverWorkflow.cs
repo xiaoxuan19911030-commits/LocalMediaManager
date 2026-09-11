@@ -52,6 +52,7 @@ public sealed class GeneratedCoverTaskService(
         try {
             await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
             while (!stoppingToken.IsCancellationRequested) {
+                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 if (!await TryBusyOperationAsync("恢复备用封面任务", RequeueInterruptedTasksAsync, stoppingToken)) {
                     await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
                     continue;
@@ -70,6 +71,7 @@ public sealed class GeneratedCoverTaskService(
             }
             var workers = new List<Task>();
             while (!stoppingToken.IsCancellationRequested) {
+                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 workers.RemoveAll(worker => worker.IsCompleted);
                 GeneratedCoverSettingsDto? current = await TryReadSettingsAsync(stoppingToken);
                 if (current is null) {
@@ -77,7 +79,8 @@ public sealed class GeneratedCoverTaskService(
                     continue;
                 }
                 if (current.Enabled && current.BackgroundGeneration) {
-                    while (workers.Count < current.MaxConcurrentJobs) {
+                    int maxWorkers = SqlitePriority.ForegroundActive ? 1 : current.MaxConcurrentJobs;
+                    while (workers.Count < maxWorkers) {
                         long? task = null;
                         if (!await TryBusyOperationAsync("领取备用封面任务", async token => task = await ClaimAsync(token), stoppingToken)) break;
                         if (task is null) break;

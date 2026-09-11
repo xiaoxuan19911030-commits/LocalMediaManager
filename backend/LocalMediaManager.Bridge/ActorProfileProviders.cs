@@ -329,6 +329,7 @@ public sealed class ActorProfileCompleteTaskService(
         catch (Exception error) { Console.Error.WriteLine($"Actor profile recovery skipped: {error}"); }
         while (!stoppingToken.IsCancellationRequested) {
             try {
+                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 long? id = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
                 if (id is null) { await Task.Delay(1000, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -430,8 +431,7 @@ public sealed class ActorProfileCompleteTaskService(
         await connection.OpenAsync(token);
         if (mode != SqliteOpenMode.ReadOnly) {
             await using SqliteCommand pragma = connection.CreateCommand();
-            pragma.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
-            await pragma.ExecuteNonQueryAsync(token);
+            await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
         }
         return connection;
     }

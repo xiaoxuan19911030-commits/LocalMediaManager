@@ -229,6 +229,17 @@ builder.Services.AddSingleton(serviceProvider => new TaskCommandService(database
 var app = builder.Build();
 app.UseCors();
 app.Use(async (context, next) => {
+    // Every API/navigation request is foreground work. The short quiet window
+    // also prevents a burst of page requests from being interleaved with a
+    // maintenance claim between two requests.
+    if (context.Request.Path.StartsWithSegments("/health")) {
+        await next();
+        return;
+    }
+    using IDisposable foreground = SqlitePriority.EnterForeground();
+    await next();
+});
+app.Use(async (context, next) => {
     try {
         string? resourceTicket = context.Request.Query["ticket"].FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(resourceTicket)) {

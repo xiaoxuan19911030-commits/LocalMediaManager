@@ -108,7 +108,8 @@ public sealed class MetadataRepairWorkflow(
         catch (Exception error) { Console.Error.WriteLine($"Metadata repair recovery skipped: {error}"); }
         while (!stoppingToken.IsCancellationRequested) {
             try {
-                long? taskId = await ClaimNextAsync(stoppingToken);
+                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimNextAsync, stoppingToken);
                 if (taskId is null) { await Task.Delay(500, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
@@ -338,8 +339,8 @@ public sealed class MetadataRepairWorkflow(
                  WHERE Id=$id
                 """, token, ("$done", applied + skipped), ("$result", JsonSerializer.Serialize(committedPlan, JsonOptions)),
                 ("$summary", summary), ("$at", at), ("$id", taskId));
-        await transaction.CommitAsync(token);
-        diagnostics?.Complete("commit");
+            await transaction.CommitAsync(token);
+            diagnostics?.Complete("commit");
         } catch {
             await transaction.RollbackAsync(CancellationToken.None);
             diagnostics?.Complete("rollback");
@@ -1216,9 +1217,7 @@ public sealed class MetadataRepairWorkflow(
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(token);
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
-        await command.ExecuteNonQueryAsync(token);
+        await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
         MetadataHealthDefinition.RegisterFileFunctions(connection);
         return connection;
     }

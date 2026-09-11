@@ -428,7 +428,7 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(token);
-        await ExecuteAsync(connection, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;", token);
+        await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
         return connection;
     }
 
@@ -551,7 +551,8 @@ public sealed class ImageGenerationTaskService(
         catch (Exception error) { Console.Error.WriteLine($"Image generation recovery skipped: {error}"); }
         while (!stoppingToken.IsCancellationRequested) {
             try {
-                long? taskId = await ClaimAsync(stoppingToken);
+                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
                 if (taskId is null) { await Task.Delay(750, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;

@@ -67,7 +67,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         catch (Exception error) { Console.Error.WriteLine($"Library scan recovery skipped: {error}"); }
         while (!stoppingToken.IsCancellationRequested) {
             try {
-                long? taskId = await ClaimScanAsync(stoppingToken);
+                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimScanAsync, stoppingToken);
                 if (taskId is null) {
                     await Task.Delay(750, stoppingToken);
                     continue;

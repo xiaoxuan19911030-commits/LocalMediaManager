@@ -14,6 +14,8 @@ internal static class SqliteBusyRetry
                 await operation(cancellationToken);
                 return;
             } catch (SqliteException error) when (IsBusy(error) && attempt < MaxAttempts) {
+                SqliteLockDiagnostics.ObserveException(error, "busy retry");
+                await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
                 await Task.Delay(TimeSpan.FromMilliseconds(100 * (1 << (attempt - 1))), cancellationToken);
             }
         }
@@ -26,6 +28,8 @@ internal static class SqliteBusyRetry
             try {
                 return await operation(cancellationToken);
             } catch (SqliteException error) when (IsBusy(error) && attempt < MaxAttempts) {
+                SqliteLockDiagnostics.ObserveException(error, "busy retry");
+                await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
                 await Task.Delay(TimeSpan.FromMilliseconds(100 * (1 << (attempt - 1))), cancellationToken);
             }
         }

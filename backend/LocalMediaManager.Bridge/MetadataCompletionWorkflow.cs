@@ -259,7 +259,8 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         catch (Exception error) { Console.Error.WriteLine($"Metadata completion recovery skipped: {error}"); }
         while (!stoppingToken.IsCancellationRequested) {
             try {
-                long? taskId = await ClaimNextAsync(stoppingToken);
+                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimNextAsync, stoppingToken);
                 if (taskId is null) { await Task.Delay(500, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
@@ -1522,9 +1523,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         if (registerFileFunctions) MetadataHealthDefinition.RegisterFileFunctions(connection);
         await connection.OpenAsync(token);
         if (mode != SqliteOpenMode.ReadOnly) {
-            await using SqliteCommand pragma = connection.CreateCommand();
-            pragma.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
-            await pragma.ExecuteNonQueryAsync(token);
+            await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
         }
         return connection;
     }
