@@ -17,7 +17,7 @@ public sealed record FilteredMovieSyncCommand(
 public sealed record FilteredMovieSyncPreview(long Count);
 public sealed record FilteredMovieSyncResult(long Count, string Message);
 public sealed record SyncMovie(long Id, string Code, string? Title, string? Description, string? ReleaseDate,
-    int DurationSeconds, string? PrimaryFile, string? NfoPath);
+    int DurationSeconds, string? PrimaryFile, string? NfoPath, string? BaseUpdatedAt = null);
 public sealed record SavedImage(string Type, string Path, string SourceUrl, long Size, bool Created,
     int Width = 0, int Height = 0, string? ContentType = null, string? FileHash = null,
     string Ownership = "Provider", bool IsDerived = false, string? SourceProvider = null);
@@ -279,6 +279,15 @@ public sealed class MetadataWriteService(string databasePath)
         await using var connection = await OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         using var diagnostics = SqliteLockDiagnostics.Begin("MetadataSync", nameof(ApplyAsync), taskId, movie.Id);
+        if (!string.IsNullOrWhiteSpace(movie.BaseUpdatedAt)) {
+            string? currentUpdatedAt = await ScalarTextAsync(connection, transaction,
+                "SELECT UpdatedAt FROM Movies WHERE Id=$id", ("$id", movie.Id));
+            if (!string.Equals(currentUpdatedAt, movie.BaseUpdatedAt, StringComparison.Ordinal)) {
+                await transaction.CommitAsync(cancellationToken);
+                diagnostics?.Complete("stale-skip");
+                return "后台结果已过期，检测到用户或其他更新，已保留当前数据。";
+            }
+        }
         bool normalizeEquivalentCode = !string.IsNullOrWhiteSpace(metadata.Code)
             && JavBusCode.Normalize(movie.Code).Equals(JavBusCode.Normalize(metadata.Code), StringComparison.OrdinalIgnoreCase);
         IReadOnlyList<string> addedFields = await DetermineAddedFieldsAsync(connection, transaction, movie, metadata, files, overwrite);
@@ -466,7 +475,8 @@ public sealed class MetadataSyncExecutor(
     MetadataHealthAnalysisService? health = null,
     IMovieNumberExtractor? movieNumberExtractor = null,
     MetadataAutoSyncFailureService? autoSyncFailures = null,
-    ImageGenerationTaskService? imageTasks = null) : BackgroundService
+    ImageGenerationTaskService? imageTasks = null,
+    MetadataBackgroundBufferService? buffer = null) : BackgroundService
 {
     // Automatic metadata writes are deliberately serialized so foreground
     // reads/saves are not starved by several concurrent SQLite writers.
@@ -743,7 +753,17 @@ public sealed class MetadataSyncExecutor(
                 }
             }
             await StageAsync(taskId, "WritingMetadata", 82, overwrite ? "覆盖同步刮削元数据" : "非破坏合并元数据", cancellationToken);
-            string summary = await writer.ApplyAsync(taskId, movie, metadata, new(savedImages, nfoPath, createdPaths), overwrite, cancellationToken);
+            // File/NFO steps above may legitimately update the movie timestamp as
+            // part of this same worker. Capture the current value immediately
+            // before handing the result to the serialized writer so only changes
+            // made while the result was waiting can be treated as stale.
+            string? currentUpdatedAt = await ReadUpdatedAtAsync(movie.Id, cancellationToken);
+            SyncMovie writeMovie = movie with { BaseUpdatedAt = currentUpdatedAt };
+            string summary = buffer is null
+                ? await writer.ApplyAsync(taskId, writeMovie, metadata, new(savedImages, nfoPath, createdPaths), overwrite, cancellationToken)
+                : await buffer.EnqueueAndWaitAsync(new BufferedMetadataResult(
+                    taskId, writeMovie, metadata, new(savedImages, nfoPath, createdPaths), overwrite,
+                    writeMovie.BaseUpdatedAt ?? string.Empty), cancellationToken);
             await logs.WriteAsync(taskId, "Info", $"数据库合并：{summary}", cancellationToken);
             await logs.WriteAsync(taskId, "Info", "数据库合并成功。", cancellationToken);
             health?.Invalidate();
@@ -823,12 +843,19 @@ public sealed class MetadataSyncExecutor(
     }
     private async Task<SyncMovie> ReadMovieAsync(long taskId,CancellationToken token) {
         await using var c=await OpenAsync(); await using var x=c.CreateCommand(); x.CommandText="""
-            SELECT m.Id,COALESCE(m.Code,''),m.Title,m.Description,m.ReleaseDate,m.DurationSeconds,m.NfoPath,
+             SELECT m.Id,COALESCE(m.Code,''),m.Title,m.Description,m.ReleaseDate,m.DurationSeconds,m.NfoPath,m.UpdatedAt,
                    (SELECT FilePath FROM MediaFiles WHERE MovieId=m.Id AND IsPrimary=1 AND MediaType='Video' ORDER BY Id LIMIT 1)
             FROM Tasks t JOIN Movies m ON m.Id=COALESCE(t.CurrentMovieId,json_extract(t.PayloadJson,'$.MovieId')) WHERE t.Id=$task
             """; x.Parameters.AddWithValue("$task",taskId); await using var r=await x.ExecuteReaderAsync(token);
         if(!await r.ReadAsync(token))throw new KeyNotFoundException("同步任务关联的影片不存在。");
-        return new(r.GetInt64(0),r.GetString(1),r.IsDBNull(2)?null:r.GetString(2),r.IsDBNull(3)?null:r.GetString(3),r.IsDBNull(4)?null:r.GetString(4),r.GetInt32(5),r.IsDBNull(7)?null:r.GetString(7),r.IsDBNull(6)?null:r.GetString(6));
+         return new(r.GetInt64(0),r.GetString(1),r.IsDBNull(2)?null:r.GetString(2),r.IsDBNull(3)?null:r.GetString(3),r.IsDBNull(4)?null:r.GetString(4),r.GetInt32(5),r.IsDBNull(8)?null:r.GetString(8),r.IsDBNull(6)?null:r.GetString(6),r.IsDBNull(7)?null:r.GetString(7));
+    }
+    private async Task<string?> ReadUpdatedAtAsync(long movieId, CancellationToken token) {
+        await using var c = await OpenAsync();
+        await using var command = c.CreateCommand();
+        command.CommandText = "SELECT UpdatedAt FROM Movies WHERE Id=$id";
+        command.Parameters.AddWithValue("$id", movieId);
+        return (await command.ExecuteScalarAsync(token))?.ToString();
     }
     private async Task<bool> ReadOverwriteAsync(long taskId,CancellationToken token) {
         await using var c=await OpenAsync(); string? payload=await ScalarTextAsync(c,"SELECT PayloadJson FROM Tasks WHERE Id=$id",("$id",taskId));

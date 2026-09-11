@@ -625,3 +625,9 @@
 - 修改文件：`fnos/cmd/media_auth_controller.py`、`tools/test_fnos_media_controller.py`、`tools/fnos_native_media_integration.py` 及对应 Skill/Runbook/Baseline/Incident/Current State/Change Log。
 - 回归验证：Controller 41/41 PASS；真实 Docker 生命周期模拟 PASS：package UID callback 无 Docker → Compose/staged → root status 消费 → `/media:ro` → Gateway 重建恢复 → synchronized；第二次 status 不重建，privileged Docker/目标不可用均改写明确失败状态。原授权/换目录/取消/重授权、Edge 不重建、数据与旁路容器保护、worker 停止均 PASS。
 - 发布边界：本轮按要求不生成新包、不上传/安装 NAS；真机新闭环仍待后续正式版本安装验收。
+# 2026-09-11 — SQLITE-FOREGROUND-PRIORITY-RELEASE-1.3.1
+
+- 用户依据当前前台优先 SQLite 修复要求生成正式 fnOS 安装产物；版本从 `1.3.0` 自动递增至 `1.3.1`，不触碰授权、`/media`、reconcile、数据库结构或用户数据。
+- 发布提交使用最终完整 Git SHA；Server 与 Remote Edge 镜像、合并 tar、FPK 和 Web bundle 均由同一版本构建。Codex 不上传、不安装 NAS，用户手动导入镜像 tar 与 FPK 后验收。
+- 本地验证：Bridge 628/628、Web build、Web 回归 13/13、Release FPK/Compose/镜像内容门禁通过；本机 Docker 原生 fnOS 集成脚本因 Docker Compose 在隔离容器中的 `/dev/null` env-file 路径兼容问题未能完成，未将其标记为 PASS，需在用户环境验收。
+- 当前未完成项：真实 fnOS 导航/保存体验和 `database is locked` 日志清零仍待用户安装后确认；未上传、未部署 NAS。

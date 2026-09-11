@@ -1,5 +1,11 @@
 # 当前状态
 
+## 2026-09-11 - 1.3.1 SQLITE-FOREGROUND-PRIORITY 正式产物
+
+- 最终发布版本为 `1.3.1`，代码、Web bundle、Server/Remote Edge 镜像和 FPK 使用同一最终提交构建；Codex 仅交付本地产物，不上传或安装 NAS。
+- 合并镜像 tar 与 FPK 已完成 SHA-256、FPK 不含镜像、lifecycle 不执行 `docker load`、Compose/权限/媒体授权文件门禁；用户可手动导入镜像 tar 并上传 FPK 做真机体验验收。
+- 本地 Bridge 628/628、Web build 与 Web 回归 13/13 通过；Docker 原生 fnOS 集成脚本在本机隔离容器中受 Compose `/dev/null` env-file 兼容问题阻塞，不能替代真机验收。
+
 ## 2026-09-11 - 1.3.0 SQLITE-FOREGROUND-PRIORITY 正式发布准备
 
 - 用户已要求基于已通过本地回归的 SQLite 前台优先修复生成正式安装产物；版本按规则由 `1.2.9` 递增为 `1.3.0`。

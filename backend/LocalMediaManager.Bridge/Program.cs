@@ -59,6 +59,12 @@ builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequired
 builder.Services.AddSingleton(new MediaStoragePathResolver(databasePath, installRoot, configuredImageRoot));
 builder.Services.AddSingleton(new MetadataProviderSettingsService(databasePath));
 builder.Services.AddSingleton(new MetadataWriteService(databasePath));
+builder.Services.AddSingleton<MainWriter>();
+builder.Services.AddSingleton(serviceProvider => new MetadataBackgroundBufferService(
+    databasePath,
+    serviceProvider.GetRequiredService<MetadataWriteService>(),
+    serviceProvider.GetRequiredService<MainWriter>()));
+builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataBackgroundBufferService>());
 builder.Services.AddSingleton(serviceProvider => new MetadataHealthAnalysisService(
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
@@ -169,7 +175,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
     serviceProvider.GetRequiredService<MetadataAutoSyncFailureService>(),
-    serviceProvider.GetRequiredService<ImageGenerationTaskService>()));
+    serviceProvider.GetRequiredService<ImageGenerationTaskService>(),
+    buffer: serviceProvider.GetRequiredService<MetadataBackgroundBufferService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataSyncExecutor>());
 builder.Services.AddSingleton(serviceProvider => new ImageCacheTaskService(
     databasePath,
