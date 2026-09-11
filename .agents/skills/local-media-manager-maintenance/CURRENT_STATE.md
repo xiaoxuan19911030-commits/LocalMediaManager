@@ -4,6 +4,7 @@
 
 - 最终发布版本为 `1.3.1`，代码、Web bundle、Server/Remote Edge 镜像和 FPK 使用同一最终提交构建；Codex 仅交付本地产物，不上传或安装 NAS。
 - 合并镜像 tar 与 FPK 已完成 SHA-256、FPK 不含镜像、lifecycle 不执行 `docker load`、Compose/权限/媒体授权文件门禁；用户可手动导入镜像 tar 并上传 FPK 做真机体验验收。
+- 最终提交与 OCI revision：`19972616f5ff84c2931837be2883dcd0f198ad3f`；tar：`artifacts/fnos-release-1.3.1/localmediamanager-images-1.3.1.tar`，SHA-256 `E82C2F3158D67F5CB01F2C2E4B2CB9B63A3A5D69FA633F70613FD4194CC753A7`；FPK：`artifacts/fnos-release-1.3.1/localmediamanager-1.3.1.fpk`，SHA-256 `81AEAF317B10D71BB399AAD3D8536044510972A458D49CA6F6464861321927FD`。
 - 本地 Bridge 628/628、Web build 与 Web 回归 13/13 通过；Docker 原生 fnOS 集成脚本在本机隔离容器中受 Compose `/dev/null` env-file 兼容问题阻塞，不能替代真机验收。
 
 ## 2026-09-11 - 1.3.0 SQLITE-FOREGROUND-PRIORITY 正式发布准备

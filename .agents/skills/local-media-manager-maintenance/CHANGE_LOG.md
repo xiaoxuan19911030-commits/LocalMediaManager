@@ -629,5 +629,6 @@
 
 - 用户依据当前前台优先 SQLite 修复要求生成正式 fnOS 安装产物；版本从 `1.3.0` 自动递增至 `1.3.1`，不触碰授权、`/media`、reconcile、数据库结构或用户数据。
 - 发布提交使用最终完整 Git SHA；Server 与 Remote Edge 镜像、合并 tar、FPK 和 Web bundle 均由同一版本构建。Codex 不上传、不安装 NAS，用户手动导入镜像 tar 与 FPK 后验收。
+- 产物：`artifacts/fnos-release-1.3.1/localmediamanager-images-1.3.1.tar` SHA-256 `E82C2F3158D67F5CB01F2C2E4B2CB9B63A3A5D69FA633F70613FD4194CC753A7`；`artifacts/fnos-release-1.3.1/localmediamanager-1.3.1.fpk` SHA-256 `81AEAF317B10D71BB399AAD3D8536044510972A458D49CA6F6464861321927FD`。
 - 本地验证：Bridge 628/628、Web build、Web 回归 13/13、Release FPK/Compose/镜像内容门禁通过；本机 Docker 原生 fnOS 集成脚本因 Docker Compose 在隔离容器中的 `/dev/null` env-file 路径兼容问题未能完成，未将其标记为 PASS，需在用户环境验收。
 - 当前未完成项：真实 fnOS 导航/保存体验和 `database is locked` 日志清零仍待用户安装后确认；未上传、未部署 NAS。
