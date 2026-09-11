@@ -153,6 +153,7 @@ try:
     # the guaranteed privileged handoff and must consume that state once.
     desired[:] = [str(APP.parent / 'media-a')]
     (CMD / 'media-auth.compose.yaml').write_text(template.replace('172.30.247.10', '172.30.247.11'))
+    docker('rm', '-f', inspect_service('localmediamanager-server')['Id'])
     os.chown(APP / 'docker', 984, 979)
     os.chown(APP / 'docker/docker-compose.yaml', 984, 979)
     os.chown(STATE / 'run', 984, 979)
@@ -172,6 +173,12 @@ try:
     check(os.waitstatus_to_exitcode(lifecycle_status) == 0, 'NONROOT_UPGRADE_CALLBACK_STAGED')
     staged = json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state']
     check(staged == 'staged-docker-unavailable', 'LIFECYCLE_STATE_STAGED')
+    check(m.run('status') == 3, 'PRIVILEGED_STATUS_DEFERRED_WITHOUT_SERVER')
+    check(json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state'] == 'staged-awaiting-platform-start',
+          'TEMPORARY_TARGET_UNAVAILABLE_REMAINS_STAGED')
+    docker('compose', '-p', PROJECT, '--env-file', '/dev/null', '-f', '-', 'up', '-d', '--no-deps', '--no-build',
+           '--pull', 'never', 'localmediamanager-server', data=initial)
+    health()
     check(m.run('status') == 0, 'PRIVILEGED_STATUS_CONSUMED_STAGED')
     check(m.Controller().matches(inspect_service('localmediamanager-server'), desired), 'STAGED_MEDIA_MOUNT_APPLIED')
     check(json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state'] == 'synchronized', 'LIFECYCLE_STATE_SYNCHRONIZED')
@@ -180,10 +187,11 @@ try:
     gateway_id = refreshed_gateway_id
     server_after_staged = inspect_service('localmediamanager-server')['Id']
     gateway_after_staged = gateway_id
-    check(m.run('status') == 0, 'READONLY_STATUS_POLL')
-    check(inspect_service('localmediamanager-server')['Id'] == server_after_staged and
-          inspect_service('localmediamanager-gateway-proxy')['Id'] == gateway_after_staged,
-          'STATUS_POLL_DOES_NOT_RECREATE')
+    for poll in range(3):
+        check(m.run('status') == 0, 'READONLY_STATUS_POLL_' + str(poll))
+        check(inspect_service('localmediamanager-server')['Id'] == server_after_staged and
+              inspect_service('localmediamanager-gateway-proxy')['Id'] == gateway_after_staged,
+              'STATUS_POLL_DOES_NOT_RECREATE_' + str(poll))
 
     for index, paths in enumerate([[str(APP.parent / 'media-b')], [], [str(APP.parent / 'media-a')]]):
         desired[:] = paths
@@ -245,6 +253,23 @@ try:
     time.sleep(1.2)
     check(inspect_service('localmediamanager-server')['Id'] == stopped_id, 'STOP_PREVENTS_FURTHER_RECREATION')
     check(m.Controller().matches(inspect_service('localmediamanager-server'), [str(APP.parent / 'media-b')]), 'BACKGROUND_AUTH_CHANGE_APPLIED')
+    desired[:] = []
+    m.Controller().status('staged-awaiting-platform-start')
+    # Keep the production controller path and invoke the real Docker Compose
+    # CLI with a deliberately invalid trusted fixture. This must be terminal,
+    # unlike a valid Compose whose platform-managed Server is not present yet.
+    (CMD / 'media-auth.compose.yaml').write_text(template + '\ninvalid-compose: [\n')
+    try:
+        m.run('status')
+    except m.SyncError as exc:
+        check(str(exc) == 'docker-operation-failed', 'REAL_DOCKER_COMPOSE_ERROR_REPORTED')
+    else:
+        raise AssertionError('real Docker recreate failure was not reported')
+    check(json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state'] ==
+          'synchronization-failed-privileged-reconcile', 'REAL_DOCKER_ERROR_IS_TERMINAL')
+    m.run('status')
+    check(json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state'] ==
+          'synchronization-failed-privileged-reconcile', 'FAILED_STATUS_IS_NOT_RETRIED')
     print('NATIVE_CONTROLLER_DOCKER_INTEGRATION=PASS; FNOS_PLATFORM_EVENTS=NOT_TESTED', flush=True)
 finally:
     if worker_pid:

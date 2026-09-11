@@ -67,8 +67,8 @@ Server 健康后，如本次确实发生了 Server 媒体挂载重建，只允�
 - 授权状态单一真源：`media_auth_controller.py` 负责官方查询及 `${TRIM_PKGVAR}/run/fnos-authorized-media-path` 的原子更新。有效路径生成真实 Source → /media:ro、LMM_MEDIA_AUTHORIZED=1；官方成功空结果清除持久路径，无 /media bind，授权标志为 0；临时查询失败保留最后成功路径。状态位于同目录 `fnos-media-sync-status.json`，不得再建立独立 shell resolver。
 - 只有实际 Mount/环境不匹配时更新；同根新增子目录直接可见，无变化不重建。取消授权不能继续保留旧挂载。配置文件已正确生成不等于运行态已应用：Server 必须使用固定 Compose 参数 `up -d --force-recreate --no-deps --no-build --pull never localmediamanager-server`，健康后若 Gateway 原本运行，再以同样边界重建 `localmediamanager-gateway-proxy` 并等待恢复；不得依赖用户手工 force-recreate。
 - Docker 查询暂不可用时只暂存配置并记录状态，安装回调不因此失败。运行更新失败停止该 worker，不无限重建、不自动回滚、不删除数据。status Running=0，Stopped/不存在/Docker 不可用=3。
-- 真机升级已确认 callback 可由 package UID 执行，而升级后的 `cmd/main status` 由 root 周期调用。callback 无 Docker 权限时状态流转为 `staged-docker-unavailable`；root status 只在精确 staged 状态下、通过专用非阻塞锁调用现有 reconcile，先写 `privileged-reconciling`，最终写 `synchronized`。普通 status 和非 root status 只读；同步失败写 `synchronization-failed-privileged-reconcile` 并保留阶段/命令/rc/traceback，不能继续显示无人消费的 staged。
-- 若 privileged status 已能访问 Docker但平台尚未创建当前 Release Server，可保留 `staged-awaiting-platform-start` 供下一次 root poll 重试；Docker socket/命令本身不可用必须明确失败。不得假设升级后还会额外调用 main start，也不得另建第二套 worker。
+- 真机升级已确认 callback 可由 package UID 执行，而升级后的 `cmd/main status` 由 root 周期调用。callback 无 Docker 权限时状态流转为 `staged-docker-unavailable`；root status 只在精确 staged 状态下、通过专用非阻塞锁调用现有 reconcile，先写 `privileged-reconciling`。普通 status 和非 root status 只读。
+- privileged reconcile 查询 Docker 暂不可用，或平台尚未创建/启动当前 Release Server 时，分别保留 `staged-docker-unavailable` 或 `staged-awaiting-platform-start`，记录 deferred 并由下一次 root poll 重试；不得转换成 failure。实际 Compose 命令、非媒体挂载保护、Server 重建后 Mount 核验、Server health、Gateway 重建/恢复或镜像安全检查失败，才写 `synchronization-failed-privileged-reconcile` 并保留阶段/命令/rc/traceback。成功写 `synchronized`，后续 status 不再重建。不得假设升级后还会额外调用 main start，也不得另建第二套 worker。
 - 本地进程锁只协调本应用 worker/callback，不证明与 fnOS 安装事务跨进程串行。真实升级、启停、NAS 重启与存储迁移仍须验收。
 - init/uninstall 脚本不得借 root 身份新增数据删除；卸载数据选择仍由 fnOS 和用户决定。禁止 docker load/pull/down、第二个 Project 和任何数据权限旁路。
 

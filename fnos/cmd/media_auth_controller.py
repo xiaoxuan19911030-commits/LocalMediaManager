@@ -342,18 +342,21 @@ class Controller:
         """Consume a callback-staged Compose exactly from a privileged poll."""
         try:
             with lock('privileged-reconcile.lock', timeout=0):
-                if self.sync_state() not in {'staged-docker-unavailable', 'staged-awaiting-platform-start'}:
+                staged_states = {'staged-docker-unavailable', 'staged-awaiting-platform-start'}
+                if self.sync_state() not in staged_states:
                     return False
                 diagnostic('privileged-reconcile=consume-staged')
                 stage('PRIVILEGED_RECONCILE')
                 self.status('privileged-reconciling')
                 try:
-                    self.reconcile(require_docker=True)
-                    if self.sync_state() in {'staged-docker-unavailable', 'staged-awaiting-platform-start'}:
-                        raise SyncError('privileged-reconcile-target-unavailable')
+                    self.reconcile()
                 except Exception:
                     self.status('synchronization-failed-privileged-reconcile')
                     raise
+                current = self.sync_state()
+                if current in staged_states:
+                    diagnostic('privileged-reconcile=deferred-target-unavailable state=' + current)
+                    return False
                 return True
         except SyncError as exc:
             if str(exc) == 'synchronizer-busy':
@@ -372,7 +375,7 @@ class Controller:
         if actual != expected:
             raise SyncError('non-media-mount-change-refused')
 
-    def reconcile(self, allowed=lambda: True, require_docker=False):
+    def reconcile(self, allowed=lambda: True):
         stage('LOAD_CONTEXT')
         query_error = False
         try:
@@ -392,8 +395,6 @@ class Controller:
             if str(exc) != 'docker-operation-failed':
                 raise
             server, docker_unavailable = None, True
-        if docker_unavailable and require_docker:
-            raise SyncError('privileged-docker-unavailable')
         own_running = bool(server and server['State']['Running'] and server['Config']['Image'] == self.image)
         if own_running:
             data = [m for m in server['Mounts'] if m['Destination'] == '/data']

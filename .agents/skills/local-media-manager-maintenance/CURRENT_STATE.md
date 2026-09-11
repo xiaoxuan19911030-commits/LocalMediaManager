@@ -1,5 +1,18 @@
 # 当前状态
 
+## 2026-09-11 - 1.2.9 FNOS-MEDIA-STAGED-PREMATURE-FAILURE 正式发布准备
+
+- 用户已确认基于通过 42/42、A/B/C/D 时序回归的 staged privileged reconcile 临时未就绪修复生成正式产物；版本按三段单数字规则从 `1.2.8` 递增为 `1.2.9`。
+- 本次发布不再修改授权解析、`/media:ro`、Compose 语义、staged/reconcile 状态机、前端、数据库、媒体或 Remote Edge 业务逻辑；仅同步版本发布资源并执行发布门禁。
+- Codex 不上传、不安装 NAS；正式产物完成后由用户手动导入镜像 tar，再手动上传 FPK。
+
+## 2026-09-11 - FNOS-MEDIA-STAGED-PREMATURE-FAILURE 本地修复通过，未出包
+
+- 1.2.8 真机确认授权持久状态和最终 Compose 正确，root status 已消费 staged；首次消费时 Server 尚未由平台创建，控制器却将返回的 `staged-awaiting-platform-start` 转成 `privileged-reconcile-target-unavailable`，再覆盖为永久 failure。约 30 秒后 Server 已 healthy，但 failure 不再被 status 消费。
+- 本轮仅修 staged 临时态与真实同步失败的分类：Docker/Server/平台暂未就绪保留 staged 供下次 root status 重试；实际 Compose、挂载保护、重建或健康检查异常仍写 `synchronization-failed-privileged-reconcile`。
+- Controller 42/42 PASS；原生 Docker 时序 PASS：首次 root status 无 Server 时保持 staged，平台随后启动 Server，第二次 status 自动应用 `/media:ro`、刷新 Gateway并进入 synchronized；后续连续 status 不重建。真实 Docker Compose 非零错误写永久 failure 且不自动重试。
+- 授权解析、授权持久文件、`/media:ro`、Compose 模板语义、前端、数据库、媒体和 Remote Edge 均冻结；本轮不改版本、不生成 FPK、不部署 NAS。
+
 ## 2026-09-10 - 1.2.8 FNOS-MEDIA-STAGED-NO-CONSUMER 发布准备
 
 - 用户已授权基于 41/41 回归通过的 staged privileged reconcile 闭环生成正式产物；版本依单数字三段规则从 `1.2.7` 唯一递增为 `1.2.8`。

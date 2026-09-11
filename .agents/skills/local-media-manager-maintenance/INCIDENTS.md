@@ -204,3 +204,13 @@ Compose 重建时无法恢复 UI 中已有授权。
 **修复：** 复用同一 Controller，把升级后真实存在的 root `cmd/main status` 设为精确 staged 状态的一次性消费者：锁内流转 `staged → privileged-reconciling → synchronizing → synchronized`；普通 status 不触发 reconcile。Docker/权限失败写 `synchronization-failed-privileged-reconcile` 和现有诊断日志。
 
 **永久规则：** 异步 staged 状态必须有真实、确定、可测试的 privileged 消费入口；不得假设平台会再次 start，不得让每次 status 任意重建，也不得另建第二套同步系统。
+
+## 2026-09-11 — FNOS-MEDIA-STAGED-PREMATURE-FAILURE
+
+**现象：** 1.2.8 的 root status 已消费 staged，但首次轮询早于平台创建新 Server；控制器报 `privileged-reconcile-target-unavailable` 并写入 `synchronization-failed-privileged-reconcile`。约 30 秒后 Server healthy，后续 status 因状态已是 failure 而不再同步 `/media:ro`。
+
+**根因：** `consume_staged()` 把 `reconcile()` 明确写回的 `staged-awaiting-platform-start`/`staged-docker-unavailable` 临时结果再次转换为异常，统一异常处理又无条件覆盖成永久 failure，混淆了平台启动时序和真正同步错误。
+
+**修复：** 临时 unavailable 保持对应 staged，记录 deferred 并由下一次 root status 重试；只有 Compose、挂载安全保护、容器重建、Mount 核验或健康恢复实际抛错时才写 privileged failure。成功仍进入 `synchronized`，普通状态仍只读。
+
+**永久规则：** privileged staged 消费必须区分“目标尚未出现”和“同步命令已失败”；不得把 fnOS 平台暂未就绪固化成永久失败，也不得把真实 Docker/安全/健康错误变成无限重试。

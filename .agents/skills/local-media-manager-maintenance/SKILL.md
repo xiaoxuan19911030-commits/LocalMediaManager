@@ -64,7 +64,7 @@ Unix socket API `trim.file.getSharedAccessibleFolders` 重新读取当前共享�
 禁止再建立互不相通的第二套 resolver。
 经明确批准的原生同步器可使用 root lifecycle，但官方查询必须降权到 package 用户；特权操作
 仅限固定项目 Server 的媒体挂载同步及固定 Gateway 的受控刷新/重建，禁止开放 Docker socket 权限或任意命令。仅在实际状态不一致时重建，Server healthy 后才刷新运行中的 Gateway；无变化不得重建。
-fnOS 非 root callback 只能生成配置时，必须将状态明确标记为 staged；升级后已确认会以 root 轮询的 `cmd/main status` 是该 staged 状态的唯一受限消费者。普通 status 保持只读，只有精确 staged 状态才允许在锁内调用同一 Controller 的 privileged reconcile；成功写 `synchronized`，权限或 Docker 执行失败写明确失败状态，禁止永久 staged 且无人消费。
+fnOS 非 root callback 只能生成配置时，必须将状态明确标记为 staged；升级后已确认会以 root 轮询的 `cmd/main status` 是该 staged 状态的唯一受限消费者。普通 status 保持只读，只有精确 staged 状态才允许在锁内调用同一 Controller 的 privileged reconcile；Server/平台或 Docker 查询暂未就绪时必须保留可重试 staged 供下一次 root status 消费，只有实际 Compose、挂载保护、重建或健康检查失败才写明确 failure；成功写 `synchronized`，禁止永久 staged 且无人消费或把平台时序延迟固化成永久失败。
 控制器及其模板必须在 root 保护的 `cmd` 中，不得从应用可写 Compose 执行特权操作；详见
 `FNOS_RUNBOOK.md`。修改后必须运行完整 `fnOS media authorization regression`，本地结果不替代真机验收。
 

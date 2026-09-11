@@ -339,21 +339,34 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(m.run('status'), 0)
         self.assertEqual(len(self.c.operations), first_count)
 
-    def test_privileged_staged_failure_is_not_left_pending(self):
-        self.c.status('staged-awaiting-platform-start')
+    def test_privileged_docker_unavailable_remains_retryable(self):
+        self.c.status('staged-docker-unavailable')
         with (patch.object(m, 'CONTROL', str(self.root)),
-              patch.object(self.c, 'container', side_effect=PermissionError('docker denied')),
-              self.assertRaisesRegex(m.SyncError, '^privileged-docker-unavailable$')):
-            self.c.consume_staged()
-        self.assertEqual(self.c.sync_state(), 'synchronization-failed-privileged-reconcile')
+              patch.object(self.c, 'container', side_effect=PermissionError('docker denied'))):
+            self.assertFalse(self.c.consume_staged())
+        self.assertEqual(self.c.sync_state(), 'staged-docker-unavailable')
 
-    def test_privileged_missing_target_is_not_left_staged(self):
+    def test_privileged_missing_target_defers_then_reconciles_once(self):
+        ready_server = copy.deepcopy(self.c.server)
+        self.c.server = None
+        self.c.paths = ['/one']
         self.c.status('staged-awaiting-platform-start')
-        def still_staged(*args, **kwargs):
-            self.c.status('staged-awaiting-platform-start')
+        with patch.object(m, 'CONTROL', str(self.root)):
+            self.assertFalse(self.c.consume_staged())
+            self.assertEqual(self.c.sync_state(), 'staged-awaiting-platform-start')
+            self.c.server = ready_server
+            self.assertTrue(self.c.consume_staged())
+            self.assertEqual(self.c.sync_state(), 'synchronized')
+            operation_count = len(self.c.operations)
+            for _ in range(3):
+                self.assertFalse(self.c.consume_staged())
+            self.assertEqual(len(self.c.operations), operation_count)
+
+    def test_privileged_real_reconcile_error_is_terminal(self):
+        self.c.status('staged-awaiting-platform-start')
         with (patch.object(m, 'CONTROL', str(self.root)),
-              patch.object(self.c, 'reconcile', side_effect=still_staged),
-              self.assertRaisesRegex(m.SyncError, '^privileged-reconcile-target-unavailable$')):
+              patch.object(self.c, 'reconcile', side_effect=m.SyncError('docker-operation-failed')),
+              self.assertRaisesRegex(m.SyncError, '^docker-operation-failed$')):
             self.c.consume_staged()
         self.assertEqual(self.c.sync_state(), 'synchronization-failed-privileged-reconcile')
 

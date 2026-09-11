@@ -1,5 +1,19 @@
 # 更新与修复记录
 
+## 2026-09-11 - 发布准备：1.2.9 FNOS-MEDIA-STAGED-PREMATURE-FAILURE
+
+- 用户授权依据：基于已通过 42/42 Controller、A/B/C/D 真时序和数据保护回归的临时未就绪重试修复生成正式 fnOS 产物；不再修改业务逻辑，不上传或安装 NAS。
+- 范围：版本从 `1.2.8` 唯一递增到 `1.2.9`，同步 Web、Tauri、fnOS manifest、Compose 与可信模板；最终提交后使用同一完整 Git SHA 构建 Server/Remote Edge、合并镜像 tar 与不含镜像的 FPK。
+- 发布门禁：必须再次执行 Controller、fnOS media authorization regression、媒体选择器、Remote Edge、Bridge、Web/Cargo、镜像 revision、tar 内容、FPK payload/权限/无镜像检查；任一失败即停止交付。
+
+## 2026-09-11 - 修复：FNOS-MEDIA-STAGED-PREMATURE-FAILURE - 平台暂未就绪被固化为永久失败
+
+- 授权/任务依据：用户提供 1.2.8 真机日志、正确授权持久路径/Compose，以及 root status 首次消费早于 Server 创建、约 30 秒后 Server healthy 的完整证据；授权仅限 staged 临时态分类，不修改授权、挂载、Compose 语义、前端、数据库、媒体或 Remote Edge。
+- 准确根因：`consume_staged()` 在 `reconcile()` 已写回 `staged-awaiting-platform-start`/`staged-docker-unavailable` 后又抛 `privileged-reconcile-target-unavailable`，统一异常分支无条件覆盖为 `synchronization-failed-privileged-reconcile`，导致后续 root status 不再消费。
+- 处理方式：临时 staged 结果改为记录 `privileged-reconcile=deferred-target-unavailable` 并正常返回，保留给下一次 root status；只有实际抛出的 Compose、挂载保护、容器重建、Mount 核验、健康或镜像安全错误才写 privileged failure。沿用现有 Controller/status/锁，不增加 worker、队列或第二套同步机制。
+- 数据保护：不执行 `down -v`、不删除 Volume、`/data`、数据库、媒体、TLS 或授权持久状态；本轮只使用隔离测试数据。
+- 回归验证：Controller 42/42 PASS；原生 Docker 时序覆盖首次 root status 无 Server → 保持 staged，平台随后启动 Server → 第二次 status 自动应用 `/media:ro`/刷新 Gateway → synchronized，后续连续三次 status 不重建；真实 Docker Compose 非零错误写 `synchronization-failed-privileged-reconcile`，后续 status 不自动重试。授权/取消/换目录、Remote Edge 不重建及数据保护原回归保持 PASS。本轮不生成包，真机待后续明确发布任务验收。
+
 ## 2026-09-10 - 发布准备：1.2.8 FNOS-MEDIA-STAGED-NO-CONSUMER
 
 - 用户授权依据：基于已通过全部回归的 fnOS 媒体授权与 staged privileged reconcile 修复生成正式产物；不再修改授权、挂载、选择器或 reconcile 业务逻辑，不上传或安装 NAS。
