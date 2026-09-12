@@ -31,7 +31,13 @@ export function coverCropForMovie(movieId: number): Promise<CoverCrop> {
     const waiters = pending.get(movieId) ?? []
     waiters.push({ resolve, reject })
     pending.set(movieId, waiters)
-    if (!scheduled) { scheduled = true; queueMicrotask(flush) }
+    if (!scheduled) {
+      scheduled = true
+      // IntersectionObserver callbacks for visible cards can arrive in
+      // separate tasks. Keep a short frame-sized window so the first paint
+      // produces one request instead of an ever-growing 1,2,3... sequence.
+      window.setTimeout(flush, 16)
+    }
   })
 }
 

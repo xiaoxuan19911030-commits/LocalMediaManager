@@ -569,6 +569,31 @@ public sealed class MetadataSyncWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DockerMetaTubeDiagnosticsUseComposeServiceWhenLegacySettingsPointToLoopback()
+    {
+        var previousMode = Environment.GetEnvironmentVariable("LMM_DOCKER_PROVIDER_MODE");
+        var previousUrl = Environment.GetEnvironmentVariable("LMM_DOCKER_PROVIDER_METATUBE_URL");
+        try {
+            Environment.SetEnvironmentVariable("LMM_DOCKER_PROVIDER_MODE", "1");
+            Environment.SetEnvironmentVariable("LMM_DOCKER_PROVIDER_METATUBE_URL", "http://metatube:8080/");
+            var settings = new MetadataProviderSettingsService(Database);
+            await settings.SaveMetaTubeAsync(new(true, "http://127.0.0.1:5800/", 30, true, false, true, true));
+            MetaTubeSettingsDto read = await settings.ReadMetaTubeAsync();
+            Assert.Equal("http://metatube:8080/", read.BaseUrl);
+            // TestConnectionAsync performs the real DNS/TCP/HTTP probe rather than
+            // using IHttpClientFactory, so this isolated test verifies the
+            // diagnostic target at the settings boundary without depending on a
+            // local Docker DNS entry for `metatube`.
+            Assert.DoesNotContain("127.0.0.1", read.BaseUrl, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("localhost", read.BaseUrl, StringComparison.OrdinalIgnoreCase);
+        }
+        finally {
+            Environment.SetEnvironmentVariable("LMM_DOCKER_PROVIDER_MODE", previousMode);
+            Environment.SetEnvironmentVariable("LMM_DOCKER_PROVIDER_METATUBE_URL", previousUrl);
+        }
+    }
+
+    [Fact]
     public void JavBusMirrorNormalizationRejectsConcatenatedUrls()
     {
         JavBusSettingsDto clean = MetadataProviderSettingsService.NormalizeJavBus(new(

@@ -646,3 +646,11 @@
 - 用户明确要求：基于已通过本地回归的刮削服务与影片墙请求优化生成 fnOS 正式安装包和合并镜像 tar；不上传、不安装 NAS，不再修改业务逻辑。
 - 发布准备：版本按三段规则从 `1.3.1` 递增至 `1.3.2`；Server 与 Remote Edge 将使用提交后的同一完整 Git revision；FPK 不嵌入 Docker 镜像，lifecycle 不执行 `docker load`。
 - 发布门禁：完成 Web/Bridge/Compose/FPK 内容检查后再记录最终产物路径与 SHA-256；真实 fnOS 刮削连通性仍属于用户安装后的验收范围。
+
+## 2026-09-12 — SCRAPER-DIAGNOSTICS-AND-COVER-BATCH-FOLLOWUP
+
+- 用户依据真实 fnOS 诊断日志授权修复 MetaTube 检测地址分流与影片墙重复请求；媒体授权、`/media:ro`、选择器、数据库和 Remote 基线冻结不变。
+- 根因：`ProviderDiagnosticsService` 并行探测中，`MdcNgProvider` 的历史默认地址 `127.0.0.1:5800`/`9207` 与 MetaTube 检测结果混在同一诊断窗口；当 Docker Provider 使用旧配置时，MetaTube 未始终优先采用 Compose 注入的 `LMM_DOCKER_PROVIDER_METATUBE_URL`。影片墙批量服务虽已存在，但微任务窗口过短，IntersectionObserver 分批回调造成累积 `cover-crops?ids=807`、`807,821` 等重复请求；图片 ticket 也缺少并发中的请求合并。
+- 处理：Docker Provider 启用且存在注入 URL 时，`MetadataProviderSettingsService` 始终以该 URL 作为 MetaTube 地址；保留 `MDC-NG` 的 5800/9207 兼容默认值，仅归属于 MDC-NG。影片墙 crop 聚合改为 16ms 有界窗口并保留 MovieId 去重；`imageResources` 增加同资源 in-flight ticket 合并。未修改刮削协议、媒体挂载或数据库架构。
+- 日本上游代理：在当前源码、历史提交和本机项目归档中未找到可验证的日本 parent proxy/cache_peer 配置；因此未凭空写死 IP、账号或出口，现有 Manual Proxy 语义与 `scraper-proxy:17890` 保持不变，真实上游链路待用户提供/真机验证。
+- 验证：新增 MetaTube 旧 loopback 配置被 Compose URL 覆盖的 Bridge 测试；更新影片墙请求模型测试。Bridge 全量 629/629 PASS；Web 构建 PASS；Web/Compose/媒体目录/图片 ticket/播放相关回归 15/15 PASS。诊断测试在隔离环境不依赖真实 Docker DNS，验证 settings 边界得到 `http://metatube:8080/`。真实 fnOS Provider/DNS/代理结果仍待用户安装验收。

@@ -226,3 +226,13 @@ Compose 重建时无法恢复 UI 中已有授权。
 **验证/限制：** Bridge 628/628 与 Web build 通过；隔离 Docker 已验证 MetaTube 8080 与 Squid 17890 启动。真实 fnOS DNS、代理、MetaTube/JavBus 和性能数据待用户安装验收；不得将本地结果替代真机结论。
 
 **永久规则：** 任何 Compose 引用的内部刮削主机必须有同名 service 或经证实的外部服务；协议必须匹配（HTTP forward proxy 不得用 `/scrape` API 冒充）。影片墙不得重新引入逐卡重复 crop 请求。
+
+## 2026-09-12 — SCRAPER-DIAGNOSTICS-LOOPBACK-AND-CROP-BATCH
+
+**现象：** 真机点击 Provider“刷新检测”时，MetaTube 可由 Server 直接访问 `metatube:8080`，但诊断日志同时出现 `127.0.0.1:5800`、`127.0.0.1:9207` 并等待约 30 秒；影片墙批量接口出现 `ids=807`、`807,821` 等累积重复请求。
+
+**根因：** 5800/9207 是 MDC-NG 历史 Web/API 默认地址，ProviderDiagnostics 与 MetaTube 并行执行导致日志观感混淆；MetaTube 地址解析只覆盖 127.0.0.1:8080/localhost:8080，未覆盖旧设置行。crop 聚合只使用 microtask，无法覆盖跨任务到达的可见卡片；image-ticket 没有合并并发请求。
+
+**处理：** Docker Provider 开启时优先使用 `LMM_DOCKER_PROVIDER_METATUBE_URL`；保留 MDC-NG 5800/9207 仅供 MDC-NG。crop 使用 16ms 有界聚合窗口，ticket 使用 in-flight 合并。未找到可信的日本上游代理配置，拒绝硬编码未知出口。
+
+**永久规则：** Provider 诊断的 DNS/TCP/HTTP 必须针对同一 Provider 的实际 URL；历史兼容地址不得污染 Docker MetaTube 结果。批量接口不得因可见卡片分批回调重新形成累积重复请求；无证据时不得伪造代理上游。

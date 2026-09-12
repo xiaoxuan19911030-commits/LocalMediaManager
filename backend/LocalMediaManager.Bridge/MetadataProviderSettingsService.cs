@@ -102,9 +102,14 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         string normalized = configured.Trim().TrimEnd('/');
         bool legacyLoopback = normalized.Equals("http://127.0.0.1:8080", StringComparison.OrdinalIgnoreCase)
             || normalized.Equals("http://localhost:8080", StringComparison.OrdinalIgnoreCase);
-        if (!legacyLoopback || !string.Equals(Environment.GetEnvironmentVariable("LMM_DOCKER_PROVIDER_MODE"), "1", StringComparison.Ordinal))
-            return string.IsNullOrWhiteSpace(configured) ? fallback : configured;
+        bool dockerProviderMode = string.Equals(Environment.GetEnvironmentVariable("LMM_DOCKER_PROVIDER_MODE"), "1", StringComparison.Ordinal);
         string dockerUrl = Environment.GetEnvironmentVariable("LMM_DOCKER_PROVIDER_METATUBE_URL")?.Trim() ?? "";
+        // When the fnOS Docker provider is enabled, its Compose service URL is
+        // authoritative even if an older settings row still contains a
+        // desktop/legacy loopback address (for example 5800/9207).
+        if (dockerProviderMode && !string.IsNullOrWhiteSpace(dockerUrl)) return dockerUrl;
+        if (!legacyLoopback || !dockerProviderMode)
+            return string.IsNullOrWhiteSpace(configured) ? fallback : configured;
         return string.IsNullOrWhiteSpace(dockerUrl) ? configured : dockerUrl;
     }
 

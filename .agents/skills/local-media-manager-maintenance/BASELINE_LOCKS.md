@@ -47,6 +47,7 @@
 - 保护范围：Server 使用内部 DNS `metatube:8080`；JavBus/外部图片使用标准 HTTP forward-proxy `scraper-proxy:17890`。两个服务仅加入 `scraper-proxy-net`，不得写死容器 IP，不得改变 `/media` 挂载或主数据目录。
 - 允许修改条件：仅为已证实的刮削服务缺失、协议不匹配或网络连通性问题，并须重新核对镜像来源、端口和持久目录。
 - 回归要求：Compose 同时定义两个 service；Server 可解析并连接两者；MetaTube/JavBus 设置检测通过；容器重建后 DNS 仍有效；MetaTube 数据位于 `${TRIM_PKGVAR}` 应用私有目录；FPK 不嵌入镜像。
+- 诊断与性能边界：MetaTube Docker 诊断必须使用 `LMM_DOCKER_PROVIDER_METATUBE_URL` 的同一 URL 完成 DNS/TCP/HTTP；`127.0.0.1:5800`/`9207` 仅属于 MDC-NG 历史兼容配置。影片墙 crop 请求须有界聚合、MovieId 去重和并发 ticket 合并。
 - 关联记录：CHANGE_LOG.md「SCRAPER-SERVICES-COMPOSE-PERFORMANCE」。
 
 ## Remote Edge TLS 持久凭据保护

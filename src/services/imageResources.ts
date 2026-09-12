@@ -6,6 +6,7 @@ export type ImageResourceType = 'movie' | 'asset' | 'actor'
 export interface ImageResource { type: ImageResourceType; id: number; path: string }
 
 const cache = new ImageTicketUrlCache(15_000)
+const inflight = new Map<string, Promise<string>>()
 
 export function imageResourceFromUrl(src?: string): ImageResource | undefined {
   if (!src) return undefined
@@ -27,12 +28,18 @@ export async function resolveImageResource(resource: ImageResource, force = fals
   const key = `${resource.type}:${resource.id}:image`
   const cached = cache.get(key)
   if (!force && cached) return cached
-  const ticket = await bridge.imageTicket(resource.type, resource.id)
-  const path = resource.path.replace(/([?&])ticket=[^&]*&?/i, '$1').replace(/[?&]$/, '')
-  const separator = path.includes('?') ? '&' : '?'
-  const url = `${path.startsWith('http') ? '' : serverOrigin()}${path}${separator}ticket=${encodeURIComponent(ticket.token)}`
-  cache.set(key, { url, expiresAt: Date.parse(ticket.expiresAt) })
-  return url
+  const active = !force ? inflight.get(key) : undefined
+  if (active) return active
+  const request = (async () => {
+    const ticket = await bridge.imageTicket(resource.type, resource.id)
+    const path = resource.path.replace(/([?&])ticket=[^&]*&?/i, '$1').replace(/[?&]$/, '')
+    const separator = path.includes('?') ? '&' : '?'
+    const url = `${path.startsWith('http') ? '' : serverOrigin()}${path}${separator}ticket=${encodeURIComponent(ticket.token)}`
+    cache.set(key, { url, expiresAt: Date.parse(ticket.expiresAt) })
+    return url
+  })()
+  inflight.set(key, request)
+  try { return await request } finally { if (inflight.get(key) === request) inflight.delete(key) }
 }
 
 export function invalidateImageResource(resource: ImageResource) { cache.delete(`${resource.type}:${resource.id}:image`) }
