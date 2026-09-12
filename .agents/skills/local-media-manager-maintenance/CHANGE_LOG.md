@@ -632,3 +632,17 @@
 - 产物：`artifacts/fnos-release-1.3.1/localmediamanager-images-1.3.1.tar` SHA-256 `E82C2F3158D67F5CB01F2C2E4B2CB9B63A3A5D69FA633F70613FD4194CC753A7`；`artifacts/fnos-release-1.3.1/localmediamanager-1.3.1.fpk` SHA-256 `81AEAF317B10D71BB399AAD3D8536044510972A458D49CA6F6464861321927FD`。
 - 本地验证：Bridge 628/628、Web build、Web 回归 13/13、Release FPK/Compose/镜像内容门禁通过；本机 Docker 原生 fnOS 集成脚本因 Docker Compose 在隔离容器中的 `/dev/null` env-file 路径兼容问题未能完成，未将其标记为 PASS，需在用户环境验收。
 - 当前未完成项：真实 fnOS 导航/保存体验和 `database is locked` 日志清零仍待用户安装后确认；未上传、未部署 NAS。
+
+## 2026-09-12 — SCRAPER-SERVICES-COMPOSE-PERFORMANCE
+
+- 用户授权依据：明确批准将 MetaTube 与 scraper-proxy 纳入 LMM fnOS Compose/FPK 发布链路；媒体目录选择、fnOS 授权、`/media:ro`、数据库、Remote 与 SQLite 基线冻结不变。
+- 根因：三份正式 Compose 仅声明 Server/Gateway/Remote Edge，却保留 `metatube:8080`、`scraper-proxy:17890` 引用，导致真机 DNS 失败；影片墙卡片可见时逐卡请求 `cover-crop`。
+- 变更：同步更新 `fnos/app/docker/docker-compose.yaml`、`fnos/app/docker/docker-compose.media-template.yaml`、`fnos/cmd/media-auth.compose.yaml`，新增 `metatube` 和标准 Squid `scraper-proxy`（仅 `scraper-proxy-net`，MetaTube 配置使用 `${TRIM_PKGVAR}/scraper/metatube`）；新增批量 `/api/videos/cover-crops`，前端以微任务聚合并缓存 crop 请求，未改变图片懒加载、授权或数据库结构。
+- 验证：Web build 通过；Bridge 628/628 PASS；隔离 Docker MetaTube 8080 与 Squid 17890 启动 PASS；Compose config 包含两个 service/network。真实 fnOS DNS/代理连通、MetaTube/JavBus 功能及首屏性能对比待用户安装验收。
+- 防复发：Compose 引用的内部刮削主机必须有同名且协议匹配的 service；禁止以 `/scrape` API 镜像冒充 HTTP forward proxy；禁止重新引入逐卡重复 crop 请求。
+
+## 2026-09-12 — FNOS-SCRAPER-PERFORMANCE-RELEASE-1.3.2
+
+- 用户明确要求：基于已通过本地回归的刮削服务与影片墙请求优化生成 fnOS 正式安装包和合并镜像 tar；不上传、不安装 NAS，不再修改业务逻辑。
+- 发布准备：版本按三段规则从 `1.3.1` 递增至 `1.3.2`；Server 与 Remote Edge 将使用提交后的同一完整 Git revision；FPK 不嵌入 Docker 镜像，lifecycle 不执行 `docker load`。
+- 发布门禁：完成 Web/Bridge/Compose/FPK 内容检查后再记录最终产物路径与 SHA-256；真实 fnOS 刮削连通性仍属于用户安装后的验收范围。

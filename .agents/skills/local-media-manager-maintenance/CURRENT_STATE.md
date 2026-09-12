@@ -246,3 +246,9 @@ fnOS 安装壳的已知稳定恢复产物：
 ## 状态更新要求
 
 每次更新本文件都要标明证据来源。没有真机日志或用户验收时，写“待真机验证”，不得把本地 Compose、镜像 pull 或 FPK 生成结果写成真机 PASS。
+
+## 2026-09-12 本地修复状态
+
+- Compose 已补齐 `metatube` 与标准 HTTP forward-proxy `scraper-proxy`，仅加入 `scraper-proxy-net`；MetaTube 配置使用 `${TRIM_PKGVAR}/scraper/metatube`。来源：源码审计与隔离 Docker 启动验证。
+- 影片墙已新增批量 `cover-crop` API 与前端微任务聚合缓存；图片仍保持可见区域懒加载。来源：本地 Web build 与代码审计。
+- Bridge 628/628、本地 Web build 和 Compose config 均通过；真实 fnOS DNS、代理、MetaTube/JavBus、首屏请求/耗时与选择器回归待用户安装验收，未上传或安装 NAS。

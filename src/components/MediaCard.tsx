@@ -9,6 +9,7 @@ import { movieWallGridTemplate } from '@/components/workspace/movieWallGrid'
 import { defaultMovieWallDisplay, movieWallAspectRatio, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import type { MediaItem } from '@/types/media'
 import { bridge } from '@/services/bridge'
+import { coverCropForMovie, invalidateCoverCrop } from '@/services/coverCropBatch'
 
 const isRecent = (value: string) => {
   if (!value) return false
@@ -58,7 +59,7 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
   const clickTimer = useRef<number | undefined>(undefined)
   useEffect(() => setCoverFailed(false), [item.coverUrl])
   useEffect(() => setCoverPosition('50% 50%'), [item.coverUrl])
-  const resolveCoverFocus = useCallback(() => bridge.coverCrop(item.dataId)
+  const resolveCoverFocus = useCallback(() => coverCropForMovie(item.dataId)
     .then(crop => setCoverPosition(`${(crop.focusX * 100).toFixed(2)}% ${(crop.focusY * 100).toFixed(2)}%`))
     .catch(() => undefined), [item.dataId])
   const handleCoverVisible = useCallback(() => {
@@ -69,7 +70,10 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
   useEffect(() => { coverVisible.current = false }, [item.coverUrl, item.dataId])
   useEffect(() => {
     const refreshCoverFocus = (event: Event) => {
-      if ((event as CustomEvent<number>).detail === item.dataId && coverVisible.current) resolveCoverFocus()
+      if ((event as CustomEvent<number>).detail === item.dataId && coverVisible.current) {
+        invalidateCoverCrop(item.dataId)
+        resolveCoverFocus()
+      }
     }
     window.addEventListener('lmm:cover-crop-updated', refreshCoverFocus)
     return () => window.removeEventListener('lmm:cover-crop-updated', refreshCoverFocus)

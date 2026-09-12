@@ -79,9 +79,9 @@ Web/fnOS 只保存容器路径，不保存 `C:\`、`D:\`、`/vol*` 等宿主路�
 - 删除重复副本只处理目标 MediaFile/物理文件；不得连带删除 Movie 级共享数据。
 - Director、Series 是可选元数据；缺失本身不代表导入失败。
 
-### 独立刮削服务
+### 刮削服务 Compose 边界
 
-MetaTube、MDC-NG 和 `scraper-proxy` 是独立 Docker 应用，不打进 LMM FPK，也不与 LMM 绑定发布。迁移时分别保留各自数据库、WAL/SHM、配置和 volume。代理网络只允许指定刮削服务加入，LMM、fnOS 系统和其他容器不得自动加入。
+经用户明确批准，fnOS 的 LMM Compose 包含 `metatube` 与标准 HTTP forward-proxy `scraper-proxy` 两个运行服务；二者仅加入受限的 `scraper-proxy-net`，保持内部服务名和端口（MetaTube 8080、代理 17890）。MetaTube 配置必须使用 `${TRIM_PKGVAR}` 下的应用私有持久目录，禁止写入 `/data`、用户媒体或数据库目录；代理配置不得把 token/cookie 写入源码或日志。FPK 仍不嵌入 Docker 镜像，正式镜像 tar 仅按发布规范交付 LMM Server/Remote Edge，刮削镜像必须由 Compose 的固定来源单独取得并验证协议。若镜像来源、协议或持久目录未能由当前源码/产物证实，必须先暂停发布，不得以随机公开镜像替代。
 
 ## 安全红线
 

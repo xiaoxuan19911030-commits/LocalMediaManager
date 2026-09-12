@@ -49,6 +49,8 @@ fnpack 输入必须采用官方 Docker App 结构：
 - 当前稳定范围是单 Root 到 `/media:ro`。多个授权路径不得拼成 `pathA:pathB:/media`，也不得未经专门验收自动生成多个 mount。
 - 禁止依赖未经 fnOS 真实确认的 `docker-compose.override.yaml`。
 
+经用户批准的刮削服务结构：正式 Compose 必须同时定义 `metatube`（8080）和标准 HTTP forward-proxy `scraper-proxy`（17890），两者仅加入外部 `scraper-proxy-net`，Server 同网访问并使用固定服务名。MetaTube 配置放在 `${TRIM_PKGVAR}/scraper/metatube` 等应用私有持久目录；不得把 `/scrape` API 镜像当 HTTP 代理，不得写死容器 IP。FPK 不嵌入刮削或 LMM 镜像归档；发布前至少执行 `docker compose config` 并在隔离网络验证 DNS/端口，真实 fnOS 功能仍需用户验收。
+
 修改 Compose 前先确认用户任务明确允许；当前任务冻结 Compose 时不得顺手调整变量、healthcheck、Gateway、挂载或网络。
 
 ## Lifecycle

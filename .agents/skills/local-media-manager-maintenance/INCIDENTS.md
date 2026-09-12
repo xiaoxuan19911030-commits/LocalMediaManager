@@ -214,3 +214,15 @@ Compose 重建时无法恢复 UI 中已有授权。
 **修复：** 临时 unavailable 保持对应 staged，记录 deferred 并由下一次 root status 重试；只有 Compose、挂载安全保护、容器重建、Mount 核验或健康恢复实际抛错时才写 privileged failure。成功仍进入 `synchronized`，普通状态仍只读。
 
 **永久规则：** privileged staged 消费必须区分“目标尚未出现”和“同步命令已失败”；不得把 fnOS 平台暂未就绪固化成永久失败，也不得把真实 Docker/安全/健康错误变成无限重试。
+
+## 2026-09-12 — SCRAPER-SERVICES-COMPOSE-PERFORMANCE
+
+**现象：** 真机 Compose 只有 LMM Server/Gateway/Remote Edge，但 Server 仍引用 `metatube:8080`、`scraper-proxy:17890`；容器 DNS 无法解析，MetaTube/JavBus 检测失败。影片墙可见卡片逐张调用 `cover-crop`，造成额外 HTTP 请求。
+
+**根因：** 发布 Compose 模板从未定义刮削 service；前端没有批量 crop 请求。
+
+**处理：** 在三份同源 Compose 中补齐 MetaTube 与标准 Squid forward-proxy service，仅加入 `scraper-proxy-net`；MetaTube 使用 `${TRIM_PKGVAR}/scraper/metatube` 持久目录。新增批量 `/api/videos/cover-crops`，前端按微任务批量聚合并缓存 crop 请求，保留图片懒加载和既有 SQLite/媒体授权语义。
+
+**验证/限制：** Bridge 628/628 与 Web build 通过；隔离 Docker 已验证 MetaTube 8080 与 Squid 17890 启动。真实 fnOS DNS、代理、MetaTube/JavBus 和性能数据待用户安装验收；不得将本地结果替代真机结论。
+
+**永久规则：** 任何 Compose 引用的内部刮削主机必须有同名 service 或经证实的外部服务；协议必须匹配（HTTP forward proxy 不得用 `/scrape` API 冒充）。影片墙不得重新引入逐卡重复 crop 请求。

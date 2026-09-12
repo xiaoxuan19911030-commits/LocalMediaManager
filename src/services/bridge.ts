@@ -314,6 +314,7 @@ export const bridge = {
   cropMovieCard: (movieId: number, command: ImageCropCommand) => request<ImageMutationResult>(`/api/videos/${movieId}/images/crop-card`, { method: 'POST', body: JSON.stringify(command) }),
   setScreenshotAsDisplay: (movieId: number, imageId: number, confirmed = false) => request<ImageDisplaySelectionResult>(`/api/videos/${movieId}/images/${imageId}/set-display`, { method: 'POST', body: JSON.stringify({ confirmed }) }),
   coverCrop: (movieId: number) => request<CoverCrop>(`/api/videos/${movieId}/cover-crop`),
+  coverCrops: (movieIds: number[]) => request<Record<string, CoverCrop>>(`/api/videos/cover-crops?ids=${movieIds.join(',')}`),
   setCoverCrop: (movieId: number, mode: CoverCrop['mode']) => request<CoverCrop>(`/api/videos/${movieId}/cover-crop`, { method: 'PUT', body: JSON.stringify({ mode }) }),
   generateMovieImage: (movieId: number, type: string) => request<ImageTaskLaunchResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/generate`, { method: 'POST' }),
   previewDeleteImage: (imageId: number) => request<ImageDeletePreview>(`/api/image-assets/${imageId}/delete-preview`),

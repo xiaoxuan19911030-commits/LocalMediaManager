@@ -43,6 +43,14 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
         return value;
     }
 
+    public async Task<IReadOnlyDictionary<long, CoverCropDto>> ResolveManyAsync(IEnumerable<long> movieIds, CancellationToken token = default)
+    {
+        var result = new Dictionary<long, CoverCropDto>();
+        foreach (long movieId in movieIds.Distinct().Take(200))
+            result[movieId] = await ResolveAsync(movieId, token);
+        return result;
+    }
+
     private static CoverCropDto Manual(string mode) => new(mode, mode == "Left" ? 0 : mode == "Right" ? 1 : .5, .5, true);
     private static string NormalizeMode(string? value, string fallback) => value is "AutoFace" or "Left" or "Center" or "Right" ? value : fallback;
     private SqliteConnection Open() { var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWriteCreate }.ToString()); c.Open(); return c; }

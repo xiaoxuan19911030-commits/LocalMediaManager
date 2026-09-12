@@ -135,6 +135,15 @@ if ($FpkFile) {
     }
     $composeInfo = Get-Item -LiteralPath $finalCompose
     if ($composeInfo.Length -eq 0) { throw 'FINAL_FPK_APP_DOCKER_COMPOSE_EMPTY' }
+    $composeText = Get-Content -Raw -Encoding utf8 $finalCompose
+    foreach ($requiredScraperService in @('metatube:', 'scraper-proxy:', 'scraper-proxy-net:')) {
+      if ($composeText -notmatch [regex]::Escape($requiredScraperService)) {
+        throw "FINAL_FPK_MISSING_SCRAPER_SERVICE: $requiredScraperService"
+      }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $payload 'docker\scraper-proxy\squid.conf') -PathType Leaf)) {
+      throw 'FINAL_FPK_MISSING_SCRAPER_PROXY_CONFIG'
+    }
     foreach ($requiredMediaFilenub in @('docker-compose.media-template.yaml', 'render-media-compose.sh')) {
       if (-not (Test-Path -LiteralPath (Join-Path $payload "docker\$requiredMediaFilenub") -PathType Leaf)) {
         throw "FINAL_FPK_MISSING_MEDIA_AUTHORIZATION_FILE: $requiredMediaFilenub"
@@ -149,6 +158,7 @@ if ($FpkFile) {
     Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_CONFIG=PASS'
     Write-Output 'FINAL_FPK_EXCLUDES_DOCKER_IMAGES=PASS'
     Write-Output 'FINAL_FPK_MEDIA_AUTHORIZATION_FILES=PASS'
+    Write-Output 'FINAL_FPK_SCRAPER_SERVICES=PASS'
     Write-Output "FINAL_FPK_APP_DOCKER_COMPOSE_SIZE=$($composeInfo.Length)"
     Write-Output "FINAL_FPK_APP_DOCKER_COMPOSE_SHA256=$composeHash"
     Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_HEAD_BEGIN'

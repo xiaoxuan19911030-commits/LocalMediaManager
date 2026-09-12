@@ -737,6 +737,14 @@ app.MapPost("/api/videos/{movieId:long}/images/{imageId:long}/set-display", asyn
 
 app.MapGet("/api/videos/{movieId:long}/cover-crop", async (long movieId, CoverCropService crops, CancellationToken token) =>
     Results.Ok(await crops.ResolveAsync(movieId, token)));
+app.MapGet("/api/videos/cover-crops", async (string? ids, CoverCropService crops, CancellationToken token) =>
+{
+    if (string.IsNullOrWhiteSpace(ids)) return Results.Ok(new Dictionary<long, CoverCropDto>());
+    long[] movieIds = ids.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(value => long.TryParse(value, out long id) ? id : 0)
+        .Where(id => id > 0).Distinct().Take(200).ToArray();
+    return Results.Ok(await crops.ResolveManyAsync(movieIds, token));
+});
 app.MapPut("/api/videos/{movieId:long}/cover-crop", async (long movieId, CoverCropUpdateCommand command, CoverCropService crops, CancellationToken token) =>
     Results.Ok(await crops.SetAsync(movieId, command, token)));
 

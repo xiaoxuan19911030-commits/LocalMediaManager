@@ -1,8 +1,30 @@
 name: localmediamanager
 
 services:
+  metatube:
+    image: ghcr.io/metatube-community/metatube-server:latest
+    restart: unless-stopped
+    command: ["-dsn", "/config/metatube.db"]
+    expose:
+      - "8080"
+    volumes:
+      - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/scraper/metatube:/config
+    networks:
+      - scraper-proxy-net
+
+  scraper-proxy:
+    image: ubuntu/squid:latest
+    restart: unless-stopped
+    command: ["-f", "/etc/squid/squid.conf", "-NYC"]
+    expose:
+      - "17890"
+    volumes:
+      - ./scraper-proxy/squid.conf:/etc/squid/squid.conf:ro
+    networks:
+      - scraper-proxy-net
+
   localmediamanager-server:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.3.1
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.3.2
     restart: unless-stopped
     expose:
       - "47831"
@@ -64,7 +86,7 @@ services:
       start_period: 5s
 
   localmediamanager-remote-edge:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:1.3.1
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:1.3.2
     restart: unless-stopped
     depends_on:
       localmediamanager-server:
