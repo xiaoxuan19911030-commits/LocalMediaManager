@@ -53,7 +53,7 @@ try {
   tar -xf $output -C $audit manifest.json
   if ($LASTEXITCODE -ne 0) { throw 'image tar manifest extraction failed' }
   $manifestJson = Get-Content -Raw (Join-Path $audit 'manifest.json')
-  $manifest = @(ConvertFrom-Json -InputObject $manifestJson)
+  $manifest = @(ConvertFrom-Json -InputObject $manifestJson | ForEach-Object { $_ })
   $tags = @($manifest | ForEach-Object { @($_.RepoTags) })
   $expected = @($ServerImage, $EdgeImage)
   if ($manifest.Count -ne 2 -or $tags.Count -ne 2) { throw "image tar must contain exactly two tagged images; manifests=$($manifest.Count) tags=$($tags.Count)" }
