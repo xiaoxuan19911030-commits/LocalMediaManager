@@ -35,9 +35,9 @@ $server = Get-ReleaseImage $ServerImage
 $edge = Get-ReleaseImage $EdgeImage
 $composeJson = docker compose -f 'fnos\app\docker\docker-compose.yaml' config --format json
 if ($LASTEXITCODE -ne 0) { throw 'fnOS Compose config failed' }
-$compose = $composeJson | ConvertFrom-Json
-if ([string]$compose.services.'localmediamanager-server'.image -ne $ServerImage) { throw 'Compose Server image does not match the release image tag' }
-if ([string]$compose.services.'localmediamanager-remote-edge'.image -ne $EdgeImage) { throw 'Compose Remote Edge image does not match the release image tag' }
+$compose = $composeJson | ConvertFrom-Json -AsHashtable
+if ([string]$compose['services']['localmediamanager-server']['image'] -ne $ServerImage) { throw 'Compose Server image does not match the release image tag' }
+if ([string]$compose['services']['localmediamanager-remote-edge']['image'] -ne $EdgeImage) { throw 'Compose Remote Edge image does not match the release image tag' }
 
 $outputRoot = Join-Path (Get-Location) $OutputDirectory
 $output = Join-Path $outputRoot ("localmediamanager-images-{0}.tar" -f $Version)

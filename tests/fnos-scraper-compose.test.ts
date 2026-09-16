@@ -75,4 +75,10 @@ test('fnOS Compose contains protocol-compatible scraper services on the restrict
   assert.match(safeLog, /uuid_configured=1 public_key_configured=1 short_id_configured=1/)
   assert.doesNotMatch(safeLog, /\$UUID|\$PUBLIC_KEY|\$SHORT_ID/)
   assert.doesNotMatch(egressEntrypoint, /166\.88\.95\.204|www\.bing\.com|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)
+
+  for (const releaseTool of ['build-fnos-image-tar.ps1', 'fnos-release-preflight.ps1']) {
+    const tool = readFileSync(resolve(root, 'tools', releaseTool), 'utf8')
+    assert.match(tool, /docker compose[^\r\n]*config --format json/)
+    assert.match(tool, /ConvertFrom-Json -AsHashtable/)
+  }
 })

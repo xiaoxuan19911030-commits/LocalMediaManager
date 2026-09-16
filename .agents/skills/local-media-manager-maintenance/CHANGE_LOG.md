@@ -7,6 +7,12 @@
 - **保护要求：** `Japan-Tokyo` 敏感节点字段继续仅由 `${TRIM_PKGVAR}/scraper/egress/node.yaml` 在运行时读取；发布产物不得包含 UUID、公钥、short-id、Cookie、密码或用户数据。任一发布门禁失败即停止交付。
 - **验证状态：** 源码静态集成、fnOS 隔离真实出口、MetaTube 真实编号与图片链路已通过；版本同步、完整测试、镜像/FPK 构建、最终 payload 与 SHA-256 待本轮执行后补录。
 
+### 发布门禁修复：FNOS-COMPOSE-CASE-SENSITIVE-ENV-JSON
+
+- **证据/根因：** 正式 Compose 同时保留代理环境变量的大小写形式；Docker Compose JSON 合法且区分 `ALL_PROXY` 与 `all_proxy`，但 PowerShell `ConvertFrom-Json` 默认按不区分大小写建对象，发布脚本因此在解析阶段报重复键并停止。
+- **处理：** 仅将合并镜像 tar 与最终发布预检中的 Compose JSON 解析改为 `-AsHashtable`，并使用精确键访问 service/image/volume；不改变 Compose、代理链、镜像内容或运行行为。
+- **回归：** 刮削 Compose 专项同时检查两个发布脚本必须使用保留键大小写的解析方式；修复后重新形成最终提交，并以新 SHA 重建两张正式镜像。
+
 ## 2026-09-11 - 正式发布准备：1.3.0 SQLITE-FOREGROUND-PRIORITY
 
 - 基于本地 SQLite 前台优先修复及 628/628 Bridge 回归通过，按三段单数字版本规则由 `1.2.9` 递增为 `1.3.0`。

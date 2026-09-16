@@ -26,8 +26,8 @@ if (-not (Test-Path $ComposeFile)) { throw "Compose not found: $ComposeFile" }
 $env:TRIM_DATA_ACCESSIBLE_PATHS = '/vol1/1000/A'
 $json = docker compose -f $ComposeFile config --format json
 if ($LASTEXITCODE -ne 0) { throw 'docker compose config failed' }
-$cfg = $json | ConvertFrom-Json
-$volumes = @($cfg.services.'localmediamanager-server'.volumes | ForEach-Object { $_ }) + @($cfg.services.'localmediamanager-gateway-proxy'.volumes | ForEach-Object { $_ })
+$cfg = $json | ConvertFrom-Json -AsHashtable
+$volumes = @($cfg['services']['localmediamanager-server']['volumes'] | ForEach-Object { $_ }) + @($cfg['services']['localmediamanager-gateway-proxy']['volumes'] | ForEach-Object { $_ })
 foreach ($v in $volumes) {
   if (-not $v.target.StartsWith('/')) { throw "invalid container target: $($v.target)" }
   if ([string]::IsNullOrWhiteSpace($v.source)) { throw "empty volume source for $($v.target)" }
@@ -37,8 +37,8 @@ if ($dataMounts.Count -ne 1) { throw '/data mount must be unique' }
 $unauthorizedMediaMounts = @($volumes | Where-Object { $_.target -eq '/media' })
 if ($unauthorizedMediaMounts.Count -ne 0) { throw 'unauthorized baseline must not create a false /media mount' }
 if ($json -match '/var/packages/localmediamanager/target|fnos-test|pull_policy:\s*never') { throw 'forbidden release reference found' }
-if ([string]$cfg.services.'localmediamanager-server'.image -ne $ServerImage) { throw 'Compose Server image does not match the release image tag' }
-if ([string]$cfg.services.'localmediamanager-remote-edge'.image -ne $EdgeImage) { throw 'Compose Remote Edge image does not match the release image tag' }
+if ([string]$cfg['services']['localmediamanager-server']['image'] -ne $ServerImage) { throw 'Compose Server image does not match the release image tag' }
+if ([string]$cfg['services']['localmediamanager-remote-edge']['image'] -ne $EdgeImage) { throw 'Compose Remote Edge image does not match the release image tag' }
 
 function Test-ReleaseImage([string]$Reference) {
   $inspectJson = docker image inspect $Reference
