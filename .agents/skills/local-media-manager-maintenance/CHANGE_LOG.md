@@ -1,5 +1,15 @@
 # 更新与修复记录
 
+## 2026-09-16 — FNOS-SCRAPER-RUNTIME-DNS-AND-METATUBE-HEALTH-1.3.5
+
+- **授权/范围：** 用户提供 v1.3.4 真机 MetaTube `DNS/TCP OK + HTTP 404` 与 Server 解析 `scraper-proxy:17890` 失败证据，授权仅修这两个正式集成问题并在安装前停止报告。Xray/Japan-Tokyo、Cookie、媒体授权、`/media`、数据库、用户数据、远程挂载、前端、播放器和影片墙冻结。
+- **MetaTube 根因：** v1.3.4 诊断把单一 HTTP `200` 当作唯一成功条件；MetaTube 容器即使 DNS/TCP 与 HTTP 服务均已响应，只要探测端点返回 `404` 就被标记不可用。当前官方镜像无 Docker HEALTHCHECK；隔离审计确认根服务信息端点 `/` 返回应用/version JSON，而 `/health`、`/healthz`、`/api/version` 均不存在，禁止猜造接口。
+- **MetaTube 处理：** 诊断固定探测配置基址的根服务信息端点，`2xx/3xx` 或明确 `404` 视为 HTTP 服务可达；`5xx`、timeout、DNS/TCP/HTTP 连接失败仍判定不可用。诊断 trace 明示 `Health Endpoint: /`，不再用外部 Provider 搜索结果代替容器健康。
+- **Docker DNS 根因：** 三份源码 Compose 已声明 Server 同时加入 default 与 `scraper-proxy-net`，但 v1.3.4 原地升级的授权 reconcile 在 `/media` 状态未变化时不会重建旧 Server；因此旧 Server 保留升级前网络集合，未实际加入新刮削网络，无法解析只位于 `scraper-proxy-net` 的代理服务。
+- **Docker DNS 处理：** 仅让 `scraper-proxy` 同时加入项目 default 私网与现有 `scraper-proxy-net`，并在两张网络显式保留 `scraper-proxy` alias。旧 Server 可经原 default 网络解析代理；MetaTube/Xray 仍留在刮削私网，Squid parent 仍为 `xray-egress:18080`、禁止 DIRECT，未写 hosts/IP、未增加宿主端口，也未修改媒体授权控制器。
+- **验证：** Bridge 630/630 PASS；Compose 专项 1/1 PASS；三份 Compose `config --format json` PASS；隔离旧 Server/default 网络 → `scraper-proxy:17890` DNS/TCP PASS；`git diff --check` PASS。正式包、真机容器内 DNS/TCP、UI、IPZZ-037 元数据/图片及日本出口链路仍待后续发布与安装验收，当前不得宣称真机修复完成。
+- **防复发：** 新服务网络加入必须覆盖“原地升级保留旧主容器网络”的运行态；静态 Compose 声明不能替代容器 inspect/DNS/TCP 验证。MetaTube 可用性不得绑定某个外部 Provider 的搜索结果，也不得把应用明确响应的 404 等同于 DNS/TCP/容器离线。
+
 ## 2026-09-16 — FNOS-SCRAPER-XRAY-EGRESS-RELEASE-1.3.4
 
 - **授权/范围：** 用户确认继续正式验收，授权把已完成的 Xray 私有刮削出口集成形成 `1.3.4` 正式本地产物；不上传、不安装、不连接或修改 NAS。媒体授权、`/media`、数据库、用户数据、前端业务、播放器与影片墙冻结。

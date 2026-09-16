@@ -594,6 +594,18 @@ public sealed class MetadataSyncWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public void MetaTubeDiagnosticsUseVerifiedServiceInfoEndpointAndTreatRoot404AsReachable()
+    {
+        Uri endpoint = MetaTubeProvider.HealthEndpoint("http://metatube:8080/");
+
+        Assert.Equal("http://metatube:8080/", endpoint.AbsoluteUri);
+        Assert.True(MetaTubeProvider.IsHealthyTrace("DNS OK: 172.19.0.2 -> TCP Connected -> HTTP 200 OK"));
+        Assert.True(MetaTubeProvider.IsHealthyTrace("DNS OK: 172.19.0.2 -> TCP Connected -> HTTP 404 Not Found"));
+        Assert.False(MetaTubeProvider.IsHealthyTrace("DNS OK: 172.19.0.2 -> TCP Connected -> HTTP 503 Service Unavailable"));
+        Assert.False(MetaTubeProvider.IsHealthyTrace("DNS OK: 172.19.0.2 -> TCP Connected -> HTTP Timeout"));
+    }
+
+    [Fact]
     public void JavBusMirrorNormalizationRejectsConcatenatedUrls()
     {
         JavBusSettingsDto clean = MetadataProviderSettingsService.NormalizeJavBus(new(

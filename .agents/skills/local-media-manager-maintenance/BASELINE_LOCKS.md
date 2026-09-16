@@ -44,10 +44,10 @@
 ## fnOS 刮削服务网络与发布结构
 
 - 状态：源码集成与 fnOS 隔离链路已验收；正式 Compose 部署仍待后续用户授权
-- 保护范围：Server 使用内部 DNS `metatube:8080`；JavBus/外部图片使用标准 HTTP forward-proxy `scraper-proxy:17890`。两个服务仅加入 `scraper-proxy-net`，不得写死容器 IP，不得改变 `/media` 挂载或主数据目录。
+- 保护范围：Server 使用内部 DNS `metatube:8080`；JavBus/外部图片使用标准 HTTP forward-proxy `scraper-proxy:17890`。MetaTube/Xray 仅加入 `scraper-proxy-net`；scraper-proxy 同时加入该网络与 Server 已有的项目 default 私网，以兼容原地升级保留旧 Server 网络集合的运行态。共享私网不改变按请求启用代理的语义；不得写死容器 IP，不得改变 `/media` 挂载或主数据目录。
 - 允许修改条件：仅为已证实的刮削服务缺失、协议不匹配或网络连通性问题，并须重新核对镜像来源、端口和持久目录。
 - 回归要求：Compose 同时定义两个 service；Server 可解析并连接两者；MetaTube/JavBus 设置检测通过；容器重建后 DNS 仍有效；MetaTube 数据位于 `${TRIM_PKGVAR}` 应用私有目录；FPK 不嵌入镜像。
-- 诊断与性能边界：MetaTube Docker 诊断必须使用 `LMM_DOCKER_PROVIDER_METATUBE_URL` 的同一 URL 完成 DNS/TCP/HTTP；`127.0.0.1:5800`/`9207` 仅属于 MDC-NG 历史兼容配置。影片墙 crop 请求须有界聚合、MovieId 去重和并发 ticket 合并。
+- 诊断与性能边界：MetaTube Docker 诊断必须使用 `LMM_DOCKER_PROVIDER_METATUBE_URL` 的同一 URL 完成 DNS/TCP/HTTP，并以经镜像验证的根服务信息端点判断容器可达；明确的 HTTP 404 不得覆盖已经成功的 DNS/TCP/HTTP 服务响应而误报容器离线，5xx/timeout/连接失败仍必须失败。`127.0.0.1:5800`/`9207` 仅属于 MDC-NG 历史兼容配置。影片墙 crop 请求须有界聚合、MovieId 去重和并发 ticket 合并。
 - 外网出口边界：MetaTube 外部 Provider 与 Server 的 JavBus/外部图片流量必须共用 `scraper-proxy` 的固定 `xray-egress:18080` parent；Squid 必须 fail-closed、禁止 DIRECT，缺配置或无效配置不得回退 NAS 本地公网。内部服务名必须由 `NO_PROXY` 保持 Docker 直连。
 - 上游协议边界：当前正式入口为 Squid-compatible HTTP/HTTPS parent；经用户明确批准，VLESS+REALITY Japan-Tokyo 仅可通过 Compose 管理的 Docker bridge 上的 `xray-egress`（Xray-core 26.9.9）转换为本地 HTTP parent。Xray 节点配置只从 `${TRIM_PKGVAR}/scraper/egress/node.yaml` 读取，禁止进入源码、Git、FPK、镜像和日志；Xray、Squid、MetaTube 均不得开放宿主机端口。其他 SOCKS5、VLESS、Trojan 或 Clash 订阅适配器不得自行添加。
 - 关联记录：CHANGE_LOG.md「SCRAPER-SERVICES-COMPOSE-PERFORMANCE」「FNOS-SCRAPER-UPSTREAM-ENFORCEMENT」。

@@ -42,6 +42,7 @@ test('fnOS Compose contains protocol-compatible scraper services on the restrict
     assert.match(text, /LMM_JAVBUS_PROXY_URL:\s+http:\/\/scraper-proxy:17890/)
     assert.match(text, /entrypoint:\s+\["\/bin\/sh", "\/opt\/lmm-scraper-proxy\/entrypoint\.sh"\]/)
     assert.match(text, /scraper-proxy\/upstream\.conf:\/etc\/lmm-scraper-proxy\/upstream\.conf:ro/)
+    assert.match(proxy, /networks:\s*\r?\n\s+default:\s*\r?\n\s+aliases:\s*\r?\n\s+- scraper-proxy\s*\r?\n\s+scraper-proxy-net:\s*\r?\n\s+aliases:\s*\r?\n\s+- scraper-proxy/)
     assert.match(text, /xray-egress:[^\r\n]*\r?\n\s+condition:\s+service_healthy/)
     assert.doesNotMatch(server, /\bdepends_on:/)
     assert.doesNotMatch(server, /\b(?:HTTP|HTTPS|ALL)_PROXY:/)

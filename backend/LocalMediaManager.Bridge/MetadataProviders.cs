@@ -549,17 +549,29 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         MetaTubeSettingsDto settings = context.MetaTube;
         var watch = Stopwatch.StartNew();
         try {
-            Uri uri = new(new Uri(settings.BaseUrl), "v1/movies/search?q=ABP-001&fallback=False");
-            string trace = await ProviderNetworkDiagnostics.ProbeAsync(Name, uri, settings.TimeoutSeconds,
+            // MetaTube exposes its service/version document at the configured base URL.
+            // Keep availability independent from any external metadata provider: a
+            // provider search can legitimately return 404 even while the container is
+            // reachable.  Older compatible builds may also answer 404 at the base
+            // route, which still proves that DNS, TCP and the MetaTube HTTP server are
+            // alive; transport failures and 5xx responses remain unavailable.
+            Uri uri = HealthEndpoint(settings.BaseUrl);
+            string networkTrace = await ProviderNetworkDiagnostics.ProbeAsync(Name, uri, settings.TimeoutSeconds,
                 ProviderNetworkDiagnostics.JsonHeaders, cancellationToken, context.NetworkSettings);
+            string trace = $"Health Endpoint: {uri.AbsolutePath} -> {networkTrace}";
             watch.Stop();
-            bool success = trace.Contains("HTTP 200", StringComparison.OrdinalIgnoreCase);
+            bool success = IsHealthyTrace(networkTrace);
             return new(success, Name, trace, watch.ElapsedMilliseconds);
         } catch (Exception error) when (error is HttpRequestException or TaskCanceledException) {
             watch.Stop();
             return new(false, Name, error is TaskCanceledException ? "连接超时。" : error.Message, watch.ElapsedMilliseconds);
         }
     }
+
+    internal static Uri HealthEndpoint(string baseUrl) => new(baseUrl.Trim().TrimEnd('/') + "/");
+
+    internal static bool IsHealthyTrace(string trace) =>
+        Regex.IsMatch(trace, @"\bHTTP (?:2\d\d|3\d\d|404)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private HttpClient CreateClient(MetaTubeSettingsDto settings, ProviderNetworkSettingsDto network)
     {
