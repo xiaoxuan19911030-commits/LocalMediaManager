@@ -1,5 +1,12 @@
 # 更新与修复记录
 
+## 2026-09-16 — FNOS-SCRAPER-XRAY-EGRESS-RELEASE-1.3.4
+
+- **授权/范围：** 用户确认继续正式验收，授权把已完成的 Xray 私有刮削出口集成形成 `1.3.4` 正式本地产物；不上传、不安装、不连接或修改 NAS。媒体授权、`/media`、数据库、用户数据、前端业务、播放器与影片墙冻结。
+- **发布计划：** 以最终 Release 提交的同一完整 Git revision 构建 linux/amd64 Server 与 Remote Edge，生成只包含这两张镜像的合并 tar，并由官方 Linux fnpack 生成不含镜像和节点凭据的 FPK。
+- **保护要求：** `Japan-Tokyo` 敏感节点字段继续仅由 `${TRIM_PKGVAR}/scraper/egress/node.yaml` 在运行时读取；发布产物不得包含 UUID、公钥、short-id、Cookie、密码或用户数据。任一发布门禁失败即停止交付。
+- **验证状态：** 源码静态集成、fnOS 隔离真实出口、MetaTube 真实编号与图片链路已通过；版本同步、完整测试、镜像/FPK 构建、最终 payload 与 SHA-256 待本轮执行后补录。
+
 ## 2026-09-11 - 正式发布准备：1.3.0 SQLITE-FOREGROUND-PRIORITY
 
 - 基于本地 SQLite 前台优先修复及 628/628 Bridge 回归通过，按三段单数字版本规则由 `1.2.9` 递增为 `1.3.0`。
@@ -654,3 +661,27 @@
 - 处理：Docker Provider 启用且存在注入 URL 时，`MetadataProviderSettingsService` 始终以该 URL 作为 MetaTube 地址；保留 `MDC-NG` 的 5800/9207 兼容默认值，仅归属于 MDC-NG。影片墙 crop 聚合改为 16ms 有界窗口并保留 MovieId 去重；`imageResources` 增加同资源 in-flight ticket 合并。未修改刮削协议、媒体挂载或数据库架构。
 - 日本上游代理：在当前源码、历史提交和本机项目归档中未找到可验证的日本 parent proxy/cache_peer 配置；因此未凭空写死 IP、账号或出口，现有 Manual Proxy 语义与 `scraper-proxy:17890` 保持不变，真实上游链路待用户提供/真机验证。
 - 验证：新增 MetaTube 旧 loopback 配置被 Compose URL 覆盖的 Bridge 测试；更新影片墙请求模型测试。Bridge 全量 629/629 PASS；Web 构建 PASS；Web/Compose/媒体目录/图片 ticket/播放相关回归 15/15 PASS。诊断测试在隔离环境不依赖真实 Docker DNS，验证 settings 边界得到 `http://metatube:8080/`。真实 fnOS Provider/DNS/代理结果仍待用户安装验收。
+
+## 2026-09-12 — 修复：FNOS-SCRAPER-UPSTREAM-ENFORCEMENT
+
+- **授权/范围：** 用户提供 MetaTube 外部 Provider timeout 与 Squid `HIER_DIRECT` 真机证据，授权仅修日本上游出口；媒体选择器、fnOS 授权、`/media`、`media_auth_controller`、MainWriter/BackgroundBuffer、数据库和用户数据全部冻结。
+- **历史搜索结果：** 当前源码、Git 全历史/分支及本机项目归档没有可验证的日本 parent 地址、端口、认证或 SOCKS/VLESS/Trojan/Clash 适配配置；未猜测或硬编码出口。
+- **根因：** Squid 只有允许直连的基础 forward-proxy 配置，没有 `cache_peer`/`never_direct`；MetaTube 未设置 HTTP/HTTPS/ALL proxy，故 Server 代理请求仍从 NAS 直出，MetaTube 外部 Provider也直出。
+- **处理：** 新增 `${TRIM_PKGVAR}/scraper/squid/upstream.conf` 私有入口与无凭据示例；scraper-proxy 入口只接受带 `parent default` 的 `cache_peer`，原子生成临时运行配置并强制 `never_direct allow all`，缺失/无效配置明确非零退出。三份正式 Compose 同步挂载入口；MetaTube 注入大小写 proxy/no_proxy 变量，内部 LMM 服务保持直连。发布预检增加入口、示例、挂载和代理变量门禁。
+- **验证：** 刮削 Compose/媒体目录保护 5/5 PASS，媒体授权 Controller 42/42 PASS，三份 Compose config 与 Shell/PowerShell 语法 PASS；真实隔离 origin → parent Squid → child scraper-proxy 请求成功，child 日志为 `FIRSTUP_PARENT` 且无 `HIER_DIRECT`；缺少或无效 upstream.conf 均明确 fail-closed。真实日本节点参数尚缺，MetaTube 搜索、JavBus/IPX-991 与出口地区待 fnOS 配置后验收。
+- **防复发：** Squid 监听正常不等于日本出口正常；发布/真机验收必须同时证明 parent route、无 `HIER_DIRECT`、MetaTube 同出口和内部 NO_PROXY。任何真实代理凭据禁止进入源码、Git、FPK、测试或日志。
+
+## 2026-09-12 — FNOS-SCRAPER-XRAY-EGRESS-ADAPTER
+
+- **授权/范围：** 用户明确要求停止 sing-box VLESS+REALITY 适配，改用 Xray-core；仅修改刮削 egress、Squid parent、三份 Compose、专项测试和维护门禁。媒体授权、`/media`、目录选择、数据库、MainWriter/BackgroundBuffer、Remote Edge 与影片墙冻结。
+- **处理：** 新增私网 `xray-egress`，固定 Xray-core 26.9.9 镜像摘要，HTTP inbound 18080；从用户私有 YAML 只解析 `Japan-Tokyo` 的 VLESS/TCP/REALITY 字段，生成容器 `/tmp` 配置并在启动前执行 Xray config test。Squid parent 改为 `xray-egress:18080`，继续 `never_direct`/fail-closed；敏感配置只挂载 `${TRIM_PKGVAR}/scraper/egress/`。
+- **验证：** Compose 静态专项 PASS；三份 Compose config PASS；Xray config test/监听 PASS；但当前隔离 Docker 到该节点的 Reality 握手仍返回 `REALITY: received real certificate`，外部日本出口、Squid parent 完整链路和 MetaTube 搜索尚未 PASS，因此本轮不得打包、上传或安装。
+- **未完成项：** 需要在不改变用户节点的前提下继续确认 Xray-core 26.9.9 与该节点的 ClientHello/REALITY 兼容性，完成真实出口、无 `HIER_DIRECT`、fail-closed 和 MetaTube Provider 验收后再具备发布条件。
+
+## 2026-09-16 — FNOS-SCRAPER-XRAY-EGRESS-FORMAL-INTEGRATION
+
+- **授权/范围：** 用户在 fnOS 隔离环境确认 Xray、Squid parent、MetaTube 真实元数据与图片链路后，授权只完成正式源码/部署配置集成；禁止打包、上传、安装或重建 NAS 正式容器。媒体授权、`/media`、数据库、前端、播放器、影片墙和用户数据冻结。
+- **根因/缺口：** 既有半成品已包含正确代理链，但以服务器地址选择节点，并把 `scraper-proxy-net` 声明为无创建入口的 external network；后者在新环境缺失时会让整个 Compose 在容器启动前失败，违背刮削链路故障不得拖死主 Server 的边界。
+- **处理：** 三份 Compose 改为按 `Japan-Tokyo` 节点名选择 `${TRIM_PKGVAR}/scraper/egress/node.yaml` 中的全部 VLESS/REALITY 字段；网络改为项目管理 bridge。Xray 只记录 server/port/SNI/fingerprint 与敏感字段是否存在，Squid 启动日志标记固定 parent 和 access log；真实敏感值不进入日志。Server 无 Xray/Squid `depends_on`，代理失败仅使刮削不可用。
+- **验证：** fnOS 隔离真机已证明 MetaTube → Squid `FIRSTUP_PARENT` → Xray Reality → 外部 Provider 及图片成功，且无 `HIER_DIRECT`；临时资源已清理。本地专项、三份 Compose config、媒体目录保护 4/4、Controller 42/42、Shell/PowerShell 语法和 diff 门禁执行；正式 NAS 集成仍需后续明确授权，本轮未打包、上传或安装。
+- **防复发：** 发布门禁必须校验节点名、私有只读配置挂载、固定 parent、无 DIRECT、无宿主端口、Server 无代理启动依赖及 `/data`/`/media` 原契约；隔离验证不能自动授权修改或启动正式 NAS Project。

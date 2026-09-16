@@ -236,3 +236,23 @@ Compose 重建时无法恢复 UI 中已有授权。
 **处理：** Docker Provider 开启时优先使用 `LMM_DOCKER_PROVIDER_METATUBE_URL`；保留 MDC-NG 5800/9207 仅供 MDC-NG。crop 使用 16ms 有界聚合窗口，ticket 使用 in-flight 合并。未找到可信的日本上游代理配置，拒绝硬编码未知出口。
 
 **永久规则：** Provider 诊断的 DNS/TCP/HTTP 必须针对同一 Provider 的实际 URL；历史兼容地址不得污染 Docker MetaTube 结果。批量接口不得因可见卡片分批回调重新形成累积重复请求；无证据时不得伪造代理上游。
+
+## 2026-09-12 — FNOS-SCRAPER-UPSTREAM-MISSING
+
+**现象：** Server 已通过 `scraper-proxy:17890` 发出 JavBus/外部图片请求，但 Squid access log 显示 `HIER_DIRECT`；MetaTube 容器没有代理环境，多个外部 Provider 出现 reset 或 30 秒 timeout。
+
+**根因：** 已发布的 Squid 基础配置只有允许访问的 forward-proxy 端口，没有任何 `cache_peer` parent 或 `never_direct`；MetaTube Compose 也未注入代理变量。项目当前源码、Git 全历史、分支和本机归档中均没有可验证的日本上游地址、端口、协议或认证配置。
+
+**修复：** 增加应用私有 `upstream.conf` 入口，只接受 Squid-compatible parent；运行配置强制禁止 DIRECT，缺配置 fail-closed。MetaTube 外部 HTTP/HTTPS/ALL proxy 指向同一 scraper-proxy，内部服务经 `NO_PROXY` 直连。真实日本节点参数仍须用户提供后验收。
+
+**以后禁止：** 不得以“Squid 端口可访问”代替上游出口验收；不得在缺少 parent 时允许 `HIER_DIRECT`；不得硬编码未知 IP、账号、密码，或把 SOCKS/VLESS/Trojan/Clash 当作 Squid parent 直接使用。
+
+## 2026-09-12 — FNOS-SCRAPER-SINGBOX-REALITY-INCOMPATIBLE
+
+**现象：** 用户提供的 Japan-Tokyo 节点在 Windows verge-mihomo 中正常，但 sing-box 1.13.2/1.14.0 连接时出现 `reality verification failed`；隔离环境无法证明外部出口。
+
+**根因：** 当前节点服务端要求新版 REALITY ClientHello 兼容性；sing-box 适配层未能完成该握手。不能通过关闭 Reality 校验或改用 DIRECT 绕过。
+
+**修复：** 按用户明确批准，移除 sing-box 适配层，改为私网 `xray-egress`，使用 Xray-core 26.9.9、私有 HTTP inbound 18080 和 Squid parent；配置仍只从应用私有 egress 目录读取，Squid 继续 `never_direct` fail-closed。
+
+**以后禁止：** 未通过 Xray Reality 握手、Squid 无 `HIER_DIRECT`、实际日本出口和 MetaTube 外部 Provider 验证前，不得打包或宣称日本出口已生效；不得要求用户更换已在使用的节点。

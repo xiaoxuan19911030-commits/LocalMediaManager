@@ -137,13 +137,29 @@ if ($FpkFile) {
     $composeInfo = Get-Item -LiteralPath $finalCompose
     if ($composeInfo.Length -eq 0) { throw 'FINAL_FPK_APP_DOCKER_COMPOSE_EMPTY' }
     $composeText = Get-Content -Raw -Encoding utf8 $finalCompose
-    foreach ($requiredScraperService in @('metatube:', 'scraper-proxy:', 'scraper-proxy-net:')) {
+    foreach ($requiredScraperService in @('metatube:', 'scraper-proxy:', 'xray-egress:', 'scraper-proxy-net:')) {
       if ($composeText -notmatch [regex]::Escape($requiredScraperService)) {
         throw "FINAL_FPK_MISSING_SCRAPER_SERVICE: $requiredScraperService"
       }
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $payload 'docker\scraper-proxy\squid.conf') -PathType Leaf)) {
-      throw 'FINAL_FPK_MISSING_SCRAPER_PROXY_CONFIG'
+    foreach ($requiredScraperFile in @('squid.conf', 'entrypoint.sh', 'upstream.conf')) {
+      if (-not (Test-Path -LiteralPath (Join-Path $payload "docker\scraper-proxy\$requiredScraperFile") -PathType Leaf)) {
+        throw "FINAL_FPK_MISSING_SCRAPER_PROXY_FILE: $requiredScraperFile"
+      }
+    }
+    foreach ($requiredScraperSetting in @(
+        'HTTP_PROXY: http://scraper-proxy:17890',
+        'LMM_XRAY_EGRESS_NODE: Japan-Tokyo',
+        'NO_PROXY: localhost,127.0.0.1,::1,metatube,scraper-proxy',
+        '/scraper/egress:/etc/lmm-xray-egress:ro',
+        'scraper-proxy/upstream.conf:/etc/lmm-scraper-proxy/upstream.conf:ro'
+      )) {
+      if ($composeText -notmatch [regex]::Escape($requiredScraperSetting)) {
+        throw "FINAL_FPK_MISSING_SCRAPER_PROXY_SETTING: $requiredScraperSetting"
+      }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $payload 'docker\xray-egress\entrypoint.sh') -PathType Leaf)) {
+      throw 'FINAL_FPK_MISSING_SCRAPER_EGRESS_ENTRYPOINT'
     }
     foreach ($requiredMediaFilenub in @('docker-compose.media-template.yaml', 'render-media-compose.sh')) {
       if (-not (Test-Path -LiteralPath (Join-Path $payload "docker\$requiredMediaFilenub") -PathType Leaf)) {

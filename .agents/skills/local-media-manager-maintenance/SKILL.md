@@ -83,6 +83,8 @@ Web/fnOS 只保存容器路径，不保存 `C:\`、`D:\`、`/vol*` 等宿主路�
 
 经用户明确批准，fnOS 的 LMM Compose 包含 `metatube` 与标准 HTTP forward-proxy `scraper-proxy` 两个运行服务；二者仅加入受限的 `scraper-proxy-net`，保持内部服务名和端口（MetaTube 8080、代理 17890）。MetaTube 配置必须使用 `${TRIM_PKGVAR}` 下的应用私有持久目录，禁止写入 `/data`、用户媒体或数据库目录；代理配置不得把 token/cookie 写入源码或日志。FPK 仍不嵌入 Docker 镜像，正式镜像 tar 仅按发布规范交付 LMM Server/Remote Edge，刮削镜像必须由 Compose 的固定来源单独取得并验证协议。若镜像来源、协议或持久目录未能由当前源码/产物证实，必须先暂停发布，不得以随机公开镜像替代。
 
+刮削外网出口必须由包内固定且无凭据的 `scraper-proxy/upstream.conf` 指向 `xray-egress:18080`；本项目批准的 VLESS+REALITY 适配器为仅加入 Compose 管理 Docker bridge 的 `xray-egress`（Xray-core 26.9.9），真实节点字段和凭据只保存在 `${TRIM_PKGVAR}/scraper/egress/node.yaml`，不进入源码、Git、FPK 或日志。`scraper-proxy` 必须 fail-closed 并强制禁止 DIRECT；缺少/无效上游或 Xray 不可用时明确失败，不得退回 NAS 本地公网。MetaTube 的外部 HTTP/HTTPS 请求与 Server 的 JavBus/外部图片请求使用同一 `scraper-proxy`，Docker 内部服务名通过 `NO_PROXY` 直连。Xray、Squid、MetaTube 不映射宿主机端口；代理链故障不得成为 Server/Gateway 启动依赖。除本项目已批准的 `xray-egress` 外，其他 SOCKS5、VLESS、Trojan 或 Clash 订阅适配器不得自行添加或开放公网代理。
+
 ## 安全红线
 
 Remote Edge TLS 持久目录及其证书、私钥属于需要保护和安全备份的运行凭据。fnOS 卸载、重装、升级或运行层重建不得将其当作临时数据清理；恢复优先使用原证书和原 CA。私钥不得进入 Git、源码、FPK、镜像或日志。

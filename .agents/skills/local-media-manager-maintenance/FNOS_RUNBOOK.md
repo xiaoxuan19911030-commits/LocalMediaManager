@@ -49,7 +49,9 @@ fnpack 输入必须采用官方 Docker App 结构：
 - 当前稳定范围是单 Root 到 `/media:ro`。多个授权路径不得拼成 `pathA:pathB:/media`，也不得未经专门验收自动生成多个 mount。
 - 禁止依赖未经 fnOS 真实确认的 `docker-compose.override.yaml`。
 
-经用户批准的刮削服务结构：正式 Compose 必须同时定义 `metatube`（8080）和标准 HTTP forward-proxy `scraper-proxy`（17890），两者仅加入外部 `scraper-proxy-net`，Server 同网访问并使用固定服务名。MetaTube 配置放在 `${TRIM_PKGVAR}/scraper/metatube` 等应用私有持久目录；不得把 `/scrape` API 镜像当 HTTP 代理，不得写死容器 IP。FPK 不嵌入刮削或 LMM 镜像归档；发布前至少执行 `docker compose config` 并在隔离网络验证 DNS/端口，真实 fnOS 功能仍需用户验收。
+经用户批准的刮削服务结构：正式 Compose 必须同时定义 `metatube`（8080）和标准 HTTP forward-proxy `scraper-proxy`（17890），并由同一 Compose 管理普通 bridge `scraper-proxy-net`；不得依赖预先人工创建的 external network。Server 同网访问并使用固定服务名。MetaTube 配置放在 `${TRIM_PKGVAR}/scraper/metatube` 等应用私有持久目录；不得把 `/scrape` API 镜像当 HTTP 代理，不得写死容器 IP。FPK 不嵌入刮削或 LMM 镜像归档；发布前至少执行 `docker compose config` 并在隔离网络验证 DNS/端口，真实 fnOS 功能仍需用户验收。
+
+刮削上游固定使用包内只读 `scraper-proxy/upstream.conf`，内容只能是无凭据的 `cache_peer xray-egress parent 18080 0 no-query default`；节点地址和敏感字段只从 `${TRIM_PKGVAR}/scraper/egress/node.yaml` 读取。当前经用户批准的 VLESS+REALITY 适配器为仅在 `scraper-proxy-net` 私网监听 HTTP 18080 的 `xray-egress`（Xray-core 26.9.9）。Squid 最终运行配置强制 `prefer_direct off` 与 `never_direct allow all`。缺失、不可读、无效配置或 Xray 不可用必须非零退出并写不含敏感配置内容的明确错误。MetaTube 同时设置大小写 HTTP/HTTPS/ALL proxy 变量指向 `scraper-proxy:17890`，并用大小写 `NO_PROXY` 排除 LMM 内部服务。发布/真机验收须从 Squid access log 证明 Xray parent route，且不得出现 `HIER_DIRECT`；还必须验证 Reality 握手、实际日本出口和 MetaTube 外部 Provider 可达，结构检查不能替代这些验证。
 
 修改 Compose 前先确认用户任务明确允许；当前任务冻结 Compose 时不得顺手调整变量、healthcheck、Gateway、挂载或网络。
 

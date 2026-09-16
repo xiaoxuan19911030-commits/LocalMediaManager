@@ -1,0 +1,2 @@
+fnos/app/docker/scraper-proxy/entrypoint.sh text eol=lf
+fnos/app/docker/xray-egress/entrypoint.sh text eol=lf

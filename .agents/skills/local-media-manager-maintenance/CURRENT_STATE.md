@@ -1,5 +1,18 @@
 # 当前状态
 
+## 2026-09-16 - 1.3.4 FNOS-SCRAPER-XRAY-EGRESS 正式发布准备
+
+- 用户已确认进入正式验收阶段；版本按三段单数字规则由 `1.3.3` 递增为 `1.3.4`。
+- 发布范围仅包含已通过 fnOS 隔离真机验证的 `MetaTube / Server → scraper-proxy → xray-egress → Japan-Tokyo` 私有刮削出口集成及其发布门禁；媒体授权、`/media`、数据库、用户数据、前端业务、播放器和影片墙保持不变。
+- 本轮仅在本地生成、核验并交付同一 Git revision 的 Server/Remote Edge 合并镜像 tar 与 FPK；不上传、不安装或修改 NAS 正式项目。最终产物与门禁结果须在构建完成后补录。
+
+## 2026-09-16 - FNOS-SCRAPER-XRAY-EGRESS-ADAPTER（源码集成完成，未发布）
+
+- 用户批准停止 sing-box，改用私网 `xray-egress`；当前实现使用 Xray-core 26.9.9 镜像摘要 `sha256:0b86108225086a4bf831f6250c102c0d5ee162a5afa01417000c8b77d8e081d5`，不开放宿主机端口。
+- 三份 Compose、Squid parent、Xray 入口脚本和专项测试使用 `xray-egress:18080`；`Japan-Tokyo` 的全部节点字段只从 `${TRIM_PKGVAR}/scraper/egress/node.yaml` 读取，敏感字段不进入源码、Git、FPK、镜像或日志。`scraper-proxy-net` 由 Compose 管理为普通 bridge，不开放 Xray/Squid/MetaTube 宿主端口。
+- fnOS 隔离真机已通过：Xray Reality、Squid `FIRSTUP_PARENT` 且无 `HIER_DIRECT`、MetaTube 真实编号搜索和同链路图片请求；单一 Provider 的 HTTP 错误不影响整体成功。临时容器、网络和文件已清理。
+- 本地已通过三份 Compose config、刮削 Compose 静态专项、媒体目录保护 4/4、Controller 42/42 与语法检查；媒体授权、`/media`、选择器、数据库、MainWriter/BackgroundBuffer、Remote Edge、播放器、影片墙和前端未改动。本轮不打包、不上传、不安装或重建 NAS 正式容器。
+
 ## 2026-09-11 - 1.3.1 SQLITE-FOREGROUND-PRIORITY 正式产物
 
 - 最终发布版本为 `1.3.1`，代码、Web bundle、Server/Remote Edge 镜像和 FPK 使用同一最终提交构建；Codex 仅交付本地产物，不上传或安装 NAS。
@@ -252,3 +265,5 @@ fnOS 安装壳的已知稳定恢复产物：
 - Compose 已补齐 `metatube` 与标准 HTTP forward-proxy `scraper-proxy`，仅加入 `scraper-proxy-net`；MetaTube 配置使用 `${TRIM_PKGVAR}/scraper/metatube`。来源：源码审计与隔离 Docker 启动验证。
 - 影片墙已新增批量 `cover-crop` API 与前端微任务聚合缓存；图片仍保持可见区域懒加载。来源：本地 Web build 与代码审计。
 - Bridge 628/628、本地 Web build 和 Compose config 均通过；真实 fnOS DNS、代理、MetaTube/JavBus、首屏请求/耗时与选择器回归待用户安装验收，未上传或安装 NAS。
+- 已新增 `${TRIM_PKGVAR}/scraper/squid/upstream.conf` 的 Squid-compatible parent 配置入口；scraper-proxy 缺少/无效上游时 fail-closed，最终配置禁止 DIRECT。MetaTube 外部请求已配置为使用同一 scraper-proxy，内部服务通过 NO_PROXY 直连。来源：当前源码、Compose config、隔离 origin → parent Squid → child Squid 链路测试。
+- 当前源码/Git 历史/本机归档仍没有可验证的真实日本节点参数，因此本地仅证明 parent-only 路由结构；真实日本出口地区、认证、MetaTube/JavBus 可用性待用户提供兼容的上游 host/port/auth/TLS 信息并在 fnOS 验收。未上传、未安装 NAS，未生成新 FPK。
