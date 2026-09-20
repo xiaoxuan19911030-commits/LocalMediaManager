@@ -15,6 +15,7 @@ import subprocess
 import threading
 import time
 import uuid
+from urllib.parse import quote
 
 ROOT = Path('/repo')
 APP = Path(os.environ['LMM_TEST_ROOT']) / 'app'
@@ -199,7 +200,13 @@ try:
         controller = m.Controller()
         server = inspect_service('localmediamanager-server')
         check(controller.matches(server, paths), 'ACTUAL_MOUNT_' + str(index))
-        response = docker('exec', server['Id'], 'sh', '-c', 't=$(cat /run/localmediamanager/bridge-token); curl --max-time 5 -sS -H "X-LMM-Session: $t" http://127.0.0.1:47831/api/media-directories?path=/media')
+        request_path = '/media-roots'
+        if paths:
+            mounts_value = next(item.split('=', 1)[1] for item in server['Config']['Env']
+                                if item.startswith('LMM_FNOS_MEDIA_MOUNTS='))
+            request_path = json.loads(mounts_value)[paths[0]]
+        request_url = 'http://127.0.0.1:47831/api/media-directories?path=' + quote(request_path, safe='/')
+        response = docker('exec', server['Id'], 'sh', '-c', 't=$(cat /run/localmediamanager/bridge-token); curl --max-time 5 -sS -H "X-LMM-Session: $t" ' + request_url)
         body = json.loads(response)
         check(body['available'] == bool(paths), 'ACTUAL_API_' + str(index))
         if paths:
