@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace LocalMediaManager.Bridge;
 
 public sealed record MediaDirectoryItem(string Name, string Path);
@@ -11,20 +13,34 @@ public sealed record MediaDirectoryListing(
 
 public sealed class MediaDirectoryBrowser
 {
-    private const string Root = "/media";
+    private const string Root = "/media-roots";
+    private readonly IReadOnlyDictionary<string, string> rootLabels;
+
+    public MediaDirectoryBrowser(string? configuredMediaMounts = null)
+    {
+        try
+        {
+            rootLabels = JsonSerializer.Deserialize<Dictionary<string, string>>(configuredMediaMounts ?? "")
+                ?.ToDictionary(item => item.Value, item => FriendlyRoot(item.Key), StringComparer.Ordinal)
+                ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+        catch { rootLabels = new Dictionary<string, string>(StringComparer.Ordinal); }
+    }
 
     public MediaDirectoryListing List(string? requestedPath)
     {
         string? path = Normalize(requestedPath);
         if (path is null)
-            throw new ArgumentException("媒体目录必须位于 /media 下。", nameof(requestedPath));
+            throw new ArgumentException("媒体目录必须位于 /media-roots 下。", nameof(requestedPath));
         if (string.Equals(Environment.GetEnvironmentVariable("LMM_MEDIA_AUTHORIZED"), "0", StringComparison.Ordinal))
             return new(false, path, path == Root ? "媒体文件" : Path.GetFileName(path), Array.Empty<MediaDirectoryItem>(), "当前媒体目录未授权，请先在 fnOS 应用设置中授权媒体目录。");
         if (!Directory.Exists(path))
             return new(false, path, path == Root ? "媒体文件" : Path.GetFileName(path), Array.Empty<MediaDirectoryItem>(), "当前媒体存储尚未挂载，请先在 fnOS 应用设置中配置媒体目录。");
 
         var directories = Directory.EnumerateDirectories(path)
-            .Select(directory => new MediaDirectoryItem(Path.GetFileName(directory), ToPosix(directory)))
+            .Select(directory => new MediaDirectoryItem(
+                path == Root && rootLabels.TryGetValue(ToPosix(directory), out string? label) ? label : Path.GetFileName(directory),
+                ToPosix(directory)))
             .OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToArray();
         return new(true, path, path == Root ? "媒体文件" : Path.GetFileName(path), directories, null);
@@ -39,4 +55,14 @@ public sealed class MediaDirectoryBrowser
     }
 
     private static string ToPosix(string path) => path.Replace('\\', '/');
+
+    private static string FriendlyRoot(string hostPath)
+    {
+        string[] parts = hostPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string leaf = parts.LastOrDefault() ?? "媒体目录";
+        if (parts.FirstOrDefault() is string volume && volume.StartsWith("vol", StringComparison.OrdinalIgnoreCase)
+            && volume.Length > 3 && volume[3..].All(char.IsDigit))
+            return $"存储空间 {volume[3..]} · {leaf}";
+        return leaf;
+    }
 }

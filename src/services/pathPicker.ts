@@ -72,7 +72,7 @@ export async function describeFolder(path: string): Promise<string> {
     const result = await bridge.describeFnosMediaFolder(path)
     return result.displayPath
   } catch {
-    const relative = path.replace(/^\/media\/?/, '').split('/').filter(Boolean)
+    const relative = path.replace(/^\/media-roots\/?/, '').split('/').filter(Boolean)
     return relative.length ? `当前已授权媒体目录 > ${relative.join(' > ')}` : '当前已授权媒体目录'
   }
 }

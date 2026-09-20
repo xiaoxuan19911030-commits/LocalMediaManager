@@ -22,9 +22,11 @@ string imageRoot = configuredImageRoot
     ?? Path.Combine(nextDataRoot, "MediaStorage");
 string? configuredModelRoot = Environment.GetEnvironmentVariable("LMM_MODEL_ROOT");
 string? sessionToken = Environment.GetEnvironmentVariable("LMM_BRIDGE_TOKEN");
-string? allowedLibraryRoot = Environment.GetEnvironmentVariable("LMM_LIBRARY_ROOT");
+string? allowedLibraryRoot = Environment.GetEnvironmentVariable("LMM_LIBRARY_ROOTS")
+    ?? Environment.GetEnvironmentVariable("LMM_LIBRARY_ROOT");
 string? fnosHostDataPath = Environment.GetEnvironmentVariable("LMM_FNOS_DATA_HOST_PATH");
-string? fnosMediaHostPaths = Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_HOST_PATH");
+string? fnosMediaHostPaths = Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_MOUNTS")
+    ?? Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_HOST_PATH");
 
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls(bridgeUrl);
@@ -107,7 +109,7 @@ builder.Services.AddSingleton(new LogMaintenanceService());
 builder.Services.AddSingleton(serviceProvider => new UpdateCheckService(serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient(), databasePath));
 builder.Services.AddSingleton<PlatformCommandService>();
 builder.Services.AddSingleton(new FnosPathSelectionService(fnosMediaHostPaths));
-builder.Services.AddSingleton<MediaDirectoryBrowser>();
+builder.Services.AddSingleton(new MediaDirectoryBrowser(fnosMediaHostPaths));
 builder.Services.AddSingleton<ImageDownloadService>();
 builder.Services.AddSingleton(serviceProvider => new NfoService(
     databasePath,

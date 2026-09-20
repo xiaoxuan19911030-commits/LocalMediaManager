@@ -24,16 +24,16 @@ public sealed class FnosPathSelectionServiceTests
     [Fact]
     public async Task SelectedPathUnderSingleAuthorizedRootMapsToMediaContainer()
     {
-        var service = new FnosPathSelectionService("/vol2/Movies");
+        var service = new FnosPathSelectionService("{\"/vol2/Movies\":\"/media-roots/abc123abc123\"}");
         var result = await service.ResolveSelectedHostPathAsync("/vol2/Movies/Drama", CancellationToken.None);
         Assert.True(result.Accessible);
-        Assert.Equal("/media/Drama", result.ServerPath);
+        Assert.Equal("/media-roots/abc123abc123/Drama", result.ServerPath);
     }
 
     [Fact]
     public async Task PathOutsideCurrentMountRequiresRemountWithoutReturningHostPath()
     {
-        var service = new FnosPathSelectionService("/vol2/Movies");
+        var service = new FnosPathSelectionService("{\"/vol2/Movies\":\"/media-roots/abc123abc123\"}");
         var result = await service.ResolveSelectedHostPathAsync("/vol3/Movies", CancellationToken.None);
         Assert.True(result.RequiresRemount);
         Assert.Null(result.ServerPath);
@@ -42,10 +42,9 @@ public sealed class FnosPathSelectionServiceTests
     [Fact]
     public async Task MultipleAuthorizedRootsRequireSingleRootConfiguration()
     {
-        var service = new FnosPathSelectionService("/vol1/Movies:/vol2/Movies");
+        var service = new FnosPathSelectionService("{\"/vol1/Movies\":\"/media-roots/111111111111\",\"/vol2/Movies\":\"/media-roots/222222222222\"}");
         var result = await service.ResolveSelectedHostPathAsync("/vol2/Movies", CancellationToken.None);
-        Assert.False(result.Accessible);
-        Assert.True(result.RequiresRemount);
-        Assert.Null(result.ServerPath);
+        Assert.True(result.Accessible);
+        Assert.Equal("/media-roots/222222222222", result.ServerPath);
     }
 }

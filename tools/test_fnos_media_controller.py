@@ -27,7 +27,7 @@ class FakeController(m.Controller):
         self.paths, self.operations, self.states = [], [], []
         self.server = {'Id': 'server-old', 'State': {'Running': True}, 'Mounts': [
             {'Type': 'bind', 'Source': self.var + '/data', 'Destination': '/data', 'RW': True}],
-            'Config': {'Image': self.image, 'Env': ['LMM_MEDIA_AUTHORIZED=0', 'LMM_FNOS_MEDIA_HOST_PATH=']}}
+            'Config': {'Image': self.image, 'Env': ['LMM_MEDIA_AUTHORIZED=0', 'LMM_LIBRARY_ROOTS=', 'LMM_FNOS_MEDIA_MOUNTS=']}}
         self.gateway = {'Id': 'gateway-fixed', 'State': {'Running': True}, 'Config': {'Image': 'nginx:1.27-alpine'}}
 
     def current_paths(self):
@@ -40,17 +40,23 @@ class FakeController(m.Controller):
         if args[0] == 'compose' and 'config' in args:
             return json.dumps({'services': {m.SERVER: {'volumes': [
                 {'type': v['Type'], 'source': v['Source'], 'target': v['Destination'], 'read_only': not v['RW']}
-                for v in self.server['Mounts'] if v['Destination'] != '/media']}}})
+                for v in self.server['Mounts'] if not v['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')]}}})
         self.operations.append((args, document))
         if args[0] == 'compose' and m.GATEWAY in args:
             self.gateway['Id'] = 'gateway-updated'
         elif args[0] == 'compose':
             self.server['Id'] = 'server-updated'
-            self.server['Mounts'] = [v for v in self.server['Mounts'] if v['Destination'] != '/media']
-            if self.paths:
-                self.server['Mounts'].append({'Type': 'bind', 'Source': self.paths[0], 'Destination': '/media', 'RW': False})
+            self.server['Mounts'] = [v for v in self.server['Mounts'] if not v['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')]
+            roots = []
+            mapping = {}
+            for path in self.paths:
+                target = m.MEDIA_CONTAINER_ROOT + '/' + m.hashlib.sha256(path.encode()).hexdigest()[:12]
+                roots.append(target)
+                mapping[path] = target
+                self.server['Mounts'].append({'Type': 'bind', 'Source': path, 'Destination': target, 'RW': False})
             self.server['Config']['Env'] = ['LMM_MEDIA_AUTHORIZED=' + ('1' if self.paths else '0'),
-                                            'LMM_FNOS_MEDIA_HOST_PATH=' + (self.paths[0] if self.paths else '')]
+                                            'LMM_LIBRARY_ROOTS=' + ','.join(roots),
+                                            'LMM_FNOS_MEDIA_MOUNTS=' + (json.dumps(mapping, separators=(',', ':')) if mapping else '')]
         return ''
 
     def status(self, state):
@@ -76,8 +82,7 @@ class ControllerTests(unittest.TestCase):
     def test_parse_authorized_empty_and_multiple(self):
         self.assertEqual(m.parse_paths(200, self.response(['/media-root'])), ['/media-root'])
         self.assertEqual(m.parse_paths(200, self.response([])), [])
-        with self.assertRaises(m.SyncError):
-            m.parse_paths(200, self.response(['/one', '/two']))
+        self.assertEqual(m.parse_paths(200, self.response(['/two', '/one'])), ['/one', '/two'])
 
     def test_trusted_template_matches_release_template(self):
         self.assertEqual(TEMPLATE, (ROOT / 'fnos/app/docker/docker-compose.media-template.yaml').read_text())
@@ -95,6 +100,7 @@ class ControllerTests(unittest.TestCase):
     def test_yaml_and_compose_escaping(self):
         text = m.render(TEMPLATE, ["/media/'${HOME}"])
         self.assertIn("source: '/media/''$${HOME}'", text)
+        self.assertIn('target: /media-roots/', text)
         self.assertIn('read_only: true', text)
         self.assertIn('create_host_path: false', text)
 
@@ -113,11 +119,11 @@ class ControllerTests(unittest.TestCase):
         self.assertNotIn('test-token-never-persist', (self.root / 'app/docker/docker-compose.yaml').read_text())
 
     def test_changed_and_revoked_authorization(self):
-        for paths in [['/one'], ['/two'], []]:
+        for paths in [['/one'], ['/one', '/two'], ['/two'], []]:
             self.c.paths = paths
             self.c.reconcile()
             self.assertTrue(self.c.matches(self.c.server, paths))
-        self.assertNotIn('target: /media', (self.root / 'app/docker/docker-compose.yaml').read_text())
+        self.assertNotIn('target: /media-roots/', (self.root / 'app/docker/docker-compose.yaml').read_text())
 
     def test_unchanged_does_not_recreate_server_or_gateway(self):
         self.c.paths = ['/one']
@@ -257,7 +263,7 @@ class ControllerTests(unittest.TestCase):
         with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state), 'TRIM_API_TOKEN': 'token'}, clear=False),
               patch.object(m, 'unix_request', return_value=(200, response.encode()))):
             self.assertEqual(m.query(), [str(authorized)])
-        self.assertEqual((state / 'run/fnos-authorized-media-path').read_text(), str(authorized) + '\n')
+        self.assertEqual((state / 'run/fnos-authorized-media-paths').read_text(), str(authorized) + '\n')
 
     def test_query_without_token_reads_persisted_path(self):
         authorized = self.root / 'authorized'
@@ -271,7 +277,7 @@ class ControllerTests(unittest.TestCase):
         authorized = self.root / 'authorized'
         state = self.root / 'state/run'
         state.mkdir(parents=True)
-        cache = state / 'fnos-authorized-media-path'
+        cache = state / 'fnos-authorized-media-paths'
         cache.write_text(str(authorized) + '\n')
         with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state.parent), 'TRIM_API_TOKEN': 'token'}, clear=False),
               patch.object(m, 'unix_request', side_effect=OSError('socket unavailable'))):
@@ -282,7 +288,7 @@ class ControllerTests(unittest.TestCase):
         authorized = self.root / 'authorized'
         state = self.root / 'state/run'
         state.mkdir(parents=True)
-        cache = state / 'fnos-authorized-media-path'
+        cache = state / 'fnos-authorized-media-paths'
         cache.write_text(str(authorized) + '\n')
         with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state.parent), 'TRIM_API_TOKEN': 'token'}, clear=False),
               patch.object(m, 'unix_request', return_value=(200, self.response([]).encode()))):
@@ -295,7 +301,7 @@ class ControllerTests(unittest.TestCase):
         new.mkdir()
         state = self.root / 'state/run'
         state.mkdir(parents=True)
-        cache = state / 'fnos-authorized-media-path'
+        cache = state / 'fnos-authorized-media-paths'
         cache.write_text(str(old) + '\n')
         with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state.parent), 'TRIM_API_TOKEN': 'token'}, clear=False),
               patch.object(m, 'unix_request', return_value=(200, self.response([str(new)]).encode()))):
@@ -382,7 +388,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.c.operations, [])
 
     def test_query_failure_preserves_previous_authorization(self):
-        cache = self.root / 'state/run/fnos-authorized-media-path'
+        cache = self.root / 'state/run/fnos-authorized-media-paths'
         cache.parent.mkdir(parents=True)
         cache.write_text('/one\n')
         self.c.paths = ['/one']
@@ -395,7 +401,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.c.states[-1], 'authorization-query-failed')
 
     def test_reconcile_never_writes_or_clears_authorization_state(self):
-        cache = self.root / 'state/run/fnos-authorized-media-path'
+        cache = self.root / 'state/run/fnos-authorized-media-paths'
         cache.parent.mkdir(parents=True)
         cache.write_text('/official\n')
         for paths in [['/changed-outside-query'], []]:

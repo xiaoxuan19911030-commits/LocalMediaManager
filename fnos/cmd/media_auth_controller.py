@@ -7,6 +7,7 @@ on stdin, never the application-writable copy published for fnOS.
 """
 import contextlib
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -36,7 +37,9 @@ class SyncError(Exception):
     pass
 
 
-AUTH_CACHE_NAME = 'fnos-authorized-media-path'
+AUTH_CACHE_NAME = 'fnos-authorized-media-paths'
+LEGACY_AUTH_CACHE_NAME = 'fnos-authorized-media-path'
+MEDIA_CONTAINER_ROOT = '/media-roots'
 
 STAGE = 'INIT'
 LOG_PATH = os.path.join(os.environ.get('TRIM_PKGVAR', '/var/packages/localmediamanager'), 'run', 'fnos-upgrade-diagnostic.log')
@@ -196,12 +199,10 @@ def parse_paths(status, data):
         paths = value['data']['paths']
         if status != 200 or type(value['code']) is not int or value['code'] != 0 or not isinstance(paths, list):
             raise ValueError()
-        if len(paths) > 1:
-            raise SyncError('multiple-media-roots-not-supported')
         for path in paths:
             if not isinstance(path, str) or not path.startswith('/') or path == '/' or ':' in path or os.path.normpath(path) != path or any(ord(c) < 32 or ord(c) == 127 for c in path):
                 raise SyncError('invalid-authorized-path')
-        return paths
+        return sorted(set(paths))
     except (ValueError, KeyError, TypeError):
         raise SyncError('official-authorization-query-failed') from None
 
@@ -215,11 +216,14 @@ def query():
         if not cache:
             return []
         try:
-            value = pathlib.Path(cache).read_text(encoding='utf-8').splitlines()[0].strip()
+            value = pathlib.Path(cache).read_text(encoding='utf-8').splitlines()
         except (FileNotFoundError, IndexError, OSError):
-            return []
+            try:
+                value = pathlib.Path(os.path.join(cache_root, 'run', LEGACY_AUTH_CACHE_NAME)).read_text(encoding='utf-8').splitlines()
+            except (FileNotFoundError, IndexError, OSError):
+                return []
         try:
-            return parse_paths(200, json.dumps({'code': 0, 'data': {'paths': [value]}}))
+            return parse_paths(200, json.dumps({'code': 0, 'data': {'paths': value}}))
         except SyncError:
             return []
 
@@ -227,7 +231,7 @@ def query():
         if not cache:
             return
         if paths:
-            atomic(cache, paths[0] + '\n', 0o600)
+            atomic(cache, ''.join(path + '\n' for path in paths), 0o600)
         else:
             remove(cache)
 
@@ -260,11 +264,18 @@ def render(template, paths):
         raise SyncError('invalid-trusted-template')
     if not paths:
         return template.replace('      # LMM_MEDIA_VOLUME\n', '')
-    # Compose interpolation is independent of YAML quoting: escape both.
-    path = paths[0].replace('$', '$$').replace("'", "''")
-    volume = "      - type: bind\n        source: '" + path + "'\n        target: /media\n        read_only: true\n        bind:\n          create_host_path: false"
-    return (template.replace('      # LMM_MEDIA_VOLUME', volume)
-            .replace('LMM_FNOS_MEDIA_HOST_PATH: ""', "LMM_FNOS_MEDIA_HOST_PATH: '" + path + "'")
+    volumes = []
+    roots = []
+    for path in paths:
+        stable_id = hashlib.sha256(path.encode('utf-8')).hexdigest()[:12]
+        target = MEDIA_CONTAINER_ROOT + '/' + stable_id
+        escaped = path.replace('$', '$$').replace("'", "''")
+        volumes.append("      - type: bind\n        source: '" + escaped + "'\n        target: " + target + "\n        read_only: true\n        bind:\n          create_host_path: false")
+        roots.append(target)
+    mounts = json.dumps(dict(zip(paths, roots)), separators=(',', ':')).replace("'", "''")
+    return (template.replace('      # LMM_MEDIA_VOLUME', '\n'.join(volumes))
+            .replace('      LMM_LIBRARY_ROOTS: ""', "      LMM_LIBRARY_ROOTS: '" + ','.join(roots) + "'")
+            .replace('      LMM_FNOS_MEDIA_MOUNTS: ""', "      LMM_FNOS_MEDIA_MOUNTS: '" + mounts + "'")
             .replace('LMM_MEDIA_AUTHORIZED: "0"', 'LMM_MEDIA_AUTHORIZED: "1"'))
 
 
@@ -322,11 +333,15 @@ class Controller:
         return parse_paths(200, json.dumps({'code': 0, 'data': {'paths': json.loads(result.stdout)}}))
 
     def matches(self, container, paths):
-        mounts = [m for m in container['Mounts'] if m['Destination'] == '/media']
+        mounts = [m for m in container['Mounts'] if m['Destination'].startswith(MEDIA_CONTAINER_ROOT + '/')]
         env = container['Config']['Env']
-        expected = paths[0] if paths else ''
-        correct = (not mounts) if not paths else (len(mounts) == 1 and mounts[0]['Type'] == 'bind' and mounts[0]['Source'] == expected and mounts[0]['RW'] is False)
-        return correct and ('LMM_MEDIA_AUTHORIZED=' + ('1' if paths else '0')) in env and ('LMM_FNOS_MEDIA_HOST_PATH=' + expected) in env
+        expected = {MEDIA_CONTAINER_ROOT + '/' + hashlib.sha256(path.encode('utf-8')).hexdigest()[:12]: path for path in paths}
+        actual = {m['Destination']: m['Source'] for m in mounts if m['Type'] == 'bind' and not m['RW']}
+        correct = actual == expected
+        roots = ','.join(expected)
+        mapping = json.dumps({path: target for target, path in expected.items()}, separators=(',', ':')) if paths else ''
+        return (correct and ('LMM_MEDIA_AUTHORIZED=' + ('1' if paths else '0')) in env
+                and ('LMM_LIBRARY_ROOTS=' + roots) in env and ('LMM_FNOS_MEDIA_MOUNTS=' + mapping) in env)
 
     def status(self, state):
         atomic(self.var + '/run/fnos-media-sync-status.json', json.dumps({'state': state, 'time': int(time.time())}) + '\n')
@@ -369,9 +384,9 @@ class Controller:
     def protect_existing_mounts(self, server, document):
         config = json.loads(self.docker(*self.compose_args(), 'config', '--format', 'json', document=document))
         expected = {v['target']: (v['type'], v['source'], bool(v.get('read_only', False)))
-                    for v in config['services'][SERVER].get('volumes', []) if v['target'] != '/media'}
+                    for v in config['services'][SERVER].get('volumes', []) if not v['target'].startswith(MEDIA_CONTAINER_ROOT + '/')}
         actual = {v['Destination']: (v['Type'], v['Source'], not v['RW'])
-                  for v in server['Mounts'] if v['Destination'] != '/media' and v['Type'] != 'tmpfs'}
+                  for v in server['Mounts'] if not v['Destination'].startswith(MEDIA_CONTAINER_ROOT + '/') and v['Type'] != 'tmpfs'}
         if actual != expected:
             raise SyncError('non-media-mount-change-refused')
 

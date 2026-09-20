@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT, normalizeNasMediaPath, selectMediaLibraryDirectory } from '../src/services/mediaLibraryDirectory.ts'
 
-test('Web media library selection returns /media without calling the desktop chooser', async () => {
+test('Web media library selection returns the stable media roots without calling the desktop chooser', async () => {
   let desktopCalls = 0
   const selected = await selectMediaLibraryDirectory(true, async () => {
     desktopCalls += 1
@@ -10,7 +10,7 @@ test('Web media library selection returns /media without calling the desktop cho
   })
 
   assert.equal(selected, NAS_MEDIA_ROOT)
-  assert.equal(selected, '/media')
+  assert.equal(selected, '/media-roots')
   assert.equal(desktopCalls, 0)
 })
 
@@ -25,13 +25,13 @@ test('Desktop media library selection keeps the Tauri directory chooser result',
   assert.equal(desktopCalls, 1)
 })
 
-test('Web media paths allow only /media and its subdirectories', () => {
-  assert.equal(normalizeNasMediaPath('/media'), '/media')
-  assert.equal(normalizeNasMediaPath('/media/nas/'), '/media/nas')
-  assert.equal(normalizeNasMediaPath(' /media//pc '), '/media/pc')
-  assert.throws(() => normalizeNasMediaPath('/data'), /必须位于 \/media 下/)
-  assert.throws(() => normalizeNasMediaPath('/media/../data'), /必须是 \/media 或其子目录/)
-  assert.throws(() => normalizeNasMediaPath('D:\\Movies'), /必须是 \/media 或其子目录/)
+test('Web media paths allow only /media-roots and its subdirectories', () => {
+  assert.equal(normalizeNasMediaPath('/media-roots'), '/media-roots')
+  assert.equal(normalizeNasMediaPath('/media-roots/nas/'), '/media-roots/nas')
+  assert.equal(normalizeNasMediaPath(' /media-roots//pc '), '/media-roots/pc')
+  assert.throws(() => normalizeNasMediaPath('/data'), /必须位于 \/media-roots 下/)
+  assert.throws(() => normalizeNasMediaPath('/media-roots/../data'), /必须是 \/media-roots 或其子目录/)
+  assert.throws(() => normalizeNasMediaPath('D:\\Movies'), /必须是 \/media-roots 或其子目录/)
 })
 
 test('fnOS authorization picker is only a recovery path for explicit mount errors', () => {

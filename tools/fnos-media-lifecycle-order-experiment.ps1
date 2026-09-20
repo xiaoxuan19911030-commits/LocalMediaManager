@@ -122,7 +122,7 @@ function Gateway-Status {
 try {
   New-Item -ItemType Directory -Path "$app/docker", "$state/data", "$state/run", "$root/media-a/child-a", "$root/media-b/child-b" -Force | Out-Null
   Copy-Item "$repo/fnos/app/authorization" "$app/authorization" -Recurse
-  Copy-Item "$repo/fnos/app/docker/render-media-compose.sh", "$repo/fnos/app/docker/server-entrypoint.sh" "$app/docker"
+  Copy-Item "$repo/fnos/app/docker/server-entrypoint.sh" "$app/docker"
   Copy-Item "$repo/fnos/app/docker/gateway-entrypoint.sh", "$repo/fnos/app/docker/nginx.conf.template" "$app/docker"
   Copy-Item "$fixtures/docker-compose.media-template.yaml" "$app/docker"
   Copy-Item "$fixtures/sentinel.txt" "$state/data/sentinel.txt"

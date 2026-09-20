@@ -908,8 +908,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             if (path.Length == 0) continue;
             if (!Path.IsPathFullyQualified(path)) throw new ArgumentException($"来源文件夹必须是绝对路径：{path}");
             string full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (!string.IsNullOrWhiteSpace(allowedLibraryRoot) && !IsWithinRoot(full, allowedLibraryRoot))
-                throw new ArgumentException($"服务器媒体库目录必须位于 {Path.GetFullPath(allowedLibraryRoot)} 下：{full}");
+            string[] roots = (allowedLibraryRoot ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (roots.Length > 0 && !roots.Any(root => IsWithinRoot(full, root)))
+                throw new ArgumentException($"服务器媒体库目录必须位于已授权的媒体根目录下：{full}");
             if (!normalized.Add(NormalizePath(full))) throw new ArgumentException($"来源文件夹重复：{full}");
             string scanMode = folder.ScanMode?.Trim().ToLowerInvariant() ?? "normal";
             if (scanMode is not ("normal" or "watch" or "manual")) throw new ArgumentException("扫描模式只支持 normal、watch 或 manual。");

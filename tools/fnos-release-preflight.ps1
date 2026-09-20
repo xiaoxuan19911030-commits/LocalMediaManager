@@ -161,7 +161,7 @@ if ($FpkFile) {
     if (-not (Test-Path -LiteralPath (Join-Path $payload 'docker\xray-egress\entrypoint.sh') -PathType Leaf)) {
       throw 'FINAL_FPK_MISSING_SCRAPER_EGRESS_ENTRYPOINT'
     }
-    foreach ($requiredMediaFilenub in @('docker-compose.media-template.yaml', 'render-media-compose.sh')) {
+    foreach ($requiredMediaFilenub in @('docker-compose.media-template.yaml')) {
       if (-not (Test-Path -LiteralPath (Join-Path $payload "docker\$requiredMediaFilenub") -PathType Leaf)) {
         throw "FINAL_FPK_MISSING_MEDIA_AUTHORIZATION_FILE: $requiredMediaFilenub"
       }

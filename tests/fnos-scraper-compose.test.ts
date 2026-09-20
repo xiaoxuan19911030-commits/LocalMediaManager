@@ -47,7 +47,7 @@ test('fnOS Compose contains protocol-compatible scraper services on the restrict
     assert.doesNotMatch(server, /\bdepends_on:/)
     assert.doesNotMatch(server, /\b(?:HTTP|HTTPS|ALL)_PROXY:/)
     assert.match(server, /LMM_DATABASE_PATH:\s+\/data\/data\/LocalMediaManager\.db/)
-    assert.match(server, /LMM_LIBRARY_ROOT:\s+\/media/)
+    assert.match(server, /LMM_LIBRARY_ROOTS:\s+\"\"/)
     assert.match(server, /\$\{TRIM_PKGVAR:-\/var\/packages\/localmediamanager\}\/data:\/data/)
     const noProxy = text.match(/^\s+NO_PROXY:\s*(.+)$/m)?.[1] ?? ''
     assert.doesNotMatch(noProxy, /javbus|dmm|mgstage|duga|faleno|sod/i)
