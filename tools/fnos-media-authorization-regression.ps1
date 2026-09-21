@@ -20,14 +20,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Required local Edge image missing; no pull is 
 $root = Join-Path $parent ('fnos-native-auth-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root | Out-Null
 $daemonRoot = '/run/desktop/mnt/host/' + $root.Substring(0,1).ToLowerInvariant() + $root.Substring(2).Replace('\','/')
-$testCommand = @'
-set -eu
-apk add --no-cache python3 docker-cli docker-cli-compose >/dev/null
-addgroup -g 979 localmediamanager
-adduser -D -u 984 -G localmediamanager localmediamanager
-python3 -B /repo/tools/test_fnos_media_controller.py
-python3 -B /repo/tools/fnos_native_media_integration.py
-'@
+$testCommand = @(
+  'set -eu'
+  'apk add --no-cache python3 docker-cli docker-cli-compose >/dev/null'
+  'addgroup -g 979 localmediamanager'
+  'adduser -D -u 984 -G localmediamanager localmediamanager'
+  'python3 -B /repo/tools/test_fnos_shell_line_endings.py'
+  'python3 -B /repo/tools/test_fnos_media_controller.py'
+  'python3 -B /repo/tools/fnos_native_media_integration.py'
+) -join "`n"
 $arguments = @('run', '--rm', '--name', 'lmm-test-native-auth', '--pull', 'never',
   '--mount', "type=bind,source=$repo,target=/repo,readonly",
   '--mount', "type=bind,source=$root,target=$daemonRoot",

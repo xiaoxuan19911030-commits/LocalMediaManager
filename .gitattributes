@@ -1,2 +1,6 @@
 fnos/app/docker/scraper-proxy/entrypoint.sh text eol=lf
 fnos/app/docker/xray-egress/entrypoint.sh text eol=lf
+*.sh text eol=lf
+fnos/cmd/main text eol=lf
+fnos/cmd/*_callback text eol=lf
+fnos/cmd/*_init text eol=lf

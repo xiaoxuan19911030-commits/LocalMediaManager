@@ -724,3 +724,11 @@
 - **处理：** 官方 API 已通过路径格式校验并返回授权列表后，直接原子更新多根缓存；不再用包用户本地可见性否定 fnOS 官方授权。Docker Compose 的独立只读 bind mount、稳定 ID 和实际挂载匹配校验保持不变。
 - **验证：** 新增包用户不可见的三根查询回归、2→3→删除→重加→顺序变化稳定 ID 回归，并扩展原生隔离 Docker 集成覆盖 1/2/3/0 根及真实独立挂载。完整测试结果在本次提交后记录。
 - **未完成项：** 真实 NAS/fnOS 安装验收仍由用户后续手动执行，本次不连接、不请求凭据、不安装。
+
+# 2026-09-21 - 修复 fnOS 原生回归脚本的 Linux 行尾
+
+- **授权/范围：** 用户明确授权仅修复原生 Docker 回归的 CRLF 阻塞并增加 Linux shell 行尾门禁；未修改生产多媒体根逻辑、Compose、Backend、Web、数据库或用户数据。
+- **根因：** Git blob 为 LF，但 Windows `core.autocrlf=true` 在 worktree checkout 时将 Linux shell 和无扩展名 fnOS lifecycle 脚本转换为 CRLF；PowerShell 生成的容器 `sh -c` 命令也未显式固定 LF，Alpine 因 `set -eu\r` 报 `sh: set: illegal option -`。
+- **处理：** `.gitattributes` 明确约束 Linux shell、fnOS `main`、callback 和 init 脚本为 LF；原生回归脚本用显式 LF 拼接容器命令；新增 `tools/test_fnos_shell_line_endings.py` 对实际字节执行防护检查。
+- **验证：** 待新 worktree checkout 后重新执行 Git blob、worktree、staging、Docker context 和容器内部行尾检查，并运行完整原生多根回归；本记录不代表 Docker 回归已通过。
+- **防复发：** 发布/原生回归在容器执行前先运行 LF-only 字节门禁，发现 CR 字节立即失败。
