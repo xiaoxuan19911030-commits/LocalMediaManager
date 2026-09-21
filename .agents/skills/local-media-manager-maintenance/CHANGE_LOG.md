@@ -717,3 +717,10 @@
 - **隐私与数据保护：** 诊断输出过滤 Authorization/Cookie/Token/Password/API Key/私钥字段；导出不扫描或打包数据库、媒体、原图和 NFO。测试只使用系统临时目录的隔离空数据库，未访问或修改 Windows 正式数据库、NAS、正式媒体和用户数据。
 - **验证：** 性能诊断前端专项 4/4 PASS，后端专项 12/12 PASS，Web 正式构建 PASS；隔离 Bridge API 已走通 start/status/event/summary/export/stop/cleanup，解包确认仅含日志、摘要和 runtime/version 文件，无 `.db` 与敏感匹配。完整 Bridge 回归及最终 diff 边界见本次任务交付报告；未构建发布包、未部署 NAS、未提交 Git。
 - **后续边界：** 2542 部真实扫描、影片墙/滚动/详情返回/搜索/筛选/后台竞争场景及诊断开销对比必须由用户后续在正式环境明确开启诊断后执行；本次不依据尚未采集的数据实施任何性能优化。
+# 2026-09-21 - 修复 fnOS 第三个及后续授权媒体根丢失
+
+- **授权/范围：** 用户明确授权修复任意数量 fnOS 授权媒体根未被 LMM 识别的问题，并补充隔离自动化回归；保留稳定 `/media-roots/<stable-id>`、healthcheck、`service_healthy`、性能诊断中心和播放地址修复，不连接 NAS、不安装、不发布外部服务。
+- **问题标识/证据：** `FNOS-MEDIA-MULTI-ROOTS-ADDITIONAL-ROOT-DROPPED`；官方 API 可返回多条授权路径，但 `query()` 对每条路径执行包用户视角的 `realpath/isdir/access` 检查，任一 fnOS 存储根不可由包用户直接读取时整批查询失败并回退旧缓存，导致新增第三个根不可见。
+- **处理：** 官方 API 已通过路径格式校验并返回授权列表后，直接原子更新多根缓存；不再用包用户本地可见性否定 fnOS 官方授权。Docker Compose 的独立只读 bind mount、稳定 ID 和实际挂载匹配校验保持不变。
+- **验证：** 新增包用户不可见的三根查询回归、2→3→删除→重加→顺序变化稳定 ID 回归，并扩展原生隔离 Docker 集成覆盖 1/2/3/0 根及真实独立挂载。完整测试结果在本次提交后记录。
+- **未完成项：** 真实 NAS/fnOS 安装验收仍由用户后续手动执行，本次不连接、不请求凭据、不安装。

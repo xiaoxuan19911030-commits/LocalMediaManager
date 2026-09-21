@@ -265,6 +265,33 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(m.query(), [str(authorized)])
         self.assertEqual((state / 'run/fnos-authorized-media-paths').read_text(), str(authorized) + '\n')
 
+    def test_official_query_accepts_authorized_roots_not_visible_to_package_user(self):
+        state = self.root / 'state'
+        paths = ['/vol1/1000/one', '/vol3/1000/two', '/vol3/1000/three']
+        with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state), 'TRIM_API_TOKEN': 'token'}, clear=False),
+              patch.object(m, 'unix_request', return_value=(200, self.response(paths).encode())),
+              patch.object(m.os.path, 'isdir', return_value=False),
+              patch.object(m.os, 'access', return_value=False)):
+            self.assertEqual(m.query(), sorted(paths))
+        self.assertEqual((state / 'run/fnos-authorized-media-paths').read_text(), ''.join(path + '\n' for path in sorted(paths)))
+
+    def test_multiple_roots_keep_stable_ids_across_order_delete_and_readd(self):
+        roots = ['/vol1/1000/one', '/vol3/1000/two']
+        self.c.paths = roots
+        self.c.reconcile()
+        first = {mount['Source']: mount['Destination'] for mount in self.c.server['Mounts'] if mount['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')}
+        self.c.paths = [roots[1], '/vol3/1000/three', roots[0]]
+        self.c.reconcile()
+        second = {mount['Source']: mount['Destination'] for mount in self.c.server['Mounts'] if mount['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')}
+        self.assertEqual(second[roots[0]], first[roots[0]])
+        self.assertEqual(second[roots[1]], first[roots[1]])
+        self.c.paths = ['/vol3/1000/three', roots[0]]
+        self.c.reconcile()
+        self.c.paths = [roots[1], roots[0], '/vol3/1000/three']
+        self.c.reconcile()
+        third = {mount['Source']: mount['Destination'] for mount in self.c.server['Mounts'] if mount['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')}
+        self.assertEqual(third, second)
+
     def test_query_without_token_reads_persisted_path(self):
         authorized = self.root / 'authorized'
         state = self.root / 'state/run'
@@ -333,7 +360,8 @@ class ControllerTests(unittest.TestCase):
         with (patch.object(m, 'CONTROL', str(self.root)),
               patch.object(m, 'Controller', return_value=self.c),
               patch.object(m, 'trusted_file', return_value=TEMPLATE),
-              patch.object(m.os, 'geteuid', return_value=0)):
+              patch.object(m.os, 'geteuid', return_value=0),
+              patch.object(m.os, 'lstat', return_value=type('Info', (), {'st_mode': 0o040700, 'st_uid': 0})())):
             self.assertEqual(m.run('status'), 0)
         self.assertTrue(self.c.matches(self.c.server, ['/one']))
         self.assertEqual(self.c.sync_state(), 'synchronized')
@@ -341,7 +369,8 @@ class ControllerTests(unittest.TestCase):
         with (patch.object(m, 'CONTROL', str(self.root)),
               patch.object(m, 'Controller', return_value=self.c),
               patch.object(m, 'trusted_file', return_value=TEMPLATE),
-              patch.object(m.os, 'geteuid', return_value=0)):
+              patch.object(m.os, 'geteuid', return_value=0),
+              patch.object(m.os, 'lstat', return_value=type('Info', (), {'st_mode': 0o040700, 'st_uid': 0})())):
             self.assertEqual(m.run('status'), 0)
         self.assertEqual(len(self.c.operations), first_count)
 

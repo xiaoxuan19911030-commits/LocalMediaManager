@@ -244,9 +244,6 @@ def query():
     try:
         status, data = unix_request(API_SOCKET, '/api/v1/trimapp', 'POST', body, token)
         paths = parse_paths(status, data)
-        for path in paths:
-            if os.path.realpath(path) != path or not os.path.isdir(path) or not os.access(path, os.R_OK | os.X_OK):
-                raise SyncError('authorized-directory-inaccessible')
     except (OSError, TimeoutError, http.client.HTTPException, ValueError, SyncError):
         cached = read_cache()
         if cached:
