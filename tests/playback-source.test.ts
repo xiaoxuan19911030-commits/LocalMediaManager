@@ -1,6 +1,49 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import vm from 'node:vm'
+import ts from 'typescript'
 import { resolvePlaybackSource } from '../src/services/playbackSource.ts'
+
+function loadPlaybackUrlResolver() {
+  const source = readFileSync(new URL('../src/services/desktopPlayback.ts', import.meta.url), 'utf8')
+  const implementation = source.match(/export function resolvePlaybackUrl[\s\S]*?\n}\n/)?.[0]
+  assert.ok(implementation, 'desktop playback URL resolver must exist')
+  const compiled = ts.transpileModule(implementation.replace('export ', ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText
+  const context = vm.createContext({ URL }) as vm.Context & { resolvePlaybackUrl?: (url: string, base: string, web: boolean) => string }
+  vm.runInContext(`${compiled}\nglobalThis.resolvePlaybackUrl = resolvePlaybackUrl`, context)
+  assert.ok(context.resolvePlaybackUrl)
+  return context.resolvePlaybackUrl
+}
+
+const resolvePlaybackUrl = loadPlaybackUrlResolver()
+
+test('Web playback preserves the fnOS application prefix for stream-ticket URLs', () => {
+  const base = 'http://192.168.3.17:5666/app/localmediamanager'
+  const resolved = resolvePlaybackUrl('/api/videos/868/stream?ticket=test', base, true)
+  assert.equal(resolved, `${base}/api/videos/868/stream?ticket=test`)
+  assert.notEqual(new URL(resolved).pathname, '/api/videos/868/stream')
+})
+
+test('Web playback resolves stream URLs without dropping the application prefix', () => {
+  const base = 'http://nas.test/app/localmediamanager'
+  assert.equal(
+    resolvePlaybackUrl('/api/videos/7/stream', base, true),
+    'http://nas.test/app/localmediamanager/api/videos/7/stream',
+  )
+})
+
+test('Desktop Local playback URL behavior remains unchanged', () => {
+  const base = 'http://127.0.0.1:47831'
+  assert.equal(resolvePlaybackUrl('https://nas.test/api/videos/7/stream', base, false), 'https://nas.test/api/videos/7/stream')
+})
+
+test('Remote playback keeps absolute server URLs unchanged', () => {
+  const base = 'https://nas.test:47831'
+  assert.equal(resolvePlaybackUrl('https://nas.test:47831/api/videos/7/stream?ticket=x', base, false), 'https://nas.test:47831/api/videos/7/stream?ticket=x')
+})
 
 test('LocalFile is only valid for Local mode', () => {
   const source = { type: 'LocalFile' as const, path: 'D:\\Movies\\sample.mp4', extension: '.mp4' }
