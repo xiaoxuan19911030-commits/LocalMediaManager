@@ -106,6 +106,7 @@ builder.Services.AddSingleton(serviceProvider => new ImageWorkflowService(
     serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
 builder.Services.AddSingleton(new DataSafetyService(databasePath, configDatabasePath, imageRoot));
 builder.Services.AddSingleton(new LogMaintenanceService());
+builder.Services.AddSingleton(new PerformanceDiagnosticsService(nextDataRoot, databasePath));
 builder.Services.AddSingleton(serviceProvider => new UpdateCheckService(serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient(), databasePath));
 builder.Services.AddSingleton<PlatformCommandService>();
 builder.Services.AddSingleton(new FnosPathSelectionService(fnosMediaHostPaths));
@@ -236,6 +237,7 @@ builder.Services.AddSingleton(serviceProvider => new TaskCommandService(database
     serviceProvider.GetRequiredService<GeneratedCoverTaskService>()));
 
 var app = builder.Build();
+PerformanceDiagnosticsRuntime.Service = app.Services.GetRequiredService<PerformanceDiagnosticsService>();
 app.UseCors();
 app.Use(async (context, next) => {
     // Every API/navigation request is foreground work. The short quiet window
@@ -247,6 +249,35 @@ app.Use(async (context, next) => {
     }
     using IDisposable foreground = SqlitePriority.EnterForeground();
     await next();
+});
+app.Use(async (context, next) => {
+    PerformanceDiagnosticsService diagnostics = context.RequestServices.GetRequiredService<PerformanceDiagnosticsService>();
+    if (!diagnostics.Enabled || context.Request.Path.StartsWithSegments("/api/performance-diagnostics/events")) {
+        await next();
+        return;
+    }
+    string supplied = context.Request.Headers["X-LMM-Operation-Id"].FirstOrDefault() ?? string.Empty;
+    string operationId = supplied.Length is > 0 and <= 96 && supplied.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_')
+        ? supplied
+        : Guid.NewGuid().ToString("N");
+    string? parentOperationId = context.Request.Headers["X-LMM-Parent-Operation-Id"].FirstOrDefault();
+    long started = Stopwatch.GetTimestamp();
+    string result = "Success";
+    using IDisposable operation = diagnostics.PushOperation(operationId, parentOperationId);
+    try { await next(); }
+    catch { result = "Error"; throw; }
+    finally {
+        diagnostics.Record("Api", context.Request.Path.Value ?? "/", "API_TOTAL",
+            Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+            result == "Success" && context.Response.StatusCode >= 400 ? "Error" : result,
+            null,
+            new Dictionary<string, object?> {
+                ["method"] = context.Request.Method,
+                ["statusCode"] = context.Response.StatusCode,
+                ["responseBytes"] = context.Response.ContentLength,
+                ["route"] = context.Request.Path.Value,
+            });
+    }
 });
 app.Use(async (context, next) => {
     try {
@@ -383,6 +414,23 @@ app.MapGet("/api/settings/all", async (SettingsSaveCoordinator coordinator, Canc
     Results.Ok(await coordinator.ReadAsync(token)));
 app.MapGet("/api/settings/defaults", (SettingsSaveCoordinator coordinator) =>
     Results.Ok(coordinator.DefaultSettings()));
+app.MapGet("/api/performance-diagnostics/status", (PerformanceDiagnosticsService diagnostics) => Results.Ok(diagnostics.Status()));
+app.MapPost("/api/performance-diagnostics/start", async (PerformanceSessionStartCommand command, PerformanceDiagnosticsService diagnostics, CancellationToken token) =>
+    Results.Ok(await diagnostics.StartAsync(command, token)));
+app.MapPost("/api/performance-diagnostics/stop", (PerformanceDiagnosticsService diagnostics) => Results.Ok(diagnostics.Stop()));
+app.MapPost("/api/performance-diagnostics/summary", (PerformanceDiagnosticsService diagnostics) => Results.Ok(diagnostics.GenerateSummary()));
+app.MapPost("/api/performance-diagnostics/events", (PerformanceEventCommand[] events, PerformanceDiagnosticsService diagnostics) => {
+    foreach (PerformanceEventCommand item in events.Take(500)) diagnostics.Record(item);
+    return Results.Ok(diagnostics.Status());
+});
+app.MapGet("/api/performance-diagnostics/export", (bool? hideMediaFileNames, PerformanceDiagnosticsService diagnostics) => {
+    PerformanceExportResult export = diagnostics.CreateExport(hideMediaFileNames != false);
+    return Results.File(export.Path, "application/zip", export.FileName);
+});
+app.MapPost("/api/performance-diagnostics/open-directory", (PerformanceDiagnosticsService diagnostics, PlatformCommandService platform) =>
+    Results.Ok(platform.OpenDirectory(diagnostics.Status().LogDirectory)));
+app.MapPost("/api/performance-diagnostics/cleanup", (PerformanceDiagnosticsService diagnostics) =>
+    Results.Ok(new { deletedSessions = diagnostics.ClearOldSessions(), diagnostics.Status().LogDirectory }));
 app.MapPut("/api/settings/all", async (UnifiedSettingsDto input, bool? createMissingMediaStorageRoot, SettingsSaveCoordinator coordinator, CancellationToken token) =>
     Results.Ok(await coordinator.SaveAsync(input, createMissingMediaStorageRoot == true, token)));
 app.MapPut("/api/settings/providers/metatube", async (MetaTubeSettingsDto input, MetadataProviderSettingsService settings) =>
@@ -1035,6 +1083,8 @@ static IResult CachedImageResult(HttpContext context, ImageAssetContent content)
 {
     FileInfo file = new(content.Path);
     if (!file.Exists) return Results.NotFound();
+    PerformanceDiagnosticsRuntime.Service?.Record("Image", "Response", "IMAGE_FILE_OPEN", 0, "Success", null,
+        new Dictionary<string, object?> { ["path"] = content.Path, ["sourceBytes"] = file.Length, ["mime"] = content.ContentType });
     string etag = $"\"lmm-{file.Length:x}-{file.LastWriteTimeUtc.Ticks:x}\"";
     context.Response.Headers.CacheControl = "public, max-age=0, must-revalidate";
     context.Response.Headers.ETag = etag;

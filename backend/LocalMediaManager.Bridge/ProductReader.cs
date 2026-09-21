@@ -568,6 +568,8 @@ public static class ProductReader
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
         string fileStatus, string metadataStatus, long? libraryId, string sort, int limit, int offset, long? genreId = null, long? studioId = null)
     {
+        using IDisposable totalDiagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "DATABASE_TOTAL", limit,
+            new Dictionary<string, object?> { ["limit"] = limit, ["offset"] = offset, ["pagination"] = "offset", ["countQuery"] = true });
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
             ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId);
         return await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, limit, offset);
@@ -1168,7 +1170,9 @@ public static class ProductReader
         await using var count = connection.CreateCommand();
         count.CommandText = $"SELECT COUNT(DISTINCT m.Id) FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id WHERE {condition}";
         foreach (var parameter in parameters) count.Parameters.AddWithValue(parameter.Name, parameter.Value);
-        long total = Convert.ToInt64(await count.ExecuteScalarAsync() ?? 0L);
+        long total;
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "COUNT_QUERY"))
+            total = Convert.ToInt64(await count.ExecuteScalarAsync() ?? 0L);
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT m.Id,COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(m.Title,''),COALESCE(f.FilePath,''),
@@ -1179,8 +1183,13 @@ public static class ProductReader
             """;
         foreach (var parameter in parameters) command.Parameters.AddWithValue(parameter.Name, parameter.Value);
         command.Parameters.AddWithValue("$limit", limit); command.Parameters.AddWithValue("$offset", offset);
-        var items = new List<MediaCardDto>(); await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync()) items.Add(Card(reader, bridgeUrl, cardImageSource));
+        var items = new List<MediaCardDto>();
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "PAGE_QUERY", limit,
+            new Dictionary<string, object?> { ["totalMovies"] = total, ["limit"] = limit, ["offset"] = offset }))
+        {
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) items.Add(Card(reader, bridgeUrl, cardImageSource));
+        }
         return new(items, total, limit, offset);
     }
     private static async Task<long> CountFilteredMoviesAsync(string databasePath, string condition, IReadOnlyList<(string Name,object Value)> parameters)

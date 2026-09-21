@@ -153,6 +153,14 @@ export interface LogCleanupPreview {
   deletableBytes: number; oldestLogTime?: string; activeLogs: string[]; files: LogFile[]; confirmationToken: string
 }
 export interface LogCleanupResult { deletedFiles: number; freedBytes: number; failedFiles: number; failures: string[]; message: string }
+export interface PerformanceDiagnosticsStatus {
+  sessionId: string; enabled: boolean; startedAt?: string; logBytes: number; logDirectory: string
+  recentDiagnosticFile?: string; summaryJson?: string; summaryText?: string
+  operationCount: number; slowOperationCount: number; errorCount: number
+}
+export interface PerformanceDiagnosticsStart {
+  clientKind?: string; clientVersion?: string; browser?: string; mediaRootCount?: number
+}
 export interface UpdateCheckResult {
   currentVersion: string; status: 'up-to-date' | 'update-available' | 'network-error' | 'invalid-response' | 'current-newer'
   message: string; latestVersion?: string; releaseUrl?: string; releaseNotes?: string; checkedAt: string

@@ -2,6 +2,7 @@ import { Box } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { imageResourceFromUrl, invalidateImageResource, resolveImageResource } from '@/services/imageResources'
 import { createOneShotRetry } from '@/services/imageTicketCache'
+import { recordPerformanceEvent } from '@/services/performanceDiagnostics'
 
 const memoryCache = new Map<string, string>()
 
@@ -46,7 +47,14 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
     const image = new Image()
     const resource = imageResourceFromUrl(src)
     const cached = resource ? undefined : memoryCache.get(src)
-    if (cached) { setLoaded(cached); callbacks.current.onLoad?.(); return }
+    if (cached) {
+      setLoaded(cached)
+      recordPerformanceEvent({ category: 'Image', action: 'Load', stage: 'IMAGE_TOTAL', durationMs: 0, result: 'Success', extra: { cache: 'memory', source: src.split('?')[0] } })
+      callbacks.current.onLoad?.()
+      return
+    }
+    const startedAt = performance.now()
+    recordPerformanceEvent({ category: 'Image', action: 'Load', stage: 'IMAGE_REQUEST', durationMs: 0, result: 'Started', extra: { source: src.split('?')[0], lazy: !eager } })
     const retry = createOneShotRetry()
     const load = async (force = false) => {
       try { image.src = resource ? await resolveImageResource(resource, force) : src } catch { if (active) callbacks.current.onError?.() }
@@ -55,12 +63,13 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
       if (active) {
         if (!resource) memoryCache.set(src, image.src)
         setLoaded(image.src)
-        try {
-          if (window.localStorage.getItem('lmm.performanceDiagnostics') === '1') {
-            const timing = performance.getEntriesByName(image.src, 'resource').at(-1) as PerformanceResourceTiming | undefined
-            console.info('[LMM perf:image]', image.src.split('?')[0], timing ? `${Math.round(timing.responseStart - timing.startTime)}ms first-byte, ${Math.round(timing.responseEnd - timing.startTime)}ms complete` : 'complete')
-          }
-        } catch { /* diagnostics must never affect image rendering */ }
+        const timing = performance.getEntriesByName(image.src, 'resource').at(-1) as PerformanceResourceTiming | undefined
+        const rect = ref.current?.getBoundingClientRect()
+        recordPerformanceEvent({ category: 'Image', action: 'Load', stage: 'IMAGE_TOTAL', durationMs: performance.now() - startedAt, result: 'Success', extra: {
+          source: image.src.split('?')[0], cache: timing?.transferSize === 0 ? 'browser' : 'network', transferBytes: timing?.transferSize ?? 0,
+          responseBytes: timing?.decodedBodySize ?? 0, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight,
+          displayWidth: Math.round(rect?.width ?? 0), displayHeight: Math.round(rect?.height ?? 0), lazy: !eager,
+        } })
         callbacks.current.onLoad?.()
       }
     }
@@ -80,7 +89,7 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
 
   return <Box ref={ref} sx={{ width: '100%', height: '100%', minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'block', bgcolor }}>
     {loaded && (
-      <Box component="img" src={loaded} alt={alt} sx={{ width: '100%', height: '100%', objectFit: fit, objectPosition: position, transition: 'object-position .2s ease', display: 'block' }}/>
+      <Box component="img" data-lmm-loaded-image src={loaded} alt={alt} sx={{ width: '100%', height: '100%', objectFit: fit, objectPosition: position, transition: 'object-position .2s ease', display: 'block' }}/>
     )}
   </Box>
 }

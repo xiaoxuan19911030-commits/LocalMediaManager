@@ -2,10 +2,11 @@ import { invoke } from '@tauri-apps/api/core'
 import { isDesktopClient, webServerOrigin } from '@/services/clientPlatform'
 import { selectLocalSaveLocation, writeLocalDownload } from '@/services/desktopFileDialogs'
 import { readSuccessfulJson } from '@/services/bridgeResponse'
+import { configurePerformanceEventSink, performanceDiagnosticsEnabled, performanceOperationHeaders, recordPerformanceEvent, type PerformanceEvent } from '@/services/performanceDiagnostics'
 import type { ActorDetail, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRepairPreview, AdvancedSearchFilters, BridgeHealth, CoverCrop, DashboardSummary, DiagnosticsResult, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EntityPageResult, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageCenterStatus, ImageCropCommand, ImageDeletePreview, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, LibrarySummary, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDeletePreview, MovieDetail, MovieNumberUpdateResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult } from '@/types/media'
 import type { JavBusSettings } from '@/types/settings'
 import type { MediaStorageAvailability, MetadataHealthAnalysisState, MetadataHealthSummary } from '@/types/media'
-import type { BackupCreateCommand, BackupResult, BackupValidation, DataSafetyOverview, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MetaTubeSettings, MediaDirectoryListing, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
+import type { BackupCreateCommand, BackupResult, BackupValidation, DataSafetyOverview, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MetaTubeSettings, MediaDirectoryListing, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
 import type { ProviderDashboardItem, ProviderPlaygroundResult } from '@/types/providerEngine'
 
 export const DEFAULT_SERVER_ORIGIN = 'http://127.0.0.1:47831'
@@ -85,10 +86,6 @@ export const LMM_DATA_CHANGED_EVENT = 'lmm:data-changed'
 
 const bridgeRequestTimeoutMs = 15_000
 
-function performanceDiagnosticsEnabled() {
-  try { return window.localStorage.getItem('lmm.performanceDiagnostics') === '1' } catch { return false }
-}
-
 let tokenPromise: Promise<string> | undefined
 let remoteRefreshPromise: Promise<void> | undefined
 const sessionToken = (refresh = false) => {
@@ -159,6 +156,7 @@ function parseBridgeError(body: string, status: number) {
 async function request<T>(path: string, init?: RequestInit, retrySession = true, timeoutMs = bridgeRequestTimeoutMs): Promise<T> {
   const startedAt = performanceDiagnosticsEnabled() ? performance.now() : 0
   const headers = new Headers(init?.headers)
+  Object.entries(performanceOperationHeaders()).forEach(([key, value]) => headers.set(key, value))
   const method = (init?.method ?? 'GET').toUpperCase()
   if (path !== '/health') {
     if (clientRuntime?.serverMode === 'Remote') {
@@ -191,7 +189,10 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
     throw new Error(error.message)
     }
     const result = await readSuccessfulJson<T>(response)
-    if (startedAt) console.info('[LMM perf]', path, `${Math.round(performance.now() - startedAt)}ms`, response.status)
+    if (startedAt && !path.startsWith('/api/performance-diagnostics/')) recordPerformanceEvent({
+      category: 'Frontend', action: 'ApiRequest', stage: 'API_RESPONSE', durationMs: performance.now() - startedAt,
+      result: 'Success', extra: { route: path.split('?')[0], method, statusCode: response.status, responseBytes: Number(response.headers.get('content-length') || 0) },
+    })
     if (method !== 'GET' && !path.startsWith('/api/metadata/health/analysis') && !path.startsWith('/api/developer/providers')) {
       window.dispatchEvent(new CustomEvent(LMM_DATA_CHANGED_EVENT, { detail: { path, method } }))
     }
@@ -284,6 +285,13 @@ export const bridge = {
   settingsDiagnostics: () => request<SystemDiagnostic>('/api/settings/diagnostics'),
   logCleanupPreview: (retentionDays: number, includeAllHistory = false) => request<LogCleanupPreview>(`/api/system/logs/cleanup-preview?${new URLSearchParams({ retentionDays: String(retentionDays), includeAllHistory: String(includeAllHistory) })}`),
   cleanupLogs: (retentionDays: number, includeAllHistory: boolean, confirmationToken: string) => request<LogCleanupResult>('/api/system/logs/cleanup', { method: 'POST', body: JSON.stringify({ retentionDays, includeAllHistory, confirmationToken }) }),
+  performanceDiagnosticsStatus: () => request<PerformanceDiagnosticsStatus>('/api/performance-diagnostics/status'),
+  startPerformanceDiagnostics: (value: PerformanceDiagnosticsStart) => request<PerformanceDiagnosticsStatus>('/api/performance-diagnostics/start', { method: 'POST', body: JSON.stringify(value) }),
+  stopPerformanceDiagnostics: () => request<PerformanceDiagnosticsStatus>('/api/performance-diagnostics/stop', { method: 'POST' }),
+  generatePerformanceSummary: () => request<PerformanceDiagnosticsStatus>('/api/performance-diagnostics/summary', { method: 'POST' }),
+  openPerformanceDiagnosticsDirectory: () => request<PlatformOpenResult>('/api/performance-diagnostics/open-directory', { method: 'POST' }),
+  cleanupPerformanceDiagnostics: () => request<{ deletedSessions: number; logDirectory: string }>('/api/performance-diagnostics/cleanup', { method: 'POST' }),
+  exportPerformanceDiagnostics: (hideMediaFileNames = true) => download(`/api/performance-diagnostics/export?${new URLSearchParams({ hideMediaFileNames: String(hideMediaFileNames) })}`, `performance-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.zip`),
   checkUpdates: () => request<UpdateCheckResult>('/api/system/update/check', { method: 'POST' }),
   testMdcNg: (value: MdcNgSettings) => request<ProviderConnectionResult>('/api/settings/providers/mdc-ng/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testMetaTube: (value: MetaTubeSettings) => request<ProviderConnectionResult>('/api/settings/providers/metatube/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
@@ -444,3 +452,7 @@ export const bridge = {
   previewDeleteMovie: (movieId: number) => request<MovieDeletePreview>(`/api/videos/${movieId}/delete-preview`),
   deleteMovie: (movieId: number, confirmationToken: string) => request<MutationResult>(`/api/videos/${movieId}/delete`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
 }
+
+configurePerformanceEventSink((events: PerformanceEvent[]) => request<PerformanceDiagnosticsStatus>('/api/performance-diagnostics/events', {
+  method: 'POST', body: JSON.stringify(events),
+}))

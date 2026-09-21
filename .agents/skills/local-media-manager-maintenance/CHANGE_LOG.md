@@ -701,3 +701,19 @@
 - **处理：** 三份 Compose 改为按 `Japan-Tokyo` 节点名选择 `${TRIM_PKGVAR}/scraper/egress/node.yaml` 中的全部 VLESS/REALITY 字段；网络改为项目管理 bridge。Xray 只记录 server/port/SNI/fingerprint 与敏感字段是否存在，Squid 启动日志标记固定 parent 和 access log；真实敏感值不进入日志。Server 无 Xray/Squid `depends_on`，代理失败仅使刮削不可用。
 - **验证：** fnOS 隔离真机已证明 MetaTube → Squid `FIRSTUP_PARENT` → Xray Reality → 外部 Provider 及图片成功，且无 `HIER_DIRECT`；临时资源已清理。本地专项、三份 Compose config、媒体目录保护 4/4、Controller 42/42、Shell/PowerShell 语法和 diff 门禁执行；正式 NAS 集成仍需后续明确授权，本轮未打包、上传或安装。
 - **防复发：** 发布门禁必须校验节点名、私有只读配置挂载、固定 parent、无 DIRECT、无宿主端口、Server 无代理启动依赖及 `/data`/`/media` 原契约；隔离验证不能自动授权修改或启动正式 NAS Project。
+# 2026-09-20 - 实施：FNOS-MEDIA-MULTI-ROOTS-STABLE-MOUNT
+
+- **授权/范围：** 用户明确将 fnOS 视为空数据库测试环境，授权仅修复 fnOS 多存储空间媒体授权、独立容器挂载、生命周期持久化和多根选择器；禁止修改 Windows 正式数据库，未触碰 Windows 数据迁移、刮削、代理、影片墙或用户数据。
+- **根因：** 既有 `media_auth_controller.py`、Compose 渲染器和 Server 路径选择服务只支持一个授权根，并将其固定挂载到 `/media:ro`；多个官方授权路径会被拒绝或无法生成挂载。
+- **处理：** 官方授权结果改为持久化多路径列表；每个规范化宿主路径按 SHA-256 前 12 位生成稳定容器根 `/media-roots/<stable-id>`，独立只读 bind mount；授权增删不按数组序号重排。Server、路径解析、媒体目录浏览和 Web 选择器同步使用 `/media-roots`；保留 Server healthcheck、Gateway/Edge `service_healthy` 依赖及非媒体持久挂载保护。
+- **验证：** Bridge 全量测试 630/630 PASS；fnOS path selection 5/5 PASS；Web 媒体目录测试 4/4 PASS；Python 控制器专项 42/42 PASS；三份 Compose `config --quiet` PASS；Web fnOS 构建 PASS。真实 NAS 双存储空间、重启、Compose 重建、FPK 更新和 NAS 重启尚未执行，不能以本地结果替代真机验收。
+- **防复发：** 禁止把多个授权路径拼成一条 Compose volume，禁止在只读媒体 bind 内嵌套第二挂载，禁止按当前数组位置生成容器路径；正式验收必须核对稳定 ID、两个独立挂载、healthcheck、重启/重建/升级持久性和空数据库不重建。
+
+## 2026-09-21 - 实施：PERFORMANCE-DIAGNOSTICS-CENTER
+
+- **授权/范围：** 用户明确要求新增默认关闭、低侵入、可导出的性能诊断基础设施，只允许埋点与规则型摘要；禁止修改扫描结果、影片墙加载/分页/虚拟化策略、图片缓存策略、数据库结构、刮削、播放、fnOS 多根挂载及用户数据。
+- **处理：** 设置页“日志与诊断”新增本机持久的性能诊断开关和 Session 管理；前端 Operation ID 经请求头贯穿 API/后端，并聚合 Long Task、影片墙渲染/滚动/可见图片和图片传输指标。Server 统一记录 API、数据库、文件/图片和扫描阶段耗时，每 5 秒采样进程资源及只读后台任务快照；JSONL 日志采用单文件 10 MB、总量 100 MB、最多 3 个 Session，生成 JSON/TXT 摘要及可隐藏媒体路径的 ZIP。
+- **诊断规则：** 摘要包含 P50/P95/Max、每个 Operation 的高耗时阶段、扫描分解、影片墙指标、图片缓存/传输、重复读取、资源峰值和后台任务时间线；针对 N+1、原图过大、缺少虚拟化、缓存命中低和高频提交给出证据规则。500/2,500/5,000/10,000/20,000 规模仅按已观测分页/DOM 策略标记为 ProjectionNotMeasured，不伪装成真实基准。
+- **隐私与数据保护：** 诊断输出过滤 Authorization/Cookie/Token/Password/API Key/私钥字段；导出不扫描或打包数据库、媒体、原图和 NFO。测试只使用系统临时目录的隔离空数据库，未访问或修改 Windows 正式数据库、NAS、正式媒体和用户数据。
+- **验证：** 性能诊断前端专项 4/4 PASS，后端专项 12/12 PASS，Web 正式构建 PASS；隔离 Bridge API 已走通 start/status/event/summary/export/stop/cleanup，解包确认仅含日志、摘要和 runtime/version 文件，无 `.db` 与敏感匹配。完整 Bridge 回归及最终 diff 边界见本次任务交付报告；未构建发布包、未部署 NAS、未提交 Git。
+- **后续边界：** 2542 部真实扫描、影片墙/滚动/详情返回/搜索/筛选/后台竞争场景及诊断开销对比必须由用户后续在正式环境明确开启诊断后执行；本次不依据尚未采集的数据实施任何性能优化。

@@ -21,7 +21,8 @@ import { buildInfo } from '@/buildInfo'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay } from '@/components/workspace/movieWallDisplay'
 import { bridge, completeRemotePairing, createRemotePairingRequest, currentClientRuntime, initializeClientRuntime, type ClientRuntimeSettings, type RemotePairingRequest } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
-import { clientCapabilities, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
+import { clientCapabilities, clientPlatform, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
+import { flushPerformanceEvents, performanceDiagnosticsEnabled, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
 import { readFnosAuthorizationDiagnostics, type FnosAuthorizationDiagnostics } from '@/services/fnosAuthorizationDiagnostics'
 import { openFnosAppSettings, selectFile, selectFolder } from '@/services/pathPicker'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
@@ -30,12 +31,12 @@ import { visibleConnectedDevices, visiblePendingPairings, type RemoteDeviceManag
 import { useColorMode } from '@/themes/ThemeContext'
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
 import type { BridgeHealth, TaskItem } from '@/types/media'
-import type { BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
+import type { BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 
 const categories = [
   ['general', '常规'], ['dataServer', '数据服务器'], ['appearance', '外观'], ['search', '搜索与筛选'], ['metadata', '元数据'],
-  ['plugins', '插件中心'], ['rename', '重命名'], ['mediaStorage', '媒体资源'], ['shortcuts', '快捷键'], ['data', '数据与备份'], ['developer', '开发者'], ['about', '关于'],
+  ['plugins', '插件中心'], ['rename', '重命名'], ['mediaStorage', '媒体资源'], ['shortcuts', '快捷键'], ['data', '数据与备份'], ['diagnostics', '日志与诊断'], ['developer', '开发者'], ['about', '关于'],
 ] as const
 
 type Category = (typeof categories)[number][0]
@@ -313,6 +314,7 @@ export default function SettingsPage() {
           <MovieWallSection value={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setValue={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>
         </Stack>}
         {category === 'data' && <DataSection overview={overview} ratingRetention={draft.ratingRetention} setRatingRetention={(value) => updateDraft('ratingRetention', value)} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} restoreMode={restoreMode} setRestoreMode={setRestoreMode} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
+        {category === 'diagnostics' && <PerformanceDiagnosticsSection/>}
         {category === 'developer' && <ProviderPlayground/>}
         {category === 'about' && <AboutSection overview={overview} health={health} system={draft.system} setSystem={(value) => updateDraft('system', value)} updateResult={updateResult} checkUpdates={checkUpdates}/>}
       </Stack>
@@ -1227,6 +1229,75 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
     </SurfaceSection>
   </Stack>
 }
+function PerformanceDiagnosticsSection() {
+  const [status, setStatus] = useState<PerformanceDiagnosticsStatus>()
+  const [enabled, setEnabled] = useState(performanceDiagnosticsEnabled())
+  const [hideMediaFileNames, setHideMediaFileNames] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const refresh = useCallback(() => bridge.performanceDiagnosticsStatus().then(setStatus).catch(reason => setMessage((reason as Error).message)), [])
+  useEffect(() => { void refresh(); const timer = window.setInterval(refresh, 5000); return () => window.clearInterval(timer) }, [refresh])
+
+  const toggle = async (next: boolean) => {
+    setBusy(true); setMessage('')
+    try {
+      if (next) {
+        savePerformanceDiagnosticsPreference(true)
+        setEnabled(true)
+        startBrowserPerformanceObservers()
+        setStatus(await bridge.startPerformanceDiagnostics({ clientKind: clientPlatform(), clientVersion: buildInfo.version, browser: navigator.userAgent }))
+        setMessage('性能诊断 Session 已开始。')
+      } else {
+        await flushPerformanceEvents()
+        setStatus(await bridge.stopPerformanceDiagnostics())
+        savePerformanceDiagnosticsPreference(false)
+        setEnabled(false)
+        setMessage('性能诊断已关闭，摘要已经生成。')
+      }
+    } catch (reason) {
+      if (next) savePerformanceDiagnosticsPreference(false)
+      setEnabled(!next)
+      setMessage((reason as Error).message)
+    } finally { setBusy(false) }
+  }
+
+  const run = async (work: () => Promise<unknown>, success: string) => {
+    setBusy(true); setMessage('')
+    try { await work(); setMessage(success); await refresh() } catch (reason) { setMessage((reason as Error).message) } finally { setBusy(false) }
+  }
+
+  return <Stack spacing={2}>
+    <SurfaceSection title="性能诊断" description="按 Session 记录前端、API、数据库、文件与图片耗时；默认关闭，设置仅保存在本机。">
+      <Stack spacing={1.5}>
+        <FormControlLabel control={<Switch checked={enabled} disabled={busy} onChange={event => void toggle(event.target.checked)}/>} label={enabled ? '性能诊断模式已开启' : '性能诊断模式已关闭'}/>
+        {message && <Alert severity={message.includes('失败') || message.includes('错误') ? 'warning' : 'info'}>{message}</Alert>}
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2,minmax(0,1fr))' }, gap: 1 }}>
+          <DiagnosticValue label="当前 Session ID" value={status?.sessionId || '无'}/>
+          <DiagnosticValue label="开始时间" value={status?.startedAt ? new Date(status.startedAt).toLocaleString() : '未开始'}/>
+          <DiagnosticValue label="当前日志大小" value={size(status?.logBytes)}/>
+          <DiagnosticValue label="操作 / 慢操作 / 错误" value={`${status?.operationCount ?? 0} / ${status?.slowOperationCount ?? 0} / ${status?.errorCount ?? 0}`}/>
+        </Box>
+        <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>最近诊断文件：{status?.recentDiagnosticFile || '无'}</Typography>
+        <FormControlLabel control={<Switch checked={hideMediaFileNames} onChange={event => setHideMediaFileNames(event.target.checked)}/>} label="导出时隐藏媒体文件名"/>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Button variant="outlined" startIcon={<FolderRoundedIcon/>} disabled={busy} onClick={() => void run(() => bridge.openPerformanceDiagnosticsDirectory(), '已打开日志目录')}>打开日志目录</Button>
+          <Button variant="outlined" disabled={busy || !status?.enabled} onClick={() => void run(() => bridge.generatePerformanceSummary(), '诊断摘要已生成')}>生成诊断摘要</Button>
+          <Button variant="contained" startIcon={<CloudDownloadRoundedIcon/>} disabled={busy || !status?.sessionId} onClick={() => void run(() => bridge.exportPerformanceDiagnostics(hideMediaFileNames), '诊断包已导出')}>导出诊断包</Button>
+          <Button color="error" variant="outlined" disabled={busy} onClick={() => {
+            if (window.confirm('只会清理旧的性能诊断 Session，不会删除数据库、普通日志或媒体文件。确定继续吗？'))
+              void run(() => bridge.cleanupPerformanceDiagnostics(), '旧性能诊断日志已清理')
+          }}>清理旧诊断日志</Button>
+        </Stack>
+        <Typography variant="caption" color="text.secondary">单文件 10 MB 滚动，总容量 100 MB，最多保留最近 3 个 Session。诊断包不包含数据库、Token、Cookie、密码、私钥、原始影片或图片。</Typography>
+      </Stack>
+    </SurfaceSection>
+  </Stack>
+}
+
+function DiagnosticValue({ label, value }: { label: string; value: string }) {
+  return <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 1.5 }}><Typography variant="caption" color="text.secondary">{label}</Typography><Typography sx={{ fontWeight: 800, overflowWrap: 'anywhere' }}>{value}</Typography></Paper>
+}
+
 function LogsSection({ system, setSystem, diagnostics, logPreview, includeAll, setIncludeAll, runDiagnostics, previewLogs }: {
   system: SystemSettings
   setSystem: (value: SystemSettings) => void

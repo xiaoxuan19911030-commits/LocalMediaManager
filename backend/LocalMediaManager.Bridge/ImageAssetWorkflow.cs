@@ -33,6 +33,10 @@ public static class ImageFileValidator
     public static async Task<ImageValidationResult> ValidateAsync(string path, string? declaredContentType = null,
         CancellationToken cancellationToken = default)
     {
+        long sourceBytes = 0;
+        try { sourceBytes = new FileInfo(path).Length; } catch { }
+        using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Validate", "IMAGE_FILE_CHECK", null,
+            new Dictionary<string, object?> { ["path"] = path, ["sourceBytes"] = sourceBytes });
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             return new(false, "Missing", null, 0, 0, 0, null, "图片文件不存在。");
 

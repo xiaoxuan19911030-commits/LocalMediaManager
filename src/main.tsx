@@ -4,8 +4,10 @@ import { RouterProvider } from 'react-router'
 import { router } from '@/app/router'
 import { LmmThemeProvider } from '@/themes/ThemeContext'
 import { BrandSplash } from '@/components/BrandSplash'
-import { initializeClientRuntime } from '@/services/bridge'
-import { isWebClient } from '@/services/clientPlatform'
+import { bridge, initializeClientRuntime } from '@/services/bridge'
+import { clientPlatform, isWebClient } from '@/services/clientPlatform'
+import { buildInfo } from '@/buildInfo'
+import { performanceDiagnosticsEnabled, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
 import './styles.css'
 
 const root = document.getElementById('root')
@@ -34,10 +36,19 @@ const renderApp = () => createRoot(root).render(
   </React.StrictMode>,
 )
 
+const initializePerformanceDiagnostics = async () => {
+  if (!performanceDiagnosticsEnabled()) return
+  startBrowserPerformanceObservers()
+  const status = await bridge.performanceDiagnosticsStatus()
+  if (!status.enabled) await bridge.startPerformanceDiagnostics({
+    clientKind: clientPlatform(), clientVersion: buildInfo.version, browser: navigator.userAgent,
+  })
+}
+
 // Web must render its shell even when the Gateway/runtime is temporarily unavailable.
 if (isWebClient()) {
   renderApp()
-  void initializeClientRuntime().catch(error => console.error('WEB_RUNTIME_INIT_ERROR', error))
+  void initializeClientRuntime().then(initializePerformanceDiagnostics).catch(error => console.error('WEB_RUNTIME_INIT_ERROR', error))
 } else {
-  void initializeClientRuntime().finally(renderApp)
+  void initializeClientRuntime().then(initializePerformanceDiagnostics).catch(() => undefined).finally(renderApp)
 }

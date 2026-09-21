@@ -11,6 +11,7 @@ import { MovieResultContainer, useMovieActions } from '@/components/workspace/Mo
 import { WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import { bridge } from '@/services/bridge'
+import { beginPerformanceOperation, recordPerformanceEvent } from '@/services/performanceDiagnostics'
 import type { AdvancedSearchFilters, MediaItem, MediaLibrary } from '@/types/media'
 
 const toolbarScrollSx = {
@@ -219,6 +220,7 @@ export function MovieWall({
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   const [menuKind, setMenuKind] = useState<MenuKind>()
   const loadSeq = useRef(0)
+  const pendingPerformanceAction = useRef('Open')
   const movieActions = useMovieActions({ onNotice: setNotice })
 
   const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, view }), [defaultsSignature, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
@@ -246,20 +248,56 @@ export function MovieWall({
 
   const load = useCallback(() => {
     const seq = ++loadSeq.current
+    const diagnostics = beginPerformanceOperation('MovieWall', pendingPerformanceAction.current, {
+      page, pageSize: effectivePageSize, offset: (page - 1) * effectivePageSize,
+      pagination: 'offset', virtualization: false, lazyImages: true, prefetchPages: 0,
+    })
+    pendingPerformanceAction.current = 'Reload'
     if (import.meta.env.DEV) console.debug('[MovieWall] Loading Start', { query, page, seq })
     setLoading(true)
     setError('')
     const advancedSearchStartedAt = performance.now()
     bridge.advancedSearch(buildSearchFilters())
       .then((result) => {
+        diagnostics.event('API_RETURN', undefined, 'Success', result.items.length, {
+          totalMovies: result.total, returnedMovies: result.items.length, page, pageSize: effectivePageSize,
+        })
         if (seq === loadSeq.current) {
           if (import.meta.env.DEV) console.debug('[MovieWall] Search Response Count', { count: result.items.length, total: result.total, seq })
           setItems(result.items); setTotal(result.total)
-        }
+          window.requestAnimationFrame(() => {
+            if (seq !== loadSeq.current) { diagnostics.complete('Superseded', result.items.length, { supersededBySequence: loadSeq.current }); return }
+            const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-lmm-movie-card]'))
+            const visibleCards = cards.filter(card => { const rect = card.getBoundingClientRect(); return rect.bottom > 0 && rect.top < window.innerHeight })
+            const firstCardMs = performance.now() - advancedSearchStartedAt
+            diagnostics.event('FIRST_MOVIE_CARD', firstCardMs, 'Success', visibleCards.length)
+            diagnostics.complete('Success', result.items.length, {
+              totalMovies: result.total, domCards: cards.length, visibleCards: visibleCards.length,
+              offscreenCards: Math.max(0, cards.length - visibleCards.length), firstContentTimeMs: firstCardMs,
+              pageSize: effectivePageSize, pagination: 'offset', virtualization: false, lazyImages: true, prefetchPages: 0,
+            })
+            if (diagnostics.operationId && visibleCards.length > 0) {
+              const imageStartedAt = performance.now()
+              let reportedHalf = false
+              const timer = window.setInterval(() => {
+                const loadedImages = visibleCards.filter(card => card.querySelector('[data-lmm-loaded-image]')).length
+                const ratio = loadedImages / visibleCards.length
+                if (!reportedHalf && ratio >= .5) {
+                  reportedHalf = true
+                  diagnostics.event('VISIBLE_IMAGES_50_PERCENT', performance.now() - imageStartedAt, 'Success', loadedImages, { visibleImages: visibleCards.length })
+                }
+                if (ratio >= 1 || performance.now() - imageStartedAt >= 15_000) {
+                  diagnostics.event('VISIBLE_IMAGES_100_PERCENT', performance.now() - imageStartedAt, ratio >= 1 ? 'Success' : 'Timeout', loadedImages, { visibleImages: visibleCards.length })
+                  window.clearInterval(timer)
+                }
+              }, 100)
+            }
+          })
+        } else diagnostics.complete('Superseded', result.items.length, { supersededBySequence: loadSeq.current })
       })
-      .catch((reason: Error) => { if (seq === loadSeq.current) { if (import.meta.env.DEV) console.debug('[MovieWall] Search Error', reason); setError(reason.message) } })
+      .catch((reason: Error) => { diagnostics.complete('Error'); if (seq === loadSeq.current) { if (import.meta.env.DEV) console.debug('[MovieWall] Search Error', reason); setError(reason.message) } })
       .finally(() => { if (seq === loadSeq.current) { if (import.meta.env.DEV) console.debug('[MovieWall] Loading End', { seq }); setLoading(false) } })
-  }, [buildSearchFilters])
+  }, [buildSearchFilters, effectivePageSize, page])
 
   useEffect(() => {
     const onDeleteSubmitted = (event: Event) => {
@@ -291,6 +329,29 @@ export function MovieWall({
     return () => window.clearInterval(timer)
   }, [items])
   useEffect(() => () => { loadSeq.current += 1 }, [])
+  useEffect(() => {
+    let startedAt = 0
+    let lastAt = 0
+    let frames = 0
+    let raf = 0
+    let finishTimer = 0
+    const finish = () => {
+      if (!startedAt) return
+      window.cancelAnimationFrame(raf)
+      const duration = Math.max(1, performance.now() - startedAt)
+      recordPerformanceEvent({ category: 'MovieWall', action: 'Scroll', stage: 'MOVIE_WALL_SCROLL_SUMMARY', durationMs: duration, result: 'Success',
+        extra: { averageFps: Math.round(frames * 1000 / duration), cardsRendered: items.length, totalMovies: total } })
+      startedAt = lastAt = frames = 0
+    }
+    const frame = (now: number) => { frames++; if (now - lastAt < 180) raf = window.requestAnimationFrame(frame); else finish() }
+    const onScroll = () => {
+      const now = performance.now(); lastAt = now
+      if (!startedAt) { startedAt = now; raf = window.requestAnimationFrame(frame) }
+      window.clearTimeout(finishTimer); finishTimer = window.setTimeout(finish, 250)
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => { window.removeEventListener('scroll', onScroll); window.clearTimeout(finishTimer); window.cancelAnimationFrame(raf) }
+  }, [items.length, total])
   useEffect(() => { bridge.libraries().then(setLibraries).catch(() => undefined) }, [])
   useEffect(() => setAdaptivePageSize(pageSize), [pageSize])
   useEffect(() => {
@@ -324,6 +385,7 @@ export function MovieWall({
   const goToPage = useCallback((nextPage: number) => {
     const clamped = Math.max(1, Math.min(totalPages, nextPage))
     if (clamped === page) return
+    pendingPerformanceAction.current = 'PageChange'
     setPage(clamped)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [page, totalPages])
@@ -399,8 +461,8 @@ export function MovieWall({
       .catch((reason: Error) => setNotice(reason.message))
       .finally(() => setRatingSavingId(undefined))
   }
-  const submitSearch = () => { setPage(1); setQuery(normalizeSearch(search)) }
-  const clearSearch = () => { setSearch(''); setQuery(''); setPage(1) }
+  const submitSearch = () => { pendingPerformanceAction.current = 'Search'; setPage(1); setQuery(normalizeSearch(search)) }
+  const clearSearch = () => { pendingPerformanceAction.current = 'SearchClear'; setSearch(''); setQuery(''); setPage(1) }
   const context = { total, items, loading, query, filters: buildSearchFilters(1, 0), reload: load } satisfies MovieWallRenderContext
   const stats = defaultLabel || renderStats ? <Stack spacing={1}>{defaultLabel}{renderStats?.(context)}</Stack> : undefined
 
@@ -431,6 +493,7 @@ export function MovieWall({
   const openMenu = (anchor: HTMLElement, kind: MenuKind) => { setMenuAnchor(anchor); setMenuKind(kind) }
   const closeMenu = () => { setMenuAnchor(null); setMenuKind(undefined) }
   const applyMenuValue = (kind: MenuKind, value: string) => {
+    pendingPerformanceAction.current = kind === 'sort' ? 'Sort' : kind === 'library' ? 'LibraryFilter' : 'Filter'
     setPage(1)
     if (kind === 'sort') setSort(value)
     else if (kind === 'rating') setRating(value)
