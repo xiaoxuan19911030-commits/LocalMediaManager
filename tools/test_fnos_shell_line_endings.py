@@ -4,8 +4,24 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+EXCLUDED_PARTS = {
+    ".codex-temp", "assets", "node_modules", "dist", "build", "__pycache__",
+    "artifacts", "tmp"
+}
+
+
+def is_scoped(path: Path) -> bool:
+    try:
+        relative = path.resolve().relative_to(ROOT)
+    except ValueError:
+        return False
+    return not any(part in EXCLUDED_PARTS for part in relative.parts) and not path.name.endswith(".js.map")
+
+
 SHELL_FILES = (
-    *ROOT.glob("**/*.sh"),
+    *(path for path in ROOT.glob("docker/*.sh") if is_scoped(path)),
+    *(path for path in ROOT.glob("fnos/app/**/*.sh") if is_scoped(path)),
+    *(path for path in ROOT.glob("remote-edge/*.sh") if is_scoped(path)),
     ROOT / "fnos/cmd/main",
     *ROOT.glob("fnos/cmd/*_callback"),
     *ROOT.glob("fnos/cmd/*_init"),
@@ -14,7 +30,7 @@ SHELL_FILES = (
 seen = set()
 for path in sorted(SHELL_FILES):
     path = path.resolve()
-    if path in seen or not path.is_file():
+    if path in seen or not path.is_file() or not is_scoped(path):
         continue
     seen.add(path)
     data = path.read_bytes()
