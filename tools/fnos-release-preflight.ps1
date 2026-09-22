@@ -147,6 +147,10 @@ if ($FpkFile) {
         throw "FINAL_FPK_MISSING_SCRAPER_PROXY_FILE: $requiredScraperFile"
       }
     }
+    $upstreamBytes = [IO.File]::ReadAllBytes((Join-Path $payload 'docker\scraper-proxy\upstream.conf'))
+    if (@($upstreamBytes | Where-Object { $_ -eq 13 }).Count -ne 0) {
+      throw 'FINAL_FPK_SCRAPER_UPSTREAM_CRLF'
+    }
     foreach ($requiredScraperSetting in @(
         'HTTP_PROXY: http://scraper-proxy:17890',
         'LMM_XRAY_EGRESS_NODE: Japan-Tokyo',

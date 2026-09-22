@@ -1,5 +1,12 @@
 # 更新与修复记录
 
+## 2026-09-22 - 修复 scraper-proxy upstream 配置在正式 FPK 中被转换为 CRLF
+
+- **授权/范围：** 用户明确授权修复 1.3.9 真机 `upstream-config-invalid` 启动故障，并重新生成下一正式版本；仅修改 scraper-proxy 配置的发布行尾保护、FPK 预检和专项回归，不修改代理规则、媒体根、性能诊断、播放、数据库或 NAS。
+- **问题标识/证据：** `FNOS-SCRAPER-UPSTREAM-CRLF-RELEASE`。源码 Git blob 的 `fnos/app/docker/scraper-proxy/upstream.conf` 为 LF，但 1.3.9 clean release worktree 与 FPK 中该文件为 CRLF；入口 `awk` 校验把 `default\r` 当作无效 token，输出 `upstream-config-invalid expected=cache_peer-parent-default-only`。
+- **处理：** `.gitattributes` 明确将 `upstream.conf` 固定为 LF；FPK 解包预检拒绝该文件包含 CR 字节；Compose 专项测试锁定该行尾属性。validator 继续严格要求唯一 `cache_peer ... parent ... default`，未删除或放宽校验。
+- **验证：** 待 1.4.0 clean release worktree、scraper-proxy 隔离容器、完整回归及 FPK/镜像 tar 构建完成后补充最终结果；不连接 NAS、不上传、不安装。
+
 ## 2026-09-16 — FNOS-SCRAPER-RUNTIME-DNS-AND-METATUBE-HEALTH-1.3.5
 
 - **授权/范围：** 用户提供 v1.3.4 真机 MetaTube `DNS/TCP OK + HTTP 404` 与 Server 解析 `scraper-proxy:17890` 失败证据，授权仅修这两个正式集成问题并在安装前停止报告。Xray/Japan-Tokyo、Cookie、媒体授权、`/media`、数据库、用户数据、远程挂载、前端、播放器和影片墙冻结。
