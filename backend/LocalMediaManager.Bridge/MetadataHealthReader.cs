@@ -98,10 +98,10 @@ public static class MetadataHealthDefinition
     public static string ImagePhysical(string movieAlias, string type, bool allowNetworkAccess = true) =>
         $"EXISTS(SELECT 1 FROM Images hi WHERE hi.MovieId={movieAlias}.Id AND {ImageTypePredicate("hi", type)} AND {(allowNetworkAccess ? "lmm_file_exists" : "lmm_file_exists_local")}(hi.FilePath)=1)";
 
-    public static string Complete(string movieAlias, bool hasNfoDocuments = false) => string.Join(" AND ", [
+    public static string Complete(string movieAlias, bool hasNfoDocuments = false, bool allowNetworkAccess = true) => string.Join(" AND ", [
         $"({Number(movieAlias)})", $"({Title(movieAlias)})", $"({ReleaseDate(movieAlias)})", $"({Studios(movieAlias)})",
-        $"({Actors(movieAlias)})", $"({ProviderTags(movieAlias)})", $"({ImagePhysical(movieAlias, "Poster")})",
-        $"({ImagePhysical(movieAlias, "Fanart")})", $"({NfoPhysical(movieAlias, hasNfoDocuments)})",
+        $"({Actors(movieAlias)})", $"({ProviderTags(movieAlias)})", $"({ImagePhysical(movieAlias, "Poster", allowNetworkAccess)})",
+        $"({ImagePhysical(movieAlias, "Fanart", allowNetworkAccess)})", $"({NfoPhysical(movieAlias, hasNfoDocuments, allowNetworkAccess)})",
     ]);
 
     public static void RegisterFileFunctions(SqliteConnection connection)

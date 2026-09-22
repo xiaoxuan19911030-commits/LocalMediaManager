@@ -1,11 +1,22 @@
 # 更新与修复记录
 
+## 2026-09-22 - 修复导航接口 smart-organization 全库重复扫描与 dashboard 网络探测等待
+
+- **授权/范围：** 用户明确要求继续定位并最小修复 `/api/smart-organization`、`/api/dashboard` 及其直接依赖；播放、图片读取主链、影片墙、数据库 schema、scraper-proxy 业务规则、正式数据和 NAS 均不在本轮修改范围。
+- **问题标识/证据：** `NAV-SMART-ORG-FULL-SCAN-SINGLE-FLIGHT-1.4.1`。真实 1.4.1 诊断中 smart-organization 24/24 返回 200，P50 `89041.10 ms`、P95 `128101.28 ms`、最大 `128330.18 ms`；按 API 结束时间倒推，多个请求约每 10 秒启动并重叠。`HomePage` 在每次 dashboard 成功后直接触发智能整理，focus、visibility、数据变更和轮询会放大触发。原实现每次扫描全部类别，`limit` 只在全库扫描完成后截断；`Complete`、`ImagePhysical`、`NfoPhysical` 的 SQLite 函数会同步探测媒体路径。
+- **dashboard 根因证据：** `DASHBOARD_QUERY_TOTAL` 与 API 总耗时均约 10 秒，但同一 operation 的 `COUNT_QUERY`/`PAGE_QUERY` 通常为毫秒级；源码确认 dashboard 又重复做完整度计数，并在默认 `lmm_file_exists`/缓存文件检查中访问网络路径。dashboard 路由本身不调用 scraper-proxy，因此不能把现场 scraper-proxy 故障直接认定为 dashboard 500 根因。
+- **处理：** `SmartOrganizationReader` 按数据库、WAL、SHM 时间戳缓存完整报告；同一数据库只允许一个后台构建任务，分类和 limit 只做内存投影；`/api/smart-organization` 最多等待 250ms，未完成返回 202，避免请求线程排队。HomePage 增加智能整理独立 in-flight、60 秒冷却、取消和数据变更失效；智能整理页面切换分类时取消旧请求，Bridge 对 202 按 retry-after 轮询。Dashboard 完整度兼容计数改为禁止网络探测的本地函数，避免导航查询重复触碰 NAS 路径。
+- **回归：** `ProductReaderSmartSearchTests` 59/59（含并发 single-flight 与数据库时间戳变化重算）；`MetadataHealthStatisticsTests` 30/30；Bridge 全量 651/651；前端静态回归 2/2；TypeScript `tsc --noEmit`、`git diff --check` 通过。测试只使用隔离数据库；未连接 NAS、未修改用户数据库/媒体/图片。
+- **未完成项：** 原始现场 ZIP 没有记录 smart-organization 内部阶段，因此不能给出旧版本每条 SQL/文件探测的毫秒分解；修复后的首次后台构建仍会按现有功能规则检查报告内容，但不再重复并发构建或阻塞导航请求。真实 1.4.1 以上版本需在用户环境复测 202/缓存命中、dashboard 延迟和错误率。
+
 ## 2026-09-22 - 修复 scraper-proxy upstream 配置在正式 FPK 中被转换为 CRLF
 
 - **授权/范围：** 用户明确授权修复 1.3.9 真机 `upstream-config-invalid` 启动故障，并重新生成下一正式版本；仅修改 scraper-proxy 配置的发布行尾保护、FPK 预检和专项回归，不修改代理规则、媒体根、性能诊断、播放、数据库或 NAS。
 - **问题标识/证据：** `FNOS-SCRAPER-UPSTREAM-CRLF-RELEASE`。源码 Git blob 的 `fnos/app/docker/scraper-proxy/upstream.conf` 为 LF，但 1.3.9 clean release worktree 与 FPK 中该文件为 CRLF；入口 `awk` 校验把 `default\r` 当作无效 token，输出 `upstream-config-invalid expected=cache_peer-parent-default-only`。
 - **处理：** `.gitattributes` 明确将 `upstream.conf` 固定为 LF；FPK 解包预检拒绝该文件包含 CR 字节；Compose 专项测试锁定该行尾属性。validator 继续严格要求唯一 `cache_peer ... parent ... default`，未删除或放宽校验。
-- **验证：** 待 1.4.0 clean release worktree、scraper-proxy 隔离容器、完整回归及 FPK/镜像 tar 构建完成后补充最终结果；不连接 NAS、不上传、不安装。
+- **验证：** `1.4.0` 已从完整 revision `a378e124aff74c343963b5e2c7827a4173517aaa` 构建；Web 与 fnOS Web build、TypeScript 回归 26/26、原生 shell 行尾门禁 17/17、Controller 44/44、真实 Docker 多根授权/重连回归及 FPK/tar 发布预检均通过。最终 FPK 中 `upstream.conf` 无 CR 字节，Compose/FPK 不含镜像归档，镜像 tar 仅含 Server/Remote Edge 两张 linux/amd64 镜像。刮削运行时出口专项未在本轮重跑（源码/Git 中没有可用的私有 `node.yaml`，不得伪造节点配置）；此前 2026-09-16 的隔离 Xray/MetaTube 链路证据仍按原日期有效。不连接 NAS、不上传、不安装。
+- **产物：** `artifacts/fnos-release-1.4.0/localmediamanager-images-1.4.0.tar`（SHA-256 `84D5510F1469D5A0023A9303D8DD8C3777524A3C6A197F44A9E331B203931DA9`，266,841,088 bytes）；`artifacts/fnos-release-1.4.0/localmediamanager-1.4.0.fpk`（SHA-256 `843C04FBC94D5175A08FCA21ABAD76B281763C46F4014A4023C748FEA479538D`，4,978,838 bytes）。Server Image ID `sha256:813c91e630b29c8924bd3f9ef421e433826d03cdd85d869c5646c0560649afe2`，Remote Edge Image ID `sha256:fe2f8c21f2e2b084c47ccb4bcc4f8f2b8ff2391963079c3c3bfd94f863c05425`；二者 revision 与上述完整 SHA 一致。
+- **未完成项：** 真实 fnOS 平台事件、手动导入镜像 tar/上传 FPK 后的安装、重启/迁移、实际授权挂载和页面验收仍待用户执行；本地产物与隔离 Docker 结果不替代真机验收。
 
 ## 2026-09-16 — FNOS-SCRAPER-RUNTIME-DNS-AND-METATUBE-HEALTH-1.3.5
 

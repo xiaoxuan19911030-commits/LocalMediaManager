@@ -665,9 +665,20 @@ app.MapGet("/api/maintenance/report", async (int? limit, int? offset) => File.Ex
     ? Results.Ok(await MaintenanceReader.ReadAsync(databasePath, imageRoot, bridgeUrl, Math.Clamp(limit ?? 50, 1, 200), Math.Max(offset ?? 0, 0)))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
-app.MapGet("/api/smart-organization", async (string? category, int? limit) => File.Exists(databasePath)
-    ? Results.Ok(await SmartOrganizationReader.ReadAsync(databasePath, category, Math.Clamp(limit ?? 200, 1, 500)))
-    : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+app.MapGet("/api/smart-organization", async Task<IResult> (string? category, int? limit, CancellationToken token) => {
+    if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
+    try {
+        SmartOrganizationReportDto report = await SmartOrganizationReader.ReadAsync(databasePath, category,
+            Math.Clamp(limit ?? 200, 1, 500), CancellationToken.None).WaitAsync(TimeSpan.FromMilliseconds(250), token);
+        return Results.Ok(report);
+    } catch (TimeoutException) {
+        return Results.Json(new {
+            status = "pending",
+            message = "智能整理正在后台生成，请稍后重试。",
+            retryAfterMilliseconds = 1500,
+        }, statusCode: StatusCodes.Status202Accepted);
+    }
+});
 
 app.MapGet("/api/metadata/health", async (MetadataHealthAnalysisService service, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await service.GetAsync(token))

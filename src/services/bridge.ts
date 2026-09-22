@@ -256,6 +256,44 @@ function searchParams(filters: AdvancedSearchFilters, includePaging = true) {
   return query
 }
 
+type SmartOrganizationPending = {
+  status: 'pending'
+  message?: string
+  retryAfterMilliseconds?: number
+}
+
+function isSmartOrganizationPending(value: SmartOrganizationReport | SmartOrganizationPending): value is SmartOrganizationPending {
+  return 'status' in value && value.status === 'pending'
+}
+
+function waitForBridgeRetry(milliseconds: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'))
+      return
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, milliseconds)
+    const abort = () => {
+      window.clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      reject(signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError'))
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+  })
+}
+
+async function readSmartOrganization(category?: SmartOrganizationCategoryKey, limit = 200, signal?: AbortSignal) {
+  const query = new URLSearchParams({ category: category ?? 'all', limit: String(limit) })
+  while (true) {
+    const value = await request<SmartOrganizationReport | SmartOrganizationPending>(`/api/smart-organization?${query}`, undefined, true, 15_000, signal)
+    if (!isSmartOrganizationPending(value)) return value
+    await waitForBridgeRetry(Math.min(5000, Math.max(250, value.retryAfterMilliseconds ?? 1500)), signal)
+  }
+}
+
 export const bridge = {
   serverInfo: () => request<ServerInfo>('/api/server-info'),
   health: () => request<BridgeHealth>('/health'),
@@ -413,7 +451,7 @@ export const bridge = {
   diagnostics: () => request<DiagnosticsResult>('/api/diagnostics'),
   duplicates: (rule: 'all' | 'code' | 'path' | 'hash' = 'all', limit = 100) => request<DuplicateResults>(`/api/duplicates?${new URLSearchParams({ rule, limit: String(limit) })}`),
   maintenanceReport: (limit = 50, offset = 0) => request<MaintenanceReport>(`/api/maintenance/report?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`),
-  smartOrganization: (category?: SmartOrganizationCategoryKey, limit = 200) => request<SmartOrganizationReport>(`/api/smart-organization?${new URLSearchParams({ category: category ?? 'all', limit: String(limit) })}`),
+  smartOrganization: (category?: SmartOrganizationCategoryKey, limit = 200, signal?: AbortSignal) => readSmartOrganization(category, limit, signal),
   play: (dataId: number) =>
     request<{ started: boolean; path: string }>(`/api/videos/${dataId}/play`, {
       method: 'POST',

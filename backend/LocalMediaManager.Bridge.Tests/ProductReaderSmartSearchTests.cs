@@ -624,6 +624,44 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.DoesNotContain(all.Issues, item => item.MovieId == 7);
     }
 
+    [Fact]
+    public async Task SmartOrganizationConcurrentReadsShareOneFullScanAndReuseTheSnapshot()
+    {
+        Task<SmartOrganizationReportDto>[] reads = [
+            SmartOrganizationReader.ReadAsync(Database, null, 200),
+            SmartOrganizationReader.ReadAsync(Database, "tasks", 200),
+            SmartOrganizationReader.ReadAsync(Database, "images", 200),
+            SmartOrganizationReader.ReadAsync(Database, null, 50),
+        ];
+
+        SmartOrganizationReportDto[] reports = await Task.WhenAll(reads);
+
+        Assert.Equal(4, reports.Length);
+        Assert.Equal(1, SmartOrganizationReader.BuildCountForTests(Database));
+        SmartOrganizationReportDto cached = await SmartOrganizationReader.ReadAsync(Database, "tasks", 200);
+        Assert.Equal(1, SmartOrganizationReader.BuildCountForTests(Database));
+        Assert.All(cached.Issues, item => Assert.Equal("tasks", item.Category));
+    }
+
+    [Fact]
+    public async Task SmartOrganizationRebuildsOnlyAfterDatabaseStampChanges()
+    {
+        SmartOrganizationReportDto initial = await SmartOrganizationReader.ReadAsync(Database, "tasks", 200);
+        Assert.Empty(initial.Issues);
+        Assert.Equal(1, SmartOrganizationReader.BuildCountForTests(Database));
+
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "INSERT INTO Tasks(TaskType,Status,Progress,TotalItems,CompletedItems,CreatedAt,CurrentMovieId) VALUES('Sync','Failed',0,1,0,$at,1)", ("$at", At));
+        }
+        File.SetLastWriteTimeUtc(Database, DateTime.UtcNow.AddMinutes(1));
+
+        SmartOrganizationReportDto refreshed = await SmartOrganizationReader.ReadAsync(Database, "tasks", 200);
+
+        Assert.Equal(2, SmartOrganizationReader.BuildCountForTests(Database));
+        Assert.Contains(refreshed.Issues, item => item.TaskId is not null && item.Category == "tasks");
+    }
+
     private Task<MediaPageDto> Search(string query) =>
         ProductReader.AdvancedSearchAsync(Database, "http://localhost",
             query, null, null, null, null, null, null, null, null, 0, "all", "all", "all", "all", null, "newest", 24, 0);

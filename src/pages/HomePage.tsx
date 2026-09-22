@@ -77,6 +77,9 @@ export default function HomePage() {
   const navigate = useNavigate()
   const inFlight = useRef<Promise<void> | undefined>(undefined)
   const abortController = useRef<AbortController | undefined>(undefined)
+  const organizationInFlight = useRef<Promise<void> | undefined>(undefined)
+  const organizationAbortController = useRef<AbortController | undefined>(undefined)
+  const organizationLoadedAt = useRef(0)
   const disposed = useRef(false)
   const queuedForceRefresh = useRef(false)
   const consecutiveFailures = useRef(0)
@@ -108,9 +111,22 @@ export default function HomePage() {
           }
           if (disposed.current) return
           setDashboard(value)
-          void bridge.smartOrganization().then(result => { if (!disposed.current) setOrganization(result) }).catch(() => {
-            if (!disposed.current) setOrganization(undefined)
-          })
+          if (!organizationInFlight.current && Date.now() - organizationLoadedAt.current >= 60_000) {
+            const organizationController = new AbortController()
+            organizationAbortController.current = organizationController
+            const organizationRun = bridge.smartOrganization(undefined, 200, organizationController.signal).then(result => {
+              if (!disposed.current) {
+                organizationLoadedAt.current = Date.now()
+                setOrganization(result)
+              }
+            }).catch(() => {
+              if (!disposed.current) setOrganization(undefined)
+            }).finally(() => {
+              if (organizationInFlight.current === organizationRun) organizationInFlight.current = undefined
+              if (organizationAbortController.current === organizationController) organizationAbortController.current = undefined
+            })
+            organizationInFlight.current = organizationRun
+          }
           consecutiveFailures.current = 0
           cooldownUntil.current = 0
           setError('')
@@ -142,7 +158,13 @@ export default function HomePage() {
   useEffect(() => {
     void load(true, true)
     const refreshWhenVisible = () => { if (document.visibilityState === 'visible') void load() }
-    const refreshAfterChange = () => { if (document.visibilityState === 'visible') void load(false, true) }
+    const refreshAfterChange = () => {
+      organizationAbortController.current?.abort()
+      organizationAbortController.current = undefined
+      organizationInFlight.current = undefined
+      organizationLoadedAt.current = 0
+      if (document.visibilityState === 'visible') void load(false, true)
+    }
     const visibility = () => { if (document.visibilityState === 'visible') void load() }
     window.addEventListener('focus', refreshWhenVisible)
     window.addEventListener(LMM_DATA_CHANGED_EVENT, refreshAfterChange)
@@ -151,6 +173,7 @@ export default function HomePage() {
     return () => {
       disposed.current = true
       abortController.current?.abort()
+      organizationAbortController.current?.abort()
       window.removeEventListener('focus', refreshWhenVisible)
       window.removeEventListener(LMM_DATA_CHANGED_EVENT, refreshAfterChange)
       document.removeEventListener('visibilitychange', visibility)

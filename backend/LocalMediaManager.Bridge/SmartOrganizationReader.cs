@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
 
 namespace LocalMediaManager.Bridge;
@@ -8,10 +9,71 @@ public sealed record SmartOrganizationReportDto(IReadOnlyList<SmartOrganizationC
 
 public static class SmartOrganizationReader
 {
-    public static async Task<SmartOrganizationReportDto> ReadAsync(string databasePath, string? category, int limit)
+    private sealed class CacheEntry
+    {
+        internal readonly object Gate = new();
+        internal long Stamp;
+        internal SmartOrganizationReportDto? Report;
+        internal Task<SmartOrganizationReportDto>? InFlight;
+        internal int BuildCount;
+    }
+
+    private static readonly ConcurrentDictionary<string, CacheEntry> Cache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static Task<SmartOrganizationReportDto> ReadAsync(string databasePath, string? category, int limit,
+        CancellationToken cancellationToken = default)
+    {
+        string path = Path.GetFullPath(databasePath);
+        long stamp = DatabaseStamp(path);
+        CacheEntry entry = Cache.GetOrAdd(path, static _ => new CacheEntry());
+        Task<SmartOrganizationReportDto> inFlight;
+        lock (entry.Gate) {
+            if (entry.Report is not null && entry.Stamp == stamp)
+                return Task.FromResult(Project(entry.Report, category, limit));
+
+            if (entry.InFlight is null) {
+                var completion = new TaskCompletionSource<SmartOrganizationReportDto>(TaskCreationOptions.RunContinuationsAsynchronously);
+                entry.InFlight = completion.Task;
+                entry.Stamp = stamp;
+                entry.BuildCount++;
+                inFlight = completion.Task;
+                _ = PopulateAsync(path, entry, stamp, completion);
+            } else inFlight = entry.InFlight;
+        }
+        return AwaitReportAsync(inFlight, category, limit, cancellationToken);
+    }
+
+    internal static int BuildCountForTests(string databasePath) =>
+        Cache.TryGetValue(Path.GetFullPath(databasePath), out CacheEntry? entry) ? entry.BuildCount : 0;
+
+    private static async Task<SmartOrganizationReportDto> AwaitReportAsync(Task<SmartOrganizationReportDto> task,
+        string? category, int limit, CancellationToken cancellationToken)
+    {
+        SmartOrganizationReportDto report = await task.WaitAsync(cancellationToken);
+        return Project(report, category, limit);
+    }
+
+    private static async Task PopulateAsync(string databasePath, CacheEntry entry, long stamp,
+        TaskCompletionSource<SmartOrganizationReportDto> completion)
+    {
+        try {
+            SmartOrganizationReportDto report = await BuildAsync(databasePath);
+            lock (entry.Gate) {
+                if (entry.Stamp == stamp) entry.Report = report;
+                if (ReferenceEquals(entry.InFlight, completion.Task)) entry.InFlight = null;
+            }
+            completion.TrySetResult(report);
+        } catch (Exception error) {
+            lock (entry.Gate) {
+                if (ReferenceEquals(entry.InFlight, completion.Task)) entry.InFlight = null;
+            }
+            completion.TrySetException(error);
+        }
+    }
+
+    private static async Task<SmartOrganizationReportDto> BuildAsync(string databasePath)
     {
         await using var connection = await OpenAsync(databasePath);
-        string selected = NormalizeCategory(category);
         var groups = new Dictionary<string, List<SmartOrganizationIssueDto>>(StringComparer.Ordinal);
         await AddDuplicatesAsync(connection, groups);
         await AddMissingMediaAsync(connection, groups);
@@ -25,8 +87,16 @@ public static class SmartOrganizationReader
             Category("images", "图片异常", groups),
             Category("tasks", "失败任务", groups),
         };
-        IEnumerable<SmartOrganizationIssueDto> issues = selected == "all" ? groups.Values.SelectMany(value => value) : groups.GetValueOrDefault(selected, []);
-        return new(categories, issues.Take(limit).ToList());
+        return new(categories, groups.Values.SelectMany(value => value).ToList());
+    }
+
+    private static SmartOrganizationReportDto Project(SmartOrganizationReportDto report, string? category, int limit)
+    {
+        string selected = NormalizeCategory(category);
+        IEnumerable<SmartOrganizationIssueDto> issues = selected == "all"
+            ? report.Issues
+            : report.Issues.Where(item => item.Category.Equals(selected, StringComparison.Ordinal));
+        return report with { Issues = issues.Take(Math.Clamp(limit, 1, 500)).ToList() };
     }
 
     private static SmartOrganizationCategoryDto Category(string key, string label, IReadOnlyDictionary<string, List<SmartOrganizationIssueDto>> groups) =>
@@ -105,5 +175,12 @@ public static class SmartOrganizationReader
 
     private static string NormalizeCategory(string? category) => category?.Trim().ToLowerInvariant() switch { "duplicates" or "missing-media" or "metadata" or "images" or "tasks" => category.Trim().ToLowerInvariant(), _ => "all" };
     private static async Task<bool> TableExistsAsync(SqliteConnection connection, string table) { await using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$table"; command.Parameters.AddWithValue("$table", table); return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L) > 0; }
+    private static long DatabaseStamp(string path) => new[] { path, path + "-wal", path + "-shm" }
+        .Where(File.Exists)
+        .Select(File.GetLastWriteTimeUtc)
+        .Select(value => value.Ticks)
+        .DefaultIfEmpty(0)
+        .Max();
+
     private static async Task<SqliteConnection> OpenAsync(string path) { var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared }.ToString()); MetadataHealthDefinition.RegisterFileFunctions(connection); await connection.OpenAsync(); return connection; }
 }

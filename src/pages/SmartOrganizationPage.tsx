@@ -5,7 +5,7 @@ import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardContent, Chip, Stack, Typography } from '@mui/material'
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
@@ -25,11 +25,22 @@ export default function SmartOrganizationPage() {
   const [data, setData] = useState<SmartOrganizationReport>()
   const [category, setCategory] = useState<SmartOrganizationCategoryKey>()
   const [error, setError] = useState('')
+  const abortController = useRef<AbortController | undefined>(undefined)
   const load = useCallback(() => {
+    abortController.current?.abort()
+    const controller = new AbortController()
+    abortController.current = controller
     setError('')
-    bridge.smartOrganization(category).then(setData).catch((reason: Error) => setError(reason.message))
+    bridge.smartOrganization(category, 200, controller.signal).then(result => {
+      if (!controller.signal.aborted) setData(result)
+    }).catch((reason: Error) => {
+      if (!controller.signal.aborted) setError(reason.message)
+    })
   }, [category])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void load()
+    return () => abortController.current?.abort()
+  }, [load])
 
   const select = (next: SmartOrganizationCategoryKey) => setCategory(current => current === next ? undefined : next)
   return <WorkspacePage title="智能整理" description="只扫描并展示需要关注的项目；不会自动修改文件、影片资料或任务。" primaryActions={[refreshAction(load, '刷新')]}

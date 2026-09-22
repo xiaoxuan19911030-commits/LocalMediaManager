@@ -1462,7 +1462,9 @@ public static class ProductReader
         bool hasDirectors = await HasDirectorsAsync(connection);
         bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
         string standard = MetadataHealthDefinition.StandardMovie("m");
-        string completeCondition = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
+        // Dashboard already receives a health snapshot. Keep this compatibility
+        // count local-only so a read request never probes NAS paths from SQL.
+        string completeCondition = MetadataHealthDefinition.Complete("m", hasNfoDocuments, allowNetworkAccess: false);
         string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
         long complete = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND ({sourceEvidence}) AND ({completeCondition})");
         long pending = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND ({sourceEvidence}) AND NOT ({completeCondition})");
