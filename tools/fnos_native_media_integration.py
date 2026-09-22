@@ -94,7 +94,8 @@ check(not docker('ps', '-aq', '--filter', 'label=com.docker.compose.project=lmm-
 check(not docker('network', 'ls', '-q', '--filter', 'label=com.docker.compose.project=lmm-test'), 'EXISTING_TEST_NETWORK_UNTOUCHED')
 CMD.mkdir(parents=True)
 APP.joinpath('docker').mkdir(parents=True)
-for relative in ['state/data', 'state/run', 'media-a/child-a', 'media-b/child-b', 'media-c/child-c']:
+for relative in ['state/data', 'state/run', 'media-a/child-a', 'media-b/child-b', 'media-c/child-c',
+                 'media-d/child-d', 'media-e/child-e']:
     APP.parent.joinpath(relative).mkdir(parents=True, exist_ok=True)
 for name in ['server-entrypoint.sh', 'gateway-entrypoint.sh', 'nginx.conf.template']:
     shutil.copyfile(ROOT / 'fnos/app/docker' / name, APP / 'docker' / name)
@@ -197,8 +198,10 @@ try:
     media_a = str(APP.parent / 'media-a')
     media_b = str(APP.parent / 'media-b')
     media_c = str(APP.parent / 'media-c')
+    media_d = str(APP.parent / 'media-d')
+    media_e = str(APP.parent / 'media-e')
     stable = {path: '/media-roots/' + __import__('hashlib').sha256(path.encode()).hexdigest()[:12]
-              for path in [media_a, media_b, media_c]}
+              for path in [media_a, media_b, media_c, media_d, media_e]}
     sequences = [
         [media_b],
         [media_a, media_b],
@@ -206,15 +209,18 @@ try:
         [media_c, media_a, media_b],
         [media_a, media_c],
         [media_c, media_a, media_b],
+        [media_e, media_c, media_a, media_d, media_b],
         [],
         [media_a],
     ]
+    previous_canonical_paths = sorted(desired)
     for index, paths in enumerate(sequences):
         desired[:] = paths
         check(m.run('refresh') == 0, 'NATIVE_CALLBACK_' + str(index))
         controller = m.Controller()
         server = inspect_service('localmediamanager-server')
-        check(controller.matches(server, paths), 'ACTUAL_MOUNT_' + str(index))
+        canonical_paths = sorted(paths)
+        check(controller.matches(server, canonical_paths), 'ACTUAL_MOUNT_' + str(index))
         mounts = {item['Source']: item['Destination'] for item in server['Mounts']
                   if item['Destination'].startswith('/media-roots/')}
         check(mounts == {path: stable[path] for path in paths}, 'STABLE_MEDIA_MOUNTS_' + str(index))
@@ -228,15 +234,18 @@ try:
         body = json.loads(response)
         check(body['available'] == bool(paths), 'ACTUAL_API_' + str(index))
         if paths:
-            child = 'child-a' if 'media-a' in paths[0] else ('child-b' if 'media-b' in paths[0] else 'child-c')
+            child = 'child-' + Path(paths[0]).name.removeprefix('media-')
             check([item['name'] for item in body['directories']] == [child], 'REAL_DIRECTORY_' + str(index))
         check(gateway_transport(str(APP / 'app.sock'), '/app/localmediamanager/health')[0] == 200, 'GATEWAY_RECONNECTED_' + str(index))
         elapsed = edge_health(edge_id)
         check(inspect_service('localmediamanager-remote-edge')['Id'] == edge_id, 'EDGE_UNCHANGED_' + str(index))
         print('EDGE_TLS_UPSTREAM_RECOVERY_SECONDS_' + str(index) + '=' + str(elapsed), flush=True)
         refreshed_gateway_id = inspect_service('localmediamanager-gateway-proxy')['Id']
-        check(refreshed_gateway_id != gateway_id, 'GATEWAY_RECREATED_' + str(index))
+        gateway_changed = refreshed_gateway_id != gateway_id
+        check(gateway_changed == (canonical_paths != previous_canonical_paths),
+              ('GATEWAY_RECREATED_' if gateway_changed else 'GATEWAY_NOOP_') + str(index))
         gateway_id = refreshed_gateway_id
+        previous_canonical_paths = canonical_paths
         check(inspect_service('witness')['Id'] == witness_id, 'OTHER_CONTAINERS_PRESERVED_' + str(index))
         check((STATE / 'data/sentinel.txt').read_text() == 'preserve-test-data', 'DATA_PRESERVED_' + str(index))
     before = inspect_service('localmediamanager-server')['Id']

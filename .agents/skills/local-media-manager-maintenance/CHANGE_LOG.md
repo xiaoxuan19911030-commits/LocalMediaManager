@@ -732,3 +732,10 @@
 - **处理：** `.gitattributes` 明确约束 Linux shell、fnOS `main`、callback 和 init 脚本为 LF；原生回归脚本用显式 LF 拼接容器命令；新增 `tools/test_fnos_shell_line_endings.py` 对实际字节执行防护检查。
 - **验证：** 待新 worktree checkout 后重新执行 Git blob、worktree、staging、Docker context 和容器内部行尾检查，并运行完整原生多根回归；本记录不代表 Docker 回归已通过。
 - **防复发：** 发布/原生回归在容器执行前先运行 LF-only 字节门禁，发现 CR 字节立即失败。
+
+# 2026-09-22 - 修复 fnOS 原生回归的授权顺序误判
+
+- **授权/范围：** 用户明确要求继续定位并修复原生 Docker 回归阻塞；仅修改测试断言与本记录，不修改生产 Controller、Compose、挂载或 healthcheck。
+- **问题标识/证据：** `FNOS-NATIVE-ORDER-ASSERTION` 。Server 已 healthy，1/2/3 roots 已通过；当官方 API 仅改变授权列表顺序时，Controller 会按既有规则规范化排序，但原生测试仍将未排序列表传给 `matches()`，因而误报 `ACTUAL_MOUNT_3`。
+- **根因/处理：** 测试 fixture 的期望顺序未与 Controller 的规范化契约保持一致；断言前对期望路径做相同的排序，stable-id 和实际挂载集合校验保持不变。
+- **验证/防复发：** 重跑完整原生授权回归，覆盖顺序变化、删除/重加、5 roots、临时 API 失败和明确空授权；顺序变化的比较必须使用与生产解析相同的规范化形式。
