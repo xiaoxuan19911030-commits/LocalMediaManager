@@ -739,3 +739,9 @@
 - **问题标识/证据：** `FNOS-NATIVE-ORDER-ASSERTION` 。Server 已 healthy，1/2/3 roots 已通过；当官方 API 仅改变授权列表顺序时，Controller 会按既有规则规范化排序，但原生测试仍将未排序列表传给 `matches()`，因而误报 `ACTUAL_MOUNT_3`。
 - **根因/处理：** 测试 fixture 的期望顺序未与 Controller 的规范化契约保持一致；断言前对期望路径做相同的排序，stable-id 和实际挂载集合校验保持不变。
 - **验证/防复发：** 重跑完整原生授权回归，覆盖顺序变化、删除/重加、5 roots、临时 API 失败和明确空授权；顺序变化的比较必须使用与生产解析相同的规范化形式。
+
+# 2026-09-22 - 发布准备：1.3.9 正式安装产物
+
+- **授权/范围：** 用户要求保留当前最新完整功能并生成正式 FPK 与离线镜像 tar；仅同步发布版本和构建资源，不修改业务、数据库结构、媒体数据或 NAS。
+- **版本选择：** 正式源码版本为 `1.3.6`，但 `1.3.7` 与 `1.3.8` 已用于失败的测试候选包；为避免 fnOS 同版本覆盖或缓存混淆，使用下一个未占用且符合三段单数字规则的 `1.3.9`。
+- **发布门禁：** 最终提交后从同一完整 Git revision 的 clean worktree 构建 Server、Remote Edge、Web、fnOS Web、FPK 与合并镜像 tar，并核验版本、OCI revision、镜像 tag、FPK payload、LF、healthcheck、`service_healthy` 和多媒体根功能。Codex 不上传、不安装或操作 NAS。
