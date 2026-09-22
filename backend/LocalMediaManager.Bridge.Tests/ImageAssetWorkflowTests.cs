@@ -229,6 +229,123 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ConcurrentExistingThumbnailRequestsReadTheSameCacheEntry()
+    {
+        string source = Path.Combine(root, "MediaStorage", "Covers", "CONCURRENT-001", "CONCURRENT-001.png");
+        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", "1-existing.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
+        await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.CornflowerBlue));
+        await File.WriteAllBytesAsync(cache, CreatePng(72, 96, SKColors.DarkSlateBlue));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 1, "CONCURRENT-001", "Concurrent");
+            ImageValidationResult sourceValidation = await ImageFileValidator.ValidateAsync(source);
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(1,1,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
+            await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV4',72,96,$size,$hash,$at,$at)",
+                ("$source", source), ("$cache", cache), ("$size", new FileInfo(cache).Length), ("$hash", sourceValidation.Sha256 ?? ""), ("$at", at));
+        }
+
+        string? beforeAccess;
+        await using (SqliteConnection before = await Open())
+            beforeAccess = await Text(before, "SELECT LastAccessedAt FROM ImageCacheEntries WHERE MovieId=1");
+        var service = new ImageAssetService(Database, ImageRoot);
+        ImageAssetContent?[] results = await Task.WhenAll(Enumerable.Range(0, 8)
+            .Select(_ => service.ResolveMovieAsync(1, "thumbnail")));
+
+        Assert.All(results, result => Assert.NotNull(result));
+        Assert.All(results, result => Assert.Equal(cache, result!.Path));
+        Assert.True(File.Exists(cache));
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(beforeAccess, await Text(verify, "SELECT LastAccessedAt FROM ImageCacheEntries WHERE MovieId=1"));
+    }
+
+    [Fact]
+    public async Task ExistingThumbnailReadDoesNotWaitForUnrelatedWriteLock()
+    {
+        string source = Path.Combine(root, "MediaStorage", "Covers", "LOCK-001", "LOCK-001.png");
+        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", "1-existing.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
+        await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.CornflowerBlue));
+        await File.WriteAllBytesAsync(cache, CreatePng(72, 96, SKColors.DarkSlateBlue));
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, "PRAGMA journal_mode=WAL");
+            await InsertMovie(connection, 1, "LOCK-001", "Lock");
+            ImageValidationResult sourceValidation = await ImageFileValidator.ValidateAsync(source);
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(1,1,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
+            await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV4',72,96,$size,$hash,$at,$at)",
+                ("$source", source), ("$cache", cache), ("$size", new FileInfo(cache).Length), ("$hash", sourceValidation.Sha256 ?? ""), ("$at", at));
+        }
+
+        await using SqliteConnection writer = await Open();
+        await using SqliteTransaction transaction = (SqliteTransaction)await writer.BeginTransactionAsync();
+        await using (SqliteCommand hold = writer.CreateCommand()) {
+            hold.Transaction = transaction;
+            hold.CommandText = "UPDATE AppSettings SET UpdatedAt=UpdatedAt WHERE Key='mediaStorage.rootPath'";
+            await hold.ExecuteNonQueryAsync();
+        }
+        Stopwatch timer = Stopwatch.StartNew();
+        ImageAssetContent? result = await new ImageAssetService(Database, ImageRoot).ResolveMovieAsync(1, "thumbnail")
+            .WaitAsync(TimeSpan.FromSeconds(1));
+        timer.Stop();
+
+        Assert.NotNull(result);
+        Assert.Equal(cache, result!.Path);
+        Assert.True(timer.Elapsed < TimeSpan.FromMilliseconds(750));
+        await transaction.RollbackAsync();
+    }
+
+    [Fact]
+    public async Task ConcurrentMissingThumbnailRequestsGenerateOneCacheEntry()
+    {
+        string source = Path.Combine(root, "MediaStorage", "Covers", "CONCURRENT-MISS", "CONCURRENT-MISS.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        await File.WriteAllBytesAsync(source, CreatePng(800, 1200, SKColors.DarkSeaGreen));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 2, "CONCURRENT-MISS", "Concurrent miss");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(2,2,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Unknown')", ("$path", source), ("$at", at));
+        }
+
+        var service = new ImageAssetService(Database, ImageRoot);
+        ImageAssetContent?[] results = await Task.WhenAll(Enumerable.Range(0, 50)
+            .Select(_ => service.ResolveMovieAsync(2, "thumbnail")));
+
+        Assert.All(results, result => Assert.NotNull(result));
+        Assert.Single(results.Select(result => result!.Path).Distinct(StringComparer.OrdinalIgnoreCase));
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=2 AND CacheKind='CardThumbnailV4'"));
+    }
+
+    [Fact]
+    public async Task FailedThumbnailFlightIsRemovedAndCanRetry()
+    {
+        string source = Path.Combine(root, "MediaStorage", "Covers", "RETRY-001", "RETRY-001.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.MediumPurple));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 3, "RETRY-001", "Retry");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(3,3,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Unknown')", ("$path", source), ("$at", at));
+        }
+
+        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(source);
+        string hash = validation.Sha256!;
+        string target = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"3-{hash[..16]}-card-v4-w720.jpg");
+        Directory.CreateDirectory(target);
+        var service = new ImageAssetService(Database, ImageRoot);
+
+        await Assert.ThrowsAnyAsync<IOException>(() => service.ResolveMovieAsync(3, "thumbnail"));
+        Directory.Delete(target);
+
+        ImageAssetContent? result = await service.ResolveMovieAsync(3, "thumbnail");
+        Assert.NotNull(result);
+        Assert.True(File.Exists(result!.Path));
+    }
+
+    [Fact]
     public async Task RebuildTaskImportsLegacyActorPortraitAndCompletesThroughTaskCenter()
     {
         string source = Path.Combine(root, "MediaStorage", "Covers", "TASK-001", "TASK-001.png");

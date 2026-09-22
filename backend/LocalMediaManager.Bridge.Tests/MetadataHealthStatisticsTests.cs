@@ -250,6 +250,46 @@ public sealed class MetadataHealthStatisticsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SnapshotIsReturnedImmediatelyWhileRefreshRuns()
+    {
+        Scenario scenario = await CreateScenarioAsync();
+        var service = CreateService(scenario);
+        MetadataHealthSummary initial = await service.GetAsync();
+
+        service.Invalidate();
+        service.Start();
+        Stopwatch timer = Stopwatch.StartNew();
+        MetadataHealthSummary? snapshot = service.TryGetSnapshot();
+        timer.Stop();
+
+        Assert.Same(initial, snapshot);
+        Assert.True(timer.Elapsed < TimeSpan.FromMilliseconds(100));
+        service.Cancel();
+        Assert.False((await WaitForAnalysisAsync(service)).Running);
+    }
+
+    [Fact]
+    public async Task TwentyConcurrentSnapshotReadsDoNotQueueBehindRefreshLock()
+    {
+        Scenario scenario = await CreateScenarioAsync();
+        var service = CreateService(scenario);
+        MetadataHealthSummary initial = await service.GetAsync();
+
+        service.Invalidate();
+        service.Start();
+        Stopwatch timer = Stopwatch.StartNew();
+        MetadataHealthSummary?[] snapshots = await Task.WhenAll(Enumerable.Range(0, 20)
+            .Select(_ => Task.Run(() => service.TryGetSnapshot())));
+        timer.Stop();
+
+        Assert.All(snapshots, snapshot => Assert.NotNull(snapshot));
+        Assert.All(snapshots, snapshot => Assert.Equal(initial.TotalMovies, snapshot!.TotalMovies));
+        Assert.True(timer.Elapsed < TimeSpan.FromMilliseconds(250));
+        service.Cancel();
+        Assert.False((await WaitForAnalysisAsync(service)).Running);
+    }
+
+    [Fact]
     public async Task SyncCompletionInvalidationRefreshesStatistics()
     {
         Scenario scenario = await CreateScenarioAsync();

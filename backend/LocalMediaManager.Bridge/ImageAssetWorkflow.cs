@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 using SkiaSharp;
 
@@ -80,6 +82,7 @@ public static class ImageFileValidator
 public sealed class ImageAssetService(string databasePath, string imageRoot, CoverResolver? coverResolver = null)
 {
     private readonly CoverResolver coverResolver = coverResolver ?? new CoverResolver(databasePath);
+    private readonly ConcurrentDictionary<string, Lazy<Task<ImageAssetContent>>> thumbnailFlights = new(StringComparer.OrdinalIgnoreCase);
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
     private const string CardThumbnailCacheKind = "CardThumbnailV4";
     private const int CardThumbnailWidth = 720;
@@ -163,51 +166,59 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     {
         string normalized = variant.Equals("thumbnail", StringComparison.OrdinalIgnoreCase) ? "thumbnail" : "original";
         string normalizedSource = NormalizeSource(source);
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         if (normalizedSource != "fanart") {
             ResolvedCover? resolved = await coverResolver.ResolveAsync(movieId, cancellationToken);
             if (resolved is not null) {
                 if (normalized == "original" || resolved.ImageId is null) return new(resolved.Path, resolved.ContentType!);
-                ImageAssetContent? cached = await ReadCachedAsync(connection, movieId, resolved.Path, cancellationToken);
+                ImageAssetContent? cached = await ReadCachedAsync(movieId, resolved.Path, cancellationToken);
                 if (cached is not null) return cached;
                 ImageValidationResult resolvedValidation = await ImageFileValidator.ValidateAsync(resolved.Path, resolved.ContentType, cancellationToken);
-                return await CreateThumbnailAsync(connection, movieId, resolved.ImageId.Value, resolved.Path, resolvedValidation, cancellationToken);
+                return await CreateThumbnailAsync(movieId, resolved.ImageId.Value, resolved.Path, resolvedValidation, cancellationToken);
             }
         }
-        (long Id, string Path, string? ContentType)? image = await ReadBestSourceAsync(connection, movieId, normalized, normalizedSource, cancellationToken);
+        (long Id, string Path, string? ContentType)? image;
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken))
+            image = await ReadBestSourceAsync(connection, movieId, normalized, normalizedSource, cancellationToken);
         if (image is null) return null;
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(image.Value.Path, null, cancellationToken);
-        await UpdateValidationAsync(connection, image.Value.Id, validation, cancellationToken);
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken))
+            await UpdateValidationAsync(connection, image.Value.Id, validation, cancellationToken);
         if (!validation.Valid) return null;
         if (normalized == "original") return new(image.Value.Path, validation.ContentType!);
-        return await CreateThumbnailAsync(connection, movieId, image.Value.Id, image.Value.Path, validation, cancellationToken);
+        return await CreateThumbnailAsync(movieId, image.Value.Id, image.Value.Path, validation, cancellationToken);
     }
 
     public async Task<ImageAssetContent?> ResolveAssetAsync(long imageId, CancellationToken cancellationToken = default)
     {
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = $"SELECT FilePath FROM Images WHERE Id=$id AND {ActiveImagePredicate}";
-        command.Parameters.AddWithValue("$id", imageId);
-        string? path = (await command.ExecuteScalarAsync(cancellationToken))?.ToString();
+        string? path;
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken))
+        await using (SqliteCommand command = connection.CreateCommand()) {
+            command.CommandText = $"SELECT FilePath FROM Images WHERE Id=$id AND {ActiveImagePredicate}";
+            command.Parameters.AddWithValue("$id", imageId);
+            path = (await command.ExecuteScalarAsync(cancellationToken))?.ToString();
+        }
         if (string.IsNullOrWhiteSpace(path)) return null;
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken);
-        await UpdateValidationAsync(connection, imageId, validation, cancellationToken);
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken))
+            await UpdateValidationAsync(connection, imageId, validation, cancellationToken);
         return validation.Valid ? new(path, validation.ContentType!) : null;
     }
 
     public async Task<ImageAssetContent?> ResolveActorAsync(long actorId, CancellationToken cancellationToken = default)
     {
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = $"SELECT Id,FilePath FROM Images WHERE ActorId=$id AND FilePath IS NOT NULL AND {ActiveImagePredicate} ORDER BY IsLocked DESC,IsPrimary DESC,Id LIMIT 1";
-        command.Parameters.AddWithValue("$id", actorId);
-        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
-        if (!await reader.ReadAsync(cancellationToken)) return null;
-        long imageId = reader.GetInt64(0); string path = reader.GetString(1);
-        await reader.DisposeAsync();
+        long imageId;
+        string path;
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken))
+        await using (SqliteCommand command = connection.CreateCommand()) {
+            command.CommandText = $"SELECT Id,FilePath FROM Images WHERE ActorId=$id AND FilePath IS NOT NULL AND {ActiveImagePredicate} ORDER BY IsLocked DESC,IsPrimary DESC,Id LIMIT 1";
+            command.Parameters.AddWithValue("$id", actorId);
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken)) return null;
+            imageId = reader.GetInt64(0); path = reader.GetString(1);
+        }
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken);
-        await UpdateValidationAsync(connection, imageId, validation, cancellationToken);
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken))
+            await UpdateValidationAsync(connection, imageId, validation, cancellationToken);
         return validation.Valid ? new(path, validation.ContentType!) : null;
     }
 
@@ -335,25 +346,43 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         return imported;
     }
 
-    private async Task<ImageAssetContent?> ReadCachedAsync(SqliteConnection connection, long movieId, string sourcePath, CancellationToken token)
+    private async Task<ImageAssetContent?> ReadCachedAsync(long movieId, string sourcePath, CancellationToken token)
     {
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "SELECT Id,CachePath FROM ImageCacheEntries WHERE MovieId=$movie AND CacheKind=$kind AND SourceImagePath=$source ORDER BY Id DESC LIMIT 1";
-        command.Parameters.AddWithValue("$movie", movieId);
-        command.Parameters.AddWithValue("$kind", CardThumbnailCacheKind);
-        command.Parameters.AddWithValue("$source", sourcePath);
-        await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
-        if (!await reader.ReadAsync(token)) return null;
-        long id = reader.GetInt64(0); string path = reader.GetString(1);
-        await reader.DisposeAsync();
-        if (!IsInsideCache(path) || !File.Exists(path)) { await DeleteCacheRowAsync(connection, id, token); return null; }
-        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, token);
-        if (!validation.Valid) { try { File.Delete(path); } catch { } await DeleteCacheRowAsync(connection, id, token); return null; }
-        await using SqliteCommand touch = connection.CreateCommand();
-        touch.CommandText = "UPDATE ImageCacheEntries SET LastAccessedAt=$at WHERE Id=$id";
-        touch.Parameters.AddWithValue("$at", Now()); touch.Parameters.AddWithValue("$id", id);
-        await touch.ExecuteNonQueryAsync(token);
-        return new(path, validation.ContentType!);
+        long id;
+        string path;
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_READ", null,
+            new Dictionary<string, object?> { ["query"] = "cache-lookup" }))
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "SELECT Id,CachePath FROM ImageCacheEntries WHERE MovieId=$movie AND CacheKind=$kind AND SourceImagePath=$source ORDER BY Id DESC LIMIT 1";
+            command.Parameters.AddWithValue("$movie", movieId);
+            command.Parameters.AddWithValue("$kind", CardThumbnailCacheKind);
+            command.Parameters.AddWithValue("$source", sourcePath);
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+            if (!await reader.ReadAsync(token)) return null;
+            id = reader.GetInt64(0); path = reader.GetString(1);
+        }
+
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Cache", "IMAGE_CACHE_LOOKUP", null,
+            new Dictionary<string, object?> { ["cachePath"] = path })) {
+            if (!IsInsideCache(path) || !File.Exists(path)) {
+                await using SqliteConnection cleanupConnection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+                await DeleteCacheRowAsync(cleanupConnection, id, token);
+                return null;
+            }
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, token);
+            if (!validation.Valid) {
+                try { File.Delete(path); } catch { }
+                await using SqliteConnection invalidConnection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+                await DeleteCacheRowAsync(invalidConnection, id, token);
+                return null;
+            }
+            // Access statistics are intentionally not updated on this hot path.
+            // The cache file is already valid, so no write is required to serve it.
+            PerformanceDiagnosticsRuntime.Service?.Record("Image", "Cache", "IMAGE_ACCESS_TOUCH_QUEUE", 0,
+                "Skipped", null, new Dictionary<string, object?> { ["reason"] = "cache-hit-no-write" });
+            return new(path, validation.ContentType!);
+        }
     }
 
     private static async Task<(long Id, string Path, string? ContentType)?> ReadBestSourceAsync(SqliteConnection connection,
@@ -399,52 +428,93 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         _ => "poster"
     };
 
-    private async Task<ImageAssetContent> CreateThumbnailAsync(SqliteConnection connection, long movieId, long sourceId,
+    private async Task<ImageAssetContent> CreateThumbnailAsync(long movieId, long sourceId,
         string sourcePath, ImageValidationResult source, CancellationToken token)
     {
         Directory.CreateDirectory(CacheRoot);
         string hash = source.Sha256 ?? sourceId.ToString();
         string target = Path.Combine(CacheRoot, $"{movieId}-{hash[..Math.Min(hash.Length, 16)]}-card-v4-w{CardThumbnailWidth}.jpg");
-        if (!File.Exists(target)) {
-            string temporary = target + $".{Guid.NewGuid():N}.part";
-            try {
-                using SKBitmap? bitmap = SKBitmap.Decode(sourcePath);
-                if (bitmap is null) throw new InvalidDataException("源图无法解码。");
-                SKRectI sourceRect = TrimSolidBlackBottom(bitmap);
-                int width = Math.Min(CardThumbnailWidth, sourceRect.Width);
-                int height = Math.Max(1, (int)Math.Round(sourceRect.Height * (width / (double)sourceRect.Width)));
-                using var resized = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
-                using (var canvas = new SKCanvas(resized)) {
-                    canvas.Clear(SKColors.Transparent);
-                    canvas.DrawBitmap(bitmap, new SKRect(sourceRect.Left, sourceRect.Top, sourceRect.Right, sourceRect.Bottom), new SKRect(0, 0, width, height), new SKSamplingOptions(SKFilterMode.Linear));
-                }
-                using SKImage image = SKImage.FromBitmap(resized);
-                using SKData data = image.Encode(SKEncodedImageFormat.Jpeg, 88);
-                await using (FileStream output = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
-                    data.SaveTo(output);
-                    await output.FlushAsync(token);
-                }
-                ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, "image/jpeg", token);
-                if (!validation.Valid) throw new InvalidDataException(validation.Error);
-                File.Move(temporary, target, false);
-            } catch {
-                try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
-                throw;
-            }
+        if (File.Exists(target)) return await RecordThumbnailAsync(movieId, sourcePath, target, token);
+
+        // Only cache misses enter this key-scoped flight. A slow encode for one
+        // movie cannot serialize unrelated poster requests.
+        Lazy<Task<ImageAssetContent>> candidate = new(() => GenerateThumbnailAsync(movieId, sourcePath, target),
+            LazyThreadSafetyMode.ExecutionAndPublication);
+        Lazy<Task<ImageAssetContent>> flight = thumbnailFlights.GetOrAdd(target, candidate);
+        Task<ImageAssetContent> generation = flight.Value;
+        bool joinedExistingFlight = !ReferenceEquals(flight, candidate);
+        _ = generation.ContinueWith(_ => thumbnailFlights.TryRemove(
+                new KeyValuePair<string, Lazy<Task<ImageAssetContent>>>(target, flight)),
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        Stopwatch? waitTimer = joinedExistingFlight ? Stopwatch.StartNew() : null;
+        try {
+            return await generation.WaitAsync(token);
+        } finally {
+            if (waitTimer is not null)
+                PerformanceDiagnosticsRuntime.Service?.Record("Image", "Thumbnail", "IMAGE_THUMBNAIL_WAIT",
+                    waitTimer.Elapsed.TotalMilliseconds, generation.IsCompletedSuccessfully ? "Success" : "Cancelled", null,
+                    new Dictionary<string, object?> { ["cachePath"] = target, ["sharedFlight"] = true });
         }
+    }
+
+    private async Task<ImageAssetContent> GenerateThumbnailAsync(long movieId, string sourcePath, string target)
+    {
+        string temporary = target + $".{Guid.NewGuid():N}.part";
+        using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Thumbnail", "IMAGE_THUMBNAIL_GENERATE", null,
+            new Dictionary<string, object?> { ["cachePath"] = target });
+        try {
+            using SKBitmap? bitmap = SKBitmap.Decode(sourcePath);
+            if (bitmap is null) throw new InvalidDataException("源图无法解码。");
+            SKRectI sourceRect = TrimSolidBlackBottom(bitmap);
+            int width = Math.Min(CardThumbnailWidth, sourceRect.Width);
+            int height = Math.Max(1, (int)Math.Round(sourceRect.Height * (width / (double)sourceRect.Width)));
+            using var resized = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+            using (var canvas = new SKCanvas(resized)) {
+                canvas.Clear(SKColors.Transparent);
+                canvas.DrawBitmap(bitmap, new SKRect(sourceRect.Left, sourceRect.Top, sourceRect.Right, sourceRect.Bottom), new SKRect(0, 0, width, height), new SKSamplingOptions(SKFilterMode.Linear));
+            }
+            using SKImage image = SKImage.FromBitmap(resized);
+            using SKData data = image.Encode(SKEncodedImageFormat.Jpeg, 88);
+            await using (FileStream output = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                data.SaveTo(output);
+                await output.FlushAsync(CancellationToken.None);
+            }
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, "image/jpeg", CancellationToken.None);
+            if (!validation.Valid) throw new InvalidDataException(validation.Error);
+            try {
+                File.Move(temporary, target, false);
+            } catch (IOException) when (File.Exists(target)) {
+                // Another process may have completed the same cache key while
+                // this worker was encoding. Its result is safe to reuse.
+                try { File.Delete(temporary); } catch { }
+            }
+            return await RecordThumbnailAsync(movieId, sourcePath, target, CancellationToken.None);
+        } catch {
+            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+            throw;
+        }
+    }
+
+    private async Task<ImageAssetContent> RecordThumbnailAsync(long movieId, string sourcePath, string target, CancellationToken token)
+    {
         ImageValidationResult result = await ImageFileValidator.ValidateAsync(target, "image/jpeg", token);
-        await using SqliteCommand insert = connection.CreateCommand();
-        insert.CommandText = """
-            INSERT INTO ImageCacheEntries(MovieId,ActorId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt)
-            VALUES($movie,NULL,$source,$path,$kind,$width,$height,$size,$hash,$at,$at)
-            ON CONFLICT(CachePath) DO UPDATE SET LastAccessedAt=excluded.LastAccessedAt
-            """;
-        insert.Parameters.AddWithValue("$movie", movieId); insert.Parameters.AddWithValue("$source", sourcePath);
-        insert.Parameters.AddWithValue("$kind", CardThumbnailCacheKind);
-        insert.Parameters.AddWithValue("$path", target); insert.Parameters.AddWithValue("$width", result.Width);
-        insert.Parameters.AddWithValue("$height", result.Height); insert.Parameters.AddWithValue("$size", result.FileSize);
-        insert.Parameters.AddWithValue("$hash", result.Sha256 ?? ""); insert.Parameters.AddWithValue("$at", Now());
-        await insert.ExecuteNonQueryAsync(token);
+        if (!result.Valid) throw new InvalidDataException(result.Error);
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_WRITE", null,
+            new Dictionary<string, object?> { ["query"] = "cache-record" }))
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token))
+        await using (SqliteCommand insert = connection.CreateCommand()) {
+            insert.CommandText = """
+                INSERT INTO ImageCacheEntries(MovieId,ActorId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt)
+                VALUES($movie,NULL,$source,$path,$kind,$width,$height,$size,$hash,$at,$at)
+                ON CONFLICT(CachePath) DO UPDATE SET LastAccessedAt=excluded.LastAccessedAt
+                """;
+            insert.Parameters.AddWithValue("$movie", movieId); insert.Parameters.AddWithValue("$source", sourcePath);
+            insert.Parameters.AddWithValue("$kind", CardThumbnailCacheKind);
+            insert.Parameters.AddWithValue("$path", target); insert.Parameters.AddWithValue("$width", result.Width);
+            insert.Parameters.AddWithValue("$height", result.Height); insert.Parameters.AddWithValue("$size", result.FileSize);
+            insert.Parameters.AddWithValue("$hash", result.Sha256 ?? ""); insert.Parameters.AddWithValue("$at", Now());
+            await insert.ExecuteNonQueryAsync(token);
+        }
         return new(target, "image/jpeg");
     }
 
@@ -498,6 +568,21 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("lmm-image-cache|" + state))).ToLowerInvariant();
     }
     private static async Task DeleteCacheRowAsync(SqliteConnection connection, long id, CancellationToken token) { await using SqliteCommand command=connection.CreateCommand();command.CommandText="DELETE FROM ImageCacheEntries WHERE Id=$id";command.Parameters.AddWithValue("$id",id);await command.ExecuteNonQueryAsync(token); }
-    private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token) { var connection=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=mode,Cache=SqliteCacheMode.Private}.ToString());await connection.OpenAsync(token);await using var command=connection.CreateCommand();command.CommandText="PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";await command.ExecuteNonQueryAsync(token);return connection; }
+    private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token)
+    {
+        using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_OPEN", null,
+            new Dictionary<string, object?> { ["mode"] = mode.ToString() });
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private
+        }.ToString());
+        try {
+            await connection.OpenAsync(token);
+            await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
+            return connection;
+        } catch {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
 }

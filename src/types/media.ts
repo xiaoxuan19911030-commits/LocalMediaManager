@@ -76,6 +76,14 @@ export interface DashboardSummary {
   recentPlays: MediaItem[]
 }
 
+export interface DashboardPending {
+  status: 'pending'
+  message: string
+  retryAfterMilliseconds: number
+}
+
+export type DashboardResponse = DashboardSummary | DashboardPending
+
 export interface DashboardMaintenance {
   healthyMovies: number
   pendingMovies: number

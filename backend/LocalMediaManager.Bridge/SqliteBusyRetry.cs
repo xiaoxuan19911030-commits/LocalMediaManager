@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using System.Diagnostics;
 
 namespace LocalMediaManager.Bridge;
 
@@ -10,11 +11,16 @@ internal static class SqliteBusyRetry
     {
         for (int attempt = 1; ; attempt++) {
             cancellationToken.ThrowIfCancellationRequested();
+            Stopwatch started = Stopwatch.StartNew();
             try {
                 await operation(cancellationToken);
                 return;
-            } catch (SqliteException error) when (IsBusy(error) && attempt < MaxAttempts) {
+            } catch (SqliteException error) when (IsBusy(error)) {
+                PerformanceDiagnosticsRuntime.Service?.Record("Database", "SQLite", "SQLITE_WAIT",
+                    started.Elapsed.TotalMilliseconds, attempt < MaxAttempts ? "Retry" : "Failed", null,
+                    new Dictionary<string, object?> { ["retryCount"] = attempt, ["sqliteErrorCode"] = error.SqliteErrorCode });
                 SqliteLockDiagnostics.ObserveException(error, "busy retry");
+                if (attempt >= MaxAttempts) throw;
                 await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
                 await Task.Delay(TimeSpan.FromMilliseconds(100 * (1 << (attempt - 1))), cancellationToken);
             }
@@ -25,10 +31,15 @@ internal static class SqliteBusyRetry
     {
         for (int attempt = 1; ; attempt++) {
             cancellationToken.ThrowIfCancellationRequested();
+            Stopwatch started = Stopwatch.StartNew();
             try {
                 return await operation(cancellationToken);
-            } catch (SqliteException error) when (IsBusy(error) && attempt < MaxAttempts) {
+            } catch (SqliteException error) when (IsBusy(error)) {
+                PerformanceDiagnosticsRuntime.Service?.Record("Database", "SQLite", "SQLITE_WAIT",
+                    started.Elapsed.TotalMilliseconds, attempt < MaxAttempts ? "Retry" : "Failed", null,
+                    new Dictionary<string, object?> { ["retryCount"] = attempt, ["sqliteErrorCode"] = error.SqliteErrorCode });
                 SqliteLockDiagnostics.ObserveException(error, "busy retry");
+                if (attempt >= MaxAttempts) throw;
                 await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
                 await Task.Delay(TimeSpan.FromMilliseconds(100 * (1 << (attempt - 1))), cancellationToken);
             }

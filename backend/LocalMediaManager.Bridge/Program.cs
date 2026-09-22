@@ -519,8 +519,20 @@ app.MapPost("/api/system/update/check", async (UpdateCheckService updates, Cance
 
 app.MapGet("/api/dashboard", async (bool? refresh, MetadataHealthAnalysisService healthService, CancellationToken token) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
-    if (refresh == true) healthService.Invalidate();
-    MetadataHealthSummary health = await healthService.GetAsync(token);
+    if (refresh == true) {
+        healthService.Invalidate();
+        healthService.Start();
+    }
+    MetadataHealthSummary? health = healthService.TryGetSnapshot();
+    if (health is null) {
+        healthService.Start();
+        return Results.Json(new {
+            status = "pending",
+            message = "统计正在后台生成，请稍后重试。",
+            retryAfterMilliseconds = 1500,
+        }, statusCode: StatusCodes.Status202Accepted);
+    }
+    using IDisposable dashboardDiagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Dashboard", "Read", "DASHBOARD_QUERY_TOTAL");
     return Results.Ok(await ProductReader.ReadDashboardAsync(databasePath, bridgeUrl, health, token));
 });
 

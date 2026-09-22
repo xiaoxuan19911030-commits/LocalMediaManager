@@ -8,14 +8,14 @@ import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import { Alert, Box, Button, CircularProgress, IconButton, Paper, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { MediaCard, MediaCardGrid } from '@/components/MediaCard'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
 import { WorkspaceLoading } from '@/components/workspace/Workspace'
 import { bridge, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
 import { playMovie } from '@/services/desktopPlayback'
-import type { DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
+import type { DashboardPending, DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
 
 function formatDateTime(value?: string) {
   if (!value) return '暂无记录'
@@ -75,28 +75,68 @@ export default function HomePage() {
   const [notice, setNotice] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const navigate = useNavigate()
+  const inFlight = useRef<Promise<void> | undefined>(undefined)
+  const abortController = useRef<AbortController | undefined>(undefined)
+  const disposed = useRef(false)
+  const queuedForceRefresh = useRef(false)
+  const consecutiveFailures = useRef(0)
+  const cooldownUntil = useRef(0)
 
   const load = useCallback(async (showLoading = false, forceRefresh = false) => {
+    if (disposed.current) return
+    if (inFlight.current) {
+      if (forceRefresh) queuedForceRefresh.current = true
+      return inFlight.current
+    }
+    if (!forceRefresh && Date.now() < cooldownUntil.current) return
     if (showLoading) setDashboard(undefined)
     setRefreshing(true)
     setError('')
-    const retryDelays = [0, 500, 1000, 2000, 4000]
-    let failure: unknown
-    for (const delay of retryDelays) {
-      if (delay) await new Promise(resolve => window.setTimeout(resolve, delay))
-      try {
-        const value = await bridge.dashboard(forceRefresh)
-        setDashboard(value)
-        void bridge.smartOrganization().then(setOrganization).catch(() => setOrganization(undefined))
-        setError('')
-        setRefreshing(false)
-        return
-      } catch (reason) {
-        failure = reason
+    const controller = new AbortController()
+    abortController.current = controller
+    const run = (async () => {
+      const retryDelays = [0, 750, 2000, 5000]
+      let failure: unknown
+      for (const delay of retryDelays) {
+        if (delay) await new Promise(resolve => window.setTimeout(resolve, delay))
+        if (disposed.current) return
+        try {
+          const value = await bridge.dashboard(forceRefresh, controller.signal)
+          if (isDashboardPending(value)) {
+            failure = new Error(value.message)
+            continue
+          }
+          if (disposed.current) return
+          setDashboard(value)
+          void bridge.smartOrganization().then(result => { if (!disposed.current) setOrganization(result) }).catch(() => {
+            if (!disposed.current) setOrganization(undefined)
+          })
+          consecutiveFailures.current = 0
+          cooldownUntil.current = 0
+          setError('')
+          return
+        } catch (reason) {
+          if (controller.signal.aborted || disposed.current) return
+          failure = reason
+        }
+      }
+      if (disposed.current || controller.signal.aborted) return
+      consecutiveFailures.current += 1
+      cooldownUntil.current = Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(consecutiveFailures.current - 1, 5))
+      setError(failure instanceof Error ? failure.message : String(failure))
+    })()
+    inFlight.current = run
+    try {
+      await run
+    } finally {
+      if (inFlight.current === run) inFlight.current = undefined
+      if (abortController.current === controller) abortController.current = undefined
+      setRefreshing(false)
+      if (!disposed.current && queuedForceRefresh.current) {
+        queuedForceRefresh.current = false
+        window.setTimeout(() => void load(false, true), 0)
       }
     }
-    setRefreshing(false)
-    setError(failure instanceof Error ? failure.message : String(failure))
   }, [])
 
   useEffect(() => {
@@ -109,6 +149,8 @@ export default function HomePage() {
     document.addEventListener('visibilitychange', visibility)
     const poll = window.setInterval(refreshWhenVisible, 30_000)
     return () => {
+      disposed.current = true
+      abortController.current?.abort()
       window.removeEventListener('focus', refreshWhenVisible)
       window.removeEventListener(LMM_DATA_CHANGED_EVENT, refreshAfterChange)
       document.removeEventListener('visibilitychange', visibility)
@@ -184,4 +226,8 @@ export default function HomePage() {
     </Stack>}
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </Box>
+}
+
+function isDashboardPending(value: DashboardSummary | DashboardPending): value is DashboardPending {
+  return 'status' in value && value.status === 'pending'
 }

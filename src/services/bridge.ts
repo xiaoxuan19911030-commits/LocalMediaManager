@@ -3,7 +3,7 @@ import { isDesktopClient, webServerOrigin } from '@/services/clientPlatform'
 import { selectLocalSaveLocation, writeLocalDownload } from '@/services/desktopFileDialogs'
 import { readSuccessfulJson } from '@/services/bridgeResponse'
 import { configurePerformanceEventSink, performanceDiagnosticsEnabled, performanceOperationHeaders, recordPerformanceEvent, type PerformanceEvent } from '@/services/performanceDiagnostics'
-import type { ActorDetail, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRepairPreview, AdvancedSearchFilters, BridgeHealth, CoverCrop, DashboardSummary, DiagnosticsResult, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EntityPageResult, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageCenterStatus, ImageCropCommand, ImageDeletePreview, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, LibrarySummary, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDeletePreview, MovieDetail, MovieNumberUpdateResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult } from '@/types/media'
+import type { ActorDetail, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRepairPreview, AdvancedSearchFilters, BridgeHealth, CoverCrop, DashboardResponse, DiagnosticsResult, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EntityPageResult, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageCenterStatus, ImageCropCommand, ImageDeletePreview, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, LibrarySummary, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDeletePreview, MovieDetail, MovieNumberUpdateResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult } from '@/types/media'
 import type { JavBusSettings } from '@/types/settings'
 import type { MediaStorageAvailability, MetadataHealthAnalysisState, MetadataHealthSummary } from '@/types/media'
 import type { BackupCreateCommand, BackupResult, BackupValidation, DataSafetyOverview, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MetaTubeSettings, MediaDirectoryListing, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
@@ -153,7 +153,7 @@ function parseBridgeError(body: string, status: number) {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit, retrySession = true, timeoutMs = bridgeRequestTimeoutMs): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, retrySession = true, timeoutMs = bridgeRequestTimeoutMs, externalSignal?: AbortSignal): Promise<T> {
   const startedAt = performanceDiagnosticsEnabled() ? performance.now() : 0
   const headers = new Headers(init?.headers)
   Object.entries(performanceOperationHeaders()).forEach(([key, value]) => headers.set(key, value))
@@ -168,6 +168,9 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
   }
   if (init?.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json')
   const controller = new AbortController()
+  const abortFromCaller = () => controller.abort(externalSignal?.reason)
+  if (externalSignal?.aborted) abortFromCaller()
+  else externalSignal?.addEventListener('abort', abortFromCaller, { once: true })
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
     const response = await fetch(`${serverOrigin()}${path}`, { ...init, headers, signal: controller.signal })
@@ -176,12 +179,12 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
     const error = parseBridgeError(body, response.status)
     if (response.status === 401 && clientRuntime?.serverMode === 'Remote' && retrySession) {
       await refreshRemoteAuth()
-      return request<T>(path, init, false, timeoutMs)
+      return request<T>(path, init, false, timeoutMs, externalSignal)
     }
     if (response.status === 401 && retrySession && error.code === 'INVALID_SESSION') {
       console.warn('[bridge] Session token was rejected; refreshing once and retrying.', { path, method, status: response.status })
       await sessionToken(true)
-      return request<T>(path, init, false, timeoutMs)
+      return request<T>(path, init, false, timeoutMs, externalSignal)
     }
     if (response.status === 401 && error.code === 'INVALID_SESSION') {
       throw new Error('本地服务会话已失效。请关闭残留的 Local Media Manager 进程后重新打开。')
@@ -199,11 +202,13 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
     return result
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
+      if (externalSignal?.aborted) throw error
       throw new Error('服务连接超时，请稍后重试。')
     }
     throw error
   } finally {
     window.clearTimeout(timeout)
+    externalSignal?.removeEventListener('abort', abortFromCaller)
   }
 }
 
@@ -261,7 +266,7 @@ export const bridge = {
   metadataHealthStorage: () => request<MediaStorageAvailability>('/api/metadata/health/storage'),
   pathExists: (path: string) => request<{ path: string; exists: boolean }>(`/api/platform/path-exists?${new URLSearchParams({ path })}`),
   summary: () => request<LibrarySummary>('/api/library/summary'),
-  dashboard: (refresh = false) => request<DashboardSummary>(`/api/dashboard${refresh ? '?refresh=true' : ''}`, undefined, true, 30_000),
+  dashboard: (refresh = false, signal?: AbortSignal) => request<DashboardResponse>(`/api/dashboard${refresh ? '?refresh=true' : ''}`, undefined, true, 30_000, signal),
   videos: (limit = 24, offset = 0, search = '', sort = 'newest') => {
     const query = new URLSearchParams({ limit: String(limit), offset: String(offset), search, sort })
     return request<MediaPageResult>(`/api/videos?${query}`)

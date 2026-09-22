@@ -758,3 +758,14 @@
 - **授权/范围：** 用户要求本地测试失败时定位并修复后继续；仅修改播放专项测试的源码提取正则与本记录，不修改播放地址实现。
 - **问题标识/证据：** `PLAYBACK-TEST-CRLF-PARSER`。同一播放实现于主工作树 8/8 PASS，但 clean worktree checkout 后因 TypeScript 文件为 CRLF，测试只匹配 `\n}\n` 而误报 resolver 不存在。
 - **根因/处理/防复发：** 测试解析器错误假设源码行尾固定为 LF；改为同时接受 LF 与 CRLF，并在 clean release worktree 重新执行 8/8。Linux shell 的 LF-only 门禁保持不变。
+
+# 2026-09-22 - 修复：PERFORMANCE-IMAGE-DASHBOARD-WAIT
+
+- **授权/范围：** 用户依据真实 NAS 性能现场摘要明确要求停止只读审计，实施图片读取、SQLite 等待、dashboard 健康分析和 dashboard 失败重试的最小修复；不连接 NAS，不修改正式数据库、媒体、图片、收藏、评分、设置、NFO、schema、Compose 媒体挂载或 scraper-proxy 业务规则。
+- **问题标识/证据：** `PERFORMANCE-IMAGE-DASHBOARD-WAIT`。用户现场摘要记录 2383 部影片、373 次 dashboard（351 次 500）、图片 `FILE_CHECK -> FILE_OPEN` 约 28 秒、数据库查询偶发约 10 秒及多个 API 集体恢复。当前会话可读取的本地 ZIP 是 0 影片隔离 E2E，不能替代 NAS 原始日志。
+- **源码根因：** 图片热路径使用写连接/访问统计，并且 `CoverResolver` 在只读 reader 未释放时做文件校验；缺失缩略图没有按 cache path 合并。dashboard 请求等待单例 `MetadataHealthAnalysisService.analysisLock`；HomePage 的失败重试、focus、visibility、数据变更和轮询存在叠加风险。当前 `/api/dashboard` 没有直接 scraper-proxy 调用，故 proxy 故障与 351 个 500 的直接因果未证明。
+- **处理：** 图片候选数据库读取与文件校验分离；缓存命中不做同步 `LastAccessedAt` 写入；图片读连接使用 Private/受限 `SqlitePriority` 配置；缩略图增加 cache-key single-flight 和异常清理；dashboard 改为 stale-while-revalidate，无初始快照返回 202 pending；HomePage 增加 in-flight 合并、AbortController、退避和冷却；`SqliteBusyRetry` 和图片/dashboard 阶段补充轻量诊断事件。
+- **修改文件：** `CoverResolver.cs`、`ImageAssetWorkflow.cs`、`MetadataHealthReader.cs`、`Program.cs`、`SqliteBusyRetry.cs`、对应 Bridge 测试、`HomePage.tsx`、`bridge.ts`、`media.ts`、`tests/dashboard-refresh.test.ts` 及性能根因审计报告。
+- **验证：** 图片/SQLite/健康分析专项通过；Release Bridge `649/649 PASS`，健康分析专项 `30/30 PASS`，前端根因静态回归 `2/2 PASS`，Web 与 fnOS Web build 通过；本地隔离 Server healthcheck `200`，scraper-proxy 配置解析和 Running/READY 校验通过，`git diff --check` 通过。clean release 构建和正式产物待本次提交后执行。
+- **防复发：** 图片读取不得持有数据库连接跨文件 IO；缓存命中不得为非关键访问统计同步写库；缩略图协调只能按 cache path 细粒度 single-flight；dashboard 必须使用快照/后台刷新；后续真机诊断开启后检查 `IMAGE_*`、`DASHBOARD_QUERY_TOTAL`、`METADATA_HEALTH_*` 和 `SQLITE_WAIT` 阶段。
+- **未完成项：** 真实 NAS 原始 JSONL 未在本环境取得；dashboard 500 与 scraper-proxy、固定 10 秒等待、ThreadPool starvation、sync-over-async 仍待真机原始阶段日志确认。未连接 NAS、未上传、未部署、未生成 FPK/tar、未创建 Git commit。

@@ -561,7 +561,11 @@ public sealed class MetadataHealthAnalysisService(string databasePath, MediaStor
     {
         CancellationTokenSource source;
         lock (gate) {
-            if (cancellation is not null) return StateLocked();
+            if (cancellation is not null) {
+                PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_SKIPPED", 0,
+                    "AlreadyRunning", null, new Dictionary<string, object?> { ["reason"] = "single-flight" });
+                return StateLocked();
+            }
             cancellation = source = new CancellationTokenSource();
             invalidated = true;
             timer = Stopwatch.StartNew();
@@ -570,6 +574,8 @@ public sealed class MetadataHealthAnalysisService(string databasePath, MediaStor
             completedSteps = 0;
             totalSteps = AnalysisSteps;
         }
+        PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_START", 0,
+            "Started", null, new Dictionary<string, object?> { ["singleFlight"] = true });
         _ = Task.Run(() => RunAsync(source));
         return GetState();
     }
@@ -583,6 +589,31 @@ public sealed class MetadataHealthAnalysisService(string databasePath, MediaStor
     public void Invalidate()
     {
         lock (gate) invalidated = true;
+    }
+
+    // Dashboard callers must be able to use the last completed snapshot while
+    // a refresh is running. A missing first snapshot is reported by the API as
+    // pending instead of making every request queue behind analysisLock.
+    public MetadataHealthSummary? TryGetSnapshot()
+    {
+        MetadataHealthSummary? snapshot;
+        bool refreshRunning;
+        lock (gate) {
+            RefreshInvalidationLocked();
+            snapshot = result;
+            refreshRunning = cancellation is not null;
+        }
+        if (snapshot is not null) {
+            PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_CACHE_HIT", 0,
+                "Success", null, new Dictionary<string, object?> { ["refreshRunning"] = refreshRunning });
+            if (refreshRunning)
+                PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_SKIPPED", 0,
+                    "StaleSnapshot", null, new Dictionary<string, object?> { ["reason"] = "stale-while-revalidate" });
+        } else if (refreshRunning) {
+            PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_WAIT", 0,
+                "Pending", null, new Dictionary<string, object?> { ["reason"] = "initial-snapshot" });
+        }
+        return snapshot;
     }
 
     public MetadataHealthAnalysisState GetState()
