@@ -745,3 +745,9 @@
 - **授权/范围：** 用户要求保留当前最新完整功能并生成正式 FPK 与离线镜像 tar；仅同步发布版本和构建资源，不修改业务、数据库结构、媒体数据或 NAS。
 - **版本选择：** 正式源码版本为 `1.3.6`，但 `1.3.7` 与 `1.3.8` 已用于失败的测试候选包；为避免 fnOS 同版本覆盖或缓存混淆，使用下一个未占用且符合三段单数字规则的 `1.3.9`。
 - **发布门禁：** 最终提交后从同一完整 Git revision 的 clean worktree 构建 Server、Remote Edge、Web、fnOS Web、FPK 与合并镜像 tar，并核验版本、OCI revision、镜像 tag、FPK payload、LF、healthcheck、`service_healthy` 和多媒体根功能。Codex 不上传、不安装或操作 NAS。
+
+# 2026-09-22 - 修复播放专项在 Windows clean checkout 的 CRLF 误判
+
+- **授权/范围：** 用户要求本地测试失败时定位并修复后继续；仅修改播放专项测试的源码提取正则与本记录，不修改播放地址实现。
+- **问题标识/证据：** `PLAYBACK-TEST-CRLF-PARSER`。同一播放实现于主工作树 8/8 PASS，但 clean worktree checkout 后因 TypeScript 文件为 CRLF，测试只匹配 `\n}\n` 而误报 resolver 不存在。
+- **根因/处理/防复发：** 测试解析器错误假设源码行尾固定为 LF；改为同时接受 LF 与 CRLF，并在 clean release worktree 重新执行 8/8。Linux shell 的 LF-only 门禁保持不变。

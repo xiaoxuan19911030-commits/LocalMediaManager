@@ -7,7 +7,7 @@ import { resolvePlaybackSource } from '../src/services/playbackSource.ts'
 
 function loadPlaybackUrlResolver() {
   const source = readFileSync(new URL('../src/services/desktopPlayback.ts', import.meta.url), 'utf8')
-  const implementation = source.match(/export function resolvePlaybackUrl[\s\S]*?\n}\n/)?.[0]
+  const implementation = source.match(/export function resolvePlaybackUrl[\s\S]*?\r?\n}\r?\n/)?.[0]
   assert.ok(implementation, 'desktop playback URL resolver must exist')
   const compiled = ts.transpileModule(implementation.replace('export ', ''), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
