@@ -685,13 +685,13 @@ public static class ProductReader
             AddEntityNameGroupCondition(conditions, parameters, "MovieStudios", "Studios", "StudioId", group, ref index);
         foreach (TextSearchCondition group in parsed.Libraries)
             AddLibraryNameGroupCondition(conditions, parameters, group, ref index);
-        if (actorId.HasValue) { conditions.Add("EXISTS(SELECT 1 FROM MovieActors ma WHERE ma.MovieId=m.Id AND ma.ActorId=$actor)"); parameters.Add(("$actor", actorId.Value)); }
+        if (actorId.HasValue) { conditions.Add("m.Id IN (SELECT MovieId FROM MovieActors WHERE ActorId=$actor)"); parameters.Add(("$actor", actorId.Value)); }
         if (hasDirectors && directorId.HasValue) { conditions.Add("EXISTS(SELECT 1 FROM MovieDirectors md WHERE md.MovieId=m.Id AND md.DirectorId=$director)"); parameters.Add(("$director", directorId.Value)); }
         else if (!hasDirectors && directorId.HasValue) conditions.Add("0=1");
         if (tagId.HasValue) customTagId ??= tagId;
         if (customTagId.HasValue) { conditions.Add($"EXISTS(SELECT 1 FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=m.Id AND mt.TagId=$customTag AND {NotStatusBadgeTagCondition("t")})"); parameters.Add(("$customTag", customTagId.Value)); }
         if (movieTagId.HasValue) { conditions.Add($"EXISTS(SELECT 1 FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=m.Id AND mt.TagId=$movieTag AND {NotStatusBadgeTagCondition("t")})"); parameters.Add(("$movieTag", movieTagId.Value)); }
-        if (genreId.HasValue) { conditions.Add("EXISTS(SELECT 1 FROM MovieGenres mg WHERE mg.MovieId=m.Id AND mg.GenreId=$genre)"); parameters.Add(("$genre", genreId.Value)); }
+        if (genreId.HasValue) { conditions.Add("m.Id IN (SELECT MovieId FROM MovieGenres WHERE GenreId=$genre)"); parameters.Add(("$genre", genreId.Value)); }
         if (seriesId.HasValue) { conditions.Add("EXISTS(SELECT 1 FROM MovieSeries mse WHERE mse.MovieId=m.Id AND mse.SeriesId=$series)"); parameters.Add(("$series", seriesId.Value)); }
         if (studioId.HasValue) { conditions.Add("EXISTS(SELECT 1 FROM MovieStudios ms WHERE ms.MovieId=m.Id AND ms.StudioId=$studio)"); parameters.Add(("$studio", studioId.Value)); }
         if (favorite.HasValue) { conditions.Add("COALESCE(s.IsFavorite,0)=$favorite"); parameters.Add(("$favorite", favorite.Value ? 1 : 0)); }
@@ -1179,7 +1179,7 @@ public static class ProductReader
                    COALESCE(s.UserRating,0),COALESCE(s.IsFavorite,0),COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),{displayCover},
                    {metadataColumns}
               FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id
-             WHERE {condition} GROUP BY m.Id ORDER BY {FilePresenceOrderSql()},{orderBy} LIMIT $limit OFFSET $offset
+              WHERE {condition} GROUP BY m.Id ORDER BY {FilePresenceOrderSql()},{orderBy} LIMIT $limit OFFSET $offset
             """;
         foreach (var parameter in parameters) command.Parameters.AddWithValue(parameter.Name, parameter.Value);
         command.Parameters.AddWithValue("$limit", limit); command.Parameters.AddWithValue("$offset", offset);

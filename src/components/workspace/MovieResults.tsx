@@ -43,6 +43,7 @@ export function MovieResultContainer({
   onRatingClick,
   onContextMenu,
   onPageCapacityChange,
+  measureOnly = false,
 }: {
   title?: string
   total?: number
@@ -59,13 +60,14 @@ export function MovieResultContainer({
   onRatingClick?: (item: MediaItem, value: number | null) => void
   onContextMenu?: (event: MouseEvent, item: MediaItem) => void
   onPageCapacityChange?: (capacity: number) => void
+  measureOnly?: boolean
 }) {
   useEffect(() => {
     if (import.meta.env.DEV) console.debug('[MovieWall] Received Count', { count: items.length, total })
   }, [items.length, total])
   return <Stack spacing={2}>
     {title && <SectionTitle title={total === undefined ? title : `${title}（${total}）`}/>}
-    {items.length === 0 ? <EmptyState title={emptyTitle} description={emptyDescription}/> : view === 'list'
+    {items.length === 0 ? <><EmptyState title={emptyTitle} description={emptyDescription}/>{measureOnly && <Box sx={{ position: 'relative', width: '100%', height: 0 }}><Box sx={{ position: 'absolute', insetInline: 0, top: 0, visibility: 'hidden', pointerEvents: 'none' }}><MediaCardGrid display={display} onPageCapacityChange={onPageCapacityChange} measureOnly/></Box></Box>}</> : view === 'list'
       ? <MovieList items={items} onPlay={onPlay} onOpen={onOpen} onContextMenu={onContextMenu} onRatingClick={onRatingClick}/>
       : <MediaCardGrid display={display} onPageCapacityChange={onPageCapacityChange}>{items.map(item => <MediaCard key={item.dataId} item={item} display={display} selected={selectedIds.includes(item.dataId)} onSelect={selectable ? onSelect : undefined} onRatingClick={onRatingClick} onContextMenu={onContextMenu} onPlay={onPlay} onOpen={onOpen}/>)}</MediaCardGrid>}
   </Stack>

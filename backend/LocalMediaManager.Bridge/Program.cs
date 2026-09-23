@@ -69,7 +69,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataBackgroundBufferSer
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataBackgroundBufferService>());
 builder.Services.AddSingleton(serviceProvider => new MetadataHealthAnalysisService(
     databasePath,
-    serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
+    serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
+    nextDataRoot));
 builder.Services.AddSingleton(sp => new MovieMetadataImporter(databasePath, sp.GetRequiredService<MetadataWriteService>()));
 builder.Services.AddSingleton(sp => new MovieImageImporter(
     databasePath,
@@ -93,7 +94,8 @@ builder.Services.AddSingleton(serviceProvider => new CoverCropService(
     databasePath,
     serviceProvider.GetRequiredService<IFaceDetectionService>()));
 builder.Services.AddSingleton(new CoverResolver(databasePath));
-builder.Services.AddSingleton(serviceProvider => new ImageAssetService(databasePath, imageRoot, serviceProvider.GetRequiredService<CoverResolver>()));
+builder.Services.AddSingleton(serviceProvider => new ImageAssetService(databasePath, imageRoot,
+    serviceProvider.GetRequiredService<CoverResolver>(), serviceProvider.GetRequiredService<MainWriter>()));
 builder.Services.AddSingleton(new GeneratedCoverSettingsService(databasePath));
 builder.Services.AddSingleton(serviceProvider => new GeneratedCoverTaskService(databasePath, imageRoot,
     serviceProvider.GetRequiredService<CoverResolver>(), serviceProvider.GetRequiredService<GeneratedCoverSettingsService>(),

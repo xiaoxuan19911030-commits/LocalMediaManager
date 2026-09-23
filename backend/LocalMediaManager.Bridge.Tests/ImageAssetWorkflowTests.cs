@@ -174,6 +174,10 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
 
         var assets = new ImageAssetService(Database, ImageRoot);
         Assert.NotNull(await assets.ResolveMovieAsync(4, "thumbnail"));
+        await WaitUntilAsync(async () => {
+            await using SqliteConnection verify = await Open();
+            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=4 AND CacheKind='CardThumbnailV4'") == 1;
+        });
         Assert.Contains(savedPath!, await Text(verify, "SELECT SourceImagePath FROM ImageCacheEntries WHERE MovieId=4 AND CacheKind='CardThumbnailV4' ORDER BY Id DESC LIMIT 1"));
     }
 
@@ -192,6 +196,10 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
 
         ImageMutationResult locked = await service.SetLockAsync(1, true);
         ImageAssetContent? thumbnail = await service.ResolveMovieAsync(1, "thumbnail");
+        await WaitUntilAsync(async () => {
+            await using SqliteConnection verify = await Open();
+            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=1 AND CacheKind='CardThumbnailV4'") == 1;
+        });
         ImageCachePreview preview = await service.PreviewCacheCleanupAsync();
         ImageCacheCleanupResult cleanup = await service.CleanupCacheAsync(preview.ConfirmationToken);
 
@@ -298,6 +306,95 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ThumbnailReturnsWhileCacheRecordWaitsForDatabaseWriter()
+    {
+        string source = Path.Combine(root, "MediaStorage", "Covers", "ASYNC-CACHE-001", "source.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        await File.WriteAllBytesAsync(source, CreatePng(800, 1200, SKColors.CadetBlue));
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, "PRAGMA journal_mode=WAL");
+            await InsertMovie(connection, 41, "ASYNC-CACHE-001", "Async cache");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(41,41,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
+        }
+
+        await using SqliteConnection blocker = await Open();
+        await using SqliteTransaction transaction = (SqliteTransaction)await blocker.BeginTransactionAsync();
+        await using (SqliteCommand hold = blocker.CreateCommand()) { hold.Transaction = transaction; hold.CommandText = "UPDATE AppSettings SET UpdatedAt=UpdatedAt WHERE Key='mediaStorage.rootPath'"; await hold.ExecuteNonQueryAsync(); }
+        var service = new ImageAssetService(Database, ImageRoot, mainWriter: new MainWriter());
+        Stopwatch timer = Stopwatch.StartNew();
+        ImageAssetContent? result = await service.ResolveMovieAsync(41, "thumbnail").WaitAsync(TimeSpan.FromSeconds(2));
+        timer.Stop();
+
+        Assert.NotNull(result);
+        Assert.True(File.Exists(result!.Path));
+        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(2));
+        await Task.Delay(TimeSpan.FromSeconds(10));
+        await using (SqliteConnection stillBlocked = await Open())
+            Assert.Equal(0, await Scalar(stillBlocked, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=41 AND CacheKind='CardThumbnailV4'"));
+        await transaction.RollbackAsync();
+        await WaitUntilAsync(async () => {
+            await using SqliteConnection verify = await Open();
+            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=41 AND CacheKind='CardThumbnailV4'") == 1;
+        });
+    }
+
+    [Fact]
+    public async Task ActorImageReturnsWhileValidationWriteWaitsForDatabaseWriter()
+    {
+        string portrait = Path.Combine(ImageRoot, "Actresses", "BLOCKED-ACTOR.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(portrait)!);
+        await File.WriteAllBytesAsync(portrait, CreatePng(80, 80, SKColors.MediumVioletRed));
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, "PRAGMA journal_mode=WAL");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Actors(Id,Name,NormalizedName,CreatedAt,UpdatedAt) VALUES(51,'Blocked actor','BLOCKED ACTOR',$at,$at)", ("$at", at));
+            await Execute(connection, "INSERT INTO Images(Id,ActorId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(51,51,'ActorAvatar',$path,1,$at,$at,'Provider',0,0,'Unknown')", ("$path", portrait), ("$at", at));
+        }
+
+        await using SqliteConnection blocker = await Open();
+        await using SqliteTransaction transaction = (SqliteTransaction)await blocker.BeginTransactionAsync();
+        await using (SqliteCommand hold = blocker.CreateCommand()) { hold.Transaction = transaction; hold.CommandText = "UPDATE AppSettings SET UpdatedAt=UpdatedAt WHERE Key='mediaStorage.rootPath'"; await hold.ExecuteNonQueryAsync(); }
+        ImageAssetContent? result = await new ImageAssetService(Database, ImageRoot, mainWriter: new MainWriter())
+            .ResolveActorAsync(51).WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.NotNull(result);
+        Assert.Equal(portrait, result!.Path);
+        await transaction.RollbackAsync();
+        await WaitUntilAsync(async () => {
+            await using SqliteConnection verify = await Open();
+            return await Text(verify, "SELECT ValidationStatus FROM Images WHERE Id=51") == "Valid";
+        });
+    }
+
+    [Fact]
+    public async Task ThumbnailCacheRecordFailureKeepsFileForReuse()
+    {
+        string source = Path.Combine(root, "MediaStorage", "Covers", "CACHE-FAIL-001", "source.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        await File.WriteAllBytesAsync(source, CreatePng(800, 1200, SKColors.SteelBlue));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 42, "CACHE-FAIL-001", "Cache failure");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(42,42,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
+            await Execute(connection, "CREATE TRIGGER reject_thumbnail_cache BEFORE INSERT ON ImageCacheEntries BEGIN SELECT RAISE(FAIL,'test write failure'); END");
+        }
+
+        ImageAssetService service = new(Database, ImageRoot, mainWriter: new MainWriter());
+        ImageAssetContent? first = await service.ResolveMovieAsync(42, "thumbnail").WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.NotNull(first);
+        DateTime firstWrite = File.GetLastWriteTimeUtc(first!.Path);
+        await Task.Delay(1200);
+        await using (SqliteConnection verify = await Open())
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=42 AND CacheKind='CardThumbnailV4'"));
+
+        ImageAssetContent? second = await service.ResolveMovieAsync(42, "thumbnail").WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.NotNull(second);
+        Assert.Equal(first.Path, second!.Path);
+        Assert.Equal(firstWrite, File.GetLastWriteTimeUtc(second.Path));
+    }
+
+    [Fact]
     public async Task ConcurrentMissingThumbnailRequestsGenerateOneCacheEntry()
     {
         string source = Path.Combine(root, "MediaStorage", "Covers", "CONCURRENT-MISS", "CONCURRENT-MISS.png");
@@ -315,6 +412,10 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
 
         Assert.All(results, result => Assert.NotNull(result));
         Assert.Single(results.Select(result => result!.Path).Distinct(StringComparer.OrdinalIgnoreCase));
+        await WaitUntilAsync(async () => {
+            await using SqliteConnection verify = await Open();
+            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=2 AND CacheKind='CardThumbnailV4'") == 1;
+        });
         await using SqliteConnection verify = await Open();
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=2 AND CacheKind='CardThumbnailV4'"));
     }
@@ -743,6 +844,15 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     private static async Task Execute(SqliteConnection connection, string sql, params (string, object?)[] values) { await using var command=connection.CreateCommand();command.CommandText=sql;foreach((string name,object? value) in values)command.Parameters.AddWithValue(name,value??DBNull.Value);await command.ExecuteNonQueryAsync(); }
     private static async Task<long> Scalar(SqliteConnection connection, string sql) { await using var command=connection.CreateCommand();command.CommandText=sql;return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L); }
     private static async Task<string?> Text(SqliteConnection connection, string sql) { await using var command=connection.CreateCommand();command.CommandText=sql;return (await command.ExecuteScalarAsync())?.ToString(); }
+    private static async Task WaitUntilAsync(Func<Task<bool>> condition)
+    {
+        Stopwatch timer = Stopwatch.StartNew();
+        while (timer.Elapsed < TimeSpan.FromSeconds(5)) {
+            if (await condition()) return;
+            await Task.Delay(50);
+        }
+        Assert.Fail("Background database write did not complete in time.");
+    }
     private static byte[] CreatePng(int width, int height, SKColor color) { using var bitmap=new SKBitmap(width,height);using(var canvas=new SKCanvas(bitmap)){canvas.Clear(color);}using SKImage image=SKImage.FromBitmap(bitmap);using SKData data=image.Encode(SKEncodedImageFormat.Png,100);return data.ToArray(); }
 
     private sealed class FakeHttpClientFactory(Func<HttpRequestMessage, HttpResponseMessage> response) : IHttpClientFactory

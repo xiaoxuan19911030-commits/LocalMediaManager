@@ -207,7 +207,11 @@ export function MovieWall({
   const [libraryId, setLibraryId] = useState(canReuseSavedState ? saved.libraryId ?? 0 : defaults.libraryId ?? 0)
   const [view, setView] = useState<WorkspaceViewMode>(canReuseSavedState ? saved.view ?? 'grid' : 'grid')
   const [movieWallDisplay, setMovieWallDisplay] = useState<MovieWallDisplaySettings>(defaultMovieWallDisplay)
+  const [displaySettingsReady, setDisplaySettingsReady] = useState(false)
   const [adaptivePageSize, setAdaptivePageSize] = useState(pageSize)
+  const [initialLayoutReady, setInitialLayoutReady] = useState(false)
+  const capacityTimer = useRef<number>(0)
+  const initialLayoutStartedAt = useRef(performance.now())
   const [shortcutsEnabled, setShortcutsEnabled] = useState(true)
   const [libraries, setLibraries] = useState<MediaLibrary[]>([])
   const [loading, setLoading] = useState(true)
@@ -220,6 +224,7 @@ export function MovieWall({
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   const [menuKind, setMenuKind] = useState<MenuKind>()
   const loadSeq = useRef(0)
+  const loadAbortController = useRef<AbortController | undefined>(undefined)
   const pendingPerformanceAction = useRef('Open')
   const movieActions = useMovieActions({ onNotice: setNotice })
 
@@ -247,7 +252,12 @@ export function MovieWall({
   }, [defaults, effectivePageSize, imageStatus, libraryId, metadataStatus, page, query, rating, sort])
 
   const load = useCallback(() => {
+    if (view === 'grid' && !initialLayoutReady) return
+    loadAbortController.current?.abort()
+    const abortController = new AbortController()
+    loadAbortController.current = abortController
     const seq = ++loadSeq.current
+    const isInitialQuery = pendingPerformanceAction.current === 'Open'
     const diagnostics = beginPerformanceOperation('MovieWall', pendingPerformanceAction.current, {
       page, pageSize: effectivePageSize, offset: (page - 1) * effectivePageSize,
       pagination: 'offset', virtualization: false, lazyImages: true, prefetchPages: 0,
@@ -257,8 +267,11 @@ export function MovieWall({
     setLoading(true)
     setError('')
     const advancedSearchStartedAt = performance.now()
-    bridge.advancedSearch(buildSearchFilters())
+    bridge.advancedSearch(buildSearchFilters(), abortController.signal)
       .then((result) => {
+        if (isInitialQuery) recordPerformanceEvent({ category: 'MovieWall', action: 'Open', stage: 'MOVIEWALL_INITIAL_QUERY',
+          durationMs: performance.now() - advancedSearchStartedAt, result: 'Success', itemCount: result.items.length,
+          extra: { totalMovies: result.total, pageSize: effectivePageSize } })
         diagnostics.event('API_RETURN', undefined, 'Success', result.items.length, {
           totalMovies: result.total, returnedMovies: result.items.length, page, pageSize: effectivePageSize,
         })
@@ -295,9 +308,10 @@ export function MovieWall({
           })
         } else diagnostics.complete('Superseded', result.items.length, { supersededBySequence: loadSeq.current })
       })
-      .catch((reason: Error) => { diagnostics.complete('Error'); if (seq === loadSeq.current) { if (import.meta.env.DEV) console.debug('[MovieWall] Search Error', reason); setError(reason.message) } })
+      .catch((reason: Error) => { if (isInitialQuery) recordPerformanceEvent({ category: 'MovieWall', action: 'Open', stage: 'MOVIEWALL_INITIAL_QUERY',
+        durationMs: performance.now() - advancedSearchStartedAt, result: abortController.signal.aborted ? 'Superseded' : 'Error', extra: { pageSize: effectivePageSize } }); diagnostics.complete(abortController.signal.aborted ? 'Superseded' : 'Error'); if (seq === loadSeq.current && !abortController.signal.aborted) { if (import.meta.env.DEV) console.debug('[MovieWall] Search Error', reason); setError(reason.message) } })
       .finally(() => { if (seq === loadSeq.current) { if (import.meta.env.DEV) console.debug('[MovieWall] Loading End', { seq }); setLoading(false) } })
-  }, [buildSearchFilters, effectivePageSize, page])
+  }, [buildSearchFilters, effectivePageSize, initialLayoutReady, page, view])
 
   useEffect(() => {
     const onDeleteSubmitted = (event: Event) => {
@@ -314,7 +328,9 @@ export function MovieWall({
     return () => window.removeEventListener('lmm:delete-submitted', onDeleteSubmitted)
   }, [])
 
-  useEffect(load, [load, reloadSignal])
+  useEffect(() => {
+    load()
+  }, [load, reloadSignal])
   useEffect(() => {
     const missingIds = items.filter(item => !item.coverUrl).map(item => item.dataId)
     if (missingIds.length === 0) return
@@ -328,7 +344,7 @@ export function MovieWall({
     const timer = window.setInterval(refreshMissingCovers, 5000)
     return () => window.clearInterval(timer)
   }, [items])
-  useEffect(() => () => { loadSeq.current += 1 }, [])
+  useEffect(() => () => { loadSeq.current += 1; loadAbortController.current?.abort() }, [])
   useEffect(() => {
     let startedAt = 0
     let lastAt = 0
@@ -353,13 +369,14 @@ export function MovieWall({
     return () => { window.removeEventListener('scroll', onScroll); window.clearTimeout(finishTimer); window.cancelAnimationFrame(raf) }
   }, [items.length, total])
   useEffect(() => { bridge.libraries().then(setLibraries).catch(() => undefined) }, [])
-  useEffect(() => setAdaptivePageSize(pageSize), [pageSize])
+  useEffect(() => { setAdaptivePageSize(pageSize); setInitialLayoutReady(false) }, [pageSize])
+  useEffect(() => { if (view !== 'grid') setInitialLayoutReady(true) }, [view])
   useEffect(() => {
     bridge.allSettings().then(settings => {
       const display = normalizeMovieWallDisplay(settings.movieWallDisplay)
       setMovieWallDisplay(display)
       setShortcutsEnabled(settings.system?.globalShortcutsEnabled ?? true)
-    }).catch(() => undefined)
+    }).catch(() => undefined).finally(() => setDisplaySettingsReady(true))
   }, [])
   useEffect(() => {
     if (!loading && total > 0 && page > totalPages) setPage(totalPages)
@@ -390,8 +407,19 @@ export function MovieWall({
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [page, totalPages])
   const updatePageCapacity = useCallback((nextCapacity: number) => {
-    setAdaptivePageSize((current) => current === nextCapacity ? current : nextCapacity)
-  }, [])
+    if (!initialLayoutReady) {
+      setAdaptivePageSize(nextCapacity)
+      setInitialLayoutReady(true)
+      recordPerformanceEvent({ category: 'MovieWall', action: 'Open', stage: 'MOVIEWALL_INITIAL_LAYOUT',
+        durationMs: performance.now() - initialLayoutStartedAt.current, result: 'Success', extra: { pageSize: nextCapacity } })
+      return
+    }
+    window.clearTimeout(capacityTimer.current)
+    capacityTimer.current = window.setTimeout(() => {
+      setAdaptivePageSize(current => Math.abs(current - nextCapacity) <= 1 ? current : nextCapacity)
+    }, 120)
+  }, [initialLayoutReady])
+  useEffect(() => () => { window.clearTimeout(capacityTimer.current) }, [])
   useEffect(() => {
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || isMovieWallShortcutBlocked(event)) return
@@ -532,7 +560,7 @@ export function MovieWall({
 
   return <WorkspacePage title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} loading={loading} error={error}>
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
-      <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} onPlay={movieActions.playMovie} onOpen={openMovie} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
+      <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onPlay={movieActions.playMovie} onOpen={openMovie} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
     </Box>
     {total > effectivePageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={goToPage} focusSignal={pageInputFocusSignal}/>}
     {childrenAfterResults?.(context)}

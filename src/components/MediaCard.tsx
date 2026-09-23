@@ -6,6 +6,7 @@ import { alpha } from '@mui/material/styles'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { SmartImage } from '@/components/SmartImage'
 import { movieWallGridTemplate } from '@/components/workspace/movieWallGrid'
+import { movieWallPageCapacity } from '@/components/workspace/movieWallPageCapacity'
 import { defaultMovieWallDisplay, movieWallAspectRatio, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import type { MediaItem } from '@/types/media'
 import { bridge } from '@/services/bridge'
@@ -17,7 +18,7 @@ const isRecent = (value: string) => {
   return Number.isFinite(time) && Date.now() - time < 30 * 24 * 60 * 60 * 1000
 }
 
-export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onPageCapacityChange }: { children: ReactNode; display?: MovieWallDisplaySettings; onPageCapacityChange?: (capacity: number) => void }) {
+export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onPageCapacityChange, measureOnly = false }: { children?: ReactNode; display?: MovieWallDisplaySettings; onPageCapacityChange?: (capacity: number) => void; measureOnly?: boolean }) {
   const gridRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const grid = gridRef.current
@@ -28,19 +29,20 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
       const styles = window.getComputedStyle(grid)
       const gap = Number.parseFloat(styles.columnGap) || 0
       const cardRect = card.getBoundingClientRect()
-      if (cardRect.width <= 0 || cardRect.height <= 0) return
-      const columns = Math.max(1, Math.round((grid.getBoundingClientRect().width + gap) / (cardRect.width + gap)))
-      const rowHeight = cardRect.height + (Number.parseFloat(styles.rowGap) || gap)
-      const availableHeight = Math.max(rowHeight, window.innerHeight - grid.getBoundingClientRect().top - 16)
-      const rows = Math.max(1, Math.ceil(availableHeight / rowHeight))
-      onPageCapacityChange(Math.min(96, columns * rows))
+      const gridRect = grid.getBoundingClientRect()
+      const capacity = movieWallPageCapacity({
+        containerWidth: gridRect.width, cardWidth: cardRect.width, cardHeight: cardRect.height,
+        containerTop: gridRect.top, viewportHeight: window.innerHeight, columnGap: gap,
+        rowGap: Number.parseFloat(styles.rowGap) || gap,
+      })
+      if (capacity) onPageCapacityChange(capacity)
     }
     const observer = new ResizeObserver(updateCapacity)
     observer.observe(grid)
     window.addEventListener('resize', updateCapacity)
     updateCapacity()
     return () => { observer.disconnect(); window.removeEventListener('resize', updateCapacity) }
-  }, [children, display.posterOrientation, display.posterSize, onPageCapacityChange])
+  }, [children, display.posterOrientation, display.posterSize, onPageCapacityChange, measureOnly])
 
   return <Box ref={gridRef} sx={{
     display: 'grid',
@@ -48,7 +50,7 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
     gap: { xs: 1.25, md: 1.5 },
     minWidth: 0,
     width: '100%',
-  }}>{children}</Box>
+  }}>{measureOnly ? <Box aria-hidden sx={{ width: '100%', '&::before': { content: '""', display: 'block', aspectRatio: movieWallAspectRatio[display.posterOrientation] }, '&::after': { content: '""', display: 'block', height: 114 } }} /> : children}</Box>
 }
 
 export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void }) {

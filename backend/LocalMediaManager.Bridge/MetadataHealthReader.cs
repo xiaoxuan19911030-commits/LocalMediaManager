@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace LocalMediaManager.Bridge;
@@ -516,12 +519,13 @@ public sealed record MetadataHealthAnalysisState(
     bool Running, bool Invalidated, string Stage, int CompletedSteps, int TotalSteps,
     double Percent, long ElapsedMilliseconds, MetadataHealthSummary? Result, string? Error);
 
-public sealed class MetadataHealthAnalysisService(string databasePath, MediaStoragePathResolver pathResolver)
+public sealed class MetadataHealthAnalysisService
 {
     private static readonly TimeSpan MaxCacheAge = TimeSpan.FromMinutes(15);
     private const int AnalysisSteps = 7;
     private readonly object gate = new();
     private readonly SemaphoreSlim analysisLock = new(1, 1);
+    private readonly SemaphoreSlim snapshotSaveLock = new(1, 1);
     private CancellationTokenSource? cancellation;
     private MetadataHealthSummary? result;
     private bool invalidated = true;
@@ -531,6 +535,20 @@ public sealed class MetadataHealthAnalysisService(string databasePath, MediaStor
     private Stopwatch? timer;
     private string? error;
     private long analyzedDatabaseStamp;
+    private long snapshotGeneration;
+    private bool persistedSnapshotPendingRefresh;
+    private readonly string databasePath;
+    private readonly MediaStoragePathResolver pathResolver;
+    private const int SnapshotSchemaVersion = 1;
+    private readonly string snapshotPath;
+
+    public MetadataHealthAnalysisService(string databasePath, MediaStoragePathResolver pathResolver, string? dataRoot = null)
+    {
+        this.databasePath = databasePath;
+        this.pathResolver = pathResolver;
+        snapshotPath = Path.Combine(dataRoot ?? Path.GetDirectoryName(databasePath) ?? ".", "cache", "dashboard-snapshot.json");
+        LoadSnapshot();
+    }
 
     public async Task<MetadataHealthSummary> GetAsync(CancellationToken token = default)
     {
@@ -598,10 +616,13 @@ public sealed class MetadataHealthAnalysisService(string databasePath, MediaStor
     {
         MetadataHealthSummary? snapshot;
         bool refreshRunning;
+        bool refreshPersistedSnapshot;
         lock (gate) {
             RefreshInvalidationLocked();
             snapshot = result;
             refreshRunning = cancellation is not null;
+            refreshPersistedSnapshot = persistedSnapshotPendingRefresh && !refreshRunning;
+            if (refreshPersistedSnapshot) persistedSnapshotPendingRefresh = false;
         }
         if (snapshot is not null) {
             PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_CACHE_HIT", 0,
@@ -609,6 +630,7 @@ public sealed class MetadataHealthAnalysisService(string databasePath, MediaStor
             if (refreshRunning)
                 PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_SKIPPED", 0,
                     "StaleSnapshot", null, new Dictionary<string, object?> { ["reason"] = "stale-while-revalidate" });
+            if (refreshPersistedSnapshot) Start();
         } else if (refreshRunning) {
             PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_WAIT", 0,
                 "Pending", null, new Dictionary<string, object?> { ["reason"] = "initial-snapshot" });
@@ -688,7 +710,72 @@ public sealed class MetadataHealthAnalysisService(string databasePath, MediaStor
         stage = "已完成";
         completedSteps = totalSteps;
         error = null;
+        persistedSnapshotPendingRefresh = false;
+        long generation = Interlocked.Increment(ref snapshotGeneration);
+        _ = Task.Run(() => PersistSnapshotAsync(next, analyzedDatabaseStamp, generation));
     }
+
+    private void LoadSnapshot()
+    {
+        Stopwatch timer = Stopwatch.StartNew();
+        try {
+            if (!File.Exists(snapshotPath)) {
+                PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "Snapshot", "DASHBOARD_SNAPSHOT_DISK_LOAD", timer.Elapsed.TotalMilliseconds, "Missing");
+                return;
+            }
+            PersistedSnapshot? snapshot = JsonSerializer.Deserialize<PersistedSnapshot>(File.ReadAllText(snapshotPath));
+            if (snapshot is null || snapshot.SchemaVersion != SnapshotSchemaVersion ||
+                !IsAppVersionCompatible(snapshot.AppVersion, AppVersion()) ||
+                !string.Equals(snapshot.DatabasePathHash, DatabasePathHash(), StringComparison.OrdinalIgnoreCase) ||
+                snapshot.DatabaseStamp != DatabaseStamp() || snapshot.Result is null) {
+                PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "Snapshot", "DASHBOARD_SNAPSHOT_DISK_LOAD", timer.Elapsed.TotalMilliseconds, "Rejected");
+                return;
+            }
+            result = snapshot.Result;
+            analyzedDatabaseStamp = snapshot.DatabaseStamp;
+            invalidated = true;
+            persistedSnapshotPendingRefresh = true;
+            stage = "已加载持久快照";
+            completedSteps = totalSteps;
+            PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "Snapshot", "DASHBOARD_SNAPSHOT_DISK_LOAD", timer.Elapsed.TotalMilliseconds, "Loaded");
+        } catch {
+            result = null;
+            invalidated = true;
+            PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "Snapshot", "DASHBOARD_SNAPSHOT_DISK_LOAD", timer.Elapsed.TotalMilliseconds, "Corrupt");
+        }
+    }
+
+    private async Task PersistSnapshotAsync(MetadataHealthSummary value, long databaseStamp, long generation)
+    {
+        Stopwatch timer = Stopwatch.StartNew();
+        await snapshotSaveLock.WaitAsync();
+        try {
+            if (generation != Volatile.Read(ref snapshotGeneration)) return;
+            string directory = Path.GetDirectoryName(snapshotPath)!;
+            Directory.CreateDirectory(directory);
+            string temporary = snapshotPath + $".{Guid.NewGuid():N}.tmp";
+            PersistedSnapshot snapshot = new(SnapshotSchemaVersion, AppVersion(),
+                DatabasePathHash(), databaseStamp, DateTimeOffset.UtcNow.ToString("O"), value);
+            await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(snapshot));
+            File.Move(temporary, snapshotPath, true);
+            PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "Snapshot", "DASHBOARD_SNAPSHOT_DISK_SAVE", timer.Elapsed.TotalMilliseconds, "Success");
+        } catch {
+            PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "Snapshot", "DASHBOARD_SNAPSHOT_DISK_SAVE", timer.Elapsed.TotalMilliseconds, "Failed");
+        }
+        finally { snapshotSaveLock.Release(); }
+    }
+
+    private string DatabasePathHash() => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(databasePath)))).ToLowerInvariant();
+
+    private static string AppVersion() => Environment.GetEnvironmentVariable("LMM_APP_VERSION") ??
+        typeof(MetadataHealthAnalysisService).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+
+    private static bool IsAppVersionCompatible(string stored, string current) =>
+        Version.TryParse(stored, out Version? storedVersion) && Version.TryParse(current, out Version? currentVersion) &&
+        storedVersion.Major == currentVersion.Major && storedVersion.Minor == currentVersion.Minor;
+
+    private sealed record PersistedSnapshot(int SchemaVersion, string AppVersion, string DatabasePathHash,
+        long DatabaseStamp, string GeneratedAt, MetadataHealthSummary Result);
 
     private void RefreshInvalidationLocked()
     {

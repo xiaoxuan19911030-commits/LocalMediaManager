@@ -1,20 +1,26 @@
+using System.Diagnostics;
+using System.Text.Json;
 using LocalMediaManager.Bridge;
 using Microsoft.Data.Sqlite;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace LocalMediaManager.Bridge.Tests;
 
 public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
 {
+    private readonly ITestOutputHelper output;
     private readonly string root = Path.Combine(Path.GetTempPath(), "lmm-smart-search-tests", Guid.NewGuid().ToString("N"));
     private string Database => Path.Combine(root, "test.db");
+
+    public ProductReaderSmartSearchTests(ITestOutputHelper output) => this.output = output;
 
     public async Task InitializeAsync()
     {
         Directory.CreateDirectory(root);
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0005_MetadataSyncWorkflow.sql", "0007_NfoWorkflow.sql", "0015_LibraryTypesAndLocalMedia.sql", "0020_MediaFileIdentity.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0005_MetadataSyncWorkflow.sql", "0007_NfoWorkflow.sql", "0015_LibraryTypesAndLocalMedia.sql", "0020_MediaFileIdentity.sql", "0023_MovieGenreFilterIndex.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -275,6 +281,65 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MetadataHealthSnapshotPersistsAndRejectsCorruptOrForeignState()
+    {
+        MetadataHealthAnalysisService first = new(Database, new MediaStoragePathResolver(Database, root));
+        MetadataHealthSummary result = await first.GetAsync();
+        string snapshotPath = Path.Combine(root, "cache", "dashboard-snapshot.json");
+        await WaitForFileAsync(snapshotPath);
+        string firstPersisted = await File.ReadAllTextAsync(snapshotPath);
+        using JsonDocument firstDocument = JsonDocument.Parse(firstPersisted);
+        string previousGeneratedAt = firstDocument.RootElement.GetProperty("GeneratedAt").GetString()!;
+
+        MetadataHealthAnalysisService restarted = new(Database, new MediaStoragePathResolver(Database, root));
+        Assert.Equal(result.TotalMovies, restarted.TryGetSnapshot()?.TotalMovies);
+        Assert.Equal(result.TotalMovies, restarted.GetState().Result?.TotalMovies);
+        await WaitForSnapshotRefreshAsync(snapshotPath, previousGeneratedAt);
+
+        string original = await File.ReadAllTextAsync(snapshotPath);
+        await File.WriteAllTextAsync(snapshotPath, "{");
+        Assert.Null(new MetadataHealthAnalysisService(Database, new MediaStoragePathResolver(Database, root)).TryGetSnapshot());
+
+        await File.WriteAllTextAsync(snapshotPath, original.Replace("\"SchemaVersion\":1", "\"SchemaVersion\":999", StringComparison.Ordinal));
+        Assert.Null(new MetadataHealthAnalysisService(Database, new MediaStoragePathResolver(Database, root)).TryGetSnapshot());
+
+        using JsonDocument savedSnapshot = JsonDocument.Parse(original);
+        string currentVersion = savedSnapshot.RootElement.GetProperty("AppVersion").GetString()!;
+        string[] versionParts = currentVersion.Split('.');
+        string compatibleVersion = $"{versionParts[0]}.{versionParts[1]}.{(versionParts[2] == "9" ? "8" : "9")}";
+        string compatibleSnapshot = original.Replace($"\"AppVersion\":\"{currentVersion}\"",
+            $"\"AppVersion\":\"{compatibleVersion}\"", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(snapshotPath, compatibleSnapshot);
+        Assert.NotNull(new MetadataHealthAnalysisService(Database, new MediaStoragePathResolver(Database, root)).TryGetSnapshot());
+
+        await File.WriteAllTextAsync(snapshotPath, original.Replace($"\"AppVersion\":\"{currentVersion}\"",
+            "\"AppVersion\":\"0.0.1\"", StringComparison.Ordinal));
+        Assert.Null(new MetadataHealthAnalysisService(Database, new MediaStoragePathResolver(Database, root)).TryGetSnapshot());
+
+        string alternateRoot = Path.Combine(root, "alternate");
+        Directory.CreateDirectory(Path.Combine(alternateRoot, "cache"));
+        string alternateDatabase = Path.Combine(alternateRoot, "test.db");
+        File.Copy(Database, alternateDatabase);
+        await File.WriteAllTextAsync(Path.Combine(alternateRoot, "cache", "dashboard-snapshot.json"), original);
+        Assert.Null(new MetadataHealthAnalysisService(alternateDatabase, new MediaStoragePathResolver(alternateDatabase, alternateRoot)).TryGetSnapshot());
+    }
+
+    [Fact]
+    public async Task MetadataHealthSnapshotWriteFailureDoesNotFailDashboardData()
+    {
+        string blockedRoot = Path.Combine(root, "blocked-snapshot");
+        Directory.CreateDirectory(Path.Combine(blockedRoot, "cache", "dashboard-snapshot.json"));
+        string database = Path.Combine(blockedRoot, "test.db");
+        File.Copy(Database, database);
+        MetadataHealthAnalysisService service = new(database, new MediaStoragePathResolver(database, blockedRoot));
+
+        MetadataHealthSummary result = await service.GetAsync();
+
+        Assert.Equal(3, result.TotalMovies);
+        Assert.Equal(3, service.TryGetSnapshot()?.TotalMovies);
+    }
+
+    [Fact]
     public async Task MetadataHealthInvalidationKeepsPreviousCompleteResult()
     {
         var service = new MetadataHealthAnalysisService(Database, new MediaStoragePathResolver(Database, root));
@@ -489,6 +554,48 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ActorAndGenreFiltersUseReverseIndexesAtThreeThousandMovies()
+    {
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, "WITH RECURSIVE seq(id) AS (SELECT 4 UNION ALL SELECT id+1 FROM seq WHERE id<3003) INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) SELECT id,'BENCH-'||id,'Benchmark '||id,0,0,'pending','Test',$at,$at,$at FROM seq", ("$at", At));
+            await Execute(connection, "INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) SELECT Id,1,'',0 FROM Movies WHERE Id>=4 AND Id%10=0");
+            await Execute(connection, "INSERT INTO MovieGenres(MovieId,GenreId) SELECT Id,1 FROM Movies WHERE Id>=4 AND Id%8=0");
+        }
+
+        string actorPlan = await ExplainAsync("SELECT COUNT(*) FROM Movies m WHERE EXISTS(SELECT 1 FROM MovieActors ma WHERE ma.MovieId=m.Id AND ma.ActorId=1)");
+        string actorIndexedPlan = await ExplainAsync("SELECT COUNT(*) FROM Movies m WHERE m.Id IN (SELECT MovieId FROM MovieActors WHERE ActorId=1)");
+        string genrePlan = await ExplainAsync("SELECT COUNT(*) FROM Movies m WHERE EXISTS(SELECT 1 FROM MovieGenres mg WHERE mg.MovieId=m.Id AND mg.GenreId=1)");
+        string genreIndexedPlan = await ExplainAsync("SELECT COUNT(*) FROM Movies m WHERE m.Id IN (SELECT MovieId FROM MovieGenres WHERE GenreId=1)");
+        await using (SqliteConnection verify = await Open()) {
+            Assert.Equal(300, await ScalarAsync(verify, "SELECT COUNT(*) FROM MovieActors WHERE ActorId=1 AND MovieId>=4"));
+            Assert.Equal(375, await ScalarAsync(verify, "SELECT COUNT(*) FROM MovieGenres WHERE GenreId=1 AND MovieId>=4"));
+        }
+
+        Assert.Contains("CORRELATED SCALAR SUBQUERY", actorPlan, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("IX_MovieActors_ActorId", actorIndexedPlan);
+        Assert.DoesNotContain("SCAN mg", genrePlan, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("IX_MovieGenres_GenreId", genreIndexedPlan);
+        output.WriteLine($"FILTER_QUERY_PLAN ACTOR_BEFORE={actorPlan}");
+        output.WriteLine($"FILTER_QUERY_PLAN ACTOR_AFTER={actorIndexedPlan}");
+        output.WriteLine($"FILTER_QUERY_PLAN GENRE_BEFORE={genrePlan}");
+        output.WriteLine($"FILTER_QUERY_PLAN GENRE_AFTER={genreIndexedPlan}");
+
+        Stopwatch actorTimer = Stopwatch.StartNew();
+        MediaPageDto actors = await Filter(actorId: 1);
+        actorTimer.Stop();
+        Stopwatch genreTimer = Stopwatch.StartNew();
+        MediaPageDto genres = await Filter(genreId: 1);
+        genreTimer.Stop();
+
+        Assert.Equal(301, actors.Total);
+        Assert.Equal(376, genres.Total);
+        output.WriteLine($"FILTER_QUERY_TOTAL ACTOR_MS={actorTimer.Elapsed.TotalMilliseconds:F2}");
+        output.WriteLine($"FILTER_QUERY_TOTAL GENRE_MS={genreTimer.Elapsed.TotalMilliseconds:F2}");
+        Assert.True(actorTimer.Elapsed < TimeSpan.FromSeconds(1), $"Actor filter took {actorTimer.ElapsedMilliseconds}ms. Before: {actorPlan} After: {actorIndexedPlan}");
+        Assert.True(genreTimer.Elapsed < TimeSpan.FromSeconds(1), $"Genre filter took {genreTimer.ElapsedMilliseconds}ms. Before: {genrePlan} After: {genreIndexedPlan}");
+    }
+
+    [Fact]
     public async Task CategoryFiltersHandleSpecialCharacters()
     {
         MediaPageDto result = await ProductReader.AdvancedSearchAsync(Database, "http://localhost",
@@ -675,6 +782,35 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         ProductReader.ReadRandomMovieAsync(Database, "http://localhost",
             query, null, null, directorId, movieTagId, customTagId, seriesId, favorite, null, 0, ratingFilter, "all", "all", "all", libraryId, "newest", 24, genreId, studioId);
 
+    private Task<MediaPageDto> Filter(long? actorId = null, long? genreId = null) =>
+        ProductReader.AdvancedSearchAsync(Database, "http://localhost", "", actorId, null, null, null, null, null,
+            null, null, 0, "all", "all", "include-missing", "all", null, "newest", 48, 0, genreId);
+
+    private async Task<string> ExplainAsync(string sql)
+    {
+        await using SqliteConnection connection = await Open();
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "EXPLAIN QUERY PLAN " + sql;
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync();
+        List<string> rows = [];
+        while (await reader.ReadAsync()) rows.Add(reader.GetString(3));
+        return string.Join(" | ", rows);
+    }
+
+    private static async Task<long> ScalarAsync(SqliteConnection connection, string sql)
+    {
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = sql;
+        return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L);
+    }
+
+    private async Task<SqliteConnection> Open()
+    {
+        SqliteConnection connection = new($"Data Source={Database}");
+        await connection.OpenAsync();
+        return connection;
+    }
+
     private static Task AssertRandomInSet(RandomMovieDto result, long[] expected)
     {
         Assert.NotNull(result.Item);
@@ -693,6 +829,29 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         foreach ((string name, object value) in parameters)
             command.Parameters.AddWithValue(name, value);
         await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task WaitForFileAsync(string path)
+    {
+        Stopwatch timer = Stopwatch.StartNew();
+        while (timer.Elapsed < TimeSpan.FromSeconds(5)) {
+            if (File.Exists(path) && new FileInfo(path).Length > 0) return;
+            await Task.Delay(25);
+        }
+        Assert.Fail("Dashboard snapshot was not persisted.");
+    }
+
+    private static async Task WaitForSnapshotRefreshAsync(string path, string previousGeneratedAt)
+    {
+        Stopwatch timer = Stopwatch.StartNew();
+        while (timer.Elapsed < TimeSpan.FromSeconds(5)) {
+            try {
+                using JsonDocument snapshot = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+                if (snapshot.RootElement.GetProperty("GeneratedAt").GetString() != previousGeneratedAt) return;
+            } catch (IOException) { }
+            await Task.Delay(25);
+        }
+        Assert.Fail("Dashboard snapshot was not refreshed after restart.");
     }
 
     public Task DisposeAsync()

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { movieWallPageCapacity } from '../src/components/workspace/movieWallPageCapacity.ts'
 
 const root = resolve(import.meta.dirname, '..')
 
@@ -19,4 +20,17 @@ test('movie wall batches cover-crop requests and keeps lazy image loading', () =
   assert.match(resources, /inflight = new Map/)
   assert.match(resources, /inflight\.set\(key, request\)/)
   assert.match(card, /<SmartImage[^>]+onVisible=/)
+})
+
+test('initial movie wall layout gates requests and measures the final page capacity', () => {
+  const movieWall = readFileSync(resolve(root, 'src/components/workspace/MovieWall.tsx'), 'utf8')
+  const results = readFileSync(resolve(root, 'src/components/workspace/MovieResults.tsx'), 'utf8')
+  assert.equal(movieWallPageCapacity({ containerWidth: 1150, cardWidth: 100, cardHeight: 200, containerTop: 284, viewportHeight: 900, columnGap: 10, rowGap: 10 }), 33)
+  assert.equal(movieWallPageCapacity({ containerWidth: 1150, cardWidth: 100, cardHeight: 290, containerTop: 284, viewportHeight: 900, columnGap: 10, rowGap: 10 }), 22)
+  assert.match(movieWall, /if \(view === 'grid' && !initialLayoutReady\) return/)
+  assert.match(movieWall, /measureOnly=\{displaySettingsReady && !initialLayoutReady && view === 'grid'\}/)
+  assert.match(movieWall, /setTimeout\(\(\) => \{[\s\S]*Math\.abs\(current - nextCapacity\) <= 1[\s\S]*\}, 120\)/)
+  assert.match(movieWall, /MOVIEWALL_INITIAL_QUERY/)
+  assert.match(movieWall, /bridge\.advancedSearch\(buildSearchFilters\(\), abortController\.signal\)/)
+  assert.match(results, /MediaCardGrid display=\{display\} onPageCapacityChange=\{onPageCapacityChange\} measureOnly/)
 })

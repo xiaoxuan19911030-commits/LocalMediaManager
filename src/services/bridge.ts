@@ -443,8 +443,8 @@ export const bridge = {
   completeActorProfiles: (allActors = false, search = '', limit = 24) => request<ActorProfileCompleteLaunchResult>('/api/actors/profile-complete', { method: 'POST', body: JSON.stringify({ search, limit, allActors }) }),
   entityMovies: (type: 'actors' | 'directors' | 'series' | 'studios' | 'genres' | 'tags' | 'custom-tags' | 'movie-tags', id: number, limit = 48, offset = 0) => request<MediaPageResult>(`/api/entities/${type}/${id}/movies?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`),
   collection: (kind: 'favorites' | 'history', limit = 48, offset = 0) => request<MediaPageResult>(`/api/collections/${kind}?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`),
-  advancedSearch: (filters: AdvancedSearchFilters) => {
-    return request<MediaPageResult>(`/api/search/advanced?${searchParams(filters)}`)
+  advancedSearch: (filters: AdvancedSearchFilters, signal?: AbortSignal) => {
+    return request<MediaPageResult>(`/api/search/advanced?${searchParams(filters)}`, undefined, true, bridgeRequestTimeoutMs, signal)
   },
   randomMovie: (filters: AdvancedSearchFilters) => request<RandomMovieResult>(`/api/search/random?${searchParams(filters)}`),
   metadataOverview: () => request<MetadataOverview>('/api/metadata/overview'),

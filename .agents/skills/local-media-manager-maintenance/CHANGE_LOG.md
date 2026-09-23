@@ -780,3 +780,13 @@
 - **验证：** 图片/SQLite/健康分析专项通过；Release Bridge `649/649 PASS`，健康分析专项 `30/30 PASS`，前端根因静态回归 `2/2 PASS`，Web 与 fnOS Web build 通过；本地隔离 Server healthcheck `200`，scraper-proxy 配置解析和 Running/READY 校验通过，`git diff --check` 通过。clean release 构建和正式产物待本次提交后执行。
 - **防复发：** 图片读取不得持有数据库连接跨文件 IO；缓存命中不得为非关键访问统计同步写库；缩略图协调只能按 cache path 细粒度 single-flight；dashboard 必须使用快照/后台刷新；后续真机诊断开启后检查 `IMAGE_*`、`DASHBOARD_QUERY_TOTAL`、`METADATA_HEALTH_*` 和 `SQLITE_WAIT` 阶段。
 - **未完成项：** 真实 NAS 原始 JSONL 未在本环境取得；dashboard 500 与 scraper-proxy、固定 10 秒等待、ThreadPool starvation、sync-over-async 仍待真机原始阶段日志确认。未连接 NAS、未上传、未部署、未生成 FPK/tar、未创建 Git commit。
+
+# 2026-09-23 - 修复：PERFORMANCE-IMAGE-WALL-FILTER-SNAPSHOT
+
+- **授权/范围：** 用户提供 1.4.3 真机性能依据并明确授权本轮仅处理五项：缩略图 cache-record 阻塞、演员图片非关键写阻塞、MovieWall 初次 pageSize 二次加载、Actor/Genre 慢筛选、Dashboard Snapshot 冷启动持久化。未连接 NAS，未读取或修改真实数据库、用户设置、媒体、图片、收藏、评分或 NFO。
+- **版本依据：** 用户确认当前正式版为 `1.4.3`，本机对应 Server/Remote Edge 标签存在；源码 `VERSION` 原为 `1.4.0`，与已正式版本不一致。为避免生成低于现行正式版的包，按规则将发行版本统一递增到 `1.4.4`。
+- **问题标识/现场依据：** `PERFORMANCE-IMAGE-WALL-FILTER-SNAPSHOT`。用户提供的 NAS 诊断记录缩略图数据库写入 P95 约 5.02 秒、最大约 15.77 秒；演员图片请求 P95 约 8.28 秒；MovieWall 首次 pageSize 48 随后改为 33/22；Actor COUNT 约 1.83 秒、Genre PAGE 约 7.70 秒；无历史 Dashboard Snapshot 时冷启动需等待后台约 12～16 秒。以上为用户提供的现场数据，本地测试不冒充 NAS 测量。
+- **根因与处理：** 缩略图 cache metadata 和图片验证状态写入通过单例 `MainWriter` 及有界去重后台队列执行，图片请求不等待写入；缩略图使用确定性文件路径，已存在且通过验证时无数据库记录也可复用。演员图片验证状态更新复用该后台路径，读连接在文件校验前关闭。MovieWall 等待网格测量后发首个查询，后续容量更新防抖并取消过期请求。真实反向索引方案的隔离计划显示 Actor/Genre 条件原为 Movies 全索引扫描加相关子查询；Genre 关系表缺少 GenreId 反向索引，新增唯一最小迁移 `0023_MovieGenreFilterIndex.sql` 并以 `IN` 子查询配合关系表索引。Dashboard 快照原子写入应用数据根 `cache/dashboard-snapshot.json`，按 schema、兼容的 app 主/次版本、数据库路径哈希及数据库时间戳校验；损坏或不匹配时忽略；有效磁盘快照先返回并触发后台刷新，写盘失败不影响接口。
+- **修改文件：** Bridge 图片/快照服务及注册、影片筛选查询、MovieWall 测量/请求、隔离测试、迁移 `0023_MovieGenreFilterIndex.sql`、MovieWall 测试。
+- **当前验证：** 图片专项 `33/33`；Bridge 全量曾通过 `657/657`（10 秒写锁覆盖和诊断输出补充后需最终重跑）；筛选专项 `62/62`；3,000 影片 Actor/Genre 隔离测试及前后 EXPLAIN/总耗时输出通过；Web 测试 `29/29`、MovieWall Node `2/2`、Remote Edge `7/7`、fnOS Controller `44/44`、Shell LF `17/17`、TypeScript、Web/fnOS Web build 和主 Compose 配置通过。正式 release 构建、完整 docker health/service_healthy 验证、最终全量回归与交付审计待完成。
+- **防复发：** 缓存文件可用性不得依赖 metadata 行写入成功；图片请求不得为访问统计持有写锁；首次 MovieWall 请求必须使用已测量容量；Actor/Genre 计划检查应验证反向索引；持久快照必须校验版本与数据库身份并保持原子替换。数据库 schema 由 22 升至 23，仅新增 `IX_MovieGenres_GenreId`。

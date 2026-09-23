@@ -35,5 +35,6 @@
     <Content Include="..\LocalMediaManager.Migration\migrations\0020_MediaFileIdentity.sql" Link="migrations\0020_MediaFileIdentity.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0021_RemoteDeviceAuth.sql" Link="migrations\0021_RemoteDeviceAuth.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0022_RemotePairingManagement.sql" Link="migrations\0022_RemotePairingManagement.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0023_MovieGenreFilterIndex.sql" Link="migrations\0023_MovieGenreFilterIndex.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
