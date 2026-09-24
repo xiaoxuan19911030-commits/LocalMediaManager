@@ -815,3 +815,10 @@
 - **最小处理：** 仅在 CoverResolver 打开路径记录连接创建、driver open start/end、configure start/end、PRAGMA start/end、第一命令 start，并带 operationId（现有上下文）、connectionMode、pooling、cacheMode、数据库路径哈希、threadId、duration；不记录数据库绝对路径，不修改连接参数、超时、WAL、schema、业务查询或其它功能。`SQLITE_PHYSICAL_OPEN_*` 标识 `SqliteConnection.OpenAsync` 调用边界；启用 pooling 时不能单凭名称断言每次都发生物理新建。新诊断用于下一次 NAS 观察直接区分停在 driver open 还是 PRAGMA 配置。
 - **验证状态：** 分段埋点 Bridge 编译及专项日志测试 PASS；Bridge 全量 `662/662`、Web `29/29`、Controller `44/44`、Shell LF `17/17`、Remote Edge `7/7` PASS；其余正式门禁及本地测试版产物待复核，未宣称真机问题已修复。
 - **版本：** 用户明确要求若原始日志仍不能唯一定位，则增加诊断并生成下一测试版；按单次递增规则将源码 `VERSION` 从 `1.4.4` 更新为 `1.4.5`，通过现有同步脚本更新 Web、Tauri、fnOS manifest 与三份 Compose。NAS 仍为 `1.4.4`，未连接或部署。
+
+## 2026-09-24 - 1.4.5 回归诊断测试版本地交付
+
+- **授权/范围：** 按用户要求保留 Dashboard、Smart Organization 202、Actor 404 修复，仅为未定位的 `REGRESSION-READONLY-OPEN-1.4.4` 增加必要分段诊断并生成下一测试版；未连接、上传、安装 NAS，未改正式数据、SQLite 策略、schema、Compose 或刮削业务。
+- **源码与产物：** 隔离 clean release revision `c13b8e445dd932cdca176f9253300c45d96192e5`，本地分支 `release/1.4.5-regression-diagnostics`。Server/Remote Edge 两镜像同为 linux/amd64、1.4.5 tag 与该完整 OCI revision。合并 tar SHA-256 `2DFC4E338D88FC4BE697B088D3D8949A73C639B4F4642264AA84F58865D4E284`；FPK SHA-256 `9C6BCC495B1CBB4F7AF41A600D98BCB4FD6EC872AB4C5DCF3F6FE2969510D0BB`。产物存于 `artifacts/fnos-release-1.4.5/`，未覆盖旧版。
+- **验证：** Bridge `662/662`、Web `29/29`、Remote Edge `7/7`、fnOS Controller `44/44`、Shell LF `17/17`、TypeScript、Web/fnOS Web build、Compose config PASS；隔离 `lmm-test` `/health` HTTP 200、Server healthy 后 Gateway 启动。正式 preflight 核验镜像/tar/FPK、原生权限、Compose、无内置镜像与真实 Docker 授权挂载/API/Gateway/Edge 重连 PASS；测试 Compose 已停止且 volumes 保留。`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- **未完成/防复发：** 1.4.4 真机成批 7–9 秒 ReadOnly open 已证实，但旧日志无法唯一定位驱动 open、PRAGMA、WAL/SHM 或 NAS 卷层；1.4.5 不宣称性能根因已修复。用户手动导入 tar、上传 FPK 后采集新分段日志，再按实际阻塞段作最小修复。

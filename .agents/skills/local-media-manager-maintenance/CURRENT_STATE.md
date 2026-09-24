@@ -1,4 +1,12 @@
-## 2026-09-24 - 1.4.5 真机回归诊断测试版准备
+## 2026-09-24 - 1.4.5 真机回归诊断测试版已生成（待 NAS 采样）
+
+- 本地发行源码为 `c13b8e445dd932cdca176f9253300c45d96192e5`，保存在 `release/1.4.5-regression-diagnostics`；正式源码工作树原有无关改动未覆盖。NAS 仍运行 1.4.4，未连接、上传或安装。
+- 合并镜像 tar：`artifacts/fnos-release-1.4.5/localmediamanager-images-1.4.5.tar`，SHA-256 `2DFC4E338D88FC4BE697B088D3D8949A73C639B4F4642264AA84F58865D4E284`，266,859,520 bytes。FPK：`artifacts/fnos-release-1.4.5/localmediamanager-1.4.5.fpk`，SHA-256 `9C6BCC495B1CBB4F7AF41A600D98BCB4FD6EC872AB4C5DCF3F6FE2969510D0BB`，368,243 bytes。
+- Server Image ID `sha256:05ecd929fa46e0177d311b8ee7a06a5bb8187f8bdbd53871f174332ae17842cc`，Remote Edge Image ID `sha256:3ced0abae1ee239062a3b890451fe9fa17850afb36f625fa472891372ba96282`；均为 linux/amd64、1.4.5 tag、同一完整 OCI revision。
+- 本地隔离 `lmm-test`：`/health` HTTP 200，返回 1.4.5、databaseAvailable=true；Compose `service_healthy` 后 Gateway 启动。正式预检的镜像/tar/FPK payload、Compose、原生权限、44 项控制器及真实 Docker 媒体授权/重连回归通过；`FNOS_PLATFORM_EVENTS=NOT_TESTED`。Bridge 662/662、Web 29/29、Remote Edge 7/7、Shell LF 17/17 通过。测试 Compose 已停止，现有测试 volumes 保留。
+- ReadOnly `IMAGE_DB_OPEN` 7–9 秒真机等待是已证实事实，但旧日志无法在驱动 open 与配置 PRAGMA 间唯一定位。1.4.5 仅增加分段诊断，未改 SQLite 连接策略或业务超时。用户手动导入 tar、上传 FPK 后须重新采集真机日志；本地通过不代表 NAS 性能问题已修复。
+
+## 2026-09-24 - 1.4.5 真机回归诊断测试版此前准备状态
 
 - NAS 当前正式运行版本仍为 `1.4.4`；源码 `VERSION` 已按用户要求递增一次为 `1.4.5` 测试版。Dashboard、Smart Organization 202 和 Actor 无图 404 的最小源码修复及隔离回归已完成，测试版尚未交付。
 - ReadOnly `IMAGE_DB_OPEN` 真机 P95 7.83 秒的根因未确认。本地 50 并发 A/B 未复现；实际源码差异是 CoverResolver 从 `Shared/NoPool` 改为 `Shared/Pool`，本地后者更快。未修改连接策略。
