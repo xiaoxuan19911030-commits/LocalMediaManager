@@ -1,3 +1,10 @@
+## 2026-09-25 - 1.4.6 SQLite 单变量修复候选（未交付）
+
+- 用户提供的 1.4.5 真机分段摘要确认六个慢 `cover-resolver` ReadOnly 连接在同一时间窗恢复：五个阻塞在 `OpenAsync` 约 8.788～9.733 秒，一个阻塞在 PRAGMA 约 9.733 秒；这定位到连接/配置层，但未证明 Shared Cache 是唯一根因。浏览器同源排队仅作为现象记录，不改 HTTP/Gateway。
+- 隔离 clean 候选 revision `7876e81402837db93ea02b989ceb406bf5917605`（`release/1.4.6-sqlite-candidate`）：CoverResolver 仅 Shared→Private，ReadOnly 与 Pooling=true 保持；Dashboard 连接增加分段诊断；诊断启动只读查询 journal_mode；Smart Organization 500 仅补异常类型/阶段记录，原 HTTP 行为不变。保留既有已确认修复。
+- 本地 Bridge 663/663、Web 既有脚本 17/17、Remote Edge 7/7、TypeScript、Web/fnOS Web build、Compose、fnOS Controller 44/44、Shell LF 17/17、原生 Docker 授权/重连预检及 1.4.6 `/health` 200、service_healthy 通过。候选 Server/Edge 镜像均为 linux/amd64、相同完整 revision；候选 tar/FPK 已在隔离 worktree 生成并预检，**未复制到正式交付目录、未上传或安装 NAS**。
+- **未满足交付门禁：** `SQLITE_WRITE_TX_BEGIN/END` 当前只覆盖既有 `SqliteLockDiagnostics.Begin` 作用域，未覆盖源码中全部明确 writer transaction。用户要求的“所有明确 writer transaction”尚未实现，因此 1.4.6 候选不可交付。1.4.5 原始事件未随本轮提供，NAS 实际 `journal_mode` 与那次 Smart Organization 500 的异常类型/根因均无法从摘要确认；不可用本地模式或猜测代替。下一步须补全事务阶段和回归，再从最终 clean revision 重建产物。
+
 ## 2026-09-24 - 1.4.5 真机回归诊断测试版已生成（待 NAS 采样）
 
 - 本地发行源码为 `c13b8e445dd932cdca176f9253300c45d96192e5`，保存在 `release/1.4.5-regression-diagnostics`；正式源码工作树原有无关改动未覆盖。NAS 仍运行 1.4.4，未连接、上传或安装。

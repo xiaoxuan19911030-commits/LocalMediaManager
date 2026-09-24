@@ -822,3 +822,10 @@
 - **源码与产物：** 隔离 clean release revision `c13b8e445dd932cdca176f9253300c45d96192e5`，本地分支 `release/1.4.5-regression-diagnostics`。Server/Remote Edge 两镜像同为 linux/amd64、1.4.5 tag 与该完整 OCI revision。合并 tar SHA-256 `2DFC4E338D88FC4BE697B088D3D8949A73C639B4F4642264AA84F58865D4E284`；FPK SHA-256 `9C6BCC495B1CBB4F7AF41A600D98BCB4FD6EC872AB4C5DCF3F6FE2969510D0BB`。产物存于 `artifacts/fnos-release-1.4.5/`，未覆盖旧版。
 - **验证：** Bridge `662/662`、Web `29/29`、Remote Edge `7/7`、fnOS Controller `44/44`、Shell LF `17/17`、TypeScript、Web/fnOS Web build、Compose config PASS；隔离 `lmm-test` `/health` HTTP 200、Server healthy 后 Gateway 启动。正式 preflight 核验镜像/tar/FPK、原生权限、Compose、无内置镜像与真实 Docker 授权挂载/API/Gateway/Edge 重连 PASS；测试 Compose 已停止且 volumes 保留。`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
 - **未完成/防复发：** 1.4.4 真机成批 7–9 秒 ReadOnly open 已证实，但旧日志无法唯一定位驱动 open、PRAGMA、WAL/SHM 或 NAS 卷层；1.4.5 不宣称性能根因已修复。用户手动导入 tar、上传 FPK 后采集新分段日志，再按实际阻塞段作最小修复。
+
+## 2026-09-25 - `REGRESSION-READONLY-OPEN-1.4.5` 单变量候选，发布暂停
+
+- **授权/证据：** 用户提供 1.4.5 分段摘要：同一时间窗五个 `cover-resolver` ReadOnly/Shared/Pool 连接在 `SqliteConnection.OpenAsync` 等待 8.788～9.733 秒，另一个在 PRAGMA 等待 9.733 秒，几乎同时恢复。已定位连接/配置层，尚不能唯一证明 Shared Cache 是根因。Dashboard 后台刷新 10.010 秒但实际 COUNT/PAGE 约 1.08/3.17 毫秒，不能直接认定它持锁。Smart Organization 仅有一次 110 毫秒 HTTP 500 摘要，无异常事件可定位。
+- **最小候选处理：** 隔离 revision `7876e81402837db93ea02b989ceb406bf5917605`，CoverResolver 只将 Cache Shared→Private，保持 ReadOnly/Pooling=true；Dashboard 仅加 DB open/PRAGMA/首命令阶段；诊断启动只读记录 journal_mode；Smart Organization 只记录取消或 build 异常类型/阶段并保留原 HTTP 500 行为；既有明确诊断作用域发出 write transaction begin/end。无 WAL、schema、PRAGMA、timeout、其它性能路径或生产数据修改。
+- **验证：** Bridge 663/663、Web 17/17、Remote Edge 7/7、TypeScript、Web/fnOS Web build、Compose、Controller 44/44、Shell LF 17/17、原生 Docker 挂载/API/重连和 FPK/tar 预检通过。隔离 `/health` HTTP 200、service_healthy 通过；测试容器已停止，volumes 保留。fnOS 平台事件未测试，NAS 未连接。
+- **交付停止原因/防复发：** 用户要求全部明确 writer transaction 有 begin/end，而候选仅覆盖既有 `SqliteLockDiagnostics.Begin` 调用点，尚未完整覆盖；不将隔离 worktree 中的 1.4.6 候选 FPK/tar 作为正式可安装产物交付。NAS 当前 journal_mode 与 Smart Organization 500 的根因未知；需原始事件确认，不能猜测。完成剩余埋点及回归后须使用新的最终 clean revision 重建双镜像、tar、FPK 并重跑正式门禁。
