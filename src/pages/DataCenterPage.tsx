@@ -22,6 +22,7 @@ import OrganizerPage from '@/pages/OrganizerPage'
 import { bridge, serverOrigin } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
+import { invalidateImageResource } from '@/services/imageResources'
 import type { MaintenanceIssue, MaintenanceReport, MetadataOverview } from '@/types/media'
 
 type DataCenterTab = 'overview' | 'problems' | 'duplicates'
@@ -243,6 +244,7 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
     bridge.actorProfilePreview(actorId).then(async preview => {
       if (preview.candidates.length !== 1) { setNotice(preview.warnings[0] || `找到 ${preview.candidates.length} 个候选，请在演员资料中人工确认。`); return }
       const result = await bridge.applyActorProfile(actorId, preview.candidates[0])
+      invalidateImageResource({ type: 'actor', id: actorId, path: `/api/actors/${actorId}/image` })
       setNotice(result.updatedFields.length ? `已补充：${result.updatedFields.join('、')}` : result.conflicts.length ? '现有资料已保留，检测到来源冲突。' : '没有需要补充的字段。')
       load()
     }).catch((reason: Error) => setNotice(reason.message))

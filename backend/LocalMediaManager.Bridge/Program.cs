@@ -71,6 +71,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataHealthAnalysisServi
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
     nextDataRoot));
+builder.Services.AddSingleton(serviceProvider => new DashboardSnapshotService(databasePath, bridgeUrl,
+    serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(), nextDataRoot));
 builder.Services.AddSingleton(sp => new MovieMetadataImporter(databasePath, sp.GetRequiredService<MetadataWriteService>()));
 builder.Services.AddSingleton(sp => new MovieImageImporter(
     databasePath,
@@ -519,23 +521,27 @@ app.MapPost("/api/system/logs/cleanup", (LogCleanupCommand command, LogMaintenan
 app.MapPost("/api/system/update/check", async (UpdateCheckService updates, CancellationToken token) =>
     Results.Ok(await updates.CheckAsync(token)));
 
-app.MapGet("/api/dashboard", async (bool? refresh, MetadataHealthAnalysisService healthService, CancellationToken token) => {
+app.MapGet("/api/dashboard", (bool? refresh, DashboardSnapshotService dashboards) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
-    if (refresh == true) {
-        healthService.Invalidate();
-        healthService.Start();
-    }
-    MetadataHealthSummary? health = healthService.TryGetSnapshot();
-    if (health is null) {
-        healthService.Start();
+    DashboardDto? snapshot = dashboards.GetSnapshotAndRefresh(refresh == true);
+    if (snapshot is null) {
         return Results.Json(new {
             status = "pending",
-            message = "统计正在后台生成，请稍后重试。",
+            message = "首页快照正在后台生成，请稍后重试。",
             retryAfterMilliseconds = 1500,
         }, statusCode: StatusCodes.Status202Accepted);
     }
-    using IDisposable dashboardDiagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Dashboard", "Read", "DASHBOARD_QUERY_TOTAL");
-    return Results.Ok(await ProductReader.ReadDashboardAsync(databasePath, bridgeUrl, health, token));
+    try {
+        byte[] json;
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Dashboard", "Read", "DASHBOARD_RESPONSE_BUILD"))
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Dashboard", "Read", "DASHBOARD_SERIALIZE_RESULT"))
+            json = JsonSerializer.SerializeToUtf8Bytes(snapshot, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        return Results.Bytes(json, "application/json; charset=utf-8");
+    } catch (Exception error) {
+        PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "Read", "DASHBOARD_ERROR", 0, "Error", null,
+            new Dictionary<string, object?> { ["stage"] = "DASHBOARD_SERIALIZE_RESULT", ["exceptionType"] = error.GetType().FullName, ["message"] = error.Message });
+        return Results.Problem("Dashboard 响应生成失败。", statusCode: 500);
+    }
 });
 
 app.MapGet("/api/search", async (string? q, int? limit) => File.Exists(databasePath)
@@ -669,17 +675,8 @@ app.MapGet("/api/maintenance/report", async (int? limit, int? offset) => File.Ex
 
 app.MapGet("/api/smart-organization", async Task<IResult> (string? category, int? limit, CancellationToken token) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
-    try {
-        SmartOrganizationReportDto report = await SmartOrganizationReader.ReadAsync(databasePath, category,
-            Math.Clamp(limit ?? 200, 1, 500), CancellationToken.None).WaitAsync(TimeSpan.FromMilliseconds(250), token);
-        return Results.Ok(report);
-    } catch (TimeoutException) {
-        return Results.Json(new {
-            status = "pending",
-            message = "智能整理正在后台生成，请稍后重试。",
-            retryAfterMilliseconds = 1500,
-        }, statusCode: StatusCodes.Status202Accepted);
-    }
+    return await SmartOrganizationHttp.RespondAsync(() => SmartOrganizationReader.ReadAsync(databasePath, category,
+        Math.Clamp(limit ?? 200, 1, 500), CancellationToken.None), token);
 });
 
 app.MapGet("/api/metadata/health", async (MetadataHealthAnalysisService service, CancellationToken token) => File.Exists(databasePath)
@@ -990,10 +987,7 @@ app.MapGet("/api/videos/{dataId:long}/stream-ticket", (long dataId, ResourceAcce
     var ticket = tickets.Issue(dataId);
     return Results.Ok(new { token = ticket.Token, expiresAt = ticket.ExpiresAt, url = $"/api/videos/{dataId}/stream?ticket={Uri.EscapeDataString(ticket.Token)}" });
 });
-app.MapGet("/api/resources/{resourceType}/{resourceId:long}/image-ticket", (string resourceType, long resourceId, ResourceAccessTicketService tickets) => {
-    var ticket = tickets.Issue(resourceId, "image", resourceType: resourceType.ToLowerInvariant());
-    return Results.Ok(new { token = ticket.Token, expiresAt = ticket.ExpiresAt });
-});
+app.MapGet("/api/resources/{resourceType}/{resourceId:long}/image-ticket", ImageTicketHttp.IssueAsync);
 
 app.MapPost("/api/videos/{dataId:long}/playback-record", async (long dataId, PlaybackRecordCommand command, ProductWriter writer) => {
     await writer.RecordPlaybackAsync(dataId, command.MediaFileId, command.PlayerName, command.StartedAt, command.EndedAt);

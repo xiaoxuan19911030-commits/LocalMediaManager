@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Text.Json;
 using LocalMediaManager.Bridge;
 using Microsoft.Data.Sqlite;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -20,7 +23,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Directory.CreateDirectory(root);
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0005_MetadataSyncWorkflow.sql", "0007_NfoWorkflow.sql", "0015_LibraryTypesAndLocalMedia.sql", "0020_MediaFileIdentity.sql", "0023_MovieGenreFilterIndex.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0014_ActorProfileFields.sql", "0015_LibraryTypesAndLocalMedia.sql", "0020_MediaFileIdentity.sql", "0023_MovieGenreFilterIndex.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -337,6 +340,67 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
 
         Assert.Equal(3, result.TotalMovies);
         Assert.Equal(3, service.TryGetSnapshot()?.TotalMovies);
+    }
+
+    [Fact]
+    public async Task DashboardTwentyConcurrentGetsUseOneRefreshAndPersistOnlyAfterBuild()
+    {
+        MetadataHealthAnalysisService health = new(Database, new MediaStoragePathResolver(Database, root));
+        await health.GetAsync();
+        DashboardSnapshotService first = new(Database, "http://localhost", health, root);
+        DashboardDto?[] pending = await Task.WhenAll(Enumerable.Range(0, 20)
+            .Select(_ => Task.Run(() => first.GetSnapshotAndRefresh(false))));
+        Assert.All(pending, item => Assert.Null(item));
+        Task? build = first.RefreshTaskForTests;
+        if (build is not null) await build;
+        DashboardDto? completed = first.GetSnapshotAndRefresh(false);
+        Assert.NotNull(completed);
+        Assert.Equal(1, first.RefreshCountForTests);
+        string path = Path.Combine(root, "cache", "dashboard-response-snapshot.json");
+        await WaitForFileAsync(path);
+        DateTime written = File.GetLastWriteTimeUtc(path);
+        Stopwatch timer = Stopwatch.StartNew();
+        DashboardDto?[] cached = await Task.WhenAll(Enumerable.Range(0, 20)
+            .Select(_ => Task.Run(() => first.GetSnapshotAndRefresh(false))));
+        timer.Stop();
+        Assert.All(cached, item => Assert.Same(completed, item));
+        Assert.True(timer.Elapsed < TimeSpan.FromMilliseconds(500));
+        Assert.Equal(written, File.GetLastWriteTimeUtc(path));
+        DashboardSnapshotService restarted = new(Database, "http://localhost", health, root);
+        Assert.NotNull(restarted.GetSnapshotAndRefresh(false));
+    }
+
+    [Fact]
+    public async Task ActorDetailTicketAndImageHttpChainSkipsMissingImageWithinSession()
+    {
+        ResourceAccessTicketService tickets = new();
+        ImageAssetService images = new(Database, root);
+        int imageRequests = 0;
+        int ticketRequests = 0;
+        WebApplicationBuilder builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using WebApplication app = builder.Build();
+        app.MapGet("/api/actors/{id:long}", async (long id) => await ProductReader.ReadActorAsync(Database, id));
+        app.MapGet("/api/resources/actor/{id:long}/image-ticket", async (long id, CancellationToken token) => {
+            Interlocked.Increment(ref ticketRequests);
+            return await ImageTicketHttp.IssueAsync("actor", id, tickets, images, token);
+        });
+        app.MapGet("/api/actors/{id:long}/image", () => { Interlocked.Increment(ref imageRequests); return Results.NotFound(); });
+        await app.StartAsync();
+        using HttpClient client = new() { BaseAddress = new Uri(app.Urls.Single()) };
+        try {
+            HashSet<long> noImageActors = [];
+            for (int visit = 0; visit < 3; visit++) {
+                using JsonDocument actor = JsonDocument.Parse(await client.GetStringAsync("/api/actors/1"));
+                long id = actor.RootElement.GetProperty("id").GetInt64();
+                if (noImageActors.Contains(id)) continue;
+                using JsonDocument ticket = JsonDocument.Parse(await client.GetStringAsync($"/api/resources/actor/{id}/image-ticket"));
+                if (!ticket.RootElement.GetProperty("hasImage").GetBoolean()) { noImageActors.Add(id); continue; }
+                await client.GetAsync($"/api/actors/{id}/image");
+            }
+            Assert.Equal(1, ticketRequests);
+            Assert.Equal(0, imageRequests);
+        } finally { await app.StopAsync(); }
     }
 
     [Fact]

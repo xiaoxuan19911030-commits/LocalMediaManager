@@ -790,3 +790,28 @@
 - **修改文件：** Bridge 图片/快照服务及注册、影片筛选查询、MovieWall 测量/请求、隔离测试、迁移 `0023_MovieGenreFilterIndex.sql`、MovieWall 测试。
 - **当前验证：** 图片专项 `33/33`；Bridge 全量曾通过 `657/657`（10 秒写锁覆盖和诊断输出补充后需最终重跑）；筛选专项 `62/62`；3,000 影片 Actor/Genre 隔离测试及前后 EXPLAIN/总耗时输出通过；Web 测试 `29/29`、MovieWall Node `2/2`、Remote Edge `7/7`、fnOS Controller `44/44`、Shell LF `17/17`、TypeScript、Web/fnOS Web build 和主 Compose 配置通过。正式 release 构建、完整 docker health/service_healthy 验证、最终全量回归与交付审计待完成。
 - **防复发：** 缓存文件可用性不得依赖 metadata 行写入成功；图片请求不得为访问统计持有写锁；首次 MovieWall 请求必须使用已测量容量；Actor/Genre 计划检查应验证反向索引；持久快照必须校验版本与数据库身份并保持原子替换。数据库 schema 由 22 升至 23，仅新增 `IX_MovieGenres_GenreId`。
+
+## 2026-09-23 - 1.4.4 性能修复本地正式资源完成
+
+- **授权/范围：** 延续 `PERFORMANCE-IMAGE-WALL-FILTER-SNAPSHOT` 已授权范围完成正式本地产物；未连接 NAS，未修改正式数据库、媒体、图片、收藏、评分、设置或 NFO。
+- **产物：** 基于完整源码 revision `ebbf4b934cfecd21766fd94a70094fe1934aa011` 的 1.4.4 Server/Remote Edge 镜像、合并 tar 与 FPK；tar SHA-256 `06A308FABF2F9098A9D5E9F63346C794D3A9D740EDCC49B33B7ABB79C5E6CD77`，FPK SHA-256 `0F646E4617B797DD7CC1BE11038E4B08F7DE1F2AB07F7BFFD1ADDEBF013B1C8E`。
+- **验证：** Bridge `657/657`、Web `29/29`、Controller `44/44`、Shell LF `17/17`、Web/fnOS Web build、Compose、FPK/tar 内容与权限、真实 Docker 多根授权/重连全部 PASS；fnOS 平台事件仍未测试。
+- **交付边界：** 仅完成本地构建和校验；未上传、未安装、未重建 NAS。用户需手动导入 tar、上传 FPK 后再做真机验收。
+
+## 2026-09-24 - 1.4.4 真机回归修复，发布待 SQLite 根因确认
+
+- **授权/范围：** 用户要求仅处理 Dashboard、Smart Organization 202、ReadOnly DB open、Actor 404 四项回归，保留 1.4.4 缩略图异步成果；禁止连接 NAS。本轮仅改隔离源码与测试，未改正式数据、schema、迁移、播放、Compose 或刮削业务。
+- **`REGRESSION-DASHBOARD-1.4.4`：** 1.4.4 路由在健康快照之后每次调用 `ProductReader.ReadDashboardAsync`，替换掉 1.4.3 的完整 Dashboard 内存快照服务，导致请求重走约 10 秒计算且异常没有 `DASHBOARD_ERROR` 阶段记录。恢复完整响应 stale-while-revalidate；内存命中立即返回、无快照返回 202、后台单次刷新；完整响应快照启动加载一次、刷新成功后异步原子写盘。测试覆盖 20 并发、单次刷新、普通 GET 不写盘和重启读取。
+- **`REGRESSION-SMART-202-1.4.4`：** 1.4.4 移除了 1.4.3 路由中覆盖同步建任务阶段的 `Task.Run`，使 250ms `WaitAsync` 直到同步准备结束后才开始计时。恢复对整条调用链的限时，后台 shared task 继续。真实 Kestrel HTTP 测试将 shared build 阻塞 30 秒，于 0/10/20 秒请求，均在 500ms 内返回 202，完成后返回 200。
+- **`REGRESSION-READONLY-OPEN-1.4.4`：** 用户现场 `cover-resolver` 只读打开 P95 7.83 秒，多个 API 同时受影响；根因尚未确认。源码对比发现实际 1.4.3 CoverResolver 为 `Shared/NoPool`、1.4.4 为 `Shared/Pool`；ImageAssetService 的 `Private/Pool` 在两版相同。隔离 WAL 库中 50 并发读 + Dashboard 风格读 + 后台写 A/B：1.4.3 P50 1.28ms/P95 2.34ms/Max 2.45ms，1.4.4 P50 0.69ms/P95 1.44ms/Max 1.53ms；Private/NoPool 参考 P50 3.63ms/P95 45.75ms/Max 60.98ms。未复现 NAS 7–9 秒，故未回退连接策略或声称已修复。防复发须以原始阶段日志及真机锁条件确认阻塞位置，不能按连接参数推测发布。
+- **`REGRESSION-ACTOR-404-1.4.4`：** 原实际页面调用链先取得 ticket，随后无条件请求演员图片；无图 actor 因此反复 404。ticket 阶段先用真实图片解析确认 `hasImage`，前端对无图 actor 做会话内负缓存并避免图片 URL 请求；演员资料应用后失效缓存。Kestrel 测试覆盖演员详情 DTO → ticket → 图片链路，3 次访问仅 1 次 ticket、0 次图片 404。
+- **当前验证：** 50 并发 SQLite A/B PASS；Bridge 全量最终一次 `661/661` PASS（此前同一旧头像导入测试在全量并行下偶发失败，图片专项 `33/33` PASS，仍需观察）；Web `29/29`、TypeScript、Web build、隔离 fnOS Web build、Controller `44/44`、Shell LF `17/17`、Compose config、`git diff --check` PASS。`/health`、`service_healthy` 与正式 clean release 尚未验证。由于 SQLite 真机根因未确认，未递增版本、未生成 FPK/tar、未连接 NAS。
+
+## 2026-09-24 - `REGRESSION-READONLY-OPEN-1.4.4` 真机原始日志复核及分段诊断
+
+- **授权与数据保护：** 用户提供桌面原始 `performance-0001.log`、摘要及运行信息，授权继续该四项回归、增加必要 SQLite 打开埋点并在全部门禁通过后生成下一测试版；未连接 NAS、未改正式数据库/WAL/SHM、媒体或数据。用户指定的 `D:\自用软件\测试目录\本地媒体管理器\1.4.4真机诊断` 三文件在当前环境不可见，使用本轮附件对应的桌面原始日志分析。
+- **真实时间线：** 第一组五个 `cover-resolver` ReadOnly `IMAGE_DB_OPEN` 分别在 UTC 04:33:33.207～33.774 开始，04:33:42.518～42.519 同时结束，耗时 8745～9311ms；第二组五个在 04:51:58.812～58.813 开始，04:52:06.636～06.758 结束，耗时 7824～7944ms。第一组在开始前有 Dashboard 10.55s 结束及快照写盘 98.8ms 完成；第二组在开始前有 Dashboard 10.97s 结束及快照写盘 158.2ms 完成。采样仅显示 33 个 Blocked 和 122 个 CompletedWithWarnings Sync 任务，未见窗口内 `SQLITE_WAIT`/`SQLITE_BUSY`/`SQLITE_LOCKED`、MainWriter 或 thumbnail cache writer 持锁阶段证据；这些缺席不证明相应组件没有活动。
+- **计时范围/结论：** `CoverResolver.OpenAsync` 的旧 `IMAGE_DB_OPEN` 从 `BeginSpan` 后包住连接字符串构造、`new SqliteConnection`、`OpenAsync`、`SqlitePriority.ConfigureConnectionAsync` 中的 `PRAGMA foreign_keys=ON; PRAGMA busy_timeout=750`，直到返回连接；不含之后的第一条 `SELECT`。`OpenAsync` 内部可能包含连接池获取、SQLite 打开、WAL/SHM 协调或文件系统等待，旧日志无法再细分，不能唯一指认锁、checkpoint、writer、pool、PRAGMA 或卷层为根因。
+- **最小处理：** 仅在 CoverResolver 打开路径记录连接创建、driver open start/end、configure start/end、PRAGMA start/end、第一命令 start，并带 operationId（现有上下文）、connectionMode、pooling、cacheMode、数据库路径哈希、threadId、duration；不记录数据库绝对路径，不修改连接参数、超时、WAL、schema、业务查询或其它功能。`SQLITE_PHYSICAL_OPEN_*` 标识 `SqliteConnection.OpenAsync` 调用边界；启用 pooling 时不能单凭名称断言每次都发生物理新建。新诊断用于下一次 NAS 观察直接区分停在 driver open 还是 PRAGMA 配置。
+- **验证状态：** 分段埋点 Bridge 编译及专项日志测试 PASS；Bridge 全量 `662/662`、Web `29/29`、Controller `44/44`、Shell LF `17/17`、Remote Edge `7/7` PASS；其余正式门禁及本地测试版产物待复核，未宣称真机问题已修复。
+- **版本：** 用户明确要求若原始日志仍不能唯一定位，则增加诊断并生成下一测试版；按单次递增规则将源码 `VERSION` 从 `1.4.4` 更新为 `1.4.5`，通过现有同步脚本更新 Web、Tauri、fnOS manifest 与三份 Compose。NAS 仍为 `1.4.4`，未连接或部署。

@@ -1,4 +1,26 @@
-# 当前状态
+## 2026-09-24 - 1.4.5 真机回归诊断测试版准备
+
+- NAS 当前正式运行版本仍为 `1.4.4`；源码 `VERSION` 已按用户要求递增一次为 `1.4.5` 测试版。Dashboard、Smart Organization 202 和 Actor 无图 404 的最小源码修复及隔离回归已完成，测试版尚未交付。
+- ReadOnly `IMAGE_DB_OPEN` 真机 P95 7.83 秒的根因未确认。本地 50 并发 A/B 未复现；实际源码差异是 CoverResolver 从 `Shared/NoPool` 改为 `Shared/Pool`，本地后者更快。未修改连接策略。
+- 本轮新增只读打开分段诊断；真机唯一根因待测试版采样。Bridge 全量 `662/662`、Web `29/29`、Controller `44/44`、Shell LF `17/17` PASS；旧演员头像导入测试先前在并行全量中偶发失败，仍需观察。clean release、FPK/tar、`/health` 与 `service_healthy` 尚未执行。用户要求不连接 NAS，未连接或改动正式数据。
+
+## 2026-09-23 - 1.4.4 性能修复正式本地产物
+
+- 当前正式源码 revision：`ebbf4b934cfecd21766fd94a70094fe1934aa011`；版本 `1.4.4` 已同步到 `VERSION`，Server/Remote Edge 本地镜像标签与 OCI revision 一致。
+- 本轮范围：`PERFORMANCE-IMAGE-WALL-FILTER-SNAPSHOT` 修复后的正式资源构建；未连接 NAS，未修改正式数据库、媒体、图片、收藏、评分、设置或 NFO。
+- 产物：`artifacts/fnos-release-1.4.4/localmediamanager-images-1.4.4.tar`，SHA-256 `06A308FABF2F9098A9D5E9F63346C794D3A9D740EDCC49B33B7ABB79C5E6CD77`，大小 `266,849,280` bytes；`artifacts/fnos-release-1.4.4/localmediamanager-1.4.4.fpk`，SHA-256 `0F646E4617B797DD7CC1BE11038E4B08F7DE1F2AB07F7BFFD1ADDEBF013B1C8E`，大小 `5,968,202` bytes。
+- Server Image ID：`sha256:dd051697f63d6b335e4880718eb489824c5eded6028b07047b88af2ff9e0e0bd`；Remote Edge Image ID：`sha256:5f49cd5b65816a6e6b68ada761bc2ae0d52f5c0e253270ad1c413dbb7d208875`；均为 `linux/amd64`，OCI revision 与上述完整 SHA 一致。
+- 本地验证：Bridge `657/657`、Web 回归 `29/29`、Web/fnOS Web build、fnOS Controller `44/44`、Shell LF `17/17`、主 Compose、FPK 原生权限/内容、tar 内容、真实 Docker 多根授权/重连回归全部通过；发布预检标记 `FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- 真机状态：未上传、未安装或操作 NAS；用户仍需先手动导入合并镜像 tar，再手动上传 FPK，并另行验收平台事件、重启/迁移、授权挂载、Web/Gateway 与刮削功能。# 当前状态
+
+## 2026-09-22 - 1.4.0 scraper-proxy upstream 行尾修复正式本地产物
+
+- 当前正式源码 revision：`a378e124aff74c343963b5e2c7827a4173517aaa`；版本 `1.4.0` 已同步到 `VERSION`、package/Tauri、fnOS manifest、三份 Compose 和可信模板。
+- 本轮仅验证已授权的 `FNOS-SCRAPER-UPSTREAM-CRLF-RELEASE` 修复及正式发布资源；未修改代理规则、媒体授权、`/media`、数据库、性能诊断、播放、媒体数据或 NAS。
+- 产物：`artifacts/fnos-release-1.4.0/localmediamanager-images-1.4.0.tar`，SHA-256 `84D5510F1469D5A0023A9303D8DD8C3777524A3C6A197F44A9E331B203931DA9`，大小 `266,841,088` bytes；`artifacts/fnos-release-1.4.0/localmediamanager-1.4.0.fpk`，SHA-256 `843C04FBC94D5175A08FCA21ABAD76B281763C46F4014A4023C748FEA479538D`，大小 `4,978,838` bytes。
+- Server Image ID：`sha256:813c91e630b29c8924bd3f9ef421e433826d03cdd85d869c5646c0560649afe2`；Remote Edge Image ID：`sha256:fe2f8c21f2e2b084c47ccb4bcc4f8f2b8ff2391963079c3c3bfd94f863c05425`；均为 linux/amd64 且 OCI revision 与上述完整 SHA 一致。
+- 本地验证：Web/fnOS Web build、TypeScript 26/26、原生 shell LF 17/17、Controller 44/44、真实 Docker 多根授权/重连回归、FPK 原生权限/内容、主 Compose、`upstream.conf` 无 CR、无内置镜像和 tar 内容门禁通过。刮削运行时专项未因缺少私有节点配置重跑；此前隔离 Xray/MetaTube 结果保留原日期。
+- 真机状态：未上传、未安装或操作 NAS；用户仍需先手动导入合并镜像 tar，再上传 FPK，并另行验收平台事件、重启/迁移、授权挂载、Web/Gateway 和刮削功能。
 
 ## 2026-09-16 - 1.3.4 FNOS-SCRAPER-XRAY-EGRESS 正式发布准备
 
@@ -266,4 +288,4 @@ fnOS 安装壳的已知稳定恢复产物：
 - 影片墙已新增批量 `cover-crop` API 与前端微任务聚合缓存；图片仍保持可见区域懒加载。来源：本地 Web build 与代码审计。
 - Bridge 628/628、本地 Web build 和 Compose config 均通过；真实 fnOS DNS、代理、MetaTube/JavBus、首屏请求/耗时与选择器回归待用户安装验收，未上传或安装 NAS。
 - 已新增 `${TRIM_PKGVAR}/scraper/squid/upstream.conf` 的 Squid-compatible parent 配置入口；scraper-proxy 缺少/无效上游时 fail-closed，最终配置禁止 DIRECT。MetaTube 外部请求已配置为使用同一 scraper-proxy，内部服务通过 NO_PROXY 直连。来源：当前源码、Compose config、隔离 origin → parent Squid → child Squid 链路测试。
-- 当前源码/Git 历史/本机归档仍没有可验证的真实日本节点参数，因此本地仅证明 parent-only 路由结构；真实日本出口地区、认证、MetaTube/JavBus 可用性待用户提供兼容的上游 host/port/auth/TLS 信息并在 fnOS 验收。未上传、未安装 NAS，未生成新 FPK。
+- 当前源码/Git 历史/本机归档仍没有可验证的真实日本节点参数，因此本地仅证明 parent-only 路由结构；真实日本出口地区、认证、MetaTube/JavBus 可用性待用户提供兼容的上游 host/port/auth/TLS 信息并在 fnOS 验收。未上传、未安装 NAS，未生成新 FPK。`r`n

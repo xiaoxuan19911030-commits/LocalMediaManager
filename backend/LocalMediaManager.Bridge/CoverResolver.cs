@@ -1,4 +1,7 @@
 using Microsoft.Data.Sqlite;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace LocalMediaManager.Bridge;
 
@@ -7,6 +10,21 @@ public sealed record ResolvedCover(string Path, string? ContentType, string Sour
 // Keeps the display-only fallback separate from every formal poster workflow.
 public sealed class CoverResolver(string databasePath)
 {
+    private const string ConnectionMode = "ReadOnly";
+    private const string CacheMode = "Shared";
+    private const bool Pooling = true;
+    private readonly string databasePathHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(databasePath)))).ToLowerInvariant();
+
+    private Dictionary<string, object?> OpenMetadata() => new() {
+        ["connectionMode"] = ConnectionMode, ["pooling"] = Pooling, ["cacheMode"] = CacheMode,
+        ["databasePathHash"] = databasePathHash, ["threadId"] = Environment.CurrentManagedThreadId,
+        ["source"] = "cover-resolver"
+    };
+
+    private void RecordOpenStage(string stage, long started, string result = "Success") =>
+        PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", stage,
+            Stopwatch.GetElapsedTime(started).TotalMilliseconds, result, null, OpenMetadata());
+
     public async Task<ResolvedCover?> ResolveAsync(long movieId, CancellationToken token = default)
     {
         var candidates = new List<(long Id, string Path, string? ContentType, string Source)>();
@@ -18,6 +36,8 @@ public sealed class CoverResolver(string databasePath)
             await using (SqliteCommand manualCrop = connection.CreateCommand()) {
                 manualCrop.CommandText = "SELECT Id,FilePath,ContentType FROM Images WHERE MovieId=$movie AND ImageType='GeneratedCard' AND SourceProvider IN ('ManualCrop','ManualDisplay') AND FilePath IS NOT NULL ORDER BY CASE SourceProvider WHEN 'ManualDisplay' THEN 0 ELSE 1 END,IsPrimary DESC,Id DESC";
                 manualCrop.Parameters.AddWithValue("$movie", movieId);
+                PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_FIRST_COMMAND_START", 0,
+                    "Started", null, OpenMetadata());
                 await using SqliteDataReader reader = await manualCrop.ExecuteReaderAsync(token);
                 while (await reader.ReadAsync(token))
                     candidates.Add((reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), "Manual"));
@@ -72,6 +92,8 @@ public sealed class CoverResolver(string databasePath)
         await using (SqliteCommand command = connection.CreateCommand()) {
             command.CommandText = "SELECT FilePath FROM Images WHERE MovieId=$movie AND ImageType='Poster' AND FilePath IS NOT NULL AND COALESCE(SourceProvider,'')<>'LegacyFile'";
             command.Parameters.AddWithValue("$movie", movieId);
+            PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_FIRST_COMMAND_START", 0,
+                "Started", null, OpenMetadata());
             await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
             while (await reader.ReadAsync(token)) paths.Add(reader.GetString(0));
         }
@@ -82,12 +104,23 @@ public sealed class CoverResolver(string databasePath)
     {
         using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_OPEN", null,
             new Dictionary<string, object?> { ["mode"] = SqliteOpenMode.ReadOnly.ToString(), ["source"] = "cover-resolver" });
+        long started = Stopwatch.GetTimestamp();
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared }.ToString());
+        RecordOpenStage("SQLITE_CONNECTION_CREATE", started);
         try {
+            started = Stopwatch.GetTimestamp();
+            PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PHYSICAL_OPEN_START", 0,
+                "Started", null, OpenMetadata());
             await connection.OpenAsync(token);
-            await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly, token);
+            RecordOpenStage("SQLITE_PHYSICAL_OPEN_END", started);
+            started = Stopwatch.GetTimestamp();
+            PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_CONFIGURE_START", 0,
+                "Started", null, OpenMetadata());
+            await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly, token, OpenMetadata());
+            RecordOpenStage("SQLITE_CONFIGURE_END", started);
             return connection;
         } catch {
+            RecordOpenStage("SQLITE_OPEN_ERROR", started, "Error");
             await connection.DisposeAsync();
             throw;
         }

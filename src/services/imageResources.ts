@@ -7,6 +7,7 @@ export interface ImageResource { type: ImageResourceType; id: number; path: stri
 
 const cache = new ImageTicketUrlCache(15_000)
 const inflight = new Map<string, Promise<string>>()
+const noImageActors = new Set<number>()
 
 export function imageResourceFromUrl(src?: string): ImageResource | undefined {
   if (!src) return undefined
@@ -25,6 +26,7 @@ export function imageResourceFromUrl(src?: string): ImageResource | undefined {
 }
 
 export async function resolveImageResource(resource: ImageResource, force = false) {
+  if (resource.type === 'actor' && noImageActors.has(resource.id)) throw new Error('演员没有图片。')
   const key = `${resource.type}:${resource.id}:image`
   const cached = cache.get(key)
   if (!force && cached) return cached
@@ -32,6 +34,11 @@ export async function resolveImageResource(resource: ImageResource, force = fals
   if (active) return active
   const request = (async () => {
     const ticket = await bridge.imageTicket(resource.type, resource.id)
+    if (resource.type === 'actor' && ticket.hasImage === false) {
+      noImageActors.add(resource.id)
+      throw new Error('演员没有图片。')
+    }
+    if (!ticket.token || !ticket.expiresAt) throw new Error('图片凭证缺失。')
     const path = resource.path.replace(/([?&])ticket=[^&]*&?/i, '$1').replace(/[?&]$/, '')
     const separator = path.includes('?') ? '&' : '?'
     const url = `${path.startsWith('http') ? '' : serverOrigin()}${path}${separator}ticket=${encodeURIComponent(ticket.token)}`
@@ -42,8 +49,8 @@ export async function resolveImageResource(resource: ImageResource, force = fals
   try { return await request } finally { if (inflight.get(key) === request) inflight.delete(key) }
 }
 
-export function invalidateImageResource(resource: ImageResource) { cache.delete(`${resource.type}:${resource.id}:image`) }
-export function clearImageResourceCache() { cache.clear() }
+export function invalidateImageResource(resource: ImageResource) { cache.delete(`${resource.type}:${resource.id}:image`); if (resource.type === 'actor') noImageActors.delete(resource.id) }
+export function clearImageResourceCache() { cache.clear(); noImageActors.clear() }
 
 export function useResolvedImageResource(src?: string) {
   const [url, setUrl] = useState<string | undefined>(() => imageResourceFromUrl(src) ? undefined : src)

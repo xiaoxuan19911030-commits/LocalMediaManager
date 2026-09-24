@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using System.Diagnostics;
 
 namespace LocalMediaManager.Bridge;
 
@@ -32,7 +33,7 @@ internal static class SqlitePriority
     }
 
     internal static async Task ConfigureConnectionAsync(SqliteConnection connection, SqliteOpenMode mode,
-        CancellationToken token = default)
+        CancellationToken token = default, IReadOnlyDictionary<string, object?>? diagnostics = null)
     {
         // A short bounded timeout prevents a maintenance writer from making
         // an interactive request wait for seconds. Worker-level retry handles
@@ -40,7 +41,20 @@ internal static class SqlitePriority
         // caller where the operation is naturally repeatable.
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = $"PRAGMA foreign_keys=ON; PRAGMA busy_timeout={(mode == SqliteOpenMode.ReadOnly ? 750 : 250)};";
-        await command.ExecuteNonQueryAsync(token);
+        long started = Stopwatch.GetTimestamp();
+        if (diagnostics is not null)
+            PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_START", 0, "Started", null, diagnostics);
+        try {
+            await command.ExecuteNonQueryAsync(token);
+            if (diagnostics is not null)
+                PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_END",
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Success", null, diagnostics);
+        } catch {
+            if (diagnostics is not null)
+                PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_END",
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Error", null, diagnostics);
+            throw;
+        }
     }
 
     internal static async Task ConfigureForegroundConnectionAsync(SqliteConnection connection,

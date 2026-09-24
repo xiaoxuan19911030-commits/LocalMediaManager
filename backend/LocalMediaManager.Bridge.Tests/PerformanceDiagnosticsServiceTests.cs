@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text.Json;
 using LocalMediaManager.Bridge;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
@@ -28,6 +29,32 @@ public sealed class PerformanceDiagnosticsServiceTests : IDisposable
         Assert.True(File.Exists(status.RecentDiagnosticFile));
         status = service.Stop();
         Assert.Contains("PERFORMANCE_DIAGNOSTICS_SESSION_START", File.ReadAllText(status.RecentDiagnosticFile!));
+    }
+
+    [Fact]
+    public async Task CoverResolverOpenEmitsSeparatedStagesWithoutDatabasePath()
+    {
+        Directory.CreateDirectory(root);
+        string database = Path.Combine(root, "cover.db");
+        await using (SqliteConnection setup = new(new SqliteConnectionStringBuilder { DataSource = database, Pooling = false }.ToString())) {
+            await setup.OpenAsync();
+            await using SqliteCommand command = setup.CreateCommand();
+            command.CommandText = "CREATE TABLE Images(Id INTEGER PRIMARY KEY,MovieId INTEGER,ImageType TEXT,SourceProvider TEXT,FilePath TEXT,ContentType TEXT,Ownership TEXT,IsPrimary INTEGER,IsLocked INTEGER);";
+            await command.ExecuteNonQueryAsync();
+        }
+        using var service = new PerformanceDiagnosticsService(root, database);
+        await service.StartAsync(new("web", "1.4.4", null, null));
+        PerformanceDiagnosticsRuntime.Service = service;
+        try { Assert.Null(await new CoverResolver(database).ResolveAsync(1)); }
+        finally { PerformanceDiagnosticsRuntime.Service = null; service.Stop(); }
+        string log = File.ReadAllText(service.Status().RecentDiagnosticFile!);
+        foreach (string stage in new[] { "SQLITE_CONNECTION_CREATE", "SQLITE_PHYSICAL_OPEN_START", "SQLITE_PHYSICAL_OPEN_END",
+            "SQLITE_CONFIGURE_START", "SQLITE_CONFIGURE_END", "SQLITE_PRAGMA_START", "SQLITE_PRAGMA_END", "SQLITE_FIRST_COMMAND_START" })
+            Assert.Contains(stage, log);
+        Assert.Contains("databasePathHash", log);
+        Assert.Contains("\"pooling\":true", log);
+        Assert.DoesNotContain(database.Replace('\\', '/'), log);
+        SqliteConnection.ClearAllPools();
     }
 
     [Fact]

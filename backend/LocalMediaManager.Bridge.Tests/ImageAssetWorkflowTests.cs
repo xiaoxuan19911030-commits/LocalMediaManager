@@ -476,7 +476,8 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
 
         Assert.Equal("Completed", status);
         await using SqliteConnection verify = await Open();
-        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE ActorId=1 AND ImageType='ActorAvatar'"));
+        long actorCount = await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE ActorId=1 AND ImageType='ActorAvatar'");
+        Assert.True(actorCount == 1, $"ActorAvatar count={actorCount}; summary={await Text(verify, $"SELECT ResultSummary FROM Tasks WHERE Id={launch.TaskId}")}; validation={(await ImageFileValidator.ValidateAsync(portrait)).Status}");
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=1 AND CacheKind='CardThumbnailV4'"));
         Assert.True(await Scalar(verify, $"SELECT COUNT(*) FROM TaskLogs WHERE TaskId={launch.TaskId}") >= 2);
         Assert.True(File.Exists(source));
