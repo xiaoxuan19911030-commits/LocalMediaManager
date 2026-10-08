@@ -1,15 +1,25 @@
 param(
   [string]$Version = "",
   [string]$Fnpack = ".codex-temp\fnpack-1.2.3-linux-amd64",
-  [string]$OutputDirectory = "artifacts\fnpack-installfix"
+  [string]$OutputDirectory = "artifacts\fnpack-installfix",
+  [string]$SourceRevision = ""
 )
 
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($Version)) { $Version = (Get-Content -Raw 'VERSION').Trim() }
 if ($Version -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid release version (must be x.y.z with single digits): $Version" }
+$sourceWorktree = (Get-Location).Path
+if ([string]::IsNullOrWhiteSpace($SourceRevision)) { $SourceRevision = (git rev-parse HEAD).Trim() }
+if ($SourceRevision -notmatch '^[0-9a-f]{40}$') { throw "Invalid full source revision: $SourceRevision" }
 $syncScript = Join-Path (Get-Location) 'tools\sync-version.ps1'
 if (Test-Path -LiteralPath $syncScript) { & $syncScript }
 $source = (Resolve-Path 'fnos').Path
+$webSource = Join-Path $source 'app\docker\web'
+if (-not (Test-Path (Join-Path $webSource 'index.html'))) { throw "Web source missing: $webSource" }
+$webIndex = Join-Path $webSource 'index.html'
+$webText = Get-Content -Raw -Encoding utf8 $webIndex
+$webRevision = [regex]::Match($webText, 'name="lmm-revision" content="([0-9a-f]{40})"').Groups[1].Value
+if ($webRevision -ne $SourceRevision) { throw "Web revision mismatch: expected=$SourceRevision actual=$webRevision source=$webIndex" }
 $fnpackExe = (Resolve-Path $Fnpack).Path
 if ($fnpackExe.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) {
   throw 'Root native files require Linux fnpack and a Linux staging filesystem; Windows fnpack is not permitted.'
@@ -28,6 +38,17 @@ if (Test-Path -LiteralPath $output) { throw "Output already exists: $output" }
 New-Item -ItemType Directory -Path $staging | Out-Null
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 Copy-Item -Path (Join-Path $source '*') -Destination $staging -Recurse -Force
+$stagingWeb = Join-Path $staging 'app\docker\web'
+$stagingIndex = Join-Path $stagingWeb 'index.html'
+$stagingText = Get-Content -Raw -Encoding utf8 $stagingIndex
+$stagingRevision = [regex]::Match($stagingText, 'name="lmm-revision" content="([0-9a-f]{40})"').Groups[1].Value
+if ($stagingRevision -ne $SourceRevision) { throw "FPK staging Web revision mismatch: expected=$SourceRevision actual=$stagingRevision" }
+Write-Output "SOURCE_WORKTREE=$sourceWorktree"
+Write-Output "WEB_BUILD_OUTPUT=$webSource"
+Write-Output "FPK_STAGING_DIR=$staging"
+Write-Output "FPK_OUTPUT=$output"
+Write-Output "WEB_REVISION=$webRevision"
+Write-Output "FPK_STAGING_WEB_INDEX_SHA256=$((Get-FileHash $stagingIndex -Algorithm SHA256).Hash)"
 
 $required = @(
   'app\docker\docker-compose.yaml'
@@ -55,6 +76,7 @@ if ((Get-Content -Raw -Encoding utf8 (Join-Path $staging 'cmd\media-auth.compose
 }
 Write-Output 'PRE_FNPACK_APP_DOCKER_COMPOSE=PASS'
 $fnpackWork = Join-Path (Get-Location) ("tmp\fnpack-work-{0}-{1}" -f $Version, (Get-Date -Format 'yyyyMMddHHmmssfff'))
+$verifyDir = Join-Path (Get-Location) ("tmp\fpk-web-verify-{0}-{1}" -f $Version, (Get-Date -Format 'yyyyMMddHHmmssfff'))
 New-Item -ItemType Directory -Path $fnpackWork | Out-Null
 try {
   Push-Location $fnpackWork
@@ -77,5 +99,28 @@ try {
 finally {
   Pop-Location
   if (Test-Path -LiteralPath $fnpackWork) { Remove-Item -LiteralPath $fnpackWork -Recurse -Force }
+}
+New-Item -ItemType Directory -Path $verifyDir | Out-Null
+try {
+  tar -xf $output -C $verifyDir
+  $appTgz = Join-Path $verifyDir 'app.tgz'
+  if (-not (Test-Path $appTgz)) { throw 'FPK app.tgz missing' }
+  $appDir = Join-Path $verifyDir 'app'
+  New-Item -ItemType Directory -Path $appDir | Out-Null
+  tar -xzf $appTgz -C $appDir
+  $finalWeb = Join-Path $appDir 'docker\web'
+  $finalIndex = Join-Path $finalWeb 'index.html'
+  $finalText = Get-Content -Raw -Encoding utf8 $finalIndex
+  $finalRevision = [regex]::Match($finalText, 'name="lmm-revision" content="([0-9a-f]{40})"').Groups[1].Value
+  if ($finalRevision -ne $SourceRevision) { throw "Final FPK Web revision mismatch: expected=$SourceRevision actual=$finalRevision" }
+  $finalIndexHash = (Get-FileHash $finalIndex -Algorithm SHA256).Hash
+  $stagingIndexHash = (Get-FileHash $stagingIndex -Algorithm SHA256).Hash
+  if ($finalIndexHash -ne $stagingIndexHash) { throw "Final FPK index hash mismatch: staging=$stagingIndexHash final=$finalIndexHash" }
+  Write-Output "FINAL_FPK_WEB_REVISION=$finalRevision"
+  Write-Output "FINAL_FPK_WEB_INDEX_SHA256=$finalIndexHash"
+  Write-Output 'FINAL_FPK_WEB_CONTENT=PASS'
+}
+finally {
+  if (Test-Path $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
 }
 Write-Output "FINAL_FPK=$output"
