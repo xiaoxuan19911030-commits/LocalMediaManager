@@ -1036,3 +1036,10 @@
 - 结论：`BLOCKED_MIGRATION_COMPATIBILITY`。旧 lmm-test volume 的 0024 checksum 为 `4195bae9f21a0a72742388ab9f4b56b4eaf80e922a9a4286efb3902351ace89d`，1.5.7 revision `0275e39209196d29834be7f20d962120a3ba664a` 使用 `1e9a4ddf3c8d13e876c16bc07aa47055f624e5e80f47bf40d5a36d990cb0c850`。
 - 根因：`9e287993` 曾向 0024 增加 SchemaVersion=24；1.5.7 携带未增加该语句的内容。隔离 `upgrade --confirm` 在写入前复现 mismatch 并停止。
 - 数据保护：旧 volume 只读读取，数据库前后 SHA-256 均为 `A8A2DC42D98BADADB31F68B049C13BA7E1F74375229616F8EC812C8037D4B25E`；未修改 NAS、正式数据库、Migration、runner 或发布产物。
+
+## 2026-10-08 - MIGRATION-0024-DUAL-HISTORY-COMPATIBILITY-1.5.8
+
+- **授权/范围：** 用户授权修复 0024 双历史 checksum 兼容并重新生成本地 1.5.8 测试版；禁止修改 0024 历史 SQL、绕过未知 checksum、连接或修改 NAS。
+- **实现：** Migration Runner 仅对 Version=24、Name=0024_PersonalRecommendationDuplicateIndexes 接受已确认的 A/B checksum 白名单；其它 checksum 继续失败并在写入前停止。新增 0025_NormalizeSchemaContractVersion，将独立 SchemaVersion contract 统一为 23，不重写历史记录。
+- **验证：** A/B/全新数据库及未知 checksum 隔离 Migration 路径通过；未知 checksum 无写入；Bridge、Performance Harness、Web、Compose、Docker Smoke、FPK/tar preflight 通过。旧 lmm-test volume 只读且哈希未变化；未连接 NAS。
+- **发布：** 1.5.7 产物标记 INVALID/DO_NOT_INSTALL；1.5.8 产物由同一最终源码 revision 构建，完整 SHA、镜像 ID、tar/FPK SHA-256 记录在交付报告中。fnOS 安装仍待用户手动验收。
