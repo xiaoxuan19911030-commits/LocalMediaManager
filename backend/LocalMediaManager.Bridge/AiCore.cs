@@ -41,9 +41,25 @@ public sealed class AiModelRegistry
 public sealed class AiModelSessionManager(AiModelRegistry registry) : IDisposable
 {
     private readonly ConcurrentDictionary<string, Lazy<InferenceSession>> sessions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, string> unavailable = new(StringComparer.OrdinalIgnoreCase);
     private int createdSessionCount;
+    private long loadAttemptCount;
 
-    public InferenceSession GetRequiredSession(string modelId) => sessions.GetOrAdd(modelId, id => new Lazy<InferenceSession>(() => {
+    public InferenceSession GetRequiredSession(string modelId) => TryGetSession(modelId)
+        ?? throw new FileNotFoundException($"AI model is unavailable: {modelId}");
+
+    public InferenceSession? TryGetSession(string modelId)
+    {
+        IAiModel model = registry.GetRequired(modelId);
+        string path = registry.GetRequiredPath(modelId);
+        string fingerprint = ModelFingerprint(path);
+        if (unavailable.TryGetValue(modelId, out string? previous) && string.Equals(previous, fingerprint, StringComparison.Ordinal))
+            return null;
+        unavailable.TryRemove(modelId, out _);
+        Interlocked.Increment(ref loadAttemptCount);
+        PerformanceDiagnosticsRuntime.Service?.Record("Image", "YuNet", "YUNET_LOAD_ATTEMPT", 0, "Started",
+            null, new Dictionary<string, object?> { ["modelId"] = modelId, ["fingerprint"] = fingerprint });
+        Lazy<InferenceSession> lazy = sessions.GetOrAdd(modelId, id => new Lazy<InferenceSession>(() => {
         IAiModel model = registry.GetRequired(id);
         string path = registry.GetRequiredPath(id);
         if (!File.Exists(path)) throw new FileNotFoundException($"AI model is unavailable: {model.Id}", path);
@@ -51,10 +67,26 @@ public sealed class AiModelSessionManager(AiModelRegistry registry) : IDisposabl
         Interlocked.Increment(ref createdSessionCount);
         Console.WriteLine($"AI model session initialized: id={model.Id}, version={model.Version}");
         return session;
-    }, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        }, LazyThreadSafetyMode.ExecutionAndPublication));
+        try { return lazy.Value; }
+        catch (FileNotFoundException) when (!File.Exists(path)) {
+            sessions.TryRemove(modelId, out _);
+            unavailable[modelId] = fingerprint;
+            return null;
+        }
+    }
+
+    private static string ModelFingerprint(string path)
+    {
+        try {
+            FileInfo file = new(path);
+            return file.Exists ? $"{file.Length}:{file.LastWriteTimeUtc.Ticks}" : "missing";
+        } catch { return "unavailable"; }
+    }
 
     public int CreatedSessionCount => Volatile.Read(ref createdSessionCount);
     public int ActiveSessionCount => sessions.Values.Count(session => session.IsValueCreated);
+    public long LoadAttemptCount => Interlocked.Read(ref loadAttemptCount);
 
     public void Dispose() { foreach (Lazy<InferenceSession> session in sessions.Values) if (session.IsValueCreated) session.Value.Dispose(); }
 }

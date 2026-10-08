@@ -15,6 +15,8 @@ public sealed record BufferedMetadataResult(
 /// </summary>
 public sealed class MetadataBackgroundBufferService : BackgroundService
 {
+    internal static Action<string>? TestEventSink { get; set; }
+    internal static bool DiagnosticsEnabled { get; set; }
     private const int Capacity = 64;
     private readonly string bufferPath;
     private readonly MetadataWriteService writer;
@@ -64,8 +66,11 @@ public sealed class MetadataBackgroundBufferService : BackgroundService
                     ? memory
                     : await ReadPendingAsync(id, stoppingToken) ?? throw new InvalidOperationException("Buffered metadata result is missing.");
                 await PersistAsync(id, result, stoppingToken);
+                Emit($"MAINWRITER_WAIT taskId={result.TaskId} timestamp={DateTimeOffset.UtcNow:O}");
                 string summary = await mainWriter.ExecuteBackgroundAsync(ct => writer.ApplyAsync(
-                    result.TaskId, result.Movie, result.Metadata, result.Files, result.Overwrite, ct), stoppingToken);
+                    result.TaskId, result.Movie, result.Metadata, result.Files, result.Overwrite, ct), stoppingToken,
+                    $"buffer-task-{result.TaskId}");
+                Emit($"MAINWRITER_TX taskId={result.TaskId} timestamp={DateTimeOffset.UtcNow:O}");
                 await DeleteAsync(id, stoppingToken);
                 pendingResults.TryRemove(id, out _);
                 if (completions.TryRemove(id, out TaskCompletionSource<string>? completion)) completion.TrySetResult(summary);
@@ -92,6 +97,8 @@ public sealed class MetadataBackgroundBufferService : BackgroundService
 
     private async Task PersistAsync(string id, BufferedMetadataResult result, CancellationToken token)
     {
+        DateTimeOffset started = DateTimeOffset.UtcNow;
+        Emit($"BUFFER_INSERT_START id={id} taskId={result.TaskId}");
         await using var connection = await OpenAsync(token);
         await using var command = connection.CreateCommand();
         command.CommandText = "INSERT OR REPLACE INTO PendingResults(Id,TaskId,PayloadJson,CreatedAt) VALUES($id,$task,$payload,$at)";
@@ -100,6 +107,8 @@ public sealed class MetadataBackgroundBufferService : BackgroundService
         command.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(result));
         command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
         await command.ExecuteNonQueryAsync(token);
+        Emit($"BackgroundBuffer INSERT taskId={result.TaskId}");
+        Emit($"BUFFER_INSERT_END id={id} taskId={result.TaskId} durationMs={(DateTimeOffset.UtcNow - started).TotalMilliseconds:F3}");
     }
 
     private async Task<string[]> ReadPendingIdsAsync(CancellationToken token)
@@ -122,8 +131,17 @@ public sealed class MetadataBackgroundBufferService : BackgroundService
 
     private async Task DeleteAsync(string id, CancellationToken token)
     {
+        DateTimeOffset started = DateTimeOffset.UtcNow;
+        Emit($"BUFFER_DELETE_START id={id}");
         await using var connection = await OpenAsync(token);
-        await using var command = connection.CreateCommand(); command.CommandText = "DELETE FROM PendingResults WHERE Id=$id"; command.Parameters.AddWithValue("$id", id); await command.ExecuteNonQueryAsync(token);
+        await using var command = connection.CreateCommand(); command.CommandText = "DELETE FROM PendingResults WHERE Id=$id"; command.Parameters.AddWithValue("$id", id); await command.ExecuteNonQueryAsync(token); Emit($"BackgroundBuffer DELETE id={id}");
+        Emit($"BUFFER_DELETE_END id={id} durationMs={(DateTimeOffset.UtcNow - started).TotalMilliseconds:F3}");
+    }
+
+    private static void Emit(string message)
+    {
+        if (!DiagnosticsEnabled) return;
+        try { TestEventSink?.Invoke(message); } catch { /* diagnostics must never affect durable buffering */ }
     }
 
     private async Task<SqliteConnection> OpenAsync(CancellationToken token)

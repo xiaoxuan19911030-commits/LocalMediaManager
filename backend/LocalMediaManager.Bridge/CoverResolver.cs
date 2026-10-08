@@ -25,7 +25,7 @@ public sealed class CoverResolver(string databasePath)
         PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", stage,
             Stopwatch.GetElapsedTime(started).TotalMilliseconds, result, null, OpenMetadata());
 
-    public async Task<ResolvedCover?> ResolveAsync(long movieId, CancellationToken token = default)
+    public async Task<ResolvedCover?> ResolveAsync(long movieId, CancellationToken token = default, ImageValidationMemo? validationMemo = null)
     {
         var candidates = new List<(long Id, string Path, string? ContentType, string Source)>();
         (string Video, long Size, string Modified, string Cover)? generatedCandidate = null;
@@ -74,14 +74,14 @@ public sealed class CoverResolver(string databasePath)
         }
 
         foreach ((long id, string path, string? contentType, string source) in candidates) {
-            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, contentType, token);
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, contentType, token, validationMemo);
             if (validation.Valid) return new(path, validation.ContentType, source, id);
         }
         if (generatedCandidate is not { } generatedRow) return null;
         FileInfo videoInfo = new(generatedRow.Video);
         if (!videoInfo.Exists || videoInfo.Length != generatedRow.Size
             || videoInfo.LastWriteTimeUtc.Ticks.ToString() != generatedRow.Modified) return null;
-        ImageValidationResult generatedValidation = await ImageFileValidator.ValidateAsync(generatedRow.Cover, null, token);
+        ImageValidationResult generatedValidation = await ImageFileValidator.ValidateAsync(generatedRow.Cover, null, token, validationMemo);
         return generatedValidation.Valid ? new(generatedRow.Cover, generatedValidation.ContentType, "Generated", null) : null;
     }
 

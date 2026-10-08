@@ -474,7 +474,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     public async Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         MetaTubeSettingsDto settings = context.MetaTube;
-        using HttpClient client = CreateClient(settings, context.NetworkSettings);
+        HttpClient client = CreateClient(settings, context.NetworkSettings);
         using JsonDocument document = await GetJsonAsync(client,
             new Uri(new Uri(settings.BaseUrl), $"v1/movies/search?q={Uri.EscapeDataString(NormalizeCode(code))}&fallback=True"), cancellationToken, notFoundAsEmpty: true);
         if (context.ResponseCapture is not null)
@@ -499,7 +499,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         MetaTubeSettingsDto settings = context.MetaTube;
-        using HttpClient client = CreateClient(settings, context.NetworkSettings);
+        HttpClient client = CreateClient(settings, context.NetworkSettings);
         Uri detailUrl = new(new Uri(settings.BaseUrl), $"v1/movies/{Uri.EscapeDataString(result.Provider)}/{Uri.EscapeDataString(result.ExternalId)}?lazy=True");
         using JsonDocument document = await GetJsonAsync(client, detailUrl, cancellationToken);
         if (context.ResponseCapture is not null)
@@ -1005,7 +1005,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         foreach (JavBusSettingsDto candidate in Candidates(settings)) {
             try {
                 Uri uri = new(new Uri(candidate.BaseUrl), urlCode);
-                using HttpClient client = CreateClient(candidate, context.NetworkSettings);
+                HttpClient client = CreateClient(candidate, context.NetworkSettings);
                 string html = await GetHtmlAsync(client, uri, candidate, cancellationToken, notFoundAsEmpty: true);
                 if (context.ResponseCapture is not null && !string.IsNullOrWhiteSpace(html))
                     await context.ResponseCapture(Name, "html", html, cancellationToken);
@@ -1033,7 +1033,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         JavBusSettingsDto effective = settings with { BaseUrl = uri.GetLeftPart(UriPartial.Authority) + "/" };
         bool cacheHit = TryTakePage(uri, effective, out string html);
         if (!cacheHit) {
-            using HttpClient client = CreateClient(effective, context.NetworkSettings);
+            HttpClient client = CreateClient(effective, context.NetworkSettings);
             html = await GetHtmlAsync(client, uri, effective, cancellationToken);
         }
         if (context.ResponseCapture is not null && !cacheHit)
@@ -1072,7 +1072,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         ProviderNetworkSettingsDto effectiveNetwork = EffectiveNetwork(network);
         HttpClient client = effectiveNetwork.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("JavBus")
-            : ProviderHttpClients.Create(settings.TimeoutSeconds, effectiveNetwork);
+            : ProviderHttpClients.Create(settings.TimeoutSeconds, effectiveNetwork, settings.Cookie);
         client.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36");

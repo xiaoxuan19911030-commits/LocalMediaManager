@@ -256,3 +256,13 @@ Compose 重建时无法恢复 UI 中已有授权。
 **修复：** 按用户明确批准，移除 sing-box 适配层，改为私网 `xray-egress`，使用 Xray-core 26.9.9、私有 HTTP inbound 18080 和 Squid parent；配置仍只从应用私有 egress 目录读取，Squid 继续 `never_direct` fail-closed。
 
 **以后禁止：** 未通过 Xray Reality 握手、Squid 无 `HIER_DIRECT`、实际日本出口和 MetaTube 外部 Provider 验证前，不得打包或宣称日本出口已生效；不得要求用户更换已在使用的节点。
+
+## 2026-09-28 — MOVIEWALL-INITIAL-LAYOUT-DEADLOCK
+
+**现象：** 影片墙 route/mount/settings/libraries 正常，但 initialLayoutReady=false，测量组件从未挂载，首次影片查询未发出，页面一直 loading。
+
+**根因：** WorkspacePage 的 loading/empty 条件隐藏结果 children，而初始 measure-only grid 位于 children；首次 load 又要求布局已就绪，形成测量与查询的初始化循环依赖。1.4.7 真机日志与本地旧 production bundle 复现共同确认。
+
+**修复：** 1.4.8 将隐藏、零占位、真实 measure-only grid 独立挂载在 WorkspacePage loading/empty 门槛之外；保留 initialLayoutReady=false、真实容量和查询门槛。两分辨率各5次进出、刷新及关联交互本地回归通过，临时日志确认后移除；NAS升级验收待用户进行。
+
+**以后禁止：** 初始化查询依赖布局测量时，不得让测量 subtree 又依赖查询完成、loading=false 或 items 存在；不得用默认ready、固定容量、timeout或删除布局门槛掩盖循环依赖。需保留结构门禁与真实浏览器首次查询顺序回归。

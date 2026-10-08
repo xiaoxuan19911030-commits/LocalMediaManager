@@ -11,6 +11,7 @@ import { defaultMovieWallDisplay, movieWallAspectRatio, type MovieWallDisplaySet
 import type { MediaItem } from '@/types/media'
 import { bridge } from '@/services/bridge'
 import { coverCropForMovie, invalidateCoverCrop } from '@/services/coverCropBatch'
+import { movieWallDiagnostic } from '@/components/workspace/movieWallDiagnostics'
 
 const isRecent = (value: string) => {
   if (!value) return false
@@ -18,30 +19,36 @@ const isRecent = (value: string) => {
   return Number.isFinite(time) && Date.now() - time < 30 * 24 * 60 * 60 * 1000
 }
 
-export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onPageCapacityChange, measureOnly = false }: { children?: ReactNode; display?: MovieWallDisplaySettings; onPageCapacityChange?: (capacity: number) => void; measureOnly?: boolean }) {
+export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onPageCapacityChange, measureOnly = false, diagnostic = movieWallDiagnostic }: { children?: ReactNode; display?: MovieWallDisplaySettings; onPageCapacityChange?: (capacity: number) => void; measureOnly?: boolean; diagnostic?: typeof movieWallDiagnostic }) {
   const gridRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const grid = gridRef.current
     if (!grid || !onPageCapacityChange) return
     const updateCapacity = () => {
       const card = grid.firstElementChild as HTMLElement | null
+      diagnostic('MOVIEWALL_RESIZE_OBSERVER_CALLBACK', { target: 'grid', width: grid.clientWidth, height: grid.clientHeight })
       if (!card) return
       const styles = window.getComputedStyle(grid)
       const gap = Number.parseFloat(styles.columnGap) || 0
-      const cardRect = card.getBoundingClientRect()
       const gridRect = grid.getBoundingClientRect()
+      const cardRect = card.getBoundingClientRect()
+      diagnostic('MOVIEWALL_MEASURE_EFFECT_ENTER', { containerRef: true, measureCardRef: true, containerClientWidth: grid.clientWidth, containerClientHeight: grid.clientHeight, containerRect: { width: gridRect.width, height: gridRect.height }, cardClientWidth: card.clientWidth, cardClientHeight: card.clientHeight, cardRect: { width: cardRect.width, height: cardRect.height } })
       const capacity = movieWallPageCapacity({
         containerWidth: gridRect.width, cardWidth: cardRect.width, cardHeight: cardRect.height,
         containerTop: gridRect.top, viewportHeight: window.innerHeight, columnGap: gap,
         rowGap: Number.parseFloat(styles.rowGap) || gap,
       })
+      diagnostic('MOVIEWALL_CAPACITY_INPUT', { containerWidth: gridRect.width, containerHeight: gridRect.height, cardWidth: cardRect.width, cardHeight: cardRect.height, gap, rowGap: Number.parseFloat(styles.rowGap) || gap, containerTop: gridRect.top, viewportHeight: window.innerHeight })
+      if (capacity === undefined) diagnostic('MOVIEWALL_CAPACITY_UNDEFINED', { reasons: { containerWidth: gridRect.width <= 0, containerHeight: gridRect.height <= 0, cardWidth: cardRect.width <= 0, cardHeight: cardRect.height <= 0 } })
+      else diagnostic('MOVIEWALL_CAPACITY_RESULT', { capacity })
       if (capacity) onPageCapacityChange(capacity)
     }
     const observer = new ResizeObserver(updateCapacity)
+    diagnostic('MOVIEWALL_RESIZE_OBSERVER_CREATE', { width: grid.clientWidth, height: grid.clientHeight })
     observer.observe(grid)
     window.addEventListener('resize', updateCapacity)
     updateCapacity()
-    return () => { observer.disconnect(); window.removeEventListener('resize', updateCapacity) }
+    return () => { observer.disconnect(); diagnostic('MOVIEWALL_RESIZE_OBSERVER_DISCONNECT'); window.removeEventListener('resize', updateCapacity) }
   }, [children, display.posterOrientation, display.posterSize, onPageCapacityChange, measureOnly])
 
   return <Box ref={gridRef} sx={{

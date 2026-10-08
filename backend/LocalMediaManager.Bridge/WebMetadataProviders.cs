@@ -29,7 +29,7 @@ public abstract class HtmlMetadataProvider(IHttpClientFactory clients) : IMetada
         Exception? last = null;
         foreach (WebMetadataSettingsDto candidate in Candidates(settings)) {
             try {
-                using HttpClient client = CreateClient(candidate, context.NetworkSettings);
+                HttpClient client = CreateClient(candidate, context.NetworkSettings);
                 (string html, Uri uri) = await GetAsync(client, SearchUri(candidate, normalized), candidate, cancellationToken, true);
                 MetadataSearchResult[] results = ParseSearch(html, uri, normalized)
                     .Where(item => ProviderParsing.Comparable(item.Code) == ProviderParsing.Comparable(normalized)).ToArray();
@@ -45,7 +45,7 @@ public abstract class HtmlMetadataProvider(IHttpClientFactory clients) : IMetada
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         WebMetadataSettingsDto settings = Settings(context);
-        using HttpClient client = CreateClient(settings, context.NetworkSettings);
+        HttpClient client = CreateClient(settings, context.NetworkSettings);
         (string html, Uri uri) = await GetAsync(client, new Uri(result.ExternalId), settings, cancellationToken, false);
         ProviderMetadata metadata = ParseDetail(html, uri, result);
         if (ProviderParsing.Comparable(metadata.Code) != ProviderParsing.Comparable(result.Code))
@@ -62,7 +62,7 @@ public abstract class HtmlMetadataProvider(IHttpClientFactory clients) : IMetada
         var watch = Stopwatch.StartNew();
         try {
             Uri uri = new(settings.BaseUrl);
-            using HttpClient client = CreateClient(settings, context.NetworkSettings);
+            HttpClient client = CreateClient(settings, context.NetworkSettings);
             using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (!response.IsSuccessStatusCode)
                 return new(false, Name, ProviderParsing.StatusMessage(Name, response.StatusCode), watch.ElapsedMilliseconds);
@@ -87,7 +87,7 @@ public abstract class HtmlMetadataProvider(IHttpClientFactory clients) : IMetada
     {
         HttpClient client = network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient(Name)
-            : ProviderHttpClients.Create(settings.TimeoutSeconds, network);
+            : ProviderHttpClients.Create(settings.TimeoutSeconds, network, settings.Cookie);
         client.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36");
@@ -151,7 +151,7 @@ public sealed class JavDbProvider(IHttpClientFactory clients) : HtmlMetadataProv
     public async Task<IReadOnlyList<RemoteMetadataResult>> SearchKeywordAsync(string keyword, string kind, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         WebMetadataSettingsDto settings = Settings(context);
-        using HttpClient client = CreateClient(settings, context.NetworkSettings);
+        HttpClient client = CreateClient(settings, context.NetworkSettings);
         string prefix = kind.ToLowerInvariant() switch { "actor" => "actors", "tag" => "tags", _ => "search" };
         Uri uri = prefix == "search" ? SearchUri(settings, keyword) : new(new Uri(settings.BaseUrl), $"{prefix}?q={Uri.EscapeDataString(keyword)}");
         (string html, Uri response) = await GetAsync(client, uri, settings, cancellationToken, true);

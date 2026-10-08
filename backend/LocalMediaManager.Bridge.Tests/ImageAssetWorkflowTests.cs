@@ -18,7 +18,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Directory.CreateDirectory(root);
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0008_FileOrganizerWorkflow.sql", "0009_PlaybackSettings.sql", "0012_MediaStorageSettings.sql", "0015_LibraryTypesAndLocalMedia.sql", "0017_GeneratedCoverFallback.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0008_FileOrganizerWorkflow.sql", "0009_PlaybackSettings.sql", "0012_MediaStorageSettings.sql", "0015_LibraryTypesAndLocalMedia.sql", "0016_MovieCoverCropSettings.sql", "0017_GeneratedCoverFallback.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -37,6 +37,37 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Assert.False(result.Valid);
         Assert.Equal("Corrupt", result.Status);
         Assert.Contains("HTML", result.Error);
+    }
+
+    [Fact]
+    public async Task ValidationMemoReusesOnlyTheSameFileIdentity()
+    {
+        string path = Path.Combine(root, "memo.png");
+        await File.WriteAllBytesAsync(path, CreatePng(32, 32, SKColors.Blue));
+        var memo = new ImageValidationMemo();
+        ImageValidationResult first = await ImageFileValidator.ValidateAsync(path, null, CancellationToken.None, memo);
+        ImageValidationResult second = await ImageFileValidator.ValidateAsync(path, null, CancellationToken.None, memo);
+        Assert.Equal(first.Sha256, second.Sha256);
+        await using (FileStream append = new(path, FileMode.Append, FileAccess.Write, FileShare.Read)) await append.WriteAsync(new byte[] { 0 });
+        ImageValidationResult changed = await ImageFileValidator.ValidateAsync(path, null, CancellationToken.None, memo);
+        Assert.NotEqual(first.FileSize, changed.FileSize);
+    }
+
+    [Fact]
+    public async Task CoverCropConcurrentRequestsShareOneResolveAndFaceDetection()
+    {
+        string source = Path.Combine(root, "crop-source.png");
+        await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.Green));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 500, "CROP-500", "Crop");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(500,500,'Poster',$path,1,$at,$at,'Legacy',0,0,'Unknown')", ("$path", source), ("$at", at));
+        }
+        var faces = new CountingFaceDetection();
+        var service = new CoverCropService(Database, faces);
+        CoverCropDto[] results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => service.ResolveAsync(500)));
+        Assert.Equal(8, results.Length);
+        Assert.Equal(1, faces.Calls);
     }
 
     [Fact]
@@ -865,5 +896,15 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         }
     }
     private sealed class FakeFaceDetection : IFaceDetectionService { public Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default) => Task.FromResult(new FaceDetectionResult([], "test")); }
+    private sealed class CountingFaceDetection : IFaceDetectionService
+    {
+        public int Calls;
+        public async Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default)
+        {
+            Interlocked.Increment(ref Calls);
+            await Task.Delay(40, token);
+            return new FaceDetectionResult([], "test");
+        }
+    }
     private sealed class UnavailableFaceDetection : IFaceDetectionService { public Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default) => throw new FileNotFoundException("AI model is unavailable: face-detection-yunet"); }
 }

@@ -1,3 +1,23 @@
+## 2026-09-28 - 1.4.8 影片墙初始化死锁修复正式本地交付（待用户升级验收）
+
+- 用户提供 1.4.7 真机证据确认初始测量未挂载；本轮按授权只修 loading/测量/查询循环依赖，不连接 NAS、不导入或安装。下方 1.4.7“根因未确认”是此前状态，已被本轮现场证据与旧构建复现取代。
+- 最终 HEAD / RELEASE_GIT_SHA：4cd33b318d8791a48361fa8a26e157d5082b375a；全新 release worktree D:\自用软件\构建目录\lmm-release-1.4.8 干净。只改三处前端测量挂载代码，临时 MovieWallDiagnostic 已移除，API/Migration/SQLite/持久化挂载不变；主开发树既有修改保留。
+- Server Image ID：sha256:05404c3824c0be92986be3f46108f2dbddd9b0512f0d89a252461f29e79118f0；Edge Image ID：sha256:5e5b82dbc0e2963d73e2c32ea53e833c703bbae3573fa0b906f63063112c71f2；均 :1.4.8、linux/amd64，OCI revision 同最终 SHA。
+- 交付目录 D:\自用软件\部署安装目录\本地媒体管理器\1.4.8。localmediamanager-1.4.8.fpk：368285 bytes，SHA256 2C501C53DDCD1EE413E96709BF083D23C83D83095B1EC69004EF0C9510B2072F；localmediamanager-images-1.4.8.tar：269630976 bytes，SHA256 B38D9E7618A1C07A26CE8E393912298BF072BC79B1AB1363AB1928E01AFA41A0。完整报告在同目录 RELEASE-REPORT.md。
+- 本地 Bridge 664/664、SQLite diagnostics 4/4、Web 30/30、Edge 7/7、Controller 44/44、Shell LF 17/17、TypeScript/双 Web build、Compose、/health 200/version=1.4.8、service_healthy、实际 Docker 挂载/API/代理重连及最终 FPK/tar preflight PASS。fnOS JS index-B3R2nuq2.js 与本轮构建一致、无旧 chunk/临时日志。
+- 两分辨率 1600×900/2560×1440 使用不可变 2383 条内存 fixture，通过真实浏览器首屏、封面、各 5 次进出、刷新、搜索/排序/FilterBar/媒体库/详情返回；首测容量 14/48。先保留日志确认完整测量→查询链，再移除日志并重跑最终 bundle，错误与临时日志均 0。
+- 用户先导入配套 tar，再原地升级 FPK，不卸载、不删除数据。按现有升级脚本和持久化挂载设计，不应覆盖用户数据。FNOS_PLATFORM_EVENTS=NOT_TESTED，真实 2383 部影片及用户资料升级保留尚待真机验收。date-format 8192、metadata rollback、Dashboard 慢问题本轮未处理。未 Push，旧正式包/镜像和 volumes 保留。
+
+## 2026-09-28 - 1.4.7 影片墙临时诊断版本地文件已生成（待用户安装）
+
+- 用户现场运行版本为 1.4.6，影片墙进入 #/media 后尚未发首次查询；本轮只生成临时诊断版，不修业务。未连接或操作 NAS，不能据此更新真机已安装版本。
+- 诊断 HEAD / RELEASE_GIT_SHA：c7be3afe686e276fe220ed56e29b92f866901cd2；基线 52ea82fb691366db2407f100a72acbfaff522cc0。发布 worktree D:\自用软件\构建目录\lmm-1.4.7-moviewall-diagnostic 干净；主开发树既有修改保留。
+- Server Image ID：sha256:2f9c3dd41ca96182df20e0d2667896377b19e363ec7a586132a88e9c7c046ae8；Remote Edge Image ID：sha256:45964cd10d151625609801026de3b45c8e28f50437621f2bdccb5eaf322422b9；均 linux/amd64、:1.4.7、OCI revision 与诊断 SHA 一致。
+- FPK：D:\自用软件\部署安装目录\本地媒体管理器\1.4.7-MovieWall-Diagnostic\LocalMediaManager-1.4.7-MovieWall-Diagnostic.fpk，369136 bytes，SHA256 E7C7DE35638F6D566B209572D110258B50326C7794D08203C48D0BD83F1E4678。配套同目录 localmediamanager-images-1.4.7.tar，269645312 bytes，SHA256 7FCD0BDF27D85514A83A3B55C5F014073B9746EAA5B265D0CDD0D0EE87B26C56。
+- 本地 Bridge 664/664、SQLite diagnostics 4/4、Web 29/29、Remote Edge 7/7、Controller 44/44、Shell LF 17/17、Build/TypeScript/Compose、/health 200/version=1.4.7、service_healthy、原生 Docker 集成和最终 FPK/tar preflight PASS。fnOS Web index-Bc78tw7R.js 包含 MovieWallDiagnostic，并与本轮构建一致。FNOS_PLATFORM_EVENTS=NOT_TESTED。
+- 用户自行先导入配套 tar，再在应用中心原地升级 FPK；按现有升级脚本和持久化挂载设计，不应覆盖用户数据。Console Info + Preserve log 过滤 MovieWallDiagnostic，清空后点击一次影片墙，导出完整日志与关键对象。诊断不会自动进入性能 ZIP。
+- 1.4.7 只用于本轮诊断；后续正式修复使用 1.4.8。NAS 安装和用户资料验收尚未执行，影片墙根因未最终确认；date-format 8192、metadata rollback 与 Dashboard 慢问题本轮未处理。
+
 ## 2026-09-25 - 1.4.6 SQLite 单变量修复候选（未交付）
 
 - 用户提供的 1.4.5 真机分段摘要确认六个慢 `cover-resolver` ReadOnly 连接在同一时间窗恢复：五个阻塞在 `OpenAsync` 约 8.788～9.733 秒，一个阻塞在 PRAGMA 约 9.733 秒；这定位到连接/配置层，但未证明 Shared Cache 是唯一根因。浏览器同源排队仅作为现象记录，不改 HTTP/Gateway。

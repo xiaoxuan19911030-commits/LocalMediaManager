@@ -43,7 +43,11 @@ public sealed class YuNetFaceDetectionService(AiModelSessionManager sessions, Ai
             SKColor pixel = resized.GetPixel(x, y);
             input[0, 0, y, x] = pixel.Blue; input[0, 1, y, x] = pixel.Green; input[0, 2, y, x] = pixel.Red;
         }
-        InferenceSession session = sessions.GetRequiredSession(AiModelRegistry.YuNetFaceDetector.Id);
+        InferenceSession? session = sessions.TryGetSession(AiModelRegistry.YuNetFaceDetector.Id);
+        if (session is null) {
+            PerformanceDiagnosticsRuntime.Service?.Record("Image", "YuNet", "YUNET_UNAVAILABLE_FALLBACK", 0, "Fallback");
+            return new([], AiModelRegistry.YuNetFaceDetector.Version);
+        }
         using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> outputs = session.Run([NamedOnnxValue.CreateFromTensor("input", input)]);
         Dictionary<string, float[]> values = outputs.ToDictionary(output => output.Name, output => output.AsTensor<float>().ToArray(), StringComparer.OrdinalIgnoreCase);
         var faces = new List<FaceRectangle>();

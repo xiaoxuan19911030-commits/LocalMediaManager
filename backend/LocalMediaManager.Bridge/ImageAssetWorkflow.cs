@@ -11,6 +11,18 @@ namespace LocalMediaManager.Bridge;
 public sealed record ImageValidationResult(bool Valid, string Status, string? ContentType, int Width, int Height,
     long FileSize, string? Sha256, string? Error);
 
+public sealed class ImageValidationMemo
+{
+    private readonly Dictionary<string, ImageValidationResult> values = new(StringComparer.OrdinalIgnoreCase);
+    public bool TryGet(string path, string? declaredContentType, out ImageValidationResult result)
+    {
+        string key = ImageFileValidator.Identity(path, declaredContentType);
+        return values.TryGetValue(key, out result!);
+    }
+    public void Set(string path, string? declaredContentType, ImageValidationResult result) =>
+        values[ImageFileValidator.Identity(path, declaredContentType)] = result;
+}
+
 public sealed record ImageAssetDto(long Id, string Type, string? Url, string Ownership, bool Locked, bool Derived,
     bool Primary, string ValidationStatus, int Width, int Height, long FileSize, string? Provider, string? DownloadedAt, string? Directory);
 
@@ -28,37 +40,48 @@ public sealed record ImageCacheRebuildLaunchResult(long TaskId, string Status, l
 
 public static class ImageFileValidator
 {
+    private static long validationCount;
+    private static long hashCount;
     private const long MaximumBytes = 64L * 1024 * 1024;
     private static readonly HashSet<string> AllowedDeclaredTypes = new(StringComparer.OrdinalIgnoreCase) {
         "image/jpeg", "image/png", "image/webp", "image/gif"
     };
 
+    public static long ValidationCount => Interlocked.Read(ref validationCount);
+    public static long HashCount => Interlocked.Read(ref hashCount);
+    public static void ResetCounters() { Interlocked.Exchange(ref validationCount, 0); Interlocked.Exchange(ref hashCount, 0); }
+
     public static async Task<ImageValidationResult> ValidateAsync(string path, string? declaredContentType = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, ImageValidationMemo? memo = null)
     {
+        if (memo is not null && memo.TryGet(path, declaredContentType, out ImageValidationResult cached)) {
+            PerformanceDiagnosticsRuntime.Service?.Record("Image", "Validate", "IMAGE_VALIDATION_MEMO_HIT", 0, "Reused");
+            return cached;
+        }
+        Interlocked.Increment(ref validationCount);
         long sourceBytes = 0;
         try { sourceBytes = new FileInfo(path).Length; } catch { }
         using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Validate", "IMAGE_FILE_CHECK", null,
             new Dictionary<string, object?> { ["path"] = path, ["sourceBytes"] = sourceBytes });
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-            return new(false, "Missing", null, 0, 0, 0, null, "图片文件不存在。");
+            return Store(new(false, "Missing", null, 0, 0, 0, null, "图片文件不存在。"));
 
         var file = new FileInfo(path);
         if (file.Length < 32)
-            return new(false, "Corrupt", null, 0, 0, file.Length, null, "图片文件过小。");
+            return Store(new(false, "Corrupt", null, 0, 0, file.Length, null, "图片文件过小。"));
         if (file.Length > MaximumBytes)
-            return new(false, "Unsupported", null, 0, 0, file.Length, null, "图片超过 64 MB 安全限制。");
+            return Store(new(false, "Unsupported", null, 0, 0, file.Length, null, "图片超过 64 MB 安全限制。"));
 
         string? normalizedDeclared = declaredContentType?.Split(';', 2)[0].Trim();
         if (!string.IsNullOrWhiteSpace(normalizedDeclared) && !AllowedDeclaredTypes.Contains(normalizedDeclared))
-            return new(false, "Unsupported", normalizedDeclared, 0, 0, file.Length, null,
-                $"服务器返回的 MIME 不是图片：{normalizedDeclared}");
+            return Store(new(false, "Unsupported", normalizedDeclared, 0, 0, file.Length, null,
+                $"服务器返回的 MIME 不是图片：{normalizedDeclared}"));
 
         await using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         using SKCodec? codec = SKCodec.Create(stream);
         if (codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
-            return new(false, "Corrupt", normalizedDeclared, 0, 0, file.Length, null,
-                "文件头无法识别为有效图片，可能是 HTML 错误页或损坏文件。");
+            return Store(new(false, "Corrupt", normalizedDeclared, 0, 0, file.Length, null,
+                "文件头无法识别为有效图片，可能是 HTML 错误页或损坏文件。"));
 
         string? detected = codec.EncodedFormat switch {
             SKEncodedImageFormat.Jpeg => "image/jpeg",
@@ -68,19 +91,29 @@ public static class ImageFileValidator
             _ => null,
         };
         if (detected is null)
-            return new(false, "Unsupported", normalizedDeclared, codec.Info.Width, codec.Info.Height, file.Length, null,
-                $"不支持的图片格式：{codec.EncodedFormat}");
+            return Store(new(false, "Unsupported", normalizedDeclared, codec.Info.Width, codec.Info.Height, file.Length, null,
+                $"不支持的图片格式：{codec.EncodedFormat}"));
         if (!string.IsNullOrWhiteSpace(normalizedDeclared) && !string.Equals(normalizedDeclared, detected, StringComparison.OrdinalIgnoreCase))
-            return new(false, "Corrupt", normalizedDeclared, codec.Info.Width, codec.Info.Height, file.Length, null,
-                $"MIME 与文件头不一致：{normalizedDeclared} / {detected}");
+            return Store(new(false, "Corrupt", normalizedDeclared, codec.Info.Width, codec.Info.Height, file.Length, null,
+                $"MIME 与文件头不一致：{normalizedDeclared} / {detected}"));
 
         stream.Position = 0;
+        Interlocked.Increment(ref hashCount);
         string hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
-        return new(true, "Valid", detected, codec.Info.Width, codec.Info.Height, file.Length, hash, null);
+        return Store(new(true, "Valid", detected, codec.Info.Width, codec.Info.Height, file.Length, hash, null));
+
+        ImageValidationResult Store(ImageValidationResult value) { memo?.Set(path, declaredContentType, value); return value; }
+    }
+
+    internal static string Identity(string path, string? declaredContentType)
+    {
+        string full = Path.GetFullPath(path ?? string.Empty);
+        try { FileInfo file = new(full); return $"{full}|{file.Length}|{file.LastWriteTimeUtc.Ticks}|{declaredContentType}"; }
+        catch { return $"{full}|missing|{declaredContentType}"; }
     }
 }
 
-public sealed class ImageAssetService(string databasePath, string imageRoot, CoverResolver? coverResolver = null, MainWriter? mainWriter = null)
+public sealed class ImageAssetService(string databasePath, string imageRoot, CoverResolver? coverResolver = null, MainWriter? mainWriter = null) : IAsyncDisposable
 {
     private readonly CoverResolver coverResolver = coverResolver ?? new CoverResolver(databasePath);
     private readonly MainWriter mainWriter = mainWriter ?? new MainWriter();
@@ -91,6 +124,16 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     });
     private readonly object metadataWorkerGate = new();
     private Task? metadataWriteWorker;
+    private readonly Channel<CacheRecord> cacheRecordQueue = Channel.CreateBounded<CacheRecord>(new BoundedChannelOptions(1024) {
+        FullMode = BoundedChannelFullMode.Wait, SingleReader = true, SingleWriter = false,
+    });
+    private readonly ConcurrentDictionary<string, byte> pendingCacheRecords = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object cacheWriterGate = new();
+    private Task? cacheRecordWorker;
+    private long cacheRecordTransactions;
+    private long cacheRecordLost;
+    private long cacheRecordErrors;
+    private sealed record CacheRecord(long MovieId, string SourcePath, string Target, ImageValidationResult Result);
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
     private const string CardThumbnailCacheKind = "CardThumbnailV4";
     private const int CardThumbnailWidth = 720;
@@ -172,15 +215,16 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     public async Task<ImageAssetContent?> ResolveMovieAsync(long movieId, string variant, string? source,
         CancellationToken cancellationToken = default)
     {
+        ImageValidationMemo validationMemo = new();
         string normalized = variant.Equals("thumbnail", StringComparison.OrdinalIgnoreCase) ? "thumbnail" : "original";
         string normalizedSource = NormalizeSource(source);
         if (normalizedSource != "fanart") {
-            ResolvedCover? resolved = await coverResolver.ResolveAsync(movieId, cancellationToken);
+            ResolvedCover? resolved = await coverResolver.ResolveAsync(movieId, cancellationToken, validationMemo);
             if (resolved is not null) {
                 if (normalized == "original" || resolved.ImageId is null) return new(resolved.Path, resolved.ContentType!);
                 ImageAssetContent? cached = await ReadCachedAsync(movieId, resolved.Path, cancellationToken);
                 if (cached is not null) return cached;
-                ImageValidationResult resolvedValidation = await ImageFileValidator.ValidateAsync(resolved.Path, resolved.ContentType, cancellationToken);
+                ImageValidationResult resolvedValidation = await ImageFileValidator.ValidateAsync(resolved.Path, resolved.ContentType, cancellationToken, validationMemo);
                 return await CreateThumbnailAsync(movieId, resolved.ImageId.Value, resolved.Path, resolvedValidation, cancellationToken);
             }
         }
@@ -188,7 +232,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken))
             image = await ReadBestSourceAsync(connection, movieId, normalized, normalizedSource, cancellationToken);
         if (image is null) return null;
-        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(image.Value.Path, null, cancellationToken);
+        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(image.Value.Path, null, cancellationToken, validationMemo);
         QueueValidationWrite(image.Value.Id, validation);
         if (!validation.Valid) return null;
         if (normalized == "original") return new(image.Value.Path, validation.ContentType!);
@@ -504,7 +548,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     {
         ImageValidationResult result = await ImageFileValidator.ValidateAsync(target, "image/jpeg", token);
         if (!result.Valid) throw new InvalidDataException(result.Error);
-        QueueCacheRecordWrite(movieId, sourcePath, target, result);
+        await QueueCacheRecordWriteAsync(movieId, sourcePath, target, result, token);
         return new(target, "image/jpeg");
     }
 
@@ -517,26 +561,65 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         });
     }
 
-    private void QueueCacheRecordWrite(long movieId, string sourcePath, string target, ImageValidationResult result)
+    private async Task QueueCacheRecordWriteAsync(long movieId, string sourcePath, string target, ImageValidationResult result, CancellationToken token)
     {
-        string key = $"cache:{target}";
-        QueueMetadataWrite(key, async token => {
-            using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_WRITE", null,
-                new Dictionary<string, object?> { ["query"] = "cache-record", ["queued"] = true });
-            await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-            await using SqliteCommand insert = connection.CreateCommand();
-            insert.CommandText = """
-                INSERT INTO ImageCacheEntries(MovieId,ActorId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt)
-                VALUES($movie,NULL,$source,$path,$kind,$width,$height,$size,$hash,$at,$at)
-                ON CONFLICT(CachePath) DO UPDATE SET LastAccessedAt=excluded.LastAccessedAt
-                """;
-            insert.Parameters.AddWithValue("$movie", movieId); insert.Parameters.AddWithValue("$source", sourcePath);
-            insert.Parameters.AddWithValue("$kind", CardThumbnailCacheKind);
-            insert.Parameters.AddWithValue("$path", target); insert.Parameters.AddWithValue("$width", result.Width);
-            insert.Parameters.AddWithValue("$height", result.Height); insert.Parameters.AddWithValue("$size", result.FileSize);
-            insert.Parameters.AddWithValue("$hash", result.Sha256 ?? ""); insert.Parameters.AddWithValue("$at", Now());
-            await insert.ExecuteNonQueryAsync(token);
-        });
+        if (!pendingCacheRecords.TryAdd(target, 0)) return;
+        EnsureCacheRecordWorker();
+        try { await cacheRecordQueue.Writer.WriteAsync(new CacheRecord(movieId, sourcePath, target, result), token); }
+        catch { pendingCacheRecords.TryRemove(target, out _); Interlocked.Increment(ref cacheRecordLost); throw; }
+        PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "THUMBNAIL_CACHE_RECORD_QUEUE", cacheRecordQueue.Reader.Count, "Queued");
+    }
+
+    private void EnsureCacheRecordWorker() { lock (cacheWriterGate) cacheRecordWorker ??= Task.Run(ProcessCacheRecordsAsync); }
+
+    private async Task ProcessCacheRecordsAsync()
+    {
+        await foreach (CacheRecord first in cacheRecordQueue.Reader.ReadAllAsync()) {
+            var batch = new List<CacheRecord> { first };
+            using CancellationTokenSource window = new(TimeSpan.FromMilliseconds(10));
+            try {
+                while (batch.Count < 16 && await cacheRecordQueue.Reader.WaitToReadAsync(window.Token))
+                    while (batch.Count < 16 && cacheRecordQueue.Reader.TryRead(out CacheRecord? next)) batch.Add(next);
+            } catch (OperationCanceledException) { }
+            try {
+                await mainWriter.ExecuteBackgroundAsync(async token => {
+                    await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+                    await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+                    foreach (CacheRecord item in batch) {
+                        await using SqliteCommand insert = connection.CreateCommand(); insert.Transaction = transaction;
+                        insert.CommandText = """
+                            INSERT INTO ImageCacheEntries(MovieId,ActorId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt)
+                            VALUES($movie,NULL,$source,$path,$kind,$width,$height,$size,$hash,$at,$at)
+                            ON CONFLICT(CachePath) DO UPDATE SET LastAccessedAt=excluded.LastAccessedAt
+                            """;
+                        insert.Parameters.AddWithValue("$movie", item.MovieId); insert.Parameters.AddWithValue("$source", item.SourcePath);
+                        insert.Parameters.AddWithValue("$kind", CardThumbnailCacheKind); insert.Parameters.AddWithValue("$path", item.Target);
+                        insert.Parameters.AddWithValue("$width", item.Result.Width); insert.Parameters.AddWithValue("$height", item.Result.Height);
+                        insert.Parameters.AddWithValue("$size", item.Result.FileSize); insert.Parameters.AddWithValue("$hash", item.Result.Sha256 ?? "");
+                        insert.Parameters.AddWithValue("$at", Now()); await insert.ExecuteNonQueryAsync(token);
+                    }
+                    await transaction.CommitAsync(token);
+                }, CancellationToken.None);
+                Interlocked.Increment(ref cacheRecordTransactions);
+                PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "THUMBNAIL_CACHE_RECORD_BATCH_COMMIT", 0, "Success", null,
+                    new Dictionary<string, object?> { ["batchSize"] = batch.Count, ["queueDepth"] = cacheRecordQueue.Reader.Count });
+            } catch {
+                Interlocked.Increment(ref cacheRecordErrors);
+                Interlocked.Add(ref cacheRecordLost, batch.Count);
+            }
+            finally { foreach (CacheRecord item in batch) pendingCacheRecords.TryRemove(item.Target, out _); }
+        }
+    }
+
+    public (int QueueDepth, long Transactions, long Errors, long Lost, int Pending) GetCacheWriterDiagnostics() =>
+        (cacheRecordQueue.Reader.Count, Interlocked.Read(ref cacheRecordTransactions), Interlocked.Read(ref cacheRecordErrors),
+            Interlocked.Read(ref cacheRecordLost), pendingCacheRecords.Count);
+
+    public async ValueTask DisposeAsync()
+    {
+        cacheRecordQueue.Writer.TryComplete();
+        Task? worker = cacheRecordWorker;
+        if (worker is not null) { try { await worker.ConfigureAwait(false); } catch { } }
     }
 
     private void QueueMetadataWrite(string key, Func<CancellationToken, Task> operation)

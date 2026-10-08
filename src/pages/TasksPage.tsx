@@ -9,7 +9,7 @@ import PauseRoundedIcon from '@mui/icons-material/PauseRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded'
 import { Alert, Box, Button, Card, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { EmptyState, StatCard } from '@/components/ProductComponents'
 import { TaskStatusBadge } from '@/components/workspace/StatusBadges'
@@ -159,13 +159,30 @@ export default function TasksPage() {
   const [bulkAction, setBulkAction] = useState<'cancel' | 'cleanup'>()
   const [deleteTarget, setDeleteTarget] = useState<TaskItem>()
   const [logs, setLogs] = useState<{ task: TaskItem; items?: TaskLogItem[] }>()
+  const pollAbortRef = useRef<AbortController | undefined>(undefined)
 
-  const load = useCallback((showLoading = false) => {
+  const load = useCallback((showLoading = false, incremental = false) => {
+    pollAbortRef.current?.abort()
+    const controller = new AbortController()
+    pollAbortRef.current = controller
     if (showLoading) setTasks(undefined)
     setError('')
-    return bridge.tasks().then(setTasks).catch((reason: Error) => setError(reason.message))
+    const request = bridge.tasks(incremental ? 200 : undefined, controller.signal)
+    return request.then(next => {
+      if (!incremental) { setTasks(next); return }
+      setTasks(current => {
+        if (!current) return next
+        const updates = new Map(next.map(item => [item.id, item]))
+        return current.map(item => updates.get(item.id) ?? item)
+      })
+    }).catch((reason: Error) => {
+      if (reason?.name !== 'AbortError') setError(reason.message)
+    })
   }, [])
-  useEffect(() => { void load(true) }, [load])
+  useEffect(() => {
+    void load(true)
+    return () => { pollAbortRef.current?.abort() }
+  }, [load])
   useEffect(() => { setStatusFilter(params.get('status') === 'attention' ? 'attention' : 'all') }, [params])
 
   const typeOptions = useMemo(() => {
@@ -190,13 +207,13 @@ export default function TasksPage() {
   useEffect(() => {
     if (active === 0 && !logs) return
     const timer = window.setInterval(() => {
-      void load()
+      void load(false, true)
       if (logs) {
-        bridge.taskLogs(logs.task.id)
+        bridge.taskLogs(logs.task.id, 200, pollAbortRef.current?.signal)
           .then(items => setLogs(current => current && current.task.id === logs.task.id ? { ...current, items } : current))
           .catch(() => undefined)
       }
-    }, 2000)
+    }, 3000)
     return () => window.clearInterval(timer)
   }, [active, load, logs])
 

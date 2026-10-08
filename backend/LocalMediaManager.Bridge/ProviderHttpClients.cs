@@ -1,10 +1,21 @@
 using System.Net;
+using System.Collections.Concurrent;
 
 namespace LocalMediaManager.Bridge;
 
 internal static class ProviderHttpClients
 {
-    public static HttpClient Create(int timeoutSeconds, ProviderNetworkSettingsDto? network)
+    private static readonly ConcurrentDictionary<string, Lazy<HttpClient>> Pool = new(StringComparer.Ordinal);
+
+    public static HttpClient Create(int timeoutSeconds, ProviderNetworkSettingsDto? network, string? cookie = null)
+    {
+        ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
+        int timeout = Math.Clamp(timeoutSeconds, 5, 180);
+        string key = $"{timeout}|{clean.ProxyMode}|{clean.ProxyUrl}|{clean.Username}|{clean.Password}|{cookie ?? ""}";
+        return Pool.GetOrAdd(key, _ => new Lazy<HttpClient>(() => CreatePooled(timeout, clean), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    }
+
+    private static HttpClient CreatePooled(int timeoutSeconds, ProviderNetworkSettingsDto network)
     {
         var handler = new HttpClientHandler {
             AutomaticDecompression = DecompressionMethods.All,
@@ -12,7 +23,7 @@ internal static class ProviderHttpClients
         };
         ApplyProxy(handler, network);
         return new(handler, disposeHandler: true) {
-            Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 5, 180)),
+            Timeout = TimeSpan.FromSeconds(timeoutSeconds),
         };
     }
 

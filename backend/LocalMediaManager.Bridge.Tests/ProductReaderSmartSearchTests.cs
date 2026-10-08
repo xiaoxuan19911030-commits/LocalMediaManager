@@ -23,7 +23,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Directory.CreateDirectory(root);
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0014_ActorProfileFields.sql", "0015_LibraryTypesAndLocalMedia.sql", "0020_MediaFileIdentity.sql", "0023_MovieGenreFilterIndex.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0014_ActorProfileFields.sql", "0015_LibraryTypesAndLocalMedia.sql", "0019_LibrarySourceAvailability.sql", "0020_MediaFileIdentity.sql", "0023_MovieGenreFilterIndex.sql", "0024_PersonalRecommendationDuplicateIndexes.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -258,6 +258,154 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         IReadOnlyList<PersonalRecommendationDto> result = await ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost");
 
         Assert.Empty(result);
+    }
+
+    [Fact]
+    public async Task PersonalRecommendationDuplicateIndexesPreserveCandidateSemantics()
+    {
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, """
+                INSERT INTO Movies(Id,Code,Title,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES
+                    (10,NULL,'null code',1,'complete','Test',$at,$at,$at),
+                    (11,'','empty code',1,'complete','Test',$at,$at,$at),
+                    (12,' Code-Case ','code owner',1,'complete','Test',$at,$at,$at),
+                    (13,'code-case','code duplicate',1,'complete','Test',$at,$at,$at),
+                    (14,'unique-14','hash duplicate',1,'complete','Test',$at,$at,$at),
+                    (15,'same-code','same code owner',1,'complete','Test',$at,$at,$at),
+                    (16,' SAME-CODE ','same code duplicate',1,'complete','Test',$at,$at,$at),
+                    (17,'hash-owner','hash owner',1,'complete','Test',$at,$at,$at),
+                    (18,'hash-other','hash duplicate case',1,'complete','Test',$at,$at,$at),
+                    (19,'primary-owner','primary video',1,'complete','Test',$at,$at,$at),
+                    (20,'missing-video','missing video',1,'complete','Test',$at,$at,$at)
+                """, ("$at", At));
+            await Execute(connection, """
+                INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,FileHash,DurationSeconds,CreatedAt,UpdatedAt) VALUES
+                    (10,1,'C:\\media\\10.mp4','c:\\media\\10.mp4','10.mp4',1,'Video','Local',1,'Present',NULL,0,$at,$at),
+                    (11,1,'C:\\media\\11.mp4','c:\\media\\11.mp4','11.mp4',1,'Video','Local',1,'Present','',0,$at,$at),
+                    (12,1,'C:\\media\\12.mp4','c:\\media\\12.mp4','12.mp4',1,'Video','Local',1,'Present',' Hash-Case ',0,$at,$at),
+                    (13,1,'C:\\media\\13.mp4','c:\\media\\13.mp4','13.mp4',1,'Video','Local',1,'Present','unique-13',0,$at,$at),
+                    (14,1,'C:\\media\\14.mp4','c:\\media\\14.mp4','14.mp4',1,'Video','Local',1,'Present','hash-case',0,$at,$at),
+                    (15,1,'C:\\media\\15.mp4','c:\\media\\15.mp4','15.mp4',1,'Video','Local',1,'Present','hash-15',0,$at,$at),
+                    (16,1,'C:\\media\\16.mp4','c:\\media\\16.mp4','16.mp4',1,'Video','Local',1,'Present','hash-16',0,$at,$at),
+                    (17,1,'C:\\media\\17.mp4','c:\\media\\17.mp4','17.mp4',1,'Video','Local',1,'Present',' SAME-HASH ',0,$at,$at),
+                    (18,1,'C:\\media\\18.mp4','c:\\media\\18.mp4','18.mp4',1,'Video','Local',1,'Present','same-hash',0,$at,$at),
+                    (19,1,'C:\\media\\19-primary.mp4','c:\\media\\19-primary.mp4','19-primary.mp4',1,'Video','Local',1,'Present','hash-19',0,$at,$at),
+                    (19,1,'C:\\media\\19-extra.mp4','c:\\media\\19-extra.mp4','19-extra.mp4',1,'Video','Local',0,'Present','hash-extra',0,$at,$at),
+                    (20,1,'C:\\media\\20.mp4','c:\\media\\20.mp4','20.mp4',1,'Video','Local',1,'Missing','hash-20',0,$at,$at)
+                """, ("$at", At));
+            await Execute(connection, """
+                INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder)
+                SELECT Id,1,'',0 FROM Movies WHERE Id BETWEEN 10 AND 20;
+                """);
+        }
+
+        string[] before;
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, "DROP INDEX IF EXISTS IX_Movies_NormalizedCodeExpression; DROP INDEX IF EXISTS IX_MediaFiles_NormalizedFileHashExpression;");
+            before = (await CandidateRowsAsync(connection)).Select(row => $"{row.MovieId}:{row.Code}:{row.FileHash}").ToArray();
+        }
+        SqliteConnection.ClearAllPools();
+        IReadOnlyList<PersonalRecommendationDto> resultBefore = await ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost", 24);
+
+        await using (SqliteConnection restore = await Open()) {
+            await Execute(restore, await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", "0024_PersonalRecommendationDuplicateIndexes.sql")));
+        }
+        SqliteConnection.ClearAllPools();
+        string[] after;
+        await using (SqliteConnection connection = await Open())
+            after = (await CandidateRowsAsync(connection)).Select(row => $"{row.MovieId}:{row.Code}:{row.FileHash}").ToArray();
+        IReadOnlyList<PersonalRecommendationDto> resultAfter = await ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost", 24);
+
+        Assert.Equal(before, after);
+        Assert.Contains(before, row => row.StartsWith("10:", StringComparison.Ordinal));
+        Assert.Contains(before, row => row.StartsWith("11:", StringComparison.Ordinal));
+        Assert.DoesNotContain(before, row => row.StartsWith("13:", StringComparison.Ordinal));
+        Assert.DoesNotContain(before, row => row.StartsWith("16:", StringComparison.Ordinal));
+        Assert.DoesNotContain(before, row => row.StartsWith("18:", StringComparison.Ordinal));
+        Assert.DoesNotContain(before, row => row.StartsWith("20:", StringComparison.Ordinal));
+        Assert.Equal(resultBefore.Select(item => (item.Item.DataId, item.Score)), resultAfter.Select(item => (item.Item.DataId, item.Score)));
+    }
+
+    [Fact]
+    public async Task PersonalRecommendationExplainUsesExpressionIndexesForDuplicateChecks()
+    {
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, "DROP INDEX IF EXISTS IX_Movies_NormalizedCodeExpression; DROP INDEX IF EXISTS IX_MediaFiles_NormalizedFileHashExpression;");
+            string before = await ExplainAsync(connection, CandidateExplainSql);
+            output.WriteLine($"RECOMMENDATION_PLAN_BEFORE={before}");
+            Assert.Contains("SCAN", before, StringComparison.OrdinalIgnoreCase);
+
+            await Execute(connection, await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", "0024_PersonalRecommendationDuplicateIndexes.sql")));
+            string after = await ExplainAsync(connection, CandidateExplainSql);
+            Assert.Contains("IX_Movies_NormalizedCodeExpression", after, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("IX_MediaFiles_NormalizedFileHashExpression", after, StringComparison.OrdinalIgnoreCase);
+            output.WriteLine($"RECOMMENDATION_PLAN_AFTER={after}");
+        }
+    }
+
+    [Fact]
+    public async Task PersonalRecommendation2383MovieFixtureMeetsLatencyTargets()
+    {
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, """
+                WITH RECURSIVE seq(id) AS (SELECT 4 UNION ALL SELECT id+1 FROM seq WHERE id<2383)
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+                SELECT id,'BENCH-'||id,'Benchmark '||id,0,1,'complete','Test',$at,$at,$at FROM seq;
+                """, ("$at", At));
+            await Execute(connection, """
+                INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,FileHash,DurationSeconds,CreatedAt,UpdatedAt)
+                SELECT Id,1,'C:\\media\\BENCH-'||Id||'.mp4','c:\\media\\bench-'||Id||'.mp4','BENCH-'||Id||'.mp4',1,'Video','Local',1,'Present',NULL,0,$at,$at
+                  FROM Movies WHERE Id>=4;
+                INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) SELECT Id,1,'',0 FROM Movies WHERE Id>=4;
+                """, ("$at", At));
+        }
+
+        SqliteConnection.ClearAllPools();
+        Stopwatch cold = Stopwatch.StartNew();
+        _ = await ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost");
+        cold.Stop();
+        Stopwatch warm = Stopwatch.StartNew();
+        _ = await ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost");
+        warm.Stop();
+
+        List<double> runs = [];
+        for (int i = 0; i < 20; i++) {
+            Stopwatch timer = Stopwatch.StartNew();
+            IReadOnlyList<PersonalRecommendationDto> result = await ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost");
+            timer.Stop();
+            Assert.NotEmpty(result);
+            runs.Add(timer.Elapsed.TotalMilliseconds);
+        }
+        double p50 = Percentile(runs, 0.50), p95 = Percentile(runs, 0.95), max = runs.Max();
+        output.WriteLine($"RECOMMENDATION_PERF movies=2383 coldMs={cold.Elapsed.TotalMilliseconds:F2} warmMs={warm.Elapsed.TotalMilliseconds:F2} p50Ms={p50:F2} p95Ms={p95:F2} maxMs={max:F2}");
+        Assert.True(p50 < 200, $"p50 total latency was {p50:F2}ms");
+        Assert.True(p95 < 500, $"p95 total latency was {p95:F2}ms");
+        Assert.True(max < 1000, $"max total latency was {max:F2}ms");
+    }
+
+    [Fact]
+    public async Task PersonalRecommendationsDoNotBlockConcurrentSettingsLibrariesAndSearchReads()
+    {
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, "WITH RECURSIVE seq(id) AS (SELECT 4 UNION ALL SELECT id+1 FROM seq WHERE id<2383) INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) SELECT id,'CONC-'||id,'Concurrent '||id,0,1,'complete','Test',$at,$at,$at FROM seq", ("$at", At));
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,FileHash,DurationSeconds,CreatedAt,UpdatedAt) SELECT Id,1,'C:\\media\\CONC-'||Id||'.mp4','c:\\media\\conc-'||Id||'.mp4','CONC-'||Id||'.mp4',1,'Video','Local',1,'Present',NULL,0,$at,$at FROM Movies WHERE Id>=4", ("$at", At));
+            await Execute(connection, "INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) SELECT Id,1,'',0 FROM Movies WHERE Id>=4");
+        }
+
+        SettingsSaveCoordinator settings = new(Database, root, Path.Combine(root, "legacy.db"),
+            new MetadataProviderSettingsService(Database),
+            new NfoService(Database, new MediaStoragePathResolver(Database, root)),
+            new PlaybackSettingsService(Database, Path.Combine(root, "legacy.db")),
+            new RatingHistoryService(Database));
+        Task<TimeSpan> recommendation = MeasureAsync(ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost"));
+        Task<TimeSpan> settingsRead = MeasureAsync(settings.ReadAsync());
+        Task<TimeSpan> librariesRead = MeasureAsync(ProductReader.ReadLibrariesAsync(Database));
+        Task<TimeSpan> searchRead = MeasureAsync(ProductReader.AdvancedSearchAsync(Database, "http://localhost", "", null, null, null, null, null, null, null, null, 0, "all", "all", "all", "all", null, "newest", 24, 0));
+        TimeSpan[] timings = await Task.WhenAll(recommendation, settingsRead, librariesRead, searchRead);
+        output.WriteLine($"RECOMMENDATION_CONCURRENCY recommendationMs={timings[0].TotalMilliseconds:F2} settingsMs={timings[1].TotalMilliseconds:F2} librariesMs={timings[2].TotalMilliseconds:F2} searchMs={timings[3].TotalMilliseconds:F2}");
+        Assert.InRange(timings[1].TotalMilliseconds, 0, 500);
+        Assert.InRange(timings[2].TotalMilliseconds, 0, 500);
+        Assert.InRange(timings[3].TotalMilliseconds, 0, 500);
     }
 
     [Fact]
@@ -860,6 +1008,68 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         while (await reader.ReadAsync()) rows.Add(reader.GetString(3));
         return string.Join(" | ", rows);
     }
+
+    private static async Task<string> ExplainAsync(SqliteConnection connection, string sql)
+    {
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "EXPLAIN QUERY PLAN " + sql;
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync();
+        List<string> rows = [];
+        while (await reader.ReadAsync()) rows.Add(reader.GetString(3));
+        return string.Join(" | ", rows);
+    }
+
+    private static async Task<List<CandidateRow>> CandidateRowsAsync(SqliteConnection connection)
+    {
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = CandidateExplainSql;
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync();
+        List<CandidateRow> rows = [];
+        while (await reader.ReadAsync())
+            rows.Add(new(reader.GetInt64(0), reader.IsDBNull(1) ? "" : reader.GetString(1), reader.IsDBNull(2) ? "" : reader.GetString(2)));
+        return rows;
+    }
+
+    private static async Task<TimeSpan> MeasureAsync<T>(Task<T> operation)
+    {
+        Stopwatch timer = Stopwatch.StartNew();
+        await operation;
+        timer.Stop();
+        return timer.Elapsed;
+    }
+
+    private static double Percentile(IReadOnlyList<double> values, double percentile)
+    {
+        double[] ordered = values.Order().ToArray();
+        double position = (ordered.Length - 1) * percentile;
+        int lower = (int)Math.Floor(position);
+        int upper = (int)Math.Ceiling(position);
+        if (lower == upper) return ordered[lower];
+        return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower);
+    }
+
+    private sealed record CandidateRow(long MovieId, string Code, string FileHash);
+
+    private const string CandidateExplainSql = """
+        WITH Positive AS (
+            SELECT s.MovieId FROM UserMovieState s
+             WHERE COALESCE(s.IsFavorite,0)=1
+                OR (COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=3.5)
+                OR COALESCE(s.PlayCount,0)>0
+        )
+        SELECT DISTINCT m.Id,m.Code,f.FileHash
+          FROM Movies m JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState<>'Missing'
+         WHERE NOT EXISTS(SELECT 1 FROM Positive p WHERE p.MovieId=m.Id)
+           AND NOT EXISTS(
+               SELECT 1 FROM Movies dm JOIN MediaFiles df ON df.MovieId=dm.Id AND df.IsPrimary=1 AND df.MediaType='Video' AND df.ExistsState<>'Missing'
+                WHERE dm.Id<>m.Id AND trim(COALESCE(m.Code,''))<>''
+                  AND lower(trim(dm.Code))=lower(trim(m.Code)))
+           AND NOT EXISTS(
+               SELECT 1 FROM MediaFiles df
+                WHERE df.MovieId<>m.Id AND df.IsPrimary=1 AND df.MediaType='Video' AND df.ExistsState<>'Missing'
+                  AND trim(COALESCE(f.FileHash,''))<>'' AND lower(trim(df.FileHash))=lower(trim(f.FileHash)))
+         ORDER BY m.Id
+        """;
 
     private static async Task<long> ScalarAsync(SqliteConnection connection, string sql)
     {

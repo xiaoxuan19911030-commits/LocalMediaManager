@@ -85,6 +85,17 @@ export const BRIDGE_ORIGIN = DEFAULT_SERVER_ORIGIN
 export const LMM_DATA_CHANGED_EVENT = 'lmm:data-changed'
 
 const bridgeRequestTimeoutMs = 15_000
+const inFlightGets = new Map<string, Promise<unknown>>()
+
+function sharedGet<T>(key: string, loader: () => Promise<T>): Promise<T> {
+  const existing = inFlightGets.get(key)
+  if (existing) return existing as Promise<T>
+  const pending = loader().finally(() => {
+    if (inFlightGets.get(key) === pending) inFlightGets.delete(key)
+  })
+  inFlightGets.set(key, pending)
+  return pending
+}
 
 let tokenPromise: Promise<string> | undefined
 let remoteRefreshPromise: Promise<void> | undefined
@@ -310,11 +321,11 @@ export const bridge = {
     return request<MediaPageResult>(`/api/videos?${query}`)
   },
   videoCards: (ids: number[]) => request<MediaItem[]>(`/api/videos/cards?${new URLSearchParams({ ids: ids.join(',') })}`),
-  settings: () => request<SettingsSnapshot>('/api/settings'),
-  allSettings: () => request<UnifiedSettings>('/api/settings/all'),
+  settings: (signal?: AbortSignal) => request<SettingsSnapshot>('/api/settings', undefined, true, bridgeRequestTimeoutMs, signal),
+  allSettings: () => sharedGet('/api/settings/all', () => request<UnifiedSettings>('/api/settings/all')),
   defaultSettings: () => request<UnifiedSettings>('/api/settings/defaults'),
   saveAllSettings: (value: UnifiedSettings, createMissingMediaStorageRoot = false) => request<UnifiedSettingsSaveResult>(`/api/settings/all?${new URLSearchParams({ createMissingMediaStorageRoot: String(createMissingMediaStorageRoot) })}`, { method: 'PUT', body: JSON.stringify(value) }),
-  dataSafetyOverview: () => request<DataSafetyOverview>('/api/settings/data-safety/overview'),
+  dataSafetyOverview: (signal?: AbortSignal) => request<DataSafetyOverview>('/api/settings/data-safety/overview', undefined, true, bridgeRequestTimeoutMs, signal),
   createBackup: (value: BackupCreateCommand) => request<BackupResult>('/api/settings/data-safety/backup', { method: 'POST', body: JSON.stringify(value) }),
   uploadBackup: (file: File) => {
     const form = new FormData()
@@ -407,8 +418,8 @@ export const bridge = {
   launchHealthRepair: (metadataStatus: string, targetFields: string[]) => request<FilteredMovieSyncResult>('/api/videos/filter-sync', { method: 'POST', body: JSON.stringify({ metadataStatus, targetFields }) }),
   neighbors: (id: number, filters: AdvancedSearchFilters = { query: '' }) => request<NeighborResult>(`/api/videos/${id}/neighbors?${searchParams(filters, false)}`),
   search: (query: string, limit = 12) => request<GlobalSearchResult>(`/api/search?${new URLSearchParams({ q: query, limit: String(limit) })}`),
-  libraries: () => request<MediaLibrary[]>('/api/libraries'),
-  runtimeStorage: () => request<RuntimeStorageInfo>('/api/runtime/storage'),
+  libraries: () => sharedGet('/api/libraries', () => request<MediaLibrary[]>('/api/libraries')),
+  runtimeStorage: (signal?: AbortSignal) => request<RuntimeStorageInfo>('/api/runtime/storage', undefined, true, bridgeRequestTimeoutMs, signal),
   describeFnosMediaFolder: (path: string) => request<FnosMediaPathSelection>(`/api/platform/fnos/media-folder?${new URLSearchParams({ path })}`),
   resolveFnosMediaFolder: (path: string) => request<FnosMediaPathSelection>('/api/platform/fnos/media-folder/resolve', { method: 'POST', body: JSON.stringify({ path }) }),
   mediaDirectories: (path = '/media') => request<MediaDirectoryListing>(`/api/media-directories?${new URLSearchParams({ path })}`),
@@ -419,8 +430,8 @@ export const bridge = {
   previewLibraryMissingCleanup: (libraryId: number) => request<LibraryMissingCleanupPreview>(`/api/libraries/${libraryId}/missing-cleanup-preview`),
   cleanupLibraryMissing: (libraryId: number, confirmationToken: string) => request<LibraryMissingCleanupResult>(`/api/libraries/${libraryId}/missing-cleanup`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   scanLibrary: (libraryId: number, fullScan = false, autoSync = true) => request<ScanLaunchResult>(`/api/libraries/${libraryId}/scan`, { method: 'POST', body: JSON.stringify({ fullScan, autoSync }) }),
-  tasks: (limit?: number) => request<TaskItem[]>(limit && limit > 0 ? `/api/tasks?limit=${limit}` : '/api/tasks'),
-  taskLogs: (taskId: number, limit = 200) => request<TaskLogItem[]>(`/api/tasks/${taskId}/logs?limit=${limit}`),
+  tasks: (limit?: number, signal?: AbortSignal) => request<TaskItem[]>(limit && limit > 0 ? `/api/tasks?limit=${limit}` : '/api/tasks', undefined, true, bridgeRequestTimeoutMs, signal),
+  taskLogs: (taskId: number, limit = 200, signal?: AbortSignal) => request<TaskLogItem[]>(`/api/tasks/${taskId}/logs?limit=${limit}`, undefined, true, bridgeRequestTimeoutMs, signal),
   pauseTask: (taskId: number) => request<TaskMutationResult>(`/api/tasks/${taskId}/pause`, { method: 'POST' }),
   resumeTask: (taskId: number) => request<TaskMutationResult>(`/api/tasks/${taskId}/resume`, { method: 'POST' }),
   cancelTask: (taskId: number) => request<TaskMutationResult>(`/api/tasks/${taskId}/cancel`, { method: 'POST' }),

@@ -107,7 +107,7 @@ public sealed class MigrationChecksumTests
                 "SELECT Value FROM DatabaseMetadata WHERE Key='WalRecoveryProbe'"));
             Assert.Equal("23", await ScalarAsync(verify,
                 "SELECT Value FROM DatabaseMetadata WHERE Key='SchemaVersion'"));
-            Assert.Equal("23", await ScalarAsync(verify,
+            Assert.Equal("24", await ScalarAsync(verify,
                 "SELECT MAX(Version) FROM SchemaMigrations"));
             Assert.Equal(
                 Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "migrations"), "*.sql").Length.ToString(),
@@ -142,7 +142,7 @@ public sealed class MigrationChecksumTests
 
             DatabaseUpgradeReport report = await DatabaseUpgradeRunner.UpgradeAsync(root, confirm: true);
 
-            Assert.Equal([19, 20, 21, 22, 23], report.AppliedVersions);
+            Assert.Equal([19, 20, 21, 22, 23, 24], report.AppliedVersions);
             Assert.NotNull(report.Backup);
             Assert.True(File.Exists(report.Backup));
             await using var verify = new SqliteConnection($"Data Source={database};Mode=ReadOnly");

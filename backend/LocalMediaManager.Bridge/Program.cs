@@ -161,6 +161,8 @@ builder.Services.AddSingleton(serviceProvider => new ActorProfileCompleteTaskSer
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ActorProfileCompleteTaskService>());
 builder.Services.AddSingleton<ProviderDiagnosticsService>();
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ProviderDiagnosticsService>());
+builder.Services.AddSingleton<MetadataResourceGates>();
+builder.Services.AddSingleton<AdaptiveMetadataScheduler>();
 builder.Services.AddSingleton<IMetadataProvider>(serviceProvider => new CompositeMetadataProvider(
     serviceProvider.GetRequiredService<ProviderManager>(),
     serviceProvider.GetRequiredService<MdcNgProvider>(),
@@ -183,7 +185,9 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
     serviceProvider.GetRequiredService<MetadataAutoSyncFailureService>(),
     serviceProvider.GetRequiredService<ImageGenerationTaskService>(),
-    buffer: serviceProvider.GetRequiredService<MetadataBackgroundBufferService>()));
+    buffer: serviceProvider.GetRequiredService<MetadataBackgroundBufferService>(),
+    resourceGates: serviceProvider.GetRequiredService<MetadataResourceGates>(),
+    scheduler: serviceProvider.GetRequiredService<AdaptiveMetadataScheduler>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataSyncExecutor>());
 builder.Services.AddSingleton(serviceProvider => new ImageCacheTaskService(
     databasePath,
@@ -567,8 +571,8 @@ app.MapPost("/api/libraries/{libraryId:long}/missing-cleanup", async (long libra
 app.MapPost("/api/libraries/{libraryId:long}/scan", async (long libraryId, ScanLibraryCommand command, LibraryWorkflowService service) =>
     Results.Ok(await service.StartScanAsync(libraryId, command)));
 
-app.MapGet("/api/tasks", async (int? limit) => File.Exists(databasePath)
-    ? Results.Ok(await ProductReader.ReadTasksAsync(databasePath, limit is > 0 ? limit : null))
+app.MapGet("/api/tasks", async (int? limit, CancellationToken token) => File.Exists(databasePath)
+    ? Results.Ok(await ProductReader.ReadTasksAsync(databasePath, limit is > 0 ? limit : null, token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 app.MapGet("/api/tasks/{taskId:long}/logs", async (long taskId, int? limit) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadTaskLogsAsync(databasePath, taskId, Math.Clamp(limit ?? 200, 1, 1000)))

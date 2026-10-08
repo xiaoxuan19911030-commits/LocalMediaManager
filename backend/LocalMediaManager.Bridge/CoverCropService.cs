@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
 
 namespace LocalMediaManager.Bridge;
@@ -6,23 +7,40 @@ namespace LocalMediaManager.Bridge;
 public sealed record CoverCropDto(string Mode, double FocusX, double FocusY, bool Manual);
 public sealed record CoverCropUpdateCommand(string Mode);
 
-public sealed class CoverCropService(string databasePath, IFaceDetectionService faces)
+public sealed class CoverCropService(string databasePath, IFaceDetectionService faces, int maxParallelism = 1)
 {
+    private readonly ConcurrentDictionary<long, Lazy<Task<CoverCropDto>>> flights = new();
+    private readonly int boundedParallelism = Math.Clamp(maxParallelism, 1, 8);
+
     public async Task<CoverCropDto> ResolveAsync(long movieId, CancellationToken token = default)
     {
+        Lazy<Task<CoverCropDto>> candidate = new(() => ResolveCoreAsync(movieId), LazyThreadSafetyMode.ExecutionAndPublication);
+        Lazy<Task<CoverCropDto>> flight = flights.GetOrAdd(movieId, candidate);
+        bool joined = !ReferenceEquals(candidate, flight);
+        if (joined) PerformanceDiagnosticsRuntime.Service?.Record("Image", "CoverCrop", "COVERCROP_DEDUP_HIT", 0, "Joined", null,
+            new Dictionary<string, object?> { ["movieId"] = movieId });
+        _ = flight.Value.ContinueWith(_ => flights.TryRemove(new KeyValuePair<long, Lazy<Task<CoverCropDto>>>(movieId, flight)),
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return await flight.Value.WaitAsync(token);
+    }
+
+    private async Task<CoverCropDto> ResolveCoreAsync(long movieId)
+    {
+        PerformanceDiagnosticsRuntime.Service?.Record("Image", "CoverCrop", "COVERCROP_RESOLVE", 0, "Started",
+            null, new Dictionary<string, object?> { ["movieId"] = movieId });
         await using SqliteConnection connection = Open();
-        (string mode, double? focusX, double? focusY, string? version) = await ReadAsync(connection, movieId, token);
-        string effectiveMode = NormalizeMode(mode, await GlobalModeAsync(connection, token));
+        (string mode, double? focusX, double? focusY, string? version) = await ReadAsync(connection, movieId, CancellationToken.None);
+        string effectiveMode = NormalizeMode(mode, await GlobalModeAsync(connection, CancellationToken.None));
         if (effectiveMode is "Left" or "Center" or "Right") return Manual(effectiveMode);
-        string? path = await CoverPathAsync(connection, movieId, token);
+        string? path = await CoverPathAsync(connection, movieId, CancellationToken.None);
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return new("AutoFace", .5, .5, false);
         FileInfo file = new(path);
         string nextVersion = $"{file.Length}:{file.LastWriteTimeUtc.Ticks}:{AiModelRegistry.YuNetFaceDetector.Version}";
         if (version == nextVersion && focusX is >= 0 and <= 1) return new("AutoFace", focusX.Value, focusY ?? .5, false);
         try {
-            FaceRectangle? face = (await faces.DetectAsync(path, token)).LargestFace;
+            FaceRectangle? face = (await faces.DetectAsync(path, CancellationToken.None)).LargestFace;
             double x = face is null ? .5 : Math.Clamp(face.CenterX, .2, .8);
-            await StoreAsync(connection, movieId, "AutoFace", x, .5, nextVersion, token);
+            await StoreAsync(connection, movieId, "AutoFace", x, .5, nextVersion, CancellationToken.None);
             return new("AutoFace", x, .5, false);
         } catch {
             return new("AutoFace", .5, .5, false);
@@ -31,6 +49,7 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
 
     public async Task<CoverCropDto> SetAsync(long movieId, CoverCropUpdateCommand command, CancellationToken token = default)
     {
+        flights.TryRemove(movieId, out _);
         string mode = NormalizeMode(command.Mode, "AutoFace");
         await using SqliteConnection connection = Open();
         if (await ScalarAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", token, ("$id", movieId)) == 0) throw new KeyNotFoundException("影片不存在。");
@@ -45,10 +64,15 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
 
     public async Task<IReadOnlyDictionary<long, CoverCropDto>> ResolveManyAsync(IEnumerable<long> movieIds, CancellationToken token = default)
     {
-        var result = new Dictionary<long, CoverCropDto>();
-        foreach (long movieId in movieIds.Distinct().Take(200))
-            result[movieId] = await ResolveAsync(movieId, token);
-        return result;
+        var result = new ConcurrentDictionary<long, CoverCropDto>();
+        using SemaphoreSlim gate = new(boundedParallelism, boundedParallelism);
+        Task[] work = movieIds.Distinct().Take(200).Select(async movieId => {
+            await gate.WaitAsync(token);
+            try { result[movieId] = await ResolveAsync(movieId, token); }
+            finally { gate.Release(); }
+        }).ToArray();
+        await Task.WhenAll(work);
+        return new Dictionary<long, CoverCropDto>(result);
     }
 
     private static CoverCropDto Manual(string mode) => new(mode, mode == "Left" ? 0 : mode == "Right" ? 1 : .5, .5, true);

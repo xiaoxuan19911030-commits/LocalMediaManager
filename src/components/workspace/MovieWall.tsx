@@ -12,6 +12,7 @@ import { WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewM
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import { bridge } from '@/services/bridge'
 import { beginPerformanceOperation, recordPerformanceEvent } from '@/services/performanceDiagnostics'
+import { movieWallDiagnostic, movieWallDiagnosticError } from '@/components/workspace/movieWallDiagnostics'
 import type { AdvancedSearchFilters, MediaItem, MediaLibrary } from '@/types/media'
 
 const toolbarScrollSx = {
@@ -191,6 +192,7 @@ export function MovieWall({
   childrenAfterResults?: (context: MovieWallRenderContext) => ReactNode
   reloadSignal?: number
 }) {
+  movieWallDiagnostic('MOVIEWALL_RENDER', { view: 'pending', itemsLength: 0 })
   const saved = useMemo(() => readSavedState(stateKey), [stateKey])
   const defaultsSignature = useMemo(() => JSON.stringify(defaults), [defaults])
   const canReuseSavedState = saved.defaultsSignature === defaultsSignature
@@ -212,6 +214,7 @@ export function MovieWall({
   const [initialLayoutReady, setInitialLayoutReady] = useState(false)
   const capacityTimer = useRef<number>(0)
   const initialLayoutStartedAt = useRef(performance.now())
+  const previousLayoutReady = useRef(initialLayoutReady)
   const [shortcutsEnabled, setShortcutsEnabled] = useState(true)
   const [libraries, setLibraries] = useState<MediaLibrary[]>([])
   const [loading, setLoading] = useState(true)
@@ -252,7 +255,11 @@ export function MovieWall({
   }, [defaults, effectivePageSize, imageStatus, libraryId, metadataStatus, page, query, rating, sort])
 
   const load = useCallback(() => {
-    if (view === 'grid' && !initialLayoutReady) return
+    movieWallDiagnostic('MOVIEWALL_LOAD_ENTER', { view, initialLayoutReady, displaySettingsReady, pageCapacity: adaptivePageSize, itemsLength: items.length })
+    if (view === 'grid' && !initialLayoutReady) {
+      movieWallDiagnostic('MOVIEWALL_LOAD_BLOCKED_LAYOUT', { view, initialLayoutReady, displaySettingsReady, pageCapacity: adaptivePageSize, itemsLength: items.length })
+      return
+    }
     loadAbortController.current?.abort()
     const abortController = new AbortController()
     loadAbortController.current = abortController
@@ -267,11 +274,13 @@ export function MovieWall({
     setLoading(true)
     setError('')
     const advancedSearchStartedAt = performance.now()
+    movieWallDiagnostic('MOVIEWALL_ADVANCED_SEARCH_START', { page, pageSize: effectivePageSize, offset: (page - 1) * effectivePageSize })
     bridge.advancedSearch(buildSearchFilters(), abortController.signal)
       .then((result) => {
         if (isInitialQuery) recordPerformanceEvent({ category: 'MovieWall', action: 'Open', stage: 'MOVIEWALL_INITIAL_QUERY',
           durationMs: performance.now() - advancedSearchStartedAt, result: 'Success', itemCount: result.items.length,
           extra: { totalMovies: result.total, pageSize: effectivePageSize } })
+        movieWallDiagnostic('MOVIEWALL_ADVANCED_SEARCH_SUCCESS', { itemCount: result.items.length, total: result.total })
         diagnostics.event('API_RETURN', undefined, 'Success', result.items.length, {
           totalMovies: result.total, returnedMovies: result.items.length, page, pageSize: effectivePageSize,
         })
@@ -308,10 +317,22 @@ export function MovieWall({
           })
         } else diagnostics.complete('Superseded', result.items.length, { supersededBySequence: loadSeq.current })
       })
-      .catch((reason: Error) => { if (isInitialQuery) recordPerformanceEvent({ category: 'MovieWall', action: 'Open', stage: 'MOVIEWALL_INITIAL_QUERY',
+      .catch((reason: Error) => { movieWallDiagnostic('MOVIEWALL_ADVANCED_SEARCH_FAIL', movieWallDiagnosticError(reason)); if (isInitialQuery) recordPerformanceEvent({ category: 'MovieWall', action: 'Open', stage: 'MOVIEWALL_INITIAL_QUERY',
         durationMs: performance.now() - advancedSearchStartedAt, result: abortController.signal.aborted ? 'Superseded' : 'Error', extra: { pageSize: effectivePageSize } }); diagnostics.complete(abortController.signal.aborted ? 'Superseded' : 'Error'); if (seq === loadSeq.current && !abortController.signal.aborted) { if (import.meta.env.DEV) console.debug('[MovieWall] Search Error', reason); setError(reason.message) } })
       .finally(() => { if (seq === loadSeq.current) { if (import.meta.env.DEV) console.debug('[MovieWall] Loading End', { seq }); setLoading(false) } })
   }, [buildSearchFilters, effectivePageSize, initialLayoutReady, page, view])
+
+  useEffect(() => {
+    movieWallDiagnostic('MOVIEWALL_MOUNT', { view, itemsLength: items.length })
+    return () => movieWallDiagnostic('MOVIEWALL_UNMOUNT')
+  }, [])
+  useEffect(() => {
+    const previous = previousLayoutReady.current
+    movieWallDiagnostic('MOVIEWALL_LAYOUT_READY_STATE', { previous, current: initialLayoutReady, reason: previous === initialLayoutReady ? 'state-observed' : 'state-changed', pageCapacity: adaptivePageSize, view })
+    previousLayoutReady.current = initialLayoutReady
+  }, [initialLayoutReady])
+  useEffect(() => { movieWallDiagnostic('MOVIEWALL_DISPLAY_SETTINGS_READY', { displaySettingsReady, view }) }, [displaySettingsReady])
+  movieWallDiagnostic('MOVIEWALL_RENDER_STATE', { view, itemsLength: items.length, displaySettingsReady, initialLayoutReady, pageCapacity: adaptivePageSize, loading })
 
   useEffect(() => {
     const onDeleteSubmitted = (event: Event) => {
@@ -368,15 +389,20 @@ export function MovieWall({
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => { window.removeEventListener('scroll', onScroll); window.clearTimeout(finishTimer); window.cancelAnimationFrame(raf) }
   }, [items.length, total])
-  useEffect(() => { bridge.libraries().then(setLibraries).catch(() => undefined) }, [])
+  useEffect(() => {
+    movieWallDiagnostic('MOVIEWALL_LIBRARIES_START')
+    bridge.libraries().then(value => { movieWallDiagnostic('MOVIEWALL_LIBRARIES_SUCCESS', { count: value.length }); setLibraries(value) }).catch(reason => { movieWallDiagnostic('MOVIEWALL_LIBRARIES_FAIL', movieWallDiagnosticError(reason)); return undefined })
+  }, [])
   useEffect(() => { setAdaptivePageSize(pageSize); setInitialLayoutReady(false) }, [pageSize])
   useEffect(() => { if (view !== 'grid') setInitialLayoutReady(true) }, [view])
   useEffect(() => {
+    movieWallDiagnostic('MOVIEWALL_SETTINGS_START')
     bridge.allSettings().then(settings => {
+      movieWallDiagnostic('MOVIEWALL_SETTINGS_SUCCESS')
       const display = normalizeMovieWallDisplay(settings.movieWallDisplay)
       setMovieWallDisplay(display)
       setShortcutsEnabled(settings.system?.globalShortcutsEnabled ?? true)
-    }).catch(() => undefined).finally(() => setDisplaySettingsReady(true))
+    }).catch(reason => { movieWallDiagnostic('MOVIEWALL_SETTINGS_FAIL', movieWallDiagnosticError(reason)); return undefined }).finally(() => { movieWallDiagnostic('MOVIEWALL_SETTINGS_FINALLY'); setDisplaySettingsReady(true) })
   }, [])
   useEffect(() => {
     if (!loading && total > 0 && page > totalPages) setPage(totalPages)
@@ -407,6 +433,7 @@ export function MovieWall({
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [page, totalPages])
   const updatePageCapacity = useCallback((nextCapacity: number) => {
+    movieWallDiagnostic('MOVIEWALL_UPDATE_CAPACITY', { oldCapacity: adaptivePageSize, newCapacity: nextCapacity, initialLayoutReadyBefore: initialLayoutReady, initialLayoutReadyAfter: true })
     if (!initialLayoutReady) {
       setAdaptivePageSize(nextCapacity)
       setInitialLayoutReady(true)
@@ -560,7 +587,7 @@ export function MovieWall({
 
   return <WorkspacePage title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} loading={loading} error={error}>
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
-      <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onPlay={movieActions.playMovie} onOpen={openMovie} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
+      <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
     </Box>
     {total > effectivePageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={goToPage} focusSignal={pageInputFocusSignal}/>}
     {childrenAfterResults?.(context)}

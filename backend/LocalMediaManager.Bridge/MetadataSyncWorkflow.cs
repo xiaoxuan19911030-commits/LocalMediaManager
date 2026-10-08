@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -37,21 +38,58 @@ internal static class CoverFallbackPolicy
 }
 public sealed record ImageDownloadOptions(string? Cookie = null, string? Referer = null, string? RestrictedHost = null);
 
-public sealed class TaskLogService(string databasePath)
+public sealed class TaskLogService : IAsyncDisposable
 {
+    private readonly string databasePath;
+    private readonly ITaskLogSink? harnessSink;
+    private readonly TaskLogBatchWriter? batchWriter;
+    private long sequence;
+
+    public TaskLogService(string databasePath)
+    {
+        this.databasePath = databasePath;
+        batchWriter = new TaskLogBatchWriter(databasePath);
+    }
+
+    internal TaskLogService(string databasePath, ITaskLogSink sink)
+    {
+        this.databasePath = databasePath;
+        harnessSink = sink;
+    }
+
+    internal TaskLogService(string databasePath, TaskLogBatchWriter writer)
+    {
+        this.databasePath = databasePath;
+        batchWriter = writer;
+    }
+
+    internal static TaskLogService CreateForHarness(string databasePath, ITaskLogSink sink) => new(databasePath, sink);
+
+    internal TaskLogWriterSnapshot HarnessSnapshot()
+    {
+        if (harnessSink is not null) return harnessSink.Snapshot();
+        TaskLogBatchWriterSnapshot? snapshot = batchWriter?.Snapshot();
+        return snapshot is null
+            ? new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            : new(snapshot.Submitted, snapshot.Accepted, snapshot.Persisted, snapshot.PendingAtShutdown, snapshot.Lost,
+                snapshot.Errors, snapshot.Transactions, snapshot.QueueDepthMax, snapshot.QueueDepthAverage,
+                snapshot.BatchAverage, snapshot.BatchMax, snapshot.VisibilityP50Ms, snapshot.VisibilityP95Ms,
+                snapshot.VisibilityP99Ms, snapshot.VisibilityMaxMs, 0);
+    }
+    internal Task HarnessFlushAsync(CancellationToken token = default) => harnessSink?.FlushAsync(token) ?? batchWriter?.ShutdownAsync(token) ?? Task.CompletedTask;
+    internal Task HarnessCancelAsync() => harnessSink?.CancelAsync() ?? Task.CompletedTask;
+    public Task ShutdownAsync(CancellationToken token = default) => batchWriter?.ShutdownAsync(token) ?? Task.CompletedTask;
+    public ValueTask DisposeAsync() => batchWriter is null ? ValueTask.CompletedTask : batchWriter.DisposeAsync();
+
     public async Task WriteAsync(long taskId, string level, string message, CancellationToken cancellationToken = default)
     {
-        await SqliteBusyRetry.ExecuteAsync(async token => {
-            await using var connection = await OpenAsync(token);
-            await using var command = connection.CreateCommand();
-            command.CommandText = "INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt) VALUES($task,$level,$message,$at)";
-            command.Parameters.AddWithValue("$task", taskId);
-            command.Parameters.AddWithValue("$level", level);
-            command.Parameters.AddWithValue("$message", message);
-            command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
-            SqliteLockDiagnostics.RecordWrite("TaskLogService", "TaskLogs");
-            try { await command.ExecuteNonQueryAsync(token); } catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "task log", worker: "TaskLogService"); throw; }
-        }, cancellationToken);
+        if (harnessSink is not null)
+        {
+            TaskLogEntry entry = new(Interlocked.Increment(ref sequence), taskId, level, message, Stopwatch.GetTimestamp());
+            await harnessSink.WriteAsync(entry, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+        await batchWriter!.WriteAsync(Interlocked.Increment(ref sequence), taskId, level, message, cancellationToken).ConfigureAwait(false);
     }
     private async Task<SqliteConnection> OpenAsync(CancellationToken token) {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
@@ -63,7 +101,7 @@ public sealed class TaskLogService(string databasePath)
     }
 }
 
-public sealed class ImageDownloadService(IHttpClientFactory clients)
+public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataResourceGates? gates = null)
 {
     private const long MaximumDownloadBytes = 64L * 1024 * 1024;
 
@@ -71,6 +109,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients)
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
         ImageDownloadOptions? options = null)
     {
+        using IDisposable slot = await (gates?.ImageDownload ?? new ResourceGate(1)).EnterAsync(cancellationToken);
         ImageDownloadBatchResult result = await DownloadCoreAsync(pathResolver, movie, images, timeoutSeconds,
             overwriteExisting, cancellationToken, options, continueOnError: false);
         return result.Images;
@@ -79,8 +118,15 @@ public sealed class ImageDownloadService(IHttpClientFactory clients)
     public Task<ImageDownloadBatchResult> DownloadBatchAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
         ImageDownloadOptions? options = null) =>
-        DownloadCoreAsync(pathResolver, movie, images, timeoutSeconds, overwriteExisting, cancellationToken, options,
-            continueOnError: true);
+        DownloadBatchCoreAsync(pathResolver, movie, images, timeoutSeconds, overwriteExisting, cancellationToken, options, continueOnError: true);
+
+    private async Task<ImageDownloadBatchResult> DownloadBatchCoreAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
+        IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
+        ImageDownloadOptions? options, bool continueOnError)
+    {
+        using IDisposable slot = await (gates?.ImageDownload ?? new ResourceGate(1)).EnterAsync(cancellationToken);
+        return await DownloadCoreAsync(pathResolver, movie, images, timeoutSeconds, overwriteExisting, cancellationToken, options, continueOnError);
+    }
 
     private async Task<ImageDownloadBatchResult> DownloadCoreAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
@@ -108,7 +154,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients)
                     string baseName = Path.GetFileNameWithoutExtension(targetPath.FullPath);
                     string? existing = FindExisting(targetDirectory, baseName);
                     if (existing is not null && !overwriteExisting) {
-                        ImageValidationResult current = await ImageFileValidator.ValidateAsync(existing, null, cancellationToken);
+                        ImageValidationResult current = await ValidateAsync(existing, null, cancellationToken);
                         if (current.Valid) {
                             saved.Add(new(normalizedType, existing, image.Url, current.FileSize, false, current.Width,
                                 current.Height, current.ContentType, current.Sha256, "Legacy", false, image.Provider));
@@ -156,7 +202,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients)
                         response.Dispose();
                         responseLifetime.Dispose();
                     }
-                    ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, declaredType, cancellationToken);
+                    ImageValidationResult validation = await ValidateAsync(temporary, declaredType, cancellationToken);
                     if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "图片校验失败。");
                     if (ImagePipelineValidationDiagnostics.IsEnabled) {
                         ImagePipelineValidationDiagnostics.Probed();
@@ -179,7 +225,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients)
                             continue;
                         }
                         File.Delete(temporary);
-                        ImageValidationResult concurrent = await ImageFileValidator.ValidateAsync(target, null, cancellationToken);
+                        ImageValidationResult concurrent = await ValidateAsync(target, null, cancellationToken);
                         if (!concurrent.Valid) throw new InvalidDataException($"目标图片冲突且无效，未覆盖：{target}");
                         saved.Add(new(normalizedType, target, image.Url, concurrent.FileSize, false, concurrent.Width,
                             concurrent.Height, concurrent.ContentType, concurrent.Sha256, "Legacy", false, image.Provider));
@@ -199,6 +245,12 @@ public sealed class ImageDownloadService(IHttpClientFactory clients)
             try { if (Directory.Exists(temporaryRoot)) Directory.Delete(temporaryRoot, true); } catch { }
         }
         return new(saved, failures);
+    }
+
+    private async Task<ImageValidationResult> ValidateAsync(string path, string? declaredType, CancellationToken token)
+    {
+        using IDisposable slot = await (gates?.ImageCpu ?? new ResourceGate(1)).EnterAsync(token);
+        return await ImageFileValidator.ValidateAsync(path, declaredType, token);
     }
 
     private static void ApplyOptions(HttpRequestMessage request, ImageDownloadOptions? options) {
@@ -276,8 +328,34 @@ public sealed class MetadataWriteService(string databasePath)
     public async Task<string> ApplyAsync(long taskId, SyncMovie movie, ProviderMetadata metadata,
         PreparedFiles files, bool overwrite, CancellationToken cancellationToken)
     {
-        await using var connection = await OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        SqliteConnection connection = await OpenAsync();
+        await using SqliteConnection connectionLifetime = connection;
+        System.Data.Common.DbTransaction? transaction = null;
+        long beginStartTicks = Stopwatch.GetTimestamp();
+        string beginOperationId = taskId.ToString();
+        WriterDiagnostics.EmitEvent("MW_BEGIN_START", beginOperationId, ("startTicks", beginStartTicks));
+        using (WriterDiagnostics.BeginStage("MW_BEGIN", beginOperationId, "MainWriter"))
+        {
+            try
+            {
+                transaction = await connection.BeginTransactionAsync(cancellationToken);
+            }
+            finally
+            {
+                long beginEndTicks = Stopwatch.GetTimestamp();
+                WriterDiagnostics.WriterOverlapSnapshot taskLog = WriterDiagnostics.SnapshotWriterOverlap("TaskLog", beginStartTicks, beginEndTicks);
+                WriterDiagnostics.EmitEvent("MW_BEGIN_END", beginOperationId,
+                    ("beginDurationMs", Stopwatch.GetElapsedTime(beginStartTicks, beginEndTicks).TotalMilliseconds),
+                    ("taskLogActiveAtBegin", taskLog.ActiveAtStart),
+                    ("taskLogOverlapDuringBegin", taskLog.Count > 0),
+                    ("taskLogOverlapCount", taskLog.Count),
+                    ("taskLogOverlapMs", taskLog.OverlapMs),
+                    ("taskLogRemainingMsAtBegin", taskLog.RemainingMsAtStart),
+                    ("transactionIsolationLevel", transaction?.IsolationLevel.ToString() ?? "NOT_OBSERVABLE"));
+            }
+        }
+        if (transaction is null) throw new InvalidOperationException("SQLite transaction was not created.");
+        await using System.Data.Common.DbTransaction transactionLifetime = transaction;
         using var diagnostics = SqliteLockDiagnostics.Begin("MetadataSync", nameof(ApplyAsync), taskId, movie.Id);
         if (!string.IsNullOrWhiteSpace(movie.BaseUpdatedAt)) {
             string? currentUpdatedAt = await ScalarTextAsync(connection, transaction,
@@ -292,12 +370,15 @@ public sealed class MetadataWriteService(string databasePath)
             && JavBusCode.Normalize(movie.Code).Equals(JavBusCode.Normalize(metadata.Code), StringComparison.OrdinalIgnoreCase);
         IReadOnlyList<string> addedFields = await DetermineAddedFieldsAsync(connection, transaction, movie, metadata, files, overwrite);
         string before = JsonSerializer.Serialize(new { movie.Title, movie.Description, movie.ReleaseDate, movie.DurationSeconds, movie.NfoPath });
-        long snapshotId = await InsertIdAsync(connection, transaction, """
+        long snapshotId;
+        using (WriterDiagnostics.BeginStage("MW_SNAPSHOT", taskId.ToString(), "MetadataSync"))
+            snapshotId = await InsertIdAsync(connection, transaction, """
             INSERT INTO MetadataSyncSnapshots(TaskId,MovieId,Provider,BeforeJson,CreatedAt)
             VALUES($task,$movie,$provider,$before,$at); SELECT last_insert_rowid();
             """, ("$task", taskId), ("$movie", movie.Id), ("$provider", metadata.Provider), ("$before", before), ("$at", Now()));
 
-        await ExecuteAsync(connection, transaction, """
+        using (WriterDiagnostics.BeginStage("MW_MOVIE_WRITE", taskId.ToString(), "Movies"))
+            await ExecuteAsync(connection, transaction, """
             UPDATE Movies SET
               Code=CASE WHEN $overwrite=1 THEN COALESCE($code,Code) WHEN trim(ifnull(Code,''))='' OR $normalizeCode=1 THEN $code ELSE Code END,
               Title=CASE WHEN $overwrite=1 THEN COALESCE($title,Title) WHEN trim(ifnull(Title,''))='' OR Title=Code THEN COALESCE($title,Title) ELSE Title END,
@@ -314,8 +395,9 @@ public sealed class MetadataWriteService(string databasePath)
             ("$original", metadata.OriginalTitle), ("$release", metadata.ReleaseDate), ("$duration", metadata.DurationSeconds),
             ("$rating", metadata.Rating), ("$nfo", files.NfoPath), ("$overwrite", overwrite ? 1 : 0),
             ("$normalizeCode", normalizeEquivalentCode ? 1 : 0),
-            ("$at", Now()), ("$movie", movie.Id));
-        await ExecuteAsync(connection, transaction,
+             ("$at", Now()), ("$movie", movie.Id));
+        using (WriterDiagnostics.BeginStage("MW_EXTERNAL_IDS", taskId.ToString(), "ExternalIds"))
+            await ExecuteAsync(connection, transaction,
             "INSERT OR IGNORE INTO ExternalIds(EntityType,EntityId,Provider,ExternalId) VALUES('Movie',$movie,$provider,$external)",
             ("$movie", movie.Id), ("$provider", metadata.Provider), ("$external", metadata.ExternalId));
 
@@ -325,6 +407,8 @@ public sealed class MetadataWriteService(string databasePath)
         bool writeSeries = SourceProvided(metadata, "Series", metadata.Series);
         bool replaceDirector = overwrite && writeDirector;
         bool replaceSeries = overwrite && writeSeries;
+        using (WriterDiagnostics.BeginStage("MW_GENRES", taskId.ToString(), "Genres"))
+        {
         if (overwrite) {
             await ExecuteAsync(connection, transaction, "DELETE FROM MovieGenres WHERE MovieId=$movie", ("$movie", movie.Id));
             if (replaceSeries)
@@ -338,25 +422,40 @@ public sealed class MetadataWriteService(string databasePath)
             long id = await EnsureNamedAsync(connection, transaction, "Genres", genre);
             await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieGenres(MovieId,GenreId) VALUES($movie,$id)", ("$movie", movie.Id), ("$id", id));
         }
+        }
+        using (WriterDiagnostics.BeginStage("MW_ACTORS", taskId.ToString(), "Actors"))
+        {
         foreach (string actor in metadata.Actors) {
             long id = await EnsureActorAsync(connection, transaction, actor);
             await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$id,'',999)", ("$movie", movie.Id), ("$id", id));
         }
+        }
+        using (WriterDiagnostics.BeginStage("MW_DIRECTORS", taskId.ToString(), "Directors"))
+        {
         if (writeDirector
             && await TableExistsAsync(connection, transaction, "Directors")
             && await TableExistsAsync(connection, transaction, "MovieDirectors")) {
             long id = await EnsureNamedAsync(connection, transaction, "Directors", metadata.Director!);
             await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieDirectors(MovieId,DirectorId) VALUES($movie,$id)", ("$movie", movie.Id), ("$id", id));
         }
+        }
+        using (WriterDiagnostics.BeginStage("MW_STUDIOS", taskId.ToString(), "Studios"))
+        {
         foreach ((string? name, string relation) in new[] { (metadata.Studio, "Studio"), (metadata.Publisher, "Publisher") }) {
             if (string.IsNullOrWhiteSpace(name)) continue;
             long id = await EnsureNamedAsync(connection, transaction, "Studios", name);
             await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieStudios(MovieId,StudioId,RelationType) VALUES($movie,$id,$type)", ("$movie", movie.Id), ("$id", id), ("$type", relation));
         }
+        }
+        using (WriterDiagnostics.BeginStage("MW_SERIES", taskId.ToString(), "Series"))
+        {
         if (writeSeries) {
             long id = await EnsureNamedAsync(connection, transaction, "Series", metadata.Series!);
             await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieSeries(MovieId,SeriesId,SortOrder) VALUES($movie,$id,0)", ("$movie", movie.Id), ("$id", id));
         }
+        }
+        using (WriterDiagnostics.BeginStage("MW_IMAGES", taskId.ToString(), "Images"))
+        {
         foreach (SavedImage image in files.Images)
             await ExecuteAsync(connection, transaction, """
                 INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,SourceUrl,Width,Height,FileSize,FileHash,
@@ -372,14 +471,17 @@ public sealed class MetadataWriteService(string databasePath)
                 ("$primary", image.Type == "Poster" ? 1 : 0), ("$provider", image.SourceProvider ?? metadata.Provider),
                 ("$ownership", image.Ownership), ("$derived", image.IsDerived ? 1 : 0),
                 ("$content", image.ContentType), ("$at", Now()));
+        }
         string applied = JsonSerializer.Serialize(new { metadata.Provider, metadata.ExternalId, metadata.Code, metadata.Title, metadata.OriginalTitle, metadata.Rating,
             metadata.Confidence, metadata.FieldSources, metadata.RawResponseHash,
             ImagesDownloaded = files.Images.Count(value => value.Created), ImagesPreserved = files.Images.Count(value => !value.Created),
             Genres = metadata.Genres.Count, Actors = metadata.Actors.Count, Director = string.IsNullOrWhiteSpace(metadata.Director) ? 0 : 1,
             AddedFields = addedFields, NonDestructive = !overwrite });
-        await ExecuteAsync(connection, transaction, "UPDATE MetadataSyncSnapshots SET AppliedJson=$applied,AppliedAt=$at WHERE Id=$id",
-            ("$applied", applied), ("$at", Now()), ("$id", snapshotId));
-        await transaction.CommitAsync(cancellationToken);
+        using (WriterDiagnostics.BeginStage("MW_SNAPSHOT", taskId.ToString(), "MetadataSync"))
+            await ExecuteAsync(connection, transaction, "UPDATE MetadataSyncSnapshots SET AppliedJson=$applied,AppliedAt=$at WHERE Id=$id",
+                ("$applied", applied), ("$at", Now()), ("$id", snapshotId));
+        using (WriterDiagnostics.BeginStage("MW_COMMIT", taskId.ToString(), "Commit"))
+            await transaction.CommitAsync(cancellationToken);
         diagnostics?.Complete("commit");
         return applied;
     }
@@ -448,8 +550,10 @@ public sealed class MetadataWriteService(string databasePath)
         var c = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private,
         }.ToString());
-        await c.OpenAsync();
-        await SqlitePriority.ConfigureConnectionAsync(c, SqliteOpenMode.ReadWrite);
+        using (WriterDiagnostics.BeginStage("MW_CONNECTION_OPEN", "MetadataWrite", "MainWriter"))
+            await c.OpenAsync();
+        using (WriterDiagnostics.BeginStage("MW_CONFIGURE", "MetadataWrite", "MainWriter"))
+            await SqlitePriority.ConfigureConnectionAsync(c, SqliteOpenMode.ReadWrite);
         return c;
     }
     private static string Normalize(string value) => string.Join(' ', value.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
@@ -458,7 +562,7 @@ public sealed class MetadataWriteService(string databasePath)
     private static async Task<long> InsertIdAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string sql, params (string,object?)[] p) { SqliteLockDiagnostics.ObserveSql(tx,sql,"metadata-sync"); await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText=sql; foreach(var (n,v) in p)x.Parameters.AddWithValue(n,v??DBNull.Value); try { return Convert.ToInt64(await x.ExecuteScalarAsync()); } catch(Exception e) { SqliteLockDiagnostics.ObserveException(e,"metadata-sync"); throw; } }
     private static async Task<long> ScalarLongAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string sql, params (string,object?)[] p) { SqliteLockDiagnostics.ObserveSql(tx,sql,"metadata-sync"); await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText=sql; foreach(var (n,v) in p)x.Parameters.AddWithValue(n,v??DBNull.Value); return Convert.ToInt64(await x.ExecuteScalarAsync()??0L); }
     private static async Task<string?> ScalarTextAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string sql, params (string,object?)[] p) { await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText=sql; foreach(var (n,v) in p)x.Parameters.AddWithValue(n,v??DBNull.Value); return (await x.ExecuteScalarAsync())?.ToString(); }
-    private static async Task<bool> TableExistsAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string table) { await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$table"; x.Parameters.AddWithValue("$table", table); return Convert.ToInt64(await x.ExecuteScalarAsync()??0L)>0; }
+    private static async Task<bool> TableExistsAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string table) { using var stage=WriterDiagnostics.BeginStage("SCHEMA_PROBE", table, table); await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$table"; x.Parameters.AddWithValue("$table", table); return Convert.ToInt64(await x.ExecuteScalarAsync()??0L)>0; }
 }
 
 public sealed class MetadataSyncExecutor(
@@ -476,11 +580,17 @@ public sealed class MetadataSyncExecutor(
     IMovieNumberExtractor? movieNumberExtractor = null,
     MetadataAutoSyncFailureService? autoSyncFailures = null,
     ImageGenerationTaskService? imageTasks = null,
-    MetadataBackgroundBufferService? buffer = null) : BackgroundService
+    MetadataBackgroundBufferService? buffer = null,
+    MetadataResourceGates? resourceGates = null,
+    AdaptiveMetadataScheduler? scheduler = null) : BackgroundService
 {
     // Automatic metadata writes are deliberately serialized so foreground
     // reads/saves are not starved by several concurrent SQLite writers.
     private const int MaxConcurrentSyncTasks = 1;
+    private int maxConcurrentSyncTasks = MaxConcurrentSyncTasks;
+    private readonly MetadataResourceGates gates = resourceGates ?? new();
+    private readonly AdaptiveMetadataScheduler adaptiveScheduler = scheduler ?? new();
+    private bool adaptiveEnabled = true;
     private static readonly string[] ActiveStates = ["Preparing", "FetchingMetadata", "DownloadingImages", "WritingMetadata", "WritingNfo", "Running"];
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
 
@@ -493,12 +603,13 @@ public sealed class MetadataSyncExecutor(
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                if (adaptiveEnabled) maxConcurrentSyncTasks = adaptiveScheduler.Evaluate(SqlitePriority.ForegroundActive);
                 MetadataProviderContext settings = await ReadProviderContextAsync(stoppingToken);
                 foreach (Task completed in running.Where(task => task.IsCompleted).ToArray()) {
                     running.Remove(completed);
                     if (completed.IsFaulted) await completed;
                 }
-                while (running.Count < MaxConcurrentSyncTasks) {
+                while (running.Count < maxConcurrentSyncTasks) {
                     long? taskId = await ClaimAsync(stoppingToken);
                     if (taskId is null) break;
                     running.Add(RunClaimedAsync(taskId.Value, settings, stoppingToken));
@@ -514,6 +625,20 @@ public sealed class MetadataSyncExecutor(
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         }
     }
+    // Harness-only diagnostic hook. The production composition never calls this method,
+    // so the default production concurrency remains MaxConcurrentSyncTasks (1).
+    internal void SetTestConcurrencyForHarness(int requestedConcurrency)
+    {
+        if (requestedConcurrency is < 1 or > 64)
+            throw new ArgumentOutOfRangeException(nameof(requestedConcurrency));
+        if (cancellations.Count != 0)
+            throw new InvalidOperationException("Harness concurrency must be set before the executor starts.");
+        maxConcurrentSyncTasks = requestedConcurrency;
+    }
+    internal void ConfigureResourceGatesForHarness(int provider, int imageDownload, int imageCpu) => gates.ConfigureForHarness(provider, imageDownload, imageCpu);
+    internal SchedulerSnapshot SchedulerSnapshot => adaptiveScheduler.Snapshot;
+    internal void ConfigureAdaptiveForHarness(bool enabled) { adaptiveEnabled = enabled; if (!enabled) maxConcurrentSyncTasks = 1; }
+    internal int EvaluateAdaptiveForHarness(bool foreground, bool dbPressure = false, bool severe = false) => adaptiveScheduler.Evaluate(foreground, dbPressure, severe: severe);
     private async Task RunClaimedAsync(long taskId, MetadataProviderContext settings, CancellationToken stoppingToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -676,7 +801,9 @@ public sealed class MetadataSyncExecutor(
             };
             settings = await diagnostics.FilterMovieProvidersAsync(settings, cancellationToken);
             await StageAsync(taskId, "FetchingMetadata", 22, $"{settings.PreferredSource ?? "自动数据源"} 搜索：{movie.Code}", cancellationToken);
-            IReadOnlyList<MetadataSearchResult> results = await provider.SearchAsync(movie.Code, settings, cancellationToken);
+            IReadOnlyList<MetadataSearchResult> results;
+            using (await gates.Provider.EnterAsync(cancellationToken))
+                results = await provider.SearchAsync(movie.Code, settings, cancellationToken);
             await logs.WriteAsync(taskId, "Info", $"数据源搜索完成：找到 {results.Count} 个候选结果。", cancellationToken);
             if (results.Count == 0) throw new MetadataNoResultException($"{settings.PreferredSource ?? "元数据源"} 未找到 {movie.Code} 的结果。");
             ProviderMetadata? metadata = null;
@@ -685,7 +812,9 @@ public sealed class MetadataSyncExecutor(
                 await SetProviderAsync(taskId, selected.Provider, cancellationToken);
                 await logs.WriteAsync(taskId, "Info", $"请求数据源详情：数据源={selected.Provider}；外部编号={selected.ExternalId}", cancellationToken);
                 try {
-                    ProviderMetadata? candidate = await provider.GetMetadataAsync(selected, settings, cancellationToken);
+                    ProviderMetadata? candidate;
+                    using (await gates.Provider.EnterAsync(cancellationToken))
+                        candidate = await provider.GetMetadataAsync(selected, settings, cancellationToken);
                     if (candidate is null) {
                         attemptErrors.Add($"{selected.Provider}: empty metadata");
                         await logs.WriteAsync(taskId, "Warning", $"{selected.Provider} 返回结果缺少可用元数据，继续尝试下一个候选。", cancellationToken);

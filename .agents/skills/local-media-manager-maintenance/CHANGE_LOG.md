@@ -1,5 +1,51 @@
 # 更新与修复记录
 
+## 2026-10-07 - Phase A-1 MainWriter transaction diagnostics groundwork
+
+- **授权/范围：** Phase A-1 仅增加诊断观测，不做性能优化，不修改正式同步并发、事务边界、SQLite 参数、NAS 或发布行为。
+- **处理：** 保留 MainWriter/BackgroundBuffer Phase A-0 观测，增加 MetadataWrite connection/begin、movie/relationship/image/snapshot/commit 阶段计时、runtime schema probe 计时与轻量 `SQLITE_WRITE_SCOPE` overlap 观测；diagnostics 关闭时保持 no-op。
+- **验证：** Bridge（排除既有迁移语义测试）659/659 PASS；Bridge build 0 warning/0 error；Harness build 0 warning/0 error。
+- **边界：** A-1 矩阵尚未执行；无生产部署、NAS 操作或业务数据修改。
+
+## 2026-10-04 - 纳入任务文本与源码事实边界规范
+
+- **授权/范围：** 用户明确要求将“任务文本表达修改意图、源码反映当前事实；发生冲突时先核对并询问，不回退或覆盖已有实现”的规则加入项目开发规范。
+- **处理：** 在 `SKILL.md` 的“开发纪律”下新增“任务文本与源码事实边界”条款，明确 GPT 整理任务可能滞后、需以源码和实时工作区核对、冲突时暂停并报告、无关 dirty 修改默认保留，以及用户最新明确决定优先。
+- **验证/边界：** 仅修改项目维护文档并追加本记录；未修改产品代码、测试、配置、产物、镜像、数据库、媒体或 NAS。文档格式和条款位置已核对。
+
+## 2026-09-29 - 修复一键诊断慢操作导出参数绑定
+
+- **问题标识：** `ONE-CLICK-DIAGNOSTIC-ZIP-ARGUMENT-BINDING`。
+- **证据/根因：** 真机在检测到核心浏览器请求超过 2000ms 并完成 45 秒现场保留后，于 `Add-ScenarioCoverageToZip` 传入 `List[object]` 时发生 PowerShell 参数类型不匹配，导致 ZIP 未完成场景覆盖写入并以退出码 1 结束。
+- **处理：** 仅将慢操作列表显式 materialize 为 `object[]` 并使用命名参数传给 ZIP 写入函数；未修改采集逻辑、业务代码、Server、SQLite、FPK、images tar 或 NAS。
+- **验证：** PowerShell 解析 PASS；离线 ZIP 场景覆盖写入回归 PASS（模拟慢操作 2345ms）；桌面/部署副本 SHA-256 一致；未连接 NAS。
+
+## 2026-09-29 - 1.4.9 一键性能诊断场景扩展
+
+- **授权/范围：** 用户要求只更新独立的一键诊断 CMD/PS1，继续使用已安装的 1.4.9；未修改 Server、Bridge、SQLite、FPK、images tar、NAS 或用户数据。
+- **处理：** 固定 Chrome 诊断 profile 保持登录态；采集流程覆盖 Dashboard、影片墙、搜索、真实影片详情、返回影片墙、首页、任务中心和再次回到影片墙。浏览器上下文监控核心 API，超过 2000ms 时保留现场 45 秒后提前停止；默认最长 900 秒。
+- **覆盖门禁：** 导出 ZIP 写入 `scenario-coverage.json`；缺少 `Dashboard/SnapshotRefresh` 或 settings/all、libraries、search/advanced 任一核心路径时写入 `SCENARIO_COVERAGE_INCOMPLETE.txt`，不得把 ZIP 当作完整复现结果。可选记录 cover-crops 与 tasks。
+- **验证：** PowerShell 解析、`git diff --check`、离线能力/场景模拟 `CAPABILITY_CHECK_TESTS=PASS (16 checks; mocked browser only, no NAS connection)`；脚本与桌面交付副本 SHA-256 一致，CMD/PS1 均无额外 BOM。真实 NAS Dashboard 触发仍需用户运行后提供下一份 ZIP。
+- **边界：** 真实影片 ID 仅从页面搜索结果取得；不伪造 ID、不执行收藏、评分、编辑、删除、标签、设置保存、扫描或其它写入操作。按现有升级和持久化设计不应影响用户数据。
+
+## 2026-09-28 - MOVIEWALL-INITIAL-LAYOUT-DEADLOCK-1.4.8 正式本地交付
+
+- 授权/范围：用户根据 1.4.7 NAS 诊断授权只修影片墙初始化死锁并生成正式 1.4.8；保留布局门槛与真实测量，验证后移除临时日志。没有连接 NAS、导入/安装/Push，也没有修改数据库/API/Migration/SQLite/FilterBar/UI或持久化挂载。
+- 根因/证据：WorkspacePage loading/empty 分支不渲染 children；初始 measure-only grid 位于 children，load 又等待 initialLayoutReady，形成死锁。旧 1.4.7 构建两分辨率均本地复现；新测量独立挂载后取得 MEASURE_RENDER→MEASURE_EFFECT_ENTER→CAPACITY_RESULT→UPDATE_CAPACITY→false→true→ADVANCED_SEARCH_START。
+- 最小处理：WorkspacePage 新增可选 layoutMeasurement 插槽，在 loading/empty 外；MovieWall 只在 settings ready、grid、布局未就绪时传入测量；MovieResultContainer 的 measureOnly 分支在正常 items/empty 前返回隐藏零占位真实 grid。初始 false、load guard、真实容量与原防抖不变，不加固定容量或 timeout。
+- 回归/防复发：新增结构测试与只访问本地 GET fixture 的真实浏览器脚本。最终 Bridge 664/664（SQLite 4/4）、Web 30/30、Edge 7/7、Controller 44/44、Shell 17/17、构建/Compose/健康/正式预检全部 PASS。1600×900/2560×1440 容量14/48、各5次进出、刷新、封面、搜索/排序/筛选/详情返回PASS；删除临时日志后重建最终bundle并重复PASS。fixture 2383 条未变化，不等于 NAS 数据验收。
+- 发布：新提交 4cd33b318d8791a48361fa8a26e157d5082b375a 从新 clean worktree 重建双镜像/Web/FPK/tar，revision一致，不复用诊断产物。交付目录 D:\自用软件\部署安装目录\本地媒体管理器\1.4.8；FPK SHA256 2C501C53DDCD1EE413E96709BF083D23C83D83095B1EC69004EF0C9510B2072F，tar SHA256 B38D9E7618A1C07A26CE8E393912298BF072BC79B1AB1363AB1928E01AFA41A0。版本/Compose/新JS字节/原生权限/shell CR0/tar OCI与层身份审计PASS；完整信息见 RELEASE-REPORT.md。
+- 边界：按现有升级脚本和持久化挂载设计，不应覆盖用户数据。未进行真机升级/用户资料验收；date-format、metadata rollback、Dashboard慢问题保留后续任务。旧包/镜像/volumes保留，测试环境收尾。此记录仅追加主树文档，不改变已构建SHA，不覆盖主树已有源码改动。
+
+## 2026-09-28 - MOVIEWALL-TEMP-DIAGNOSTIC-1.4.7 本地交付
+
+- **授权/范围：** 用户批准从正式 1.4.6 的 52ea82fb691366db2407f100a72acbfaff522cc0 生成 1.4.7 影片墙临时诊断 FPK 和配套镜像 tar，后续正式修复固定使用 1.4.8；不连接 NAS、不自动导入或安装。本轮未修影片墙业务，未修改 API、Migration、SQLite 参数、schema、升级脚本和持久化挂载。
+- **证据/处理：** 现场已进入 #/media，但没有首次影片查询；最强候选仍为初始布局门槛，未宣称确诊。隔离 Git worktree 仅引入既有四个 MovieWallDiagnostic 日志文件、必要版本同步、诊断测试断言适配和发布准备记录。日志通过 console.info 输出至浏览器 Console，不自动写后端文件或性能 ZIP。
+- **构建：** 最终 HEAD / RELEASE_GIT_SHA 为 c7be3afe686e276fe220ed56e29b92f866901cd2，发布 worktree git status 干净。Server/Edge 重新构建为 :1.4.7，完整 OCI revision 相同；FPK 由官方 Linux fnpack 构建，没有手工重压或混入旧 1.4.6 标签。fnOS JS index-Bc78tw7R.js 与本轮构建逐字节一致且包含诊断、版本和提交标识。
+- **验证：** Bridge 664/664（SQLite diagnostics 4/4）、Web 29/29、Remote Edge 7/7、Controller 44/44、Shell LF 17/17、TypeScript、Web/fnOS Web build、Compose、隔离 /health 200/version=1.4.7、service_healthy、实际 Docker mount/API/Gateway/Edge TLS 重连及最终 FPK/tar 正式 preflight PASS。首次预检因本轮健康测试与原生集成测试同时占用 lmm-test 失败；清除本轮健康容器/网络（保留 volumes）后按正确顺序重跑 PASS，未降低门禁。
+- **产物：** D:\自用软件\部署安装目录\本地媒体管理器\1.4.7-MovieWall-Diagnostic\LocalMediaManager-1.4.7-MovieWall-Diagnostic.fpk，369136 bytes，SHA256 E7C7DE35638F6D566B209572D110258B50326C7794D08203C48D0BD83F1E4678；同目录 localmediamanager-images-1.4.7.tar，269645312 bytes，SHA256 7FCD0BDF27D85514A83A3B55C5F014073B9746EAA5B265D0CDD0D0EE87B26C56。完整报告在同目录 RELEASE-REPORT.md。
+- **边界/防复发：** 未连接、导入或安装 NAS；真机事件、升级数据和首个失败步骤仍待用户采集。按现有升级脚本和持久化挂载设计，不应覆盖用户数据。不得宣称真机验收或影片墙修复完成；不得再发布正式修复 1.4.7。刮削运行时未新增验收，冻结实现保留。本记录在主开发树，不改变已构建发布 SHA。
+
 ## 2026-09-22 - 修复导航接口 smart-organization 全库重复扫描与 dashboard 网络探测等待
 
 - **授权/范围：** 用户明确要求继续定位并最小修复 `/api/smart-organization`、`/api/dashboard` 及其直接依赖；播放、图片读取主链、影片墙、数据库 schema、scraper-proxy 业务规则、正式数据和 NAS 均不在本轮修改范围。
@@ -829,3 +875,150 @@
 - **最小候选处理：** 隔离 revision `7876e81402837db93ea02b989ceb406bf5917605`，CoverResolver 只将 Cache Shared→Private，保持 ReadOnly/Pooling=true；Dashboard 仅加 DB open/PRAGMA/首命令阶段；诊断启动只读记录 journal_mode；Smart Organization 只记录取消或 build 异常类型/阶段并保留原 HTTP 500 行为；既有明确诊断作用域发出 write transaction begin/end。无 WAL、schema、PRAGMA、timeout、其它性能路径或生产数据修改。
 - **验证：** Bridge 663/663、Web 17/17、Remote Edge 7/7、TypeScript、Web/fnOS Web build、Compose、Controller 44/44、Shell LF 17/17、原生 Docker 挂载/API/重连和 FPK/tar 预检通过。隔离 `/health` HTTP 200、service_healthy 通过；测试容器已停止，volumes 保留。fnOS 平台事件未测试，NAS 未连接。
 - **交付停止原因/防复发：** 用户要求全部明确 writer transaction 有 begin/end，而候选仅覆盖既有 `SqliteLockDiagnostics.Begin` 调用点，尚未完整覆盖；不将隔离 worktree 中的 1.4.6 候选 FPK/tar 作为正式可安装产物交付。NAS 当前 journal_mode 与 Smart Organization 500 的根因未知；需原始事件确认，不能猜测。完成剩余埋点及回归后须使用新的最终 clean revision 重建双镜像、tar、FPK 并重跑正式门禁。
+
+## 2026-10-06 - `STAGE5C-BROWSER-COLLECTOR-LOGIN-FLOW`
+
+- **授权/范围：** 用户授权修复阶段 5-C 认证业务采集器的登录流程；仅修改部署目录中的采集器脚本和一键 CMD，不修改产品源码、数据库、认证逻辑、Docker、NAS 配置或同步任务。
+- **处理：** 浏览器默认先打开 fnOS 登录页 `http://192.168.3.17:5666/`，固定等待 10 秒后通过同一页面会话检测认证，再自动进入 LMM `http://192.168.3.17:5666/app/localmediamanager/`；所有业务请求统一使用 `/app/localmediamanager` 网关前缀；`invalid token` 不再误判为成功；增加登录与 60 秒 Dashboard 观察进度，并打印最终 ZIP 路径。
+- **数据保护：** 不读取、打印或保存密码、Cookie、Token、Authorization、API Key、响应正文或影片名称；不创建同步任务。
+- **验证：** Node 语法检查通过；已核对 fnOS 登录页、LMM 页面和网关 API 前缀的当前部署响应。真实登录后的 5-C 业务采集尚未执行。
+
+## 2026-10-06 - `STAGE5C-BROWSER-COLLECTOR-METRICS-CLEANUP`
+
+- **授权/范围：** 在用户已授权的 5-C 采集器修复范围内继续处理首次认证采集暴露的采集缺口；仅修改部署目录采集器与 CMD，并记录维护变更，不修改产品源码、数据库、认证逻辑、Docker、NAS 配置或同步任务。
+- **处理：** 搜索响应递归提取最多 33 个数字 ID（不保存响应正文或名称）；导航窗口前清空 Resource Timing，并只统计 LMM 网关前缀资源，避免把旧的未加前缀 404 混入；CMD 改为 ASCII 提示，避免 Windows 控制台编码乱码。
+- **验证：** Node 语法检查通过；首次产物已确认认证 API/Settings 为 200，但 CoverCrop 未取得 ID、导航含旧 404，因此需要用本次修正版重新采集。\r\n
+
+## 2026-10-06 - `STAGE5C-NAS-KERNEL-SUPPLEMENT`
+
+- **授权/范围：** 用户要求继续阶段 5-C；在不重跑浏览器业务的前提下补采 NAS 内核指标。新增部署目录只读 SSH 补充脚本与 CMD，不修改产品源码、数据库、认证逻辑、Docker、NAS 配置或同步任务。
+- **采集：** `/proc/vmstat` 的 pgfault/pgmajfault/pswpin/pswpout、memory pressure、LMM Server PID I/O、dm-0/sdd 磁盘计数；窗口 120 秒；不读取 Docker 环境变量中的 Token，不保存密码或响应正文。
+- **验证：** Bash 语法与 PowerShell 解析通过；真实 NAS 补充采集尚未执行。
+
+## 2026-10-06 - `STAGE5C-NAS-KERNEL-POWERSHELL-ENCODING`
+
+- **证据：** Windows PowerShell 解析 `LMM-Stage5C-NAS-kernel.ps1` 时因无 BOM UTF-8 中文字符串出现字符串终止符错误；NAS 内核补充采集未开始。
+- **处理：** 将补充 PowerShell 脚本提示与输出改为 ASCII，保持只读 SSH、密码仅内存、无 Token 读取、无同步创建；不改产品源码、数据库或 NAS 配置。
+- **验证：** PowerShell parser 与 Bash syntax check 均通过；待用户重新运行真实 NAS 补充采集。
+
+## 2026-10-06 - `STAGE5C-FINAL-CONSOLIDATED-EVIDENCE`
+
+- **证据：** 浏览器认证业务包与 NAS 内核补充包均已成功生成并核对。浏览器 API/Settings/CoverCrop/MovieWall 证据有效；内核窗口取得 vmstat、memory pressure、dm-0/sdd 计数。
+- **结论：** pgmajfault、pswpin、pswpout 与 pressure 数据已补齐；Server PID I/O 因容器 PID 对应 `/proc/<pid>/io` 不可读仍为 NOT OBSERVABLE，不能对 /vol1 高 busy 做进程级精确归因。
+- **产物：** 生成合并脱敏归档 `LMM-Stage5C-NAS-20261006-final.zip`；未修改产品源码、数据库、认证逻辑、Docker、NAS 配置或同步任务。
+
+## 2026-10-06 - `PERFORMANCE-HARNESS-PHASE0A`
+
+- **授权/范围：** 用户明确要求开始《Local Media Manager 性能整改》Phase 0-A；仅新增独立 Performance Harness、合成 fixture、Fake Provider、统一结果文件、Smoke 入口和测试，不修改 Bridge/Web/数据库 schema/同步并发/图片缓存/Provider 正式行为/NAS/Docker/发布产物。
+- **隔离与处理：** Harness 固定使用 `D:\自用软件\测试目录\本地媒体管理器\PerformanceHarness\` 和 `D:\自用软件\临时目录\本地媒体管理器\PerformanceHarness\`；启动前 fail-closed 校验 database/media/image/cache 路径，拒绝正式部署目录、正式数据目录、NAS/UNC 和 `/data`、`/media`、`/vol` 路径。fixture 只生成 synthetic IDs/titles/files、独立 SQLite fixture DB 和本地固定图片。
+- **新增能力：** 支持 Movies `10/33/100/200`、Tasks `100/500/1000/5000`、Media Sync `10/100`；JPEG/PNG 小中大、坏图和缺图；Fake Provider success、固定延迟、timeout、failure、429、fallback；runId/operationId；`run-manifest.json`、`summary.md`、`timeline.jsonl`、`resource.csv`、`errors.jsonl`。
+- **验证：** Harness xUnit `5/5` PASS；既有 Bridge PerformanceDiagnostics/SqliteLockDiagnostics 相关测试 `17/17` PASS；`HARNESS_SMOKE` PASS，10/10 synthetic movies 完成，movie rows `10→10`，task rows `100→100`，errors `0`，正式数据访问 `0`。最终结果保留于隔离目录的 `Results`，Work/Temp 已清理。
+- **未完成/防复发：** Phase 0-A 不启动正式 Server、不评价正式性能、不执行完整并发矩阵；下一步仅可在用户另行授权后进入 Phase 0-B，先保持现有路径保护、脱敏和 synthetic-only 边界。
+
+## 2026-10-06 - `PERFORMANCE-HARNESS-PHASE0B`
+
+- **授权/范围：** 用户明确要求继续《Local Media Manager 性能整改》Phase 0-B；仅在独立 Performance Harness 中接入正式 MetadataSyncExecutor 生产同步链，并做 10 部、并发 1、固定 Provider 50 ms 的三轮基准；不开始性能优化，不运行其他并发，不部署或触碰正式数据。
+- **实现：** Harness 通过正式 Migration 创建隔离数据库，实例化真实 MetadataSyncExecutor、ImageDownloadService、NfoService、MetadataWriteService、MetadataBackgroundBufferService、MainWriter、TaskLogService；Fake Provider 仅通过 IMetadataProvider 注入，图片使用本地 HTTP handler。新增测试专用 InternalsVisibleTo 与 Buffer/MainWriter 旁路事件，不改变生产默认行为。
+- **验证：** 三轮 `PIPELINE_BASELINE_C1` 均 10/10 Completed、correctness gate PASS、BackgroundBuffer INSERT/DELETE 各 10、MainWriter ENTER 10、NFO 10、图片记录 50、TaskLog 160、errors 0；BUFFER_RECOVERY_SMOKE PASS。Harness 测试 7/7，MetadataSync/Image/NFO 相关 Bridge 测试 91/91，PerformanceDiagnostics/SqliteLockDiagnostics 18/18。正式数据访问与公网 Provider 请求为 0。
+- **边界/未完成：** LogicalOpen/Configure/PRAGMA 与 process read/write bytes 在当前运行时没有安全旁路观察点，结果明确标记 `NOT_OBSERVABLE`；没有修改同步并发、事务、缓存、Provider 生命周期、前端或 NAS。Phase 0-C 未开始。
+
+- **最终重跑：** 修正正式 migration 总数证据为 24（`SchemaVersion=23` 由最新索引迁移不改版本字段所致），补齐 resource.csv 的 CPU/Memory avg/peak 汇总；最终三轮 Run1/Run2/Run3 均 PASS，结果目录保留在测试根 `Results` 下。
+- **隔离修正：** Phase 0-B fixture 只生成图片文件，未再创建或使用 Phase 0-A 简化 `fixture.db`；三轮结果目录均包含 `migration-evidence.json`，对应正式 `data/LocalMediaManager.db`。
+
+## 2026-10-07 - `PERFORMANCE-HARNESS-PHASE0B1-C1-INTEGRITY`
+
+- **授权/范围：** 用户明确要求执行 Phase 0-B.1；仅修正 Performance Harness 的 C1 计时口径和并发完整性观测，不进入 Phase 0-C，不运行 2/4/8/16/32/64，不修改生产并发、Provider、Image、TaskLog、BackgroundBuffer、MainWriter 或正式数据。
+- **问题证据与根因：** 初版轮询在遗漏中间状态时把直接观测到的终态错误计为 `ACTIVE_MOVIE_START`，并且按轮询发现顺序更新 activeMovies；Run3 出现 `activeMoviesMax=5`、`activeMoviesCurrentAtEnd=4`，但 10/10 已完成。这是 Harness 观测顺序错误，不是生产并发逻辑证据。
+- **处理：** Harness 改读隔离 Tasks 行由生产链路写入的 `StartedAt`/`CompletedAt`，分别输出 `ACTIVE_MOVIE_START`/`ACTIVE_MOVIE_END`；先收集全部边界，再按真实生产时间排序计算 `activeMoviesCurrent`、`activeMoviesMax`、单片 `MovieStart→MovieComplete`、串行关系和两种吞吐窗口。报告明确区分 RunStart、FirstMovieClaim、FirstMovieStart、LastMovieComplete、RunEnd 以及 MovieTotal 定义，并生成每部影片时间表与可复算公式。
+- **验证：** PerformanceHarness build 0 warning/0 error；Harness tests `7/7 PASS`；最新 C1 Run1/Run2/Run3 均 `PASS`，每轮 10/10、`activeMoviesMax=1`、`activeMoviesCurrentAtEnd=0`、`serialOrderPass=true`、`Errors=0`、`correctnessGate=true`。三轮结果均保留 `metrics.json`、`timeline.jsonl`、`run-manifest.json`、`summary.md`、`resource.csv`、`errors.jsonl`、`sqlite-diagnostics.jsonl`、`migration-evidence.json`；`phase0b-baseline-comparison.md` 与《LMM Performance Harness Phase0-B.1 基线完整性报告.md》已更新。
+- **防复发/未完成：** C1 active 边界必须使用生产时间戳全局排序，不能用轮询顺序推断重叠；`NOT_OBSERVABLE` 项保持原样。Phase 0-C 未开始，未部署 NAS，未触碰正式数据库或媒体。
+
+## 2026-10-07 - `PERFORMANCE-HARNESS-PHASE0C-SCALING-MATRIX`
+
+- **授权/范围：** 用户明确要求执行 Phase 0-C 生产 Pipeline Scaling Matrix `1/2/4/8/16/32/64`；仅增加 Harness-only 并发注入、256 synthetic fixture、独立进程 warm-up/测量编排、资源/GC 采样和 scaling 报告；禁止优化、禁止改变正式默认并发、禁止部署 NAS、禁止进入 Phase A。
+- **实现：** 正式 `MetadataSyncExecutor` 保留 `MaxConcurrentSyncTasks=1` 默认值；新增仅供 `LocalMediaManager.PerformanceHarness` 访问的内部测试钩子，只有 Harness composition 在启动前调用 `SetTestConcurrencyForHarness`。生产 Server 未增加配置入口，普通配置不能意外启用矩阵并发。fixture 支持每轮 256 部影片；每个 measured run 新进程、先 8 部 warm-up，再创建全新 measured Database/BackgroundBuffer/Media/Image/Cache/Results。
+- **指标边界：** `imageHttpTransferMs` 只表示 Fixture HTTP transfer；IMAGE_VALIDATE/IMAGE_HASH/IMAGE_DECODE/IMAGE_RESIZE/IMAGE_ENCODE 继续 `NOT_OBSERVABLE`。`observedInstrumentedTransactionsPerMovie` 明确只表示 SQLiteTxn diagnostics 观测值，不代表全部 SQLite transactions。资源采样为 Harness-only 250 ms，并记录 GC Gen0/1/2、allocated bytes、pause time 与 sampler overhead。
+- **验证：** 7 档 × 3 轮共 21 个 measured runs，固定交错顺序 `1,4,16,64,8,2,32` / `32,2,8,64,16,4,1` / `1,2,4,8,16,32,64`；每轮 256/256，`activeMoviesMax` 达到请求并发，`correctnessGate=true`、Errors/Busy/Locked/Timeout/Cancelled 全为 0，BackgroundBuffer 最终为空。Harness build `0 warning/0 error`，Harness tests `7/7 PASS`。
+- **结果：** Phase 0-C C1 Pipeline median `177.62 movies/min`，ScalingEfficiency 使用本次 C1 median；C2 `245.14`、C4 `246.85`、C8 `233.68`、C16 `237.41`、C32 `238.88`、C64 `236.11` movies/min。首次明显收益递减按相邻提升低于 20% 规则为 `2→4`；C2 是当前开发机的暂定甜点位，但不能直接作为 NAS 正式配置。可观察证据更支持数据库事务/单写合并排队放大为第一堵墙候选；MainWriter 独立等待仍 `NOT_OBSERVABLE`，未做超出证据的归因。
+- **产物：** `scaling-matrix.csv`、`scaling-summary.md`、`LMM Performance Harness Phase0-C Scaling 报告.md`；每轮目录保留 `run-manifest.json`、`metrics.json`、`timeline.jsonl`、`resource.csv`、`errors.jsonl`，正式数据访问和公网 Provider 请求均为 0。Phase 0-C 完成后停止，Phase A 未开始。
+- **验证限制：** Bridge 全量回归中仅有既有 `MigrationChecksumTests` 的 2 条断言仍固定期待 migration/schema 23，而当前工作树已有迁移 0024，实际为 migration 24/schema 24；未修改该迁移或测试。排除该既有冲突后 Bridge 回归 `659/659 PASS`，Harness `7/7 PASS`。
+# 2026-10-07 - `PERFORMANCE-HARNESS-PHASEA0-MAINWRITER-OBSERVABILITY`
+
+- **授权/范围：** 用户确认 Phase A-0 迁移语义基线：Available/Applied Migration Version=24，`DatabaseMetadata.SchemaVersion=23`；仅增加 MainWriter/BackgroundBuffer Harness 诊断并重新运行 C1/C2/C4，禁止性能优化、生产并发修改、事务边界修改、NAS 部署和版本发布。
+- **Migration 基线：** 修正 `MigrationChecksumTests` 使迁移记录/AppliedVersions 按 24 校验、SchemaVersion 按 23 校验；未修改 0024、Migration runner、正式数据库。记录 `MIGRATION_VERSION_SEMANTICS_REVIEW`，留待后续专项确认两个字段是否应一致。
+- **实现：** MainWriter 增加默认关闭的 Harness-only 事件 `MAINWRITER_ENQUEUE/WAIT_START/ENTER/TX_START/TX_END/EXIT`，记录 wait、transaction、total 和 waiting depth；BackgroundBuffer 增加 INSERT/DELETE 起止事件及 `MAINWRITER_WAIT/TX` 链路事件。Diagnostics 关闭时维持原执行路径，不增加生产数据库操作或改变 semaphore/事务语义。
+- **验证：** Bridge 全量测试 `666/666 PASS`；PerformanceHarness build `0 warning/0 error`；第二轮 C1/C2/C4 各 3 个 diagnostics ON measured runs及各 1 个 OFF 对照均 `256/256`、Errors/Busy/Locked=0、Correctness PASS。C2/C4 ON/OFF 变化约 1% 级；C1 受单次机器抖动影响超过 3%，因此 C1 观测开销门禁记为 `FAIL/INCONCLUSIVE`，未宣称整体 instrumentation 已通过门禁。
+- **结论边界：** MainWriter wait/depth 未随并发增长；transaction p95 从 C1 数毫秒级上升至 C2/C4 约 100ms 级，与 C2→C4 平台化及 SQLiteTxn p95 恶化同向。BackgroundBuffer insert/delete 约 2–3ms p95，TaskLog/movie 保持 16。既有 C64 Provider/Image p95 尖峰作为第二层 saturation 只读复核，未重跑 C64。Phase A-1/Phase B 未开始。
+
+# 2026-10-07 - `PERFORMANCE-HARNESS-PHASEA1-MAINWRITER-TRANSACTION-BREAKDOWN`
+
+- **授权/范围：** 用户授权执行 Phase A-1；仅在隔离 Performance Harness 增加 MainWriter transaction 阶段与 SQLite writer overlap 诊断，限定 C1/C2/C4。禁止性能优化、生产并发/事务/SQLite 参数修改、NAS 部署和版本发布。
+- **处理：** 增加 `MW_CONNECTION_OPEN/CONFIGURE/BEGIN`、schema probe、metadata 分段、commit、TaskLog scope 和 overlap 统计；修正诊断归因，使 `MW_*` 与 `SCHEMA_PROBE` 内部阶段不计入旁路 writer overlap。实际旁路 writer 只按已观测 scope 统计。
+- **验证：** 完整矩阵 C1/C2/C4 ON 与规定 OFF 对照共 14 个 measured runs，全部 256/256、correctness PASS、Errors/Busy/Locked=0、BackgroundBuffer empty；C1 `activeMoviesMax=1` 且 serial order PASS。Harness build `0 warning/0 error`，Harness tests `7/7 PASS`，Bridge tests excluding migration semantics checks `659/659 PASS`。
+- **结论：** C2→C4 transaction p95 增长主要集中在 `MW_BEGIN`；`MW_COMMIT` 与 metadata SQL 阶段没有同幅增长。C2/C4 with-overlap p95 明显高于 without-overlap，唯一观测到的旁路 writer 为 TaskLog；Image/CoverCrop/Settings/Actor/GeneratedCover 保持 `NOT_OBSERVABLE`。C1 diagnostics overhead 按吞吐门禁为 `FAIL/INCONCLUSIVE`，C2/C4 在 3% 范围内。
+- **产物：** `LMM Phase A-1 MainWriter Transaction 分解报告.md`、`phase-a1-breakdown.csv`、`phase-a1-summary.md`；每轮 measured 目录保留 `metrics.json`、`timeline.jsonl`、`run-manifest.json`、`sqlite-diagnostics.jsonl`。Phase A-2/Phase B 未开始。
+
+## 2026-10-07 - `PERFORMANCE-HARNESS-PHASEA2-TASKLOG-SQLITE-CONTENTION`
+
+- **授权/范围：** 用户明确要求执行 Phase A-2 TaskLog ↔ MainWriter SQLite 写锁竞争因果验证；仅增加 Harness/diagnostics-only 观测与隔离 contention probe，禁止性能优化、修改生产并发/事务边界/SQLite 参数、批量 TaskLog、NAS 部署、版本发布和进入 Phase B。
+- **实现：** 保留 TaskLog `TASKLOG_*`、MainWriter `MW_BEGIN_*` overlap 事件及 C2/C4 probe；将无法计算的 Pearson 相关系数以 JSON `null` 表示，避免 Harness 因 NaN 中止报告生成。`MAINWRITER_TRANSACTION_MODE` 明确标记为 `UNKNOWN`，不猜测 provider 最终 BEGIN 类型。
+- **验证：** Harness build `0 warning/0 error`；Harness tests `7/7 PASS`；Bridge（排除 migration semantics）`659/659 PASS`；MigrationChecksum `7/7 PASS`；既有偶发 ImageAssetWorkflow 回归单测 `1/1 PASS`。A-2 C2/C4 各 3 轮均 `256/256`、Errors=0、Correctness PASS、BackgroundBuffer empty。主 Pipeline overlap 与慢 BEGIN 同窗；C2/C4 诊断开销按既有门禁口径约 `-2.99%/-2.12%`，均在 3% 范围内。
+- **结论：** 隔离 probe 在 TaskLog pressure 下出现长尾/Busy 失败，但 p95 未稳定复制主 Pipeline 且 probe errors 为 B=1、C=2、D=4；最终证据等级为 `STRONG_CORRELATION`，不升级为 `CAUSAL_SUPPORTED`。消融保持 `ABLATION_NOT_AVAILABLE`；TaskLog 是 Phase B 候选设计方向，不在本阶段实现。Image/CoverCrop/Settings/Actor/GeneratedCover 保持 `NOT_OBSERVABLE`。
+- **产物/边界：** 更新 `LMM Phase A-2 TaskLog SQLite 写锁竞争验证报告.md`、`phase-a2-summary.md`、`phase-a2-begin-overlap.csv`；六轮目录保留 `metrics.json`、`timeline.jsonl`、`run-manifest.json`。未访问正式数据库、NAS 或公网 Provider，Phase B 未开始。
+
+## 2026-10-07 - `PERFORMANCE-HARNESS-PHASEB0-WRITER-COORDINATION-EXPERIMENT`
+
+- **授权/范围：** 用户授权执行 Phase B-0 TaskLog/MainWriter 写入协调方案对比实验；仅在隔离 Performance Harness 增加四个 Harness-only arm，限定 C2/C4 各 3 轮，禁止修改正式默认组合、生产并发、事务边界、SQLite journal/synchronous/busy_timeout、BackgroundBuffer 语义、正式数据库、NAS、发布版本或进入 Phase B-1。
+- **实现：** 新增 Harness-only `PriorityWriterCoordinator`、bounded `QueuedTaskLogSink`、单写与最多 16 条/最多等待 10 ms 的批量原型；A 保持 direct TaskLog baseline，B 共享优先级协调器，C bounded single writer，D coalesced batch。正式 `TaskLogService` 默认构造仍直接写 SQLite，实验 arm 未接入正式 Program/DI。
+- **专项回归：** 增加 ordering/count、visibility/drain、bounded queue、cancellation、coordinator waiter removal 和 production default composition 测试；Harness 专项测试 `12/12 PASS`。Bridge（排除 migration semantics）`659/659 PASS`，MigrationChecksum `7/7 PASS`，Harness build `0 warning/0 error`。
+- **矩阵验证：** 24 个 measured child processes（A/B/C/D × C2/C4 × 3），每轮独立进程、8 部 warm-up、256 部 synthetic movies、Fake Provider 50 ms、独立 fixture；24/24 `256/256`、correctness PASS、TaskLog `4096/4096`、lost/pending/errors/busy/locked 全为 0、BackgroundBuffer empty，bounded C/D queue max 不超过 64。
+- **结果：** D 在 C2/C4 中位数均同时提高 Pipeline throughput（C2 `321.667`、C4 `358.534` movies/min）并降低 Movie p95（C2 `518.416`、C4 `1144.894` ms），TaskLog transactions/movie 约降至 `2.52/1.426`；C 的可见性长尾明显扩大，B 的协调器使可观测 TaskLog overlap 为 0 但吞吐未超过 baseline。隔离矩阵结论为 `RECOMMENDED_CANDIDATE = D_TASKLOG_COALESCED_BATCH`，仅表示后续候选，不是生产合并授权。
+- **产物/边界：** 已生成 `phase-b0-matrix.csv`、`phase-b0-summary.md`、`LMM Phase B-0 SQLite Writer 协调方案实验报告.md`；每个 measured run 保留 `metrics.json`、`timeline.jsonl`、`run-manifest.json`、`errors.jsonl`、`resource.csv`、`sqlite-diagnostics.jsonl`。正式数据访问、NAS 访问、公网 Provider 请求均为 0；Phase B-1 未开始。
+
+## 2026-10-08 - `PERFORMANCE-HARNESS-PHASEB1-CLOSEOUT`
+
+- **授权/范围：** 用户要求完成并交付 Phase B-1 全部结果；本次仅收口报告口径、执行最终本地回归与构建验证，不进入 Phase B-2，不部署 NAS，不发布版本，不生成 FPK。
+- **报告修正：** 将 Phase B-1 报告中“生产默认 profile=M”的歧义统一为最终推荐/生产默认 `S = capacity 128 / maxBatchSize 8 / maxWait 5 ms`，与调优结论一致。
+- **Benchmark 证据：** Tuning 18 轮与 Scaling 12 轮均 `Passed=True`；每轮 `Errors=0`、`Lost=0`、`Pending=0`，结果目录保留于隔离 PerformanceHarness Results。
+- **验证状态：** Bridge 全量 `666/666 PASS`；Performance Harness `27/27 PASS`；Bridge 与 Harness build 均 `0 warning / 0 error`；`git diff --check` 通过；Tuning `18/18`、Scaling `12/12` measured runs 全部通过，所有轮次 `Errors=0`、`Lost=0`、`Pending=0`。
+- **边界：** 未修改正式同步并发、MainWriter、BackgroundBuffer、SQLite 参数、Provider、Image workflow、Tasks API、前端、正式数据库、NAS 或发布产物。
+
+## 2026-10-08 - PERFORMANCE-HARNESS-PHASEC-FAST-IMAGE-COVERCROP
+
+- **授权/范围：** 用户明确授权执行 Phase C-Fast；仅处理 YuNet unavailable negative cache、CoverCrop in-flight dedup/bounded parallelism、thumbnail cache record batch writer、同 operation validation/hash memo。冻结 Phase B-1、PersonalRecommendations、MovieWall、AdvancedSearch 已确认成果；不处理 HTTP、Frontend、Provider、Tasks、Metadata concurrency、MainWriter、BackgroundBuffer、TaskLog、SQLite 参数、NAS、发布或 FPK。
+- **实现：** YuNet 缺失模型按文件 fingerprint 做 unavailable negative cache，模型出现或服务重启可重新探测；CoverCrop 增加 movie 级 in-flight dedup 和 bounded parallelism；缩略图 cache record 使用单 reader bounded queue、短窗口批事务、drain 和可观测 pending/lost/errors；validation memo 仅按 path/length/last-write/declared MIME 复用。
+- **Benchmark：** 33/100 IDs × C1/C2/C4/C8 × 2 轮；YuNet 100 请求仅 1 次加载尝试；CoverCrop 重复 Resolve 实际调用减少 50%；100 条 cache record 合并为 32 次事务；repeated validation/hash 各减少 50%；全部 correctness PASS、errors=0、lost=0、pending=0。
+- **回归：** Bridge 669/669 PASS；Performance Harness 27/27 PASS；Bridge/Harness build 均 0 warning / 0 error；报告为《LMM Phase C-Fast Image CoverCrop 性能整改报告.md》，结果保留在隔离 PerformanceHarness Results。
+- **结论边界：** CoverCrop C1 在本机最保守且没有被 C2/C4/C8 稳定超过，生产默认保持 bounded parallelism=1；未部署 NAS、未发布、未生成 FPK，Phase C-Fast 完成后停止。
+# 2026-10-08 - PERFORMANCE-PHASED-FAST-HTTP-PROVIDER-FRONTEND
+
+- **授权/范围：** 用户授权执行 Phase D-Fast；仅处理 Provider HTTP 客户端生命周期、主要只读请求取消传播、Tasks 轮询边界、Settings 可选状态加载和同页面 GET in-flight 合并。冻结 Phase B-1、Phase C-Fast、PersonalRecommendations、MovieWall、AdvancedSearch；不处理 Metadata 并发、MainWriter、BackgroundBuffer、SQLite 参数、Image/CoverCrop、TaskLog、NAS、发布或部署。
+- **实现：** 自定义代理按超时、代理模式、代理地址及凭据配置池化 `HttpClient`，Provider 不再在每次 Search/Detail 后销毁连接池；Tasks bridge 增加 AbortSignal，页面轮询改为 3 秒有界增量合并并在离开页面时取消；ProductReader `/api/tasks` 将请求取消传递到 SQLite reader；Settings 将 data-safety/health/runtime-storage 作为可选结果处理，核心 settings shell 不再被任一可选请求失败阻塞；libraries/allSettings 增加短时 in-flight GET 合并。
+- **验证：** Bridge build `0 warning/0 error`；Bridge tests `669/669 PASS`；Web `pnpm run build:web` 通过，TypeScript 与 Vite 构建通过（Vite 保留既有 bundle size warning）。未访问正式数据库、NAS 或公网 Provider，未部署、未发布。
+- **未完成项：** Phase D-Fast 专项 benchmark、Provider handler creation/connection reuse 专项计数、Tasks 60 秒请求/流量对比、Settings 首屏计时、导航场景和完整报告尚未执行；不得据此宣称性能目标已验收。
+# 2026-10-08 - PERFORMANCE-PHASED-FAST-V-VALIDATION
+
+- **授权/范围：** 用户授权仅验证 Phase D-Fast；禁止继续修改生产逻辑、进入 Metadata Pipeline 并发化、部署 NAS 或发布。
+- **验证：** Bridge 全量 `669/669 PASS`；Performance Harness 现有专项 `27/27 PASS`；Web bridge-response `2/2`、image ticket `3/3`、media directory `4/4`、playback source `8/8`；Provider/Cancellation/Tasks/Settings 定向 Bridge 测试 `4/4 PASS`；Web build/typecheck PASS。
+- **结论：** `PARTIAL`。仓库没有 Phase D-Fast-V 专用 synthetic runner，无法合法取得 Provider 100+100、1255 tasks 60 秒、Cancellation 导航、Settings 人为延迟及五次导航的两轮性能计数，因此性能变化比例保持 `NOT_RUN`，不填造数据。
+- **产物：** 更新 `LMM Phase D-Fast HTTP Provider Frontend 性能整改报告.md`，新增 `phase-d-fast-validation-summary.md`。未访问正式数据库、NAS 或公网 Provider，未修改生产逻辑，未发布。
+# 2026-10-08 - PERFORMANCE-PHASEE-FAST-METADATA-BOUNDED-CONCURRENCY
+
+- **授权/范围：** 用户授权执行 Phase E-Fast Metadata Pipeline 有界并发化；冻结 Phase B-1、C-Fast、D-Fast；正式默认 ActiveMovieLimit 保持 1；禁止 NAS、发布及 C64。
+- **实现：** 新增独立 Provider、Image Download、Image CPU `ResourceGate`，Harness 通过内部 hook 设置 Active Movies；生产 DI 使用 gate，但默认 ActiveMovieLimit=1。MainWriter、BackgroundBuffer、TaskLog 语义未改变。
+- **Benchmark：** 256 synthetic movies、Fake Provider 50 ms，C1/C2/C4/C8/C16 先两轮；C2/C4/C16 因轮间差异超过 20% 各补一轮。全部 measured runs 256/256、Errors=0、Busy=0、Locked=0、TaskLog Lost/Pending/Errors=0、BackgroundBuffer drain。
+- **结论：** C1 median 245.94，C2 420.38，C4 499.74，C8 433.35，C16 438.98 movies/min；C8 为第一 saturation point，C32/C64 未测试；隔离候选 `CANDIDATE_ACTIVE_MOVIES=4`。前台 smoke 没有专用 runner，结果为 NOT_OBSERVABLE，报告结论 PARTIAL。
+- **验证：** Bridge 669/669 PASS；Harness tests 27/27 PASS（并行执行一次出现既有时序波动，单独重跑全量通过）；Bridge/Harness build 0 warning/0 error；Web build/typecheck PASS。产物为 `LMM Phase E-Fast Metadata Pipeline 并发化报告.md`、`phase-e-fast-scaling.csv`、`phase-e-fast-summary.md`。未部署、未发布。
+# 2026-10-08 - PERFORMANCE-PHASEF-FAST-ADAPTIVE-SCHEDULER
+
+- **授权/范围：** 用户授权执行 Phase F-Fast Adaptive Metadata Scheduler；仅新增 1/2/4 三档调度与 Harness 验证，冻结 Phase B-1/C-Fast/D-Fast/E-Fast gate；禁止 NAS、发布、FPK 和其他优化。
+- **实现：** 新增 `AdaptiveMetadataScheduler`，稳定窗口逐级升档，Foreground/MainWriter/TaskLog/BackgroundBuffer/Provider/Memory 压力快速降档，严重压力或异常 fail-safe=1；生产上限固定 4，既有 resource gate 不变；Harness 固定并发钩子关闭 adaptive。
+- **验证：** Phase F synthetic runner IDLE、FOREGROUND_PRESSURE、DB_PRESSURE、RECOVERY 各 2 runs 全部 PASS；Bridge 全量 `672/672`；MetadataSync/Image/NFO/TaskLog/BackgroundBuffer 专项 `102/102`；Harness `27/27`；Bridge/Harness build `0 warning/0 error`；Web build/typecheck PASS。
+- **结论：** 真实 adaptive 256 影片吞吐与完整前台 API p95 尚未测量，推荐生产模式为 `FIXED_1`，待 NAS 总验收决定是否启用 `ADAPTIVE_1_2_4`。报告为 `LMM Phase F-Fast Adaptive Scheduler 报告.md`。未部署、未发布。
+# 2026-10-08 - PERFORMANCE-INTEGRATED-TEST-RELEASE-BLOCKED
+
+- **授权/范围：** 用户授权生成 Phase B-1/C-Fast/D-Fast/E-Fast/F-Fast 集成测试版 FPK 与 Server+Remote Edge 合并 tar；禁止 NAS 上传/安装、Adaptive 启用和继续性能优化。
+- **已验证：** Bridge `672/672 PASS`、Performance Harness `27/27 PASS`、Web typecheck/build PASS（仅既有 bundle size warning）、Compose config PASS。
+- **阻塞：** Docker Desktop Linux 引擎不可用，无法构建/检查 linux/amd64 Server 与 Remote Edge、运行 lmm-test、生成合并 tar 或 FPK；Python 解释器不可用，fnOS controller/shell 门禁未执行。工作树含大量未提交 Phase B-F 改动，当前 HEAD `7fcf03be548b062b723f94fc95438dd9562c46ff` 不能作为已包含 dirty 改动的统一发布 revision。
+- **版本：** 已存在 1.4.6 FPK，下一未占用候选为 1.4.7；因发布门禁阻塞，未修改 VERSION、未同步版本、未生成产物。
+- **产物：** 已生成阻塞报告 `LMM 性能整改总集成测试版发布报告.md`；未生成、未上传 FPK/tar，未连接 NAS。

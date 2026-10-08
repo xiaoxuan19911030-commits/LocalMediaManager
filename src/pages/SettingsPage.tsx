@@ -47,6 +47,7 @@ const stable = (value: unknown) => JSON.stringify(value)
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const mediaStorageFallbackNoticeKey = 'lmm.mediaStorageFallbackNotice.v1'
 const pluginDisplayName = (id: string) => ({ private: 'Private', bus: 'BUS', javbus: 'JavBus' }[id.toLowerCase()] || id || '兼容服务')
+const emptyDataSafetyOverview: DataSafetyOverview = { databasePath: '', databaseBytes: 0, configDatabasePath: '', backupDirectory: '', cacheDirectory: '', logDirectory: '' }
 
 async function confirmExitIfTasksRunning() {
   try {
@@ -109,12 +110,21 @@ export default function SettingsPage() {
 
   const load = useCallback(() => {
     setError('')
-    return Promise.all([bridge.settings(), bridge.dataSafetyOverview(), bridge.allSettings(), bridge.defaultSettings(), bridge.health(), bridge.runtimeStorage()])
-      .then(([settings, data, all, defaultValues, healthValue, storageValue]) => {
-        setSnapshot(settings); setOverview(data); setOriginal(clone(all)); setDraft(clone(all)); setDefaults(defaultValues); setHealth(healthValue)
-        setRuntimeStorage(storageValue)
-        setMode(all.appearance.themeMode)
-        if (clientCapabilities().isDesktop && all.mediaStorage.usingFallbackDefault && window.localStorage.getItem(mediaStorageFallbackNoticeKey) !== 'shown') {
+    return Promise.allSettled([bridge.settings(), bridge.dataSafetyOverview(), bridge.allSettings(), bridge.defaultSettings(), bridge.health(), bridge.runtimeStorage()])
+      .then(results => {
+        const [settings, data, all, defaultValues, healthValue, storageValue] = results
+        if (settings.status === 'rejected' || all.status === 'rejected' || defaultValues.status === 'rejected') {
+          const failure = [settings, all, defaultValues].find(item => item.status === 'rejected') as PromiseRejectedResult
+          throw failure.reason
+        }
+        setSnapshot(settings.value); setOriginal(clone(all.value)); setDraft(clone(all.value)); setDefaults(defaultValues.value)
+        if (data.status === 'fulfilled') setOverview(data.value)
+        if (healthValue.status === 'fulfilled') setHealth(healthValue.value)
+        if (storageValue.status === 'fulfilled') setRuntimeStorage(storageValue.value)
+        const optionalFailure = [data, healthValue, storageValue].find(item => item.status === 'rejected')
+        if (optionalFailure?.status === 'rejected') setNotice(`设置页部分状态暂时不可用：${optionalFailure.reason instanceof Error ? optionalFailure.reason.message : '请求失败'}`)
+        setMode(all.value.appearance.themeMode)
+        if (clientCapabilities().isDesktop && all.value.mediaStorage.usingFallbackDefault && window.localStorage.getItem(mediaStorageFallbackNoticeKey) !== 'shown') {
           setNotice('检测到软件安装在 Windows 受保护目录。媒体资源默认保存到：我的文档\\Local Media Manager\\MediaStorage。你可以随时在：设置 → 媒体存储 修改保存位置。')
           window.localStorage.setItem(mediaStorageFallbackNoticeKey, 'shown')
         }
@@ -274,7 +284,7 @@ export default function SettingsPage() {
   }
 
   const remoteRecovery = shouldShowRemoteRecovery(clientCapabilities().canConfigureRuntime, currentClientRuntime(), error)
-  if (remoteRecovery && (!snapshot || !overview || !draft || !original || !defaults)) {
+  if (remoteRecovery && (!snapshot || !draft || !original || !defaults)) {
     return <WorkspacePage title="设置" description="设置与数据安全中心" primaryActions={[refreshAction(() => void load())]}>
       <Stack spacing={2}>
         <Alert severity="warning">Remote 当前未完成认证或暂时不可达。你仍可以切回本机、修改 Remote 地址或重新配对。</Alert>
@@ -282,7 +292,7 @@ export default function SettingsPage() {
       </Stack>
     </WorkspacePage>
   }
-  if (!snapshot || !overview || !draft || !original || !defaults) {
+  if (!snapshot || !draft || !original || !defaults) {
     return <WorkspacePage title="设置" description="设置与数据安全中心" error={error} loading={!error}/>
   }
 
@@ -313,10 +323,10 @@ export default function SettingsPage() {
           <AppearanceSection mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })}/>
           <MovieWallSection value={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setValue={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>
         </Stack>}
-        {category === 'data' && <DataSection overview={overview} ratingRetention={draft.ratingRetention} setRatingRetention={(value) => updateDraft('ratingRetention', value)} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} restoreMode={restoreMode} setRestoreMode={setRestoreMode} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
+        {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} ratingRetention={draft.ratingRetention} setRatingRetention={(value) => updateDraft('ratingRetention', value)} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} restoreMode={restoreMode} setRestoreMode={setRestoreMode} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
         {category === 'diagnostics' && <PerformanceDiagnosticsSection/>}
         {category === 'developer' && <ProviderPlayground/>}
-        {category === 'about' && <AboutSection overview={overview} health={health} system={draft.system} setSystem={(value) => updateDraft('system', value)} updateResult={updateResult} checkUpdates={checkUpdates}/>}
+        {category === 'about' && <AboutSection overview={overview ?? emptyDataSafetyOverview} health={health} system={draft.system} setSystem={(value) => updateDraft('system', value)} updateResult={updateResult} checkUpdates={checkUpdates}/>}
       </Stack>
     </Box>
     <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, zIndex: 2, mt: 2, mx: { xs: -2, md: -3 }, mb: { xs: -2, md: -3 }, px: { xs: 2, md: 3 }, py: 1.5, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>

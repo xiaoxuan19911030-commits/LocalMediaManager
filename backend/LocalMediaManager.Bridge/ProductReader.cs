@@ -378,14 +378,14 @@ public static class ProductReader
         return result;
     }
 
-    public static async Task<IReadOnlyList<TaskDto>> ReadTasksAsync(string databasePath, int? limit = null)
+    public static async Task<IReadOnlyList<TaskDto>> ReadTasksAsync(string databasePath, int? limit = null, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenAsync(databasePath);
         var libraryNames = new Dictionary<long, string>();
         await using (var libraries = connection.CreateCommand()) {
             libraries.CommandText = "SELECT Id,Name FROM Libraries";
-            await using var libraryReader = await libraries.ExecuteReaderAsync();
-            while (await libraryReader.ReadAsync()) libraryNames[libraryReader.GetInt64(0)] = libraryReader.GetString(1);
+            await using var libraryReader = await libraries.ExecuteReaderAsync(cancellationToken);
+            while (await libraryReader.ReadAsync(cancellationToken)) libraryNames[libraryReader.GetInt64(0)] = libraryReader.GetString(1);
         }
         var movieNames = new Dictionary<long, string>();
         await using (var movies = connection.CreateCommand()) {
@@ -405,8 +405,8 @@ public static class ProductReader
                   JOIN TaskMovieIds taskMovie ON taskMovie.Id=m.Id
                   LEFT JOIN MediaFiles mf ON mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video'
                 """;
-            await using var movieReader = await movies.ExecuteReaderAsync();
-            while (await movieReader.ReadAsync())
+            await using var movieReader = await movies.ExecuteReaderAsync(cancellationToken);
+            while (await movieReader.ReadAsync(cancellationToken))
                 if (!movieReader.IsDBNull(1)) movieNames[movieReader.GetInt64(0)] = movieReader.GetString(1);
         }
         await using var command = connection.CreateCommand();
@@ -427,8 +427,8 @@ public static class ProductReader
             command.Parameters.AddWithValue("$limit", limit.Value);
         }
         var tasks = new List<TaskDto>();
-        await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync()) {
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken)) {
             string type = reader.GetString(1);
             string? payload = Text(reader, 10);
             long? currentMovieId = reader.IsDBNull(14)?null:reader.GetInt64(14);

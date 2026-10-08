@@ -81,4 +81,20 @@ public sealed class FaceDetectionResultTests
         Assert.InRange(queue.MaximumObservedConcurrency, 1, 2);
         Assert.Equal(0, queue.ActiveCount);
     }
+
+    [Fact]
+    public void MissingModelIsNegativeCachedUntilTheFileAppears()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lmm-yunet-negative", Guid.NewGuid().ToString("N"));
+        try {
+            using var sessions = new AiModelSessionManager(new AiModelRegistry(root));
+            Assert.Null(sessions.TryGetSession(AiModelRegistry.YuNetFaceDetector.Id));
+            Assert.Null(sessions.TryGetSession(AiModelRegistry.YuNetFaceDetector.Id));
+            string path = new AiModelRegistry(root).GetRequiredPath(AiModelRegistry.YuNetFaceDetector.Id);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, [1, 2, 3]);
+            Assert.ThrowsAny<Exception>(() => sessions.TryGetSession(AiModelRegistry.YuNetFaceDetector.Id));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
 }
