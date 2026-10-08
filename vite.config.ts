@@ -6,6 +6,7 @@ import { fileURLToPath, URL } from 'node:url'
 
 const projectVersion = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()
 const gitCommit = () => {
+  if (process.env.RELEASE_GIT_SHA) return process.env.RELEASE_GIT_SHA
   try {
     return execSync('git rev-parse HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || 'unknown'
   } catch {
