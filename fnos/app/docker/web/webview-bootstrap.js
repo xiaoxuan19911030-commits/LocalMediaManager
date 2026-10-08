@@ -1,0 +1,32 @@
+(() => {
+  const KEY = 'LMM_WEBVIEW_BOOT_DIAGNOSTIC';
+  const meta = (name) => document.querySelector('meta[name="' + name + '"]')?.content || 'unknown';
+  const version = meta('lmm-version');
+  const revision = meta('lmm-revision');
+  const events = [];
+  const state = { version, revision, stages: [], resources: [], fetches: [], errors: [], root: null, fatal: false };
+  const safePath = (value) => { try { const u = new URL(value, location.href); return u.pathname; } catch { return '[invalid-url]'; } };
+  const safeError = (value) => String(value || 'Unknown error').replace(/[\r\n]+/g, ' ').replace(/(token|cookie|authorization|password|secret|key)=?[^ ]*/ig, '$1=[REDACTED]').slice(0, 300);
+  const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify({ version, revision, userAgent: navigator.userAgent, readyState: document.readyState, viewport: { width: innerWidth, height: innerHeight }, stages: state.stages.slice(-200), resources: state.resources.slice(-200), fetches: state.fetches.slice(-200), errors: state.errors.slice(-100), root: state.root })); } catch {} };
+  const stage = (name, detail = {}) => { const item = { at: new Date().toISOString(), stage: name, ...detail }; state.stages.push(item); events.push(item); save(); update(); };
+  const panel = document.createElement('div'); panel.id = 'lmm-webview-diagnostic'; panel.style.cssText = 'display:none;position:fixed;z-index:2147483647;top:12px;left:12px;right:12px;max-width:620px;padding:14px;background:#21151a;color:#fff;border:2px solid #ff718c;border-radius:8px;font:13px/1.45 system-ui,sans-serif;box-shadow:0 6px 24px #0008;white-space:pre-wrap';
+  panel.innerHTML = '<b>LMM WebView Diagnostic</b><div id="lmm-diag-body"></div><button id="lmm-diag-export" style="margin-top:8px">导出诊断</button> <button id="lmm-diag-copy">复制诊断</button>';
+  const update = () => { const last = state.stages[state.stages.length - 1] || {}; const err = state.errors[state.errors.length - 1] || {}; const f = state.fetches[state.fetches.length - 1] || {}; const body = panel.querySelector('#lmm-diag-body'); if (body) body.textContent = `Version: ${version}\nRevision: ${revision}\nStage: ${last.stage || 'BOOTSTRAP_START'}\nError: ${err.message || '-'}\nScript: ${err.script || '-'}\nLine/Column: ${err.line || '-'} / ${err.column || '-'}\nLast HTTP: ${f.path || '-'} / ${f.status || '-'}`; };
+  const show = (fatal = false) => { state.fatal = fatal; panel.style.display = 'block'; update(); };
+  const hide = () => { if (!state.fatal) panel.style.display = 'none'; };
+  const exportData = () => { const data = sessionStorage.getItem(KEY) || '{}'; const blob = new Blob([data], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `lmm-webview-diagnostic-${Date.now()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+  const copyData = () => navigator.clipboard?.writeText(sessionStorage.getItem(KEY) || '{}');
+  const mount = () => { if (!document.body.contains(panel)) document.body.appendChild(panel); panel.querySelector('#lmm-diag-export').onclick = exportData; panel.querySelector('#lmm-diag-copy').onclick = copyData; };
+  const originalFetch = window.fetch;
+  window.fetch = async (...args) => { const started = performance.now(); const input = args[0]; const path = safePath(typeof input === 'string' ? input : input?.url || ''); stage('STARTUP_API_REQUEST', { method: args[1]?.method || 'GET', path }); try { const response = await originalFetch(...args); const item = { method: args[1]?.method || 'GET', path, status: response.status, durationMs: Math.round(performance.now() - started), contentType: response.headers.get('content-type') || '' }; state.fetches.push(item); stage('STARTUP_API_RESPONSE', item); if (response.status >= 400) show(true); return response; } catch (error) { const item = { method: args[1]?.method || 'GET', path, status: 'FETCH_ERROR', durationMs: Math.round(performance.now() - started) }; state.fetches.push(item); state.errors.push({ type: 'fetch', message: safeError(error) }); stage('UNHANDLED_ERROR', { message: safeError(error) }); show(true); throw error; } };
+  window.addEventListener('error', (event) => { const target = event.target; const item = { type: target?.tagName === 'SCRIPT' ? 'script-resource' : target?.tagName === 'LINK' ? 'stylesheet-resource' : 'window.onerror', message: safeError(event.message || target?.src || target?.href || 'Resource error'), script: safePath(event.filename || target?.src || target?.href || ''), line: event.lineno || 0, column: event.colno || 0 }; state.errors.push(item); stage(item.type === 'window.onerror' ? 'UNHANDLED_ERROR' : item.type === 'script-resource' ? 'MAIN_SCRIPT_ERROR' : 'CSS_ERROR', item); show(true); }, true);
+  window.addEventListener('unhandledrejection', (event) => { const item = { type: 'unhandledrejection', message: safeError(event.reason?.message || event.reason), stack: safeError(event.reason?.stack) }; state.errors.push(item); stage('UNHANDLED_REJECTION', item); show(true); });
+  const observer = new PerformanceObserver((list) => list.getEntries().forEach((entry) => { if (entry.entryType === 'resource') state.resources.push({ path: safePath(entry.name), type: entry.initiatorType || '', durationMs: Math.round(entry.duration), transferSize: entry.transferSize || 0 }); save(); })); try { observer.observe({ type: 'resource', buffered: true }); } catch {}
+  window.__LMM_WEBVIEW_DIAGNOSTIC__ = { state, stage, show, hide, version, revision };
+  stage('BOOTSTRAP_START'); mount(); stage('MAIN_SCRIPT_REQUEST', { path: safePath(document.querySelector('script[type="module"]')?.src || '') }); stage('CSS_REQUEST', { path: safePath(document.querySelector('link[rel="stylesheet"]')?.href || '') });
+  document.addEventListener('DOMContentLoaded', () => stage('DOCUMENT_READY'));
+  setTimeout(() => { if (!state.root?.mounted) show(true); }, 5000);
+  setTimeout(() => { if (state.root?.mounted) hide(); }, 7000);
+  window.addEventListener('load', () => { stage('MAIN_SCRIPT_LOADED'); stage('CSS_LOADED'); });
+  window.addEventListener('beforeunload', save);
+})();

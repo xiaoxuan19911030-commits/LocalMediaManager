@@ -9,8 +9,12 @@ import { clientPlatform, isWebClient } from '@/services/clientPlatform'
 import { buildInfo } from '@/buildInfo'
 import { performanceDiagnosticsEnabled, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
 import './styles.css'
+import { installWebViewBootstrap, markWebViewStage } from '@/services/webviewDiagnostic'
 
+installWebViewBootstrap()
+markWebViewStage('REACT_BOOT_START')
 const root = document.getElementById('root')
+markWebViewStage(root ? 'REACT_ROOT_FOUND' : 'REACT_ROOT_MISSING')
 if (!root) throw new Error('Missing root element')
 
 class BootErrorBoundary extends React.Component<React.PropsWithChildren, { hasError: boolean }> {
@@ -25,16 +29,25 @@ class BootErrorBoundary extends React.Component<React.PropsWithChildren, { hasEr
   }
 }
 
-const renderApp = () => createRoot(root).render(
-  <React.StrictMode>
-    <BootErrorBoundary>
-      <LmmThemeProvider>
-        <BrandSplash />
-        <RouterProvider router={router} />
-      </LmmThemeProvider>
-    </BootErrorBoundary>
-  </React.StrictMode>,
-)
+const renderApp = () => {
+  markWebViewStage('REACT_MOUNT_ATTEMPT')
+  try {
+    createRoot(root).render(
+      <React.StrictMode>
+        <BootErrorBoundary>
+          <LmmThemeProvider>
+            <BrandSplash />
+            <RouterProvider router={router} />
+          </LmmThemeProvider>
+        </BootErrorBoundary>
+      </React.StrictMode>,
+    )
+    markWebViewStage('REACT_MOUNT_SUCCESS')
+  } catch (error) {
+    markWebViewStage('REACT_MOUNT_FAILED', error)
+    throw error
+  }
+}
 
 const initializePerformanceDiagnostics = async () => {
   if (!performanceDiagnosticsEnabled()) return

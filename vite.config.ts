@@ -7,7 +7,7 @@ import { fileURLToPath, URL } from 'node:url'
 const projectVersion = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()
 const gitCommit = () => {
   try {
-    return execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || 'unknown'
+    return execSync('git rev-parse HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || 'unknown'
   } catch {
     return 'unknown'
   }
@@ -19,6 +19,7 @@ export default defineConfig({
   define: {
     'import.meta.env.VITE_LMM_VERSION': JSON.stringify(projectVersion || 'unknown'),
     'import.meta.env.VITE_LMM_COMMIT': JSON.stringify(gitCommit()),
+    'import.meta.env.VITE_LMM_REVISION': JSON.stringify(gitCommit()),
     'import.meta.env.VITE_LMM_BUILD_TIME': JSON.stringify(new Date().toLocaleString()),
   },
   resolve: {
