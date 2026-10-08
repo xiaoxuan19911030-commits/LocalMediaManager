@@ -1030,3 +1030,9 @@
 - 构建：Server/Remote Edge 均 linux/amd64，OCI revision 一致；FPK 不含镜像，合并 tar 仅含两张正式镜像。
 - 验证：Bridge 672/672、Performance Harness 27/27、Web build/typecheck、Compose、Shell LF 17/17、Controller 44/44、fnOS native media regression 通过；隔离 lmm-test 新项目健康检查 HTTP 200，数据库迁移正常。旧 lmm-test 卷的 0024 checksum mismatch 被识别为旧测试数据问题，未删除或修改该卷。
 - 产物：FPK/tar 位于 `artifacts/fnos-release-1.5.7`；未上传、未安装 NAS，FNOS_PLATFORM_EVENTS 仍待真机验收。
+
+## 2026-10-08 - 1.5.7 Migration 0024 安装前兼容性门禁
+
+- 结论：`BLOCKED_MIGRATION_COMPATIBILITY`。旧 lmm-test volume 的 0024 checksum 为 `4195bae9f21a0a72742388ab9f4b56b4eaf80e922a9a4286efb3902351ace89d`，1.5.7 revision `0275e39209196d29834be7f20d962120a3ba664a` 使用 `1e9a4ddf3c8d13e876c16bc07aa47055f624e5e80f47bf40d5a36d990cb0c850`。
+- 根因：`9e287993` 曾向 0024 增加 SchemaVersion=24；1.5.7 携带未增加该语句的内容。隔离 `upgrade --confirm` 在写入前复现 mismatch 并停止。
+- 数据保护：旧 volume 只读读取，数据库前后 SHA-256 均为 `A8A2DC42D98BADADB31F68B049C13BA7E1F74375229616F8EC812C8037D4B25E`；未修改 NAS、正式数据库、Migration、runner 或发布产物。
