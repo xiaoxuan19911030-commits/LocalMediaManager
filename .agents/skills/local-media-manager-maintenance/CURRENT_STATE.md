@@ -324,3 +324,11 @@ fnOS 安装壳的已知稳定恢复产物：
 - Bridge 628/628、本地 Web build 和 Compose config 均通过；真实 fnOS DNS、代理、MetaTube/JavBus、首屏请求/耗时与选择器回归待用户安装验收，未上传或安装 NAS。
 - 已新增 `${TRIM_PKGVAR}/scraper/squid/upstream.conf` 的 Squid-compatible parent 配置入口；scraper-proxy 缺少/无效上游时 fail-closed，最终配置禁止 DIRECT。MetaTube 外部请求已配置为使用同一 scraper-proxy，内部服务通过 NO_PROXY 直连。来源：当前源码、Compose config、隔离 origin → parent Squid → child Squid 链路测试。
 - 当前源码/Git 历史/本机归档仍没有可验证的真实日本节点参数，因此本地仅证明 parent-only 路由结构；真实日本出口地区、认证、MetaTube/JavBus 可用性待用户提供兼容的上游 host/port/auth/TLS 信息并在 fnOS 验收。未上传、未安装 NAS，未生成新 FPK。`r`n
+
+## 2026-10-08 - 1.5.7 Phase B-F 集成测试版本地发布
+
+- 授权/范围：用户授权解除本地发布阻塞并生成 Phase B-1/C-Fast/D-Fast/E-Fast/F-Fast 集成版；冻结性能业务逻辑，禁止 NAS 上传/安装和 Adaptive 默认启用。
+- 版本与 revision：选择未发现历史产物的 1.5.7；完整 Git SHA `0275e39209196d29834be7f20d962120a3ba664a`。
+- 构建：Server/Remote Edge 均 linux/amd64，OCI revision 一致；FPK 不含镜像，合并 tar 仅含两张正式镜像。
+- 验证：Bridge 672/672、Performance Harness 27/27、Web build/typecheck、Compose、Shell LF 17/17、Controller 44/44、fnOS native media regression 通过；隔离 lmm-test 新项目健康检查 HTTP 200，数据库迁移正常。旧 lmm-test 卷的 0024 checksum mismatch 被识别为旧测试数据问题，未删除或修改该卷。
+- 产物：FPK/tar 位于 `artifacts/fnos-release-1.5.7`；未上传、未安装 NAS，FNOS_PLATFORM_EVENTS 仍待真机验收。

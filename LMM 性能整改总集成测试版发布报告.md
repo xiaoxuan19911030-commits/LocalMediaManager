@@ -40,3 +40,30 @@
 ## 结论
 
 本轮只完成了不依赖 Docker 的构建前验证，未达到正式本地发布门禁；没有生成或交付 FPK/tar，也没有上传、安装或连接 NAS。待 Docker Linux 引擎、Python 解释器和可提交的统一 Git revision 准备好后，才能继续发布步骤。
+
+## 2026-10-08 最终本地发布门禁
+
+- 版本：1.5.7
+- 完整 Git SHA：0275e39209196d29834be7f20d962120a3ba664a
+- Server Image ID：sha256:199b0346ca1005855090337fdc870c4e5aae2e40f2d5bb745b770e33cb7c657c
+- Remote Edge Image ID：sha256:356be5b78bbc8b1f8c80539c2344e966804d56a73e16e0144ee38bbe1f7a92f1
+- 镜像 tar：`D:\自用软件\源代码目录\本地媒体管理器\artifacts\fnos-release-1.5.7\localmediamanager-images-1.5.7.tar`
+- tar SHA-256：D0F93369E39E714E4A9B9B38E780CBE1BF6D064D88D935EE3BE479B3EF53D020
+- FPK：`D:\自用软件\源代码目录\本地媒体管理器\artifacts\fnos-release-1.5.7\localmediamanager-1.5.7.fpk`
+- FPK SHA-256：8B5660D6F837EE36AB6586A8F71AFF50BD74FB2A108DE54D3499FF4B792F2C08
+- 正式默认：`RECOMMENDED_PRODUCTION_MODE = FIXED_1`，Active Movies 默认 1；Adaptive Scheduler 保留但未启用。
+
+### 门禁
+
+- Bridge：672/672 PASS
+- Performance Harness：27/27 PASS
+- Web typecheck/build：PASS；保留既有 bundle size warning
+- Compose config：PASS
+- Shell LF：17/17 PASS
+- fnOS Controller：44/44 PASS
+- fnOS native media authorization regression：PASS（本地真实 Docker 模拟；FNOS_PLATFORM_EVENTS=NOT_TESTED）
+- 隔离 lmm-test smoke：PASS；Server healthy、Gateway started、`/health` HTTP 200、migration/databaseAvailable PASS。首次复用旧测试卷出现 0024 checksum mismatch，未修改旧卷；随后使用全新隔离项目/卷通过。
+- 两张镜像：linux/amd64，OCI revision 与完整 Git SHA 一致
+- FPK：不含 Docker 镜像；tar：仅含 Server 与 Remote Edge
+
+本次只完成本地发布门禁和产物生成。未上传 NAS、未安装 NAS、未进行 NAS 真机性能验收，不能以本报告替代 NAS 验收。

@@ -1022,3 +1022,11 @@
 - **阻塞：** Docker Desktop Linux 引擎不可用，无法构建/检查 linux/amd64 Server 与 Remote Edge、运行 lmm-test、生成合并 tar 或 FPK；Python 解释器不可用，fnOS controller/shell 门禁未执行。工作树含大量未提交 Phase B-F 改动，当前 HEAD `7fcf03be548b062b723f94fc95438dd9562c46ff` 不能作为已包含 dirty 改动的统一发布 revision。
 - **版本：** 已存在 1.4.6 FPK，下一未占用候选为 1.4.7；因发布门禁阻塞，未修改 VERSION、未同步版本、未生成产物。
 - **产物：** 已生成阻塞报告 `LMM 性能整改总集成测试版发布报告.md`；未生成、未上传 FPK/tar，未连接 NAS。
+
+## 2026-10-08 - 1.5.7 Phase B-F 集成测试版本地发布
+
+- 授权/范围：用户授权解除本地发布阻塞并生成 Phase B-1/C-Fast/D-Fast/E-Fast/F-Fast 集成版；冻结性能业务逻辑，禁止 NAS 上传/安装和 Adaptive 默认启用。
+- 版本与 revision：选择未发现历史产物的 1.5.7；完整 Git SHA `0275e39209196d29834be7f20d962120a3ba664a`。
+- 构建：Server/Remote Edge 均 linux/amd64，OCI revision 一致；FPK 不含镜像，合并 tar 仅含两张正式镜像。
+- 验证：Bridge 672/672、Performance Harness 27/27、Web build/typecheck、Compose、Shell LF 17/17、Controller 44/44、fnOS native media regression 通过；隔离 lmm-test 新项目健康检查 HTTP 200，数据库迁移正常。旧 lmm-test 卷的 0024 checksum mismatch 被识别为旧测试数据问题，未删除或修改该卷。
+- 产物：FPK/tar 位于 `artifacts/fnos-release-1.5.7`；未上传、未安装 NAS，FNOS_PLATFORM_EVENTS 仍待真机验收。
