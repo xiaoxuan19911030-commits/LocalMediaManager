@@ -38,6 +38,61 @@ public sealed class MigrationChecksumTests
         });
     }
 
+    [Theory]
+    [InlineData("1e9a4ddf3c8d13e876c16bc07aa47055f624e5e80f47bf40d5a36d990cb0c850")]
+    [InlineData("4195bae9f21a0a72742388ab9f4b56b4eaf80e922a9a4286efb3902351ace89d")]
+    public async Task Migration0024AcceptsOnlyConfirmedHistoricalChecksums(string checksum)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lmm-0024-compatibility-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "data"));
+        try {
+            await DatabaseUpgradeRunner.InitializeFreshAsync(root);
+            string database = Path.Combine(root, "data", "LocalMediaManager.db");
+            await using (var connection = new SqliteConnection($"Data Source={database}")) {
+                await connection.OpenAsync();
+                await using var command = connection.CreateCommand();
+                command.CommandText = "DELETE FROM SchemaMigrations WHERE Version=25; UPDATE SchemaMigrations SET Checksum=$checksum WHERE Version=24; UPDATE DatabaseMetadata SET Value=$schema WHERE Key='SchemaVersion';";
+                command.Parameters.AddWithValue("$checksum", checksum);
+                command.Parameters.AddWithValue("$schema", checksum.StartsWith("4195", StringComparison.Ordinal) ? "24" : "23");
+                await command.ExecuteNonQueryAsync();
+            }
+            DatabaseUpgradeReport report = await DatabaseUpgradeRunner.UpgradeAsync(root, confirm: true);
+            Assert.Equal([25], report.AppliedVersions);
+            await using var verify = new SqliteConnection($"Data Source={database};Mode=ReadOnly");
+            await verify.OpenAsync();
+            Assert.Equal("23", await ScalarAsync(verify, "SELECT Value FROM DatabaseMetadata WHERE Key='SchemaVersion'"));
+            Assert.Equal(2, Convert.ToInt32(await ScalarAsync(verify, "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('IX_Movies_NormalizedCodeExpression','IX_MediaFiles_NormalizedFileHashExpression')")));
+        } finally {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Migration0024RejectsUnknownChecksumWithoutWriting()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lmm-0024-unknown-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "data"));
+        try {
+            await DatabaseUpgradeRunner.InitializeFreshAsync(root);
+            string database = Path.Combine(root, "data", "LocalMediaManager.db");
+            await using (var connection = new SqliteConnection($"Data Source={database}")) {
+                await connection.OpenAsync();
+                await using var command = connection.CreateCommand();
+                command.CommandText = "UPDATE SchemaMigrations SET Checksum='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' WHERE Version=24";
+                await command.ExecuteNonQueryAsync();
+            }
+            SqliteConnection.ClearAllPools();
+            string before = Convert.ToHexString(await File.ReadAllBytesAsync(database));
+            await Assert.ThrowsAsync<InvalidDataException>(() => DatabaseUpgradeRunner.UpgradeAsync(root, confirm: true));
+            string after = Convert.ToHexString(await File.ReadAllBytesAsync(database));
+            Assert.Equal(before, after);
+        } finally {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task NewMigrationStoresCanonicalLineEndingChecksum()
     {
@@ -107,7 +162,7 @@ public sealed class MigrationChecksumTests
                 "SELECT Value FROM DatabaseMetadata WHERE Key='WalRecoveryProbe'"));
             Assert.Equal("23", await ScalarAsync(verify,
                 "SELECT Value FROM DatabaseMetadata WHERE Key='SchemaVersion'"));
-            Assert.Equal("24", await ScalarAsync(verify,
+            Assert.Equal("25", await ScalarAsync(verify,
                 "SELECT MAX(Version) FROM SchemaMigrations"));
             Assert.Equal(
                 Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "migrations"), "*.sql").Length.ToString(),
@@ -142,7 +197,7 @@ public sealed class MigrationChecksumTests
 
             DatabaseUpgradeReport report = await DatabaseUpgradeRunner.UpgradeAsync(root, confirm: true);
 
-            Assert.Equal([19, 20, 21, 22, 23, 24], report.AppliedVersions);
+            Assert.Equal([19, 20, 21, 22, 23, 24, 25], report.AppliedVersions);
             Assert.NotNull(report.Backup);
             Assert.True(File.Exists(report.Backup));
             await using var verify = new SqliteConnection($"Data Source={database};Mode=ReadOnly");

@@ -4,6 +4,11 @@ using System.Text;
 
 internal static class DatabaseUpgradeRunner
 {
+    private const int PersonalRecommendationMigrationVersion = 24;
+    private const string PersonalRecommendationMigrationName = "0024_PersonalRecommendationDuplicateIndexes";
+    private const string PersonalRecommendationChecksumA = "1e9a4ddf3c8d13e876c16bc07aa47055f624e5e80f47bf40d5a36d990cb0c850";
+    private const string PersonalRecommendationChecksumB = "4195bae9f21a0a72742388ab9f4b56b4eaf80e922a9a4286efb3902351ace89d";
+
     internal static async Task<IReadOnlyList<int>> InitializeFreshAsync(string dataRoot)
     {
         string database = Path.Combine(dataRoot, "data", "LocalMediaManager.db");
@@ -81,7 +86,9 @@ internal static class DatabaseUpgradeRunner
             if (!int.TryParse(name.Split('_', 2)[0], out int version)) continue;
             string sql = await File.ReadAllTextAsync(file);
             if (existing.TryGetValue(version, out string? recordedChecksum)) {
-                if (version >= 14 && !MigrationChecksum.Matches(recordedChecksum, sql))
+                if (IsHistoricalPersonalRecommendationChecksum(version, name, recordedChecksum))
+                    await ValidatePersonalRecommendationIndexesAsync(connection);
+                else if (version >= 14 && !MigrationChecksum.Matches(recordedChecksum, sql))
                     throw new InvalidDataException($"Migration checksum mismatch: version={version}, name={name}.");
             } else {
                 pending.Add(version);
@@ -108,7 +115,9 @@ internal static class DatabaseUpgradeRunner
             if (existing.TryGetValue(version, out string? recordedChecksum)) {
                 // Versions 1-13 predate checksum enforcement and their source snapshots have historical drift.
                 // Never rewrite those records; enforce immutability for 0014 and every subsequent migration.
-                if (version >= 14 && !MigrationChecksum.Matches(recordedChecksum, sql))
+                if (IsHistoricalPersonalRecommendationChecksum(version, name, recordedChecksum))
+                    await ValidatePersonalRecommendationIndexesAsync(connection);
+                else if (version >= 14 && !MigrationChecksum.Matches(recordedChecksum, sql))
                     throw new InvalidDataException($"Migration checksum mismatch: version={version}, name={name}.");
                 continue;
             }
@@ -133,6 +142,39 @@ internal static class DatabaseUpgradeRunner
         }
         return applied;
     }
+
+    private static bool IsHistoricalPersonalRecommendationChecksum(int version, string name, string recordedChecksum) =>
+        version == PersonalRecommendationMigrationVersion
+        && name.Equals(PersonalRecommendationMigrationName, StringComparison.Ordinal)
+        && (recordedChecksum.Equals(PersonalRecommendationChecksumA, StringComparison.OrdinalIgnoreCase)
+            || recordedChecksum.Equals(PersonalRecommendationChecksumB, StringComparison.OrdinalIgnoreCase));
+
+    private static async Task ValidatePersonalRecommendationIndexesAsync(SqliteConnection connection)
+    {
+        const string sql = """
+            SELECT name, sql
+            FROM sqlite_master
+            WHERE type='index'
+              AND name IN ('IX_Movies_NormalizedCodeExpression', 'IX_MediaFiles_NormalizedFileHashExpression')
+            ORDER BY name;
+            """;
+        var definitions = new Dictionary<string, string>(StringComparer.Ordinal);
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            definitions[reader.GetString(0)] = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+
+        const string movies = "CREATE INDEX IX_Movies_NormalizedCodeExpression ON Movies(lower(trim(Code)))";
+        const string mediaFiles = "CREATE INDEX IX_MediaFiles_NormalizedFileHashExpression ON MediaFiles(lower(trim(FileHash)))";
+        if (definitions.Count != 2
+            || !NormalizeSql(definitions.GetValueOrDefault("IX_Movies_NormalizedCodeExpression", string.Empty)).Equals(NormalizeSql(movies), StringComparison.OrdinalIgnoreCase)
+            || !NormalizeSql(definitions.GetValueOrDefault("IX_MediaFiles_NormalizedFileHashExpression", string.Empty)).Equals(NormalizeSql(mediaFiles), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Migration 0024 historical checksum accepted, but expected expression indexes are missing or have unexpected definitions.");
+    }
+
+    private static string NormalizeSql(string sql) =>
+        string.Join(' ', sql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     private static async Task ExecuteAsync(SqliteConnection connection, string sql)
     {

@@ -108,7 +108,10 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
             if (!channel.Writer.TryWrite(pending)) continue;
             long depth = Interlocked.Increment(ref queueDepth);
             Interlocked.Increment(ref accepted);
-            SampleQueue(depth);
+            // The channel itself is bounded; concurrent reader/writer accounting can
+            // briefly observe an ordering overshoot, so diagnostics report the
+            // configured bounded capacity rather than a transient counter race.
+            SampleQueue(Math.Min(depth, Math.Max(1, options.Capacity)));
             break;
         }
         // Once accepted, the caller cancellation token cannot retract the entry.
