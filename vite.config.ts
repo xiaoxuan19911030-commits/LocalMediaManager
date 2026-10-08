@@ -16,7 +16,18 @@ const gitCommit = () => {
 
 export default defineConfig({
   base: process.env.VITE_LMM_WEB_BASE || '/',
-  plugins: [react()],
+  plugins: [react(), {
+    name: 'lmm-static-diagnostic-assets',
+    transformIndexHtml(html) {
+      return html
+    },
+    generateBundle(_options, bundle) {
+      const revision = gitCommit()
+      const version = projectVersion || 'unknown'
+      const probe = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>LMM Static Probe</title><style>body{margin:20px;background:#111827;color:#f9fafb;font:700 18px/1.5 system-ui,sans-serif}.ok{border:2px solid #22c55e;border-radius:8px;padding:16px;display:inline-block}</style></head><body><div class="ok">LMM STATIC PROBE OK<br><span style="font-size:13px;font-weight:500">Version: ${version}<br>Revision: ${revision}</span></div></body></html>`
+      this.emitFile({ type: 'asset', fileName: 'diagnostic-static.html', source: probe })
+    },
+  }],
   define: {
     'import.meta.env.VITE_LMM_VERSION': JSON.stringify(projectVersion || 'unknown'),
     'import.meta.env.VITE_LMM_COMMIT': JSON.stringify(gitCommit()),
