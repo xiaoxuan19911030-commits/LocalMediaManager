@@ -585,7 +585,10 @@ export function MovieWall({
     </Menu>
   </Stack>
 
-  return <WorkspacePage title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} loading={loading} error={error}>
+  return <WorkspacePage title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} loading={loading} error={error}
+    layoutMeasurement={displaySettingsReady && !initialLayoutReady && view === 'grid'
+      ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
+      : undefined}>
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
       <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
     </Box>

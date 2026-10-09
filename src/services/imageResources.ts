@@ -13,14 +13,16 @@ export function imageResourceFromUrl(src?: string): ImageResource | undefined {
   if (!src) return undefined
   let url: URL
   try { url = new URL(src, serverOrigin()) } catch { return undefined }
+  const basePath = new URL(serverOrigin(), typeof window === 'undefined' ? 'http://localhost' : window.location.origin).pathname.replace(/\/$/, '')
+  const resourcePath = basePath && url.pathname.startsWith(`${basePath}/`) ? url.pathname.slice(basePath.length) : url.pathname
   const patterns: Array<[RegExp, ImageResourceType]> = [
     [/^\/api\/images\/(\d+)\/primary$/, 'movie'],
     [/^\/api\/image-assets\/(\d+)\/content$/, 'asset'],
     [/^\/api\/actors\/(\d+)\/image$/, 'actor'],
   ]
   for (const [pattern, type] of patterns) {
-    const match = url.pathname.match(pattern)
-    if (match) return { type, id: Number(match[1]), path: `${url.pathname}${url.search}` }
+    const match = resourcePath.match(pattern)
+    if (match) return { type, id: Number(match[1]), path: `${resourcePath}${url.search}` }
   }
   return undefined
 }

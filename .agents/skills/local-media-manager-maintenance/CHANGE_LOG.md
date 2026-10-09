@@ -1,3 +1,10 @@
+## 2026-10-09 - ACTOR-IMAGE-TICKET-GATEWAY-PREFIX-AND-MOVIEWALL-LOADING-1.6.1
+
+- **授权/范围：** 用户授权修复真实 1.6.1 NAS 诊断中确认的演员图片 401、影片墙持续 Loading 及 Stage-1 图片错误提示；未修改数据库、Migration、Gateway 认证协议、性能业务逻辑、Docker Volume、媒体数据或 NAS。
+- **证据/根因：** fnOS WebView 的资源 URL 路径含 `/app/localmediamanager` 前缀，`imageResourceFromUrl` 只匹配 `/api/...` 且保留了前缀，导致 ticket 未附加并直接请求受保护演员图片；MovieWall 初始布局测量位于 Workspace 的 loading 分支内，`initialLayoutReady` 无法成立，形成持续 spinner。
+- **处理：** 资源解析先剥离 Gateway 前缀并用规范 `/api/...` 路径生成带 ticket URL；布局测量插槽移到 loading 分支外并在 measure-only 模式提前挂载；Stage-1 对图片 resource error（含演员图片 401）仅记录，增加关闭按钮并避免关闭后立即重弹。
+- **验证：** TypeScript/Web build PASS；演员图片路径、ticket 拼接、MovieWall layout gate、Stage-1 非致命错误与关闭行为专项测试 `9/9 PASS`。未生成新 FPK/tar，未部署或连接 NAS。
+- **未完成项：** 需在后续明确的合法发布版本中重建并在 NAS 真机确认演员图片 200、无图 fallback、影片墙加载结束及原功能回归。
 # 更新与修复记录
 
 ## 2026-10-07 - Phase A-1 MainWriter transaction diagnostics groundwork

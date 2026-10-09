@@ -69,6 +69,11 @@ export function MovieResultContainer({
   useEffect(() => {
     if (import.meta.env.DEV) console.debug('[MovieWall] Received Count', { count: items.length, total })
   }, [items.length, total])
+  if (measureOnly) return <Box aria-hidden sx={{ position: 'relative', width: '100%', height: 0 }}>
+    <Box sx={{ position: 'absolute', insetInline: 0, top: 0, visibility: 'hidden', pointerEvents: 'none' }}>
+      <MediaCardGrid display={display} onPageCapacityChange={onPageCapacityChange} measureOnly />
+    </Box>
+  </Box>
   return <Stack spacing={2}>
     {title && <SectionTitle title={total === undefined ? title : `${title}（${total}）`}/>}
     {items.length === 0 ? <><EmptyState title={emptyTitle} description={emptyDescription}/>{measureOnly && <Box sx={{ position: 'relative', width: '100%', height: 0 }}><Box sx={{ position: 'absolute', insetInline: 0, top: 0, visibility: 'hidden', pointerEvents: 'none' }}><MediaCardGrid display={display} onPageCapacityChange={onPageCapacityChange} diagnostic={onDiagnostic} measureOnly/></Box></Box>}</> : view === 'list'

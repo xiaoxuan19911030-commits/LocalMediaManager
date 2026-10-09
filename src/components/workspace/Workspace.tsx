@@ -30,6 +30,7 @@ export function WorkspacePage({
   loading,
   error,
   empty,
+  layoutMeasurement,
   children,
 }: {
   title: string
@@ -44,6 +45,7 @@ export function WorkspacePage({
   loading?: boolean
   error?: string
   empty?: { title: string; description: string }
+  layoutMeasurement?: ReactNode
   children?: ReactNode
 }) {
   return <Box>
@@ -60,6 +62,7 @@ export function WorkspacePage({
     </Paper>
     {filters && <FilterBar activeCount={activeFilterCount} onClear={onClearFilters}>{filters}</FilterBar>}
     {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+    {layoutMeasurement}
     {loading ? <WorkspaceLoading/> : empty ? <EmptyState title={empty.title} description={empty.description}/> : children}
   </Box>
 }
