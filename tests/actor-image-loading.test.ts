@@ -31,6 +31,16 @@ test('stage1 treats image resource errors as non-fatal and supports dismissal', 
   assert.match(source, /if \(state\.dismissed\) return/)
 })
 
+test('stage1 classifies cancelled fetches without opening the fatal panel', () => {
+  const source = readFileSync(resolve(root, 'public/webview-bootstrap.js'), 'utf8')
+  assert.match(source, /const isCancellation = \(error, input, init\)/)
+  assert.match(source, /status: cancelled \? 'CANCELLED' : 'FETCH_ERROR'/)
+  assert.match(source, /recordCancellation\(\{ type: 'fetch', path, message: safeError\(error\) \}\)/)
+  assert.match(source, /if \(cancelled\) recordCancellation[\s\S]*?else \{ state\.errors\.push/)
+  assert.match(source, /if \(isCancellation\(event\.reason\)\) \{ recordCancellation\(item\); return; \}/)
+  assert.match(source, /if \(response\.status >= 400 && !isImagePath\(path\)\) show\(true\)/)
+})
+
 test('loading cleanup covers success, error, and cancellation paths', () => {
   const wall = readFileSync(resolve(root, 'src/components/workspace/MovieWall.tsx'), 'utf8')
   const actor = readFileSync(resolve(root, 'src/pages/ActorDetailPage.tsx'), 'utf8')

@@ -1067,3 +1067,11 @@
 - **处理：** Bridge 通用异常中间件在普通异常前识别 `RequestAborted` 的 `OperationCanceledException`，响应未开始时仅设置 499 并重新抛出，由外层性能诊断记录 `Cancelled`；真正异常继续走原 500 路径。Web CoverCrop 增加可取消的代次作用域，MovieWall 在查询代次/页码/筛选变化时切换作用域并清理旧 pending/waiters；旧 promise 通过 generation 检查不得清理新作用域，保留 16ms 聚合、movieId 去重、C1 和共享 resolved cache。
 - **回归：** CoverCrop 快速翻页模型 4/4 PASS（20 次翻页、取消后无 16ms 重发、同 movieId 去重、共享作用域隔离）；Web 源码门禁 3/3 PASS；Web 全量 Node 测试 38/38 PASS；Web typecheck/build PASS；fnOS Web build PASS；Bridge CoverCrop 定向 4/4 PASS；Bridge 全量 678/678 PASS；Bridge Release build 0 warning/0 error。之前一次并行运行出现的既有 `ReadOnlyOpenStrategyTests` 临时 test.db 清理竞争，在串行完整复跑中未再出现。
 - **未完成项：** 未升版本、未提交发布、未生成 FPK/tar、未上传或安装 NAS；本轮可进入 NAS 测试发布。
+
+## 2026-10-09 - WEBVIEW-STAGE1-ABORTERROR-CANCELLATION-DIAGNOSTIC
+
+- **授权/范围：** 用户授权修复 1.6.4 WebView Stage-1 将预期 AbortError 误报为致命面板的问题；仅修改 `public/webview-bootstrap.js`、对应 Web 测试和本报告，不升版本、不生成发布包、不连接或安装 NAS。
+- **证据/根因：** 真机 `/api/videos/cover-crops` 返回 HTTP 200 后，快速翻页取消旧请求产生 `AbortError`；旧 bootstrap 的 fetch catch 与 `unhandledrejection` 对所有异常均调用 `show(true)`，未区分取消。
+- **处理：** 增加取消识别和 `CANCELLED` 事件/持久化记录；已取消 fetch 的状态记录为 `CANCELLED` 且不进入 fatal errors；已取消 Promise rejection 同样只记录取消。非取消运行时异常、脚本/样式错误和 HTTP 500 继续触发 Stage-1。
+- **验证：** WebView/取消专项 `12/12 PASS`；Web 全量 `39/39 PASS`；TypeScript、Web build、fnOS Web build、`git diff --check` PASS；源码 bootstrap 与 fnOS 构建生成脚本 SHA-256 一致。未修改 CoverCrop、MovieWall、Bridge、Server、数据库或用户数据。
+- **待验：** 需要用户在 NAS 1.6.4 真机快速翻页场景复测确认 Stage-1 不再因正常取消自动弹出。
