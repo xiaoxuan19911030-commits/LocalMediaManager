@@ -71,6 +71,69 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CoverCropDetectionFailureReturnsFallbackWithoutFailingTheBatch()
+    {
+        string source = Path.Combine(root, "crop-fallback.png");
+        await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.Green));
+        await using (SqliteConnection connection = await Open()) {
+            for (long id = 501; id <= 503; id++) {
+                await InsertMovie(connection, id, $"CROP-{id}", "Crop");
+                string at = DateTimeOffset.UtcNow.ToString("O");
+                await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES($id,$id,'Poster',$path,1,$at,$at,'Legacy',0,0,'Unknown')", ("$id", id), ("$path", source), ("$at", at));
+            }
+        }
+
+        var service = new CoverCropService(Database, new FailingFaceDetection());
+        IReadOnlyDictionary<long, CoverCropDto> result = await service.ResolveManyAsync([501, 502, 503]);
+
+        Assert.Equal(3, result.Count);
+        Assert.All(result.Values, value => {
+            Assert.Equal("AutoFace", value.Mode);
+            Assert.Equal(.5, value.FocusX);
+            Assert.Equal(.5, value.FocusY);
+        });
+    }
+
+    [Fact]
+    public async Task CoverCropCancellationStopsTheResolveInsteadOfTurningIntoFallback()
+    {
+        string source = Path.Combine(root, "crop-cancel.png");
+        await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.Green));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 504, "CROP-504", "Crop");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(504,504,'Poster',$path,1,$at,$at,'Legacy',0,0,'Unknown')", ("$path", source), ("$at", at));
+        }
+
+        using var cancellation = new CancellationTokenSource();
+        var service = new CoverCropService(Database, new BlockingFaceDetection());
+        Task<CoverCropDto> pending = service.ResolveAsync(504, cancellation.Token);
+        await Task.Delay(40);
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await pending);
+    }
+
+    [Fact]
+    public async Task CoverCropSingleDetectionTimeoutReturnsFallback()
+    {
+        string source = Path.Combine(root, "crop-timeout.png");
+        await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.Green));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 505, "CROP-505", "Crop");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(505,505,'Poster',$path,1,$at,$at,'Legacy',0,0,'Unknown')", ("$path", source), ("$at", at));
+        }
+
+        var service = new CoverCropService(Database, new SlowFaceDetection(), faceDetectionTimeout: TimeSpan.FromMilliseconds(25));
+        CoverCropDto result = await service.ResolveAsync(505);
+
+        Assert.Equal("AutoFace", result.Mode);
+        Assert.Equal(.5, result.FocusX);
+        Assert.Equal(.5, result.FocusY);
+    }
+
+    [Fact]
     public async Task DownloadValidatesAtomicallyAndPreservesExistingImage()
     {
         byte[] png = CreatePng(48, 72, SKColors.CornflowerBlue);
@@ -907,4 +970,21 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         }
     }
     private sealed class UnavailableFaceDetection : IFaceDetectionService { public Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default) => throw new FileNotFoundException("AI model is unavailable: face-detection-yunet"); }
+    private sealed class FailingFaceDetection : IFaceDetectionService { public Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default) => throw new InvalidDataException("test face decode failure"); }
+    private sealed class BlockingFaceDetection : IFaceDetectionService
+    {
+        public async Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return new FaceDetectionResult([], "test");
+        }
+    }
+    private sealed class SlowFaceDetection : IFaceDetectionService
+    {
+        public async Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default)
+        {
+            await Task.Delay(500, token);
+            return new FaceDetectionResult([], "test");
+        }
+    }
 }

@@ -16,11 +16,16 @@ test('movie wall batches cover-crop requests and keeps lazy image loading', () =
   assert.match(batch, /setTimeout\(flush, 16\)/)
   assert.doesNotMatch(batch, /queueMicrotask\(flush\)/)
   assert.match(batch, /pending\.keys\(\)/)
+  assert.match(batch, /AbortController/)
+  assert.match(batch, /cancelPendingCoverCrops/)
+  assert.match(movieWallSource(), /cancelPendingCoverCrops\(\)/)
   const resources = readFileSync(resolve(root, 'src/services/imageResources.ts'), 'utf8')
   assert.match(resources, /inflight = new Map/)
   assert.match(resources, /inflight\.set\(key, request\)/)
   assert.match(card, /<SmartImage[^>]+onVisible=/)
 })
+
+function movieWallSource() { return readFileSync(resolve(root, 'src/components/workspace/MovieWall.tsx'), 'utf8') }
 
 test('initial movie wall layout gates requests and measures the final page capacity', () => {
   const movieWall = readFileSync(resolve(root, 'src/components/workspace/MovieWall.tsx'), 'utf8')

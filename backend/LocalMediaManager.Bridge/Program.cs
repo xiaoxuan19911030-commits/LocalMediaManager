@@ -273,6 +273,7 @@ app.Use(async (context, next) => {
     string result = "Success";
     using IDisposable operation = diagnostics.PushOperation(operationId, parentOperationId);
     try { await next(); }
+    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { result = "Cancelled"; }
     catch { result = "Error"; throw; }
     finally {
         diagnostics.Record("Api", context.Request.Path.Value ?? "/", "API_TOTAL",

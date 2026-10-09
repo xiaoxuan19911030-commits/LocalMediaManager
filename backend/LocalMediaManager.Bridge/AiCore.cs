@@ -53,8 +53,13 @@ public sealed class AiModelSessionManager(AiModelRegistry registry) : IDisposabl
         IAiModel model = registry.GetRequired(modelId);
         string path = registry.GetRequiredPath(modelId);
         string fingerprint = ModelFingerprint(path);
-        if (unavailable.TryGetValue(modelId, out string? previous) && string.Equals(previous, fingerprint, StringComparison.Ordinal))
+        PerformanceDiagnosticsRuntime.Service?.Record("Image", "YuNet", "YUNET_MODEL_PROBE", 0, "Started",
+            null, new Dictionary<string, object?> { ["modelId"] = modelId, ["fingerprint"] = fingerprint });
+        if (unavailable.TryGetValue(modelId, out string? previous) && string.Equals(previous, fingerprint, StringComparison.Ordinal)) {
+            PerformanceDiagnosticsRuntime.Service?.Record("Image", "YuNet", "YUNET_UNAVAILABLE_CACHE_HIT", 0, "Fallback",
+                null, new Dictionary<string, object?> { ["modelId"] = modelId });
             return null;
+        }
         unavailable.TryRemove(modelId, out _);
         Interlocked.Increment(ref loadAttemptCount);
         PerformanceDiagnosticsRuntime.Service?.Record("Image", "YuNet", "YUNET_LOAD_ATTEMPT", 0, "Started",

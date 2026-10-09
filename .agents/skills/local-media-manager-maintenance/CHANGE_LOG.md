@@ -1050,3 +1050,13 @@
 - **实现：** Migration Runner 仅对 Version=24、Name=0024_PersonalRecommendationDuplicateIndexes 接受已确认的 A/B checksum 白名单；其它 checksum 继续失败并在写入前停止。新增 0025_NormalizeSchemaContractVersion，将独立 SchemaVersion contract 统一为 23，不重写历史记录。
 - **验证：** A/B/全新数据库及未知 checksum 隔离 Migration 路径通过；未知 checksum 无写入；Bridge、Performance Harness、Web、Compose、Docker Smoke、FPK/tar preflight 通过。旧 lmm-test volume 只读且哈希未变化；未连接 NAS。
 - **发布：** 1.5.7 产物标记 INVALID/DO_NOT_INSTALL；1.5.8 产物由同一最终源码 revision 构建，完整 SHA、镜像 ID、tar/FPK SHA-256 记录在交付报告中。fnOS 安装仍待用户手动验收。
+
+## 2026-10-09 - COVERCROP-15S-BLOCKING-MINIMAL-FIX
+
+- **授权/范围：** 用户授权执行 1.6.2 真机 CoverCrop 15 秒堵塞专项诊断与最小修复；只处理 CoverCrop 超时/取消/批量降级、YuNet fallback 成本和旧 MovieWall 批次取消，不修改数据库 Schema、Migration、Metadata Pipeline 并发、TaskLog、MainWriter、BackgroundBuffer、Provider、演员图片修复或用户数据。
+- **证据/根因：** 前端 Bridge 普通请求固定 `15_000 ms`；CoverCrop endpoint 使用请求 CancellationToken；旧 middleware 将请求取消落入通用异常分支并返回 500。CoverCrop 在 YuNet session 探测前先解码、重采样并构造 640x640 Tensor，模型不可用时仍重复支付该成本。ResolveMany 保持 C1 串行，页面卸载前端批处理也没有主动取消。
+- **处理：** YuNet 先 probe/negative-cache，再做图片预处理；增加 CoverCrop 阶段诊断、fallback/取消分类和 YuNet probe/cache-hit 事件；ResolveCore 将 request token 传入 DB、AI、保存与 flight，取消不再转换为 fallback；请求取消不再被 API middleware 转成 500；MovieWall 卸载主动取消 CoverCrop batch，批请求传递 AbortSignal。保留 movie-level in-flight dedup、C1 bounded parallelism、cache 与 ticket/图片行为。
+- **验证：** Bridge 全量 `677/677 PASS`；CoverCrop/AI 定向测试 `46/46 PASS`；Web 专项 `13/13 PASS`；Web build、fnOS Web build、TypeScript、Bridge build PASS；Phase C-Fast Harness 33/100 IDs 与 C1/C2/C4/C8 全部 correctness/errors=0；YuNet unavailable 100 请求仅 1 次 load attempt。未升版本、未生成 FPK/tar、未连接或修改 NAS。
+- **待验：** 真实 NAS 15 秒 500、重叠批次 operationId 逐条阶段计数、13-15 秒 200 的真实阶段占比以及前后真机耗时仍需下一份诊断版验证。
+
+- **追加验证（2026-10-09）：** 新增单 ID 检测超时 fallback 后，CoverCrop 定向筛选 `4/4 PASS`，Bridge 全量 `678/678 PASS`，Node Web tests `33/33 PASS`，当前 Web build 与 Bridge build 均 PASS（Bridge 0 warning/0 error）。未升版本、未生成 FPK/tar、未连接或修改 NAS。

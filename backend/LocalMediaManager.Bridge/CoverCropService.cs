@@ -7,14 +7,15 @@ namespace LocalMediaManager.Bridge;
 public sealed record CoverCropDto(string Mode, double FocusX, double FocusY, bool Manual);
 public sealed record CoverCropUpdateCommand(string Mode);
 
-public sealed class CoverCropService(string databasePath, IFaceDetectionService faces, int maxParallelism = 1)
+public sealed class CoverCropService(string databasePath, IFaceDetectionService faces, int maxParallelism = 1, TimeSpan? faceDetectionTimeout = null)
 {
     private readonly ConcurrentDictionary<long, Lazy<Task<CoverCropDto>>> flights = new();
     private readonly int boundedParallelism = Math.Clamp(maxParallelism, 1, 8);
+    private readonly TimeSpan boundedFaceDetectionTimeout = faceDetectionTimeout ?? TimeSpan.FromSeconds(3);
 
     public async Task<CoverCropDto> ResolveAsync(long movieId, CancellationToken token = default)
     {
-        Lazy<Task<CoverCropDto>> candidate = new(() => ResolveCoreAsync(movieId), LazyThreadSafetyMode.ExecutionAndPublication);
+        Lazy<Task<CoverCropDto>> candidate = new(() => ResolveCoreAsync(movieId, token), LazyThreadSafetyMode.ExecutionAndPublication);
         Lazy<Task<CoverCropDto>> flight = flights.GetOrAdd(movieId, candidate);
         bool joined = !ReferenceEquals(candidate, flight);
         if (joined) PerformanceDiagnosticsRuntime.Service?.Record("Image", "CoverCrop", "COVERCROP_DEDUP_HIT", 0, "Joined", null,
@@ -24,27 +25,50 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
         return await flight.Value.WaitAsync(token);
     }
 
-    private async Task<CoverCropDto> ResolveCoreAsync(long movieId)
+    private async Task<CoverCropDto> ResolveCoreAsync(long movieId, CancellationToken token)
     {
+        using IDisposable total = PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_TOTAL", null,
+            new Dictionary<string, object?> { ["movieId"] = movieId });
         PerformanceDiagnosticsRuntime.Service?.Record("Image", "CoverCrop", "COVERCROP_RESOLVE", 0, "Started",
             null, new Dictionary<string, object?> { ["movieId"] = movieId });
         await using SqliteConnection connection = Open();
-        (string mode, double? focusX, double? focusY, string? version) = await ReadAsync(connection, movieId, CancellationToken.None);
-        string effectiveMode = NormalizeMode(mode, await GlobalModeAsync(connection, CancellationToken.None));
+        (string mode, double? focusX, double? focusY, string? version) state;
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_DB_LOOKUP", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
+            state = await ReadAsync(connection, movieId, token);
+        string effectiveMode;
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_SETTINGS", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
+            effectiveMode = NormalizeMode(state.mode, await GlobalModeAsync(connection, token));
         if (effectiveMode is "Left" or "Center" or "Right") return Manual(effectiveMode);
-        string? path = await CoverPathAsync(connection, movieId, CancellationToken.None);
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return new("AutoFace", .5, .5, false);
-        FileInfo file = new(path);
-        string nextVersion = $"{file.Length}:{file.LastWriteTimeUtc.Ticks}:{AiModelRegistry.YuNetFaceDetector.Version}";
-        if (version == nextVersion && focusX is >= 0 and <= 1) return new("AutoFace", focusX.Value, focusY ?? .5, false);
-        try {
-            FaceRectangle? face = (await faces.DetectAsync(path, CancellationToken.None)).LargestFace;
-            double x = face is null ? .5 : Math.Clamp(face.CenterX, .2, .8);
-            await StoreAsync(connection, movieId, "AutoFace", x, .5, nextVersion, CancellationToken.None);
-            return new("AutoFace", x, .5, false);
-        } catch {
-            return new("AutoFace", .5, .5, false);
+        string? path;
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_SOURCE_RESOLVE", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
+            path = await CoverPathAsync(connection, movieId, token);
+        FileInfo file;
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_FILE_CHECK", null, new Dictionary<string, object?> { ["movieId"] = movieId })) {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return Fallback(movieId, "MissingSource");
+            file = new(path);
         }
+        string nextVersion = $"{file.Length}:{file.LastWriteTimeUtc.Ticks}:{AiModelRegistry.YuNetFaceDetector.Version}";
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_CACHE_LOOKUP", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
+            if (state.version == nextVersion && state.focusX is >= 0 and <= 1) return new("AutoFace", state.focusX.Value, state.focusY ?? .5, false);
+        FaceRectangle? face;
+        try {
+            using IDisposable yunet = PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_YUNET", null, new Dictionary<string, object?> { ["movieId"] = movieId });
+            using var detectionCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+            detectionCancellation.CancelAfter(boundedFaceDetectionTimeout);
+            face = (await faces.DetectAsync(path, detectionCancellation.Token).WaitAsync(boundedFaceDetectionTimeout, token)).LargestFace;
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+            throw;
+        } catch (OperationCanceledException) {
+            return Fallback(movieId, "Timeout");
+        } catch (TimeoutException) {
+            return Fallback(movieId, "Timeout");
+        } catch (Exception error) {
+            return Fallback(movieId, "ExpectedDetectionFailure", error);
+        }
+        double x = face is null ? .5 : Math.Clamp(face.CenterX, .2, .8);
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_DB_SAVE", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
+            await StoreAsync(connection, movieId, "AutoFace", x, .5, nextVersion, token);
+        return new("AutoFace", x, .5, false);
     }
 
     public async Task<CoverCropDto> SetAsync(long movieId, CoverCropUpdateCommand command, CancellationToken token = default)
@@ -76,6 +100,12 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
     }
 
     private static CoverCropDto Manual(string mode) => new(mode, mode == "Left" ? 0 : mode == "Right" ? 1 : .5, .5, true);
+    private static CoverCropDto Fallback(long movieId, string reason, Exception? error = null)
+    {
+        PerformanceDiagnosticsRuntime.Service?.Record("Image", "CoverCrop", "COVERCROP_FALLBACK", 0, "Fallback", null,
+            new Dictionary<string, object?> { ["movieId"] = movieId, ["reason"] = reason, ["exceptionType"] = error?.GetType().FullName });
+        return new("AutoFace", .5, .5, false);
+    }
     private static string NormalizeMode(string? value, string fallback) => value is "AutoFace" or "Left" or "Center" or "Right" ? value : fallback;
     private SqliteConnection Open() { var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWriteCreate }.ToString()); c.Open(); return c; }
     private static async Task<(string Mode, double? X, double? Y, string? Version)> ReadAsync(SqliteConnection c, long id, CancellationToken token)

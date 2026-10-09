@@ -11,6 +11,7 @@ import { MovieResultContainer, useMovieActions } from '@/components/workspace/Mo
 import { WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import { bridge } from '@/services/bridge'
+import { cancelPendingCoverCrops } from '@/services/coverCropBatch'
 import { beginPerformanceOperation, recordPerformanceEvent } from '@/services/performanceDiagnostics'
 import { movieWallDiagnostic, movieWallDiagnosticError } from '@/components/workspace/movieWallDiagnostics'
 import type { AdvancedSearchFilters, MediaItem, MediaLibrary } from '@/types/media'
@@ -324,7 +325,7 @@ export function MovieWall({
 
   useEffect(() => {
     movieWallDiagnostic('MOVIEWALL_MOUNT', { view, itemsLength: items.length })
-    return () => movieWallDiagnostic('MOVIEWALL_UNMOUNT')
+    return () => { cancelPendingCoverCrops(); movieWallDiagnostic('MOVIEWALL_UNMOUNT') }
   }, [])
   useEffect(() => {
     const previous = previousLayoutReady.current
