@@ -26,7 +26,6 @@ export function markWebViewStage(name: string, detail?: unknown) {
   if (name === 'REACT_MOUNT_SUCCESS') {
     const root = document.getElementById('root')
     api.state.root = { exists: !!root, mounted: true, childCount: root?.children.length || 0, textLength: root?.textContent?.length || 0 }
-    api.stage('FIRST_RENDER')
     api.hide()
   }
   if (name === 'REACT_MOUNT_FAILED') api.show(true)

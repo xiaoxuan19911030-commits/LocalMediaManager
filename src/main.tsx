@@ -42,7 +42,7 @@ const renderApp = () => {
         </BootErrorBoundary>
       </React.StrictMode>,
     )
-    markWebViewStage('REACT_MOUNT_SUCCESS')
+    markWebViewStage('REACT_RENDER_REQUESTED')
   } catch (error) {
     markWebViewStage('REACT_MOUNT_FAILED', error)
     throw error
