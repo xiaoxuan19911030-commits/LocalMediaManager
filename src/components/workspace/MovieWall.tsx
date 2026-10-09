@@ -11,7 +11,8 @@ import { MovieResultContainer, useMovieActions } from '@/components/workspace/Mo
 import { WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import { bridge } from '@/services/bridge'
-import { cancelPendingCoverCrops } from '@/services/coverCropBatch'
+import { cancelPendingCoverCrops, createCoverCropScope } from '@/services/coverCropBatch'
+import type { CoverCropBatchScope } from '@/services/coverCropBatch'
 import { beginPerformanceOperation, recordPerformanceEvent } from '@/services/performanceDiagnostics'
 import { movieWallDiagnostic, movieWallDiagnosticError } from '@/components/workspace/movieWallDiagnostics'
 import type { AdvancedSearchFilters, MediaItem, MediaLibrary } from '@/types/media'
@@ -233,6 +234,8 @@ export function MovieWall({
   const movieActions = useMovieActions({ onNotice: setNotice })
 
   const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, view }), [defaultsSignature, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
+  const [visibleCoverCropScope, setVisibleCoverCropScope] = useState<CoverCropBatchScope>(() => createCoverCropScope())
+  const coverCropScopeRef = useRef(visibleCoverCropScope)
   const shouldRestoreScroll = useRef(saved.restoreScroll === true && saved.restoreSignature === stateSignature)
   const pendingScrollY = useRef(typeof saved.scrollY === 'number' ? saved.scrollY : 0)
   const buildSavedState = useCallback((): SavedMovieWallState => ({ page, search, query, sort, rating, metadataStatus, imageStatus, libraryId, view, defaultsSignature }), [defaultsSignature, imageStatus, libraryId, metadataStatus, page, query, rating, search, sort, view])
@@ -261,6 +264,9 @@ export function MovieWall({
       movieWallDiagnostic('MOVIEWALL_LOAD_BLOCKED_LAYOUT', { view, initialLayoutReady, displaySettingsReady, pageCapacity: adaptivePageSize, itemsLength: items.length })
       return
     }
+    cancelPendingCoverCrops(coverCropScopeRef.current)
+    const requestCoverCropScope = createCoverCropScope()
+    coverCropScopeRef.current = requestCoverCropScope
     loadAbortController.current?.abort()
     const abortController = new AbortController()
     loadAbortController.current = abortController
@@ -287,6 +293,7 @@ export function MovieWall({
         })
         if (seq === loadSeq.current) {
           if (import.meta.env.DEV) console.debug('[MovieWall] Search Response Count', { count: result.items.length, total: result.total, seq })
+          setVisibleCoverCropScope(requestCoverCropScope)
           setItems(result.items); setTotal(result.total)
           window.requestAnimationFrame(() => {
             if (seq !== loadSeq.current) { diagnostics.complete('Superseded', result.items.length, { supersededBySequence: loadSeq.current }); return }
@@ -325,8 +332,9 @@ export function MovieWall({
 
   useEffect(() => {
     movieWallDiagnostic('MOVIEWALL_MOUNT', { view, itemsLength: items.length })
-    return () => { cancelPendingCoverCrops(); movieWallDiagnostic('MOVIEWALL_UNMOUNT') }
+    return () => { cancelPendingCoverCrops(coverCropScopeRef.current); movieWallDiagnostic('MOVIEWALL_UNMOUNT') }
   }, [])
+  useLayoutEffect(() => { cancelPendingCoverCrops(coverCropScopeRef.current) }, [stateSignature])
   useEffect(() => {
     const previous = previousLayoutReady.current
     movieWallDiagnostic('MOVIEWALL_LAYOUT_READY_STATE', { previous, current: initialLayoutReady, reason: previous === initialLayoutReady ? 'state-observed' : 'state-changed', pageCapacity: adaptivePageSize, view })
@@ -591,7 +599,7 @@ export function MovieWall({
       ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
       : undefined}>
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
-      <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
+    <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} coverCropScope={visibleCoverCropScope} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
     </Box>
     {total > effectivePageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={goToPage} focusSignal={pageInputFocusSignal}/>}
     {childrenAfterResults?.(context)}

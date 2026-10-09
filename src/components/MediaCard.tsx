@@ -10,7 +10,7 @@ import { movieWallPageCapacity } from '@/components/workspace/movieWallPageCapac
 import { defaultMovieWallDisplay, movieWallAspectRatio, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import type { MediaItem } from '@/types/media'
 import { bridge } from '@/services/bridge'
-import { coverCropForMovie, invalidateCoverCrop } from '@/services/coverCropBatch'
+import { coverCropForMovie, invalidateCoverCrop, type CoverCropBatchScope } from '@/services/coverCropBatch'
 import { movieWallDiagnostic } from '@/components/workspace/movieWallDiagnostics'
 
 const isRecent = (value: string) => {
@@ -60,18 +60,23 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
   }}>{measureOnly ? <Box aria-hidden sx={{ width: '100%', '&::before': { content: '""', display: 'block', aspectRatio: movieWallAspectRatio[display.posterOrientation] }, '&::after': { content: '""', display: 'block', height: 114 } }} /> : children}</Box>
 }
 
-export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void }) {
+export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu, coverCropScope }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; coverCropScope?: CoverCropBatchScope }) {
   const [coverFailed, setCoverFailed] = useState(false)
   const [coverPosition, setCoverPosition] = useState('50% 50%')
   const coverVisible = useRef(false)
+  const coverScopeRef = useRef<CoverCropBatchScope | undefined>(coverCropScope)
   if (import.meta.env.DEV) console.debug('[MediaCard] Render Start', { id: item.dataId, code: item.code })
   const clickTimer = useRef<number | undefined>(undefined)
   useEffect(() => setCoverFailed(false), [item.coverUrl])
   useEffect(() => setCoverPosition('50% 50%'), [item.coverUrl])
-  const resolveCoverFocus = useCallback(() => coverCropForMovie(item.dataId)
+  const resolveCoverFocus = useCallback(() => coverCropForMovie(item.dataId, coverCropScope)
     .then(crop => setCoverPosition(`${(crop.focusX * 100).toFixed(2)}% ${(crop.focusY * 100).toFixed(2)}%`))
-    .catch(() => undefined), [item.dataId])
+    .catch(() => undefined), [coverCropScope, item.dataId])
   const handleCoverVisible = useCallback(() => {
+    if (coverScopeRef.current !== coverCropScope) {
+      coverScopeRef.current = coverCropScope
+      coverVisible.current = false
+    }
     if (coverVisible.current) return
     coverVisible.current = true
     void resolveCoverFocus()
@@ -86,7 +91,7 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
     }
     window.addEventListener('lmm:cover-crop-updated', refreshCoverFocus)
     return () => window.removeEventListener('lmm:cover-crop-updated', refreshCoverFocus)
-  }, [item.dataId])
+  }, [coverCropScope, item.dataId, resolveCoverFocus])
   useEffect(() => () => { if (clickTimer.current) window.clearTimeout(clickTimer.current) }, [])
   const recent = isRecent(item.importedAt)
   const displayTitle = item.title && !item.title.includes('\uFFFD') ? item.title : ''

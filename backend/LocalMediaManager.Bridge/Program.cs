@@ -360,6 +360,14 @@ app.Use(async (context, next) => {
     } catch (RemoteAuthException error) {
         context.Response.StatusCode = error.StatusCode;
         await context.Response.WriteAsJsonAsync(new { code = error.Code, message = error.Message });
+    } catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) {
+        // Let the outer performance middleware classify client disconnects as
+        // Cancelled. Do not turn a request abort into the generic 500 path.
+        // A response may already have started, so only set a diagnostic status
+        // while it is still safe to do so; the exception is rethrown either way.
+        if (!context.Response.HasStarted)
+            context.Response.StatusCode = 499;
+        throw;
     } catch (Exception error) {
         Console.Error.WriteLine(error);
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;

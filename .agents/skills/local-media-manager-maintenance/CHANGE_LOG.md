@@ -1060,3 +1060,10 @@
 - **待验：** 真实 NAS 15 秒 500、重叠批次 operationId 逐条阶段计数、13-15 秒 200 的真实阶段占比以及前后真机耗时仍需下一份诊断版验证。
 
 - **追加验证（2026-10-09）：** 新增单 ID 检测超时 fallback 后，CoverCrop 定向筛选 `4/4 PASS`，Bridge 全量 `678/678 PASS`，Node Web tests `33/33 PASS`，当前 Web build 与 Bridge build 均 PASS（Bridge 0 warning/0 error）。未升版本、未生成 FPK/tar、未连接或修改 NAS。
+## 2026-10-09 - COVERCROP-FAST-PAGINATION-CANCELLATION
+
+- **授权/范围：** 用户授权在 1.6.3 上仅修复快速翻页 CoverCrop 取消误报和过期 pending 重发；不升版本、不构建 FPK/tar、不安装 NAS，不触碰数据库、Migration、Metadata Pipeline 并发、图片原件、收藏评分或无关 dirty/untracked。
+- **证据：** 快速翻页诊断中 CoverCrop 请求的客户端取消先进入通用异常中间件，被记录为 HTTP 500；前端全局 pending 在批次取消后仍保留旧 ID，下一次 16ms flush 会重新提交过期 ID。
+- **处理：** Bridge 通用异常中间件在普通异常前识别 `RequestAborted` 的 `OperationCanceledException`，响应未开始时仅设置 499 并重新抛出，由外层性能诊断记录 `Cancelled`；真正异常继续走原 500 路径。Web CoverCrop 增加可取消的代次作用域，MovieWall 在查询代次/页码/筛选变化时切换作用域并清理旧 pending/waiters；旧 promise 通过 generation 检查不得清理新作用域，保留 16ms 聚合、movieId 去重、C1 和共享 resolved cache。
+- **回归：** CoverCrop 快速翻页模型 4/4 PASS（20 次翻页、取消后无 16ms 重发、同 movieId 去重、共享作用域隔离）；Web 源码门禁 3/3 PASS；Web 全量 Node 测试 38/38 PASS；Web typecheck/build PASS；fnOS Web build PASS；Bridge CoverCrop 定向 4/4 PASS；Bridge 全量 678/678 PASS；Bridge Release build 0 warning/0 error。之前一次并行运行出现的既有 `ReadOnlyOpenStrategyTests` 临时 test.db 清理竞争，在串行完整复跑中未再出现。
+- **未完成项：** 未升版本、未提交发布、未生成 FPK/tar、未上传或安装 NAS；本轮可进入 NAS 测试发布。
