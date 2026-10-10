@@ -8,6 +8,30 @@ namespace LocalMediaManager.Bridge.Tests;
 public sealed class SqliteLockDiagnosticsTests
 {
     [Fact]
+    public void Runtime_session_enables_and_disables_without_environment_variable()
+    {
+        string? previous = Environment.GetEnvironmentVariable("LMM_SQLITE_LOCK_DIAGNOSTICS");
+        try
+        {
+            Environment.SetEnvironmentVariable("LMM_SQLITE_LOCK_DIAGNOSTICS", null);
+            SqliteLockDiagnostics.EndRuntimeSession("missing");
+            Assert.False(SqliteLockDiagnostics.Enabled);
+            SqliteLockDiagnostics.BeginRuntimeSession("session-test");
+            Assert.True(SqliteLockDiagnostics.Enabled);
+            Assert.Equal("session-test", SqliteLockDiagnostics.RuntimeSessionId);
+            SqliteLockDiagnostics.EndRuntimeSession("wrong");
+            Assert.True(SqliteLockDiagnostics.Enabled);
+            SqliteLockDiagnostics.EndRuntimeSession("session-test");
+            Assert.False(SqliteLockDiagnostics.Enabled);
+        }
+        finally
+        {
+            SqliteLockDiagnostics.EndRuntimeSession("session-test");
+            Environment.SetEnvironmentVariable("LMM_SQLITE_LOCK_DIAGNOSTICS", previous);
+        }
+    }
+
+    [Fact]
     public void Disabled_does_not_create_scope_or_output()
     {
         string? previous = Environment.GetEnvironmentVariable("LMM_SQLITE_LOCK_DIAGNOSTICS");

@@ -161,6 +161,11 @@ export interface PerformanceDiagnosticsStatus {
 export interface PerformanceDiagnosticsStart {
   clientKind?: string; clientVersion?: string; browser?: string; mediaRootCount?: number
 }
+export interface DiagnosticScanStatus {
+  state: 'Idle' | 'Starting' | 'Running' | 'Completed' | 'Failed' | 'Cancelled' | 'Interrupted'
+  sessionId?: string; taskId?: number; scanStatus?: string; progress?: number; totalItems?: number; completedItems?: number
+  environmentVariableEnabled: boolean; message?: string; exportFileName?: string
+}
 export interface UpdateCheckResult {
   currentVersion: string; status: 'up-to-date' | 'update-available' | 'network-error' | 'invalid-response' | 'current-newer'
   message: string; latestVersion?: string; releaseUrl?: string; releaseNotes?: string; checkedAt: string

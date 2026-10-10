@@ -111,6 +111,10 @@ builder.Services.AddSingleton(serviceProvider => new ImageWorkflowService(
 builder.Services.AddSingleton(new DataSafetyService(databasePath, configDatabasePath, imageRoot));
 builder.Services.AddSingleton(new LogMaintenanceService());
 builder.Services.AddSingleton(new PerformanceDiagnosticsService(nextDataRoot, databasePath));
+builder.Services.AddSingleton(serviceProvider => new SqliteDiagnosticScanService(
+    databasePath,
+    serviceProvider.GetRequiredService<LibraryWorkflowService>(),
+    serviceProvider.GetRequiredService<PerformanceDiagnosticsService>()));
 builder.Services.AddSingleton(serviceProvider => new UpdateCheckService(serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient(), databasePath));
 builder.Services.AddSingleton<PlatformCommandService>();
 builder.Services.AddSingleton(new FnosPathSelectionService(fnosMediaHostPaths));
@@ -448,6 +452,15 @@ app.MapPost("/api/performance-diagnostics/open-directory", (PerformanceDiagnosti
     Results.Ok(platform.OpenDirectory(diagnostics.Status().LogDirectory)));
 app.MapPost("/api/performance-diagnostics/cleanup", (PerformanceDiagnosticsService diagnostics) =>
     Results.Ok(new { deletedSessions = diagnostics.ClearOldSessions(), diagnostics.Status().LogDirectory }));
+app.MapGet("/api/sqlite-diagnostic-scan/status", (SqliteDiagnosticScanService service) => Results.Ok(service.Status()));
+app.MapPost("/api/libraries/{libraryId:long}/diagnostic-scan", async (long libraryId, SqliteDiagnosticScanService service, CancellationToken token) =>
+    Results.Ok(await service.StartAsync(libraryId, token)));
+app.MapGet("/api/sqlite-diagnostic-scan/export", (bool? hideMediaFileNames, SqliteDiagnosticScanService service, PerformanceDiagnosticsService diagnostics) => {
+    DiagnosticScanStatus status = service.Status();
+    if (status.SessionId is null || status.State is "Starting" or "Running") return Results.BadRequest(new { message = "诊断扫描尚未结束。" });
+    PerformanceExportResult export = diagnostics.CreateExport(hideMediaFileNames != false);
+    return Results.File(export.Path, "application/zip", export.FileName);
+});
 app.MapPut("/api/settings/all", async (UnifiedSettingsDto input, bool? createMissingMediaStorageRoot, SettingsSaveCoordinator coordinator, CancellationToken token) =>
     Results.Ok(await coordinator.SaveAsync(input, createMissingMediaStorageRoot == true, token)));
 app.MapPut("/api/settings/providers/metatube", async (MetaTubeSettingsDto input, MetadataProviderSettingsService settings) =>

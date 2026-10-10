@@ -1093,3 +1093,10 @@
 - **授权/范围：** 用户授权只排查并修复演员头像/缩略图任务测试时序；不修改 SQLite 诊断业务、生产头像导入、数据库 Schema/Migration、扫描、CoverCrop、Metadata Pipeline、版本、FPK/tar 或 NAS。
 - **根因与修复：** `ImageCacheTaskService` 将 `Tasks.Status=Completed` 写入先于 `ImageAssetService.cacheRecordQueue` 后台 worker 提交 `ImageCacheEntries`；测试在任务完成后立即读取缓存表，导致偶发 `Expected 1 / Actual 0`。测试停止任务服务后调用测试拥有的 `ImageAssetService.DisposeAsync()` 等待现有队列完成；未添加 Sleep、重试或降低断言。
 - **验证：** 目标测试 20/20；Bridge 全量两轮均 679/679；SQLite 诊断专项 7/7；ZIP 导出和两连接锁竞争 PASS；Bridge Debug/Release 构建 0 warning/0 error；未升级版本、未构建 FPK/tar、未连接 NAS。最终状态 `READY_FOR_SQLITE_DIAGNOSTIC_RELEASE`。
+
+## 2026-10-10 - SQLITE-LOCK-DIAGNOSTICS-ONE-CLICK
+
+- **授权/范围：** 用户明确授权有限解除锁定，仅新增媒体库“诊断并扫描（仅本次）”入口、运行时 SQLite 诊断 Session、自动停止、状态及 ZIP 导出；保留普通扫描和所有数据/数据库保护边界。
+- **实现：** 新增 `SqliteDiagnosticScanService`，以独立 Session 绑定现有扫描 task，在成功、失败或取消后停止运行时采集并保留性能诊断 Session；`SqliteLockDiagnostics` 增加运行时启停并保留 `LMM_SQLITE_LOCK_DIAGNOSTICS=1` 兼容语义；Web 增加状态轮询与导出按钮。环境变量仍为强制兼容开关，界面明确提示其仍可能记录其他请求。
+- **验证：** SQLite/性能/扫描专项 42/42；SQLite 诊断专项 8/8；Bridge 全量 683/683；Bridge Debug 构建 0 warning/0 error；Web build、fnOS Web build、TypeScript、`git diff --check` 通过。未升级版本、未构建 FPK/tar、未连接或部署 NAS。
+- **状态：** `READY_FOR_ONE_CLICK_DIAGNOSTIC_RELEASE`；NAS 图标/启动链路尚未在本轮真机验证，不能据此宣称真机验收通过。

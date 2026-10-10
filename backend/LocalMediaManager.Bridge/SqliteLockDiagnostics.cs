@@ -8,6 +8,8 @@ namespace LocalMediaManager.Bridge;
 internal static class SqliteLockDiagnostics
 {
     private const string EnvironmentVariable = "LMM_SQLITE_LOCK_DIAGNOSTICS";
+    private static int runtimeEnabled;
+    private static string? runtimeSessionId;
     private static readonly AsyncLocal<TransactionScope?> CurrentScope = new();
     private static readonly AsyncLocal<ConnectionInfo?> CurrentConnection = new();
     private static readonly ConditionalWeakTable<SqliteConnection, ConnectionInfo> Connections = new();
@@ -20,7 +22,23 @@ internal static class SqliteLockDiagnostics
     private const int MaxEvents = 10_000;
 
     internal static Action<string>? TestSink { get; set; }
-    internal static bool Enabled => string.Equals(Environment.GetEnvironmentVariable(EnvironmentVariable), "1", StringComparison.Ordinal);
+    internal static bool EnvironmentEnabled => string.Equals(Environment.GetEnvironmentVariable(EnvironmentVariable), "1", StringComparison.Ordinal);
+    internal static bool RuntimeEnabled => Volatile.Read(ref runtimeEnabled) == 1;
+    internal static string? RuntimeSessionId => Volatile.Read(ref runtimeSessionId);
+    internal static bool Enabled => EnvironmentEnabled || RuntimeEnabled;
+
+    internal static void BeginRuntimeSession(string sessionId)
+    {
+        runtimeSessionId = sessionId;
+        Volatile.Write(ref runtimeEnabled, 1);
+    }
+
+    internal static void EndRuntimeSession(string sessionId)
+    {
+        if (!string.Equals(RuntimeSessionId, sessionId, StringComparison.Ordinal)) return;
+        runtimeSessionId = null;
+        Volatile.Write(ref runtimeEnabled, 0);
+    }
 
     internal static TransactionScope? Begin(string module, string method, long? taskId = null, long? movieId = null,
         System.Data.Common.DbTransaction? transaction = null, string connectionRole = "write")
@@ -180,6 +198,8 @@ internal static class SqliteLockDiagnostics
                 SafeWrite("SQLiteDiagnosticsDropped reason=capacity_limit maxEvents=10000");
             return;
         }
+        if (RuntimeSessionId is string sessionId && !fields.ContainsKey("diagnosticSessionId"))
+            fields = new Dictionary<string, object?>(fields) { ["diagnosticSessionId"] = sessionId };
         string line = name + " result=" + Value(result) + " " + string.Join(' ', fields.OrderBy(item => item.Key, StringComparer.Ordinal)
             .Select(item => $"{item.Key}={Value(item.Value)}"));
         SafeWrite(line + $" time={DateTimeOffset.UtcNow:O}");
