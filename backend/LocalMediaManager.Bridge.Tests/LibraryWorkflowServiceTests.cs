@@ -46,6 +46,59 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task UnchangedFullScanSkipsMediaFileWriteAndPreservesExistingState()
+    {
+        string path = Path.Combine(MediaRoot, "unchanged.mp4");
+        await File.WriteAllBytesAsync(path, [1, 2, 3, 4]);
+        LibraryMutationResult library = await service.CreateLibraryAsync(new(
+            "Unchanged", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
+
+        ScanLaunchResult first = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(first.TaskId));
+        const string marker = "2000-01-01T00:00:00.0000000+00:00";
+        await using (var seed = await Open())
+            await Execute(seed, "UPDATE MediaFiles SET LastSeenAt=$at,UpdatedAt=$at,ExistsState='Present'", ("$at", marker));
+
+        ScanLaunchResult second = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(second.TaskId));
+
+        await using var verify = await Open();
+        Assert.Equal(marker, await TextScalar(verify, "SELECT LastSeenAt FROM MediaFiles WHERE FilePath=$path", ("$path", Path.GetFullPath(path))));
+        Assert.Equal(marker, await TextScalar(verify, "SELECT UpdatedAt FROM MediaFiles WHERE FilePath=$path", ("$path", Path.GetFullPath(path))));
+        Assert.Equal("Present", await TextScalar(verify, "SELECT ExistsState FROM MediaFiles WHERE FilePath=$path", ("$path", Path.GetFullPath(path))));
+    }
+
+    [Fact]
+    public async Task LargeUnchangedScanDoesNotCreatePerFileImportTransactions()
+    {
+        const int fileCount = 2500;
+        for (int index = 0; index < fileCount; index++)
+            await File.WriteAllBytesAsync(Path.Combine(MediaRoot, $"bulk-{index:D4}.mp4"), [1, 2, 3, 4]);
+        var timings = new List<TimeSpan>();
+        var measuredService = new LibraryWorkflowService(Database, transactionTiming: timings.Add);
+        LibraryMutationResult library = await measuredService.CreateLibraryAsync(new(
+            "Bulk unchanged", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
+
+        var firstStopwatch = System.Diagnostics.Stopwatch.StartNew();
+        ScanLaunchResult first = await measuredService.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await measuredService.RunQueuedScanForTestsAsync(first.TaskId));
+        Assert.Equal("Completed", await WaitForTask(first.TaskId));
+        firstStopwatch.Stop();
+        int firstTransactionCount = timings.Count;
+        Assert.Equal(fileCount, firstTransactionCount);
+
+        var secondStopwatch = System.Diagnostics.Stopwatch.StartNew();
+        ScanLaunchResult second = await measuredService.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await measuredService.RunQueuedScanForTestsAsync(second.TaskId));
+        Assert.Equal("Completed", await WaitForTask(second.TaskId));
+        secondStopwatch.Stop();
+        Assert.Equal(firstTransactionCount, timings.Count);
+        await using var verify = await Open();
+        Assert.Equal(fileCount, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$library", ("$library", library.Id)));
+        Console.WriteLine($"LIBRARY_SCAN_UNCHANGED_2500 firstMs={firstStopwatch.Elapsed.TotalMilliseconds:F0} secondMs={secondStopwatch.Elapsed.TotalMilliseconds:F0} importTransactionsFirst={firstTransactionCount} importTransactionsSecond={timings.Count - firstTransactionCount}");
+    }
+
+    [Fact]
     public async Task LocalLibraryQueuesOneScreenshotTaskWhenAutomaticScreenshotsAreEnabled()
     {
         string path = Path.Combine(MediaRoot, "家庭视频 2026.mp4");

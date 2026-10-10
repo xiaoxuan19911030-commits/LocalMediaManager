@@ -51,6 +51,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     string? allowedLibraryRoot = null,
     Action<TimeSpan>? transactionTiming = null) : BackgroundService
 {
+    private const int ProgressUpdateBatchSize = 16;
+
+    private sealed record ExistingMediaFile(long MovieId, long? LibraryId, string? FileHash, long FileSize, string? ExistsState);
+
     private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase) {
         ".mp4", ".mkv", ".avi", ".wmv", ".mov", ".ts", ".m2ts", ".flv", ".webm",
         ".vob", ".mpg", ".mpeg", ".iso"
@@ -394,6 +398,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             new Dictionary<string, object?> { ["taskId"] = taskId, ["libraryId"] = libraryId, ["directoryConcurrency"] = 1, ["fileConcurrency"] = 1, ["probeConcurrency"] = 1, ["dbConcurrency"] = 1 });
         using PerformanceStageAggregation scanMetrics = PerformanceDiagnosticsRuntime.BeginAggregation("Scan", "LibraryScan");
         bool lockAcquired = false;
+        int completed = 0;
+        int totalCandidates = 0;
         try {
             await scanLock.WaitAsync(control.Cancellation.Token);
             lockAcquired = true;
@@ -479,14 +485,17 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
 
             await ExecuteAsync(connection, null, "UPDATE Tasks SET TotalItems=$total WHERE Id=$id",
                 ("$total", candidates.Count), ("$id", taskId));
-            int imported = 0, skipped = 0, restored = 0, failed = 0, completed = 0;
+            totalCandidates = candidates.Count;
+            Dictionary<string, List<long>> normalizedCodeIndex = await LoadMovieCodeIndexAsync(connection);
+            int imported = 0, skipped = 0, restored = 0, failed = 0;
+            int lastProgressUpdate = 0;
             foreach (string path in candidates) {
                 await WaitIfPausedAsync(taskId, control);
                 control.Cancellation.Token.ThrowIfCancellationRequested();
                 try {
                     ImportOutcome outcome;
                     using (scanMetrics.Measure("MOVIE_IDENTIFICATION"))
-                        outcome = await ImportFileAsync(connection, taskId, libraryId, path, autoSync, autoScreenshotAfterLocalImport, libraryType, scanMetrics, control.Cancellation.Token);
+                        outcome = await ImportFileAsync(connection, taskId, libraryId, path, autoSync, autoScreenshotAfterLocalImport, libraryType, scanMetrics, normalizedCodeIndex, control.Cancellation.Token);
                     imported += outcome.Imported ? 1 : 0;
                     skipped += outcome.Imported ? 0 : 1;
                     restored += outcome.RatingRestored ? 1 : 0;
@@ -496,10 +505,13 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 }
                 completed++;
                 double progress = candidates.Count == 0 ? 100 : completed * 100d / candidates.Count;
-                using (scanMetrics.Measure("PROGRESS_UPDATE"))
-                    await ExecuteAsync(connection, null,
-                        "UPDATE Tasks SET Progress=$progress,CompletedItems=$completed,UpdatedAt=$at WHERE Id=$id",
-                        ("$progress", progress), ("$completed", completed), ("$at", Now()), ("$id", taskId));
+                if (completed == candidates.Count || completed - lastProgressUpdate >= ProgressUpdateBatchSize) {
+                    using (scanMetrics.Measure("PROGRESS_UPDATE"))
+                        await ExecuteAsync(connection, null,
+                            "UPDATE Tasks SET Progress=$progress,CompletedItems=$completed,UpdatedAt=$at WHERE Id=$id",
+                            ("$progress", progress), ("$completed", completed), ("$at", Now()), ("$id", taskId));
+                    lastProgressUpdate = completed;
+                }
             }
 
             int missing = 0;
@@ -524,8 +536,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         } catch (OperationCanceledException) {
             try {
                 await using var connection = await OpenAsync();
-                await ExecuteAsync(connection, null, "UPDATE Tasks SET Status='Cancelled',Stage='Cancelled',CompletedAt=COALESCE(CompletedAt,$at),UpdatedAt=$at WHERE Id=$id",
-                    ("$at", Now()), ("$id", taskId));
+                double progress = totalCandidates == 0 ? 0 : completed * 100d / totalCandidates;
+                await ExecuteAsync(connection, null, "UPDATE Tasks SET Status='Cancelled',Stage='Cancelled',Progress=$progress,CompletedItems=$completed,CompletedAt=COALESCE(CompletedAt,$at),UpdatedAt=$at WHERE Id=$id",
+                    ("$progress", progress), ("$completed", completed), ("$at", Now()), ("$id", taskId));
             } catch (Exception persistenceError) { Console.Error.WriteLine($"Could not persist cancellation for task {taskId}: {persistenceError}"); }
         } catch (Exception error) {
             try {
@@ -556,26 +569,17 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     }
 
     private async Task<ImportOutcome> ImportFileAsync(SqliteConnection connection, long scanTaskId, long libraryId, string path, bool autoSync,
-        bool autoScreenshotAfterLocalImport, LibraryType libraryType, PerformanceStageAggregation scanMetrics, CancellationToken cancellationToken)
+        bool autoScreenshotAfterLocalImport, LibraryType libraryType, PerformanceStageAggregation scanMetrics,
+        Dictionary<string, List<long>> normalizedCodeIndex, CancellationToken cancellationToken)
     {
         string normalized = NormalizePath(path);
         FileInfo file;
         using (scanMetrics.Measure("MEDIA_PROBE")) file = new FileInfo(path);
-        long existing;
-        using (scanMetrics.Measure("DB_LOOKUP"))
-            existing = await ScalarLongAsync(connection, null,
-                "SELECT COALESCE(MAX(MovieId),0) FROM MediaFiles WHERE NormalizedPath=$path", ("$path", normalized));
-        string? existingFingerprint = null;
-        long existingSize = 0;
-        if (existing > 0)
-        {
-            using (scanMetrics.Measure("DB_LOOKUP")) {
-                existingFingerprint = await ScalarTextAsync(connection, null,
-                    "SELECT FileHash FROM MediaFiles WHERE NormalizedPath=$path ORDER BY Id LIMIT 1", ("$path", normalized));
-                existingSize = await ScalarLongAsync(connection, null,
-                    "SELECT COALESCE(FileSize,0) FROM MediaFiles WHERE NormalizedPath=$path ORDER BY Id LIMIT 1", ("$path", normalized));
-            }
-        }
+        ExistingMediaFile[] existingRows;
+        using (scanMetrics.Measure("DB_LOOKUP")) existingRows = await ReadExistingMediaFilesAsync(connection, normalized);
+        ExistingMediaFile? existing = existingRows.FirstOrDefault();
+        string? existingFingerprint = existing?.FileHash;
+        long existingSize = existing?.FileSize ?? 0;
         string preparedFingerprint;
         using (scanMetrics.Measure("MEDIA_PROBE"))
             preparedFingerprint = !string.IsNullOrWhiteSpace(existingFingerprint)
@@ -583,6 +587,15 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 && existingSize == file.Length
                 ? existingFingerprint
                 : await ComputeMediaFingerprintAsync(path, file.Length, cancellationToken);
+
+        if (existingRows.Length == 1 && existing is not null
+            && existing.MovieId > 0
+            && existing.LibraryId == libraryId
+            && string.Equals(existing.ExistsState, "Present", StringComparison.OrdinalIgnoreCase)
+            && existingSize == file.Length
+            && string.Equals(existingFingerprint, preparedFingerprint, StringComparison.Ordinal))
+            return new(false, false);
+
         Stopwatch transactionStopwatch = Stopwatch.StartNew();
         await using var transaction = await connection.BeginTransactionAsync();
         using var diagnostics = SqliteLockDiagnostics.Begin("Library", nameof(ImportFileAsync), scanTaskId, null, transaction);
@@ -652,7 +665,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         if (matchedMovieId == 0 && !string.IsNullOrWhiteSpace(code))
         {
             long[] codeMatches;
-            using (scanMetrics.Measure("DUPLICATE_CHECK")) codeMatches = await FindMoviesByNormalizedCodeAsync(connection, transaction, code);
+            using (scanMetrics.Measure("DUPLICATE_CHECK")) codeMatches = FindMoviesByNormalizedCode(normalizedCodeIndex, code);
             if (codeMatches.Length == 1) matchedMovieId = codeMatches[0];
             else if (codeMatches.Length > 1)
                 await LogAsync(connection, transaction, scanTaskId, "Warning", $"[Media Identity] 标准番号 {code} 存在多个影片，未自动选择：{path}");
@@ -727,6 +740,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         }
         using (scanMetrics.Measure("SAVE_CHANGES")) await CommitTransactionAsync(transaction, transactionStopwatch, transactionTiming);
         diagnostics?.Complete("commit");
+        AddMovieCode(normalizedCodeIndex, code, movieId);
         // A standard import with an automatic sync task must wait for sync to
         // reach a terminal state before scheduling a cover fallback. Local
         // imports (and imports where no sync task was created) keep their
@@ -803,39 +817,64 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         timing?.Invoke(stopwatch.Elapsed);
     }
 
-    private static async Task<long[]> FindMoviesByNormalizedCodeAsync(SqliteConnection connection,
-        System.Data.Common.DbTransaction transaction, string code)
+    private static async Task<ExistingMediaFile[]> ReadExistingMediaFilesAsync(SqliteConnection connection, string normalizedPath)
     {
-        var matches = new List<long>();
+        var rows = new List<ExistingMediaFile>();
         await using SqliteCommand command = connection.CreateCommand();
-        command.Transaction = transaction as SqliteTransaction;
+        command.CommandText = "SELECT MovieId,LibraryId,FileHash,COALESCE(FileSize,0),ExistsState FROM MediaFiles WHERE NormalizedPath=$path ORDER BY Id";
+        command.Parameters.AddWithValue("$path", normalizedPath);
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            rows.Add(new(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetInt64(3), reader.IsDBNull(4) ? null : reader.GetString(4)));
+        return rows.ToArray();
+    }
+
+    private static async Task<Dictionary<string, List<long>>> LoadMovieCodeIndexAsync(SqliteConnection connection)
+    {
+        var index = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+        await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT Id,Code FROM Movies WHERE trim(COALESCE(Code,''))<>''";
         await using SqliteDataReader reader = await command.ExecuteReaderAsync();
-        string normalized = MovieNumberNormalizer.NormalizeMovieNumber(code);
         while (await reader.ReadAsync())
-            if (string.Equals(MovieNumberNormalizer.NormalizeMovieNumber(reader.GetString(1)), normalized, StringComparison.OrdinalIgnoreCase))
-                matches.Add(reader.GetInt64(0));
-        return matches.ToArray();
+            AddMovieCode(index, reader.GetString(1), reader.GetInt64(0));
+        return index;
+    }
+
+    private static void AddMovieCode(Dictionary<string, List<long>> index, string? code, long movieId)
+    {
+        string normalized = MovieNumberNormalizer.NormalizeMovieNumber(code ?? string.Empty);
+        if (string.IsNullOrWhiteSpace(normalized)) return;
+        if (!index.TryGetValue(normalized, out List<long>? matches))
+            index[normalized] = matches = [];
+        if (!matches.Contains(movieId)) matches.Add(movieId);
+    }
+
+    private static long[] FindMoviesByNormalizedCode(Dictionary<string, List<long>> index, string code)
+    {
+        string normalized = MovieNumberNormalizer.NormalizeMovieNumber(code);
+        return index.TryGetValue(normalized, out List<long>? matches) ? matches.ToArray() : [];
     }
 
     private static async Task<int> RefreshMissingStatesAsync(SqliteConnection connection, long libraryId, PerformanceStageAggregation scanMetrics)
     {
-        var files = new List<(long Id, string Path)>();
+        var files = new List<(long Id, string Path, string? ExistsState)>();
         await using (var command = connection.CreateCommand()) {
-            command.CommandText = "SELECT Id,FilePath FROM MediaFiles WHERE LibraryId=$library AND MediaType='Video'";
+            command.CommandText = "SELECT Id,FilePath,ExistsState FROM MediaFiles WHERE LibraryId=$library AND MediaType='Video'";
             command.Parameters.AddWithValue("$library", libraryId);
             await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync()) files.Add((reader.GetInt64(0), reader.GetString(1)));
+            while (await reader.ReadAsync()) files.Add((reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
         }
         int missing = 0;
-        foreach ((long id, string path) in files) {
+        foreach ((long id, string path, string? currentState) in files) {
             bool exists;
             using (scanMetrics.Measure("EXISTENCE_CHECK")) exists = File.Exists(path);
             if (!exists) missing++;
-            using (scanMetrics.Measure("DB_UPDATE"))
-                await ExecuteAsync(connection, null,
-                    "UPDATE MediaFiles SET ExistsState=$state,UpdatedAt=$at WHERE Id=$id",
-                    ("$state", exists ? "Present" : "Missing"), ("$at", Now()), ("$id", id));
+            string desiredState = exists ? "Present" : "Missing";
+            if (!string.Equals(currentState, desiredState, StringComparison.OrdinalIgnoreCase))
+                using (scanMetrics.Measure("DB_UPDATE"))
+                    await ExecuteAsync(connection, null,
+                        "UPDATE MediaFiles SET ExistsState=$state,UpdatedAt=$at WHERE Id=$id",
+                        ("$state", desiredState), ("$at", Now()), ("$id", id));
         }
         return missing;
     }

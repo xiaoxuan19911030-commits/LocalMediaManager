@@ -1107,3 +1107,15 @@
 - **根因：** 一键入口把已存在的普通 Performance Diagnostics Session 误判为冲突；页面终态后仍使用永久 1 秒轮询；SQLite 诊断容量计数为进程级且新运行时 Session 未重置，可能在长进程中静默丢弃新 Session 事件。
 - **处理：** 诊断扫描先检查真实活动扫描并给出任务号/状态；可复用现有 Performance Session，只有本次创建的 Session 才由诊断流程停止；前端只在非终态使用有界递归定时器轮询，启动拒绝立即显示失败并停止；运行时 SQLite Session 开始时重置容量计数和写入摘要计数。
 - **验证：** Bridge 全量 685/685（含新增诊断 Session 冲突/复用专项 2/2）、Bridge build 0 warning/0 error、Web build/TypeScript PASS；未升级版本、未构建 FPK/tar、未连接 NAS。
+
+## 2026-10-10 - 扫描重复写入与事务热点最小优化
+
+- **授权/范围：** 用户授权基于 1.6.8 正式源码集中整改扫描、SQLite 写入和可证实的重复查询；保留数据库 Schema/Migration、busy_timeout、WAL/synchronous、事务边界、扫描并发、Metadata Pipeline、用户数据和 NAS 不变。
+- **处理：** `LibraryWorkflowService` 对当前库中 hash/size/状态未变化的单文件增加只读跳过；扫描期建立一次番号标准化索引并在新 Movie 提交后更新；任务进度改为每 16 项或最后一项合并写入；缺失状态仅在 Present/Missing 实际变化时更新。取消时保留已完成数量与进度。
+- **验证：** LibraryWorkflowService 定向测试 22/22；2,500 文件隔离重复扫描 PASS，首次导入事务 2,500 次、第二次未变化扫描新增导入事务 0 次；Bridge 全量 687/687；Bridge Release build 0 warning/0 error；Web/fnOS Web build 与 TypeScript、Web 回归测试通过。
+- **边界/未完成：** 未修改 SQLite 参数、事务合并策略或并发；未连接 NAS、未升级版本、未构建 FPK/images tar。现场 TaskCenter/Dashboard 500、Busy 持锁者完整配对和 5--15 秒真机目标仍需后续真实证据，不能由本地隔离测试代替。
+
+## 2026-10-10 - 综合性能优化集中报告
+
+- **授权/范围：** 用户要求在 1.6.8 基线上一次完成可证实的扫描性能整改并提交单一中文报告；本记录对应报告生成，不改变数据库、NAS、版本或发布产物。
+- **结果：** 报告记录未变化文件跳过、进度合并、状态变化写入和番号扫描期缓存的实现与隔离回归；明确 2,500 文件本地目标未达成、SQLite 持锁者配对与现场接口 500 尚未完全证实，因此状态为 `PARTIALLY_COMPLETED`。
