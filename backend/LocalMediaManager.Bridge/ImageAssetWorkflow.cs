@@ -13,14 +13,12 @@ public sealed record ImageValidationResult(bool Valid, string Status, string? Co
 
 public sealed class ImageValidationMemo
 {
-    private readonly Dictionary<string, ImageValidationResult> values = new(StringComparer.OrdinalIgnoreCase);
-    public bool TryGet(string path, string? declaredContentType, out ImageValidationResult result)
-    {
-        string key = ImageFileValidator.Identity(path, declaredContentType);
-        return values.TryGetValue(key, out result!);
-    }
-    public void Set(string path, string? declaredContentType, ImageValidationResult result) =>
-        values[ImageFileValidator.Identity(path, declaredContentType)] = result;
+    private readonly object gate = new();
+    private readonly Dictionary<string,(ImageValidationResult Value,long Expires)> values = new(StringComparer.OrdinalIgnoreCase);
+    private readonly int capacity; private readonly long lifetimeMs;
+    public ImageValidationMemo(int capacity = 512, TimeSpan? lifetime = null) { this.capacity=Math.Max(1,capacity); lifetimeMs=(long)(lifetime??TimeSpan.FromSeconds(2)).TotalMilliseconds; }
+    public bool TryGet(string path,string? declaredContentType,out ImageValidationResult result) { var key=ImageFileValidator.Identity(path,declaredContentType); lock(gate) { if(values.TryGetValue(key,out var item)&&item.Expires>Environment.TickCount64){result=item.Value;return true;} values.Remove(key); result=null!; return false; } }
+    public void Set(string path,string? declaredContentType,ImageValidationResult result) { if(!result.Valid)return; var key=ImageFileValidator.Identity(path,declaredContentType); lock(gate){if(!values.ContainsKey(key)&&values.Count>=capacity)values.Remove(values.MinBy(x=>x.Value.Expires).Key);values[key]=(result,Environment.TickCount64+lifetimeMs);} }
 }
 
 public sealed record ImageAssetDto(long Id, string Type, string? Url, string Ownership, bool Locked, bool Derived,
@@ -115,6 +113,8 @@ public static class ImageFileValidator
 
 public sealed class ImageAssetService(string databasePath, string imageRoot, CoverResolver? coverResolver = null, MainWriter? mainWriter = null) : IAsyncDisposable
 {
+    private readonly ImageValidationMemo readValidationMemo = new();
+
     private readonly CoverResolver coverResolver = coverResolver ?? new CoverResolver(databasePath);
     private readonly MainWriter mainWriter = mainWriter ?? new MainWriter();
     private readonly ConcurrentDictionary<string, Lazy<Task<ImageAssetContent>>> thumbnailFlights = new(StringComparer.OrdinalIgnoreCase);
@@ -215,7 +215,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     public async Task<ImageAssetContent?> ResolveMovieAsync(long movieId, string variant, string? source,
         CancellationToken cancellationToken = default)
     {
-        ImageValidationMemo validationMemo = new();
+        ImageValidationMemo validationMemo = readValidationMemo;
         string normalized = variant.Equals("thumbnail", StringComparison.OrdinalIgnoreCase) ? "thumbnail" : "original";
         string normalizedSource = NormalizeSource(source);
         if (normalizedSource != "fanart") {
@@ -249,7 +249,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             path = (await command.ExecuteScalarAsync(cancellationToken))?.ToString();
         }
         if (string.IsNullOrWhiteSpace(path)) return null;
-        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken);
+        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
         QueueValidationWrite(imageId, validation);
         return validation.Valid ? new(path, validation.ContentType!) : null;
     }
@@ -266,7 +266,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             if (!await reader.ReadAsync(cancellationToken)) return null;
             imageId = reader.GetInt64(0); path = reader.GetString(1);
         }
-        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken);
+        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
         QueueValidationWrite(imageId, validation);
         return validation.Valid ? new(path, validation.ContentType!) : null;
     }
@@ -379,7 +379,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             if (legacyId.HasValue) files.TryGetValue($"{legacyId.Value}_{name}", out path);
             if (path is null) files.TryGetValue(name, out path);
             if (path is null) continue;
-            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken);
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
             if (!validation.Valid) continue;
             await using SqliteCommand insert = connection.CreateCommand();
             insert.CommandText = """

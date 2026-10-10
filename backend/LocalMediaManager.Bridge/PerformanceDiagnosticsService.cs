@@ -63,6 +63,8 @@ public sealed class PerformanceDiagnosticsService : IDisposable
     private long operationCount;
     private long slowOperationCount;
     private long errorCount;
+    private long retainedEventCount;
+    private long droppedEventCount;
     private TimeSpan lastCpu;
     private DateTimeOffset lastSampleAt;
 
@@ -87,6 +89,7 @@ public sealed class PerformanceDiagnosticsService : IDisposable
             startedAt = DateTimeOffset.UtcNow;
             fileIndex = 0;
             operationCount = slowOperationCount = errorCount = 0;
+            retainedEventCount = droppedEventCount = 0;
             events.Clear();
             recentImageReads.Clear();
             operations.Clear();
@@ -317,6 +320,8 @@ public sealed class PerformanceDiagnosticsService : IDisposable
         writer.WriteLine(JsonSerializer.Serialize(envelope, LogJsonOptions));
         writer.Flush();
         if (events.Count < MaximumEventsInMemory) events.Add(entry);
+        else droppedEventCount++;
+        retainedEventCount = events.Count;
         if (!string.IsNullOrWhiteSpace(entry.OperationId) && (entry.Stage == "USER_ACTION" || entry.Category == "Api"))
         {
             operations.Add(entry.OperationId);
@@ -388,6 +393,8 @@ public sealed class PerformanceDiagnosticsService : IDisposable
             operationCount,
             slowOperationCount,
             errorCount,
+            retainedEventCount,
+            droppedEventCount,
             topOperations = groups.Take(20),
             apiTop20 = groups.Where(item => item.name.StartsWith("Api.")).Take(20),
             databaseTop20 = groups.Where(item => item.name.StartsWith("Database.")).Take(20),
@@ -403,6 +410,13 @@ public sealed class PerformanceDiagnosticsService : IDisposable
             findings,
         };
         File.WriteAllText(Path.Combine(sessionDirectory, "performance-summary.json"), JsonSerializer.Serialize(summary, JsonOptions), new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(sessionDirectory, "performance-coverage.json"), JsonSerializer.Serialize(new {
+            memoryEventLimit = MaximumEventsInMemory,
+            retainedEventCount,
+            droppedEventCount,
+            coverageComplete = droppedEventCount == 0,
+            note = droppedEventCount == 0 ? "All in-memory summary events retained; raw rotated logs remain authoritative." : "Summary events were truncated; use rotated raw logs for complete session coverage."
+        }, JsonOptions), new UTF8Encoding(false));
         var text = new StringBuilder()
             .AppendLine("Local Media Manager Performance Diagnostics")
             .AppendLine($"Session: {sessionId}")

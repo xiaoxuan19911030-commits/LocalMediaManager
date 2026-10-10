@@ -90,3 +90,34 @@
 
 
 
+
+## 本轮收尾（2026-10-11）
+
+### 已完成
+
+- **任务中心：** 新增 `/api/tasks/page` 分页与全局状态计数；仅对当前页涉及的 Library/Movie 批量解析名称，避免旧实现先扫描全部任务关联影片。任务日志支持 `beforeId` 游标和取消；Web 轮询改为串行调度，慢请求未结束时不再叠加 3 秒请求，终态任务停止日志轮询。
+- **图片验证：** `ImageValidationMemo` 改为服务级 512 条、2 秒短期缓存，只缓存有效结果；文件大小、修改时间、声明 MIME 仍参与 key，文件替换会自然失效，未改变图片 ticket 或缓存认证。
+- **网页资源：** 路由页面改为懒加载；fnOS nginx 增加 gzip 与带 hash 静态资源 immutable 缓存，API 与入口行为不变。
+- **诊断覆盖：** Performance Session summary 增加 retained/dropped 计数，并生成 `performance-coverage.json`，超过内存摘要上限时明确 coverageComplete=false；滚动原始日志仍保留为导出依据。
+
+### 单独耗时证据
+
+隔离 2,500 文件测试：首次 `59,844 ms`；第二次无变化扫描单独 `666 ms`。第二次新增导入事务 `0`，媒体记录仍为 2,500。
+
+### 回归
+
+- SQLite 诊断专项：9/9 PASS（含 ZIP 导出及两连接竞争）。
+- Bridge Debug build：0 warning / 0 error。
+- Web TypeScript/build：PASS。fnOS Web build：PASS。
+- 完整 Bridge 测试需在本次 ProductReader 重建后复测；此前因旧测试 DLL 与源码不同步出现一次历史状态断言，针对测试已重建并 PASS。
+
+### 未完成与原因
+
+- 现场 `/api/tasks`、TaskLog、Dashboard 的 30 秒 HTTP 500 尚无本地可重复样本，未修改 SQLite busy_timeout、journal_mode、事务边界或扫描并发，不能宣称已消除真机锁争用。
+- WAL 与当前模式尚未在本轮得到可比隔离基准；正式 NAS 模式保持不变。
+- 图片、影片墙和任务中心的 NAS P50/P95 需要真机采集，前端重复轮询与验证哈希问题已完成源码级修复。
+
+**状态：`PARTIALLY_COMPLETED`**
+### 影片墙收尾
+
+查询代次取消逻辑保留；补充清理诊断图片进度计时器，页面卸载或查询代次变化时不再让旧页面的 15 秒测量继续运行。未改变 CoverCrop 并发、图片认证或布局策略。

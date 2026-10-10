@@ -34,6 +34,8 @@ public sealed record LibraryFolderDto(long Id, string Path, bool Enabled, bool I
 public sealed record LibraryDto(long Id, string Name, string? Description, bool Enabled, long MovieCount,
     long MissingCount, IReadOnlyList<LibraryFolderDto> Folders, string LibraryType, string SourceType,
     string AvailabilityStatus, string? LastAvailabilityCheckAt);
+public sealed record TaskStatusCountDto(string Type, string Status, long Count);
+public sealed record TaskPageDto(IReadOnlyList<TaskDto> Items, long Total, int Limit, int Offset, IReadOnlyList<TaskStatusCountDto> Counts);
 public sealed record TaskDto(long Id, string Type, string Status, string Name, double Progress, long TotalItems,
     long CompletedItems, string? ErrorMessage, string CreatedAt, string? StartedAt, string? CompletedAt,
     string? Stage, string? Provider, long RetryCount, long? CurrentMovieId, string? ResultSummary);
@@ -380,84 +382,146 @@ public static class ProductReader
 
     public static async Task<IReadOnlyList<TaskDto>> ReadTasksAsync(string databasePath, int? limit = null, CancellationToken cancellationToken = default)
     {
-        await using var connection = await OpenAsync(databasePath);
-        var libraryNames = new Dictionary<long, string>();
-        await using (var libraries = connection.CreateCommand()) {
-            libraries.CommandText = "SELECT Id,Name FROM Libraries";
-            await using var libraryReader = await libraries.ExecuteReaderAsync(cancellationToken);
-            while (await libraryReader.ReadAsync(cancellationToken)) libraryNames[libraryReader.GetInt64(0)] = libraryReader.GetString(1);
+        await using var connection = await OpenTaskConnectionAsync(databasePath, cancellationToken);
+        return await ReadTaskRowsAsync(connection, limit, 0, "all", null, cancellationToken);
+    }
+
+    public static async Task<TaskPageDto> ReadTasksPageAsync(string databasePath, int limit, int offset,
+        string? status = null, string? types = null, CancellationToken cancellationToken = default)
+    {
+        limit = Math.Clamp(limit, 1, 200); offset = Math.Max(0, offset);
+        await using var connection = await OpenTaskConnectionAsync(databasePath, cancellationToken);
+        var counts = new List<TaskStatusCountDto>();
+        await using (var command = connection.CreateCommand()) {
+            command.CommandText = "SELECT TaskType,lmm_task_status(TaskType,Status,ResultSummary,TotalItems),COUNT(*) FROM Tasks GROUP BY 1,2";
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) counts.Add(new(reader.GetString(0),reader.GetString(1),reader.GetInt64(2)));
         }
-        var movieNames = new Dictionary<long, string>();
-        await using (var movies = connection.CreateCommand()) {
-            movies.CommandText = """
-                WITH TaskMovieIds(Id) AS (
-                    SELECT CurrentMovieId FROM Tasks WHERE CurrentMovieId IS NOT NULL
-                    UNION
-                    SELECT CASE WHEN json_valid(PayloadJson)
-                                THEN CAST(json_extract(PayloadJson,'$.MovieId') AS INTEGER)
-                           END
-                      FROM Tasks
-                     WHERE PayloadJson IS NOT NULL
-                )
-                SELECT m.Id,
-                       COALESCE(NULLIF(trim(m.Code),''), NULLIF(trim(m.Title),''), NULLIF(trim(mf.FileName),''))
-                  FROM Movies m
-                  JOIN TaskMovieIds taskMovie ON taskMovie.Id=m.Id
-                  LEFT JOIN MediaFiles mf ON mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video'
-                """;
-            await using var movieReader = await movies.ExecuteReaderAsync(cancellationToken);
-            while (await movieReader.ReadAsync(cancellationToken))
-                if (!movieReader.IsDBNull(1)) movieNames[movieReader.GetInt64(0)] = movieReader.GetString(1);
-        }
+        string[] selectedTypes = ParseTaskTypes(types);
+        long total = counts.Where(item => MatchesTaskStatus(item.Status, status) && (selectedTypes.Length == 0 || selectedTypes.Contains(item.Type))).Sum(item => item.Count);
+        var items = await ReadTaskRowsAsync(connection, limit, offset, status, types, cancellationToken);
+        return new(items, total, limit, offset, counts);
+    }
+
+    private static async Task<SqliteConnection> OpenTaskConnectionAsync(string path, CancellationToken token)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=path, Mode=SqliteOpenMode.ReadOnly, Cache=SqliteCacheMode.Private }.ToString());
+        try {
+            await connection.OpenAsync(token);
+            SqliteLockDiagnostics.AttachConnection(connection,"ProductReader.Tasks","read");
+            await SqlitePriority.ConfigureConnectionAsync(connection,SqliteOpenMode.ReadOnly);
+            connection.CreateFunction<string,string,string?,long,string>("lmm_task_status", MetadataCompletionTaskStatus.NormalizeSummary, isDeterministic:true);
+            return connection;
+        } catch { await connection.DisposeAsync(); throw; }
+    }
+
+    private static string[] ParseTaskTypes(string? types) => (types ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().Take(30).ToArray();
+    private static bool MatchesTaskStatus(string value, string? filter) => filter switch {
+        "active" => value is "Pending" or "Preparing" or "FetchingMetadata" or "DownloadingImages" or "WritingMetadata" or "WritingNfo" or "Retrying" or "Running" or "Paused",
+        "completed" => value == "Completed", "warning" => value is "CompletedWithErrors" or "CompletedWithWarnings" or "NoResult" or "Blocked",
+        "attention" => value is "Failed" or "Blocked" or "NoResult", "failed" => value == "Failed", "cancelled" => value == "Cancelled", _ => true,
+    };
+    private static void AddTaskFilters(SqliteCommand command, string? status, string? types)
+    {
+        command.Parameters.AddWithValue("$status", status ?? "all");
+        command.Parameters.AddWithValue("$types", System.Text.Json.JsonSerializer.Serialize(ParseTaskTypes(types)));
+    }
+
+    private static async Task<IReadOnlyList<TaskDto>> ReadTaskRowsAsync(SqliteConnection connection, int? limit, int offset,
+        string? status, string? types, CancellationToken cancellationToken)
+    {
+        const string normalized = "lmm_task_status(TaskType,Status,ResultSummary,TotalItems)";
+        string filter = $"""
+            (CASE $status WHEN 'active' THEN {normalized} IN ('Pending','Preparing','FetchingMetadata','DownloadingImages','WritingMetadata','WritingNfo','Retrying','Running','Paused')
+            WHEN 'completed' THEN {normalized}='Completed' WHEN 'warning' THEN {normalized} IN ('CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked')
+            WHEN 'attention' THEN {normalized} IN ('Failed','Blocked','NoResult') WHEN 'failed' THEN {normalized}='Failed' WHEN 'cancelled' THEN {normalized}='Cancelled' ELSE 1 END)
+            AND (json_array_length($types)=0 OR TaskType IN (SELECT value FROM json_each($types)))
+            """;
         await using var command = connection.CreateCommand();
-        command.CommandText = """
+        command.CommandText = $"""
             SELECT Id,TaskType,Status,
                    CASE WHEN Status IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked') THEN 100 ELSE Progress END,
                    TotalItems,
                    CASE WHEN Status IN ('Completed','CompletedWithErrors','CompletedWithWarnings') THEN MAX(TotalItems,CompletedItems) ELSE CompletedItems END,
                    ErrorMessage,CreatedAt,StartedAt,CompletedAt,PayloadJson,Stage,Provider,RetryCount,CurrentMovieId,ResultSummary
-            FROM Tasks
+            FROM Tasks WHERE {filter}
             ORDER BY CASE WHEN Status IN ('Preparing','FetchingMetadata','DownloadingImages','WritingMetadata','WritingNfo','Running') THEN 0
                           WHEN Status IN ('Pending','Retrying','Paused') THEN 1
                           ELSE 2 END,
                      Id DESC
             """;
+        AddTaskFilters(command, status, types);
         if (limit is > 0) {
-            command.CommandText += " LIMIT $limit";
+            command.CommandText += " LIMIT $limit OFFSET $offset";
+            command.Parameters.AddWithValue("$offset", offset);
             command.Parameters.AddWithValue("$limit", limit.Value);
         }
         var tasks = new List<TaskDto>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var payloads = new Dictionary<long, string?>();
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken)) {
         while (await reader.ReadAsync(cancellationToken)) {
             string type = reader.GetString(1);
             string? payload = Text(reader, 10);
             long? currentMovieId = reader.IsDBNull(14)?null:reader.GetInt64(14);
             string? resultSummary = Text(reader, 15);
-            string status = MetadataCompletionTaskStatus.NormalizeSummary(
+            string normalizedStatus = MetadataCompletionTaskStatus.NormalizeSummary(
                 type, reader.GetString(2), resultSummary, reader.GetInt64(4));
             string? stage = Text(reader, 11);
-            if (status == "CompletedWithErrors" && stage == "Completed") stage = status;
-            tasks.Add(new(reader.GetInt64(0),type,status,TaskName(type,payload,libraryNames,movieNames,currentMovieId),reader.GetDouble(3),
+            if (normalizedStatus == "CompletedWithErrors" && stage == "Completed") stage = normalizedStatus;
+            payloads[reader.GetInt64(0)] = payload;
+            tasks.Add(new(reader.GetInt64(0),type,normalizedStatus,type,reader.GetDouble(3),
                 reader.GetInt64(4),reader.GetInt64(5),Text(reader,6),reader.GetString(7),Text(reader,8),Text(reader,9),
                 stage,Text(reader,12),reader.GetInt64(13),currentMovieId,resultSummary));
         }
-        return tasks;
+        }
+
+        // Resolve names only for the returned page, after releasing its reader.
+        var libraryIds = new HashSet<long>(); var movieIds = new HashSet<long>();
+        foreach (var task in tasks) {
+            if (task.CurrentMovieId is long current) movieIds.Add(current);
+            try {
+                if (payloads[task.Id] is not string payload) continue;
+                using var json = System.Text.Json.JsonDocument.Parse(payload);
+                if (json.RootElement.TryGetProperty("LibraryId", out var library) && library.TryGetInt64(out var id)) libraryIds.Add(id);
+                if (json.RootElement.TryGetProperty("MovieId", out var movie) && movie.TryGetInt64(out id)) movieIds.Add(id);
+            } catch (System.Text.Json.JsonException) { }
+        }
+        var libraryNames = await ReadNamesAsync(connection, "SELECT Id,Name FROM Libraries WHERE Id IN (SELECT value FROM json_each($ids))", libraryIds, cancellationToken);
+        var movieNames = await ReadNamesAsync(connection, """
+            SELECT m.Id,COALESCE(NULLIF(trim(m.Code),''),NULLIF(trim(m.Title),''),NULLIF(trim(mf.FileName),''))
+            FROM Movies m LEFT JOIN MediaFiles mf ON mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video'
+            WHERE m.Id IN (SELECT value FROM json_each($ids))
+            """, movieIds, cancellationToken);
+        return tasks.Select(task => task with { Name = TaskName(task.Type, payloads[task.Id], libraryNames, movieNames, task.CurrentMovieId) }).ToArray();
     }
 
-    public static async Task<IReadOnlyList<TaskLogDto>> ReadTaskLogsAsync(string databasePath, long taskId, int limit)
+
+    private static async Task<Dictionary<long,string>> ReadNamesAsync(SqliteConnection connection, string sql, HashSet<long> ids, CancellationToken token)
     {
-        await using var connection = await OpenAsync(databasePath);
-        if (await ScalarAsync(connection, $"SELECT COUNT(*) FROM Tasks WHERE Id={taskId}") == 0)
-            throw new KeyNotFoundException("任务不存在。");
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT Id,Level,Message,CreatedAt FROM TaskLogs WHERE TaskId=$task ORDER BY Id DESC LIMIT $limit";
-        command.Parameters.AddWithValue("$task", taskId);
-        command.Parameters.AddWithValue("$limit", limit);
-        var result = new List<TaskLogDto>();
-        await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync()) result.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3)));
-        result.Reverse();
+        var result = new Dictionary<long,string>();
+        if (ids.Count == 0) return result;
+        await using var command = connection.CreateCommand(); command.CommandText = sql;
+        command.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids));
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) if (!reader.IsDBNull(1)) result[reader.GetInt64(0)] = reader.GetString(1);
         return result;
+    }
+
+    public static async Task<IReadOnlyList<TaskLogDto>> ReadTaskLogsAsync(string databasePath, long taskId, int limit,
+        CancellationToken cancellationToken = default, long? beforeId = null)
+    {
+        await using var connection = await OpenTaskConnectionAsync(databasePath, cancellationToken);
+        await using (var exists = connection.CreateCommand()) {
+            exists.CommandText = "SELECT EXISTS(SELECT 1 FROM Tasks WHERE Id=$task)"; exists.Parameters.AddWithValue("$task",taskId);
+            if (Convert.ToInt64(await exists.ExecuteScalarAsync(cancellationToken)) == 0) throw new KeyNotFoundException("任务不存在。");
+        }
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Id,Level,Message,CreatedAt FROM TaskLogs WHERE TaskId=$task AND ($before IS NULL OR Id<$before) ORDER BY Id DESC LIMIT $limit";
+        command.Parameters.AddWithValue("$task", taskId); command.Parameters.AddWithValue("$limit", Math.Clamp(limit,1,1000)); command.Parameters.AddWithValue("$before",(object?)beforeId ?? DBNull.Value);
+        var result = new List<TaskLogDto>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken)) result.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3)));
+        result.Reverse(); return result;
     }
 
     private static string TaskName(string type, string? payload, IReadOnlyDictionary<long, string> libraryNames,

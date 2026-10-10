@@ -15,6 +15,7 @@ import { EmptyState, StatCard } from '@/components/ProductComponents'
 import { TaskStatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import type { TaskItem, TaskLogItem } from '@/types/media'
+import { serialPoll } from '@/services/serialPoll'
 import { bridge } from '@/services/bridge'
 
 const taskNames: Record<string, string> = {
@@ -159,26 +160,29 @@ export default function TasksPage() {
   const [bulkAction, setBulkAction] = useState<'cancel' | 'cleanup'>()
   const [deleteTarget, setDeleteTarget] = useState<TaskItem>()
   const [logs, setLogs] = useState<{ task: TaskItem; items?: TaskLogItem[] }>()
+  const [page, setPage] = useState(0)
+  const [total, setTotal] = useState(0)
+  const [counts, setCounts] = useState<{ type: string; status: string; count: number }[]>([])
+  const logsAbortRef = useRef<AbortController | undefined>(undefined)
   const pollAbortRef = useRef<AbortController | undefined>(undefined)
 
-  const load = useCallback((showLoading = false, incremental = false) => {
+  const selectedTypes = preferredTypeOptions.find(item => item.value === typeFilter)?.types.join(',') ?? (typeFilter === 'all' ? '' : typeFilter)
+  const load = useCallback(async (showLoading = false, polling = false) => {
+    if (polling && pollAbortRef.current) return
     pollAbortRef.current?.abort()
     const controller = new AbortController()
     pollAbortRef.current = controller
     if (showLoading) setTasks(undefined)
     setError('')
-    const request = bridge.tasks(incremental ? 200 : undefined, controller.signal)
-    return request.then(next => {
-      if (!incremental) { setTasks(next); return }
-      setTasks(current => {
-        if (!current) return next
-        const updates = new Map(next.map(item => [item.id, item]))
-        return current.map(item => updates.get(item.id) ?? item)
-      })
-    }).catch((reason: Error) => {
-      if (reason?.name !== 'AbortError') setError(reason.message)
-    })
-  }, [])
+    try {
+      const next = await bridge.tasksPage(50, page * 50, statusFilter, selectedTypes, controller.signal)
+      if (controller.signal.aborted || pollAbortRef.current !== controller) return
+      setTasks(next.items); setTotal(next.total); setCounts(next.counts)
+      if (page > 0 && next.items.length === 0) setPage(Math.max(0, Math.ceil(next.total / 50) - 1))
+      setLogs(current => current ? { ...current, task: next.items.find(item => item.id === current.task.id) ?? current.task } : current)
+    } catch (reason) { if (!controller.signal.aborted) setError((reason as Error).message) }
+    finally { if (pollAbortRef.current === controller) pollAbortRef.current = undefined }
+  }, [page, statusFilter, selectedTypes])
   useEffect(() => {
     void load(true)
     return () => { pollAbortRef.current?.abort() }
@@ -187,36 +191,49 @@ export default function TasksPage() {
 
   const typeOptions = useMemo(() => {
     const knownTypes = new Set(preferredTypeOptions.flatMap(item => item.types))
-    const dynamic = Array.from(new Set((tasks ?? []).map(item => item.type)))
+    const dynamic = Array.from(new Set(counts.map(item => item.type)))
       .filter(type => !knownTypes.has(type))
       .sort((a, b) => labelForType(a).localeCompare(labelForType(b), 'zh-Hans-CN'))
       .map(type => ({ value: type, label: labelForType(type), types: [type] }))
     return [...preferredTypeOptions, ...dynamic]
-  }, [tasks])
+  }, [counts])
 
   const visible = useMemo(() => (tasks ?? []).filter(item =>
     matchesStatus(item, statusFilter) && matchesType(item, typeFilter, typeOptions)
   ), [tasks, statusFilter, typeFilter, typeOptions])
-  const visibleActive = useMemo(() => visible.filter(item => activeStates.includes(item.status)), [visible])
-  const visibleTerminal = useMemo(() => visible.filter(item => terminalStates.includes(item.status)), [visible])
-  const active = tasks?.filter(item => activeStates.includes(item.status)).length ?? 0
-  const completed = tasks?.filter(item => item.status === 'Completed').length ?? 0
-  const warning = tasks?.filter(item => ['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'].includes(item.status)).length ?? 0
-  const failed = tasks?.filter(item => item.status === 'Failed').length ?? 0
-
+  const countStatus = (states: string[]) => counts.filter(item => states.includes(item.status)).reduce((sum, item) => sum + item.count, 0)
+  const matchingCount = (states: string[]) => counts.filter(item => states.includes(item.status) && (!selectedTypes || selectedTypes.split(',').includes(item.type))).filter(item => matchesStatus({ status: item.status } as TaskItem, statusFilter)).reduce((sum, item) => sum + item.count, 0)
+  const active = countStatus(activeStates)
+  const completed = countStatus(['Completed'])
+  const warning = countStatus(['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'])
+  const failed = countStatus(['Failed'])
+  const activeCount = matchingCount(activeStates), terminalCount = matchingCount(terminalStates)
   useEffect(() => {
-    if (active === 0 && !logs) return
-    const timer = window.setInterval(() => {
-      void load(false, true)
-      if (logs) {
-        bridge.taskLogs(logs.task.id, 200, pollAbortRef.current?.signal)
-          .then(items => setLogs(current => current && current.task.id === logs.task.id ? { ...current, items } : current))
-          .catch(() => undefined)
-      }
+    if (active === 0) return
+    return serialPoll(() => load(false, true), 3000)
+  }, [active, load])
+  const logTaskId = logs?.task.id, logStatus = logs?.task.status
+  useEffect(() => {
+    if (!logTaskId || !logStatus || !activeStates.includes(logStatus)) return
+    const controller = new AbortController()
+    logsAbortRef.current = controller
+    const stop = serialPoll(async () => {
+      const items = await bridge.taskLogs(logTaskId, 200, controller.signal)
+      if (!controller.signal.aborted) setLogs(current => current?.task.id === logTaskId ? { ...current, items: [...(current.items ?? []).filter(item => item.id < (items[0]?.id ?? Infinity)), ...items] } : current)
     }, 3000)
-    return () => window.clearInterval(timer)
-  }, [active, load, logs])
+    return () => { stop(); controller.abort() }
+  }, [logTaskId, logStatus])
+  useEffect(() => () => { logsAbortRef.current?.abort() }, [])
 
+  // Bulk actions still apply to every matching task, not only this page.
+  const allMatching = async () => {
+    const items: TaskItem[] = []
+    for (let offset = 0; ; offset += 200) {
+      const next = await bridge.tasksPage(200, offset, statusFilter, selectedTypes)
+      items.push(...next.items)
+      if (offset + next.items.length >= next.total || next.items.length === 0) return items
+    }
+  }
   useEffect(() => {
     if (!typeOptions.some(item => item.value === typeFilter)) setTypeFilter('all')
   }, [typeFilter, typeOptions])
@@ -242,10 +259,13 @@ export default function TasksPage() {
     finally { setBusy(undefined) }
   }
   const cancelVisible = async () => {
-    if (visibleActive.length === 0) return
+    if (activeCount === 0) return
     setBusy(-1); setError(''); setNotice('')
     try {
-      const result = await bridge.cancelTasks(visibleActive.map(item => item.id))
+      const ids = (await allMatching()).filter(item => activeStates.includes(item.status)).map(item => item.id)
+      let count = 0
+      for (let offset = 0; offset < ids.length; offset += 500) count += (await bridge.cancelTasks(ids.slice(offset, offset + 500))).count
+      const result = { message: `已取消 ${count} 个任务。` }
       setNotice(result.message)
       setBulkAction(undefined)
       setStatusFilter('cancelled')
@@ -269,7 +289,7 @@ export default function TasksPage() {
   }
   const cleanupVisibleTerminal = async () => {
     let count = 0
-    for (const task of visibleTerminal) {
+    for (const task of (await allMatching()).filter(item => terminalStates.includes(item.status))) {
       await bridge.deleteTask(task.id)
       count += 1
     }
@@ -289,8 +309,10 @@ export default function TasksPage() {
   const openLogs = async (task: TaskItem) => {
     setLogs({ task }); setError('')
     try {
-      const items = await bridge.taskLogs(task.id)
-      setLogs({ task, items })
+      logsAbortRef.current?.abort()
+      const controller = new AbortController(); logsAbortRef.current = controller
+      const items = await bridge.taskLogs(task.id, 200, controller.signal)
+      if (!controller.signal.aborted) setLogs(current => current?.task.id === task.id ? { task, items } : current)
       await load()
     }
     catch (reason) { setError((reason as Error).message); setLogs(undefined) }
@@ -298,23 +320,23 @@ export default function TasksPage() {
 
   const cleanupStatus = cleanupStatusFor(statusFilter)
   const mainButtonIsCancel = statusFilter === 'active'
-  const mainButtonDisabled = busy !== undefined || (mainButtonIsCancel ? visibleActive.length === 0 : visibleTerminal.length === 0)
+  const mainButtonDisabled = busy !== undefined || (mainButtonIsCancel ? activeCount === 0 : terminalCount === 0)
   const mainButton = mainButtonIsCancel
     ? <Button variant="contained" color="warning" startIcon={<CancelRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => setBulkAction('cancel')} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>取消任务</Button>
     : <Button variant="contained" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(cleanupStatus); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除任务</Button>
 
   const stats = tasks && <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 1.5 }}>
-    <StatCard label="任务总数" value={tasks.length} icon={<HourglassTopRoundedIcon/>}/>
+    <StatCard label="任务总数" value={counts.reduce((sum, item) => sum + item.count, 0)} icon={<HourglassTopRoundedIcon/>}/>
     <StatCard label="活动任务" value={active} icon={<HourglassTopRoundedIcon/>} tone="primary.main"/>
     <StatCard label="已完成" value={completed} icon={<CheckCircleRoundedIcon/>} tone="success.main"/>
     <StatCard label="部分错误" value={warning} icon={<ErrorRoundedIcon/>} tone="warning.main"/>
     <StatCard label="失败" value={failed} icon={<ErrorRoundedIcon/>} tone="error.main"/>
   </Box>
   const filters = <Stack direction="row" spacing={1.25} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
-    <TextField select size="small" label="状态" value={statusFilter} onChange={event => setStatusFilter(event.target.value as StatusFilter)} sx={{ width: { xs: '100%', sm: 180 } }}>
+    <TextField select size="small" label="状态" value={statusFilter} onChange={event => { setPage(0); setStatusFilter(event.target.value as StatusFilter) }} sx={{ width: { xs: '100%', sm: 180 } }}>
       {statusOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
     </TextField>
-    <TextField select size="small" label="类型" value={typeFilter} onChange={event => setTypeFilter(event.target.value)} sx={{ width: { xs: '100%', sm: 180 } }}>
+    <TextField select size="small" label="类型" value={typeFilter} onChange={event => { setPage(0); setTypeFilter(event.target.value) }} sx={{ width: { xs: '100%', sm: 180 } }}>
       {typeOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
     </TextField>
     <Box sx={{ flex: 1, minWidth: { xs: '100%', sm: 16 } }}/>
@@ -324,11 +346,12 @@ export default function TasksPage() {
   return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} activeFilterCount={0} loading={!tasks && !error} error={error} primaryActions={[refreshAction(() => void load(true))]}>
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
     {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1.25}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onLogs={() => void openLogs(task)}/>)}</Stack>)}
+    {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => setPage(page + 1)}>下一页</Button></Stack>}
     <Dialog open={Boolean(cancelTarget)} onClose={busy ? undefined : () => setCancelTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>取消任务</DialogTitle><DialogContent dividers><Alert severity="warning">将取消“{cancelTarget?.name}”。已经完成并提交的单项不会回滚，未处理项目将停止。</Alert></DialogContent><DialogActions><Button onClick={() => setCancelTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancel()} disabled={busy !== undefined}>取消任务</Button></DialogActions></Dialog>
-    <Dialog open={bulkAction === 'cancel'} onClose={busy ? undefined : () => setBulkAction(undefined)} fullWidth maxWidth="sm"><DialogTitle>取消任务</DialogTitle><DialogContent dividers><Alert severity="warning">将取消当前筛选结果中的 {visibleActive.length} 个执行中任务，包括等待中和排队中的任务。已经完成并提交的单项不会回滚。</Alert></DialogContent><DialogActions><Button onClick={() => setBulkAction(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancelVisible()} disabled={busy !== undefined || visibleActive.length === 0}>确认取消</Button></DialogActions></Dialog>
-    <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>清除任务</DialogTitle><DialogContent dividers><Alert severity="warning">将清除当前筛选结果中的 {visibleTerminal.length} 个终态任务记录和对应日志。执行中的任务不会被清除，媒体文件和业务数据不受影响。</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || visibleTerminal.length === 0}>确认清除</Button></DialogActions></Dialog>
+    <Dialog open={bulkAction === 'cancel'} onClose={busy ? undefined : () => setBulkAction(undefined)} fullWidth maxWidth="sm"><DialogTitle>取消任务</DialogTitle><DialogContent dividers><Alert severity="warning">将取消当前筛选结果中的 {activeCount} 个执行中任务，包括等待中和排队中的任务。已经完成并提交的单项不会回滚。</Alert></DialogContent><DialogActions><Button onClick={() => setBulkAction(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancelVisible()} disabled={busy !== undefined || activeCount === 0}>确认取消</Button></DialogActions></Dialog>
+    <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>清除任务</DialogTitle><DialogContent dividers><Alert severity="warning">将清除当前筛选结果中的 {terminalCount} 个终态任务记录和对应日志。执行中的任务不会被清除，媒体文件和业务数据不受影响。</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || terminalCount === 0}>确认清除</Button></DialogActions></Dialog>
     <Dialog open={Boolean(deleteTarget)} onClose={busy ? undefined : () => setDeleteTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>删除任务记录</DialogTitle><DialogContent dividers><Alert severity="warning">将删除“{deleteTarget?.name}”及其日志。活动任务不会被删除，媒体文件和数据库业务数据不受影响。</Alert></DialogContent><DialogActions><Button onClick={() => setDeleteTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void deleteTask()} disabled={busy !== undefined}>删除记录</Button></DialogActions></Dialog>
-    <Dialog open={Boolean(logs)} onClose={() => setLogs(undefined)} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs?.task.name}</DialogTitle><DialogContent dividers>{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button onClick={() => setLogs(undefined)}>关闭</Button></DialogActions></Dialog>
+    <Dialog open={Boolean(logs)} onClose={() => setLogs(undefined)} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs?.task.name}</DialogTitle><DialogContent dividers>{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button disabled={!logs?.items?.length} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])] } : current) } catch (reason) { setError((reason as Error).message) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
   </WorkspacePage>
 }
 

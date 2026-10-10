@@ -236,6 +236,7 @@ export function MovieWall({
   const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, view }), [defaultsSignature, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
   const [visibleCoverCropScope, setVisibleCoverCropScope] = useState<CoverCropBatchScope>(() => createCoverCropScope())
   const coverCropScopeRef = useRef(visibleCoverCropScope)
+  const imageProgressTimerRef = useRef<number | undefined>(undefined)
   const shouldRestoreScroll = useRef(saved.restoreScroll === true && saved.restoreSignature === stateSignature)
   const pendingScrollY = useRef(typeof saved.scrollY === 'number' ? saved.scrollY : 0)
   const buildSavedState = useCallback((): SavedMovieWallState => ({ page, search, query, sort, rating, metadataStatus, imageStatus, libraryId, view, defaultsSignature }), [defaultsSignature, imageStatus, libraryId, metadataStatus, page, query, rating, search, sort, view])
@@ -309,7 +310,7 @@ export function MovieWall({
             if (diagnostics.operationId && visibleCards.length > 0) {
               const imageStartedAt = performance.now()
               let reportedHalf = false
-              const timer = window.setInterval(() => {
+              imageProgressTimerRef.current = window.setInterval(() => {
                 const loadedImages = visibleCards.filter(card => card.querySelector('[data-lmm-loaded-image]')).length
                 const ratio = loadedImages / visibleCards.length
                 if (!reportedHalf && ratio >= .5) {
@@ -318,7 +319,8 @@ export function MovieWall({
                 }
                 if (ratio >= 1 || performance.now() - imageStartedAt >= 15_000) {
                   diagnostics.event('VISIBLE_IMAGES_100_PERCENT', performance.now() - imageStartedAt, ratio >= 1 ? 'Success' : 'Timeout', loadedImages, { visibleImages: visibleCards.length })
-                  window.clearInterval(timer)
+                  window.clearInterval(imageProgressTimerRef.current)
+                  imageProgressTimerRef.current = undefined
                 }
               }, 100)
             }
@@ -332,9 +334,13 @@ export function MovieWall({
 
   useEffect(() => {
     movieWallDiagnostic('MOVIEWALL_MOUNT', { view, itemsLength: items.length })
-    return () => { cancelPendingCoverCrops(coverCropScopeRef.current); movieWallDiagnostic('MOVIEWALL_UNMOUNT') }
+    return () => { cancelPendingCoverCrops(coverCropScopeRef.current); if (imageProgressTimerRef.current !== undefined) window.clearInterval(imageProgressTimerRef.current); imageProgressTimerRef.current = undefined; movieWallDiagnostic('MOVIEWALL_UNMOUNT') }
   }, [])
-  useLayoutEffect(() => { cancelPendingCoverCrops(coverCropScopeRef.current) }, [stateSignature])
+  useLayoutEffect(() => {
+    cancelPendingCoverCrops(coverCropScopeRef.current)
+    if (imageProgressTimerRef.current !== undefined) window.clearInterval(imageProgressTimerRef.current)
+    imageProgressTimerRef.current = undefined
+  }, [stateSignature])
   useEffect(() => {
     const previous = previousLayoutReady.current
     movieWallDiagnostic('MOVIEWALL_LAYOUT_READY_STATE', { previous, current: initialLayoutReady, reason: previous === initialLayoutReady ? 'state-observed' : 'state-changed', pageCapacity: adaptivePageSize, view })

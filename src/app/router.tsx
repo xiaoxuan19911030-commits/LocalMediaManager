@@ -1,21 +1,28 @@
+import { lazy, Suspense, type ComponentType } from 'react'
+import { CircularProgress, Box } from '@mui/material'
 import { Navigate, createHashRouter } from 'react-router'
 import AppShell from '@/layouts/AppShell'
 import HomePage from '@/pages/HomePage'
-import MediaPage from '@/pages/MediaPage'
-import SettingsPage from '@/pages/SettingsPage'
-import LibrariesPage from '@/pages/LibrariesPage'
-import MovieDetailPage from '@/pages/MovieDetailPage'
-import SearchPage from '@/pages/SearchPage'
-import TasksPage from '@/pages/TasksPage'
-import EntityPage from '@/pages/EntityPage'
-import ActorDetailPage from '@/pages/ActorDetailPage'
-import TagCategoriesPage from '@/pages/TagCategoriesPage'
-import CollectionPage from '@/pages/CollectionPage'
-import DataCenterPage from '@/pages/DataCenterPage'
-import AiProvidersPage from '@/pages/AiProvidersPage'
-import MetadataRepairPage from '@/pages/MetadataRepairPage'
-import MetadataCompletionPage from '@/pages/MetadataCompletionPage'
-import SmartOrganizationPage from '@/pages/SmartOrganizationPage'
+const MediaPage = deferred(() => import('@/pages/MediaPage'))
+const SettingsPage = deferred(() => import('@/pages/SettingsPage'))
+const LibrariesPage = deferred(() => import('@/pages/LibrariesPage'))
+const MovieDetailPage = deferred(() => import('@/pages/MovieDetailPage'))
+const SearchPage = deferred(() => import('@/pages/SearchPage'))
+const TasksPage = deferred(() => import('@/pages/TasksPage'))
+const EntityPage = deferred(() => import('@/pages/EntityPage'))
+const ActorDetailPage = deferred(() => import('@/pages/ActorDetailPage'))
+const TagCategoriesPage = deferred(() => import('@/pages/TagCategoriesPage'))
+const CollectionPage = deferred(() => import('@/pages/CollectionPage'))
+const DataCenterPage = deferred(() => import('@/pages/DataCenterPage'))
+const AiProvidersPage = deferred(() => import('@/pages/AiProvidersPage'))
+const MetadataRepairPage = deferred(() => import('@/pages/MetadataRepairPage'))
+const MetadataCompletionPage = deferred(() => import('@/pages/MetadataCompletionPage'))
+const SmartOrganizationPage = deferred(() => import('@/pages/SmartOrganizationPage'))
+
+function deferred<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
+  const Page = lazy(load)
+  return (props: P) => <Suspense fallback={<Box sx={{ display: 'grid', placeItems: 'center', minHeight: 160 }}><CircularProgress/></Box>}><Page {...props}/></Suspense>
+}
 
 export const router = createHashRouter([{ path: '/', Component: AppShell, children: [
   { index: true, Component: HomePage },

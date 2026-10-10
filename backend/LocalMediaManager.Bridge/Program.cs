@@ -596,8 +596,11 @@ app.MapPost("/api/libraries/{libraryId:long}/scan", async (long libraryId, ScanL
 app.MapGet("/api/tasks", async (int? limit, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadTasksAsync(databasePath, limit is > 0 ? limit : null, token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
-app.MapGet("/api/tasks/{taskId:long}/logs", async (long taskId, int? limit) => File.Exists(databasePath)
-    ? Results.Ok(await ProductReader.ReadTaskLogsAsync(databasePath, taskId, Math.Clamp(limit ?? 200, 1, 1000)))
+app.MapGet("/api/tasks/page", async (int? limit, int? offset, string? status, string? types, CancellationToken token) => File.Exists(databasePath)
+    ? Results.Ok(await ProductReader.ReadTasksPageAsync(databasePath, limit ?? 50, offset ?? 0, status, types, token))
+    : Results.Ok(new TaskPageDto([], 0, 50, 0, [])));
+app.MapGet("/api/tasks/{taskId:long}/logs", async (long taskId, int? limit, long? beforeId, CancellationToken token) => File.Exists(databasePath)
+    ? Results.Ok(await ProductReader.ReadTaskLogsAsync(databasePath, taskId, Math.Clamp(limit ?? 200, 1, 1000), token, beforeId))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 app.MapPost("/api/tasks/{taskId:long}/pause", async (long taskId, TaskCommandService service) => Results.Ok(await service.PauseAsync(taskId)));
 app.MapPost("/api/tasks/{taskId:long}/resume", async (long taskId, TaskCommandService service) => Results.Ok(await service.ResumeAsync(taskId)));

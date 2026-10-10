@@ -439,7 +439,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 }
             }
             foreach (ScanFolder folder in folders) {
-                await WaitIfPausedAsync(taskId, control);
+                using (scanMetrics.Measure("CONTROL_WAIT")) await WaitIfPausedAsync(connection, taskId, control);
                 control.Cancellation.Token.ThrowIfCancellationRequested();
                 bool directoryExists;
                 using (scanMetrics.Measure("DIRECTORY_ENUM"))
@@ -490,7 +490,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             int imported = 0, skipped = 0, restored = 0, failed = 0;
             int lastProgressUpdate = 0;
             foreach (string path in candidates) {
-                await WaitIfPausedAsync(taskId, control);
+                using (scanMetrics.Measure("CONTROL_WAIT")) await WaitIfPausedAsync(connection, taskId, control);
                 control.Cancellation.Token.ThrowIfCancellationRequested();
                 try {
                     ImportOutcome outcome;
@@ -499,6 +499,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     imported += outcome.Imported ? 1 : 0;
                     skipped += outcome.Imported ? 0 : 1;
                     restored += outcome.RatingRestored ? 1 : 0;
+                } catch (OperationCanceledException) when (control.Cancellation.IsCancellationRequested) {
+                    throw;
                 } catch (Exception error) {
                     failed++;
                     await LogAsync(connection, null, taskId, "Error", $"导入失败：{Path.GetFileName(path)}；{error.Message}");
@@ -518,6 +520,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             using (scanMetrics.Measure("POST_PROCESSING"))
                 if (input.FullScan && folderErrors.Count == 0)
                     missing = await RefreshMissingStatesAsync(connection, libraryId, scanMetrics);
+
+            control.Cancellation.Token.ThrowIfCancellationRequested();
 
             string finished = Now();
             foreach (ScanFolder folder in folders)
@@ -543,8 +547,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         } catch (Exception error) {
             try {
                 await using var connection = await OpenAsync();
-                await ExecuteAsync(connection, null, "UPDATE Tasks SET Status='Failed',Stage='Failed',ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",
-                    ("$error", error.Message), ("$at", Now()), ("$id", taskId));
+                await ExecuteAsync(connection, null, "UPDATE Tasks SET Status='Failed',Stage='Failed',Progress=$progress,CompletedItems=$completed,ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",
+                    ("$progress", totalCandidates == 0 ? 0 : completed * 100d / totalCandidates), ("$completed", completed), ("$error", error.Message), ("$at", Now()), ("$id", taskId));
                 await LogAsync(connection, null, taskId, "Error", error.Message);
             } catch (Exception persistenceError) {
                 Console.Error.WriteLine($"Scan task {taskId} failed and could not persist its error: {persistenceError}");
@@ -556,14 +560,23 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         }
     }
 
-    private async Task WaitIfPausedAsync(long taskId, ScanControl control)
+    private async Task WaitIfPausedAsync(SqliteConnection connection, long taskId, ScanControl control)
     {
+        control.Cancellation.Token.ThrowIfCancellationRequested();
+        // User controls update the in-process token/flag immediately. Persisted
+        // state is still checked for external commands, without opening and
+        // configuring another connection for every discovered media file.
+        if (!control.Paused && Environment.TickCount64 < control.NextStateCheckAt) return;
         while (true) {
             control.Cancellation.Token.ThrowIfCancellationRequested();
-            await using var connection = await OpenAsync();
             string? status = await ScalarTextAsync(connection, null, "SELECT Status FROM Tasks WHERE Id=$id", ("$id", taskId));
             if (status == "Cancelled") throw new OperationCanceledException(control.Cancellation.Token);
-            if (status != "Paused" && !control.Paused) return;
+            if (status != "Paused" && !control.Paused) {
+                if (status == "Pending")
+                    await ExecuteAsync(connection, null, "UPDATE Tasks SET Status='Running',Stage='Running',UpdatedAt=$at WHERE Id=$id AND Status='Pending'", ("$at", Now()), ("$id", taskId));
+                control.NextStateCheckAt = Environment.TickCount64 + 250;
+                return;
+            }
             await Task.Delay(100, control.Cancellation.Token);
         }
     }
@@ -1165,5 +1178,6 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     {
         public CancellationTokenSource Cancellation { get; } = new();
         public volatile bool Paused;
+        public long NextStateCheckAt;
     }
 }
