@@ -148,6 +148,7 @@ public sealed class MetadataBackgroundBufferService : BackgroundService
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = bufferPath, Mode = SqliteOpenMode.ReadWriteCreate, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(token);
+        SqliteLockDiagnostics.AttachConnection(connection, "MetadataBackgroundBuffer", "write");
         await using var pragma = connection.CreateCommand(); pragma.CommandText = "PRAGMA busy_timeout=250;"; await pragma.ExecuteNonQueryAsync(token);
         return connection;
     }

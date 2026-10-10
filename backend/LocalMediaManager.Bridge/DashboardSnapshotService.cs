@@ -72,6 +72,7 @@ public sealed class DashboardSnapshotService
             }
             _ = Task.Run(() => SaveAsync(value, currentRevision, nextGeneration));
         } catch (Exception error) {
+            SqliteLockDiagnostics.ObserveException(error, "dashboard snapshot refresh", worker: "DashboardSnapshotService");
             PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "SnapshotRefresh", "DASHBOARD_ERROR",
                 Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Error", null,
                 new Dictionary<string, object?> { ["stage"] = stage, ["exceptionType"] = error.GetType().FullName, ["message"] = error.Message });

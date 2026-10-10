@@ -62,7 +62,7 @@ public sealed class FileOrganizerService(
         string now = Now();
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        using var diagnostics = SqliteLockDiagnostics.Begin("FileOrganizer", nameof(DryRunAsync), null, movieIds.Length == 1 ? movieIds[0] : null);
+        using var diagnostics = SqliteLockDiagnostics.Begin("FileOrganizer", nameof(DryRunAsync), null, movieIds.Length == 1 ? movieIds[0] : null, transaction);
         long taskId = await InsertIdAsync(connection, transaction, """
             INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
             VALUES('Organizer','PreviewReady','DryRun',0,0,0,$payload,$at,$at); SELECT last_insert_rowid();
@@ -162,7 +162,7 @@ public sealed class FileOrganizerService(
         await MarkJournalAsync(connection,row.Id,"Moved",null,token);
         try {
             await using var transaction=await connection.BeginTransactionAsync(token);
-            using var diagnostics = SqliteLockDiagnostics.Begin("FileOrganizer", nameof(ExecuteItemAsync), taskId, row.MovieId);
+            using var diagnostics = SqliteLockDiagnostics.Begin("FileOrganizer", nameof(ExecuteItemAsync), taskId, row.MovieId, transaction);
             await using(SqliteCommand update=connection.CreateCommand()){update.Transaction=(SqliteTransaction)transaction;bool identityColumns=await HasIdentityColumnsAsync(connection,transaction,token);update.CommandText=identityColumns?"UPDATE MediaFiles SET FilePath=$path,NormalizedPath=$normalized,FileName=$name,RenamedByLmm=1,OriginalFileName=COALESCE(NULLIF(OriginalFileName,''),$original),ManagedFileName=$managed,UpdatedAt=$at WHERE Id=$id AND FilePath=$source":"UPDATE MediaFiles SET FilePath=$path,NormalizedPath=$normalized,FileName=$name,UpdatedAt=$at WHERE Id=$id AND FilePath=$source";update.Parameters.AddWithValue("$path",row.DestinationPath);update.Parameters.AddWithValue("$normalized",NormalizePath(row.DestinationPath));update.Parameters.AddWithValue("$name",Path.GetFileName(row.DestinationPath));update.Parameters.AddWithValue("$original",Path.GetFileName(row.SourcePath));update.Parameters.AddWithValue("$managed",Path.GetFileName(row.DestinationPath));update.Parameters.AddWithValue("$at",Now());update.Parameters.AddWithValue("$id",row.MediaFileId);update.Parameters.AddWithValue("$source",row.SourcePath);if(await update.ExecuteNonQueryAsync(token)!=1)throw new InvalidOperationException("数据库路径在预览后发生变化，文件已恢复原路径。");}
             await ExecuteAsync(connection,transaction,"UPDATE FileOperationJournal SET Status='DbUpdated',UpdatedAt=$at,CompletedAt=$at WHERE Id=$id",("$at",Now()),("$id",row.Id));
             await ExecuteAsync(connection,transaction,"INSERT INTO OperationAudit(OperationType,EntityType,EntityId,BeforeJson,AfterJson,CreatedAt) VALUES('FileOrganize','MediaFile',$id,$before,$after,$at)",("$id",row.MediaFileId),("$before",JsonSerializer.Serialize(new{Path=row.SourcePath})),("$after",JsonSerializer.Serialize(new{Path=row.DestinationPath,TaskId=taskId})),("$at",Now()));

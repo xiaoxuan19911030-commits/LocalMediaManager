@@ -1075,3 +1075,21 @@
 - **处理：** 增加取消识别和 `CANCELLED` 事件/持久化记录；已取消 fetch 的状态记录为 `CANCELLED` 且不进入 fatal errors；已取消 Promise rejection 同样只记录取消。非取消运行时异常、脚本/样式错误和 HTTP 500 继续触发 Stage-1。
 - **验证：** WebView/取消专项 `12/12 PASS`；Web 全量 `39/39 PASS`；TypeScript、Web build、fnOS Web build、`git diff --check` PASS；源码 bootstrap 与 fnOS 构建生成脚本 SHA-256 一致。未修改 CoverCrop、MovieWall、Bridge、Server、数据库或用户数据。
 - **待验：** 需要用户在 NAS 1.6.4 真机快速翻页场景复测确认 Stage-1 不再因正常取消自动弹出。
+# 2026-10-09 - SQLITE-LOCK-DIAGNOSTICS-CORRELATION
+
+- **授权/范围：** 用户授权补齐 SQLite 锁持有者/等待者诊断；仅修改默认关闭的诊断模块、有限重试观测、关键连接关联和对应测试，禁止修改数据库 Schema、Migration、busy_timeout、WAL/synchronous、事务边界、并发、扫描保存逻辑、Metadata Pipeline、图片/CoverCrop 或 NAS。
+- **实现：** `SqliteLockDiagnostics` 增加 connectionId、连接读写角色、operationId、transactionId、事务开始/结束、busy attempt/retry/final、取消状态、容量上限（最多 10,000 条事件）及性能诊断事件关联；扫描导入、MetadataSync/Repair、图片/NFO、TaskLog、BackgroundBuffer、ImageCache、Dashboard 和 ProductReader 关键连接补充关联。诊断关闭时不创建诊断 scope、输出或额外数据库访问。
+- **验证：** Bridge 构建 0 warning/0 error；锁诊断专项 5/5 PASS；完整 Bridge 回归两轮均为 676/677，唯一失败为既有 `ImageAssetWorkflowTests.RebuildTaskImportsLegacyActorPortraitAndCompletesThroughTaskCenter`，单独重跑 PASS，未将其宣称为全量 PASS。`git diff --check` 无新增格式错误（仅已有换行提示）。
+- **状态：** `BLOCKED`，未升级版本、未构建 FPK/tar、未连接或修改 NAS。下一次 NAS 诊断需启用 `LMM_SQLITE_LOCK_DIAGNOSTICS=1`，同时导出 PerformanceDiagnostics Session 与服务控制台/日志中的 `SQLiteTxnBegin`、`SQLiteTxn`、`SQLiteBusyAttempt`、`SQLiteBusy`、`SQLiteCancelled` 事件。
+
+## 2026-10-10 - SQLITE-LOCK-DIAGNOSTICS-RELEASE-GATE-VERIFICATION
+
+- **授权/范围：** 用户授权执行 SQLite 锁诊断发布前门禁验证；仅新增导出链路和隔离锁竞争测试及验证报告，禁止修改业务事务、busy_timeout、WAL、Migration、数据库、版本、FPK/tar 或 NAS。
+- **验证：** 性能诊断 ZIP 能包含带 operationId/connectionId/transactionId 的 SQLiteTxn、SQLiteBusyAttempt、SQLiteCancelled 事件；两连接临时数据库能重建 Busy/Failed/Commit 时间线；Bridge 构建 0 warning/0 error；新增专项 2/2；清理残留 testhost 后全量 679/679。
+- **阻塞：** 既有 `ImageAssetWorkflowTests.RebuildTaskImportsLegacyActorPortraitAndCompletesThroughTaskCenter` 连续单测 10 次为 5 PASS/5 FAIL，失败为 `ActorAvatar` 断言 Expected 1 / Actual 0，未发现其经过本次诊断代码。历史 677/678 计数差异无法从当前 Git 历史确认；最终状态 BLOCKED，未发布或连接 NAS。
+
+## 2026-10-10 - SQLITE-LOCK-DIAGNOSTICS-BLOCKED-CLOSEOUT
+
+- **授权/范围：** 用户授权只排查并修复演员头像/缩略图任务测试时序；不修改 SQLite 诊断业务、生产头像导入、数据库 Schema/Migration、扫描、CoverCrop、Metadata Pipeline、版本、FPK/tar 或 NAS。
+- **根因与修复：** `ImageCacheTaskService` 将 `Tasks.Status=Completed` 写入先于 `ImageAssetService.cacheRecordQueue` 后台 worker 提交 `ImageCacheEntries`；测试在任务完成后立即读取缓存表，导致偶发 `Expected 1 / Actual 0`。测试停止任务服务后调用测试拥有的 `ImageAssetService.DisposeAsync()` 等待现有队列完成；未添加 Sleep、重试或降低断言。
+- **验证：** 目标测试 20/20；Bridge 全量两轮均 679/679；SQLite 诊断专项 7/7；ZIP 导出和两连接锁竞争 PASS；Bridge Debug/Release 构建 0 warning/0 error；未升级版本、未构建 FPK/tar、未连接 NAS。最终状态 `READY_FOR_SQLITE_DIAGNOSTIC_RELEASE`。

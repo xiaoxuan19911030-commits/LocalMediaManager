@@ -47,7 +47,7 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
         pathResolver.EnsureDirectoryForWrite(target);
         bool committed = false;
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
-        using var diagnostics = SqliteLockDiagnostics.Begin("ImageWorkflow", nameof(ReplaceAsync), null, movieId);
+        using var diagnostics = SqliteLockDiagnostics.Begin("ImageWorkflow", nameof(ReplaceAsync), null, movieId, transaction);
         try {
             File.Copy(fullSource, target, false);
             await RegisterImageAsync(connection, movieId, normalized, target, validation, "User", false,

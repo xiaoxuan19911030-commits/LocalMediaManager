@@ -585,7 +585,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 : await ComputeMediaFingerprintAsync(path, file.Length, cancellationToken);
         Stopwatch transactionStopwatch = Stopwatch.StartNew();
         await using var transaction = await connection.BeginTransactionAsync();
-        using var diagnostics = SqliteLockDiagnostics.Begin("Library", nameof(ImportFileAsync), scanTaskId, null);
+        using var diagnostics = SqliteLockDiagnostics.Begin("Library", nameof(ImportFileAsync), scanTaskId, null, transaction);
         long existingInTransaction;
         using (scanMetrics.Measure("DB_LOOKUP"))
             existingInTransaction = await ScalarLongAsync(connection, transaction,
@@ -1050,6 +1050,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private
         }.ToString());
         await connection.OpenAsync();
+        SqliteLockDiagnostics.AttachConnection(connection, "Library", "write");
         await ExecuteAsync(connection, null, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
         return connection;
     }
@@ -1084,7 +1085,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         command.Transaction = transaction as SqliteTransaction;
         command.CommandText = sql;
         foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        await command.ExecuteNonQueryAsync();
+        try { await command.ExecuteNonQueryAsync(); }
+        catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "library command"); throw; }
     }
     private static async Task<long> InsertIdAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, string sql, params (string Name, object? Value)[] values)
     {
@@ -1093,7 +1095,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         command.Transaction = transaction as SqliteTransaction;
         command.CommandText = sql;
         foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        return Convert.ToInt64(await command.ExecuteScalarAsync());
+        try { return Convert.ToInt64(await command.ExecuteScalarAsync()); }
+        catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "library scalar"); throw; }
     }
     private static async Task<long> ScalarLongAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, string sql, params (string Name, object? Value)[] values)
     {
@@ -1102,7 +1105,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         command.Transaction = transaction as SqliteTransaction;
         command.CommandText = sql;
         foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L);
+        try { return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L); }
+        catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "library scalar"); throw; }
     }
     private static async Task<string?> ScalarTextAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, string sql, params (string Name, object? Value)[] values)
     {

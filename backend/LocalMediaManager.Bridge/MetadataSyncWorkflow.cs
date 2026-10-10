@@ -356,7 +356,7 @@ public sealed class MetadataWriteService(string databasePath)
         }
         if (transaction is null) throw new InvalidOperationException("SQLite transaction was not created.");
         await using System.Data.Common.DbTransaction transactionLifetime = transaction;
-        using var diagnostics = SqliteLockDiagnostics.Begin("MetadataSync", nameof(ApplyAsync), taskId, movie.Id);
+        using var diagnostics = SqliteLockDiagnostics.Begin("MetadataSync", nameof(ApplyAsync), taskId, movie.Id, transaction);
         if (!string.IsNullOrWhiteSpace(movie.BaseUpdatedAt)) {
             string? currentUpdatedAt = await ScalarTextAsync(connection, transaction,
                 "SELECT UpdatedAt FROM Movies WHERE Id=$id", ("$id", movie.Id));
@@ -1066,7 +1066,7 @@ public sealed class MetadataSyncExecutor(
          WHERE Id=$id AND (Status='Cancelled' OR Status IN ({active}))
         """;x.Parameters.AddWithValue("$at",Now());x.Parameters.AddWithValue("$id",id);for(int index=0;index<ActiveStates.Length;index++)x.Parameters.AddWithValue("$state"+index,ActiveStates[index]);await x.ExecuteNonQueryAsync();}catch(Exception e){Console.Error.WriteLine(e);}}
     private async Task UpdateTaskAsync(long id,string status,string stage,double? progress,string? error,bool cancel){await using var c=await OpenAsync();if(await ScalarLongAsync(c,"SELECT COUNT(*) FROM Tasks WHERE Id=$id AND TaskType='Sync'",("$id",id))==0)throw new KeyNotFoundException("同步任务不存在。");await ExecuteAsync(c,"UPDATE Tasks SET Status=$status,Stage=$stage,Progress=COALESCE($progress,Progress),ErrorMessage=$error,CancellationRequested=$cancel,UpdatedAt=$at WHERE Id=$id",("$status",status),("$stage",stage),("$progress",progress),("$error",error),("$cancel",cancel?1:0),("$at",Now()),("$id",id));}
-    private async Task<SqliteConnection> OpenAsync(){var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=SqliteOpenMode.ReadWrite,Cache=SqliteCacheMode.Private}.ToString());await c.OpenAsync();await SqlitePriority.ConfigureConnectionAsync(c,SqliteOpenMode.ReadWrite);return c;}
+    private async Task<SqliteConnection> OpenAsync(){var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=SqliteOpenMode.ReadWrite,Cache=SqliteCacheMode.Private}.ToString());await c.OpenAsync();SqliteLockDiagnostics.AttachConnection(c,"MetadataSync","write");await SqlitePriority.ConfigureConnectionAsync(c,SqliteOpenMode.ReadWrite);return c;}
     private static async Task SafeDeleteAsync(IEnumerable<string> paths){foreach(string p in paths.Reverse())try{if(File.Exists(p))File.Delete(p);}catch{await Task.Yield();}}
     private static string Comparable(string value)=>JavBusCode.Normalize(value);
     private static string Now()=>DateTimeOffset.UtcNow.ToString("O");

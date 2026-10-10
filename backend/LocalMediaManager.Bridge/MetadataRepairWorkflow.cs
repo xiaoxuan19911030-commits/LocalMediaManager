@@ -307,7 +307,7 @@ public sealed class MetadataRepairWorkflow(
         RepairPlanDocument committedPlan;
         string summary;
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
-        using var diagnostics = SqliteLockDiagnostics.Begin("MetadataRepair", nameof(RunApplyAsync), taskId);
+        using var diagnostics = SqliteLockDiagnostics.Begin("MetadataRepair", nameof(RunApplyAsync), taskId, null, transaction);
         try {
             foreach (MetadataRepairCandidate item in safe) {
                 token.ThrowIfCancellationRequested();

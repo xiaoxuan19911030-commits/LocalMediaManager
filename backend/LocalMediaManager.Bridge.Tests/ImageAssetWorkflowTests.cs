@@ -567,6 +567,11 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
             status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
         }
         await service.StopAsync(CancellationToken.None);
+        // Task completion does not imply that ImageAssetService's bounded
+        // cache-record writer has committed its queued database row. Dispose
+        // the test-owned service to complete and drain that writer before the
+        // assertions below; this is the observable queue completion signal.
+        await assets.DisposeAsync();
 
         Assert.Equal("Completed", status);
         await using SqliteConnection verify = await Open();

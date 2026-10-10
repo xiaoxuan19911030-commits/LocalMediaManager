@@ -204,7 +204,9 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
                 await using SqliteConnection connection = new(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private }.ToString());
                 await connection.OpenAsync().ConfigureAwait(false);
                 await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadWrite).ConfigureAwait(false);
+                SqliteLockDiagnostics.AttachConnection(connection, "TaskLogBatchWriter", "write");
                 await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync().ConfigureAwait(false);
+                using var lockDiagnostics = SqliteLockDiagnostics.Begin("TaskLogBatchWriter", nameof(PersistBatchAsync), batch[0].TaskId, null, transaction);
                 foreach (Pending entry in batch)
                 {
                     await using SqliteCommand command = connection.CreateCommand();
@@ -219,6 +221,7 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
                     catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "task log batch", worker: "TaskLogBatchWriter"); throw; }
                 }
                 await transaction.CommitAsync().ConfigureAwait(false);
+                lockDiagnostics?.Complete("commit");
                 double duration = timer.Elapsed.TotalMilliseconds;
                 Interlocked.Increment(ref transactionCount);
                 transactions.Add(duration);
@@ -236,12 +239,14 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
             catch (Exception error) when (IsRetryable(error) && attempt < 3)
             {
                 last = error;
+                SqliteLockDiagnostics.ObserveException(error, "task log batch", worker: "TaskLogBatchWriter");
                 Interlocked.Increment(ref retries);
                 await Task.Delay(5 * attempt).ConfigureAwait(false);
             }
             catch (Exception error)
             {
                 last = error;
+                SqliteLockDiagnostics.ObserveException(error, "task log batch", worker: "TaskLogBatchWriter");
                 break;
             }
         }

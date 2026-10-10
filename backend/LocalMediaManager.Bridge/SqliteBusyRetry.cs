@@ -15,7 +15,11 @@ internal static class SqliteBusyRetry
             try {
                 await operation(cancellationToken);
                 return;
+            } catch (OperationCanceledException) {
+                SqliteLockDiagnostics.ObserveCancellation("busy retry", attempt: attempt);
+                throw;
             } catch (SqliteException error) when (IsBusy(error)) {
+                SqliteLockDiagnostics.ObserveBusyAttempt("busy retry", attempt, started.Elapsed.TotalMilliseconds, attempt >= MaxAttempts, error.SqliteErrorCode);
                 PerformanceDiagnosticsRuntime.Service?.Record("Database", "SQLite", "SQLITE_WAIT",
                     started.Elapsed.TotalMilliseconds, attempt < MaxAttempts ? "Retry" : "Failed", null,
                     new Dictionary<string, object?> { ["retryCount"] = attempt, ["sqliteErrorCode"] = error.SqliteErrorCode });
@@ -34,7 +38,11 @@ internal static class SqliteBusyRetry
             Stopwatch started = Stopwatch.StartNew();
             try {
                 return await operation(cancellationToken);
+            } catch (OperationCanceledException) {
+                SqliteLockDiagnostics.ObserveCancellation("busy retry", attempt: attempt);
+                throw;
             } catch (SqliteException error) when (IsBusy(error)) {
+                SqliteLockDiagnostics.ObserveBusyAttempt("busy retry", attempt, started.Elapsed.TotalMilliseconds, attempt >= MaxAttempts, error.SqliteErrorCode);
                 PerformanceDiagnosticsRuntime.Service?.Record("Database", "SQLite", "SQLITE_WAIT",
                     started.Elapsed.TotalMilliseconds, attempt < MaxAttempts ? "Retry" : "Failed", null,
                     new Dictionary<string, object?> { ["retryCount"] = attempt, ["sqliteErrorCode"] = error.SqliteErrorCode });
