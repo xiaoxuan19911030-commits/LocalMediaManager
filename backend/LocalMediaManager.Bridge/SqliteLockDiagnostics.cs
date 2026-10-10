@@ -29,6 +29,9 @@ internal static class SqliteLockDiagnostics
 
     internal static void BeginRuntimeSession(string sessionId)
     {
+        Interlocked.Exchange(ref emittedEvents, 0);
+        Interlocked.Exchange(ref droppedEvents, 0);
+        WriteCounts.Clear();
         runtimeSessionId = sessionId;
         Volatile.Write(ref runtimeEnabled, 1);
     }

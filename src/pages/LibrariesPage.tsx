@@ -36,16 +36,26 @@ export default function LibrariesPage() {
   const [busy, setBusy] = useState(false)
   const [scanning, setScanning] = useState<number>()
   const [diagnosticStatus, setDiagnosticStatus] = useState<DiagnosticScanStatus>()
+  const [diagnosticRefreshNonce, setDiagnosticRefreshNonce] = useState(0)
 
   const load = useCallback(() => { setError(''); return bridge.libraries().then(setLibraries).catch((reason: Error) => setError(reason.message)) }, [])
   useEffect(() => { void load() }, [load])
   useEffect(() => {
     let active = true
-    const refresh = () => void bridge.diagnosticScanStatus().then(value => { if (active) setDiagnosticStatus(value) }).catch(() => undefined)
-    refresh()
-    const timer = window.setInterval(refresh, 1000)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [])
+    let timer: number | undefined
+    const refresh = async () => {
+      try {
+        const value = await bridge.diagnosticScanStatus()
+        if (!active) return
+        setDiagnosticStatus(value)
+        if (!['Completed', 'Failed', 'Cancelled', 'Interrupted'].includes(value.state)) timer = window.setTimeout(() => void refresh(), 1000)
+      } catch {
+        if (active) timer = window.setTimeout(() => void refresh(), 2000)
+      }
+    }
+    void refresh()
+    return () => { active = false; if (timer !== undefined) window.clearTimeout(timer) }
+  }, [diagnosticRefreshNonce])
 
   const totals = useMemo(() => ({
     movies: libraries?.reduce((sum, item) => sum + item.movieCount, 0) ?? 0,
@@ -82,8 +92,17 @@ export default function LibrariesPage() {
   }
   const startDiagnosticScan = async (libraryId: number) => {
     setScanning(libraryId); setError(''); setNotice('')
-    try { setDiagnosticStatus(await bridge.startDiagnosticScan(libraryId)) }
-    catch (reason) { setError((reason as Error).message) }
+    try { setDiagnosticStatus(await bridge.startDiagnosticScan(libraryId)); setDiagnosticRefreshNonce(value => value + 1) }
+    catch (reason) {
+      const message = (reason as Error).message
+      setError(message)
+      setDiagnosticStatus(current => ({
+        state: 'Failed',
+        environmentVariableEnabled: current?.environmentVariableEnabled ?? false,
+        sessionId: current?.sessionId,
+        message,
+      }))
+    }
     finally { setScanning(undefined) }
   }
   const previewDelete = async (libraryId: number) => { setError(''); try { setDeleting(await bridge.previewDeleteLibrary(libraryId)) } catch (reason) { setError((reason as Error).message) } }
@@ -142,7 +161,7 @@ export default function LibrariesPage() {
           <Stack spacing={1}>
             <Typography variant="body2">SQLite 诊断扫描：{diagnosticStatus.message || diagnosticStatus.state}{diagnosticStatus.scanStatus ? `（${diagnosticStatus.scanStatus}）` : ''}{diagnosticStatus.state === 'Running' && diagnosticStatus.totalItems ? ` ${diagnosticStatus.completedItems || 0}/${diagnosticStatus.totalItems}（${Math.round(diagnosticStatus.progress || 0)}%）` : ''}</Typography>
             {diagnosticStatus.environmentVariableEnabled && <Typography variant="caption">检测到 LMM_SQLITE_LOCK_DIAGNOSTICS=1：旧环境变量仍保持兼容并可能记录其他请求；本次 Session 会在扫描结束后关闭。</Typography>}
-            {['Completed', 'Failed', 'Cancelled'].includes(diagnosticStatus.state) && <Button size="small" variant="outlined" onClick={() => void bridge.exportDiagnosticScan(true)}>导出诊断 ZIP</Button>}
+            {diagnosticStatus.sessionId && ['Completed', 'Failed', 'Cancelled'].includes(diagnosticStatus.state) && <Button size="small" variant="outlined" onClick={() => void bridge.exportDiagnosticScan(true)}>导出诊断 ZIP</Button>}
           </Stack>
         </Alert>}
         <HealthMeter label="文件可用率" value={health} detail={`${library.missingCount} 个缺失`} tone={health > 95 ? 'success' : health > 80 ? 'warning' : 'error'}/>

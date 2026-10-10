@@ -21,6 +21,7 @@ public sealed class SqliteDiagnosticScanService : IDisposable
     private readonly LibraryWorkflowService libraries;
     private readonly PerformanceDiagnosticsService performance;
     private CancellationTokenSource? monitorCancellation;
+    private bool ownsPerformanceSession;
     private DiagnosticScanStatus status = new("Idle", null, null, null, null, null, null, SqliteLockDiagnostics.EnvironmentEnabled, null, null);
 
     public SqliteDiagnosticScanService(string databasePath, LibraryWorkflowService libraries, PerformanceDiagnosticsService performance)
@@ -37,20 +38,25 @@ public sealed class SqliteDiagnosticScanService : IDisposable
 
     public async Task<DiagnosticScanStatus> StartAsync(long libraryId, CancellationToken token = default)
     {
+        (long TaskId, string Status)? activeScan = await ReadActiveScanAsync(token);
         lock (gate)
         {
             if (status.State is "Starting" or "Running")
                 throw new InvalidOperationException("诊断扫描已经在进行中。请等待当前扫描结束。");
-            if (performance.Enabled)
-                throw new InvalidOperationException("性能诊断 Session 已在运行，请先结束现有诊断后再启动诊断扫描。");
+            if (activeScan is not null)
+                throw new InvalidOperationException($"已有媒体库扫描正在进行（任务 #{activeScan.Value.TaskId}，状态：{activeScan.Value.Status}），本次诊断扫描未启动。请等待该扫描结束后重试。");
             status = new("Starting", null, null, null, null, null, null, SqliteLockDiagnostics.EnvironmentEnabled, "正在创建诊断 Session。", null);
         }
 
         string sessionId = string.Empty;
         try
         {
-            PerformanceSessionInfo session = await performance.StartAsync(new("web", ProductVersion.Current, null, null), token);
+            bool reusePerformanceSession = performance.Enabled;
+            PerformanceSessionInfo session = reusePerformanceSession
+                ? performance.Status()
+                : await performance.StartAsync(new("web", ProductVersion.Current, null, null), token);
             sessionId = session.SessionId;
+            ownsPerformanceSession = !reusePerformanceSession;
             SqliteLockDiagnostics.BeginRuntimeSession(sessionId);
             ScanLaunchResult launch = await libraries.StartScanAsync(libraryId, new(FullScan: true, AutoSync: true));
             lock (gate)
@@ -65,8 +71,9 @@ public sealed class SqliteDiagnosticScanService : IDisposable
             if (!string.IsNullOrWhiteSpace(sessionId))
             {
                 SqliteLockDiagnostics.EndRuntimeSession(sessionId);
-                performance.Stop();
+                if (ownsPerformanceSession) performance.Stop();
             }
+            ownsPerformanceSession = false;
             lock (gate) status = new("Failed", sessionId, null, null, null, null, null, SqliteLockDiagnostics.EnvironmentEnabled, "诊断扫描启动失败。", null);
             throw;
         }
@@ -101,7 +108,8 @@ public sealed class SqliteDiagnosticScanService : IDisposable
         finally
         {
             SqliteLockDiagnostics.EndRuntimeSession(sessionId);
-            PerformanceSessionInfo stopped = performance.Stop();
+            PerformanceSessionInfo stopped = ownsPerformanceSession ? performance.Stop() : performance.Status();
+            ownsPerformanceSession = false;
             lock (gate)
                 status = new(finalState, sessionId, taskId, scanStatus, status.Progress, status.TotalItems, status.CompletedItems, SqliteLockDiagnostics.EnvironmentEnabled,
                     finalState == "Completed" ? "扫描完成，诊断已自动停止。" : "扫描已结束，诊断已自动停止。", stopped.SessionId);
@@ -118,6 +126,16 @@ public sealed class SqliteDiagnosticScanService : IDisposable
         await using var reader = await command.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token)) return new("Unknown", 0, 0, 0);
         return new(reader.GetString(0), reader.GetDouble(1), reader.GetInt64(2), reader.GetInt64(3));
+    }
+
+    private async Task<(long TaskId, string Status)?> ReadActiveScanAsync(CancellationToken token)
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
+        await connection.OpenAsync(token);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Id,Status FROM Tasks WHERE TaskType='Scan' AND Status IN ('Preparing','Running') ORDER BY Id LIMIT 1";
+        await using var reader = await command.ExecuteReaderAsync(token);
+        return await reader.ReadAsync(token) ? (reader.GetInt64(0), reader.GetString(1)) : null;
     }
 
     public void Dispose()

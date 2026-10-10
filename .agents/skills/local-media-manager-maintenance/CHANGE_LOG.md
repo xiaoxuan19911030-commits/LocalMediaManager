@@ -1100,3 +1100,10 @@
 - **实现：** 新增 `SqliteDiagnosticScanService`，以独立 Session 绑定现有扫描 task，在成功、失败或取消后停止运行时采集并保留性能诊断 Session；`SqliteLockDiagnostics` 增加运行时启停并保留 `LMM_SQLITE_LOCK_DIAGNOSTICS=1` 兼容语义；Web 增加状态轮询与导出按钮。环境变量仍为强制兼容开关，界面明确提示其仍可能记录其他请求。
 - **验证：** SQLite/性能/扫描专项 42/42；SQLite 诊断专项 8/8；Bridge 全量 683/683；Bridge Debug 构建 0 warning/0 error；Web build、fnOS Web build、TypeScript、`git diff --check` 通过。未升级版本、未构建 FPK/tar、未连接或部署 NAS。
 - **状态：** `READY_FOR_ONE_CLICK_DIAGNOSTIC_RELEASE`；NAS 图标/启动链路尚未在本轮真机验证，不能据此宣称真机验收通过。
+
+## 2026-10-10 - SQLITE-DIAGNOSTIC-409-SESSION-RECOVERY
+
+- **授权/范围：** 用户授权修复 1.6.7 一键 SQLite 诊断启动、Session 状态轮询及 SQLite 事件采集/导出缺失；不修改数据库、事务边界、busy_timeout、扫描并发或业务性能逻辑。
+- **根因：** 一键入口把已存在的普通 Performance Diagnostics Session 误判为冲突；页面终态后仍使用永久 1 秒轮询；SQLite 诊断容量计数为进程级且新运行时 Session 未重置，可能在长进程中静默丢弃新 Session 事件。
+- **处理：** 诊断扫描先检查真实活动扫描并给出任务号/状态；可复用现有 Performance Session，只有本次创建的 Session 才由诊断流程停止；前端只在非终态使用有界递归定时器轮询，启动拒绝立即显示失败并停止；运行时 SQLite Session 开始时重置容量计数和写入摘要计数。
+- **验证：** Bridge 全量 685/685（含新增诊断 Session 冲突/复用专项 2/2）、Bridge build 0 warning/0 error、Web build/TypeScript PASS；未升级版本、未构建 FPK/tar、未连接 NAS。
