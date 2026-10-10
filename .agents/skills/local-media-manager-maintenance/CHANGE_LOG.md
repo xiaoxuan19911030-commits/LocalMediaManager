@@ -1129,3 +1129,4 @@
 
 - **处理：** MovieWall 的可见图片诊断定时器现在在卸载及查询代次变化时清理，避免旧页面计时任务残留；不改变业务请求和 CoverCrop 策略。
 - **验证：** Web TypeScript/build PASS，git diff --check 目标文件 PASS。
+- **提交：** `5974e89c34e24bfd68435938864808172d42d9d4`；只纳入授权源码、CHANGE_LOG 与原综合报告，保留无关构建输出和未跟踪历史文件。
