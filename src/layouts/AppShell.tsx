@@ -16,7 +16,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router'
 import { BrandMark } from '@/components/BrandMark'
 import { shortBuildLabel } from '@/buildInfo'
 import { bridge } from '@/services/bridge'
-import type { BridgeHealth, TaskItem } from '@/types/media'
+import type { BridgeHealth } from '@/types/media'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { closeDesktopApp, hideDesktopWindow, onDesktopCloseRequested, onDesktopTrayQuit } from '@/services/desktopWindow'
 
@@ -85,14 +85,13 @@ function isShortcutBlocked(event: KeyboardEvent) {
 }
 
 async function confirmExitIfTasksRunning() {
-  let running: TaskItem[] = []
   try {
-    running = (await bridge.tasks(100)).filter(task => ['Pending', 'Running', 'Paused'].includes(task.status))
+    const activeTasks = await bridge.tasksPage(1, 0, 'active')
+    if (activeTasks.total === 0) return true
+    return window.confirm(`仍有 ${activeTasks.total} 个任务未完成，退出后会中断当前任务。确定退出吗？`)
   } catch {
     return true
   }
-  if (running.length === 0) return true
-  return window.confirm(`仍有 ${running.length} 个任务未完成，退出后会中断当前任务。确定退出吗？`)
 }
 
 async function runAutoBackupIfDue() {

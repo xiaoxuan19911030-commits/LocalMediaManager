@@ -155,6 +155,25 @@ public sealed class SafeDeleteWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task UnsupportedMediaDeleteIsRejectedBeforeTaskOrDataChanges()
+    {
+        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), ratings, () => false);
+
+        PlatformNotSupportedException error = await Assert.ThrowsAsync<PlatformNotSupportedException>(
+            () => service.PreviewAsync(new([1], "media")));
+        await Assert.ThrowsAsync<PlatformNotSupportedException>(() => service.ExecuteAsync(
+            new SafeDeletePreviewCommand([1], "media"), new SafeDeleteExecuteCommand("any", ConfirmOriginalMedia: true)));
+
+        Assert.Contains("不支持", error.Message);
+        Assert.Contains("从资料库移除", error.Message);
+        Assert.True(File.Exists(media));
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=1"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='DeleteMedia'"));
+    }
+
+    [Fact]
     public async Task ScanImportRestoresByNormalizedCodeAndDoesNotOverwriteExistingRating()
     {
         await ratings.RememberExplicitRatingAsync(1, 4);

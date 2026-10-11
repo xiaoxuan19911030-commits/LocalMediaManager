@@ -30,7 +30,7 @@ import { testMdcPathMapping } from '@/features/mdcPathMapping'
 import { visibleConnectedDevices, visiblePendingPairings, type RemoteDeviceManagementItem, type RemotePairingManagementItem } from '@/features/remoteDeviceManagement'
 import { useColorMode } from '@/themes/ThemeContext'
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
-import type { BridgeHealth, TaskItem } from '@/types/media'
+import type { BridgeHealth } from '@/types/media'
 import type { BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 
@@ -51,10 +51,9 @@ const emptyDataSafetyOverview: DataSafetyOverview = { databasePath: '', database
 
 async function confirmExitIfTasksRunning() {
   try {
-    const tasks: TaskItem[] = await bridge.tasks(100)
-    const running = tasks.filter(task => ['Pending', 'Running', 'Paused'].includes(task.status))
-    if (running.length === 0) return true
-    return window.confirm(`当前仍有 ${running.length} 个后台任务未结束。退出会中断正在运行的任务，确定退出吗？`)
+    const activeTasks = await bridge.tasksPage(1, 0, 'active')
+    if (activeTasks.total === 0) return true
+    return window.confirm(`当前仍有 ${activeTasks.total} 个后台任务未结束。退出会中断正在运行的任务，确定退出吗？`)
   } catch {
     return true
   }

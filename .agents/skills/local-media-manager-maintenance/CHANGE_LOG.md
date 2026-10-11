@@ -1137,3 +1137,49 @@
 - **发布状态：** 版本同步完成，待最终源码构建、Web/Bridge 回归、OCI Revision、FPK/tar 与 SHA-256 门禁。禁止连接或部署 NAS。
 
 - **发布门禁修正：** 首次 clean release Bridge 全量暴露 SQLite 诊断测试的 `Assert.Single` 会把并行测试经进程级 sink 写入的其它有效事务也计入。独立运行该测试 PASS。断言已限定到本测试生成的 module/method/taskId/movieId 唯一关联，不降低字段或事件验证；纳入最终源码后重新锁定 revision 并全量重建。
+
+## 2026-10-11 - `PERF-169-TASK-PAGE-LEGACY-CALLS`
+
+- **授权/范围：** 用户要求依据 1.6.9 真机 Performance ZIP 修复任务中心仍访问旧接口的问题；仅修改退出确认查询调用，不改任务分页 API、状态语义或任务数据。
+- **证据与根因：** ZIP 中 `/api/tasks` 有 21 条请求，最长约 17.1 秒，13 条因请求取消结束、8 条成功，Performance Session 的 Error=0；没有 `/api/tasks/page` 请求。`TasksPage` 已走分页接口，但 AppShell 与 Settings 的退出确认仍调用 `bridge.tasks(100)` 全量接口。
+- **处理：** 两个旧调用改用 `/api/tasks/page?limit=1&status=active`，使用服务端 `total` 显示准确活动任务数。源码不再有 `bridge.tasks(...)` 调用。
+- **验证：** Web 全量专项 17/17、TypeScript、Web build、fnOS Web build 通过。NAS ZIP 未能将请求映射到具体页面组件；其中 AppShell/Settings 调用有 Desktop 条件，现场 bundle 是否与发布源码一致无法仅凭 ZIP 确认。
+- **防复发：** 任务列表和状态计数统一复用分页接口；真机仍须核对请求是否为 `/api/tasks/page`。
+
+## 2026-10-11 - `PERF-169-SCAN-UNCHANGED-PREFETCH`
+
+- **授权/范围：** 用户授权继续优化无变化扫描；仅将候选媒体路径现状读取按 400 条分批预取，不改文件识别、番号匹配、写入事务、SQLite 参数或扫描并发。
+- **证据与根因：** 每个候选文件原先单独查询 `MediaFiles`，即使随后判定未变化；2,500 条重复扫描对应 2,500 次路径查询。NAS 无变化扫描约 89 秒；发现阶段约 0.07 秒，主要候选处理阶段仍包含重复数据库访问。
+- **处理：** 扫描每轮最多 400 个路径参数，批量建立存在记录索引；实际需要更新的路径仍在写事务内重新查询，保留原有并发安全复核。
+- **验证：** 隔离 2,500 文件首扫：基线 126,804 ms，本轮 132,885 ms；重复扫描：基线 1,081 ms，本轮 797 ms（约快 26%）；两轮 import transaction 数均为 0，记录数保持 2,500。查询批次从 2,500 收敛为 7（按代码批量大小计算）。NAS 89 秒尚未复测，不把本地计时当作真机结论。
+- **防复发：** 继续保留全量发现和完成态校验；未变化文件快速跳过不得跳过必要文件检查或改变已有指纹语义。
+
+## 2026-10-11 - `DIAGNOSTICS-169-BUILD-REVISION-MODE`
+
+- **授权/范围：** 用户要求修复 ZIP 缺少 buildRevision 和 SQLite 采集模式可见性；仅补运行时环境变量与 ZIP runtime-info 字段。
+- **证据与根因：** 真机 ZIP `buildRevision=unknown`；Dockerfile 将 `SOURCE_REVISION` 写入 OCI label，却未设置 Server 运行时读取的 `LMM_SOURCE_REVISION`。ZIP 缺 SQLite 事件；该 ZIP 没有一键 SQLite 诊断启动事件，普通 Performance Diagnostics 不自动开启专项采集，旧 ZIP 未记录该环境开关状态。
+- **处理：** Docker Server runtime 设置 `LMM_SOURCE_REVISION=$SOURCE_REVISION`；runtime-info.json 新增总启用状态、环境变量启用状态及运行时 Session 状态。
+- **验证：** runtime-info 字段回归通过；Dockerfile 静态确认 label 与 runtime 使用同一构建参数。未构建 Docker 镜像，未验证新 OCI 环境中的实际值。
+- **扫描阶段说明：** ZIP 记录扫描仍为 Running，Session 结束时扫描尚未完成。现有 `SCAN_TOTAL` 与阶段聚合在扫描结束时写出；因此该 ZIP 缺阶段汇总符合生命周期时序，未改造为中途快照。完整扫描结束后再导出即可包含最终总时长和阶段数据。
+
+## 2026-10-11 - `SAFE-DELETE-LINUX-RECYCLE-BIN`
+
+- **授权/范围：** 用户要求一并排查并修复“删除影片失败”；仅保护 Linux Server 的原始媒体删除入口，不改数据库删除、媒体挂载、授权或用户数据。
+- **证据与根因：** Linux Server 调用 `Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(..., SendToRecycleBin)` 会因无桌面 UI 抛出 `PlatformNotSupportedException`。fnOS `/media` 又为只读挂载，不能通过直接删除绕过保护。
+- **处理：** Linux `media` 模式在预览和执行入口均明确拒绝，HTTP 返回 422，并说明原始文件和资料均未修改；影片详情页“从资料库移除”仍可仅删除资料、保留媒体文件。Windows 回收站行为不变。
+- **验证：** 隔离测试注入不支持回收站环境，确认预览及执行均拒绝、无删除任务被创建、文件及影片资料保持不变；SafeDelete 与 Bridge 全量回归通过。未执行任何真实媒体删除。
+- **防复发：** Linux Server 不得调用桌面回收站 API或尝试删除只读 `/media` 内容。
+
+## 2026-10-11 - `TEST-DIAGNOSTIC-GLOBAL-STATE-ISOLATION`
+
+- **授权/范围：** 为验证本轮改动隔离测试中的唯一失败而修复测试夹具，不改生产诊断启停行为。
+- **证据与根因：** `SqliteLockDiagnosticsTests` 的“关闭时无诊断”断言单独运行通过、并行全量运行偶发失败；诊断 Session 与环境变量为进程级共享状态，Performance/SQLite Session 测试在不同测试类并行时互相影响。只读打开性能测试清理临时库时另有 Setup 连接池未清除，Windows 因文件仍被占用而失败。
+- **处理：** 将使用进程级诊断状态的三个测试类放入禁止并行的集合；只读性能测试清理时额外清理测试初始化连接池。
+- **验证：** 隔离失败测试通过；最终 Bridge Release 全量 `688/688 PASS`，Build `0 warning/0 error`。不删除或跳过任何测试断言。
+## 2026-10-11 - RELEASE-170-FNOS-STALE-WEB-ASSETS
+
+- **授权/范围：** 用户授权完成已验证性能收尾版本的 1.7.0 发布收口；仅增加 fnOS FPK staging 的干净 Web 生成和 bundle 门禁，不修改任务 API、缓存协议、页面逻辑或其他业务。
+- **证据与根因：** 当前 fnOS index 引用的入口已包含分页任务接口，源码 UI 调用点均为 tasksPage；但发布 Web 目录仍有 20 个历史 index-*.js 入口 bundle，包含旧 /api/tasks 调用。FPK 构建原样复制该目录，且 nginx 对哈希 JS 使用 immutable 缓存，导致旧 bundle 继续被打包。
+- **处理：** FPK 构建脚本改为在独立临时目录运行 TypeScript 和 fnOS Web build，再仅替换 FPK staging 内的 Web 文件；预检要求 FPK 中只有 HTML 引用的一个入口 bundle，确认该 bundle 调用分页任务 API，并拒绝旧直接调用。源码树中的历史静态文件不删除。
+- **验证：** Bridge Release 全量 688/688；Web 专项 18/18、TypeScript、Web build、fnOS Web build PASS；1.7.0 版本同步 PASS。FPK/tar/运行时 buildRevision 门禁须在最终提交后完成；真机未连接。
+- **保护：** Linux 原始媒体物理删除仍为 HTTP 422 并提示“从资料库移除”；未修改 /media 挂载权限、数据库、Migration 或正式数据。

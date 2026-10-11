@@ -16,7 +16,21 @@ if (Test-Path -LiteralPath $syncScript) { & $syncScript }
 $source = (Resolve-Path 'fnos').Path
 $webSource = Join-Path $source 'app\docker\web'
 if (-not (Test-Path (Join-Path $webSource 'index.html'))) { throw "Web source missing: $webSource" }
-$webIndex = Join-Path $webSource 'index.html'
+$webBuildOutput = Join-Path (Get-Location) ("tmp\fnos-web-release-{0}-{1}" -f $Version, (Get-Date -Format 'yyyyMMddHHmmssfff'))
+if (Test-Path -LiteralPath $webBuildOutput) { throw "Web build output already exists: $webBuildOutput" }
+New-Item -ItemType Directory -Path (Split-Path -Parent $webBuildOutput) -Force | Out-Null
+Push-Location $sourceWorktree
+try {
+  & pnpm.cmd exec tsc --noEmit
+  if ($LASTEXITCODE -ne 0) { throw 'fnOS Web TypeScript check failed' }
+  & pnpm.cmd exec vite build --base /app/localmediamanager/ --outDir $webBuildOutput --emptyOutDir
+  if ($LASTEXITCODE -ne 0) { throw 'clean fnOS Web build failed' }
+}
+finally {
+  Pop-Location
+}
+$webIndex = Join-Path $webBuildOutput 'index.html'
+if (-not (Test-Path -LiteralPath $webIndex -PathType Leaf)) { throw "Clean Web build output missing: $webIndex" }
 $webText = Get-Content -Raw -Encoding utf8 $webIndex
 $webRevision = [regex]::Match($webText, 'name="lmm-revision" content="([0-9a-f]{40})"').Groups[1].Value
 if ($webRevision -ne $SourceRevision) { throw "Web revision mismatch: expected=$SourceRevision actual=$webRevision source=$webIndex" }
@@ -39,12 +53,18 @@ New-Item -ItemType Directory -Path $staging | Out-Null
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 Copy-Item -Path (Join-Path $source '*') -Destination $staging -Recurse -Force
 $stagingWeb = Join-Path $staging 'app\docker\web'
+$stagingWebParent = Split-Path -Parent $stagingWeb
+if (-not $stagingWebParent.StartsWith($staging, [StringComparison]::OrdinalIgnoreCase)) { throw "Unsafe Web staging path: $stagingWeb" }
+if (Test-Path -LiteralPath $stagingWeb) { Remove-Item -LiteralPath $stagingWeb -Recurse -Force }
+New-Item -ItemType Directory -Path $stagingWeb -Force | Out-Null
+Get-ChildItem -LiteralPath $webBuildOutput | Copy-Item -Destination $stagingWeb -Recurse -Force
+Remove-Item -LiteralPath $webBuildOutput -Recurse -Force
 $stagingIndex = Join-Path $stagingWeb 'index.html'
 $stagingText = Get-Content -Raw -Encoding utf8 $stagingIndex
 $stagingRevision = [regex]::Match($stagingText, 'name="lmm-revision" content="([0-9a-f]{40})"').Groups[1].Value
 if ($stagingRevision -ne $SourceRevision) { throw "FPK staging Web revision mismatch: expected=$SourceRevision actual=$stagingRevision" }
 Write-Output "SOURCE_WORKTREE=$sourceWorktree"
-Write-Output "WEB_BUILD_OUTPUT=$webSource"
+Write-Output "WEB_BUILD_OUTPUT=$webBuildOutput"
 Write-Output "FPK_STAGING_DIR=$staging"
 Write-Output "FPK_OUTPUT=$output"
 Write-Output "WEB_REVISION=$webRevision"

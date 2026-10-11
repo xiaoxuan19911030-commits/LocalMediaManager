@@ -6,6 +6,7 @@ using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
 
+[Collection(RuntimeDiagnosticsCollection.Name)]
 public sealed class PerformanceDiagnosticsServiceTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "lmm-performance-tests", Guid.NewGuid().ToString("N"));
@@ -27,6 +28,11 @@ public sealed class PerformanceDiagnosticsServiceTests : IDisposable
         Assert.True(status.Enabled);
         Assert.StartsWith("perf-", status.SessionId);
         Assert.True(File.Exists(status.RecentDiagnosticFile));
+        string runtimeInfo = File.ReadAllText(Path.Combine(status.LogDirectory, status.SessionId, "runtime-info.json"));
+        Assert.Contains("buildRevision", runtimeInfo);
+        Assert.Contains("sqliteLockDiagnosticsEnabled", runtimeInfo);
+        Assert.Contains("sqliteLockDiagnosticsEnvironmentEnabled", runtimeInfo);
+        Assert.Contains("sqliteLockDiagnosticsRuntimeSessionEnabled", runtimeInfo);
         status = service.Stop();
         Assert.Contains("PERFORMANCE_DIAGNOSTICS_SESSION_START", File.ReadAllText(status.RecentDiagnosticFile!));
     }

@@ -16,6 +16,7 @@ FROM mcr.microsoft.com/dotnet/aspnet:8.0
 ARG SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" \
       org.opencontainers.image.revision=$SOURCE_REVISION
+ENV LMM_SOURCE_REVISION=$SOURCE_REVISION
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ffmpeg libfontconfig1 libfreetype6 \
     && rm -rf /var/lib/apt/lists/*

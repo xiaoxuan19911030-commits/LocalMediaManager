@@ -29,6 +29,8 @@ public sealed class ReadOnlyOpenStrategyTests(ITestOutputHelper output)
                 DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared, Pooling = true,
             }.ToString());
             SqliteConnection.ClearPool(pooled);
+            using SqliteConnection setupPool = new($"Data Source={path}");
+            SqliteConnection.ClearPool(setupPool);
             Directory.Delete(directory, true);
         }
     }

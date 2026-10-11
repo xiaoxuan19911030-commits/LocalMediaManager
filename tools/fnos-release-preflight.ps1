@@ -170,6 +170,34 @@ if ($FpkFile) {
         throw "FINAL_FPK_MISSING_MEDIA_AUTHORIZATION_FILE: $requiredMediaFilenub"
       }
     }
+    $finalWeb = Join-Path $payload 'docker\web'
+    $finalWebIndex = Join-Path $finalWeb 'index.html'
+    if (-not (Test-Path -LiteralPath $finalWebIndex -PathType Leaf)) { throw 'FINAL_FPK_WEB_INDEX_MISSING' }
+    $finalWebText = Get-Content -Raw -Encoding utf8 $finalWebIndex
+    $finalWebVersion = [regex]::Match($finalWebText, 'name="lmm-version" content="([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+    $finalWebRevision = [regex]::Match($finalWebText, 'name="lmm-revision" content="([0-9a-f]{40})"').Groups[1].Value
+    if ($finalWebVersion -ne $version) { throw "FINAL_FPK_WEB_VERSION_MISMATCH: expected=$version actual=$finalWebVersion" }
+    if ($finalWebRevision -ne $SourceRevision) { throw "FINAL_FPK_WEB_REVISION_MISMATCH: expected=$SourceRevision actual=$finalWebRevision" }
+    $finalWebAssets = Join-Path $finalWeb 'assets'
+    $entryMatch = [regex]::Match($finalWebText, 'src="/app/localmediamanager/(assets/[^" ]+\.js)"')
+    if (-not $entryMatch.Success) { throw 'FINAL_FPK_WEB_ENTRY_SCRIPT_MISSING' }
+    $entryScript = Join-Path $finalWeb ($entryMatch.Groups[1].Value -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $entryScript -PathType Leaf)) { throw 'FINAL_FPK_WEB_ENTRY_SCRIPT_NOT_FOUND' }
+    $entryBundles = @(Get-ChildItem -LiteralPath $finalWebAssets -Filter 'index-*.js' -File)
+    if ($entryBundles.Count -ne 1 -or $entryBundles[0].FullName -ne (Resolve-Path -LiteralPath $entryScript).Path) {
+      throw "FINAL_FPK_WEB_STALE_ENTRY_BUNDLES: expected one referenced entry, found=$($entryBundles.Count)"
+    }
+    $entryScriptText = Get-Content -Raw -LiteralPath $entryScript
+    if ($entryScriptText -notmatch '/api/tasks/page' -or $entryScriptText -notmatch 'tasksPage') {
+      throw 'FINAL_FPK_WEB_PAGINATED_TASK_API_MISSING'
+    }
+    if ($entryScriptText -match '\.tasks\(') { throw 'FINAL_FPK_WEB_LEGACY_TASK_API_CALL_FOUND' }
+    $tasksBundles = @(Get-ChildItem -LiteralPath $finalWebAssets -Filter 'TasksPage-*.js' -File)
+    if ($tasksBundles.Count -ne 1 -or (Get-Content -Raw -LiteralPath $tasksBundles[0].FullName) -notmatch 'tasksPage') {
+      throw 'FINAL_FPK_WEB_TASKS_PAGE_NOT_PAGINATED'
+    }
+    Write-Output 'FINAL_FPK_WEB_SINGLE_ENTRY_BUNDLE=PASS'
+    Write-Output 'FINAL_FPK_WEB_TASKS_PAGINATION=PASS'
     docker compose -f $finalCompose config *> $null
     if ($LASTEXITCODE -ne 0) { throw 'final FPK app/docker/docker-compose.yaml config failed' }
     $composeHash = (Get-FileHash -LiteralPath $finalCompose -Algorithm SHA256).Hash

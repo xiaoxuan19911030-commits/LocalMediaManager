@@ -622,9 +622,15 @@ app.MapPost("/api/videos/filter-sync", async (FilteredMovieSyncCommand command, 
 app.MapPost("/api/videos/filter-images/screenshot", async (FilteredMovieSyncCommand command, ImageGenerationTaskService service, CancellationToken token) =>
     Results.Ok(await service.EnqueueFilteredScreenshotsAsync(command, token)));
 app.MapPost("/api/delete/preview", async (SafeDeletePreviewCommand command, SafeDeleteWorkflowService service, CancellationToken token) =>
-    Results.Ok(await service.PreviewAsync(command, token)));
+{
+    try { return Results.Ok(await service.PreviewAsync(command, token)); }
+    catch (PlatformNotSupportedException error) { return Results.Json(new { message = error.Message }, statusCode: StatusCodes.Status422UnprocessableEntity); }
+});
 app.MapPost("/api/delete/execute", async (SafeDeleteExecuteRequest command, SafeDeleteWorkflowService service, CancellationToken token) =>
-    Results.Ok(await service.ExecuteAsync(command, token)));
+{
+    try { return Results.Ok(await service.ExecuteAsync(command, token)); }
+    catch (PlatformNotSupportedException error) { return Results.Json(new { message = error.Message }, statusCode: StatusCodes.Status422UnprocessableEntity); }
+});
 app.MapPost("/api/videos/{movieId:long}/images/{imageType}/replace", async (long movieId, string imageType, ImageReplaceCommand command, ImageWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.ReplaceAsync(movieId, imageType, command.Path, token)));
 app.MapPost("/api/videos/{movieId:long}/images/{imageType}/upload", async (long movieId, string imageType, HttpRequest request, ImageWorkflowService service, CancellationToken token) => {

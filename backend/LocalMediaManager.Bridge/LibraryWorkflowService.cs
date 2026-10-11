@@ -487,6 +487,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 ("$total", candidates.Count), ("$id", taskId));
             totalCandidates = candidates.Count;
             Dictionary<string, List<long>> normalizedCodeIndex = await LoadMovieCodeIndexAsync(connection);
+            Dictionary<string, ExistingMediaFile[]> existingMediaFilesByPath;
+            using (scanMetrics.Measure("DB_LOOKUP"))
+                existingMediaFilesByPath = await LoadExistingMediaFilesForScanAsync(connection, candidates, control.Cancellation.Token);
             int imported = 0, skipped = 0, restored = 0, failed = 0;
             int lastProgressUpdate = 0;
             foreach (string path in candidates) {
@@ -495,7 +498,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 try {
                     ImportOutcome outcome;
                     using (scanMetrics.Measure("MOVIE_IDENTIFICATION"))
-                        outcome = await ImportFileAsync(connection, taskId, libraryId, path, autoSync, autoScreenshotAfterLocalImport, libraryType, scanMetrics, normalizedCodeIndex, control.Cancellation.Token);
+                        outcome = await ImportFileAsync(connection, taskId, libraryId, path, autoSync, autoScreenshotAfterLocalImport, libraryType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, control.Cancellation.Token);
                     imported += outcome.Imported ? 1 : 0;
                     skipped += outcome.Imported ? 0 : 1;
                     restored += outcome.RatingRestored ? 1 : 0;
@@ -583,13 +586,15 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
 
     private async Task<ImportOutcome> ImportFileAsync(SqliteConnection connection, long scanTaskId, long libraryId, string path, bool autoSync,
         bool autoScreenshotAfterLocalImport, LibraryType libraryType, PerformanceStageAggregation scanMetrics,
-        Dictionary<string, List<long>> normalizedCodeIndex, CancellationToken cancellationToken)
+        Dictionary<string, List<long>> normalizedCodeIndex, IReadOnlyDictionary<string, ExistingMediaFile[]> existingMediaFilesByPath,
+        CancellationToken cancellationToken)
     {
         string normalized = NormalizePath(path);
         FileInfo file;
         using (scanMetrics.Measure("MEDIA_PROBE")) file = new FileInfo(path);
-        ExistingMediaFile[] existingRows;
-        using (scanMetrics.Measure("DB_LOOKUP")) existingRows = await ReadExistingMediaFilesAsync(connection, normalized);
+        ExistingMediaFile[] existingRows = existingMediaFilesByPath.TryGetValue(normalized, out ExistingMediaFile[]? cachedRows)
+            ? cachedRows
+            : [];
         ExistingMediaFile? existing = existingRows.FirstOrDefault();
         string? existingFingerprint = existing?.FileHash;
         long existingSize = existing?.FileSize ?? 0;
@@ -830,16 +835,32 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         timing?.Invoke(stopwatch.Elapsed);
     }
 
-    private static async Task<ExistingMediaFile[]> ReadExistingMediaFilesAsync(SqliteConnection connection, string normalizedPath)
+    private static async Task<Dictionary<string, ExistingMediaFile[]>> LoadExistingMediaFilesForScanAsync(
+        SqliteConnection connection, IEnumerable<string> candidatePaths, CancellationToken cancellationToken)
     {
-        var rows = new List<ExistingMediaFile>();
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "SELECT MovieId,LibraryId,FileHash,COALESCE(FileSize,0),ExistsState FROM MediaFiles WHERE NormalizedPath=$path ORDER BY Id";
-        command.Parameters.AddWithValue("$path", normalizedPath);
-        await using SqliteDataReader reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-            rows.Add(new(reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.GetInt64(3), reader.IsDBNull(4) ? null : reader.GetString(4)));
-        return rows.ToArray();
+        const int pathsPerQuery = 400;
+        string[] paths = candidatePaths.Select(NormalizePath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var rowsByPath = new Dictionary<string, List<ExistingMediaFile>>(StringComparer.OrdinalIgnoreCase);
+        for (int offset = 0; offset < paths.Length; offset += pathsPerQuery)
+        {
+            string[] batch = paths.Skip(offset).Take(pathsPerQuery).ToArray();
+            await using SqliteCommand command = connection.CreateCommand();
+            string[] parameterNames = Enumerable.Range(0, batch.Length).Select(index => "$path" + index).ToArray();
+            command.CommandText = $"SELECT NormalizedPath,MovieId,LibraryId,FileHash,COALESCE(FileSize,0),ExistsState FROM MediaFiles WHERE NormalizedPath IN ({string.Join(',', parameterNames)}) ORDER BY NormalizedPath,Id";
+            for (int index = 0; index < batch.Length; index++)
+                command.Parameters.AddWithValue(parameterNames[index], batch[index]);
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                string normalizedPath = reader.GetString(0);
+                if (!rowsByPath.TryGetValue(normalizedPath, out List<ExistingMediaFile>? rows))
+                    rowsByPath[normalizedPath] = rows = [];
+                rows.Add(new(reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetInt64(4),
+                    reader.IsDBNull(5) ? null : reader.GetString(5)));
+            }
+        }
+        return rowsByPath.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), StringComparer.OrdinalIgnoreCase);
     }
 
     private static async Task<Dictionary<string, List<long>>> LoadMovieCodeIndexAsync(SqliteConnection connection)

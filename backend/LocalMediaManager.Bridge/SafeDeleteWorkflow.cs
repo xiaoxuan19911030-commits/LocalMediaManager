@@ -34,7 +34,8 @@ public sealed class SafeDeleteWorkflowService(
     string databasePath,
     ProductWriter writer,
     TaskLogService logs,
-    RatingHistoryService ratingHistory) : BackgroundService
+    RatingHistoryService ratingHistory,
+    Func<bool>? recycleBinAvailable = null) : BackgroundService
 {
     private static readonly HashSet<string> Modes = new(StringComparer.OrdinalIgnoreCase) { "metadata", "media" };
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
@@ -43,6 +44,7 @@ public sealed class SafeDeleteWorkflowService(
     public async Task<SafeDeletePreview> PreviewAsync(SafeDeletePreviewCommand command, CancellationToken token = default)
     {
         string mode = NormalizeMode(command.Mode);
+        EnsureMediaDeleteSupported(mode);
         long[] ids = command.MovieIds.Distinct().Where(id => id > 0).Take(500).ToArray();
         if (ids.Length == 0) throw new ArgumentException("请选择至少 1 部影片。");
         if (command.MovieIds.Count > 500) throw new ArgumentException("单次最多处理 500 部影片。");
@@ -71,9 +73,16 @@ public sealed class SafeDeleteWorkflowService(
             metrics.FileCheckMs, metrics.MovieQueryMs, metrics.MediaFileQueryMs);
     }
 
+    private void EnsureMediaDeleteSupported(string mode)
+    {
+        if (mode == "media" && !(recycleBinAvailable?.Invoke() ?? OperatingSystem.IsWindows()))
+            throw new PlatformNotSupportedException("当前 Server 运行环境不支持将原始媒体文件移入系统回收站；原始文件和影片资料均未修改。若只需从资料库移除影片，请在影片详情页选择“从资料库移除”。");
+    }
+
     public async Task<SafeDeleteLaunchResult> ExecuteAsync(SafeDeletePreviewCommand previewCommand,
         SafeDeleteExecuteCommand executeCommand, CancellationToken token = default)
     {
+        EnsureMediaDeleteSupported(NormalizeMode(previewCommand.Mode));
         var requestTimer = Stopwatch.StartNew();
         SafeDeletePreview preview = await PreviewAsync(previewCommand, token);
         long previewMs = requestTimer.ElapsedMilliseconds;

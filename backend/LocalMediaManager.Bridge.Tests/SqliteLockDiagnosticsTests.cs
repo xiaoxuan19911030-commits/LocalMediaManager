@@ -5,6 +5,7 @@ using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
 
+[Collection(RuntimeDiagnosticsCollection.Name)]
 public sealed class SqliteLockDiagnosticsTests
 {
     [Fact]
