@@ -40,7 +40,7 @@ internal static class SqlitePriority
         // SQLITE_BUSY; reads get a small grace period and are retried by the
         // caller where the operation is naturally repeatable.
         await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = $"PRAGMA foreign_keys=ON; PRAGMA busy_timeout={(mode == SqliteOpenMode.ReadOnly ? 750 : 250)};";
+        command.CommandText = $"PRAGMA foreign_keys=ON; PRAGMA busy_timeout={(mode == SqliteOpenMode.ReadOnly ? 1500 : 250)};";
         long started = Stopwatch.GetTimestamp();
         if (diagnostics is not null)
             PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_START", 0, "Started", null, diagnostics);

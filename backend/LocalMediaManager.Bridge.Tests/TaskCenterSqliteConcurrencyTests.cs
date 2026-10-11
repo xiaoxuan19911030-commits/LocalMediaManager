@@ -1,13 +1,17 @@
 using LocalMediaManager.Bridge;
 using Microsoft.Data.Sqlite;
+using System.Diagnostics;
 using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
 
 public sealed class TaskCenterSqliteConcurrencyTests
 {
-    [Fact]
-    public async Task Page_and_logs_survive_a_short_exclusive_writer_window()
+    [Theory]
+    [InlineData(1000, true)]
+    [InlineData(10000, false)]
+    [InlineData(30000, false)]
+    public async Task Page_and_logs_have_bounded_lock_recovery(int lockMilliseconds, bool shouldRecover)
     {
         string path = Path.Combine(Path.GetTempPath(), $"lmm-task-center-{Guid.NewGuid():N}.db");
         try
@@ -33,30 +37,56 @@ public sealed class TaskCenterSqliteConcurrencyTests
                 await command.ExecuteNonQueryAsync();
             }
 
-            await using var holder = new SqliteConnection($"Data Source={path};Mode=ReadWrite;Cache=Private;Default Timeout=1");
-            await holder.OpenAsync();
-            await using (var begin = holder.CreateCommand())
+            using var stopWriter = new CancellationTokenSource();
+            async Task HoldWriterAsync()
             {
-                begin.CommandText = "BEGIN EXCLUSIVE";
-                await begin.ExecuteNonQueryAsync();
-            }
-            await using var hold = holder.CreateCommand();
-            hold.CommandText = "UPDATE Tasks SET Progress=51 WHERE Id=1";
-            await hold.ExecuteNonQueryAsync();
-
-            Task<TaskPageDto> page = ProductReader.ReadTasksPageAsync(path, 20, 0);
-            Task<IReadOnlyList<TaskLogDto>> logs = ProductReader.ReadTaskLogsAsync(path, 1, 20);
-            await Task.Delay(1100);
-            await using (var rollback = holder.CreateCommand())
-            {
+                await using var holder = new SqliteConnection($"Data Source={path};Mode=ReadWrite;Cache=Private;Default Timeout=1");
+                await holder.OpenAsync();
+                await using (var begin = holder.CreateCommand())
+                {
+                    begin.CommandText = "BEGIN EXCLUSIVE";
+                    await begin.ExecuteNonQueryAsync();
+                }
+                await using (var hold = holder.CreateCommand())
+                {
+                    hold.CommandText = "UPDATE Tasks SET Progress=51 WHERE Id=1";
+                    await hold.ExecuteNonQueryAsync();
+                }
+                try { await Task.Delay(lockMilliseconds, stopWriter.Token); }
+                catch (OperationCanceledException) when (stopWriter.IsCancellationRequested) { }
+                await using var rollback = holder.CreateCommand();
                 rollback.CommandText = "ROLLBACK";
                 await rollback.ExecuteNonQueryAsync();
             }
 
-            TaskPageDto pageResult = await page;
-            IReadOnlyList<TaskLogDto> logResult = await logs;
-            Assert.Single(pageResult.Items);
-            Assert.Single(logResult);
+            Task writer = HoldWriterAsync();
+            await Task.Delay(50);
+            Stopwatch stopwatch = Stopwatch.StartNew();
+            Task<TaskPageDto> page = ProductReader.ReadTasksPageAsync(path, 20, 0);
+            Task<IReadOnlyList<TaskLogDto>> logs = ProductReader.ReadTaskLogsAsync(path, 1, 20);
+            if (shouldRecover)
+            {
+                await writer;
+                TaskPageDto pageResult = await page;
+                IReadOnlyList<TaskLogDto> logResult = await logs;
+                stopwatch.Stop();
+                Assert.Single(pageResult.Items);
+                Assert.Single(logResult);
+                Assert.InRange(stopwatch.Elapsed.TotalSeconds, 0.8, 8);
+                Console.WriteLine($"TASK_CENTER_LOCK lockMs={lockMilliseconds} result=Recovered elapsedMs={stopwatch.Elapsed.TotalMilliseconds:F0}");
+            }
+            else
+            {
+                Exception?[] errors = await Task.WhenAll(
+                    page.ContinueWith(task => task.IsFaulted ? task.Exception?.GetBaseException() : null),
+                    logs.ContinueWith(task => task.IsFaulted ? task.Exception?.GetBaseException() : null));
+                stopwatch.Stop();
+                Assert.All(errors, error => Assert.IsType<SqliteException>(error));
+                Assert.InRange(stopwatch.Elapsed.TotalSeconds, 2, 12);
+                Console.WriteLine($"TASK_CENTER_LOCK lockMs={lockMilliseconds} result=BoundedFailure elapsedMs={stopwatch.Elapsed.TotalMilliseconds:F0}");
+                stopWriter.Cancel();
+                await writer;
+            }
         }
         finally
         {

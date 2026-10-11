@@ -5,7 +5,10 @@ namespace LocalMediaManager.Bridge;
 
 internal static class SqliteBusyRetry
 {
-    private const int MaxAttempts = 4;
+    // Keep the total wait bounded for interactive reads and background work.
+    // The provider-level timeout is already finite; a fourth full wait made
+    // concurrent task-center requests approach the old 30-second failure tail.
+    private const int MaxAttempts = 2;
 
     public static async Task ExecuteAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
     {

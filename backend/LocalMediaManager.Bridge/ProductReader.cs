@@ -411,11 +411,18 @@ public static class ProductReader
 
     private static async Task<SqliteConnection> OpenTaskConnectionAsync(string path, CancellationToken token)
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource=path, Mode=SqliteOpenMode.ReadOnly, Cache=SqliteCacheMode.Private }.ToString());
+        // The PRAGMA busy_timeout is applied after OpenAsync. Bound the
+        // provider-level open/prepare wait as well, otherwise a blocked
+        // connection can use the driver's default ~30 second timeout before
+        // our four-attempt retry policy even starts.
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource=path, Mode=SqliteOpenMode.ReadOnly, Cache=SqliteCacheMode.Private,
+            Pooling=false, DefaultTimeout=2
+        }.ToString());
         try {
             await connection.OpenAsync(token);
             SqliteLockDiagnostics.AttachConnection(connection,"ProductReader.Tasks","read");
-            await SqlitePriority.ConfigureConnectionAsync(connection,SqliteOpenMode.ReadOnly);
+            await SqlitePriority.ConfigureConnectionAsync(connection,SqliteOpenMode.ReadOnly, token);
             connection.CreateFunction<string,string,string?,long,string>("lmm_task_status", MetadataCompletionTaskStatus.NormalizeSummary, isDeterministic:true);
             return connection;
         } catch { await connection.DisposeAsync(); throw; }

@@ -1199,3 +1199,9 @@
 - **处理：** 进度持久化批量由 16 调整为 64，完成时仍强制写入，取消/失败路径保留最终状态写入；任务分页和日志读取通过现有有界 `SqliteBusyRetry` 在新只读连接上重试，仅处理 busy/locked 并支持取消。
 - **隔离验证：** 2,500 项扫描实际进度写入 `40/40`（首次/无变化复扫），无变化复扫 `308 ms`，导入事务 `0`；旧批量策略按同一候选数为 `157` 次。两连接 `BEGIN EXCLUSIVE` 持锁约 1.1 秒期间，任务分页和日志请求均在释放后成功，专项测试通过，无 HTTP 500、Failed 或未处理 Busy。
 - **未确认/待真机：** 现有证据不足以证明 81.51 秒全部来自进度 UPDATE，也不足以确认 NAS 的具体持锁者；1.7.1 升级后仍需在 NAS 采集 `SQLiteBusyAttempt`/事务关联并观察 `/api/tasks/page`、`/api/tasks/{id}/logs` 的 p50/p95、HTTP 500、Busy、Retry、Failed。
+## 2026-10-11 — `PERF-171-SQLITE-OPEN-WAIT-BOUND`
+
+- **授权/范围：** 用户要求对 1.7.1 锁竞争和任务中心稳定性做最终隔离收尾；仅调整任务中心只读连接的连接级等待、取消传播和既有 Busy/Locked 重试上限，新增 1/10/30 秒并发矩阵测试，不改 Schema、journal mode、正式数据库或 NAS。
+- **发现并修复：** 既有四次重试只覆盖命令执行，`OpenAsync`/PRAGMA 在设置 `busy_timeout` 前仍使用驱动默认约 30 秒等待；1.1 秒独占锁测试实际耗时约 2 分钟后失败。只读连接现在使用 `Pooling=false`、连接级 `DefaultTimeout=2`，PRAGMA 等待传递请求取消；Busy/Locked 最大尝试数由 4 降为 2，避免多个任务中心请求叠加到长尾超时。
+- **隔离结果：** 1 秒锁 `Recovered`，约 978 ms；10 秒锁 `BoundedFailure`，约 7,544 ms；30 秒锁 `BoundedFailure`，约 7,562 ms。两个分页/日志请求同时到达，均无无限等待或连接泄漏；短锁恢复后页面和日志均成功，长锁明确返回 SQLite 锁错误供前端显示重试。
+- **前端核对：** `TasksPage` 的分页轮询使用 `serialPoll` 和 `AbortController`，轮询不重叠，页面卸载和日志轮询会取消请求；请求异常进入页面错误提示，不静默吞掉 HTTP 500。未发现需要修改的前端缺陷。
