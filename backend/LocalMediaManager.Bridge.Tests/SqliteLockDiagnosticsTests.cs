@@ -66,7 +66,11 @@ public sealed class SqliteLockDiagnosticsTests
                 scope.MarkWrite("movie write", "Movies");
                 scope.Complete("commit");
             }
-            string line = Assert.Single(lines, value => value.StartsWith("SQLiteTxn ", StringComparison.Ordinal));
+            string line = Assert.Single(lines, value => value.StartsWith("SQLiteTxn ", StringComparison.Ordinal)
+                && value.Contains("module=Test", StringComparison.Ordinal)
+                && value.Contains("method=Commit", StringComparison.Ordinal)
+                && value.Contains("taskId=7", StringComparison.Ordinal)
+                && value.Contains("movieId=9", StringComparison.Ordinal));
             Assert.Contains("module=Test", line);
             Assert.Contains("method=Commit", line);
             Assert.Contains("taskId=7", line);
