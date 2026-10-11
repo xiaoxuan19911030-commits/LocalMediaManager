@@ -22,9 +22,28 @@ server {
   location = /app/localmediamanager {
     return 301 /app/localmediamanager/;
   }
-  location ~* ^/app/localmediamanager/.*\.(?:js|css|json|svg|woff2?)$ {
+  # Only content-hashed Vite assets are immutable. The bootstrap filename and
+  # HTML entry are stable across releases and must always be revalidated.
+  location ~* ^/app/localmediamanager/assets/.+\.(?:js|css|json|svg|woff2?)$ {
     add_header Cache-Control "public, max-age=31536000, immutable";
     rewrite ^/app/localmediamanager/(.*)$ /$1 last;
+  }
+  location = /app/localmediamanager/webview-bootstrap.js {
+    add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
+    rewrite ^/app/localmediamanager/(.*)$ /$1 last;
+  }
+  # A stale HTML document can reference a chunk from the previous release.
+  # Never return the SPA index as JavaScript for a missing hashed asset.
+  location ^~ /assets/ {
+    root /usr/share/nginx/html;
+    try_files $uri =404;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+  }
+  location = /index.html {
+    root /usr/share/nginx/html;
+    add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
+    add_header Pragma "no-cache" always;
+    add_header Expires "0" always;
   }
   location /app/localmediamanager/ {
     rewrite ^/app/localmediamanager/(.*)$ /$1 last;
@@ -32,6 +51,7 @@ server {
   location / {
     root /usr/share/nginx/html;
     index index.html;
+    add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
     try_files $uri $uri/ /index.html;
   }
 }

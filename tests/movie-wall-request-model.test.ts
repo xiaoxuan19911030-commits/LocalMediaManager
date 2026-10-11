@@ -50,7 +50,7 @@ test('cover-crop cancellation is generation-scoped and client aborts bypass gene
   assert.match(batch, /pending\.clear\(\)/)
   assert.match(batch, /controller\?\.abort\(\)/)
   assert.match(movieWall, /requestCoverCropScope = createCoverCropScope\(\)/)
-  assert.match(movieWall, /useLayoutEffect\(\(\) => \{ cancelPendingCoverCrops\(coverCropScopeRef\.current\) \}, \[stateSignature\]\)/)
+  assert.match(movieWall, /useLayoutEffect\(\(\) => \{\s*cancelPendingCoverCrops\(coverCropScopeRef\.current\)[\s\S]*?\}, \[stateSignature\]\)/)
   const cancellationCatch = program.indexOf('catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)')
   const genericCatch = program.indexOf('catch (Exception error)', cancellationCatch)
   assert.ok(cancellationCatch >= 0 && genericCatch > cancellationCatch)

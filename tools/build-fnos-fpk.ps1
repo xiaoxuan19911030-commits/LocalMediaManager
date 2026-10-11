@@ -23,7 +23,7 @@ Push-Location $sourceWorktree
 try {
   & pnpm.cmd exec tsc --noEmit
   if ($LASTEXITCODE -ne 0) { throw 'fnOS Web TypeScript check failed' }
-  & pnpm.cmd exec vite build --base /app/localmediamanager/ --outDir $webBuildOutput --emptyOutDir
+  & pnpm.cmd exec vite build --base /app/localmediamanager/ --manifest --outDir $webBuildOutput --emptyOutDir
   if ($LASTEXITCODE -ne 0) { throw 'clean fnOS Web build failed' }
 }
 finally {
@@ -31,6 +31,38 @@ finally {
 }
 $webIndex = Join-Path $webBuildOutput 'index.html'
 if (-not (Test-Path -LiteralPath $webIndex -PathType Leaf)) { throw "Clean Web build output missing: $webIndex" }
+$viteManifestPath = Join-Path $webBuildOutput '.vite\manifest.json'
+if (-not (Test-Path -LiteralPath $viteManifestPath -PathType Leaf)) { throw "Vite asset manifest missing: $viteManifestPath" }
+$viteManifest = Get-Content -Raw -Encoding utf8 $viteManifestPath | ConvertFrom-Json -AsHashtable
+$manifestKeys = @($viteManifest.Keys)
+$assetFileCount = 0
+$dynamicImportCount = 0
+foreach ($entry in $viteManifest.Values) {
+  foreach ($reference in @($entry.file) + @($entry.css) + @($entry.assets)) {
+    if ([string]::IsNullOrWhiteSpace([string]$reference)) { continue }
+    if ([IO.Path]::IsPathRooted([string]$reference) -or ([string]$reference).Split('/') -contains '..') {
+      throw "Unsafe Vite asset manifest path: $reference"
+    }
+    $referencedFile = Join-Path $webBuildOutput ([string]$reference -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $referencedFile -PathType Leaf)) {
+      throw "Vite asset manifest references missing output: $reference"
+    }
+    $assetFileCount++
+  }
+  foreach ($importKey in @($entry.imports) + @($entry.dynamicImports)) {
+    if ([string]::IsNullOrWhiteSpace([string]$importKey)) { continue }
+    if ($manifestKeys -notcontains [string]$importKey) { throw "Vite import is absent from manifest: $importKey" }
+    if ($entry.dynamicImports -contains $importKey) { $dynamicImportCount++ }
+  }
+}
+$assetOutput = Join-Path $webBuildOutput 'assets'
+$outputScripts = @(Get-ChildItem -LiteralPath $assetOutput -Filter '*.js' -File -Recurse)
+$manifestScriptPaths = @($viteManifest.Values | ForEach-Object { $_.file } | Where-Object { $_ -match '\.js$' })
+if ($outputScripts.Count -ne $manifestScriptPaths.Count) {
+  throw "Vite JS output is not fully represented in the manifest: output=$($outputScripts.Count) manifest=$($manifestScriptPaths.Count)"
+}
+$viteManifestDirectory = Join-Path $webBuildOutput '.vite'
+Remove-Item -LiteralPath $viteManifestDirectory -Recurse -Force
 $webText = Get-Content -Raw -Encoding utf8 $webIndex
 $webRevision = [regex]::Match($webText, 'name="lmm-revision" content="([0-9a-f]{40})"').Groups[1].Value
 if ($webRevision -ne $SourceRevision) { throw "Web revision mismatch: expected=$SourceRevision actual=$webRevision source=$webIndex" }
@@ -59,6 +91,14 @@ if (Test-Path -LiteralPath $stagingWeb) { Remove-Item -LiteralPath $stagingWeb -
 New-Item -ItemType Directory -Path $stagingWeb -Force | Out-Null
 Get-ChildItem -LiteralPath $webBuildOutput | Copy-Item -Destination $stagingWeb -Recurse -Force
 Remove-Item -LiteralPath $webBuildOutput -Recurse -Force
+$stagedUiConfigPath = Join-Path $staging 'app\ui\config'
+$stagedUiConfig = Get-Content -Raw -Encoding utf8 $stagedUiConfigPath | ConvertFrom-Json -AsHashtable
+$stagedMainUi = $stagedUiConfig['.url']['localmediamanager.main']
+if ($stagedMainUi['gatewayPrefix'] -ne '/app/localmediamanager' -or $stagedMainUi['url'] -notmatch '^/app/localmediamanager/$') {
+  throw 'fnOS app URL configuration does not match the stable Gateway entry path'
+}
+$stagedMainUi['url'] = "/app/localmediamanager/?lmm=$Version"
+[IO.File]::WriteAllText($stagedUiConfigPath, ($stagedUiConfig | ConvertTo-Json -Depth 12) + "`n", [Text.UTF8Encoding]::new($false))
 $stagingIndex = Join-Path $stagingWeb 'index.html'
 $stagingText = Get-Content -Raw -Encoding utf8 $stagingIndex
 $stagingRevision = [regex]::Match($stagingText, 'name="lmm-revision" content="([0-9a-f]{40})"').Groups[1].Value
@@ -68,6 +108,9 @@ Write-Output "WEB_BUILD_OUTPUT=$webBuildOutput"
 Write-Output "FPK_STAGING_DIR=$staging"
 Write-Output "FPK_OUTPUT=$output"
 Write-Output "WEB_REVISION=$webRevision"
+Write-Output "WEB_MANIFEST_ASSET_REFERENCES=$assetFileCount"
+Write-Output "WEB_DYNAMIC_IMPORTS=$dynamicImportCount"
+Write-Output "FNOS_APP_URL=$($stagedMainUi['url'])"
 Write-Output "FPK_STAGING_WEB_INDEX_SHA256=$((Get-FileHash $stagingIndex -Algorithm SHA256).Hash)"
 
 $required = @(

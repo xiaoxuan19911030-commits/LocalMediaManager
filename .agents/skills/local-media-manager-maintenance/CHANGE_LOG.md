@@ -1183,3 +1183,12 @@
 - **处理：** FPK 构建脚本改为在独立临时目录运行 TypeScript 和 fnOS Web build，再仅替换 FPK staging 内的 Web 文件；预检要求 FPK 中只有 HTML 引用的一个入口 bundle，确认该 bundle 调用分页任务 API，并拒绝旧直接调用。源码树中的历史静态文件不删除。
 - **验证：** Bridge Release 全量 688/688；Web 专项 18/18、TypeScript、Web build、fnOS Web build PASS；1.7.0 版本同步 PASS。FPK/tar/运行时 buildRevision 门禁须在最终提交后完成；真机未连接。
 - **保护：** Linux 原始媒体物理删除仍为 HTTP 422 并提示“从资料库移除”；未修改 /media 挂载权限、数据库、Migration 或正式数据。
+
+## 2026-10-11 - `FNOS-WEBVIEW-RELEASE-MIX-1.7.1`
+
+- **授权/范围：** 用户授权修复 1.7.0 真机启动故障并制作新修复发布包；仅修改 fnOS Web 缓存/资源路由、FPK 图标入口生成与静态资源构建门禁，以及对应测试。未改 Dashboard API、扫描、数据库、媒体或用户资料。
+- **证据：** 同一诊断包记录 Server `1.7.0`、buildRevision `6871077855e1bfc0fc9b66c7f44ab7442f460678`，clientVersion `1.6.9`；WebView JSON 记录实际前端 `1.6.9`、旧 revision `dccb2b7a89cc3ca5f9aa0155a204a488ac10c4cc`，根节点未挂载，并报告旧 `LibrariesPage-CRMbdE-B.js` 资源加载错误。日志没有该资源的 HTTP 状态/响应头，不能区分旧 HTML 来自 WebView 缓存还是安装目录旧内容。1.7.0 FPK 的静态入口是 1.7.0 且使用干净单入口构建；本地 fnOS Web 源目录另有历史构建文件。Nginx 原规则对固定名 bootstrap/HTML 缺少禁止缓存，并会将不存在的 JS 资源回退为 SPA index。
+- **Dashboard 证据：** ZIP 中 `/api/dashboard` 共 21 次 HTTP 202，诊断窗口约 68 秒、`errorCount=0`；SnapshotRefresh 阶段最高约 9.25 秒。202 表示首份快照尚未生成，不是 HTTP 错误。当前首页对 pending 使用有限重试，耗尽后显示错误提示；没有证据要求修改 Dashboard 数据或业务逻辑。
+- **处理：** Nginx 仅对 `assets/` 哈希资源设置长期 immutable；HTML 和固定名 bootstrap 返回 no-store；缺失哈希资源返回 404 而不返回 HTML。FPK 生成版本化 fnOS WebView URL，确保每次升级使用新文档 URL。发布构建启用 Vite manifest 并逐项检查入口、静态资源及动态导入引用；最终 FPK 门禁检查版本化 URL、单一入口、唯一 LibrariesPage chunk 和哈希资源。
+- **测试：** 完整 Web 39/39；Bridge Release 688/688；TypeScript、标准 Web build、fnOS clean Web build、manifest 53 个 JS 文件/15 个动态导入、Compose 及 PowerShell 语法通过。MovieWall 只调整一条过度依赖单行格式的测试正则，原行为断言保留。最终 FPK、镜像、tar 和隔离升级模拟待锁定修复 commit 后验证；NAS 未连接。
+- **预防/恢复：** fnOS 入口 URL 随包版本变化；HTML/bootstrap 不长缓存；资源缺失必须可观察为 404。升级先导入匹配镜像 tar，再原地升级 FPK，关闭旧 WebView 并重新打开新版本入口；回退使用对应上一版镜像 tar 与 FPK 原地恢复，不卸载、不清理 `/data`。

@@ -8,9 +8,9 @@ param(
   [switch]$VerifyRegistryBackup
 )
 $ErrorActionPreference = 'Stop'
+$version = (Get-Content -Raw 'VERSION').Trim()
+if ($version -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid VERSION (must be x.y.z with single digits): $version" }
 if ([string]::IsNullOrWhiteSpace($ServerImage)) {
-  $version = (Get-Content -Raw 'VERSION').Trim()
-  if ($version -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid VERSION (must be x.y.z with single digits): $version" }
   $ServerImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:$version"
 }
 if ([string]::IsNullOrWhiteSpace($EdgeImage)) {
@@ -171,6 +171,14 @@ if ($FpkFile) {
       }
     }
     $finalWeb = Join-Path $payload 'docker\web'
+    $finalUiConfigPath = Join-Path $payload 'ui\config'
+    if (-not (Test-Path -LiteralPath $finalUiConfigPath -PathType Leaf)) { throw 'FINAL_FPK_UI_CONFIG_MISSING' }
+    $finalUiConfig = Get-Content -Raw -Encoding utf8 $finalUiConfigPath | ConvertFrom-Json -AsHashtable
+    $finalMainUi = $finalUiConfig['.url']['localmediamanager.main']
+    if ($finalMainUi['gatewayPrefix'] -ne '/app/localmediamanager' -or $finalMainUi['url'] -ne "/app/localmediamanager/?lmm=$version") {
+      throw "FINAL_FPK_UI_ENTRY_NOT_VERSIONED: expected=/app/localmediamanager/?lmm=$version actual=$($finalMainUi['url'])"
+    }
+    Write-Output 'FINAL_FPK_VERSIONED_WEBVIEW_ENTRY=PASS'
     $finalWebIndex = Join-Path $finalWeb 'index.html'
     if (-not (Test-Path -LiteralPath $finalWebIndex -PathType Leaf)) { throw 'FINAL_FPK_WEB_INDEX_MISSING' }
     $finalWebText = Get-Content -Raw -Encoding utf8 $finalWebIndex
@@ -186,6 +194,13 @@ if ($FpkFile) {
     $entryBundles = @(Get-ChildItem -LiteralPath $finalWebAssets -Filter 'index-*.js' -File)
     if ($entryBundles.Count -ne 1 -or $entryBundles[0].FullName -ne (Resolve-Path -LiteralPath $entryScript).Path) {
       throw "FINAL_FPK_WEB_STALE_ENTRY_BUNDLES: expected one referenced entry, found=$($entryBundles.Count)"
+    }
+    if (Test-Path -LiteralPath (Join-Path $finalWeb '.vite\manifest.json')) { throw 'FINAL_FPK_MUST_NOT_EXPOSE_VITE_MANIFEST' }
+    $libraryBundles = @(Get-ChildItem -LiteralPath $finalWebAssets -Filter 'LibrariesPage-*.js' -File)
+    if ($libraryBundles.Count -ne 1) { throw "FINAL_FPK_WEB_LAZY_LIBRARY_CHUNKS: expected one clean LibrariesPage chunk, found=$($libraryBundles.Count)" }
+    foreach ($asset in Get-ChildItem -LiteralPath $finalWebAssets -File -Recurse) {
+      if ($asset.Extension -notin @('.js', '.css', '.svg', '.woff', '.woff2', '.json')) { continue }
+      if ($asset.Name -notmatch '-[A-Za-z0-9_-]{8,}\.[^.]+$') { throw "FINAL_FPK_UNHASHED_WEB_ASSET: $($asset.Name)" }
     }
     $entryScriptText = Get-Content -Raw -LiteralPath $entryScript
     if ($entryScriptText -notmatch '/api/tasks/page' -or $entryScriptText -notmatch 'tasksPage') {
