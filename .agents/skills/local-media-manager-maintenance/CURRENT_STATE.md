@@ -1,3 +1,12 @@
+## 2026-10-11 - 1.7.1 fnOS WebView 启动故障修复版本地验证完成
+
+- 修复提交：`7a02fd902ff0591e438c2032ecfb2de6b31c0135`。修复焦点为 fnOS WebView 稳定入口缓存策略、升级版本化启动 URL、缺失哈希资源返回 404，以及 FPK 内 Web manifest/动态资源完整性门禁。
+- 诊断结论：1.7.0 现场服务端版本为 1.7.0，而 WebView 实际仍运行 1.6.9 旧 bundle；旧 LibrariesPage chunk 加载失败并导致 React 根节点未挂载。原始 ZIP 没有该请求的 HTTP status/response headers，无法进一步断定是 WebView 缓存还是安装静态目录残留。Dashboard 202 为首页快照未就绪，诊断窗 errorCount 为 0；原首页已有有限重试和失败提示，本轮未改 Dashboard 业务。
+- 1.7.1 FPK：`D:\自用软件\构建目录\lmm-1.6.9-nas-performance-tail\artifacts\fnos-release\localmediamanager-1.7.1.fpk`，SHA-256 `222786E0BBFB1C3AF1C622F4A8F992462597B4F2CEA63F1C2D941FE8D121EE45`。镜像 tar：`D:\自用软件\构建目录\lmm-1.6.9-nas-performance-tail\artifacts\fnos-release\localmediamanager-images-1.7.1.tar`，SHA-256 `925DFA88A6B6F873ACF77CA7049E41F259458080F3AF59DFB9CE5316A25BFB7B`。
+- Server Image ID `sha256:8cbbfb52a23af7742a04cd9937ebefbe422697b4aadabc9a2cfdd31e8c7d8dc9`，Remote Edge Image ID `sha256:c778e0dd446a426a345d0aa154eebdffab6c691a67103f37014c45026d4d0a24`；两者 OCI revision 与修复提交一致。FPK index revision、运行时 `/health` version 与 Performance Diagnostics `runtime-info.json` 的 version/buildRevision 均为 `1.7.1` / 修复提交 SHA。
+- 发布预检、FPK 静态资源图（53 个 JS、无缺失相对导入）、Nginx 隔离 smoke（HTML/bootstrap no-store、hash 资源 immutable、旧 chunk 404）、fnOS media authorization regression 及 Server health/runtime revision smoke 均通过。生产 NAS 未连接；fnOS 真机图标启动、WebView 缓存清除及全部导航验收仍待用户手动原地升级后确认。
+- 安装/恢复：先导入配套镜像 tar，再原地升级 FPK；关闭旧 WebView 并从更新后的 fnOS 图标重新打开。恢复时使用匹配版本的镜像 tar 与 FPK 原地回退；不卸载应用、不清理或重建 `/data`、数据库或用户资料。
+
 ## 2026-09-28 - 1.4.8 影片墙初始化死锁修复正式本地交付（待用户升级验收）
 
 - 用户提供 1.4.7 真机证据确认初始测量未挂载；本轮按授权只修 loading/测量/查询循环依赖，不连接 NAS、不导入或安装。下方 1.4.7“根因未确认”是此前状态，已被本轮现场证据与旧构建复现取代。
