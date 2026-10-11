@@ -75,7 +75,8 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         for (int index = 0; index < fileCount; index++)
             await File.WriteAllBytesAsync(Path.Combine(MediaRoot, $"bulk-{index:D4}.mp4"), [1, 2, 3, 4]);
         var timings = new List<TimeSpan>();
-        var measuredService = new LibraryWorkflowService(Database, transactionTiming: timings.Add);
+        int progressWrites = 0;
+        var measuredService = new LibraryWorkflowService(Database, transactionTiming: timings.Add, progressUpdate: () => progressWrites++);
         LibraryMutationResult library = await measuredService.CreateLibraryAsync(new(
             "Bulk unchanged", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
 
@@ -86,6 +87,7 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         firstStopwatch.Stop();
         int firstTransactionCount = timings.Count;
         Assert.Equal(fileCount, firstTransactionCount);
+        int firstProgressWrites = progressWrites;
 
         var secondStopwatch = System.Diagnostics.Stopwatch.StartNew();
         ScanLaunchResult second = await measuredService.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
@@ -93,9 +95,10 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.Equal("Completed", await WaitForTask(second.TaskId));
         secondStopwatch.Stop();
         Assert.Equal(firstTransactionCount, timings.Count);
+        Assert.Equal(firstProgressWrites, progressWrites - firstProgressWrites);
         await using var verify = await Open();
         Assert.Equal(fileCount, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$library", ("$library", library.Id)));
-        Console.WriteLine($"LIBRARY_SCAN_UNCHANGED_2500 firstMs={firstStopwatch.Elapsed.TotalMilliseconds:F0} secondMs={secondStopwatch.Elapsed.TotalMilliseconds:F0} importTransactionsFirst={firstTransactionCount} importTransactionsSecond={timings.Count - firstTransactionCount}");
+        Console.WriteLine($"LIBRARY_SCAN_UNCHANGED_2500 firstMs={firstStopwatch.Elapsed.TotalMilliseconds:F0} secondMs={secondStopwatch.Elapsed.TotalMilliseconds:F0} importTransactionsFirst={firstTransactionCount} importTransactionsSecond={timings.Count - firstTransactionCount} progressWritesFirst={firstProgressWrites} progressWritesSecond={progressWrites - firstProgressWrites}");
     }
 
     [Fact]

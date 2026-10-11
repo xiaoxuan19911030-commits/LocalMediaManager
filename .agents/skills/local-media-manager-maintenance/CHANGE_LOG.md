@@ -1192,3 +1192,10 @@
 - **处理：** Nginx 仅对 `assets/` 哈希资源设置长期 immutable；HTML 和固定名 bootstrap 返回 no-store；缺失哈希资源返回 404 而不返回 HTML。FPK 生成版本化 fnOS WebView URL，确保每次升级使用新文档 URL。发布构建启用 Vite manifest 并逐项检查入口、静态资源及动态导入引用；最终 FPK 门禁检查版本化 URL、单一入口、唯一 LibrariesPage chunk 和哈希资源。
 - **测试：** 完整 Web 39/39；Bridge Release 688/688；TypeScript、标准 Web build、fnOS clean Web build、manifest 53 个 JS 文件/15 个动态导入、Compose 及 PowerShell 语法通过。MovieWall 只调整一条过度依赖单行格式的测试正则，原行为断言保留。修复提交后 FPK/tar 预检通过；隔离 Nginx 验证 HTML/bootstrap no-store、哈希资源 immutable、旧 chunk 404；FPK 53 个 JS chunk 无缺失相对导入；隔离 Server `/health`、runtime-info 版本和 buildRevision 均匹配修复 SHA；fnOS media authorization regression 通过。NAS 未连接。
 - **预防/恢复：** fnOS 入口 URL 随包版本变化；HTML/bootstrap 不长缓存；资源缺失必须可观察为 404。升级先导入匹配镜像 tar，再原地升级 FPK，关闭旧 WebView 并重新打开新版本入口；回退使用对应上一版镜像 tar 与 FPK 原地恢复，不卸载、不清理 `/data`。
+## 2026-10-11 — `PERF-171-SCAN-PROGRESS-SQLITE-CONTENTION`
+
+- **授权/范围：** 用户要求基于 1.7.1 真机证据修复无变化扫描进度耗时与任务中心 SQLite 500；仅修改扫描进度持久化和任务分页/日志只读重试，不改 Schema、journal mode、正式数据库、NAS 或版本。
+- **已确认根因：** `LibraryWorkflowService` 对每 16 个候选项执行一次 `UPDATE Tasks`；无变化项虽然跳过导入事务，仍会产生约 166 次进度写入。任务中心分页一次请求还包含状态计数和页面读取，日志请求包含存在性读取与日志读取；任一只读命令遇到 `SQLITE_BUSY/LOCKED` 即直接冒泡为 HTTP 500。真机证据能确认等待/失败及进度写入相关性，但没有完整持锁者关联，不能把 81.51 秒全部归因于单一 UPDATE。
+- **处理：** 进度持久化批量由 16 调整为 64，完成时仍强制写入，取消/失败路径保留最终状态写入；任务分页和日志读取通过现有有界 `SqliteBusyRetry` 在新只读连接上重试，仅处理 busy/locked 并支持取消。
+- **隔离验证：** 2,500 项扫描实际进度写入 `40/40`（首次/无变化复扫），无变化复扫 `308 ms`，导入事务 `0`；旧批量策略按同一候选数为 `157` 次。两连接 `BEGIN EXCLUSIVE` 持锁约 1.1 秒期间，任务分页和日志请求均在释放后成功，专项测试通过，无 HTTP 500、Failed 或未处理 Busy。
+- **未确认/待真机：** 现有证据不足以证明 81.51 秒全部来自进度 UPDATE，也不足以确认 NAS 的具体持锁者；1.7.1 升级后仍需在 NAS 采集 `SQLiteBusyAttempt`/事务关联并观察 `/api/tasks/page`、`/api/tasks/{id}/logs` 的 p50/p95、HTTP 500、Busy、Retry、Failed。

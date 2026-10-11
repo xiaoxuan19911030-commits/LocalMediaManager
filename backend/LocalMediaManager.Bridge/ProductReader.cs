@@ -390,6 +390,12 @@ public static class ProductReader
         string? status = null, string? types = null, CancellationToken cancellationToken = default)
     {
         limit = Math.Clamp(limit, 1, 200); offset = Math.Max(0, offset);
+        return await SqliteBusyRetry.ExecuteAsync(token => ReadTasksPageCoreAsync(databasePath, limit, offset, status, types, token), cancellationToken);
+    }
+
+    private static async Task<TaskPageDto> ReadTasksPageCoreAsync(string databasePath, int limit, int offset,
+        string? status, string? types, CancellationToken cancellationToken)
+    {
         await using var connection = await OpenTaskConnectionAsync(databasePath, cancellationToken);
         var counts = new List<TaskStatusCountDto>();
         await using (var command = connection.CreateCommand()) {
@@ -509,6 +515,12 @@ public static class ProductReader
 
     public static async Task<IReadOnlyList<TaskLogDto>> ReadTaskLogsAsync(string databasePath, long taskId, int limit,
         CancellationToken cancellationToken = default, long? beforeId = null)
+    {
+        return await SqliteBusyRetry.ExecuteAsync(token => ReadTaskLogsCoreAsync(databasePath, taskId, limit, token, beforeId), cancellationToken);
+    }
+
+    private static async Task<IReadOnlyList<TaskLogDto>> ReadTaskLogsCoreAsync(string databasePath, long taskId, int limit,
+        CancellationToken cancellationToken, long? beforeId)
     {
         await using var connection = await OpenTaskConnectionAsync(databasePath, cancellationToken);
         await using (var exists = connection.CreateCommand()) {

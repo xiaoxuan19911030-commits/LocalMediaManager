@@ -49,9 +49,14 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     FfmpegPluginSettingsService? ffmpegSettings = null,
     ImageGenerationTaskService? imageTasks = null,
     string? allowedLibraryRoot = null,
-    Action<TimeSpan>? transactionTiming = null) : BackgroundService
+    Action<TimeSpan>? transactionTiming = null,
+    Action? progressUpdate = null) : BackgroundService
 {
-    private const int ProgressUpdateBatchSize = 16;
+    // Progress is a persisted UI hint, not a per-file journal. Persisting every
+    // 16 unchanged files made a large scan spend most of its time contending
+    // with task-center reads. Keep updates frequent enough for a live display,
+    // while bounding the number of write statements for a long scan.
+    private const int ProgressUpdateBatchSize = 64;
 
     private sealed record ExistingMediaFile(long MovieId, long? LibraryId, string? FileHash, long FileSize, string? ExistsState);
 
@@ -512,9 +517,12 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 double progress = candidates.Count == 0 ? 100 : completed * 100d / candidates.Count;
                 if (completed == candidates.Count || completed - lastProgressUpdate >= ProgressUpdateBatchSize) {
                     using (scanMetrics.Measure("PROGRESS_UPDATE"))
+                    {
+                        progressUpdate?.Invoke();
                         await ExecuteAsync(connection, null,
                             "UPDATE Tasks SET Progress=$progress,CompletedItems=$completed,UpdatedAt=$at WHERE Id=$id",
                             ("$progress", progress), ("$completed", completed), ("$at", Now()), ("$id", taskId));
+                    }
                     lastProgressUpdate = completed;
                 }
             }
