@@ -10,6 +10,7 @@ public sealed record ResolvedCover(string Path, string? ContentType, string Sour
 // Keeps the display-only fallback separate from every formal poster workflow.
 public sealed class CoverResolver(string databasePath)
 {
+    private const int ReadOnlyOpenTimeoutSeconds = 2;
     private const string ConnectionMode = "ReadOnly";
     private const string CacheMode = "Shared";
     private const bool Pooling = true;
@@ -105,7 +106,7 @@ public sealed class CoverResolver(string databasePath)
         using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_OPEN", null,
             new Dictionary<string, object?> { ["mode"] = SqliteOpenMode.ReadOnly.ToString(), ["source"] = "cover-resolver" });
         long started = Stopwatch.GetTimestamp();
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared }.ToString());
+        var connection = new SqliteConnection(ConnectionStringFor(databasePath));
         RecordOpenStage("SQLITE_CONNECTION_CREATE", started);
         try {
             started = Stopwatch.GetTimestamp();
@@ -125,4 +126,9 @@ public sealed class CoverResolver(string databasePath)
             throw;
         }
     }
+
+    internal static string ConnectionStringFor(string path) => new SqliteConnectionStringBuilder {
+        DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared,
+        DefaultTimeout = ReadOnlyOpenTimeoutSeconds
+    }.ToString();
 }

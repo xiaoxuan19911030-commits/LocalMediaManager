@@ -113,6 +113,7 @@ public static class ImageFileValidator
 
 public sealed class ImageAssetService(string databasePath, string imageRoot, CoverResolver? coverResolver = null, MainWriter? mainWriter = null) : IAsyncDisposable
 {
+    private const int ReadOnlyOpenTimeoutSeconds = 2;
     private readonly ImageValidationMemo readValidationMemo = new();
 
     private readonly CoverResolver coverResolver = coverResolver ?? new CoverResolver(databasePath);
@@ -705,9 +706,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     {
         using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_OPEN", null,
             new Dictionary<string, object?> { ["mode"] = mode.ToString() });
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
-            DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private
-        }.ToString());
+        var connection = new SqliteConnection(ConnectionStringFor(databasePath, mode));
         try {
             await connection.OpenAsync(token);
             await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
@@ -717,5 +716,9 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             throw;
         }
     }
+    internal static string ConnectionStringFor(string path, SqliteOpenMode mode) => new SqliteConnectionStringBuilder {
+        DataSource = path, Mode = mode, Cache = SqliteCacheMode.Private,
+        DefaultTimeout = mode == SqliteOpenMode.ReadOnly ? ReadOnlyOpenTimeoutSeconds : 30
+    }.ToString();
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
 }

@@ -9,6 +9,23 @@ namespace LocalMediaManager.Bridge.Tests;
 public sealed class ReadOnlyOpenStrategyTests(ITestOutputHelper output)
 {
     [Fact]
+    public void ImageReadConnectionsBoundProviderOpenWait()
+    {
+        var cover = new SqliteConnectionStringBuilder(CoverResolver.ConnectionStringFor("cover.db"));
+        Assert.Equal(SqliteOpenMode.ReadOnly, cover.Mode);
+        Assert.Equal(SqliteCacheMode.Shared, cover.Cache);
+        Assert.Equal(2, cover.DefaultTimeout);
+
+        var image = new SqliteConnectionStringBuilder(ImageAssetService.ConnectionStringFor("image.db", SqliteOpenMode.ReadOnly));
+        Assert.Equal(SqliteOpenMode.ReadOnly, image.Mode);
+        Assert.Equal(SqliteCacheMode.Private, image.Cache);
+        Assert.Equal(2, image.DefaultTimeout);
+
+        var writer = new SqliteConnectionStringBuilder(ImageAssetService.ConnectionStringFor("image.db", SqliteOpenMode.ReadWrite));
+        Assert.Equal(30, writer.DefaultTimeout);
+    }
+
+    [Fact]
     public async Task FiftyConcurrentCoverOpensCompareBothReleaseStrategiesWithWriter()
     {
         string directory = Path.Combine(Path.GetTempPath(), "lmm-readonly-ab-" + Guid.NewGuid().ToString("N"));

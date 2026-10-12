@@ -1218,3 +1218,11 @@
 
 - 用户授权发布 1.7.2 正式测试包；基线 42f8d13352cd3faf0a41fcfd1b459cf61764c538 包含 1.7.1 与 6f08d6fe 性能修复。仅同步版本并使用干净发布 staging，保留现有数据和全部业务规则，不连接 NAS、不推送镜像或 Git。
 - 版本占用检查：当前 Git tags、交付目录没有 1.7.2；Docker 镜像占用及最终回归/OCI/runtime/FPK/tar 门禁须在构建完成后核验。
+
+## 2026-10-12 - PERF-172-IMAGE-READ-OPEN-BOUND
+
+- **授权/范围：** 用户要求继续处理 1.7.2 真机诊断中的 P1 图片加载热点；仅修改图片读取连接的 SQLite provider-level open wait 和对应隔离测试，不改图片鉴权、缓存记录、图片更新、Schema、journal mode、正式数据库或 NAS。
+- **证据与根因：** 诊断 ZIP 记录 `Image.Database.SQLITE_PHYSICAL_OPEN_END` 最高约 6243 ms，`SQLITE_CONFIGURE_END` 最高约 6244 ms；当前 `CoverResolver` 与 `ImageAssetService` 的 `OpenAsync` 在 `OpenAsync` 前未设置 `DefaultTimeout`，可能先使用驱动默认连接等待，再执行应用层 busy_timeout 配置。
+- **处理：** 图片只读连接增加 2 秒 `DefaultTimeout`，保留现有 Shared/Private cache mode；图片写连接保留 30 秒默认值。连接取消和后续有界 retry 语义不变。
+- **验证：** ReadOnly open strategy `2/2 PASS`；ImageAssetWorkflow `38/38 PASS`；Web image ticket tests `3/3 PASS`；TypeScript check PASS；未连接 NAS、未修改正式数据、未构建或发布 FPK/tar。
+- **未完成：** 诊断 ZIP 未启用 SQLite 持锁关联，无法从该会话确认 6 秒样本的实际持锁者；真实 NAS 图片 P95 和同步并发体验仍需现场复测。
