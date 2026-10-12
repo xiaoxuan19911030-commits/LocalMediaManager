@@ -373,3 +373,8 @@
 - **授权/范围：** 用户授权修正 1.7.4 独立性能诊断的 SQLite runtime session 启用时序；不修改图片业务、SQLite 运行策略、数据库结构或正式数据。
 - **根因与处理：** `PerformanceDiagnosticsService.StartAsync` 原先在写入 `runtime-info.json` 后才启用 `SqliteLockDiagnostics`，导致导出状态误报关闭且启动期数据库读取未纳入关联诊断。现改为创建 session 后立即开启 runtime session，再采集 runtime metadata；媒体库“诊断本次”兼容路径保持不变。
 - **验证：** 新增断言确认导出的 `runtime-info.json` 中 `sqliteLockDiagnosticsRuntimeSessionEnabled=true`；待执行 Bridge 目标测试。
+# 2026-10-12 - PERFORMANCE-DIAGNOSTICS-ONE-TOUCH-1.7.5
+
+- **授权/范围：** 用户授权将现有性能诊断作为一次性采集入口交付；不修改 SQLite 运行策略、图片业务、同步、扫描或正式数据。
+- **现状核验：** 设置页性能诊断启动已自动启用 SQLite runtime session；API、图片、后台任务和前台性能事件沿用现有诊断链路，导出 ZIP 保留原始日志、汇总、runtime/version 信息及容量统计。
+- **验证：** PerformanceDiagnostics 与 SqliteLockDiagnostics 专项 22/22 通过；本版本仅递增至 1.7.5 并生成发布包，NAS 采集仍待真机验证。
