@@ -590,7 +590,10 @@ public sealed class MetadataSyncExecutor(
     private int maxConcurrentSyncTasks = MaxConcurrentSyncTasks;
     private readonly MetadataResourceGates gates = resourceGates ?? new();
     private readonly AdaptiveMetadataScheduler adaptiveScheduler = scheduler ?? new();
-    private bool adaptiveEnabled = true;
+    // The adaptive scheduler remains available for the isolated harness, but
+    // production stays at the validated FIXED_1 mode until foreground NAS
+    // latency has a real end-to-end acceptance result.
+    private bool adaptiveEnabled;
     private static readonly string[] ActiveStates = ["Preparing", "FetchingMetadata", "DownloadingImages", "WritingMetadata", "WritingNfo", "Running"];
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
 

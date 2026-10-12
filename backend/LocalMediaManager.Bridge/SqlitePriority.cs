@@ -13,6 +13,8 @@ internal static class SqlitePriority
 {
     private const int QuietWindowMilliseconds = 750;
     private const int BackgroundPollMilliseconds = 100;
+    private const int MaximumBackgroundDeferralMilliseconds = 2000;
+    private static readonly AsyncLocal<bool> foregroundRequestContext = new();
     private static int foregroundRequests;
     private static long quietUntil;
 
@@ -20,15 +22,20 @@ internal static class SqlitePriority
     {
         Interlocked.Increment(ref foregroundRequests);
         Volatile.Write(ref quietUntil, Environment.TickCount64 + QuietWindowMilliseconds);
-        return new ForegroundLease();
+        bool previous = foregroundRequestContext.Value;
+        foregroundRequestContext.Value = true;
+        return new ForegroundLease(previous);
     }
+
+    internal static bool IsForegroundRequestContext => foregroundRequestContext.Value;
 
     internal static bool ForegroundActive
         => Volatile.Read(ref foregroundRequests) > 0 || Environment.TickCount64 < Volatile.Read(ref quietUntil);
 
     internal static async Task WaitForBackgroundTurnAsync(CancellationToken token)
     {
-        while (ForegroundActive)
+        long deadline = Environment.TickCount64 + MaximumBackgroundDeferralMilliseconds;
+        while (ForegroundActive && Environment.TickCount64 < deadline)
             await Task.Delay(BackgroundPollMilliseconds, token);
     }
 
@@ -65,13 +72,14 @@ internal static class SqlitePriority
         await command.ExecuteNonQueryAsync(token);
     }
 
-    private sealed class ForegroundLease : IDisposable
+    private sealed class ForegroundLease(bool previous) : IDisposable
     {
         private int disposed;
 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            foregroundRequestContext.Value = previous;
             Interlocked.Decrement(ref foregroundRequests);
             Volatile.Write(ref quietUntil, Environment.TickCount64 + QuietWindowMilliseconds);
         }

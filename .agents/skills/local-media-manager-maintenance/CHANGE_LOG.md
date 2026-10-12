@@ -7,6 +7,14 @@
 - **未完成项：** 需在后续明确的合法发布版本中重建并在 NAS 真机确认演员图片 200、无图 fallback、影片墙加载结束及原功能回归。
 # 更新与修复记录
 
+## 2026-10-12 - LMM-1.7.2-P0-TASK-CENTER-FOREGROUND-STARVATION
+
+- **授权/范围：** 用户确认使用 1.7.2 发布工作树 `e74234f6545174b4ebbba089948a525cda7fdb45` 继续修复真机同步任务阻断；仅修改前台 SQLite 让路边界、生产同步并发默认及隔离回归测试，不连接 NAS、不修改 Schema/journal_mode/正式数据，不重新发布。
+- **证据/根因：** `/api/tasks/page` 与日志请求在 Busy 后调用 `WaitForBackgroundTurnAsync`，但 API middleware 在请求完成前保持 foreground lease，导致 retry 等待自身 lease；同时前台连续请求可持续刷新 quiet window，后台 worker 没有让路上限而长期停在 Pending。1.7.2 发布源码还默认开启 adaptive sync，已记录的 Phase F 决策却是生产 `FIXED_1`，真实前台 P95 尚未验收。
+- **处理：** 前台请求上下文内的 Busy retry 跳过后台让路等待，仍保留有限 retry、取消和 timeout；后台让路增加 2 秒上限，避免前台持续轮询饿死同步/图片/整理 worker；生产 MetadataSync 默认固定 1 并发，Harness adaptive hook 保留。
+- **验证：** 隔离任务分页/日志 1/10/30 秒锁竞争 `3/3 PASS`；SQLite priority、同步任务、图片缓存相关专项合计 `10/10 PASS`；Bridge 全量 `691/691 PASS`；TypeScript、clean Web build、WebView diagnostic `PASS`。图片诊断 ZIP 未在指定临时目录取得，图片 P95/缓存命中零未作为已确认根因，本轮未改图片读取主链。
+- **待验收：** 用户需在真实 1.7.2 NAS 创建元数据同步任务后复测任务中心首次可操作时间、页面切换及图片 p50/p95；本地隔离结果不能替代 NAS 锁持有者和文件系统延迟证据。
+
 ## 2026-10-07 - Phase A-1 MainWriter transaction diagnostics groundwork
 
 - **授权/范围：** Phase A-1 仅增加诊断观测，不做性能优化，不修改正式同步并发、事务边界、SQLite 参数、NAS 或发布行为。

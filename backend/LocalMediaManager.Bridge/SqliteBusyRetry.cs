@@ -28,7 +28,11 @@ internal static class SqliteBusyRetry
                     new Dictionary<string, object?> { ["retryCount"] = attempt, ["sqliteErrorCode"] = error.SqliteErrorCode });
                 SqliteLockDiagnostics.ObserveException(error, "busy retry");
                 if (attempt >= MaxAttempts) throw;
-                await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
+                // Foreground APIs already hold a lease until the endpoint returns.
+                // Waiting for the global foreground window here would make a retry
+                // wait on its own lease until the client cancels the request.
+                if (!SqlitePriority.IsForegroundRequestContext)
+                    await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
                 await Task.Delay(TimeSpan.FromMilliseconds(100 * (1 << (attempt - 1))), cancellationToken);
             }
         }
@@ -51,7 +55,8 @@ internal static class SqliteBusyRetry
                     new Dictionary<string, object?> { ["retryCount"] = attempt, ["sqliteErrorCode"] = error.SqliteErrorCode });
                 SqliteLockDiagnostics.ObserveException(error, "busy retry");
                 if (attempt >= MaxAttempts) throw;
-                await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
+                if (!SqlitePriority.IsForegroundRequestContext)
+                    await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
                 await Task.Delay(TimeSpan.FromMilliseconds(100 * (1 << (attempt - 1))), cancellationToken);
             }
         }

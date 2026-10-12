@@ -62,6 +62,9 @@ public sealed class TaskCenterSqliteConcurrencyTests
             Task writer = HoldWriterAsync();
             await Task.Delay(50);
             Stopwatch stopwatch = Stopwatch.StartNew();
+            // Mirrors Program.cs middleware: a foreground lease remains alive
+            // until both API reads have returned.
+            using IDisposable foreground = SqlitePriority.EnterForeground();
             Task<TaskPageDto> page = ProductReader.ReadTasksPageAsync(path, 20, 0);
             Task<IReadOnlyList<TaskLogDto>> logs = ProductReader.ReadTaskLogsAsync(path, 1, 20);
             if (shouldRecover)
@@ -82,7 +85,7 @@ public sealed class TaskCenterSqliteConcurrencyTests
                     logs.ContinueWith(task => task.IsFaulted ? task.Exception?.GetBaseException() : null));
                 stopwatch.Stop();
                 Assert.All(errors, error => Assert.IsType<SqliteException>(error));
-                Assert.InRange(stopwatch.Elapsed.TotalSeconds, 2, 12);
+                Assert.InRange(stopwatch.Elapsed.TotalSeconds, 1, 8);
                 Console.WriteLine($"TASK_CENTER_LOCK lockMs={lockMilliseconds} result=BoundedFailure elapsedMs={stopwatch.Elapsed.TotalMilliseconds:F0}");
                 stopWriter.Cancel();
                 await writer;
