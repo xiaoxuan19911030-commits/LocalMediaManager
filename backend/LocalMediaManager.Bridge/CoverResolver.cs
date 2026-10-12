@@ -26,7 +26,14 @@ public sealed class CoverResolver(string databasePath)
         PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", stage,
             Stopwatch.GetElapsedTime(started).TotalMilliseconds, result, null, OpenMetadata());
 
-    public async Task<ResolvedCover?> ResolveAsync(long movieId, CancellationToken token = default, ImageValidationMemo? validationMemo = null)
+    public Task<ResolvedCover?> ResolveAsync(long movieId, CancellationToken token = default, ImageValidationMemo? validationMemo = null) =>
+        SqliteBusyRetry.ExecuteAsync(async retryToken => {
+            using var scope = SqliteLockDiagnostics.Begin("CoverResolver", nameof(ResolveAsync), movieId: movieId, connectionRole: "read");
+            try { var result = await ResolveCoreAsync(movieId, retryToken, validationMemo); scope?.Complete("success"); return result; }
+            catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "cover query"); scope?.Complete(error is OperationCanceledException ? "cancelled" : "failed"); throw; }
+        }, token);
+
+    private async Task<ResolvedCover?> ResolveCoreAsync(long movieId, CancellationToken token = default, ImageValidationMemo? validationMemo = null)
     {
         var candidates = new List<(long Id, string Path, string? ContentType, string Source)>();
         (string Video, long Size, string Modified, string Cover)? generatedCandidate = null;
@@ -112,6 +119,7 @@ public sealed class CoverResolver(string databasePath)
             started = Stopwatch.GetTimestamp();
             PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PHYSICAL_OPEN_START", 0,
                 "Started", null, OpenMetadata());
+            SqliteLockDiagnostics.AttachConnection(connection, "CoverResolver", "read");
             await connection.OpenAsync(token);
             RecordOpenStage("SQLITE_PHYSICAL_OPEN_END", started);
             started = Stopwatch.GetTimestamp();

@@ -396,7 +396,14 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         return imported;
     }
 
-    private async Task<ImageAssetContent?> ReadCachedAsync(long movieId, string sourcePath, CancellationToken token)
+    private Task<ImageAssetContent?> ReadCachedAsync(long movieId, string sourcePath, CancellationToken token) =>
+        SqliteBusyRetry.ExecuteAsync(async retryToken => {
+            using var scope = SqliteLockDiagnostics.Begin("ImageAssetService", nameof(ReadCachedAsync), movieId: movieId, connectionRole: "read");
+            try { var result = await ReadCachedCoreAsync(movieId, sourcePath, retryToken); scope?.Complete("success"); return result; }
+            catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "image cache query"); scope?.Complete(error is OperationCanceledException ? "cancelled" : "failed"); throw; }
+        }, token);
+
+    private async Task<ImageAssetContent?> ReadCachedCoreAsync(long movieId, string sourcePath, CancellationToken token)
     {
         long id;
         string path;
@@ -430,7 +437,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             // Access statistics are intentionally not updated on this hot path.
             // The cache file is already valid, so no write is required to serve it.
             PerformanceDiagnosticsRuntime.Service?.Record("Image", "Cache", "IMAGE_ACCESS_TOUCH_QUEUE", 0,
-                "Skipped", null, new Dictionary<string, object?> { ["reason"] = "cache-hit-no-write" });
+                "Skipped", null, new Dictionary<string, object?> { ["reason"] = "cache-hit-no-write", ["cacheStatus"] = "server-hit" });
             return new(path, validation.ContentType!);
         }
     }
@@ -586,6 +593,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 await mainWriter.ExecuteBackgroundAsync(async token => {
                     await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
                     await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+                    using var lockDiagnostics = SqliteLockDiagnostics.Begin("ImageCache", "PersistBatch", transaction: transaction);
                     foreach (CacheRecord item in batch) {
                         await using SqliteCommand insert = connection.CreateCommand(); insert.Transaction = transaction;
                         insert.CommandText = """
@@ -600,6 +608,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                         insert.Parameters.AddWithValue("$at", Now()); await insert.ExecuteNonQueryAsync(token);
                     }
                     await transaction.CommitAsync(token);
+                    lockDiagnostics?.Complete("commit");
                 }, CancellationToken.None);
                 Interlocked.Increment(ref cacheRecordTransactions);
                 PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "THUMBNAIL_CACHE_RECORD_BATCH_COMMIT", 0, "Success", null,
@@ -708,6 +717,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             new Dictionary<string, object?> { ["mode"] = mode.ToString() });
         var connection = new SqliteConnection(ConnectionStringFor(databasePath, mode));
         try {
+            SqliteLockDiagnostics.AttachConnection(connection, "ImageAssetService", mode == SqliteOpenMode.ReadOnly ? "read" : "write");
             await connection.OpenAsync(token);
             await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
             return connection;

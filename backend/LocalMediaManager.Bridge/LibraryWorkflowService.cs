@@ -1161,12 +1161,14 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             ("$before", before is null ? null : JsonSerializer.Serialize(before)), ("$after", after is null ? null : JsonSerializer.Serialize(after)), ("$at", Now()));
     private static async Task ExecuteAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, string sql, params (string Name, object? Value)[] values)
     {
+        using var commandDiagnostics = transaction is null ? SqliteLockDiagnostics.Begin("Library", "AutocommitCommand") : null;
+        SqliteLockDiagnostics.AttachConnection(connection, "Library", "write");
         SqliteLockDiagnostics.ObserveSql(transaction, sql, "library");
         await using var command = connection.CreateCommand();
         command.Transaction = transaction as SqliteTransaction;
         command.CommandText = sql;
         foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        try { await command.ExecuteNonQueryAsync(); }
+        try { await command.ExecuteNonQueryAsync(); commandDiagnostics?.Complete("success"); }
         catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "library command"); throw; }
     }
     private static async Task<long> InsertIdAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, string sql, params (string Name, object? Value)[] values)

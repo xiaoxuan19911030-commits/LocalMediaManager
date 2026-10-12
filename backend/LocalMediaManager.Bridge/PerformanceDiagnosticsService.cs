@@ -373,7 +373,8 @@ public sealed class PerformanceDiagnosticsService : IDisposable
         PerformanceLogEntry[] backgroundEvents = events.Where(item => item.Stage == "BACKGROUND_TASK_SNAPSHOT").ToArray();
         var imageTotals = new {
             requests = imageEvents.Count(item => item.Stage is "IMAGE_REQUEST" or "IMAGE_TOTAL"),
-            cacheHits = imageEvents.Count(item => ImageCacheKind(item.Extra) is "memory" or "browser" or "hit"),
+            cacheHits = imageEvents.Count(item => item.Stage != "SLOW_OPERATION" && (ImageCacheKind(item.Extra) is "memory" or "browser" or "hit" or "server-hit")),
+            serverCacheHits = imageEvents.Count(item => item.Stage == "IMAGE_ACCESS_TOUCH_QUEUE" && ImageCacheKind(item.Extra) == "server-hit"),
             networkReads = imageEvents.Count(item => ImageCacheKind(item.Extra) is "network" or "miss"),
             transferBytes = imageEvents.Sum(item => Number(item.Extra, "transferBytes")),
             duplicateReads = imageEvents.Count(item => item.Stage == "DUPLICATE_IMAGE_READ"),

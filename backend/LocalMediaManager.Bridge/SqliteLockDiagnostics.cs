@@ -236,6 +236,7 @@ internal static class SqliteLockDiagnostics
         private int reads;
         private int writes;
         private bool completed;
+        private bool transactionConfirmed;
         private ConnectionInfo? connection;
 
         internal TransactionScope(string module, string method, long transactionId, long? taskId, long? movieId, TransactionScope? previous, ConnectionInfo? previousConnection)
@@ -264,11 +265,12 @@ internal static class SqliteLockDiagnostics
             ["module"] = Module, ["method"] = Method, ["operationId"] = OperationId,
             ["connectionId"] = ConnectionId, ["connectionRole"] = ConnectionRole,
             ["transactionId"] = TransactionId, ["taskId"] = TaskId, ["movieId"] = MovieId,
-            ["state"] = "begin", ["cancelled"] = false,
+            ["transactionConfirmed"] = false, ["holderRelationship"] = "Unknown", ["state"] = "operation-start", ["cancelled"] = false,
         });
 
         internal void TransactionStarted(System.Data.Common.DbTransaction transaction)
         {
+            transactionConfirmed = true;
             if (transaction.Connection is SqliteConnection sqlite) AttachConnection(Connections.GetValue(sqlite,
                 _ => new ConnectionInfo(Interlocked.Increment(ref nextConnectionId), Module, ConnectionRole ?? "unknown")));
             Emit("SQLiteTxnBegin", 0, "Started", new Dictionary<string, object?> {
@@ -305,7 +307,7 @@ internal static class SqliteLockDiagnostics
                 ["firstWrite"] = firstWriteTimestamp is null ? null : beginTime.AddMilliseconds(beginToFirstWriteMs!.Value),
                 ["beginToFirstWriteMs"] = Format(beginToFirstWriteMs), ["writeHoldMs"] = Format(writeHoldMs),
                 ["totalMs"] = totalMs.ToString("F3", System.Globalization.CultureInfo.InvariantCulture),
-                ["result"] = result, ["writes"] = writes, ["reads"] = reads,
+                ["transactionConfirmed"] = transactionConfirmed, ["holderRelationship"] = "Unknown", ["result"] = result, ["writes"] = writes, ["reads"] = reads,
                 ["cancelled"] = result is "cancelled" or "canceled",
             });
             if (writeHoldMs > 100) {

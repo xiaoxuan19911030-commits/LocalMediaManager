@@ -14,6 +14,7 @@ internal static class SqliteBusyRetry
     {
         for (int attempt = 1; ; attempt++) {
             cancellationToken.ThrowIfCancellationRequested();
+            using var diagnosticScope = SqliteLockDiagnostics.Begin("SQLiteRetry", "ExecuteAsync", connectionRole: "unknown");
             Stopwatch started = Stopwatch.StartNew();
             try {
                 await operation(cancellationToken);
@@ -42,6 +43,7 @@ internal static class SqliteBusyRetry
     {
         for (int attempt = 1; ; attempt++) {
             cancellationToken.ThrowIfCancellationRequested();
+            using var diagnosticScope = SqliteLockDiagnostics.Begin("SQLiteRetry", "ExecuteAsync", connectionRole: "unknown");
             Stopwatch started = Stopwatch.StartNew();
             try {
                 return await operation(cancellationToken);
