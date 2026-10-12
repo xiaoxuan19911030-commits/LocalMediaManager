@@ -1226,3 +1226,9 @@
 - **处理：** 图片只读连接增加 2 秒 `DefaultTimeout`，保留现有 Shared/Private cache mode；图片写连接保留 30 秒默认值。连接取消和后续有界 retry 语义不变。
 - **验证：** ReadOnly open strategy `2/2 PASS`；ImageAssetWorkflow `38/38 PASS`；Web image ticket tests `3/3 PASS`；TypeScript check PASS；未连接 NAS、未修改正式数据、未构建或发布 FPK/tar。
 - **未完成：** 诊断 ZIP 未启用 SQLite 持锁关联，无法从该会话确认 6 秒样本的实际持锁者；真实 NAS 图片 P95 和同步并发体验仍需现场复测。
+
+## 2026-10-12 - RELEASE-173-NAS-TEST
+
+- **授权/范围：** 用户要求基于 1.7.2 发布提交及 P0 `cf97de3`、P1 `4d62516` 修复提交，发布 1.7.3 NAS 测试包；仅同步版本、执行发布回归、构建和预检，不连接 NAS，不修改正式数据、Schema、journal mode 或图片缓存实现。
+- **基线与版本：** 当前发布工作树包含两个修复提交；1.7.3 未见 Git tag 或既有交付包。VERSION、Web/package、Desktop、fnOS manifest 和 Compose 镜像 tag 同步到 1.7.3。
+- **回归：** Bridge Release 全量 `692/692 PASS`；Web TypeScript、标准 Web build、fnOS Web build PASS；image ticket `3/3`、bridge response `2/2`、快速翻页 CoverCrop `4/4`、actor image/WebView `5/5`、movie wall `3/3` PASS。最终 Docker/FPK/tar 与真机验收结论以独立门禁为准。
