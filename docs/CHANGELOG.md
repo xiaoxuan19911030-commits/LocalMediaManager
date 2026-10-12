@@ -362,3 +362,7 @@
 - 收藏、评分、标签、演员关系和播放历史等写操作尚未迁移。
 - 媒体库 CRUD、扫描、导入、同步、NFO、智能卡图和文件整理尚未迁移。
 - 插件中心与 AI Provider 在 0.4.0 仅为基础/占位能力。
+# 1.7.3 diagnostic follow-up
+
+- Added opt-in `API_EXCEPTION` performance events for unhandled API failures. Events retain the request operation ID, route, status, safe stage, exception type, bounded message, and bounded stack trace without exposing credentials or database paths.
+

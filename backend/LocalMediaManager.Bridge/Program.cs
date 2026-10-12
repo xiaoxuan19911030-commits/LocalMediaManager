@@ -373,6 +373,22 @@ app.Use(async (context, next) => {
             context.Response.StatusCode = 499;
         throw;
     } catch (Exception error) {
+        string requestId = PerformanceDiagnosticsRuntime.OperationId.Value ?? "unknown";
+        string stage = error is SqliteException ? "SQLite" :
+            context.Request.Path.Value?.Contains("/image", StringComparison.OrdinalIgnoreCase) == true ? "Image" : "Request";
+        string message = error.Message.Replace(databasePath, "<database>", StringComparison.OrdinalIgnoreCase);
+        PerformanceDiagnosticsRuntime.Service?.Record("Api", context.Request.Path.Value ?? "/", "API_EXCEPTION",
+            0, "Error", null, new Dictionary<string, object?> {
+                ["requestId"] = requestId,
+                ["route"] = context.Request.Path.Value,
+                ["method"] = context.Request.Method,
+                ["statusCode"] = StatusCodes.Status500InternalServerError,
+                ["stage"] = stage,
+                ["exceptionType"] = error.GetType().FullName,
+                ["message"] = message.Length > 512 ? message[..512] : message,
+                ["stackTrace"] = error.StackTrace is { Length: > 0 } stack
+                    ? (stack.Length > 4000 ? stack[..4000] : stack) : null,
+            });
         Console.Error.WriteLine(error);
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
         await context.Response.WriteAsJsonAsync(new { code = "INTERNAL_ERROR", message = "操作失败，数据库未提交更改。" });
