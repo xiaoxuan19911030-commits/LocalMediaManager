@@ -98,6 +98,11 @@ public sealed class PerformanceDiagnosticsService : IDisposable
             lastSampleAt = startedAt;
         }
 
+        // Enable the runtime SQLite correlation before collecting any startup
+        // metadata.  The runtime-info snapshot must describe the actual
+        // diagnostic state, and startup database reads must be observable too.
+        SqliteLockDiagnostics.BeginRuntimeSession(sessionId!);
+
         var runtime = await ReadRuntimeInfoAsync(command, token);
         lock (gate)
         {
@@ -113,10 +118,6 @@ public sealed class PerformanceDiagnosticsService : IDisposable
             }
         }
         Record("Session", "PerformanceDiagnostics", "PERFORMANCE_DIAGNOSTICS_SESSION_START", 0, "Success", null, runtime);
-        // A manually started performance session must also enable the opt-in
-        // SQLite transaction correlation. Diagnostic scans may call this again
-        // for the same session; the session id makes that operation idempotent.
-        SqliteLockDiagnostics.BeginRuntimeSession(sessionId!);
         sampler = new Timer(_ => SampleResources(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         EnforceRetention();
         return Status();

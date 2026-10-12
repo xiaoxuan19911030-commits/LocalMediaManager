@@ -33,6 +33,8 @@ public sealed class PerformanceDiagnosticsServiceTests : IDisposable
         Assert.Contains("sqliteLockDiagnosticsEnabled", runtimeInfo);
         Assert.Contains("sqliteLockDiagnosticsEnvironmentEnabled", runtimeInfo);
         Assert.Contains("sqliteLockDiagnosticsRuntimeSessionEnabled", runtimeInfo);
+        using (JsonDocument runtime = JsonDocument.Parse(runtimeInfo))
+            Assert.True(runtime.RootElement.GetProperty("sqliteLockDiagnosticsRuntimeSessionEnabled").GetBoolean());
         status = service.Stop();
         Assert.Contains("PERFORMANCE_DIAGNOSTICS_SESSION_START", File.ReadAllText(status.RecentDiagnosticFile!));
     }

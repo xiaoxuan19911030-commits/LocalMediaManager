@@ -368,3 +368,8 @@
 - Manually started performance diagnostics now enable SQLite transaction correlation without starting a scan; stopping the session disables it while preserving exportable logs.
 - Remote Edge test certificates now include the service DNS name in `subjectAltName`, preserving strict TLS hostname validation during reconnect tests.
 
+# 2026-10-12 - PERFORMANCE-DIAGNOSTICS-RUNTIME-SESSION-STARTUP
+
+- **授权/范围：** 用户授权修正 1.7.4 独立性能诊断的 SQLite runtime session 启用时序；不修改图片业务、SQLite 运行策略、数据库结构或正式数据。
+- **根因与处理：** `PerformanceDiagnosticsService.StartAsync` 原先在写入 `runtime-info.json` 后才启用 `SqliteLockDiagnostics`，导致导出状态误报关闭且启动期数据库读取未纳入关联诊断。现改为创建 session 后立即开启 runtime session，再采集 runtime metadata；媒体库“诊断本次”兼容路径保持不变。
+- **验证：** 新增断言确认导出的 `runtime-info.json` 中 `sqliteLockDiagnosticsRuntimeSessionEnabled=true`；待执行 Bridge 目标测试。
