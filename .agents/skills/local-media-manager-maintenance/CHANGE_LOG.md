@@ -1205,3 +1205,8 @@
 - **发现并修复：** 既有四次重试只覆盖命令执行，`OpenAsync`/PRAGMA 在设置 `busy_timeout` 前仍使用驱动默认约 30 秒等待；1.1 秒独占锁测试实际耗时约 2 分钟后失败。只读连接现在使用 `Pooling=false`、连接级 `DefaultTimeout=2`，PRAGMA 等待传递请求取消；Busy/Locked 最大尝试数由 4 降为 2，避免多个任务中心请求叠加到长尾超时。
 - **隔离结果：** 1 秒锁 `Recovered`，约 978 ms；10 秒锁 `BoundedFailure`，约 7,544 ms；30 秒锁 `BoundedFailure`，约 7,562 ms。两个分页/日志请求同时到达，均无无限等待或连接泄漏；短锁恢复后页面和日志均成功，长锁明确返回 SQLite 锁错误供前端显示重试。
 - **前端核对：** `TasksPage` 的分页轮询使用 `serialPoll` 和 `AbortController`，轮询不重叠，页面卸载和日志轮询会取消请求；请求异常进入页面错误提示，不静默吞掉 HTTP 500。未发现需要修改的前端缺陷。
+
+## 2026-10-12 — RELEASE-172-NAS-TEST
+
+- 用户授权发布 1.7.2 正式测试包；基线 42f8d13352cd3faf0a41fcfd1b459cf61764c538 包含 1.7.1 与 6f08d6fe 性能修复。仅同步版本并使用干净发布 staging，保留现有数据和全部业务规则，不连接 NAS、不推送镜像或 Git。
+- 版本占用检查：当前 Git tags、交付目录没有 1.7.2；Docker 镜像占用及最终回归/OCI/runtime/FPK/tar 门禁须在构建完成后核验。
