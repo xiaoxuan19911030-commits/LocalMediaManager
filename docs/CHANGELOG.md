@@ -365,4 +365,5 @@
 # 1.7.3 diagnostic follow-up
 
 - Added opt-in `API_EXCEPTION` performance events for unhandled API failures. Events retain the request operation ID, route, status, safe stage, exception type, bounded message, and bounded stack trace without exposing credentials or database paths.
+- Manually started performance diagnostics now enable SQLite transaction correlation without starting a scan; stopping the session disables it while preserving exportable logs.
 

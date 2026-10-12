@@ -113,6 +113,10 @@ public sealed class PerformanceDiagnosticsService : IDisposable
             }
         }
         Record("Session", "PerformanceDiagnostics", "PERFORMANCE_DIAGNOSTICS_SESSION_START", 0, "Success", null, runtime);
+        // A manually started performance session must also enable the opt-in
+        // SQLite transaction correlation. Diagnostic scans may call this again
+        // for the same session; the session id makes that operation idempotent.
+        SqliteLockDiagnostics.BeginRuntimeSession(sessionId!);
         sampler = new Timer(_ => SampleResources(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
         EnforceRetention();
         return Status();
@@ -140,6 +144,8 @@ public sealed class PerformanceDiagnosticsService : IDisposable
             WriteSummaryUnsafe();
             writer.Dispose();
             writer = null;
+            if (sessionId is string endedSession)
+                SqliteLockDiagnostics.EndRuntimeSession(endedSession);
             return StatusUnsafe();
         }
     }
