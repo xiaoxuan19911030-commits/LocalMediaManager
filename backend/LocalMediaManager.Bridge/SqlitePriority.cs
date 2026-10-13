@@ -39,14 +39,6 @@ internal static class SqlitePriority
             await Task.Delay(BackgroundPollMilliseconds, token);
     }
 
-    // Keep empty worker polls from waking in a synchronized burst.
-    internal static Task DelayAfterEmptyPollAsync(int baseMilliseconds, CancellationToken token)
-    {
-        int baseDelay = Math.Max(1, baseMilliseconds);
-        int jitter = Random.Shared.Next(0, Math.Max(1, baseDelay / 2 + 1));
-        return Task.Delay(baseDelay + jitter, token);
-    }
-
     internal static async Task ConfigureConnectionAsync(SqliteConnection connection, SqliteOpenMode mode,
         CancellationToken token = default, IReadOnlyDictionary<string, object?>? diagnostics = null)
     {

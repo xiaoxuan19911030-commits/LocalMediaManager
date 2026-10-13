@@ -79,7 +79,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimScanAsync, stoppingToken);
                 if (taskId is null) {
-                    await SqlitePriority.DelayAfterEmptyPollAsync(750, stoppingToken);
+                    await Task.Delay(750, stoppingToken);
                     continue;
                 }
                 await RunClaimedScanAsync(taskId.Value, stoppingToken);
@@ -88,7 +88,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             } catch (Exception error) {
                 SqliteLockDiagnostics.ObserveException(error, "claim scan", module: "Library", method: nameof(ClaimScanAsync), worker: "LibraryWorkflowService");
                 Console.Error.WriteLine($"Library scan runner: {error}");
-                await SqlitePriority.DelayAfterEmptyPollAsync(1000, stoppingToken);
+                await Task.Delay(1000, stoppingToken);
             }
         }
     }
