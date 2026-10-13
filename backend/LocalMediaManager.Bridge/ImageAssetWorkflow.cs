@@ -257,16 +257,27 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
 
     public async Task<ImageAssetContent?> ResolveActorAsync(long actorId, CancellationToken cancellationToken = default)
     {
-        long imageId;
-        string path;
-        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken))
-        await using (SqliteCommand command = connection.CreateCommand()) {
-            command.CommandText = $"SELECT Id,FilePath FROM Images WHERE ActorId=$id AND FilePath IS NOT NULL AND {ActiveImagePredicate} ORDER BY IsLocked DESC,IsPrimary DESC,Id LIMIT 1";
-            command.Parameters.AddWithValue("$id", actorId);
-            await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken)) return null;
-            imageId = reader.GetInt64(0); path = reader.GetString(1);
-        }
+        // Retry only the database snapshot. Readers/connections are disposed before
+        // backoff; filesystem validation and queued writes run once after recovery.
+        var row = await SqliteBusyRetry.ExecuteAsync(async token => {
+            using var diagnostics = SqliteLockDiagnostics.Begin("ImageAssetService", nameof(ResolveActorAsync), connectionRole: "read");
+            try {
+                await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+                await using SqliteCommand command = connection.CreateCommand();
+                command.CommandText = $"SELECT Id,FilePath FROM Images WHERE ActorId=$id AND FilePath IS NOT NULL AND {ActiveImagePredicate} ORDER BY IsLocked DESC,IsPrimary DESC,Id LIMIT 1";
+                command.Parameters.AddWithValue("$id", actorId);
+                await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+                (long Id, string Path)? result = await reader.ReadAsync(token) ? (reader.GetInt64(0), reader.GetString(1)) : null;
+                diagnostics?.Complete("success");
+                return result;
+            } catch (Exception error) {
+                SqliteLockDiagnostics.ObserveException(error, "actor image query");
+                diagnostics?.Complete(error is OperationCanceledException ? "cancelled" : "failed");
+                throw;
+            }
+        }, cancellationToken);
+        if (row is null) return null;
+        (long imageId, string path) = row.Value;
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
         QueueValidationWrite(imageId, validation);
         return validation.Valid ? new(path, validation.ContentType!) : null;
