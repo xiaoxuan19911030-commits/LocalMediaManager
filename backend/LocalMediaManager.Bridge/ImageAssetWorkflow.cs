@@ -220,10 +220,11 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         string normalized = variant.Equals("thumbnail", StringComparison.OrdinalIgnoreCase) ? "thumbnail" : "original";
         string normalizedSource = NormalizeSource(source);
         if (normalizedSource != "fanart") {
-            ResolvedCover? resolved = await coverResolver.ResolveAsync(movieId, cancellationToken, validationMemo);
+            ResolvedCover? resolved = await coverResolver.ResolveAsync(movieId, cancellationToken, validationMemo,
+                includeThumbnailCache: normalized == "thumbnail");
             if (resolved is not null) {
                 if (normalized == "original" || resolved.ImageId is null) return new(resolved.Path, resolved.ContentType!);
-                ImageAssetContent? cached = await ReadCachedAsync(movieId, resolved.Path, cancellationToken);
+                ImageAssetContent? cached = await ReadCachedAsync(movieId, resolved, cancellationToken);
                 if (cached is not null) return cached;
                 ImageValidationResult resolvedValidation = await ImageFileValidator.ValidateAsync(resolved.Path, resolved.ContentType, cancellationToken, validationMemo);
                 return await CreateThumbnailAsync(movieId, resolved.ImageId.Value, resolved.Path, resolvedValidation, cancellationToken);
@@ -407,28 +408,33 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         return imported;
     }
 
-    private Task<ImageAssetContent?> ReadCachedAsync(long movieId, string sourcePath, CancellationToken token) =>
+    internal Task<ImageAssetContent?> ReadCachedAsync(long movieId, ResolvedCover resolved, CancellationToken token = default) =>
         SqliteBusyRetry.ExecuteAsync(async retryToken => {
             using var scope = SqliteLockDiagnostics.Begin("ImageAssetService", nameof(ReadCachedAsync), movieId: movieId, connectionRole: "read");
-            try { var result = await ReadCachedCoreAsync(movieId, sourcePath, retryToken); scope?.Complete("success"); return result; }
+            try { var result = await ReadCachedCoreAsync(movieId, resolved, retryToken); scope?.Complete("success"); return result; }
             catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "image cache query"); scope?.Complete(error is OperationCanceledException ? "cancelled" : "failed"); throw; }
         }, token);
 
-    private async Task<ImageAssetContent?> ReadCachedCoreAsync(long movieId, string sourcePath, CancellationToken token)
+    private async Task<ImageAssetContent?> ReadCachedCoreAsync(long movieId, ResolvedCover resolved, CancellationToken token)
     {
         long id;
         string path;
-        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_READ", null,
-            new Dictionary<string, object?> { ["query"] = "cache-lookup" }))
-        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
-            await using SqliteCommand command = connection.CreateCommand();
-            command.CommandText = "SELECT Id,CachePath FROM ImageCacheEntries WHERE MovieId=$movie AND CacheKind=$kind AND SourceImagePath=$source ORDER BY Id DESC LIMIT 1";
-            command.Parameters.AddWithValue("$movie", movieId);
-            command.Parameters.AddWithValue("$kind", CardThumbnailCacheKind);
-            command.Parameters.AddWithValue("$source", sourcePath);
-            await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
-            if (!await reader.ReadAsync(token)) return null;
-            id = reader.GetInt64(0); path = reader.GetString(1);
+        if (resolved.CacheLookupIncluded) {
+            if (resolved.CachedThumbnail is not { } cache) return null;
+            (id, path) = cache;
+        } else {
+            using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_READ", null,
+                new Dictionary<string, object?> { ["query"] = "cache-lookup" }))
+            await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+                await using SqliteCommand command = connection.CreateCommand();
+                command.CommandText = "SELECT Id,CachePath FROM ImageCacheEntries WHERE MovieId=$movie AND CacheKind=$kind AND SourceImagePath=$source ORDER BY Id DESC LIMIT 1";
+                command.Parameters.AddWithValue("$movie", movieId);
+                command.Parameters.AddWithValue("$kind", CardThumbnailCacheKind);
+                command.Parameters.AddWithValue("$source", resolved.Path);
+                await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+                if (!await reader.ReadAsync(token)) return null;
+                id = reader.GetInt64(0); path = reader.GetString(1);
+            }
         }
 
         using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Cache", "IMAGE_CACHE_LOOKUP", null,

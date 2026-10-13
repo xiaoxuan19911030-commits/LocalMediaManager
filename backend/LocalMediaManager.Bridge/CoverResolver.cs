@@ -5,7 +5,11 @@ using System.Text;
 
 namespace LocalMediaManager.Bridge;
 
-public sealed record ResolvedCover(string Path, string? ContentType, string Source, long? ImageId);
+public sealed record ResolvedCover(string Path, string? ContentType, string Source, long? ImageId)
+{
+    internal bool CacheLookupIncluded { get; init; }
+    internal (long Id, string Path)? CachedThumbnail { get; init; }
+}
 
 // Keeps the display-only fallback separate from every formal poster workflow.
 public sealed class CoverResolver(string databasePath)
@@ -26,16 +30,19 @@ public sealed class CoverResolver(string databasePath)
         PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", stage,
             Stopwatch.GetElapsedTime(started).TotalMilliseconds, result, null, OpenMetadata());
 
-    public Task<ResolvedCover?> ResolveAsync(long movieId, CancellationToken token = default, ImageValidationMemo? validationMemo = null) =>
+    public Task<ResolvedCover?> ResolveAsync(long movieId, CancellationToken token = default,
+        ImageValidationMemo? validationMemo = null, bool includeThumbnailCache = false) =>
         SqliteBusyRetry.ExecuteAsync(async retryToken => {
             using var scope = SqliteLockDiagnostics.Begin("CoverResolver", nameof(ResolveAsync), movieId: movieId, connectionRole: "read");
-            try { var result = await ResolveCoreAsync(movieId, retryToken, validationMemo); scope?.Complete("success"); return result; }
+            try { var result = await ResolveCoreAsync(movieId, retryToken, validationMemo, includeThumbnailCache); scope?.Complete("success"); return result; }
             catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "cover query"); scope?.Complete(error is OperationCanceledException ? "cancelled" : "failed"); throw; }
         }, token);
 
-    private async Task<ResolvedCover?> ResolveCoreAsync(long movieId, CancellationToken token = default, ImageValidationMemo? validationMemo = null)
+    private async Task<ResolvedCover?> ResolveCoreAsync(long movieId, CancellationToken token,
+        ImageValidationMemo? validationMemo, bool includeThumbnailCache)
     {
         var candidates = new List<(long Id, string Path, string? ContentType, string Source)>();
+        var cachedThumbnails = new Dictionary<string, (long Id, string Path)>(StringComparer.Ordinal);
         (string Video, long Size, string Modified, string Cover)? generatedCandidate = null;
         // Read all database state before touching the filesystem. Keeping a reader
         // open while validating a remote/NAS image can hold a SQLite read snapshot
@@ -79,11 +86,26 @@ public sealed class CoverResolver(string databasePath)
                 if (await generatedReader.ReadAsync(token))
                     generatedCandidate = (generatedReader.GetString(0), generatedReader.GetInt64(1), generatedReader.GetString(2), generatedReader.GetString(3));
             }
+            // The selected poster is validated after closing this connection. Read
+            // its cache record now so a writer cannot block a second read after NAS file IO.
+            if (includeThumbnailCache && candidates.Count > 0) {
+                await using SqliteCommand cached = connection.CreateCommand();
+                cached.CommandText = "SELECT Id,SourceImagePath,CachePath FROM ImageCacheEntries WHERE MovieId=$movie AND CacheKind='CardThumbnailV4' ORDER BY Id DESC";
+                cached.Parameters.AddWithValue("$movie", movieId);
+                await using SqliteDataReader cacheReader = await cached.ExecuteReaderAsync(token);
+                while (await cacheReader.ReadAsync(token)) {
+                    if (!cacheReader.IsDBNull(1))
+                        cachedThumbnails.TryAdd(cacheReader.GetString(1), (cacheReader.GetInt64(0), cacheReader.GetString(2)));
+                }
+            }
         }
 
         foreach ((long id, string path, string? contentType, string source) in candidates) {
             ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, contentType, token, validationMemo);
-            if (validation.Valid) return new(path, validation.ContentType, source, id);
+            if (validation.Valid) return new ResolvedCover(path, validation.ContentType, source, id) {
+                CacheLookupIncluded = includeThumbnailCache,
+                CachedThumbnail = cachedThumbnails.TryGetValue(path, out var cache) ? cache : null,
+            };
         }
         if (generatedCandidate is not { } generatedRow) return null;
         FileInfo videoInfo = new(generatedRow.Video);

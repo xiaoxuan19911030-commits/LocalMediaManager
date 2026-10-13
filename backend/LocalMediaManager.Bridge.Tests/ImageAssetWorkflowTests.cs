@@ -363,6 +363,46 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task PrefetchedMovieThumbnailSurvivesLockAfterCoverSnapshot()
+    {
+        string source = Path.Combine(root, "MediaStorage", "Posters", "LOCK-RACE.png");
+        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", "1-existing.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
+        await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.CornflowerBlue));
+        await File.WriteAllBytesAsync(cache, CreatePng(72, 96, SKColors.DarkSlateBlue));
+        await using (SqliteConnection setup = await Open()) {
+            await InsertMovie(setup, 1, "LOCK-RACE", "Lock race");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(setup, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(1,1,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
+            await Execute(setup, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV4',72,96,$size,'hash',$at,$at)",
+                ("$source", source), ("$cache", cache), ("$size", new FileInfo(cache).Length), ("$at", at));
+        }
+
+        ResolvedCover resolved = (await new CoverResolver(Database).ResolveAsync(1,
+            includeThumbnailCache: true))!;
+        Assert.True(resolved.CacheLookupIncluded);
+        Assert.Equal(cache, resolved.CachedThumbnail?.Path);
+        await using SqliteConnection blocker = new($"Data Source={Database};Pooling=False");
+        await blocker.OpenAsync();
+        await Execute(blocker, "BEGIN EXCLUSIVE");
+        try {
+            await using var images = new ImageAssetService(Database, ImageRoot);
+            ResolvedCover oldPath = resolved with { CacheLookupIncluded = false, CachedThumbnail = null };
+            SqliteException blocked = await Assert.ThrowsAsync<SqliteException>(() => images.ReadCachedAsync(1, oldPath));
+            Assert.Equal(5, blocked.SqliteErrorCode);
+
+            Stopwatch timer = Stopwatch.StartNew();
+            ImageAssetContent? result = await images.ReadCachedAsync(1, resolved).WaitAsync(TimeSpan.FromSeconds(1));
+            timer.Stop();
+            Assert.Equal(cache, result?.Path);
+            Assert.True(timer.Elapsed < TimeSpan.FromSeconds(1));
+        } finally {
+            await Execute(blocker, "ROLLBACK");
+        }
+    }
+
+    [Fact]
     public async Task ExistingThumbnailReadDoesNotWaitForUnrelatedWriteLock()
     {
         string source = Path.Combine(root, "MediaStorage", "Covers", "LOCK-001", "LOCK-001.png");
