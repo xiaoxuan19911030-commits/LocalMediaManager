@@ -151,14 +151,14 @@ public sealed class SafeDeleteWorkflowService(
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
-                if (taskId is null) { await Task.Delay(750, stoppingToken); continue; }
+                if (taskId is null) { await SqlitePriority.DelayAfterEmptyPollAsync(750, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
                 try { await RunAsync(taskId.Value, linked.Token); }
                 finally { cancellations.TryRemove(taskId.Value, out _); }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "safe delete worker", worker: "SafeDeleteWorkflowService"); Console.Error.WriteLine($"Safe delete runner: {error}"); await Task.Delay(1000, stoppingToken); }
+            catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "safe delete worker", worker: "SafeDeleteWorkflowService"); Console.Error.WriteLine($"Safe delete runner: {error}"); await SqlitePriority.DelayAfterEmptyPollAsync(1000, stoppingToken); }
         }
     }
 

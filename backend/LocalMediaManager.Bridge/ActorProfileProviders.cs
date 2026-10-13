@@ -331,7 +331,7 @@ public sealed class ActorProfileCompleteTaskService(
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 long? id = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
-                if (id is null) { await Task.Delay(1000, stoppingToken); continue; }
+                if (id is null) { await SqlitePriority.DelayAfterEmptyPollAsync(1000, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[id.Value] = linked;
                 try { await RunAsync(id.Value, linked.Token); }
@@ -339,7 +339,7 @@ public sealed class ActorProfileCompleteTaskService(
                 catch (Exception error) { await FailAsync(id.Value, error); }
                 finally { cancellations.Remove(id.Value); }
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception error) { Console.Error.WriteLine($"Actor profile worker: {error}"); await Task.Delay(1000, stoppingToken); }
+            catch (Exception error) { Console.Error.WriteLine($"Actor profile worker: {error}"); await SqlitePriority.DelayAfterEmptyPollAsync(1000, stoppingToken); }
         }
     }
 

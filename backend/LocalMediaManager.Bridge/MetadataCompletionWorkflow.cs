@@ -261,7 +261,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimNextAsync, stoppingToken);
-                if (taskId is null) { await Task.Delay(500, stoppingToken); continue; }
+                if (taskId is null) { await SqlitePriority.DelayAfterEmptyPollAsync(500, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
                 try { await ProcessClaimedTaskAsync(taskId.Value, linked.Token); }
@@ -271,7 +271,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
             catch (Exception error) {
                 SqliteLockDiagnostics.ObserveException(error, "metadata completion worker", worker: "MetadataCompletionWorkflow");
                 Console.Error.WriteLine($"Metadata completion worker: {error}");
-                await Task.Delay(750, stoppingToken);
+                await SqlitePriority.DelayAfterEmptyPollAsync(750, stoppingToken);
             }
         }
     }

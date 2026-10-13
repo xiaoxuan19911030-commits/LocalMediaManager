@@ -110,7 +110,7 @@ public sealed class MetadataRepairWorkflow(
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimNextAsync, stoppingToken);
-                if (taskId is null) { await Task.Delay(500, stoppingToken); continue; }
+                if (taskId is null) { await SqlitePriority.DelayAfterEmptyPollAsync(500, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
                 try { await ProcessClaimedTaskAsync(taskId.Value, linked.Token); }
@@ -119,7 +119,7 @@ public sealed class MetadataRepairWorkflow(
             catch (Exception error) {
                 SqliteLockDiagnostics.ObserveException(error, "metadata repair worker", worker: "MetadataRepairWorkflow");
                 Console.Error.WriteLine($"Metadata repair worker: {error}");
-                await Task.Delay(750, stoppingToken);
+                await SqlitePriority.DelayAfterEmptyPollAsync(750, stoppingToken);
             }
         }
     }

@@ -617,11 +617,11 @@ public sealed class MetadataSyncExecutor(
                     if (taskId is null) break;
                     running.Add(RunClaimedAsync(taskId.Value, settings, stoppingToken));
                 }
-                if (running.Count == 0) { await Task.Delay(750, stoppingToken); continue; }
+                if (running.Count == 0) { await SqlitePriority.DelayAfterEmptyPollAsync(750, stoppingToken); continue; }
                 Task finished = await Task.WhenAny(running.Append(Task.Delay(750, stoppingToken)));
                 if (finished.IsFaulted) await finished;
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception error) { Console.Error.WriteLine($"Metadata sync runner: {error}"); await Task.Delay(1000, stoppingToken); }
+            catch (Exception error) { Console.Error.WriteLine($"Metadata sync runner: {error}"); await SqlitePriority.DelayAfterEmptyPollAsync(1000, stoppingToken); }
         }
         if (running.Count > 0) {
             try { await Task.WhenAll(running); }

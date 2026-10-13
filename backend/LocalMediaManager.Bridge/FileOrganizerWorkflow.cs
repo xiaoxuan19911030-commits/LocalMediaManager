@@ -38,14 +38,14 @@ public sealed class FileOrganizerService(
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
-                if (taskId is null) { await Task.Delay(750, stoppingToken); continue; }
+                if (taskId is null) { await SqlitePriority.DelayAfterEmptyPollAsync(750, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
                 try { await ExecuteTaskAsync(taskId.Value, linked.Token); }
                 finally { cancellations.TryRemove(taskId.Value, out _); }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "organizer worker", worker: "FileOrganizerService"); Console.Error.WriteLine($"Organizer runner: {error}"); await Task.Delay(1000, stoppingToken); }
+            catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "organizer worker", worker: "FileOrganizerService"); Console.Error.WriteLine($"Organizer runner: {error}"); await SqlitePriority.DelayAfterEmptyPollAsync(1000, stoppingToken); }
         }
     }
 
