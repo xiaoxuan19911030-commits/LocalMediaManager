@@ -1232,3 +1232,13 @@
 - **授权/范围：** 用户要求基于 1.7.2 发布提交及 P0 `cf97de3`、P1 `4d62516` 修复提交，发布 1.7.3 NAS 测试包；仅同步版本、执行发布回归、构建和预检，不连接 NAS，不修改正式数据、Schema、journal mode 或图片缓存实现。
 - **基线与版本：** 当前发布工作树包含两个修复提交；1.7.3 未见 Git tag 或既有交付包。VERSION、Web/package、Desktop、fnOS manifest 和 Compose 镜像 tag 同步到 1.7.3。
 - **回归：** Bridge Release 全量 `692/692 PASS`；Web TypeScript、标准 Web build、fnOS Web build PASS；image ticket `3/3`、bridge response `2/2`、快速翻页 CoverCrop `4/4`、actor image/WebView `5/5`、movie wall `3/3` PASS。最终 Docker/FPK/tar 与真机验收结论以独立门禁为准。
+
+## 2026-10-13 - `PERF-178-READONLY-BUSY-TIMEOUT-WHOLE-SECOND`（1.7.8）
+
+- **授权/范围：** 用户明确同意：仅将 SQLite 只读连接 `busy_timeout` 由 1500 恢复为 1.6.9 的 750，并增加短锁回归测试；验证有明显改善且无新增错误后同步版本、提交并生成 1.7.8 NAS 安装包。其他功能、写连接 250、Schema、journal_mode、事务边界、重试、并发和正式数据不变；不连接 NAS。
+- **证据/根因：** `42f8d13`（1.7.2）将只读值 750→1500，未在 CHANGE_LOG 记录。Linux 包内 e_sqlite3 的 busy handler 按整秒睡眠：在 Linux 容器中，1500 代码遇到 100 ms 短锁时读取固定等待 1000 ms（新增回归测试在 1500 上失败），750 约 170 ms 返回。
+- **处理：** `SqlitePriority.ConfigureConnectionAsync` 只读值改为常量 `ReadOnlyBusyTimeoutMilliseconds = 750`；新增 `SqliteReadOnlyBusyTimeoutTests`（只读 busy_timeout 必须 <1000；100 ms 短锁读取必须 <900 ms）。
+- **定向测试：** Linux sdk:8.0 容器内 SqliteReadOnlyBusyTimeout/SqlitePriorityRegression/TaskCenterSqliteConcurrency/ActorImageLockRecovery：750 为 `9/9 PASS`，1500 基线 `7/7 PASS`；长锁有界失败耗时 750 为 6.41 s、1500 为 6.55 s。Windows 宿主上 `TaskCenterSqliteConcurrencyTests` 10 s/30 s 长锁用例在 750 下为 9.3 s，超过测试 8 s 上限（1500 为 7.6 s，Windows SQLite 为毫秒级 busy 睡眠）；Linux 生产运行时不受影响，测试阈值未修改，记录为已知 Windows 宿主偏差。
+- **Docker 对比：** 同一 1.7.7 源码（`71ee383`）仅差该常量，两个干净 worktree 分别构建临时镜像；同一合成隔离库（2400 影片/1500 任务/30000 日志）每轮从同一快照恢复；固定种子 4 并发读负载（videos、search/advanced、tasks/page、task logs、libraries、settings/all）+ 写入侧车；每模式 4 轮、顺序 1500→750→750→1500、每轮 90 s。delete 模式（短 EXCLUSIVE 锁 20–60 ms）：≥900 ms 由 493/1684（29%）降至 35/5939（0.6%），p95 1160→187 ms，≥1.4 s 由 71→0，同时间吞吐约 3.5 倍；仍有 35 个 0.9–1.4 s 样本，未完全清零。WAL 模式（短事务 + 周期 checkpoint）：双方 p95 18 ms、无 ≥900 ms 样本，无退化。8 轮 HTTP 500、其他非 2xx、客户端超时、Server 日志 SQLite Error 5/database is locked 均为 0。
+- **版本：** VERSION 1.7.7→1.7.8 并经 `tools/sync-version.ps1` 同步。本机原有 1.7.8 Server/Edge 镜像来自已撤销提交 `03f4856` 的未交付候选（无 tar/FPK），已另加 `1.7.8-candidate-03f4856` tag 保留后再构建本版。`fix/lmm-1.6.9-nas-performance-tail` 工作树中未提交的 1.7.8 版本草稿和 119 个 fnOS Web 构建残留保持原样，未删除、覆盖或提交；本版在干净 worktree 分支 `release/1.7.8-readonly-busy-timeout` 构建。
+- **待验：** NAS 真机 journal_mode、实际锁竞争形态及 1 秒周期延迟是否消失，需用户导入 tar、原地升级 FPK 后复测；本地隔离结果不代表真机验收。

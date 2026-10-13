@@ -1,3 +1,9 @@
+## 2026-10-13 - 1.7.8 只读 busy_timeout 750 修复版（本地构建，待用户安装验收）
+
+- 范围：仅 SQLite 只读连接 busy_timeout 1500→750（`PERF-178-READONLY-BUSY-TIMEOUT-WHOLE-SECOND`）及版本同步；源码分支 `release/1.7.8-readonly-busy-timeout`，基于 1.7.7 同等内容 `71ee383`。
+- 本地证据：Linux 定向测试 9/9 PASS；隔离 Docker A/B 中 delete 模式 ≥900 ms 样本 29%→0.6%，WAL 模式无退化，HTTP 500/客户端失败均 0。
+- 发布产物、完整 revision、Image ID 与 SHA-256 以交付目录 `RELEASE-REPORT.md` 为准；未上传、未安装、未连接 NAS，FNOS_PLATFORM_EVENTS=NOT_TESTED，真机 1 秒周期延迟是否消失待用户验收。
+
 ## 2026-10-11 - 1.7.1 fnOS WebView 启动故障修复版本地验证完成
 
 - 修复提交：`7a02fd902ff0591e438c2032ecfb2de6b31c0135`。修复焦点为 fnOS WebView 稳定入口缓存策略、升级版本化启动 URL、缺失哈希资源返回 404，以及 FPK 内 Web manifest/动态资源完整性门禁。

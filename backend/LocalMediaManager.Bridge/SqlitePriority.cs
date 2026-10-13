@@ -14,6 +14,7 @@ internal static class SqlitePriority
     private const int QuietWindowMilliseconds = 750;
     private const int BackgroundPollMilliseconds = 100;
     private const int MaximumBackgroundDeferralMilliseconds = 2000;
+    internal const int ReadOnlyBusyTimeoutMilliseconds = 750;
     private static readonly AsyncLocal<bool> foregroundRequestContext = new();
     private static int foregroundRequests;
     private static long quietUntil;
@@ -47,7 +48,10 @@ internal static class SqlitePriority
         // SQLITE_BUSY; reads get a small grace period and are retried by the
         // caller where the operation is naturally repeatable.
         await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = $"PRAGMA foreign_keys=ON; PRAGMA busy_timeout={(mode == SqliteOpenMode.ReadOnly ? 1500 : 250)};";
+        // Keep the read-only value below 1000 ms. The bundled Linux e_sqlite3
+        // busy handler sleeps in whole seconds, so any value >= 1000 turns a
+        // millisecond WAL collision into a fixed one-second stall.
+        command.CommandText = $"PRAGMA foreign_keys=ON; PRAGMA busy_timeout={(mode == SqliteOpenMode.ReadOnly ? ReadOnlyBusyTimeoutMilliseconds : 250)};";
         long started = Stopwatch.GetTimestamp();
         if (diagnostics is not null)
             PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_START", 0, "Started", null, diagnostics);
