@@ -114,7 +114,7 @@ function sanitizeExtra(extra?: PerformanceEvent['extra']) {
   return Object.fromEntries(Object.entries(extra).filter(([key]) => !/authorization|cookie|token|password|secret|api.?key|private.?key/i.test(key)))
 }
 
-function createOperationId() {
+export function createOperationId() {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID().replaceAll('-', '')
     : `op-${Date.now()}-${Math.random().toString(16).slice(2)}`

@@ -53,6 +53,7 @@ public sealed class CoverResolver(string databasePath)
                 manualCrop.Parameters.AddWithValue("$movie", movieId);
                 PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_FIRST_COMMAND_START", 0,
                     "Started", null, OpenMetadata());
+                using IDisposable sqlStage = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_SQL_QUERY", null, new Dictionary<string, object?> { ["query"] = "manualCrop" });
                 await using SqliteDataReader reader = await manualCrop.ExecuteReaderAsync(token);
                 while (await reader.ReadAsync(token))
                     candidates.Add((reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), "Manual"));
@@ -68,6 +69,7 @@ public sealed class CoverResolver(string databasePath)
                               IsLocked DESC,IsPrimary DESC,Id DESC
                     """;
                 posters.Parameters.AddWithValue("$movie", movieId);
+                using IDisposable sqlStage = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_SQL_QUERY", null, new Dictionary<string, object?> { ["query"] = "posters" });
                 await using SqliteDataReader reader = await posters.ExecuteReaderAsync(token);
                 while (await reader.ReadAsync(token)) {
                     string sourceLabel = reader.GetInt64(3) == 1 || string.Equals(reader.GetString(3), "User", StringComparison.OrdinalIgnoreCase)
@@ -77,11 +79,15 @@ public sealed class CoverResolver(string databasePath)
             }
             await using SqliteCommand table = connection.CreateCommand();
             table.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='GeneratedCoverInfo'";
-            bool hasGeneratedCoverInfo = Convert.ToInt64(await table.ExecuteScalarAsync(token) ?? 0L) > 0;
+            bool hasGeneratedCoverInfo;
+            using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_SQL_QUERY", null,
+                new Dictionary<string, object?> { ["query"] = "generatedTableExists" }))
+                hasGeneratedCoverInfo = Convert.ToInt64(await table.ExecuteScalarAsync(token) ?? 0L) > 0;
             if (hasGeneratedCoverInfo) {
                 await using SqliteCommand generated = connection.CreateCommand();
                 generated.CommandText = "SELECT SourceVideoPath,SourceVideoSize,SourceVideoModifiedTime,GeneratedCoverPath FROM GeneratedCoverInfo WHERE MovieId=$movie";
                 generated.Parameters.AddWithValue("$movie", movieId);
+                using IDisposable sqlStage = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_SQL_QUERY", null, new Dictionary<string, object?> { ["query"] = "generated" });
                 await using SqliteDataReader generatedReader = await generated.ExecuteReaderAsync(token);
                 if (await generatedReader.ReadAsync(token))
                     generatedCandidate = (generatedReader.GetString(0), generatedReader.GetInt64(1), generatedReader.GetString(2), generatedReader.GetString(3));
@@ -92,6 +98,7 @@ public sealed class CoverResolver(string databasePath)
                 await using SqliteCommand cached = connection.CreateCommand();
                 cached.CommandText = "SELECT Id,SourceImagePath,CachePath FROM ImageCacheEntries WHERE MovieId=$movie AND CacheKind='CardThumbnailV4' ORDER BY Id DESC";
                 cached.Parameters.AddWithValue("$movie", movieId);
+                using IDisposable sqlStage = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_SQL_QUERY", null, new Dictionary<string, object?> { ["query"] = "cached" });
                 await using SqliteDataReader cacheReader = await cached.ExecuteReaderAsync(token);
                 while (await cacheReader.ReadAsync(token)) {
                     if (!cacheReader.IsDBNull(1))

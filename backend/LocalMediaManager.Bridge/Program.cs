@@ -269,6 +269,8 @@ app.Use(async (context, next) => {
         return;
     }
     string supplied = context.Request.Headers["X-LMM-Operation-Id"].FirstOrDefault() ?? string.Empty;
+    if (context.Request.Path.StartsWithSegments("/api/images") || context.Request.Path.StartsWithSegments("/api/actors") || context.Request.Path.StartsWithSegments("/api/image-assets"))
+        supplied = context.Request.Query["lmmRequestId"].FirstOrDefault() ?? supplied;
     string operationId = supplied.Length is > 0 and <= 96 && supplied.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_')
         ? supplied
         : Guid.NewGuid().ToString("N");
@@ -276,6 +278,8 @@ app.Use(async (context, next) => {
     long started = Stopwatch.GetTimestamp();
     string result = "Success";
     using IDisposable operation = diagnostics.PushOperation(operationId, parentOperationId);
+    diagnostics.Record("Api", context.Request.Path.Value ?? "/", "API_START", 0, "Started", null,
+        new Dictionary<string, object?> { ["requestId"] = operationId, ["bridgeProcessingStartedUtc"] = DateTimeOffset.UtcNow.ToString("O"), ["gatewayNetworkVisibility"] = "Unknown", ["receiveBoundary"] = "BridgeDiagnosticMiddleware" });
     try { await next(); }
     catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { result = "Cancelled"; }
     catch { result = "Error"; throw; }

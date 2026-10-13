@@ -53,7 +53,10 @@ public sealed class PerformanceDiagnosticsServiceTests : IDisposable
         using var service = new PerformanceDiagnosticsService(root, database);
         await service.StartAsync(new("web", "1.4.4", null, null));
         PerformanceDiagnosticsRuntime.Service = service;
-        try { Assert.Null(await new CoverResolver(database).ResolveAsync(1)); }
+        try {
+            using (service.PushOperation("image-chain-test"))
+                Assert.Null(await new CoverResolver(database).ResolveAsync(1));
+        }
         finally { PerformanceDiagnosticsRuntime.Service = null; service.Stop(); }
         string log = File.ReadAllText(service.Status().RecentDiagnosticFile!);
         foreach (string stage in new[] { "SQLITE_CONNECTION_CREATE", "SQLITE_PHYSICAL_OPEN_START", "SQLITE_PHYSICAL_OPEN_END",
@@ -62,6 +65,14 @@ public sealed class PerformanceDiagnosticsServiceTests : IDisposable
         Assert.Contains("databasePathHash", log);
         Assert.Contains("\"pooling\":true", log);
         Assert.DoesNotContain(database.Replace('\\', '/'), log);
+        using (ZipArchive archive = ZipFile.OpenRead(service.CreateExport(true).Path)) {
+            ZipArchiveEntry raw = Assert.Single(archive.Entries, entry => entry.Name.StartsWith("performance-") && entry.Name.EndsWith(".log"));
+            using var reader = new StreamReader(raw.Open());
+            string exported = reader.ReadToEnd();
+            Assert.Contains("IMAGE_SQL_QUERY", exported);
+            Assert.Contains("generatedTableExists", exported);
+            Assert.Contains("image-chain-test", exported);
+        }
         SqliteConnection.ClearAllPools();
     }
 
