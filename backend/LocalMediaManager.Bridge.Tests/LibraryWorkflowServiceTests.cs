@@ -1,5 +1,6 @@
 using LocalMediaManager.Bridge;
 using Microsoft.Data.Sqlite;
+using System.Diagnostics;
 using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
@@ -43,6 +44,48 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.Equal(Path.GetFullPath(path), await TextScalar(connection, "SELECT FilePath FROM MediaFiles LIMIT 1"));
         Assert.Equal(Path.GetFileName(path), await TextScalar(connection, "SELECT FileName FROM MediaFiles LIMIT 1"));
         Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync'"));
+    }
+
+    [Fact]
+    public async Task RunningScanYieldsAtProgressWriteWhileTaskPageAndMovieSearchRun()
+    {
+        const int fileCount = 65;
+        for (int index = 0; index < fileCount; index++)
+            await File.WriteAllBytesAsync(Path.Combine(MediaRoot, $"foreground-{index:D2}.mp4"), [1, 2, (byte)index]);
+
+        var progressReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseProgress = new ManualResetEventSlim();
+        var scanningService = new LibraryWorkflowService(Database, progressUpdate: () => {
+            progressReached.TrySetResult();
+            if (!releaseProgress.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Progress test gate timed out.");
+        });
+        LibraryMutationResult library = await scanningService.CreateLibraryAsync(new(
+            "Foreground scan", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
+        ScanLaunchResult scan = await scanningService.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Task<bool> runningScan = Task.Run(() => scanningService.RunQueuedScanForTestsAsync(scan.TaskId));
+        try {
+            await progressReached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            using (SqlitePriority.EnterForeground()) {
+                releaseProgress.Set();
+                Stopwatch elapsed = Stopwatch.StartNew();
+                TaskPageDto page = await ProductReader.ReadTasksPageAsync(Database, 20, 0).WaitAsync(TimeSpan.FromSeconds(5));
+                MediaPageDto movies = await ProductReader.ReadVideosPageAsync(Database, "http://localhost", "foreground-", "newest", 100, 0)
+                    .WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.Contains(page.Items, item => item.Id == scan.TaskId);
+                Assert.Equal(64, movies.Total);
+                Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(2));
+                await Task.Delay(150);
+                await using var duringForeground = await Open();
+                Assert.Equal(0, await Scalar(duringForeground, "SELECT CompletedItems FROM Tasks WHERE Id=$id", ("$id", scan.TaskId)));
+            }
+            Assert.True(await runningScan.WaitAsync(TimeSpan.FromSeconds(15)));
+            Assert.Equal("Completed", await WaitForTask(scan.TaskId));
+            await using var verify = await Open();
+            Assert.Equal(fileCount, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$id", ("$id", library.Id)));
+            Assert.Equal(fileCount, await Scalar(verify, "SELECT CompletedItems FROM Tasks WHERE Id=$id", ("$id", scan.TaskId)));
+        } finally {
+            releaseProgress.Set();
+        }
     }
 
     [Fact]

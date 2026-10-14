@@ -622,6 +622,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             && string.Equals(existingFingerprint, preparedFingerprint, StringComparison.Ordinal))
             return new(false, false);
 
+        // File probing is finished; yield before taking the per-file write lock.
+        // Never wait inside a transaction, where that would retain the lock.
+        await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
         Stopwatch transactionStopwatch = Stopwatch.StartNew();
         await using var transaction = await connection.BeginTransactionAsync();
         using var diagnostics = SqliteLockDiagnostics.Begin("Library", nameof(ImportFileAsync), scanTaskId, null, transaction);
@@ -1161,6 +1164,11 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             ("$before", before is null ? null : JsonSerializer.Serialize(before)), ("$after", after is null ? null : JsonSerializer.Serialize(after)), ("$at", Now()));
     private static async Task ExecuteAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, string sql, params (string Name, object? Value)[] values)
     {
+        // Scan progress, logs and final status use this autocommit path. Let an
+        // active interactive read run before starting a background write.
+        if (transaction is null && !SqlitePriority.IsForegroundRequestContext
+            && !sql.StartsWith("PRAGMA", StringComparison.OrdinalIgnoreCase))
+            await SqlitePriority.WaitForBackgroundTurnAsync(CancellationToken.None);
         using var commandDiagnostics = transaction is null ? SqliteLockDiagnostics.Begin("Library", "AutocommitCommand") : null;
         SqliteLockDiagnostics.AttachConnection(connection, "Library", "write");
         SqliteLockDiagnostics.ObserveSql(transaction, sql, "library");

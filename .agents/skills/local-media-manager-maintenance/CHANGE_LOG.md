@@ -1242,3 +1242,10 @@
 - **Docker 对比：** 同一 1.7.7 源码（`71ee383`）仅差该常量，两个干净 worktree 分别构建临时镜像；同一合成隔离库（2400 影片/1500 任务/30000 日志）每轮从同一快照恢复；固定种子 4 并发读负载（videos、search/advanced、tasks/page、task logs、libraries、settings/all）+ 写入侧车；每模式 4 轮、顺序 1500→750→750→1500、每轮 90 s。delete 模式（短 EXCLUSIVE 锁 20–60 ms）：≥900 ms 由 493/1684（29%）降至 35/5939（0.6%），p95 1160→187 ms，≥1.4 s 由 71→0，同时间吞吐约 3.5 倍；仍有 35 个 0.9–1.4 s 样本，未完全清零。WAL 模式（短事务 + 周期 checkpoint）：双方 p95 18 ms、无 ≥900 ms 样本，无退化。8 轮 HTTP 500、其他非 2xx、客户端超时、Server 日志 SQLite Error 5/database is locked 均为 0。
 - **版本：** VERSION 1.7.7→1.7.8 并经 `tools/sync-version.ps1` 同步。本机原有 1.7.8 Server/Edge 镜像来自已撤销提交 `03f4856` 的未交付候选（无 tar/FPK），已另加 `1.7.8-candidate-03f4856` tag 保留后再构建本版。`fix/lmm-1.6.9-nas-performance-tail` 工作树中未提交的 1.7.8 版本草稿和 119 个 fnOS Web 构建残留保持原样，未删除、覆盖或提交；本版在干净 worktree 分支 `release/1.7.8-readonly-busy-timeout` 构建。
 - **待验：** NAS 真机 journal_mode、实际锁竞争形态及 1 秒周期延迟是否消失，需用户导入 tar、原地升级 FPK 后复测；本地隔离结果不代表真机验收。
+## 2026-10-14 - `TASKS-PAGE-SCAN-FOREGROUND-YIELD-1.7.8`
+
+- **授权/范围：** 用户要求在 1.7.8 基线上最小修复扫描期间 `/api/tasks/page` 的 SQLite Busy HTTP 500；仅协调正在运行的媒体库扫描写入边界并补隔离并发测试。不改 `busy_timeout`、重试次数、WAL、`TaskLogBatchWriter`、版本、发布产物或 NAS 数据。
+- **基线/证据：** 干净的 `release/1.7.8-readonly-busy-timeout` 工作树为 `583c12ae556f35deada7aaeb4bc01347c36e5172`，`VERSION=1.7.8`。任务分页的 `Tasks` 状态汇总查询有真实 Busy 失败记录；扫描只在领取任务前调用 `SqlitePriority.WaitForBackgroundTurnAsync`，运行中的逐文件事务及进度等自动提交写入没有前台让路点。`Library.AutocommitCommand` 与失败重叠，但实际持锁语句仍未确认。
+- **处理：** 扫描逐文件事务开始前复用现有有上限的前台让路；Library 自动提交写入在没有前台请求上下文时于执行前让路，不在事务内等待。跳过连接配置 PRAGMA。保留扫描和任务写入语义。
+- **验证：** 隔离 SQLite 库中的 65 个独立影片扫描与任务分页、影片搜索同时执行：前台请求期间进度写入让路，分页和搜索成功，扫描随后完成，65 条媒体文件和任务完成计数一致。扫描导入与未变化重复扫描专项 3/3 通过。现有 TaskCenter 极端排他锁测试的 10 秒、30 秒两例仍按预期返回 Busy，但约 9.3 秒超过其原有 8 秒断言；未改该测试涉及的 ProductReader/Retry 路径，作为基线限制记录。
+- **待验/防复发：** 本地隔离测试只能证明协作边界和数据完整性，不能证明 NAS 上具体 SQLite 持锁者或 HTTP 500 已消失；后续需在真实 1.7.8 诊断中核对 `Library.AutocommitCommand`、任务分页 Busy 与 HTTP 状态时间线。Windows 宿主的已知任务中心长锁测试阈值未通过，本次不部署或宣称真机修复完成。
