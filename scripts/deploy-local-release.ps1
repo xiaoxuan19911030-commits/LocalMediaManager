@@ -80,16 +80,6 @@ function Invoke-NativeCommand([string]$Name, [scriptblock]$Command) {
     }
 }
 
-function Remove-ManagedReleaseBackups([string]$Root) {
-    # Only backups created under the new versioned convention are eligible.
-    $managed = @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '^v\d+\.\d+\.\d+$' } |
-        Sort-Object LastWriteTime -Descending)
-    foreach ($backup in $managed | Select-Object -Skip 3) {
-        Remove-Item -LiteralPath $backup.FullName -Recurse -Force
-    }
-}
-
 function Build-ReleaseArtifacts([string]$RepoRoot) {
     Invoke-NativeCommand -Name 'Web build' -Command { pnpm.cmd build:web }
     Invoke-NativeCommand -Name 'Bridge publish' -Command { pnpm.cmd bridge:publish }
@@ -112,6 +102,10 @@ if ($ReleaseVersion -notmatch '^v[0-9]\.[0-9]\.[0-9]$') {
 $backupDir = Join-Path $BackupRoot $ReleaseVersion
 $programBackupDir = Join-Path $backupDir 'program-before'
 $dataBackupDir = Join-Path $backupDir 'user-data'
+
+$maintenance = Join-Path $PSScriptRoot '..\tools\lmm-maintenance.ps1'
+if (-not (Test-Path -LiteralPath $maintenance -PathType Leaf)) { throw "LMM maintenance module missing: $maintenance" }
+& $maintenance -Action PrepareBuild
 
 New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 
@@ -188,7 +182,7 @@ try {
         Start-Process -FilePath $installedExe -WorkingDirectory $installFull | Out-Null
     }
 
-    Remove-ManagedReleaseBackups -Root $BackupRoot
+    & $maintenance -Action PruneBackups -BackupRoot $BackupRoot -KeepVersions 10
 } finally {
     Pop-Location
 }

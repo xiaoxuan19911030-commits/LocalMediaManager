@@ -11,6 +11,9 @@ if ($Version -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid release version
 $sourceWorktree = (Get-Location).Path
 if ([string]::IsNullOrWhiteSpace($SourceRevision)) { $SourceRevision = (git rev-parse HEAD).Trim() }
 if ($SourceRevision -notmatch '^[0-9a-f]{40}$') { throw "Invalid full source revision: $SourceRevision" }
+$maintenance = Join-Path (Get-Location) 'tools\lmm-maintenance.ps1'
+if (-not (Test-Path -LiteralPath $maintenance -PathType Leaf)) { throw "LMM maintenance module missing: $maintenance" }
+& $maintenance -Action PrepareBuild
 $syncScript = Join-Path (Get-Location) 'tools\sync-version.ps1'
 if (Test-Path -LiteralPath $syncScript) { & $syncScript }
 $source = (Resolve-Path 'fnos').Path
@@ -82,6 +85,14 @@ if (Test-Path -LiteralPath $staging) { throw "Staging already exists: $staging" 
 if (Test-Path -LiteralPath $output) { throw "Output already exists: $output" }
 
 New-Item -ItemType Directory -Path $staging | Out-Null
+& $maintenance -Action RegisterTemp -TempPath $staging
+$packageVerified = $false
+trap {
+  if (-not $packageVerified) {
+    try { & $maintenance -Action FailTemp -TempPath $staging } catch { }
+  }
+  throw
+}
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 Copy-Item -Path (Join-Path $source '*') -Destination $staging -Recurse -Force
 $stagingWeb = Join-Path $staging 'app\docker\web'
@@ -186,4 +197,6 @@ try {
 finally {
   if (Test-Path $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
 }
+$packageVerified = $true
+& $maintenance -Action CompleteTemp -TempPath $staging
 Write-Output "FINAL_FPK=$output"

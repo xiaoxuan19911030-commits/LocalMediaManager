@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
+    & (Join-Path $root 'tools\lmm-maintenance.ps1') -Action PrepareBuild
     pnpm.cmd install --frozen-lockfile=$false
     dotnet build 'backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj' -c Debug
     pnpm.cmd build:web

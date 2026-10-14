@@ -16,6 +16,9 @@ if ([string]::IsNullOrWhiteSpace($SourceRevision)) {
   if ($LASTEXITCODE -ne 0) { throw 'git rev-parse HEAD failed' }
 }
 if ($SourceRevision -notmatch '^[0-9a-f]{40}$') { throw "Invalid full source revision: $SourceRevision" }
+$maintenance = Join-Path (Get-Location) 'tools\lmm-maintenance.ps1'
+if (-not (Test-Path -LiteralPath $maintenance -PathType Leaf)) { throw "LMM maintenance module missing: $maintenance" }
+& $maintenance -Action PrepareBuild
 
 function Get-ReleaseImage([string]$Reference) {
   $json = docker image inspect $Reference
