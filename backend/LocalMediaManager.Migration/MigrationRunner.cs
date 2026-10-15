@@ -103,7 +103,9 @@ internal static class MigrationRunner
         bool switched = false;
         if (allowed && confirmSwitch) {
             Directory.CreateDirectory(dataDir);
-            if (File.Exists(officialDb)) File.Copy(officialDb, Path.Combine(databaseBackup, "LocalMediaManager.db"), overwrite: false);
+            if (File.Exists(officialDb))
+                await SqliteDatabaseMaintenance.CreateVerifiedBackupAsync(
+                    officialDb, Path.Combine(databaseBackup, "LocalMediaManager.db"));
             File.Move(tempDb, officialDb, overwrite: true);
             switched = true;
             targetHash = await HashAsync(officialDb);

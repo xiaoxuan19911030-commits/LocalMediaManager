@@ -29,7 +29,7 @@ The production data root is `D:\Local Media Manager Next Data\data`. It is inten
 - `SchemaMigrations` is the only allowed schema-change mechanism.
 - Migration `0001_InitialSchema.sql` runs transactionally and stores its SHA-256 checksum.
 - Foreign keys are enabled. Runtime writes will use transactions and a single Bridge writer.
-- WAL is enabled for runtime scalability. Backup code must checkpoint before copying the database and account for `-wal` and `-shm` files.
+- New databases are initialized in WAL mode and verified after reconnect. Existing databases are not converted during application startup or schema migration; conversion is a separate, explicitly confirmed offline maintenance operation. SQLite database backups use the SQLite Backup API and are integrity-checked, so committed pages still present in `-wal` are included without copying live database sidecar files.
 - Current v1 uses ordinary indexes. FTS5 is deferred until search DTOs and a rebuild strategy are implemented.
 - AI is an explicitly deferred module. Database v1 does not create speculative AI tables; concrete AI persistence will be introduced later through formal migrations after the core data, task, privacy, confirmation, and rollback contracts are stable.
 

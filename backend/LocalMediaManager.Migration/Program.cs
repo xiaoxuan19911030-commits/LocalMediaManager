@@ -60,6 +60,23 @@ if (command == "upgrade") {
     Console.WriteLine(JsonSerializer.Serialize(upgrade, new JsonSerializerOptions { WriteIndented = true }));
     return upgrade.Status == "Completed" ? 0 : 3;
 }
+if (command == "wal-status") {
+    WalMaintenanceReport status = await WalMaintenanceRunner.StatusAsync(dataRoot);
+    Console.WriteLine(JsonSerializer.Serialize(status, new JsonSerializerOptions { WriteIndented = true }));
+    return 0;
+}
+if (command == "wal-enable") {
+    bool confirm = args.Contains("--confirm", StringComparer.OrdinalIgnoreCase);
+    bool offline = args.Contains("--offline", StringComparer.OrdinalIgnoreCase);
+    try {
+        WalMaintenanceReport result = await WalMaintenanceRunner.EnableAsync(dataRoot, confirm, offline);
+        Console.WriteLine(JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true }));
+        return result.Status == "Completed" ? 0 : 3;
+    } catch (WalMaintenanceException exception) {
+        Console.Error.WriteLine(JsonSerializer.Serialize(exception.Report, new JsonSerializerOptions { WriteIndented = true }));
+        return 4;
+    }
+}
 if (command == "validate") {
     string database = Path.Combine(dataRoot, "data", "LocalMediaManager.db");
     await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
@@ -89,7 +106,7 @@ if (command == "validate") {
     return 0;
 }
 if (command != "analyze") {
-    Console.Error.WriteLine("Use: analyze [output], migrate [--confirm-switch], upgrade [--confirm], or validate.");
+    Console.Error.WriteLine("Use: analyze [output], migrate [--confirm-switch], upgrade [--confirm], validate, wal-status, or wal-enable [--confirm --offline].");
     return 2;
 }
 

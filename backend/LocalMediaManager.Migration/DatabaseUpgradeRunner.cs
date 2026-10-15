@@ -15,20 +15,35 @@ internal static class DatabaseUpgradeRunner
         Directory.CreateDirectory(Path.GetDirectoryName(database)!);
         if (File.Exists(database) && new FileInfo(database).Length > 0)
             throw new InvalidOperationException($"Refusing fresh initialization because database already exists: {database}");
-        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
-            DataSource = database, Mode = SqliteOpenMode.ReadWriteCreate, Cache = SqliteCacheMode.Private,
-        }.ToString());
-        await connection.OpenAsync();
-        string first = Path.Combine(AppContext.BaseDirectory, "migrations", "0001_InitialSchema.sql");
-        string sql = await File.ReadAllTextAsync(first);
-        await using (var command = connection.CreateCommand()) { command.CommandText = sql; await command.ExecuteNonQueryAsync(); }
-        await using (var record = connection.CreateCommand()) {
-            record.CommandText = "INSERT INTO SchemaMigrations(Version,Name,AppliedAt,Checksum) VALUES(1,'0001_InitialSchema',$at,$checksum)";
-            record.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
-            record.Parameters.AddWithValue("$checksum", MigrationChecksum.Canonical(sql));
-            await record.ExecuteNonQueryAsync();
+        IReadOnlyList<int> applied;
+        await using (var connection = new SqliteConnection(SqliteDatabaseMaintenance.MaintenanceConnection(
+            database, SqliteOpenMode.ReadWriteCreate).ToString())) {
+            await connection.OpenAsync();
+            string journalMode = Convert.ToString(await ScalarAsync(connection, "PRAGMA journal_mode=WAL")) ?? "unknown";
+            if (!journalMode.Equals("wal", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"New database requires WAL mode, but SQLite returned '{journalMode}'.");
+            string first = Path.Combine(AppContext.BaseDirectory, "migrations", "0001_InitialSchema.sql");
+            string sql = await File.ReadAllTextAsync(first);
+            await using (var command = connection.CreateCommand()) { command.CommandText = sql; await command.ExecuteNonQueryAsync(); }
+            await using (var record = connection.CreateCommand()) {
+                record.CommandText = "INSERT INTO SchemaMigrations(Version,Name,AppliedAt,Checksum) VALUES(1,'0001_InitialSchema',$at,$checksum)";
+                record.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+                record.Parameters.AddWithValue("$checksum", MigrationChecksum.Canonical(sql));
+                await record.ExecuteNonQueryAsync();
+            }
+            applied = await ApplyPendingAsync(connection, Path.Combine(AppContext.BaseDirectory, "migrations"));
         }
-        return await ApplyPendingAsync(connection, Path.Combine(AppContext.BaseDirectory, "migrations"));
+        SqliteConnection.ClearAllPools();
+        SqliteDatabaseMaintenance.EnsureWalHeader(database);
+        await using (var verify = new SqliteConnection(SqliteDatabaseMaintenance.MaintenanceConnection(
+            database, SqliteOpenMode.ReadWrite).ToString())) {
+            await verify.OpenAsync();
+            string persisted = await SqliteDatabaseMaintenance.ReadJournalModeAsync(verify);
+            if (!persisted.Equals("wal", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"New database WAL mode did not persist; journal_mode={persisted}.");
+        }
+        await SqliteDatabaseMaintenance.ValidateDatabaseAsync(database);
+        return applied;
     }
 
     internal static async Task<DatabaseUpgradeReport> UpgradeAsync(string dataRoot, bool confirm)
@@ -50,11 +65,11 @@ internal static class DatabaseUpgradeRunner
                 return new(database, null, [], "Completed", "No pending migrations.");
         }
 
-        string stamp = DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss");
+        string stamp = DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss_fff");
         string backupDirectory = Path.Combine(dataRoot, "data", "backups", "database", $"upgrade_{stamp}");
         Directory.CreateDirectory(backupDirectory);
         string backup = Path.Combine(backupDirectory, "LocalMediaManager.db");
-        File.Copy(database, backup, overwrite: false);
+        await SqliteDatabaseMaintenance.CreateVerifiedBackupAsync(database, backup);
 
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = database,
