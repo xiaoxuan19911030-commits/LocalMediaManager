@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Data.Sqlite;
 
 namespace LocalMediaManager.Bridge;
@@ -19,9 +21,50 @@ internal static class MediaMutationGuard
 
     internal static async Task<IDisposable> EnterAsync(string database, long? movieId, IEnumerable<string?> paths, CancellationToken token)
     {
-        IDisposable permit = await AdmissionAsync(database, false, token);
-        try { await CheckAsync(database, movieId, paths, token); return permit; }
-        catch { permit.Dispose(); throw; }
+        string?[] targets = paths.ToArray();
+        IDisposable global = await AdmissionAsync(database, false, token);
+        IDisposable? scoped = null;
+        try {
+            scoped = await ScopeAsync(database, movieId, targets, false, token);
+            await CheckAsync(database, movieId, targets, token);
+            return new Permits([global, scoped]);
+        } catch { scoped?.Dispose(); global.Dispose(); throw; }
+    }
+
+    // Reuse the existing OS-lock mechanism, narrowed to the selected resources.
+    // Unrelated downloads/generation may retain their shared global permit.
+    internal static Task<IDisposable> DeletionAdmissionAsync(string database, long movieId, IEnumerable<string?> paths, CancellationToken token) =>
+        ScopeAsync(database, movieId, paths, true, token);
+
+    private static async Task<IDisposable> ScopeAsync(string database, long? movieId, IEnumerable<string?> paths, bool exclusive, CancellationToken token)
+    {
+        var keys = paths.Where(p => !string.IsNullOrWhiteSpace(p)).SelectMany(p => Aliases(p!)).Select(p => "path:" + (OperatingSystem.IsWindows() ? p.ToUpperInvariant() : p)).ToList();
+        if (movieId is > 0) keys.Add("movie:" + movieId.Value);
+        string directory = Path.GetFullPath(database) + ".delete-scopes";
+        Directory.CreateDirectory(directory);
+        string[] locks = keys.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+            .Select(key => Path.Combine(directory, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))))).ToArray();
+        long deadline = Environment.TickCount64 + (exclusive ? 250 : 30_000);
+        while (true) {
+            var acquired = new List<IDisposable>();
+            try {
+                foreach (string path in locks) acquired.Add(await AdmissionAsync(path, exclusive, token, 0));
+                return new Permits(acquired);
+            } catch (MediaDeletionConflictException) {
+                foreach (var permit in acquired.AsEnumerable().Reverse()) permit.Dispose();
+                if (Environment.TickCount64 >= deadline) throw new MediaDeletionConflictException("选中的影片或视频文件正在写入，请稍后重试原删除任务。");
+                await Task.Delay(10, token);
+            } catch {
+                foreach (var permit in acquired.AsEnumerable().Reverse()) permit.Dispose();
+                throw;
+            }
+        }
+    }
+
+    private sealed class Permits(IReadOnlyList<IDisposable> permits) : IDisposable
+    {
+        private int disposed;
+        public void Dispose() { if (Interlocked.Exchange(ref disposed, 1) == 0) foreach (var permit in permits.Reverse()) permit.Dispose(); }
     }
 
     internal static async Task CheckAsync(string database, long? movieId, IEnumerable<string?> paths, CancellationToken token)
@@ -68,11 +111,11 @@ internal static class MediaMutationGuard
         }
     }
 
-    internal static async Task<IDisposable> AdmissionAsync(string database, bool exclusive, CancellationToken token)
+    internal static async Task<IDisposable> AdmissionAsync(string database, bool exclusive, CancellationToken token, int waitMs = 30_000)
     {
         var stream = new FileStream(Path.GetFullPath(database) + ".delete-admission", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
         try {
-            long deadline = Environment.TickCount64 + 30_000;
+            long deadline = Environment.TickCount64 + waitMs;
             while (true) {
                 token.ThrowIfCancellationRequested();
                 bool locked;
@@ -85,7 +128,7 @@ internal static class MediaMutationGuard
                     if (!locked && Marshal.GetLastPInvokeError() != 33) throw new IOException("无法取得媒体写入保护锁。", new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
                 } else throw new PlatformNotSupportedException("当前平台未验证媒体删除保护锁。");
                 if (locked) return new Permit(stream);
-                if (Environment.TickCount64 >= deadline) throw new IOException("等待已有媒体写入结束超时；未执行删除，可重试原任务。");
+                if (Environment.TickCount64 >= deadline) throw new MediaDeletionConflictException("等待已有媒体写入结束超时；未执行删除，可重试原任务。");
                 await Task.Delay(25, token);
             }
         } catch { stream.Dispose(); throw; }

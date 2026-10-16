@@ -1,6 +1,7 @@
 """Runs ONLY in the generated isolated Compose project, never a production DB."""
 import concurrent.futures
 import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -101,6 +102,10 @@ def main():
         db.execute("INSERT INTO Libraries(Id,Name,IsEnabled,CreatedAt,UpdatedAt,LibraryType) VALUES(1,'Disposable deletion fixtures',1,'at','at','Local')")
         db.execute("INSERT INTO LibraryFolders(LibraryId,FolderPath,NormalizedPath,CreatedAt,UpdatedAt) VALUES(1,?,?,'at','at')", (str(MEDIA), str(MEDIA)))
         db.execute("INSERT INTO Movies(Id,Code,Title,CreatedAt,UpdatedAt) VALUES(1000,'KEEP','Unselected fixture','at','at')")
+    # Keep the old GLOBAL admission lock shared during real deletions. This
+    # reproduces an unrelated image/sync writer; 1.8.1 waited 30s per movie.
+    unrelated_writer = open(str(DB) + '.delete-admission', 'a+b')
+    fcntl.flock(unrelated_writer, fcntl.LOCK_SH)
     for ids in (list(range(1, 11)), list(range(11, 61))):
         seed(ids)
         start = time.perf_counter()
@@ -145,6 +150,36 @@ def main():
     assert shared.exists()
     verify_db(1)
     REPORT['shared_file'] = 'PASS'
+    unrelated_writer.close()
+    REPORT['unrelated_writer_does_not_block'] = 'PASS'
+    assert not list(DB.parent.rglob('movie-delete-LocalMediaManager.db')), 'Quick delete unexpectedly copied entire DB'
+
+    # An actual OS lock on a SELECTED movie must protect its files and records,
+    # fail promptly, and allow the SAME durable task to be retried after release.
+    seed([103])
+    scope_dir = Path(str(DB) + '.delete-scopes')
+    scope_dir.mkdir(exist_ok=True)
+    scope_path = scope_dir / (hashlib.sha256(b'movie:103').hexdigest().upper() + '.delete-admission')
+    with open(scope_path, 'a+b') as selected_writer:
+        fcntl.flock(selected_writer, fcntl.LOCK_SH)
+        conflict_start = time.perf_counter()
+        conflict_task, _ = launch([103])
+        assert wait(conflict_task)['status'] == 'Failed'
+        elapsed = (time.perf_counter() - conflict_start) * 1000
+        assert elapsed < 5000, elapsed
+        assert (MEDIA / 'TEST-0103.mp4').is_file()
+        verify_db(2)
+    api(f'/api/tasks/{conflict_task}/retry', {})
+    assert wait(conflict_task)['status'] == 'Completed'
+    verify_db(1)
+    REPORT['selected_writer_fast_failure_retry_ms'] = round(elapsed, 2)
+
+    seed([104])
+    (MEDIA / 'TEST-0104.mp4').unlink()  # Explicitly created isolated fixture only.
+    missing_task, _ = launch([104])
+    assert wait(missing_task)['status'] == 'Completed'
+    verify_db(1)
+    REPORT['missing_registered_video'] = 'PASS'
 
     # Controlled partial failure. Corrupt only a newly-created TEST receipt;
     # never change a target's identity to make a retry succeed.

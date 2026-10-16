@@ -41,6 +41,8 @@ public sealed partial class SafeDeleteWorkflowTests
             Assert.True(fileEvent.RootElement.GetProperty("durationMs").GetDouble() >= 50, "Measured duration includes the actual delayed file operation.");
             if (fail) {
                 Assert.Contains("UnauthorizedAccessException", events);
+                Assert.Contains("isolated permission denied", events);
+                Assert.Contains("\"failedStage\":\"FileDelete\"", events);
                 Assert.DoesNotContain("DELETE_FINAL_TRANSACTION", events);
                 Assert.True(File.Exists(media));
             } else {
@@ -51,5 +53,24 @@ public sealed partial class SafeDeleteWorkflowTests
             await service.StopAsync(default);
             PerformanceDiagnosticsRuntime.Service = null;
         }
+    }
+
+    [Fact]
+    public async Task DeleteDiagnosticIncludesNativeErrorAndRemovesCredentials()
+    {
+        using var diagnostics = new PerformanceDiagnosticsService(root, Database);
+        await diagnostics.StartAsync(new("test", null, null, null));
+        PerformanceDiagnosticsRuntime.Service = diagnostics;
+        try {
+            using (var stage = new DeleteDiagnosticStage("DELETE_MOVIE", 1, 1))
+                stage.Failed(new IOException("permission denied token=never-export-me Authorization: Bearer hidden-bearer", new System.ComponentModel.Win32Exception(13)), "FileDelete");
+            diagnostics.Stop();
+            string events = File.ReadAllText(diagnostics.Status().RecentDiagnosticFile!);
+            Assert.Contains("\"nativeErrorCode\":13", events);
+            Assert.Contains("permission denied", events);
+            Assert.Contains("FileDelete", events);
+            Assert.DoesNotContain("never-export-me", events);
+            Assert.DoesNotContain("hidden-bearer", events);
+        } finally { PerformanceDiagnosticsRuntime.Service = null; }
     }
 }

@@ -86,7 +86,10 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
             try { backupObserver(backupTimer.ElapsedMilliseconds, new FileInfo(generatedBackupPath).Length); } catch { }
             existingBackupPath = generatedBackupPath;
         }
-        string backupPath = existingBackupPath ?? await CreateMovieDeleteBackupAsync();
+        // Borrowed transactions belong to the durable DeleteMedia workflow:
+        // never copy a database (or perform other file IO) inside its write lock.
+        string? backupPath = existingBackupPath;
+        if (deletionTransaction is null) backupPath ??= await CreateMovieDeleteBackupAsync();
         await using var ownedConnection = deletionConnection is null ? await OpenAsync() : null;
         var connection = deletionConnection ?? ownedConnection!;
         await using var ownedTransaction = deletionTransaction is null ? await connection.BeginTransactionAsync() : null;

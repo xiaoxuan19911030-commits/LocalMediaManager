@@ -44,7 +44,6 @@ public sealed partial class SafeDeleteWorkflowService(
     private readonly ConcurrentDictionary<string, SafeDeleteMoviePreview[]> permanentPreviews = new();
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     private readonly ConcurrentDictionary<long, long> taskCreateTimings = new();
-    private readonly ConcurrentDictionary<long, string> deleteBackups = new();
 
     public async Task<SafeDeletePreview> PreviewAsync(SafeDeletePreviewCommand command, CancellationToken token = default)
     {
@@ -255,7 +254,6 @@ public sealed partial class SafeDeleteWorkflowService(
             await logs.WriteAsync(taskId, "Error", error.Message);
         }
         finally {
-            deleteBackups.TryRemove(taskId, out _);
             metrics.ExecutionTotalMs = workflowTimer.ElapsedMilliseconds;
             DeleteDiagnosticStage.Record("DELETE_RESULT", taskId, metrics.ExecutionTotalMs, "Snapshot", payload.Items.Count,
                 new() { ["success"] = results.Count(item => item.Status == "Success"), ["failed"] = results.Count(item => item.Status != "Success"),
@@ -284,7 +282,7 @@ public sealed partial class SafeDeleteWorkflowService(
         var files = await RegisteredFilesAsync(db, item, token);
         if (!files.Any(file => file.Kind == "Video")) throw new InvalidOperationException("所选影片没有已登记的视频文件，拒绝仅删除数据库记录。");
         var planned = new List<SafeDeletePathPreview>();
-        var sharedPaths = await SharedPathsAsync(db, item.MovieId, token);
+        var sharedPaths = await SharedPathsAsync(db, item.MovieId, token, candidates: files.Select(file => file.Path));
         foreach (var file in files.DistinctBy(file => ReferenceKey(file.Path))) {
             bool shared = sharedPaths.Contains(ReferenceKey(file.Path));
             if (shared && file.Kind == "Video") throw new InvalidOperationException("所选影片的视频路径被其他影片或资源引用，禁止删除。");
@@ -336,15 +334,22 @@ public sealed partial class SafeDeleteWorkflowService(
         return Path.GetFullPath(path);
     }
 
-    private static async Task<HashSet<string>> SharedPathsAsync(SqliteConnection db, long movieId, CancellationToken token, SqliteTransaction? tx = null)
+    private static async Task<HashSet<string>> SharedPathsAsync(SqliteConnection db, long movieId, CancellationToken token, SqliteTransaction? tx = null, IEnumerable<string>? candidates = null)
     {
         var paths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        string[]? targets = candidates is null || OperatingSystem.IsWindows() ? null
+            : candidates.SelectMany(MediaMutationGuard.Aliases).Distinct(StringComparer.Ordinal).ToArray();
+        if (targets is { Length: 0 }) return paths;
         foreach (var (table, column, owner) in new[] { ("Movies", "NfoPath", "Id"), ("MediaFiles", "FilePath", "MovieId"), ("Images", "FilePath", "MovieId"),
             ("NfoDocuments", "FilePath", "MovieId"), ("ImageCacheEntries", "CachePath", "MovieId"), ("ImageCacheEntries", "SourceImagePath", "MovieId") }) {
             if (!await HasTableAsync(db, table, token, tx)) continue;
             await using var query = db.CreateCommand();
             query.Transaction = tx;
             query.CommandText = $"SELECT {column} FROM {table} WHERE {column} IS NOT NULL AND ({owner} IS NULL OR {owner}<>$id)";
+            if (targets is not null) {
+                query.CommandText += $" AND {column} IN ({string.Join(',', targets.Select((_, i) => "$p" + i))})";
+                for (int i = 0; i < targets.Length; i++) query.Parameters.AddWithValue("$p" + i, targets[i]);
+            }
             query.Parameters.AddWithValue("$id", movieId);
             await using var reader = await query.ExecuteReaderAsync(token);
             while (await reader.ReadAsync(token)) if (!string.IsNullOrWhiteSpace(reader.GetString(0))) paths.Add(ReferenceKey(reader.GetString(0)));
@@ -356,6 +361,7 @@ public sealed partial class SafeDeleteWorkflowService(
     {
         var files = new List<SafeDeleteFileResult>();
         using var movieDiagnostic = new DeleteDiagnosticStage("DELETE_MOVIE", taskId, item.MovieId, item.Files.Count(file => file.WillDelete));
+        string phase = "Validation";
         try {
             if (!confirmed || permanentFiles is null || item.Files.Any(file => file.WillDelete && string.IsNullOrEmpty(file.IdentityTicket)))
                 throw new UnauthorizedAccessException("任务没有完整的永久删除确认或文件身份凭证。");
@@ -373,16 +379,18 @@ public sealed partial class SafeDeleteWorkflowService(
                 }
             }
             if (backup is null) {
-                // One consistent backup per existing batch task, before effects.
-                if (!deleteBackups.TryGetValue(taskId, out backup)) {
-                    using var backupDiagnostic = new DeleteDiagnosticStage("DELETE_BACKUP", taskId, item.MovieId);
-                    backup = await writer.CreateMovieDeleteBackupAsync();
-                    backupDiagnostic.Complete();
-                    deleteBackups[taskId] = backup;
-                }
+                // Receipts + durable protections handle interrupted quick deletion.
+                // Explicit maintenance backups remain unchanged; no full DB copy per task.
+                backup = "";
+                DeleteDiagnosticStage.Record("DELETE_BACKUP", taskId, 0, "Skipped", 1, new() { ["reason"] = "QuickDeleteUsesDurableReceipts" });
+                phase = "RatingRetention";
                 await ratingHistory.RememberAsync(item.MovieId, token);
-                // Drain cooperating resource writers OUTSIDE a SQLite transaction.
-                using var admission = await MediaMutationGuard.AdmissionAsync(databasePath, true, token);
+                // Only drain writers of THIS movie/video, outside SQLite.
+                phase = "Admission";
+                using var admissionDiagnostic = new DeleteDiagnosticStage("DELETE_ADMISSION", taskId, item.MovieId);
+                using var admission = await MediaMutationGuard.DeletionAdmissionAsync(databasePath, item.MovieId, item.Files.Where(f => f.WillDelete).Select(f => f.Path), token);
+                admissionDiagnostic.Complete();
+                phase = "PrepareTransaction";
                 await using SqliteConnection db = await OpenAsync(SqliteOpenMode.ReadWrite, token);
                 using var prepareDiagnostic = new DeleteDiagnosticStage("DELETE_PREPARE_TRANSACTION", taskId, item.MovieId);
                 await using SqliteTransaction tx = db.BeginTransaction(deferred: false);
@@ -409,6 +417,7 @@ public sealed partial class SafeDeleteWorkflowService(
                 await EnsureRunnableAsync(taskId, token);
                 if (!file.WillDelete) { files.Add(new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", "资源已保留，后续通过孤立资源检查。")); continue; }
                 try {
+                    phase = "FileDelete";
                     using var fileDiagnostic = new DeleteDiagnosticStage("DELETE_FILE", taskId, item.MovieId, 1);
                     try {
                         await permanentFiles.DeleteAsync(file.Path, file.IdentityTicket!, taskId, item.MovieId, token);
@@ -419,9 +428,11 @@ public sealed partial class SafeDeleteWorkflowService(
                     files.Add(new(file.Path, file.Kind, "DeleteFailed", error.Message));
                     throw;
                 }
+                phase = "FileReceipt";
                 await SaveMovieReceiptAsync(taskId, new(item.MovieId, item.Code, "InProgress", "文件处理中，影片记录仍保留。", files.ToArray(), null), CancellationToken.None);
             }
             await EnsureRunnableAsync(taskId, token);
+            phase = "FinalTransaction";
             MovieDeletePreview preview = await writer.PreviewDeleteMovieAsync(item.MovieId);
             await using SqliteConnection final = await OpenAsync(SqliteOpenMode.ReadWrite, token);
             using var finalDiagnostic = new DeleteDiagnosticStage("DELETE_FINAL_TRANSACTION", taskId, item.MovieId);
@@ -451,8 +462,10 @@ public sealed partial class SafeDeleteWorkflowService(
             movieDiagnostic.Complete();
             return success;
         } catch (Exception error) {
-            movieDiagnostic.Failed(error);
-            var failure = new SafeDeleteMovieResult(item.MovieId, item.Code, "DeleteFailed", error.Message + " 影片记录及删除保护保留，请重试原任务。", files.ToArray(), null);
+            movieDiagnostic.Failed(error, phase);
+            string advice = phase is "Validation" or "RatingRetention" or "Admission" or "PrepareTransaction"
+                ? "未执行视频删除，影片记录保留。" : "未完成删除，影片记录和恢复状态保留，请重试原任务。";
+            var failure = new SafeDeleteMovieResult(item.MovieId, item.Code, "DeleteFailed", error.Message + " " + advice, files.ToArray(), null);
             await SaveMovieReceiptAsync(taskId, failure, CancellationToken.None);
             return failure;
         }
@@ -472,7 +485,7 @@ public sealed partial class SafeDeleteWorkflowService(
             read.CommandText="SELECT COUNT(*) FROM FileOperationJournal WHERE MovieId=$movie AND Status IN ('Planned','Moved','RecoveryRequired','Failed')";
             if(Convert.ToInt64(await read.ExecuteScalarAsync(token))>0) throw new IOException("该影片仍有未完成或待恢复的文件整理记录，必须先核实原路径与目标路径，未执行删除。");
         }
-        var shared = await SharedPathsAsync(db, item.MovieId, token, tx);
+        var shared = await SharedPathsAsync(db, item.MovieId, token, tx, item.Files.Where(file => file.WillDelete).Select(file => file.Path));
         if (item.Files.Any(file => file.WillDelete && shared.Contains(ReferenceKey(file.Path)))) throw new IOException("确认后文件出现共享引用，停止删除并保留影片记录。");
     }
 
@@ -668,8 +681,9 @@ public sealed partial class SafeDeleteWorkflowService(
         string status = failed == 0 ? "Completed" : results.Any(item => item.Status == "Success") ? "CompletedWithErrors" : "Failed";
         string summary = failed == 0 ? $"删除任务完成：{total} 项成功。" : $"删除任务完成：{results.Count - failed} 项成功，{failed} 项失败。";
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+        string? failureMessage = results.FirstOrDefault(item => item.Status != "Success")?.Message;
         await ExecuteAsync(connection, "UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,ResultSummary=$summary,ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",
-            token, ("$status", status), ("$summary", summary), ("$error", failed == 0 ? null : summary), ("$at", Now()), ("$id", taskId));
+            token, ("$status", status), ("$summary", summary), ("$error", failureMessage), ("$at", Now()), ("$id", taskId));
         var logTimer = Stopwatch.StartNew();
         await logs.WriteAsync(taskId, failed == 0 ? "Info" : "Warning", summary, token);
         metrics.TaskLogWriteMs += logTimer.ElapsedMilliseconds;
