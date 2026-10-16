@@ -97,15 +97,20 @@ internal static class SafeLocalDelete
         string state = hidden + ".state";
         string statePath = "";
         try {
-            // Pinned, owner-only staging prevents another media-directory owner
-            // replacing a staged inode between validation and unlink.
+            // Keep the staging directory pinned and owned by the Server.
+            // fnOS trimacl may report mode 000 despite effective ACL access;
+            // neither 0700 equality nor chmod is a valid permission probe.
             string area = ".lmm-delete-task-" + taskId.ToString(CultureInfo.InvariantCulture);
             if (mkdirat(fd, area, 0x1c0) != 0 && Marshal.GetLastPInvokeError() != 17) Fail();
             staging = openat(fd, area, 0x10000 | 0x20000);
             if (staging < 0) Fail();
             if (statx(staging, "", 0x1000, 0x17ff, out Stat directory) != 0) Fail();
-            if ((directory.Mode & 0xfff) != 0x1c0 || directory.Owner != geteuid())
-                throw new IOException("隔离目录的所有权或权限不安全，未执行删除。");
+            if (directory.Owner != geteuid() || (directory.Mode & 0x12) != 0)
+                throw new IOException($"隔离目录属主不匹配或允许组/其他用户写入，未执行删除。(uid={directory.Owner}, serverUid={geteuid()}, mode={Convert.ToString(directory.Mode & 0xfff, 8)})");
+            // Check effective permissions, including ACL and read-only mounts.
+            // Actual receipt creation, rename and unlink still must succeed;
+            // a successful access probe never counts as successful deletion.
+            if (faccessat(staging, ".", 3, 0x200) != 0) Fail();
             if (statx(fd, "", 0x1000, 0x17ff, out Stat parent) != 0) Fail();
             if (directory.MountId != parent.MountId) throw new IOException("隔离目录不在同一文件系统。");
             statePath = $"/proc/self/fd/{staging}/{state}";

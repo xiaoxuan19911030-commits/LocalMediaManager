@@ -13,6 +13,28 @@ async Task Refused(Func<Task> action) {
     if(!refused) throw new Exception("Expected safe refusal");
     checks++;
 }
+if(args.Contains("--directory-permissions")) {
+    // Disposable local Linux fixtures only; never chmod a NAS media directory.
+    if(Environment.UserName != "root") throw new Exception("Mode-zero fixture requires the same root identity as the NAS Server.");
+    foreach(var test in new[]{(Task:21L,Mode:UnixFileMode.None,Allowed:true),(Task:22L,Mode:UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute|UnixFileMode.SetGroup,Allowed:true),(Task:23L,Mode:UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute|UnixFileMode.GroupWrite,Allowed:false)}) {
+        string path=Path.Combine(media,$"permissions-{test.Task}.mp4");
+        await File.WriteAllTextAsync(path,"isolated-permissions-video");
+        var plan=await service.InspectAsync(path,1,default);
+        string stage=Path.Combine(media,$".lmm-delete-task-{test.Task}");
+        Directory.CreateDirectory(stage);File.SetUnixFileMode(stage,test.Mode);
+        if(test.Allowed) {
+            await service.DeleteAsync(path,plan.Ticket,test.Task,1,default);
+            await service.DeleteAsync(path,plan.Ticket,test.Task,1,default);
+            if(File.Exists(path))throw new Exception("Expected fixture video deletion");
+            checks++;
+        } else {
+            await Refused(()=>service.DeleteAsync(path,plan.Ticket,test.Task,1,default));
+            if(!File.Exists(path))throw new Exception("Unsafe directory lost a fixture video");
+        }
+    }
+    Console.WriteLine($"PASS {checks} directory-permission checks: mode-zero effective access, inherited setgid, writable-group refusal, idempotent retry.");
+    return;
+}
 foreach(var path in new[]{Path.Combine(media,"part1.mp4"),Path.Combine(media,"part2.mp4"),Path.Combine(media,"movie.nfo"),Path.Combine(images,"poster.jpg")}) {
     await File.WriteAllTextAsync(path,"test-only");
     var plan=await service.InspectAsync(path,1,default);
