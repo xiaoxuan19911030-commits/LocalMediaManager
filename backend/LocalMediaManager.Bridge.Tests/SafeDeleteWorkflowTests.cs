@@ -4,6 +4,7 @@ using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
 
+[Collection(RuntimeDiagnosticsCollection.Name)]
 public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "lmm-safe-delete-tests", Guid.NewGuid().ToString("N"));

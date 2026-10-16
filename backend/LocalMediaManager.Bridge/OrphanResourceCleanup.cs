@@ -22,6 +22,7 @@ public sealed partial class SafeDeleteWorkflowService
 
     private async Task RunOrphanCleanupAsync(long taskId,OrphanTaskPayload payload,CancellationToken token)
     {
+        using var taskDiagnostic = new DeleteDiagnosticStage("ORPHAN_CLEANUP_EXECUTION", taskId, count: payload.Items.Count);
         if(permanentFiles is null) throw new PlatformNotSupportedException("受控文件能力未配置。");
         var results=new List<OrphanCleanupItem>();
         await using(var db=await OpenAsync(SqliteOpenMode.ReadOnly,token)) {
@@ -50,7 +51,9 @@ public sealed partial class SafeDeleteWorkflowService
                     await using var db=await OpenAsync(SqliteOpenMode.ReadWrite,token);
                     var pending=await PendingResourceMoviesAsync(db,taskId,token);
                     if(item.OriginalMovieId.HasValue && pending.Contains(item.OriginalMovieId.Value)) throw new IOException("未完成任务仍可能使用资源，未执行清理。");
+                    using var prepareDiagnostic = new DeleteDiagnosticStage("ORPHAN_PREPARE_TRANSACTION", taskId, count: 1);
                     await using var tx=db.BeginTransaction(deferred:false);
+                    prepareDiagnostic.Acquired();
                     await ValidateOrphanAsync(db,tx,item,token);
                     await using var protect=db.CreateCommand();protect.Transaction=tx;
                     protect.CommandText="INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES($key,$resource,$task,$plan,$backup,$at)";
@@ -61,13 +64,22 @@ public sealed partial class SafeDeleteWorkflowService
                         path.CommandText="INSERT INTO DeleteProtectedPaths(Path,ProtectionKey) VALUES($path,$key)";path.Parameters.AddWithValue("$path",alias);path.Parameters.AddWithValue("$key",key);await path.ExecuteNonQueryAsync(token);
                     }
                     await tx.CommitAsync(token);
+                    prepareDiagnostic.Complete();
                 }
                 // Existing engine, identity receipt and task ID; no SQLite write
                 // transaction spans the actual rename/unlink/fsync operations.
                 await EnsureRunnableAsync(taskId,token);
-                if(item.Path is not null) await permanentFiles.DeleteAsync(item.Path,item.IdentityTicket??throw new IOException("资源缺少扫描身份。"),taskId,Math.Max(1,item.OriginalMovieId??item.Id),token);
+                if(item.Path is not null) {
+                    using var fileDiagnostic = new DeleteDiagnosticStage("ORPHAN_DELETE_FILE", taskId, count: 1);
+                    try {
+                        await permanentFiles.DeleteAsync(item.Path,item.IdentityTicket??throw new IOException("资源缺少扫描身份。"),taskId,Math.Max(1,item.OriginalMovieId??item.Id),token);
+                        fileDiagnostic.Complete();
+                    } catch (Exception error) { fileDiagnostic.Failed(error); throw; }
+                }
                 await using(var db=await OpenAsync(SqliteOpenMode.ReadWrite,token)) {
+                    using var finalDiagnostic = new DeleteDiagnosticStage("ORPHAN_FINAL_TRANSACTION", taskId, count: 1);
                     await using var tx=db.BeginTransaction(deferred:false);
+                    finalDiagnostic.Acquired();
                     await ValidateOrphanAsync(db,tx,item,token);
                     await using var finish=db.CreateCommand();finish.Transaction=tx;
                     finish.CommandText="SELECT COUNT(*) FROM DeleteProtections WHERE ProtectionKey=$key AND TaskId=$task AND PlanJson=$plan";
@@ -79,6 +91,7 @@ public sealed partial class SafeDeleteWorkflowService
                     results.Add(outcome);
                     await SaveOrphanReceiptAsync(db,tx,taskId,payload.Items.Count,results,token);
                     await tx.CommitAsync(token);
+                    finalDiagnostic.Complete();
                 }
             } catch(OperationCanceledException) { throw; }
             catch(Exception error) {
@@ -94,6 +107,7 @@ public sealed partial class SafeDeleteWorkflowService
         string status=failed==0?"Completed":results.Any(r=>r.Status=="Success")?"CompletedWithErrors":"Failed";
         await using var last=await OpenAsync(SqliteOpenMode.ReadWrite,token);
         await ExecuteAsync(last,"UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedAt=$at,UpdatedAt=$at,ErrorMessage=$error WHERE Id=$id",token,("$status",status),("$at",Now()),("$error",failed==0?null:$"{failed} 项资源清理未完成，请查看逐项结果并重试。"),("$id",taskId));
+        taskDiagnostic.Complete(failed == 0 ? "Success" : "Failed");
     }
 
     private static async Task ValidateOrphanAsync(SqliteConnection db,SqliteTransaction tx,OrphanResourceItem item,CancellationToken token)
