@@ -1,3 +1,11 @@
+## 2026-10-16 - FAST-DELETE-RELEASE-SOURCE-CHECKPOINT
+
+- 授权：用户明确以当前 1.8.0 任务分支为发布源，允许本地提交本轮相关修改；不推送。其他脏工作树保持原样。
+- 问题/根因：HTTP 隔离脚本原先要求全部测试文件消失，与最新“仅删除视频、保留 JPG/NFO”契约不符。
+- 处理：保留并提交既有测试断言修正及当前证据报告，不修改产品、WAL、备份或扫描规则。
+- 验证：现存 HTTP 报告 PASS，10/50 部 2757.21/4067.19 ms，视频删除且 JPG/NFO 保留；另一轮本地 fixture 包含共享保护、部分失败重试、重扫及188项孤立清理 PASS。不同镜像结果分开记录，不冒充当前 NAS 候选验收。
+- 门禁/防复发：NAS 旧50部超时仍未查明；新隔离项目待启动，网页控制连接断开。未构建新正式包、未部署正式应用。详见 docs/releases/1.8.0-delete-release-checkpoint.md；测试应分别断言视频消失与附属资源保留。
+
 ## 2026-10-09 - ACTOR-IMAGE-TICKET-GATEWAY-PREFIX-AND-MOVIEWALL-LOADING-1.6.1
 
 - **授权/范围：** 用户授权修复真实 1.6.1 NAS 诊断中确认的演员图片 401、影片墙持续 Loading 及 Stage-1 图片错误提示；未修改数据库、Migration、Gateway 认证协议、性能业务逻辑、Docker Volume、媒体数据或 NAS。

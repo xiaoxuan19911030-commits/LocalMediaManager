@@ -123,13 +123,18 @@ print('seeded')
             assert task["status"] == "Completed", task
             elapsed = round((time.perf_counter() - begun) * 1000, 2)
 
-            evidence = json.loads(sql("""import sqlite3,json,pathlib
-assert not list(pathlib.Path('/media-roots/0123456789ab').glob('TEST-*'))
+            evidence = json.loads(sql(f"""import sqlite3,json,pathlib
+root=pathlib.Path('/media-roots/0123456789ab')
+ids=list(range(1,{start+count}))
+assert not list(root.glob('TEST-*.mp4'))
+assert all((root/f'TEST-{{i:03}}.jpg').is_file() for i in ids)
+assert all((root/f'TEST-{{i:03}}.nfo').is_file() for i in ids)
 d=sqlite3.connect('/data/data/LocalMediaManager.db')
-print(json.dumps({'movies':d.execute('SELECT COUNT(*) FROM Movies').fetchone()[0], 'media':d.execute('SELECT COUNT(*) FROM MediaFiles').fetchone()[0], 'images':d.execute('SELECT COUNT(*) FROM Images').fetchone()[0], 'guards':d.execute('SELECT COUNT(*) FROM DeleteProtections').fetchone()[0], 'integrity':d.execute('PRAGMA integrity_check').fetchone()[0], 'fk':list(d.execute('PRAGMA foreign_key_check')), 'wal':d.execute('PRAGMA journal_mode').fetchone()[0]}))"""))
+print(json.dumps({{'movies':d.execute('SELECT COUNT(*) FROM Movies').fetchone()[0], 'media':d.execute('SELECT COUNT(*) FROM MediaFiles').fetchone()[0], 'images':d.execute('SELECT COUNT(*) FROM Images').fetchone()[0], 'guards':d.execute('SELECT COUNT(*) FROM DeleteProtections').fetchone()[0], 'integrity':d.execute('PRAGMA integrity_check').fetchone()[0], 'fk':list(d.execute('PRAGMA foreign_key_check')), 'wal':d.execute('PRAGMA journal_mode').fetchone()[0]}}))"""))
             assert evidence == {"movies": 1, "media": 0, "images": 0, "guards": 0, "integrity": "ok", "fk": [], "wal": "wal"}, evidence
             report["scenarios"].append({"count": count, "preview_through_completion_ms": elapsed,
-                "foreground_page_plus_write_ms": waits, "task": task, "database": evidence})
+                "foreground_page_plus_write_ms": waits, "retained_sidecars": 2 * (start + count - 1),
+                "task": task, "database": evidence})
         logs = docker("logs", name)
         (fixture / "server.log").write_text(logs, encoding="utf-8")
         assert not any(word in logs for word in ("SQLite Error 5", "database is locked", "SQLITE_BUSY"))
