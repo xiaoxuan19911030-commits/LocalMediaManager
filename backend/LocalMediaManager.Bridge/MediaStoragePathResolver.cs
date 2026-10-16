@@ -21,6 +21,7 @@ public static class MetadataNamingPolicy
 
 public sealed class MediaStoragePathResolver(string databasePath, string installRoot, string? runtimeRootOverride = null)
 {
+    internal string DatabasePath => databasePath;
     public async Task<MediaStorageResourcePath> ResolveForLocalMovieAsync(
         long movieId,
         string resourceType,

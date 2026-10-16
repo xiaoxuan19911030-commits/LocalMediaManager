@@ -1,3 +1,4 @@
+import { useTaskResult } from '@/services/useTaskResult'
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
@@ -370,7 +371,8 @@ export default function MovieDetailPage() {
     setBusy(true)
     action.then(() => loadMovie(movie.id)).then(() => setNotice('已保存')).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
   }
-  const syncMetadata = () => movie && bridge.syncMovie(movie.id).then(result => setNotice(`${result.message} 可在任务中心查看进度。`)).catch((reason: Error) => setNotice(reason.message))
+  const observeSync = useTaskResult(() => { if (movie) void loadMovie(movie.id); setNotice('同步任务已完成，资料状态已刷新。') }, setNotice)
+  const syncMetadata = () => movie && bridge.syncMovie(movie.id).then(result => { observeSync(result.taskId); setNotice(`${result.message} 可在任务中心查看进度。`) }).catch((reason: Error) => setNotice(reason.message))
   const reidentifyNumber = () => movie && mutate(bridge.reidentifyMovieNumber(movie.id))
   const saveManualNumber = () => {
     if (!movie || !manualNumber.trim()) return
@@ -467,7 +469,7 @@ export default function MovieDetailPage() {
   }
   const previewDelete = () => {
     if (!movie) return
-    const command = { movieIds: [movie.id], mode: 'metadata', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
+    const command = { movieIds: [movie.id], mode: 'permanent', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
   }
   const closeDeleteDialog = () => {
@@ -644,7 +646,7 @@ export default function MovieDetailPage() {
           <Button variant="outlined" disabled={busy} onClick={() => { setOrganizerOpen(true); setOrganizerPreview(undefined) }}>整理文件</Button>
           <Button variant="outlined" startIcon={<SellRoundedIcon/>} onClick={openTags}>编辑我的标签</Button>
           <Button variant="outlined" onClick={openActors}>编辑演员</Button>
-          <Button variant="text" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete}>从资料库移除</Button>
+          <Button variant="text" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete}>永久删除影片</Button>
         </Stack>
       </Box>
 

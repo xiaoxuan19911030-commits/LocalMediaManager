@@ -48,6 +48,7 @@ public sealed class MetadataSyncService(
             if (request.MovieId.HasValue) {
                 if (importer is null) throw new InvalidOperationException("MovieMetadataImporter is not configured.");
                 SyncMovie movie = await importer.ReadMovieAsync(request.MovieId.Value, cancellationToken);
+                using var deletePermit = await MediaMutationGuard.EnterAsync(importer.DatabasePath, movie.Id, [movie.PrimaryFile, movie.NfoPath], cancellationToken);
                 if (imageImporter is not null) {
                     MdcNgSettingsDto imageSettings = await settings.ReadMdcNgAsync();
                     images = await imageImporter.PrepareAsync(movie, scrape.Metadata, imageSettings.TimeoutSeconds, request.Overwrite, cancellationToken);

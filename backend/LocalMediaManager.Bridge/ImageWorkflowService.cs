@@ -27,6 +27,8 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
     public async Task<ImageMutationResult> ReplaceAsync(long movieId, string type, string sourcePath,
         CancellationToken cancellationToken = default)
     {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], cancellationToken);
+
         string normalized = NormalizeType(type);
         if (!SupportedTypes.Contains(normalized)) throw new ArgumentException("不支持的图片类型。");
         string fullSource = Path.GetFullPath(sourcePath ?? "");
@@ -70,6 +72,8 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
     public async Task<ImageMutationResult> CropCardAsync(long movieId, ImageCropCommand command,
         CancellationToken cancellationToken = default)
     {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], cancellationToken);
+
         double aspectRatio = command.AspectRatio is >= 0.55 and <= 2.4 ? command.AspectRatio : 16.0 / 9.0;
         string anchor = NormalizeAnchor(command.Anchor);
 
@@ -120,6 +124,8 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
     public async Task<ImageDisplaySelectionResult> SetDisplayFromScreenshotAsync(long movieId, long imageId,
         ImageDisplaySelectionCommand command, CancellationToken cancellationToken = default)
     {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], cancellationToken);
+
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         ImageRow source = await ReadImageRowAsync(connection, imageId, cancellationToken);
         if (source.MovieId != movieId || !string.Equals(source.Type, "Screenshot", StringComparison.OrdinalIgnoreCase))
@@ -182,6 +188,7 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
 
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         ImageRow row = await ReadImageRowAsync(connection, imageId, cancellationToken);
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, row.MovieId, [row.Path], cancellationToken);
         await ExecuteAsync(connection, "DELETE FROM Images WHERE Id=$id", cancellationToken, ("$id", imageId));
         if (preview.FileWillBeDeleted && row.Path is not null && File.Exists(row.Path)) File.Delete(row.Path);
         if (row.MovieId.HasValue) await InvalidateMovieCacheAsync(connection, row.MovieId.Value, cancellationToken);
@@ -208,6 +215,8 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
 
     public async Task RegisterGeneratedAsync(long movieId, string type, string path, CancellationToken cancellationToken = default)
     {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], cancellationToken);
+
         string normalized = NormalizeType(type);
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken);
         if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "生成图片校验失败。");
@@ -220,6 +229,8 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
     public async Task ReplaceGeneratedScreenshotsAsync(long movieId, IReadOnlyList<string> paths, string primaryPath,
         CancellationToken cancellationToken = default)
     {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], cancellationToken);
+
         if (paths.Count == 0) throw new ArgumentException("至少需要一张截图。", nameof(paths));
         var validated = new List<(string Path, ImageValidationResult Validation)>();
         foreach (string path in paths.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -311,6 +322,7 @@ public sealed class ImageWorkflowService(string databasePath, string imageRoot, 
             while (await reader.ReadAsync(cancellationToken)) rows.Add((reader.GetInt64(0), reader.GetString(1)));
         }
         foreach ((long id, string path) in rows) {
+            using var cacheDeletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [path], cancellationToken);
             if (IsInsideCache(path) && File.Exists(path)) File.Delete(path);
             await ExecuteAsync(connection, "DELETE FROM ImageCacheEntries WHERE Id=$id", cancellationToken, ("$id", id));
         }
@@ -568,6 +580,7 @@ public sealed class ImageGenerationTaskService(
     {
         try {
             TaskInput input = await ReadInputAsync(taskId, token);
+            using var taskDeletePermit = await MediaMutationGuard.EnterAsync(databasePath, input.MovieId, [], token);
             await EnsureRunnableAsync(taskId, token);
             string? videoPath = await ReadPrimaryVideoAsync(input.MovieId, token);
             if (string.IsNullOrWhiteSpace(videoPath) || !File.Exists(videoPath))

@@ -47,6 +47,43 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task PermanentlyDeletedTestMovieDoesNotReturnAfterRescan()
+    {
+        await using(var db=await Open()) {
+            await using var schema=db.CreateCommand();
+            schema.CommandText=await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"migrations","0026_DeleteProtection.sql"));
+            await schema.ExecuteNonQueryAsync();
+        }
+        string path = Path.Combine(MediaRoot,"isolated-delete.mp4");
+        await File.WriteAllBytesAsync(path,[1,2,3]);
+        var library=await service.CreateLibraryAsync(new("Delete fixture",null,true,[new(MediaRoot)],nameof(LibraryType.Local)));
+        var scan=await service.StartScanAsync(library.Id,new(FullScan:true,AutoSync:false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(scan.TaskId));
+        long movieId;
+        await using(var db=await Open()) movieId=await Scalar(db,"SELECT Id FROM Movies LIMIT 1");
+        var ratings=new RatingHistoryService(Database);
+        using var deleting=new SafeDeleteWorkflowService(Database,new ProductWriter(Database,ratings),new TaskLogService(Database),ratings,permanentFiles:new IsolatedDeleteFiles());
+        var preview=await deleting.PreviewAsync(new([movieId],"permanent"));
+        var deletion=await deleting.ExecuteAsync(new SafeDeletePreviewCommand([movieId],"permanent"),new(preview.ConfirmationToken,true,1,true));
+        await deleting.StartAsync(default);
+        try { Assert.Equal("Completed",await WaitForTask(deletion.TaskId)); }
+        finally { await deleting.StopAsync(default); }
+        Assert.False(File.Exists(path));
+        var again=await service.StartScanAsync(library.Id,new(FullScan:true,AutoSync:false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(again.TaskId));
+        Assert.Equal("Completed",await WaitForTask(again.TaskId));
+        await using var verify=await Open();
+        Assert.Equal(0,await Scalar(verify,"SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(0,await Scalar(verify,"SELECT COUNT(*) FROM MediaFiles"));
+    }
+
+    private sealed class IsolatedDeleteFiles:IPermanentFileDeletion
+    {
+        public Task<PermanentFileIdentity> InspectAsync(string path,long movieId,CancellationToken token)=>Task.FromResult(new PermanentFileIdentity(path,File.Exists(path)?new FileInfo(path).Length:0));
+        public Task DeleteAsync(string path,string ticket,long taskId,long movieId,CancellationToken token) { File.Delete(path);return Task.CompletedTask; }
+    }
+
+    [Fact]
     public async Task RunningScanYieldsAtProgressWriteWhileTaskPageAndMovieSearchRun()
     {
         const int fileCount = 65;

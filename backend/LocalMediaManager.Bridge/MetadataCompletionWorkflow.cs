@@ -570,6 +570,8 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         SemaphoreSlim writeGate,
         CancellationToken token)
     {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, item.MovieId, [], token);
+
         Stopwatch timer = Stopwatch.StartNew();
         var attempts = 0;
         var contributions = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);

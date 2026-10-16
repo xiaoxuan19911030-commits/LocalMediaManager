@@ -95,6 +95,7 @@ public sealed class MovieImageImporter(
             ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, declaredType, cancellationToken);
             if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "Actor image validation failed.");
             string path = Path.Combine(directory, $"{actorId}_{SafeFileName(actor.Name)}{Extension(validation.ContentType)}");
+            using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, null, [path], cancellationToken);
             if (File.Exists(path) && overwrite) File.Delete(path);
             if (!File.Exists(path)) File.Move(temporary, path, false);
             else File.Delete(temporary);

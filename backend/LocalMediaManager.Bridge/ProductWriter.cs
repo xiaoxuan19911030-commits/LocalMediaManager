@@ -74,10 +74,11 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
     public Task<MutationResult> DeleteMovieAsync(long movieId, ConfirmCommand input) =>
         DeleteMovieAsync(movieId, input, null);
 
-    internal async Task<MutationResult> DeleteMovieAsync(long movieId, ConfirmCommand input, string? existingBackupPath, Action<long, long>? backupObserver = null)
+    internal async Task<MutationResult> DeleteMovieAsync(long movieId, ConfirmCommand input, string? existingBackupPath, Action<long, long>? backupObserver = null,
+        SqliteConnection? deletionConnection = null, SqliteTransaction? deletionTransaction = null)
     {
         Consume(input.ConfirmationToken, "MovieDelete", movieId);
-        if (ratingHistory is not null) await ratingHistory.RememberAsync(movieId);
+        if (deletionConnection is null && ratingHistory is not null) await ratingHistory.RememberAsync(movieId);
         if (existingBackupPath is null && backupObserver is not null)
         {
             var backupTimer = System.Diagnostics.Stopwatch.StartNew();
@@ -86,8 +87,10 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
             existingBackupPath = generatedBackupPath;
         }
         string backupPath = existingBackupPath ?? await CreateMovieDeleteBackupAsync();
-        await using var connection = await OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
+        await using var ownedConnection = deletionConnection is null ? await OpenAsync() : null;
+        var connection = deletionConnection ?? ownedConnection!;
+        await using var ownedTransaction = deletionTransaction is null ? await connection.BeginTransactionAsync() : null;
+        var transaction = deletionTransaction ?? ownedTransaction!;
         await using var command = connection.CreateCommand(); command.Transaction = (SqliteTransaction)transaction;
         command.CommandText = """
             SELECT COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(f.FileName,''),COALESCE(s.UserRating,0),COALESCE(s.HasUserRating,0)
@@ -107,7 +110,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         await ExecuteAsync(connection, transaction, "DELETE FROM Movies WHERE Id=$id", ("$id", movieId));
         long audit = await AuditAsync(connection, transaction, "MovieDelete", "Movie", movieId,
             new { Code = code, FileName = fileName, Rating = hasRating ? rating : (double?)null }, new { BackupPath = backupPath });
-        await transaction.CommitAsync();
+        if (deletionTransaction is null) await transaction.CommitAsync();
         return new(true, audit, hasRating ? "影片记录已移除，评分记忆已保存。" : "影片记录已移除。媒体文件未删除。");
     }
 

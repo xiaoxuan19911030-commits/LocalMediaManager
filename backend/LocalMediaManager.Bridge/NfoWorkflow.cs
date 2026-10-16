@@ -193,6 +193,8 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     private async Task<(string? Path, bool Created)> WriteSafeAsync(long movieId, string path, NfoData data,
         string provider, CancellationToken cancellationToken)
     {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [path], cancellationToken);
+
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         (string ownership, bool locked) = await ReadOwnershipAsync(movieId, path, cancellationToken);
         bool existed = File.Exists(path);

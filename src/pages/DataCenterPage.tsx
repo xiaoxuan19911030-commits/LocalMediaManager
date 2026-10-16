@@ -1,3 +1,4 @@
+import { useTaskResult } from '@/services/useTaskResult'
 import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
@@ -235,9 +236,10 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
   const visibleProblems = problems.slice(0, visibleCount)
   const hasMore = visibleProblems.length < problems.length
   const clearFilters = () => { setStatus('all'); setType('all'); onClearQuery() }
+  const observeSync = useTaskResult(load, setNotice)
   const syncOne = (movieId?: number, source?: 'JavBus') => {
     if (!movieId) return
-    bridge.syncMovie(movieId, source).then(result => setNotice(`${result.message} 可在任务中心查看。`)).catch((reason: Error) => setNotice(reason.message))
+    bridge.syncMovie(movieId, source).then(result => { observeSync(result.taskId); setNotice(`${result.message} 可在任务中心查看。`) }).catch((reason: Error) => setNotice(reason.message))
   }
   const fillActorProfile = (actorId?: number) => {
     if (!actorId) return

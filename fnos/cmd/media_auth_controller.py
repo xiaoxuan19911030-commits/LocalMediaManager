@@ -267,7 +267,7 @@ def render(template, paths):
         stable_id = hashlib.sha256(path.encode('utf-8')).hexdigest()[:12]
         target = MEDIA_CONTAINER_ROOT + '/' + stable_id
         escaped = path.replace('$', '$$').replace("'", "''")
-        volumes.append("      - type: bind\n        source: '" + escaped + "'\n        target: " + target + "\n        read_only: true\n        bind:\n          create_host_path: false")
+        volumes.append("      - type: bind\n        source: '" + escaped + "'\n        target: " + target + "\n        read_only: false\n        bind:\n          create_host_path: false")
         roots.append(target)
     mounts = json.dumps(dict(zip(paths, roots)), separators=(',', ':')).replace("'", "''")
     return (template.replace('      # LMM_MEDIA_VOLUME', '\n'.join(volumes))
@@ -333,7 +333,7 @@ class Controller:
         mounts = [m for m in container['Mounts'] if m['Destination'].startswith(MEDIA_CONTAINER_ROOT + '/')]
         env = container['Config']['Env']
         expected = {MEDIA_CONTAINER_ROOT + '/' + hashlib.sha256(path.encode('utf-8')).hexdigest()[:12]: path for path in paths}
-        actual = {m['Destination']: m['Source'] for m in mounts if m['Type'] == 'bind' and not m['RW']}
+        actual = {m['Destination']: m['Source'] for m in mounts if m['Type'] == 'bind' and m['RW']}
         correct = actual == expected
         roots = ','.join(expected)
         mapping = json.dumps({path: target for target, path in expected.items()}, separators=(',', ':')) if paths else ''

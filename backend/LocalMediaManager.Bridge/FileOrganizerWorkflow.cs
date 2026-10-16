@@ -155,6 +155,8 @@ public sealed class FileOrganizerService(
 
     private async Task ExecuteItemAsync(SqliteConnection connection,long taskId,JournalRow row,CancellationToken token)
     {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, row.MovieId, [row.SourcePath, row.DestinationPath], token);
+
         string? conflict=ValidateCurrent(row.SourcePath,row.DestinationPath);if(conflict is not null)throw new IOException(conflict);
         if(Fingerprint(row.SourcePath)!=row.SourceFingerprint)throw new IOException("源文件在预览后发生变化，请重新 Dry Run。");
         Directory.CreateDirectory(Path.GetDirectoryName(row.DestinationPath)!);
@@ -180,7 +182,7 @@ public sealed class FileOrganizerService(
         await using SqliteConnection connection=await OpenAsync(SqliteOpenMode.ReadWrite,token);
         await using SqliteCommand command=connection.CreateCommand();command.CommandText="SELECT Id,TaskId,SourcePath,DestinationPath FROM FileOperationJournal WHERE Status IN ('Planned','Moved') ORDER BY Id";
         var rows=new List<(long Id,long Task,string Source,string Destination)>();await using(SqliteDataReader reader=await command.ExecuteReaderAsync(token)){while(await reader.ReadAsync(token))rows.Add((reader.GetInt64(0),reader.GetInt64(1),reader.GetString(2),reader.GetString(3)));}
-        foreach(var row in rows){if(!File.Exists(row.Destination)||File.Exists(row.Source))continue;try{File.Move(row.Destination,row.Source,false);await MarkJournalAsync(connection,row.Id,"RolledBack","应用上次异常退出后已自动恢复原路径。",token);}catch(Exception error){await MarkJournalAsync(connection,row.Id,"RecoveryRequired",error.Message,token);}}
+        foreach(var row in rows){if(!File.Exists(row.Destination)||File.Exists(row.Source))continue;try{using var recoveryPermit = await MediaMutationGuard.EnterAsync(databasePath, null, [row.Source,row.Destination], token);File.Move(row.Destination,row.Source,false);await MarkJournalAsync(connection,row.Id,"RolledBack","应用上次异常退出后已自动恢复原路径。",token);}catch(Exception error){await MarkJournalAsync(connection,row.Id,"RecoveryRequired",error.Message,token);}}
         await ExecutePlainAsync(connection,"UPDATE Tasks SET Status='Failed',Stage='RecoveryReport',ErrorMessage='上次整理异常中断；请查看任务日志和恢复报告。',UpdatedAt=$at WHERE TaskType='Organizer' AND Status IN ('Preparing','Running')",token,("$at",Now()));
     }
 

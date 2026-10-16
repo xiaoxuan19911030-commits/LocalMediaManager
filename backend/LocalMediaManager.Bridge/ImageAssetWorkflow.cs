@@ -134,7 +134,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     private long cacheRecordTransactions;
     private long cacheRecordLost;
     private long cacheRecordErrors;
-    private sealed record CacheRecord(long MovieId, string SourcePath, string Target, ImageValidationResult Result);
+    private sealed record CacheRecord(long MovieId, string SourcePath, string Target, ImageValidationResult Result, IDisposable DeletePermit);
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
     private const string CardThumbnailCacheKind = "CardThumbnailV4";
     private const int CardThumbnailWidth = 720;
@@ -331,6 +331,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         foreach ((long id, string path) in rows) {
             cancellationToken.ThrowIfCancellationRequested();
             try {
+                using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, null, [path], cancellationToken);
                 if (!IsInsideCache(path)) throw new InvalidOperationException("缓存记录超出受控目录。");
                 if (File.Exists(path)) { bytes += new FileInfo(path).Length; File.Delete(path); }
                 await DeleteCacheRowAsync(connection, id, cancellationToken); deleted++;
@@ -362,6 +363,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 while (await reader.ReadAsync(cancellationToken)) rows.Add((reader.GetInt64(0), reader.GetString(1)));
             }
             foreach ((long id, string path) in rows) {
+                using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [path], cancellationToken);
                 if (IsInsideCache(path) && File.Exists(path)) File.Delete(path);
                 await DeleteCacheRowAsync(connection, id, cancellationToken);
             }
@@ -446,6 +448,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             }
             ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, token);
             if (!validation.Valid) {
+                using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [path], token);
                 try { File.Delete(path); } catch { }
                 await using SqliteConnection invalidConnection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
                 await DeleteCacheRowAsync(invalidConnection, id, token);
@@ -533,6 +536,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
 
     private async Task<ImageAssetContent> GenerateThumbnailAsync(long movieId, string sourcePath, string target)
     {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [sourcePath, target], CancellationToken.None);
         string temporary = target + $".{Guid.NewGuid():N}.part";
         using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Thumbnail", "IMAGE_THUMBNAIL_GENERATE", null,
             new Dictionary<string, object?> { ["cachePath"] = target });
@@ -571,6 +575,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
 
     private async Task<ImageAssetContent> RecordThumbnailAsync(long movieId, string sourcePath, string target, CancellationToken token)
     {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [sourcePath, target], token);
         ImageValidationResult result = await ImageFileValidator.ValidateAsync(target, "image/jpeg", token);
         if (!result.Valid) throw new InvalidDataException(result.Error);
         await QueueCacheRecordWriteAsync(movieId, sourcePath, target, result, token);
@@ -588,10 +593,13 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
 
     private async Task QueueCacheRecordWriteAsync(long movieId, string sourcePath, string target, ImageValidationResult result, CancellationToken token)
     {
-        if (!pendingCacheRecords.TryAdd(target, 0)) return;
+        // Transfer the shared permit to the background queue: the image keeps
+        // its existing fast-return behavior, while deletion drains registration.
+        var permit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [sourcePath, target], token);
+        if (!pendingCacheRecords.TryAdd(target, 0)) { permit.Dispose(); return; }
         EnsureCacheRecordWorker();
-        try { await cacheRecordQueue.Writer.WriteAsync(new CacheRecord(movieId, sourcePath, target, result), token); }
-        catch { pendingCacheRecords.TryRemove(target, out _); Interlocked.Increment(ref cacheRecordLost); throw; }
+        try { await cacheRecordQueue.Writer.WriteAsync(new CacheRecord(movieId, sourcePath, target, result, permit), token); }
+        catch { permit.Dispose(); pendingCacheRecords.TryRemove(target, out _); Interlocked.Increment(ref cacheRecordLost); throw; }
         PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "THUMBNAIL_CACHE_RECORD_QUEUE", cacheRecordQueue.Reader.Count, "Queued");
     }
 
@@ -634,7 +642,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 Interlocked.Increment(ref cacheRecordErrors);
                 Interlocked.Add(ref cacheRecordLost, batch.Count);
             }
-            finally { foreach (CacheRecord item in batch) pendingCacheRecords.TryRemove(item.Target, out _); }
+            finally { foreach (CacheRecord item in batch) { pendingCacheRecords.TryRemove(item.Target, out _); item.DeletePermit.Dispose(); } }
         }
     }
 

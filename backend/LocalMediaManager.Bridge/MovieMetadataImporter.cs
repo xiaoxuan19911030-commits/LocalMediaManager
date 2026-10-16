@@ -7,6 +7,7 @@ public sealed record MovieMetadataImportResult(long TaskId, string AppliedJson);
 
 public sealed class MovieMetadataImporter(string databasePath, MetadataWriteService writer)
 {
+    internal string DatabasePath => databasePath;
     public async Task<SyncMovie> ReadMovieAsync(long movieId, CancellationToken cancellationToken)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);

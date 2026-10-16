@@ -153,6 +153,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                     string targetDirectory = Path.GetDirectoryName(targetPath.FullPath)!;
                     string baseName = Path.GetFileNameWithoutExtension(targetPath.FullPath);
                     string? existing = FindExisting(targetDirectory, baseName);
+                    using var imageDeletePermit = await MediaMutationGuard.EnterAsync(pathResolver.DatabasePath, movie.Id, [targetPath.FullPath, existing], cancellationToken);
                     if (existing is not null && !overwriteExisting) {
                         ImageValidationResult current = await ValidateAsync(existing, null, cancellationToken);
                         if (current.Valid) {
@@ -766,6 +767,7 @@ public sealed class MetadataSyncExecutor(
         var partialFailures = new List<string>();
         bool automatic = false;
         long movieId = 0;
+        IDisposable? deletePermit = null;
         try {
             SyncMovie movie = await ReadMovieAsync(taskId, cancellationToken);
             movieId = movie.Id;
@@ -848,6 +850,7 @@ public sealed class MetadataSyncExecutor(
                 $"元数据解析完成：标题={(string.IsNullOrWhiteSpace(metadata.Title) ? 0 : 1)}；演员={metadata.Actors.Count}；导演={(string.IsNullOrWhiteSpace(metadata.Director) ? 0 : 1)}；系列={(string.IsNullOrWhiteSpace(metadata.Series) ? 0 : 1)}；标签={metadata.Genres.Count}；图片={metadata.Images.Count}",
                 cancellationToken);
 
+            deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movie.Id, [movie.PrimaryFile, movie.NfoPath], cancellationToken);
             IReadOnlyList<SavedImage> savedImages = [];
             if (settings.DownloadImages(metadata.Provider) && (targets is null || targets.Overlaps(["Poster", "Fanart", "Preview"]))) {
                 await StageAsync(taskId, "DownloadingImages", 48, $"下载图片（{metadata.Images.Count} 项）", cancellationToken);
@@ -931,7 +934,7 @@ public sealed class MetadataSyncExecutor(
             await SafeDeleteAsync(createdPaths);
             await FailAsync(taskId, error);
             await QueueCoverFallbackAsync(movieId, automatic, CancellationToken.None);
-        }
+        } finally { deletePermit?.Dispose(); }
     }
 
     private async Task QueueCoverFallbackAsync(long movieId, bool automaticScanImport, CancellationToken token)
@@ -1088,7 +1091,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
 {
     private static readonly HashSet<string> TerminalStatuses = new(StringComparer.OrdinalIgnoreCase) { "Completed", "CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked", "Failed", "Cancelled" };
     private static bool IsImageGeneration(string type) => type is "Poster" or "Preview" or "Screenshot" or "GIF";
-    private static bool IsDelete(string type) => type is "DeleteMetadata" or "DeleteMedia";
+    private static bool IsDelete(string type) => type is "DeleteMetadata" or "DeleteMedia" or "OrphanResourceScan" or "DeleteResources";
     public async Task<TaskMutationResult> PauseAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.PauseAsync(id), "ImageCacheRebuild"=>await imageCache.PauseAsync(id), "Organizer"=>await organizer.PauseAsync(id), "ActorProfileComplete"=>await actorProfileComplete.PauseAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.PauseAsync(id), var type when IsDelete(type)=>await safeDelete.PauseAsync(id), _=>await libraries.PauseTaskAsync(id) };
     public async Task<TaskMutationResult> ResumeAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.ResumeAsync(id), "ImageCacheRebuild"=>await imageCache.ResumeAsync(id), "Organizer"=>await organizer.ResumeAsync(id), "ActorProfileComplete"=>await actorProfileComplete.ResumeAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.ResumeAsync(id), var type when IsDelete(type)=>await safeDelete.ResumeAsync(id), _=>await libraries.ResumeTaskAsync(id) };
     public async Task<TaskMutationResult> CancelAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.CancelAsync(id), "ImageCacheRebuild"=>await imageCache.CancelAsync(id), "Organizer"=>await organizer.CancelAsync(id), "ActorProfileComplete"=>await actorProfileComplete.CancelAsync(id), "GeneratedCover" when generatedCover is not null=>await generatedCover.CancelAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.CancelAsync(id), var type when IsDelete(type)=>await safeDelete.CancelAsync(id), _=>await libraries.CancelTaskAsync(id) };

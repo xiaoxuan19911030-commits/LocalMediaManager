@@ -489,7 +489,7 @@ export interface SafeDeleteMoviePreview {
   warnings: string[]
 }
 export interface SafeDeletePreview {
-  mode: 'metadata' | 'media'
+  mode: 'metadata' | 'media' | 'permanent'
   deleteDatabaseInfo: boolean
   movieCount: number
   estimatedBytes: number
@@ -499,7 +499,7 @@ export interface SafeDeletePreview {
   warnings: string[]
   items: SafeDeleteMoviePreview[]
 }
-export interface SafeDeletePreviewCommand { movieIds: number[]; mode: 'metadata' | 'media'; deleteDatabaseInfo?: boolean }
+export interface SafeDeletePreviewCommand { movieIds: number[]; mode: 'metadata' | 'media' | 'permanent'; deleteDatabaseInfo?: boolean }
 export interface SafeDeleteLaunchResult { taskId: number; status: string; totalItems: number; message: string }
 export interface DuplicateDeleteGroupCommand { groupKey: string; keepMovieId: number; candidateMovieIds: number[] }
 export interface DuplicateMergePreview {
@@ -571,3 +571,13 @@ export interface NfoMutationResult { changed: boolean; path: string; ownership: 
 export interface OrganizerItem { movieId: number; mediaFileId: number; sourcePath: string; destinationPath: string; operation: string; valid: boolean; conflict?: string; fileSize: number }
 export interface OrganizerPreview { taskId: number; status: string; confirmationToken: string; items: OrganizerItem[]; warnings: string[]; validItems: number; conflictItems: number }
 export interface OrganizerLaunchResult { taskId: number; status: string; totalItems: number; message: string }
+
+export interface DeleteTaskState {
+  taskId: number; status: string; movieIds: number[]; success: number; failed: number; remaining: number
+  items: { movieId: number; status: string; message: string }[]
+}
+
+export interface OrphanResourceSummary { status: string; taskId?: number; completedAt?: string; total: number; confirmed: number; possible: number; unknown: number; estimatedBytes: number; stale: boolean }
+export interface OrphanResourceItem { id: number; originalMovieId?: number; kind: string; path?: string; size: number; classification: string; reason: string }
+export interface OrphanResourcePage { items: OrphanResourceItem[]; total: number; limit: number; offset: number }
+export interface OrphanCleanPreview { confirmationToken: string; estimatedBytes: number; items: OrphanResourceItem[] }

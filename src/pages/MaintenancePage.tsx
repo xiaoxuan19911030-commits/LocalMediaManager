@@ -6,7 +6,8 @@ import ReportProblemRoundedIcon from '@mui/icons-material/ReportProblemRounded'
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import { Alert, Box, Button, Card, CardContent, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Pagination, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
+import OrphanResourcesPage from './OrphanResourcesPage'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
 import { DuplicateStatusBadge, MaintenanceStatusBadge, StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
@@ -30,6 +31,11 @@ const openDirectory = (path?: string) => {
 }
 
 export default function MaintenancePage() {
+  const [params] = useSearchParams()
+  return params.get('tab') === 'orphans' ? <OrphanResourcesPage/> : <MaintenanceContent/>
+}
+
+function MaintenanceContent() {
   const canOpenLocalFolder = clientCapabilities().canOpenLocalFolder
   const navigate = useNavigate()
   const [page, setPage] = useState(1)

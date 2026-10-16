@@ -6,7 +6,7 @@ import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardContent, Chip, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
@@ -22,6 +22,8 @@ const icons: Record<SmartOrganizationCategoryKey, ReactNode> = {
 
 export default function SmartOrganizationPage() {
   const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const problemsOnly = params.get('scope') === 'problems'
   const [data, setData] = useState<SmartOrganizationReport>()
   const [category, setCategory] = useState<SmartOrganizationCategoryKey>()
   const [error, setError] = useState('')
@@ -31,12 +33,16 @@ export default function SmartOrganizationPage() {
     const controller = new AbortController()
     abortController.current = controller
     setError('')
-    bridge.smartOrganization(category, 200, controller.signal).then(result => {
+    const request = problemsOnly && !category
+      ? Promise.all((['missing-media', 'metadata', 'images'] as const).map(key => bridge.smartOrganization(key, 500, controller.signal)))
+        .then(reports => ({ categories: reports[0].categories, issues: reports.flatMap(report => report.issues) }))
+      : bridge.smartOrganization(category, 500, controller.signal)
+    request.then(result => {
       if (!controller.signal.aborted) setData(result)
     }).catch((reason: Error) => {
       if (!controller.signal.aborted) setError(reason.message)
     })
-  }, [category])
+  }, [category, problemsOnly])
   useEffect(() => {
     void load()
     return () => abortController.current?.abort()
@@ -47,11 +53,12 @@ export default function SmartOrganizationPage() {
     error={error} loading={!data}>
     {data && <Stack spacing={2}>
       <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
-        {data.categories.map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)}/>) }
+        {data.categories.filter(item => !problemsOnly || ['missing-media', 'metadata', 'images'].includes(item.key)).map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)}/>) }
       </Box>
       {category && <Alert severity="info" action={<Button color="inherit" size="small" startIcon={<RefreshRoundedIcon/>} onClick={() => setCategory(undefined)}>查看全部</Button>}>
         正在查看：{data.categories.find(item => item.key === category)?.label}。仅展示检测结果，不执行修复。
       </Alert>}
+      <Alert severity="info">按类别统计，同一影片可出现在多个类别中。每类最多显示前 500 项；查看影片后可使用已有同步、补全入口。</Alert>
       <IssueList issues={data.issues} onMovie={(id) => navigate(`/movies/${id}`)} onTask={() => navigate('/tasks')}/>
     </Stack>}
   </WorkspacePage>

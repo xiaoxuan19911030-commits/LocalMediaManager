@@ -597,6 +597,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         Dictionary<string, List<long>> normalizedCodeIndex, IReadOnlyDictionary<string, ExistingMediaFile[]> existingMediaFilesByPath,
         CancellationToken cancellationToken)
     {
+        IDisposable deletePermit;
+        try { deletePermit = await MediaMutationGuard.EnterAsync(databasePath, null, [path], cancellationToken); }
+        catch (MediaDeletionConflictException) { return new(false, false); }
+        using var deletePermitLifetime = deletePermit;
         string normalized = NormalizePath(path);
         FileInfo file;
         using (scanMetrics.Measure("MEDIA_PROBE")) file = new FileInfo(path);

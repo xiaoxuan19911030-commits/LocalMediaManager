@@ -1,10 +1,10 @@
-﻿using LocalMediaManager.Bridge;
+using LocalMediaManager.Bridge;
 using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
 
-public sealed class SafeDeleteWorkflowTests : IAsyncLifetime
+public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "lmm-safe-delete-tests", Guid.NewGuid().ToString("N"));
     private string Database => Path.Combine(root, "test.db");
@@ -22,7 +22,7 @@ public sealed class SafeDeleteWorkflowTests : IAsyncLifetime
         await File.WriteAllTextAsync(nfo, "<movie />");
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0010_DeletedMovieRatings.sql", "0011_RemoveRatingRetentionClearSetting.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0026_DeleteProtection.sql", "0010_DeletedMovieRatings.sql", "0011_RemoveRatingRetentionClearSetting.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -174,6 +174,30 @@ public sealed class SafeDeleteWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MetadataRemovalCompletesWithoutRecycleBinAndPreservesPhysicalFiles()
+    {
+        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), ratings, () => false);
+        SafeDeletePreview preview = await service.PreviewAsync(new([1], "metadata"));
+        SafeDeleteLaunchResult launch = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "metadata"), new SafeDeleteExecuteCommand(preview.ConfirmationToken));
+        await service.StartAsync(CancellationToken.None);
+        try {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            string? status;
+            do {
+                await Task.Delay(50, timeout.Token);
+                await using SqliteConnection db = await Open();
+                status = await Text(db, "SELECT Status FROM Tasks WHERE Id=$id", ("$id", launch.TaskId));
+            } while (status is "Pending" or "Running");
+            Assert.Equal("Completed", status);
+            await using SqliteConnection verify = await Open();
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=1"));
+            Assert.True(File.Exists(media));
+            Assert.True(File.Exists(nfo));
+        } finally { await service.StopAsync(CancellationToken.None); }
+    }
+
+    [Fact]
     public async Task ScanImportRestoresByNormalizedCodeAndDoesNotOverwriteExistingRating()
     {
         await ratings.RememberExplicitRatingAsync(1, 4);
@@ -259,9 +283,225 @@ public sealed class SafeDeleteWorkflowTests : IAsyncLifetime
         Assert.Equal(bundled, result.Path);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PermanentFilesCompleteBeforeDatabaseRemoval(bool multiple)
+    {
+        var deletion = new TestPermanentFiles();
+        string poster = Path.Combine(root, "exclusive.jpg");
+        await File.WriteAllTextAsync(poster, "poster");
+        await using (var db = await Open()) {
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(db, "INSERT INTO Images(MovieId,ImageType,FilePath,CreatedAt,UpdatedAt) VALUES(1,'Poster',$p,$at,$at)", ("$p",poster),("$at",at));
+            if (multiple) {
+                string second = Path.Combine(root, "part2.mp4"); File.WriteAllText(second,"part2");
+                await Execute(db, "INSERT INTO MediaFiles(MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(1,$p,$p,'part2.mp4','.mp4',5,'Video','Test',0,'Present',$at,$at)", ("$p",second),("$at",at));
+            }
+        }
+        using var service = PermanentService(deletion);
+        var preview = await service.PreviewAsync(new([1], "permanent"));
+        Assert.True(preview.DeletesOriginalMedia);
+        Assert.Equal(multiple ? 2 : 1, preview.Items[0].Files.Count(f=>f.Kind=="Video"));
+        var task = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "permanent"), new(preview.ConfirmationToken, true, 1, true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitDelete(task.TaskId));
+            await using var db = await Open();
+            Assert.Equal(0, await Scalar(db,"SELECT COUNT(*) FROM Movies WHERE Id=1"));
+            Assert.All(preview.Items[0].Files.Where(f=>f.WillDelete), f=>Assert.False(File.Exists(f.Path)));
+            Assert.True(File.Exists(nfo)); Assert.True(File.Exists(poster));
+            Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM RetainedResources WHERE Path=$p",("$p",poster)));
+            Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM RetainedResources WHERE Path=$p",("$p",nfo)));
+            Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM RetainedResources WHERE Kind='Metadata'"));
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task PermanentPartialFailureKeepsDbAndRetriesSameTask()
+    {
+        string second=Path.Combine(root,"part2.mp4");
+        await File.WriteAllTextAsync(second,"test second video");
+        await using(var db=await Open()) await Execute(db,"INSERT INTO MediaFiles(MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(1,$p,$p,'part2.mp4','.mp4',17,'Video','Test',0,'Present','at','at')",("$p",second));
+        var deletion = new TestPermanentFiles { FailPath = second };
+        using var service = PermanentService(deletion);
+        var preview = await service.PreviewAsync(new([1], "permanent"));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken)));
+        var task = await service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken,true,1,true));
+        await Assert.ThrowsAnyAsync<Exception>(()=>service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken,true,1,true)));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Failed", await AwaitDelete(task.TaskId));
+            await using (var db=await Open()) {
+                Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM Movies WHERE Id=1"));
+                Assert.Contains("DeleteFailed",(await Text(db,"SELECT ResultJson FROM Tasks WHERE Id=$id",("$id",task.TaskId)))!);
+            }
+            Assert.False(File.Exists(media)); Assert.True(File.Exists(nfo));
+            deletion.FailPath=null;
+            await service.RetryAsync(task.TaskId);
+            Assert.Equal("Completed",await AwaitDelete(task.TaskId));
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task PermanentSharedImageRetainedAndLateSharedVideoRefused()
+    {
+        await using (var db=await Open()) {
+            string at=DateTimeOffset.UtcNow.ToString("O");
+            await Execute(db,"INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'OTHER','Other',0,0,'pending','Test',$at,$at)",("$at",at));
+            await Execute(db,"INSERT INTO Images(MovieId,ImageType,FilePath,CreatedAt,UpdatedAt) VALUES(1,'Poster',$p,$at,$at),(2,'Poster',$p,$at,$at)",("$p",nfo),("$at",at));
+        }
+        using var service=PermanentService(new TestPermanentFiles());
+        var preview=await service.PreviewAsync(new([1],"permanent"));
+        Assert.Contains(preview.Items[0].Files,f=>f.Path==nfo && !f.WillDelete);
+        var task=await service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken,true,1,true));
+        await using(var db=await Open()) {
+            string at=DateTimeOffset.UtcNow.ToString("O");
+            await Execute(db,"INSERT INTO MediaFiles(MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(2,$p,$p,'shared.mp4','.mp4',4,'Video','Test',1,'Present',$at,$at)",("$p",media),("$at",at));
+        }
+        await service.StartAsync(default);
+        try { Assert.Equal("Failed",await AwaitDelete(task.TaskId)); Assert.True(File.Exists(media)); Assert.True(File.Exists(nfo)); }
+        finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task PermanentDeletionLeavesOtherMoviesSharedImagesUntouched()
+    {
+        await using(var db=await Open()) {
+            string at=DateTimeOffset.UtcNow.ToString("O");
+            await Execute(db,"INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'OTHER','Other',0,0,'pending','Test',$at,$at)",("$at",at));
+            await Execute(db,"INSERT INTO Images(MovieId,ImageType,FilePath,CreatedAt,UpdatedAt) VALUES(1,'Poster',$p,$at,$at),(2,'Poster',$p,$at,$at)",("$p",nfo),("$at",at));
+        }
+        using var service=PermanentService(new TestPermanentFiles());
+        var preview=await service.PreviewAsync(new([1],"permanent"));
+        var task=await service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken,true,1,true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed",await AwaitDelete(task.TaskId));
+            Assert.True(File.Exists(nfo)); Assert.False(File.Exists(media));
+            await using var db=await Open();
+            Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM Images WHERE MovieId=2"));
+            Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM Movies WHERE Id=2"));
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task PermanentDeletionRetainsAuthoritativeThumbnailRegisteredAfterPreview()
+    {
+
+        using var service=PermanentService(new TestPermanentFiles());
+        var preview=await service.PreviewAsync(new([1],"permanent"));
+        var task=await service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken,true,1,true));
+        await using(var db=await Open()) await Execute(db,"INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,CreatedAt,LastAccessedAt) VALUES(1,$p,$p,'Test',1,1,1,'test','test')",("$p",Path.Combine(root,"new.jpg")));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed",await AwaitDelete(task.TaskId));Assert.False(File.Exists(media));Assert.True(File.Exists(nfo));
+            await using var db=await Open();
+            Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM RetainedResources WHERE Path=$p",("$p",Path.Combine(root,"new.jpg"))));
+        }
+        finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task UnconfiguredPermanentExecutorCannotQueueDeletion()
+    {
+        using var service=new SafeDeleteWorkflowService(Database,writer,new TaskLogService(Database),ratings);
+        await Assert.ThrowsAsync<PlatformNotSupportedException>(()=>service.PreviewAsync(new([1],"permanent")));
+        Assert.True(File.Exists(media));
+        await using var db=await Open();
+        Assert.Equal(0,await Scalar(db,"SELECT COUNT(*) FROM Tasks WHERE TaskType='DeleteMedia'"));
+        Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM Movies WHERE Id=1"));
+    }
+
+    [Fact]
+    public async Task BorrowedDeletionTransactionIsNotCommittedByWriter()
+    {
+        string backup=await writer.CreateMovieDeleteBackupAsync();
+        var preview=await writer.PreviewDeleteMovieAsync(1);
+        await using(var db=await Open()) {
+            await using var tx=db.BeginTransaction();
+            await writer.DeleteMovieAsync(1,new(preview.ConfirmationToken),backup,null,db,tx);
+            await tx.RollbackAsync();
+        }
+        await using var verify=await Open();
+        Assert.Equal(1,await Scalar(verify,"SELECT COUNT(*) FROM Movies WHERE Id=1"));
+    }
+
+    [Fact]
+    public async Task CommittedDeleteReceiptSurvivesInterruptionBeforeProgressUpdate()
+    {
+        using var service=PermanentService(new TestPermanentFiles());
+        var preview=await service.PreviewAsync(new([1],"permanent"));
+        var task=await service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken,true,1,true));
+        var method=typeof(SafeDeleteWorkflowService).GetMethod("DeletePermanentAsync",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
+        var outcome=await (Task<SafeDeleteMovieResult>)method.Invoke(service,[task.TaskId,preview.Items[0],true,CancellationToken.None])!;
+        Assert.Equal("Success",outcome.Status);
+        // The progress callback never ran; restart recovery must still skip it.
+        await service.StartAsync(default);
+        try { Assert.Equal("Completed",await AwaitDelete(task.TaskId)); }
+        finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task SlowPermanentFileOperationReleasesWriterAndFencesTarget()
+    {
+        await using(var db=await Open()) {
+            await Execute(db,"PRAGMA journal_mode=WAL");
+            await Execute(db,"INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'OTHER','Other',0,0,'pending','Test','at','at')");
+        }
+        var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var files=new TestPermanentFiles { Entered=entered, Release=release };
+        using var service=PermanentService(files);
+        var preview=await service.PreviewAsync(new([1],"permanent"));
+        var task=await service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken,true,1,true));
+        await service.StartAsync(default);
+        try {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await using var other=await Open();
+            await using var write=other.CreateCommand();
+            // Only this isolated contention probe has a one-second budget.
+            write.CommandTimeout=1;
+            write.CommandText="UPDATE Movies SET UpdatedAt=UpdatedAt WHERE Id=2";
+            var elapsed=System.Diagnostics.Stopwatch.StartNew();
+            Assert.Equal(1,await Task.Run(()=>write.ExecuteNonQuery()));
+            Assert.True(elapsed.ElapsedMilliseconds<800);
+            Console.WriteLine($"Controlled file wait: unrelated writer completed in {elapsed.ElapsedMilliseconds}ms without Error 5.");
+            var error=await Assert.ThrowsAsync<SqliteException>(()=>Execute(other,"INSERT INTO Images(MovieId,ImageType,FilePath,CreatedAt,UpdatedAt) VALUES(2,'Poster',$p,'at','at')",("$p",media)));
+            Assert.Equal(19,error.SqliteErrorCode);
+            await Assert.ThrowsAnyAsync<IOException>(()=>MediaMutationGuard.EnterAsync(Database,2,[media],default));
+            await Assert.ThrowsAsync<SqliteException>(()=>Execute(other,"DELETE FROM Tasks WHERE Id=$id",("$id",task.TaskId)));
+            release.TrySetResult();
+            Assert.Equal("Completed",await AwaitDelete(task.TaskId));
+            await write.ExecuteNonQueryAsync();
+        } finally { release.TrySetResult(); await service.StopAsync(default); }
+    }
+
+    private SafeDeleteWorkflowService PermanentService(TestPermanentFiles deletion)=>new(Database,writer,new TaskLogService(Database),ratings,permanentFiles:deletion,orphanImageRoot:root);
+    private async Task<string?> AwaitDelete(long id)
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while(true) { await Task.Delay(30,timeout.Token); await using var db=await Open(); var status=await Text(db,"SELECT Status FROM Tasks WHERE Id=$id",("$id",id)); if(status is not ("Pending" or "Running")) return status; }
+    }
+    private sealed class TestPermanentFiles:IPermanentFileDeletion
+    {
+        public string? FailPath;
+        public TaskCompletionSource? Entered, Release;
+        public int DelayMs;
+        private readonly HashSet<string> done=[];
+        public Task<PermanentFileIdentity> InspectAsync(string path,long movieId,CancellationToken token)=>Task.FromResult(new PermanentFileIdentity(File.Exists(path)?path:"missing",File.Exists(path)?new FileInfo(path).Length:0));
+        public async Task DeleteAsync(string path,string ticket,long taskId,long movieId,CancellationToken token) {
+            token.ThrowIfCancellationRequested();
+            if(Entered is not null) { Entered.TrySetResult(); await Release!.Task.WaitAsync(token); }
+            if(DelayMs>0) await Task.Delay(DelayMs,token);
+            if(path==FailPath) throw new UnauthorizedAccessException("isolated permission denied");
+            if(done.Add(path)) File.Delete(path);
+        }
+    }
+
     public Task DisposeAsync() { SqliteConnection.ClearAllPools(); try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
     private async Task<SqliteConnection> Open() { var connection = new SqliteConnection($"Data Source={Database}"); await connection.OpenAsync(); return connection; }
-    private static async Task<long> Scalar(SqliteConnection connection, string sql) { await using var command = connection.CreateCommand(); command.CommandText = sql; return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L); }
+    private static async Task<long> Scalar(SqliteConnection connection, string sql, params (string, object?)[] values) { await using var command = connection.CreateCommand(); command.CommandText = sql; foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value); return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L); }
     private static async Task<string?> Text(SqliteConnection connection, string sql, params (string, object?)[] values) { await using var command = connection.CreateCommand(); command.CommandText = sql; foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value); return (await command.ExecuteScalarAsync())?.ToString(); }
     private static async Task Execute(SqliteConnection connection, string sql, params (string, object?)[] values) { await using var command = connection.CreateCommand(); command.CommandText = sql; foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value); await command.ExecuteNonQueryAsync(); }
     private static async Task Execute(SqliteConnection connection, SqliteTransaction transaction, string sql, params (string, object?)[] values) { await using var command = connection.CreateCommand(); command.Transaction = transaction; command.CommandText = sql; foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value); await command.ExecuteNonQueryAsync(); }

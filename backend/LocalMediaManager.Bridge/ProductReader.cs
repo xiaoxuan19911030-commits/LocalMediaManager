@@ -658,6 +658,19 @@ public static class ProductReader
         return await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, limit, offset);
     }
 
+    public static async Task<long> ReadDeleteWallCountAsync(string databasePath, FilteredMovieSyncCommand filters, IReadOnlyList<long> excluded, CancellationToken token)
+    {
+        if(excluded.Count>5000) throw new ArgumentException("删除统计目标过多。");
+        var plan=await BuildAdvancedSearchPlanAsync(databasePath,filters.Query??"",filters.ActorId,filters.TagId,filters.DirectorId,filters.MovieTagId,filters.CustomTagId,filters.SeriesId,filters.Favorite,filters.Watched,
+            filters.RatingMin??0,filters.RatingFilter??"all",filters.Metadata??"all",filters.FileStatus??"all",filters.MetadataStatus??"all",filters.LibraryId,filters.Sort??"newest",filters.GenreId,filters.StudioId);
+        await using var db=await OpenAsync(databasePath);
+        await using var q=db.CreateCommand();
+        q.CommandText=$"SELECT COUNT(DISTINCT m.Id) FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id WHERE ({plan.Condition}) AND m.Id NOT IN (SELECT value FROM json_each($deleteExcluded))";
+        foreach(var parameter in plan.Parameters) q.Parameters.AddWithValue(parameter.Name,parameter.Value);
+        q.Parameters.AddWithValue("$deleteExcluded",System.Text.Json.JsonSerializer.Serialize(excluded));
+        return Convert.ToInt64(await q.ExecuteScalarAsync(token));
+    }
+
     public static async Task<IReadOnlyList<MediaCardDto>> ReadCardsByIdsAsync(string databasePath, string bridgeUrl, IEnumerable<long> movieIds)
     {
         long[] ids = movieIds.Where(id => id > 0).Distinct().Take(96).ToArray();

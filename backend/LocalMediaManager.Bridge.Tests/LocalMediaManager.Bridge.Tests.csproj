@@ -37,5 +37,6 @@
     <Content Include="..\LocalMediaManager.Migration\migrations\0022_RemotePairingManagement.sql" Link="migrations\0022_RemotePairingManagement.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0023_MovieGenreFilterIndex.sql" Link="migrations\0023_MovieGenreFilterIndex.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0024_PersonalRecommendationDuplicateIndexes.sql" Link="migrations\0024_PersonalRecommendationDuplicateIndexes.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0026_DeleteProtection.sql" Link="migrations\0026_DeleteProtection.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

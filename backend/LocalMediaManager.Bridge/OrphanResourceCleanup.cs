@@ -1,0 +1,123 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace LocalMediaManager.Bridge;
+
+public sealed record OrphanCleanupItem(long ResourceId,string Status,string Message);
+public sealed record OrphanCleanupResult(int Total,int Success,int Failed,IReadOnlyList<OrphanCleanupItem> Items);
+
+public sealed partial class SafeDeleteWorkflowService
+{
+    private static async Task<bool> HasResourceReferenceAsync(SqliteConnection db,SqliteTransaction? tx,string path,CancellationToken token)
+    {
+        string[] aliases=MediaMutationGuard.Aliases(path).Distinct(StringComparer.Ordinal).ToArray();
+        await using var q=db.CreateCommand();q.Transaction=tx;
+        string names=string.Join(',',aliases.Select((_,i)=>"$p"+i));
+        for(int i=0;i<aliases.Length;i++) q.Parameters.AddWithValue("$p"+i,aliases[i]);
+        q.CommandText=string.Join(" UNION ALL ",new[]{("Movies","NfoPath"),("MediaFiles","FilePath"),("Images","FilePath"),("NfoDocuments","FilePath"),("ImageCacheEntries","CachePath"),("ImageCacheEntries","SourceImagePath")}.Select(p=>$"SELECT 1 FROM {p.Item1} WHERE {p.Item2} IN ({names})"))+" LIMIT 1";
+        return await q.ExecuteScalarAsync(token) is not null;
+    }
+
+    private async Task RunOrphanCleanupAsync(long taskId,OrphanTaskPayload payload,CancellationToken token)
+    {
+        if(permanentFiles is null) throw new PlatformNotSupportedException("受控文件能力未配置。");
+        var results=new List<OrphanCleanupItem>();
+        await using(var db=await OpenAsync(SqliteOpenMode.ReadOnly,token)) {
+            string? json=await ScalarTextAsync(db,"SELECT ResultJson FROM Tasks WHERE Id=$id",token,("$id",taskId));
+            if(!string.IsNullOrWhiteSpace(json)) results.AddRange(JsonSerializer.Deserialize<OrphanCleanupResult>(json)!.Items.Where(i=>i.Status=="Success"));
+        }
+        string? backup=null;
+        foreach(var item in payload.Items.Where(i=>!results.Any(r=>r.ResourceId==i.Id))) {
+            await EnsureRunnableAsync(taskId,token);
+            OrphanCleanupItem outcome;
+            string key="resource:"+item.Id;
+            try {
+                string plan=JsonSerializer.Serialize(item);
+                bool resume=false;
+                await using(var db=await OpenAsync(SqliteOpenMode.ReadOnly,token)) {
+                    await using var q=db.CreateCommand();q.CommandText="SELECT TaskId,PlanJson,BackupPath FROM DeleteProtections WHERE ProtectionKey=$key";q.Parameters.AddWithValue("$key",key);
+                    await using var row=await q.ExecuteReaderAsync(token);
+                    if(await row.ReadAsync(token)) {
+                        if(row.GetInt64(0)!=taskId || row.GetString(1)!=plan) throw new IOException("资源受其他任务保护，禁止替换原清理计划。");
+                        backup=row.GetString(2);resume=true;
+                    }
+                }
+                if(!resume) {
+                    backup??=await writer.CreateMovieDeleteBackupAsync();
+                    using var admission=await MediaMutationGuard.AdmissionAsync(databasePath,true,token);
+                    await using var db=await OpenAsync(SqliteOpenMode.ReadWrite,token);
+                    var pending=await PendingResourceMoviesAsync(db,taskId,token);
+                    if(item.OriginalMovieId.HasValue && pending.Contains(item.OriginalMovieId.Value)) throw new IOException("未完成任务仍可能使用资源，未执行清理。");
+                    await using var tx=db.BeginTransaction(deferred:false);
+                    await ValidateOrphanAsync(db,tx,item,token);
+                    await using var protect=db.CreateCommand();protect.Transaction=tx;
+                    protect.CommandText="INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES($key,$resource,$task,$plan,$backup,$at)";
+                    protect.Parameters.AddWithValue("$key",key);protect.Parameters.AddWithValue("$resource",item.Id);protect.Parameters.AddWithValue("$task",taskId);protect.Parameters.AddWithValue("$plan",plan);protect.Parameters.AddWithValue("$backup",backup);protect.Parameters.AddWithValue("$at",Now());
+                    await protect.ExecuteNonQueryAsync(token);
+                    if(item.Path is not null) foreach(string alias in MediaMutationGuard.Aliases(item.Path).Distinct(StringComparer.Ordinal)) {
+                        await using var path=db.CreateCommand();path.Transaction=tx;
+                        path.CommandText="INSERT INTO DeleteProtectedPaths(Path,ProtectionKey) VALUES($path,$key)";path.Parameters.AddWithValue("$path",alias);path.Parameters.AddWithValue("$key",key);await path.ExecuteNonQueryAsync(token);
+                    }
+                    await tx.CommitAsync(token);
+                }
+                // Existing engine, identity receipt and task ID; no SQLite write
+                // transaction spans the actual rename/unlink/fsync operations.
+                await EnsureRunnableAsync(taskId,token);
+                if(item.Path is not null) await permanentFiles.DeleteAsync(item.Path,item.IdentityTicket??throw new IOException("资源缺少扫描身份。"),taskId,Math.Max(1,item.OriginalMovieId??item.Id),token);
+                await using(var db=await OpenAsync(SqliteOpenMode.ReadWrite,token)) {
+                    await using var tx=db.BeginTransaction(deferred:false);
+                    await ValidateOrphanAsync(db,tx,item,token);
+                    await using var finish=db.CreateCommand();finish.Transaction=tx;
+                    finish.CommandText="SELECT COUNT(*) FROM DeleteProtections WHERE ProtectionKey=$key AND TaskId=$task AND PlanJson=$plan";
+                    finish.Parameters.AddWithValue("$key",key);finish.Parameters.AddWithValue("$task",taskId);finish.Parameters.AddWithValue("$plan",plan);finish.Parameters.AddWithValue("$id",item.Id);finish.Parameters.AddWithValue("$at",Now());
+                    if(Convert.ToInt64(await finish.ExecuteScalarAsync(token))!=1) throw new IOException("资源保护归属已改变，保留恢复依据。");
+                    finish.CommandText="DELETE FROM DeleteProtectedPaths WHERE ProtectionKey=$key;DELETE FROM DeleteProtections WHERE ProtectionKey=$key AND TaskId=$task;UPDATE RetainedResources SET Classification='Deleted',MetadataJson=NULL,UpdatedAt=$at WHERE Id=$id;UPDATE OrphanResourceScan SET IsStale=1 WHERE Id=1";
+                    await finish.ExecuteNonQueryAsync(token);
+                    outcome=new(item.Id,"Success",item.Kind=="Metadata"?"孤立元数据存档已清理。":"孤立文件已安全删除。");
+                    results.Add(outcome);
+                    await SaveOrphanReceiptAsync(db,tx,taskId,payload.Items.Count,results,token);
+                    await tx.CommitAsync(token);
+                }
+            } catch(OperationCanceledException) { throw; }
+            catch(Exception error) {
+                outcome=new(item.Id,"Failed",error.Message+" 未完成资源及保护状态保留，可安全重试原任务。");
+                results.Add(outcome);
+                await using var db=await OpenAsync(SqliteOpenMode.ReadWrite);
+                await using var tx=db.BeginTransaction(deferred:false);
+                await SaveOrphanReceiptAsync(db,tx,taskId,payload.Items.Count,results,default);await tx.CommitAsync();
+            }
+            await logs.WriteAsync(taskId,outcome.Status=="Success"?"Info":"Error",$"资源 #{item.Id}：{outcome.Message}",token);
+        }
+        int failed=results.Count(r=>r.Status!="Success");
+        string status=failed==0?"Completed":results.Any(r=>r.Status=="Success")?"CompletedWithErrors":"Failed";
+        await using var last=await OpenAsync(SqliteOpenMode.ReadWrite,token);
+        await ExecuteAsync(last,"UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedAt=$at,UpdatedAt=$at,ErrorMessage=$error WHERE Id=$id",token,("$status",status),("$at",Now()),("$error",failed==0?null:$"{failed} 项资源清理未完成，请查看逐项结果并重试。"),("$id",taskId));
+    }
+
+    private static async Task ValidateOrphanAsync(SqliteConnection db,SqliteTransaction tx,OrphanResourceItem item,CancellationToken token)
+    {
+        await using var q=db.CreateCommand();q.Transaction=tx;
+        q.CommandText="SELECT Path,MetadataJson,Classification,OriginalMovieId FROM RetainedResources WHERE Id=$id";q.Parameters.AddWithValue("$id",item.Id);
+        await using(var row=await q.ExecuteReaderAsync(token)) {
+            if(!await row.ReadAsync(token) || row.GetString(2)=="Deleted") throw new IOException("资源已被其他任务处理，请刷新资源结果。");
+            if((row.IsDBNull(0)?null:row.GetString(0))!=item.Path || (row.IsDBNull(3)?(long?)null:row.GetInt64(3))!=item.OriginalMovieId) throw new IOException("资源归属或路径已改变，禁止清理。");
+            if(item.Kind=="Metadata" && (row.IsDBNull(1) || Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(row.GetString(1))))!=item.IdentityTicket)) throw new IOException("元数据存档身份已改变，禁止清理。");
+        }
+        q.CommandText="SELECT COUNT(*) FROM Movies WHERE Id=$movie";q.Parameters.AddWithValue("$movie",item.OriginalMovieId??-1);
+        if(Convert.ToInt64(await q.ExecuteScalarAsync(token))>0) throw new IOException("影片仍然有效，禁止清理关联资源。");
+        if(item.Path is not null && await HasResourceReferenceAsync(db,tx,item.Path,token)) throw new IOException("资源出现新的共享引用，禁止清理。");
+    }
+
+    private static async Task SaveOrphanReceiptAsync(SqliteConnection db,SqliteTransaction tx,long taskId,int total,IReadOnlyList<OrphanCleanupItem> results,CancellationToken token)
+    {
+        await using var q=db.CreateCommand();q.Transaction=tx;
+        int success=results.Count(r=>r.Status=="Success"),failed=results.Count-success;
+        q.CommandText="UPDATE Tasks SET ResultJson=$result,CompletedItems=$done,Progress=$progress,ResultSummary=$summary,UpdatedAt=$at WHERE Id=$id";
+        q.Parameters.AddWithValue("$result",JsonSerializer.Serialize(new OrphanCleanupResult(total,success,failed,results)));
+        q.Parameters.AddWithValue("$done",results.Count);q.Parameters.AddWithValue("$progress",total==0?100:100d*results.Count/total);
+        q.Parameters.AddWithValue("$summary",$"资源清理：{success} 成功，{failed} 失败，{Math.Max(0,total-results.Count)} 剩余；并发上限 1。");
+        q.Parameters.AddWithValue("$at",Now());q.Parameters.AddWithValue("$id",taskId);await q.ExecuteNonQueryAsync(token);
+    }
+}

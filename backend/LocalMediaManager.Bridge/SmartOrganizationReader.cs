@@ -104,25 +104,11 @@ public static class SmartOrganizationReader
 
     private static async Task AddDuplicatesAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups)
     {
-        const string code = "lower(replace(replace(replace(COALESCE(m.Code,''),'-',''),'_',''),' ',''))";
-        var reasons = new Dictionary<long, List<string>>();
-        await AddDuplicateReasonsAsync(connection, reasons, $"SELECT DISTINCT m.Id, '相同番号：' || {code} FROM Movies m WHERE trim(COALESCE(m.Code,''))<>'' AND {code} IN (SELECT {code} FROM Movies m GROUP BY {code} HAVING COUNT(*)>1)");
-        await AddDuplicateReasonsAsync(connection, reasons, "SELECT DISTINCT f.MovieId, '相同文件 hash：' || lower(trim(f.FileHash)) FROM MediaFiles f WHERE f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND trim(COALESCE(f.FileHash,''))<>'' AND lower(trim(f.FileHash)) IN (SELECT lower(trim(FileHash)) FROM MediaFiles WHERE MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing' AND trim(COALESCE(FileHash,''))<>'' GROUP BY lower(trim(FileHash)) HAVING COUNT(*)>1)");
-        await AddDuplicateReasonsAsync(connection, reasons, "SELECT DISTINCT f.MovieId, '重复媒体路径：' || lower(trim(f.NormalizedPath)) FROM MediaFiles f WHERE f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND trim(COALESCE(f.NormalizedPath,''))<>'' AND lower(trim(f.NormalizedPath)) IN (SELECT lower(trim(NormalizedPath)) FROM MediaFiles WHERE MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing' AND trim(COALESCE(NormalizedPath,''))<>'' GROUP BY lower(trim(NormalizedPath)) HAVING COUNT(*)>1)");
-        foreach ((long movieId, List<string> entries) in reasons) Add(groups, new("duplicates", "warning", "发现重复影片", string.Join("；", entries.Distinct()), movieId, null));
+        // Use the same eligibility and grouping rules as the duplicate handling page.
+        DuplicateResultsDto report = await ProductReader.ReadDuplicateResultsAsync(connection.DataSource, "all", 100);
+        foreach (var movie in report.Groups.SelectMany(group => group.Items).GroupBy(item => item.MovieId))
+            Add(groups, new("duplicates", "warning", "发现重复影片", "符合重复影片处理页的番号、路径或 hash 规则。", movie.Key, null));
     }
-
-    private static async Task AddDuplicateReasonsAsync(SqliteConnection connection, IDictionary<long, List<string>> reasons, string sql)
-    {
-        await using var command = connection.CreateCommand(); command.CommandText = sql;
-        await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync()) {
-            long id = reader.GetInt64(0);
-            if (!reasons.TryGetValue(id, out var entries)) reasons[id] = entries = [];
-            entries.Add(reader.GetString(1));
-        }
-    }
-
     private static Task AddMissingMediaAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups) =>
         AddMoviesAsync(connection, groups, "missing-media", "error", "媒体文件不存在", "数据库有视频文件记录，但扫描状态为 Missing。", "SELECT DISTINCT m.Id FROM Movies m JOIN MediaFiles f ON f.MovieId=m.Id WHERE f.MediaType='Video' AND f.ExistsState='Missing'");
 

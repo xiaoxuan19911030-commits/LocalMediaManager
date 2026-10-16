@@ -145,9 +145,9 @@ export default function MediaPage() {
     if (item?.path) desktopPlatform.revealFile(item.path).then((message) => setNotice(message)).catch((reason: Error) => setNotice(reason.message))
     else setNotice('没有可定位的影片文件')
   }
-  const openSafeDelete = (movieIds: number[]) => {
+  const openSafeDelete = (movieIds: number[], mode: 'permanent' = 'permanent') => {
     closeContextMenu()
-    const command = { movieIds, mode: 'media', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
+    const command = { movieIds, mode, deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
   }
   const closeDeleteDialog = () => setDeleteCommand(undefined)
@@ -182,7 +182,7 @@ export default function MediaPage() {
         <MenuItem key="batch-gif" onClick={() => { closeContextMenu(); void createBatchImageTasks('GIF') }}>批量生成 GIF</MenuItem>,
         <MenuItem key="batch-rename" onClick={() => { closeContextMenu(); setNotice('批量重命名请到批量整理流程中执行。') }}>批量重命名</MenuItem>,
         <Divider key="batch-divider"/>,
-        <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>删除影片</MenuItem>,
+        <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>删除影片文件</MenuItem>,
       ] : [
         <MenuItem key="sync" onClick={syncContextMovie}>同步信息</MenuItem>,
         <Divider key="divider-1"/>,
@@ -192,7 +192,7 @@ export default function MediaPage() {
         <MenuItem key="gif" onClick={() => generateContextImage('GIF')}>生成 GIF</MenuItem>,
         <Divider key="divider-2"/>,
         ...(clientCapabilities().canRevealLocalFile ? [<MenuItem key="location" onClick={openContextLocation}>打开位置</MenuItem>] : []),
-        <MenuItem key="delete-file" onClick={() => contextMenu?.item && openSafeDelete([contextMenu.item.dataId])}>删除影片</MenuItem>,
+        <MenuItem key="delete-file" onClick={() => contextMenu?.item && openSafeDelete([contextMenu.item.dataId])}>删除影片文件</MenuItem>,
       ]}
       </MenuList>
     </Paper>}

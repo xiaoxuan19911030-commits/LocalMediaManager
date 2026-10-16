@@ -176,6 +176,7 @@ public sealed class GeneratedCoverTaskService(
     {
         long movieId = await ScalarAsync(await OpenAsync(SqliteOpenMode.ReadOnly, token), "SELECT CurrentMovieId FROM Tasks WHERE Id=$id", token, ("$id", taskId));
         try {
+            using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], token);
             if (movieId > 0 && await HasActiveScanImportSyncAsync(movieId, token))
             {
                 await CompleteAsync(taskId, "影片正在等待元数据同步，暂不生成截图兜底封面。", token);

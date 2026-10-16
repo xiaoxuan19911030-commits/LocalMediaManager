@@ -28,6 +28,7 @@ string? fnosHostDataPath = Environment.GetEnvironmentVariable("LMM_FNOS_DATA_HOS
 string? fnosMediaHostPaths = Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_MOUNTS")
     ?? Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_HOST_PATH");
 
+using var deleteWorkerOwner = await MediaMutationGuard.AdmissionAsync(databasePath + ".server-owner", true, CancellationToken.None);
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls(bridgeUrl);
 // Hosting.Diagnostics logs the raw query string before application middleware can
@@ -233,7 +234,7 @@ builder.Services.AddSingleton(serviceProvider => new SafeDeleteWorkflowService(
     databasePath,
     serviceProvider.GetRequiredService<ProductWriter>(),
     serviceProvider.GetRequiredService<TaskLogService>(),
-    serviceProvider.GetRequiredService<RatingHistoryService>()));
+    serviceProvider.GetRequiredService<RatingHistoryService>(), permanentFiles: PermanentFileDeletion.FromEnvironment(), orphanImageRoot: imageRoot));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<SafeDeleteWorkflowService>());
 builder.Services.AddSingleton(serviceProvider => new DuplicateOrganizerWorkflowService(
     databasePath,
@@ -353,6 +354,14 @@ app.Use(async (context, next) => {
     } catch (UnauthorizedAccessException error) {
         context.Response.StatusCode = StatusCodes.Status409Conflict;
         await context.Response.WriteAsJsonAsync(new { code = "CONFIRMATION_REQUIRED", message = error.Message });
+    } catch (MediaDeletionConflictException error) {
+        context.Response.StatusCode = StatusCodes.Status409Conflict;
+        await context.Response.WriteAsJsonAsync(new { code = "DELETE_IN_PROGRESS", message = error.Message });
+    } catch (SqliteException error) when (error.SqliteErrorCode == 19 &&
+        (error.Message.Contains("Resource protected by unfinished DeleteMedia task", StringComparison.Ordinal) ||
+         error.Message.Contains("Unfinished deletion:", StringComparison.Ordinal) || error.Message.Contains("Latest orphan resource snapshot", StringComparison.Ordinal))) {
+        context.Response.StatusCode = StatusCodes.Status409Conflict;
+        await context.Response.WriteAsJsonAsync(new { code = "DELETE_IN_PROGRESS", message = "存在未完成的删除任务，请继续或重试原任务；恢复依据不会被清理。" });
     } catch (PlatformNotSupportedException error) {
         context.Response.StatusCode = StatusCodes.Status501NotImplemented;
         await context.Response.WriteAsJsonAsync(new { code = "PLATFORM_NOT_SUPPORTED", message = error.Message });
@@ -641,6 +650,19 @@ app.MapPost("/api/videos/filter-sync", async (FilteredMovieSyncCommand command, 
     Results.Ok(await service.EnqueueFilteredAsync(command, token)));
 app.MapPost("/api/videos/filter-images/screenshot", async (FilteredMovieSyncCommand command, ImageGenerationTaskService service, CancellationToken token) =>
     Results.Ok(await service.EnqueueFilteredScreenshotsAsync(command, token)));
+app.MapGet("/api/orphan-resources/tasks/{id:long}", async (long id, SafeDeleteWorkflowService workflow, CancellationToken ct) => Results.Ok(await workflow.ReadOrphanTaskAsync(id, ct)));
+app.MapGet("/api/orphan-resources/summary", async (SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.OrphanSummaryAsync(token)));
+app.MapGet("/api/orphan-resources", async (string? kind,string? classification,int? limit,int? offset,SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.OrphanPageAsync(kind,classification,limit??50,offset??0,token)));
+app.MapPost("/api/orphan-resources/scan", async (SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.StartOrphanScanAsync(token)));
+app.MapPost("/api/orphan-resources/preview", async (OrphanCleanCommand command,SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.PreviewOrphanCleanAsync(command,token)));
+app.MapPost("/api/orphan-resources/execute", async (OrphanCleanConfirm command,SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.ExecuteOrphanCleanAsync(command,token)));
+
+app.MapPost("/api/delete/wall-count", async (DeleteWallCountCommand command, CancellationToken ct) => Results.Ok(new { total = await ProductReader.ReadDeleteWallCountAsync(databasePath, command.Filters, command.ExcludedMovieIds, ct) }));
+app.MapGet("/api/delete/tasks/active", async (SafeDeleteWorkflowService service, CancellationToken token) =>
+    Results.Ok(await service.ActiveDeleteStatesAsync(token)));
+app.MapGet("/api/delete/tasks/{id:long}/state", async (long id, SafeDeleteWorkflowService service, CancellationToken token) =>
+    Results.Ok(await service.ReadDeleteStateAsync(id, token)));
+
 app.MapPost("/api/delete/preview", async (SafeDeletePreviewCommand command, SafeDeleteWorkflowService service, CancellationToken token) =>
 {
     try { return Results.Ok(await service.PreviewAsync(command, token)); }

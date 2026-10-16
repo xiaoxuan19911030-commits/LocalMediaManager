@@ -53,7 +53,7 @@ class FakeController(m.Controller):
                 target = m.MEDIA_CONTAINER_ROOT + '/' + m.hashlib.sha256(path.encode()).hexdigest()[:12]
                 roots.append(target)
                 mapping[path] = target
-                self.server['Mounts'].append({'Type': 'bind', 'Source': path, 'Destination': target, 'RW': False})
+                self.server['Mounts'].append({'Type': 'bind', 'Source': path, 'Destination': target, 'RW': True})
             self.server['Config']['Env'] = ['LMM_MEDIA_AUTHORIZED=' + ('1' if self.paths else '0'),
                                             'LMM_LIBRARY_ROOTS=' + ','.join(roots),
                                             'LMM_FNOS_MEDIA_MOUNTS=' + (json.dumps(mapping, separators=(',', ':')) if mapping else '')]
@@ -101,7 +101,7 @@ class ControllerTests(unittest.TestCase):
         text = m.render(TEMPLATE, ["/media/'${HOME}"])
         self.assertIn("source: '/media/''$${HOME}'", text)
         self.assertIn('target: /media-roots/', text)
-        self.assertIn('read_only: true', text)
+        self.assertIn('read_only: false', text)
         self.assertIn('create_host_path: false', text)
 
     def test_first_authorization_recreates_server_then_gateway(self):

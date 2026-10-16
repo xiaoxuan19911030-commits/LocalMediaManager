@@ -221,6 +221,13 @@ try:
         server = inspect_service('localmediamanager-server')
         canonical_paths = sorted(paths)
         check(controller.matches(server, canonical_paths), 'ACTUAL_MOUNT_' + str(index))
+        check(all(item['RW'] for item in server['Mounts'] if item['Destination'].startswith('/media-roots/')),
+              'AUTHORIZED_MEDIA_RW_' + str(index))
+        if index == 0:
+            test_file = stable[paths[0]] + '/lmm-isolated-managed-delete.txt'
+            docker('exec', server['Id'], 'sh', '-c', 'set -eu; test ! -e "$1"; printf test > "$1"; rm -- "$1"; test ! -e "$1"',
+                   'lmm-isolated-test', test_file)
+            check(True, 'AUTHORIZED_TEST_FILE_CREATE_DELETE')
         mounts = {item['Source']: item['Destination'] for item in server['Mounts']
                   if item['Destination'].startswith('/media-roots/')}
         check(mounts == {path: stable[path] for path in paths}, 'STABLE_MEDIA_MOUNTS_' + str(index))

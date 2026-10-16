@@ -10,7 +10,8 @@ import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { MovieResultContainer, useMovieActions } from '@/components/workspace/MovieResults'
 import { WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
-import { bridge } from '@/services/bridge'
+import { bridge, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
+import { serialPoll } from '@/services/serialPoll'
 import { cancelPendingCoverCrops, createCoverCropScope } from '@/services/coverCropBatch'
 import type { CoverCropBatchScope } from '@/services/coverCropBatch'
 import { beginPerformanceOperation, recordPerformanceEvent } from '@/services/performanceDiagnostics'
@@ -201,6 +202,10 @@ export function MovieWall({
 
   const [items, setItems] = useState<MediaItem[]>([])
   const [total, setTotal] = useState(0)
+  const successfulDeleteIds = useRef(new Set<number>())
+  const deleteAdjustedPage = useRef(false)
+  const deleteOverlays = useRef(new Map<number, { ids: Set<number>; resolved: Set<number>; lastState?: string; snapshots: Map<number, { item: MediaItem; index: number; signature: string; following: number[]; preceding: number[] }> }>())
+  const deleteView = useRef<{ items: MediaItem[]; signature: string }>({ items: [], signature: '' })
   const [page, setPage] = useState(canReuseSavedState ? saved.page ?? 1 : 1)
   const [search, setSearch] = useState(canReuseSavedState ? saved.search ?? initialSearch : initialSearch)
   const [query, setQuery] = useState(canReuseSavedState ? saved.query ?? normalizeSearch(initialSearch) : normalizeSearch(initialSearch))
@@ -215,6 +220,8 @@ export function MovieWall({
   const [adaptivePageSize, setAdaptivePageSize] = useState(pageSize)
   const [initialLayoutReady, setInitialLayoutReady] = useState(false)
   const capacityTimer = useRef<number>(0)
+  const capacityUpdateSuppressedUntil = useRef(0)
+  const pendingDeleteScrollY = useRef<number | undefined>(undefined)
   const initialLayoutStartedAt = useRef(performance.now())
   const previousLayoutReady = useRef(initialLayoutReady)
   const [shortcutsEnabled, setShortcutsEnabled] = useState(true)
@@ -234,6 +241,7 @@ export function MovieWall({
   const movieActions = useMovieActions({ onNotice: setNotice })
 
   const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, view }), [defaultsSignature, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
+  deleteView.current = { items, signature: stateSignature }
   const [visibleCoverCropScope, setVisibleCoverCropScope] = useState<CoverCropBatchScope>(() => createCoverCropScope())
   const coverCropScopeRef = useRef(visibleCoverCropScope)
   const imageProgressTimerRef = useRef<number | undefined>(undefined)
@@ -259,12 +267,16 @@ export function MovieWall({
     }
   }, [defaults, effectivePageSize, imageStatus, libraryId, metadataStatus, page, query, rating, sort])
 
+  const deletionFilters = useRef<AdvancedSearchFilters>(buildSearchFilters())
+  deletionFilters.current = buildSearchFilters()
+
   const load = useCallback(() => {
     movieWallDiagnostic('MOVIEWALL_LOAD_ENTER', { view, initialLayoutReady, displaySettingsReady, pageCapacity: adaptivePageSize, itemsLength: items.length })
     if (view === 'grid' && !initialLayoutReady) {
       movieWallDiagnostic('MOVIEWALL_LOAD_BLOCKED_LAYOUT', { view, initialLayoutReady, displaySettingsReady, pageCapacity: adaptivePageSize, itemsLength: items.length })
       return
     }
+    deleteAdjustedPage.current = false
     cancelPendingCoverCrops(coverCropScopeRef.current)
     const requestCoverCropScope = createCoverCropScope()
     coverCropScopeRef.current = requestCoverCropScope
@@ -350,19 +362,138 @@ export function MovieWall({
   movieWallDiagnostic('MOVIEWALL_RENDER_STATE', { view, itemsLength: items.length, displaySettingsReady, initialLayoutReady, pageCapacity: adaptivePageSize, loading })
 
   useEffect(() => {
-    const onDeleteSubmitted = (event: Event) => {
-      const detail = (event as CustomEvent<{ movieIds: number[]; startedAt: number; executeRequestMs: number }>).detail
-      if (!detail?.movieIds?.length) return
-      const ids = new Set(detail.movieIds)
-      setItems(current => current.filter(item => !ids.has(item.dataId)))
-      window.requestAnimationFrame(() => {
-        const userVisibleTotalMs = Math.round(performance.now() - detail.startedAt)
-        console.debug('[Delete UI Performance]', { PreviewRequestMs: 0, ExecuteRequestMs: detail.executeRequestMs, AdvancedSearchMs: 0, UiUpdateMs: Math.max(0, userVisibleTotalMs - detail.executeRequestMs), UserVisibleTotalMs: userVisibleTotalMs })
-      })
+    const controller = new AbortController()
+    let checking = false
+    let countSequence = 0
+    const refreshCount = async () => {
+      const signature = deleteView.current.signature
+      const seq = ++countSequence
+      const hidden = new Set(successfulDeleteIds.current)
+      for (const entry of deleteOverlays.current.values()) for (const id of entry.ids) if (!entry.resolved.has(id)) hidden.add(id)
+      const result = await bridge.deleteWallCount(deletionFilters.current, [...hidden], controller.signal)
+      if (!controller.signal.aborted && seq === countSequence && signature === deleteView.current.signature) setTotal(result.total)
     }
-    window.addEventListener('lmm:delete-submitted', onDeleteSubmitted)
-    return () => window.removeEventListener('lmm:delete-submitted', onDeleteSubmitted)
+    const overlay = (id: number, ids: number[]) => {
+      let value = deleteOverlays.current.get(id)
+      if (!value) { value = { ids: new Set(ids), resolved: new Set(), snapshots: new Map() }; deleteOverlays.current.set(id, value) }
+      return value
+    }
+    const removeCards = (entry: ReturnType<typeof overlay>) => {
+      const current = deleteView.current
+      const removed = current.items.filter((item, index) => {
+        if (!entry.ids.has(item.dataId) || entry.resolved.has(item.dataId)) return false
+        entry.snapshots.set(item.dataId, { item, index, signature: current.signature, following: current.items.slice(index+1).map(i=>i.dataId), preceding: current.items.slice(0,index).map(i=>i.dataId).reverse() })
+        return true
+      })
+      if (!removed.length) return
+      const ids = new Set(removed.map(item => item.dataId))
+      const next = current.items.filter(item => !ids.has(item.dataId))
+      deleteView.current = { ...current, items: next }
+      deleteAdjustedPage.current = true
+      if (pendingDeleteScrollY.current === undefined) pendingDeleteScrollY.current = window.scrollY
+      window.clearTimeout(capacityTimer.current)
+      capacityUpdateSuppressedUntil.current = performance.now() + 500
+      setItems(next)
+      setTotal(value => Math.max(0, value - removed.length))
+    }
+    const restoreCards = async (entry: ReturnType<typeof overlay>, ids: number[]) => {
+      const wanted = ids.filter(id => entry.snapshots.get(id)?.signature === deleteView.current.signature)
+      if (!wanted.length) return
+      const cards: MediaItem[] = []
+      for (let offset = 0; offset < wanted.length; offset += 96) cards.push(...await bridge.videoCards(wanted.slice(offset, offset + 96)))
+      if (controller.signal.aborted) return
+      const signature = deleteView.current.signature
+      const additions = cards.filter(card => entry.snapshots.get(card.dataId)?.signature === signature && !deleteView.current.items.some(item => item.dataId === card.dataId))
+        .sort((a, b) => entry.snapshots.get(a.dataId)!.index - entry.snapshots.get(b.dataId)!.index)
+      if (!additions.length) return
+      const next = [...deleteView.current.items]
+      for (const card of additions) {
+        const saved = entry.snapshots.get(card.dataId)!
+        const following = saved.following.find(id => next.some(item => item.dataId === id))
+        const preceding = saved.preceding.find(id => next.some(item => item.dataId === id))
+        const index = following !== undefined ? next.findIndex(item => item.dataId === following)
+          : preceding !== undefined ? next.findIndex(item => item.dataId === preceding) + 1 : Math.min(saved.index, next.length)
+        next.splice(index, 0, card)
+      }
+      deleteView.current = { signature, items: next }
+      setItems(next)
+      setTotal(value => value + additions.length)
+    }
+    const check = async () => {
+      if (checking || controller.signal.aborted) return
+      checking = true
+      try {
+        for (const [id, entry] of deleteOverlays.current) {
+          const state = await bridge.deleteTaskState(id, controller.signal)
+          if (controller.signal.aborted) return
+          const terminal = !['Pending', 'Running', 'Paused'].includes(state.status)
+          const success = new Set(state.items.filter(item => item.status === 'Success').map(item => item.movieId))
+          const failures = state.items.filter(item => item.status !== 'Success' && item.status !== 'InProgress')
+          const restore = terminal ? state.movieIds.filter(movieId => !success.has(movieId)) : []
+          const fingerprint = JSON.stringify([state.status, state.items])
+          if (entry.lastState === fingerprint) continue
+          const newlyFailed = restore.filter(movieId => !entry.resolved.has(movieId))
+          for (const movieId of success) { entry.resolved.add(movieId); successfulDeleteIds.current.add(movieId) }
+          await restoreCards(entry, newlyFailed)
+          if (controller.signal.aborted) return
+          for (const movieId of restore) entry.resolved.add(movieId)
+          if (newlyFailed.length) setError(`${failures.map(item => item.message).join('；') || '删除任务已取消或未完成；仍有效的影片将保留。'} 请到任务中心继续或安全重试原任务。`)
+          await refreshCount()
+          entry.lastState = fingerprint
+          window.dispatchEvent(new CustomEvent(LMM_DELETION_CHANGED_EVENT, { detail: { taskId: id, success: state.success, failed: state.failed, movieIds: [...success] } }))
+          if (terminal) deleteOverlays.current.delete(id)
+        }
+      } catch (reason) {
+        if (!controller.signal.aborted) setError(`删除结果尚未确认：${(reason as Error).message}。请到任务中心查看或恢复；入队不表示删除成功。`)
+      } finally { checking = false }
+    }
+    const submitted = (event: Event) => {
+      const detail = (event as CustomEvent<{ taskId?: number; movieIds?: number[] }>).detail
+      if (!detail.taskId || !detail.movieIds) return
+      removeCards(overlay(detail.taskId, detail.movieIds))
+      void refreshCount().catch((reason: Error) => { if (!controller.signal.aborted) setError(`统计更新失败：${reason.message}`) })
+      void check()
+    }
+    window.addEventListener('lmm:delete-submitted', submitted)
+    void bridge.activeDeleteStates(controller.signal).then(async states => {
+      if (controller.signal.aborted) return
+      for (const state of states) {
+        const entry = overlay(state.taskId, state.movieIds)
+        for (const item of state.items) {
+          if (item.status === 'Success') entry.resolved.add(item.movieId)
+          if (item.status === 'Success') successfulDeleteIds.current.add(item.movieId)
+        }
+        removeCards(entry)
+      }
+      if (states.length) await refreshCount()
+      return check()
+    }).catch((reason: Error) => { if (!controller.signal.aborted) setError(reason.message) })
+    const stop = serialPoll(async () => { if (deleteOverlays.current.size && document.visibilityState === 'visible') await check() }, 1500)
+    return () => { controller.abort(); stop(); window.removeEventListener('lmm:delete-submitted', submitted) }
   }, [])
+
+  // A normal page/filter navigation may return a still-pending movie. Suppress
+  // only those IDs; do not reload a page or invalidate unrelated image elements.
+  useEffect(() => {
+    const current = deleteView.current
+    const hidden = new Set(current.items.filter(item => successfulDeleteIds.current.has(item.dataId)).map(item => item.dataId))
+    for (const entry of deleteOverlays.current.values()) current.items.forEach((item, index) => {
+      if (entry.ids.has(item.dataId) && !entry.resolved.has(item.dataId)) {
+        entry.snapshots.set(item.dataId, { item, index, signature: current.signature, following: current.items.slice(index+1).map(i=>i.dataId), preceding: current.items.slice(0,index).map(i=>i.dataId).reverse() }); hidden.add(item.dataId)
+      }
+    })
+    if (!hidden.size) return
+    const next = current.items.filter(item => !hidden.has(item.dataId))
+    deleteView.current = { ...current, items: next }
+    deleteAdjustedPage.current = true
+    setItems(next); setTotal(value => Math.max(0, value - hidden.size))
+  }, [items, stateSignature])
+  useLayoutEffect(() => {
+    const scrollY = pendingDeleteScrollY.current
+    if (scrollY === undefined) return
+    pendingDeleteScrollY.current = undefined
+    window.scrollTo(0, scrollY)
+  }, [items])
 
   useEffect(() => {
     load()
@@ -420,7 +551,7 @@ export function MovieWall({
     }).catch(reason => { movieWallDiagnostic('MOVIEWALL_SETTINGS_FAIL', movieWallDiagnosticError(reason)); return undefined }).finally(() => { movieWallDiagnostic('MOVIEWALL_SETTINGS_FINALLY'); setDisplaySettingsReady(true) })
   }, [])
   useEffect(() => {
-    if (!loading && total > 0 && page > totalPages) setPage(totalPages)
+    if (!deleteAdjustedPage.current && !loading && total > 0 && page > totalPages) setPage(totalPages)
   }, [loading, page, total, totalPages])
   useEffect(() => {
     const next = buildSavedState()
@@ -448,6 +579,7 @@ export function MovieWall({
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [page, totalPages])
   const updatePageCapacity = useCallback((nextCapacity: number) => {
+    if (performance.now() < capacityUpdateSuppressedUntil.current) return
     movieWallDiagnostic('MOVIEWALL_UPDATE_CAPACITY', { oldCapacity: adaptivePageSize, newCapacity: nextCapacity, initialLayoutReadyBefore: initialLayoutReady, initialLayoutReadyAfter: true })
     if (!initialLayoutReady) {
       setAdaptivePageSize(nextCapacity)

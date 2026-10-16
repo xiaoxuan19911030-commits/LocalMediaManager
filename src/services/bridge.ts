@@ -164,7 +164,7 @@ function parseBridgeError(body: string, status: number) {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit, retrySession = true, timeoutMs = bridgeRequestTimeoutMs, externalSignal?: AbortSignal): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, retrySession = true, timeoutMs = bridgeRequestTimeoutMs, externalSignal?: AbortSignal, notifyGlobal = true): Promise<T> {
   const startedAt = performanceDiagnosticsEnabled() ? performance.now() : 0
   const headers = new Headers(init?.headers)
   Object.entries(performanceOperationHeaders()).forEach(([key, value]) => headers.set(key, value))
@@ -190,12 +190,12 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
     const error = parseBridgeError(body, response.status)
     if (response.status === 401 && clientRuntime?.serverMode === 'Remote' && retrySession) {
       await refreshRemoteAuth()
-      return request<T>(path, init, false, timeoutMs, externalSignal)
+      return request<T>(path, init, false, timeoutMs, externalSignal, notifyGlobal)
     }
     if (response.status === 401 && retrySession && error.code === 'INVALID_SESSION') {
       console.warn('[bridge] Session token was rejected; refreshing once and retrying.', { path, method, status: response.status })
       await sessionToken(true)
-      return request<T>(path, init, false, timeoutMs, externalSignal)
+      return request<T>(path, init, false, timeoutMs, externalSignal, notifyGlobal)
     }
     if (response.status === 401 && error.code === 'INVALID_SESSION') {
       throw new Error('本地服务会话已失效。请关闭残留的 Local Media Manager 进程后重新打开。')
@@ -207,7 +207,7 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
       category: 'Frontend', action: 'ApiRequest', stage: 'API_RESPONSE', durationMs: performance.now() - startedAt,
       result: 'Success', extra: { route: path.split('?')[0], method, statusCode: response.status, responseBytes: Number(response.headers.get('content-length') || 0) },
     })
-    if (method !== 'GET' && !path.startsWith('/api/metadata/health/analysis') && !path.startsWith('/api/developer/providers')) {
+    if (notifyGlobal && method !== 'GET' && !path.startsWith('/api/delete/') && !path.startsWith('/api/orphan-resources') && !path.startsWith('/api/metadata/health/analysis') && !path.startsWith('/api/developer/providers')) {
       window.dispatchEvent(new CustomEvent(LMM_DATA_CHANGED_EVENT, { detail: { path, method } }))
     }
     return result
@@ -436,12 +436,12 @@ export const bridge = {
   tasks: (limit?: number, signal?: AbortSignal) => request<TaskItem[]>(limit && limit > 0 ? `/api/tasks?limit=${limit}` : '/api/tasks', undefined, true, bridgeRequestTimeoutMs, signal),
   tasksPage: (limit = 50, offset = 0, status = 'all', types = '', signal?: AbortSignal) => request<{ items: TaskItem[]; total: number; limit: number; offset: number; counts: { type: string; status: string; count: number }[] }>(`/api/tasks/page?${new URLSearchParams({ limit: String(limit), offset: String(offset), status, types })}`, undefined, true, bridgeRequestTimeoutMs, signal),
   taskLogs: (taskId: number, limit = 200, signal?: AbortSignal, beforeId?: number) => request<TaskLogItem[]>(`/api/tasks/${taskId}/logs?limit=${limit}${beforeId ? `&beforeId=${beforeId}` : ''}`, undefined, true, bridgeRequestTimeoutMs, signal),
-  pauseTask: (taskId: number) => request<TaskMutationResult>(`/api/tasks/${taskId}/pause`, { method: 'POST' }),
-  resumeTask: (taskId: number) => request<TaskMutationResult>(`/api/tasks/${taskId}/resume`, { method: 'POST' }),
-  cancelTask: (taskId: number) => request<TaskMutationResult>(`/api/tasks/${taskId}/cancel`, { method: 'POST' }),
+  pauseTask: (taskId: number, localUpdate = false) => request<TaskMutationResult>(`/api/tasks/${taskId}/pause`, { method: 'POST' }, true, bridgeRequestTimeoutMs, undefined, !localUpdate),
+  resumeTask: (taskId: number, localUpdate = false) => request<TaskMutationResult>(`/api/tasks/${taskId}/resume`, { method: 'POST' }, true, bridgeRequestTimeoutMs, undefined, !localUpdate),
+  cancelTask: (taskId: number, localUpdate = false) => request<TaskMutationResult>(`/api/tasks/${taskId}/cancel`, { method: 'POST' }, true, bridgeRequestTimeoutMs, undefined, !localUpdate),
   cancelTasks: (taskIds: number[]) => request<{ count: number; message: string }>('/api/tasks/batch/cancel', { method: 'POST', body: JSON.stringify(taskIds) }),
   cancelSyncTasks: (taskIds: number[]) => request<{ count: number; message: string }>('/api/tasks/batch/cancel-sync', { method: 'POST', body: JSON.stringify(taskIds) }),
-  retryTask: (taskId: number) => request<ScanLaunchResult>(`/api/tasks/${taskId}/retry`, { method: 'POST' }),
+  retryTask: (taskId: number, localUpdate = false) => request<ScanLaunchResult>(`/api/tasks/${taskId}/retry`, { method: 'POST' }, true, bridgeRequestTimeoutMs, undefined, !localUpdate),
   deleteTask: (taskId: number) => request<TaskCleanupResult>(`/api/tasks/${taskId}`, { method: 'DELETE' }),
   cleanupTasks: (status: 'completed' | 'failed' | 'cancelled' | 'terminal' | 'all-tasks') => request<TaskCleanupResult>('/api/tasks/cleanup', { method: 'POST', body: JSON.stringify({ status }) }),
   openDirectory: (path: string) => request<PlatformOpenResult>('/api/platform/open-directory', { method: 'POST', body: JSON.stringify({ path }) }),
@@ -493,9 +493,18 @@ export const bridge = {
   previewFilteredSync: (filters: AdvancedSearchFilters) => request<FilteredMovieSyncPreview>('/api/videos/filter-sync/preview', { method: 'POST', body: JSON.stringify(filters) }),
   createFilteredSync: (filters: AdvancedSearchFilters) => request<FilteredMovieSyncResult>('/api/videos/filter-sync', { method: 'POST', body: JSON.stringify(filters) }),
   createFilteredScreenshots: (filters: AdvancedSearchFilters) => request<FilteredMovieSyncResult>('/api/videos/filter-images/screenshot', { method: 'POST', body: JSON.stringify(filters) }),
+  orphanSummary: () => request<import('@/types/media').OrphanResourceSummary>('/api/orphan-resources/summary'),
+  orphanResources: (kind = '', classification = 'Confirmed', limit = 50, offset = 0) => request<import('@/types/media').OrphanResourcePage>(`/api/orphan-resources?${new URLSearchParams({kind, classification, limit: String(limit), offset: String(offset)})}`),
+  scanOrphans: () => request<SafeDeleteLaunchResult>('/api/orphan-resources/scan', { method: 'POST' }),
+  previewOrphanCleanup: (resourceIds: number[]) => request<import('@/types/media').OrphanCleanPreview>('/api/orphan-resources/preview', { method: 'POST', body: JSON.stringify({resourceIds}) }),
+  executeOrphanCleanup: (confirmationToken: string, confirmCount: number) => request<SafeDeleteLaunchResult>('/api/orphan-resources/execute', { method: 'POST', body: JSON.stringify({confirmationToken, confirmCount}) }),
+  orphanTask: (id: number, signal?: AbortSignal) => request<TaskItem>(`/api/orphan-resources/tasks/${id}`, undefined, true, bridgeRequestTimeoutMs, signal),
+  deleteWallCount: (filters: AdvancedSearchFilters, excludedMovieIds: number[], signal?: AbortSignal) => request<{total: number}>('/api/delete/wall-count', {method: 'POST', body: JSON.stringify({filters, excludedMovieIds})}, true, bridgeRequestTimeoutMs, signal),
+  activeDeleteStates: (signal?: AbortSignal) => request<import('@/types/media').DeleteTaskState[]>('/api/delete/tasks/active', undefined, true, bridgeRequestTimeoutMs, signal),
+  deleteTaskState: (id: number, signal?: AbortSignal) => request<import('@/types/media').DeleteTaskState>(`/api/delete/tasks/${id}/state`, undefined, true, bridgeRequestTimeoutMs, signal),
   previewSafeDelete: (value: SafeDeletePreviewCommand) => request<SafeDeletePreview>('/api/delete/preview', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   executeSafeDelete: (preview: SafeDeletePreviewCommand, confirmationToken: string, confirmOriginalMedia = false) =>
-    request<SafeDeleteLaunchResult>('/api/delete/execute', { method: 'POST', body: JSON.stringify({ ...preview, confirmationToken, confirmOriginalMedia }) }),
+    request<SafeDeleteLaunchResult>('/api/delete/execute', { method: 'POST', body: JSON.stringify({ ...preview, confirmationToken, confirmOriginalMedia, allowPermanentDelete: preview.mode === 'permanent' && confirmOriginalMedia, confirmCount: new Set(preview.movieIds).size }) }),
   createTag: (value: { name: string; description?: string; color?: string }) => request<MutationResult & { id: number }>('/api/tags', { method: 'POST', body: JSON.stringify(value) }),
   updateTag: (tagId: number, value: { name: string; description?: string; color?: string }) => request<MutationResult>(`/api/tags/${tagId}`, { method: 'PUT', body: JSON.stringify(value) }),
   previewDeleteTag: (tagId: number) => request<ImpactPreview>(`/api/tags/${tagId}/delete-preview`),
@@ -514,3 +523,6 @@ export const bridge = {
 configurePerformanceEventSink((events: PerformanceEvent[]) => request<PerformanceDiagnosticsStatus>('/api/performance-diagnostics/events', {
   method: 'POST', body: JSON.stringify(events),
 }))
+
+// Counts and delete-specific views subscribe separately; never reload MovieWall.
+export const LMM_DELETION_CHANGED_EVENT = 'lmm:deletion-changed'

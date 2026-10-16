@@ -37,6 +37,8 @@ const taskNames: Record<string, string> = {
   Rename: '重命名',
   DeleteMetadata: '删除影片',
   DeleteMedia: '删除影片',
+  OrphanResourceScan: '扫描孤立资源',
+  DeleteResources: '清理孤立资源',
 }
 
 const sourceNames: Record<string, string> = {
@@ -51,6 +53,8 @@ const sourceNames: Record<string, string> = {
   Rename: '文件操作',
   DeleteMetadata: 'Safe Delete',
   DeleteMedia: 'Safe Delete',
+  OrphanResourceScan: '资源检查',
+  DeleteResources: 'Safe Delete',
   ImageCacheRebuild: '图片缓存',
   GeneratedCover: 'FFmpeg / 本地 AI',
   ActorProfileComplete: '演员资料',
@@ -144,7 +148,7 @@ const preferredTypeOptions: TaskTypeOption[] = [
   { value: 'GeneratedCover', label: '备用封面生成', types: ['GeneratedCover'] },
   { value: 'GIF', label: '生成 GIF', types: ['GIF'] },
   { value: 'Rename', label: '重命名', types: ['Rename'] },
-  { value: 'Delete', label: '删除影片', types: ['DeleteMetadata', 'DeleteMedia'] },
+  { value: 'Delete', label: '删除影片', types: ['DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'] },
 ]
 
 export default function TasksPage() {
@@ -241,7 +245,8 @@ export default function TasksPage() {
   const mutate = async (task: TaskItem, action: 'pause' | 'resume' | 'retry') => {
     setBusy(task.id); setError(''); setNotice('')
     try {
-      const result = action === 'pause' ? await bridge.pauseTask(task.id) : action === 'resume' ? await bridge.resumeTask(task.id) : await bridge.retryTask(task.id)
+      const localUpdate = ['DeleteMedia', 'DeleteMetadata', 'DeleteResources', 'OrphanResourceScan'].includes(task.type)
+      const result = action === 'pause' ? await bridge.pauseTask(task.id, localUpdate) : action === 'resume' ? await bridge.resumeTask(task.id, localUpdate) : await bridge.retryTask(task.id, localUpdate)
       setNotice(result.message)
       await load()
     } catch (reason) { setError((reason as Error).message) }
@@ -251,7 +256,7 @@ export default function TasksPage() {
     if (!cancelTarget) return
     setBusy(cancelTarget.id); setError('')
     try {
-      const result = await bridge.cancelTask(cancelTarget.id)
+      const result = await bridge.cancelTask(cancelTarget.id, ['DeleteMedia', 'DeleteMetadata', 'DeleteResources', 'OrphanResourceScan'].includes(cancelTarget.type))
       setNotice(result.message)
       setCancelTarget(undefined)
       await load()
@@ -363,10 +368,10 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs }: { task: 
   const progress = terminalCompletion ? 100 : Math.max(0, Math.min(100, task.progress))
   const completedItems = terminalCompletion ? Math.max(task.completedItems, task.totalItems) : task.completedItems
   const Icon = complete ? CheckCircleRoundedIcon : completedWithErrors || failedTask ? ErrorRoundedIcon : HourglassTopRoundedIcon
-  const canPause = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia'].includes(task.type) && activeStates.includes(task.status) && task.status !== 'Paused'
-  const canResume = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia'].includes(task.type) && task.status === 'Paused'
+  const canPause = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && activeStates.includes(task.status) && task.status !== 'Paused'
+  const canResume = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && task.status === 'Paused'
   const canCancel = activeStates.includes(task.status)
-  const canRetry = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia'].includes(task.type) && ['Failed', 'Cancelled', 'NoResult', 'Blocked'].includes(task.status)
+  const canRetry = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && ['Failed', 'Cancelled', 'CompletedWithErrors', 'NoResult', 'Blocked'].includes(task.status)
   const canDelete = terminalStates.includes(task.status)
   return <Card sx={{ p: 2 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 115px minmax(160px,1fr) minmax(170px,1.1fr) 155px auto' }, gap: 2, alignItems: 'center' }}>
     <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}><Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'}/><Typography sx={{ fontWeight: 750 }}>{labelForType(task.type)}</Typography></Box>

@@ -13,9 +13,9 @@ import { useNavigate } from 'react-router'
 import { MediaCard, MediaCardGrid } from '@/components/MediaCard'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
 import { WorkspaceLoading } from '@/components/workspace/Workspace'
-import { bridge, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
+import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { playMovie } from '@/services/desktopPlayback'
-import type { DashboardPending, DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
+import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
 
 function formatDateTime(value?: string) {
   if (!value) return '暂无记录'
@@ -69,6 +69,7 @@ function normalizeDashboard(input: DashboardSummary): DashboardSummary {
 }
 
 export default function HomePage() {
+  const [orphans, setOrphans] = useState<OrphanResourceSummary>()
   const [dashboard, setDashboard] = useState<DashboardSummary>()
   const [organization, setOrganization] = useState<SmartOrganizationReport>()
   const [error, setError] = useState('')
@@ -156,6 +157,7 @@ export default function HomePage() {
   }, [])
 
   useEffect(() => {
+    disposed.current = false
     void load(true, true)
     const refreshWhenVisible = () => { if (document.visibilityState === 'visible') void load() }
     const refreshAfterChange = () => {
@@ -179,6 +181,15 @@ export default function HomePage() {
       document.removeEventListener('visibilitychange', visibility)
       window.clearInterval(poll)
     }
+  }, [load])
+
+  useEffect(() => {
+    let active = true
+    const update = () => { void bridge.orphanSummary().then(value => { if (active) setOrphans(value) }).catch((e: Error) => { if (active) setError(e.message) }) }
+    const deletion = () => { update(); void load(false, true) }
+    update()
+    window.addEventListener(LMM_DELETION_CHANGED_EVENT, deletion)
+    return () => { active = false; window.removeEventListener(LMM_DELETION_CHANGED_EVENT, deletion) }
   }, [load])
 
   const play = (item: MediaItem) => playMovie(item.dataId).then(() => setNotice(`正在打开：${item.code}`)).catch((reason: Error) => setNotice(reason.message))
@@ -223,20 +234,21 @@ export default function HomePage() {
       </Box>
       </SurfaceSection>
 
-      <SurfaceSection title="需要处理" description="只读检查结果；点击后进入既有问题、重复影片或任务列表。">
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3,minmax(0,1fr))' }, gap: 1.25 }}>
-          <Box onClick={() => navigate('/data-center?tab=problems')} sx={{ cursor: 'pointer' }}><StatCard label="问题" value={problemCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
+      <SurfaceSection title="需要处理" description="只读检查结果；问题数按类别累加，同一影片可能涉及多个类别。">
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))', lg: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
+          <Box onClick={() => navigate('/smart-organization?scope=problems')} sx={{ cursor: 'pointer' }}><StatCard label="问题" value={problemCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/data-center?tab=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
+          <Box onClick={() => navigate('/maintenance?tab=orphans')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
         </Box>
       </SurfaceSection>
 
       <SurfaceSection title="资料状态" description={`覆盖率分母：Standard ${dashboardView.standardMovieCount} 部`}>
           <Stack spacing={2}>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(3,minmax(0,1fr))' }, gap: 1 }}>
-              <Box onClick={() => navigate('/media')} sx={{ cursor: 'pointer' }}><StatCard label="已刮削" value={dashboardView.metadataHealth.completeMovies} icon={<TaskAltRoundedIcon/>} tone="success.main"/></Box>
-              <Box onClick={() => navigate('/media')} sx={{ cursor: 'pointer' }}><StatCard label="缺少信息" value={dashboardView.pendingMetadataCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
-              <Box onClick={() => navigate('/media')} sx={{ cursor: 'pointer' }}><StatCard label="未刮削" value={dashboardView.unscrapedCount} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
+              <Box onClick={() => navigate('/media?health=complete')} sx={{ cursor: 'pointer' }}><StatCard label="已刮削" value={dashboardView.metadataHealth.completeMovies} icon={<TaskAltRoundedIcon/>} tone="success.main"/></Box>
+              <Box onClick={() => navigate('/media?health=incomplete')} sx={{ cursor: 'pointer' }}><StatCard label="缺少信息" value={dashboardView.pendingMetadataCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
+              <Box onClick={() => navigate('/media?health=unscraped')} sx={{ cursor: 'pointer' }}><StatCard label="未刮削" value={dashboardView.unscrapedCount} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
             </Box>
             <Typography variant="caption" color="text.secondary">完整规则：{dashboardView.metadataHealth.completeRule.join('、')}</Typography>
           </Stack>

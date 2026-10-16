@@ -908,6 +908,21 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SmartOrganizationDuplicateCountUsesHandlingPageRules()
+    {
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            // The handling page compares trimmed codes, not punctuation-stripped codes.
+            await Execute(connection, "UPDATE Movies SET Code='SONE104' WHERE Id=2");
+        }
+        DuplicateResultsDto list = await ProductReader.ReadDuplicateResultsAsync(Database, "all", 100);
+        SmartOrganizationReportDto summary = await SmartOrganizationReader.ReadAsync(Database, "duplicates", 500);
+        Assert.Empty(list.Groups);
+        Assert.Empty(summary.Issues);
+        Assert.Equal(list.TotalMovies, summary.Categories.Single(item => item.Key == "duplicates").Count);
+    }
+
+    [Fact]
     public async Task SmartOrganizationDetectsOnlyReadOnlyProblemsAndKeepsHealthyMovieOutOfResults()
     {
         string assets = Path.Combine(root, "smart-organization-assets");
