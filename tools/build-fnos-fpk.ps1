@@ -95,6 +95,14 @@ trap {
 }
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 Copy-Item -Path (Join-Path $source '*') -Destination $staging -Recurse -Force
+# Keep local Python test caches in the worktree, outside the release payload.
+foreach ($cache in @(Get-ChildItem -LiteralPath $staging -Directory -Recurse -Filter '__pycache__')) {
+  $cachePath = [IO.Path]::GetFullPath($cache.FullName)
+  if (-not $cachePath.StartsWith($staging + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Unsafe staging cache path: $cachePath"
+  }
+  Remove-Item -LiteralPath $cachePath -Recurse -Force
+}
 $stagingWeb = Join-Path $staging 'app\docker\web'
 $stagingWebParent = Split-Path -Parent $stagingWeb
 if (-not $stagingWebParent.StartsWith($staging, [StringComparison]::OrdinalIgnoreCase)) { throw "Unsafe Web staging path: $stagingWeb" }
