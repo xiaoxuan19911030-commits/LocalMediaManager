@@ -8,7 +8,7 @@ using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
 
-public sealed class MetadataSyncWorkflowTests : IAsyncLifetime
+public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "lmm-sync-tests", Guid.NewGuid().ToString("N"));
     private string Database => Path.Combine(root, "test.db");

@@ -399,7 +399,7 @@ public static class ProductReader
         await using var connection = await OpenTaskConnectionAsync(databasePath, cancellationToken);
         var counts = new List<TaskStatusCountDto>();
         await using (var command = connection.CreateCommand()) {
-            command.CommandText = "SELECT TaskType,lmm_task_status(TaskType,Status,ResultSummary,TotalItems),COUNT(*) FROM Tasks GROUP BY 1,2";
+            command.CommandText = $"SELECT TaskType,lmm_task_status(TaskType,Status,ResultSummary,TotalItems),COUNT(*) FROM Tasks WHERE {VisibleTaskHistory} GROUP BY 1,2";
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) counts.Add(new(reader.GetString(0),reader.GetString(1),reader.GetInt64(2)));
         }
@@ -424,6 +424,9 @@ public static class ProductReader
             SqliteLockDiagnostics.AttachConnection(connection,"ProductReader.Tasks","read");
             await SqlitePriority.ConfigureConnectionAsync(connection,SqliteOpenMode.ReadOnly, token);
             connection.CreateFunction<string,string,string?,long,string>("lmm_task_status", MetadataCompletionTaskStatus.NormalizeSummary, isDeterministic:true);
+            var historyNow = DateTimeOffset.UtcNow;
+            connection.CreateFunction<string,string,string?,string?,long,long,bool>("lmm_task_history_visible",
+                (type, status, ended, error, total, completed) => DeleteTaskHistory.IsVisible(type, status, ended, error, total, completed, historyNow), isDeterministic: true);
             return connection;
         } catch { await connection.DisposeAsync(); throw; }
     }
@@ -434,6 +437,8 @@ public static class ProductReader
         "completed" => value == "Completed", "warning" => value is "CompletedWithErrors" or "CompletedWithWarnings" or "NoResult" or "Blocked",
         "attention" => value is "Failed" or "Blocked" or "NoResult", "failed" => value == "Failed", "cancelled" => value == "Cancelled", _ => true,
     };
+    private const string VisibleTaskHistory = "lmm_task_history_visible(TaskType,Status,CompletedAt,ErrorMessage,TotalItems,CompletedItems)";
+
     private static void AddTaskFilters(SqliteCommand command, string? status, string? types)
     {
         command.Parameters.AddWithValue("$status", status ?? "all");
@@ -457,7 +462,7 @@ public static class ProductReader
                    TotalItems,
                    CASE WHEN Status IN ('Completed','CompletedWithErrors','CompletedWithWarnings') THEN MAX(TotalItems,CompletedItems) ELSE CompletedItems END,
                    ErrorMessage,CreatedAt,StartedAt,CompletedAt,PayloadJson,Stage,Provider,RetryCount,CurrentMovieId,ResultSummary
-            FROM Tasks WHERE {filter}
+            FROM Tasks WHERE {VisibleTaskHistory} AND {filter}
             ORDER BY CASE WHEN Status IN ('Preparing','FetchingMetadata','DownloadingImages','WritingMetadata','WritingNfo','Running') THEN 0
                           WHEN Status IN ('Pending','Retrying','Paused') THEN 1
                           ELSE 2 END,

@@ -212,10 +212,13 @@ export default function TasksPage() {
   const warning = countStatus(['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'])
   const failed = countStatus(['Failed'])
   const activeCount = matchingCount(activeStates), terminalCount = matchingCount(terminalStates)
+  const hasRetainedDeleteHistory = counts.some(item => item.count > 0 &&
+    ['DeleteMedia', 'DeleteMetadata'].includes(item.type) && ['Completed', 'Failed', 'CompletedWithErrors'].includes(item.status))
   useEffect(() => {
-    if (active === 0) return
-    return serialPoll(() => load(false, true), 3000)
-  }, [active, load])
+    if (active === 0 && !hasRetainedDeleteHistory) return
+    // Reuse the list poll; idle history expiry needs only a once-a-minute read.
+    return serialPoll(() => load(false, true), active > 0 ? 3000 : 60000)
+  }, [active, hasRetainedDeleteHistory, load])
   const logTaskId = logs?.task.id, logStatus = logs?.task.status
   useEffect(() => {
     if (!logTaskId || !logStatus || !activeStates.includes(logStatus)) return

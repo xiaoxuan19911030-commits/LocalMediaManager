@@ -368,6 +368,11 @@ public sealed partial class SafeDeleteWorkflowService(
             string plan = JsonSerializer.Serialize(item);
             string? backup;
             await using (SqliteConnection read = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+                await using var exists = read.CreateCommand();
+                exists.CommandText = "SELECT EXISTS(SELECT 1 FROM Movies WHERE Id=$movie)";
+                exists.Parameters.AddWithValue("$movie", item.MovieId);
+                if (Convert.ToInt64(await exists.ExecuteScalarAsync(token)) == 0)
+                    throw new IOException("影片记录已不存在，旧任务不能继续删除文件；请核实原任务结果。");
                 await using var get = read.CreateCommand();
                 get.CommandText = "SELECT TaskId,PlanJson,BackupPath FROM DeleteProtections WHERE MovieId=$movie";
                 get.Parameters.AddWithValue("$movie", item.MovieId);
@@ -464,7 +469,7 @@ public sealed partial class SafeDeleteWorkflowService(
         } catch (Exception error) {
             movieDiagnostic.Failed(error, phase);
             string advice = phase is "Validation" or "RatingRetention" or "Admission" or "PrepareTransaction"
-                ? "未执行视频删除，影片记录保留。" : "未完成删除，影片记录和恢复状态保留，请重试原任务。";
+                ? "未执行视频删除，请核实任务与当前影片状态。" : "未完成删除，影片记录和恢复状态保留，请重试原任务。";
             var failure = new SafeDeleteMovieResult(item.MovieId, item.Code, "DeleteFailed", error.Message + " " + advice, files.ToArray(), null);
             await SaveMovieReceiptAsync(taskId, failure, CancellationToken.None);
             return failure;
@@ -474,6 +479,11 @@ public sealed partial class SafeDeleteWorkflowService(
     private static async Task ValidatePermanentReferencesAsync(SqliteConnection db, SqliteTransaction tx, SafeDeleteMoviePreview item, CancellationToken token)
     {
         // SQL only: no File.Exists, stat, identity hash, rename or fsync here.
+        await using var exists = db.CreateCommand(); exists.Transaction = tx;
+        exists.CommandText = "SELECT EXISTS(SELECT 1 FROM Movies WHERE Id=$movie)";
+        exists.Parameters.AddWithValue("$movie", item.MovieId);
+        if (Convert.ToInt64(await exists.ExecuteScalarAsync(token)) == 0)
+            throw new IOException("影片记录已不存在，旧任务不能继续删除文件；请核实原任务结果。");
         var known = item.Files.Select(file => Path.GetFullPath(file.Path)).ToHashSet(StringComparer.Ordinal);
         await using var read = db.CreateCommand(); read.Transaction = tx;
         read.CommandText = "SELECT FilePath FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video'";
@@ -506,7 +516,9 @@ public sealed partial class SafeDeleteWorkflowService(
         receipts.Add(receipt);
         await row.DisposeAsync();
         await using var save = db.CreateCommand(); save.Transaction = tx;
-        save.CommandText = "UPDATE Tasks SET ResultJson=$result,ResultSummary=$summary,CurrentMovieId=$movie,UpdatedAt=$at WHERE Id=$id";
+        // Keep the historical MovieId in ResultJson even after another task removed the
+        // movie; CurrentMovieId is a live foreign key and must never mask the real error.
+        save.CommandText = "UPDATE Tasks SET ResultJson=$result,ResultSummary=$summary,CurrentMovieId=(SELECT Id FROM Movies WHERE Id=$movie),UpdatedAt=$at WHERE Id=$id";
         save.Parameters.AddWithValue("$summary", $"删除进度：{receipts.Count(v => v.Status == "Success")} 成功，{receipts.Count(v => v.Status == "DeleteFailed")} 失败，共 {total} 部；文件操作并发上限 1。");
         save.Parameters.AddWithValue("$movie", receipt.Status == "Success" ? DBNull.Value : (object)receipt.MovieId);
         save.Parameters.AddWithValue("$result", JsonSerializer.Serialize(new SafeDeleteTaskResult(total, receipts.Count(v => v.Status == "Success"), receipts.Count(v => v.Status == "DeleteFailed"), receipts)));

@@ -625,6 +625,12 @@ app.MapPost("/api/libraries/{libraryId:long}/scan", async (long libraryId, ScanL
 app.MapGet("/api/tasks", async (int? limit, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadTasksAsync(databasePath, limit is > 0 ? limit : null, token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+app.MapPost("/api/smart-organization/images/repair", async (ImageRepairCommand command, MetadataSyncExecutor service, CancellationToken token) =>
+    Results.Ok(await service.EnqueueImageRepairAsync(command, token)));
+app.MapPost("/api/smart-organization/images/repair-state", async (long[] taskIds, MetadataSyncExecutor service, CancellationToken token) =>
+    Results.Ok(await service.ReadImageRepairStatesAsync(taskIds, token)));
+app.MapPost("/api/smart-organization/images/repair-control", async (ImageRepairControl command, MetadataSyncExecutor service, CancellationToken token) =>
+    Results.Ok(await service.ControlQueuedImageRepairsAsync(command, token)));
 app.MapGet("/api/tasks/page", async (int? limit, int? offset, string? status, string? types, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadTasksPageAsync(databasePath, limit ?? 50, offset ?? 0, status, types, token))
     : Results.Ok(new TaskPageDto([], 0, 50, 0, [])));

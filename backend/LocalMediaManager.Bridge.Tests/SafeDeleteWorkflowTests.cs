@@ -429,6 +429,42 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OldDeleteTaskForMissingMovieKeepsFilesAndRecordsFailure()
+    {
+        using var service = PermanentService(new TestPermanentFiles());
+        var preview = await service.PreviewAsync(new([1], "permanent"));
+        var task = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "permanent"), new(preview.ConfirmationToken, true, 1, true));
+        var databasePreview = await writer.PreviewDeleteMovieAsync(1);
+        await writer.DeleteMovieAsync(1, new(databasePreview.ConfirmationToken));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Failed", await AwaitDelete(task.TaskId));
+            Assert.True(File.Exists(media));
+            await using var db = await Open();
+            Assert.Equal(1, await Scalar(db, "SELECT CompletedItems FROM Tasks WHERE Id=$id", ("$id", task.TaskId)));
+            Assert.Contains("影片记录已不存在", await Text(db, "SELECT ErrorMessage FROM Tasks WHERE Id=$id", ("$id", task.TaskId)));
+            Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM DeleteProtections"));
+            Assert.Equal(1, await Scalar(db, "SELECT json_extract(ResultJson,'$.Failed') FROM Tasks WHERE Id=$id", ("$id", task.TaskId)));
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task FailureReceiptForMissingMoviePreservesOriginalError()
+    {
+        using var service = PermanentService(new TestPermanentFiles());
+        var preview = await service.PreviewAsync(new([1], "permanent"));
+        var task = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "permanent"), new(preview.ConfirmationToken, true, 1, true));
+        var databasePreview = await writer.PreviewDeleteMovieAsync(1);
+        await writer.DeleteMovieAsync(1, new(databasePreview.ConfirmationToken));
+        var receipt = new SafeDeleteMovieResult(1, "SONE-104-C", "DeleteFailed", "original identity failure", [], null);
+        var method = typeof(SafeDeleteWorkflowService).GetMethod("SaveMovieReceiptAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        await (Task)method.Invoke(service, [task.TaskId, receipt, CancellationToken.None, null, null])!;
+        await using var db = await Open();
+        Assert.Contains("original identity failure", await Text(db, "SELECT ResultJson FROM Tasks WHERE Id=$id", ("$id", task.TaskId)));
+        Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM Tasks WHERE Id=$id AND CurrentMovieId IS NOT NULL", ("$id", task.TaskId)));
+    }
+
+    [Fact]
     public async Task CommittedDeleteReceiptSurvivesInterruptionBeforeProgressUpdate()
     {
         using var service=PermanentService(new TestPermanentFiles());

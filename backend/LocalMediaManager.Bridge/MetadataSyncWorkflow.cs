@@ -36,7 +36,7 @@ internal static class CoverFallbackPolicy
     public static bool ShouldQueue(bool scanImport, bool syncTerminal, bool hasFormalPoster) =>
         scanImport && syncTerminal && !hasFormalPoster;
 }
-public sealed record ImageDownloadOptions(string? Cookie = null, string? Referer = null, string? RestrictedHost = null);
+public sealed record ImageDownloadOptions(string? Cookie = null, string? Referer = null, string? RestrictedHost = null, string? UniqueSuffix = null);
 
 public sealed class TaskLogService : IAsyncDisposable
 {
@@ -149,7 +149,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                 try {
                     if (normalizedType == "Preview") previewIndex++;
                     int? index = normalizedType == "Preview" ? previewIndex : null;
-                    MediaStorageResourcePath targetPath = await pathResolver.ResolveForMovieAsync(movie, normalizedType, ".jpg", index, null, cancellationToken);
+                    MediaStorageResourcePath targetPath = await pathResolver.ResolveForMovieAsync(movie, normalizedType, ".jpg", index, options?.UniqueSuffix, cancellationToken);
                     string targetDirectory = Path.GetDirectoryName(targetPath.FullPath)!;
                     string baseName = Path.GetFileNameWithoutExtension(targetPath.FullPath);
                     string? existing = FindExisting(targetDirectory, baseName);
@@ -213,7 +213,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                         File.Delete(temporary);
                         continue;
                     }
-                    string target = (await pathResolver.ResolveForMovieAsync(movie, normalizedType, Extension(validation.ContentType), index, null, cancellationToken)).FullPath;
+                    string target = (await pathResolver.ResolveForMovieAsync(movie, normalizedType, Extension(validation.ContentType), index, options?.UniqueSuffix, cancellationToken)).FullPath;
                     pathResolver.EnsureDirectoryForWrite(target);
                     if (existing is not null && !string.Equals(existing, target, StringComparison.OrdinalIgnoreCase) && File.Exists(existing))
                         File.Delete(existing);
@@ -566,7 +566,7 @@ public sealed class MetadataWriteService(string databasePath)
     private static async Task<bool> TableExistsAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string table) { using var stage=WriterDiagnostics.BeginStage("SCHEMA_PROBE", table, table); await using var x=c.CreateCommand(); x.Transaction=(SqliteTransaction)tx; x.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$table"; x.Parameters.AddWithValue("$table", table); return Convert.ToInt64(await x.ExecuteScalarAsync()??0L)>0; }
 }
 
-public sealed class MetadataSyncExecutor(
+public sealed partial class MetadataSyncExecutor(
     string databasePath,
     MediaStoragePathResolver pathResolver,
     MetadataProviderSettingsService settingsService,
@@ -763,6 +763,10 @@ public sealed class MetadataSyncExecutor(
 
     private async Task ExecuteOneAsync(long taskId, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
+        if (await IsImageRepairAsync(taskId)) {
+            await RunImageRepairAsync(taskId, settings, cancellationToken);
+            return;
+        }
         var createdPaths = new List<string>();
         var partialFailures = new List<string>();
         bool automatic = false;

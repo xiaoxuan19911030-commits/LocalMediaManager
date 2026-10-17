@@ -128,7 +128,18 @@ public static class SmartOrganizationReader
         string active = MetadataHealthDefinition.ActiveMovie("m");
         await AddMoviesAsync(connection, groups, "images", "warning", "缺少 Poster", "没有可访问的 Poster 文件。", $"SELECT m.Id FROM Movies m WHERE {active} AND NOT ({MetadataHealthDefinition.ImagePhysical("m", "Poster")})");
         await AddMoviesAsync(connection, groups, "images", "warning", "缺少 Fanart", "没有可访问的 Fanart 文件。", $"SELECT m.Id FROM Movies m WHERE {active} AND NOT ({MetadataHealthDefinition.ImagePhysical("m", "Fanart")})");
-        await AddMoviesAsync(connection, groups, "images", "warning", "图片文件丢失", "数据库已有 Poster 或 Fanart 记录，但对应图片文件不存在。", "SELECT DISTINCT m.Id FROM Movies m JOIN Images i ON i.MovieId=m.Id WHERE i.ImageType IN ('Poster','Fanart') AND trim(COALESCE(i.FilePath,''))<>'' AND lmm_file_exists(i.FilePath)=0");
+        await AddMoviesAsync(connection, groups, "images", "warning", "图片文件丢失", "数据库已有 Poster 或 Fanart 记录，但对应图片文件不存在。", "SELECT DISTINCT m.Id FROM Movies m JOIN Images i ON i.MovieId=m.Id WHERE i.ImageType IN ('Poster','Fanart') AND trim(COALESCE(i.FilePath,''))<>'' AND lmm_file_exists(i.FilePath)=0 AND NOT EXISTS(SELECT 1 FROM Images usable WHERE usable.MovieId=m.Id AND usable.ImageType=i.ImageType AND lmm_file_exists(usable.FilePath)=1)");
+    }
+
+    public static async Task<long[]> ReadImageIssueIdsAsync(string path, CancellationToken token = default)
+    {
+        await using var db = await OpenAsync(path);
+        await using var read = db.CreateCommand();
+        read.CommandText = $"SELECT m.Id FROM Movies m WHERE {MetadataHealthDefinition.ActiveMovie("m")} AND (NOT ({MetadataHealthDefinition.ImagePhysical("m", "Poster")}) OR NOT ({MetadataHealthDefinition.ImagePhysical("m", "Fanart")}))";
+        var ids = new List<long>();
+        await using var rows = await read.ExecuteReaderAsync(token);
+        while (await rows.ReadAsync(token)) ids.Add(rows.GetInt64(0));
+        return ids.ToArray();
     }
 
     private static Task AddTasksAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups) =>

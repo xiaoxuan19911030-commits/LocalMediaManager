@@ -467,6 +467,9 @@ export const bridge = {
   duplicates: (rule: 'all' | 'code' | 'path' | 'hash' = 'all', limit = 100) => request<DuplicateResults>(`/api/duplicates?${new URLSearchParams({ rule, limit: String(limit) })}`),
   maintenanceReport: (limit = 50, offset = 0) => request<MaintenanceReport>(`/api/maintenance/report?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`),
   smartOrganization: (category?: SmartOrganizationCategoryKey, limit = 200, signal?: AbortSignal) => readSmartOrganization(category, limit, signal),
+  repairSmartImages: (movieIds: number[], all = false) => request<import('@/types/media').SmartImageRepairTask[]>('/api/smart-organization/images/repair', { method: 'POST', body: JSON.stringify({ movieIds, all }) }, true, bridgeRequestTimeoutMs, undefined, false),
+  smartImageRepairStates: (taskIds: number[], signal?: AbortSignal) => request<import('@/types/media').SmartImageRepairTask[]>('/api/smart-organization/images/repair-state', { method: 'POST', body: JSON.stringify(taskIds) }, true, bridgeRequestTimeoutMs, signal, false),
+  controlQueuedImageRepairs: (taskIds: number[], action: 'pause' | 'resume' | 'cancel') => request<{ count: number; message: string }>('/api/smart-organization/images/repair-control', { method: 'POST', body: JSON.stringify({ taskIds, action }) }, true, bridgeRequestTimeoutMs, undefined, false),
   play: (dataId: number) =>
     request<{ started: boolean; path: string }>(`/api/videos/${dataId}/play`, {
       method: 'POST',

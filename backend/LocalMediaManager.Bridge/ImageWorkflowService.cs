@@ -18,7 +18,7 @@ public sealed record ImageDeletePreview(long ImageId, string Type, string FileNa
 public sealed record ImageDeleteCommand(string ConfirmationToken);
 public sealed record ImageTaskLaunchResult(long TaskId, string Status, string Type, string Message);
 
-public sealed class ImageWorkflowService(string databasePath, string imageRoot, MediaStoragePathResolver pathResolver)
+public sealed partial class ImageWorkflowService(string databasePath, string imageRoot, MediaStoragePathResolver pathResolver)
 {
     private static readonly HashSet<string> SupportedTypes = new(StringComparer.OrdinalIgnoreCase)
         { "Poster", "Thumbnail", "Fanart", "Preview", "Screenshot", "GeneratedCard", "GIF" };

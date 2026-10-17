@@ -239,7 +239,7 @@ export default function HomePage() {
           <Box onClick={() => navigate('/smart-organization?scope=problems')} sx={{ cursor: 'pointer' }}><StatCard label="问题" value={problemCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/data-center?tab=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
-          <Box onClick={() => navigate('/maintenance?tab=orphans')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => navigate('/orphan-resources')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
         </Box>
       </SurfaceSection>
 

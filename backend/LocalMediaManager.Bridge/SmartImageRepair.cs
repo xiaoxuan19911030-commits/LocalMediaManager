@@ -1,0 +1,165 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace LocalMediaManager.Bridge;
+
+public sealed record ImageRepairCommand(IReadOnlyList<long>? MovieIds = null, bool All = false);
+public sealed record ImageRepairTask(long TaskId, long MovieId, string Status, string? Message);
+public sealed record ImageRepairControl(IReadOnlyList<long> TaskIds, string Action);
+
+public sealed partial class MetadataSyncExecutor
+{
+    public async Task<BatchTaskMutationResult> ControlQueuedImageRepairsAsync(ImageRepairControl command, CancellationToken token = default)
+    {
+        if (command.TaskIds.Count is 0 or > 10000) throw new ArgumentException("请选择图片修复任务。");
+        (string status, string[] from, string message) = command.Action switch {
+            "pause" => ("Paused", new[] { "Pending", "Retrying" }, "未开始的图片修复已暂停。"),
+            "resume" => ("Pending", new[] { "Paused" }, "图片修复已重新排队。"),
+            "cancel" => ("Cancelled", new[] { "Pending", "Retrying", "Paused" }, "未开始的图片修复已取消。"),
+            _ => throw new ArgumentException("不支持的图片修复任务操作。"),
+        };
+        await using var db = await OpenAsync();
+        await using var update = db.CreateCommand();
+        update.CommandText = """
+            UPDATE Tasks SET Status=$state,Stage=$state,CancellationRequested=$cancel,ResultSummary=$message,
+              CompletedAt=CASE WHEN $cancel=1 THEN $at ELSE NULL END,UpdatedAt=$at
+            WHERE Id IN (SELECT value FROM json_each($ids)) AND Status IN (SELECT value FROM json_each($from))
+              AND TaskType='Sync' AND json_extract(PayloadJson,'$.Trigger')='ImageRepair'
+            """;
+        update.Parameters.AddWithValue("$state", status); update.Parameters.AddWithValue("$cancel", status == "Cancelled" ? 1 : 0);
+        update.Parameters.AddWithValue("$message", message); update.Parameters.AddWithValue("$at", Now());
+        update.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(command.TaskIds)); update.Parameters.AddWithValue("$from", JsonSerializer.Serialize(from));
+        return new(await update.ExecuteNonQueryAsync(token), message);
+    }
+
+    public async Task<IReadOnlyList<ImageRepairTask>> EnqueueImageRepairAsync(ImageRepairCommand input, CancellationToken token = default)
+    {
+        if (!input.All && (input.MovieIds is null || input.MovieIds.Count is 0 or > 10000)) throw new ArgumentException("请选择需要修复的影片。");
+        var ids = input.All ? await SmartOrganizationReader.ReadImageIssueIdsAsync(databasePath, token) : input.MovieIds!.Where(id => id > 0).Distinct().ToArray();
+        if (ids.Length > 10000) throw new ArgumentException("单批最多修复10000部影片。");
+        await using var db = await OpenAsync();
+        await using var tx = db.BeginTransaction(deferred: false);
+        string queuedAt = Now();
+        await using var insert = db.CreateCommand(); insert.Transaction = tx;
+        insert.CommandText = """
+            INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
+            SELECT 'Sync','Pending','Pending',0,1,0,json_object('MovieId',m.Id,'Trigger','ImageRepair','Overwrite',json('false'),'TargetFields',json('["Poster","Fanart"]')),$at,$at,m.Id
+            FROM Movies m WHERE m.Id IN (SELECT value FROM json_each($ids))
+            AND NOT EXISTS(SELECT 1 FROM Tasks t WHERE t.TaskType='Sync' AND t.CurrentMovieId=m.Id AND t.Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled'))
+            """;
+        insert.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids)); insert.Parameters.AddWithValue("$at", queuedAt);
+        await insert.ExecuteNonQueryAsync(token);
+        await tx.CommitAsync(token);
+        // Include an already queued image repair, but never claim an unrelated Sync
+        // task as an image repair. Conflicts are explicit per-movie results.
+        var results = new List<ImageRepairTask>();
+        await using var read = db.CreateCommand();
+        read.CommandText = """
+            SELECT m.Id,t.Id,t.Status FROM Movies m LEFT JOIN Tasks t ON t.Id=(
+              SELECT MAX(Id) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=m.Id AND (CreatedAt=$at OR Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')))
+            WHERE m.Id IN (SELECT value FROM json_each($ids))
+            """;
+        read.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+        read.Parameters.AddWithValue("$at", queuedAt);
+        var found = new Dictionary<long, long>();
+        await using (var rows = await read.ExecuteReaderAsync(token)) while (await rows.ReadAsync(token)) if (!rows.IsDBNull(1)) found[rows.GetInt64(0)] = rows.GetInt64(1);
+        var states = (await ReadImageRepairStatesAsync(found.Values.ToArray(), token)).ToDictionary(state => state.MovieId);
+        foreach (long id in ids) results.Add(states.GetValueOrDefault(id) ?? new(0, id, "Failed", "影片不存在或已有同步任务，请在任务中心核实后重试。"));
+        return results;
+    }
+
+    public async Task<IReadOnlyList<ImageRepairTask>> ReadImageRepairStatesAsync(IReadOnlyList<long> ids, CancellationToken token = default)
+    {
+        if (ids.Count > 10000) throw new ArgumentException("任务数量超限。");
+        await using var db = await OpenAsync();
+        await using var read = db.CreateCommand();
+        read.CommandText = "SELECT Id,COALESCE(CurrentMovieId,json_extract(PayloadJson,'$.MovieId')),Status,COALESCE(ErrorMessage,ResultSummary) FROM Tasks WHERE Id IN (SELECT value FROM json_each($ids)) AND TaskType='Sync' AND json_extract(PayloadJson,'$.Trigger')='ImageRepair'";
+        read.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+        var states = new List<ImageRepairTask>();
+        await using var rows = await read.ExecuteReaderAsync(token);
+        while (await rows.ReadAsync(token)) states.Add(new(rows.GetInt64(0), rows.GetInt64(1), rows.GetString(2), rows.IsDBNull(3) ? null : rows.GetString(3)));
+        return states;
+    }
+
+    private async Task<bool> IsImageRepairAsync(long id)
+    {
+        await using var db = await OpenAsync();
+        return await ScalarLongAsync(db, "SELECT COUNT(*) FROM Tasks WHERE Id=$id AND json_valid(PayloadJson) AND json_extract(PayloadJson,'$.Trigger')='ImageRepair'", ("$id", id)) > 0;
+    }
+
+    private async Task RunImageRepairAsync(long taskId, MetadataProviderContext settings, CancellationToken token)
+    {
+        try {
+            SyncMovie movie = await ReadMovieAsync(taskId, token);
+            using var permit = await MediaMutationGuard.EnterAsync(databasePath, movie.Id, [movie.PrimaryFile], token);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(180));
+            var operation = deadline.Token;
+            var storage = await pathResolver.GetSettingsAsync(operation);
+            var assets = new ImageWorkflowService(databasePath, storage.RootPath, pathResolver);
+            await StageAsync(taskId, "Preparing", 10, "检查并恢复已有图片", operation);
+            var notes = (await assets.RecoverRepairImagesAsync(movie, operation)).ToList();
+            string[] missing = await assets.MissingRepairImagesAsync(movie.Id, operation);
+            var errors = new List<string>();
+            if (missing.Length > 0) {
+                await using var db = await OpenAsync();
+                var protectedTypes = new HashSet<string>(StringComparer.Ordinal);
+                await using (var read = db.CreateCommand()) {
+                    read.CommandText = "SELECT DISTINCT ImageType FROM Images WHERE MovieId=$id AND (IsLocked=1 OR Ownership='User')";
+                    read.Parameters.AddWithValue("$id", movie.Id);
+                    await using var rows = await read.ExecuteReaderAsync(operation);
+                    while (await rows.ReadAsync(operation)) protectedTypes.Add(rows.GetString(0));
+                }
+                var requested = missing.Where(type => !protectedTypes.Contains(type)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                bool local = await ScalarLongAsync(db, "SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=$id AND l.LibraryType='Local'", ("$id", movie.Id)) > 0;
+                if (requested.Count > 0 && !local) {
+                    string? code = NormalizeSyncCode(movie.Code);
+                    if (string.IsNullOrWhiteSpace(code)) errors.Add("没有可用于图片刮削的番号。");
+                    else {
+                        settings = settings with { CurrentMoviePath = movie.PrimaryFile, RequestedFields = requested };
+                        settings = await diagnostics.FilterMovieProvidersAsync(settings, operation);
+                        await StageAsync(taskId, "FetchingMetadata", 30, "仅请求缺失图片", operation);
+                        IReadOnlyList<MetadataSearchResult> matches;
+                        using (await gates.Provider.EnterAsync(operation)) matches = await provider.SearchAsync(code, settings, operation);
+                        foreach (var match in matches.Take(5)) {
+                            await EnsureRunnableAsync(taskId, operation);
+                            ProviderMetadata? metadata;
+                            using (await gates.Provider.EnterAsync(operation)) metadata = await provider.GetMetadataAsync(match, settings, operation);
+                            if (metadata is null || !Comparable(metadata.Code).Equals(Comparable(code), StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!settings.DownloadImages(metadata.Provider)) { errors.Add("当前数据源未启用图片下载。"); continue; }
+                            var candidates = (await provider.GetImagesAsync(metadata, operation)).Where(image => requested.Contains(MediaStoragePathResolver.NormalizeResourceType(image.Type))).ToArray();
+                            await StageAsync(taskId, "DownloadingImages", 60, "下载缺失图片", operation);
+                            var options = (JavBusImageOptions(settings.JavBus) ?? new()) with { UniqueSuffix = $"repair-{taskId}-{Guid.NewGuid():N}" };
+                            var download = await images.DownloadBatchAsync(pathResolver, new(movie.Id, movie.Code, movie.Title), candidates, settings.TimeoutSeconds(metadata.Provider), false, operation, options);
+                            foreach (var image in download.Images) {
+                                await EnsureRunnableAsync(taskId, operation);
+                                await assets.AttachRepairImageAsync(movie.Id, image.Type, image.Path, metadata.Provider, operation);
+                                requested.Remove(image.Type);
+                            }
+                            errors.AddRange(download.Failures.Select(failure => $"{failure.Type} 下载失败：{failure.Error.GetType().Name}"));
+                            if (requested.Count == 0) break;
+                        }
+                        if (matches.Count == 0) errors.Add("图片数据源没有返回匹配结果。");
+                    }
+                } else if (local) errors.Add("普通媒体库没有可用的现有图片，不执行番号刮削。");
+            }
+            var remaining = await assets.MissingRepairImagesAsync(movie.Id, operation);
+            await EnsureRunnableAsync(taskId, operation);
+            string status = remaining.Length == 0 ? "Completed" : remaining.Length < missing.Length ? "CompletedWithErrors" : "Failed";
+            // Local restoration may have repaired one type before the first missing snapshot.
+            if (status == "Failed" && notes.Any(note => note.Contains("已恢复"))) status = "CompletedWithErrors";
+            string message = remaining.Length == 0 ? "Poster 和 Fanart 均已正常。" : $"仍缺少 {string.Join("、", remaining)}。{string.Join(" ", notes.Concat(errors))}";
+            await using var finish = await OpenAsync();
+            await ExecuteAsync(finish, "UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedItems=1,ResultSummary=$summary,ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",
+                ("$status", status), ("$summary", message), ("$error", status == "Completed" ? null : message), ("$at", Now()), ("$id", taskId));
+            await logs.WriteAsync(taskId, status == "Completed" ? "Info" : "Warning", message, operation);
+            health?.Invalidate();
+        } catch (OperationCanceledException) {
+            await using var db = await OpenAsync();
+            string? state = await ScalarTextAsync(db, "SELECT Status FROM Tasks WHERE Id=$id", ("$id", taskId));
+            if (token.IsCancellationRequested || state is "Cancelled" or "Paused") await MarkInterruptedAsync(taskId);
+            else await FailAsync(taskId, new TimeoutException("图片修复请求超时，已有图片和已完成的关联保留，可稍后重试。"));
+        }
+        catch (Exception error) { await FailAsync(taskId, error); }
+    }
+}

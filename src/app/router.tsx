@@ -18,6 +18,7 @@ const AiProvidersPage = deferred(() => import('@/pages/AiProvidersPage'))
 const MetadataRepairPage = deferred(() => import('@/pages/MetadataRepairPage'))
 const MetadataCompletionPage = deferred(() => import('@/pages/MetadataCompletionPage'))
 const SmartOrganizationPage = deferred(() => import('@/pages/SmartOrganizationPage'))
+const OrphanResourcesPage = deferred(() => import('@/pages/OrphanResourcesPage'))
 
 function deferred<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
   const Page = lazy(load)
@@ -42,6 +43,7 @@ export const router = createHashRouter([{ path: '/', Component: AppShell, childr
   { path: 'favorites', element: <CollectionPage kind="favorites" /> },
   { path: 'history', element: <CollectionPage kind="history" /> },
   { path: 'data-center', Component: DataCenterPage },
+  { path: 'orphan-resources', Component: OrphanResourcesPage },
   { path: 'smart-organization', Component: SmartOrganizationPage },
   { path: 'metadata-repair', Component: MetadataRepairPage },
   { path: 'metadata-completion', Component: MetadataCompletionPage },

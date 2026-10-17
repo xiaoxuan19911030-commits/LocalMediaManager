@@ -581,3 +581,4 @@ export interface OrphanResourceSummary { status: string; taskId?: number; comple
 export interface OrphanResourceItem { id: number; originalMovieId?: number; kind: string; path?: string; size: number; classification: string; reason: string }
 export interface OrphanResourcePage { items: OrphanResourceItem[]; total: number; limit: number; offset: number }
 export interface OrphanCleanPreview { confirmationToken: string; estimatedBytes: number; items: OrphanResourceItem[] }
+export interface SmartImageRepairTask { taskId: number; movieId: number; status: string; message?: string }
