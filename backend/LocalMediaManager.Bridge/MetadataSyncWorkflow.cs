@@ -1196,6 +1196,11 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         string placeholders = string.Join(",", statuses.Select((_, index) => $"$s{index}"));
         string condition = $"Status IN ({placeholders})";
         (string, object?)[] parameters = statuses.Select((value, index) => ($"$s{index}", (object?)value)).ToArray();
+        // DeleteProtections deliberately keeps unfinished/recoverable delete tasks alive.
+        // Exclude those rows so one protected task cannot roll back cleanup of every other
+        // terminal task via the ON DELETE RESTRICT foreign key.
+        if (await TableExistsAsync(connection, transaction, "DeleteProtections"))
+            condition += " AND NOT EXISTS (SELECT 1 FROM DeleteProtections dp WHERE dp.TaskId=Tasks.Id)";
         long count = await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM Tasks WHERE {condition}", transaction, parameters);
         if (count > 0) {
             await ExecuteAsync(connection, $"DELETE FROM TaskLogs WHERE TaskId IN (SELECT Id FROM Tasks WHERE {condition})", transaction, parameters);
@@ -1220,6 +1225,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     private async Task<string> TypeAsync(long id){await using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=SqliteOpenMode.ReadOnly}.ToString());await c.OpenAsync();await using var x=c.CreateCommand();x.CommandText="SELECT TaskType FROM Tasks WHERE Id=$id";x.Parameters.AddWithValue("$id",id);return(await x.ExecuteScalarAsync())?.ToString()??throw new KeyNotFoundException("任务不存在。");}
     private async Task<TaskSnapshot> SnapshotAsync(long id){await using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=SqliteOpenMode.ReadOnly}.ToString());await c.OpenAsync();await using var x=c.CreateCommand();x.CommandText="SELECT TaskType,Status FROM Tasks WHERE Id=$id";x.Parameters.AddWithValue("$id",id);await using var r=await x.ExecuteReaderAsync();if(!await r.ReadAsync())throw new KeyNotFoundException("任务不存在。");return new(r.GetString(0),r.GetString(1));}
     private async Task<SqliteConnection> OpenWriteAsync(){var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=SqliteOpenMode.ReadWrite,Cache=SqliteCacheMode.Private}.ToString());await c.OpenAsync();await using var x=c.CreateCommand();x.CommandText="PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";await x.ExecuteNonQueryAsync();return c;}
+    private static async Task<bool> TableExistsAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string name){await using var x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText="SELECT 1 FROM sqlite_master WHERE type='table' AND name=$name LIMIT 1";x.Parameters.AddWithValue("$name",name);return await x.ExecuteScalarAsync() is not null;}
     private static async Task ExecuteAsync(SqliteConnection c,string sql,System.Data.Common.DbTransaction tx,params (string,object?)[] p){await using var x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);await x.ExecuteNonQueryAsync();}
     private static async Task<long> ScalarLongAsync(SqliteConnection c,string sql,System.Data.Common.DbTransaction tx,params (string,object?)[] p){await using var x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync()??0L);}
     private sealed record TaskSnapshot(string Type, string Status);

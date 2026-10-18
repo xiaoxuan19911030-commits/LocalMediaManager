@@ -1438,3 +1438,17 @@
 - **防复发：** 安装必须先手动导入同版双镜像 tar，再在应用中心上传 FPK 原地升级；保留旧包和用户数据，不能把本地构建当作 NAS 验收。
 - **最终产物：** 发布代码 revision `2746506dd549675cb336122b3d251256ee76ffaa`；Server Image ID `sha256:07865bc487cabd9a6b6045af70156a4f673895d4dff5aec94d177cf94966a6b4`，Edge Image ID `sha256:c4558d6b99b053168b540f5aff8ee7e0872f2ecca6346b5a8431437e88f5bf0d`，均为 linux/amd64 且 OCI revision 一致。合并 tar SHA-256 `192E294454B1D47E374713181F86E8CC68CAC30688B7865A99FB1FA87C099353`；FPK SHA-256 `12911FE5FB13B714BC93A819374D34F3B4ED8BCB44938D4F37D3E0B877F23B2C`。桌面副本校验一致。
 - **最终门禁：** 静态 FPK/tar/Compose/版本门禁通过；原生 Controller 44/44。首次隔离 Docker 授权回归在第 9 次 Gateway 重建等待 35 秒超时，保留失败 fixture；Docker 构建负载结束后完整重跑通过，包含全部实际挂载、API、Gateway 重连和数据保留场景。`FNOS_PLATFORM_EVENTS=NOT_TESTED`，真机仍待用户安装。
+
+## 2026-10-18 - TASK-CLEANUP-PROTECTED-ROWS-AND-DIAGNOSTIC-ENTRY
+
+- **授权/范围：** 用户确认移除媒体库页面临时“诊断并扫描（仅本次）”入口，并修复任务中心“清除任务”失效；保留设置页性能诊断基础能力，不操作 NAS、正式数据库、媒体或任务数据。
+- **证据/根因：** 批量清理按终态状态直接删除 Tasks；删除保护表对仍需恢复的删除任务使用 `ON DELETE RESTRICT`，任一受保护终态任务即可使整个事务回滚，表现为清理无效。
+- **处理：** 清理 SQL 检测 `DeleteProtections` 表并排除仍有保护引用的终态任务，使其他终态任务可在同一事务删除；保留受保护任务及其恢复依据。移除 LibrariesPage 临时诊断入口、轮询提示和导出提示，未删除后端诊断服务或 Settings 诊断入口。
+- **验证：** 新增隔离回归覆盖受保护终态任务与普通终态任务混合清理；待专项 Bridge 测试和 Web 构建完成后补充结果。未生成安装包、未部署 NAS。
+- **防复发：** 任务清理必须先考虑删除保护和恢复收据，不能让受保护行阻塞无关终态任务；临时诊断 UI 移除时保留共享诊断基础设施。
+
+## 2026-10-18 - WINDOWS-INSTALLER-1.8.7
+
+- **授权/范围：** 用户要求生成本次清理任务修复和临时诊断入口移除的 Windows 安装包；版本从 1.8.6 按项目规则递增为 1.8.7。不连接、不部署 NAS，不修改正式数据。
+- **内容：** 同步 VERSION、Web/package、Tauri 与 Cargo 版本入口；打包包含任务清理保护修复和媒体库临时诊断入口移除。
+- **验证：** Web production build、Bridge/Migration Release publish、Tauri NSIS x64 bundle 均通过；安装包 SHA-256 以交付消息为准。未执行安装后的用户环境验收。

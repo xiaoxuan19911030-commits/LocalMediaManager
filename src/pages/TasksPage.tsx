@@ -297,11 +297,13 @@ export default function TasksPage() {
   }
   const cleanupVisibleTerminal = async () => {
     let count = 0
+    let skipped = 0
     for (const task of (await allMatching()).filter(item => terminalStates.includes(item.status))) {
-      await bridge.deleteTask(task.id)
-      count += 1
+      try { await bridge.deleteTask(task.id); count += 1 }
+      catch { skipped += 1 }
     }
-    return { count, message: count === 0 ? '没有可清除的任务。' : `已清除 ${count} 个任务。` }
+    if (count === 0) return { count, message: skipped ? '没有可清除的任务；仍受保护的任务已保留。' : '没有可清除的任务。' }
+    return { count, message: skipped ? `已清除 ${count} 个任务，${skipped} 个受保护任务已保留。` : `已清除 ${count} 个任务。` }
   }
   const deleteTask = async () => {
     if (!deleteTarget) return

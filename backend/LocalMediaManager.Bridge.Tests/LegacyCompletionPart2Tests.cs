@@ -42,6 +42,20 @@ public sealed class LegacyCompletionPart2Tests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CleanupSkipsTerminalTasksStillHeldByDeleteProtection()
+    {
+        await using var connection = await Open();
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await Execute(connection, "CREATE TABLE DeleteProtections (TaskId INTEGER NOT NULL)");
+        await Execute(connection, "INSERT INTO Tasks(Id,TaskType,Status,Progress,TotalItems,CompletedItems,CreatedAt,UpdatedAt) VALUES(1,'DeleteMedia','Completed',100,1,1,$at,$at),(2,'Sync','Completed',100,1,1,$at,$at)", ("$at", at));
+        await Execute(connection, "INSERT INTO DeleteProtections(TaskId) VALUES(1)");
+        var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, CreateActorProfileCompleteTaskService());
+        TaskCleanupResult result = await service.CleanupAsync("terminal");
+        Assert.Equal(1, result.Count);
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=1"));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=2"));
+    }
+    [Fact]
     public async Task CleanupAllTasksDeletesOnlyTerminalTasks()
     {
         await using var connection = await Open();

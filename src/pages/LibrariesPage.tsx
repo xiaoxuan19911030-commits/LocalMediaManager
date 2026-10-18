@@ -19,7 +19,6 @@ import { isWebClient } from '@/services/clientPlatform'
 import { describeFolder, selectFolder } from '@/services/pathPicker'
 import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT, normalizeNasMediaPath } from '@/services/mediaLibraryDirectory'
 import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, LibraryMissingCleanupPreview, MediaLibrary } from '@/types/media'
-import type { DiagnosticScanStatus } from '@/types/settings'
 
 const blankFolder = (path = ''): LibraryFolderInput => ({ path, includeSubfolders: true, enabled: true, scanMode: 'normal', excludePatterns: [] })
 const blankLibrary = (): LibraryInput => ({ name: '', description: '', enabled: true, folders: [blankFolder()], libraryType: 'Standard', sourceType: 'LocalStorage' })
@@ -35,27 +34,9 @@ export default function LibrariesPage() {
   const [cleaningMissing, setCleaningMissing] = useState<LibraryMissingCleanupPreview>()
   const [busy, setBusy] = useState(false)
   const [scanning, setScanning] = useState<number>()
-  const [diagnosticStatus, setDiagnosticStatus] = useState<DiagnosticScanStatus>()
-  const [diagnosticRefreshNonce, setDiagnosticRefreshNonce] = useState(0)
 
   const load = useCallback(() => { setError(''); return bridge.libraries().then(setLibraries).catch((reason: Error) => setError(reason.message)) }, [])
   useEffect(() => { void load() }, [load])
-  useEffect(() => {
-    let active = true
-    let timer: number | undefined
-    const refresh = async () => {
-      try {
-        const value = await bridge.diagnosticScanStatus()
-        if (!active) return
-        setDiagnosticStatus(value)
-        if (!['Completed', 'Failed', 'Cancelled', 'Interrupted'].includes(value.state)) timer = window.setTimeout(() => void refresh(), 1000)
-      } catch {
-        if (active) timer = window.setTimeout(() => void refresh(), 2000)
-      }
-    }
-    void refresh()
-    return () => { active = false; if (timer !== undefined) window.clearTimeout(timer) }
-  }, [diagnosticRefreshNonce])
 
   const totals = useMemo(() => ({
     movies: libraries?.reduce((sum, item) => sum + item.movieCount, 0) ?? 0,
@@ -88,21 +69,6 @@ export default function LibrariesPage() {
     setScanning(libraryId); setError(''); setNotice('')
     try { const result = await bridge.scanLibrary(libraryId, fullScan, true); setNotice(`${result.message}（任务 #${result.taskId}）`) }
     catch (reason) { setError((reason as Error).message) }
-    finally { setScanning(undefined) }
-  }
-  const startDiagnosticScan = async (libraryId: number) => {
-    setScanning(libraryId); setError(''); setNotice('')
-    try { setDiagnosticStatus(await bridge.startDiagnosticScan(libraryId)); setDiagnosticRefreshNonce(value => value + 1) }
-    catch (reason) {
-      const message = (reason as Error).message
-      setError(message)
-      setDiagnosticStatus(current => ({
-        state: 'Failed',
-        environmentVariableEnabled: current?.environmentVariableEnabled ?? false,
-        sessionId: current?.sessionId,
-        message,
-      }))
-    }
     finally { setScanning(undefined) }
   }
   const previewDelete = async (libraryId: number) => { setError(''); try { setDeleting(await bridge.previewDeleteLibrary(libraryId)) } catch (reason) { setError((reason as Error).message) } }
@@ -150,20 +116,12 @@ export default function LibrariesPage() {
             <StatusBadge tone={online ? 'success' : 'warning'} label={online ? '在线' : '离线'}/>
             <Button size="small" variant="outlined" onClick={() => navigate(`/media?libraryId=${library.id}&libraryName=${encodeURIComponent(library.name)}`)}>查看影片</Button>
             <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={!library.enabled || scanning !== undefined} onClick={() => void scan(library.id, true)}>扫描影片</Button>
-            <Button size="small" variant="outlined" color="secondary" disabled={!library.enabled || scanning !== undefined || diagnosticStatus?.state === 'Running' || diagnosticStatus?.state === 'Starting'} onClick={() => void startDiagnosticScan(library.id)}>诊断并扫描（仅本次）</Button>
             <Button size="small" variant="outlined" color="warning" startIcon={<DeleteSweepRoundedIcon/>} disabled={library.missingCount === 0 || busy} onClick={() => void previewMissingCleanup(library.id)}>清理缺失记录</Button>
             <Tooltip title="编辑媒体库"><IconButton aria-label="编辑媒体库" onClick={() => openEdit(library)}><EditRoundedIcon/></IconButton></Tooltip>
             <Tooltip title="删除媒体库定义"><IconButton aria-label="删除媒体库定义" color="error" onClick={() => void previewDelete(library.id)}><DeleteOutlineRoundedIcon/></IconButton></Tooltip>
           </Stack>
         </Box>
         {!online && <Alert severity="warning" sx={{ mb: 2 }}>远程媒体库当前不可访问，已跳过扫描，现有影片不会删除。</Alert>}
-        {diagnosticStatus?.taskId && diagnosticStatus.state !== 'Idle' && <Alert severity={diagnosticStatus.state === 'Completed' ? 'success' : diagnosticStatus.state === 'Failed' ? 'error' : 'info'} sx={{ mb: 2 }}>
-          <Stack spacing={1}>
-            <Typography variant="body2">SQLite 诊断扫描：{diagnosticStatus.message || diagnosticStatus.state}{diagnosticStatus.scanStatus ? `（${diagnosticStatus.scanStatus}）` : ''}{diagnosticStatus.state === 'Running' && diagnosticStatus.totalItems ? ` ${diagnosticStatus.completedItems || 0}/${diagnosticStatus.totalItems}（${Math.round(diagnosticStatus.progress || 0)}%）` : ''}</Typography>
-            {diagnosticStatus.environmentVariableEnabled && <Typography variant="caption">检测到 LMM_SQLITE_LOCK_DIAGNOSTICS=1：旧环境变量仍保持兼容并可能记录其他请求；本次 Session 会在扫描结束后关闭。</Typography>}
-            {diagnosticStatus.sessionId && ['Completed', 'Failed', 'Cancelled'].includes(diagnosticStatus.state) && <Button size="small" variant="outlined" onClick={() => void bridge.exportDiagnosticScan(true)}>导出诊断 ZIP</Button>}
-          </Stack>
-        </Alert>}
         <HealthMeter label="文件可用率" value={health} detail={`${library.missingCount} 个缺失`} tone={health > 95 ? 'success' : health > 80 ? 'warning' : 'error'}/>
       </CardContent></Card>
     })}</Stack> : <EmptyState title="没有媒体库" description="新建媒体库并添加至少一个绝对路径来源文件夹，即可开始扫描。"/>)}
