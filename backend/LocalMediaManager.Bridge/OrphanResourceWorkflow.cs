@@ -41,7 +41,7 @@ public sealed partial class SafeDeleteWorkflowService
 
     public async Task<OrphanResourcePage> OrphanPageAsync(string? kind,string? classification,int limit,int offset,CancellationToken token=default)
     {
-        limit=Math.Clamp(limit,1,100); offset=Math.Max(0,offset);
+        limit=Math.Clamp(limit,1,200); offset=Math.Max(0,offset);
         await using var db=await OpenAsync(SqliteOpenMode.ReadOnly,token);
         string filter="s.ScanTaskId=(SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1) AND r.Classification<>'Deleted'";
         if(!string.IsNullOrWhiteSpace(kind) && kind!="all") filter+=" AND r.Kind=$kind";

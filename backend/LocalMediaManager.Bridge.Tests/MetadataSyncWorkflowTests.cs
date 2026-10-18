@@ -878,14 +878,42 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         }
         MetadataSyncExecutor executor = CreateExecutor();
 
-        BatchTaskMutationResult result = await executor.EnqueueBatchAsync([1, 2, 2]);
-        BatchTaskMutationResult second = await executor.EnqueueBatchAsync([1]);
+        SyncBatchLaunchResult result = await executor.EnqueueBatchAsync([1, 2, 2]);
+        SyncBatchLaunchResult second = await executor.EnqueueBatchAsync([1]);
 
         Assert.Equal(2, result.Count);
-        Assert.Equal(1, second.Count);
+        Assert.Equal(0, second.Count);
+        Assert.Equal(1, second.Reused);
+        Assert.Single(second.TaskIds);
         await using SqliteConnection verify = await Open();
         Assert.Equal(2, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync'"));
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=1"));
+    }
+
+    [Fact]
+    public async Task BatchSyncContinuesAfterInvalidAndUnnumberedMoviesAndReportsProgress()
+    {
+        await using (var connection = await Open()) {
+            await InsertMovie(connection, 1, "");
+            await InsertMovie(connection, 2, "BATCH-002");
+            await InsertPrimaryFile(connection, 1, "no-number");
+            await InsertPrimaryFile(connection, 2, "BATCH-002");
+        }
+        MetadataSyncExecutor executor = CreateExecutor();
+
+        SyncBatchLaunchResult result = await executor.EnqueueBatchAsync([1, 999, 2]);
+
+        Assert.Equal(1, result.Count);
+        Assert.Equal(1, result.Skipped);
+        Assert.Equal(1, result.Failed);
+        Assert.Single(result.TaskIds);
+        await using (var connection = await Open()) {
+            await Execute(connection, "UPDATE Tasks SET Status='CompletedWithWarnings' WHERE Id=$id", ("$id", result.TaskIds[0]));
+        }
+        SyncBatchProgress progress = await executor.ReadBatchProgressAsync(result.TaskIds, CancellationToken.None);
+        Assert.Equal(1, progress.Total);
+        Assert.Equal(1, progress.Succeeded);
+        Assert.Equal(0, progress.Active);
     }
 
     [Fact]
@@ -919,6 +947,28 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         Assert.Equal("Skipped", result.Status);
         await using SqliteConnection verify = await Open();
         Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=1"));
+    }
+
+    [Fact]
+    public async Task FilteredSyncReportsReusedTaskInsteadOfNewTask()
+    {
+        await using (var connection = await Open()) {
+            await InsertMovie(connection, 1, "BATCH-001");
+            await InsertPrimaryFile(connection, 1, "BATCH-001");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Libraries(Id,Name,LibraryType,IsEnabled,SortOrder,CreatedAt,UpdatedAt) VALUES(1,'Standard','Standard',1,0,$at,$at)", ("$at", at));
+            await Execute(connection, "UPDATE MediaFiles SET LibraryId=1 WHERE MovieId=1");
+        }
+        MetadataSyncExecutor executor = CreateExecutor();
+        var filter = new FilteredMovieSyncCommand(MetadataStatus: "unscraped");
+
+        FilteredMovieSyncResult first = await executor.EnqueueFilteredAsync(filter, CancellationToken.None);
+        FilteredMovieSyncResult second = await executor.EnqueueFilteredAsync(filter, CancellationToken.None);
+
+        Assert.Equal(1, first.Count);
+        Assert.Equal(0, second.Count);
+        Assert.Equal(1, second.Reused);
+        Assert.Equal(first.TaskIds, second.TaskIds);
     }
 
     [Fact]

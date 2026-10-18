@@ -1266,7 +1266,11 @@ internal static class JavBusParser
     private static string? Absolute(string? value, string baseUrl)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
-        return Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) ? uri.ToString() : Uri.TryCreate(new Uri(baseUrl), value, out uri) ? uri.ToString() : null;
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? page)
+            || page.Scheme is not ("http" or "https")) return null;
+        return Uri.TryCreate(page, value, out Uri? uri) && uri.Scheme is "http" or "https"
+            ? uri.ToString()
+            : null;
     }
     private static int? Duration(string? value) => Regex.Match(value ?? "", @"\d+") is { Success: true } match && int.TryParse(match.Value, out int minutes) ? minutes * 60 : null;
     private static string? Date(string? value) => DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime date) && date.Year > 1900 ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;

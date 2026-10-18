@@ -165,6 +165,24 @@ public sealed class ProviderEngineTests
         Assert.Contains("Fixture Genre", result.Genres);
         Assert.Contains(result.Images, value => value.Type == "Poster");
         Assert.Contains(result.Images, value => value.Type == "Preview");
+        Assert.Contains(result.Images, value => value.Type == "Poster" && value.Url == $"https://example.test/images/{code}.jpg");
+        Assert.Contains(result.Images, value => value.Type == "Preview" && value.Url == $"https://example.test/samples/{code}-01.jpg");
+        Assert.Contains(result.ActorImages ?? [], value => value.Name == "Fixture Actor" && value.ImageUrl == "https://example.test/actors/a.jpg");
+    }
+
+    [Fact]
+    public void JavBusParserRejectsNonHttpImageAddresses()
+    {
+        const string html = """
+            <a class="bigImage" href="file:///private/poster.jpg">cover</a>
+            <a href="/star/fixture"><img src="file:///private/actor.jpg"/>Fixture Actor</a>
+            <a class="sample-box" href="/samples/preview.jpg">sample</a>
+            """;
+        ProviderMetadata result = JavBusParser.Parse(html, "https://example.test/movie", "IPX-403");
+
+        Assert.DoesNotContain(result.Images, value => value.Type == "Poster");
+        Assert.Empty(result.ActorImages ?? []);
+        Assert.Contains(result.Images, value => value.Type == "Preview" && value.Url == "https://example.test/samples/preview.jpg");
     }
 
     public static IEnumerable<object[]> ParserCases() => Enumerable.Range(1, 50)

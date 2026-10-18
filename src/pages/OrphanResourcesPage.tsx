@@ -10,6 +10,7 @@ import type { OrphanCleanPreview, OrphanResourcePage, OrphanResourceSummary, Tas
 const classifications = { Confirmed: '已确认孤立', Possible: '可能孤立', Unknown: '无法确认归属', Referenced: '仍有引用', Missing: '缺失或离线' }
 const kinds: Record<string, string> = { Image: '图片', Poster: '海报', Fanart: '封面', Screenshot: '截图', Thumbnail: '缩略图', NFO: 'NFO', Cache: '媒体缓存', Metadata: '元数据存档', MetadataFile: '元数据文件' }
 const bytes = (value: number) => `${(value / 1024 / 1024).toFixed(2)} MB`
+const pageSize = 200
 
 export default function OrphanResourcesPage() {
   const navigate = useNavigate()
@@ -26,7 +27,7 @@ export default function OrphanResourcesPage() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const load = useCallback(async () => {
-    const [snapshot, resources] = await Promise.all([bridge.orphanSummary(), bridge.orphanResources(kind, classification, 50, (page - 1) * 50)])
+    const [snapshot, resources] = await Promise.all([bridge.orphanSummary(), bridge.orphanResources(kind, classification, pageSize, (page - 1) * pageSize)])
     setSummary(snapshot); setData(resources)
     if (snapshot.taskId && ['Pending', 'Running', 'Paused'].includes(snapshot.status)) setTask(await bridge.orphanTask(snapshot.taskId))
   }, [kind, classification, page])
@@ -88,7 +89,7 @@ export default function OrphanResourcesPage() {
         <Checkbox checked={selected.includes(item.id)} disabled={item.classification !== 'Confirmed' || busy} onChange={(_, checked) => setSelected(ids => checked ? [...ids, item.id] : ids.filter(id => id !== item.id))}/>
         <Stack sx={{ minWidth: 0 }}><Typography sx={{ overflowWrap: 'anywhere' }}>{item.path || `影片 ${item.originalMovieId} 的元数据存档`}</Typography><Typography variant="body2" color="text.secondary">{kinds[item.kind] || item.kind} · {bytes(item.size)} · {item.reason}</Typography></Stack>
       </Stack>)}
-      {data && <Pagination count={Math.max(1, Math.ceil(data.total / 50))} page={page} onChange={(_, value) => setPage(value)}/>}
+      {data && <Pagination count={Math.max(1, Math.ceil(data.total / pageSize))} page={page} onChange={(_, value) => setPage(value)}/>}
     </Stack>
     <Dialog open={Boolean(preview)} onClose={busy ? undefined : () => setPreview(undefined)} fullWidth maxWidth="md">
       <DialogTitle>永久清理孤立资源？</DialogTitle><DialogContent dividers><Stack spacing={1}>

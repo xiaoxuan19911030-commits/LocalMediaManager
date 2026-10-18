@@ -649,6 +649,8 @@ app.MapPost("/api/videos/{movieId:long}/sync", async (long movieId, string? sour
     Results.Ok(await service.EnqueueAsync(movieId, "Manual", overwrite: false, source)));
 app.MapPost("/api/videos/{movieId:long}/rescrape", async (long movieId, MetadataSyncExecutor service) => Results.Ok(await service.EnqueueAsync(movieId, "Rescrape", overwrite: true)));
 app.MapPost("/api/videos/batch/sync", async (IReadOnlyList<long> movieIds, MetadataSyncExecutor service) => Results.Ok(await service.EnqueueBatchAsync(movieIds)));
+app.MapPost("/api/videos/batch/sync-progress", async (SyncBatchProgressCommand command, MetadataSyncExecutor service, CancellationToken token) =>
+    Results.Ok(await service.ReadBatchProgressAsync(command.TaskIds, token)));
 app.MapPost("/api/videos/library/sync", async (SyncLibraryCommand command, MetadataSyncExecutor service) => Results.Ok(await service.EnqueueLibraryAsync(command.LibraryId)));
 app.MapPost("/api/videos/filter-sync/preview", async (FilteredMovieSyncCommand command, MetadataSyncExecutor service, CancellationToken token) =>
     Results.Ok(await service.PreviewFilteredAsync(command, token)));
@@ -658,7 +660,7 @@ app.MapPost("/api/videos/filter-images/screenshot", async (FilteredMovieSyncComm
     Results.Ok(await service.EnqueueFilteredScreenshotsAsync(command, token)));
 app.MapGet("/api/orphan-resources/tasks/{id:long}", async (long id, SafeDeleteWorkflowService workflow, CancellationToken ct) => Results.Ok(await workflow.ReadOrphanTaskAsync(id, ct)));
 app.MapGet("/api/orphan-resources/summary", async (SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.OrphanSummaryAsync(token)));
-app.MapGet("/api/orphan-resources", async (string? kind,string? classification,int? limit,int? offset,SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.OrphanPageAsync(kind,classification,limit??50,offset??0,token)));
+app.MapGet("/api/orphan-resources", async (string? kind,string? classification,int? limit,int? offset,SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.OrphanPageAsync(kind,classification,limit??200,offset??0,token)));
 app.MapPost("/api/orphan-resources/scan", async (SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.StartOrphanScanAsync(token)));
 app.MapPost("/api/orphan-resources/preview", async (OrphanCleanCommand command,SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.PreviewOrphanCleanAsync(command,token)));
 app.MapPost("/api/orphan-resources/execute", async (OrphanCleanConfirm command,SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.ExecuteOrphanCleanAsync(command,token)));

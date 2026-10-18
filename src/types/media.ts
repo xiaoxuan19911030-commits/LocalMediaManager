@@ -401,7 +401,10 @@ export interface MetadataCompletionPreview {
   canRollback: boolean; dryRun: boolean
 }
 export interface MetadataCompletionExportResult { markdownPath: string; csvPath: string; items: number; message: string }
-export interface FilteredMovieSyncResult { count: number; message: string }
+export interface SyncBatchItemIssue { movieId: number; reason: string }
+export interface SyncBatchLaunchResult { count: number; reused: number; skipped: number; failed: number; taskIds: number[]; issues: SyncBatchItemIssue[]; message: string }
+export interface SyncBatchProgress { total: number; active: number; succeeded: number; failed: number }
+export interface FilteredMovieSyncResult { count: number; message: string; reused?: number; skipped?: number; failed?: number; taskIds?: number[]; issues?: SyncBatchItemIssue[] }
 export interface DiagnosticItem { severity: 'error' | 'warning' | 'info'; code: string; title: string; detail: string; count: number }
 export interface DiagnosticsResult { integrity: string; foreignKeyErrors: number; items: DiagnosticItem[] }
 export interface DuplicateMovie {

@@ -1409,3 +1409,30 @@
 - 发布代码 revision：`c37ef1f4a12e77875979b7ed8f6571aa5c2e19c2`。Server Image ID `sha256:b0cc300f67237133ee7dd874c17ccdd38a0969ce38ef3ad88279225e83db9893`；Remote Edge Image ID `sha256:8918f4003d6408cc624148284c14effeafea7199bea7d7a29bfbeca0d06585f1`；均为 linux/amd64 且 revision 一致。
 - 产物：`artifacts/fnos-release-1.8.5/localmediamanager-images-1.8.5.tar`，SHA-256 `548AEC22BDD84D01FFCEDFB5476C043B78874164A99DEF16641A8A7E48B4212A`；`artifacts/fnos-release-1.8.5/localmediamanager-1.8.5.fpk`，SHA-256 `C2C0B4F75478AA4A4967ECD4AD2F85FA3DAF6C1B9FF4EF6DB788043C3F62C607`。桌面副本校验一致。
 - 验证：Bridge 767/767、Web 17/17、fnOS controller 44/44；原生隔离 Docker 授权挂载/API/lifecycle 回归及完整 release preflight PASS。fnOS 平台事件及真机安装仍 `NOT_TESTED`。
+## 2026-10-18 - ORPHAN-RESOURCE-PAGE-200
+
+- **授权/范围：** 用户明确要求将孤立资源每次可选清理量由 50 提高到 200；仅调整资源列表分页、接口默认分页及上限，不改变清理预览、确认、执行、引用复核或数据。
+- **证据/根因：** 1.8.5 源码中页面固定请求 50 项并按 50 分页，接口内部将单页限制为 100；切页还会清空选择，因此一次只能选择当前页 50 项。
+- **处理：** 页面与 Bridge 默认页长改为 200，资源列表接口默认值及最大页长同步为 200；清理预览 500 项上限保持不变。
+- **验证/待验：** 本地 TypeScript 检查通过；相关 SafeDeleteWorkflowTests 48/48 通过，包含孤立资源扫描、预览、执行与重试；未操作正式数据库、媒体、NAS 或发布产物。回退仅需恢复这四处分页参数，用户数据不受影响。
+
+## 2026-10-18 - JAVBUS-IMAGE-URL-SCHEME-IPX-403
+
+- **授权/范围：** 用户提供 IPX-403 手动同步日志并确认修复；只调整 JavBus 图片地址解析及专项测试，不改元数据合并、批量任务调度、数据库、正式媒体或 Provider 设置。
+- **证据/根因：** 日志显示番号识别、JavBus 详情、元数据合并与 NFO 写入成功；Poster 和一张演员头像下载失败，错误为 `The 'file' scheme is not supported`。源码中 JavBus `Absolute` 先按任意绝对 URI 接受图片地址，因此非 HTTP URI 可进入仅支持 HTTP 的图片下载器；在具体现场中 `file:` 是源页面直接给出还是相对地址被解析为文件 URI，日志未包含原始地址，不能进一步断言。
+- **处理：** JavBus 所有图片地址先相对于 HTTP(S) 页面 URL 解析，再仅接受 HTTP(S) 结果；相同规则覆盖 Poster、Preview 和演员头像，拒绝显式 `file:` 等协议。
+- **验证/待验：** 本地 JavBus Provider/同步解析定向测试 52/52 通过，覆盖根相对 Poster/Preview/演员头像及显式 `file:` 拒绝；`git diff --check` 通过。未连接 NAS、未进行真实数据源下载或重新同步正式影片。若实际页面只提供不可访问的图片地址，仍会报告缺图，需要新的页面证据；回退仅恢复 JavBus 地址解析函数。
+
+## 2026-10-18 - BATCH-SYNC-STATUS-AND-WALL-REFRESH
+
+- **授权/范围：** 用户确认检查并修复影片墙批量同步后仍留在“未刮削”的流程；仅调整批量/筛选入队反馈、任务状态读取和影片墙刷新，不操作正式数据库、媒体或 NAS。
+- **证据/根因：** “未刮削”由 `Movies.IsScraped` 或 NFO 文档证据判定，已有图片不能使其变为“已刮削”；批量接口原先按所选影片数量报告“已创建”，即使该影片已有活动任务。页面只在入队时显示提示，没有在任务完成后刷新。单项无效影片还会中断后续批量入队。没有现场正式任务队列数据，无法断言用户此前每次批量任务的最终状态。
+- **处理：** 区分新建、复用、跳过和未创建，并逐项继续处理；返回任务 ID，提供只读批量状态接口；影片墙跟踪任务完成并刷新列表，让已成功写入元数据的影片退出“未刮削”筛选。完成带警告的任务计入成功，失败/无结果按失败显示。
+- **验证/待验：** 批量入队/跳过/状态与筛选重复入队专项测试 3/3 通过，Web TypeScript 检查通过；未连接正式环境，未验证历史积压任务的完成情况或真实 Provider 可用性。页面关闭后仍可在任务中心查看任务；本次未构建、发布或部署。
+
+## 2026-10-18 - FNOS-LOCAL-PACKAGE-1.8.6
+
+- **授权/范围：** 用户要求完成后提供安装包自行试装；按正式 fnOS 手动安装流程将 `VERSION` 从 1.8.5 递增为 1.8.6，同步 Web、Desktop 版本声明、fnOS manifest 与 Compose 镜像标签，准备 Server/Remote Edge 合并镜像 tar 和 FPK。不连接、上传或部署 NAS，不改正式媒体和数据。
+- **版本依据：** 本工作树 `VERSION=1.8.5` 且已有 1.8.5 正式本地产物；1.8.6 是下一个符合三段单数字规则的版本。
+- **验证：** 1.8.6 Web Release 构建通过；相关 Bridge Release 测试 117/117 通过，涵盖孤立资源、JavBus 图片和批量同步。最终镜像、tar、FPK 及发布门禁在构建完成后核验，未通过不得交付。
+- **防复发：** 安装必须先手动导入同版双镜像 tar，再在应用中心上传 FPK 原地升级；保留旧包和用户数据，不能把本地构建当作 NAS 验收。

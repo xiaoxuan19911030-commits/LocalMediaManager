@@ -11,6 +11,7 @@ import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
+import { serialPoll } from '@/services/serialPoll'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
 import type { AdvancedSearchFilters, MediaItem, SafeDeletePreviewCommand } from '@/types/media'
 
@@ -47,12 +48,41 @@ export default function MediaPage() {
   const [editMode, setEditMode] = useState(false)
   const [syncAllBusy, setSyncAllBusy] = useState(false)
   const [reloadSignal, setReloadSignal] = useState(0)
+  const [syncTaskIds, setSyncTaskIds] = useState<number[]>([])
   const [contextMenu, setContextMenu] = useState<{ mouseX: number; mouseY: number; item: MediaItem; cropMode: 'AutoFace' | 'Left' | 'Center' | 'Right' }>()
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const cropSubmenuRef = useRef<HTMLDivElement>(null)
   const [cropSubmenuOpen, setCropSubmenuOpen] = useState(false)
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
   const refresh = () => setReloadSignal((value) => value + 1)
+  const trackSyncTasks = (taskIds?: number[]) => {
+    if (taskIds?.length) setSyncTaskIds((current) => Array.from(new Set([...current, ...taskIds])))
+  }
+  useEffect(() => {
+    if (!syncTaskIds.length) return
+    const controller = new AbortController()
+    let lastSucceeded = 0
+    const poll = async () => {
+      let active = 0, succeeded = 0, failed = 0
+      for (let offset = 0; offset < syncTaskIds.length; offset += 5000) {
+        const progress = await bridge.syncBatchProgress(syncTaskIds.slice(offset, offset + 5000), controller.signal)
+        active += progress.active
+        succeeded += progress.succeeded
+        failed += progress.failed
+      }
+      if (controller.signal.aborted) return
+      if (succeeded > lastSucceeded) refresh()
+      lastSucceeded = succeeded
+      if (active === 0) {
+        const finishedIds = new Set(syncTaskIds)
+        setSyncTaskIds((current) => current.filter((id) => !finishedIds.has(id)))
+        setNotice(`同步任务结束：成功 ${succeeded} 项，失败 ${failed} 项。影片墙已刷新。`)
+        refresh()
+      }
+    }
+    const stop = serialPoll(poll, 5000)
+    return () => { controller.abort(); stop() }
+  }, [syncTaskIds])
   const closeContextMenu = () => { setContextMenu(undefined); setCropSubmenuOpen(false) }
   const openContextMenu = (event: MouseEvent, item: MediaItem) => {
     event.preventDefault()
@@ -100,7 +130,7 @@ export default function MediaPage() {
     setSelected((current) => allSelected ? current.filter((id) => !pageIds.includes(id)) : Array.from(new Set([...current, ...pageIds])))
   }
   const createBatchSync = () => selected.length && bridge.createBatchSync(selected)
-    .then((result) => { setNotice(result.message); setSelected([]) })
+    .then((result) => { setNotice(result.message); trackSyncTasks(result.taskIds); setSelected([]) })
     .catch((reason: Error) => setNotice(reason.message))
   const createFilteredSync = async (filters: AdvancedSearchFilters) => {
     if (syncAllBusy) return
@@ -111,6 +141,7 @@ export default function MediaPage() {
       if (!window.confirm(`将同步当前筛选结果，共 ${preview.count} 部影片。`)) return
       const result = await bridge.createFilteredSync(filters)
       setNotice(result.message)
+      trackSyncTasks(result.taskIds)
     } catch (reason) {
       setNotice((reason as Error).message)
     } finally {
