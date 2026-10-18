@@ -363,4 +363,3 @@ fnOS 安装壳的已知稳定恢复产物：
 - 合并镜像 tar：`artifacts/fnos-release-1.8.6/localmediamanager-images-1.8.6.tar`，267,132,928 bytes，SHA-256 `192E294454B1D47E374713181F86E8CC68CAC30688B7865A99FB1FA87C099353`。FPK：`artifacts/fnos-release-1.8.6/localmediamanager-1.8.6.fpk`，407,965 bytes，SHA-256 `12911FE5FB13B714BC93A819374D34F3B4ED8BCB44938D4F37D3E0B877F23B2C`。两份文件已复制到桌面 `LMM-fnOS-1.8.6`，副本 SHA-256 一致。
 - 本地相关 Bridge Release 测试 117/117、Web Release 构建、fnpack 原生权限及最终 FPK/tar 静态门禁通过；隔离 Docker 原生媒体授权/Gateway 回归在一次本地 35 秒 Gateway 重建超时后完整重跑 PASS。真实 fnOS 平台事件、安装升级、IPX-403 图片下载及历史批量任务状态仍待用户试装反馈，不能视为真机验收。
 - 安装顺序：先在 fnOS Docker 手动导入合并镜像 tar 并核对双镜像 1.8.6 标签，再在应用中心上传 FPK 原地升级。保留旧包和数据，不卸载、不删库。
-
