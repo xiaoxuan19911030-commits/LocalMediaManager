@@ -1436,3 +1436,5 @@
 - **版本依据：** 本工作树 `VERSION=1.8.5` 且已有 1.8.5 正式本地产物；1.8.6 是下一个符合三段单数字规则的版本。
 - **验证：** 1.8.6 Web Release 构建通过；相关 Bridge Release 测试 117/117 通过，涵盖孤立资源、JavBus 图片和批量同步。最终镜像、tar、FPK 及发布门禁在构建完成后核验，未通过不得交付。
 - **防复发：** 安装必须先手动导入同版双镜像 tar，再在应用中心上传 FPK 原地升级；保留旧包和用户数据，不能把本地构建当作 NAS 验收。
+- **最终产物：** 发布代码 revision `2746506dd549675cb336122b3d251256ee76ffaa`；Server Image ID `sha256:07865bc487cabd9a6b6045af70156a4f673895d4dff5aec94d177cf94966a6b4`，Edge Image ID `sha256:c4558d6b99b053168b540f5aff8ee7e0872f2ecca6346b5a8431437e88f5bf0d`，均为 linux/amd64 且 OCI revision 一致。合并 tar SHA-256 `192E294454B1D47E374713181F86E8CC68CAC30688B7865A99FB1FA87C099353`；FPK SHA-256 `12911FE5FB13B714BC93A819374D34F3B4ED8BCB44938D4F37D3E0B877F23B2C`。桌面副本校验一致。
+- **最终门禁：** 静态 FPK/tar/Compose/版本门禁通过；原生 Controller 44/44。首次隔离 Docker 授权回归在第 9 次 Gateway 重建等待 35 秒超时，保留失败 fixture；Docker 构建负载结束后完整重跑通过，包含全部实际挂载、API、Gateway 重连和数据保留场景。`FNOS_PLATFORM_EVENTS=NOT_TESTED`，真机仍待用户安装。

@@ -355,3 +355,12 @@ fnOS 安装壳的已知稳定恢复产物：
 - 构建：Server/Remote Edge 均 linux/amd64，OCI revision 一致；FPK 不含镜像，合并 tar 仅含两张正式镜像。
 - 验证：Bridge 672/672、Performance Harness 27/27、Web build/typecheck、Compose、Shell LF 17/17、Controller 44/44、fnOS native media regression 通过；隔离 lmm-test 新项目健康检查 HTTP 200，数据库迁移正常。旧 lmm-test 卷的 0024 checksum mismatch 被识别为旧测试数据问题，未删除或修改该卷。
 - 产物：FPK/tar 位于 `artifacts/fnos-release-1.5.7`；未上传、未安装 NAS，FNOS_PLATFORM_EVENTS 仍待真机验收。
+
+## 2026-10-18 - 1.8.6 孤立资源、JavBus 图片与批量同步本地 fnOS 交付就绪
+
+- 用户要求提供安装包自行试装；仅在本地生成并验证，未连接、上传或部署 NAS，正式数据未操作。版本由 1.8.5 递增为 1.8.6；发布代码 revision `2746506dd549675cb336122b3d251256ee76ffaa`。
+- Server 镜像 `ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.8.6` Image ID `sha256:07865bc487cabd9a6b6045af70156a4f673895d4dff5aec94d177cf94966a6b4`；Remote Edge 镜像 `ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:1.8.6` Image ID `sha256:c4558d6b99b053168b540f5aff8ee7e0872f2ecca6346b5a8431437e88f5bf0d`。二者均为 linux/amd64 且 OCI revision 匹配发布代码。
+- 合并镜像 tar：`artifacts/fnos-release-1.8.6/localmediamanager-images-1.8.6.tar`，267,132,928 bytes，SHA-256 `192E294454B1D47E374713181F86E8CC68CAC30688B7865A99FB1FA87C099353`。FPK：`artifacts/fnos-release-1.8.6/localmediamanager-1.8.6.fpk`，407,965 bytes，SHA-256 `12911FE5FB13B714BC93A819374D34F3B4ED8BCB44938D4F37D3E0B877F23B2C`。两份文件已复制到桌面 `LMM-fnOS-1.8.6`，副本 SHA-256 一致。
+- 本地相关 Bridge Release 测试 117/117、Web Release 构建、fnpack 原生权限及最终 FPK/tar 静态门禁通过；隔离 Docker 原生媒体授权/Gateway 回归在一次本地 35 秒 Gateway 重建超时后完整重跑 PASS。真实 fnOS 平台事件、安装升级、IPX-403 图片下载及历史批量任务状态仍待用户试装反馈，不能视为真机验收。
+- 安装顺序：先在 fnOS Docker 手动导入合并镜像 tar 并核对双镜像 1.8.6 标签，再在应用中心上传 FPK 原地升级。保留旧包和数据，不卸载、不删库。
+
