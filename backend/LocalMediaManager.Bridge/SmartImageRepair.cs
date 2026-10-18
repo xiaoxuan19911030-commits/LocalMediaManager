@@ -45,6 +45,7 @@ public sealed partial class MetadataSyncExecutor
             INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
             SELECT 'Sync','Pending','Pending',0,1,0,json_object('MovieId',m.Id,'Trigger','ImageRepair','Overwrite',json('false'),'TargetFields',json('["Poster","Fanart"]')),$at,$at,m.Id
             FROM Movies m WHERE m.Id IN (SELECT value FROM json_each($ids))
+            AND NULLIF(TRIM(COALESCE(m.Code,'')),'') IS NOT NULL
             AND NOT EXISTS(SELECT 1 FROM Tasks t WHERE t.TaskType='Sync' AND t.CurrentMovieId=m.Id AND t.Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled'))
             """;
         insert.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids)); insert.Parameters.AddWithValue("$at", queuedAt);
@@ -63,8 +64,18 @@ public sealed partial class MetadataSyncExecutor
         read.Parameters.AddWithValue("$at", queuedAt);
         var found = new Dictionary<long, long>();
         await using (var rows = await read.ExecuteReaderAsync(token)) while (await rows.ReadAsync(token)) if (!rows.IsDBNull(1)) found[rows.GetInt64(0)] = rows.GetInt64(1);
+        var withoutNumber = new HashSet<long>();
+        await using (var query = db.CreateCommand()) {
+            query.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($ids)) AND NULLIF(TRIM(COALESCE(Code,'')),'') IS NULL";
+            query.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+            await using var rows = await query.ExecuteReaderAsync(token);
+            while (await rows.ReadAsync(token)) withoutNumber.Add(rows.GetInt64(0));
+        }
         var states = (await ReadImageRepairStatesAsync(found.Values.ToArray(), token)).ToDictionary(state => state.MovieId);
-        foreach (long id in ids) results.Add(states.GetValueOrDefault(id) ?? new(0, id, "Failed", "影片不存在或已有同步任务，请在任务中心核实后重试。"));
+        foreach (long id in ids) results.Add(states.GetValueOrDefault(id)
+            ?? (withoutNumber.Contains(id)
+                ? new(0, id, "Skipped", "影片没有番号，已跳过图片修复。")
+                : new(0, id, "Failed", "影片不存在或已有同步任务，请在任务中心核实后重试。")));
         return results;
     }
 

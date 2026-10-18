@@ -417,7 +417,7 @@ public static class ProductReader
         // our four-attempt retry policy even starts.
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource=path, Mode=SqliteOpenMode.ReadOnly, Cache=SqliteCacheMode.Private,
-            Pooling=false, DefaultTimeout=2
+            Pooling=false, DefaultTimeout=1
         }.ToString());
         try {
             await connection.OpenAsync(token);

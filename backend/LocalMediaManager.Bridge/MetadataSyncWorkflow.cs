@@ -608,12 +608,12 @@ public sealed partial class MetadataSyncExecutor(
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
                 if (adaptiveEnabled) maxConcurrentSyncTasks = adaptiveScheduler.Evaluate(SqlitePriority.ForegroundActive);
-                MetadataProviderContext settings = await ReadProviderContextAsync(stoppingToken);
                 foreach (Task completed in running.Where(task => task.IsCompleted).ToArray()) {
                     running.Remove(completed);
                     if (completed.IsFaulted) await completed;
                 }
                 while (running.Count < maxConcurrentSyncTasks) {
+                    MetadataProviderContext settings = await ReadProviderContextAsync(stoppingToken);
                     long? taskId = await ClaimAsync(stoppingToken);
                     if (taskId is null) break;
                     running.Add(RunClaimedAsync(taskId.Value, settings, stoppingToken));
@@ -686,14 +686,19 @@ public sealed partial class MetadataSyncExecutor(
             throw new InvalidOperationException("普通媒体库影片不执行番号刮削或 Provider 元数据同步。");
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", ("$id", movieId)) == 0)
             throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
+        if (string.Equals(trigger, "FilteredRepair", StringComparison.OrdinalIgnoreCase)
+            && await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id AND NULLIF(TRIM(COALESCE(Code,'')),'') IS NULL", ("$id", movieId)) > 0)
+            return new(0, "Skipped", "该影片没有番号，筛选修复不会重复创建无法执行的同步任务。");
         if (IsAutomaticTrigger(trigger) && autoSyncFailures is not null && await autoSyncFailures.ShouldSkipAsync(movieId))
             return new(0, "Skipped", "该影片已连续 3 次因相同番号或资源问题自动同步失败，已跳过；手动同步仍可执行。");
-        long existing = await ScalarLongAsync(connection, "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=$movie AND Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')", ("$movie", movieId));
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        long existing = await ScalarLongAsync(connection, "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=$movie AND Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')", transaction, ("$movie", movieId));
         if (existing > 0) return new(existing, "Pending", "该影片已有同步任务。");
-        long id = await InsertIdAsync(connection, """
+        long id = await InsertIdAsync(connection, transaction, """
             INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
             VALUES('Sync','Pending','Pending',$provider,0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();
             """, ("$provider", NormalizeSource(source) ?? "Auto"), ("$payload", JsonSerializer.Serialize(new { MovieId=movieId, Trigger=trigger, Overwrite=overwrite, Source=NormalizeSource(source), TargetFields=targetFields })), ("$at", Now()), ("$movie", movieId));
+        await transaction.CommitAsync();
         await logs.WriteAsync(id, "Info", $"同步任务已创建（{trigger}）。");
         return new(id, "Pending", "同步任务已创建。");
     }
@@ -747,11 +752,15 @@ public sealed partial class MetadataSyncExecutor(
     public async Task<FilteredMovieSyncResult> EnqueueFilteredAsync(FilteredMovieSyncCommand command, CancellationToken cancellationToken) {
         IReadOnlyList<long> ids = await ReadFilteredMovieIdsAsync(command);
         if (ids.Count == 0) return new(0, "当前筛选结果没有匹配影片，未创建同步任务。");
+        int created = 0;
         foreach (long id in ids) {
             cancellationToken.ThrowIfCancellationRequested();
-            await EnqueueAsync(id, "FilteredRepair", false, null, command.TargetFields);
+            MetadataSyncLaunchResult result = await EnqueueAsync(id, "FilteredRepair", false, null, command.TargetFields);
+            if (result.Status == "Pending") created++;
         }
-        return new(ids.Count, $"已为当前筛选结果的 {ids.Count} 部影片创建同步任务。");
+        return new(created, created == ids.Count
+            ? $"已为当前筛选结果的 {created} 部影片创建同步任务。"
+            : $"筛选结果 {ids.Count} 部影片中，已创建 {created} 个同步任务；无番号影片已跳过。 ");
     }
 
     private Task<IReadOnlyList<long>> ReadFilteredMovieIdsAsync(FilteredMovieSyncCommand command) =>
@@ -1083,6 +1092,7 @@ public sealed partial class MetadataSyncExecutor(
     private static Task ExecuteAsync(SqliteConnection c,string sql,params (string,object?)[] p)=>ExecuteAsync(c,sql,null,p);
     private static async Task ExecuteAsync(SqliteConnection c,string sql,System.Data.Common.DbTransaction? tx,params (string,object?)[] p){await using var x=c.CreateCommand();x.Transaction=(SqliteTransaction?)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);await x.ExecuteNonQueryAsync();}
     private static async Task<long> InsertIdAsync(SqliteConnection c,string sql,params (string,object?)[] p){await using var x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync());}
+    private static async Task<long> InsertIdAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,params (string,object?)[] p){await using var x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync());}
     private static Task<long> ScalarLongAsync(SqliteConnection c,string sql,params (string,object?)[] p)=>ScalarLongAsync(c,sql,null,p);
     private static async Task<long> ScalarLongAsync(SqliteConnection c,string sql,System.Data.Common.DbTransaction? tx,params (string,object?)[] p){await using var x=c.CreateCommand();x.Transaction=(SqliteTransaction?)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync()??0L);}
     private static async Task<string?> ScalarTextAsync(SqliteConnection c,string sql,params (string,object?)[] p){await using var x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return(await x.ExecuteScalarAsync())?.ToString();}

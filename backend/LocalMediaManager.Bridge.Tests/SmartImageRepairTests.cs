@@ -204,6 +204,22 @@ public sealed partial class MetadataSyncWorkflowTests
     }
 
     [Fact]
+    public async Task ImageRepairSkipsMoviesWithoutNumber()
+    {
+        string directory = await SeedRepairMovie(1, "");
+        await RepairPicture(directory, "poster.png");
+
+        var executor = CreateExecutor();
+        var result = Assert.Single(await executor.EnqueueImageRepairAsync(new([1])));
+
+        Assert.Equal(0, result.TaskId);
+        Assert.Equal("Skipped", result.Status);
+        Assert.Contains("没有番号", result.Message);
+        await using var verify = await Open();
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=1"));
+    }
+
+    [Fact]
     public async Task ImageRepairRejectsSharedCandidateAndAmbiguousGenericDirectory()
     {
         string directory = await SeedRepairMovie();

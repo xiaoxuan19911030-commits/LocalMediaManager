@@ -38,6 +38,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 同步任务入队的检查与插入改为同一短事务，避免并发请求为同一影片创建多个活动任务。
+- 筛选修复跳过没有番号、已知无法执行的影片，避免重复产生无效 Pending 同步任务。
+- 批量图片修复跳过没有番号的影片，并在结果中明确标记跳过，避免生成必然失败且占用同步队列的任务。
+- 同步执行器在已有活动任务占满并发槽时不再重复读取 Provider 配置。
+- 收紧任务分页和日志读取的 SQLite 驱动默认等待，缩短长锁冲突时的前台失败时间，不延长 SQLite busy_timeout。
+
 ### Features
 
 - v0.7.6 adds a unified Provider Catalog and Manager for registration, enabled state, priority, capabilities, requirements, health, failure classification, benchmark, and bounded TTL cache.

@@ -889,6 +889,39 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ConcurrentSyncRequestsCreateOnlyOneActiveTask()
+    {
+        await using (var connection = await Open()) {
+            await InsertMovie(connection, 1, "CONCURRENT-001");
+            await InsertPrimaryFile(connection, 1, "CONCURRENT-001");
+        }
+        MetadataSyncExecutor executor = CreateExecutor();
+
+        MetadataSyncLaunchResult[] results = await Task.WhenAll(
+            Enumerable.Range(0, 8).Select(_ => executor.EnqueueAsync(1, "Manual")));
+
+        Assert.Single(results.Select(result => result.TaskId).Distinct());
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=1"));
+    }
+
+    [Fact]
+    public async Task FilteredRepairSkipsMovieWithoutNumber()
+    {
+        await using (var connection = await Open()) {
+            await InsertMovie(connection, 1, "");
+            await InsertPrimaryFile(connection, 1, "no-number");
+        }
+        MetadataSyncExecutor executor = CreateExecutor();
+
+        MetadataSyncLaunchResult result = await executor.EnqueueAsync(1, "FilteredRepair");
+
+        Assert.Equal("Skipped", result.Status);
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=1"));
+    }
+
+    [Fact]
     public async Task LibrarySyncEnqueuesAllActiveMoviesInLibrary()
     {
         await using (var connection = await Open()) {
