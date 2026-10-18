@@ -13,7 +13,7 @@ public sealed record SafeDeletePreviewCommand(IReadOnlyList<long> MovieIds, stri
 public sealed record SafeDeleteExecuteCommand(string ConfirmationToken, bool ConfirmOriginalMedia = false, int? ConfirmCount = null, bool AllowPermanentDelete = false);
 public sealed record SafeDeleteExecuteRequest(IReadOnlyList<long> MovieIds, string Mode, bool DeleteDatabaseInfo,
     string ConfirmationToken, bool ConfirmOriginalMedia = false, int? ConfirmCount = null, bool AllowPermanentDelete = false, bool PreserveMovies = false);
-public sealed record SafeDeleteLaunchResult(long TaskId, string Status, int TotalItems, string Message);
+public sealed record SafeDeleteLaunchResult(long TaskId, string Status, int TotalItems, string Message) { public IReadOnlyList<long> TaskIds { get; init; } = []; }
 public sealed record SafeDeletePreview(string Mode, bool DeleteDatabaseInfo, int MovieCount, long EstimatedBytes,
     bool DeletesOriginalMedia, bool RequiresStrongConfirmation, string ConfirmationToken,
     IReadOnlyList<string> Warnings, IReadOnlyList<SafeDeleteMoviePreview> Items, bool PreserveMovies = false,
@@ -43,6 +43,8 @@ public sealed partial class SafeDeleteWorkflowService(
     private readonly ConcurrentDictionary<string, (string Token, DateTimeOffset Expires)> confirmations = new();
     private readonly ConcurrentDictionary<string, SafeDeleteMoviePreview[]> permanentPreviews = new();
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
+    internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
+    internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
     private readonly ConcurrentDictionary<long, long> taskCreateTimings = new();
 
     public async Task<SafeDeletePreview> PreviewAsync(SafeDeletePreviewCommand command, CancellationToken token = default)

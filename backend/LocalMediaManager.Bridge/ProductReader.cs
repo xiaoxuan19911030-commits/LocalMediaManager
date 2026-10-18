@@ -424,9 +424,6 @@ public static class ProductReader
             SqliteLockDiagnostics.AttachConnection(connection,"ProductReader.Tasks","read");
             await SqlitePriority.ConfigureConnectionAsync(connection,SqliteOpenMode.ReadOnly, token);
             connection.CreateFunction<string,string,string?,long,string>("lmm_task_status", MetadataCompletionTaskStatus.NormalizeSummary, isDeterministic:true);
-            var historyNow = DateTimeOffset.UtcNow;
-            connection.CreateFunction<string,string,string?,string?,long,long,bool>("lmm_task_history_visible",
-                (type, status, ended, error, total, completed) => DeleteTaskHistory.IsVisible(type, status, ended, error, total, completed, historyNow), isDeterministic: true);
             return connection;
         } catch { await connection.DisposeAsync(); throw; }
     }
@@ -437,7 +434,7 @@ public static class ProductReader
         "completed" => value == "Completed", "warning" => value is "CompletedWithErrors" or "CompletedWithWarnings" or "NoResult" or "Blocked",
         "attention" => value is "Failed" or "Blocked" or "NoResult", "failed" => value == "Failed", "cancelled" => value == "Cancelled", _ => true,
     };
-    private const string VisibleTaskHistory = "lmm_task_history_visible(TaskType,Status,CompletedAt,ErrorMessage,TotalItems,CompletedItems)";
+    private const string VisibleTaskHistory = "1=1";
 
     private static void AddTaskFilters(SqliteCommand command, string? status, string? types)
     {

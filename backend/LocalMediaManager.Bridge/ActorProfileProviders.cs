@@ -270,7 +270,9 @@ public sealed class ActorProfileCompleteTaskService(
     ActorProfileProviderService profiles,
     TaskLogService logs) : BackgroundService
 {
-    private readonly Dictionary<long, CancellationTokenSource> cancellations = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
+    internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
+    internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
 
     public async Task<ActorProfileCompleteLaunchResult> EnqueueAsync(ActorProfileCompleteCommand command, CancellationToken cancellationToken = default)
     {
@@ -337,7 +339,7 @@ public sealed class ActorProfileCompleteTaskService(
                 try { await RunAsync(id.Value, linked.Token); }
                 catch (OperationCanceledException) { await MarkCancelledAsync(id.Value); }
                 catch (Exception error) { await FailAsync(id.Value, error); }
-                finally { cancellations.Remove(id.Value); }
+                finally { cancellations.TryRemove(id.Value, out _); }
             } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) { Console.Error.WriteLine($"Actor profile worker: {error}"); await Task.Delay(1000, stoppingToken); }
         }

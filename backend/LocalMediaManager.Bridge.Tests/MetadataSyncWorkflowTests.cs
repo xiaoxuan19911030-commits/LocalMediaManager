@@ -1046,6 +1046,31 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task BatchCancelDoesNotWaitForCallbacksAndCleanupKeepsExecutorUntilItStops()
+    {
+        await using(var db=await Open())
+            await Execute(db,"INSERT INTO Tasks(Id,TaskType,Status,CreatedAt,UpdatedAt) VALUES(10,'Sync','Running','at','at')");
+        using var executor=CreateExecutor();
+        using var source=new CancellationTokenSource();
+        using var release=new ManualResetEventSlim();
+        var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration=source.Token.Register(()=>{ entered.TrySetResult(); release.Wait(); });
+        var field=typeof(MetadataSyncExecutor).GetField("cancellations",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+        var active=(System.Collections.Concurrent.ConcurrentDictionary<long,CancellationTokenSource>)field.GetValue(executor)!;
+        active[10]=source;
+        var service=new TaskCommandService(Database,null!,executor,null!,null!,null!,null!,null!);
+        try {
+            var timer=System.Diagnostics.Stopwatch.StartNew();
+            Assert.Equal(1,(await service.CancelBatchAsync([10])).Count);
+            Assert.True(timer.Elapsed<TimeSpan.FromSeconds(2),timer.Elapsed.ToString());
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(0,(await service.CleanupAsync("terminal")).Count);
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>service.DeleteAsync(10));
+        } finally { release.Set(); await source.CancelAsync(); active.TryRemove(10,out _); }
+        Assert.Equal(1,(await service.CleanupAsync("terminal")).Count);
+    }
+
+    [Fact]
     public async Task BatchCancelCanCancelVisibleActiveTaskTypes()
     {
         await using (var connection = await Open()) {

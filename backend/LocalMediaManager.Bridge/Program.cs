@@ -247,7 +247,9 @@ builder.Services.AddSingleton(serviceProvider => new TaskCommandService(database
     serviceProvider.GetRequiredService<ImageGenerationTaskService>(),
     serviceProvider.GetRequiredService<SafeDeleteWorkflowService>(),
     serviceProvider.GetRequiredService<ActorProfileCompleteTaskService>(),
-    serviceProvider.GetRequiredService<GeneratedCoverTaskService>()));
+    serviceProvider.GetRequiredService<GeneratedCoverTaskService>(),
+    serviceProvider.GetRequiredService<MetadataCompletionWorkflow>(),
+    serviceProvider.GetRequiredService<MetadataRepairWorkflow>()));
 
 var app = builder.Build();
 PerformanceDiagnosticsRuntime.Service = app.Services.GetRequiredService<PerformanceDiagnosticsService>();
@@ -642,7 +644,7 @@ app.MapPost("/api/tasks/{taskId:long}/resume", async (long taskId, TaskCommandSe
 app.MapPost("/api/tasks/{taskId:long}/cancel", async (long taskId, TaskCommandService service) => Results.Ok(await service.CancelAsync(taskId)));
 app.MapPost("/api/tasks/{taskId:long}/retry", async (long taskId, TaskCommandService service) => Results.Ok(await service.RetryAsync(taskId)));
 app.MapDelete("/api/tasks/{taskId:long}", async (long taskId, TaskCommandService service) => Results.Ok(await service.DeleteAsync(taskId)));
-app.MapPost("/api/tasks/cleanup", async (TaskCleanupCommand command, TaskCommandService service) => Results.Ok(await service.CleanupAsync(command.Status)));
+app.MapPost("/api/tasks/cleanup", async (TaskCleanupCommand command, TaskCommandService service) => Results.Ok(await service.CleanupAsync(command.Status, command.Types)));
 app.MapPost("/api/tasks/batch/cancel", async (IReadOnlyList<long> taskIds, TaskCommandService service) => Results.Ok(await service.CancelBatchAsync(taskIds)));
 app.MapPost("/api/tasks/batch/cancel-sync", async (IReadOnlyList<long> taskIds, TaskCommandService service) => Results.Ok(await service.CancelSyncBatchAsync(taskIds)));
 app.MapPost("/api/videos/{movieId:long}/sync", async (long movieId, string? source, MetadataSyncExecutor service) =>

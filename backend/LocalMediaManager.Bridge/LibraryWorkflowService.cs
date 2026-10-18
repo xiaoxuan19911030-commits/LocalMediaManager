@@ -66,6 +66,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     };
     private readonly ConcurrentDictionary<string, PreviewGrant> grants = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<long, ScanControl> scanControls = new();
+    internal bool IsExecuting(long id) => scanControls.ContainsKey(id);
+    internal Task SignalCancellation(long id) => scanControls.TryGetValue(id, out var control) ? control.Cancellation.CancelAsync() : Task.CompletedTask;
     private readonly SemaphoreSlim scanLock = new(1, 1);
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
 

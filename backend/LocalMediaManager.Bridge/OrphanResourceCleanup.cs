@@ -35,13 +35,25 @@ public sealed partial class SafeDeleteWorkflowService
             OrphanCleanupItem outcome;
             string key="resource:"+item.Id;
             try {
+                await using(var completed=await OpenAsync(SqliteOpenMode.ReadWrite,token)) {
+                    string? classification=await ScalarTextAsync(completed,"SELECT Classification FROM RetainedResources WHERE Id=$id",token,("$id",item.Id));
+                    if(classification=="Deleted") {
+                        // Another confirmed task may have completed while this one
+                        // was interrupted. Do not touch a newly recreated path.
+                        results.Add(new(item.Id,"Success","资源已完成清理，跳过重复处理。"));
+                        await using var receipt=completed.BeginTransaction(deferred:false);
+                        await SaveOrphanReceiptAsync(completed,receipt,taskId,payload.Items.Count,results,token);
+                        await receipt.CommitAsync(token);
+                        continue;
+                    }
+                }
                 string plan=JsonSerializer.Serialize(item);
                 bool resume=false;
                 await using(var db=await OpenAsync(SqliteOpenMode.ReadOnly,token)) {
                     await using var q=db.CreateCommand();q.CommandText="SELECT TaskId,PlanJson,BackupPath FROM DeleteProtections WHERE ProtectionKey=$key";q.Parameters.AddWithValue("$key",key);
                     await using var row=await q.ExecuteReaderAsync(token);
                     if(await row.ReadAsync(token)) {
-                        if(row.GetInt64(0)!=taskId || row.GetString(1)!=plan) throw new IOException("资源受其他任务保护，禁止替换原清理计划。");
+                        if(row.GetInt64(0)!=taskId || row.GetString(1)!=plan) throw new IOException($"资源由任务 #{row.GetInt64(0)} 保护，禁止替换原清理计划，请继续原任务。");
                         backup=row.GetString(2);resume=true;
                     }
                 }
@@ -85,7 +97,14 @@ public sealed partial class SafeDeleteWorkflowService
                     finish.CommandText="SELECT COUNT(*) FROM DeleteProtections WHERE ProtectionKey=$key AND TaskId=$task AND PlanJson=$plan";
                     finish.Parameters.AddWithValue("$key",key);finish.Parameters.AddWithValue("$task",taskId);finish.Parameters.AddWithValue("$plan",plan);finish.Parameters.AddWithValue("$id",item.Id);finish.Parameters.AddWithValue("$at",Now());
                     if(Convert.ToInt64(await finish.ExecuteScalarAsync(token))!=1) throw new IOException("资源保护归属已改变，保留恢复依据。");
-                    finish.CommandText="DELETE FROM DeleteProtectedPaths WHERE ProtectionKey=$key;DELETE FROM DeleteProtections WHERE ProtectionKey=$key AND TaskId=$task;UPDATE RetainedResources SET Classification='Deleted',MetadataJson=NULL,UpdatedAt=$at WHERE Id=$id;UPDATE OrphanResourceScan SET IsStale=1 WHERE Id=1";
+                    finish.CommandText="""
+                        DELETE FROM DeleteProtectedPaths WHERE ProtectionKey=$key;DELETE FROM DeleteProtections WHERE ProtectionKey=$key AND TaskId=$task;UPDATE RetainedResources SET Classification='Deleted',MetadataJson=NULL,UpdatedAt=$at WHERE Id=$id;UPDATE OrphanResourceScan SET IsStale=1,
+                        Total=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted'),
+                        Confirmed=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Confirmed'),
+                        Possible=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Possible'),
+                        Unknown=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Unknown'),
+                        EstimatedBytes=(SELECT COALESCE(SUM(s.Size),0) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Confirmed') WHERE Id=1
+                        """;
                     await finish.ExecuteNonQueryAsync(token);
                     outcome=new(item.Id,"Success",item.Kind=="Metadata"?"孤立元数据存档已清理。":"孤立文件已安全删除。");
                     results.Add(outcome);
@@ -110,7 +129,7 @@ public sealed partial class SafeDeleteWorkflowService
         taskDiagnostic.Complete(failed == 0 ? "Success" : "Failed");
     }
 
-    private static async Task ValidateOrphanAsync(SqliteConnection db,SqliteTransaction tx,OrphanResourceItem item,CancellationToken token)
+    private static async Task ValidateOrphanAsync(SqliteConnection db,SqliteTransaction? tx,OrphanResourceItem item,CancellationToken token)
     {
         await using var q=db.CreateCommand();q.Transaction=tx;
         q.CommandText="SELECT Path,MetadataJson,Classification,OriginalMovieId FROM RetainedResources WHERE Id=$id";q.Parameters.AddWithValue("$id",item.Id);

@@ -89,7 +89,37 @@ public sealed partial class SafeDeleteWorkflowService
             if(!await rows.ReadAsync(token)) throw new InvalidOperationException("资源结果已改变，请重新扫描。");
             var item=ReadOrphan(rows);
             if(item.Classification!="Confirmed") throw new InvalidOperationException("可能孤立或无法确认归属的资源不能自动清理。");
+            // A failed task owns its receipts and immutable plan. Do not queue a
+            // second task that is guaranteed to collide with that recovery fence.
+            await rows.DisposeAsync();
+            q.CommandText="SELECT TaskId FROM DeleteProtections WHERE ResourceId=$id";
+            object? owner=await q.ExecuteScalarAsync(token);
+            if(owner is not null) { plans.Add(item); continue; }
+            using var permit=await MediaMutationGuard.EnterAsync(databasePath,null,[item.Path],token);
+            await ValidateOrphanAsync(db,null,item,token);
+            if(item.Path is not null) {
+                if(permanentFiles is null) throw new PlatformNotSupportedException("受控文件能力未配置。");
+                // Confirmation authorizes the selected resource as it exists now,
+                // rather than retaining an indefinitely old scan-time inode ticket.
+                var current=await permanentFiles.InspectAsync(item.Path,Math.Max(1,item.OriginalMovieId??item.Id),token);
+                if(current.Ticket=="missing") throw new IOException($"资源 #{id} 已缺失或离线，请重新扫描。");
+                item=item with { IdentityTicket=current.Ticket,Size=current.Size };
+            }
             plans.Add(item);
+        }
+        // A duplicate means retry the original confirmed task, including its
+        // outstanding resources. Show that actual combined count in this one
+        // confirmation; never replace the old plan or lose its receipts.
+        await using(var existing=db.CreateCommand()) {
+            existing.CommandText="SELECT PayloadJson,ResultJson FROM Tasks WHERE TaskType='DeleteResources' AND Status IN ('Pending','Running','Paused','Failed','Cancelled','CompletedWithErrors') ORDER BY Id";
+            await using var rows=await existing.ExecuteReaderAsync(token);
+            while(await rows.ReadAsync(token)) {
+                var original=JsonSerializer.Deserialize<OrphanTaskPayload>(rows.GetString(0))!;
+                var succeeded=rows.IsDBNull(1)?[]:JsonSerializer.Deserialize<OrphanCleanupResult>(rows.GetString(1))!.Items.Where(item=>item.Status=="Success").Select(item=>item.ResourceId).ToHashSet();
+                var remaining=original.Items.Where(item=>!succeeded.Contains(item.Id)).ToArray();
+                if(!remaining.Any(item=>plans.Any(plan=>plan.Id==item.Id))) continue;
+                foreach(var item in remaining) if(!plans.Any(plan=>plan.Id==item.Id)) plans.Add(item);
+            }
         }
         foreach(var stale in orphanGrants.Where(p=>p.Value.Expires<DateTimeOffset.UtcNow).ToArray()) orphanGrants.TryRemove(stale.Key,out _);
         if(orphanGrants.Count>=100) throw new InvalidOperationException("资源确认过多，请稍后重试。");
@@ -102,9 +132,58 @@ public sealed partial class SafeDeleteWorkflowService
     {
         if(!orphanGrants.TryRemove(confirm.ConfirmationToken,out var grant) || grant.Expires<DateTimeOffset.UtcNow || grant.Items.Length!=confirm.ConfirmCount) throw new UnauthorizedAccessException("清理确认已过期或数量不匹配。");
         await using var db=await OpenAsync(SqliteOpenMode.ReadWrite,token);
-        await using var q=db.CreateCommand();q.CommandText="INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt) VALUES('DeleteResources','Pending','Pending',0,$total,0,$payload,$at,$at);SELECT last_insert_rowid()";
-        q.Parameters.AddWithValue("$total",grant.Items.Length);q.Parameters.AddWithValue("$payload",JsonSerializer.Serialize(new OrphanTaskPayload("orphan-clean",grant.Items)));q.Parameters.AddWithValue("$at",Now());
-        long id=Convert.ToInt64(await q.ExecuteScalarAsync(token));return new(id,"Pending",grant.Items.Length,"资源清理任务已持久化受理，结果请看任务中心。");
+        await using var tx=db.BeginTransaction(deferred:false);
+        var selected=grant.Items.Select(item=>item.Id).ToHashSet();
+        await using(var completed=db.CreateCommand()) {
+            completed.Transaction=tx;
+            completed.CommandText="SELECT Id FROM RetainedResources WHERE Classification='Deleted' AND Id IN (SELECT value FROM json_each($ids))";
+            completed.Parameters.AddWithValue("$ids",JsonSerializer.Serialize(selected));
+            await using var rows=await completed.ExecuteReaderAsync(token);
+            while(await rows.ReadAsync(token)) selected.Remove(rows.GetInt64(0));
+        }
+        if(selected.Count==0) {
+            await tx.CommitAsync(token);
+            return new(0,"Completed",0,"所选资源已由原任务清理，无需重复提交。");
+        }
+        // Match outstanding resources, so a repeated request after partial success
+        // can reuse the same task and its filesystem receipts.
+        await using var q=db.CreateCommand();q.Transaction=tx;
+        q.CommandText="SELECT Id,Status,PayloadJson,ResultJson FROM Tasks WHERE TaskType='DeleteResources' AND Status IN ('Pending','Running','Paused','Failed','Cancelled','CompletedWithErrors') ORDER BY (SELECT COUNT(*) FROM DeleteProtections dp WHERE dp.TaskId=Tasks.Id) DESC,Id";
+        var candidates=new List<(long Id,string Status,OrphanTaskPayload Plan,HashSet<long> Remaining)>();
+        await using(var rows=await q.ExecuteReaderAsync(token)) {
+            while(await rows.ReadAsync(token)) {
+                var plan=JsonSerializer.Deserialize<OrphanTaskPayload>(rows.GetString(2))!;
+                var succeeded=rows.IsDBNull(3)?[]:JsonSerializer.Deserialize<OrphanCleanupResult>(rows.GetString(3))!.Items.Where(item=>item.Status=="Success").Select(item=>item.ResourceId).ToHashSet();
+                candidates.Add((rows.GetInt64(0),rows.GetString(1),plan,plan.Items.Select(item=>item.Id).Where(id=>!succeeded.Contains(id)).ToHashSet()));
+            }
+        }
+        var reused=new List<long>();
+        foreach(var candidate in candidates.Where(c=>c.Remaining.Count>0 && c.Remaining.IsSubsetOf(selected))) {
+            // Do not widen a new selection to unrelated unfinished resources.
+            if(!candidate.Remaining.Any(selected.Contains)) continue;
+            reused.Add(candidate.Id);
+            selected.ExceptWith(candidate.Remaining);
+            if(candidate.Status is "Failed" or "Cancelled" or "CompletedWithErrors") {
+                if(IsExecuting(candidate.Id)) throw new InvalidOperationException("原清理任务正在安全结束，请稍后再试。");
+                q.Parameters.Clear();q.CommandText="UPDATE Tasks SET Status='Pending',Stage='Pending',ErrorMessage=NULL,CompletedAt=NULL,CancellationRequested=0,RetryCount=RetryCount+1,UpdatedAt=$at WHERE Id=$id";
+                q.Parameters.AddWithValue("$id",candidate.Id);q.Parameters.AddWithValue("$at",Now());await q.ExecuteNonQueryAsync(token);
+            } else if(candidate.Status=="Paused") {
+                q.Parameters.Clear();q.CommandText="UPDATE Tasks SET Status='Pending',Stage='Pending',UpdatedAt=$at WHERE Id=$id";
+                q.Parameters.AddWithValue("$id",candidate.Id);q.Parameters.AddWithValue("$at",Now());await q.ExecuteNonQueryAsync(token);
+            }
+        }
+        q.Parameters.Clear();q.CommandText="SELECT TaskId FROM DeleteProtections WHERE ResourceId IN (SELECT value FROM json_each($ids)) LIMIT 1";
+        q.Parameters.AddWithValue("$ids",JsonSerializer.Serialize(selected));
+        object? owner=await q.ExecuteScalarAsync(token);
+        if(owner is not null) throw new InvalidOperationException($"资源的任务归属在确认后发生变化（任务 #{owner}），请重新点击清理以自动复用原任务。");
+        if(selected.Count>0) {
+            q.Parameters.Clear();
+            q.CommandText="INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt) VALUES('DeleteResources','Pending','Pending',0,$total,0,$payload,$at,$at);SELECT last_insert_rowid()";
+            q.Parameters.AddWithValue("$total",selected.Count);q.Parameters.AddWithValue("$payload",JsonSerializer.Serialize(new OrphanTaskPayload("orphan-clean",grant.Items.Where(i=>selected.Contains(i.Id)).ToArray())));q.Parameters.AddWithValue("$at",Now());
+            reused.Add(Convert.ToInt64(await q.ExecuteScalarAsync(token)));
+        }
+        await tx.CommitAsync(token);
+        return new(reused[0],"Pending",grant.Items.Length,$"已受理资源清理，复用或重试原任务，已成功资源自动跳过。") { TaskIds=reused };
     }
 
     private async Task<bool> RunResourceTaskAsync(long taskId,CancellationToken token)

@@ -10,6 +10,8 @@ public sealed class ImageCacheTaskService(
     TaskLogService logs) : BackgroundService
 {
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
+    internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
+    internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

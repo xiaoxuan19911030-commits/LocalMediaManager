@@ -14,11 +14,15 @@ import { Alert, Box, Dialog, DialogContent, DialogTitle, Divider, InputAdornment
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import { BrandMark } from '@/components/BrandMark'
-import { shortBuildLabel } from '@/buildInfo'
+import { buildInfo } from '@/buildInfo'
 import { bridge } from '@/services/bridge'
 import type { BridgeHealth } from '@/types/media'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { closeDesktopApp, hideDesktopWindow, onDesktopCloseRequested, onDesktopTrayQuit } from '@/services/desktopWindow'
+
+// One request per page opening, including React StrictMode's effect replay.
+let openingCleanup: Promise<unknown> | undefined
+const historyChanged = 'lmm:task-history-changed'
 
 type NavItem = readonly [string,string,ReactNode]
 const primary:NavItem[]=[['首页','/',<HomeRoundedIcon/>],['影片墙','/media',<MovieRoundedIcon/>],['媒体库','/libraries',<FolderRoundedIcon/>],['演员','/actors',<GroupsRoundedIcon/>],['标签','/tags',<LocalOfferRoundedIcon/>],['收藏','/favorites',<FavoriteRoundedIcon/>],['最近播放','/history',<HistoryRoundedIcon/>]]
@@ -26,12 +30,14 @@ const visibleUtility:NavItem[]=[['任务中心','/tasks',<TaskRoundedIcon/>],['A
 
 export default function AppShell(){
   const navigate=useNavigate();const{pathname}=useLocation();const[search,setSearch]=useState('');const[bridgeOnline,setBridgeOnline]=useState<boolean>();const[health,setHealth]=useState<BridgeHealth>()
+  const [cleanupError, setCleanupError] = useState('')
   const [webPlayback, setWebPlayback] = useState<{ movieId: number; mediaFileId: number; url: string }>()
   const [webPlaybackRecorded, setWebPlaybackRecorded] = useState(false)
   const searchRef=useRef<HTMLInputElement|null>(null);const shortcutsEnabled=useRef(true);const minimizedAtStartup=useRef(false);const closeBehavior=useRef<'exit'|'minimizeToTray'>('exit');const pathRef=useRef(pathname)
   useEffect(()=>{
     let active=true
     let consecutiveFailures=0
+    let cleanupObserved=false
     let timer:number|undefined
     const check=async()=>{
       try {
@@ -40,6 +46,13 @@ export default function AppShell(){
         consecutiveFailures=0
         setHealth(value)
         setBridgeOnline(true)
+        if (!cleanupObserved) {
+          cleanupObserved=true
+          openingCleanup ??= bridge.cleanupTasks('terminal').then(() => {
+            window.dispatchEvent(new Event(historyChanged))
+          })
+          void openingCleanup.catch((reason: Error) => { if (active) setCleanupError('自动整理任务历史失败：' + reason.message) })
+        }
       } catch {
         if(!active)return
         consecutiveFailures+=1
@@ -65,9 +78,9 @@ export default function AppShell(){
       <Box component="form" onSubmit={submit} sx={{px:1.25,pt:1.25}}><TextField inputRef={searchRef} size="small" fullWidth value={search} onChange={(event)=>setSearch(event.target.value)} placeholder="全局搜索"
         slotProps={{input:{startAdornment:<InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment>}}}/></Box>
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}><List sx={{px:1,py:1}}>{nav(primary)}</List><Divider sx={{mx:1}}/><List sx={{px:1,py:1}}>{nav(visibleUtility)}</List></Box>
-      <Box><Divider/><Box sx={{px:2,py:1.25}}><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'} sx={{display:'block'}}>LMM {shortBuildLabel}</Typography><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'}>{bridgeOnline===false?'服务暂时无响应':`服务 ${health?.version ?? 'unknown'} 已连接`}</Typography></Box></Box>
+      <Box><Divider/><Box sx={{px:2,py:1.25}}><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'} title={buildInfo.revision} sx={{display:'block',overflowWrap:'anywhere'}}>LMM {buildInfo.version}</Typography><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'}>{bridgeOnline===false?'服务暂时无响应':`服务 ${health?.version ?? 'unknown'} 已连接`}</Typography></Box></Box>
     </Paper>
-    <Box component="main" sx={{overflowY:'auto',p:{xs:2,md:3},minWidth:0}}>{bridgeOnline===false&&<Alert severity="error" sx={{mb:2}}>服务已停止响应。请稍后重试；未完成的持久任务会在下次连接后恢复为可重试状态。</Alert>}<Outlet/></Box>
+    <Box component="main" sx={{overflowY:'auto',p:{xs:2,md:3},minWidth:0}}>{bridgeOnline===false&&<Alert severity="error" sx={{mb:2}}>服务已停止响应。请稍后重试；未完成的持久任务会在下次连接后恢复为可重试状态。</Alert>}{cleanupError && <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setCleanupError('')}>{cleanupError}</Alert>}<Outlet/></Box>
     <Dialog open={Boolean(webPlayback)} onClose={()=>setWebPlayback(undefined)} maxWidth="lg" fullWidth>
       <DialogTitle>播放</DialogTitle>
       <DialogContent><video key={webPlayback?.url} src={webPlayback?.url} controls autoPlay onPlay={recordWebPlayback} style={{width:'100%',maxHeight:'70vh',background:'#000'}} /></DialogContent>

@@ -21,14 +21,15 @@ export default function OrphanResourcesPage() {
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<number[]>([])
   const [preview, setPreview] = useState<OrphanCleanPreview>()
-  const [confirmed, setConfirmed] = useState(false)
   const [task, setTask] = useState<TaskItem>()
+  const [trackedIds, setTrackedIds] = useState<number[]>([])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const load = useCallback(async () => {
     const [snapshot, resources] = await Promise.all([bridge.orphanSummary(), bridge.orphanResources(kind, classification, pageSize, (page - 1) * pageSize)])
     setSummary(snapshot); setData(resources)
+    if (page > 1 && resources.items.length === 0) setPage(Math.max(1, Math.ceil(resources.total / pageSize)))
     if (snapshot.taskId && ['Pending', 'Running', 'Paused'].includes(snapshot.status)) setTask(await bridge.orphanTask(snapshot.taskId))
   }, [kind, classification, page])
   useEffect(() => { setSelected([]); void load().catch((e: Error) => setError(e.message)) }, [load])
@@ -37,19 +38,21 @@ export default function OrphanResourcesPage() {
     const controller = new AbortController()
     const stop = serialPoll(async () => {
       try {
-        const next = await bridge.orphanTask(task.id, controller.signal)
+        const results = await Promise.all((trackedIds.length ? trackedIds : [task.id]).map(id => bridge.orphanTask(id, controller.signal)))
+        const next = results.find(item => ['Pending', 'Running', 'Paused'].includes(item.status)) ?? results.find(item => item.status !== 'Completed') ?? results[0]
         if (controller.signal.aborted) return
         setTask(next)
         if (!['Pending', 'Running', 'Paused'].includes(next.status)) {
           setNotice(next.resultSummary || `任务状态：${next.status}`)
           if (next.errorMessage) setError(next.errorMessage)
+          setTrackedIds([])
           await load()
           window.dispatchEvent(new CustomEvent(LMM_DELETION_CHANGED_EVENT, { detail: { taskId: next.id } }))
         }
       } catch (e) { if (!controller.signal.aborted) setError((e as Error).message) }
     }, 1500)
     return () => { controller.abort(); stop() }
-  }, [task?.id, task?.status, load])
+  }, [task?.id, task?.status, trackedIds, load])
   const action = async (run: () => Promise<void>) => {
     setBusy(true); setError('')
     try { await run() } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
@@ -82,7 +85,7 @@ export default function OrphanResourcesPage() {
         <TextField select label="分类" size="small" value={kind} onChange={e => { setPage(1); setKind(e.target.value) }} sx={{ minWidth: 140 }}>
           <MenuItem value="">全部</MenuItem>{Object.entries(kinds).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
         </TextField>
-        <Button disabled={busy || !selected.length} color="error" onClick={() => void action(async () => { setPreview(await bridge.previewOrphanCleanup(selected)); setConfirmed(false) })}>清理所选 {selected.length} 项…</Button>
+        <Button disabled={busy || !selected.length} color="error" onClick={() => void action(async () => { setPreview(await bridge.previewOrphanCleanup(selected)) })}>清理所选 {selected.length} 项…</Button>
       </Stack>
       <FormControlLabel label="全选当前页已确认资源" control={<Checkbox disabled={!valid.length} checked={valid.length > 0 && valid.every(id => selected.includes(id))} onChange={(_, checked) => setSelected(checked ? valid : [])}/>}/>
       {!data?.items.length ? <EmptyState title="暂无对应资源" description="尚未扫描时请手动发起扫描。未确认的资源不能清理。"/> : data.items.map(item => <Stack key={item.id} direction="row" spacing={1}>
@@ -91,13 +94,11 @@ export default function OrphanResourcesPage() {
       </Stack>)}
       {data && <Pagination count={Math.max(1, Math.ceil(data.total / pageSize))} page={page} onChange={(_, value) => setPage(value)}/>}
     </Stack>
-    <Dialog open={Boolean(preview)} onClose={busy ? undefined : () => setPreview(undefined)} fullWidth maxWidth="md">
+    <Dialog open={Boolean(preview)} onClose={busy ? undefined : () => setPreview(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>永久清理孤立资源？</DialogTitle><DialogContent dividers><Stack spacing={1}>
-        <Alert severity="warning">将永久清理以下 {preview?.items.length} 项资源，预计释放 {bytes(preview?.estimatedBytes ?? 0)}。执行时若引用、身份或权限改变，将安全拒绝并保留失败结果。</Alert>
-        {preview?.items.map(item => <Typography key={item.id} sx={{ overflowWrap: 'anywhere' }}>{kinds[item.kind] || item.kind} · {item.path || `元数据存档 #${item.id}`} · {bytes(item.size)}</Typography>)}
-        <FormControlLabel label="我确认永久清理完整清单中的资源" control={<Checkbox checked={confirmed} disabled={busy} onChange={(_, value) => setConfirmed(value)}/>}/>
+        <Typography>确定永久清理本次选中的 {preview?.items.length ?? 0} 项孤立资源吗？此操作不可撤销。</Typography>
         {error && <Alert severity="error">{error}</Alert>}
-      </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setPreview(undefined)}>返回</Button><Button color="error" disabled={busy || !confirmed || !preview} onClick={() => void action(async () => { if (!preview) return; const result = await bridge.executeOrphanCleanup(preview.confirmationToken, preview.items.length); setTask(await bridge.orphanTask(result.taskId)); setPreview(undefined); setSelected([]) })}>确认永久清理</Button></DialogActions>
+      </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setPreview(undefined)}>取消</Button><Button color="error" disabled={busy || !preview} onClick={() => void action(async () => { if (!preview) return; const result = await bridge.executeOrphanCleanup(preview.confirmationToken, preview.items.length); setTrackedIds(result.taskId > 0 ? result.taskIds ?? [result.taskId] : []); setTask(result.taskId > 0 ? await bridge.orphanTask(result.taskId) : undefined); setNotice(result.message); setPreview(undefined); setSelected([]); await load() })}>确认清理</Button></DialogActions>
     </Dialog>
   </WorkspacePage>
 }

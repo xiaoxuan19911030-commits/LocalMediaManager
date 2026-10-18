@@ -46,16 +46,16 @@ internal static class SafeLocalDelete
             || path.Split('/').Any(part => part.StartsWith(".lmm-delete", StringComparison.Ordinal)))
             throw new UnauthorizedAccessException("文件路径超出安全范围。");
         int fd = openat(-100, "/", 0x10000 | 0x20000);
-        if (fd < 0) Fail();
+        if (fd < 0) Fail("open-root");
         try {
             string traversed = "";
             ulong? rootMount = null;
             foreach (string part in Path.GetDirectoryName(path)!.Split('/', StringSplitOptions.RemoveEmptyEntries)) {
                 int next = openat(fd, part, 0x10000 | 0x20000);
-                if (next < 0) Fail();
+                if (next < 0) Fail("open-parent");
                 close(fd); fd = next;
                 traversed += "/" + part;
-                if (statx(fd, "", 0x1000, 0x17ff, out Stat directory) != 0) Fail();
+                if (statx(fd, "", 0x1000, 0x17ff, out Stat directory) != 0) Fail("stat-parent");
                 if (traversed == root) rootMount = directory.MountId;
                 if (rootMount is not null && directory.MountId != rootMount.Value)
                     throw new IOException("拒绝访问授权目录中的额外挂载。");
@@ -70,7 +70,7 @@ internal static class SafeLocalDelete
             return value;
         }
         if (Marshal.GetLastPInvokeError() == 2) return null;
-        Fail(); return null;
+        Fail("stat-file"); return null;
     }
     internal static PermanentFileIdentity Inspect(string root, string path)
     {
@@ -78,7 +78,7 @@ internal static class SafeLocalDelete
         try {
             // Effective directory permissions, including read-only mounts;
             // never change ACL/ownership to make an operation succeed.
-            if (faccessat(fd, ".", 3, 0x200) != 0) Fail();
+            if (faccessat(fd, ".", 3, 0x200) != 0) Fail("access-parent");
             Stat? value = Read(fd, Path.GetFileName(path));
             if (value is null && Directory.EnumerateFileSystemEntries($"/proc/self/fd/{fd}").Select(Path.GetFileName).Any(name => name!.StartsWith(".lmm-delete-", StringComparison.Ordinal) && name.Length == 76))
                 throw new IOException("目录中存在未完成的隔离文件，请重试原删除任务，禁止重新预览绕过。");
@@ -101,17 +101,17 @@ internal static class SafeLocalDelete
             // fnOS trimacl may report mode 000 despite effective ACL access;
             // neither 0700 equality nor chmod is a valid permission probe.
             string area = ".lmm-delete-task-" + taskId.ToString(CultureInfo.InvariantCulture);
-            if (mkdirat(fd, area, 0x1c0) != 0 && Marshal.GetLastPInvokeError() != 17) Fail();
+            if (mkdirat(fd, area, 0x1c0) != 0 && Marshal.GetLastPInvokeError() != 17) Fail("create-staging");
             staging = openat(fd, area, 0x10000 | 0x20000);
-            if (staging < 0) Fail();
-            if (statx(staging, "", 0x1000, 0x17ff, out Stat directory) != 0) Fail();
+            if (staging < 0) Fail("open-staging");
+            if (statx(staging, "", 0x1000, 0x17ff, out Stat directory) != 0) Fail("stat-staging");
             if (directory.Owner != geteuid() || (directory.Mode & 0x12) != 0)
                 throw new IOException($"隔离目录属主不匹配或允许组/其他用户写入，未执行删除。(uid={directory.Owner}, serverUid={geteuid()}, mode={Convert.ToString(directory.Mode & 0xfff, 8)})");
             // Check effective permissions, including ACL and read-only mounts.
             // Actual receipt creation, rename and unlink still must succeed;
             // a successful access probe never counts as successful deletion.
-            if (faccessat(staging, ".", 3, 0x200) != 0) Fail();
-            if (statx(fd, "", 0x1000, 0x17ff, out Stat parent) != 0) Fail();
+            if (faccessat(staging, ".", 3, 0x200) != 0) Fail("access-staging");
+            if (statx(fd, "", 0x1000, 0x17ff, out Stat parent) != 0) Fail("stat-mount");
             if (directory.MountId != parent.MountId) throw new IOException("隔离目录不在同一文件系统。");
             statePath = $"/proc/self/fd/{staging}/{state}";
             string? previous = null;
@@ -124,7 +124,7 @@ internal static class SafeLocalDelete
                 int length = stream.Read(bytes);
                 previous = Encoding.UTF8.GetString(bytes, 0, length);
                 if (previous is not ("done" or "prepared" or "staged")) throw new IOException("删除日志状态无效。");
-            } else if (Marshal.GetLastPInvokeError() != 2) Fail();
+            } else if (Marshal.GetLastPInvokeError() != 2) Fail("open-receipt");
             Stat? current = Read(fd, name);
             if (previous == "done") {
                 if (current is not null) throw new IOException("删除后原路径已出现新文件，禁止重试删除。");
@@ -136,9 +136,9 @@ internal static class SafeLocalDelete
             if (staged is null) {
                 if (current is null || current.Value.Identity != identity) throw new IOException("文件身份已改变或未经本任务删除，数据库记录已保留。");
                 Save("prepared");
-                if (renameat2(fd, name, staging, hidden, 1) != 0) Fail();
-                if (fsync(fd) != 0) Fail();
-                if (fsync(staging) != 0) Fail();
+                if (renameat2(fd, name, staging, hidden, 1) != 0) Fail("rename-staging");
+                if (fsync(fd) != 0) Fail("fsync-parent");
+                if (fsync(staging) != 0) Fail("fsync-staging");
                 staged = Read(staging, hidden);
             }
             string expectedCore = identity[..identity.LastIndexOf(':', identity.LastIndexOf(':') - 1)];
@@ -147,8 +147,8 @@ internal static class SafeLocalDelete
                 throw new IOException("文件身份在隔离时发生变化；未删除隔离文件。");
             }
             Save("staged");
-            if (unlinkat(staging, hidden, 0) != 0) Fail();
-            if (fsync(staging) != 0) Fail();
+            if (unlinkat(staging, hidden, 0) != 0) Fail("unlink-staging");
+            if (fsync(staging) != 0) Fail("fsync-staging");
             Save("done");
         } finally { if (staging >= 0) close(staging); close(fd); }
 
@@ -160,12 +160,12 @@ internal static class SafeLocalDelete
                 stream.Write(bytes); stream.Flush(true);
             }
             File.Move(temporary, statePath, true);
-            if (fsync(staging) != 0) Fail();
+            if (fsync(staging) != 0) Fail("fsync-staging");
         }
     }
-    private static void Fail()
+    private static void Fail(string operation)
     {
         var error = new Win32Exception(Marshal.GetLastPInvokeError());
-        throw new IOException("受控文件操作失败：" + error.Message + $" (errno={error.NativeErrorCode})", error);
+        throw new IOException("受控文件操作失败（" + operation + "）：" + error.Message + $" (errno={error.NativeErrorCode})", error);
     }
 }

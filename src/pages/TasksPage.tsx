@@ -72,7 +72,7 @@ const statusOptions = [
 ] as const
 
 type StatusFilter = typeof statusOptions[number]['value']
-type CleanupStatus = 'completed' | 'failed' | 'cancelled' | 'terminal' | 'all-tasks'
+type CleanupStatus = StatusFilter | 'terminal' | 'all-tasks'
 interface TaskTypeOption { value: string; label: string; types: string[] }
 
 const activeStates = ['Pending', 'Preparing', 'FetchingMetadata', 'DownloadingImages', 'WritingMetadata', 'WritingNfo', 'Retrying', 'Running', 'Paused']
@@ -212,13 +212,15 @@ export default function TasksPage() {
   const warning = countStatus(['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'])
   const failed = countStatus(['Failed'])
   const activeCount = matchingCount(activeStates), terminalCount = matchingCount(terminalStates)
-  const hasRetainedDeleteHistory = counts.some(item => item.count > 0 &&
-    ['DeleteMedia', 'DeleteMetadata'].includes(item.type) && ['Completed', 'Failed', 'CompletedWithErrors'].includes(item.status))
   useEffect(() => {
-    if (active === 0 && !hasRetainedDeleteHistory) return
-    // Reuse the list poll; idle history expiry needs only a once-a-minute read.
-    return serialPoll(() => load(false, true), active > 0 ? 3000 : 60000)
-  }, [active, hasRetainedDeleteHistory, load])
+    if (active === 0) return
+    return serialPoll(() => load(false, true), 3000)
+  }, [active, load])
+  useEffect(() => {
+    const refresh = () => { void load() }
+    window.addEventListener('lmm:task-history-changed', refresh)
+    return () => window.removeEventListener('lmm:task-history-changed', refresh)
+  }, [load])
   const logTaskId = logs?.task.id, logStatus = logs?.task.status
   useEffect(() => {
     if (!logTaskId || !logStatus || !activeStates.includes(logStatus)) return
@@ -273,10 +275,9 @@ export default function TasksPage() {
       const ids = (await allMatching()).filter(item => activeStates.includes(item.status)).map(item => item.id)
       let count = 0
       for (let offset = 0; offset < ids.length; offset += 500) count += (await bridge.cancelTasks(ids.slice(offset, offset + 500))).count
-      const result = { message: `已取消 ${count} 个任务。` }
+      const result = { message: `已受理 ${count} 个任务的取消请求，执行中的任务正在安全停止。` }
       setNotice(result.message)
       setBulkAction(undefined)
-      setStatusFilter('cancelled')
       await load()
     } catch (reason) { setError((reason as Error).message) }
     finally { setBusy(undefined) }
@@ -285,25 +286,13 @@ export default function TasksPage() {
     if (!cleanupTarget) return
     setBusy(-2); setError(''); setNotice('')
     try {
-      const result = typeFilter === 'all'
-        ? await bridge.cleanupTasks(cleanupTarget)
-        : await cleanupVisibleTerminal()
+      const result = await bridge.cleanupTasks(cleanupTarget, selectedTypes)
       setNotice(result.message)
       setCleanupTarget(undefined)
       setBulkAction(undefined)
       await load()
     } catch (reason) { setError((reason as Error).message) }
     finally { setBusy(undefined) }
-  }
-  const cleanupVisibleTerminal = async () => {
-    let count = 0
-    let skipped = 0
-    for (const task of (await allMatching()).filter(item => terminalStates.includes(item.status))) {
-      try { await bridge.deleteTask(task.id); count += 1 }
-      catch { skipped += 1 }
-    }
-    if (count === 0) return { count, message: skipped ? '没有可清除的任务；仍受保护的任务已保留。' : '没有可清除的任务。' }
-    return { count, message: skipped ? `已清除 ${count} 个任务，${skipped} 个受保护任务已保留。` : `已清除 ${count} 个任务。` }
   }
   const deleteTask = async () => {
     if (!deleteTarget) return
@@ -359,7 +348,7 @@ export default function TasksPage() {
     {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => setPage(page + 1)}>下一页</Button></Stack>}
     <Dialog open={Boolean(cancelTarget)} onClose={busy ? undefined : () => setCancelTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>取消任务</DialogTitle><DialogContent dividers><Alert severity="warning">将取消“{cancelTarget?.name}”。已经完成并提交的单项不会回滚，未处理项目将停止。</Alert></DialogContent><DialogActions><Button onClick={() => setCancelTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancel()} disabled={busy !== undefined}>取消任务</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cancel'} onClose={busy ? undefined : () => setBulkAction(undefined)} fullWidth maxWidth="sm"><DialogTitle>取消任务</DialogTitle><DialogContent dividers><Alert severity="warning">将取消当前筛选结果中的 {activeCount} 个执行中任务，包括等待中和排队中的任务。已经完成并提交的单项不会回滚。</Alert></DialogContent><DialogActions><Button onClick={() => setBulkAction(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancelVisible()} disabled={busy !== undefined || activeCount === 0}>确认取消</Button></DialogActions></Dialog>
-    <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>清除任务</DialogTitle><DialogContent dividers><Alert severity="warning">将清除当前筛选结果中的 {terminalCount} 个终态任务记录和对应日志。执行中的任务不会被清除，媒体文件和业务数据不受影响。</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || terminalCount === 0}>确认清除</Button></DialogActions></Dialog>
+    <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>清除任务</DialogTitle><DialogContent dividers><Alert severity="warning">将清除当前筛选结果中的 {terminalCount} 个终态任务记录和对应日志。执行中和仍有恢复或快照依赖的任务会保留，媒体文件和业务数据不受影响。</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || terminalCount === 0}>确认清除</Button></DialogActions></Dialog>
     <Dialog open={Boolean(deleteTarget)} onClose={busy ? undefined : () => setDeleteTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>删除任务记录</DialogTitle><DialogContent dividers><Alert severity="warning">将删除“{deleteTarget?.name}”及其日志。活动任务不会被删除，媒体文件和数据库业务数据不受影响。</Alert></DialogContent><DialogActions><Button onClick={() => setDeleteTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void deleteTask()} disabled={busy !== undefined}>删除记录</Button></DialogActions></Dialog>
     <Dialog open={Boolean(logs)} onClose={() => setLogs(undefined)} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs?.task.name}</DialogTitle><DialogContent dividers>{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button disabled={!logs?.items?.length} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])] } : current) } catch (reason) { setError((reason as Error).message) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
   </WorkspacePage>

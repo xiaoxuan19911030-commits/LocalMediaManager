@@ -484,6 +484,8 @@ public sealed class ImageGenerationTaskService(
 {
     private static readonly HashSet<string> Types = new(StringComparer.OrdinalIgnoreCase) { "Poster", "Preview", "Screenshot", "GIF" };
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
+    internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
+    internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
 
     public ImageGenerationTaskService(string databasePath, MediaStoragePathResolver pathResolver, ImageWorkflowService images,
         TaskLogService logs, FfmpegLocator ffmpegLocator)

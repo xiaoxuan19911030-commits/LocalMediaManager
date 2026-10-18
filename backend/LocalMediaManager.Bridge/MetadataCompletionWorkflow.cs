@@ -224,6 +224,8 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
     private readonly TaskLogService logs;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
+    internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
+    internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
     private readonly ConcurrentDictionary<string, ProviderThrottle> throttles = new(StringComparer.OrdinalIgnoreCase);
 
     public MetadataCompletionWorkflow(

@@ -38,6 +38,7 @@ public sealed partial class SafeDeleteWorkflowTests
             var cleanup=await service.ExecuteOrphanCleanAsync(new(cleanupPreview.ConfirmationToken,cleanupPreview.Items.Count));
             Assert.Equal("CompletedWithErrors",await AwaitDelete(cleanup.TaskId));
             Assert.True(File.Exists(poster)); Assert.True(File.Exists(unknown)); Assert.False(File.Exists(nfo));
+            Assert.Equal(1,(await service.OrphanSummaryAsync()).Confirmed);
             await using(var db=await Open()) {
                 Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM Movies"));
                 Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM Images WHERE MovieId=2"));
@@ -68,10 +69,65 @@ public sealed partial class SafeDeleteWorkflowTests
             await Assert.ThrowsAnyAsync<Exception>(()=>Execute(db,"DELETE FROM Tasks WHERE Id=$id",("$id",cleanupId)));
         } finally { await first.StopAsync(default); }
         using var resumed=PermanentService(new TestPermanentFiles());
-        await resumed.RetryAsync(cleanupId);await resumed.StartAsync(default);
+        var remaining=await resumed.OrphanPageAsync(null,"Confirmed",200,0);
+        var repeatedPreview=await resumed.PreviewOrphanCleanAsync(new(remaining.Items.Select(i=>i.Id).ToArray()));
+        var reused=await resumed.ExecuteOrphanCleanAsync(new(repeatedPreview.ConfirmationToken,repeatedPreview.Items.Count));
+        Assert.Equal(cleanupId,reused.TaskId);
+        await resumed.StartAsync(default);
         try {
             Assert.Equal("Completed",await AwaitDelete(cleanupId)); Assert.False(File.Exists(nfo));
             await using var db=await Open();Assert.Equal(0,await Scalar(db,"SELECT COUNT(*) FROM DeleteProtections"));
         } finally { await resumed.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task DuplicateConfirmationsReuseQueuedTaskAndFreshPreviewUsesCurrentIdentity()
+    {
+        var files=new ContentIdentityFiles();
+        using var service=new SafeDeleteWorkflowService(Database,writer,new TaskLogService(Database),ratings,permanentFiles:files,orphanImageRoot:root);
+        var preview=await service.PreviewAsync(new([1],"permanent"));
+        var deletion=await service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken,true,1,true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed",await AwaitDelete(deletion.TaskId));
+            var scan=await service.StartOrphanScanAsync(); Assert.Equal("Completed",await AwaitDelete(scan.TaskId));
+        } finally { await service.StopAsync(default); }
+        // The confirmed resource still has the same path/ownership but the old
+        // snapshot ticket no longer describes its content.
+        await File.WriteAllTextAsync(nfo,"<movie>new fixture content</movie>");
+        using var resumed=new SafeDeleteWorkflowService(Database,writer,new TaskLogService(Database),ratings,permanentFiles:files,orphanImageRoot:root);
+        var candidates=await resumed.OrphanPageAsync(null,"Confirmed",200,0);
+        var ids=candidates.Items.Select(i=>i.Id).ToArray();
+        var first=await resumed.PreviewOrphanCleanAsync(new(ids));
+        var second=await resumed.PreviewOrphanCleanAsync(new(ids));
+        var afterCompletion=await resumed.PreviewOrphanCleanAsync(new(ids));
+        Assert.NotEqual(candidates.Items.Single(i=>i.Path==nfo).IdentityTicket,first.Items.Single(i=>i.Path==nfo).IdentityTicket);
+        var accepted=await Task.WhenAll(resumed.ExecuteOrphanCleanAsync(new(first.ConfirmationToken,first.Items.Count)),resumed.ExecuteOrphanCleanAsync(new(second.ConfirmationToken,second.Items.Count)));
+        Assert.Equal(accepted[0].TaskId,accepted[1].TaskId);
+        var partialDuplicate=await resumed.PreviewOrphanCleanAsync(new([ids[0]]));
+        Assert.Equal(first.Items.Count,partialDuplicate.Items.Count);
+        Assert.Equal(accepted[0].TaskId,(await resumed.ExecuteOrphanCleanAsync(new(partialDuplicate.ConfirmationToken,partialDuplicate.Items.Count))).TaskId);
+        await resumed.StartAsync(default);
+        try {
+            Assert.Equal("Completed",await AwaitDelete(accepted[0].TaskId));
+            Assert.False(File.Exists(nfo));
+            Assert.Equal(0,(await resumed.OrphanSummaryAsync()).Confirmed);
+            Assert.Equal(0,(await resumed.OrphanSummaryAsync()).Total);
+            Assert.Empty((await resumed.OrphanPageAsync(null,"Confirmed",200,0)).Items);
+            var alreadyDone=await resumed.ExecuteOrphanCleanAsync(new(afterCompletion.ConfirmationToken,afterCompletion.Items.Count));
+            Assert.Equal(0,alreadyDone.TaskId);
+            Assert.Equal("Completed",alreadyDone.Status);
+        } finally { await resumed.StopAsync(default); }
+    }
+
+    private sealed class ContentIdentityFiles : IPermanentFileDeletion
+    {
+        private static string Identity(string path)=>File.Exists(path)?Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))):"missing";
+        public Task<PermanentFileIdentity> InspectAsync(string path,long movieId,CancellationToken token)=>Task.FromResult(new PermanentFileIdentity(Identity(path),File.Exists(path)?new FileInfo(path).Length:0));
+        public Task DeleteAsync(string path,string ticket,long taskId,long movieId,CancellationToken token) {
+            token.ThrowIfCancellationRequested();
+            if(Identity(path)!=ticket) throw new IOException("fixture identity changed");
+            File.Delete(path);return Task.CompletedTask;
+        }
     }
 }

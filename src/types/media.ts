@@ -503,7 +503,7 @@ export interface SafeDeletePreview {
   items: SafeDeleteMoviePreview[]
 }
 export interface SafeDeletePreviewCommand { movieIds: number[]; mode: 'metadata' | 'media' | 'permanent'; deleteDatabaseInfo?: boolean }
-export interface SafeDeleteLaunchResult { taskId: number; status: string; totalItems: number; message: string }
+export interface SafeDeleteLaunchResult { taskIds?: number[]; taskId: number; status: string; totalItems: number; message: string }
 export interface DuplicateDeleteGroupCommand { groupKey: string; keepMovieId: number; candidateMovieIds: number[] }
 export interface DuplicateMergePreview {
   groupKey: string

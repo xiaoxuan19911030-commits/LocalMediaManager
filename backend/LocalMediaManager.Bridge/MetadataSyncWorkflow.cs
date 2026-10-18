@@ -603,6 +603,8 @@ public sealed partial class MetadataSyncExecutor(
     private bool adaptiveEnabled;
     private static readonly string[] ActiveStates = ["Preparing", "FetchingMetadata", "DownloadingImages", "WritingMetadata", "WritingNfo", "Running"];
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
+    internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
+    internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -1159,7 +1161,7 @@ public sealed partial class MetadataSyncExecutor(
 public sealed class TaskCommandService(string databasePath, LibraryWorkflowService libraries,
     MetadataSyncExecutor sync, ImageCacheTaskService imageCache, FileOrganizerService organizer,
     ImageGenerationTaskService imageGeneration, SafeDeleteWorkflowService safeDelete,
-    ActorProfileCompleteTaskService actorProfileComplete, GeneratedCoverTaskService? generatedCover = null)
+    ActorProfileCompleteTaskService actorProfileComplete, GeneratedCoverTaskService? generatedCover = null, MetadataCompletionWorkflow? completion = null, MetadataRepairWorkflow? repair = null)
 {
     private static readonly HashSet<string> TerminalStatuses = new(StringComparer.OrdinalIgnoreCase) { "Completed", "CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked", "Failed", "Cancelled" };
     private static bool IsImageGeneration(string type) => type is "Poster" or "Preview" or "Screenshot" or "GIF";
@@ -1170,58 +1172,122 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     public async Task<object> RetryAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.RetryAsync(id), "ImageCacheRebuild"=>await imageCache.RetryAsync(id), "Organizer"=>await organizer.RetryAsync(id), "ActorProfileComplete"=>await actorProfileComplete.RetryAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.RetryAsync(id), var type when IsDelete(type)=>await safeDelete.RetryAsync(id), _=>await libraries.RetryTaskAsync(id) };
     public async Task<TaskCleanupResult> DeleteAsync(long id)
     {
-        TaskSnapshot task = await SnapshotAsync(id);
-        if (!TerminalStatuses.Contains(task.Status))
-            throw new InvalidOperationException("只能删除已完成、失败或已取消的任务。");
-        await using var connection = await OpenWriteAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
-        await ExecuteAsync(connection, "DELETE FROM TaskLogs WHERE TaskId=$id", transaction, ("$id", id));
-        await ExecuteAsync(connection, "DELETE FROM Tasks WHERE Id=$id", transaction, ("$id", id));
-        await transaction.CommitAsync();
-        return new(1, $"已删除任务：{task.Type} #{id}");
+        TaskCleanupResult result = await CleanupAsync("terminal", taskId: id);
+        if (result.Count == 0) throw new InvalidOperationException("任务仍在执行、恢复或供孤立资源快照使用，已保留必要记录。");
+        return result;
     }
-    public async Task<TaskCleanupResult> CleanupAsync(string? status)
+
+    public async Task<TaskCleanupResult> CleanupAsync(string? status, string? types = null, long? taskId = null)
     {
-        string normalized = string.IsNullOrWhiteSpace(status) ? "terminal" : status.Trim();
-        string[] statuses = normalized.ToLowerInvariant() switch {
-            "terminal" => ["Completed", "CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked", "Failed", "Cancelled"],
-            "all-tasks" => ["Completed", "CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked", "Failed", "Cancelled"],
-            "completed" => ["Completed"],
-            "failed" => ["Failed"],
+        string[] statuses = (status ?? "terminal").Trim().ToLowerInvariant() switch {
+            "terminal" or "all-tasks" or "all" => TerminalStatuses.ToArray(),
+            "completed" => ["Completed"], "failed" => ["Failed"],
             "cancelled" or "canceled" => ["Cancelled"],
-            _ => throw new ArgumentException("仅支持清理已完成、失败、已取消、全部终态或全部任务。"),
+            "warning" => ["CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked"],
+            "attention" => ["Failed", "Blocked", "NoResult"],
+            _ => throw new ArgumentException("不支持此任务清理筛选。"),
         };
         await using var connection = await OpenWriteAsync();
+        connection.CreateFunction<string,string,string?,long,string>("lmm_task_status", MetadataCompletionTaskStatus.NormalizeSummary);
+        connection.CreateFunction<long,bool>("lmm_task_executing", IsExecuting);
         await using var transaction = await connection.BeginTransactionAsync();
-        string placeholders = string.Join(",", statuses.Select((_, index) => $"$s{index}"));
-        string condition = $"Status IN ({placeholders})";
-        (string, object?)[] parameters = statuses.Select((value, index) => ($"$s{index}", (object?)value)).ToArray();
-        // DeleteProtections deliberately keeps unfinished/recoverable delete tasks alive.
-        // Exclude those rows so one protected task cannot roll back cleanup of every other
-        // terminal task via the ON DELETE RESTRICT foreign key.
+        string condition = "lmm_task_status(TaskType,Status,ResultSummary,TotalItems) IN (SELECT value FROM json_each($states))";
+        var parameters = new List<(string, object?)> { ("$states", JsonSerializer.Serialize(statuses)) };
+        if (!string.IsNullOrWhiteSpace(types)) {
+            condition += " AND TaskType IN (SELECT value FROM json_each($types))";
+            parameters.Add(("$types", JsonSerializer.Serialize(types.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))));
+        }
+        if (taskId.HasValue) { condition += " AND Id=$id"; parameters.Add(("$id", taskId.Value)); }
+        long matched = await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM Tasks WHERE {condition}", transaction, parameters.ToArray());
+        condition += " AND NOT lmm_task_executing(Id)";
         if (await TableExistsAsync(connection, transaction, "DeleteProtections"))
             condition += " AND NOT EXISTS (SELECT 1 FROM DeleteProtections dp WHERE dp.TaskId=Tasks.Id)";
-        long count = await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM Tasks WHERE {condition}", transaction, parameters);
+        if (await TableExistsAsync(connection, transaction, "OrphanResourceScan"))
+            condition += " AND NOT EXISTS (SELECT 1 FROM OrphanResourceScan s WHERE s.CompletedTaskId=Tasks.Id)";
+        if (await TableExistsAsync(connection, transaction, "FileOperationJournal"))
+            condition += " AND NOT EXISTS (SELECT 1 FROM FileOperationJournal j WHERE j.TaskId=Tasks.Id AND j.Status IN ('Planned','Moved','RecoveryRequired','Failed'))";
+        long count = await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM Tasks WHERE {condition}", transaction, parameters.ToArray());
         if (count > 0) {
-            await ExecuteAsync(connection, $"DELETE FROM TaskLogs WHERE TaskId IN (SELECT Id FROM Tasks WHERE {condition})", transaction, parameters);
-            await ExecuteAsync(connection, $"DELETE FROM Tasks WHERE {condition}", transaction, parameters);
+            // Pin the exact IDs: execution state may finish between statements.
+            await ExecuteAsync(connection, $"CREATE TEMP TABLE CleanupTaskIds AS SELECT Id FROM Tasks WHERE {condition}", transaction, parameters.ToArray());
+            await ExecuteAsync(connection, "DELETE FROM TaskLogs WHERE TaskId IN (SELECT Id FROM CleanupTaskIds); DELETE FROM Tasks WHERE Id IN (SELECT Id FROM CleanupTaskIds); DROP TABLE CleanupTaskIds", transaction);
         }
         await transaction.CommitAsync();
-        return new(count, count == 0 ? "没有可清理的任务。" : $"已清理 {count} 个任务。");
+        long retained = matched - count;
+        return new(count, $"已清理 {count} 个任务。" + (retained > 0 ? $"{retained} 个仍在结束执行或有恢复、快照依赖的任务已保留。" : ""));
     }
-    public async Task<BatchTaskMutationResult> CancelBatchAsync(IReadOnlyList<long> ids) {
-        long[] values=ids.Distinct().Where(id=>id>0).ToArray();
-        if(values.Length is 0 or >500) throw new ArgumentException("请选择 1 到 500 个任务。");
-        int cancelled=0;
-        foreach(long id in values){
-            TaskSnapshot snapshot=await SnapshotAsync(id);
-            if(TerminalStatuses.Contains(snapshot.Status)) continue;
-            await CancelAsync(id);
-            cancelled++;
+
+    private bool IsExecuting(long id) => libraries?.IsExecuting(id) == true || sync?.IsExecuting(id) == true
+        || imageCache?.IsExecuting(id) == true || organizer?.IsExecuting(id) == true
+        || imageGeneration?.IsExecuting(id) == true || safeDelete?.IsExecuting(id) == true
+        || actorProfileComplete?.IsExecuting(id) == true || generatedCover?.IsExecuting(id) == true
+        || completion?.IsExecuting(id) == true || repair?.IsExecuting(id) == true;
+
+    public async Task<BatchTaskMutationResult> CancelBatchAsync(IReadOnlyList<long> ids)
+    {
+        long[] values = ids.Distinct().Where(id => id > 0).ToArray();
+        if (values.Length is 0 or >500) throw new ArgumentException("请选择 1 到 500 个任务。");
+        var accepted = new List<(long Id, string Type)>();
+        await using var connection = await OpenWriteAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using (var command = connection.CreateCommand()) {
+            command.Transaction = (SqliteTransaction)transaction;
+            command.CommandText = """
+                UPDATE Tasks SET Status='Cancelled',Stage='Cancelled',CancellationRequested=1,CompletedAt=$at,UpdatedAt=$at
+                WHERE Id IN (SELECT value FROM json_each($ids)) AND Status NOT IN (SELECT value FROM json_each($terminal))
+                RETURNING Id,TaskType
+                """;
+            command.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(values));
+            command.Parameters.AddWithValue("$terminal", JsonSerializer.Serialize(TerminalStatuses));
+            command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) accepted.Add((reader.GetInt64(0), reader.GetString(1)));
         }
-        return new(cancelled,cancelled==0?"没有可取消的执行中任务。":$"已取消 {cancelled} 个任务。");
+        foreach (var task in accepted)
+            await ExecuteAsync(connection, "INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt) VALUES($id,'Warning','用户取消已受理；执行器将在安全边界停止，已完成操作保留。',$at)", transaction, ("$id", task.Id), ("$at", DateTimeOffset.UtcNow.ToString("O")));
+        await transaction.CommitAsync();
+        // Signal existing workers without awaiting their file/provider operations.
+        foreach (var task in accepted) {
+            try {
+                Task? signal=task.Type switch {
+                    "Sync" => sync?.SignalCancellation(task.Id),
+                    "MetadataCompletion" => completion?.SignalCancellation(task.Id),
+                    "MetadataRepair" => repair?.SignalCancellation(task.Id),
+                    "Scan" => libraries?.SignalCancellation(task.Id),
+                    "ImageCacheRebuild" => imageCache?.SignalCancellation(task.Id),
+                    "Organizer" => organizer?.SignalCancellation(task.Id),
+                    "ActorProfileComplete" => actorProfileComplete?.SignalCancellation(task.Id),
+                    "GeneratedCover" => generatedCover?.SignalCancellation(task.Id),
+                    var type when IsImageGeneration(type) => imageGeneration?.SignalCancellation(task.Id),
+                    var type when IsDelete(type) => safeDelete?.SignalCancellation(task.Id),
+                    _ => null,
+                };
+                if(signal is not null) _=ObserveCancellationAsync(task.Id,signal);
+            } catch (Exception error) {
+                await new TaskLogService(databasePath).WriteAsync(task.Id, "Error", "取消信号发送失败：" + error.Message);
+            }
+        }
+        return new(accepted.Count, $"已受理 {accepted.Count} 个任务的取消请求；执行中的任务正在安全停止。");
     }
-    public async Task<BatchTaskMutationResult> CancelSyncBatchAsync(IReadOnlyList<long> ids) { long[] values=ids.Distinct().Where(id=>id>0).ToArray(); if(values.Length is 0 or >500) throw new ArgumentException("Select 1 to 500 sync tasks."); foreach(long id in values){if(await TypeAsync(id)!="Sync")throw new ArgumentException("Only sync tasks can be cancelled in batch."); await sync.CancelAsync(id);} return new(values.Length,$"Cancelled {values.Length} sync tasks."); }
+    private async Task ObserveCancellationAsync(long id,Task signal)
+    {
+        try { await signal; }
+        catch(Exception error) {
+            try { await new TaskLogService(databasePath).WriteAsync(id,"Error","取消回调失败："+error.Message); }
+            catch(Exception logError) { Console.Error.WriteLine($"Cancellation callback/log failed for task {id}: {logError.Message}"); }
+        }
+    }
+    public async Task<BatchTaskMutationResult> CancelSyncBatchAsync(IReadOnlyList<long> ids)
+    {
+        long[] values=ids.Distinct().Where(id=>id>0).ToArray();
+        if(values.Length is 0 or >500) throw new ArgumentException("请选择 1 到 500 个同步任务。");
+        await using var connection=await OpenWriteAsync();
+        await using var command=connection.CreateCommand();
+        command.CommandText="SELECT COUNT(*) FROM Tasks WHERE Id IN (SELECT value FROM json_each($ids)) AND TaskType='Sync'";
+        command.Parameters.AddWithValue("$ids",JsonSerializer.Serialize(values));
+        if(Convert.ToInt64(await command.ExecuteScalarAsync())!=values.Length) throw new ArgumentException("仅支持取消同步任务。");
+        return await CancelBatchAsync(values);
+    }
     private async Task<string> TypeAsync(long id){await using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=SqliteOpenMode.ReadOnly}.ToString());await c.OpenAsync();await using var x=c.CreateCommand();x.CommandText="SELECT TaskType FROM Tasks WHERE Id=$id";x.Parameters.AddWithValue("$id",id);return(await x.ExecuteScalarAsync())?.ToString()??throw new KeyNotFoundException("任务不存在。");}
     private async Task<TaskSnapshot> SnapshotAsync(long id){await using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=SqliteOpenMode.ReadOnly}.ToString());await c.OpenAsync();await using var x=c.CreateCommand();x.CommandText="SELECT TaskType,Status FROM Tasks WHERE Id=$id";x.Parameters.AddWithValue("$id",id);await using var r=await x.ExecuteReaderAsync();if(!await r.ReadAsync())throw new KeyNotFoundException("任务不存在。");return new(r.GetString(0),r.GetString(1));}
     private async Task<SqliteConnection> OpenWriteAsync(){var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=SqliteOpenMode.ReadWrite,Cache=SqliteCacheMode.Private}.ToString());await c.OpenAsync();await using var x=c.CreateCommand();x.CommandText="PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";await x.ExecuteNonQueryAsync();return c;}
@@ -1231,5 +1297,5 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     private sealed record TaskSnapshot(string Type, string Status);
 }
 
-public sealed record TaskCleanupCommand(string? Status);
+public sealed record TaskCleanupCommand(string? Status, string? Types = null);
 public sealed record TaskCleanupResult(long Count, string Message);

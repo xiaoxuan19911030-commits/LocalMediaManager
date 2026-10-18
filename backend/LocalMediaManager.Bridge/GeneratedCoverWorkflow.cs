@@ -46,6 +46,8 @@ public sealed class GeneratedCoverTaskService(
     private const int MaxConsecutiveCaptureFailures = 3;
     private static readonly TimeSpan CaptureTimeout = TimeSpan.FromSeconds(60);
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
+    internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
+    internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
