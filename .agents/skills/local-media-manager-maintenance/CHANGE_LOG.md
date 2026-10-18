@@ -1495,3 +1495,6 @@
 - **验证状态：** 上一轮本地专项 58/58、Web build、真实 Linux API 已通过；本轮最终产物校验、revision/版本一致性及发布预检完成后另录结果。NAS 历史身份冲突和真机验收仍待处理，不清空任务恢复依据或正式数据。
 
 - **版本入口复核：** Cargo metadata --no-deps 不更新本包 lock 版本；将 Cargo.lock 中本应用包版本同步为 1.8.8，不调整任何第三方依赖。
+
+- **最终交付证据：** 发布代码 c6a7b53f537052df2a522250998f082900164705；Windows NSIS、FPK、同 revision 的 linux/amd64 Server/Edge 合并 tar 生成并校验。正式源码专项 58/58、Web/Windows Release、隔离 /health=1.8.8、Controller 44/44、真实 Docker 授权/重连/数据保留与最终 FPK/tar 预检 PASS。完整文件哈希和 Image ID 已记录到 docs/releases/1.8.8-local-release.md、CURRENT_STATE.md 引用及交付目录报告。
+- **源码归并完成：** development/current 已在正式源码目录启用；18 个已修改文件与 61 个未跟踪根条目完整保留于独立恢复备份，并复核条目存在。源码业务内容与发布代码保持一致；本次后续提交仅补交付记录。未推送、未自动部署/安装，NAS 历史身份冲突及平台验收仍待进行。

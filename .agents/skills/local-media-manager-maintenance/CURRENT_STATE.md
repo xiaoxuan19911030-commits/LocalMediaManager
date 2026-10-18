@@ -1,3 +1,12 @@
+## 2026-10-18 - 1.8.8 本地安装包与正式源码基线归并
+
+- 用户明确要求交付安装包，并用新版本替换正式源码目录的 1.5.8，今后在该目录开发。已完成切换：D:/自用软件/源代码目录/本地媒体管理器，分支 development/current，VERSION=1.8.8。旧构建 worktree 不再作为日常开发入口。
+- 发布代码 revision：c6a7b53f537052df2a522250998f082900164705；正式源码后续交付记录提交仅修改 Markdown，不改变本包业务代码。
+- 旧现场恢复备份：D:/自用软件/备份目录/本地媒体管理器/source-pre-1.8.8-20261018-6d372886。18 个已修改文件和补丁已校验保存，61 个未跟踪根条目已完整移入备份；原 Git 分支和提交历史保留，未将旧性能脏改动混入新版。
+- 本地交付目录：D:/自用软件/部署安装目录/本地媒体管理器/1.8.8。Windows NSIS、FPK 与 Server/Edge 合并镜像 tar 均生成并校验；完整 SHA-256、Image ID、OCI revision、安装顺序见 docs/releases/1.8.8-local-release.md 与交付目录 RELEASE-REPORT.md。
+- 正式源码专项 58/58，Web/Windows Release、FPK/tar/Compose/版本门禁、Controller 44/44、真实 Docker 媒体授权/Gateway 重连及数据保留回归 PASS；隔离 /health 返回 1.8.8，数据库可用。
+- 未推送 Git/镜像，未连接、上传或安装 NAS，未自动安装 Windows；FNOS_PLATFORM_EVENTS=NOT_TESTED。NAS 旧身份冲突依然保留必要恢复依据，不得将本地产物通过当作正式故障恢复验收。
+
 ## 2026-10-13 - 1.7.8 只读 busy_timeout 750 修复版（本地构建，待用户安装验收）
 
 - 范围：仅 SQLite 只读连接 busy_timeout 1500→750（`PERF-178-READONLY-BUSY-TIMEOUT-WHOLE-SECOND`）及版本同步；源码分支 `release/1.7.8-readonly-busy-timeout`，基于 1.7.7 同等内容 `71ee383`。
