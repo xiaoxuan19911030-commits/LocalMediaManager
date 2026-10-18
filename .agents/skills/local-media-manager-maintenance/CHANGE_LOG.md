@@ -1394,3 +1394,11 @@
 - 处理：删除局部更新时记录并在提交后同步恢复当前 scrollY；短暂抑制本次删除布局变化触发的容量回算，并清除已有容量 debounce。未改普通分页/筛选、初次布局测量或通用影片墙性能逻辑。
 - 验证：Release Web TypeScript/Vite 构建通过；稳定页面基线下隔离单部确认后，所选卡片消失、未选卡片 DOM 保持、额外整页搜索 0、全局刷新事件 0、定向卡片读取 0、scrollY 与基线一致。懒加载图像节点在本次采样中未能稳定取样，未将其作为单独通过结论。此前 10/50 项、数据库写入并发与删除恢复的 Linux 隔离结果仍来自本轮先前已完成测试；此修正未重跑 NAS 隔离环境。
 - 未完成/防复发：NAS 隔离 Compose 尚未确认启动；正式发布/提交/部署受源码树差异与 fnOS 手工发布边界限制。验收删除局部更新时需等待页面布局初始请求稳定，分别记录页列表请求、卡片 DOM、滚动及图像节点；按钮响应不能代替后台完成验收。
+
+## 2026-10-18 - FNOS-RELEASE-PREFLIGHT-LAZY-TASK-BUNDLE
+
+- 授权/范围：用户已授权将同步任务积压修复提交为 1.8.5 并本地构建 fnOS 安装包；仅修正最终 FPK 的 Web 分页校验位置，不改任务业务、数据库、媒体数据或 NAS。
+- 证据/根因：首次 1.8.5 发布预检在 `FINAL_FPK_WEB_PAGINATED_TASK_API_MISSING` 停止。只读解出最终 FPK 后确认 `TasksPage` 为懒加载 chunk，`tasksPage` 调用存在于 TasksPage/入口 bundle，而 `/api/tasks/page` endpoint 存在于独立 `bridge-*.js` bundle；旧门禁错误地要求 endpoint 与调用名同时位于入口 bundle。
+- 处理：分别核验唯一 TasksPage chunk 的 `tasksPage` 调用与唯一 Bridge chunk 的分页 endpoint/方法标记，并继续拒绝入口中的旧 `.tasks(...)` 全量调用。
+- 验证：最终 FPK 只读内容定位已确认 `TasksPage`、Bridge endpoint 和分页方法各自在实际懒加载/公共 API chunk 中；修正后的候选 bundle 断言与完整发布预检仍待本轮最终 SHA 构建后验证。NAS 未连接。
+- 防复发：Web 静态资源预检按 Vite manifest 分包职责验证 route/page 与 shared API chunk，不假设懒加载代码会内联到入口 bundle。

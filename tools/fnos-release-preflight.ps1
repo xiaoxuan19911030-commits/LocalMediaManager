@@ -203,13 +203,16 @@ if ($FpkFile) {
       if ($asset.Name -notmatch '-[A-Za-z0-9_-]{8,}\.[^.]+$') { throw "FINAL_FPK_UNHASHED_WEB_ASSET: $($asset.Name)" }
     }
     $entryScriptText = Get-Content -Raw -LiteralPath $entryScript
-    if ($entryScriptText -notmatch '/api/tasks/page' -or $entryScriptText -notmatch 'tasksPage') {
-      throw 'FINAL_FPK_WEB_PAGINATED_TASK_API_MISSING'
-    }
     if ($entryScriptText -match '\.tasks\(') { throw 'FINAL_FPK_WEB_LEGACY_TASK_API_CALL_FOUND' }
     $tasksBundles = @(Get-ChildItem -LiteralPath $finalWebAssets -Filter 'TasksPage-*.js' -File)
     if ($tasksBundles.Count -ne 1 -or (Get-Content -Raw -LiteralPath $tasksBundles[0].FullName) -notmatch 'tasksPage') {
       throw 'FINAL_FPK_WEB_TASKS_PAGE_NOT_PAGINATED'
+    }
+    $bridgeBundles = @(Get-ChildItem -LiteralPath $finalWebAssets -Filter 'bridge-*.js' -File)
+    if ($bridgeBundles.Count -ne 1) { throw "FINAL_FPK_WEB_BRIDGE_BUNDLES: expected one bridge chunk, found=$($bridgeBundles.Count)" }
+    $bridgeScriptText = Get-Content -Raw -LiteralPath $bridgeBundles[0].FullName
+    if ($bridgeScriptText -notmatch '/api/tasks/page' -or $bridgeScriptText -notmatch 'tasksPage') {
+      throw 'FINAL_FPK_WEB_PAGINATED_TASK_API_MISSING'
     }
     Write-Output 'FINAL_FPK_WEB_SINGLE_ENTRY_BUNDLE=PASS'
     Write-Output 'FINAL_FPK_WEB_TASKS_PAGINATION=PASS'
