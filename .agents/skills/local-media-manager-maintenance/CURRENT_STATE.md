@@ -13,6 +13,14 @@
 - 发布预检、FPK 静态资源图（53 个 JS、无缺失相对导入）、Nginx 隔离 smoke（HTML/bootstrap no-store、hash 资源 immutable、旧 chunk 404）、fnOS media authorization regression 及 Server health/runtime revision smoke 均通过。生产 NAS 未连接；fnOS 真机图标启动、WebView 缓存清除及全部导航验收仍待用户手动原地升级后确认。
 - 安装/恢复：先导入配套镜像 tar，再原地升级 FPK；关闭旧 WebView 并从更新后的 fnOS 图标重新打开。恢复时使用匹配版本的镜像 tar 与 FPK 原地回退；不卸载应用、不清理或重建 `/data`、数据库或用户资料。
 
+## 2026-10-18 - 1.8.5 同步积压修复本地 fnOS 交付就绪
+
+- 发布代码 revision：`c37ef1f4a12e77875979b7ed8f6571aa5c2e19c2`；此前同步任务修复提交为 `9fd2839b60513710f3bebdfe164ba6e5c9839e91`，随后只修复了最终 FPK 懒加载分页 bundle 的发布预检定位，并在新 SHA 下重建镜像和 FPK。
+- Server 镜像 `ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.8.5`：Image ID `sha256:b0cc300f67237133ee7dd874c17ccdd38a0969ce38ef3ad88279225e83db9893`；Remote Edge 镜像 `ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:1.8.5`：Image ID `sha256:8918f4003d6408cc624148284c14effeafea7199bea7d7a29bfbeca0d06585f1`。二者均为 `linux/amd64`，OCI revision 均匹配发布代码 SHA。
+- 合并镜像 tar：`artifacts/fnos-release-1.8.5/localmediamanager-images-1.8.5.tar`，267,129,344 bytes，SHA-256 `548AEC22BDD84D01FFCEDFB5476C043B78874164A99DEF16641A8A7E48B4212A`。FPK：`artifacts/fnos-release-1.8.5/localmediamanager-1.8.5.fpk`，407,532 bytes，SHA-256 `C2C0B4F75478AA4A4967ECD4AD2F85FA3DAF6C1B9FF4EF6DB788043C3F62C607`。两份文件已复制到用户桌面 `LMM-fnOS-1.8.5`，并核对 SHA-256 一致。
+- 验证：Bridge 767/767、Web 17/17；fnOS 原生控制器 44/44；完整 release preflight PASS，包括最终 FPK Web 分页代码分包检查、原生文件权限、Compose、tar 内容及本地真实 Docker 授权挂载/API 生命周期回归。`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- NAS 状态：未连接、未上传、未安装。建议用户先在 fnOS Docker 导入镜像 tar，再在应用中心上传 FPK；正式任务记录和媒体数据未清理或批量改写。仅本地手动升级包已就绪，真机验收仍待用户执行。
+
 ## 2026-09-28 - 1.4.8 影片墙初始化死锁修复正式本地交付（待用户升级验收）
 
 - 用户提供 1.4.7 真机证据确认初始测量未挂载；本轮按授权只修 loading/测量/查询循环依赖，不连接 NAS、不导入或安装。下方 1.4.7“根因未确认”是此前状态，已被本轮现场证据与旧构建复现取代。

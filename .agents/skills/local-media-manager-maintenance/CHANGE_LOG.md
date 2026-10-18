@@ -1400,5 +1400,12 @@
 - 授权/范围：用户已授权将同步任务积压修复提交为 1.8.5 并本地构建 fnOS 安装包；仅修正最终 FPK 的 Web 分页校验位置，不改任务业务、数据库、媒体数据或 NAS。
 - 证据/根因：首次 1.8.5 发布预检在 `FINAL_FPK_WEB_PAGINATED_TASK_API_MISSING` 停止。只读解出最终 FPK 后确认 `TasksPage` 为懒加载 chunk，`tasksPage` 调用存在于 TasksPage/入口 bundle，而 `/api/tasks/page` endpoint 存在于独立 `bridge-*.js` bundle；旧门禁错误地要求 endpoint 与调用名同时位于入口 bundle。
 - 处理：分别核验唯一 TasksPage chunk 的 `tasksPage` 调用与唯一 Bridge chunk 的分页 endpoint/方法标记，并继续拒绝入口中的旧 `.tasks(...)` 全量调用。
-- 验证：最终 FPK 只读内容定位已确认 `TasksPage`、Bridge endpoint 和分页方法各自在实际懒加载/公共 API chunk 中；修正后的候选 bundle 断言与完整发布预检仍待本轮最终 SHA 构建后验证。NAS 未连接。
+- 验证：新提交 `c37ef1f4a12e77875979b7ed8f6571aa5c2e19c2` 下重建 Server/Edge、合并 tar 与 FPK；完整最终预检通过，包含 `FINAL_FPK_WEB_TASKS_PAGINATION=PASS`、原生权限/Compose/tar 内容门禁及 fnOS 媒体授权回归。Bridge 767/767、Web 17/17（产品修复提交上的专项回归），Controller 44/44。NAS 未连接。
 - 防复发：Web 静态资源预检按 Vite manifest 分包职责验证 route/page 与 shared API chunk，不假设懒加载代码会内联到入口 bundle。
+
+## 2026-10-18 - 1.8.5 SYNC-BACKLOG LOCAL FNOS ARTIFACTS
+
+- 授权/范围：用户授权升至 1.8.5、本地提交并构建 fnOS 安装包；不上传、不连接或部署 NAS，不修改正式任务或媒体数据。
+- 发布代码 revision：`c37ef1f4a12e77875979b7ed8f6571aa5c2e19c2`。Server Image ID `sha256:b0cc300f67237133ee7dd874c17ccdd38a0969ce38ef3ad88279225e83db9893`；Remote Edge Image ID `sha256:8918f4003d6408cc624148284c14effeafea7199bea7d7a29bfbeca0d06585f1`；均为 linux/amd64 且 revision 一致。
+- 产物：`artifacts/fnos-release-1.8.5/localmediamanager-images-1.8.5.tar`，SHA-256 `548AEC22BDD84D01FFCEDFB5476C043B78874164A99DEF16641A8A7E48B4212A`；`artifacts/fnos-release-1.8.5/localmediamanager-1.8.5.fpk`，SHA-256 `C2C0B4F75478AA4A4967ECD4AD2F85FA3DAF6C1B9FF4EF6DB788043C3F62C607`。桌面副本校验一致。
+- 验证：Bridge 767/767、Web 17/17、fnOS controller 44/44；原生隔离 Docker 授权挂载/API/lifecycle 回归及完整 release preflight PASS。fnOS 平台事件及真机安装仍 `NOT_TESTED`。
