@@ -31,7 +31,7 @@ import { visibleConnectedDevices, visiblePendingPairings, type RemoteDeviceManag
 import { useColorMode } from '@/themes/ThemeContext'
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
 import type { BridgeHealth } from '@/types/media'
-import type { AmaneSettings, AmaneToolStatus, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
+import type { AmaneSettings, AmaneToolStatus, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 
 const categories = [
@@ -313,7 +313,7 @@ export default function SettingsPage() {
         {category === 'general' && <><GeneralSection snapshot={snapshot} system={draft.system} setSystem={(value) => updateDraft('system', value)}/>{clientCapabilities().isWeb && <FnosAuthorizationDiagnosticsSection/>}</>}
         {category === 'dataServer' && <><DataServerSection onRuntimeReady={() => void load()}/>{clientCapabilities().isWeb && <RemoteDeviceManagement/>}</>}
         {category === 'metadata' && <MetadataSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)}/>}
-        {category === 'plugins' && <><MdcPathMappingsSection value={draft.mdcNg} onChange={(value) => updateDraft('mdcNg', value)}/><PluginsSection snapshot={snapshot} mdcNg={draft.mdcNg} setMdcNg={(value) => updateDraft('mdcNg', value)} amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} setNotice={setNotice}/></>}
+        {category === 'plugins' && <><MdcPathMappingsSection value={draft.mdcNg} onChange={(value) => updateDraft('mdcNg', value)}/><PluginsSection snapshot={snapshot} amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} setNotice={setNotice}/></>}
         {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
         {category === 'mediaStorage' && <MediaStorageSection mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>}
         {category === 'search' && <SearchSection search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
@@ -564,10 +564,8 @@ function MetadataSection({ metaTube, setMetaTube }: { metaTube: MetaTubeSettings
   </Stack>
 }
 
-function PluginsSection({ snapshot, mdcNg, setMdcNg, amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, dmm, setDmm, javDb, setJavDb, minnano, setMinnano, wikipediaJp, setWikipediaJp, setNotice }: {
+function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, dmm, setDmm, javDb, setJavDb, minnano, setMinnano, wikipediaJp, setWikipediaJp, setNotice }: {
   snapshot: SettingsSnapshot
-  mdcNg: MdcNgSettings
-  setMdcNg: (value: MdcNgSettings) => void
   amane: AmaneSettings
   setAmane: (value: AmaneSettings) => void
   metaTube: MetaTubeSettings
@@ -592,9 +590,7 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, amane, setAmane, metaTube, 
   const [ffmpegSettingsOpen, setFfmpegSettingsOpen] = useState(false)
   const [ffmpegSettings, setFfmpegSettings] = useState<FfmpegPluginSettings>()
   const [personDetection, setPersonDetection] = useState<PersonDetectionStatus>()
-  const [mdcNgStatus, setMdcNgStatus] = useState<MdcNgToolStatus>()
   const [amaneStatus, setAmaneStatus] = useState<AmaneToolStatus>()
-  const [mdcNgError, setMdcNgError] = useState('')
   const [diagnostics, setDiagnostics] = useState<ProviderDiagnosticResult[]>([])
   const [diagnosticsBusy, setDiagnosticsBusy] = useState(false)
   const [diagnosticsError, setDiagnosticsError] = useState('')
@@ -606,20 +602,6 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, amane, setAmane, metaTube, 
   const saveFfmpegSettings = () => ffmpegSettings && bridge.saveFfmpegSettings(ffmpegSettings)
     .then(value => { setFfmpegSettings(value); setFfmpegSettingsOpen(false); setNotice('FFmpeg 插件设置已保存') })
     .catch((reason: Error) => setNotice(reason.message))
-  const refreshMdcNg = () => bridge.mdcNgStatus()
-    .then(status => { setMdcNgStatus(status); setMdcNgError('') })
-    .catch((reason: Error) => {
-      setMdcNgStatus({
-        serviceUrl: mdcNg.serviceUrl || 'http://127.0.0.1:5800/',
-        apiUrl: mdcNg.apiUrl || 'http://127.0.0.1:5800/',
-        serviceReachable: false,
-        apiReachable: false,
-        lastCheckedAt: new Date().toISOString(),
-        message: reason.message,
-        status: 'NotInstalled',
-      })
-      setMdcNgError(reason.message)
-    })
   const refreshAmane = () => bridge.amaneStatus().then(setAmaneStatus).catch((reason: Error) => setAmaneStatus({ success: false, provider: 'Amane', message: reason.message, elapsedMilliseconds: 0 }))
   const refreshDiagnostics = useCallback(() => {
     setDiagnosticsBusy(true)
@@ -632,7 +614,7 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, amane, setAmane, metaTube, 
       .catch((reason: Error) => setDiagnosticsError(reason.message))
       .finally(() => setDiagnosticsBusy(false))
   }, [setNotice])
-  useEffect(() => { void refreshFfmpeg(); void refreshMdcNg(); void refreshAmane() }, [])
+  useEffect(() => { void refreshFfmpeg(); void refreshAmane() }, [])
   useEffect(() => { refreshDiagnostics() }, [refreshDiagnostics])
   const resultFor = (provider: string) => diagnostics.find(item => item.provider === provider)
   const statusFor = (provider: string, configured = true) => {
@@ -667,11 +649,16 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, amane, setAmane, metaTube, 
       setNotice(result.message)
     }).catch((reason: Error) => setDiagnosticsError(reason.message))
   }
-  const mdcServiceUrl = mdcNg.serviceUrl || mdcNgStatus?.serviceUrl || 'http://127.0.0.1:5800/'
-  const mdcStatusLabel = mdcNgStatus
-    ? mdcNgStatus.status === 'NotInstalled' ? '未检测到 / 未安装' : mdcNgStatus.serviceReachable ? '已连接' : '未连接'
-    : mdcNgError ? '未连接' : '检测中'
-  const mdcStatusTone: 'success' | 'info' | 'neutral' | 'error' | 'warning' = mdcStatusLabel === '已连接' ? 'success' : mdcStatusLabel === '检测中' ? 'info' : mdcStatusLabel === '未检测到 / 未安装' ? 'neutral' : 'error'
+  const amaneStatusLabel = !amaneStatus
+    ? '检测中'
+    : amaneStatus.success
+      ? '已连接并认证'
+      : amaneStatus.message.includes('未启用') ? '未启用'
+        : /401|403|unauthori[sz]ed|forbidden|token/i.test(amaneStatus.message) ? '认证失败'
+          : /timeout|timed out|超时/i.test(amaneStatus.message) ? '连接超时'
+            : '连接失败'
+  const amaneStatusTone: 'success' | 'info' | 'neutral' | 'error' = amaneStatusLabel === '已连接并认证' ? 'success' : amaneStatusLabel === '检测中' ? 'info' : amaneStatusLabel === '未启用' ? 'neutral' : 'error'
+  const amaneVersion = amaneStatus?.success ? amaneStatus.message.match(/版本\s+([^。]+)/)?.[1] : undefined
   return <Stack spacing={2}>
     <SurfaceSection title="外部刮削服务" description="同步时按 Amane、MetaTube、JavBus 顺序调用；测试操作不会写入影片数据库。">
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', xl: 'repeat(3,minmax(0,1fr))' }, gap: 1.5 }}>
@@ -680,9 +667,9 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, amane, setAmane, metaTube, 
             <Stack spacing={1.25}>
               <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
                 <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-                  {mdcStatusLabel === '已连接' ? <VerifiedRoundedIcon color="success"/> : <CloudOffRoundedIcon color={mdcStatusLabel === '检测中' ? 'info' : 'disabled'}/>}
-                  <StatusBadge tone={mdcStatusTone} label={mdcStatusLabel}/>
-                  <Chip size="small" label={amaneStatus?.success ? '已认证' : '版本未知'}/>
+                  {amaneStatusLabel === '已连接并认证' ? <VerifiedRoundedIcon color="success"/> : <CloudOffRoundedIcon color={amaneStatusLabel === '检测中' ? 'info' : 'disabled'}/>}
+                  <StatusBadge tone={amaneStatusTone} label={amaneStatusLabel}/>
+                  <Chip size="small" label={amaneVersion ? 'Amane ' + amaneVersion : amaneStatus ? '版本未知' : '等待检测'}/>
                 </Stack>
                 <FormControlLabel control={<Switch checked={amane.enabled} onChange={event => setAmane({ ...amane, enabled: event.target.checked })}/>} label="用于同步" labelPlacement="start" sx={{ m: 0 }}/>
               </Stack>
@@ -691,13 +678,14 @@ function PluginsSection({ snapshot, mdcNg, setMdcNg, amane, setAmane, metaTube, 
                 <Typography variant="body2" color="text.secondary">多源影片元数据刮削，支持字段择优、FC2 专项来源及演员、图片资料补充。</Typography>
               </Box>
               <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>服务地址：{amane.baseUrl}</Typography>
+              {amaneStatus && <Typography variant="caption" color={amaneStatus.success ? 'text.secondary' : 'error.main'} sx={{ overflowWrap: 'anywhere' }}>{amaneStatus.message}</Typography>}
               <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
                 <Button variant="outlined" onClick={() => setNotice('Amane 地址、Token 和开关修改后请保存设置。')}>设置</Button>
                 <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>刷新检测</Button>
                 <Button variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试刮削</Button>
               </Stack>
               <TextField size="small" label="Amane 服务地址" value={amane.baseUrl} onChange={event => setAmane({ ...amane, baseUrl: event.target.value })}/>
-              <TextField size="small" label="API Token" type="password" value={amane.apiToken} onChange={event => setAmane({ ...amane, apiToken: event.target.value })}/>
+              <TextField size="small" label="API Token" type="password" autoComplete="new-password" helperText="填写 Amane 服务中配置的 API Token，用于认证任务 API 和受保护图片请求。" value={amane.apiToken} onChange={event => setAmane({ ...amane, apiToken: event.target.value })}/>
             </Stack>
           </CardContent>
         </Card>

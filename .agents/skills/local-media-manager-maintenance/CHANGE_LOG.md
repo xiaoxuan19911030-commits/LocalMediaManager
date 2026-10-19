@@ -1552,3 +1552,19 @@
 - **授权/版本：** 用户确认正式 NAS 为 1.8.9，并明确指定构建 1.9.0。已统一 VERSION、Cargo/package/Tauri、fnOS manifest 与 Server/Edge Compose tags；Amane 固定 0.22.0。保留 Amane Provider、设置、认证图片保存及 CoverResolver Private-cache 工作树改动。
 - **NAS 数据门禁：** 按 fnOS Skill 使用 trim-cli；默认 profile 无 session，独立 OAuth profile 尚待用户完成授权。未猜测密码或访问业务端点。正式 NAS 数据库路径实际文件、WAL、完整性和备份回退状态仍待只读核查，正式升级安全性不可确认。
 - **性能证据：** 相关 Bridge 回归 216/216 通过。提供的 NAS 前测为首个 PAGE_QUERY 12,493.94 ms、DATABASE_TOTAL/API 约 17.24 s、后续页 110–134 ms。4 次本地 50 并发读+writer 合成 A/B 中，Shared/Pool P95 为 1.26–1.70 ms，Private/Pool 为 3.68–60.37 ms；此异构环境不足以断言 NAS 端效果，且 Private 策略在此场景未显示更快。待本地发布包/升级模拟及最终门禁结果补记。
+
+## 2026-10-19 — AMANE-STATUS-BOUND-TO-MDC
+
+- **授权/范围：** 用户要求修复 1.9.0 Amane 设置卡片的错误状态并说明 Token 字段；仅调整 Web 设置卡片，未修改刮削调用、配置存储协议、数据库、NAS 服务或版本号。
+- **证据/根因：** NAS 截图显示 Amane 卡片“未检测到 / 未安装”；源码 SettingsPage.tsx 的主状态徽标仍读取旧 MDC-NG 状态，Amane 检测结果只映射为“已认证/版本未知”，因此展示错误且隐藏了认证/接口失败原因。
+- **处理：** 移除该卡片对旧 MDC-NG 健康检查的调用，主状态改为使用 Amane API 身份、认证及刮削契约检测结果，细分连接/认证/超时失败并显示安全错误说明；版本从成功检测消息呈现。API Token 输入增加用途提示并阻止浏览器自动填充。
+- **验证：** pnpm build:web（含 TypeScript 检查）通过；git diff --check 通过。未部署 NAS，需后续构建并安装包含该修复的新版后做真机界面确认。
+- **防复发：** Amane 卡片所有健康/认证提示应只绑定 Amane 检测 API，旧 MDC-NG 配置保留用于兼容但不得参与该卡片状态展示。
+
+## 2026-10-19 — TASK-HISTORY-DISMISS-PROTECTED-DELETE-RECORDS
+
+- **授权/版本：** 用户要求交付可移除 3 条受保护失败任务的新版本；从当前 1.9.0 按项目规则递增为 1.9.1。本地发布，不部署 NAS。
+- **证据/根因：** NAS 的删除 API 对 `DeleteResources` 返回 HTTP 409；这些终态任务仍被 `DeleteProtections`、最新 `OrphanResourceScan` 快照或文件恢复日志引用，直接删除 Tasks 会破坏原任务恢复和资源归属依据。
+- **处理：** 新增任务历史隐藏表与迁移；安全可删的普通终态任务仍按原逻辑删除。若指定终态任务仍有保护/快照/文件恢复引用，则仅从任务中心列表隐藏，底层 Task、日志、保护收据、计划及快照全部保留。隐藏记录不会重复进入批量清理；不改变媒体资源清理、身份校验、保护释放或重试行为。
+- **验证：** 任务历史/受保护任务/最新快照及迁移校验、任务中心并发专项合计 16/16；Web TypeScript/生产构建及 `git diff --check` 通过。发布包、数据库升级和完整发布门禁结果待 1.9.1 构建后补充；未访问或修改 NAS 数据。
+- **防复发：** 需要恢复依据的任务提供“仅隐藏历史”路径，绝不通过级联删除或清理保护表来满足任务中心清理。

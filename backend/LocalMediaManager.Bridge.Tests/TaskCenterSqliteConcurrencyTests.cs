@@ -28,6 +28,7 @@ public sealed class TaskCenterSqliteConcurrencyTests
                         PayloadJson TEXT, Stage TEXT, Provider TEXT, RetryCount INTEGER NOT NULL,
                         CurrentMovieId INTEGER, ResultSummary TEXT);
                     CREATE TABLE TaskLogs(Id INTEGER PRIMARY KEY, TaskId INTEGER NOT NULL, Level TEXT NOT NULL, Message TEXT NOT NULL, CreatedAt TEXT NOT NULL);
+                    CREATE TABLE TaskHistoryDismissals(TaskId INTEGER PRIMARY KEY, DismissedAt TEXT NOT NULL);
                     CREATE TABLE Libraries(Id INTEGER PRIMARY KEY, Name TEXT NOT NULL);
                     CREATE TABLE Movies(Id INTEGER PRIMARY KEY, Code TEXT, Title TEXT);
                     CREATE TABLE MediaFiles(Id INTEGER PRIMARY KEY, MovieId INTEGER, IsPrimary INTEGER, MediaType TEXT, FileName TEXT);

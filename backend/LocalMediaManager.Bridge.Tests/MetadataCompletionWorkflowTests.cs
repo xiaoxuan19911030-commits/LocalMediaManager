@@ -23,6 +23,7 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
             "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql",
             "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql",
             "0012_MediaStorageSettings.sql", "0013_DirectorMetadata.sql", "0015_LibraryTypesAndLocalMedia.sql",
+            "0027_TaskHistoryDismissals.sql",
         }) await ExecuteAsync(connection, await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file)));
         string at = Now();
         await ExecuteAsync(connection, """

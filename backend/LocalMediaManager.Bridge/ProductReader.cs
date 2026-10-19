@@ -434,7 +434,7 @@ public static class ProductReader
         "completed" => value == "Completed", "warning" => value is "CompletedWithErrors" or "CompletedWithWarnings" or "NoResult" or "Blocked",
         "attention" => value is "Failed" or "Blocked" or "NoResult", "failed" => value == "Failed", "cancelled" => value == "Cancelled", _ => true,
     };
-    private const string VisibleTaskHistory = "1=1";
+    private const string VisibleTaskHistory = "NOT EXISTS (SELECT 1 FROM TaskHistoryDismissals h WHERE h.TaskId=Tasks.Id)";
 
     private static void AddTaskFilters(SqliteCommand command, string? status, string? types)
     {

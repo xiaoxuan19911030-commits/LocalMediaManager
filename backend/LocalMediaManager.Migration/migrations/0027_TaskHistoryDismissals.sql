@@ -1,0 +1,4 @@
+CREATE TABLE TaskHistoryDismissals (
+    TaskId INTEGER PRIMARY KEY REFERENCES Tasks(Id) ON DELETE CASCADE,
+    DismissedAt TEXT NOT NULL
+);

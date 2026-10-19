@@ -1,3 +1,9 @@
+## 2026-10-19 — 1.9.1 本地发布准备
+
+- 当前开发基线为 1.9.0，用户已要求交付下一版本；目标版本 1.9.1，已同步 VERSION、Web/package、Tauri、fnOS manifest 与 Compose tags。NAS 不部署。
+- 本轮增加受保护终态任务历史隐藏能力：列表隐藏受资源保护、孤立扫描快照或文件恢复记录引用的任务，底层任务、日志、保护票据与快照保留；普通可删除终态任务沿用原有物理删除。
+- 专项回归 3/3、Web production build、diff check 通过。1.9.1 Server/Edge/Amane 离线包及 FPK 构建、升级模拟和最终预检待完成。NAS 正式数据库只读核对仍未获得授权访问，不能以本地测试代替。
+
 ## 2026-10-19 — 1.9.0 release candidate status
 
 - NAS user reported installed version as 1.8.9; target release is 1.9.0. Working tree contains the Amane provider/settings/image-auth integration and the CoverResolver Private-cache change. 1.9.0 version markers are synchronized; local release build is pending.

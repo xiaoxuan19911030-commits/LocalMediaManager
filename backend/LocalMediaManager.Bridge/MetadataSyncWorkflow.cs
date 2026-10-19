@@ -1177,7 +1177,28 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     public async Task<TaskCleanupResult> DeleteAsync(long id)
     {
         TaskCleanupResult result = await CleanupAsync("terminal", taskId: id);
-        if (result.Count == 0) throw new InvalidOperationException("任务仍在执行、恢复或供孤立资源快照使用，已保留必要记录。");
+        if (result.Count == 0) {
+            await using var connection = await OpenWriteAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            connection.CreateFunction<string,string,string?,long,string>("lmm_task_status", MetadataCompletionTaskStatus.NormalizeSummary);
+            connection.CreateFunction<long,bool>("lmm_task_executing", IsExecuting);
+            string references = await TableExistsAsync(connection, transaction, "DeleteProtections") ? "EXISTS(SELECT 1 FROM DeleteProtections dp WHERE dp.TaskId=t.Id)" : "0";
+            if (await TableExistsAsync(connection, transaction, "OrphanResourceScan")) references += " OR EXISTS(SELECT 1 FROM OrphanResourceScan s WHERE s.CompletedTaskId=t.Id)";
+            if (await TableExistsAsync(connection, transaction, "FileOperationJournal")) references += " OR EXISTS(SELECT 1 FROM FileOperationJournal j WHERE j.TaskId=t.Id AND j.Status IN ('Planned','Moved','RecoveryRequired','Failed'))";
+            long retained = await ScalarLongAsync(connection, $"""
+                SELECT COUNT(*) FROM Tasks t
+                WHERE t.Id=$id AND lmm_task_status(t.TaskType,t.Status,t.ResultSummary,t.TotalItems) IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')
+                  AND NOT lmm_task_executing(t.Id)
+                  AND ({references})
+                """, transaction, ("$id", id));
+            if (retained == 0) {
+                await transaction.RollbackAsync();
+                throw new InvalidOperationException("任务仍在执行或不能安全隐藏，记录已保留。");
+            }
+            await ExecuteAsync(connection, "INSERT INTO TaskHistoryDismissals(TaskId,DismissedAt) VALUES($id,$at) ON CONFLICT(TaskId) DO NOTHING", transaction, ("$id", id), ("$at", DateTimeOffset.UtcNow.ToString("O")));
+            await transaction.CommitAsync();
+            return new(1, "任务已从任务中心隐藏；资源保护、孤立资源快照和原任务日志仍保留。");
+        }
         return result;
     }
 
@@ -1196,6 +1217,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         connection.CreateFunction<long,bool>("lmm_task_executing", IsExecuting);
         await using var transaction = await connection.BeginTransactionAsync();
         string condition = "lmm_task_status(TaskType,Status,ResultSummary,TotalItems) IN (SELECT value FROM json_each($states))";
+        condition += " AND NOT EXISTS (SELECT 1 FROM TaskHistoryDismissals h WHERE h.TaskId=Tasks.Id)";
         var parameters = new List<(string, object?)> { ("$states", JsonSerializer.Serialize(statuses)) };
         if (!string.IsNullOrWhiteSpace(types)) {
             condition += " AND TaskType IN (SELECT value FROM json_each($types))";

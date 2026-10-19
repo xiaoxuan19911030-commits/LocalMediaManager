@@ -31,11 +31,18 @@ public sealed partial class SafeDeleteWorkflowTests
         Assert.Equal(5, await Scalar(db, "SELECT COUNT(*) FROM TaskLogs"));
         Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM Movies"));
         Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM UserMovieState WHERE IsFavorite=1 AND UserRating=4"));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteAsync(2));
-        Assert.Equal(5, (await ProductReader.ReadTasksPageAsync(Database, 50, 0)).Total);
+        TaskCleanupResult hidden = await service.DeleteAsync(2);
+        Assert.Equal(1, hidden.Count);
+        Assert.Equal(4, (await ProductReader.ReadTasksPageAsync(Database, 50, 0)).Total);
+        Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM DeleteProtections WHERE TaskId=2"));
+        Assert.Equal(5, await Scalar(db, "SELECT COUNT(*) FROM TaskLogs"));
+        TaskCleanupResult hiddenSnapshot = await service.DeleteAsync(1);
+        Assert.Equal(1, hiddenSnapshot.Count);
+        Assert.Equal(3, (await ProductReader.ReadTasksPageAsync(Database, 50, 0)).Total);
+        Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM OrphanResourceScan WHERE CompletedTaskId=1"));
+        Assert.Equal(2, await Scalar(db, "SELECT COUNT(*) FROM Tasks WHERE Id IN (1,2)"));
         Assert.Equal(0, (await service.CleanupAsync("terminal")).Count);
-        await Execute(db,"DELETE FROM DeleteProtections WHERE TaskId=2");
-        Assert.Equal(1, (await service.CleanupAsync("terminal")).Count);
+        Assert.Equal(5, await Scalar(db, "SELECT COUNT(*) FROM Tasks"));
         Assert.True(File.Exists(media)); Assert.True(File.Exists(nfo));
     }
 
