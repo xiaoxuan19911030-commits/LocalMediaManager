@@ -670,19 +670,24 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     }
 }
 
-public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, MetaTubeProvider metaTube, JavBusProvider javBus,
+public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider amane, MetaTubeProvider metaTube, JavBusProvider javBus,
     IMovieNumberExtractor? movieNumberExtractor = null) : IMetadataProvider
 {
     private readonly ProviderManager providerManager = new(
-        new IMetadataProvider[] { mdcNg, metaTube, javBus }, movieNumberExtractor);
+        new IMetadataProvider[] { mdcNg, amane, metaTube, javBus }, movieNumberExtractor);
     public string Name => "Metadata";
 
-    public CompositeMetadataProvider(ProviderManager providerManager, MdcNgProvider mdcNg, MetaTubeProvider metaTube,
+    public CompositeMetadataProvider(ProviderManager providerManager, MdcNgProvider mdcNg, AmaneProvider amane, MetaTubeProvider metaTube,
         JavBusProvider javBus, IMovieNumberExtractor? movieNumberExtractor = null)
-        : this(mdcNg, metaTube, javBus, movieNumberExtractor)
+        : this(mdcNg, amane, metaTube, javBus, movieNumberExtractor)
     {
         this.providerManager = providerManager;
     }
+
+    // Compatibility constructor for existing tests and callers that do not need Amane explicitly.
+    public CompositeMetadataProvider(MdcNgProvider mdcNg, MetaTubeProvider metaTube, JavBusProvider javBus,
+        IMovieNumberExtractor? movieNumberExtractor = null)
+        : this(mdcNg, new AmaneProvider(), metaTube, javBus, movieNumberExtractor) { }
 
     public async Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
@@ -749,6 +754,7 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, MetaTubeProvi
 
     private static string ResolveSourceName(string provider) =>
         provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase) ? "MDC-NG"
+        : provider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? "Amane"
         : provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? "JavBus"
         : "MetaTube";
 

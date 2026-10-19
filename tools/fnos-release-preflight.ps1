@@ -4,6 +4,7 @@ param(
   [string]$ImageTar = "",
   [string]$ServerImage = "",
   [string]$EdgeImage = "",
+  [string]$AmaneImage = "ghcr.io/sqzw-x/amane:0.22.0",
   [string]$SourceRevision = "",
   [switch]$VerifyRegistryBackup
 )
@@ -39,6 +40,9 @@ if ($unauthorizedMediaMounts.Count -ne 0) { throw 'unauthorized baseline must no
 if ($json -match '/var/packages/localmediamanager/target|fnos-test|pull_policy:\s*never') { throw 'forbidden release reference found' }
 if ([string]$cfg['services']['localmediamanager-server']['image'] -ne $ServerImage) { throw 'Compose Server image does not match the release image tag' }
 if ([string]$cfg['services']['localmediamanager-remote-edge']['image'] -ne $EdgeImage) { throw 'Compose Remote Edge image does not match the release image tag' }
+if ([string]$cfg['services']['amane']['image'] -ne $AmaneImage) { throw 'Compose Amane image does not match the fixed 0.22.0 image tag' }
+if (-not $cfg['services']['amane']['healthcheck']) { throw 'Compose Amane healthcheck is missing' }
+if (@($cfg['services']['amane']['volumes'] | Where-Object { $_.target -eq '/data' }).Count -ne 1) { throw 'Amane /data persistence mount is missing' }
 
 function Test-ReleaseImage([string]$Reference) {
   $inspectJson = docker image inspect $Reference
@@ -56,6 +60,14 @@ function Test-ReleaseImage([string]$Reference) {
 
 Test-ReleaseImage $ServerImage
 Test-ReleaseImage $EdgeImage
+$amaneInspect = docker image inspect $AmaneImage
+if ($LASTEXITCODE -ne 0) { throw "release Amane image is not available locally: $AmaneImage" }
+$amaneItem = @($amaneInspect | ConvertFrom-Json)[0]
+if ([string]$amaneItem.Config.Labels.'org.opencontainers.image.version' -ne '0.22.0' -or [string]$amaneItem.Config.Labels.'org.opencontainers.image.revision' -ne 'fd627d318839011c58e59b738d6822f505792390') { throw 'Amane image version/revision mismatch' }
+if ([string]$amaneItem.Os -ne 'linux' -or [string]$amaneItem.Architecture -ne 'amd64') { throw 'Amane image platform mismatch' }
+Write-Output "IMAGE=$AmaneImage"
+Write-Output "IMAGE_ID=$($amaneItem.Id)"
+Write-Output 'AMANE_IMAGE=PASS'
 if ($ImageTar) {
   $resolvedTar = (Resolve-Path $ImageTar).Path
   $tarAudit = Join-Path $env:TEMP ('lmm-release-tar-' + [guid]::NewGuid().ToString('N'))
@@ -67,9 +79,10 @@ if ($ImageTar) {
     $tarManifest = @(ConvertFrom-Json -InputObject $tarManifestJson | ForEach-Object { $_ })
     $tarTags = @($tarManifest | ForEach-Object { @($_.RepoTags) })
     $expectedTags = @($ServerImage, $EdgeImage)
-    if ($tarManifest.Count -ne 2 -or $tarTags.Count -ne 2) { throw 'image tar must contain exactly two tagged images' }
+    if ($tarManifest.Count -ne 3) { throw 'image tar must contain exactly three images (Server, Edge, Amane)' }
     foreach ($tag in $expectedTags) { if ($tarTags -notcontains $tag) { throw "image tar is missing expected tag: $tag" } }
-    foreach ($tag in $tarTags) { if ($expectedTags -notcontains $tag) { throw "image tar contains unexpected tag: $tag" } }
+    foreach ($tag in $tarTags) { if ($expectedTags -notcontains $tag -and $tag -ne $AmaneImage) { throw "image tar contains unexpected tag: $tag" } }
+    if (-not ($tarTags -contains $AmaneImage)) { throw 'image tar is missing the verified Amane tag' }
     Write-Output "IMAGE_TAR=$resolvedTar"
     Write-Output "IMAGE_TAR_SHA256=$((Get-FileHash -LiteralPath $resolvedTar -Algorithm SHA256).Hash)"
     Write-Output 'IMAGE_TAR_CONTENTS=PASS'
@@ -137,7 +150,7 @@ if ($FpkFile) {
     $composeInfo = Get-Item -LiteralPath $finalCompose
     if ($composeInfo.Length -eq 0) { throw 'FINAL_FPK_APP_DOCKER_COMPOSE_EMPTY' }
     $composeText = Get-Content -Raw -Encoding utf8 $finalCompose
-    foreach ($requiredScraperService in @('metatube:', 'scraper-proxy:', 'xray-egress:', 'scraper-proxy-net:')) {
+    foreach ($requiredScraperService in @('amane:', 'metatube:', 'scraper-proxy:', 'xray-egress:', 'scraper-proxy-net:')) {
       if ($composeText -notmatch [regex]::Escape($requiredScraperService)) {
         throw "FINAL_FPK_MISSING_SCRAPER_SERVICE: $requiredScraperService"
       }

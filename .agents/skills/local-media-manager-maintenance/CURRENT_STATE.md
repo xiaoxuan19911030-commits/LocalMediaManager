@@ -1,3 +1,16 @@
+## 2026-10-19 — 1.9.0 release candidate status
+
+- NAS user reported installed version as 1.8.9; target release is 1.9.0. Working tree contains the Amane provider/settings/image-auth integration and the CoverResolver Private-cache change. 1.9.0 version markers are synchronized; local release build is pending.
+- NAS read-only database verification is blocked: fnOS trim-cli is available but no authorized profile session exists. Existing performance ZIP path hash matches `/data/data/LocalMediaManager.db`; this does not expose or verify the NAS database contents. Do not mark formal upgrade safe until NAS database/backup comparison is completed.
+- Local database and 12 available backups passed integrity/count consistency checks, but are not the NAS dataset. Performance baseline from the provided ZIP: first page 12,493.94 ms and total/API about 17.24 s; later pages 110–134 ms. Repeated local 50-reader plus writer synthetic A/B showed Shared/Pool P95 1.26–1.70 ms and Private/Pool P95 3.68–60.37 ms, so this is not evidence of end-to-end improvement; NAS after-install measurements remain required.
+
+## 2026-10-18 - Amane 第一阶段本地适配（尚未切换产品来源）
+
+- 正式源码仍为 1.8.8；新增未注册 Amane 公共 API 客户端及26项测试，相关Provider专项94/94，Web构建通过。MDC-NG、MetaTube、内置刮削和正式设置未改变，没有发布新包。
+- 官方Amane 0.22.0本机独立容器实测25个真实番号，返回可用资料8个，含7个历史失败/无结果候选；原来源同条件对比、人工内容误配检查未完成，不报告命中率提升。
+- NAS指定SSH用户非交互认证失败；原隔离项目只读核查，无NAS项目/数据改动。用户明确要求NAS验收暂记阻塞、继续本地工作；本机测试容器结束后停止并保留独立卷，不替代NAS验收。
+- 后续阶段仍需统一Settings/原位卡片替换、Provider注册、锁定资料/演员/受认证图片与远端任务ID恢复集成。详情见 docs/audits/2026-10-18-amane-api-feasibility.md；不具备正式NAS部署条件。
+
 ## 2026-10-18 - 1.8.8 本地安装包与正式源码基线归并
 
 - 用户明确要求交付安装包，并用新版本替换正式源码目录的 1.5.8，今后在该目录开发。已完成切换：D:/自用软件/源代码目录/本地媒体管理器，分支 development/current，VERSION=1.8.8。旧构建 worktree 不再作为日常开发入口。
@@ -372,3 +385,5 @@ fnOS 安装壳的已知稳定恢复产物：
 - 合并镜像 tar：`artifacts/fnos-release-1.8.6/localmediamanager-images-1.8.6.tar`，267,132,928 bytes，SHA-256 `192E294454B1D47E374713181F86E8CC68CAC30688B7865A99FB1FA87C099353`。FPK：`artifacts/fnos-release-1.8.6/localmediamanager-1.8.6.fpk`，407,965 bytes，SHA-256 `12911FE5FB13B714BC93A819374D34F3B4ED8BCB44938D4F37D3E0B877F23B2C`。两份文件已复制到桌面 `LMM-fnOS-1.8.6`，副本 SHA-256 一致。
 - 本地相关 Bridge Release 测试 117/117、Web Release 构建、fnpack 原生权限及最终 FPK/tar 静态门禁通过；隔离 Docker 原生媒体授权/Gateway 回归在一次本地 35 秒 Gateway 重建超时后完整重跑 PASS。真实 fnOS 平台事件、安装升级、IPX-403 图片下载及历史批量任务状态仍待用户试装反馈，不能视为真机验收。
 - 安装顺序：先在 fnOS Docker 手动导入合并镜像 tar 并核对双镜像 1.8.6 标签，再在应用中心上传 FPK 原地升级。保留旧包和数据，不卸载、不删库。
+- 2026-10-18 Amane 第二阶段已在 1.8.8 工作树完成本地集成：独立 metadata.amane.* 配置（默认关闭、Token secret）、AmaneProvider、ProviderManager/Composite/同步上下文注册、设置卡片及健康检查端点。Bridge build、Amane 26 项测试、ProviderEngine 66 项回归和 Web production build 通过；NAS 隔离验收和部署仍未执行。
+- 2026-10-18 第三阶段本地真实闭环：复用 `lmm-amane-probe-20261018` 及独立 E2E 数据库，`FC2-PPV-2802445` 从 LMM Metadata Completion 执行入口真实提交/轮询/保存；Poster 认证下载并落盘，影片墙状态显示封面完成。修复 `MetadataCompletionWorkflow` 对 Amane 图片资源漏发 Bearer 导致 401 的问题。Amane 容器已停止，卷和隔离证据保留；NAS 未验收。

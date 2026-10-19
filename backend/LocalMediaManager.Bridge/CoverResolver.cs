@@ -16,7 +16,7 @@ public sealed class CoverResolver(string databasePath)
 {
     private const int ReadOnlyOpenTimeoutSeconds = 2;
     private const string ConnectionMode = "ReadOnly";
-    private const string CacheMode = "Shared";
+    private const string CacheMode = "Private";
     private const bool Pooling = true;
     private readonly string databasePathHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(databasePath)))).ToLowerInvariant();
 
@@ -165,7 +165,10 @@ public sealed class CoverResolver(string databasePath)
     }
 
     internal static string ConnectionStringFor(string path) => new SqliteConnectionStringBuilder {
-        DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared,
+        // Each cover request gets an isolated SQLite read cache. The shared
+        // cache made the first wall load fan out into competing PRAGMA/open
+        // waits when many cards requested images concurrently.
+        DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private,
         DefaultTimeout = ReadOnlyOpenTimeoutSeconds
     }.ToString();
 }

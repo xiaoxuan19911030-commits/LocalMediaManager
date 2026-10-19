@@ -10,7 +10,7 @@ public sealed class ProviderEngineTests
     [Fact]
     public void CatalogDeclaresStableOrderCapabilitiesAndRequirements()
     {
-        Assert.Equal(["MDC-NG", "MetaTube", "JavBus", "Mock"], ProviderCatalog.All.Select(value => value.Name));
+        Assert.Equal(["MDC-NG", "Amane", "MetaTube", "JavBus", "Mock"], ProviderCatalog.All.Select(value => value.Name));
         Assert.True(ProviderCatalog.Get("MDC-NG").RequiresPath);
         Assert.True(ProviderCatalog.Get("MDC-NG").RequiresMedia);
         Assert.False(ProviderCatalog.Get("MetaTube").RequiresPath);

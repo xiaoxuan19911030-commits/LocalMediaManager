@@ -98,9 +98,11 @@ public static class ProviderCatalog
             ["MDC-NG"] = Describe("MDC-NG", 1, 250,
                 ["Title", "OriginalTitle", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Description", "Plot", "Poster", "Fanart", "Preview", "Rating", "NFO", "SourceURL", "SearchByCode", "SearchByFile", "SearchByPath"],
                 requiresPath: true, requiresMedia: true),
-            ["MetaTube"] = Describe("MetaTube", 2, 150,
+            ["Amane"] = Describe("Amane", 2, 250,
+                ["Title", "OriginalTitle", "Actors", "Genres", "Studio", "Publisher", "Series", "ReleaseDate", "Description", "Plot", "Poster", "Fanart", "SearchByCode"], requiresAuthentication: true),
+            ["MetaTube"] = Describe("MetaTube", 3, 150,
                 ["Title", "OriginalTitle", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Description", "Plot", "Poster", "Fanart", "Preview", "Rating", "NFO", "SourceURL", "SearchByCode", "SearchByTitle"]),
-            ["JavBus"] = Describe("JavBus", 3, 900,
+            ["JavBus"] = Describe("JavBus", 4, 900,
                 ["Title", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Poster", "Preview", "SourceURL", "SearchByCode", "Detail"]),
             ["Mock"] = Describe("Mock", 1000, 0,
                 ["Title", "Actors", "Genres", "Director", "Studio", "Series", "ReleaseDate", "Duration", "Description", "Plot", "Poster", "Fanart", "Preview", "Rating", "NFO", "SourceURL", "SearchByCode"]),
@@ -110,9 +112,9 @@ public static class ProviderCatalog
 
     public static IReadOnlyDictionary<string, IReadOnlyList<string>> DefaultPriorities { get; } =
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase) {
-            ["Actors"] = ["JavBus", "MetaTube", "MDC-NG"],
+        ["Actors"] = ["Amane", "JavBus", "MetaTube", "MDC-NG"],
             ["Genres"] = ["JavBus", "MetaTube", "MDC-NG"],
-            ["Poster"] = ["MetaTube", "JavBus", "MDC-NG"],
+        ["Poster"] = ["Amane", "MetaTube", "JavBus", "MDC-NG"],
             ["Fanart"] = ["MetaTube", "MDC-NG"],
             ["NFO"] = ["MetaTube", "MDC-NG"],
             ["Description"] = ["MDC-NG", "MetaTube"],
@@ -244,6 +246,7 @@ public sealed class ProviderManager
 
     public bool IsEnabled(string provider, MetadataProviderContext context) => provider.ToUpperInvariant() switch {
         "MDC-NG" => context.MdcNg.Enabled,
+        "AMANE" => context.Amane.Enabled,
         "METATUBE" => context.MetaTube.Enabled,
         "JAVBUS" => context.JavBus.Enabled,
         "MOCK" => true,
@@ -467,6 +470,7 @@ public sealed class ProviderPlaygroundService(ProviderManager manager, MetadataP
         await settings.ReadJavBusAsync(),
         Network: await settings.ReadNetworkAsync()) {
         MdcNg = await settings.ReadMdcNgAsync(),
+        Amane = await settings.ReadAmaneAsync(),
     };
 }
 

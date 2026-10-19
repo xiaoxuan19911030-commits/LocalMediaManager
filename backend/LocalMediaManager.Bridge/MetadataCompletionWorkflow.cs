@@ -641,7 +641,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
                             .ToArray();
                         IReadOnlyList<SavedImage> downloaded = await images.DownloadAsync(pathResolver,
                             new MediaStorageMovie(current.MovieId, current.Code, current.Title), selected,
-                            baseContext.TimeoutSeconds(provider), false, token, JavBusImageOptions(provider, baseContext.JavBus));
+                            baseContext.TimeoutSeconds(provider), false, token, ImageOptions(provider, baseContext));
                         savedImages.AddRange(downloaded);
                         createdPaths.AddRange(downloaded.Where(value => value.Created).Select(value => value.Path));
                         foreach (string field in imageTargets.Where(field => downloaded.Any(image => image.Type.Equals(field, StringComparison.OrdinalIgnoreCase))))
@@ -1027,6 +1027,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         if (settings.JavBus.Enabled) result.Add("JavBus");
         if (settings.MetaTube.Enabled) result.Add("MetaTube");
         if (settings.MdcNg.Enabled) result.Add("MDC-NG");
+        if (settings.Amane.Enabled) result.Add("Amane");
         return result;
     }
 
@@ -1103,6 +1104,15 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         return new(settings.Cookie, uri.GetLeftPart(UriPartial.Authority) + "/", uri.Host);
     }
 
+    private static ImageDownloadOptions? ImageOptions(string provider, MetadataProviderContext settings)
+    {
+        if (provider.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(settings.Amane.ApiToken)
+            && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? uri))
+            return new(RestrictedHost: uri.Host, BearerToken: settings.Amane.ApiToken);
+        return JavBusImageOptions(provider, settings.JavBus);
+    }
+
     private async Task<MetadataProviderContext> ReadProviderContextAsync() => new(
         await settingsService.ReadMetaTubeAsync(),
         await settingsService.ReadJavBusAsync(),
@@ -1111,6 +1121,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         await settingsService.ReadJavDbAsync(),
         await settingsService.ReadNetworkAsync()) {
         MdcNg = await settingsService.ReadMdcNgAsync(),
+            Amane = await settingsService.ReadAmaneAsync(),
     };
 
     private async Task<List<CompletionMovieState>> ReadMovieStatesAsync(

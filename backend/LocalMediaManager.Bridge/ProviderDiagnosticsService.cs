@@ -122,7 +122,7 @@ public sealed class ProviderDiagnosticsService(
 
     private IReadOnlyList<ProviderDiagnosticResult> Snapshot()
     {
-        string[] order = ["MDC-NG", "MetaTube", "JavBus"];
+        string[] order = ["Amane", "MDC-NG", "MetaTube", "JavBus"];
         return order.Where(cache.ContainsKey).Select(provider => cache[provider]).ToArray();
     }
 
@@ -136,6 +136,7 @@ public sealed class ProviderDiagnosticsService(
             MetadataProviderContext context = new(await settings.ReadMetaTubeAsync(), await settings.ReadJavBusAsync(), null,
                 await settings.ReadDmmAsync(), await settings.ReadJavDbAsync(), await settings.ReadNetworkAsync()) {
                 MdcNg = await settings.ReadMdcNgAsync(),
+                Amane = await settings.ReadAmaneAsync(),
             };
 
             var probes = new List<(string Scope, Func<Task<ProviderConnectionResult>> Run)> {

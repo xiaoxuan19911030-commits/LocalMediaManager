@@ -1,3 +1,12 @@
+## 2026-10-18 - AMANE-API-ADAPTER-PHASE1-1.8.8
+
+- **授权/范围：** 用户要求替换 MDC-NG 为可选 Amane，先核对实际 API 与隔离效果；明确选择专用 Amane 实例。后续要求 SSH 不可用时先完成本地适配/测试，NAS 验收标记阻塞，复用现有测试环境，不修改 NAS 正式或既有 Docker 项目。本阶段只完成公开 API 客户端与本地预检，未切换卡片或注册 Provider，版本保持 1.8.8。
+- **证据/接口差异：** 正式源码基线 935e0ac、工作区开始干净。Amane 官方 0.22.0 镜像 digest be072a60d979d656f68555e3034cf4c1a75571e5ab1aeeba8dfc25feb4c6b7f3，revision fd627d318839011c58e59b738d6822f505792390。按番号 POST /api/tasks、准确 ID 轮询、result.metadata_id 读取 /api/metadata/{id}，与旧 MDC 路径/manual-jobs 不兼容。health 免认证，任务契约要求 Bearer。来源/字段优先级/翻译/SR 为全局设置；raw 快照没有逐站原始时间/TTL，不能假装已满足这些按任务配置或缓存时间要求。
+- **处理：** 新增未注册的 AmaneApiClient，支持认证身份/契约核对、明确缓存控制、提交/轮询/结果/取消接口，超时保留 TaskId 不自动重发 POST；核对 task/id/payload、metadata id/number 及 raw 来源番号，拒绝跨片及标题模糊匹配，区分纯无结果和网络失败，保留字段来源与演员关联证据。没有复制 GPL 引擎、新建缓存/队列、直接写媒体数据库或改动现有刮削流程。
+- **本地实测：** 独立 Docker 命名卷、仅 127.0.0.1:18086，不挂生产路径；LLM/SR/自动演员任务关闭，worker=2，单请求 5秒/0重试。只读历史导出及 Windows DB 抽取 25 个真实番号，另 1 个无效协议对照。真实样本返回资料 8/25，FC2 2/8、素人3/4、普通字母数字型3/10、日期型0/3；标题非空8、演员非空3、主 Poster 可读7、封面可读6、两者可读6，平均含图片检测6.67秒。7个历史失败/无结果候选本次取得资料，但缺少原来源同条件重测，不报告前后提升比例。8个无结果、9个来源失败（包括526/超时）；内容级错误匹配未人工验收。缓存3站 cache_hit、强制刷新后ok；两个重复提交确实不同ID，精确取消两个排队任务后failed，因此后续必须用LMM原查重及远端ID恢复。最终8项来源编号重新只读核验通过。
+- **验证：** Amane新增26项、旧MDC与ProviderEngine相关共94/94；Web类型检查/构建通过。修改与证据详见 docs/audits/2026-10-18-amane-api-feasibility.md；原始样本/结果在忽略目录 artifacts/amane-feasibility-20261018。未做全库刮削、正式部署、版本升级、提交或打包；用户资料未改写。
+- **阻碍/防复发：** 指定 xuan1991@192.168.3.17:22 一次非交互认证失败；浏览器只读找到原停止测试项目，新增草稿已取消，无新NAS目录/容器/项目。NAS隔离部署与同出口对比阻塞。本机预检不代替fnOS验收；后续还需统一Settings、卡片原位替换、IMetadataProvider注册、字段/手工保护、演员与受认证图片接入、远端任务恢复/取消及集成测试，不得宣称替换已完成或可正式部署。
+
 ## 2026-10-18 - SYNC-TASK-BACKLOG-DRAIN-1.8.5
 
 - **授权/范围：** 用户授权升至 1.8.5、本地提交本次修复并生成 fnOS FPK 与合并镜像 tar；不上传、不部署、不连接 NAS，不更改正式任务、媒体或数据库。
@@ -1498,3 +1507,48 @@
 
 - **最终交付证据：** 发布代码 c6a7b53f537052df2a522250998f082900164705；Windows NSIS、FPK、同 revision 的 linux/amd64 Server/Edge 合并 tar 生成并校验。正式源码专项 58/58、Web/Windows Release、隔离 /health=1.8.8、Controller 44/44、真实 Docker 授权/重连/数据保留与最终 FPK/tar 预检 PASS。完整文件哈希和 Image ID 已记录到 docs/releases/1.8.8-local-release.md、CURRENT_STATE.md 引用及交付目录报告。
 - **源码归并完成：** development/current 已在正式源码目录启用；18 个已修改文件与 61 个未跟踪根条目完整保留于独立恢复备份，并复核条目存在。源码业务内容与发布代码保持一致；本次后续提交仅补交付记录。未推送、未自动部署/安装，NAS 历史身份冲突及平台验收仍待进行。
+
+## 2026-10-18 - AMANE-INTEGRATION-PHASE-2
+
+- **范围：** 在 1.8.8 基线上新增独立 Amane 配置、Provider 适配和设置卡片，保留 MDC-NG 配置/代码以便回滚；Amane 默认关闭，Token 使用 secret 设置类型且不返回状态详情。
+- **接入：** 复用第一阶段 AmaneApiClient 的认证、任务轮询、番号校验和缓存协议，注册到 ProviderManager/Composite 及现有元数据同步上下文；结果仍交给 LMM 原有写入、图片和演员流程。
+- **验证：** Bridge `dotnet build` PASS；Web `pnpm build:web` PASS。未连接 NAS，未修改正式数据库、媒体或 Docker 项目；图片认证下载和 NAS 隔离验收仍需后续阶段实机验证。
+
+## 2026-10-18 - AMANE-E2E-ACCEPTANCE
+
+- **真实闭环：** 在独立数据库、隔离媒体和本地 Amane 0.22.0 服务中，以 `FC2-PPV-2802445` 走 LMM 元数据补全执行入口；Amane 请求真实完成，Poster 经 Bearer 认证下载并写入数据库，影片墙返回新的封面地址，重启前数据仍可读取。
+- **实际修复：** 发现补全工作流图片下载仍套用 JavBus 选项，Amane 资源收到 401；新增按 Provider 选择图片认证选项，仅向 Amane 同源发送 Bearer，不向第三方图片地址发送 Token。修改 `MetadataCompletionWorkflow.cs`。
+- **边界：** 本隔离样本 Amane 没有 Fanart/演员结果，NFO 原有保护保持未改；NAS 隔离部署、25 部完整样本和正式发布仍未验收。
+
+## 2026-10-19 - AMANE-FNOS-ISOLATED-DEPLOY-PREP
+
+- **授权/范围：** 按用户要求只准备可导入 fnOS Docker 的 Amane 独立测试项目；新增 `deploy/amane-fnos-test/` Compose、初始化配置及极简操作说明，不部署 NAS、不修改 LMM 业务源码或版本，不操作正式或旧隔离项目。
+- **配置依据：** 固定官方 Amane 0.22.0 多架构 Digest（linux/amd64、linux/arm64）；使用独立项目数据目录 bind volume，自动生成并持久化 API Token；按该镜像 revision 的官方 HotSettings 字段关闭 LLM、超分、自动演员抓取，并限制资源下载与 worker 并发。以目录挂载使 Amane 原子写回 config.toml 正常工作。
+- **验证/限制：** 本地 Compose/YAML 与镜像架构检查结果见本轮交付；NAS 当前架构及 18086 端口占用未能核实，部署前需在 fnOS 确认。未连接或修改 NAS。
+
+## 2026-10-19 - AMANE-UNIFIED-OFFLINE-BUNDLE-PREP
+
+- **授权/范围：** 用户要求把 Amane 作为独立容器纳入 LMM 统一离线更新包；更新三份 fnOS Compose 模板、镜像 tar 构建/预检及 Amane 默认持久化、健康检查和日志轮转配置。保留独立容器、MetaTube、正式数据卷和旧删除隔离项目边界；未部署 NAS。
+- **固定镜像/通信：** Compose 使用 `ghcr.io/sqzw-x/amane:0.22.0`；构建脚本校验 Amane OCI version/revision 与 linux/amd64，并将第三个镜像加入离线 tar。LMM 与 Amane 通过 Compose DNS 服务名通信，Amane 数据和媒体目录位于 `${TRIM_PKGVAR}` 下的独立目录。
+- **验证/限制：** 三份 Compose `config --quiet` 通过；本机独立统一烟测中 LMM 镜像探针通过内部 DNS 访问 Amane，Amane 健康、重启后数据标记保留，测试服务已停止。Bridge Amane/Provider 定向回归 92/92 通过。离线 tar 已生成并执行 `docker image load`，包含 Server、Remote Edge、Amane 三镜像；tar 内容、SHA-256 和 fnOS preflight 通过。fnOS 导入/更新未操作，仍需区分镜像导入与 Compose 项目更新。由于当前 Amane 集成源码尚未形成与新 Server/Edge 镜像一致的正式 revision，未生成新的正式 FPK；现有旧 FPK 不应与本 tar 配套使用。
+
+## 2026-10-19 — 1.8.9 unified offline release build
+
+- Built Server and Remote Edge images tagged `1.8.9` from revision `935e0ac0449ac55d9cee2b3f6a115fa3a3f75adc`; Amane is fixed at `ghcr.io/sqzw-x/amane:0.22.0` (digest `sha256:be072a60d979d656f68555e3034cf4c1a75571e5ab1aeeba8dfc25feb4c6b7f3`).
+- Produced fnOS package and three-image offline tar under `artifacts/fnos-release-amane-1.8.9`; release preflight passed, including 44 fnOS controller tests and Amane compose/persistence checks.
+- Local isolated Compose upgrade smoke passed with the existing Amane data directory: internal DNS health probe succeeded after restart and the persistence marker remained. Services were stopped afterward; volumes/data were retained.
+- Bridge targeted regression: 92/92 passed. No NAS or production deployment was performed.
+
+## 2026-10-19 — MOVIEWALL-PERFORMANCE-DB-INTEGRITY
+
+- **范围：** 按用户授权分析 `performance-diagnostics-2026-10-19T06-05-08-633Z.zip`，修复影片墙首屏并发封面只读连接的缓存竞争，并对可访问的本地部署数据库及历史备份做只读完整性核查；未连接或修改 NAS。
+- **证据：** 诊断包记录首次 `PAGE_QUERY` 12,493.94 ms、`DATABASE_TOTAL`/API 约 17.24 s；首屏 CoverResolver 多个 SQLite open/configure 等待约 3.0–3.3 s，且读连接使用 Shared cache。后续分页约 110–134 ms。一次事务 rollback 事件不视为数据库恢复。
+- **修复：** `CoverResolver` 的只读连接改用 `SqliteCacheMode.Private`，保留 WAL、事务、表结构、超时和用户数据保护；测试同步更新并清理 Private pooled connection。未增加索引或重构数据库。
+- **验证：** Bridge 定向回归 `124/124` 通过，`git diff --check` 通过；本地合成并发连接测试通过，但未在 NAS 或同等规模环境重新生成 after 诊断包，因此真实 12.49–17.25 秒下降尚未确认。
+- **数据库只读核查：** 本地部署库完整性 `ok`、WAL 正常，Movies/Favorites/Rated/Actors/关联/Tags/MediaFiles 计数与最近 12 个备份稳定；诊断 `databasePathHash` 与 `/data/data/LocalMediaManager.db` 路径约定一致。没有 restore/recovery/backup overwrite/migration/rebuild 日志证据。诊断样本计数与本地部署库不同，且无法访问正式 NAS 当前库及其可信基线，故不能确认 NAS 正式数据无丢失或排除旧数据回退。
+
+## 2026-10-19 — LMM-1.9.0-RELEASE-CANDIDATE
+
+- **授权/版本：** 用户确认正式 NAS 为 1.8.9，并明确指定构建 1.9.0。已统一 VERSION、Cargo/package/Tauri、fnOS manifest 与 Server/Edge Compose tags；Amane 固定 0.22.0。保留 Amane Provider、设置、认证图片保存及 CoverResolver Private-cache 工作树改动。
+- **NAS 数据门禁：** 按 fnOS Skill 使用 trim-cli；默认 profile 无 session，独立 OAuth profile 尚待用户完成授权。未猜测密码或访问业务端点。正式 NAS 数据库路径实际文件、WAL、完整性和备份回退状态仍待只读核查，正式升级安全性不可确认。
+- **性能证据：** 相关 Bridge 回归 216/216 通过。提供的 NAS 前测为首个 PAGE_QUERY 12,493.94 ms、DATABASE_TOTAL/API 约 17.24 s、后续页 110–134 ms。4 次本地 50 并发读+writer 合成 A/B 中，Shared/Pool P95 为 1.26–1.70 ms，Private/Pool 为 3.68–60.37 ms；此异构环境不足以断言 NAS 端效果，且 Private 策略在此场景未显示更快。待本地发布包/升级模拟及最终门禁结果补记。

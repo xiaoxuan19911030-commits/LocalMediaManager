@@ -1,6 +1,29 @@
 name: localmediamanager
 
 services:
+  amane:
+    image: ghcr.io/sqzw-x/amane:0.22.0
+    restart: unless-stopped
+    environment:
+      AMANE_DATA_DIR: /data
+      AMANE_LOG_DIR: /data/logs
+    expose:
+      - "8000"
+    volumes:
+      - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/amane:/data
+      - ${TRIM_PKGVAR:-/var/packages/localmediamanager}/amane-media:/media
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
   xray-egress:
     image: docker.io/teddysun/xray:26.9.9@sha256:0b86108225086a4bf831f6250c102c0d5ee162a5afa01417000c8b77d8e081d5
     platform: linux/amd64
@@ -64,7 +87,7 @@ services:
           - scraper-proxy
 
   localmediamanager-server:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.8.8
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.9.0
     restart: unless-stopped
     expose:
       - "47831"
@@ -126,7 +149,7 @@ services:
       start_period: 5s
 
   localmediamanager-remote-edge:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:1.8.8
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:1.9.0
     restart: unless-stopped
     depends_on:
       localmediamanager-server:

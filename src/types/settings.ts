@@ -32,6 +32,7 @@ export interface MdcNgSettings {
   apiKey: string; downloadImages: boolean; pathMappings?: MdcNgPathMapping[]
 }
 export interface MdcNgPathMapping { localPathPrefix: string; providerPathPrefix: string; enabled: boolean; order: number }
+export interface AmaneSettings { enabled: boolean; baseUrl: string; apiToken: string; timeoutSeconds: number; downloadImages: boolean; fillMissingOnly: boolean }
 export interface JavBusSettings {
   enabled: boolean; priority: number; baseUrl: string; timeoutSeconds: number; retryCount: number
   cookie: string; downloadImages: boolean; fillMissingOnly: boolean; mirrorUrls?: string[]
@@ -90,6 +91,7 @@ export interface MediaStorageSettings {
 }
 export interface UnifiedSettings {
   mdcNg: MdcNgSettings
+  amane?: AmaneSettings
   metaTube: MetaTubeSettings
   javBus: JavBusSettings
   dmm: WebMetadataSettings
@@ -218,3 +220,4 @@ export interface MdcNgToolStatus {
   message: string
   status?: 'Connected' | 'NotInstalled' | 'Unknown'
 }
+export interface AmaneToolStatus extends ProviderConnectionResult {}

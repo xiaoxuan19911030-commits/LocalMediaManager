@@ -42,7 +42,7 @@ internal static class CoverFallbackPolicy
     public static bool ShouldQueue(bool scanImport, bool syncTerminal, bool hasFormalPoster) =>
         scanImport && syncTerminal && !hasFormalPoster;
 }
-public sealed record ImageDownloadOptions(string? Cookie = null, string? Referer = null, string? RestrictedHost = null, string? UniqueSuffix = null);
+public sealed record ImageDownloadOptions(string? Cookie = null, string? Referer = null, string? RestrictedHost = null, string? UniqueSuffix = null, string? BearerToken = null);
 
 public sealed class TaskLogService : IAsyncDisposable
 {
@@ -263,6 +263,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
     private static void ApplyOptions(HttpRequestMessage request, ImageDownloadOptions? options) {
         if (options is null || !AppliesTo(request.RequestUri, options.RestrictedHost)) return;
         if (!string.IsNullOrWhiteSpace(options.Cookie)) request.Headers.TryAddWithoutValidation("Cookie", options.Cookie);
+        if (!string.IsNullOrWhiteSpace(options.BearerToken)) request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", options.BearerToken);
         if (!string.IsNullOrWhiteSpace(options.Referer) && Uri.TryCreate(options.Referer, UriKind.Absolute, out Uri? referer)) request.Headers.Referrer = referer;
     }
     private static async Task<HttpResponseMessage> SendWithRedirectsAsync(HttpClient client, string url,
@@ -927,7 +928,9 @@ public sealed partial class MetadataSyncExecutor(
             IReadOnlyList<SavedImage> savedImages = [];
             if (settings.DownloadImages(metadata.Provider) && (targets is null || targets.Overlaps(["Poster", "Fanart", "Preview"]))) {
                 await StageAsync(taskId, "DownloadingImages", 48, $"下载图片（{metadata.Images.Count} 项）", cancellationToken);
-                ImageDownloadOptions? imageOptions = JavBusImageOptions(settings.JavBus);
+                ImageDownloadOptions? imageOptions = metadata.Provider.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+                    ? new(null, null, new Uri(settings.Amane.BaseUrl).Host, BearerToken: settings.Amane.ApiToken)
+                    : JavBusImageOptions(settings.JavBus);
                 try {
                     ImageDownloadBatchResult download = await images.DownloadBatchAsync(pathResolver, new(movie.Id, movie.Code, movie.Title),
                         await provider.GetImagesAsync(metadata, cancellationToken), settings.TimeoutSeconds(metadata.Provider), overwrite, cancellationToken, imageOptions);
@@ -1111,6 +1114,7 @@ public sealed partial class MetadataSyncExecutor(
         new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), null,
             await settingsService.ReadDmmAsync(), await settingsService.ReadJavDbAsync(), await settingsService.ReadNetworkAsync()) {
             MdcNg = await settingsService.ReadMdcNgAsync(),
+            Amane = await settingsService.ReadAmaneAsync(),
         };
     private static ImageDownloadOptions? JavBusImageOptions(JavBusSettingsDto settings) {
         if (string.IsNullOrWhiteSpace(settings.Cookie)
@@ -1124,7 +1128,7 @@ public sealed partial class MetadataSyncExecutor(
         return fc2.StartsWith("FC2-PPV-", StringComparison.OrdinalIgnoreCase) ? fc2 : null;
     }
     private async Task SetProviderAsync(long id,string providerName,CancellationToken token){await using var c=await OpenAsync();await ExecuteAsync(c,"UPDATE Tasks SET Provider=$provider,UpdatedAt=$at WHERE Id=$id",("$provider",providerName),("$at",Now()),("$id",id));await logs.WriteAsync(id,"Info",$"使用数据源：{providerName}",token);}
-    private static string? NormalizeSource(string? value) => value?.Trim().ToLowerInvariant() switch { "javbus" => "JavBus", "metatube" => "MetaTube", "mdc-ng" or "mdcng" => "MDC-NG", _ => null };
+    private static string? NormalizeSource(string? value) => value?.Trim().ToLowerInvariant() switch { "javbus" => "JavBus", "metatube" => "MetaTube", "mdc-ng" or "mdcng" => "MDC-NG", "amane" => "Amane", _ => null };
     private static bool IsAutomaticTrigger(string? trigger) => string.Equals(trigger, "ScanImport", StringComparison.OrdinalIgnoreCase);
     private static bool IsInvalidNumberFailure(MetadataProviderBlockedException error) => error.Message.Contains("番号", StringComparison.Ordinal);
     private static bool IsStableNoResultAttempt(string attempt) =>

@@ -1,0 +1,198 @@
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace LocalMediaManager.Bridge;
+
+public sealed record AmaneConnection(string Version);
+public sealed record AmaneTask(long Id, string Number, string Status, string? Error, JsonElement? Result);
+public sealed record AmaneResult(long TaskId, string Status, JsonElement? Metadata, JsonElement? Evidence, string? Error,
+    JsonElement? Detail = null);
+
+/// <summary>
+/// Public API transport for Amane 0.22. This does not register a provider, save LMM data,
+/// change Amane configuration, or retry task submission. The caller retains the task ID.
+/// </summary>
+public sealed class AmaneApiClient
+{
+    private readonly HttpClient client;
+    private readonly Uri root;
+    private readonly string token;
+
+    public AmaneApiClient(HttpClient client, string baseUrl, string token = "")
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? address)
+            || address.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(address.UserInfo)
+            || !string.IsNullOrEmpty(address.Query) || !string.IsNullOrEmpty(address.Fragment))
+            throw new ArgumentException("Amane 服务地址必须是没有凭据、查询参数或片段的 HTTP(S) 地址。", nameof(baseUrl));
+        this.client = client;
+        root = new Uri(address.AbsoluteUri.TrimEnd('/') + "/");
+        this.token = token.Trim();
+    }
+
+    public async Task<AmaneConnection> InspectAsync(CancellationToken cancellationToken)
+    {
+        JsonElement health = await SendAsync(HttpMethod.Get, "api/health", null, cancellationToken);
+        JsonElement api = await SendAsync(HttpMethod.Get, "openapi.json", null, cancellationToken);
+        if (Text(health, "status") != "ok" || !api.TryGetProperty("info", out JsonElement info)
+            || Text(info, "title") != "Amane API")
+            throw new InvalidOperationException("目标服务未通过 Amane API 身份核对，不能沿用 MDC-NG 地址。");
+        // Unlike /health, this route requires authentication. Also verify the actual submission contract.
+        JsonElement schema = await SendAsync(HttpMethod.Get, "api/tasks/schema", null, cancellationToken);
+        if (!schema.TryGetProperty("$defs", out JsonElement defs)
+            || !defs.TryGetProperty("ScrapeSubmission", out JsonElement scrape)
+            || !scrape.TryGetProperty("properties", out JsonElement properties)
+            || !properties.TryGetProperty("number", out _) || !properties.TryGetProperty("use_cache", out _))
+            throw new InvalidOperationException("Amane 单部刮削任务契约不受支持。");
+        return new(Text(health, "version") ?? throw new InvalidOperationException("Amane 未返回服务版本。"));
+    }
+
+    public async Task<AmaneTask> SubmitScrapeAsync(string number, bool forceRefresh, CancellationToken cancellationToken)
+    {
+        string normalized = NormalizeNumber(number);
+        JsonElement response = await SendAsync(HttpMethod.Post, "api/tasks", new {
+            type = "scrape", number = normalized,
+            use_cache = forceRefresh ? Array.Empty<string>() : new[] { "metadata", "trans" },
+        }, cancellationToken);
+        return ParseTask(response, normalized);
+    }
+
+    public async Task<AmaneTask> ReadTaskAsync(long taskId, string expectedNumber, CancellationToken cancellationToken)
+    {
+        RequireId(taskId);
+        AmaneTask task = ParseTask(await SendAsync(HttpMethod.Get, $"api/tasks/{taskId}", null, cancellationToken),
+            NormalizeNumber(expectedNumber));
+        if (task.Id != taskId) throw new InvalidOperationException("Amane 返回了其他任务，已拒绝关联。");
+        return task;
+    }
+
+    public async Task<AmaneResult> ReadResultAsync(AmaneTask task, CancellationToken cancellationToken)
+    {
+        RequireId(task.Id);
+        if (task.Status is "queued" or "running") return new(task.Id, task.Status, null, task.Result, null);
+        if (task.Status == "failed") {
+            // A network/auth/source error is a failure, even if the summary says "not found".
+            bool noResult = task.Result is JsonElement result
+                && result.TryGetProperty("outcomes", out JsonElement outcomes)
+                && outcomes.ValueKind == JsonValueKind.Array && outcomes.GetArrayLength() > 0
+                && outcomes.EnumerateArray().All(row => Text(row, "outcome") == "failed"
+                    && Text(row, "reason") == "no_usable_metadata");
+            return new(task.Id, noResult ? "no_result" : "failed", null, task.Result,
+                SafeError(task.Error));
+        }
+        if (task.Status != "done") throw new InvalidOperationException("Amane 返回未知任务状态。");
+        if (task.Result is not JsonElement completed || Text(completed, "type") != "scrape"
+            || !completed.TryGetProperty("metadata_id", out JsonElement id) || !id.TryGetInt64(out long metadataId)
+            || metadataId <= 0)
+            throw new InvalidOperationException("Amane 任务结束但没有有效元数据 ID，不能视为刮削成功。");
+        JsonElement detail = await SendAsync(HttpMethod.Get, $"api/metadata/{metadataId}", null, cancellationToken);
+        if (!detail.TryGetProperty("metadata", out JsonElement metadata)
+            || !metadata.TryGetProperty("id", out JsonElement returnedId) || !returnedId.TryGetInt64(out long actualId)
+            || actualId != metadataId || Text(metadata, "number") is not string actualNumber
+            || !SameNumber(actualNumber, task.Number))
+            throw new InvalidOperationException("Amane 元数据 ID 或番号不匹配，已拒绝关联。");
+        // metadata.number is the submitted number in Amane's upsert; inspect source identities too.
+        if (metadata.TryGetProperty("raw", out JsonElement raw) && raw.ValueKind == JsonValueKind.Object) {
+            foreach (JsonProperty site in raw.EnumerateObject()) {
+                if (Text(site.Value, "number") is string sourceNumber && !SameNumber(sourceNumber, task.Number))
+                    throw new InvalidOperationException("Amane 来源快照中的番号不匹配，已拒绝关联。");
+            }
+        }
+        bool usefulText = new[] { "title", "plot", "release", "studio", "publisher", "series" }
+            .Any(key => Text(metadata, key) is string value && !string.IsNullOrWhiteSpace(value)
+                && !value.Equals(task.Number, StringComparison.OrdinalIgnoreCase));
+        bool usefulList = new[] { "actors", "poster_urls", "thumb_urls" }.Any(key =>
+            metadata.TryGetProperty(key, out JsonElement list) && list.ValueKind == JsonValueKind.Array
+                && list.EnumerateArray().Any(value => value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())));
+        if (!usefulText && !usefulList)
+            return new(task.Id, "no_result", null, completed.Clone(), "任务结束但未返回可用资料。");
+        // Detail retains actor_ids and file association evidence for the existing LMM import pipeline.
+        return new(task.Id, "done", metadata.Clone(), completed.Clone(), null, detail.Clone());
+    }
+
+    public async Task<AmaneResult> WaitAsync(AmaneTask submitted, TimeSpan timeout,
+        TimeSpan pollInterval, CancellationToken cancellationToken)
+    {
+        if (timeout <= TimeSpan.Zero || pollInterval <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(timeout));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout);
+        AmaneTask task = submitted;
+        try {
+            while (true) {
+                cancellationToken.ThrowIfCancellationRequested();
+                AmaneResult result = await ReadResultAsync(task, deadline.Token);
+                if (result.Status is not ("queued" or "running")) return result;
+                await Task.Delay(pollInterval, deadline.Token);
+                task = await ReadTaskAsync(submitted.Id, submitted.Number, deadline.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+            // Do not submit again: Amane may still be running. Resume polling this same ID.
+            return new(submitted.Id, "timed_out", null, task.Result, "等待 Amane 超时，请按原任务 ID 查询，勿重复提交。");
+        }
+    }
+
+    public async Task CancelAsync(long taskId, CancellationToken cancellationToken)
+    {
+        RequireId(taskId);
+        await SendAsync(HttpMethod.Post, "api/tasks/batch", new { action = "cancel", task_ids = new[] { taskId } }, cancellationToken);
+        // Amane represents cancellation as failed. The orchestrator must read the final state.
+    }
+
+    public static string NormalizeNumber(string number)
+    {
+        string value = (number ?? "").Trim().ToUpperInvariant().Replace('_', '-');
+        Match fc2 = Regex.Match(value, @"\AFC2(?:[-\s]*PPV)?[-\s]*(\d{5,8})\z");
+        if (fc2.Success) return "FC2-PPV-" + fc2.Groups[1].Value;
+        if (value.Length is 0 or > 100 || !value.Any(char.IsDigit)
+            || !Regex.IsMatch(value, @"\A[A-Z0-9]+(?:[-.][A-Z0-9]+)*\z"))
+            throw new ArgumentException("需要明确的影片番号，不能按标题相似度匹配。", nameof(number));
+        return value;
+    }
+
+    private static bool SameNumber(string actual, string expected)
+    {
+        string left = NormalizeNumber(actual), right = NormalizeNumber(expected);
+        if (left == right) return true;
+        // Official sources may omit the separator (IPX991). Never discard digits or use title similarity.
+        Match l = Regex.Match(left, @"\A([A-Z]{2,8})-?(\d{2,6})\z");
+        Match r = Regex.Match(right, @"\A([A-Z]{2,8})-?(\d{2,6})\z");
+        return l.Success && r.Success && l.Groups[1].Value == r.Groups[1].Value && l.Groups[2].Value == r.Groups[2].Value;
+    }
+
+    private AmaneTask ParseTask(JsonElement response, string expectedNumber)
+    {
+        if (!response.TryGetProperty("id", out JsonElement id) || !id.TryGetInt64(out long taskId) || taskId <= 0
+            || Text(response, "type") != "scrape" || !response.TryGetProperty("payload", out JsonElement payload)
+            || Text(payload, "number") is not string number || NormalizeNumber(number) != expectedNumber)
+            throw new InvalidOperationException("Amane 返回的刮削任务与提交番号不匹配。");
+        string? status = Text(response, "status");
+        if (status is not ("queued" or "running" or "done" or "failed"))
+            throw new InvalidOperationException("Amane 返回未知任务状态。");
+        return new(taskId, expectedNumber, status, SafeError(Text(response, "error")),
+            response.TryGetProperty("result", out JsonElement result) && result.ValueKind == JsonValueKind.Object ? result.Clone() : null);
+    }
+
+    private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(method, new Uri(root, path));
+        if (token.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (body is not null) request.Content = JsonContent.Create(body);
+        using HttpResponseMessage response = await client.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new HttpRequestException($"Amane 请求失败：HTTP {(int)response.StatusCode}。", null, response.StatusCode);
+        try {
+            using JsonDocument json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(cancellationToken),
+                cancellationToken: cancellationToken);
+            return json.RootElement.Clone();
+        }
+        catch (JsonException) { throw new InvalidOperationException("Amane 返回内容不是有效 JSON。"); }
+    }
+
+    private string? SafeError(string? error) => string.IsNullOrEmpty(token) ? error : error?.Replace(token, "[REDACTED]", StringComparison.Ordinal);
+    private static string? Text(JsonElement source, string key) => source.ValueKind == JsonValueKind.Object
+        && source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static void RequireId(long id) { if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id)); }
+}

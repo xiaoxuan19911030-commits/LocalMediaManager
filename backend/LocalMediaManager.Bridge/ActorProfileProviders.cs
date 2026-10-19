@@ -134,6 +134,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         var context = new MetadataProviderContext(await settings.ReadMetaTubeAsync(), javBusSettings, "JavBus",
             await settings.ReadDmmAsync(), await settings.ReadJavDbAsync(), await settings.ReadNetworkAsync()) {
             MdcNg = await settings.ReadMdcNgAsync(),
+            Amane = await settings.ReadAmaneAsync(),
         };
         HashSet<string> names = new[] { actorInfo.Name }.Concat(actorInfo.Aliases)
             .Select(NormalizeActorName)

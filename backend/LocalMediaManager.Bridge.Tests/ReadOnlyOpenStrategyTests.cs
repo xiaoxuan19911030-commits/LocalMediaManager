@@ -13,7 +13,7 @@ public sealed class ReadOnlyOpenStrategyTests(ITestOutputHelper output)
     {
         var cover = new SqliteConnectionStringBuilder(CoverResolver.ConnectionStringFor("cover.db"));
         Assert.Equal(SqliteOpenMode.ReadOnly, cover.Mode);
-        Assert.Equal(SqliteCacheMode.Shared, cover.Cache);
+        Assert.Equal(SqliteCacheMode.Private, cover.Cache);
         Assert.Equal(2, cover.DefaultTimeout);
 
         var image = new SqliteConnectionStringBuilder(ImageAssetService.ConnectionStringFor("image.db", SqliteOpenMode.ReadOnly));
@@ -40,12 +40,17 @@ public sealed class ReadOnlyOpenStrategyTests(ITestOutputHelper output)
             }
             await Measure("1.4.3 Shared/NoPool", path, SqliteCacheMode.Shared, false);
             await Measure("1.4.4 Shared/Pool", path, SqliteCacheMode.Shared, true);
+            await Measure("Current Private/Pool", path, SqliteCacheMode.Private, true);
             await Measure("Private/NoPool reference", path, SqliteCacheMode.Private, false);
         } finally {
             using SqliteConnection pooled = new(new SqliteConnectionStringBuilder {
                 DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared, Pooling = true,
             }.ToString());
             SqliteConnection.ClearPool(pooled);
+            using SqliteConnection privatePooled = new(new SqliteConnectionStringBuilder {
+                DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private, Pooling = true,
+            }.ToString());
+            SqliteConnection.ClearPool(privatePooled);
             using SqliteConnection setupPool = new($"Data Source={path}");
             SqliteConnection.ClearPool(setupPool);
             Directory.Delete(directory, true);

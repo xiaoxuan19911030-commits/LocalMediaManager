@@ -7,7 +7,7 @@ import type { ActorDetail, ActorProfileCandidate, ActorProfileCompleteLaunchResu
 import type { SyncBatchLaunchResult, SyncBatchProgress } from '@/types/media'
 import type { JavBusSettings } from '@/types/settings'
 import type { MediaStorageAvailability, MetadataHealthAnalysisState, MetadataHealthSummary } from '@/types/media'
-import type { BackupCreateCommand, BackupResult, BackupValidation, DataSafetyOverview, DiagnosticScanStatus, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MetaTubeSettings, MediaDirectoryListing, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
+import type { AmaneSettings, AmaneToolStatus, BackupCreateCommand, BackupResult, BackupValidation, DataSafetyOverview, DiagnosticScanStatus, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MetaTubeSettings, MediaDirectoryListing, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
 import type { ProviderDashboardItem, ProviderPlaygroundResult } from '@/types/providerEngine'
 
 export const DEFAULT_SERVER_ORIGIN = 'http://127.0.0.1:47831'
@@ -352,6 +352,7 @@ export const bridge = {
   exportDiagnosticScan: (hideMediaFileNames = true) => download(`/api/sqlite-diagnostic-scan/export?${new URLSearchParams({ hideMediaFileNames: String(hideMediaFileNames) })}`, `performance-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.zip`),
   checkUpdates: () => request<UpdateCheckResult>('/api/system/update/check', { method: 'POST' }),
   testMdcNg: (value: MdcNgSettings) => request<ProviderConnectionResult>('/api/settings/providers/mdc-ng/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
+  testAmane: (value: AmaneSettings) => request<ProviderConnectionResult>('/api/settings/providers/amane/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testMetaTube: (value: MetaTubeSettings) => request<ProviderConnectionResult>('/api/settings/providers/metatube/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testJavBus: (value: JavBusSettings) => request<ProviderConnectionResult>('/api/settings/providers/javbus/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   providerDiagnostics: () => request<ProviderDiagnosticResult[]>('/api/settings/providers/diagnostics', { method: 'POST' }, true, 60_000),
@@ -368,6 +369,7 @@ export const bridge = {
   renameSettings: () => request<RenameSettings>('/api/settings/rename'),
   saveRenameSettings: (value: RenameSettings) => request<RenameSettings>('/api/settings/rename', { method: 'PUT', body: JSON.stringify(value) }),
   mdcNgStatus: () => request<MdcNgToolStatus>('/api/plugins/mdc-ng/status'),
+  amaneStatus: () => request<AmaneToolStatus>('/api/plugins/amane/status'),
   movie: (id: number) => request<MovieDetail>(`/api/videos/${id}`),
   reidentifyMovieNumber: (id: number) => request<MovieNumberUpdateResult>(`/api/videos/${id}/number/reidentify`, { method: 'POST' }),
   updateMovieNumber: (id: number, number: string) => request<MovieNumberUpdateResult>(`/api/videos/${id}/number`, { method: 'PUT', body: JSON.stringify({ number }) }),

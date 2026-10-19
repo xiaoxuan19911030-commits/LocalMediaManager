@@ -47,7 +47,8 @@ public sealed record UnifiedSettingsDto(
     WebMetadataSettingsDto? Minnano = null,
     WebMetadataSettingsDto? WikipediaJp = null,
     ProviderNetworkSettingsDto? ProviderNetwork = null,
-    RenameSettingsDto? Rename = null);
+    RenameSettingsDto? Rename = null,
+    AmaneSettingsDto? Amane = null);
 
 public sealed record UnifiedSettingsSaveResult(UnifiedSettingsDto Settings, IReadOnlyList<string> ChangedFields, string Message);
 
@@ -100,7 +101,8 @@ public sealed class SettingsSaveCoordinator(
             await metadata.ReadMinnanoAsync(),
             await metadata.ReadWikipediaJpAsync(),
             await metadata.ReadNetworkAsync(),
-            await ReadRenameAsync(token));
+            await ReadRenameAsync(token),
+            await metadata.ReadAmaneAsync());
     }
 
     public UnifiedSettingsDto DefaultSettings() => SettingsDefaults.UnifiedForEnvironment(installRoot, databasePath);
@@ -124,6 +126,7 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "metadata.metatube.nonDestructive", true, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.skipRepeatedResourceFailures", clean.MetaTube.SkipRepeatedResourceFailures, "boolean", token);
         await MetadataProviderSettingsService.StoreMdcNgAsync(connection, transaction, clean.MdcNg);
+        await MetadataProviderSettingsService.StoreAmaneAsync(connection, transaction, clean.Amane ?? SettingsDefaults.Amane);
         await MetadataProviderSettingsService.StoreJavBusAsync(connection, transaction, clean.JavBus);
         await MetadataProviderSettingsService.StoreWebAsync(connection, transaction, "dmm", clean.Dmm!);
         await MetadataProviderSettingsService.StoreWebAsync(connection, transaction, "javdb", clean.JavDb!);
@@ -215,7 +218,8 @@ public sealed class SettingsSaveCoordinator(
             MetadataProviderSettingsService.NormalizeWeb(input.Minnano ?? SettingsDefaults.Minnano, "Minnano"),
             MetadataProviderSettingsService.NormalizeWeb(input.WikipediaJp ?? SettingsDefaults.WikipediaJp, "Wikipedia JP"),
             MetadataProviderSettingsService.NormalizeNetwork(input.ProviderNetwork ?? ProviderNetworkSettingsDto.Default),
-            RenameSettingsService.Normalize(input.Rename ?? RenameSettingsDto.Default));
+            RenameSettingsService.Normalize(input.Rename ?? RenameSettingsDto.Default),
+            MetadataProviderSettingsService.NormalizeAmane(input.Amane ?? SettingsDefaults.Amane));
     }
 
     private static string NormalizeDirectory(string value, string label)
@@ -580,6 +584,7 @@ public sealed class SettingsSaveCoordinator(
     {
         var changed = new List<string>();
         if (before.MdcNg != after.MdcNg) changed.Add("mdcNg");
+        if (before.Amane != after.Amane) changed.Add("amane");
         if (before.MetaTube != after.MetaTube) changed.Add("metaTube");
         if (JavBusChanged(before.JavBus, after.JavBus)) changed.Add("javBus");
         if (WebProviderChanged(before.Dmm, after.Dmm)) changed.Add("dmm");
@@ -883,6 +888,7 @@ public sealed class SettingsSaveCoordinator(
 
 public static class SettingsDefaults
 {
+    public static AmaneSettingsDto Amane => new(false, "http://amane:8000/", "", 120, true, true);
     public static MdcNgSettingsDto MdcNg => new(false, "http://127.0.0.1:5800/", "http://127.0.0.1:9207/", 120, "", true);
     public static JavBusSettingsDto JavBus => new(true, 2, JavBusProvider.DefaultBaseUrl, 30, 1, "", true, true);
     public static WebMetadataSettingsDto Dmm => new(false, 3, DmmProvider.DefaultBaseUrl, 30, 1, "", true, true);
@@ -911,7 +917,8 @@ public static class SettingsDefaults
         Minnano,
         WikipediaJp,
         ProviderNetwork,
-        RenameSettingsDto.Default);
+        RenameSettingsDto.Default,
+        Amane);
 
     public static MediaStorageSettingsDto MediaStorageForEnvironment(
         string? installRoot,

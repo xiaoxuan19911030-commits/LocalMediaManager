@@ -135,12 +135,14 @@ builder.Services.AddSingleton(serviceProvider => new SettingsSaveCoordinator(
     serviceProvider.GetRequiredService<RatingHistoryService>()));
 builder.Services.AddSingleton<MetaTubeProvider>();
 builder.Services.AddSingleton<MdcNgProvider>();
+builder.Services.AddSingleton<AmaneProvider>();
 builder.Services.AddSingleton<MetadataSyncService>();
 builder.Services.AddSingleton<JavBusProvider>();
 builder.Services.AddSingleton<MockMetadataProvider>();
 builder.Services.AddSingleton(serviceProvider => new ProviderManager(
     new IMetadataProvider[] {
         serviceProvider.GetRequiredService<MdcNgProvider>(),
+        serviceProvider.GetRequiredService<AmaneProvider>(),
         serviceProvider.GetRequiredService<MetaTubeProvider>(),
         serviceProvider.GetRequiredService<JavBusProvider>(),
         serviceProvider.GetRequiredService<MockMetadataProvider>(),
@@ -171,6 +173,7 @@ builder.Services.AddSingleton<AdaptiveMetadataScheduler>();
 builder.Services.AddSingleton<IMetadataProvider>(serviceProvider => new CompositeMetadataProvider(
     serviceProvider.GetRequiredService<ProviderManager>(),
     serviceProvider.GetRequiredService<MdcNgProvider>(),
+    serviceProvider.GetRequiredService<AmaneProvider>(),
     serviceProvider.GetRequiredService<MetaTubeProvider>(),
     serviceProvider.GetRequiredService<JavBusProvider>(),
     serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
@@ -498,6 +501,8 @@ app.MapPut("/api/settings/providers/metatube", async (MetaTubeSettingsDto input,
     Results.Ok(await settings.SaveMetaTubeAsync(input)));
 app.MapPost("/api/settings/providers/mdc-ng/test", async (MdcNgSettingsDto input, MdcNgProvider provider, MetadataProviderSettingsService settingsService) =>
     Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { MdcNg = MetadataProviderSettingsService.NormalizeMdcNg(input) }, CancellationToken.None)));
+app.MapPost("/api/settings/providers/amane/test", async (AmaneSettingsDto input, AmaneProvider provider, MetadataProviderSettingsService settingsService) =>
+    Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { Amane = MetadataProviderSettingsService.NormalizeAmane(input) }, CancellationToken.None)));
 app.MapPost("/api/settings/providers/mdc-ng/scrape-preview", async (MdcNgScrapeCommand input, MetadataSyncService sync, CancellationToken token) =>
     Results.Ok(await sync.SyncAsync(new(input.Code ?? "", input.MoviePath, MetadataSyncService.MdcNgProviderId), token)));
 app.MapPost("/api/settings/providers/metatube/test", async (MetaTubeSettingsDto input, MetaTubeProvider provider, MetadataProviderSettingsService settingsService) =>
@@ -548,6 +553,8 @@ app.MapPut("/api/settings/rename", async (RenameSettingsDto command, RenameSetti
     Results.Ok(await settings.SaveAsync(command, token)));
 app.MapGet("/api/plugins/mdc-ng/status", async (MdcNgProvider provider, MetadataProviderSettingsService settings, CancellationToken token) =>
     Results.Ok(await provider.StatusAsync(await settings.ReadMdcNgAsync(), token)));
+app.MapGet("/api/plugins/amane/status", async (AmaneProvider provider, MetadataProviderSettingsService settings, CancellationToken token) =>
+    Results.Ok(await provider.TestConnectionAsync(new(await settings.ReadMetaTubeAsync(), await settings.ReadJavBusAsync(), Network: await settings.ReadNetworkAsync()) { Amane = await settings.ReadAmaneAsync() }, token)));
 app.MapGet("/api/settings/data-safety/overview", async (DataSafetyService safety) =>
     Results.Ok(await safety.OverviewAsync()));
 app.MapPost("/api/settings/data-safety/backup", async (BackupCreateCommand command, DataSafetyService safety, CancellationToken token) =>

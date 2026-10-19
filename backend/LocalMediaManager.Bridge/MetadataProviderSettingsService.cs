@@ -23,6 +23,14 @@ public sealed record MdcNgSettingsDto(
     IReadOnlyList<MdcNgPathMappingDto>? PathMappings = null);
 public sealed record MdcNgPathMappingDto(string LocalPathPrefix, string ProviderPathPrefix, bool Enabled = true, int Order = 0);
 
+public sealed record AmaneSettingsDto(
+    bool Enabled,
+    string BaseUrl,
+    string ApiToken = "",
+    int TimeoutSeconds = 120,
+    bool DownloadImages = true,
+    bool FillMissingOnly = true);
+
 public sealed record JavBusSettingsDto(
     bool Enabled,
     int Priority,
@@ -47,6 +55,7 @@ public sealed record MetadataProviderContext(MetaTubeSettingsDto MetaTube, JavBu
     WebMetadataSettingsDto? Dmm = null, WebMetadataSettingsDto? JavDb = null, ProviderNetworkSettingsDto? Network = null)
 {
     public MdcNgSettingsDto MdcNg { get; init; } = SettingsDefaults.MdcNg;
+    public AmaneSettingsDto Amane { get; init; } = SettingsDefaults.Amane;
     public string? CurrentMoviePath { get; init; }
     public IReadOnlySet<string>? RequestedFields { get; init; }
     public Func<string, string, CancellationToken, Task>? ProviderLog { get; init; }
@@ -59,6 +68,7 @@ public sealed record MetadataProviderContext(MetaTubeSettingsDto MetaTube, JavBu
     public int TimeoutSeconds(string provider) =>
         provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? JavBus.TimeoutSeconds
         : provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase) ? MdcNg.TimeoutSeconds
+        : provider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? Amane.TimeoutSeconds
         : provider.Equals("DMM", StringComparison.OrdinalIgnoreCase) ? (Dmm ?? SettingsDefaults.Dmm).TimeoutSeconds
         : provider.Equals("JavDB", StringComparison.OrdinalIgnoreCase) ? (JavDb ?? SettingsDefaults.JavDb).TimeoutSeconds
         : MetaTube.TimeoutSeconds;
@@ -66,6 +76,7 @@ public sealed record MetadataProviderContext(MetaTubeSettingsDto MetaTube, JavBu
     public bool DownloadImages(string provider) =>
         provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? JavBus.DownloadImages
         : provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase) ? MdcNg.DownloadImages
+        : provider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? Amane.DownloadImages
         : provider.Equals("DMM", StringComparison.OrdinalIgnoreCase) ? (Dmm ?? SettingsDefaults.Dmm).DownloadImages
         : provider.Equals("JavDB", StringComparison.OrdinalIgnoreCase) ? (JavDb ?? SettingsDefaults.JavDb).DownloadImages
         : MetaTube.DownloadImages;
@@ -153,6 +164,24 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             JsonValue(values, "metadata.mdcNg.pathMappings", defaults.PathMappings ?? Array.Empty<MdcNgPathMappingDto>())));
     }
 
+    public async Task<AmaneSettingsDto> ReadAmaneAsync()
+    {
+        AmaneSettingsDto defaults = SettingsDefaults.Amane;
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        await using var connection = await OpenAsync(SqliteOpenMode.ReadOnly);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Key,ValueJson FROM AppSettings WHERE Key LIKE 'metadata.amane.%'";
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) values[reader.GetString(0)] = reader.GetString(1);
+        return NormalizeAmane(new(
+            Bool(values, "metadata.amane.enabled", defaults.Enabled),
+            Text(values, "metadata.amane.baseUrl", defaults.BaseUrl),
+            Text(values, "metadata.amane.apiToken", defaults.ApiToken),
+            Int(values, "metadata.amane.timeoutSeconds", defaults.TimeoutSeconds),
+            Bool(values, "metadata.amane.downloadImages", defaults.DownloadImages),
+            Bool(values, "metadata.amane.fillMissingOnly", defaults.FillMissingOnly)));
+    }
+
     public async Task<ProviderNetworkSettingsDto> ReadNetworkAsync()
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -234,6 +263,22 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             DownloadImages = input.DownloadImages,
             PathMappings = MdcNgPathMapper.Normalize(input.PathMappings ?? []),
         };
+    }
+
+    public static AmaneSettingsDto NormalizeAmane(AmaneSettingsDto input)
+    {
+        string url = NormalizeOptionalHttpUrl(input.BaseUrl, SettingsDefaults.Amane.BaseUrl, "Amane 服务地址");
+        return input with { BaseUrl = url, ApiToken = input.ApiToken?.Trim() ?? "", TimeoutSeconds = Math.Clamp(input.TimeoutSeconds, 10, 600), FillMissingOnly = true };
+    }
+
+    public static async Task StoreAmaneAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, AmaneSettingsDto clean)
+    {
+        await StoreAsync(connection, transaction, "metadata.amane.enabled", clean.Enabled, "boolean");
+        await StoreAsync(connection, transaction, "metadata.amane.baseUrl", clean.BaseUrl, "string");
+        await StoreAsync(connection, transaction, "metadata.amane.apiToken", clean.ApiToken, "secret");
+        await StoreAsync(connection, transaction, "metadata.amane.timeoutSeconds", clean.TimeoutSeconds, "integer");
+        await StoreAsync(connection, transaction, "metadata.amane.downloadImages", clean.DownloadImages, "boolean");
+        await StoreAsync(connection, transaction, "metadata.amane.fillMissingOnly", true, "boolean");
     }
 
     private static string NormalizeOptionalHttpUrl(string? value, string fallback, string label)
