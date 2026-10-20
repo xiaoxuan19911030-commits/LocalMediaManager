@@ -88,7 +88,7 @@ public sealed partial class SafeDeleteWorkflowService
         }
         await using var tx=db.BeginTransaction(deferred:false);
         await using var finish=db.CreateCommand();finish.Transaction=tx;
-        finish.CommandText="UPDATE OrphanResourceScan SET Status='Completed',CompletedTaskId=$id,CompletedAt=$at,Total=$total,Confirmed=$confirmed,Possible=$possible,Unknown=$unknown,EstimatedBytes=$bytes,ScanRevision=$revision,IsStale=CASE WHEN Revision=$revision THEN 0 ELSE 1 END WHERE Id=1; UPDATE Tasks SET Status='Completed',Stage='Completed',Progress=100,TotalItems=$total,CompletedItems=$total,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id";
+        finish.CommandText="DELETE FROM OrphanResourceScanItems WHERE ScanTaskId<>$id; UPDATE OrphanResourceScan SET Status='Completed',CompletedTaskId=$id,CompletedAt=$at,Total=$total,Confirmed=$confirmed,Possible=$possible,Unknown=$unknown,EstimatedBytes=$bytes,ScanRevision=$revision,IsStale=CASE WHEN Revision=$revision THEN 0 ELSE 1 END WHERE Id=1; UPDATE Tasks SET Status='Completed',Stage='Completed',Progress=100,TotalItems=$total,CompletedItems=$total,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id";
         foreach(var (name,value) in new (string,object)[]{("$id",taskId),("$at",Now()),("$total",known.Count),("$confirmed",confirmed),("$possible",possible),("$unknown",unknown),("$bytes",bytes),("$revision",revision)}) finish.Parameters.AddWithValue(name,value);
         await finish.ExecuteNonQueryAsync(token);await tx.CommitAsync(token);
     }

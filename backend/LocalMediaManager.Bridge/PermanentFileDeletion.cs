@@ -1,10 +1,15 @@
 namespace LocalMediaManager.Bridge;
 
 public sealed record PermanentFileIdentity(string Ticket, long Size);
+public sealed record PermanentFileDeleteState(bool IsConclusive, string? ReceiptState, bool HasStagedFile);
 public interface IPermanentFileDeletion
 {
     Task<PermanentFileIdentity> InspectAsync(string path, long movieId, CancellationToken token);
     Task DeleteAsync(string path, string ticket, long taskId, long movieId, CancellationToken token);
+    // Implementations that cannot inspect the task-scoped durable receipt must
+    // opt out of automatic stale-plan release.
+    Task<PermanentFileDeleteState> InspectDeleteStateAsync(string path, string ticket, long taskId, CancellationToken token) =>
+        Task.FromResult(new PermanentFileDeleteState(false, null, false));
 }
 
 // Server uses only explicitly authorized mounts and its own image storage.
@@ -47,5 +52,12 @@ public sealed class PermanentFileDeletion(IEnumerable<string> authorizedMediaRoo
         if (taskId <= 0 || movieId <= 0) throw new UnauthorizedAccessException("删除任务范围无效。");
         SafeLocalDelete.Delete(RootFor(path), path, ticket, taskId);
         return Task.CompletedTask;
+    }
+
+    public Task<PermanentFileDeleteState> InspectDeleteStateAsync(string path, string ticket, long taskId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (taskId <= 0) throw new UnauthorizedAccessException("删除任务范围无效。");
+        return Task.FromResult(SafeLocalDelete.InspectDeleteState(RootFor(path), path, ticket, taskId));
     }
 }

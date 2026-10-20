@@ -86,6 +86,38 @@ internal static class SafeLocalDelete
         }
         finally { close(fd); }
     }
+
+    internal static PermanentFileDeleteState InspectDeleteState(string root, string path, string identity, long taskId)
+    {
+        int fd = Parent(root, path);
+        int staging = -1;
+        try {
+            string area = ".lmm-delete-task-" + taskId.ToString(CultureInfo.InvariantCulture);
+            staging = openat(fd, area, 0x10000 | 0x20000);
+            if (staging < 0) {
+                if (Marshal.GetLastPInvokeError() == 2) return new(true, null, false);
+                Fail("open-staging-receipt");
+            }
+            string operation = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{taskId}|{path}|{identity}"))).ToLowerInvariant();
+            string hidden = ".lmm-delete-" + operation;
+            bool staged = Read(staging, hidden) is not null;
+            string stateName = hidden + ".state";
+            int receiptFd = openat(staging, stateName, 0x20000);
+            if (receiptFd < 0) {
+                if (Marshal.GetLastPInvokeError() == 2) return new(!staged, null, staged);
+                Fail("open-receipt");
+            }
+            string value;
+            using (var handle = new SafeFileHandle((IntPtr)receiptFd, ownsHandle: true))
+            using (var stream = new FileStream(handle, FileAccess.Read)) {
+                if (Read(staging, stateName) is not { Size: <= 32 }) return new(false, null, staged);
+                byte[] bytes = new byte[33]; int length = stream.Read(bytes);
+                value = Encoding.UTF8.GetString(bytes, 0, length);
+            }
+            if (value is not ("done" or "prepared" or "staged")) return new(false, value, staged);
+            return new(true, value, staged);
+        } finally { if (staging >= 0) close(staging); close(fd); }
+    }
     internal static void Delete(string root, string path, string identity, long taskId)
     {
         int fd = Parent(root, path);

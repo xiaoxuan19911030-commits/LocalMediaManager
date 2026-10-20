@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Http;
 using System.Text.Json;
 
 namespace LocalMediaManager.Bridge;
@@ -6,29 +8,133 @@ namespace LocalMediaManager.Bridge;
 /// <summary>Adapter for the Amane API client. It only returns metadata; LMM's existing importers persist it.</summary>
 public sealed class AmaneProvider(IHttpClientFactory? clients = null) : IMetadataProvider
 {
+    // Successful isolated samples completed in 2.0–23.7 s historically and 8.2–32.5 s
+    // in the latest network run. Keep enough room for the observed slow success while
+    // preventing a failed upstream/source from occupying the single sync worker for minutes.
+    internal const int MaximumSyncWaitSeconds = 35;
+
     public string Name => "Amane";
 
-    public Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!settings.Amane.Enabled) return Task.FromResult<IReadOnlyList<MetadataSearchResult>>([]);
+        if (!settings.Amane.Enabled) return [];
         string normalized = AmaneApiClient.NormalizeNumber(code);
-        return Task.FromResult<IReadOnlyList<MetadataSearchResult>>([new(Name, normalized, normalized, normalized)]);
+        await LogAsync(settings, $"已按本地番号 {normalized} 建立 Amane 任务入口候选；该候选不是 Amane 远端搜索命中。", cancellationToken);
+        return [new(Name, normalized, normalized, normalized)];
     }
 
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
         if (!settings.Amane.Enabled) return null;
+
+        int budgetSeconds = Math.Min(Math.Max(settings.Amane.TimeoutSeconds, 1), MaximumSyncWaitSeconds);
+        TimeSpan budget = TimeSpan.FromSeconds(budgetSeconds);
         using HttpClient client = clients?.CreateClient("Amane") ?? new HttpClient();
-        client.Timeout = TimeSpan.FromSeconds(Math.Min(settings.Amane.TimeoutSeconds, 60));
+        client.Timeout = budget;
         AmaneApiClient api = new(client, settings.Amane.BaseUrl, settings.Amane.ApiToken);
-        AmaneTask task = await api.SubmitScrapeAsync(result.Code, settings.RequestedFields is null, cancellationToken);
-        AmaneResult completed = await api.WaitAsync(task, TimeSpan.FromSeconds(settings.Amane.TimeoutSeconds), TimeSpan.FromMilliseconds(400), cancellationToken);
-        if (completed.Status is "no_result" or "failed") return null;
-        if (completed.Status == "timed_out") throw new TimeoutException(completed.Error);
-        if (completed.Metadata is not JsonElement metadata) return null;
-        if (!metadata.TryGetProperty("number", out JsonElement number) || !AmaneApiClient.NormalizeNumber(number.GetString() ?? "").Equals(result.Code, StringComparison.OrdinalIgnoreCase))
+        Stopwatch total = Stopwatch.StartNew();
+        AmaneTask task;
+        long? pendingTaskId = settings.ReadAmaneRemoteTaskId is null
+            ? null
+            : await settings.ReadAmaneRemoteTaskId(result.Code, cancellationToken);
+        if (pendingTaskId is > 0) {
+            Stopwatch resume = Stopwatch.StartNew();
+            try {
+                task = await api.ReadTaskAsync(pendingTaskId.Value, result.Code, cancellationToken);
+            }
+            catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.NotFound) {
+                if (settings.ClearAmaneRemoteTaskId is not null)
+                    await settings.ClearAmaneRemoteTaskId(cancellationToken);
+                await LogAsync(settings, $"先前保存的 Amane TaskId={pendingTaskId.Value} 已不存在（HTTP 404）；本次不自动重提，后续手动重试可重新提交。", cancellationToken);
+                throw;
+            }
+            resume.Stop();
+            await LogAsync(settings,
+                $"恢复查询先前 Amane 任务：TaskId={task.Id}；当前状态={task.Status}；读取耗时={resume.ElapsedMilliseconds}ms；不重复提交 POST。",
+                cancellationToken);
+        }
+        else {
+            Stopwatch submit = Stopwatch.StartNew();
+            using CancellationTokenSource submitDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            submitDeadline.CancelAfter(budget);
+            try {
+                await LogAsync(settings, $"提交单部刮削任务：番号={result.Code}；等待上限={budgetSeconds}s。", cancellationToken);
+                task = await api.SubmitScrapeAsync(result.Code, settings.RequestedFields is null, submitDeadline.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+                submit.Stop(); total.Stop();
+                await LogAsync(settings,
+                    $"提交阶段超时：耗时={submit.ElapsedMilliseconds}ms；远端是否受理无法确认，未自动重复 POST。", CancellationToken.None);
+                throw new TimeoutException($"Amane 提交阶段超时（{budgetSeconds}s）；远端是否受理未知，未自动重提。TaskId 未取得。", new OperationCanceledException());
+            }
+            catch (Exception error) when (error is not OperationCanceledException) {
+                submit.Stop(); total.Stop();
+                await LogAsync(settings, $"提交阶段失败：耗时={submit.ElapsedMilliseconds}ms；{DescribeError(error, settings.Amane.ApiToken)}。", CancellationToken.None);
+                throw;
+            }
+            submit.Stop();
+            if (settings.SaveAmaneRemoteTaskId is not null)
+                await settings.SaveAmaneRemoteTaskId(result.Code, task.Id, cancellationToken);
+            await LogAsync(settings,
+                $"Amane 任务已受理：TaskId={task.Id}；初始状态={task.Status}；提交耗时={submit.ElapsedMilliseconds}ms；远端 ID 已持久化。", cancellationToken);
+        }
+
+        TimeSpan remaining = budget - total.Elapsed;
+        if (remaining <= TimeSpan.Zero) {
+            total.Stop();
+            string diagnostic = $"TaskId={task.Id}；状态={task.Status}；总耗时={total.ElapsedMilliseconds}ms；等待上限={budgetSeconds}s；保留远端任务，不自动重提。";
+            await LogAsync(settings, $"等待超时：{diagnostic}", CancellationToken.None);
+            throw new TimeoutException($"Amane 等待超时；{diagnostic}");
+        }
+
+        AmaneResult completed;
+        try {
+            completed = await api.WaitAsync(task, remaining, TimeSpan.FromMilliseconds(400), cancellationToken);
+        }
+        catch (Exception error) when (error is not OperationCanceledException) {
+            total.Stop();
+            await LogAsync(settings,
+                $"远端任务查询或详情读取失败：TaskId={task.Id}；初始状态={task.Status}；总耗时={total.ElapsedMilliseconds}ms；{DescribeError(error, settings.Amane.ApiToken)}；未自动重提。",
+                CancellationToken.None);
+            throw new InvalidOperationException($"Amane 远端任务 {task.Id} 的轮询或详情读取失败：{DescribeError(error, settings.Amane.ApiToken)}。", error);
+        }
+        total.Stop();
+
+        if ((completed.LastKnownTaskStatus is "done" or "failed") && settings.ClearAmaneRemoteTaskId is not null)
+            await settings.ClearAmaneRemoteTaskId(cancellationToken);
+
+        long? metadataId = ReadLong(completed.Evidence, "metadata_id");
+        string outcomeSummary = SummarizeOutcomes(completed.Evidence);
+        int fieldCount = completed.Metadata is JsonElement resolved ? CountUsefulFields(resolved) : 0;
+        string remoteQueue = ElapsedBetween(completed.RemoteCreatedAt, completed.RemoteStartedAt);
+        string remoteExecution = ElapsedBetween(completed.RemoteStartedAt, completed.RemoteFinishedAt);
+        await LogAsync(settings,
+            $"Amane 任务结束：TaskId={completed.TaskId}；状态={completed.Status}；远端末次状态={completed.LastKnownTaskStatus ?? "未知"}；本地提交至结果耗时={total.ElapsedMilliseconds}ms；远端队列等待={remoteQueue}；远端执行时长={remoteExecution}；任务轮询及详情读取阶段={completed.ElapsedMilliseconds}ms；metadata 详情读取={completed.MetadataReadMilliseconds}ms；metadata_id={(metadataId?.ToString() ?? "无")}；有效字段={fieldCount}；来源结果={outcomeSummary}。",
+            cancellationToken);
+
+        if (completed.Status is "no_result" or "failed") {
+            if (!string.IsNullOrWhiteSpace(completed.Error))
+                await LogAsync(settings, $"Amane 终态错误摘要：TaskId={completed.TaskId}；{Sanitize(completed.Error, settings.Amane.ApiToken)}。", cancellationToken);
+            return null;
+        }
+        if (completed.Status == "timed_out") {
+            await LogAsync(settings,
+                $"等待超时：TaskId={completed.TaskId}；超时阶段={completed.TimedOutStage ?? "未知"}；远端末次状态={completed.LastKnownTaskStatus ?? "未知"}；已保留任务 ID，未自动重提。",
+                cancellationToken);
+            throw new TimeoutException($"Amane 任务等待超时；TaskId={completed.TaskId}；超时阶段={completed.TimedOutStage ?? "未知"}；远端末次状态={completed.LastKnownTaskStatus ?? "未知"}；来源结果={outcomeSummary}。未自动重提。");
+        }
+        if (completed.Metadata is not JsonElement metadata) {
+            await LogAsync(settings, $"详情读取完成但 metadata 为空：TaskId={completed.TaskId}；status={completed.Status}；metadata_id={(metadataId?.ToString() ?? "无")}。", cancellationToken);
+            return null;
+        }
+        if (!metadata.TryGetProperty("number", out JsonElement number)
+            || !AmaneApiClient.NormalizeNumber(number.GetString() ?? "").Equals(result.Code, StringComparison.OrdinalIgnoreCase)) {
+            string actual = metadata.TryGetProperty("number", out JsonElement actualNumber) ? actualNumber.ToString() : "缺失";
+            await LogAsync(settings, $"Amane 详情因番号校验被拒绝：TaskId={completed.TaskId}；metadata_id={(metadataId?.ToString() ?? "无")}；期望={result.Code}；实际={actual}。", cancellationToken);
             throw new InvalidOperationException("Amane 返回的番号与影片不匹配。");
+        }
+
         string raw = metadata.GetRawText();
         List<string> actors = Strings(metadata, "actors");
         List<string> genres = Strings(metadata, "genres", "tags");
@@ -57,8 +163,56 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null) : IMetadat
             AmaneConnection connection = await new AmaneApiClient(client, settings.Amane.BaseUrl, settings.Amane.ApiToken).InspectAsync(cancellationToken);
             return new(true, Name, $"Amane API 已连接，版本 {connection.Version}。", timer.ElapsedMilliseconds);
         } catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException or ArgumentException) {
-            return new(false, Name, $"Amane 不可用：{ex.Message}", timer.ElapsedMilliseconds);
+            return new(false, Name, $"Amane 不可用：{DescribeError(ex, settings.Amane.ApiToken)}", timer.ElapsedMilliseconds);
         }
+    }
+
+    private static Task LogAsync(MetadataProviderContext settings, string message, CancellationToken token) =>
+        settings.ProviderLog?.Invoke("Amane", message, token) ?? Task.CompletedTask;
+
+    private static string DescribeError(Exception error, string token = "") => error is HttpRequestException http && http.StatusCode is HttpStatusCode status
+        ? $"HTTP {(int)status}"
+        : error is OperationCanceledException or TimeoutException ? "请求超时"
+        : $"{error.GetType().Name}: {Sanitize(error.Message, token)}";
+
+    private static string Sanitize(string value, string token) => string.IsNullOrWhiteSpace(token)
+        ? value
+        : value.Replace(token, "[REDACTED]", StringComparison.Ordinal);
+
+    private static string ElapsedBetween(string? start, string? end) =>
+        DateTimeOffset.TryParse(start, out DateTimeOffset from) && DateTimeOffset.TryParse(end, out DateTimeOffset to)
+            ? $"{Math.Max(0, (long)(to - from).TotalMilliseconds)}ms"
+            : "未返回";
+
+    private static long? ReadLong(JsonElement? source, string key) => source is JsonElement value
+        && value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out JsonElement item)
+        && item.ValueKind == JsonValueKind.Number && item.TryGetInt64(out long result)
+        ? result : null;
+
+    private static string SummarizeOutcomes(JsonElement? source)
+    {
+        if (source is not JsonElement value || value.ValueKind != JsonValueKind.Object
+            || !value.TryGetProperty("outcomes", out JsonElement outcomes) || outcomes.ValueKind != JsonValueKind.Array)
+            return "未返回";
+        string[] rows = outcomes.EnumerateArray().Select(row => {
+            string site = Text(row, "site") ?? "unknown";
+            string outcome = Text(row, "outcome") ?? "unknown";
+            string reason = Text(row, "reason") ?? "none";
+            string status = row.TryGetProperty("http_status", out JsonElement code) && code.ValueKind == JsonValueKind.Number
+                ? $"/HTTP{code.GetInt32()}" : "";
+            return $"{site}:{outcome}/{reason}{status}";
+        }).Take(12).ToArray();
+        return rows.Length == 0 ? "无来源记录" : string.Join(",", rows);
+    }
+
+    private static int CountUsefulFields(JsonElement metadata)
+    {
+        string[] scalar = ["title", "plot", "description", "director", "studio", "publisher", "series", "release", "release_date", "duration", "url", "rating", "original_title", "country"];
+        int count = scalar.Count(key => metadata.TryGetProperty(key, out JsonElement value) && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
+            && (value.ValueKind != JsonValueKind.String || !string.IsNullOrWhiteSpace(value.GetString())));
+        count += new[] { "actors", "genres", "tags", "poster_urls", "thumb_urls" }.Sum(key =>
+            metadata.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Array ? value.GetArrayLength() : 0);
+        return count;
     }
 
     private static void AddImages(List<MetadataImage> images, JsonElement source, string key, string type, string baseUrl)
@@ -78,7 +232,8 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null) : IMetadat
                 result.AddRange(value.EnumerateArray().Select(item => item.GetString()).Where(item => !string.IsNullOrWhiteSpace(item))!);
         return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList()!;
     }
-    private static string? Text(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static string? Text(JsonElement source, string key) => source.ValueKind == JsonValueKind.Object
+        && source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     private static int? Int(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.TryGetInt32(out int result) ? result : null;
     private static decimal? Decimal(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.TryGetDecimal(out decimal result) ? result : null;
 }

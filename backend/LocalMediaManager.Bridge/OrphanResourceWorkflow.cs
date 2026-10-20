@@ -115,7 +115,7 @@ public sealed partial class SafeDeleteWorkflowService
             await using var rows=await existing.ExecuteReaderAsync(token);
             while(await rows.ReadAsync(token)) {
                 var original=JsonSerializer.Deserialize<OrphanTaskPayload>(rows.GetString(0))!;
-                var succeeded=rows.IsDBNull(1)?[]:JsonSerializer.Deserialize<OrphanCleanupResult>(rows.GetString(1))!.Items.Where(item=>item.Status=="Success").Select(item=>item.ResourceId).ToHashSet();
+                var succeeded=rows.IsDBNull(1)?[]:JsonSerializer.Deserialize<OrphanCleanupResult>(rows.GetString(1))!.Items.Where(item=>item.Status is "Success" or "Superseded").Select(item=>item.ResourceId).ToHashSet();
                 var remaining=original.Items.Where(item=>!succeeded.Contains(item.Id)).ToArray();
                 if(!remaining.Any(item=>plans.Any(plan=>plan.Id==item.Id))) continue;
                 foreach(var item in remaining) if(!plans.Any(plan=>plan.Id==item.Id)) plans.Add(item);
@@ -153,7 +153,7 @@ public sealed partial class SafeDeleteWorkflowService
         await using(var rows=await q.ExecuteReaderAsync(token)) {
             while(await rows.ReadAsync(token)) {
                 var plan=JsonSerializer.Deserialize<OrphanTaskPayload>(rows.GetString(2))!;
-                var succeeded=rows.IsDBNull(3)?[]:JsonSerializer.Deserialize<OrphanCleanupResult>(rows.GetString(3))!.Items.Where(item=>item.Status=="Success").Select(item=>item.ResourceId).ToHashSet();
+                var succeeded=rows.IsDBNull(3)?[]:JsonSerializer.Deserialize<OrphanCleanupResult>(rows.GetString(3))!.Items.Where(item=>item.Status is "Success" or "Superseded").Select(item=>item.ResourceId).ToHashSet();
                 candidates.Add((rows.GetInt64(0),rows.GetString(1),plan,plan.Items.Select(item=>item.Id).Where(id=>!succeeded.Contains(id)).ToHashSet()));
             }
         }

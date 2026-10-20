@@ -23,7 +23,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         await File.WriteAllTextAsync(nfo, "<movie />");
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0026_DeleteProtection.sql", "0027_TaskHistoryDismissals.sql", "0010_DeletedMovieRatings.sql", "0011_RemoveRatingRetentionClearSetting.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0008_FileOrganizerWorkflow.sql", "0010_DeletedMovieRatings.sql", "0011_RemoveRatingRetentionClearSetting.sql", "0013_DirectorMetadata.sql", "0016_MovieCoverCropSettings.sql", "0017_GeneratedCoverFallback.sql", "0018_MetadataAutoSyncFailureStats.sql", "0026_DeleteProtection.sql", "0027_TaskHistoryDismissals.sql", "0028_OrphanScanSnapshotLifetime.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -55,6 +55,109 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         await using SqliteConnection verify = await Open();
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM DeletedMovieRatings WHERE NormalizedMovieCode='SONE-104' AND Rating=4"));
         Assert.True(File.Exists(media));
+    }
+
+    [Fact]
+    public async Task DeleteMovieCascadesAssociationsWithoutDeletingSharedActorsOrTags()
+    {
+        await using(var db=await Open()) {
+            string at=DateTimeOffset.UtcNow.ToString("O");
+            await Execute(db,"INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'KEEP-002','Keep',0,0,'pending','Test',$at,$at)",("$at",at));
+            await Execute(db,"INSERT INTO Actors(Id,Name,NormalizedName,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'Shared Actor','shared actor','Test',$at,$at)",("$at",at));
+            await Execute(db,"INSERT INTO Tags(Id,Name,NormalizedName,CreatedAt,UpdatedAt) VALUES(1,'Shared Tag','shared tag',$at,$at)",("$at",at));
+            await Execute(db,"INSERT INTO Tasks(Id,TaskType,Status,CurrentMovieId,CreatedAt,UpdatedAt) VALUES(1,'Organizer','Completed',1,$at,$at)",("$at",at));
+            await Execute(db,"INSERT INTO MovieActors(MovieId,ActorId) VALUES(1,1),(2,1); INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(1,1,$at),(2,1,$at); INSERT INTO MovieCoverCropSettings(MovieId,UpdatedAt) VALUES(1,$at); INSERT INTO GeneratedCoverInfo(MovieId,SourceVideoPath,SourceVideoModifiedTime,GeneratedCoverPath,FramePosition,Score,CreatedAt) VALUES(1,'source','at','generated',0,1,'at'); INSERT INTO MetadataAutoSyncFailureStats(MovieId,CreatedAt,UpdatedAt) VALUES(1,$at,$at); INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,CreatedAt,UpdatedAt) VALUES(1,1,1,'source','destination','Move','Completed','fingerprint','at','at'); INSERT INTO PlayHistory(MovieId,MediaFileId,StartedAt,PositionSeconds,DurationSeconds) VALUES(1,1,'at',0,0)",("$at",at));
+        }
+        var preview=await writer.PreviewDeleteMovieAsync(1);
+        await writer.DeleteMovieAsync(1,new(preview.ConfirmationToken));
+
+        await using var verify=await Open();
+        Assert.Equal(0,await Scalar(verify,"SELECT COUNT(*) FROM Movies WHERE Id=1"));
+        Assert.Equal(1,await Scalar(verify,"SELECT COUNT(*) FROM Movies WHERE Id=2"));
+        Assert.Equal(0,await Scalar(verify,"SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+        Assert.Equal(1,await Scalar(verify,"SELECT COUNT(*) FROM MovieActors WHERE MovieId=2 AND ActorId=1"));
+        Assert.Equal(1,await Scalar(verify,"SELECT COUNT(*) FROM Actors WHERE Id=1"));
+        Assert.Equal(0,await Scalar(verify,"SELECT COUNT(*) FROM MovieTags WHERE MovieId=1"));
+        Assert.Equal(1,await Scalar(verify,"SELECT COUNT(*) FROM MovieTags WHERE MovieId=2 AND TagId=1"));
+        Assert.Equal(1,await Scalar(verify,"SELECT COUNT(*) FROM Tags WHERE Id=1"));
+        Assert.Equal(1,await Scalar(verify,"SELECT COUNT(*) FROM Tasks WHERE Id=1 AND CurrentMovieId IS NULL"));
+        Assert.Equal(0,await Scalar(verify,"SELECT COUNT(*) FROM FileOperationJournal WHERE MovieId=1"));
+        Assert.Equal(1,await Scalar(verify,"SELECT COUNT(*) FROM PlayHistory WHERE MovieId IS NULL AND MediaFileId IS NULL"));
+        await using var fk=verify.CreateCommand(); fk.CommandText="PRAGMA foreign_key_check";
+        await using var fkRows=await fk.ExecuteReaderAsync(); Assert.False(await fkRows.ReadAsync());
+    }
+
+    [Fact]
+    public async Task RestrictForeignKeyFailureRollsBackMovieDeleteAndPreservesAssociations()
+    {
+        await using(var db=await Open()) {
+            await Execute(db,"CREATE TABLE DeleteExtensionReference(MovieId INTEGER NOT NULL REFERENCES Movies(Id) ON DELETE RESTRICT); INSERT INTO DeleteExtensionReference(MovieId) VALUES(1)");
+        }
+        var preview=await writer.PreviewDeleteMovieAsync(1);
+        var error=await Assert.ThrowsAsync<SqliteException>(()=>writer.DeleteMovieAsync(1,new(preview.ConfirmationToken)));
+        Assert.Equal(19,error.SqliteErrorCode);
+        await using var verify=await Open();
+        Assert.Equal(1,await Scalar(verify,"SELECT COUNT(*) FROM Movies WHERE Id=1"));
+        Assert.Equal(1,await Scalar(verify,"SELECT COUNT(*) FROM UserMovieState WHERE MovieId=1 AND IsFavorite=1 AND UserRating=4"));
+        Assert.True(File.Exists(media));
+    }
+
+    [Fact]
+    public async Task DeleteMediaReportsRestrictingTableAndCanRetryAfterBlockerIsResolved()
+    {
+        await using(var db=await Open()) await Execute(db,"CREATE TABLE DeleteExtensionReference(MovieId INTEGER NOT NULL REFERENCES Movies(Id) ON DELETE RESTRICT); INSERT INTO DeleteExtensionReference(MovieId) VALUES(1)");
+        using var service=PermanentService(new NoopPermanentFiles());
+        var preview=await service.PreviewAsync(new([1],"permanent"));
+        var task=await service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken,true,1,true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Failed",await AwaitDelete(task.TaskId));
+            await using(var db=await Open()) {
+                string result=(await Text(db,"SELECT ResultJson FROM Tasks WHERE Id=$id",("$id",task.TaskId)))!;
+                Assert.Contains("DeleteExtensionReference.MovieId",result);
+                Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM Movies WHERE Id=1"));
+                Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM DeleteProtections WHERE MovieId=1 AND TaskId=$id",("$id",task.TaskId)));
+            }
+            Assert.True(File.Exists(media));
+            await using(var db=await Open()) await Execute(db,"DROP TABLE DeleteExtensionReference");
+            await service.RetryAsync(task.TaskId);
+            Assert.Equal("Completed",await AwaitDelete(task.TaskId));
+            await using var verify=await Open();
+            Assert.Equal(0,await Scalar(verify,"SELECT COUNT(*) FROM Movies WHERE Id=1"));
+            Assert.Equal(0,await Scalar(verify,"SELECT COUNT(*) FROM DeleteProtections WHERE TaskId=$id",("$id",task.TaskId)));
+            await using var fk=verify.CreateCommand();fk.CommandText="PRAGMA foreign_key_check";
+            await using var fkRows=await fk.ExecuteReaderAsync();Assert.False(await fkRows.ReadAsync());
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task LinuxFileIdentityAndTaskReceiptProbeDistinguishesChangedAndStagedFiles()
+    {
+        if(!OperatingSystem.IsLinux()) return;
+        var deleter=new PermanentFileDeletion([],root);
+        string changed=Path.Combine(root,"receipt-changed.jpg");
+        await File.WriteAllTextAsync(changed,"original");
+        var oldIdentity=await deleter.InspectAsync(changed,1,default);
+        await File.WriteAllTextAsync(changed,"replacement");
+        var current=await deleter.InspectAsync(changed,1,default);
+        Assert.NotEqual(oldIdentity.Ticket,current.Ticket);
+        var none=await deleter.InspectDeleteStateAsync(changed,oldIdentity.Ticket,301,default);
+        Assert.True(none.IsConclusive);Assert.False(none.HasStagedFile);
+
+        string area=Path.Combine(root,".lmm-delete-task-301");Directory.CreateDirectory(area);
+        string operation=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"301|{changed}|{oldIdentity.Ticket}"))).ToLowerInvariant();
+        string hidden=".lmm-delete-"+operation;
+        await File.WriteAllTextAsync(Path.Combine(area,hidden),"original bytes retained");
+        await File.WriteAllTextAsync(Path.Combine(area,hidden+".state"),"staged");
+        var staged=await deleter.InspectDeleteStateAsync(changed,oldIdentity.Ticket,301,default);
+        Assert.True(staged.IsConclusive);Assert.True(staged.HasStagedFile);Assert.Equal("staged",staged.ReceiptState);
+
+        string deletable=Path.Combine(root,"receipt-done.jpg");await File.WriteAllTextAsync(deletable,"delete me");
+        var deleteIdentity=await deleter.InspectAsync(deletable,1,default);
+        await deleter.DeleteAsync(deletable,deleteIdentity.Ticket,302,1,default);
+        Assert.False(File.Exists(deletable));
+        var done=await deleter.InspectDeleteStateAsync(deletable,deleteIdentity.Ticket,302,default);
+        Assert.True(done.IsConclusive);Assert.False(done.HasStagedFile);Assert.Equal("done",done.ReceiptState);
     }
 
     [Fact]
@@ -514,7 +617,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         } finally { release.TrySetResult(); await service.StopAsync(default); }
     }
 
-    private SafeDeleteWorkflowService PermanentService(TestPermanentFiles deletion)=>new(Database,writer,new TaskLogService(Database),ratings,permanentFiles:deletion,orphanImageRoot:root);
+    private SafeDeleteWorkflowService PermanentService(IPermanentFileDeletion deletion)=>new(Database,writer,new TaskLogService(Database),ratings,permanentFiles:deletion,orphanImageRoot:root);
     private async Task<string?> AwaitDelete(long id)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -534,6 +637,12 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
             if(path==FailPath) throw new UnauthorizedAccessException("isolated permission denied");
             if(done.Add(path)) File.Delete(path);
         }
+    }
+
+    private sealed class NoopPermanentFiles:IPermanentFileDeletion
+    {
+        public Task<PermanentFileIdentity> InspectAsync(string path,long movieId,CancellationToken token)=>Task.FromResult(new PermanentFileIdentity(File.Exists(path)?path:"missing",File.Exists(path)?new FileInfo(path).Length:0));
+        public Task DeleteAsync(string path,string ticket,long taskId,long movieId,CancellationToken token)=>Task.CompletedTask;
     }
 
     public Task DisposeAsync() { SqliteConnection.ClearAllPools(); try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }

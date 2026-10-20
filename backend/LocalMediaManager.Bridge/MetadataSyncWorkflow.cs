@@ -877,6 +877,9 @@ public sealed partial class MetadataSyncExecutor(
                 ProviderDebugLog = (source, message, token) => logs.WriteAsync(taskId, "Debug", $"【{source}】{message}", token),
                 ProviderFailure = diagnostics.ReportRuntimeFailureAsync,
                 ProviderSuccess = diagnostics.ReportRuntimeSuccessAsync,
+                ReadAmaneRemoteTaskId = (code, token) => ReadAmaneRemoteTaskIdAsync(taskId, code, token),
+                SaveAmaneRemoteTaskId = (code, remoteTaskId, token) => SaveAmaneRemoteTaskIdAsync(taskId, code, remoteTaskId, token),
+                ClearAmaneRemoteTaskId = token => ClearAmaneRemoteTaskIdAsync(taskId, token),
             };
             settings = await diagnostics.FilterMovieProvidersAsync(settings, cancellationToken);
             await StageAsync(taskId, "FetchingMetadata", 22, $"{settings.PreferredSource ?? "自动数据源"} 搜索：{movie.Code}", cancellationToken);
@@ -1046,11 +1049,33 @@ public sealed partial class MetadataSyncExecutor(
         }
     }
     private async Task<long?> ClaimAsync(CancellationToken token) {
-        await using var connection = await OpenAsync(); await using var tx=await connection.BeginTransactionAsync(token);
-        long id=await ScalarLongAsync(connection,"SELECT COALESCE((SELECT Id FROM Tasks WHERE TaskType='Sync' AND Status IN ('Pending','Retrying') ORDER BY CASE Status WHEN 'Retrying' THEN 0 ELSE 1 END, Id LIMIT 1),0)",tx);
-        if(id==0){await tx.RollbackAsync(token);return null;}
-        await ExecuteAsync(connection,"UPDATE Tasks SET Status='Preparing',Stage='Preparing',Provider='MetaTube',Progress=3,StartedAt=COALESCE(StartedAt,$at),UpdatedAt=$at,CancellationRequested=0 WHERE Id=$id",tx,("$at",Now()),("$id",id));
-        await tx.CommitAsync(token); return id;
+        await using var connection = await OpenAsync();
+        await using var tx = await connection.BeginTransactionAsync(token);
+        long id = await ScalarLongAsync(connection,
+            "SELECT COALESCE((SELECT Id FROM Tasks WHERE TaskType='Sync' AND Status IN ('Pending','Retrying') ORDER BY CASE Status WHEN 'Retrying' THEN 0 ELSE 1 END, Id LIMIT 1),0)", tx);
+        if (id == 0) { await tx.RollbackAsync(token); return null; }
+
+        string? createdAt;
+        string? previousStartedAt;
+        await using (var command = connection.CreateCommand()) {
+            command.Transaction = (SqliteTransaction)tx;
+            command.CommandText = "SELECT CreatedAt,StartedAt FROM Tasks WHERE Id=$id";
+            command.Parameters.AddWithValue("$id", id);
+            await using var reader = await command.ExecuteReaderAsync(token);
+            if (!await reader.ReadAsync(token)) throw new InvalidOperationException("同步任务在领取时消失。");
+            createdAt = reader.IsDBNull(0) ? null : reader.GetString(0);
+            previousStartedAt = reader.IsDBNull(1) ? null : reader.GetString(1);
+        }
+        await ExecuteAsync(connection,
+            "UPDATE Tasks SET Status='Preparing',Stage='Preparing',Provider='MetaTube',Progress=3,StartedAt=COALESCE(StartedAt,$at),UpdatedAt=$at,CancellationRequested=0 WHERE Id=$id",
+            tx, ("$at", Now()), ("$id", id));
+        await tx.CommitAsync(token);
+
+        if (previousStartedAt is null && DateTimeOffset.TryParse(createdAt, out DateTimeOffset created)) {
+            long queueWaitMs = Math.Max(0, (long)(DateTimeOffset.UtcNow - created).TotalMilliseconds);
+            await logs.WriteAsync(id, "Info", $"执行器开始处理：创建至首次开始排队等待 {queueWaitMs}ms。", token);
+        }
+        return id;
     }
     private async Task<SyncMovie> ReadMovieAsync(long taskId,CancellationToken token) {
         await using var c=await OpenAsync(); await using var x=c.CreateCommand(); x.CommandText="""
@@ -1067,6 +1092,32 @@ public sealed partial class MetadataSyncExecutor(
         command.CommandText = "SELECT UpdatedAt FROM Movies WHERE Id=$id";
         command.Parameters.AddWithValue("$id", movieId);
         return (await command.ExecuteScalarAsync(token))?.ToString();
+    }
+    private async Task<long?> ReadAmaneRemoteTaskIdAsync(long syncTaskId, string code, CancellationToken token) {
+        await using var connection = await OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT CASE WHEN json_extract(PayloadJson,'$.AmaneTaskCode')=$code THEN json_extract(PayloadJson,'$.AmaneTaskId') END FROM Tasks WHERE Id=$id";
+        command.Parameters.AddWithValue("$code", code);
+        command.Parameters.AddWithValue("$id", syncTaskId);
+        object? value = await command.ExecuteScalarAsync(token);
+        return value is null or DBNull ? null : Convert.ToInt64(value);
+    }
+    private async Task SaveAmaneRemoteTaskIdAsync(long syncTaskId, string code, long remoteTaskId, CancellationToken token) {
+        await using var connection = await OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE Tasks SET PayloadJson=json_set(COALESCE(PayloadJson,'{}'),'$.AmaneTaskCode',$code,'$.AmaneTaskId',$remote) WHERE Id=$id AND TaskType='Sync'";
+        command.Parameters.AddWithValue("$code", code);
+        command.Parameters.AddWithValue("$remote", remoteTaskId);
+        command.Parameters.AddWithValue("$id", syncTaskId);
+        if (await command.ExecuteNonQueryAsync(token) != 1)
+            throw new InvalidOperationException("无法将 Amane 远端 Task ID 保存到本地同步任务。");
+    }
+    private async Task ClearAmaneRemoteTaskIdAsync(long syncTaskId, CancellationToken token) {
+        await using var connection = await OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE Tasks SET PayloadJson=json_set(COALESCE(PayloadJson,'{}'),'$.AmaneTaskCode',NULL,'$.AmaneTaskId',NULL) WHERE Id=$id AND TaskType='Sync'";
+        command.Parameters.AddWithValue("$id", syncTaskId);
+        await command.ExecuteNonQueryAsync(token);
     }
     private async Task<bool> ReadOverwriteAsync(long taskId,CancellationToken token) {
         await using var c=await OpenAsync(); string? payload=await ScalarTextAsync(c,"SELECT PayloadJson FROM Tasks WHERE Id=$id",("$id",taskId));
@@ -1183,7 +1234,6 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
             connection.CreateFunction<string,string,string?,long,string>("lmm_task_status", MetadataCompletionTaskStatus.NormalizeSummary);
             connection.CreateFunction<long,bool>("lmm_task_executing", IsExecuting);
             string references = await TableExistsAsync(connection, transaction, "DeleteProtections") ? "EXISTS(SELECT 1 FROM DeleteProtections dp WHERE dp.TaskId=t.Id)" : "0";
-            if (await TableExistsAsync(connection, transaction, "OrphanResourceScan")) references += " OR EXISTS(SELECT 1 FROM OrphanResourceScan s WHERE s.CompletedTaskId=t.Id)";
             if (await TableExistsAsync(connection, transaction, "FileOperationJournal")) references += " OR EXISTS(SELECT 1 FROM FileOperationJournal j WHERE j.TaskId=t.Id AND j.Status IN ('Planned','Moved','RecoveryRequired','Failed'))";
             long retained = await ScalarLongAsync(connection, $"""
                 SELECT COUNT(*) FROM Tasks t
@@ -1217,7 +1267,10 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         connection.CreateFunction<long,bool>("lmm_task_executing", IsExecuting);
         await using var transaction = await connection.BeginTransactionAsync();
         string condition = "lmm_task_status(TaskType,Status,ResultSummary,TotalItems) IN (SELECT value FROM json_each($states))";
-        condition += " AND NOT EXISTS (SELECT 1 FROM TaskHistoryDismissals h WHERE h.TaskId=Tasks.Id)";
+        // Dismissal affects presentation only. Re-evaluate hidden tasks on every
+        // cleanup pass so a task becomes physically removable as soon as its
+        // recovery dependencies are gone; the protection/snapshot/journal gates
+        // below remain authoritative.
         var parameters = new List<(string, object?)> { ("$states", JsonSerializer.Serialize(statuses)) };
         if (!string.IsNullOrWhiteSpace(types)) {
             condition += " AND TaskType IN (SELECT value FROM json_each($types))";
@@ -1228,14 +1281,14 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         condition += " AND NOT lmm_task_executing(Id)";
         if (await TableExistsAsync(connection, transaction, "DeleteProtections"))
             condition += " AND NOT EXISTS (SELECT 1 FROM DeleteProtections dp WHERE dp.TaskId=Tasks.Id)";
-        if (await TableExistsAsync(connection, transaction, "OrphanResourceScan"))
-            condition += " AND NOT EXISTS (SELECT 1 FROM OrphanResourceScan s WHERE s.CompletedTaskId=Tasks.Id)";
         if (await TableExistsAsync(connection, transaction, "FileOperationJournal"))
             condition += " AND NOT EXISTS (SELECT 1 FROM FileOperationJournal j WHERE j.TaskId=Tasks.Id AND j.Status IN ('Planned','Moved','RecoveryRequired','Failed'))";
         long count = await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM Tasks WHERE {condition}", transaction, parameters.ToArray());
         if (count > 0) {
             // Pin the exact IDs: execution state may finish between statements.
             await ExecuteAsync(connection, $"CREATE TEMP TABLE CleanupTaskIds AS SELECT Id FROM Tasks WHERE {condition}", transaction, parameters.ToArray());
+            if (await TableExistsAsync(connection, transaction, "OrphanResourceScan"))
+                await ExecuteAsync(connection, "UPDATE OrphanResourceScan SET LastTaskId=NULL WHERE LastTaskId IN (SELECT Id FROM CleanupTaskIds)", transaction);
             await ExecuteAsync(connection, "DELETE FROM TaskLogs WHERE TaskId IN (SELECT Id FROM CleanupTaskIds); DELETE FROM Tasks WHERE Id IN (SELECT Id FROM CleanupTaskIds); DROP TABLE CleanupTaskIds", transaction);
         }
         await transaction.CommitAsync();

@@ -5,6 +5,58 @@ namespace LocalMediaManager.Bridge.Tests;
 
 public sealed partial class SafeDeleteWorkflowTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangedFileIdentityReleasesOnlyWhenNoRecoveryFileIsStaged(bool hasStagedFile)
+    {
+        string path=Path.Combine(root,"stale-plan.jpg");
+        await File.WriteAllTextAsync(path,"original");
+        await using(var db=await Open()) await Execute(db,"INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt) VALUES(77,999,'Poster',$path,$key,'at')",("$path",path),("$key",Path.GetFullPath(path)));
+        var files=new ContentIdentityFiles { HasStagedFile=hasStagedFile };
+        using var scanner=PermanentService(files);
+        await scanner.StartAsync(default);
+        try { var scan=await scanner.StartOrphanScanAsync(); Assert.Equal("Completed",await AwaitDelete(scan.TaskId)); }
+        finally { await scanner.StopAsync(default); }
+
+        var page=await scanner.OrphanPageAsync(null,"Confirmed",100,0);
+        var preview=await scanner.PreviewOrphanCleanAsync(new([77]));
+        var submitted=await scanner.ExecuteOrphanCleanAsync(new(preview.ConfirmationToken,preview.Items.Count));
+        await File.WriteAllTextAsync(path,"replacement from another owner");
+
+        using var resumed=PermanentService(files);
+        await resumed.StartAsync(default);
+        try {
+            Assert.Equal("Failed",await AwaitDelete(submitted.TaskId));
+            await using(var db=await Open()) {
+                string logs=(await Text(db,"SELECT group_concat(Message,' | ') FROM TaskLogs WHERE TaskId=$id",("$id",submitted.TaskId)))!;
+                if(hasStagedFile) {
+                    Assert.Equal(1,await Scalar(db,"SELECT COUNT(*) FROM DeleteProtections WHERE ResourceId=77"));
+                    Assert.Equal("PendingScan",await Text(db,"SELECT Classification FROM RetainedResources WHERE Id=77"));
+                    Assert.Contains("保护状态保留",logs);
+                } else {
+                    Assert.Equal(0,await Scalar(db,"SELECT COUNT(*) FROM DeleteProtections WHERE ResourceId=77"));
+                    Assert.Equal("PendingScan",await Text(db,"SELECT Classification FROM RetainedResources WHERE Id=77"));
+                    Assert.Contains("解除保护",logs);
+                }
+            }
+            Assert.Equal("replacement from another owner",await File.ReadAllTextAsync(path));
+            if(hasStagedFile) return;
+
+            var fresh=await resumed.StartOrphanScanAsync();
+            Assert.Equal("Completed",await AwaitDelete(fresh.TaskId));
+            var refreshed=await resumed.PreviewOrphanCleanAsync(new([77]));
+            Assert.NotEqual(page.Items.Single(i=>i.Id==77).IdentityTicket,refreshed.Items.Single().IdentityTicket);
+            var retry=await resumed.ExecuteOrphanCleanAsync(new(refreshed.ConfirmationToken,refreshed.Items.Count));
+            Assert.NotEqual(submitted.TaskId,retry.TaskId);
+            Assert.Equal("Completed",await AwaitDelete(retry.TaskId));
+            Assert.False(File.Exists(path));
+            await using var verify=await Open();
+            Assert.Equal(0,await Scalar(verify,"SELECT COUNT(*) FROM DeleteProtections WHERE ResourceId=77"));
+            Assert.Equal("Deleted",await Text(verify,"SELECT Classification FROM RetainedResources WHERE Id=77"));
+        } finally { await resumed.StopAsync(default); }
+    }
+
     [Fact]
     public async Task FastDeleteRetainsAssetsAndSnapshotCleanupRevalidatesSharedReferences()
     {
@@ -122,12 +174,15 @@ public sealed partial class SafeDeleteWorkflowTests
 
     private sealed class ContentIdentityFiles : IPermanentFileDeletion
     {
+        public bool HasStagedFile;
         private static string Identity(string path)=>File.Exists(path)?Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))):"missing";
         public Task<PermanentFileIdentity> InspectAsync(string path,long movieId,CancellationToken token)=>Task.FromResult(new PermanentFileIdentity(Identity(path),File.Exists(path)?new FileInfo(path).Length:0));
         public Task DeleteAsync(string path,string ticket,long taskId,long movieId,CancellationToken token) {
             token.ThrowIfCancellationRequested();
-            if(Identity(path)!=ticket) throw new IOException("fixture identity changed");
+            if(Identity(path)!=ticket) throw new IOException("文件身份已改变或未经本任务删除，数据库记录已保留。");
             File.Delete(path);return Task.CompletedTask;
         }
+        public Task<PermanentFileDeleteState> InspectDeleteStateAsync(string path,string ticket,long taskId,CancellationToken token) =>
+            Task.FromResult(new PermanentFileDeleteState(true,HasStagedFile?"staged":null,HasStagedFile));
     }
 }

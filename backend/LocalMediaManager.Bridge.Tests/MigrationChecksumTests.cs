@@ -7,6 +7,42 @@ namespace LocalMediaManager.Bridge.Tests;
 
 public sealed class MigrationChecksumTests
 {
+    [Fact]
+    public async Task OrphanSnapshotMigrationDetachesEvidenceFromTaskHistoryWithoutDroppingRows()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await ExecuteAsync(connection, """
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE Tasks(Id INTEGER PRIMARY KEY AUTOINCREMENT,TaskType TEXT NOT NULL,Status TEXT NOT NULL);
+            CREATE TABLE RetainedResources(Id INTEGER PRIMARY KEY);
+            CREATE TABLE OrphanResourceScan(Id INTEGER PRIMARY KEY,LastTaskId INTEGER,CompletedTaskId INTEGER);
+            INSERT INTO OrphanResourceScan VALUES(1,90,90);
+            CREATE TABLE OrphanResourceScanItems(
+                ScanTaskId INTEGER NOT NULL REFERENCES Tasks(Id) ON DELETE CASCADE,
+                ResourceId INTEGER NOT NULL REFERENCES RetainedResources(Id) ON DELETE CASCADE,
+                Classification TEXT NOT NULL,Reason TEXT NOT NULL,Size INTEGER NOT NULL,IdentityTicket TEXT,
+                PRIMARY KEY(ScanTaskId,ResourceId));
+            CREATE INDEX IX_OrphanResourceScanItems_Page ON OrphanResourceScanItems(ScanTaskId,Classification,ResourceId);
+            CREATE TRIGGER OrphanResourceScan_KeepLatest BEFORE DELETE ON Tasks
+            WHEN EXISTS(SELECT 1 FROM OrphanResourceScan WHERE CompletedTaskId=OLD.Id)
+            BEGIN SELECT RAISE(ABORT,'Latest orphan resource snapshot is still in use'); END;
+            INSERT INTO Tasks VALUES(90,'OrphanResourceScan','Completed');
+            INSERT INTO RetainedResources VALUES(90);
+            INSERT INTO OrphanResourceScanItems VALUES(90,90,'Confirmed','isolated evidence',12,'ticket');
+            """);
+
+        string migration = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", "0028_OrphanScanSnapshotLifetime.sql"));
+        await ExecuteAsync(connection, migration);
+        await ExecuteAsync(connection, "DELETE FROM Tasks WHERE Id=90");
+
+        Assert.Equal("1", await ScalarAsync(connection, "SELECT COUNT(*) FROM OrphanResourceScanItems WHERE ScanTaskId=90 AND ResourceId=90"));
+        Assert.Equal("1", await ScalarAsync(connection, "SELECT COUNT(*) FROM RetainedResources WHERE Id=90"));
+        Assert.Equal("90", await ScalarAsync(connection, "SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1"));
+        Assert.Equal("ok", await ScalarAsync(connection, "PRAGMA integrity_check"));
+        Assert.Equal(0, Convert.ToInt64(await ScalarAsync(connection, "SELECT COUNT(*) FROM pragma_foreign_key_check")));
+    }
+
     [Theory]
     [InlineData("\n", "\r\n")]
     [InlineData("\r\n", "\n")]
@@ -162,7 +198,7 @@ public sealed class MigrationChecksumTests
                 "SELECT Value FROM DatabaseMetadata WHERE Key='WalRecoveryProbe'"));
             Assert.Equal("23", await ScalarAsync(verify,
                 "SELECT Value FROM DatabaseMetadata WHERE Key='SchemaVersion'"));
-            Assert.Equal("27", await ScalarAsync(verify,
+            Assert.Equal("28", await ScalarAsync(verify,
                 "SELECT MAX(Version) FROM SchemaMigrations"));
             Assert.Equal(
                 Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "migrations"), "*.sql").Length.ToString(),
@@ -197,7 +233,7 @@ public sealed class MigrationChecksumTests
 
             DatabaseUpgradeReport report = await DatabaseUpgradeRunner.UpgradeAsync(root, confirm: true);
 
-            Assert.Equal([19, 20, 21, 22, 23, 24, 25, 26, 27], report.AppliedVersions);
+            Assert.Equal([19, 20, 21, 22, 23, 24, 25, 26, 27, 28], report.AppliedVersions);
             Assert.NotNull(report.Backup);
             Assert.True(File.Exists(report.Backup));
             await using var verify = new SqliteConnection($"Data Source={database};Mode=ReadOnly");

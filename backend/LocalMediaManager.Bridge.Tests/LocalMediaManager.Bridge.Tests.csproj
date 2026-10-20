@@ -21,9 +21,14 @@
     <Content Include="..\LocalMediaManager.Migration\migrations\0006_ImageAssetWorkflow.sql" Link="migrations\0006_ImageAssetWorkflow.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0007_NfoWorkflow.sql" Link="migrations\0007_NfoWorkflow.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0008_FileOrganizerWorkflow.sql" Link="migrations\0008_FileOrganizerWorkflow.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0008_FileOrganizerWorkflow.sql" Link="migrations\0008_FileOrganizerWorkflow.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0009_PlaybackSettings.sql" Link="migrations\0009_PlaybackSettings.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0010_DeletedMovieRatings.sql" Link="migrations\0010_DeletedMovieRatings.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0011_RemoveRatingRetentionClearSetting.sql" Link="migrations\0011_RemoveRatingRetentionClearSetting.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0013_DirectorMetadata.sql" Link="migrations\0013_DirectorMetadata.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0016_MovieCoverCropSettings.sql" Link="migrations\0016_MovieCoverCropSettings.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0017_GeneratedCoverFallback.sql" Link="migrations\0017_GeneratedCoverFallback.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0018_MetadataAutoSyncFailureStats.sql" Link="migrations\0018_MetadataAutoSyncFailureStats.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0012_MediaStorageSettings.sql" Link="migrations\0012_MediaStorageSettings.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0013_DirectorMetadata.sql" Link="migrations\0013_DirectorMetadata.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0014_ActorProfileFields.sql" Link="migrations\0014_ActorProfileFields.sql" CopyToOutputDirectory="PreserveNewest" />
@@ -39,5 +44,6 @@
     <Content Include="..\LocalMediaManager.Migration\migrations\0024_PersonalRecommendationDuplicateIndexes.sql" Link="migrations\0024_PersonalRecommendationDuplicateIndexes.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0026_DeleteProtection.sql" Link="migrations\0026_DeleteProtection.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0027_TaskHistoryDismissals.sql" Link="migrations\0027_TaskHistoryDismissals.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0028_OrphanScanSnapshotLifetime.sql" Link="migrations\0028_OrphanScanSnapshotLifetime.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

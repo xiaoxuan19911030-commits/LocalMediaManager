@@ -1,3 +1,12 @@
+## 2026-10-19 - DELETE-TASK-TERMINATION-AND-STALE-ORPHAN-FENCE
+
+- **范围/数据保护：** 用户授权修复删除任务、孤立资源保护释放和历史隐藏记录清理；仅改源码与隔离测试，不改版本、不部署、不读取或修改 NAS 正式任务/数据库/媒体。
+- **根因证据：** 既有事故记录确认 `DeleteMedia` 的 Error 19 根因是旧失败回执把已删除影片的历史 ID 写回 `Tasks.CurrentMovieId` 外键；当前 `SaveMovieReceiptAsync` 已只保留 `ResultJson` 历史 ID、将失效 CurrentMovieId 置空，并有回归覆盖。DeleteMedia 使用 SQLite 单事务级联删除；本轮补齐演员/标签/文件整理日志/影片状态/历史记录等完整迁移 fixture，验证级联及共享实体保留，并用 `ON DELETE RESTRICT` 隔离约束验证失败回滚。
+- **DeleteResources 根因：** 清理计划冻结文件身份票据；身份变化时安全拒绝，但没有检查原任务文件隔离收据，也没有终结“旧计划已不可用”的保护路径，导致新确认会复用旧身份失败任务。现增加任务范围收据检查；只有当前身份已变化、原计划没有隔离中的文件、保护归属仍精确匹配且资源数据库引用复核通过时，才解除该资源旧 fence，将资源退回 PendingScan 并要求重新扫描。未知收据、身份仍匹配或发现隔离文件时保持保护。已解决的旧计划资源标记 Superseded，后续确认不再重用该旧身份计划。
+- **历史隐藏任务：** `TaskHistoryDismissals` 原先被清理查询永久排除，保护后来解除也无法物理清理。清理入口现在把隐藏仅视为 UI 状态，并重新评估执行器、DeleteProtections、最新孤立扫描快照及文件恢复日志；任一仍有效时继续保留，全部解除后可按原入口删除 Task/日志/隐藏标记。
+- **验证：** 删除/任务历史相关隔离回归 58/58；FK blocker/身份 fence 定向用例 5/5；Docker Linux 实际运行 task receipt probe 1/1，覆盖无收据、staged 文件与 done 收据。全 Bridge 测试 789/793；4 项失败均为旧 ProductReader 测试 fixture 未加载 migration 0027，运行时找不到 `TaskHistoryDismissals`（如 LegacyCompletionPart2 与 LibraryWorkflowService 测试），ProductReader 与该路径本次未修改。NAS 历史任务 ID/数量和保护凭据未取得只读连接，正式积压数量及实际可清理数仍待 NAS 核查。
+- **防复发：** 不以 Failed/Cancelled、UI 隐藏或创建时间作为可清理条件；每项 stale fence 释放必须同时具备原任务执行已离开该项、任务/计划精确归属、无隔离文件收据、当前文件身份已变化、无数据库引用的证据。所有删除约束失败仍由事务回滚，禁止通过关闭 FK 或清空保护记录处理。
+
 ## 2026-10-18 - AMANE-API-ADAPTER-PHASE1-1.8.8
 
 - **授权/范围：** 用户要求替换 MDC-NG 为可选 Amane，先核对实际 API 与隔离效果；明确选择专用 Amane 实例。后续要求 SSH 不可用时先完成本地适配/测试，NAS 验收标记阻塞，复用现有测试环境，不修改 NAS 正式或既有 Docker 项目。本阶段只完成公开 API 客户端与本地预检，未切换卡片或注册 Provider，版本保持 1.8.8。
@@ -1568,3 +1577,22 @@
 - **处理：** 新增任务历史隐藏表与迁移；安全可删的普通终态任务仍按原逻辑删除。若指定终态任务仍有保护/快照/文件恢复引用，则仅从任务中心列表隐藏，底层 Task、日志、保护收据、计划及快照全部保留。隐藏记录不会重复进入批量清理；不改变媒体资源清理、身份校验、保护释放或重试行为。
 - **验证：** 任务历史/受保护任务/最新快照及迁移校验、任务中心并发专项合计 16/16；Web TypeScript/生产构建及 `git diff --check` 通过。发布包、数据库升级和完整发布门禁结果待 1.9.1 构建后补充；未访问或修改 NAS 数据。
 - **防复发：** 需要恢复依据的任务提供“仅隐藏历史”路径，绝不通过级联删除或清理保护表来满足任务中心清理。
+
+## 2026-10-20 — AMANE-SYNC-WAIT-BOUND-AND-DIAG
+
+- **授权/范围：** 按用户本轮 Amane 慢同步专项，仅改 Amane Provider/API 任务诊断、本地同步任务的远端 Task ID 续接及首次排队耗时日志；不改版本、Provider 顺序、MetaTube、数据保存/保护逻辑、数据库结构、并发上限或 NAS 正式环境。
+- **本地隔离证据：** 复用 `amane-unified-smoke-189-run-amane-1` 独立 Amane 0.22.0 容器和独立 bind 数据目录，真实提交并读取 `259LUXU-714`、`ABP-933`、`ABP-583`。三项均得到匹配番号及 metadata_id，耗时分别约 32.46s、22.55s、8.21s；字段详情均成功。259LUXU-714 的远端 scrape 在任务启动后约 30.51s 完成，主要长尾来自 MGStage 额外截图下载，多条 cap_e 请求出现单次约 10s timeout/retry；ABP-933 的 DMM/JavBus 主资料约 3s 内成功，随后自动 actor-scrape follow-up 运行约 25.28s，Minnano 返回 HTTP 403。Amane `/api/metadata/{id}` 请求约 10–19ms，故本地样本未复现详情端点慢或 LMM 丢弃资料。
+- **根因边界：** Provider 的单个候选由 LMM 本地番号生成，过去“候选 1 个”并非 Amane 命中数；此前终态失败/无结果被压成 `详情为空`，没有暴露 Amane TaskId、状态及 outcomes。现有同步执行器生产并发固定为 1，因此单个 Amane 等待会阻塞其后的同步项。NAS 中 259LUXU-714 与 ABP-933 原始任务 ID/outcomes 尚未取得，无法确认 NAS 当时究竟是来源无资料、网络错误还是适配丢弃；fnOS trim-cli 当前 profile 和默认 profile 均返回 `saved session is required`。不得把隔离结果当作 NAS 结论。
+- **处理：** 单次 Amane 本地总等待预算采用 `min(用户 TimeoutSeconds, 35s)`，覆盖提交及轮询/详情阶段；35s 高于此前成功样本最大 23.67s，并覆盖本轮有效样本最大 32.46s。超时后不取消 Amane、不重复 POST，TaskId 和番号写入原 Sync `PayloadJson`；同一 LMM 任务重试时先查询同一远端 ID，远端 done/failed 后清除 ID。无法访问的已保存远端 ID 在 HTTP 404 后清除，但当前尝试不自动新提交。
+- **诊断：** 清楚标记本地番号候选；记录 POST 耗时、TaskId、恢复同一任务、末次状态、远端创建/开始/结束时间推算出的队列等待与执行时长、客户端轮询/详情阶段和 metadata 详情读取耗时、metadata_id、有效字段数及最多 12 条来源 outcome/reason/HTTP 状态。认证 Token 会脱敏；不记录完整 raw/detail 响应。Sync 首次 Claim 另记录创建至开始的队列等待毫秒数。
+- **验证：** Amane Provider/API 与 MetadataSyncWorkflow 定向测试 `100/100` PASS（含超时后 TaskId 持久化续查且 POST 仍为 1 次、空结果回退 MetaTube、首启排队耗时记录）；隔离三样本真实 Amane 运行通过并保留数据，服务已停止；`git diff --check` PASS。最新 259/ABP 样本均低于 35s，因此本地真实运行未观察到该硬上限带来的缩短；对原 NAS 39/75s 的改善上界为由新预算限制到 35s，必须在 NAS 后续任务日志验证，不能称为真机实测。
+- **防复发/剩余限制：** 失败、无结果、HTTP 403/526、超时及详情校验失败会保留不同状态/outcome；超时远端任务可在同一同步任务重试时续接，避免再提交重复 POST。生产同步仍为单并发，六分钟旧任务是否排队积压只能由新增 create-to-first-start 日志或 NAS 时间戳查明。未获得 OAuth session，未读取或修改正式 NAS、数据库、媒体、任务和容器；版本号未改。既有删除任务修复未提交改动继续保留。
+
+## 2026-10-20 — DELETE-HISTORY-AND-ORPHAN-SNAPSHOT-FINALIZATION
+
+- **授权/版本：** 按用户要求收尾删除任务专项并将已完成修改统一构建；当前版本 1.9.1，按发布规则目标递增为 1.9.2。仅本地构建，不访问正式 NAS 或清理正式任务。
+- **旧测试失败根因：** `LegacyCompletionPart2Tests` 与 `LibraryWorkflowServiceTests` 的手工 fixture 未加载 0027，当前 ProductReader 查询要求 `TaskHistoryDismissals`；不是产品逻辑错误。fixture 现在加载 0027；既有用例保留并执行。
+- **孤立扫描根因/处理：** 0026 将 latest `CompletedTaskId` 任务行同时用作快照所有者，并以触发器禁止删除；扫描明细又 `ON DELETE CASCADE`，导致每个成功 `OrphanResourceScan` 都只能隐藏。新增 0028 迁移移除最新扫描任务删除触发器，并将快照明细与任务历史解耦；清理终态扫描任务时仅清空 `LastTaskId`，保留 `CompletedTaskId`、孤立资源和最新快照供页面继续读取。下一次扫描完成时事务化替换旧快照，避免 detached snapshot 无限增长。
+- **保护边界：** 真实 `DeleteProtections` 和 `FileOperationJournal` 恢复状态仍阻止对应清理任务物理删除；隐藏任务会在后续清理中重新评估。DeleteMedia 外键异常会报告阻塞表并回滚；共享演员/标签和用户状态保护保持原有语义。历史 NAS 任务 ID、数量和恢复依赖未核查，未批量处理正式记录。
+- **验证：** Bridge 全量 `802/802` PASS；其中专项覆盖 migration 0028 完整性/外键、成功扫描任务删除且快照仍可读、旧身份保护、DeleteMedia RESTRICT 错误诊断与解除后重试、受保护历史任务解除依赖后物理清理。发布构建及原地升级隔离验证待本次执行结果补记。NAS 正式历史任务积压仍未核查，不能声称真机已清理。
+- **防复发：** 扫描快照作为可替换的当前资源证据保存，不再永久依赖任务历史行；只有真实恢复凭据仍可阻挡删除。迁移保留已存在 RetainedResources、快照和保护数据，不删除文件或放宽身份校验。

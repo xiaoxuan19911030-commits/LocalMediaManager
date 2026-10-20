@@ -25,25 +25,73 @@ public sealed partial class SafeDeleteWorkflowTests
         var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, null!);
         var timer = System.Diagnostics.Stopwatch.StartNew();
         var results = await Task.WhenAll(service.CleanupAsync("terminal"), service.CleanupAsync("terminal"));
-        Assert.Equal(3000, results.Sum(r => r.Count));
+        Assert.Equal(3001, results.Sum(r => r.Count));
         Assert.True(timer.Elapsed < TimeSpan.FromSeconds(10), timer.Elapsed.ToString());
-        Assert.Equal(5, await Scalar(db, "SELECT COUNT(*) FROM Tasks"));
-        Assert.Equal(5, await Scalar(db, "SELECT COUNT(*) FROM TaskLogs"));
+        Assert.Equal(4, await Scalar(db, "SELECT COUNT(*) FROM Tasks"));
+        Assert.Equal(4, await Scalar(db, "SELECT COUNT(*) FROM TaskLogs"));
         Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM Movies"));
         Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM UserMovieState WHERE IsFavorite=1 AND UserRating=4"));
         TaskCleanupResult hidden = await service.DeleteAsync(2);
         Assert.Equal(1, hidden.Count);
-        Assert.Equal(4, (await ProductReader.ReadTasksPageAsync(Database, 50, 0)).Total);
+        Assert.Equal(3, (await ProductReader.ReadTasksPageAsync(Database, 50, 0)).Total);
         Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM DeleteProtections WHERE TaskId=2"));
-        Assert.Equal(5, await Scalar(db, "SELECT COUNT(*) FROM TaskLogs"));
-        TaskCleanupResult hiddenSnapshot = await service.DeleteAsync(1);
-        Assert.Equal(1, hiddenSnapshot.Count);
+        Assert.Equal(4, await Scalar(db, "SELECT COUNT(*) FROM TaskLogs"));
         Assert.Equal(3, (await ProductReader.ReadTasksPageAsync(Database, 50, 0)).Total);
         Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM OrphanResourceScan WHERE CompletedTaskId=1"));
-        Assert.Equal(2, await Scalar(db, "SELECT COUNT(*) FROM Tasks WHERE Id IN (1,2)"));
+        Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM Tasks WHERE Id=2"));
         Assert.Equal(0, (await service.CleanupAsync("terminal")).Count);
-        Assert.Equal(5, await Scalar(db, "SELECT COUNT(*) FROM Tasks"));
+        Assert.Equal(4, await Scalar(db, "SELECT COUNT(*) FROM Tasks"));
+        await Execute(db, "DELETE FROM DeleteProtections WHERE TaskId=2");
+        Assert.Equal(1, (await service.CleanupAsync("terminal", taskId: 2)).Count);
+        Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM Tasks WHERE Id=2"));
+        Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM Tasks WHERE Id=1"));
         Assert.True(File.Exists(media)); Assert.True(File.Exists(nfo));
+    }
+
+    [Fact]
+    public async Task DeletingCompletedOrphanScanRemovesTaskHistoryButPreservesLatestSnapshot()
+    {
+        await using var db = await Open();
+        await Execute(db, """
+            INSERT INTO Tasks(Id,TaskType,Status,TotalItems,CompletedItems,CreatedAt,CompletedAt,UpdatedAt)
+            VALUES(90,'OrphanResourceScan','Completed',1,1,'at','at','at');
+            INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,PathKey,UpdatedAt,Classification,Reason)
+            VALUES(90,999,'MetadataFile','fixture:90','at','Confirmed','isolated evidence');
+            INSERT INTO OrphanResourceScanItems(ScanTaskId,ResourceId,Classification,Reason,Size,IdentityTicket)
+            VALUES(90,90,'Confirmed','isolated evidence',12,'identity-ticket');
+            INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt) VALUES(90,'Info','completed scan','at');
+            UPDATE OrphanResourceScan SET Status='Completed',LastTaskId=90,CompletedTaskId=90,CompletedAt='at',Total=1,Confirmed=1,IsStale=0 WHERE Id=1;
+            """);
+        var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, null!);
+
+        TaskCleanupResult result = await service.DeleteAsync(90);
+
+        Assert.Equal(1, result.Count);
+        Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM Tasks WHERE Id=90"));
+        Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId=90"));
+        Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM RetainedResources WHERE Id=90"));
+        Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM OrphanResourceScanItems WHERE ScanTaskId=90 AND ResourceId=90"));
+        Assert.Equal(90, await Scalar(db, "SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1"));
+        Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM OrphanResourceScan WHERE LastTaskId=90"));
+        var orphanService = new SafeDeleteWorkflowService(Database, null!, null!, null!);
+        Assert.Equal(1, (await orphanService.OrphanPageAsync(null, null, 50, 0)).Total);
+        Assert.Equal(0, (await service.CleanupAsync("terminal", taskId: 90)).Count);
+    }
+
+    [Fact]
+    public async Task HiddenTaskIsPhysicallyCleanedAfterItsLastRecoveryFenceIsReleased()
+    {
+        await using var db = await Open();
+        await Execute(db, "INSERT INTO Tasks(Id,TaskType,Status,TotalItems,CompletedItems,CreatedAt,CompletedAt,UpdatedAt) VALUES(40,'DeleteResources','CompletedWithErrors',1,0,'at','at','at'); INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,PathKey,UpdatedAt) VALUES(40,999,'Metadata','metadata:999','at'); INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES('resource:40',40,40,'{}','fixture','at'); INSERT INTO TaskHistoryDismissals(TaskId,DismissedAt) VALUES(40,'at')");
+        var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, null!);
+
+        Assert.Equal(0, (await service.CleanupAsync("terminal", taskId: 40)).Count);
+        Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM Tasks WHERE Id=40"));
+        await Execute(db, "DELETE FROM DeleteProtectedPaths WHERE ProtectionKey='resource:40'; DELETE FROM DeleteProtections WHERE TaskId=40");
+
+        Assert.Equal(1, (await service.CleanupAsync("terminal", taskId: 40)).Count);
+        Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM Tasks WHERE Id=40"));
+        Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM TaskHistoryDismissals WHERE TaskId=40"));
     }
 
     [Fact]

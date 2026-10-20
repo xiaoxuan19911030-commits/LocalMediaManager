@@ -114,7 +114,12 @@ public sealed partial class SafeDeleteWorkflowService
                 }
             } catch(OperationCanceledException) { throw; }
             catch(Exception error) {
-                outcome=new(item.Id,"Failed",error.Message+" 未完成资源及保护状态保留，可安全重试原任务。");
+                bool released = error is IOException && error.Message.StartsWith("文件身份已改变或未经本任务删除", StringComparison.Ordinal)
+                    && await TryReleaseStaleIdentityProtectionAsync(taskId, item, token);
+                string recovery = released
+                    ? "已确认原任务没有隔离中的文件，旧身份计划已安全终止并解除保护；请重新扫描后再清理当前文件。"
+                    : "未完成资源及保护状态保留；请查看保护任务及文件收据后重试原任务。";
+                outcome=new(item.Id,released?"Superseded":"Failed",error.Message+" "+recovery);
                 results.Add(outcome);
                 await using var db=await OpenAsync(SqliteOpenMode.ReadWrite);
                 await using var tx=db.BeginTransaction(deferred:false);
@@ -127,6 +132,47 @@ public sealed partial class SafeDeleteWorkflowService
         await using var last=await OpenAsync(SqliteOpenMode.ReadWrite,token);
         await ExecuteAsync(last,"UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedAt=$at,UpdatedAt=$at,ErrorMessage=$error WHERE Id=$id",token,("$status",status),("$at",Now()),("$error",failed==0?null:$"{failed} 项资源清理未完成，请查看逐项结果并重试。"),("$id",taskId));
         taskDiagnostic.Complete(failed == 0 ? "Success" : "Failed");
+    }
+
+    private async Task<bool> TryReleaseStaleIdentityProtectionAsync(long taskId, OrphanResourceItem item, CancellationToken token)
+    {
+        if (item.Path is null || string.IsNullOrWhiteSpace(item.IdentityTicket) || permanentFiles is null) return false;
+        try {
+            // File identity and task receipt checks happen without a SQLite write lock.
+            var current = await permanentFiles.InspectAsync(item.Path, Math.Max(1, item.OriginalMovieId ?? item.Id), token);
+            if (string.Equals(current.Ticket, item.IdentityTicket, StringComparison.Ordinal)) return false;
+            var receipt = await permanentFiles.InspectDeleteStateAsync(item.Path, item.IdentityTicket, taskId, token);
+            if (!receipt.IsConclusive || receipt.HasStagedFile) return false;
+
+            using var admission = await MediaMutationGuard.AdmissionAsync(databasePath, true, token);
+            await using var db = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+            await using var tx = db.BeginTransaction(deferred: false);
+            string plan = JsonSerializer.Serialize(item);
+            await using (var owner = db.CreateCommand()) {
+                owner.Transaction = tx;
+                owner.CommandText = "SELECT COUNT(*) FROM DeleteProtections WHERE ProtectionKey=$key AND ResourceId=$resource AND TaskId=$task AND PlanJson=$plan";
+                owner.Parameters.AddWithValue("$key", "resource:" + item.Id); owner.Parameters.AddWithValue("$resource", item.Id);
+                owner.Parameters.AddWithValue("$task", taskId); owner.Parameters.AddWithValue("$plan", plan);
+                if (Convert.ToInt64(await owner.ExecuteScalarAsync(token)) != 1) return false;
+            }
+            // Recheck resource ownership and every live DB reference before releasing its fence.
+            await ValidateOrphanAsync(db, tx, item, token);
+            await using (var release = db.CreateCommand()) {
+                release.Transaction = tx;
+                release.CommandText = "DELETE FROM DeleteProtectedPaths WHERE ProtectionKey=$key; DELETE FROM DeleteProtections WHERE ProtectionKey=$key AND ResourceId=$resource AND TaskId=$task AND PlanJson=$plan; UPDATE RetainedResources SET Classification='PendingScan',IdentityTicket=NULL,ScanTaskId=NULL,Reason=$reason,UpdatedAt=$at WHERE Id=$resource AND Classification<>'Deleted'; UPDATE OrphanResourceScan SET IsStale=1,Revision=Revision+1 WHERE Id=1";
+                release.Parameters.AddWithValue("$key", "resource:" + item.Id); release.Parameters.AddWithValue("$resource", item.Id);
+                release.Parameters.AddWithValue("$task", taskId); release.Parameters.AddWithValue("$plan", plan);
+                release.Parameters.AddWithValue("$reason", "文件身份与已确认计划不同；旧计划已在无隔离文件且无共享引用后终止，需重新扫描。");
+                release.Parameters.AddWithValue("$at", Now());
+                await release.ExecuteNonQueryAsync(token);
+            }
+            await tx.CommitAsync(token);
+            return true;
+        } catch (OperationCanceledException) { throw; }
+        catch (Exception error) {
+            await logs.WriteAsync(taskId, "Warning", $"资源 #{item.Id} 的旧身份保护未解除：{error.Message}", CancellationToken.None);
+            return false;
+        }
     }
 
     private static async Task ValidateOrphanAsync(SqliteConnection db,SqliteTransaction? tx,OrphanResourceItem item,CancellationToken token)

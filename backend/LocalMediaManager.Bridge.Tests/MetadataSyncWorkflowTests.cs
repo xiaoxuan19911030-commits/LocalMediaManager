@@ -482,6 +482,39 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SyncQueueLogsCreateToFirstStartDelay()
+    {
+        await using (var connection = await Open()) {
+            await InsertMovie(connection, 1, "QUEUE-001");
+            await InsertPrimaryFile(connection, 1, "QUEUE-001");
+        }
+        var settings = new MetadataProviderSettingsService(Database);
+        await settings.SaveMetaTubeAsync(new(true, "http://127.0.0.1:8080/", 30, false, false, false, false));
+        var factory = new FakeHttpClientFactory(request => new(HttpStatusCode.OK) { Content = new StringContent(
+            request.RequestUri!.AbsolutePath.Contains("search")
+                ? """{"data":[{"provider":"FANZA","id":"queue-001","number":"QUEUE-001","title":"QUEUE-001"}]}"""
+                : """{"data":{"provider":"FANZA","id":"queue-001","number":"QUEUE-001","title":"Queue title","actors":[],"genres":[],"preview_images":[]}}""",
+            Encoding.UTF8, "application/json") });
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var executor = new MetadataSyncExecutor(Database, resolver, settings, CreateDiagnostics(settings, factory), new MetaTubeProvider(factory),
+            new MetadataWriteService(Database), new ImageDownloadService(factory), new NfoService(Database, resolver), new TaskLogService(Database));
+        MetadataSyncLaunchResult launch = await executor.EnqueueAsync(1, "Manual", source: "metatube");
+        await using (var connection = await Open())
+            await Execute(connection, "UPDATE Tasks SET CreatedAt=$at WHERE Id=$id", ("$at", DateTimeOffset.UtcNow.AddMinutes(-6).ToString("O")), ("$id", launch.TaskId));
+
+        await executor.StartAsync(CancellationToken.None);
+        Assert.Equal("Completed", await WaitForTerminalStatusAsync(launch.TaskId));
+        await executor.StopAsync(CancellationToken.None);
+
+        await using var verify = await Open();
+        string? message = await Text(verify, $"SELECT Message FROM TaskLogs WHERE TaskId={launch.TaskId} AND Message LIKE '执行器开始处理：%' ORDER BY Id LIMIT 1");
+        Assert.NotNull(message);
+        string milliseconds = message!.Split("排队等待 ", StringSplitOptions.None)[1].Split("ms", StringSplitOptions.None)[0];
+        Assert.True(long.TryParse(milliseconds, out long queuedMs));
+        Assert.InRange(queuedMs, 350_000, 390_000);
+    }
+
+    [Fact]
     public async Task OverwriteWithoutHistoricalDirectorSucceedsWhenProviderOmitsDirector()
     {
         await using var connection = await Open();

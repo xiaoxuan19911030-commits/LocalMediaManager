@@ -63,6 +63,9 @@ public sealed record MetadataProviderContext(MetaTubeSettingsDto MetaTube, JavBu
     public Func<string, Exception, CancellationToken, Task>? ProviderFailure { get; init; }
     public Func<string, CancellationToken, Task>? ProviderSuccess { get; init; }
     public Func<string, string, string, CancellationToken, Task>? ResponseCapture { get; init; }
+    public Func<string, CancellationToken, Task<long?>>? ReadAmaneRemoteTaskId { get; init; }
+    public Func<string, long, CancellationToken, Task>? SaveAmaneRemoteTaskId { get; init; }
+    public Func<CancellationToken, Task>? ClearAmaneRemoteTaskId { get; init; }
     public ProviderNetworkSettingsDto NetworkSettings => Network ?? ProviderNetworkSettingsDto.Default;
 
     public int TimeoutSeconds(string provider) =>

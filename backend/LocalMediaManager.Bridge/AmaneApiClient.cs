@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -6,9 +7,12 @@ using System.Text.RegularExpressions;
 namespace LocalMediaManager.Bridge;
 
 public sealed record AmaneConnection(string Version);
-public sealed record AmaneTask(long Id, string Number, string Status, string? Error, JsonElement? Result);
+public sealed record AmaneTask(long Id, string Number, string Status, string? Error, JsonElement? Result,
+    string? CreatedAt = null, string? StartedAt = null, string? FinishedAt = null);
 public sealed record AmaneResult(long TaskId, string Status, JsonElement? Metadata, JsonElement? Evidence, string? Error,
-    JsonElement? Detail = null);
+    JsonElement? Detail = null, string? LastKnownTaskStatus = null, long ElapsedMilliseconds = 0,
+    long MetadataReadMilliseconds = 0, string? RemoteCreatedAt = null, string? RemoteStartedAt = null,
+    string? RemoteFinishedAt = null, string? TimedOutStage = null);
 
 /// <summary>
 /// Public API transport for Amane 0.22. This does not register a provider, save LMM data,
@@ -86,7 +90,9 @@ public sealed class AmaneApiClient
             || !completed.TryGetProperty("metadata_id", out JsonElement id) || !id.TryGetInt64(out long metadataId)
             || metadataId <= 0)
             throw new InvalidOperationException("Amane 任务结束但没有有效元数据 ID，不能视为刮削成功。");
+        Stopwatch detailTimer = Stopwatch.StartNew();
         JsonElement detail = await SendAsync(HttpMethod.Get, $"api/metadata/{metadataId}", null, cancellationToken);
+        detailTimer.Stop();
         if (!detail.TryGetProperty("metadata", out JsonElement metadata)
             || !metadata.TryGetProperty("id", out JsonElement returnedId) || !returnedId.TryGetInt64(out long actualId)
             || actualId != metadataId || Text(metadata, "number") is not string actualNumber
@@ -106,9 +112,11 @@ public sealed class AmaneApiClient
             metadata.TryGetProperty(key, out JsonElement list) && list.ValueKind == JsonValueKind.Array
                 && list.EnumerateArray().Any(value => value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(value.GetString())));
         if (!usefulText && !usefulList)
-            return new(task.Id, "no_result", null, completed.Clone(), "任务结束但未返回可用资料。");
+            return new(task.Id, "no_result", null, completed.Clone(), "任务结束但未返回可用资料。", Detail: detail.Clone(),
+                MetadataReadMilliseconds: detailTimer.ElapsedMilliseconds);
         // Detail retains actor_ids and file association evidence for the existing LMM import pipeline.
-        return new(task.Id, "done", metadata.Clone(), completed.Clone(), null, detail.Clone());
+        return new(task.Id, "done", metadata.Clone(), completed.Clone(), null, detail.Clone(),
+            MetadataReadMilliseconds: detailTimer.ElapsedMilliseconds);
     }
 
     public async Task<AmaneResult> WaitAsync(AmaneTask submitted, TimeSpan timeout,
@@ -118,19 +126,34 @@ public sealed class AmaneApiClient
             throw new ArgumentOutOfRangeException(nameof(timeout));
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
+        Stopwatch timer = Stopwatch.StartNew();
         AmaneTask task = submitted;
+        string stage = "TaskState";
         try {
             while (true) {
                 cancellationToken.ThrowIfCancellationRequested();
+                stage = task.Status == "done" ? "MetadataDetail" : "TaskState";
                 AmaneResult result = await ReadResultAsync(task, deadline.Token);
-                if (result.Status is not ("queued" or "running")) return result;
+                if (result.Status is not ("queued" or "running"))
+                    return result with {
+                        LastKnownTaskStatus = task.Status,
+                        ElapsedMilliseconds = timer.ElapsedMilliseconds,
+                        RemoteCreatedAt = task.CreatedAt,
+                        RemoteStartedAt = task.StartedAt,
+                        RemoteFinishedAt = task.FinishedAt,
+                    };
+                stage = "PollInterval";
                 await Task.Delay(pollInterval, deadline.Token);
+                stage = "TaskPoll";
                 task = await ReadTaskAsync(submitted.Id, submitted.Number, deadline.Token);
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
             // Do not submit again: Amane may still be running. Resume polling this same ID.
-            return new(submitted.Id, "timed_out", null, task.Result, "等待 Amane 超时，请按原任务 ID 查询，勿重复提交。");
+            return new(submitted.Id, "timed_out", null, task.Result,
+                "等待 Amane 超时，请按原任务 ID 查询，勿重复提交。", LastKnownTaskStatus: task.Status,
+                ElapsedMilliseconds: timer.ElapsedMilliseconds, RemoteCreatedAt: task.CreatedAt,
+                RemoteStartedAt: task.StartedAt, RemoteFinishedAt: task.FinishedAt, TimedOutStage: stage);
         }
     }
 
@@ -172,7 +195,8 @@ public sealed class AmaneApiClient
         if (status is not ("queued" or "running" or "done" or "failed"))
             throw new InvalidOperationException("Amane 返回未知任务状态。");
         return new(taskId, expectedNumber, status, SafeError(Text(response, "error")),
-            response.TryGetProperty("result", out JsonElement result) && result.ValueKind == JsonValueKind.Object ? result.Clone() : null);
+            response.TryGetProperty("result", out JsonElement result) && result.ValueKind == JsonValueKind.Object ? result.Clone() : null,
+            Text(response, "created_at"), Text(response, "started_at"), Text(response, "finished_at"));
     }
 
     private async Task<JsonElement> SendAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken)

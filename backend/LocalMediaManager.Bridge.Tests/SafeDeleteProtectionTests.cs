@@ -32,7 +32,7 @@ public sealed partial class SafeDeleteWorkflowTests
     public async Task UnresolvedOrganizerJournalStopsDeletionBeforeAnyVideoIsTouched()
     {
         await using(var db=await Open()) {
-            await Execute(db,"CREATE TABLE FileOperationJournal(MovieId INTEGER,Status TEXT);INSERT INTO FileOperationJournal VALUES(1,'RecoveryRequired')");
+            await Execute(db,"INSERT INTO Tasks(Id,TaskType,Status,CreatedAt,UpdatedAt) VALUES(1,'Organizer','Failed','at','at'); INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,CreatedAt,UpdatedAt) VALUES(1,1,1,'source','destination','Move','RecoveryRequired','fingerprint','at','at')");
         }
         using var service=PermanentService(new TestPermanentFiles());
         var preview=await service.PreviewAsync(new([1],"permanent"));

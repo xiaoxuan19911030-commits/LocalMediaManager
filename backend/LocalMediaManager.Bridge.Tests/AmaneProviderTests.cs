@@ -1,0 +1,153 @@
+using System.Net;
+using System.Text;
+using LocalMediaManager.Bridge;
+using Xunit;
+
+namespace LocalMediaManager.Bridge.Tests;
+
+public sealed class AmaneProviderTests
+{
+    [Fact]
+    public async Task CandidateIsIdentifiedAsLocalAndTerminalOutcomeIsLoggedWithTaskId()
+    {
+        var logs = new List<string>();
+        var factory = new Factory((_, _) => Task.FromResult(Json("""
+            {"id":41,"type":"scrape","status":"failed","payload":{"number":"ABP-933"},"error":"upstream detail omitted","result":{"type":"scrape","metadata_id":null,"outcomes":[{"site":"javbus","outcome":"failed","reason":"server_error","http_status":526,"detail":"sensitive payload"}]}}
+            """)));
+        var provider = new AmaneProvider(factory);
+        MetadataProviderContext context = Context(logs, timeoutSeconds: 10);
+        IReadOnlyList<MetadataSearchResult> candidates = await provider.SearchAsync("ABP-933", context, default);
+
+        Assert.Single(candidates);
+        Assert.Contains(logs, line => line.Contains("本地番号") && line.Contains("不是 Amane 远端搜索命中"));
+        ProviderMetadata? metadata = await provider.GetMetadataAsync(candidates[0], context, default);
+
+        Assert.Null(metadata);
+        Assert.Contains(logs, line => line.Contains("TaskId=41") && line.Contains("状态=failed")
+            && line.Contains("javbus:failed/server_error/HTTP526"));
+        Assert.DoesNotContain(logs, line => line.Contains("sensitive payload"));
+    }
+
+    [Fact]
+    public async Task ValidTaskDetailIsMappedAndLoggedWithoutDroppingAmaneFields()
+    {
+        var logs = new List<string>();
+        var factory = new Factory((request, _) => Task.FromResult(Json(request.Method == HttpMethod.Post
+            ? """{"id":52,"type":"scrape","status":"queued","payload":{"number":"ABP-933"},"result":null}"""
+            : request.RequestUri!.AbsolutePath == "/api/tasks/52"
+                ? """{"id":52,"type":"scrape","status":"done","payload":{"number":"ABP-933"},"result":{"type":"scrape","metadata_id":91,"outcomes":[{"site":"dmm","outcome":"ok","reason":null,"http_status":null}]}}"""
+                : """{"metadata":{"id":91,"number":"ABP-933","title":"Title","actors":["Actor A"],"poster_urls":["https://img.example/poster.jpg"],"field_sources":{"title":"dmm"},"raw":{"dmm":{"number":"ABP-933"}}}}""")));
+        var provider = new AmaneProvider(factory);
+        MetadataProviderContext context = Context(logs, timeoutSeconds: 10);
+        MetadataSearchResult candidate = Assert.Single(await provider.SearchAsync("ABP-933", context, default));
+
+        ProviderMetadata metadata = Assert.IsType<ProviderMetadata>(await provider.GetMetadataAsync(candidate, context, default));
+
+        Assert.Equal("Title", metadata.Title);
+        Assert.Equal(new[] { "Actor A" }, metadata.Actors);
+        Assert.Contains(metadata.Images, image => image.Type == "Poster");
+        Assert.Contains(logs, line => line.Contains("TaskId=52") && line.Contains("metadata_id=91") && line.Contains("有效字段=3"));
+        Assert.Contains(logs, line => line.Contains("dmm:ok/none"));
+    }
+
+    [Fact]
+    public async Task EmptyAmaneOutcomeFallsThroughToMetaTube()
+    {
+        var logs = new List<string>();
+        var amane = new AmaneProvider(new Factory((_, _) => Task.FromResult(Json("""
+            {"id":58,"type":"scrape","status":"failed","payload":{"number":"ABP-933"},"error":"未找到元数据","result":{"type":"scrape","metadata_id":null,"outcomes":[{"site":"dmm","outcome":"failed","reason":"no_usable_metadata","http_status":null}]}}
+            """))));
+        var metatube = new MetaTubeProvider(new Factory((request, _) => Task.FromResult(Json(
+            request.RequestUri!.AbsolutePath.Contains("search", StringComparison.OrdinalIgnoreCase)
+                ? """{"data":[{"provider":"DMM","id":"m1","number":"ABP-933","title":"Candidate"}]}"""
+                : """{"data":{"provider":"DMM","id":"m1","number":"ABP-933","title":"MetaTube title","summary":"Plot","actors":["Actor A"],"genres":["Genre A"]}}"""))));
+        var javBus = new JavBusProvider(new Factory((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound))));
+        var composite = new CompositeMetadataProvider(new MdcNgProvider(), amane, metatube, javBus);
+        MetadataProviderContext context = Context(logs, timeoutSeconds: 10) with {
+            MetaTube = new MetaTubeSettingsDto(true, "http://metatube.test", 10, false, false, false, false),
+        };
+        MetadataSearchResult request = Assert.Single(await composite.SearchAsync("ABP-933", context, default));
+
+        ProviderMetadata? metadata = await composite.GetMetadataAsync(request, context, default);
+
+        Assert.Equal("MetaTube title", metadata?.Title);
+        Assert.Contains(logs, line => line.Contains("Amane") && line.Contains("dmm:failed/no_usable_metadata"));
+    }
+
+    [Fact]
+    public async Task SlowRemoteTaskTimesOutWithinBudgetAndDoesNotResubmit()
+    {
+        int posts = 0;
+        int polls = 0;
+        long? savedTaskId = null;
+        var logs = new List<string>();
+        var factory = new Factory((request, cancellationToken) => {
+            if (request.Method == HttpMethod.Post) {
+                Interlocked.Increment(ref posts);
+                return Task.FromResult(Json("""{"id":73,"type":"scrape","status":"queued","payload":{"number":"259LUXU-714"},"result":null}"""));
+            }
+            if (request.RequestUri!.AbsolutePath == "/api/tasks/73") {
+                int poll = Interlocked.Increment(ref polls);
+                if (poll > 2)
+                    return Task.FromResult(Json("""{"id":73,"type":"scrape","status":"done","payload":{"number":"259LUXU-714"},"result":{"type":"scrape","metadata_id":74,"outcomes":[{"site":"mgstage","outcome":"ok","reason":null,"http_status":null}]}}"""));
+                if (poll > 1)
+                    return WaitForCancellationAsync(cancellationToken);
+                return Task.FromResult(Json("""{"id":73,"type":"scrape","status":"queued","payload":{"number":"259LUXU-714"},"result":null}"""));
+            }
+            if (request.RequestUri.AbsolutePath == "/api/metadata/74")
+                return Task.FromResult(Json("""{"metadata":{"id":74,"number":"259LUXU-714","title":"Title","raw":{"mgstage":{"number":"259LUXU-714"}}}}"""));
+            throw new InvalidOperationException("Unexpected Amane request.");
+        });
+        var provider = new AmaneProvider(factory);
+        MetadataProviderContext context = Context(logs, timeoutSeconds: 1) with {
+            ReadAmaneRemoteTaskId = (_, _) => Task.FromResult(savedTaskId),
+            SaveAmaneRemoteTaskId = (_, id, _) => { savedTaskId = id; return Task.CompletedTask; },
+            ClearAmaneRemoteTaskId = _ => { savedTaskId = null; return Task.CompletedTask; },
+        };
+        MetadataSearchResult candidate = Assert.Single(await provider.SearchAsync("259LUXU-714", context, default));
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+
+        TimeoutException error = await Assert.ThrowsAsync<TimeoutException>(() => provider.GetMetadataAsync(candidate, context, default));
+
+        Assert.True(timer.Elapsed < TimeSpan.FromSeconds(2.5), $"Provider exceeded budget: {timer.Elapsed}.");
+        Assert.Equal(1, posts);
+        Assert.Equal(73, savedTaskId);
+        Assert.Contains("TaskId=73", error.Message);
+        Assert.Contains(logs, line => line.Contains("等待超时") && line.Contains("TaskId=73")
+            && line.Contains("超时阶段=TaskPoll") && line.Contains("未自动重提"));
+
+        ProviderMetadata? resumed = await provider.GetMetadataAsync(candidate, context, default);
+        Assert.Equal("Title", resumed?.Title);
+        Assert.Equal(1, posts);
+        Assert.Null(savedTaskId);
+        Assert.Contains(logs, line => line.Contains("恢复查询先前 Amane 任务") && line.Contains("TaskId=73"));
+    }
+
+    private static MetadataProviderContext Context(List<string> logs, int timeoutSeconds) => new(
+        new MetaTubeSettingsDto(false, "http://metatube.test", 10, false, false, false, false),
+        new JavBusSettingsDto(false, 0, "https://javbus.test", 10, 0, "", false, false)) {
+            Amane = new AmaneSettingsDto(true, "http://amane.test", "", timeoutSeconds),
+            ProviderLog = (_, message, _) => { logs.Add(message); return Task.CompletedTask; },
+        };
+
+    private static async Task<HttpResponseMessage> WaitForCancellationAsync(CancellationToken cancellationToken)
+    {
+        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        throw new InvalidOperationException("Unreachable.");
+    }
+
+    private static HttpResponseMessage Json(string text) => new(HttpStatusCode.OK) {
+        Content = new StringContent(text, Encoding.UTF8, "application/json"),
+    };
+
+    private sealed class Factory(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> response) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(new Handler(response));
+    }
+
+    private sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> response) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            response(request, cancellationToken);
+    }
+}

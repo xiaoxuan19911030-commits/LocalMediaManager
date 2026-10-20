@@ -470,12 +470,48 @@ public sealed partial class SafeDeleteWorkflowService(
             return success;
         } catch (Exception error) {
             movieDiagnostic.Failed(error, phase);
+            string constraintDetail = error is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 19 } && phase == "FinalTransaction"
+                ? await DescribeMovieDeleteForeignKeyBlockersAsync(item.MovieId, CancellationToken.None)
+                : "";
             string advice = phase is "Validation" or "RatingRetention" or "Admission" or "PrepareTransaction"
                 ? "未执行视频删除，请核实任务与当前影片状态。" : "未完成删除，影片记录和恢复状态保留，请重试原任务。";
-            var failure = new SafeDeleteMovieResult(item.MovieId, item.Code, "DeleteFailed", error.Message + " " + advice, files.ToArray(), null);
+            var failure = new SafeDeleteMovieResult(item.MovieId, item.Code, "DeleteFailed", error.Message + (constraintDetail.Length == 0 ? "" : " " + constraintDetail) + " " + advice, files.ToArray(), null);
             await SaveMovieReceiptAsync(taskId, failure, CancellationToken.None);
             return failure;
         }
+    }
+
+    private async Task<string> DescribeMovieDeleteForeignKeyBlockersAsync(long movieId, CancellationToken token)
+    {
+        try {
+            await using var db = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+            var tables = new List<string>();
+            await using (var q = db.CreateCommand()) {
+                q.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'";
+                await using var rows = await q.ExecuteReaderAsync(token);
+                while (await rows.ReadAsync(token)) tables.Add(rows.GetString(0));
+            }
+            var blockers = new List<string>();
+            foreach (string table in tables) {
+                string escaped = table.Replace("\"", "\"\"", StringComparison.Ordinal);
+                var foreignKeys = new List<(string Column, string Action)>();
+                await using (var fk = db.CreateCommand()) {
+                    fk.CommandText = $"PRAGMA foreign_key_list(\"{escaped}\")";
+                    await using var rows = await fk.ExecuteReaderAsync(token);
+                    while (await rows.ReadAsync(token))
+                        if (string.Equals(rows.GetString(2), "Movies", StringComparison.OrdinalIgnoreCase)
+                            && rows.GetString(6) is ("NO ACTION" or "RESTRICT")) foreignKeys.Add((rows.GetString(3), rows.GetString(6)));
+                }
+                foreach ((string column, string action) in foreignKeys) {
+                    await using var count = db.CreateCommand(); count.CommandText = $"SELECT COUNT(*) FROM \"{escaped}\" WHERE \"{column.Replace("\"", "\"\"", StringComparison.Ordinal)}\"=$movie";
+                    count.Parameters.AddWithValue("$movie", movieId);
+                    long referenceCount = Convert.ToInt64(await count.ExecuteScalarAsync(token));
+                    if (referenceCount > 0) blockers.Add($"{table}.{column}（{referenceCount} 条引用，ON DELETE {action}）");
+                }
+            }
+            return blockers.Count == 0 ? "外键约束未能定位到直接引用行；请检查该影片的迁移表和完整 PRAGMA foreign_key_check。"
+                : "阻止删除的外键关联：" + string.Join("；", blockers) + "。";
+        } catch (Exception error) { return "外键关联自动定位失败：" + error.Message; }
     }
 
     private static async Task ValidatePermanentReferencesAsync(SqliteConnection db, SqliteTransaction tx, SafeDeleteMoviePreview item, CancellationToken token)
