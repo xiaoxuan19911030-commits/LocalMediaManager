@@ -63,6 +63,27 @@ public sealed class ActorProfileServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MergeFillsUnknownGenderAndPreservesUserEditedGenderAndAliases()
+    {
+        ActorProfileService service = new(Database);
+        ActorProfileMergeResult filled = await service.MergeAsync(7,
+            new("Amane", "Test Actor", "amane://actor", 0.97, new(Gender: 2, Aliases: ["別名"])), CancellationToken.None);
+        Assert.Contains("Gender", filled.UpdatedFields);
+        await using (var connection = await Open()) {
+            string sources = ActorProfileService.MarkUserEdited(await Text(connection, "SELECT ProfileFieldSourcesJson FROM Actors WHERE Id=7"),
+                ["Gender", "Alias"], DateTimeOffset.UtcNow.ToString("O"));
+            await Execute(connection, "UPDATE Actors SET Alias='手动别名',ProfileFieldSourcesJson=$sources WHERE Id=7", ("$sources", sources));
+        }
+        ActorProfileMergeResult protectedResult = await service.MergeAsync(7,
+            new("Amane", "Test Actor", "amane://actor", 0.97, new(Gender: 1, Aliases: ["AmaneAlias"])), CancellationToken.None);
+        Assert.Contains("Gender:userEdited", protectedResult.Conflicts);
+        Assert.Contains("Alias:userEdited", protectedResult.Conflicts);
+        await using var verify = await Open();
+        Assert.Equal(2, await Scalar(verify, "SELECT Gender FROM Actors WHERE Id=7"));
+        Assert.Equal("手动别名", await Text(verify, "SELECT Alias FROM Actors WHERE Id=7"));
+    }
+
+    [Fact]
     public async Task ActorProfileCompletionCanSelectAllMissingActorsBeyondDefaultBatch()
     {
         await using (var connection = await Open()) {

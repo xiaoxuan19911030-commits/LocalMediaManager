@@ -1596,3 +1596,21 @@
 - **保护边界：** 真实 `DeleteProtections` 和 `FileOperationJournal` 恢复状态仍阻止对应清理任务物理删除；隐藏任务会在后续清理中重新评估。DeleteMedia 外键异常会报告阻塞表并回滚；共享演员/标签和用户状态保护保持原有语义。历史 NAS 任务 ID、数量和恢复依赖未核查，未批量处理正式记录。
 - **验证：** Bridge 全量 `802/802` PASS；其中专项覆盖 migration 0028 完整性/外键、成功扫描任务删除且快照仍可读、旧身份保护、DeleteMedia RESTRICT 错误诊断与解除后重试、受保护历史任务解除依赖后物理清理。发布构建及原地升级隔离验证待本次执行结果补记。NAS 正式历史任务积压仍未核查，不能声称真机已清理。
 - **防复发：** 扫描快照作为可替换的当前资源证据保存，不再永久依赖任务历史行；只有真实恢复凭据仍可阻挡删除。迁移保留已存在 RetainedResources、快照和保护数据，不删除文件或放宽身份校验。
+
+## 2026-10-20 — 1.9.2 LOCAL ARTIFACT BUILD AND PREFLIGHT
+
+- **授权/范围：** 按用户要求在本地完成删除任务修复收尾及统一打包；未部署 NAS、未修改正式任务或数据。
+- **源码/镜像：** revision `607498580376a829be167da79a0cf0836024e7a4`；Server 与 Remote Edge 均为 `1.9.2 linux/amd64`，OCI revision 一致。Amane 固定 `0.22.0 linux/amd64`。
+- **产物：** FPK `artifacts/fnos-release-amane-1.9.2/localmediamanager-1.9.2.fpk`（408,136 bytes，SHA-256 `9611D85AB0A08A1788158083E889BD56643D47DBD2819C422EE750DB5EF4EAFA`）；三镜像 tar `artifacts/fnos-release-amane-1.9.2/localmediamanager-images-1.9.2.tar`（409,335,808 bytes，SHA-256 `6FF561BE4BE9DF6118181CF3C7C6026B6F615B5DBD65A9090ECB4818BD9B215D`）。最终 FPK Compose/native/Web/payload 门禁通过，未嵌入镜像。
+- **验证：** Bridge 全量 `802/802`（先前已通过）；发布预检中的 Compose/版本/revision/tar contents/FPK payload 检查通过。fnOS native controller `44/44` 通过。真实 Docker 生命周期回归首次在启动阶段 60 秒超时，重跑后启动及若干授权场景通过，但 Gateway 强制重建再次超过 35 秒；因此 `fnOS media authorization regression` 未完整通过，不能判为发布就绪。失败后的本轮测试容器已清理，未删除 Docker volumes。
+- **删除任务结果：** 成功的孤立扫描任务无法删除根因及 migration 0028 修复已由隔离 Bridge 测试验证；NAS 既有任务 ID/恢复依赖未核查，也未清理。
+- **防复发/限制：** 不放宽生产重建超时以迁就未通过的本机 Docker 回归。FPK 与镜像 tar 仅为已构建候选，待 Docker 生命周期门禁完整通过后再确认可安装；真实 fnOS/NAS 数据仍待用户手动验收。
+
+## 2026-10-20 — AMANE-ACTOR-PROFILE-AND-DOCKER-LIFECYCLE-RELEASE
+
+- **授权/范围：** 按用户要求完成 Amane 演员补全接入、Docker 生命周期回归和统一发布；仅本地隔离验证，不操作 NAS 正式服务、数据库、媒体或删除隔离项目。由 1.9.2 递增为 1.9.3。
+- **处理：** Amane 0.22 演员 API 使用严格姓名/别名匹配、独立 `actor_scrape` 任务和详情读取；接入现有演员来源优先级、字段级补缺、Gender/别名保护、认证头像保存及既有缓存/任务日志。Amane 超时保留远端 Task ID，不重复提交；头像 Bearer 仅发往精确 Amane origin。
+- **真实隔离证据：** 独立 Amane 0.22.0 真实搜索 `涼森れむ`，actor-scrape 从 queued/running 到 done，详情返回生日、性别、身高、罩杯、出生地、简介、别名和 3 个头像地址；LMM 隔离库实际合并字段并下载/登记 1 张演员头像。Amane outcomes 记录了 Cloudflare challenge、缓存命中和无结果来源，未把模拟响应计为成功。
+- **Docker 证据：** 当前工作树构建的 linux/amd64 Server/Remote Edge 实际运行；fnOS Controller 44/44，Server/Gateway 启停与授权变更、9 次 Gateway 重建、Edge TLS 回连、数据哨兵和其他容器保护均通过。此前历史超时没有足够 daemon 事件证据确认单一根因，本轮未复现产品生命周期故障。
+- **自动化验证：** Bridge 805/805、Remote Edge 7/7、Web typecheck/production build、git diff --check 通过；正式 NAS 未访问，fnOS 平台事件仍待用户手动安装后验证。
+- **发布门禁：** 1.9.3 FPK、合并 Server/Remote Edge 镜像 tar 和 SHA-256 在构建后补记；Amane 仍为独立 0.22.0 容器，不嵌入 FPK。

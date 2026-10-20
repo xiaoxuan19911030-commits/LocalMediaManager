@@ -7,6 +7,8 @@ using System.Text.RegularExpressions;
 namespace LocalMediaManager.Bridge;
 
 public sealed record AmaneConnection(string Version);
+public sealed record AmaneActorCandidate(long Id, string Name, IReadOnlyList<string> Aliases);
+public sealed record AmaneActorScrapeTask(long Id, long ActorId, string Status, JsonElement? Result);
 public sealed record AmaneTask(long Id, string Number, string Status, string? Error, JsonElement? Result,
     string? CreatedAt = null, string? StartedAt = null, string? FinishedAt = null);
 public sealed record AmaneResult(long TaskId, string Status, JsonElement? Metadata, JsonElement? Evidence, string? Error,
@@ -49,7 +51,90 @@ public sealed class AmaneApiClient
             || !scrape.TryGetProperty("properties", out JsonElement properties)
             || !properties.TryGetProperty("number", out _) || !properties.TryGetProperty("use_cache", out _))
             throw new InvalidOperationException("Amane 单部刮削任务契约不受支持。");
+        if (!schema.TryGetProperty("$defs", out defs)
+            || !defs.TryGetProperty("ActorScrapeSubmission", out JsonElement actorScrape)
+            || !actorScrape.TryGetProperty("properties", out JsonElement actorProperties)
+            || !actorProperties.TryGetProperty("actor_id", out _))
+            throw new InvalidOperationException("Amane 独立演员刮削任务契约不受支持。");
         return new(Text(health, "version") ?? throw new InvalidOperationException("Amane 未返回服务版本。"));
+    }
+
+    public async Task<IReadOnlyList<AmaneActorCandidate>> SearchActorsAsync(string name, CancellationToken cancellationToken)
+    {
+        string query = Uri.EscapeDataString(name.Trim());
+        JsonElement response = await SendAsync(HttpMethod.Get, $"api/actors?search={query}&limit=100", null, cancellationToken);
+        if (!response.TryGetProperty("items", out JsonElement items) || items.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("Amane 演员搜索响应缺少 items 列表。");
+        var actors = new List<AmaneActorCandidate>();
+        foreach (JsonElement item in items.EnumerateArray()) {
+            if (!item.TryGetProperty("id", out JsonElement id) || !id.TryGetInt64(out long actorId) || actorId <= 0
+                || Text(item, "name") is not string actorName || string.IsNullOrWhiteSpace(actorName)) continue;
+            IReadOnlyList<string> aliases = Strings(item, "aliases");
+            actors.Add(new(actorId, actorName, aliases));
+        }
+        return actors;
+    }
+
+    public async Task<JsonElement> ReadActorAsync(long actorId, CancellationToken cancellationToken)
+    {
+        RequireId(actorId);
+        JsonElement actor = await SendAsync(HttpMethod.Get, $"api/actors/{actorId}", null, cancellationToken);
+        if (!actor.TryGetProperty("id", out JsonElement returnedId) || !returnedId.TryGetInt64(out long actualId)
+            || actualId != actorId || string.IsNullOrWhiteSpace(Text(actor, "name")))
+            throw new InvalidOperationException("Amane 演员详情 ID 或名称无效，已拒绝关联。");
+        return actor;
+    }
+
+    public async Task<AmaneActorScrapeTask> SubmitActorScrapeAsync(long actorId, CancellationToken cancellationToken)
+    {
+        RequireId(actorId);
+        JsonElement response = await SendAsync(HttpMethod.Post, "api/tasks/batch/submit", new {
+            submissions = new[] { new { type = "actor_scrape", actor_id = actorId, use_cache = new[] { "metadata", "trans" } } },
+        }, cancellationToken);
+        if (!response.TryGetProperty("task_ids", out JsonElement ids) || ids.ValueKind != JsonValueKind.Array
+            || ids.GetArrayLength() != 1 || !ids[0].TryGetInt64(out long taskId) || taskId <= 0)
+            throw new InvalidOperationException("Amane 未为演员刮削返回唯一有效的 Task ID。");
+        // Persist the returned ID in the caller before another network request.
+        // If a follow-up GET fails, the caller can still resume this exact task.
+        return new(taskId, actorId, "queued", null);
+    }
+
+    public async Task<AmaneActorScrapeTask> ReadActorScrapeTaskAsync(long taskId, long actorId, CancellationToken cancellationToken)
+    {
+        RequireId(taskId);
+        RequireId(actorId);
+        JsonElement response = await SendAsync(HttpMethod.Get, $"api/tasks/{taskId}", null, cancellationToken);
+        if (!response.TryGetProperty("id", out JsonElement id) || !id.TryGetInt64(out long actualTaskId) || actualTaskId != taskId
+            || Text(response, "type") != "actor_scrape"
+            || !response.TryGetProperty("payload", out JsonElement payload)
+            || !payload.TryGetProperty("actor_id", out JsonElement payloadActor) || !payloadActor.TryGetInt64(out long actualActorId)
+            || actualActorId != actorId)
+            throw new InvalidOperationException("Amane 演员任务与请求的演员不匹配，已拒绝关联。");
+        string? status = Text(response, "status");
+        if (status is not ("queued" or "running" or "done" or "failed"))
+            throw new InvalidOperationException("Amane 返回未知演员任务状态。");
+        return new(taskId, actorId, status,
+            response.TryGetProperty("result", out JsonElement result) && result.ValueKind == JsonValueKind.Object ? result.Clone() : null);
+    }
+
+    public async Task<(AmaneActorScrapeTask Task, JsonElement? Actor, long ElapsedMilliseconds)> WaitForActorScrapeAsync(
+        AmaneActorScrapeTask task, TimeSpan timeout, TimeSpan pollInterval, CancellationToken cancellationToken)
+    {
+        if (timeout <= TimeSpan.Zero || pollInterval <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout);
+        var timer = Stopwatch.StartNew();
+        try {
+            while (task.Status is "queued" or "running") {
+                await Task.Delay(pollInterval, deadline.Token);
+                task = await ReadActorScrapeTaskAsync(task.Id, task.ActorId, deadline.Token);
+            }
+            JsonElement? actor = task.Status == "done" ? await ReadActorAsync(task.ActorId, deadline.Token) : null;
+            return (task, actor, timer.ElapsedMilliseconds);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+            throw new TimeoutException($"Amane 演员任务等待超时；TaskId={task.Id}；status={task.Status}；elapsed={timer.ElapsedMilliseconds}ms；已保留远端任务，不重复提交。");
+        }
     }
 
     public async Task<AmaneTask> SubmitScrapeAsync(string number, bool forceRefresh, CancellationToken cancellationToken)
@@ -218,5 +303,10 @@ public sealed class AmaneApiClient
     private string? SafeError(string? error) => string.IsNullOrEmpty(token) ? error : error?.Replace(token, "[REDACTED]", StringComparison.Ordinal);
     private static string? Text(JsonElement source, string key) => source.ValueKind == JsonValueKind.Object
         && source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static IReadOnlyList<string> Strings(JsonElement source, string key) => source.ValueKind == JsonValueKind.Object
+        && source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Array
+        ? value.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!)
+            .Where(item => !string.IsNullOrWhiteSpace(item)).ToArray()
+        : [];
     private static void RequireId(long id) { if (id <= 0) throw new ArgumentOutOfRangeException(nameof(id)); }
 }

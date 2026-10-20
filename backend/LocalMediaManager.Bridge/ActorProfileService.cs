@@ -7,8 +7,9 @@ namespace LocalMediaManager.Bridge;
 public sealed record ActorProfileFieldSource(string Source, string UpdatedAt, bool UserEdited);
 public sealed record ActorProfileData(string? BirthDate = null, int? HeightCm = null, string? Cup = null,
     string? BirthPlace = null, string? ActivityPeriod = null, string? Description = null,
-    IReadOnlyList<string>? Aliases = null, string? AvatarUrl = null);
-public sealed record ActorProfileCandidate(string Source, string MatchedName, string SourceUrl, double Confidence, ActorProfileData Profile);
+    IReadOnlyList<string>? Aliases = null, string? AvatarUrl = null, int? Gender = null);
+public sealed record ActorProfileCandidate(string Source, string MatchedName, string SourceUrl, double Confidence, ActorProfileData Profile,
+    string? Diagnostic = null);
 public sealed record ActorProfileMergeResult(long ActorId, IReadOnlyList<string> UpdatedFields, IReadOnlyList<string> Conflicts, string SourcesJson);
 
 public sealed class ActorProfileService(string databasePath)
@@ -30,6 +31,7 @@ public sealed class ActorProfileService(string databasePath)
         string now = DateTimeOffset.UtcNow.ToString("O");
 
         Add("BirthDate", actor.BirthDate, NormalizeDate(candidate.Profile.BirthDate));
+        Add("Gender", actor.Gender is 0 ? null : actor.Gender, candidate.Profile.Gender is >= 1 and <= 2 ? candidate.Profile.Gender : null);
         Add("HeightCm", actor.HeightCm, candidate.Profile.HeightCm is >= 100 and <= 250 ? candidate.Profile.HeightCm : null);
         Add("Cup", actor.Cup, NormalizeCup(candidate.Profile.Cup));
         Add("BirthPlace", actor.BirthPlace, Clean(candidate.Profile.BirthPlace, 160));
@@ -37,7 +39,11 @@ public sealed class ActorProfileService(string databasePath)
         Add("Description", actor.Description, Clean(candidate.Profile.Description, 1200));
 
         string? aliases = MergeAliases(actor.Alias, candidate.Profile.Aliases);
-        if (!string.Equals(actor.Alias, aliases, StringComparison.Ordinal)) Set("Alias", aliases);
+        if (!string.Equals(actor.Alias, aliases, StringComparison.Ordinal)) {
+            if (sources.TryGetValue("Alias", out ActorProfileFieldSource? tracked) && tracked.UserEdited)
+                conflicts.Add("Alias:userEdited");
+            else Set("Alias", aliases);
+        }
         if (values.Count > 0) {
             values["ProfileFieldSourcesJson"] = JsonSerializer.Serialize(sources, JsonOptions);
             values["UpdatedAt"] = now;
@@ -77,7 +83,7 @@ public sealed class ActorProfileService(string databasePath)
     private static async Task UpdateAsync(SqliteConnection connection, SqliteTransaction transaction, long actorId,
         IReadOnlyDictionary<string, object?> values, CancellationToken cancellationToken)
     {
-        string[] allowed = ["BirthDate", "HeightCm", "Cup", "BirthPlace", "ActivityPeriod", "Description", "Alias", "ProfileFieldSourcesJson", "UpdatedAt"];
+        string[] allowed = ["Gender", "BirthDate", "HeightCm", "Cup", "BirthPlace", "ActivityPeriod", "Description", "Alias", "ProfileFieldSourcesJson", "UpdatedAt"];
         if (values.Keys.Any(key => !allowed.Contains(key, StringComparer.Ordinal))) throw new InvalidOperationException("Unsupported actor profile field.");
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -91,11 +97,11 @@ public sealed class ActorProfileService(string databasePath)
     {
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT Alias,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod,ProfileFieldSourcesJson FROM Actors WHERE Id=$id AND Id>0";
+        command.CommandText = "SELECT Alias,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod,ProfileFieldSourcesJson,Gender FROM Actors WHERE Id=$id AND Id>0";
         command.Parameters.AddWithValue("$id", actorId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken)
-            ? new(Text(reader, 0), Text(reader, 1), Text(reader, 2), Int(reader, 3), Text(reader, 4), Text(reader, 5), Text(reader, 6), reader.GetString(7))
+            ? new(Text(reader, 0), Text(reader, 1), Text(reader, 2), Int(reader, 3), Text(reader, 4), Text(reader, 5), Text(reader, 6), reader.GetString(7), Int(reader, 8))
             : null;
     }
 
@@ -132,5 +138,5 @@ public sealed class ActorProfileService(string databasePath)
     private static bool Same(object? left, object? right) => string.Equals(Convert.ToString(left), Convert.ToString(right), StringComparison.OrdinalIgnoreCase);
     private static string? Text(SqliteDataReader reader, int index) => reader.IsDBNull(index) ? null : reader.GetString(index);
     private static int? Int(SqliteDataReader reader, int index) => reader.IsDBNull(index) ? null : reader.GetInt32(index);
-    private sealed record ActorRow(string? Alias, string? BirthDate, string? Description, int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod, string SourcesJson);
+    private sealed record ActorRow(string? Alias, string? BirthDate, string? Description, int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod, string SourcesJson, int? Gender);
 }

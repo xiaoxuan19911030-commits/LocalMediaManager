@@ -313,7 +313,7 @@ export default function SettingsPage() {
         {category === 'general' && <><GeneralSection snapshot={snapshot} system={draft.system} setSystem={(value) => updateDraft('system', value)}/>{clientCapabilities().isWeb && <FnosAuthorizationDiagnosticsSection/>}</>}
         {category === 'dataServer' && <><DataServerSection onRuntimeReady={() => void load()}/>{clientCapabilities().isWeb && <RemoteDeviceManagement/>}</>}
         {category === 'metadata' && <MetadataSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)}/>}
-        {category === 'plugins' && <><MdcPathMappingsSection value={draft.mdcNg} onChange={(value) => updateDraft('mdcNg', value)}/><PluginsSection snapshot={snapshot} amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} setNotice={setNotice}/></>}
+        {category === 'plugins' && <><MdcPathMappingsSection value={draft.mdcNg} onChange={(value) => updateDraft('mdcNg', value)}/><PluginsSection snapshot={snapshot} amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3 }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} setNotice={setNotice}/></>}
         {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
         {category === 'mediaStorage' && <MediaStorageSection mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>}
         {category === 'search' && <SearchSection search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
@@ -749,6 +749,14 @@ function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, prov
         <ProviderSwitchCard title="JavBus" description="影片标题 / 演员 / 导演 / 系列 / 标签 / 封面" checked={javBus.enabled} onChange={enabled => setJavBus({ ...javBus, enabled })}/>
         <ProviderSwitchCard title="Minnano" description="演员生日 / 身高 / 罩杯" checked={minnano.enabled} onChange={enabled => setMinnano({ ...minnano, enabled })}/>
         <ProviderSwitchCard title="Wikipedia JP" description="演员生日 / 出生地 / 活动时期 / 简介" checked={wikipediaJp.enabled} onChange={enabled => setWikipediaJp({ ...wikipediaJp, enabled })}/>
+        <ProviderSwitchCard title="Amane" description="演员资料 / 别名 / 生日 / 身高 / 头像" checked={amane.enabled} onChange={enabled => setAmane({ ...amane, enabled })}/>
+      </Box>
+    </SurfaceSection>
+    <SurfaceSection title="演员资料来源优先级" description="数字越小越先尝试；每个来源只补充空字段，已填写或手动保护的资料保持原样。">
+      <Box sx={{ px: 2, py: 1.5, display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3,minmax(0,1fr))' }, gap: 1.5 }}>
+        <TextField select size="small" label="Minnano 优先级" value={minnano.priority} onChange={event => setMinnano({ ...minnano, priority: Number(event.target.value) })}>{[1, 2, 3, 4, 5].map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}</TextField>
+        <TextField select size="small" label="Wikipedia JP 优先级" value={wikipediaJp.priority} onChange={event => setWikipediaJp({ ...wikipediaJp, priority: Number(event.target.value) })}>{[1, 2, 3, 4, 5].map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}</TextField>
+        <TextField select size="small" label="Amane 优先级" value={amane.actorProfilePriority} onChange={event => setAmane({ ...amane, actorProfilePriority: Number(event.target.value) })}>{[1, 2, 3, 4, 5].map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}</TextField>
       </Box>
     </SurfaceSection>
     <SurfaceSection title="Provider 网络" description="这里只放影响所有同步源的少量网络选项；保存设置后生效，重新检测可立即查看结果。">
@@ -780,8 +788,8 @@ function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, prov
     />
     <ProviderDiagnosticSection
       title="演员信息获取诊断"
-      description="这里统一展示 Minnano、Wikipedia JP 在当前网络下的最小可达性与演员资料补全影响。不可达来源会被同步流程跳过。"
-      providers={["Minnano", "Wikipedia JP"]}
+      description="这里统一展示演员来源在当前网络下的最小可达性与补全影响。不可达来源会被同步流程跳过。"
+      providers={["Minnano", "Wikipedia JP", "Amane"]}
       diagnostics={diagnostics}
       busy={diagnosticsBusy}
       error={diagnosticsError}

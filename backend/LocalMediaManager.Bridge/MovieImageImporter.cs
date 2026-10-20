@@ -41,13 +41,13 @@ public sealed class MovieImageImporter(
     }
 
     public async Task<MovieImageImportResult> ImportActorImagesAsync(IReadOnlyList<ActorImageMetadata>? actors, string provider,
-        int timeoutSeconds, bool overwrite, CancellationToken cancellationToken)
+        int timeoutSeconds, bool overwrite, CancellationToken cancellationToken, string? bearerToken = null, string? restrictedOrigin = null)
     {
         int actorImages = 0;
         var warnings = new List<string>();
         foreach (ActorImageMetadata actor in actors ?? []) {
             try {
-                if (await ImportActorImageAsync(actor, provider, timeoutSeconds, overwrite, cancellationToken))
+                if (await ImportActorImageAsync(actor, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin))
                     actorImages++;
             } catch (Exception error) when (error is not OperationCanceledException) {
                 warnings.Add($"ActorAvatar {actor.Name}: {error.Message}");
@@ -69,7 +69,7 @@ public sealed class MovieImageImporter(
     }
 
     private async Task<bool> ImportActorImageAsync(ActorImageMetadata actor, string provider, int timeoutSeconds,
-        bool overwrite, CancellationToken cancellationToken)
+        bool overwrite, CancellationToken cancellationToken, string? bearerToken = null, string? restrictedOrigin = null)
     {
         long actorId = await FindActorIdAsync(actor.Name, cancellationToken);
         if (actorId <= 0) return false;
@@ -81,6 +81,10 @@ public sealed class MovieImageImporter(
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
         if (Uri.TryCreate(actor.ImageUrl, UriKind.Absolute, out Uri? actorUri))
             client.DefaultRequestHeaders.Referrer = new Uri(actorUri.GetLeftPart(UriPartial.Authority) + "/");
+        bool sameRestrictedOrigin = actorUri is not null && Uri.TryCreate(restrictedOrigin, UriKind.Absolute, out Uri? origin)
+            && actorUri.GetLeftPart(UriPartial.Authority).Equals(origin.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(bearerToken) && sameRestrictedOrigin)
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
         using HttpResponseMessage response = await client.GetAsync(actor.ImageUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         response.EnsureSuccessStatusCode();
         string? declaredType = response.Content.Headers.ContentType?.MediaType;

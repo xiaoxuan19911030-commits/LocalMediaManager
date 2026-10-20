@@ -11,6 +11,7 @@ public sealed class ProviderDiagnosticsService(
     MdcNgProvider mdcNg,
     MetaTubeProvider metaTube,
     JavBusProvider javBus,
+    AmaneActorProfileProvider? amaneActors = null,
     bool enableNetworkFiltering = true,
     ProviderManager? providerManager = null) : BackgroundService
 {
@@ -144,6 +145,13 @@ public sealed class ProviderDiagnosticsService(
                 ("影片搜索 / 演员 / 标签 / 图片", () => metaTube.TestConnectionAsync(context, cancellationToken)),
                 ("影片标题 / 演员 / 导演 / 系列 / 标签 / 封面", () => javBus.TestConnectionAsync(context, cancellationToken)),
             };
+            if (amaneActors is not null && context.Amane.Enabled) {
+                var actorSettings = new WebMetadataSettingsDto(true, 1, context.Amane.BaseUrl, Math.Min(context.Amane.TimeoutSeconds, 35),
+                    0, context.Amane.ApiToken, context.Amane.DownloadImages, context.Amane.FillMissingOnly);
+                probes.Add(("Amane 演员资料 / 别名 / 头像", () => amaneActors.TestConnectionAsync(actorSettings, cancellationToken)));
+            } else {
+                cache.TryRemove("Amane", out _);
+            }
 
             ProviderDiagnosticResult[] results = await Task.WhenAll(probes.Select(async probe => {
                 ProviderConnectionResult result;
@@ -196,7 +204,8 @@ public sealed class ProviderDiagnosticsService(
     }
 
     private static string ProviderNameFromScope(string scope) =>
-        scope.Contains("预览图", StringComparison.OrdinalIgnoreCase) ? "MDC-NG"
+        scope.Contains("Amane", StringComparison.OrdinalIgnoreCase) ? "Amane"
+        : scope.Contains("预览图", StringComparison.OrdinalIgnoreCase) ? "MDC-NG"
         : scope.Contains("导演", StringComparison.OrdinalIgnoreCase) ? "JavBus"
         : "MetaTube";
 

@@ -7,6 +7,54 @@ namespace LocalMediaManager.Bridge.Tests;
 public sealed class ActorProfileProviderTests
 {
     [Fact]
+    public async Task AmaneUsesExactActorSearchThenIndependentScrapeTaskAndMapsProfile()
+    {
+        var requests = new List<string>();
+        var provider = new AmaneActorProfileProvider(Factory(request => {
+            Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+            Assert.Equal("test-token", request.Headers.Authorization?.Parameter);
+            string path = request.RequestUri!.PathAndQuery;
+            requests.Add(request.Method + " " + path);
+            return path switch {
+                "/api/actors?search=%E6%9E%B6%E7%A9%BA%20%E8%8A%B1%E5%AD%90&limit=100" => Ok("""{"items":[{"id":12,"name":"架空花子","aliases":["花子"]}],"total":1}""", "application/json"),
+                "/api/tasks/batch/submit" => Ok("""{"submitted":1,"missing":0,"skipped":0,"task_ids":[70]}""", "application/json"),
+                "/api/tasks/70" => Ok("""{"id":70,"type":"actor_scrape","status":"done","payload":{"actor_id":12},"result":{"type":"actor_scrape","field_sources":{"birthday":"minnano","height":"javdb"},"outcomes":[{"site":"minnano","outcome":"success","reason":"ok"}]}}""", "application/json"),
+                "/api/actors/12" => Ok("""{"id":12,"name":"架空花子","aliases":["花子"],"birthday":"1990-02-03","height":162,"cup":"C","birthplace":"Tokyo","overview":"Bio","gender":"female","field_sources":{"birthday":"minnano"},"image_urls":["/api/resources/avatar"],"source_urls":{}}""", "application/json"),
+                _ => throw new InvalidOperationException("Unexpected Amane actor request: " + path),
+            };
+        }));
+
+        IReadOnlyList<ActorProfileCandidate> candidates = await provider.SearchAsync("架空 花子", ["花子"],
+            new(true, 1, "http://amane.test/", 35, 0, "test-token", true, true), CancellationToken.None);
+
+        ActorProfileCandidate result = Assert.Single(candidates);
+        Assert.Equal("Amane", result.Source);
+        Assert.Equal("1990-02-03", result.Profile.BirthDate);
+        Assert.Equal(162, result.Profile.HeightCm);
+        Assert.Equal("Tokyo", result.Profile.BirthPlace);
+        Assert.Equal(2, result.Profile.Gender);
+        Assert.Equal("http://amane.test/api/resources/avatar", result.Profile.AvatarUrl);
+        Assert.Contains("TaskId=70", result.Diagnostic);
+        Assert.Contains("minnano:success/ok", result.Diagnostic);
+        Assert.Contains("POST /api/tasks/batch/submit", requests);
+    }
+
+    [Fact]
+    public async Task AmaneRefusesAmbiguousExactActorMatchesWithoutSubmittingTask()
+    {
+        int posts = 0;
+        var provider = new AmaneActorProfileProvider(Factory(request => {
+            if (request.Method == HttpMethod.Post) posts++;
+            return Ok("""{"items":[{"id":12,"name":"架空花子","aliases":[]},{"id":13,"name":"花子","aliases":["架空花子"]}],"total":2}""", "application/json");
+        }));
+
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.SearchAsync("架空花子", [],
+            new(true, 1, "http://amane.test/", 35, 0, "", true, true), CancellationToken.None));
+        Assert.Contains("无法确认唯一身份", error.Message);
+        Assert.Equal(0, posts);
+    }
+
+    [Fact]
     public async Task MinnanoExactNameParsesBirthdayHeightCupAndAliases()
     {
         string search = """<a href="/actress/profile/123">架空 花子</a><a href="/actress/profile/456">同名 別人</a>""";

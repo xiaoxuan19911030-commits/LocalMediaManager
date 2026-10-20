@@ -281,7 +281,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         await using var transaction = await connection.BeginTransactionAsync();
         string now = Now();
         string sources = ActorProfileService.MarkUserEdited((string?)before.ProfileFieldSourcesJson,
-            new[] { "Alias", "BirthDate", "Description", "HeightCm", "Cup", "BirthPlace", "ActivityPeriod" }, now);
+            new[] { "Alias", "Gender", "BirthDate", "Description", "HeightCm", "Cup", "BirthPlace", "ActivityPeriod" }, now);
         await ExecuteAsync(connection, transaction, "UPDATE Actors SET Name=$name,NormalizedName=$normalized,Alias=$alias,Gender=$gender,BirthDate=$birth,Description=$description,HeightCm=$height,Cup=$cup,BirthPlace=$place,ActivityPeriod=$period,ProfileFieldSourcesJson=$sources,UpdatedAt=$at WHERE Id=$id",
             ("$name", name), ("$normalized", Normalize(name)), ("$alias", input.Alias?.Trim() ?? before.Alias), ("$gender", input.Gender ?? before.Gender),
             ("$birth", input.BirthDate?.Trim() ?? before.BirthDate), ("$description", input.Description?.Trim() ?? before.Description),

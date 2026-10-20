@@ -32,7 +32,7 @@ export interface MdcNgSettings {
   apiKey: string; downloadImages: boolean; pathMappings?: MdcNgPathMapping[]
 }
 export interface MdcNgPathMapping { localPathPrefix: string; providerPathPrefix: string; enabled: boolean; order: number }
-export interface AmaneSettings { enabled: boolean; baseUrl: string; apiToken: string; timeoutSeconds: number; downloadImages: boolean; fillMissingOnly: boolean }
+export interface AmaneSettings { enabled: boolean; baseUrl: string; apiToken: string; timeoutSeconds: number; downloadImages: boolean; fillMissingOnly: boolean; actorProfilePriority: number }
 export interface JavBusSettings {
   enabled: boolean; priority: number; baseUrl: string; timeoutSeconds: number; retryCount: number
   cookie: string; downloadImages: boolean; fillMissingOnly: boolean; mirrorUrls?: string[]

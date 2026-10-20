@@ -888,7 +888,7 @@ public sealed class SettingsSaveCoordinator(
 
 public static class SettingsDefaults
 {
-    public static AmaneSettingsDto Amane => new(false, "http://amane:8000/", "", 120, true, true);
+    public static AmaneSettingsDto Amane => new(false, "http://amane:8000/", "", 120, true, true, 3);
     public static MdcNgSettingsDto MdcNg => new(false, "http://127.0.0.1:5800/", "http://127.0.0.1:9207/", 120, "", true);
     public static JavBusSettingsDto JavBus => new(true, 2, JavBusProvider.DefaultBaseUrl, 30, 1, "", true, true);
     public static WebMetadataSettingsDto Dmm => new(false, 3, DmmProvider.DefaultBaseUrl, 30, 1, "", true, true);

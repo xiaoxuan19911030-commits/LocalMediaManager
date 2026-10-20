@@ -152,6 +152,7 @@ builder.Services.AddSingleton<DmmProvider>();
 builder.Services.AddSingleton<JavDbProvider>();
 builder.Services.AddSingleton<MinnanoActorProfileProvider>();
 builder.Services.AddSingleton<WikipediaJpActorProfileProvider>();
+builder.Services.AddSingleton<AmaneActorProfileProvider>();
 builder.Services.AddSingleton(new ActorProfileService(databasePath));
 builder.Services.AddSingleton(serviceProvider => new ActorProfileProviderService(
     databasePath,
@@ -160,7 +161,8 @@ builder.Services.AddSingleton(serviceProvider => new ActorProfileProviderService
     serviceProvider.GetRequiredService<WikipediaJpActorProfileProvider>(),
     serviceProvider.GetRequiredService<ActorProfileService>(),
     serviceProvider.GetRequiredService<MovieImageImporter>(),
-    serviceProvider.GetRequiredService<JavBusProvider>()));
+    serviceProvider.GetRequiredService<JavBusProvider>(),
+    serviceProvider.GetRequiredService<AmaneActorProfileProvider>()));
 builder.Services.AddSingleton(serviceProvider => new ActorProfileCompleteTaskService(
     databasePath,
     serviceProvider.GetRequiredService<ActorProfileProviderService>(),

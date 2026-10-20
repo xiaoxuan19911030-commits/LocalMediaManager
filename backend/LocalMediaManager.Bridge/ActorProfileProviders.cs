@@ -21,7 +21,8 @@ public sealed record ActorProfileCompleteResult(int Checked, int UpdatedProfiles
 public sealed record ActorProfileCompleteLaunchResult(long TaskId, string Status, int TotalItems, string Message);
 
 public sealed class ActorProfileProviderService(string databasePath, MetadataProviderSettingsService settings, MinnanoActorProfileProvider minnano,
-    WikipediaJpActorProfileProvider wikipedia, ActorProfileService profiles, MovieImageImporter? imageImporter = null, JavBusProvider? javBus = null)
+    WikipediaJpActorProfileProvider wikipedia, ActorProfileService profiles, MovieImageImporter? imageImporter = null, JavBusProvider? javBus = null,
+    AmaneActorProfileProvider? amane = null)
 {
     public async Task<ActorProfilePreview> PreviewAsync(long actorId, string? source, CancellationToken cancellationToken)
     {
@@ -38,7 +39,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
                 warnings.Add($"{provider.Name}: {SafeError(error)}");
             }
         }
-        return new(actorId, candidates.OrderByDescending(value => value.Confidence).ToArray(), warnings);
+        return new(actorId, candidates, warnings);
     }
 
     public Task<ActorProfileMergeResult> ApplyAsync(long actorId, ActorProfileCandidate candidate, CancellationToken cancellationToken) =>
@@ -61,6 +62,9 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
             if (onActorStart is not null) await onActorStart(index, targets.Count, actor);
             try {
                 ActorProfilePreview preview = await PreviewAsync(actor.Id, null, cancellationToken);
+                warnings.AddRange(preview.Warnings);
+                if (onActorLog is not null)
+                    foreach (string warning in preview.Warnings) await onActorLog(actor, warning);
                 ActorProfileCandidate? candidate = preview.Candidates.FirstOrDefault(value => value.Confidence >= 0.95)
                     ?? (preview.Candidates.Count == 1 ? preview.Candidates[0] : null);
                 if (candidate is null) {
@@ -73,20 +77,27 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
                     continue;
                 }
 
-                ActorProfileMergeResult merge = await ApplyAsync(actor.Id, candidate, cancellationToken);
-                if (merge.UpdatedFields.Count > 0) updatedProfiles++;
+                var updatedFields = new List<string>();
+                foreach (ActorProfileCandidate item in preview.Candidates.Where(value => value.Confidence >= 0.85)) {
+                    ActorProfileMergeResult merge = await ApplyAsync(actor.Id, item, cancellationToken);
+                    updatedFields.AddRange(merge.UpdatedFields);
+                    if (onActorLog is not null && item.Diagnostic is not null)
+                        await onActorLog(actor, $"{item.Source} 演员资料诊断：{item.Diagnostic}；本来源保存字段：{string.Join(", ", merge.UpdatedFields)}。");
+                }
+                if (updatedFields.Count > 0) updatedProfiles++;
                 if (onActorLog is not null)
-                    await onActorLog(actor, merge.UpdatedFields.Count > 0
-                        ? $"已从 {candidate.Source} 更新资料：{string.Join(", ", merge.UpdatedFields)}。"
+                    await onActorLog(actor, updatedFields.Count > 0
+                        ? $"按来源优先级补全资料，新增字段：{string.Join(", ", updatedFields.Distinct(StringComparer.OrdinalIgnoreCase))}。"
                         : $"已匹配 {candidate.Source}，资料无需更新。");
 
-                ActorProfileCandidate? avatarCandidate = !string.IsNullOrWhiteSpace(candidate.Profile.AvatarUrl)
-                    ? candidate
-                    : preview.Candidates.FirstOrDefault(value => value.Confidence >= 0.9
-                        && !string.IsNullOrWhiteSpace(value.Profile.AvatarUrl));
+                ActorProfileCandidate? avatarCandidate = preview.Candidates.FirstOrDefault(value => value.Confidence >= 0.9
+                    && !string.IsNullOrWhiteSpace(value.Profile.AvatarUrl));
                 if (avatarCandidate is not null && !string.IsNullOrWhiteSpace(avatarCandidate.Profile.AvatarUrl) && imageImporter is not null) {
+                    AmaneSettingsDto? amaneSettings = avatarCandidate.Source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+                        ? await settings.ReadAmaneAsync() : null;
                     MovieImageImportResult avatar = await imageImporter.ImportActorImagesAsync(
-                        [new(actor.Name, avatarCandidate.Profile.AvatarUrl)], avatarCandidate.Source, 20, overwrite: false, cancellationToken);
+                        [new(actor.Name, avatarCandidate.Profile.AvatarUrl)], avatarCandidate.Source, 20, overwrite: false, cancellationToken,
+                        amaneSettings?.ApiToken, amaneSettings?.BaseUrl);
                     downloadedAvatars += avatar.ActorImagesDownloaded;
                     warnings.AddRange(avatar.Warnings);
                     if (onActorLog is not null) {
@@ -114,6 +125,13 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
             (minnano, await settings.ReadMinnanoAsync()),
             (wikipedia, await settings.ReadWikipediaJpAsync()),
         };
+        if (amane is not null) {
+            AmaneSettingsDto amaneSettings = await settings.ReadAmaneAsync();
+            values.Add((amane, new WebMetadataSettingsDto(amaneSettings.Enabled, amaneSettings.ActorProfilePriority,
+                amaneSettings.BaseUrl, Math.Min(amaneSettings.TimeoutSeconds, 35), 0, amaneSettings.ApiToken,
+                amaneSettings.DownloadImages, amaneSettings.FillMissingOnly)));
+        }
+        values = values.OrderBy(item => item.Item2.Priority).ToList();
         return string.IsNullOrWhiteSpace(source) ? values : values.Where(item => item.Item1.Name.Equals(source, StringComparison.OrdinalIgnoreCase)).ToArray();
     }
 
@@ -257,6 +275,8 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
 
     private static string SafeError(Exception error) => error switch {
         TaskCanceledException => "请求超时，请检查代理后重试。",
+        TimeoutException => error.Message,
+        HttpRequestException http when http.StatusCode is not null => $"HTTP {(int)http.StatusCode.Value}",
         InvalidDataException => "页面结构已变化，当前结果未写入。",
         InvalidOperationException => error.Message,
         _ => "网络请求失败，完整错误已写入 Debug 日志。",
@@ -264,6 +284,125 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
     private static string EscapeLike(string value) => value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
     public sealed record ActorProfileTarget(long Id, string Name);
     private static string NormalizeActorName(string value) => Regex.Replace(value ?? "", @"[\s・･·（）()]", "").ToUpperInvariant();
+}
+
+public sealed class AmaneActorProfileProvider(IHttpClientFactory clients) : IActorProfileProvider
+{
+    private const int ActorTaskBudgetSeconds = 35;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> pendingTasks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (ActorProfileCandidate Candidate, DateTimeOffset Expires)> recent = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> actorGates = new(StringComparer.OrdinalIgnoreCase);
+    public string Name => "Amane";
+    public async Task<IReadOnlyList<ActorProfileCandidate>> SearchAsync(string name, IReadOnlyList<string> aliases,
+        WebMetadataSettingsDto settings, CancellationToken cancellationToken)
+    {
+        if (!settings.Enabled) return [];
+        using HttpClient client = clients.CreateClient("Amane");
+        client.Timeout = Timeout.InfiniteTimeSpan;
+        AmaneApiClient api = new(client, settings.BaseUrl, settings.Cookie);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(ActorTaskBudgetSeconds));
+        Stopwatch total = Stopwatch.StartNew();
+        string stage = "actor search";
+        var names = new[] { name }.Concat(aliases).Select(Normalize).Where(value => value.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        try {
+            IReadOnlyList<AmaneActorCandidate> matches = await api.SearchActorsAsync(name, deadline.Token);
+            matches = ExactMatches(matches, names);
+            if (matches.Count == 0) {
+                foreach (string alias in aliases.Where(value => !string.IsNullOrWhiteSpace(value))) {
+                    matches = ExactMatches(await api.SearchActorsAsync(alias, deadline.Token), names);
+                    if (matches.Count > 0) break;
+                }
+            }
+            if (matches.Count == 0) throw new InvalidOperationException("Amane 演员资料未命中严格匹配的姓名或别名；未提交演员任务。");
+            if (matches.Count != 1) throw new InvalidOperationException($"Amane 演员搜索存在 {matches.Count} 个严格匹配结果，无法确认唯一身份；未提交任务。");
+            AmaneActorCandidate match = matches[0];
+            string key = new Uri(settings.BaseUrl).GetLeftPart(UriPartial.Authority) + "/" + match.Id;
+            SemaphoreSlim gate = actorGates.GetOrAdd(key, _ => new(1, 1));
+            await gate.WaitAsync(deadline.Token);
+            try {
+                if (recent.TryGetValue(key, out var cached) && cached.Expires > DateTimeOffset.UtcNow)
+                    return [cached.Candidate with { Diagnostic = "Amane actor-scrape 最近 15 分钟缓存命中；未重复提交 Task。" }];
+                AmaneActorScrapeTask task;
+                if (pendingTasks.TryGetValue(key, out long pendingId)) task = await api.ReadActorScrapeTaskAsync(pendingId, match.Id, deadline.Token);
+                else {
+                    stage = "actor task submission";
+                    task = await api.SubmitActorScrapeAsync(match.Id, deadline.Token);
+                    pendingTasks[key] = task.Id;
+                }
+                stage = "actor task polling and detail";
+                TimeSpan remaining = TimeSpan.FromSeconds(ActorTaskBudgetSeconds) - total.Elapsed;
+                if (remaining <= TimeSpan.Zero) throw new TimeoutException($"等待 Amane 演员任务超时；TaskId={task.Id}；status={task.Status}；已保留远端 ID。");
+                (task, JsonElement? actorResult, long elapsed) = await api.WaitForActorScrapeAsync(task,
+                    remaining, TimeSpan.FromMilliseconds(500), deadline.Token);
+                if (task.Status != "done" || actorResult is not JsonElement actor) {
+                    pendingTasks.TryRemove(key, out _);
+                    throw new InvalidOperationException($"Amane 演员任务失败：TaskId={task.Id}；status={task.Status}；{SummarizeActorOutcomes(task.Result)}。");
+                }
+                pendingTasks.TryRemove(key, out _);
+                string returnedName = Text(actor, "name") ?? "";
+                IReadOnlyList<string> returnedAliases = Strings(actor, "aliases");
+                if (!names.Contains(Normalize(returnedName)) && !returnedAliases.Any(value => names.Contains(Normalize(value))))
+                    throw new InvalidOperationException($"Amane 演员详情身份校验失败：TaskId={task.Id}；返回名称与本地演员姓名/别名不一致。");
+                ActorProfileData profile = new(
+                    BirthDate: Text(actor, "birthday") ?? Text(actor, "birth_date"),
+                    HeightCm: Int(actor, "height"),
+                    Cup: Text(actor, "cup"),
+                    BirthPlace: Text(actor, "birthplace"),
+                    ActivityPeriod: Text(actor, "activity_period"),
+                    Description: Text(actor, "overview") ?? Text(actor, "tagline"),
+                    Aliases: returnedAliases.Count > 0 ? returnedAliases : match.Aliases,
+                    AvatarUrl: ResolveAvatar(Strings(actor, "image_urls").FirstOrDefault(), settings.BaseUrl),
+                    Gender: GenderCode(Text(actor, "gender")));
+                string[] sourceDetails = actor.TryGetProperty("field_sources", out JsonElement sourceFields) && sourceFields.ValueKind == JsonValueKind.Object
+                    ? sourceFields.EnumerateObject().Select(item => item.Name + "=" + (item.Value.GetString() ?? "unknown")).Take(12).ToArray() : [];
+                string fields = string.Join(',', new[] { profile.BirthDate is null ? null : "birthday", profile.Gender is null ? null : "gender", profile.HeightCm is null ? null : "height",
+                    profile.Cup is null ? null : "cup", profile.BirthPlace is null ? null : "birthplace", profile.Description is null ? null : "overview",
+                    profile.Aliases?.Count > 0 ? "aliases" : null, profile.AvatarUrl is null ? null : "avatar" }.Where(value => value is not null));
+                string diagnostic = $"TaskId={task.Id}; status={task.Status}; elapsed={elapsed}ms; fields={fields}; field_sources={string.Join(',', sourceDetails)}; outcomes={SummarizeActorOutcomes(task.Result)}";
+                ActorProfileCandidate candidate = new(Name, match.Name, SourceUrl(actor), 0.97, profile, diagnostic);
+                recent[key] = (candidate, DateTimeOffset.UtcNow.AddMinutes(15));
+                return [candidate];
+            }
+            finally { gate.Release(); }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+            throw new TimeoutException($"Amane 演员来源超时：阶段={stage}；总耗时={total.ElapsedMilliseconds}ms；若已取得远端 Task ID，将保留并在下次尝试续查。");
+        }
+    }
+    public Task<ProviderConnectionResult> TestConnectionAsync(WebMetadataSettingsDto settings, CancellationToken cancellationToken) =>
+        TestAsync(settings, cancellationToken);
+    private async Task<ProviderConnectionResult> TestAsync(WebMetadataSettingsDto settings, CancellationToken token)
+    {
+        var watch = Stopwatch.StartNew();
+        try { using HttpClient client = clients.CreateClient("Amane"); client.Timeout = TimeSpan.FromSeconds(Math.Clamp(settings.TimeoutSeconds, 10, 35));
+            var api = new AmaneApiClient(client, settings.BaseUrl, settings.Cookie);
+            AmaneConnection connection = await api.InspectAsync(token);
+            _ = await api.SearchActorsAsync("LMM-actor-contract-probe", token);
+            return new(true, Name, $"Amane 演员 API 可用，版本 {connection.Version}", watch.ElapsedMilliseconds); }
+        catch (Exception error) when (error is not OperationCanceledException) { return new(false, Name, error.Message, watch.ElapsedMilliseconds); }
+    }
+    private static string Normalize(string value) => Regex.Replace(value ?? "", @"[\s・･·（）()]", "").ToUpperInvariant();
+    private static int? GenderCode(string? value) => value?.Trim().ToUpperInvariant() switch {
+        "MALE" or "M" => 1,
+        "FEMALE" or "F" => 2,
+        _ => null,
+    };
+    private static IReadOnlyList<AmaneActorCandidate> ExactMatches(IReadOnlyList<AmaneActorCandidate> candidates, IReadOnlySet<string> names) =>
+        candidates.Where(item => names.Contains(Normalize(item.Name)) || item.Aliases.Any(alias => names.Contains(Normalize(alias))))
+            .DistinctBy(item => item.Id).ToArray();
+    private static string? ResolveAvatar(string? value, string baseUrl) => string.IsNullOrWhiteSpace(value) ? null
+        : Uri.TryCreate(value, UriKind.Absolute, out Uri? absolute) ? absolute.ToString() : new Uri(new Uri(baseUrl), value).ToString();
+    private static string SummarizeActorOutcomes(JsonElement? result) => result is JsonElement value && value.ValueKind == JsonValueKind.Object
+        && value.TryGetProperty("outcomes", out JsonElement outcomes) && outcomes.ValueKind == JsonValueKind.Array
+        ? string.Join(',', outcomes.EnumerateArray().Select(row => $"{Text(row, "site") ?? "?"}:{Text(row, "outcome") ?? "?"}/{Text(row, "reason") ?? "?"}").Take(12))
+        : "未返回来源结果";
+    private static string? Text(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static int? Int(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.TryGetInt32(out int result) ? result : null;
+    private static IReadOnlyList<string> Strings(JsonElement source, string key) => source.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.Array
+        ? value.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String).Select(item => item.GetString()!).Where(item => !string.IsNullOrWhiteSpace(item)).ToArray() : [];
+    private static string SourceUrl(JsonElement source) => source.TryGetProperty("source_urls", out JsonElement urls) && urls.ValueKind == JsonValueKind.Object
+        ? urls.EnumerateObject().Select(item => item.Value.GetString()).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? "amane://actor" : "amane://actor";
 }
 
 public sealed class ActorProfileCompleteTaskService(
@@ -357,7 +496,9 @@ public sealed class ActorProfileCompleteTaskService(
                 await UpdateProgressAsync(id, "Running", total, completed, total == 0 ? 100 : Math.Round(completed * 100d / total, 2), actor.Name, token);
                 await logs.WriteAsync(id, "Info", $"正在检查：{actor.Name}", token);
             },
-            async (actor, message) => await logs.WriteAsync(id, message.Contains("失败") || message.Contains("验证") || message.Contains("未找到") ? "Warning" : "Info", $"{actor.Name}: {message}", token));
+            async (actor, message) => await logs.WriteAsync(id,
+                message.Contains("失败") || message.Contains("验证") || message.Contains("未找到") || message.Contains("超时") || message.Contains("HTTP ") ? "Warning" : "Info",
+                $"{actor.Name}: {message}", token));
         completed = result.Checked;
         string summary = $"已检查 {result.Checked} 个演员，更新资料 {result.UpdatedProfiles} 个，补头像 {result.DownloadedAvatars} 张，跳过 {result.Skipped} 个。";
         string status = result.Skipped > 0 && (result.UpdatedProfiles > 0 || result.DownloadedAvatars > 0) ? "CompletedWithErrors" : "Completed";

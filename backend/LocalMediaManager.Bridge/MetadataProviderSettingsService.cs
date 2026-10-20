@@ -29,7 +29,8 @@ public sealed record AmaneSettingsDto(
     string ApiToken = "",
     int TimeoutSeconds = 120,
     bool DownloadImages = true,
-    bool FillMissingOnly = true);
+    bool FillMissingOnly = true,
+    int ActorProfilePriority = 3);
 
 public sealed record JavBusSettingsDto(
     bool Enabled,
@@ -182,7 +183,8 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             Text(values, "metadata.amane.apiToken", defaults.ApiToken),
             Int(values, "metadata.amane.timeoutSeconds", defaults.TimeoutSeconds),
             Bool(values, "metadata.amane.downloadImages", defaults.DownloadImages),
-            Bool(values, "metadata.amane.fillMissingOnly", defaults.FillMissingOnly)));
+            Bool(values, "metadata.amane.fillMissingOnly", defaults.FillMissingOnly),
+            Int(values, "metadata.amane.actorProfilePriority", defaults.ActorProfilePriority)));
     }
 
     public async Task<ProviderNetworkSettingsDto> ReadNetworkAsync()
@@ -271,7 +273,8 @@ public sealed class MetadataProviderSettingsService(string databasePath)
     public static AmaneSettingsDto NormalizeAmane(AmaneSettingsDto input)
     {
         string url = NormalizeOptionalHttpUrl(input.BaseUrl, SettingsDefaults.Amane.BaseUrl, "Amane 服务地址");
-        return input with { BaseUrl = url, ApiToken = input.ApiToken?.Trim() ?? "", TimeoutSeconds = Math.Clamp(input.TimeoutSeconds, 10, 600), FillMissingOnly = true };
+        return input with { BaseUrl = url, ApiToken = input.ApiToken?.Trim() ?? "", TimeoutSeconds = Math.Clamp(input.TimeoutSeconds, 10, 600),
+            FillMissingOnly = true, ActorProfilePriority = Math.Clamp(input.ActorProfilePriority, 1, 99) };
     }
 
     public static async Task StoreAmaneAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, AmaneSettingsDto clean)
@@ -282,6 +285,7 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         await StoreAsync(connection, transaction, "metadata.amane.timeoutSeconds", clean.TimeoutSeconds, "integer");
         await StoreAsync(connection, transaction, "metadata.amane.downloadImages", clean.DownloadImages, "boolean");
         await StoreAsync(connection, transaction, "metadata.amane.fillMissingOnly", true, "boolean");
+        await StoreAsync(connection, transaction, "metadata.amane.actorProfilePriority", clean.ActorProfilePriority, "integer");
     }
 
     private static string NormalizeOptionalHttpUrl(string? value, string fallback, string label)
