@@ -43,6 +43,33 @@ public sealed class DashboardSnapshotService
     internal Task? RefreshTaskForTests { get { lock (gate) return refreshTask; } }
     internal int RefreshCountForTests => Volatile.Read(ref refreshCount);
 
+    public async Task<DashboardDto?> GetSnapshotAsync(bool force, CancellationToken token = default)
+    {
+        Task? pending;
+        lock (gate) {
+            DashboardDto? current = GetSnapshotAndRefresh(force);
+            if (!force) return current;
+            pending = refreshTask;
+        }
+        // A requested refresh must not return the old snapshot as a completed response.
+        // Concurrent refresh requests share the same build rather than repeat the query.
+        if (pending is not null) await pending.WaitAsync(token);
+        lock (gate) return snapshot;
+    }
+
+    public async Task<DashboardDto?> GetUserStateSnapshotAsync(CancellationToken token = default)
+    {
+        DashboardDto? current;
+        lock (gate) current = snapshot;
+        if (current is null) return await GetSnapshotAsync(true, token);
+        DashboardDto updated = await ProductReader.RefreshDashboardUserStateAsync(databasePath, current, token);
+        lock (gate) {
+            // Preserve any concurrent full refresh's unrelated statistics.
+            snapshot = (snapshot ?? updated) with { FavoriteCount = updated.FavoriteCount, PlayedCount = updated.PlayedCount };
+            return snapshot;
+        }
+    }
+
     private async Task RefreshAsync(bool force)
     {
         Interlocked.Increment(ref refreshCount);
@@ -57,6 +84,13 @@ public sealed class DashboardSnapshotService
             MetadataHealthSummary? health = healthService.TryGetSnapshot();
             if (health is null) {
                 healthService.Start();
+                DashboardDto? cached;
+                lock (gate) cached = snapshot;
+                if (cached is not null) {
+                    // Resource analysis may still be starting; basic database counts must be current.
+                    DashboardDto updated = await ProductReader.RefreshDashboardCountsAsync(databasePath, cached);
+                    lock (gate) snapshot = updated;
+                }
                 return;
             }
             stage = "DASHBOARD_QUERY_TOTAL";

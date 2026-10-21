@@ -1,6 +1,5 @@
-import CheckRoundedIcon from '@mui/icons-material/CheckRounded'
-import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
 import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
+import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
 import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
@@ -18,12 +17,6 @@ import { beginPerformanceOperation, recordPerformanceEvent } from '@/services/pe
 import { movieWallDiagnostic, movieWallDiagnosticError } from '@/components/workspace/movieWallDiagnostics'
 import type { AdvancedSearchFilters, MediaItem, MediaLibrary } from '@/types/media'
 
-const toolbarScrollSx = {
-  overflowX: 'auto',
-  scrollbarWidth: 'none',
-  msOverflowStyle: 'none',
-  '&::-webkit-scrollbar': { display: 'none' },
-}
 const controlSx = {
   height: 36,
   borderRadius: 1.25,
@@ -39,9 +32,11 @@ const controlSx = {
 }
 
 function FloatingFilterButton({ label, value, onClick, minWidth = 104 }: { label: string; value: string; onClick: (event: MouseEvent<HTMLButtonElement>) => void; minWidth?: number }) {
-  return <Box sx={{ position: 'relative', pt: 0.65, flex: '0 0 auto' }}>
-    <Typography component="span" variant="caption" sx={{ position: 'absolute', top: 0, left: 9, zIndex: 1, px: 0.45, bgcolor: 'background.paper', color: 'text.secondary', lineHeight: 1.1 }}>{label}</Typography>
-    <Button size="small" variant="outlined" color="inherit" endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>} onClick={onClick} sx={{ ...controlSx, minWidth, px: 1.25, pt: 0.35, fontWeight: 750 }}>
+  return <Box sx={{ position: 'relative', flex: '0 0 auto', pt: .35 }}>
+    <Typography component="span" variant="caption" sx={{ position: 'absolute', top: -2, left: 10, zIndex: 1, px: .45, bgcolor: 'background.paper', color: 'text.secondary', lineHeight: 1, fontSize: '.72rem' }}>
+      {label}
+    </Typography>
+    <Button size="small" variant="outlined" color="inherit" aria-label={`${label}：${value}`} endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>} onClick={onClick} sx={{ ...controlSx, height: 40, minWidth, px: .9, fontWeight: 750, '& .MuiButton-endIcon': { ml: .25, mr: 0 } }}>
       {value}
     </Button>
   </Box>
@@ -95,6 +90,7 @@ const sortOptions = [
   { value: 'title', label: '标题' },
   { value: 'release', label: '发行日期' },
   { value: 'rating', label: '个人评分' },
+  { value: 'size', label: '文件大小' },
 ]
 
 const ratingOptions = [
@@ -108,7 +104,7 @@ const ratingOptions = [
 ]
 
 const metadataOptions = [
-  { value: 'all', label: '全部' },
+  { value: 'all', label: '全部数据' },
   { value: 'complete', label: '已刮削' },
   { value: 'incomplete', label: '缺少信息' },
   { value: 'unscraped', label: '未刮削' },
@@ -134,15 +130,21 @@ function libraryOptions(libraries: MediaLibrary[]) {
 }
 
 function labelForSort(value: string) {
-  return sortOptions.find((item) => item.value === value)?.label ?? '最新导入'
+  const base = value.split(':', 1)[0]
+  const direction = value.endsWith(':asc') ? '正序' : value.endsWith(':desc') ? '倒序' : ''
+  return `${sortOptions.find((item) => item.value === base)?.label ?? '最新导入'}${direction ? ` ${direction}` : ''}`
 }
+
+function sortBase(value: string) { return value.split(':', 1)[0] }
+function sortDirection(value: string) { return value.endsWith(':asc') ? 'asc' : value.endsWith(':desc') ? 'desc' : defaultSortDirection(sortBase(value)) }
+function defaultSortDirection(value: string) { return value === 'code' || value === 'title' ? 'asc' : 'desc' }
 
 function labelForRating(value: string) {
   return ratingOptions.find((item) => item.value === value)?.label ?? '全部评分'
 }
 
 function labelForMetadata(value: string) {
-  return metadataOptions.find((item) => item.value === value)?.label ?? '全部'
+  return metadataOptions.find((item) => item.value === value)?.label ?? '全部数据'
 }
 
 function labelForImage(value: string) {
@@ -231,7 +233,8 @@ export function MovieWall({
   const [notice, setNotice] = useState('')
   const [randomLoading, setRandomLoading] = useState(false)
   const [screenshotLoading, setScreenshotLoading] = useState(false)
-  const [ratingSavingId, setRatingSavingId] = useState<number>()
+  const ratingSaveChains = useRef(new Map<number, Promise<unknown>>())
+  const ratingSaveSequence = useRef(new Map<number, number>())
   const [pageInputFocusSignal, setPageInputFocusSignal] = useState(0)
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   const [menuKind, setMenuKind] = useState<MenuKind>()
@@ -653,15 +656,21 @@ export function MovieWall({
       .finally(() => setScreenshotLoading(false))
   }
   const saveRating = (item: MediaItem, value: number | null) => {
-    if (ratingSavingId) return
-    setRatingSavingId(item.dataId)
-    bridge.setUserState(item.dataId, value === null ? { clearRating: true } : { rating: value })
-      .then(() => {
-        setItems((current) => current.map((movie) => movie.dataId === item.dataId ? { ...movie, grade: value ?? 0 } : movie))
-        setNotice(value === null ? '已清除评分' : '已保存评分')
-      })
-      .catch((reason: Error) => setNotice(reason.message))
-      .finally(() => setRatingSavingId(undefined))
+    const sequence = (ratingSaveSequence.current.get(item.dataId) ?? 0) + 1
+    ratingSaveSequence.current.set(item.dataId, sequence)
+    setItems((current) => current.map((movie) => movie.dataId === item.dataId ? { ...movie, grade: value ?? 0, favorite: value !== null } : movie))
+    const previous = ratingSaveChains.current.get(item.dataId) ?? Promise.resolve()
+    const saving = previous.catch(() => undefined).then(() => bridge.setUserState(item.dataId, value === null ? { clearRating: true } : { rating: value }))
+    ratingSaveChains.current.set(item.dataId, saving)
+    void saving.then(() => {
+      if (ratingSaveSequence.current.get(item.dataId) === sequence) setNotice(value === null ? '已清除评分' : '已保存评分')
+    }).catch((reason: Error) => {
+      if (ratingSaveSequence.current.get(item.dataId) !== sequence) return
+      setNotice(reason.message)
+      void load()
+    }).finally(() => {
+      if (ratingSaveChains.current.get(item.dataId) === saving) ratingSaveChains.current.delete(item.dataId)
+    })
   }
   const submitSearch = () => { pendingPerformanceAction.current = 'Search'; setPage(1); setQuery(normalizeSearch(search)) }
   const clearSearch = () => { pendingPerformanceAction.current = 'SearchClear'; setSearch(''); setQuery(''); setPage(1) }
@@ -697,7 +706,13 @@ export function MovieWall({
   const applyMenuValue = (kind: MenuKind, value: string) => {
     pendingPerformanceAction.current = kind === 'sort' ? 'Sort' : kind === 'library' ? 'LibraryFilter' : 'Filter'
     setPage(1)
-    if (kind === 'sort') setSort(value)
+    if (kind === 'sort') {
+      const currentBase = sortBase(sort)
+      const next = value === currentBase
+        ? `${value}:${sortDirection(sort) === 'asc' ? 'desc' : 'asc'}`
+        : `${value}:${defaultSortDirection(value)}`
+      setSort(next)
+    }
     else if (kind === 'rating') setRating(value)
     else if (kind === 'metadata') setMetadataStatus(value)
     else if (kind === 'image') setImageStatus(value)
@@ -711,28 +726,25 @@ export function MovieWall({
     onSubmit={submitSearch}
     onClear={clearSearch}
     placeholder="搜索标题、番号、演员、标签……"
-    sx={{ width: 'min(600px, 100%)', maxWidth: '100%', '& .MuiInputBase-root': { height: 36, borderRadius: 1.25, bgcolor: 'background.paper', boxShadow: 'inset 0 1px 0 rgba(255,255,255,.04)' } }}
+    sx={{ width: '100%', minWidth: 0, '& .MuiInputBase-root': { height: 36, borderRadius: 1.25, bgcolor: 'background.paper', boxShadow: 'inset 0 1px 0 rgba(255,255,255,.04)' } }}
   />
 
-  const filters = <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'nowrap', minWidth: 0, ...toolbarScrollSx }}>
+  const filters = <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'nowrap', minWidth: 0 }}>
     {[
       { key: 'rating', caption: '评分', value: labelForRating(rating) },
       { key: 'metadata', caption: '资料状态', value: labelForMetadata(metadataStatus) },
       { key: 'image', caption: '图片', value: labelForImage(imageStatus) },
       { key: 'library', caption: '媒体库', value: labelForLibrary(libraryId, libraries) },
-    ].map((item) => <FloatingFilterButton key={item.key} label={item.caption} value={item.value} minWidth={item.key === 'metadata' || item.key === 'library' ? 126 : 104} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)}/>)}
-    <Button size="small" variant="outlined" color="inherit" endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>} onClick={(event) => openMenu(event.currentTarget, 'sort')} sx={{ ...controlSx, minWidth: 104, px: 1.25, fontWeight: 750 }}>
-      {labelForSort(sort)}
-    </Button>
+    ].map((item) => <FloatingFilterButton key={item.key} label={item.caption} value={item.value} minWidth={{ rating: 126, metadata: 132, image: 126, library: 142 }[item.key as 'rating' | 'metadata' | 'image' | 'library']} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)}/>)}
+    <FloatingFilterButton label="排序" value={labelForSort(sort)} minWidth={132} onClick={(event) => openMenu(event.currentTarget, 'sort')}/>
     <Menu open={Boolean(menuAnchor && menuKind)} anchorEl={menuAnchor} onClose={closeMenu}>
-      {menuOptions.map((item) => <MenuItem key={item.value} selected={menuValue === item.value} onClick={() => menuKind && applyMenuValue(menuKind, item.value)}>
-        {menuValue === item.value && <CheckRoundedIcon fontSize="small" sx={{ mr: 1 }}/>}
+      {menuOptions.map((item) => <MenuItem key={item.value} selected={menuKind === 'sort' ? sortBase(menuValue) === item.value : menuValue === item.value} onClick={() => menuKind && applyMenuValue(menuKind, item.value)}>
         {item.label}
       </MenuItem>)}
     </Menu>
   </Stack>
 
-  return <WorkspacePage title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} loading={loading} error={error}
+  return <WorkspacePage listToolbar title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} loading={loading && items.length === 0} error={error}
     layoutMeasurement={displaySettingsReady && !initialLayoutReady && view === 'grid'
       ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
       : undefined}>

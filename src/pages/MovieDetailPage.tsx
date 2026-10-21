@@ -3,8 +3,6 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
-import FavoriteBorderRoundedIcon from '@mui/icons-material/FavoriteBorderRounded'
-import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
@@ -37,6 +35,7 @@ import {
   TextField,
   ToggleButton,
   ToggleButtonGroup,
+  Tooltip,
   Typography,
 } from '@mui/material'
 import type { ReactNode, WheelEvent, MouseEvent as ReactMouseEvent } from 'react'
@@ -52,7 +51,7 @@ import { useResolvedImageResource } from '@/services/imageResources'
 import { chooseAndReplaceMovieImage } from '@/services/imageReplacement'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { selectFolder } from '@/services/pathPicker'
-import type { AdvancedSearchFilters, ImageAsset, ImageCenterStatus, MovieDetail, NamedItem, NfoPreview, OrganizerPreview, SafeDeletePreviewCommand } from '@/types/media'
+import type { AdvancedSearchFilters, ImageAsset, ImageCenterStatus, MovieDetail, NamedItem, NfoPreview, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion } from '@/types/media'
 
 const date = (value?: string) => value?.slice(0, 10) || '未知'
 const formatSize = (bytes: number) => bytes ? `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB` : '未知'
@@ -218,11 +217,15 @@ export default function MovieDetailPage() {
   const [displayConfirmation, setDisplayConfirmation] = useState<ImageAsset>()
   const [numberDialog, setNumberDialog] = useState(false)
   const [manualNumber, setManualNumber] = useState('')
+  const ratingSaveChain = useRef<Promise<unknown>>(Promise.resolve())
+  const ratingSaveSequence = useRef(0)
 
   const [tagDialog, setTagDialog] = useState(false)
-  const [tagOptions, setTagOptions] = useState<NamedItem[]>([])
+  const [tagDialogLayout, setTagDialogLayout] = useState<{ top: number; left: number; width: number; height: number }>()
+  const detailInfoRef = useRef<HTMLDivElement | null>(null)
+  const [tagGroups, setTagGroups] = useState<TagCategory[]>([])
+  const [tagSuggestions, setTagSuggestions] = useState<TagSuggestion[]>([])
   const [selectedTags, setSelectedTags] = useState<NamedItem[]>([])
-  const [tagSearch, setTagSearch] = useState('')
   const [actorDialog, setActorDialog] = useState(false)
   const [actorOptions, setActorOptions] = useState<NamedItem[]>([])
   const [selectedActors, setSelectedActors] = useState<NamedItem[]>([])
@@ -364,12 +367,25 @@ export default function MovieDetailPage() {
   const go = (movieId?: number) => movieId && navigate(`/movies/${movieId}`, { state: { context }, replace: true })
   const play = () => {
     if (!movie) return
-    playMovie(movie.id).then(() => setNotice(`正在打开：${movie.code || movie.title}`)).catch((reason: Error) => setNotice(reason.message))
+    playMovie(movie.id, context?.filters ?? { query: context?.search ?? '', sort: context?.sort ?? 'newest' }).then(() => setNotice(`正在打开：${movie.code || movie.title}`)).catch((reason: Error) => setNotice(reason.message))
   }
   const mutate = (action: Promise<unknown>) => {
     if (!movie) return
     setBusy(true)
     action.then(() => loadMovie(movie.id)).then(() => setNotice('已保存')).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
+  }
+  const saveRating = (value: number | null) => {
+    if (!movie) return
+    const sequence = ++ratingSaveSequence.current
+    setMovie(current => current ? { ...current, userRating: value ?? 0, userRatingSet: value !== null, favorite: value !== null } : current)
+    ratingSaveChain.current = ratingSaveChain.current.catch(() => undefined).then(() => bridge.setUserState(movie.id, value === null ? { clearRating: true } : { rating: value }))
+    void ratingSaveChain.current.then(() => {
+      if (ratingSaveSequence.current === sequence) setNotice(value === null ? '已清除评分' : '已保存评分')
+    }).catch((reason: Error) => {
+      if (ratingSaveSequence.current !== sequence) return
+      setNotice(reason.message)
+      void loadMovie(movie.id)
+    })
   }
   const observeSync = useTaskResult(() => { if (movie) void loadMovie(movie.id); setNotice('同步任务已完成，资料状态已刷新。') }, setNotice)
   const syncMetadata = () => movie && bridge.syncMovie(movie.id).then(result => { observeSync(result.taskId); setNotice(`${result.message} 可在任务中心查看进度。`) }).catch((reason: Error) => setNotice(reason.message))
@@ -442,9 +458,11 @@ export default function MovieDetailPage() {
   const openTags = () => {
     if (!movie) return
     setSelectedTags(movie.tags ?? [])
-    setTagSearch('')
     setTagDialog(true)
-    bridge.entities('tags', '', 'name', 1000, 0).then((result) => setTagOptions(result.items)).catch((reason: Error) => setNotice(reason.message))
+    bridge.tagGroups().then((groups) => {
+      setTagGroups(groups)
+    }).catch((reason: Error) => setNotice(reason.message))
+    bridge.tagSuggestions(movie.id).then(setTagSuggestions).catch(() => setTagSuggestions([]))
   }
   const saveTags = () => {
     if (!movie) return
@@ -454,7 +472,11 @@ export default function MovieDetailPage() {
     setTagDialog(false)
   }
   const toggleSelectedTag = (tag: NamedItem) => {
-    setSelectedTags((value) => value.some((item) => item.id === tag.id) ? value.filter((item) => item.id !== tag.id) : [...value, tag])
+    setSelectedTags((value) => {
+      if (value.some((item) => item.id === tag.id)) return value.filter((item) => item.id !== tag.id)
+      const ratingIds = new Set(tagGroups.flatMap(group => group.tags.filter(item => item.isRating).map(item => item.id)))
+      return ratingIds.has(tag.id) ? [...value.filter(item => !ratingIds.has(item.id)), tag] : [...value, tag]
+    })
   }
   const openActors = () => {
     if (!movie) return
@@ -529,9 +551,25 @@ export default function MovieDetailPage() {
     if (value === 'stills' && stills.length === 0) setNotice('暂无剧照')
     if (value === 'screenshots' && screenshots.length === 0) setNotice('暂无截图')
   }
-  const normalizedTagSearch = tagSearch.trim().toLocaleLowerCase()
-  const filteredTagOptions = useMemo(() => tagOptions.filter((tag) => tag.name.toLocaleLowerCase().includes(normalizedTagSearch)), [normalizedTagSearch, tagOptions])
   const selectedTagIds = useMemo(() => new Set(selectedTags.map((tag) => tag.id)), [selectedTags])
+  useEffect(() => {
+    if (!tagDialog) return
+    const place = () => {
+      const rect = detailInfoRef.current?.getBoundingClientRect()
+      if (!rect) return
+      const width = Math.min(window.innerWidth - 16, Math.max(280, rect.width - 8))
+      const left = Math.max(8, Math.min(rect.left + 4, window.innerWidth - width - 8))
+      // Keep the tag picker above the detail action bar so it does not cover
+      // the return/play/sync/navigation controls at the bottom of the panel.
+      const top = Math.max(8, Math.min(rect.top + 12, window.innerHeight - 360))
+      const height = Math.max(280, Math.min(rect.height - 132, window.innerHeight - top - 8))
+      setTagDialogLayout({ top, left, width, height })
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true) }
+  }, [tagDialog])
   useEffect(() => {
     const element = heroGridRef.current
     if (!element) return
@@ -546,11 +584,6 @@ export default function MovieDetailPage() {
   return <Box sx={{ '@keyframes detailIn': { from: { opacity: 0, transform: 'translateY(10px)' }, to: { opacity: 1, transform: 'translateY(0)' } } }}>
     {error && <Alert severity="error">{error}</Alert>}
     {!movie && !error ? <Box sx={{ minHeight: 420, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : movie && <Stack spacing={1.75} sx={{ minWidth: 0, animation: 'detailIn .32s ease both', '@media (prefers-reduced-motion: reduce)': { animation: 'none' } }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-        <Button color="inherit" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button>
-        <Box sx={{ flex: '1 1 auto' }}/>
-      </Box>
-
       <Box ref={heroGridRef} sx={{ display: 'grid', gridTemplateColumns: heroColumns, gap: 1.5, minWidth: 0, alignItems: 'start' }}>
         <Stack spacing={1.75} sx={{ minWidth: 0 }}>
           <Box sx={{ aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 250, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1 }}>
@@ -558,7 +591,7 @@ export default function MovieDetailPage() {
           </Box>
           <DetailImageRail imageTab={imageTab} displayedImages={displayedImages} heroImageUrl={heroImageUrl} heroOverrideUrl={heroOverrideUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }}/>
         </Stack>
-        <Stack spacing={.75} sx={{ minWidth: 0, p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', borderRadius: 1 }}>
+        <Stack ref={detailInfoRef} spacing={.75} sx={{ minWidth: 0, p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', borderRadius: 1 }}>
           <Box sx={{ minWidth: 0 }}>
             <Typography variant="h5" sx={{ fontWeight: 850 }}>{movie.code || '番号未知'}</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: .75, lineHeight: 1.7, overflowWrap: 'anywhere' }}>{movie.title || movie.originalTitle || movie.code || `影片 ${movie.id}`}</Typography>
@@ -604,8 +637,8 @@ export default function MovieDetailPage() {
           <DetailField label="来源页"><SourceLink value={movie.sourceUrl} onOpen={(url) => capabilities.isWeb ? window.open(url, '_blank', 'noopener,noreferrer') : desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))}/></DetailField>
           <DetailField label="评分">
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-              <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={.5} disabled={busy} onChange={(_, value) => mutate(bridge.setUserState(movie.id, value === null ? { clearRating: true } : { rating: value }))}/>
-              <Typography variant="body2" color="text.secondary">{movie.userRatingSet ? movie.userRating.toFixed(1) : '未评分'}</Typography>
+              <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={1} size="large" onChange={(_, value) => saveRating(value)} sx={{ '& .MuiRating-icon': { p: .25 } }}/>
+              <Button size="small" disabled={!movie.userRatingSet} onClick={() => saveRating(null)}>清除评分</Button>
             </Stack>
           </DetailField>
           <DetailField label="我的标签">
@@ -616,7 +649,7 @@ export default function MovieDetailPage() {
           </DetailField>
           <Box sx={{ position: 'sticky', bottom: 0, zIndex: 1, mt: 'auto', pt: 1, pb: .5, bgcolor: 'background.paper', borderTop: 1, borderColor: 'divider' }}>
             <Stack direction="row" spacing={1.25} useFlexGap sx={{ flexWrap: 'wrap' }}>
-              <Button variant="outlined" color={movie.favorite ? 'error' : 'primary'} startIcon={movie.favorite ? <FavoriteRoundedIcon/> : <FavoriteBorderRoundedIcon/>} disabled={busy} onClick={() => mutate(bridge.setUserState(movie.id, { favorite: !movie.favorite }))}>{movie.favorite ? '已收藏' : '收藏'}</Button>
+              <Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button>
               <Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play}>播放影片</Button>
               <Button variant="outlined" startIcon={<SyncRoundedIcon/>} onClick={syncMetadata}>重新同步</Button>
               <Button variant="outlined" startIcon={<NavigateBeforeRoundedIcon/>} disabled={!neighbors.previousId} onClick={() => go(neighbors.previousId)}>上一步</Button>
@@ -628,7 +661,8 @@ export default function MovieDetailPage() {
 
       <Divider/>
 
-      <Box>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0,1fr) minmax(0,1fr)' }, gap: 2, alignItems: 'start' }}>
+      <Box sx={{ minWidth: 0 }}>
         <SectionTitle icon={<FolderRoundedIcon/>} title="文件信息"/>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px minmax(0,1fr)' }, gap: 1 }}>
           <Typography color="text.secondary">文件名：</Typography><Typography sx={{ overflowWrap: 'anywhere' }}>{primaryFile?.fileName || '暂无'}</Typography>
@@ -650,9 +684,7 @@ export default function MovieDetailPage() {
         </Stack>
       </Box>
 
-      <Divider/>
-
-      <Box>
+      <Box sx={{ minWidth: 0 }}>
         <SectionTitle icon={<InfoOutlinedIcon/>} title="元数据状态"/>
         <Stack spacing={1} sx={{ maxWidth: 360 }}>
           {statusRows.map(item => <Box key={item.label} sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
@@ -661,14 +693,15 @@ export default function MovieDetailPage() {
           </Box>)}
         </Stack>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mt: 2 }}>
-          <Button size="small" startIcon={<RefreshRoundedIcon/>} onClick={refreshStatus}>刷新状态</Button>
-          <Button size="small" startIcon={<RefreshRoundedIcon/>} onClick={refreshImages}>刷新图片</Button>
-          <Button size="small" disabled={busy} onClick={replacePoster}>替换 Poster</Button>
-          <Button size="small" onClick={rebuildCache}>重新生成缓存</Button>
-          {capabilities.canOpenLocalFolder && <Button size="small" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>}
-          {movie.numberRecognition && <Button size="small" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
-          {movie.numberRecognition && <Button size="small" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>手动修改番号</Button>}
+          <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={refreshStatus}>刷新状态</Button>
+          <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={refreshImages}>刷新图片</Button>
+          <Button variant="outlined" disabled={busy} onClick={replacePoster}>替换 Poster</Button>
+          <Button variant="outlined" onClick={rebuildCache}>重新生成缓存</Button>
+          {capabilities.canOpenLocalFolder && <Button variant="outlined" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>}
+          {movie.numberRecognition && <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
+          {movie.numberRecognition && <Button variant="outlined" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>手动修改番号</Button>}
         </Stack>
+      </Box>
       </Box>
     </Stack>}
 
@@ -678,10 +711,9 @@ export default function MovieDetailPage() {
       <DialogActions><Button onClick={() => setNumberDialog(false)}>取消</Button><Button variant="contained" disabled={busy || !manualNumber.trim()} onClick={saveManualNumber}>保存番号</Button></DialogActions>
     </Dialog>
 
-    <Dialog open={tagDialog} onClose={() => setTagDialog(false)} fullWidth maxWidth="sm">
+    <Dialog open={tagDialog} onClose={() => setTagDialog(false)} maxWidth={false} sx={{ '& .MuiDialog-container': { alignItems: 'flex-start', justifyContent: 'flex-start' } }} slotProps={{ paper: { sx: { m: 0, position: 'fixed', top: tagDialogLayout?.top ?? 8, left: tagDialogLayout?.left ?? 8, width: tagDialogLayout?.width ?? 'calc(100vw - 16px)', height: tagDialogLayout?.height ?? 'calc(100vh - 16px)', maxHeight: 'calc(100vh - 16px)', display: 'flex', flexDirection: 'column' } } }}>
       <DialogTitle>选择我的标签</DialogTitle>
-      <DialogContent>
-        <TextField size="small" fullWidth value={tagSearch} onChange={(event) => setTagSearch(event.target.value)} placeholder="搜索标签" sx={{ mt: 1 }}/>
+      <DialogContent sx={{ minHeight: 0, overflowY: 'auto' }}>
         <Box sx={{ mt: 1.5 }}>
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontWeight: 800, mb: .75 }}>已选择 {selectedTags.length} 个</Typography>
           {selectedTags.length ? <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
@@ -691,20 +723,28 @@ export default function MovieDetailPage() {
             </Button>)}
           </Box> : <Typography variant="body2" color="text.disabled">还没有选择标签</Typography>}
         </Box>
-        <Paper variant="outlined" sx={{ minHeight: 220, maxHeight: 360, overflowY: 'auto', mt: 1.5, p: 1.25, borderRadius: 2 }}>
-          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, alignContent: 'flex-start' }}>
-            {filteredTagOptions.map((tag) => {
-              const selected = selectedTagIds.has(tag.id)
-              return <Button key={tag.id} size="small" variant={selected ? 'contained' : 'outlined'} color={selected ? 'primary' : 'inherit'} onClick={() => toggleSelectedTag(tag)} sx={{ borderRadius: 999, minWidth: 0, px: 1.25, py: .45, textTransform: 'none', borderColor: selected ? 'primary.main' : 'divider', bgcolor: selected ? 'primary.main' : 'transparent', color: selected ? 'primary.contrastText' : 'text.primary', '&:hover': { bgcolor: selected ? 'primary.dark' : 'action.hover', borderColor: 'primary.main' } }}>
-                {selected ? `✓ ${tag.name}` : tag.name}
-              </Button>
-            })}
-            {!tagOptions.length && <Typography variant="body2" color="text.disabled">暂无自定义标签</Typography>}
-            {tagOptions.length > 0 && !filteredTagOptions.length && <Typography variant="body2" color="text.disabled">没有匹配的标签</Typography>}
-          </Box>
+        <Paper variant="outlined" sx={{ mt: 1.5, p: 1.25, borderRadius: 2 }}>
+          <Stack spacing={1.5}>
+            {tagGroups.map((group) => <Box key={group.id}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>{group.name}</Typography>
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1 }}>
+                {group.tags.map((tag) => {
+                  const item = { id: tag.id, name: tag.name }
+                  const selected = selectedTagIds.has(tag.id)
+                  const suggestion = !selected && tagSuggestions.find(item => item.id === tag.id)
+                  return <Tooltip key={tag.id} title={suggestion ? `智能提示：${suggestion.reason}` : ''}>
+                    <Button size="small" variant={selected ? 'contained' : 'outlined'} color={selected ? 'primary' : 'inherit'} onClick={() => toggleSelectedTag(item)} sx={{ borderRadius: 999, minWidth: 0, px: 1.25, py: .45, textTransform: 'none', ...(suggestion ? { borderColor: 'warning.main', color: 'warning.light', backgroundColor: 'rgba(255,183,77,.10)' } : {}) }}>
+                      {selected ? `✓ ${tag.name}` : tag.name}
+                    </Button>
+                  </Tooltip>
+                })}
+              </Box>
+            </Box>)}
+            {!tagGroups.length && <Typography variant="body2" color="text.disabled">暂无自定义标签</Typography>}
+          </Stack>
         </Paper>
       </DialogContent>
-      <DialogActions><Button onClick={() => setTagDialog(false)}>取消</Button><Button variant="contained" onClick={saveTags}>保存</Button></DialogActions>
+      <DialogActions><Button sx={{ mr: 'auto' }} onClick={() => { setTagDialog(false); navigate('/tags/custom') }}>标签管理</Button><Button onClick={() => setTagDialog(false)}>取消</Button><Button variant="contained" onClick={saveTags}>保存</Button></DialogActions>
     </Dialog>
 
     <Dialog open={actorDialog} onClose={() => setActorDialog(false)} fullWidth maxWidth="sm">

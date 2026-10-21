@@ -2,12 +2,11 @@ import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded'
 import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRightRounded'
-import { Divider, MenuItem, MenuList, Paper, Snackbar, Stack } from '@mui/material'
+import { Divider, MenuItem, MenuList, Paper, Snackbar } from '@mui/material'
 import type { MouseEvent } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { MovieWall } from '@/components/workspace/MovieWall'
-import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -110,7 +109,6 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
       description={(total) => favorite ? `共 ${total} 部已收藏影片。` : `共 ${total} 部有播放记录的影片。`}
       stateKey={`lmm.movieWall.${kind}`}
       defaults={favorite ? FAVORITES_DEFAULTS : HISTORY_DEFAULTS}
-      defaultLabel={<Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><StatusBadge tone={favorite ? 'error' : 'success'} label={favorite ? '收藏' : '已观看'}/></Stack>}
       pageSize={48}
       reloadSignal={reloadSignal}
       selectable={editMode} selectedIds={selected}

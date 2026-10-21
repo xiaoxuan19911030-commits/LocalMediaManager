@@ -1,4 +1,3 @@
-import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
 import NewReleasesRoundedIcon from '@mui/icons-material/NewReleasesRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import { Box, Card, CardContent, Checkbox, Chip, IconButton, Rating, Tooltip, Typography } from '@mui/material'
@@ -121,9 +120,6 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
           )}
           {recent && (
             <Chip size="small" color="success" icon={<NewReleasesRoundedIcon/>} label="新加入" sx={{ fontWeight: 750 }}/>
-          )}
-          {item.favorite && (
-            <Chip size="small" color="error" icon={<FavoriteRoundedIcon/>} label="已收藏" sx={{ fontWeight: 750 }}/>
           )}
           <Tooltip title={metadataStatusTooltip}>
             <Chip size="small" variant="outlined" color={metadataStatus.state === 'complete' ? 'success' : metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white', borderColor: 'rgba(255,255,255,.42)' }}/>

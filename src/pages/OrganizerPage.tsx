@@ -4,14 +4,13 @@ import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import DriveFileMoveRoundedIcon from '@mui/icons-material/DriveFileMoveRounded'
 import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
-import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
 import LabelRoundedIcon from '@mui/icons-material/LabelRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Radio, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { useNavigate } from 'react-router'
+import { Navigate, useLocation, useNavigate } from 'react-router'
 import { EmptyState, StatCard } from '@/components/ProductComponents'
 import { SmartImage } from '@/components/SmartImage'
 import { MovieWall, type MovieWallRenderContext } from '@/components/workspace/MovieWall'
@@ -27,7 +26,23 @@ type DuplicateRule = 'all' | 'code' | 'path' | 'hash'
 type BatchOrganizerKind = 'move' | 'rename'
 
 export default function OrganizerPage({ search = '' }: { search?: string }) {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [renameRequest] = useState(() => parseOrganizerRenameRequest(location.state))
+  useEffect(() => {
+    if (renameRequest) navigate(`${location.pathname}${location.search}`, { replace: true, state: null })
+  }, [])
+  if (renameRequest) return <BatchOrganizerView initialSelection={renameRequest.movieIds} autoOpenRename/>
+  if (location.pathname === '/organizer') return <Navigate to="/data-center?tab=duplicates" replace/>
   return <DuplicateOrganizerView search={search}/>
+}
+
+function parseOrganizerRenameRequest(value: unknown): { movieIds: number[] } | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const request = (value as { lmmOrganizerRequest?: { action?: unknown; movieIds?: unknown } }).lmmOrganizerRequest
+  if (request?.action !== 'rename' || !Array.isArray(request.movieIds)) return undefined
+  const movieIds = [...new Set(request.movieIds.filter((id): id is number => Number.isSafeInteger(id) && id > 0))]
+  return movieIds.length ? { movieIds } : undefined
 }
 
 function OrganizerShell({ mode, onModeChange, children }: { mode: OrganizerMode; onModeChange: (mode: OrganizerMode) => void; children: ReactNode }) {
@@ -282,14 +297,13 @@ function DuplicatePoster({ movieId, title }: { movieId: number; title: string })
   </Box>
 }
 
-function BatchOrganizerView() {
-  const [selected, setSelected] = useState<number[]>([])
+function BatchOrganizerView({ initialSelection = [], autoOpenRename = false }: { initialSelection?: number[]; autoOpenRename?: boolean }) {
+  const [selected, setSelected] = useState<number[]>(() => unique(initialSelection))
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState('')
   const [reloadSignal, setReloadSignal] = useState(0)
   const [rating, setRating] = useState('5')
   const [ratingDialog, setRatingDialog] = useState(false)
-  const [favoriteDialog, setFavoriteDialog] = useState(false)
   const [tagDialog, setTagDialog] = useState(false)
   const [organizerDialog, setOrganizerDialog] = useState<BatchOrganizerKind>()
   const [organizerTemplate, setOrganizerTemplate] = useState('{Code}')
@@ -310,11 +324,16 @@ function BatchOrganizerView() {
   const clearSelection = () => setSelected([])
   const completeMutation = (message: string) => { setNotice(message); clearSelection(); refresh() }
   const openBatchTags = () => { setAddTags([]); setRemoveTags([]); setTagDialog(true); bridge.entities('tags', '', 'name', 96, 0).then((result) => setTags(result.items)).catch((reason: Error) => setNotice(reason.message)) }
-  const applyFavorite = (favorite: boolean) => { if (!selected.length || busy) return; setBusy('favorite'); bridge.setBatchFavorite(selected, favorite).then((result) => { setFavoriteDialog(false); completeMutation(result.message) }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy('')) }
   const applyRating = () => { if (!selected.length || busy) return; setBusy('rating'); bridge.setBatchRating(selected, rating === '' ? undefined : Number(rating), rating === '').then((result) => { setRatingDialog(false); completeMutation(result.message) }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy('')) }
   const applyTags = () => { if (!selected.length || busy) return; setBusy('tags'); bridge.updateBatchTags(selected, addTags.map((item) => item.id), removeTags.map((item) => item.id)).then((result) => { setTagDialog(false); completeMutation(result.message) }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy('')) }
   const createBatchSync = () => { if (!selected.length || busy) return; setBusy('sync'); bridge.createBatchSync(selected).then((result) => { setNotice(result.message); clearSelection() }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy('')) }
-  useEffect(() => { bridge.renameSettings().then(settings => { setRenameSettings(settings); setOrganizerTemplate(settings.template) }).catch(() => undefined) }, [])
+  useEffect(() => {
+    bridge.renameSettings().then(settings => {
+      setRenameSettings(settings)
+      setOrganizerTemplate(settings.template)
+      if (autoOpenRename && initialSelection.length) setOrganizerDialog('rename')
+    }).catch((reason: Error) => setNotice(`读取重命名设置失败：${reason.message}`))
+  }, [])
   const openOrganizer = (kind: BatchOrganizerKind) => { setOrganizerDialog(kind); setOrganizerPreview(undefined); setOrganizerTemplate(renameSettings?.template || '{VID}+{Label}+{ActorNames}'); setOrganizerDestination('') }
   const dryRunOrganizer = () => {
     if (!selected.length || busy || !organizerDialog) return
@@ -340,11 +359,10 @@ function BatchOrganizerView() {
       defaultLabel={<StatusBadge tone={selected.length ? 'info' : 'neutral'} label={selected.length ? `已选择 ${selected.length} 部` : '未选择影片'}/>}
       renderStats={(context) => <BatchActionBar context={context} selected={selected} busy={Boolean(busy)}
         onSelectPage={(items) => setSelected((current) => unique([...current, ...items.map((item) => item.dataId)]))}
-        onClear={clearSelection} onTags={openBatchTags} onFavorite={() => setFavoriteDialog(true)} onRating={() => setRatingDialog(true)} onSync={createBatchSync}
+        onClear={clearSelection} onTags={openBatchTags} onRating={() => setRatingDialog(true)} onSync={createBatchSync}
         onMove={() => openOrganizer('move')} onRename={() => openOrganizer('rename')}/>}
       emptyTitle="暂无可整理影片" emptyDescription="当前筛选条件下没有可用于批量整理的影片。"/>
-    <Dialog open={favoriteDialog} onClose={() => !busy && setFavoriteDialog(false)} fullWidth maxWidth="xs"><DialogTitle>批量收藏</DialogTitle><DialogContent><Alert severity="info">将对已选择的 {selected.length} 部影片应用收藏状态。</Alert></DialogContent><DialogActions><Button disabled={Boolean(busy)} onClick={() => setFavoriteDialog(false)}>取消</Button><Button disabled={Boolean(busy) || selected.length === 0} onClick={() => applyFavorite(false)}>取消收藏</Button><Button variant="contained" disabled={Boolean(busy) || selected.length === 0} onClick={() => applyFavorite(true)}>收藏</Button></DialogActions></Dialog>
-    <Dialog open={ratingDialog} onClose={() => !busy && setRatingDialog(false)} fullWidth maxWidth="xs"><DialogTitle>批量评分</DialogTitle><DialogContent><TextField select fullWidth margin="normal" label="评分" value={rating} onChange={(event) => setRating(event.target.value)}><MenuItem value="">清除评分</MenuItem>{[0, 1, 2, 3, 4, 5].map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}</TextField></DialogContent><DialogActions><Button disabled={Boolean(busy)} onClick={() => setRatingDialog(false)}>取消</Button><Button variant="contained" disabled={Boolean(busy) || selected.length === 0} onClick={applyRating}>应用到 {selected.length} 部影片</Button></DialogActions></Dialog>
+    <Dialog open={ratingDialog} onClose={() => !busy && setRatingDialog(false)} fullWidth maxWidth="xs"><DialogTitle>批量评分</DialogTitle><DialogContent><TextField select fullWidth margin="normal" label="评分" value={rating} onChange={(event) => setRating(event.target.value)}><MenuItem value="">清除评分</MenuItem>{[1, 2, 3, 4, 5].map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}</TextField></DialogContent><DialogActions><Button disabled={Boolean(busy)} onClick={() => setRatingDialog(false)}>取消</Button><Button variant="contained" disabled={Boolean(busy) || selected.length === 0} onClick={applyRating}>应用到 {selected.length} 部影片</Button></DialogActions></Dialog>
     <Dialog open={tagDialog} onClose={() => !busy && setTagDialog(false)} fullWidth maxWidth="sm"><DialogTitle>批量标签</DialogTitle><DialogContent><Autocomplete multiple options={tags.filter((tag) => !removeTags.some((item) => item.id === tag.id))} value={addTags} isOptionEqualToValue={(a, b) => a.id === b.id} getOptionLabel={(option) => option.name} onChange={(_, value) => setAddTags(value)} renderInput={(params) => <TextField {...params} label="添加标签" margin="normal"/>}/><Autocomplete multiple options={tags.filter((tag) => !addTags.some((item) => item.id === tag.id))} value={removeTags} isOptionEqualToValue={(a, b) => a.id === b.id} getOptionLabel={(option) => option.name} onChange={(_, value) => setRemoveTags(value)} renderInput={(params) => <TextField {...params} label="移除标签" margin="normal" helperText="只解除关系，不删除标签。"/>}/></DialogContent><DialogActions><Button disabled={Boolean(busy)} onClick={() => setTagDialog(false)}>取消</Button><Button variant="contained" disabled={Boolean(busy) || selected.length === 0 || (!addTags.length && !removeTags.length)} onClick={applyTags}>应用到 {selected.length} 部影片</Button></DialogActions></Dialog>
     <OrganizerPreviewDialog kind={organizerDialog} selectedCount={selected.length} template={organizerTemplate} destination={organizerDestination} preview={organizerPreview} busy={Boolean(busy)}
       onTemplate={setOrganizerTemplate} onDestination={setOrganizerDestination} onChooseDestination={chooseOrganizerDestination} onPreview={dryRunOrganizer} onExecute={executeOrganizer} onClose={() => { setOrganizerDialog(undefined); setOrganizerPreview(undefined) }}/>
@@ -388,14 +406,13 @@ function OrganizerPreviewDialog({ kind, selectedCount, template, destination, pr
   </Dialog>
 }
 
-function BatchActionBar({ context, selected, busy, onSelectPage, onClear, onTags, onFavorite, onRating, onSync, onMove, onRename }: {
+function BatchActionBar({ context, selected, busy, onSelectPage, onClear, onTags, onRating, onSync, onMove, onRename }: {
   context: MovieWallRenderContext
   selected: number[]
   busy: boolean
   onSelectPage: (items: MediaItem[]) => void
   onClear: () => void
   onTags: () => void
-  onFavorite: () => void
   onRating: () => void
   onSync: () => void
   onMove: () => void
@@ -408,7 +425,6 @@ function BatchActionBar({ context, selected, busy, onSelectPage, onClear, onTags
       <Button size="small" variant="outlined" onClick={() => onSelectPage(context.items)} disabled={context.items.length === 0 || busy}>全选</Button>
       <Button size="small" color="inherit" variant="outlined" onClick={onClear} disabled={selected.length === 0 || busy}>取消</Button>
       <Button size="small" variant="outlined" startIcon={<LabelRoundedIcon/>} onClick={onTags} disabled={disabled}>批量标签</Button>
-      <Button size="small" variant="outlined" startIcon={<FavoriteRoundedIcon/>} onClick={onFavorite} disabled={disabled}>批量收藏</Button>
       <Button size="small" variant="outlined" startIcon={<StarRoundedIcon/>} onClick={onRating} disabled={disabled}>批量评分</Button>
       <Button size="small" variant="outlined" startIcon={<SyncRoundedIcon/>} onClick={onSync} disabled={disabled}>批量同步</Button>
       <Button size="small" variant="outlined" startIcon={<DriveFileMoveRoundedIcon/>} onClick={onMove} disabled={disabled}>批量移动</Button>

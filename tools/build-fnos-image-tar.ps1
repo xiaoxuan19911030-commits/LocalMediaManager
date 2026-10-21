@@ -3,7 +3,6 @@ param(
   [string]$OutputDirectory = "artifacts\fnos-release",
   [string]$ServerImage = "",
   [string]$EdgeImage = "",
-  [string]$AmaneImage = "ghcr.io/sqzw-x/amane:0.22.0",
   [string]$SourceRevision = ""
 )
 
@@ -37,14 +36,6 @@ function Get-ReleaseImage([string]$Reference) {
 
 $server = Get-ReleaseImage $ServerImage
 $edge = Get-ReleaseImage $EdgeImage
-$amaneJson = docker image inspect $AmaneImage
-if ($LASTEXITCODE -ne 0) { throw "Required Amane image is unavailable: $AmaneImage" }
-$amane = @($amaneJson | ConvertFrom-Json)[0]
-if ([string]$amane.Config.Labels.'org.opencontainers.image.version' -ne '0.22.0' -or
-    [string]$amane.Config.Labels.'org.opencontainers.image.revision' -ne 'fd627d318839011c58e59b738d6822f505792390' -or
-    [string]$amane.Os -ne 'linux' -or [string]$amane.Architecture -ne 'amd64') {
-  throw 'Amane image must be verified 0.22.0 linux/amd64 revision fd627d318839011c58e59b738d6822f505792390'
-}
 $composeJson = docker compose -f 'fnos\app\docker\docker-compose.yaml' config --format json
 if ($LASTEXITCODE -ne 0) { throw 'fnOS Compose config failed' }
 $compose = $composeJson | ConvertFrom-Json -AsHashtable
@@ -56,7 +47,7 @@ $output = Join-Path $outputRoot ("localmediamanager-images-{0}.tar" -f $Version)
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 if (Test-Path -LiteralPath $output) { throw "Output already exists: $output" }
 
-docker image save --output $output $ServerImage $EdgeImage $AmaneImage
+docker image save --output $output $ServerImage $EdgeImage
 if ($LASTEXITCODE -ne 0) { throw 'docker image save failed' }
 
 $audit = Join-Path $env:TEMP ('lmm-image-tar-audit-' + [guid]::NewGuid().ToString('N'))
@@ -68,14 +59,13 @@ try {
   $manifest = @(ConvertFrom-Json -InputObject $manifestJson | ForEach-Object { $_ })
   $tags = @($manifest | ForEach-Object { @($_.RepoTags) })
   $expected = @($ServerImage, $EdgeImage)
-  if ($manifest.Count -ne 3) { throw "image tar must contain exactly three images (Server, Edge, Amane); manifests=$($manifest.Count)" }
+  if ($manifest.Count -ne 2) { throw "image tar must contain exactly two images (Server and Remote Edge); manifests=$($manifest.Count)" }
   foreach ($reference in $expected) {
     if ($tags -notcontains $reference) { throw "image tar is missing expected tag: $reference" }
   }
   foreach ($reference in $tags) {
-    if ($expected -notcontains $reference -and $reference -ne $AmaneImage) { throw "image tar contains unexpected tag: $reference" }
+    if ($expected -notcontains $reference) { throw "image tar contains unexpected tag: $reference" }
   }
-  if (-not ($tags -contains $AmaneImage)) { throw 'image tar is missing the verified Amane tag' }
 }
 finally {
   if (Test-Path -LiteralPath $audit) { Remove-Item -LiteralPath $audit -Recurse -Force }
@@ -91,5 +81,3 @@ Write-Output "SERVER_IMAGE=$ServerImage"
 Write-Output "SERVER_IMAGE_ID=$($server.Id)"
 Write-Output "EDGE_IMAGE=$EdgeImage"
 Write-Output "EDGE_IMAGE_ID=$($edge.Id)"
-Write-Output "AMANE_IMAGE=$AmaneImage"
-Write-Output "AMANE_IMAGE_ID=$($amane.Id)"

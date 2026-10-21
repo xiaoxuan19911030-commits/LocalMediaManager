@@ -38,8 +38,12 @@ export default defineConfig({
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   server: {
-    port: 1420,
+    port: Number(process.env.LMM_PREVIEW_PORT || 1420),
     strictPort: true,
+    proxy: {
+      '/api': { target: process.env.LMM_PREVIEW_BRIDGE || 'http://127.0.0.1:47831', changeOrigin: false, headers: { 'X-LMM-Session': 'codex-local-preview' } },
+      '/health': { target: process.env.LMM_PREVIEW_BRIDGE || 'http://127.0.0.1:47831', changeOrigin: false },
+    },
   },
   clearScreen: false,
 })

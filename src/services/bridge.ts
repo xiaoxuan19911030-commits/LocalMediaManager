@@ -316,7 +316,7 @@ export const bridge = {
   metadataHealthStorage: () => request<MediaStorageAvailability>('/api/metadata/health/storage'),
   pathExists: (path: string) => request<{ path: string; exists: boolean }>(`/api/platform/path-exists?${new URLSearchParams({ path })}`),
   summary: () => request<LibrarySummary>('/api/library/summary'),
-  dashboard: (refresh = false, signal?: AbortSignal) => request<DashboardResponse>(`/api/dashboard${refresh ? '?refresh=true' : ''}`, undefined, true, 30_000, signal),
+  dashboard: (refresh = false, signal?: AbortSignal, userStateOnly = false) => request<DashboardResponse>(`/api/dashboard${userStateOnly ? '?userStateOnly=true' : refresh ? '?refresh=true' : ''}`, undefined, true, 30_000, signal),
   videos: (limit = 24, offset = 0, search = '', sort = 'newest') => {
     const query = new URLSearchParams({ limit: String(limit), offset: String(offset), search, sort })
     return request<MediaPageResult>(`/api/videos?${query}`)
@@ -450,9 +450,10 @@ export const bridge = {
   openDirectory: (path: string) => request<PlatformOpenResult>('/api/platform/open-directory', { method: 'POST', body: JSON.stringify({ path }) }),
   revealFile: (path: string) => request<PlatformOpenResult>('/api/platform/reveal-file', { method: 'POST', body: JSON.stringify({ path }) }),
   openUrl: (url: string) => request<PlatformOpenResult>('/api/platform/open-url', { method: 'POST', body: JSON.stringify({ url }) }),
-  entities: (type: 'actors' | 'directors' | 'series' | 'studios' | 'genres' | 'tags' | 'custom-tags' | 'movie-tags', search = '', sort = 'count', limit = 48, offset = 0, libraryId?: number) => {
+  entities: (type: 'actors' | 'directors' | 'series' | 'studios' | 'genres' | 'tags' | 'custom-tags' | 'movie-tags', search = '', sort = 'count', limit = 48, offset = 0, libraryId?: number, categoryId?: number) => {
     const query = new URLSearchParams({ search, sort, limit: String(limit), offset: String(offset) })
     if (libraryId) query.set('libraryId', String(libraryId))
+    if (categoryId) query.set('categoryId', String(categoryId))
     return request<EntityPageResult>(`/api/entities/${type}?${query}`)
   },
   actor: (id: number) => request<ActorDetail>(`/api/actors/${id}`),
@@ -481,6 +482,8 @@ export const bridge = {
   streamTicket: (dataId: number) => request<{ token: string; expiresAt: string; url: string }>(`/api/videos/${dataId}/stream-ticket`),
   clientPlaybackSettings: () => invoke<ClientPlaybackSettings>('get_client_playback'),
   saveClientPlaybackSettings: (settings: ClientPlaybackSettings) => invoke<ClientPlaybackSettings>('save_client_playback', { settings }),
+  playbackSettings: () => request<UnifiedSettings['playback']>('/api/settings/playback'),
+  savePlaybackSettings: (settings: UnifiedSettings['playback']) => request<UnifiedSettings['playback']>('/api/settings/playback/preferences', { method: 'PUT', body: JSON.stringify(settings) }),
   createRemotePairingRequest,
   completeRemotePairing,
   remotePairings: (limit = 50) => request<Array<{ pairingId:string; deviceName:string; confirmationCode?:string; status:string; createdAt:string; expiresAt:string }>>(`/api/remote-auth/pairing-requests?limit=${limit}`),
@@ -490,6 +493,7 @@ export const bridge = {
   saveClientRuntime,
   openMedia: (playerPath: string, source: string, extension = '.mp4', remote = false) => invoke<void>('open_media', { playerPath, source, extension, remote }),
   recordPlayback: (dataId: number, value: PlaybackRecordCommand) => request<{ recorded: boolean }>(`/api/videos/${dataId}/playback-record`, { method: 'POST', body: JSON.stringify(value) }),
+  savePlaybackPosition: (dataId: number, positionSeconds: number) => request<{ saved: boolean }>(`/api/videos/${dataId}/playback-position`, { method: 'PUT', body: JSON.stringify({ positionSeconds }) }),
   setUserState: (movieId: number, value: { favorite?: boolean; rating?: number; clearRating?: boolean }) =>
     request<MutationResult>(`/api/videos/${movieId}/state`, { method: 'PATCH', body: JSON.stringify(value) }),
   setBatchFavorite: (movieIds: number[], favorite: boolean) => request<MutationResult>('/api/videos/batch/favorite', { method: 'POST', body: JSON.stringify({ movieIds, favorite }) }),
@@ -512,11 +516,20 @@ export const bridge = {
   previewSafeDelete: (value: SafeDeletePreviewCommand) => request<SafeDeletePreview>('/api/delete/preview', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   executeSafeDelete: (preview: SafeDeletePreviewCommand, confirmationToken: string, confirmOriginalMedia = false) =>
     request<SafeDeleteLaunchResult>('/api/delete/execute', { method: 'POST', body: JSON.stringify({ ...preview, confirmationToken, confirmOriginalMedia, allowPermanentDelete: preview.mode === 'permanent' && confirmOriginalMedia, confirmCount: new Set(preview.movieIds).size }) }),
-  createTag: (value: { name: string; description?: string; color?: string }) => request<MutationResult & { id: number }>('/api/tags', { method: 'POST', body: JSON.stringify(value) }),
+  tagGroups: () => request<import('@/types/media').TagCategory[]>('/api/tags/groups'),
+  createTagCategory: (name: string) => request<MutationResult & { id: number }>('/api/tag-categories', { method: 'POST', body: JSON.stringify({ name }) }),
+  updateTagCategory: (id: number, name: string) => request<MutationResult>(`/api/tag-categories/${id}`, { method: 'PUT', body: JSON.stringify({ name }) }),
+  moveTagCategory: (id: number, direction: 'up' | 'down') => request<MutationResult>(`/api/tag-categories/${id}/move`, { method: 'POST', body: JSON.stringify({ direction }) }),
+  reorderTagCategory: (id: number, sortOrder: number) => request<MutationResult>(`/api/tag-categories/${id}/order`, { method: 'PUT', body: JSON.stringify({ sortOrder }) }),
+  deleteTagCategory: (id: number) => request<MutationResult>(`/api/tag-categories/${id}`, { method: 'DELETE', body: JSON.stringify({ confirm: true }) }),
+  moveTag: (tagId: number, categoryId: number) => request<MutationResult>(`/api/tags/${tagId}/category`, { method: 'PUT', body: JSON.stringify({ categoryId }) }),
+  mergeTags: (sourceTagIds: number[], targetName: string, categoryId: number) => request<MutationResult & { targetId: number; movieCount: number }>('/api/tags/merge', { method: 'POST', body: JSON.stringify({ sourceTagIds, targetName, categoryId }) }),
+  createTag: (value: { name: string; description?: string; color?: string; categoryId?: number }) => request<MutationResult & { id: number }>('/api/tags', { method: 'POST', body: JSON.stringify(value) }),
   updateTag: (tagId: number, value: { name: string; description?: string; color?: string }) => request<MutationResult>(`/api/tags/${tagId}`, { method: 'PUT', body: JSON.stringify(value) }),
   previewDeleteTag: (tagId: number) => request<ImpactPreview>(`/api/tags/${tagId}/delete-preview`),
   deleteTag: (tagId: number, confirmationToken: string) => request<MutationResult>(`/api/tags/${tagId}/delete`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   updateMovieTags: (movieId: number, addTagIds: number[], removeTagIds: number[]) => request<MutationResult>(`/api/videos/${movieId}/tags`, { method: 'PATCH', body: JSON.stringify({ addTagIds, removeTagIds }) }),
+  tagSuggestions: (movieId: number) => request<import('@/types/media').TagSuggestion[]>(`/api/videos/${movieId}/tag-suggestions`),
   updateBatchTags: (movieIds: number[], addTagIds: number[], removeTagIds: number[]) => request<MutationResult>('/api/videos/batch/tags', { method: 'POST', body: JSON.stringify({ movieIds, addTagIds, removeTagIds }) }),
   updateActor: (actorId: number, value: { name: string; alias?: string; gender?: number; birthDate?: string; description?: string }) => request<MutationResult>(`/api/actors/${actorId}`, { method: 'PUT', body: JSON.stringify(value) }),
   setMovieActors: (movieId: number, actorIds: number[]) => request<MutationResult>(`/api/videos/${movieId}/actors`, { method: 'PUT', body: JSON.stringify({ actorIds }) }),

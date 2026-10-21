@@ -138,6 +138,16 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "nfo.import.fillEmptyOnly", true, "boolean", token);
         await StoreAsync(connection, transaction, "nfo.export.includeImages", clean.Nfo.IncludeImages, "boolean", token);
         await StoreAsync(connection, transaction, "playback.playerPath", clean.Playback.UseSystemDefault ? "" : clean.Playback.PlayerPath, "string", token);
+        await StoreAsync(connection, transaction, "playback.rememberPosition", clean.Playback.RememberPosition, "boolean", token);
+        await StoreAsync(connection, transaction, "playback.rememberSize", clean.Playback.RememberSize, "boolean", token);
+        await StoreAsync(connection, transaction, "playback.defaultMode", clean.Playback.DefaultMode, "string", token);
+        await StoreAsync(connection, transaction, "playback.seekForwardSeconds", clean.Playback.SeekForwardSeconds, "integer", token);
+        await StoreAsync(connection, transaction, "playback.seekBackwardSeconds", clean.Playback.SeekBackwardSeconds, "integer", token);
+        await StoreAsync(connection, transaction, "playback.rememberProgress", clean.Playback.RememberProgress, "boolean", token);
+        await StoreAsync(connection, transaction, "playback.windowX", clean.Playback.WindowX, "number", token);
+        await StoreAsync(connection, transaction, "playback.windowY", clean.Playback.WindowY, "number", token);
+        await StoreAsync(connection, transaction, "playback.windowWidth", clean.Playback.WindowWidth, "number", token);
+        await StoreAsync(connection, transaction, "playback.windowHeight", clean.Playback.WindowHeight, "number", token);
         await StoreAsync(connection, transaction, "ratingHistory.enabled", clean.RatingRetention.Enabled, "boolean", token);
         await StoreAsync(connection, transaction, "appearance.themeMode", clean.Appearance.ThemeMode, "string", token);
         await StoreAsync(connection, transaction, "movieWall.posterOrientation", clean.MovieWallDisplay.PosterOrientation, "string", token);
@@ -204,7 +214,14 @@ public sealed class SettingsSaveCoordinator(
             },
             MetadataProviderSettingsService.NormalizeJavBus(input.JavBus ?? SettingsDefaults.JavBus),
             new(nfoPolicy, nfoOutput, true, true),
-            new(player, useSystemDefault),
+            input.Playback with { PlayerPath = player, UseSystemDefault = useSystemDefault,
+                DefaultMode = input.Playback.DefaultMode == "fullscreen" ? "fullscreen" : "floating",
+                SeekForwardSeconds = Math.Clamp(input.Playback.SeekForwardSeconds, 1, 600),
+                SeekBackwardSeconds = Math.Clamp(input.Playback.SeekBackwardSeconds, 1, 600),
+                WindowWidth = Math.Clamp(input.Playback.WindowWidth, 480, 2400),
+                WindowHeight = Math.Clamp(input.Playback.WindowHeight, 320, 1600),
+                WindowX = double.IsFinite(input.Playback.WindowX) ? input.Playback.WindowX : 0,
+                WindowY = double.IsFinite(input.Playback.WindowY) ? input.Playback.WindowY : 0 },
             new(input.RatingRetention.Enabled),
             new(theme),
             mediaStorage,

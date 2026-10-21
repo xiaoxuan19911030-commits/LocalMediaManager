@@ -51,11 +51,54 @@ public sealed class PlaybackSettingsServiceTests : IAsyncLifetime
         await File.WriteAllBytesAsync(player, [1]);
         var service = new PlaybackSettingsService(Database, LegacyDatabase);
 
-        await service.SaveAsync(new(player, false));
+        await service.SaveAsync(new(player, false, false, false, "fullscreen", 45, 7, false, 120, 80, 1000, 640));
         PlaybackSettingsDto result = await service.ReadAsync();
 
         Assert.False(result.UseSystemDefault);
         Assert.Equal(Path.GetFullPath(player), result.PlayerPath);
+        Assert.False(result.RememberPosition);
+        Assert.False(result.RememberSize);
+        Assert.Equal("fullscreen", result.DefaultMode);
+        Assert.Equal(45, result.SeekForwardSeconds);
+        Assert.Equal(7, result.SeekBackwardSeconds);
+        Assert.False(result.RememberProgress);
+        Assert.Equal(120, result.WindowX);
+        Assert.Equal(80, result.WindowY);
+        Assert.Equal(1000, result.WindowWidth);
+        Assert.Equal(640, result.WindowHeight);
+    }
+
+    [Fact]
+    public async Task MissingNewSettingsUseDefaultsWithoutWritingThem()
+    {
+        PlaybackSettingsDto settings = await new PlaybackSettingsService(Database, LegacyDatabase).ReadAsync();
+        Assert.True(settings.RememberPosition);
+        Assert.True(settings.RememberSize);
+        Assert.Equal("floating", settings.DefaultMode);
+        Assert.Equal(30, settings.SeekForwardSeconds);
+        Assert.Equal(5, settings.SeekBackwardSeconds);
+        Assert.True(settings.RememberProgress);
+        Assert.Equal(1, settings.PlaybackRate);
+        Assert.False(settings.AutoPlayNext);
+        Assert.True(settings.RememberVolume);
+        Assert.False(settings.DefaultMuted);
+        await using var connection = new SqliteConnection($"Data Source={Database}");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM AppSettings WHERE Key IN ('playback.rememberPosition','playback.rememberSize','playback.defaultMode','playback.seekForwardSeconds','playback.seekBackwardSeconds','playback.rememberProgress','playback.windowX','playback.windowY','playback.windowWidth','playback.windowHeight')";
+        Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
+    }
+
+    [Fact]
+    public async Task SavingWindowPreferencesDoesNotRewriteOrValidateDesktopPlayerPath()
+    {
+        var service = new PlaybackSettingsService(Database, LegacyDatabase);
+        PlaybackSettingsDto settings = await service.SavePreferencesAsync(new("C:\\Player\\player.exe", false, true, true, "floating", 30, 5, true, 80, 40, 900, 560));
+        PlaybackSettingsDto read = await service.ReadAsync();
+        Assert.True(settings.UseSystemDefault);
+        Assert.Equal("", read.PlayerPath);
+        Assert.Equal(80, read.WindowX);
+        Assert.Equal(900, read.WindowWidth);
     }
 
     [Fact]

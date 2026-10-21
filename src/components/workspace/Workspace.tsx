@@ -31,6 +31,10 @@ export function WorkspacePage({
   error,
   empty,
   layoutMeasurement,
+  listToolbar = false,
+  headerMaxWidth = false,
+  headerAlign = 'center',
+  pageBackground = 'default',
   children,
 }: {
   title: string
@@ -46,11 +50,27 @@ export function WorkspacePage({
   error?: string
   empty?: { title: string; description: string }
   layoutMeasurement?: ReactNode
+  listToolbar?: boolean
+  headerMaxWidth?: number | false
+  headerAlign?: 'left' | 'center'
+  pageBackground?: 'default' | 'paper'
   children?: ReactNode
 }) {
-  return <Box>
-    <Paper variant="outlined" sx={{ p: { xs: 1.25, md: 1.5 }, borderRadius: 2.25, mb: 1.25 }}>
-      <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.25} sx={{ alignItems: { xs: 'stretch', lg: 'center' }, justifyContent: 'space-between' }}>
+  return <Box sx={pageBackground === 'paper' ? { bgcolor: 'background.paper', minHeight: '100vh' } : undefined}>
+    {listToolbar ? <Paper variant="outlined" data-list-toolbar sx={{ p: 1.25, minHeight: 70, boxSizing: 'border-box', borderRadius: 2.25, mb: 1.25, width: '100%', overflowX: 'auto' }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: .75, minWidth: 'max-content' }}>
+        <Box sx={{ flex: '0 0 auto', minWidth: 100, whiteSpace: 'nowrap' }}>
+          <Typography variant="h6" sx={{ fontWeight: 900, lineHeight: 1.3 }}>{title}</Typography>
+          {description && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', whiteSpace: 'nowrap' }}>{description}</Typography>}
+          {stats}
+        </Box>
+        {headerSearch && <Box sx={{ flex: '1 1 320px', minWidth: 280, maxWidth: 380, '& .MuiFormControl-root': { width: '100%', minWidth: 0 }, '& .MuiInputBase-root': { height: 36 } }}>{headerSearch}</Box>}
+        {filters && <Box sx={{ flex: '0 0 auto', '& > .MuiStack-root': { flexWrap: 'nowrap', overflow: 'visible' }, '& .MuiButtonBase-root': { whiteSpace: 'nowrap' } }}>{filters}</Box>}
+        {onClearFilters && activeFilterCount > 0 && <Button size="small" color="inherit" onClick={onClearFilters} sx={{ flexShrink: 0, minWidth: 40, height: 36 }}>清空</Button>}
+        <WorkspaceToolbar compact primaryActions={primaryActions} secondaryActions={secondaryActions}/>
+      </Box>
+    </Paper> : <Paper variant="outlined" sx={{ p: { xs: 1.25, md: 1.5 }, minHeight: 70, boxSizing: 'border-box', borderRadius: 2.25, mb: 1.25, width: '100%', ...(headerMaxWidth === false ? { maxWidth: 'none' } : { maxWidth: headerMaxWidth, ...(headerAlign === 'left' ? { ml: 0, mr: 'auto' } : { mx: 'auto' }) }) }}>
+      <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.25} sx={{ alignItems: { xs: 'stretch', lg: 'center' }, justifyContent: 'space-between', '& .MuiButton-root': { minHeight: 36, whiteSpace: 'nowrap' } }}>
         <Box sx={{ minWidth: 0, flex: '0 1 auto' }}>
           <Typography variant="h6" sx={{ fontWeight: 900 }}>{title}</Typography>
           {description && <Typography variant="body2" color="text.secondary" sx={{ mt: .25, maxWidth: 840 }}>{description}</Typography>}
@@ -59,17 +79,17 @@ export function WorkspacePage({
         <WorkspaceToolbar primaryActions={primaryActions} secondaryActions={secondaryActions}/>
       </Stack>
       {stats && <Box sx={{ mt: 1 }}>{stats}</Box>}
-    </Paper>
-    {filters && <FilterBar activeCount={activeFilterCount} onClear={onClearFilters}>{filters}</FilterBar>}
+    </Paper>}
+    {!listToolbar && filters && <Box sx={{ width: '100%' }}><FilterBar activeCount={activeFilterCount} onClear={onClearFilters}>{filters}</FilterBar></Box>}
     {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
     {layoutMeasurement}
     {loading ? <WorkspaceLoading/> : empty ? <EmptyState title={empty.title} description={empty.description}/> : children}
   </Box>
 }
 
-export function WorkspaceToolbar({ primaryActions, secondaryActions }: { primaryActions?: WorkspaceAction[]; secondaryActions?: WorkspaceAction[] }) {
-  const render = (action: WorkspaceAction) => <Button key={action.key} size="small" variant={action.variant ?? 'outlined'} color={action.color ?? 'primary'} startIcon={action.icon} onClick={action.onClick} disabled={action.disabled} sx={{ minHeight: 36, whiteSpace: 'nowrap' }}>{action.label}</Button>
-  return <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
+export function WorkspaceToolbar({ primaryActions, secondaryActions, compact = false }: { primaryActions?: WorkspaceAction[]; secondaryActions?: WorkspaceAction[]; compact?: boolean }) {
+  const render = (action: WorkspaceAction) => <Button key={action.key} size="small" variant={action.variant ?? 'outlined'} color={action.color ?? 'primary'} startIcon={action.icon} onClick={action.onClick} disabled={action.disabled} sx={{ height: 36, whiteSpace: 'nowrap', ...(compact && { minWidth: 0, px: .9, flexShrink: 0, '& .MuiButton-startIcon': { mr: .5, ml: 0 }, '& .MuiSvgIcon-root': { fontSize: 18 } }) }}>{action.label}</Button>
+  return <Stack direction="row" spacing={compact ? .75 : 1} useFlexGap sx={{ flexShrink: 0, flexWrap: compact ? 'nowrap' : 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
     {primaryActions?.map(render)}
     {secondaryActions?.map(render)}
   </Stack>
@@ -78,7 +98,7 @@ export function WorkspaceToolbar({ primaryActions, secondaryActions }: { primary
 export function FilterBar({ children, activeCount = 0, onClear }: { children: ReactNode; activeCount?: number; onClear?: () => void }) {
   return <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 3, mb: 2 }}>
     <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.25} sx={{ alignItems: { xs: 'stretch', lg: 'center' } }}>
-      <Box sx={{ flex: 1, minWidth: 0 }}>{children}</Box>
+      <Box sx={{ flex: 1, minWidth: 0, '& .MuiTextField-root': { minWidth: 126 }, '& .MuiInputBase-root': { minHeight: 40 }, '& .MuiButton-root': { minHeight: 40 } }}>{children}</Box>
       {onClear && activeCount > 0 && <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'flex-end' }}>
         <Button size="small" color="inherit" onClick={onClear}>清空</Button>
       </Stack>}

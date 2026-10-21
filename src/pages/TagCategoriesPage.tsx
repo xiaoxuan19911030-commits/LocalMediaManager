@@ -3,12 +3,12 @@ import CategoryRoundedIcon from '@mui/icons-material/CategoryRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import MovieRoundedIcon from '@mui/icons-material/MovieRounded'
+import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
 import { Box, Card, CardActionArea, CardContent, MenuItem, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material'
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
-import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { FloatingPagination } from '@/components/workspace/MovieWall'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { useAdaptiveGridPageSize } from '@/components/workspace/useAdaptiveGridPageSize'
@@ -125,31 +125,29 @@ export default function TagCategoriesPage() {
   }
   const dirty = libraryId !== 0 || category !== 'all' || sort !== 'count' || Boolean(query)
 
-  const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={`搜索${meta.noun}`} sx={{ width: 'min(600px, 100%)', maxWidth: '100%' }}/>
-  const filters = <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.25} useFlexGap sx={{ alignItems: { xs: 'stretch', lg: 'center' }, flexWrap: 'wrap' }}>
-    <TextField select size="small" label="范围" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ minWidth: { xs: '100%', sm: 180 }, flex: { lg: '0 0 auto' } }}>
+  const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={`搜索${meta.noun}`} sx={{ width: '100%', minWidth: 0, maxWidth: '100%' }}/>
+  const filters = <Stack direction="row" spacing={.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'nowrap', minWidth: 0, overflowX: 'visible' }}>
+    <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ width: 148, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}>
       <MenuItem value={0}>全部标准库</MenuItem>
       {libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}
     </TextField>
-    <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value as SortKey) }} sx={{ minWidth: { xs: '100%', sm: 170 }, flex: { lg: '0 0 auto' } }}>
+    <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value as SortKey) }} sx={{ width: 140, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}>
       <MenuItem value="count">影片数倒序</MenuItem>
       <MenuItem value="count-asc">影片数正序</MenuItem>
       <MenuItem value="name">名称升序</MenuItem>
       <MenuItem value="name-desc">名称降序</MenuItem>
     </TextField>
-    <ToggleButtonGroup exclusive size="small" value={category} onChange={(_, next) => next && selectCategory(next as CategoryKey)} sx={{ flexWrap: 'wrap', gap: 0.75, '& .MuiToggleButtonGroup-grouped': { mx: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'nowrap', px: 1.5, minHeight: 40 } }}>
+    <ToggleButtonGroup exclusive size="small" value={category} onChange={(_, next) => next && selectCategory(next as CategoryKey)} sx={{ flexWrap: 'nowrap', flex: '0 0 auto', gap: .75, '& .MuiToggleButtonGroup-grouped': { mx: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'nowrap', px: 1, height: 36 } }}>
       {(Object.keys(categories) as CategoryKey[]).map((key) => <ToggleButton key={key} value={key}>{categories[key].label}</ToggleButton>)}
     </ToggleButtonGroup>
   </Stack>
 
-  const stats = <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-    <StatusBadge tone="info" label={category === 'all' ? `${total} 个分类项` : `${total} 个${meta.noun}`}/>
-    <StatusBadge tone={libraryId ? 'warning' : 'neutral'} label={libraries.find((library) => library.id === libraryId)?.name ?? '全部标准库'}/>
-  </Stack>
-
-  return <WorkspacePage title="标签" description="按导演、标签、系列、厂商和自定义标签浏览影片。" stats={stats} headerSearch={headerSearch}
+  return <WorkspacePage listToolbar title="标签" description={`共 ${total} 个${category === 'all' ? '分类项' : meta.noun}`} headerSearch={headerSearch}
     filters={filters} activeFilterCount={dirty ? 1 : 0} onClearFilters={clearFilters} loading={loading} error={error}
-    primaryActions={[refreshAction(load)]}>
+    primaryActions={[
+      { key: 'custom-tags', label: '自定义标签管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/tags/custom') },
+      refreshAction(load),
+    ]}>
     {items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(260px,1fr))', gap: 1, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
       {items.map((item) => <Card key={item.id} variant="outlined" sx={{ minWidth: 0 }}>
         <CardActionArea onClick={() => open(item)}>

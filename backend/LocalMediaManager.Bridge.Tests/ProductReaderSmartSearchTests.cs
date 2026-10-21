@@ -491,6 +491,53 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DashboardForcedRefreshReturnsUpdatedRatingsInsteadOfPreviousSnapshot()
+    {
+        MetadataHealthAnalysisService health = new(Database, new MediaStoragePathResolver(Database, root));
+        await health.GetAsync();
+        DashboardSnapshotService service = new(Database, "http://localhost", health, root);
+        Assert.Equal(3, (await service.GetSnapshotAsync(true))!.FavoriteCount);
+        int fullRefreshCount = service.RefreshCountForTests;
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "UPDATE UserMovieState SET HasUserRating=0,UserRating=0 WHERE MovieId=1");
+        }
+        Assert.Equal(2, (await service.GetUserStateSnapshotAsync())!.FavoriteCount);
+        Assert.Equal(fullRefreshCount, service.RefreshCountForTests);
+        Assert.Equal(2, (await service.GetSnapshotAsync(true))!.FavoriteCount);
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "UPDATE UserMovieState SET HasUserRating=1,UserRating=5 WHERE MovieId=1");
+        }
+        Assert.Equal(3, (await service.GetSnapshotAsync(true))!.FavoriteCount);
+    }
+
+    [Fact]
+    public async Task DashboardRestartRefreshesCountsWhileResourceAnalysisIsStarting()
+    {
+        MetadataHealthAnalysisService health = new(Database, new MediaStoragePathResolver(Database, root));
+        await health.GetAsync();
+        DashboardSnapshotService first = new(Database, "http://localhost", health, root);
+        Assert.Equal(3, (await first.GetSnapshotAsync(true))!.FavoriteCount);
+        await WaitForFileAsync(Path.Combine(root, "cache", "dashboard-response-snapshot.json"));
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "UPDATE UserMovieState SET HasUserRating=0,UserRating=0,PlayCount=1 WHERE MovieId=1");
+        }
+        MetadataHealthAnalysisService coldHealth = new(Database, new MediaStoragePathResolver(Database, root), Path.Combine(root, "cold-health"));
+        Assert.Null(coldHealth.TryGetSnapshot());
+        DashboardSnapshotService restarted = new(Database, "http://localhost", coldHealth, root);
+        try {
+            DashboardDto refreshed = (await restarted.GetSnapshotAsync(true))!;
+            Assert.Equal(2, refreshed.FavoriteCount);
+            Assert.Equal(3, refreshed.PlayedCount);
+        } finally {
+            coldHealth.Cancel();
+            await coldHealth.GetAsync();
+        }
+    }
+
+    [Fact]
     public async Task DashboardTwentyConcurrentGetsUseOneRefreshAndPersistOnlyAfterBuild()
     {
         MetadataHealthAnalysisService health = new(Database, new MediaStoragePathResolver(Database, root));
@@ -615,8 +662,24 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         NeighborsDto result = await ProductReader.ReadNeighborsAsync(Database, 1,
             "", null, null, null, null, null, null, true, null, 0, "all", "all", "all", "all", null, "newest");
 
-        Assert.Equal(3, result.PreviousId);
+        Assert.Equal(2, result.PreviousId);
         Assert.Null(result.NextId);
+    }
+
+    [Fact]
+    public async Task FavoriteViewsUseRatingAndLeaveLegacyFavoriteOnlyStateUntouched()
+    {
+        await using (var connection = await Open())
+            await Execute(connection, "UPDATE UserMovieState SET IsFavorite=1,UserRating=0,HasUserRating=0 WHERE MovieId=2");
+
+        MediaPageDto favorites = await ProductReader.ReadCollectionAsync(Database, "http://localhost", "favorites", 24, 0);
+        MovieDetailDto legacy = (await ProductReader.ReadMovieAsync(Database, "http://localhost", 2))!;
+        await using var verify = await Open();
+        long oldFavorite = await ScalarAsync(verify, "SELECT IsFavorite FROM UserMovieState WHERE MovieId=2");
+
+        Assert.Equal([1L, 3L], favorites.Items.Select(item => item.DataId).Order().ToArray());
+        Assert.False(legacy.Favorite);
+        Assert.Equal(1, oldFavorite);
     }
 
     [Fact]
@@ -866,7 +929,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     {
         await AssertRandomInSet(await RandomMovie(), [1, 2, 3]);
         await AssertRandomInSet(await RandomMovie(libraryId: 2), [3]);
-        await AssertRandomInSet(await RandomMovie(favorite: true), [1, 3]);
+        await AssertRandomInSet(await RandomMovie(favorite: true), [1, 2, 3]);
         await AssertRandomInSet(await RandomMovie(movieTagId: 1), [1]);
         await AssertRandomInSet(await RandomMovie(seriesId: 1), [1]);
         await AssertRandomInSet(await RandomMovie(studioId: 1), [1]);
@@ -895,7 +958,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     {
         MediaPageDto result = await Search("未收藏 评分<4");
 
-        Assert.Equal([2], result.Items.Select(item => item.DataId).ToArray());
+        Assert.Empty(result.Items);
     }
 
     [Fact]
@@ -1068,7 +1131,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     private const string CandidateExplainSql = """
         WITH Positive AS (
             SELECT s.MovieId FROM UserMovieState s
-             WHERE COALESCE(s.IsFavorite,0)=1
+             WHERE COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5
                 OR (COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=3.5)
                 OR COALESCE(s.PlayCount,0)>0
         )

@@ -51,7 +51,13 @@ export interface ProviderNetworkSettings {
 export interface ProviderConnectionResult { success: boolean; provider: string; message: string; elapsedMilliseconds: number }
 export interface ProviderDiagnosticResult { provider: string; reachable: boolean; scope: string; recommendation: string; message: string; testedAt: string; elapsedMilliseconds: number; status: 'Available' | 'Partial' | 'Unavailable' | 'AuthenticationRequired' | 'RateLimited' | 'PathMappingMissing' | 'ConfigurationError'; lastSuccessfulAt?: string }
 export interface NfoSettings { exportPolicy: 'SkipExisting' | 'SeparateFile'; outputDirectory: string; fillEmptyOnly: boolean; includeImages: boolean }
-export interface PlaybackSettings { playerPath: string; useSystemDefault: boolean }
+export interface PlaybackSettings {
+  playerPath: string; useSystemDefault: boolean
+  rememberPosition: boolean; rememberSize: boolean; defaultMode: 'floating' | 'fullscreen'
+  seekForwardSeconds: number; seekBackwardSeconds: number; rememberProgress: boolean
+  playbackRate: number; autoPlayNext: boolean; rememberVolume: boolean; defaultMuted: boolean; volume: number
+  windowX: number; windowY: number; windowWidth: number; windowHeight: number
+}
 export interface RatingRetentionSettings { enabled: boolean }
 export interface AppearanceSettings { themeMode: 'light' | 'dark' }
 export interface MovieWallDisplaySettings {

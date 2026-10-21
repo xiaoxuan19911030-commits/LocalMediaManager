@@ -1,6 +1,6 @@
 import { bridge, currentClientRuntime, serverOrigin } from '@/services/bridge'
 import { isWebClient } from '@/services/clientPlatform'
-import type { PlaybackSource } from '@/types/media'
+import type { AdvancedSearchFilters, PlaybackSource } from '@/types/media'
 import { resolvePlaybackSource, type PlaybackMode } from '@/services/playbackSource'
 
 function playbackMode(): PlaybackMode {
@@ -23,7 +23,7 @@ export function resolvePlaybackUrl(url: string, base = serverOrigin(), web = isW
   } catch { return '' }
 }
 
-export async function playMovie(movieId: number) {
+export async function playMovie(movieId: number, filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, autoNext = false) {
   let source: PlaybackSource
   try { source = await bridge.playSource(movieId) } catch (error) {
     if (isConnectivityError(error)) throw new Error('Server 不可达，无法获取播放源。')
@@ -39,8 +39,9 @@ export async function playMovie(movieId: number) {
     }
     const url = resolvePlaybackUrl(ticket.url)
     if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
+    const neighbors = await bridge.neighbors(movieId, filters).catch(() => ({} as { nextId?: number }))
     window.dispatchEvent(new CustomEvent('lmm:web-playback', { detail: {
-      movieId, mediaFileId: resolved.mediaFileId ?? 0, url,
+      movieId, mediaFileId: resolved.mediaFileId ?? 0, url, nextMovieId: neighbors.nextId, filters, autoNext,
     }}))
     return
   }

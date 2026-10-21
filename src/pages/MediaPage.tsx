@@ -4,7 +4,7 @@ import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRigh
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import { Divider, MenuItem, MenuList, Paper, Snackbar, Stack } from '@mui/material'
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { useSearchParams } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { MovieWall, type MovieWallDefaults } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
@@ -21,6 +21,7 @@ const numericParam = (params: URLSearchParams, name: string) => {
 }
 
 export default function MediaPage() {
+  const navigate = useNavigate()
   const [params] = useSearchParams()
   const category = useMemo(() => {
     const actorId = numericParam(params, 'actorId')
@@ -156,6 +157,13 @@ export default function MediaPage() {
     closeContextMenu()
     if (item) bridge.syncMovie(item.dataId).then((result) => setNotice(`${result.message} 可在任务中心查看进度。`)).catch((reason: Error) => setNotice(reason.message))
   }
+  const openContextRename = () => {
+    const movieIds = editMode && selected.length > 0
+      ? selected
+      : contextMenu?.item ? [contextMenu.item.dataId] : []
+    closeContextMenu()
+    if (movieIds.length) navigate('/organizer', { state: { lmmOrganizerRequest: { action: 'rename', movieIds } } })
+  }
   const generateContextImage = (type: string) => {
     const item = contextMenu?.item
     closeContextMenu()
@@ -211,11 +219,12 @@ export default function MediaPage() {
         <MenuItem key="batch-sync" onClick={() => { closeContextMenu(); void createBatchSync() }}>批量同步信息</MenuItem>,
         <MenuItem key="batch-screenshot" onClick={() => { closeContextMenu(); void createBatchImageTasks('Screenshot') }}>批量生成截图</MenuItem>,
         <MenuItem key="batch-gif" onClick={() => { closeContextMenu(); void createBatchImageTasks('GIF') }}>批量生成 GIF</MenuItem>,
-        <MenuItem key="batch-rename" onClick={() => { closeContextMenu(); setNotice('批量重命名请到批量整理流程中执行。') }}>批量重命名</MenuItem>,
+        <MenuItem key="batch-rename" onClick={openContextRename}>批量重命名</MenuItem>,
         <Divider key="batch-divider"/>,
         <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>删除影片文件</MenuItem>,
       ] : [
         <MenuItem key="sync" onClick={syncContextMovie}>同步信息</MenuItem>,
+        <MenuItem key="rename" onClick={openContextRename}>重命名</MenuItem>,
         <Divider key="divider-1"/>,
         <Divider key="crop-divider" />,
         <MenuItem key="crop" onMouseEnter={() => setCropSubmenuOpen(true)} onClick={() => setCropSubmenuOpen((open) => !open)} aria-haspopup="menu" aria-expanded={cropSubmenuOpen}>裁切封面<KeyboardArrowRightRoundedIcon fontSize="small" sx={{ ml: 'auto' }}/></MenuItem>,

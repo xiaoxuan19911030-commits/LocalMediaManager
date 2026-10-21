@@ -1227,6 +1227,26 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     public async Task<object> RetryAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.RetryAsync(id), "ImageCacheRebuild"=>await imageCache.RetryAsync(id), "Organizer"=>await organizer.RetryAsync(id), "ActorProfileComplete"=>await actorProfileComplete.RetryAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.RetryAsync(id), var type when IsDelete(type)=>await safeDelete.RetryAsync(id), _=>await libraries.RetryTaskAsync(id) };
     public async Task<TaskCleanupResult> DeleteAsync(long id)
     {
+        // A MetadataRepair dry-run is a disposable plan. It has no file or
+        // recovery dependency until execution starts, so PreviewReady must be
+        // explicitly discardable instead of being treated as an active task.
+        if (string.Equals(await TypeAsync(id), "MetadataRepair", StringComparison.OrdinalIgnoreCase))
+        {
+            await using var previewConnection = await OpenWriteAsync();
+            await using var previewTransaction = await previewConnection.BeginTransactionAsync();
+            await using var previewCommand = previewConnection.CreateCommand();
+            previewCommand.Transaction = (SqliteTransaction)previewTransaction;
+            previewCommand.CommandText = "SELECT Status FROM Tasks WHERE Id=$id";
+            previewCommand.Parameters.AddWithValue("$id", id);
+            string? previewStatus = (await previewCommand.ExecuteScalarAsync())?.ToString();
+            if (previewStatus == "PreviewReady" && !IsExecuting(id))
+            {
+                await ExecuteAsync(previewConnection, "DELETE FROM TaskLogs WHERE TaskId=$id; DELETE FROM Tasks WHERE Id=$id AND TaskType='MetadataRepair' AND Status='PreviewReady'", previewTransaction, ("$id", id));
+                await previewTransaction.CommitAsync();
+                return new(1, "MetadataRepair 预演任务已丢弃；未执行任何元数据修复。");
+            }
+            await previewTransaction.RollbackAsync();
+        }
         TaskCleanupResult result = await CleanupAsync("terminal", taskId: id);
         if (result.Count == 0) {
             await using var connection = await OpenWriteAsync();

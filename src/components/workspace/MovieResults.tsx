@@ -6,7 +6,6 @@ import type { MouseEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { MediaCard, MediaCardGrid } from '@/components/MediaCard'
 import { EmptyState, SectionTitle } from '@/components/ProductComponents'
-import { StatusBadge } from '@/components/workspace/StatusBadges'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import type { MediaItem } from '@/types/media'
 import type { WorkspaceViewMode } from '@/components/workspace/Workspace'
@@ -100,15 +99,12 @@ export function MovieList({ items, onPlay, onOpen, onContextMenu, onRatingClick 
     {items.map(item => {
       const title = item.title || item.code || `#${item.dataId}`
       return <Card key={item.dataId} variant="outlined" onClick={() => openDelayed(item)} onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); playNow(item) }} onContextMenu={(event) => onContextMenu?.(event, item)}><CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}>
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(130px,.7fr) minmax(220px,1.3fr) 120px 120px auto' }, gap: 1.25, alignItems: 'center' }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(130px,.7fr) minmax(220px,1.3fr) 120px auto' }, gap: 1.25, alignItems: 'center' }}>
           <Box sx={{ minWidth: 0 }}><Typography noWrap sx={{ fontWeight: 800 }}>{item.code || `#${item.dataId}`}</Typography><Typography variant="caption" color="text.secondary">ID {item.dataId}</Typography></Box>
           <Tooltip title={title}><Typography noWrap>{title}</Typography></Tooltip>
           <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
             <Rating size="small" value={Math.max(0, Math.min(5, item.grade || 0))} onChange={(_, value) => onRatingClick?.(item, value)}/>
           </Box>
-          <Stack direction="row" spacing={.5} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            {item.favorite && <StatusBadge tone="error" label="收藏"/>}
-          </Stack>
           <Stack direction="row" spacing={.5} sx={{ justifyContent: 'flex-end' }}>
             <Button size="small" startIcon={<PlayArrowRoundedIcon/>} onClick={(event) => { event.stopPropagation(); onPlay(item) }}>播放</Button>
             <Button size="small" startIcon={<OpenInNewRoundedIcon/>} onClick={(event) => { event.stopPropagation(); onOpen(item) }}>详情</Button>

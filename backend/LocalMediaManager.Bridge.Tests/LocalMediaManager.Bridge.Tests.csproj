@@ -45,5 +45,7 @@
     <Content Include="..\LocalMediaManager.Migration\migrations\0026_DeleteProtection.sql" Link="migrations\0026_DeleteProtection.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0027_TaskHistoryDismissals.sql" Link="migrations\0027_TaskHistoryDismissals.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0028_OrphanScanSnapshotLifetime.sql" Link="migrations\0028_OrphanScanSnapshotLifetime.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0029_CustomTagCategories.sql" Link="migrations\0029_CustomTagCategories.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0030_AutomationPlans.sql" Link="migrations\0030_AutomationPlans.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

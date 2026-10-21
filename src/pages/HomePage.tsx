@@ -83,13 +83,17 @@ export default function HomePage() {
   const organizationLoadedAt = useRef(0)
   const disposed = useRef(false)
   const queuedForceRefresh = useRef(false)
+  const queuedUserStateOnly = useRef(true)
   const consecutiveFailures = useRef(0)
   const cooldownUntil = useRef(0)
 
-  const load = useCallback(async (showLoading = false, forceRefresh = false) => {
+  const load = useCallback(async (showLoading = false, forceRefresh = false, userStateOnly = false) => {
     if (disposed.current) return
     if (inFlight.current) {
-      if (forceRefresh) queuedForceRefresh.current = true
+      if (forceRefresh) {
+        queuedForceRefresh.current = true
+        queuedUserStateOnly.current = queuedUserStateOnly.current && userStateOnly
+      }
       return inFlight.current
     }
     if (!forceRefresh && Date.now() < cooldownUntil.current) return
@@ -105,14 +109,14 @@ export default function HomePage() {
         if (delay) await new Promise(resolve => window.setTimeout(resolve, delay))
         if (disposed.current) return
         try {
-          const value = await bridge.dashboard(forceRefresh, controller.signal)
+          const value = await bridge.dashboard(forceRefresh, controller.signal, userStateOnly)
           if (isDashboardPending(value)) {
             failure = new Error(value.message)
             continue
           }
           if (disposed.current) return
           setDashboard(value)
-          if (!organizationInFlight.current && Date.now() - organizationLoadedAt.current >= 60_000) {
+          if (!userStateOnly && !organizationInFlight.current && Date.now() - organizationLoadedAt.current >= 60_000) {
             const organizationController = new AbortController()
             organizationAbortController.current = organizationController
             const organizationRun = bridge.smartOrganization(undefined, 200, organizationController.signal).then(result => {
@@ -151,7 +155,9 @@ export default function HomePage() {
       setRefreshing(false)
       if (!disposed.current && queuedForceRefresh.current) {
         queuedForceRefresh.current = false
-        window.setTimeout(() => void load(false, true), 0)
+        const onlyUserState = queuedUserStateOnly.current
+        queuedUserStateOnly.current = true
+        window.setTimeout(() => void load(false, true, onlyUserState), 0)
       }
     }
   }, [])
@@ -160,7 +166,14 @@ export default function HomePage() {
     disposed.current = false
     void load(true, true)
     const refreshWhenVisible = () => { if (document.visibilityState === 'visible') void load() }
-    const refreshAfterChange = () => {
+    const refreshAfterChange = (event: Event) => {
+      const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
+      if (path.endsWith('/playback-position')) return
+      const onlyUserState = /^\/api\/videos\/(?:\d+\/state|batch\/(?:rating|favorite)|\d+\/playback-record)$/.test(path)
+      if (onlyUserState) {
+        if (document.visibilityState === 'visible') void load(false, true, true)
+        return
+      }
       organizationAbortController.current?.abort()
       organizationAbortController.current = undefined
       organizationInFlight.current = undefined

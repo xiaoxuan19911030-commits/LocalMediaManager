@@ -4,6 +4,9 @@ export interface LibrarySummary {
   readOnly: boolean
 }
 
+export interface TagOption { id: number; name: string; movieCount: number; isRating: boolean; categoryId: number }
+export interface TagCategory { id: number; name: string; sortOrder: number; isSystem: boolean; tags: TagOption[] }
+
 export interface MetadataCheck { key: string; label: string; complete: boolean }
 export interface MetadataStatus {
   state: 'complete' | 'partial' | 'unscraped'
@@ -475,6 +478,7 @@ export interface SmartOrganizationCategory { key: SmartOrganizationCategoryKey; 
 export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number }
 export interface SmartOrganizationReport { categories: SmartOrganizationCategory[]; issues: SmartOrganizationIssue[] }
 export interface MutationResult { changed: boolean; auditId: number; message: string }
+export interface TagSuggestion { id: number; name: string; evidenceMovies: number; reason: string }
 export interface ImpactPreview { operation: string; entityId: number; name: string; affectedMovies: number; confirmationToken: string; warnings: string[] }
 export interface ActorRepairPreview { candidateActors: number; affectedRelations: number; confirmationToken: string; warnings: string[] }
 export interface NeighborResult { previousId?: number; nextId?: number }

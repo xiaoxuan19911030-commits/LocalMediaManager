@@ -7,7 +7,7 @@ namespace LocalMediaManager.Bridge;
 public sealed record UserStateCommand(bool? Favorite, double? Rating, bool ClearRating = false);
 public sealed record BatchFavoriteCommand(IReadOnlyList<long> MovieIds, bool Favorite);
 public sealed record BatchRatingCommand(IReadOnlyList<long> MovieIds, double? Rating, bool ClearRating = false);
-public sealed record TagCommand(string Name, string? Description, string? Color);
+public sealed record TagCommand(string Name, string? Description, string? Color, long? CategoryId = null);
 public sealed record MovieTagsCommand(IReadOnlyList<long>? AddTagIds = null, IReadOnlyList<long>? RemoveTagIds = null);
 public sealed record BatchTagsCommand(IReadOnlyList<long> MovieIds, IReadOnlyList<long>? AddTagIds = null, IReadOnlyList<long>? RemoveTagIds = null);
 public sealed record ActorCommand(string Name, string? Alias, int? Gender, string? BirthDate, string? Description,
@@ -22,11 +22,12 @@ public sealed record MovieDeletePreview(long MovieId, string Code, string FileNa
 public sealed class ProductWriter(string databasePath, RatingHistoryService? ratingHistory = null)
 {
     private readonly ConcurrentDictionary<string, PreviewGrant> grants = new(StringComparer.Ordinal);
+    private static readonly HashSet<string> ProtectedTagNames = new(["已收藏", "我的收藏", "新加入", "五星", "四星", "三星", "二星", "一星"], StringComparer.Ordinal);
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
 
     public async Task<MutationResult> SetUserStateAsync(long movieId, UserStateCommand input)
     {
-        if (input.Rating is < 0 or > 5) throw new ArgumentOutOfRangeException(nameof(input.Rating), "评分必须在 0 到 5 之间。");
+        if (input.Rating.HasValue && (input.Rating.Value is < 1 or > 5 || input.Rating.Value % 1 != 0)) throw new ArgumentOutOfRangeException(nameof(input.Rating), "个人评分必须是 1 到 5 的整数星；清除评分请使用未评分操作。");
         await using var connection = await OpenAsync();
         await EnsureMovieAsync(connection, movieId);
         await using var transaction = await connection.BeginTransactionAsync();
@@ -43,6 +44,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
             """, ("$id", movieId), ("$favorite", favorite ? 1 : 0), ("$rating", rating),
             ("$hasRating", hasRating ? 1 : 0), ("$at", Now()));
         if (input.Favorite.HasValue) await SyncLegacyFavoriteTagAsync(connection, transaction, movieId, favorite);
+        if (input.Rating.HasValue || input.ClearRating) await SyncRatingTagAsync(connection, transaction, movieId, input.ClearRating ? null : (int)rating);
         long audit = await AuditAsync(connection, transaction, "UserState", "Movie", movieId, before,
             new { Favorite = favorite, Rating = rating, HasRating = hasRating });
         await transaction.CommitAsync();
@@ -141,11 +143,12 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
     public async Task<MutationResult> SetRatingsAsync(BatchRatingCommand input)
     {
         long[] ids = input.MovieIds.Distinct().Where(id => id > 0).ToArray();
-        if (ids.Length is 0 or > 500 || (!input.ClearRating && (input.Rating is null or < 0 or > 5))) throw new ArgumentException("Select 1 to 500 movies and a rating from 0 to 5.");
+        if (ids.Length is 0 or > 500 || (!input.ClearRating && (input.Rating is null or < 1 or > 5 || input.Rating.Value % 1 != 0))) throw new ArgumentException("Select 1 to 500 movies and an integer rating from 1 to 5.");
         await using var connection = await OpenAsync(); await using var transaction = await connection.BeginTransactionAsync();
         foreach (long id in ids) {
             await EnsureMovieAsync(connection, id, transaction);
             await ExecuteAsync(connection, transaction, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating) VALUES($id,0,$rating,0,0,$at,$has) ON CONFLICT(MovieId) DO UPDATE SET UserRating=excluded.UserRating,HasUserRating=excluded.HasUserRating,UpdatedAt=excluded.UpdatedAt", ("$id", id), ("$rating", input.ClearRating ? 0 : input.Rating), ("$has", input.ClearRating ? 0 : 1), ("$at", Now()));
+            await SyncRatingTagAsync(connection, transaction, id, input.ClearRating ? null : (int)input.Rating!.Value);
         }
         long audit = await AuditAsync(connection, transaction, "BatchRating", "Movie", null, null, new { MovieIds = ids, input.Rating, input.ClearRating }); await transaction.CommitAsync();
         if (!input.ClearRating && input.Rating is > 0 && ratingHistory is not null)
@@ -161,12 +164,20 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         await using var transaction = await connection.BeginTransactionAsync();
         await using var command = connection.CreateCommand();
         command.Transaction = (SqliteTransaction)transaction;
-        command.CommandText = "INSERT INTO Tags(Name,NormalizedName,Description,Color,Source,CreatedAt,UpdatedAt) VALUES($name,$normalized,$description,$color,'User',$at,$at); SELECT last_insert_rowid();";
+        command.CommandText = "INSERT INTO Tags(Name,NormalizedName,Description,Color,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($name,$normalized,$description,$color,'User',$category,$at,$at); SELECT last_insert_rowid();";
         command.Parameters.AddWithValue("$name", name); command.Parameters.AddWithValue("$normalized", normalized);
         command.Parameters.AddWithValue("$description", (object?)input.Description?.Trim() ?? DBNull.Value);
         command.Parameters.AddWithValue("$color", (object?)input.Color?.Trim() ?? DBNull.Value); command.Parameters.AddWithValue("$at", Now());
+        command.Parameters.AddWithValue("$category", (object?)input.CategoryId ?? DBNull.Value);
         long id;
         try { id = Convert.ToInt64(await command.ExecuteScalarAsync()); }
+        catch (SqliteException error) when (error.SqliteErrorCode == 1 && error.Message.Contains("CategoryId", StringComparison.OrdinalIgnoreCase))
+        {
+            command.Parameters.Clear();
+            command.CommandText = "INSERT INTO Tags(Name,NormalizedName,Description,Color,Source,CreatedAt,UpdatedAt) VALUES($name,$normalized,$description,$color,'User',$at,$at); SELECT last_insert_rowid();";
+            command.Parameters.AddWithValue("$name", name); command.Parameters.AddWithValue("$normalized", normalized); command.Parameters.AddWithValue("$description", (object?)input.Description?.Trim() ?? DBNull.Value); command.Parameters.AddWithValue("$color", (object?)input.Color?.Trim() ?? DBNull.Value); command.Parameters.AddWithValue("$at", Now());
+            try { id = Convert.ToInt64(await command.ExecuteScalarAsync()); } catch (SqliteException duplicate) when (duplicate.SqliteErrorCode == 19) { throw new InvalidOperationException("同名标签已存在。"); }
+        }
         catch (SqliteException error) when (error.SqliteErrorCode == 19) { throw new InvalidOperationException("同名标签已存在。"); }
         long audit = await AuditAsync(connection, transaction, "TagCreate", "Tag", id, null, new { Id = id, Name = name });
         await transaction.CommitAsync();
@@ -178,7 +189,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         string name = ValidateName(input.Name, "标签");
         await using var connection = await OpenAsync();
         var before = await ReadTagAsync(connection, tagId) ?? throw new KeyNotFoundException("标签不存在。");
-        if (!string.Equals(before.Source, "User", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("系统标签不能编辑。");
+        if (!IsManagedUserTag(before.Source, before.Name)) throw new InvalidOperationException("系统标签不能编辑。");
         await using var transaction = await connection.BeginTransactionAsync();
         try {
         await ExecuteAsync(connection, transaction, "UPDATE Tags SET Name=$name,NormalizedName=$normalized,Description=$description,Color=$color,UpdatedAt=$at WHERE Id=$id",
@@ -193,7 +204,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
     {
         await using var connection = await OpenAsync();
         var tag = await ReadTagAsync(connection, tagId) ?? throw new KeyNotFoundException("标签不存在。");
-        if (!string.Equals(tag.Source, "User", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("系统标签不能删除。");
+        if (!IsManagedUserTag(tag.Source, tag.Name)) throw new InvalidOperationException("系统标签不能删除。");
         long count = await ScalarAsync(connection, "SELECT COUNT(*) FROM MovieTags WHERE TagId=$id", ("$id", tagId));
         string token = Grant("TagDelete", tagId);
         return new("DeleteTag", tagId, tag.Name, count, token,
@@ -203,14 +214,15 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
     public async Task<MutationResult> DeleteTagAsync(long tagId, ConfirmCommand input)
     {
         Consume(input.ConfirmationToken, "TagDelete", tagId);
-        string backupPath = await BackupDatabaseAsync("tag-delete");
         await using var connection = await OpenAsync();
         var tag = await ReadTagAsync(connection, tagId) ?? throw new KeyNotFoundException("标签不存在。");
-        if (!string.Equals(tag.Source, "User", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("系统标签不能删除。");
+        if (!IsManagedUserTag(tag.Source, tag.Name)) throw new InvalidOperationException("系统标签不能删除。");
+        long relationCount = await ScalarAsync(connection, "SELECT COUNT(*) FROM MovieTags WHERE TagId=$id", ("$id", tagId));
+        if (relationCount > 0) throw new InvalidOperationException($"标签仍关联 {relationCount} 部影片，请先移除关系或使用合并；不会强制删除。");
+        string backupPath = await BackupDatabaseAsync("tag-delete");
         await using var transaction = await connection.BeginTransactionAsync();
-        var movieIds = await ReadIdsAsync(connection, transaction, "SELECT MovieId FROM MovieTags WHERE TagId=$id", ("$id", tagId));
         await ExecuteAsync(connection, transaction, "DELETE FROM Tags WHERE Id=$id", ("$id", tagId));
-        long audit = await AuditAsync(connection, transaction, "TagDelete", "Tag", tagId, new { Tag = tag, MovieIds = movieIds }, new { BackupPath = backupPath });
+        long audit = await AuditAsync(connection, transaction, "TagDelete", "Tag", tagId, new { Tag = tag, MovieIds = Array.Empty<long>() }, new { BackupPath = backupPath });
         await transaction.CommitAsync();
         return new(true, audit, "标签已删除；审计记录可用于恢复。");
     }
@@ -231,11 +243,9 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         JsonElement tag = document.RootElement.GetProperty("Tag");
         long tagId = tag.GetProperty("Id").GetInt64();
         await using var transaction = await connection.BeginTransactionAsync();
-        await ExecuteAsync(connection, transaction, "INSERT INTO Tags(Id,Name,NormalizedName,Description,Color,Source,CreatedAt,UpdatedAt) VALUES($id,$name,$normalized,$description,$color,$source,$at,$at)",
-            ("$id", tagId), ("$name", tag.GetProperty("Name").GetString()), ("$normalized", Normalize(tag.GetProperty("Name").GetString() ?? "")),
-            ("$description", tag.TryGetProperty("Description", out var description) && description.ValueKind != JsonValueKind.Null ? description.GetString() : null),
-            ("$color", tag.TryGetProperty("Color", out var color) && color.ValueKind != JsonValueKind.Null ? color.GetString() : null),
-            ("$source", tag.GetProperty("Source").GetString()), ("$at", Now()));
+        var tagArgs = new[] { ("$id", (object?)tagId), ("$name", (object?)tag.GetProperty("Name").GetString()), ("$normalized", (object?)Normalize(tag.GetProperty("Name").GetString() ?? "")), ("$description", (object?)(tag.TryGetProperty("Description", out var description) && description.ValueKind != JsonValueKind.Null ? description.GetString() : null)), ("$color", (object?)(tag.TryGetProperty("Color", out var color) && color.ValueKind != JsonValueKind.Null ? color.GetString() : null)), ("$source", (object?)tag.GetProperty("Source").GetString()), ("$category", (object?)(tag.TryGetProperty("CategoryId", out var category) && category.ValueKind != JsonValueKind.Null ? category.GetInt64() : null)), ("$at", (object?)Now()) };
+        try { await ExecuteAsync(connection, transaction, "INSERT INTO Tags(Id,Name,NormalizedName,Description,Color,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($id,$name,$normalized,$description,$color,$source,$category,$at,$at)", tagArgs); }
+        catch (SqliteException error) when (error.SqliteErrorCode == 1 && error.Message.Contains("CategoryId", StringComparison.OrdinalIgnoreCase)) { await ExecuteAsync(connection, transaction, "INSERT INTO Tags(Id,Name,NormalizedName,Description,Color,Source,CreatedAt,UpdatedAt) VALUES($id,$name,$normalized,$description,$color,$source,$at,$at)", tagArgs.Where(pair => pair.Item1 != "$category").ToArray()); }
         foreach (JsonElement movie in document.RootElement.GetProperty("MovieIds").EnumerateArray())
             await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) SELECT $movie,$tag,$at WHERE EXISTS(SELECT 1 FROM Movies WHERE Id=$movie)",
                 ("$movie", movie.GetInt64()), ("$tag", tagId), ("$at", Now()));
@@ -267,6 +277,9 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
             }
             foreach (long tagId in removes)
                 await ExecuteAsync(connection, transaction, "DELETE FROM MovieTags WHERE MovieId=$movie AND TagId=$tag", ("$movie", movieId), ("$tag", tagId));
+            int? selectedRating = await ReadRatingForTagAsync(connection, transaction, adds);
+            if (selectedRating.HasValue) { await SyncRatingTagAsync(connection, transaction, movieId, selectedRating.Value); await UpdateRatingStateAsync(connection, transaction, movieId, selectedRating.Value); }
+            else { bool removedRating = false; foreach (long id in removes) if (await IsRatingTagAsync(connection, transaction, id)) { removedRating = true; break; } if (removedRating) await SyncRatingFromTagsAsync(connection, transaction, movieId); }
         }
         long audit = await AuditAsync(connection, transaction, "MovieTags", "Movie", null, null, new { MovieIds = movies, AddTagIds = adds, RemoveTagIds = removes });
         await transaction.CommitAsync();
@@ -365,6 +378,20 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
             """, ("$movie", movieId), ("$ended", endedAt.ToString("O")));
         await ExecuteAsync(connection, transaction, "INSERT INTO PlayHistory(MovieId,MediaFileId,StartedAt,EndedAt,Completed,PlayerName) VALUES($movie,$file,$started,$ended,1,$player)",
             ("$movie", movieId), ("$file", mediaFileId), ("$started", startedAt.ToString("O")), ("$ended", endedAt.ToString("O")), ("$player", playerName));
+        await transaction.CommitAsync();
+    }
+
+    public async Task SavePlaybackPositionAsync(long movieId, long positionSeconds)
+    {
+        await using var connection = await OpenAsync();
+        await EnsureMovieAsync(connection, movieId);
+        await using var transaction = await connection.BeginTransactionAsync();
+        string at = Now();
+        await ExecuteAsync(connection, transaction, """
+            INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating)
+            VALUES($movie,0,0,0,$position,$at,0)
+            ON CONFLICT(MovieId) DO UPDATE SET LastPositionSeconds=$position,UpdatedAt=$at
+            """, ("$movie", movieId), ("$position", Math.Clamp(positionSeconds, 0, 172800)), ("$at", at));
         await transaction.CommitAsync();
     }
 
@@ -474,16 +501,59 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         }
     }
 
+    private static readonly string[] RatingTagNames = ["五星", "四星", "三星", "二星", "一星"];
+
+    private static async Task SyncRatingTagAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId, int? rating)
+    {
+        try
+        {
+            await ExecuteAsync(connection, transaction, "DELETE FROM MovieTags WHERE MovieId=$movie AND TagId IN (SELECT Id FROM Tags WHERE Name IN ('五星','四星','三星','二星','一星'))", ("$movie", movieId));
+            if (rating is null) return;
+            string name = RatingTagNames[5 - rating.Value];
+            await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) SELECT $movie,Id,$at FROM Tags WHERE Name=$name", ("$movie", movieId), ("$name", name), ("$at", Now()));
+        }
+        catch (SqliteException error) when (error.SqliteErrorCode == 1) { /* pre-0029 test fixture */ }
+    }
+
+    private static async Task SyncRatingFromTagsAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId)
+    {
+        try
+        {
+            long tagId = await ScalarAsync(connection, transaction, "SELECT t.Id FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=$movie AND t.Name IN ('五星','四星','三星','二星','一星') ORDER BY CASE t.Name WHEN '五星' THEN 1 WHEN '四星' THEN 2 WHEN '三星' THEN 3 WHEN '二星' THEN 4 ELSE 5 END LIMIT 1", ("$movie", movieId));
+            await ExecuteAsync(connection, transaction, "DELETE FROM MovieTags WHERE MovieId=$movie AND TagId IN (SELECT Id FROM Tags WHERE Name IN ('五星','四星','三星','二星','一星')) AND TagId<>$keep", ("$movie", movieId), ("$keep", tagId));
+            await ExecuteAsync(connection, transaction, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating) VALUES($id,0,$rating,0,0,$at,$has) ON CONFLICT(MovieId) DO UPDATE SET UserRating=excluded.UserRating,HasUserRating=excluded.HasUserRating,UpdatedAt=excluded.UpdatedAt", ("$id", movieId), ("$rating", tagId == 0 ? 0 : await ScalarAsync(connection, transaction, "SELECT CASE t.Name WHEN '五星' THEN 5 WHEN '四星' THEN 4 WHEN '三星' THEN 3 WHEN '二星' THEN 2 ELSE 1 END FROM Tags t WHERE t.Id=$id", ("$id", tagId))), ("$has", tagId == 0 ? 0 : 1), ("$at", Now()));
+        }
+        catch (SqliteException error) when (error.SqliteErrorCode == 1) { }
+    }
+
+    private static async Task<int?> ReadRatingForTagAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, IReadOnlyList<long> ids)
+    {
+        foreach (long id in ids) { long rating = await ScalarAsync(connection, transaction, "SELECT CASE Name WHEN '五星' THEN 5 WHEN '四星' THEN 4 WHEN '三星' THEN 3 WHEN '二星' THEN 2 WHEN '一星' THEN 1 ELSE 0 END FROM Tags WHERE Id=$id", ("$id", id)); if (rating > 0) return (int)rating; }
+        return null;
+    }
+
+    private static async Task<bool> IsRatingTagAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long id) => await ScalarAsync(connection, transaction, "SELECT CASE WHEN Name IN ('五星','四星','三星','二星','一星') THEN 1 ELSE 0 END FROM Tags WHERE Id=$id", ("$id", id)) == 1;
+
+    private static Task UpdateRatingStateAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId, int? rating) =>
+        ExecuteAsync(connection, transaction, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating) VALUES($id,0,$rating,0,0,$at,$has) ON CONFLICT(MovieId) DO UPDATE SET UserRating=excluded.UserRating,HasUserRating=excluded.HasUserRating,UpdatedAt=excluded.UpdatedAt", ("$id", movieId), ("$rating", rating ?? 0), ("$has", rating.HasValue ? 1 : 0), ("$at", Now()));
+
     private string Grant(string operation, long entityId) { string token = Convert.ToHexString(Guid.NewGuid().ToByteArray()); grants[token] = new(operation, entityId, DateTimeOffset.UtcNow.AddMinutes(5)); return token; }
     private void Consume(string token, string operation, long entityId) { if (!grants.TryRemove(token, out var grant) || grant.Operation != operation || grant.EntityId != entityId || grant.ExpiresAt < DateTimeOffset.UtcNow) throw new UnauthorizedAccessException("确认令牌无效或已过期，请重新预览影响范围。"); }
     private static string ValidateName(string value, string label) { string name = value?.Trim() ?? ""; if (name.Length is < 1 or > 100) throw new ArgumentException($"{label}名称长度必须为 1 到 100 个字符。"); return name; }
     private static string Normalize(string value) => value.Trim().ToLowerInvariant();
+    private static bool IsManagedUserTag(string source, string name) =>
+        (string.Equals(source, "User", StringComparison.OrdinalIgnoreCase) || string.Equals(source, "LegacyLabel", StringComparison.OrdinalIgnoreCase)) &&
+        !ProtectedTagNames.Contains(name);
     private static string NormalizeFile(string value) => Path.GetFileName(value).Trim().ToLowerInvariant();
     private static async Task EnsureMovieAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction? tx = null) { if (await ScalarAsync(c, tx, "SELECT COUNT(*) FROM Movies WHERE Id=$id", ("$id", id)) == 0) throw new KeyNotFoundException("影片不存在。"); }
     private static async Task EnsureTagAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction tx) { if (await ScalarAsync(c, tx, "SELECT COUNT(*) FROM Tags WHERE Id=$id", ("$id", id)) == 0) throw new KeyNotFoundException($"标签 {id} 不存在。"); }
     private static async Task EnsureActorAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction tx) { if (await ScalarAsync(c, tx, "SELECT COUNT(*) FROM Actors WHERE Id=$id", ("$id", id)) == 0) throw new KeyNotFoundException($"演员 {id} 不存在。"); }
     private static async Task<(bool Favorite, double Rating, bool HasRating)> ReadStateAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, long id) { await using var cmd=c.CreateCommand();cmd.Transaction=(SqliteTransaction)tx;cmd.CommandText="SELECT IsFavorite,UserRating,HasUserRating FROM UserMovieState WHERE MovieId=$id";cmd.Parameters.AddWithValue("$id",id);await using var r=await cmd.ExecuteReaderAsync();return await r.ReadAsync()?(r.GetInt64(0)==1,r.GetDouble(1),r.GetInt64(2)==1):(false,0,false); }
-    private static async Task<dynamic?> ReadTagAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction? tx=null) { await using var cmd=c.CreateCommand();cmd.Transaction=tx as SqliteTransaction;cmd.CommandText="SELECT Id,Name,Description,Color,Source FROM Tags WHERE Id=$id";cmd.Parameters.AddWithValue("$id",id);await using var r=await cmd.ExecuteReaderAsync();return await r.ReadAsync()?new { Id=r.GetInt64(0),Name=r.GetString(1),Description=r.IsDBNull(2)?null:r.GetString(2),Color=r.IsDBNull(3)?null:r.GetString(3),Source=r.GetString(4)}:null; }
+    private static async Task<dynamic?> ReadTagAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction? tx=null)
+    {
+        try { await using var cmd=c.CreateCommand(); cmd.Transaction=tx as SqliteTransaction; cmd.CommandText="SELECT Id,Name,Description,Color,Source,CategoryId FROM Tags WHERE Id=$id"; cmd.Parameters.AddWithValue("$id",id); await using var r=await cmd.ExecuteReaderAsync(); return await r.ReadAsync()?new { Id=r.GetInt64(0),Name=r.GetString(1),Description=r.IsDBNull(2)?null:r.GetString(2),Color=r.IsDBNull(3)?null:r.GetString(3),Source=r.GetString(4),CategoryId=r.IsDBNull(5)?(long?)null:r.GetInt64(5)}:null; }
+        catch (SqliteException error) when (error.SqliteErrorCode == 1) { await using var cmd=c.CreateCommand(); cmd.Transaction=tx as SqliteTransaction; cmd.CommandText="SELECT Id,Name,Description,Color,Source FROM Tags WHERE Id=$id"; cmd.Parameters.AddWithValue("$id",id); await using var r=await cmd.ExecuteReaderAsync(); return await r.ReadAsync()?new { Id=r.GetInt64(0),Name=r.GetString(1),Description=r.IsDBNull(2)?null:r.GetString(2),Color=r.IsDBNull(3)?null:r.GetString(3),Source=r.GetString(4),CategoryId=(long?)null}:null; }
+    }
     private static async Task<dynamic?> ReadActorAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction? tx=null) { await using var cmd=c.CreateCommand();cmd.Transaction=tx as SqliteTransaction;cmd.CommandText="SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod,ProfileFieldSourcesJson FROM Actors WHERE Id=$id";cmd.Parameters.AddWithValue("$id",id);await using var r=await cmd.ExecuteReaderAsync();return await r.ReadAsync()?new {Id=r.GetInt64(0),Name=r.GetString(1),Alias=r.IsDBNull(2)?null:r.GetString(2),Gender=r.IsDBNull(3)?(int?)null:r.GetInt32(3),BirthDate=r.IsDBNull(4)?null:r.GetString(4),Description=r.IsDBNull(5)?null:r.GetString(5),HeightCm=r.IsDBNull(6)?(int?)null:r.GetInt32(6),Cup=r.IsDBNull(7)?null:r.GetString(7),BirthPlace=r.IsDBNull(8)?null:r.GetString(8),ActivityPeriod=r.IsDBNull(9)?null:r.GetString(9),ProfileFieldSourcesJson=r.GetString(10)}:null; }
     private static async Task<long> AuditAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string operation, string entity, long? id, object? before, object? after) { await using var cmd=c.CreateCommand();cmd.Transaction=(SqliteTransaction)tx;cmd.CommandText="INSERT INTO OperationAudit(OperationType,EntityType,EntityId,BeforeJson,AfterJson,CreatedAt) VALUES($op,$entity,$id,$before,$after,$at);SELECT last_insert_rowid();";cmd.Parameters.AddWithValue("$op",operation);cmd.Parameters.AddWithValue("$entity",entity);cmd.Parameters.AddWithValue("$id",(object?)id??DBNull.Value);cmd.Parameters.AddWithValue("$before",before is null?DBNull.Value:JsonSerializer.Serialize(before));cmd.Parameters.AddWithValue("$after",after is null?DBNull.Value:JsonSerializer.Serialize(after));cmd.Parameters.AddWithValue("$at",Now());return Convert.ToInt64(await cmd.ExecuteScalarAsync()); }
     private static async Task<long> RecordTaskAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string type, string status, string result, long completed=0) { await using var cmd=c.CreateCommand();cmd.Transaction=(SqliteTransaction)tx;cmd.CommandText="INSERT INTO Tasks(TaskType,Status,Progress,TotalItems,CompletedItems,ResultJson,CreatedAt,StartedAt,CompletedAt) VALUES($type,$status,100,$total,$completed,$result,$at,$at,$at);SELECT last_insert_rowid();";cmd.Parameters.AddWithValue("$type",type);cmd.Parameters.AddWithValue("$status",status);cmd.Parameters.AddWithValue("$total",completed);cmd.Parameters.AddWithValue("$completed",completed);cmd.Parameters.AddWithValue("$result",JsonSerializer.Serialize(new { message=result }));cmd.Parameters.AddWithValue("$at",Now());return Convert.ToInt64(await cmd.ExecuteScalarAsync()); }

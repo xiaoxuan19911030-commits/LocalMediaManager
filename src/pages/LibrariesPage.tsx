@@ -101,7 +101,7 @@ export default function LibrariesPage() {
     <StatCard label="文件缺失" value={totals.missing} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/>
   </Box>
 
-  return <WorkspacePage title="媒体库" description="管理媒体库状态，并通过任务中心执行标准扫描。" stats={stats} loading={!libraries && !error} error={error}
+  return <WorkspacePage headerMaxWidth={false} title="媒体库" description="管理媒体库状态，并通过任务中心执行标准扫描。" stats={stats} loading={!libraries && !error} error={error}
     primaryActions={[{ key: 'new', label: '新建媒体库', icon: <AddRoundedIcon/>, variant: 'contained', onClick: () => setEditor({ value: blankLibrary() }) }, refreshAction(() => void load())]}>
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
     {libraries && (libraries.length ? <Stack spacing={1.5}>{libraries.map(library => {

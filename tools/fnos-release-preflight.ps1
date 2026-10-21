@@ -79,10 +79,9 @@ if ($ImageTar) {
     $tarManifest = @(ConvertFrom-Json -InputObject $tarManifestJson | ForEach-Object { $_ })
     $tarTags = @($tarManifest | ForEach-Object { @($_.RepoTags) })
     $expectedTags = @($ServerImage, $EdgeImage)
-    if ($tarManifest.Count -ne 3) { throw 'image tar must contain exactly three images (Server, Edge, Amane)' }
+    if ($tarManifest.Count -ne 2) { throw 'image tar must contain exactly two images (Server and Remote Edge)' }
     foreach ($tag in $expectedTags) { if ($tarTags -notcontains $tag) { throw "image tar is missing expected tag: $tag" } }
-    foreach ($tag in $tarTags) { if ($expectedTags -notcontains $tag -and $tag -ne $AmaneImage) { throw "image tar contains unexpected tag: $tag" } }
-    if (-not ($tarTags -contains $AmaneImage)) { throw 'image tar is missing the verified Amane tag' }
+    foreach ($tag in $tarTags) { if ($expectedTags -notcontains $tag) { throw "image tar contains unexpected tag: $tag" } }
     Write-Output "IMAGE_TAR=$resolvedTar"
     Write-Output "IMAGE_TAR_SHA256=$((Get-FileHash -LiteralPath $resolvedTar -Algorithm SHA256).Hash)"
     Write-Output 'IMAGE_TAR_CONTENTS=PASS'

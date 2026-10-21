@@ -1,0 +1,148 @@
+using Microsoft.Data.Sqlite;
+
+namespace LocalMediaManager.Bridge;
+
+public sealed record AutomationSchedule(
+    long Id, long PlanId, string ScheduleKey, string Name, string TaskType, bool IsEnabled,
+    string ScheduleKind, int? IntervalMinutes, string? RunAt, int DaysOfWeekMask, string PayloadJson,
+    DateTimeOffset? LastRunAt, DateTimeOffset? NextRunAt, string? LastOccurrenceKey, string? LastStatus,
+    long? LastTaskId, int SortOrder, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+
+public sealed record AutomationPlan(
+    long Id, string PlanKey, string Name, string? Description, string TaskType, bool IsBuiltIn,
+    bool IsEnabled, int SortOrder, string PayloadJson, string? LastStatus, long? LastTaskId,
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, IReadOnlyList<AutomationSchedule> Schedules);
+
+public sealed record AutomationPlanRun(
+    long Id, long PlanId, long ScheduleId, string ScheduleKey, string OccurrenceKey, long? TaskId,
+    int Attempt, string Status, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, string? ErrorMessage,
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+
+public sealed record AutomationPlanEnabledCommand(bool Enabled);
+public sealed record AutomationScheduleUpdateCommand(bool IsEnabled, string ScheduleKind, int? IntervalMinutes, string? RunAt, int DaysOfWeekMask, string? PayloadJson = null);
+
+public sealed class AutomationPlanStore
+{
+    private readonly string databasePath;
+    public AutomationPlanStore(string databasePath) => this.databasePath = databasePath;
+
+    public async Task<IReadOnlyList<AutomationPlan>> ReadPlansAsync(CancellationToken token = default)
+    {
+        await using SqliteConnection c = await OpenAsync(token);
+        var plans = new List<AutomationPlan>();
+        await using (SqliteCommand q = c.CreateCommand())
+        {
+            q.CommandText = "SELECT Id,PlanKey,Name,Description,TaskType,IsBuiltIn,IsEnabled,SortOrder,PayloadJson,LastStatus,LastTaskId,CreatedAt,UpdatedAt FROM AutomationPlans ORDER BY SortOrder,Id";
+            await using SqliteDataReader r = await q.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token)) plans.Add(ReadPlan(r, []));
+        }
+        return await AttachSchedulesAsync(c, plans, token);
+    }
+
+    public async Task<AutomationPlan?> ReadPlanAsync(long id, CancellationToken token = default)
+    {
+        IReadOnlyList<AutomationPlan> plans = await ReadPlansAsync(token);
+        return plans.FirstOrDefault(p => p.Id == id);
+    }
+
+    public async Task SetPlanEnabledAsync(long id, bool enabled, CancellationToken token = default)
+    {
+        await using SqliteConnection c = await OpenAsync(token);
+        await using SqliteCommand q = c.CreateCommand();
+        q.CommandText = "UPDATE AutomationPlans SET IsEnabled=$enabled,UpdatedAt=$at WHERE Id=$id";
+        q.Parameters.AddWithValue("$enabled", enabled ? 1 : 0); q.Parameters.AddWithValue("$at", Now()); q.Parameters.AddWithValue("$id", id);
+        if (await q.ExecuteNonQueryAsync(token) == 0) throw new KeyNotFoundException("自动化计划不存在。");
+        if (enabled) await InitializeNextRunsAsync(id, token);
+    }
+
+    public async Task SetScheduleAsync(long scheduleId, AutomationScheduleUpdateCommand input, CancellationToken token = default)
+    {
+        ValidateSchedule(input);
+        await using SqliteConnection c = await OpenAsync(token);
+        await using SqliteCommand q = c.CreateCommand();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        DateTimeOffset? next = input.IsEnabled ? AutomationSchedulerCore.GetNextOccurrence(ToDefinition(input), now) : null;
+        q.CommandText = "UPDATE AutomationPlanSchedules SET IsEnabled=$enabled,ScheduleKind=$kind,IntervalMinutes=$interval,RunAt=$runAt,DaysOfWeekMask=$days,PayloadJson=COALESCE($payload,PayloadJson),NextRunAt=$next,UpdatedAt=$at WHERE Id=$id";
+        q.Parameters.AddWithValue("$enabled", input.IsEnabled ? 1 : 0); q.Parameters.AddWithValue("$kind", input.ScheduleKind);
+        q.Parameters.AddWithValue("$interval", (object?)input.IntervalMinutes ?? DBNull.Value); q.Parameters.AddWithValue("$runAt", (object?)input.RunAt ?? DBNull.Value);
+        q.Parameters.AddWithValue("$days", input.DaysOfWeekMask); q.Parameters.AddWithValue("$payload", (object?)input.PayloadJson ?? DBNull.Value); q.Parameters.AddWithValue("$next", (object?)next?.ToString("O") ?? DBNull.Value);
+        q.Parameters.AddWithValue("$at", Now()); q.Parameters.AddWithValue("$id", scheduleId);
+        if (await q.ExecuteNonQueryAsync(token) == 0) throw new KeyNotFoundException("自动化子调度不存在。");
+    }
+
+    public async Task<bool> TryAcquireLeaseAsync(long planId, long scheduleId, string owner, TimeSpan duration, CancellationToken token = default)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow; DateTimeOffset expires = now.Add(duration); string leaseToken = Guid.NewGuid().ToString("N");
+        await using SqliteConnection c = await OpenAsync(token);
+        await using var tx = (SqliteTransaction)await c.BeginTransactionAsync(token);
+        await using SqliteCommand q = c.CreateCommand(); q.Transaction = tx;
+        q.CommandText = "INSERT INTO AutomationPlanLeases(ScheduleId,PlanId,LeaseOwner,LeaseToken,AcquiredAt,ExpiresAt) VALUES($schedule,$plan,$owner,$token,$at,$expires) ON CONFLICT(ScheduleId) DO UPDATE SET PlanId=excluded.PlanId,LeaseOwner=excluded.LeaseOwner,LeaseToken=excluded.LeaseToken,AcquiredAt=excluded.AcquiredAt,ExpiresAt=excluded.ExpiresAt WHERE AutomationPlanLeases.ExpiresAt <= $at";
+        q.Parameters.AddWithValue("$schedule", scheduleId); q.Parameters.AddWithValue("$plan", planId); q.Parameters.AddWithValue("$owner", owner); q.Parameters.AddWithValue("$token", leaseToken); q.Parameters.AddWithValue("$at", now.ToString("O")); q.Parameters.AddWithValue("$expires", expires.ToString("O"));
+        bool acquired = await q.ExecuteNonQueryAsync(token) == 1; await tx.CommitAsync(token); return acquired;
+    }
+
+    public async Task ReleaseLeaseAsync(long scheduleId, string owner, CancellationToken token = default)
+    {
+        await using SqliteConnection c = await OpenAsync(token); await using SqliteCommand q = c.CreateCommand();
+        q.CommandText = "DELETE FROM AutomationPlanLeases WHERE ScheduleId=$schedule AND LeaseOwner=$owner"; q.Parameters.AddWithValue("$schedule", scheduleId); q.Parameters.AddWithValue("$owner", owner); await q.ExecuteNonQueryAsync(token);
+    }
+
+    public async Task<long> StartRunAsync(long planId, long scheduleId, string scheduleKey, string occurrenceKey, CancellationToken token = default)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow; await using SqliteConnection c = await OpenAsync(token); await using SqliteCommand q = c.CreateCommand();
+        q.CommandText = "INSERT INTO AutomationPlanRuns(PlanId,ScheduleId,ScheduleKey,OccurrenceKey,Attempt,Status,StartedAt,CreatedAt,UpdatedAt) VALUES($plan,$schedule,$key,$occurrence,1,'Running',$at,$at,$at); SELECT last_insert_rowid();";
+        q.Parameters.AddWithValue("$plan", planId); q.Parameters.AddWithValue("$schedule", scheduleId); q.Parameters.AddWithValue("$key", scheduleKey); q.Parameters.AddWithValue("$occurrence", occurrenceKey); q.Parameters.AddWithValue("$at", now.ToString("O"));
+        return Convert.ToInt64(await q.ExecuteScalarAsync(token));
+    }
+
+    public async Task FinishRunAsync(long runId, string status, long? taskId = null, string? error = null, CancellationToken token = default)
+    {
+        await using SqliteConnection c = await OpenAsync(token); await using SqliteCommand q = c.CreateCommand(); q.CommandText = "UPDATE AutomationPlanRuns SET Status=$status,TaskId=COALESCE($task,TaskId),FinishedAt=$at,ErrorMessage=$error,UpdatedAt=$at WHERE Id=$id";
+        q.Parameters.AddWithValue("$status", status); q.Parameters.AddWithValue("$task", (object?)taskId ?? DBNull.Value); q.Parameters.AddWithValue("$error", (object?)error ?? DBNull.Value); q.Parameters.AddWithValue("$at", Now()); q.Parameters.AddWithValue("$id", runId); await q.ExecuteNonQueryAsync(token);
+    }
+
+    public async Task MarkScheduleDueAsync(long scheduleId, string occurrenceKey, DateTimeOffset? nextRunAt, string status, long? taskId = null, CancellationToken token = default)
+    {
+        await using SqliteConnection c = await OpenAsync(token); await using SqliteCommand q = c.CreateCommand(); q.CommandText = "UPDATE AutomationPlanSchedules SET LastRunAt=$last,LastOccurrenceKey=$occurrence,NextRunAt=$next,LastStatus=$status,LastTaskId=COALESCE($task,LastTaskId),UpdatedAt=$last WHERE Id=$id";
+        q.Parameters.AddWithValue("$last", Now()); q.Parameters.AddWithValue("$occurrence", occurrenceKey); q.Parameters.AddWithValue("$next", (object?)nextRunAt?.ToString("O") ?? DBNull.Value); q.Parameters.AddWithValue("$status", status); q.Parameters.AddWithValue("$task", (object?)taskId ?? DBNull.Value); q.Parameters.AddWithValue("$id", scheduleId); await q.ExecuteNonQueryAsync(token);
+    }
+
+    public async Task<IReadOnlyList<AutomationPlanRun>> ReadRunsAsync(long planId, long? scheduleId = null, int limit = 100, CancellationToken token = default)
+    {
+        await using SqliteConnection c = await OpenAsync(token); await using SqliteCommand q = c.CreateCommand(); q.CommandText = "SELECT Id,PlanId,ScheduleId,ScheduleKey,OccurrenceKey,TaskId,Attempt,Status,StartedAt,FinishedAt,ErrorMessage,CreatedAt,UpdatedAt FROM AutomationPlanRuns WHERE PlanId=$plan AND ($schedule IS NULL OR ScheduleId=$schedule) ORDER BY CreatedAt DESC,Id DESC LIMIT $limit";
+        q.Parameters.AddWithValue("$plan", planId); q.Parameters.AddWithValue("$schedule", (object?)scheduleId ?? DBNull.Value); q.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 500));
+        var result = new List<AutomationPlanRun>(); await using SqliteDataReader r = await q.ExecuteReaderAsync(token); while (await r.ReadAsync(token)) result.Add(ReadRun(r)); return result;
+    }
+
+    private async Task<IReadOnlyList<AutomationPlan>> AttachSchedulesAsync(SqliteConnection c, IReadOnlyList<AutomationPlan> plans, CancellationToken token)
+    {
+        var schedules = new Dictionary<long, List<AutomationSchedule>>(); await using SqliteCommand q = c.CreateCommand(); q.CommandText = "SELECT Id,PlanId,ScheduleKey,Name,TaskType,IsEnabled,ScheduleKind,IntervalMinutes,RunAt,DaysOfWeekMask,PayloadJson,LastRunAt,NextRunAt,LastOccurrenceKey,LastStatus,LastTaskId,SortOrder,CreatedAt,UpdatedAt FROM AutomationPlanSchedules ORDER BY PlanId,SortOrder,Id";
+        await using SqliteDataReader r = await q.ExecuteReaderAsync(token); while (await r.ReadAsync(token)) { AutomationSchedule s = ReadSchedule(r); if (!schedules.TryGetValue(s.PlanId, out List<AutomationSchedule>? list)) schedules[s.PlanId] = list = []; list.Add(s); }
+        return plans.Select(p => p with { Schedules = schedules.TryGetValue(p.Id, out List<AutomationSchedule>? list) ? list : [] }).ToArray();
+    }
+
+    private static AutomationPlan ReadPlan(SqliteDataReader r, IReadOnlyList<AutomationSchedule> schedules) => new(r.GetInt64(0),r.GetString(1),r.GetString(2),r.IsDBNull(3)?null:r.GetString(3),r.GetString(4),r.GetInt64(5)!=0,r.GetInt64(6)!=0,r.GetInt32(7),r.GetString(8),r.IsDBNull(9)?null:r.GetString(9),r.IsDBNull(10)?null:r.GetInt64(10),Date(r,11)??DateTimeOffset.MinValue,Date(r,12)??DateTimeOffset.MinValue,schedules);
+    private static AutomationSchedule ReadSchedule(SqliteDataReader r) => new(r.GetInt64(0),r.GetInt64(1),r.GetString(2),r.GetString(3),r.GetString(4),r.GetInt64(5)!=0,r.GetString(6),r.IsDBNull(7)?null:r.GetInt32(7),r.IsDBNull(8)?null:r.GetString(8),r.GetInt32(9),r.GetString(10),Date(r,11),Date(r,12),r.IsDBNull(13)?null:r.GetString(13),r.IsDBNull(14)?null:r.GetString(14),r.IsDBNull(15)?null:r.GetInt64(15),r.GetInt32(16),Date(r,17)??DateTimeOffset.MinValue,Date(r,18)??DateTimeOffset.MinValue);
+    private static AutomationPlanRun ReadRun(SqliteDataReader r) => new(r.GetInt64(0),r.GetInt64(1),r.GetInt64(2),r.GetString(3),r.GetString(4),r.IsDBNull(5)?null:r.GetInt64(5),r.GetInt32(6),r.GetString(7),Date(r,8),Date(r,9),r.IsDBNull(10)?null:r.GetString(10),Date(r,11)??DateTimeOffset.MinValue,Date(r,12)??DateTimeOffset.MinValue);
+    private static DateTimeOffset? Date(SqliteDataReader r,int i) => r.IsDBNull(i)||!DateTimeOffset.TryParse(r.GetString(i),out DateTimeOffset v)?null:v;
+    private static string Now() => DateTimeOffset.UtcNow.ToString("O");
+    private static void ValidateSchedule(AutomationScheduleUpdateCommand input)
+    {
+        if (!new[]{"interval","daily","weekly","manual"}.Contains(input.ScheduleKind,StringComparer.OrdinalIgnoreCase)) throw new ArgumentException("不支持的调度类型。");
+        if (input.DaysOfWeekMask is < 0 or > 127) throw new ArgumentOutOfRangeException(nameof(input.DaysOfWeekMask));
+        if (input.ScheduleKind.Equals("interval",StringComparison.OrdinalIgnoreCase) && input.IntervalMinutes is not > 0) throw new ArgumentException("间隔调度必须设置正数分钟数。");
+        if (input.ScheduleKind is "daily" or "weekly" && !TimeOnly.TryParse(input.RunAt,out _)) throw new ArgumentException("每日或每周调度必须设置有效时间。");
+    }
+    private static AutomationScheduleDefinition ToDefinition(AutomationScheduleUpdateCommand input) => new("config", "config", "config", input.ScheduleKind switch { "interval" => AutomationScheduleKind.Interval, "daily" => AutomationScheduleKind.DailyLocalTime, "weekly" => AutomationScheduleKind.WeeklyLocalTime, _ => AutomationScheduleKind.Manual }, input.IntervalMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : null, TimeOnly.TryParse(input.RunAt, out TimeOnly time) ? time : null, input.DaysOfWeekMask);
+    private async Task InitializeNextRunsAsync(long planId, CancellationToken token)
+    {
+        IReadOnlyList<AutomationPlan> plans = await ReadPlansAsync(token); AutomationPlan? plan = plans.FirstOrDefault(p => p.Id == planId); if (plan is null) return;
+        await using SqliteConnection c = await OpenAsync(token);
+        foreach (AutomationSchedule schedule in plan.Schedules.Where(s => s.IsEnabled))
+        {
+            DateTimeOffset? next = AutomationSchedulerCore.GetNextOccurrence(new(plan.PlanKey, schedule.ScheduleKey, schedule.Name, schedule.ScheduleKind switch { "interval" => AutomationScheduleKind.Interval, "daily" => AutomationScheduleKind.DailyLocalTime, "weekly" => AutomationScheduleKind.WeeklyLocalTime, _ => AutomationScheduleKind.Manual }, schedule.IntervalMinutes is { } m ? TimeSpan.FromMinutes(m) : null, TimeOnly.TryParse(schedule.RunAt, out TimeOnly t) ? t : null, schedule.DaysOfWeekMask), DateTimeOffset.UtcNow);
+            await using SqliteCommand q = c.CreateCommand(); q.CommandText = "UPDATE AutomationPlanSchedules SET NextRunAt=$next,UpdatedAt=$at WHERE Id=$id"; q.Parameters.AddWithValue("$next", (object?)next?.ToString("O") ?? DBNull.Value); q.Parameters.AddWithValue("$at", Now()); q.Parameters.AddWithValue("$id", schedule.Id); await q.ExecuteNonQueryAsync(token);
+        }
+    }
+    private async Task<SqliteConnection> OpenAsync(CancellationToken token) { var c=new SqliteConnection($"Data Source={databasePath};Mode=ReadWrite;Cache=Private"); await c.OpenAsync(token); await using SqliteCommand q=c.CreateCommand(); q.CommandText="PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;"; await q.ExecuteNonQueryAsync(token); return c; }
+}

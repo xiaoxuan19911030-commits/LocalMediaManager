@@ -45,6 +45,7 @@ builder.Services.AddSingleton<IMovieNumberExtractor>(_ => new MovieNumberExtract
 builder.Services.AddSingleton(serviceProvider => new MovieNumberManagementService(
     databasePath, serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
 builder.Services.AddSingleton(serviceProvider => new ProductWriter(databasePath, serviceProvider.GetRequiredService<RatingHistoryService>()));
+builder.Services.AddSingleton(new TagCatalogService(databasePath));
 builder.Services.AddSingleton(new PlaybackSettingsService(databasePath, configDatabasePath));
 builder.Services.AddHttpClient("MetadataImages")
     .ConfigurePrimaryHttpMessageHandler(() => ExternalImageHttpClient.CreateHandler(
@@ -82,6 +83,9 @@ builder.Services.AddSingleton(sp => new MovieImageImporter(
     sp.GetRequiredService<ImageDownloadService>(),
     sp.GetRequiredService<IHttpClientFactory>()));
 builder.Services.AddSingleton(new TaskLogService(databasePath));
+builder.Services.AddSingleton(new AutomationPlanStore(databasePath));
+builder.Services.AddSingleton<UnifiedAutomationScheduler>();
+builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<UnifiedAutomationScheduler>());
 builder.Services.AddSingleton(new FfmpegLocator(databasePath, AppContext.BaseDirectory));
 builder.Services.AddSingleton(new FfmpegPluginSettingsService(databasePath));
 builder.Services.AddSingleton(new RenameSettingsService(databasePath));
@@ -587,9 +591,11 @@ app.MapPost("/api/system/logs/cleanup", (LogCleanupCommand command, LogMaintenan
 app.MapPost("/api/system/update/check", async (UpdateCheckService updates, CancellationToken token) =>
     Results.Ok(await updates.CheckAsync(token)));
 
-app.MapGet("/api/dashboard", (bool? refresh, DashboardSnapshotService dashboards) => {
+app.MapGet("/api/dashboard", async (bool? refresh, bool? userStateOnly, DashboardSnapshotService dashboards, CancellationToken token) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
-    DashboardDto? snapshot = dashboards.GetSnapshotAndRefresh(refresh == true);
+    DashboardDto? snapshot = userStateOnly == true
+        ? await dashboards.GetUserStateSnapshotAsync(token)
+        : await dashboards.GetSnapshotAsync(refresh == true, token);
     if (snapshot is null) {
         return Results.Json(new {
             status = "pending",
@@ -636,6 +642,20 @@ app.MapPost("/api/libraries/{libraryId:long}/scan", async (long libraryId, ScanL
 app.MapGet("/api/tasks", async (int? limit, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadTasksAsync(databasePath, limit is > 0 ? limit : null, token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+app.MapGet("/api/automation/plans", async (AutomationPlanStore store, CancellationToken token) =>
+    Results.Ok(await store.ReadPlansAsync(token)));
+app.MapPut("/api/automation/plans/{planId:long}/enabled", async (long planId, AutomationPlanEnabledCommand command, AutomationPlanStore store, CancellationToken token) =>
+{
+    await store.SetPlanEnabledAsync(planId, command.Enabled, token);
+    return Results.Ok(await store.ReadPlanAsync(planId, token));
+});
+app.MapPut("/api/automation/schedules/{scheduleId:long}", async (long scheduleId, AutomationScheduleUpdateCommand command, AutomationPlanStore store, CancellationToken token) =>
+{
+    await store.SetScheduleAsync(scheduleId, command, token);
+    return Results.Ok(await store.ReadPlansAsync(token));
+});
+app.MapGet("/api/automation/plans/{planId:long}/runs", async (long planId, long? scheduleId, int? limit, AutomationPlanStore store, CancellationToken token) =>
+    Results.Ok(await store.ReadRunsAsync(planId, scheduleId, limit ?? 100, token)));
 app.MapPost("/api/smart-organization/images/repair", async (ImageRepairCommand command, MetadataSyncExecutor service, CancellationToken token) =>
     Results.Ok(await service.EnqueueImageRepairAsync(command, token)));
 app.MapPost("/api/smart-organization/images/repair-state", async (long[] taskIds, MetadataSyncExecutor service, CancellationToken token) =>
@@ -721,10 +741,10 @@ app.MapPost("/api/platform/reveal-file", (PlatformPathCommand command, PlatformC
 app.MapPost("/api/platform/open-url", (PlatformUrlCommand command, PlatformCommandService platform) =>
     Results.Ok(platform.OpenUrl(command.Url)));
 
-app.MapGet("/api/entities/{entityType}", async (string entityType, string? search, string? sort, long? libraryId, int? limit, int? offset) => {
+app.MapGet("/api/entities/{entityType}", async (string entityType, string? search, string? sort, long? libraryId, long? categoryId, int? limit, int? offset) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
     if (entityType is not ("actors" or "tags" or "custom-tags" or "movie-tags" or "genres" or "directors" or "series" or "studios")) return Results.BadRequest("仅支持 actors、directors、series、studios、genres、tags 或 movie-tags。");
-    return Results.Ok(await ProductReader.ReadEntitiesPageAsync(databasePath, bridgeUrl, entityType, search ?? "", sort ?? "count", Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), libraryId));
+    return Results.Ok(await ProductReader.ReadEntitiesPageAsync(databasePath, bridgeUrl, entityType, search ?? "", sort ?? "count", Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), libraryId, categoryId));
 });
 
 app.MapGet("/api/entities/{entityType}/{entityId:long}/movies", async (string entityType, long entityId, int? limit, int? offset) => {
@@ -732,6 +752,7 @@ app.MapGet("/api/entities/{entityType}/{entityId:long}/movies", async (string en
     if (entityType is not ("actors" or "tags" or "custom-tags" or "movie-tags" or "genres" or "directors" or "series" or "studios")) return Results.BadRequest("仅支持 actors、directors、series、studios、genres、tags 或 movie-tags。");
     return Results.Ok(await ProductReader.ReadEntityMoviesAsync(databasePath, bridgeUrl, entityType, entityId, Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0)));
 });
+app.MapGet("/api/videos/{movieId:long}/tag-suggestions", async (long movieId) => Results.Ok(await ProductReader.ReadTagSuggestionsAsync(databasePath, movieId)));
 
 app.MapGet("/api/collections/{kind}", async (string kind, int? limit, int? offset) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
@@ -837,6 +858,15 @@ app.MapPost("/api/videos/batch/favorite", async (BatchFavoriteCommand command, P
     Results.Ok(await writer.SetFavoritesAsync(command)));
 app.MapPost("/api/videos/batch/rating", async (BatchRatingCommand command, ProductWriter writer) => Results.Ok(await writer.SetRatingsAsync(command)));
 
+app.MapGet("/api/tags/groups", async (TagCatalogService catalog) => Results.Ok(await catalog.ReadGroupsAsync()));
+app.MapPost("/api/tag-categories", async (TagCategoryCommand command, TagCatalogService catalog) => { var result = await catalog.CreateCategoryAsync(command); return Results.Ok(new { id = result.Id, result.Result.Changed, result.Result.AuditId, result.Result.Message }); });
+app.MapPut("/api/tag-categories/{categoryId:long}", async (long categoryId, TagCategoryCommand command, TagCatalogService catalog) => Results.Ok(await catalog.UpdateCategoryAsync(categoryId, command)));
+app.MapPost("/api/tag-categories/{categoryId:long}/move", async (long categoryId, TagCategoryMoveCommand command, TagCatalogService catalog) => Results.Ok(await catalog.MoveCategoryAsync(categoryId, command)));
+app.MapPut("/api/tag-categories/{categoryId:long}/order", async (long categoryId, TagCategoryOrderCommand command, TagCatalogService catalog) => Results.Ok(await catalog.ReorderCategoryAsync(categoryId, command)));
+app.MapDelete("/api/tag-categories/{categoryId:long}", async (long categoryId, TagCatalogService catalog) => Results.Ok(await catalog.DeleteCategoryAsync(categoryId, new(true))));
+app.MapPut("/api/tags/{tagId:long}/category", async (long tagId, TagCategoryAssignmentCommand command, TagCatalogService catalog) => Results.Ok(await catalog.AssignTagAsync(tagId, command)));
+app.MapPost("/api/tags/merge", async (TagMergeCommand command, TagCatalogService catalog) => Results.Ok(await catalog.MergeAsync(command)));
+
 app.MapPost("/api/tags", async (TagCommand command, ProductWriter writer) => {
     var created = await writer.CreateTagAsync(command);
     return Results.Ok(new { id = created.Id, created.Result.Changed, created.Result.AuditId, created.Result.Message });
@@ -941,6 +971,8 @@ app.MapGet("/api/settings/playback", async (PlaybackSettingsService playback, Ca
     Results.Ok(await playback.ReadAsync(token)));
 app.MapPut("/api/settings/playback", async (PlaybackSettingsDto command, PlaybackSettingsService playback, CancellationToken token) =>
     Results.Ok(await playback.SaveAsync(command, token)));
+app.MapPut("/api/settings/playback/preferences", async (PlaybackSettingsDto command, PlaybackSettingsService playback, CancellationToken token) =>
+    Results.Ok(await playback.SavePreferencesAsync(command, token)));
 app.MapGet("/api/settings/rating-history", async (RatingHistoryService ratings, CancellationToken token) =>
     Results.Ok(await ratings.ReadSettingsAsync(token)));
 app.MapPut("/api/settings/rating-history", async (RatingRetentionSettingsDto command, RatingHistoryService ratings, CancellationToken token) =>
@@ -1089,6 +1121,10 @@ app.MapPost("/api/videos/{dataId:long}/playback-record", async (long dataId, Pla
     await writer.RecordPlaybackAsync(dataId, command.MediaFileId, command.PlayerName, command.StartedAt, command.EndedAt);
     return Results.Ok(new { recorded = true });
 });
+app.MapPut("/api/videos/{dataId:long}/playback-position", async (long dataId, PlaybackPositionCommand command, ProductWriter writer) => {
+    await writer.SavePlaybackPositionAsync(dataId, command.PositionSeconds);
+    return Results.Ok(new { saved = true });
+});
 
 app.MapPost("/api/videos/{dataId:long}/play", async (long dataId, ProductWriter writer, PlaybackSettingsService playback) => {
     if (!OperatingSystem.IsWindows()) return Results.Problem("PlatformNotSupported: Windows 播放器只能由 Windows Desktop 启动。", statusCode: StatusCodes.Status501NotImplemented);
@@ -1215,6 +1251,7 @@ static bool IsVideoFile(string path) => Path.GetExtension(path).ToLowerInvariant
 
 public sealed record PlaybackSourceDto(string Type, string? Path = null, string? Url = null, long? MediaFileId = null, string? Extension = null);
 public sealed record PlaybackRecordCommand(long MediaFileId, DateTimeOffset StartedAt, DateTimeOffset EndedAt, string? PlayerName = null);
+public sealed record PlaybackPositionCommand(long PositionSeconds);
 public sealed record RemotePairingCreateCommand(string? DeviceName);
 public sealed record RemotePairingCompleteCommand(string? DeviceCode);
 public sealed record RemoteRefreshCommand(string? RefreshToken);
