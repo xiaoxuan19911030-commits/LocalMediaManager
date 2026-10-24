@@ -35,7 +35,17 @@ public sealed class AiModelRegistry
     public IReadOnlyCollection<IAiModel> Models => models.Values.ToArray();
 
     public IAiModel GetRequired(string id) => models.TryGetValue(id, out IAiModel? model) ? model : throw new KeyNotFoundException($"AI model is not registered: {id}");
-    public string GetRequiredPath(string id) => Path.Combine(ModelRoot, GetRequired(id).RelativeResourcePath);
+    public string GetRequiredPath(string id)
+    {
+        string relativePath = GetRequired(id).RelativeResourcePath;
+        // fnOS mounts the model directory itself at /models. The person
+        // detector resource is declared as models/<file> for the application
+        // output layout, so joining it verbatim would probe /models/models/<file>.
+        if (string.Equals(new DirectoryInfo(ModelRoot).Name, "models", StringComparison.OrdinalIgnoreCase)
+            && relativePath.StartsWith("models" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            relativePath = relativePath[("models" + Path.DirectorySeparatorChar).Length..];
+        return Path.Combine(ModelRoot, relativePath);
+    }
 }
 
 public sealed class AiModelSessionManager(AiModelRegistry registry) : IDisposable

@@ -53,6 +53,16 @@ public sealed class FaceDetectionResultTests
     }
 
     [Fact]
+    public void ModelRootMountedAtModelsDoesNotDuplicateDirectoryName()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "lmm-models-test", "models");
+        var registry = new AiModelRegistry(root);
+
+        Assert.Equal(Path.Combine(root, "ssd_mobilenet_v1_12-int8.onnx"),
+            registry.GetRequiredPath(AiModelRegistry.PersonDetector.Id));
+    }
+
+    [Fact]
     public void SessionManagerReusesTheLoadedYuNetSession()
     {
         using var sessions = new AiModelSessionManager(new AiModelRegistry(AppContext.BaseDirectory));
