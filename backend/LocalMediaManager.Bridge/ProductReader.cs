@@ -18,7 +18,7 @@ public sealed record DashboardActivityDto(string Type, string Title, string Deta
 public sealed record DashboardEntityDto(long Id, string Name, long MovieCount);
 public sealed record DashboardLibraryDto(long Id, string Name, long MovieCount, long FileBytes, string? LastUpdatedAt);
 public sealed record DashboardMaintenanceDto(long HealthyMovies, long PendingMovies, long UnscrapedMovies, long DuplicateMovies,
-    long MissingImages, long MissingNfo, long CacheProblems, long InvalidResourceRecords, long UnregisteredResources);
+    long MissingImages, long MissingNfo, long? CacheProblems, long InvalidResourceRecords, long UnregisteredResources);
 public sealed record DashboardMetadataCompletionDto(long? PendingCompletion, long? ProviderAllFailed,
     long? NumberAnomalies, long? OfflineRepairable, long? EligiblePool, long? SelectedBatch, string? EvidenceAt);
 public sealed record PersonalRecommendationDto(MediaCardDto Item, IReadOnlyList<string> Reasons, int Score);
@@ -102,7 +102,8 @@ public static class ProductReader
     {
         return await new TagCatalogService(databasePath).ReadSuggestionsAsync(movieId);
     }
-    public static async Task<DashboardDto> ReadDashboardAsync(string databasePath, string bridgeUrl, MetadataHealthSummary health, CancellationToken token = default)
+    public static async Task<DashboardDto> ReadDashboardAsync(string databasePath, string bridgeUrl, MetadataHealthSummary health,
+        CancellationToken token = default, bool deferCacheFileCheck = false)
     {
         await using var connection = await OpenAsync(databasePath);
         long dashboardStarted = Stopwatch.GetTimestamp();
@@ -153,7 +154,7 @@ public static class ProductReader
         // retained while the filesystem is slow.
         phaseStarted = Stopwatch.GetTimestamp();
         long duplicateMovieIds = await CountDuplicateMovieIdsAsync(connection);
-        long invalidCacheRows = await CountInvalidCacheRowsAsync(connection, token);
+        long? invalidCacheRows = deferCacheFileCheck ? null : await CountInvalidCacheRowsAsync(connection, token);
         RecordPhase("CACHE_FILES", phaseStarted);
         var maintenance = new DashboardMaintenanceDto(
             complete,
@@ -1563,7 +1564,8 @@ public static class ProductReader
             """;
         return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L);
     }
-    private static async Task<long> CountInvalidCacheRowsAsync(SqliteConnection connection, CancellationToken token)
+    private static async Task<long> CountInvalidCacheRowsAsync(SqliteConnection connection, CancellationToken token,
+        bool background = false)
     {
         if (!await TableExistsAsync(connection, "ImageCacheEntries")) return 0;
         await using var command = connection.CreateCommand();
@@ -1578,11 +1580,24 @@ public static class ProductReader
         // probing paths so a slow filesystem cannot retain a SQLite snapshot.
         connection.Close();
         long count = 0;
+        int checkedPaths = 0;
         foreach (string path in paths) {
             token.ThrowIfCancellationRequested();
+            if (background && ++checkedPaths % 128 == 0) {
+                // Physical checks are optional dashboard maintenance data.
+                // Let interactive reads run between small batches.
+                if (SqlitePriority.ForegroundActive) await Task.Delay(100, token);
+                else await Task.Yield();
+            }
             if (!MetadataHealthDefinition.RequiresNetworkAccess(path) && !File.Exists(path)) count++;
         }
         return count;
+    }
+
+    internal static async Task<long> CountInvalidDashboardCacheRowsAsync(string databasePath, CancellationToken token = default)
+    {
+        await using var connection = await OpenAsync(databasePath);
+        return await CountInvalidCacheRowsAsync(connection, token, background: true);
     }
     private static async Task<IReadOnlyList<DashboardActivityDto>> ReadDashboardActivityAsync(SqliteConnection connection)
     {

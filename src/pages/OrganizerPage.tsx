@@ -112,7 +112,7 @@ function DuplicateOrganizerView({ search }: { search: string }) {
     if (!plan.length) { setNotice('请选择至少一个重复组'); return }
     if (plan.some((item) => !item.keepMovieId)) { setNotice('每个重复组必须选择一个保留版本'); return }
     setBusy('duplicate-preview')
-    bridge.previewDuplicateDelete(plan, 'media', true).then((preview) => {
+    bridge.previewDuplicateDelete(plan, 'permanent', true).then((preview) => {
       setDeletePlan(plan)
       setDeletePreview(preview)
       setConfirmOriginal(false)
@@ -126,7 +126,7 @@ function DuplicateOrganizerView({ search }: { search: string }) {
   const executeDuplicateDelete = () => {
     if (!deletePreview || busy) return
     setBusy('duplicate-execute')
-    bridge.executeDuplicateDelete(deletePlan, 'media', true, deletePreview.confirmationToken, confirmOriginal)
+    bridge.executeDuplicateDelete(deletePlan, 'permanent', true, deletePreview.confirmationToken, confirmOriginal, deletePreview.safeDelete.movieCount)
       .then((result) => {
         setNotice(result.message)
         setDeletePreview(undefined)
@@ -251,18 +251,18 @@ function DuplicateDeleteDialog({ preview, busy, confirmOriginal, onConfirmOrigin
   onExecute: () => void
 }) {
   const safe = preview?.safeDelete
-  const canExecute = Boolean(preview && safe && (!safe.deletesOriginalMedia || confirmOriginal))
+  const canExecute = Boolean(preview?.canExecute && safe && (!safe.deletesOriginalMedia || confirmOriginal))
   return <Dialog open={Boolean(preview)} onClose={busy ? undefined : onClose} maxWidth="md" fullWidth>
     <DialogTitle>重复影片 Safe Delete 预览</DialogTitle>
     <DialogContent dividers>
       {preview && safe && <Stack spacing={1.5}>
-        <Alert severity={preview.canExecute ? 'warning' : 'error'}>Safe Delete 真实行为：影片文件会移入系统回收站；文件成功进入回收站后才删除对应数据库记录。保留项不会删除。</Alert>
+        <Alert severity={preview.canExecute ? 'warning' : 'error'}>确认后永久删除待处理影片的已登记视频和对应资料库记录。保留项不会删除；成功项目的用户数据会在同一事务内合并。此操作不可恢复。</Alert>
         {preview.blockers.map((blocker) => <Alert key={blocker} severity="error">{blocker}</Alert>)}
         {preview.warnings.map((warning) => <Alert key={warning} severity="info">{warning}</Alert>)}
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3,minmax(0,1fr))' }, gap: 1.25 }}>
-          <Summary label="删除数量" value={`${safe.movieCount}`}/>
+          <Summary label="删除影片" value={`${safe.movieCount} 部`}/>
           <Summary label="保留数量" value={`${preview.merges.length}`}/>
-          <Summary label="释放空间" value={formatFileSize(safe.estimatedBytes)}/>
+          <Summary label="现存视频" value={`${new Set(safe.items.flatMap(item => item.files.filter(file => file.willDelete && file.exists && file.kind === 'Video').map(file => file.path))).size} 个`}/>
         </Box>
         <Typography sx={{ fontWeight: 900 }}>用户数据合并</Typography>
         {preview.merges.map((merge) => <Paper key={merge.groupKey} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
@@ -281,11 +281,11 @@ function DuplicateDeleteDialog({ preview, busy, confirmOriginal, onConfirmOrigin
           {item.files.filter((file) => file.willDelete).map((file) => <Typography key={`${item.movieId}-${file.kind}-${file.path}`} variant="caption" sx={{ display: 'block', overflowWrap: 'anywhere' }}>{file.kind} · {file.exists ? formatFileSize(file.size) : '不存在'} · {file.path}</Typography>)}
         </Paper>)}
         {safe.deletesOriginalMedia && <Stack spacing={1}>
-          <FormControlLabel control={<Checkbox checked={confirmOriginal} onChange={(_, checked) => onConfirmOriginal(checked)}/>} label="我确认将待处理影片文件移入系统回收站"/>
+          <FormControlLabel control={<Checkbox checked={confirmOriginal} onChange={(_, checked) => onConfirmOriginal(checked)}/>} label={`我确认永久删除上述 ${safe.movieCount} 部影片的视频文件；此操作不可恢复`}/>
         </Stack>}
       </Stack>}
     </DialogContent>
-    <DialogActions><Button onClick={onClose} disabled={busy}>取消</Button><Button color="error" variant="contained" disabled={!canExecute || busy} onClick={onExecute}>确认执行</Button></DialogActions>
+    <DialogActions><Button onClick={onClose} disabled={busy}>取消</Button><Button color="error" variant="contained" disabled={!canExecute || busy} onClick={onExecute}>确认永久删除</Button></DialogActions>
   </Dialog>
 }
 

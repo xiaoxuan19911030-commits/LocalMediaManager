@@ -40,7 +40,7 @@ public sealed class DuplicateOrganizerWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task PreviewWarnsButAllowsRatingAndNotesConflict()
+    public async Task LegacyMetadataPreviewRejectsBeforeUserDataChanges()
     {
         string at = DateTimeOffset.UtcNow.ToString("O");
         await using (SqliteConnection connection = await Open()) {
@@ -48,44 +48,29 @@ public sealed class DuplicateOrganizerWorkflowTests : IAsyncLifetime
         }
         DuplicateOrganizerWorkflowService service = CreateService();
 
-        DuplicateDeletePreview preview = await service.PreviewAsync(new([new("code:DUP-001", 1, [1, 2])], "metadata", true));
-
-        Assert.True(preview.CanExecute);
-        Assert.Empty(preview.Blockers);
-        Assert.Contains(preview.Warnings, item => item.Contains("评分冲突"));
-        Assert.Contains(preview.Warnings, item => item.Contains("用户备注冲突"));
+        await Assert.ThrowsAsync<PlatformNotSupportedException>(() => service.PreviewAsync(new([new("code:DUP-001", 1, [1, 2])], "metadata", true)));
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='DeleteMetadata'"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM OperationAudit WHERE OperationType='DuplicateMerge'"));
     }
 
     [Fact]
-    public async Task ExecuteMergesUserDataAndQueuesSafeDeleteForNonKeepCandidates()
+    public async Task LegacyMetadataExecuteRejectsBeforeMergeOrQueue()
     {
         string at = DateTimeOffset.UtcNow.ToString("O");
         await using (SqliteConnection connection = await Open()) {
             await Execute(connection, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,PlayCount,LastPlayedAt,UpdatedAt) VALUES(1,0,0,0,1,'2026-07-18T00:00:00Z',$at),(2,1,4,1,3,'2026-07-19T00:00:00Z',$at)", ("$at", at));
         }
         DuplicateOrganizerWorkflowService service = CreateService();
-        DuplicateDeletePreview preview = await service.PreviewAsync(new([new("code:DUP-001", 1, [1, 2])], "metadata", true));
-
-        SafeDeleteLaunchResult launch = await service.ExecuteAsync(new([new("code:DUP-001", 1, [1, 2])], "metadata", true, preview.ConfirmationToken));
-        SafeDeleteWorkflowService safeDelete = CreateSafeDelete();
-        await safeDelete.StartAsync(CancellationToken.None);
-        string? status = null;
-        for (int attempt = 0; attempt < 50 && status != "Completed"; attempt++) {
-            await Task.Delay(50);
-            await using SqliteConnection check = await Open();
-            status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
-        }
-        await safeDelete.StopAsync(CancellationToken.None);
+        await Assert.ThrowsAsync<PlatformNotSupportedException>(() => service.ExecuteAsync(new([new("code:DUP-001", 1, [1, 2])], "metadata", true, "legacy-token")));
+        await Assert.ThrowsAsync<PlatformNotSupportedException>(() => service.ExecuteAsync(new([new("code:DUP-001", 1, [1, 2])], "media", true, "legacy-token", true)));
 
         await using SqliteConnection verify = await Open();
-        Assert.Equal("Completed", status);
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
-        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=2"));
-        Assert.Equal(1, await Scalar(verify, "SELECT IsFavorite FROM UserMovieState WHERE MovieId=1"));
-        Assert.Equal(4, await Scalar(verify, "SELECT UserRating FROM UserMovieState WHERE MovieId=1"));
-        Assert.Equal(4, await Scalar(verify, "SELECT PlayCount FROM UserMovieState WHERE MovieId=1"));
-        Assert.Equal(2, await Scalar(verify, "SELECT COUNT(*) FROM MovieTags WHERE MovieId=1"));
-        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM OperationAudit WHERE OperationType='DuplicateMerge'"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=2"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM UserMovieState WHERE MovieId=1 AND IsFavorite=1"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM OperationAudit WHERE OperationType='DuplicateMerge'"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType IN ('DeleteMedia','DeleteMetadata')"));
         Assert.True(File.Exists(media1));
         Assert.True(File.Exists(media2));
     }

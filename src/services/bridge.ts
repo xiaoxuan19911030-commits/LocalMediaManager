@@ -376,10 +376,10 @@ export const bridge = {
   executeMetadataManualCatalog: (csv: string, confirmationToken: string) => request<import('@/types/media').MetadataManualImportPreview>('/api/metadata/completion/manual-catalog/execute', { method: 'POST', body: JSON.stringify({ csv, confirmationToken }) }, true, 120_000),
   previewMetadataManualImport: (taskId: number, csv: string) => request<import('@/types/media').MetadataManualImportPreview>(`/api/metadata/completion/${taskId}/manual-import/preview`, { method: 'POST', body: JSON.stringify({ csv }) }),
   executeMetadataManualImport: (taskId: number, csv: string, confirmationToken: string) => request<import('@/types/media').MetadataManualImportPreview>(`/api/metadata/completion/${taskId}/manual-import/execute`, { method: 'POST', body: JSON.stringify({ csv, confirmationToken }) }, true, 120_000),
-  previewDuplicateDelete: (groups: DuplicateDeleteGroupCommand[], mode: 'metadata' | 'media' = 'media', deleteDatabaseInfo = true) =>
+  previewDuplicateDelete: (groups: DuplicateDeleteGroupCommand[], mode: 'metadata' | 'media' | 'permanent' = 'permanent', deleteDatabaseInfo = true) =>
     request<DuplicateDeletePreview>('/api/organizer/duplicates/preview-delete', { method: 'POST', body: JSON.stringify({ groups, mode, deleteDatabaseInfo }) }),
-  executeDuplicateDelete: (groups: DuplicateDeleteGroupCommand[], mode: 'metadata' | 'media', deleteDatabaseInfo: boolean, confirmationToken: string, confirmOriginalMedia = false) =>
-    request<SafeDeleteLaunchResult>('/api/organizer/duplicates/execute-delete', { method: 'POST', body: JSON.stringify({ groups, mode, deleteDatabaseInfo, confirmationToken, confirmOriginalMedia }) }),
+  executeDuplicateDelete: (groups: DuplicateDeleteGroupCommand[], mode: 'metadata' | 'media' | 'permanent', deleteDatabaseInfo: boolean, confirmationToken: string, confirmOriginalMedia = false, confirmCount?: number) =>
+    request<SafeDeleteLaunchResult>('/api/organizer/duplicates/execute-delete', { method: 'POST', body: JSON.stringify({ groups, mode, deleteDatabaseInfo, confirmationToken, confirmOriginalMedia, confirmCount }) }),
   syncMovie: (id: number, source?: 'MetaTube' | 'JavBus') => request<ScanLaunchResult>(`/api/videos/${id}/sync${source ? `?${new URLSearchParams({ source })}` : ''}`, { method: 'POST' }),
   rescrapeMovie: (id: number) => request<ScanLaunchResult>(`/api/videos/${id}/rescrape`, { method: 'POST' }),
   previewHealthRepair: (metadataStatus: string, targetFields: string[]) => request<FilteredMovieSyncPreview>('/api/videos/filter-sync/preview', { method: 'POST', body: JSON.stringify({ metadataStatus, targetFields }) }),

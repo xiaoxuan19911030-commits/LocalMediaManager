@@ -8,6 +8,7 @@ namespace LocalMediaManager.Bridge;
 public sealed class DashboardSnapshotService
 {
     private static readonly TimeSpan FreshFor = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan CacheFilesFreshFor = TimeSpan.FromMinutes(2);
     private readonly object gate = new();
     private readonly string databasePath;
     private readonly string bridgeUrl;
@@ -17,6 +18,8 @@ public sealed class DashboardSnapshotService
     private string? revision;
     private DateTimeOffset completedAt;
     private Task? refreshTask;
+    private Task? cacheFileCheckTask;
+    private DateTimeOffset cacheFileCheckStartedAt;
     private int refreshCount;
     private long generation;
     private readonly SemaphoreSlim saveLock = new(1, 1);
@@ -41,6 +44,7 @@ public sealed class DashboardSnapshotService
     }
 
     internal Task? RefreshTaskForTests { get { lock (gate) return refreshTask; } }
+    internal Task? CacheFileCheckTaskForTests { get { lock (gate) return cacheFileCheckTask; } }
     internal int RefreshCountForTests => Volatile.Read(ref refreshCount);
 
     public async Task<DashboardDto?> GetSnapshotAsync(bool force, CancellationToken token = default)
@@ -96,15 +100,22 @@ public sealed class DashboardSnapshotService
             stage = "DASHBOARD_QUERY_TOTAL";
             DashboardDto value;
             using (PerformanceDiagnosticsRuntime.BeginSpan("Dashboard", "SnapshotRefresh", stage))
-                value = await ProductReader.ReadDashboardAsync(databasePath, bridgeUrl, health, CancellationToken.None);
+                value = await ProductReader.ReadDashboardAsync(databasePath, bridgeUrl, health,
+                    CancellationToken.None, deferCacheFileCheck: true);
             long nextGeneration;
             lock (gate) {
+                // This file inventory is checked separately. An absent prior value
+                // means "not measured yet", rather than a false zero at cold start.
+                value = value with { Maintenance = value.Maintenance with {
+                    CacheProblems = snapshot?.Maintenance.CacheProblems
+                } };
                 snapshot = value;
                 revision = currentRevision;
                 completedAt = DateTimeOffset.UtcNow;
                 nextGeneration = ++generation;
             }
             _ = Task.Run(() => SaveAsync(value, currentRevision, nextGeneration));
+            StartCacheFileCheck();
         } catch (Exception error) {
             SqliteLockDiagnostics.ObserveException(error, "dashboard snapshot refresh", worker: "DashboardSnapshotService");
             PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "SnapshotRefresh", "DASHBOARD_ERROR",
@@ -112,6 +123,51 @@ public sealed class DashboardSnapshotService
                 new Dictionary<string, object?> { ["stage"] = stage, ["exceptionType"] = error.GetType().FullName, ["message"] = error.Message });
         } finally {
             lock (gate) refreshTask = null;
+        }
+    }
+
+    private void StartCacheFileCheck()
+    {
+        lock (gate) {
+            if (cacheFileCheckTask is not null || DateTimeOffset.UtcNow - cacheFileCheckStartedAt < CacheFilesFreshFor)
+                return;
+            cacheFileCheckStartedAt = DateTimeOffset.UtcNow;
+            cacheFileCheckTask = Task.Run(CheckCacheFilesAsync);
+        }
+    }
+
+    private async Task CheckCacheFilesAsync()
+    {
+        long started = Stopwatch.GetTimestamp();
+        string? analyzedRevision;
+        lock (gate) analyzedRevision = revision;
+        try {
+            // One low-priority inventory per freshness window. The read connection
+            // closes before physical file checks, and no request awaits this task.
+            await SqlitePriority.WaitForBackgroundTurnAsync(CancellationToken.None);
+            long count;
+            using (PerformanceDiagnosticsRuntime.BeginSpan("Dashboard", "CacheValidation", "DASHBOARD_CACHE_FILE_CHECKS"))
+                count = await ProductReader.CountInvalidDashboardCacheRowsAsync(databasePath);
+            DashboardDto? updated;
+            string? currentRevision;
+            long nextGeneration;
+            lock (gate) {
+                // A newer dashboard build may describe a different database
+                // revision. Do not publish an older inventory over that build.
+                if (snapshot is null || revision != analyzedRevision) return;
+                updated = snapshot with { Maintenance = snapshot.Maintenance with { CacheProblems = count } };
+                snapshot = updated;
+                currentRevision = revision;
+                nextGeneration = ++generation;
+            }
+            if (currentRevision is not null)
+                _ = Task.Run(() => SaveAsync(updated, currentRevision, nextGeneration));
+        } catch (Exception error) {
+            PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "CacheValidation", "DASHBOARD_ERROR",
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Error", null,
+                new Dictionary<string, object?> { ["stage"] = "DASHBOARD_CACHE_FILE_CHECKS", ["exceptionType"] = error.GetType().FullName, ["message"] = error.Message });
+        } finally {
+            lock (gate) cacheFileCheckTask = null;
         }
     }
 

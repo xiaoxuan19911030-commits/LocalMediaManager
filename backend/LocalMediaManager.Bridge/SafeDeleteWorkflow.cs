@@ -24,7 +24,9 @@ public sealed record SafeDeleteMoviePreview(long MovieId, string Code, string Ti
 public sealed record SafeDeletePathPreview(string Kind, string Path, bool Exists, long Size, bool WillDelete, string Status, string? Reason, string? IdentityTicket = null);
 public sealed record SafeDeleteTaskPayload(string Mode, bool DeleteDatabaseInfo, IReadOnlyList<long> MovieIds,
     IReadOnlyList<SafeDeleteMoviePreview> Items, bool PreserveMovies = false, long PreviewMs = 0,
-    long FileCheckMs = 0, long MovieQueryMs = 0, long MediaFileQueryMs = 0, string? TaskCreatedAt = null, bool PermanentConfirmed = false);
+    long FileCheckMs = 0, long MovieQueryMs = 0, long MediaFileQueryMs = 0, string? TaskCreatedAt = null, bool PermanentConfirmed = false,
+    IReadOnlyList<DuplicateMergeItemPlan>? DuplicateMerges = null);
+public sealed record DuplicateMergeItemPlan(string GroupKey, long KeepMovieId, long SourceMovieId);
 public sealed record SafeDeleteMovieResult(long MovieId, string Code, string Status, string Message,
     IReadOnlyList<SafeDeleteFileResult> Files, long? AuditId);
 public sealed record SafeDeleteFileResult(string Path, string Kind, string Status, string Message);
@@ -100,7 +102,8 @@ public sealed partial class SafeDeleteWorkflowService(
     }
 
     public async Task<SafeDeleteLaunchResult> ExecuteAsync(SafeDeletePreviewCommand previewCommand,
-        SafeDeleteExecuteCommand executeCommand, CancellationToken token = default)
+        SafeDeleteExecuteCommand executeCommand, CancellationToken token = default,
+        IReadOnlyList<DuplicateMergeItemPlan>? duplicateMerges = null)
     {
         EnsureMediaDeleteSupported(NormalizeMode(previewCommand.Mode));
         var requestTimer = Stopwatch.StartNew();
@@ -121,14 +124,22 @@ public sealed partial class SafeDeleteWorkflowService(
         if (preview.Mode != "permanent") VerifyToken(preview, executeCommand.ConfirmationToken);
         if (preview.DeletesOriginalMedia && !executeCommand.ConfirmOriginalMedia)
             throw new UnauthorizedAccessException("删除原始影片文件需要额外确认。");
+        if (duplicateMerges is not null && (preview.Mode != "permanent" || duplicateMerges.Count != preview.MovieCount
+            || !duplicateMerges.Select(plan => plan.SourceMovieId).Order().SequenceEqual(preview.Items.Select(item => item.MovieId).Order())
+            || duplicateMerges.Select(plan => plan.SourceMovieId).Distinct().Count() != duplicateMerges.Count
+            || duplicateMerges.Any(plan => plan.KeepMovieId <= 0 || plan.KeepMovieId == plan.SourceMovieId
+                || preview.Items.Any(item => item.MovieId == plan.KeepMovieId))))
+            throw new ArgumentException("重复删除计划与确认的视频范围不一致。");
         string taskType = preview.Mode != "metadata" ? "DeleteMedia" : "DeleteMetadata";
         string taskCreatedAt = Now();
         string payload = JsonSerializer.Serialize(new SafeDeleteTaskPayload(preview.Mode, preview.DeleteDatabaseInfo,
             preview.Items.Select(item => item.MovieId).ToArray(), preview.Items, preview.PreserveMovies, previewMs,
-            preview.FileCheckMs, preview.MovieQueryMs, preview.MediaFileQueryMs, taskCreatedAt, preview.Mode == "permanent"));
+            preview.FileCheckMs, preview.MovieQueryMs, preview.MediaFileQueryMs, taskCreatedAt, preview.Mode == "permanent", duplicateMerges));
         var taskCreateTimer = Stopwatch.StartNew();
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+        await using SqliteTransaction? acceptance = duplicateMerges is null ? null : connection.BeginTransaction(deferred: false);
         await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = acceptance;
         command.CommandText = """
             INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
             VALUES($type,'Pending','Pending',0,$total,0,$payload,$at,$at);
@@ -141,11 +152,36 @@ public sealed partial class SafeDeleteWorkflowService(
         if (preview.Mode == "permanent" && !confirmations.TryRemove(executeCommand.ConfirmationToken, out _))
             throw new UnauthorizedAccessException("该删除确认已被提交，请检查任务中心。");
         long taskId = Convert.ToInt64(await command.ExecuteScalarAsync(token));
+        if (duplicateMerges is not null) {
+            foreach (var keeper in duplicateMerges.GroupBy(plan => plan.KeepMovieId)) {
+                await using var protect = connection.CreateCommand();
+                protect.Transaction = acceptance;
+                protect.CommandText = """
+                    INSERT INTO DeleteProtections(ProtectionKey,MovieId,TaskId,PlanJson,BackupPath,CreatedAt)
+                    SELECT 'duplicate-keeper:'||$task||':'||$keep,$keep,$task,$plan,'',$at
+                    FROM Movies WHERE Id=$keep
+                    """;
+                protect.Parameters.AddWithValue("$task", taskId);
+                protect.Parameters.AddWithValue("$keep", keeper.Key);
+                protect.Parameters.AddWithValue("$plan", JsonSerializer.Serialize(keeper.OrderBy(plan => plan.SourceMovieId).ToArray()));
+                protect.Parameters.AddWithValue("$at", Now());
+                if (await protect.ExecuteNonQueryAsync(token) != 1)
+                    throw new InvalidOperationException("保留影片已不存在，未创建重复删除任务。");
+            }
+            await acceptance!.CommitAsync(token);
+        }
         if (preview.Mode == "permanent") { confirmations.TryRemove(executeCommand.ConfirmationToken, out _); permanentPreviews.TryRemove(executeCommand.ConfirmationToken, out _); }
         long taskCreateMs = taskCreateTimer.ElapsedMilliseconds;
         taskCreateTimings[taskId] = taskCreateMs;
         var logTimer = Stopwatch.StartNew();
-        await logs.WriteAsync(taskId, "Info", $"{TaskLabel(taskType)}已创建，等待执行。", token);
+        try { await logs.WriteAsync(taskId, "Info", $"{TaskLabel(taskType)}已创建，等待执行。", token); }
+        catch (Exception error) {
+            // The task and its durable fences have already committed. Reporting this
+            // request as rejected would invite a second destructive submission.
+            Console.Error.WriteLine($"Delete task {taskId} accepted, but acceptance log failed: {error.GetType().Name}");
+            DeleteDiagnosticStage.Record("DELETE_ACCEPTANCE_LOG", taskId, logTimer.Elapsed.TotalMilliseconds,
+                "Failed", 1, new() { ["error"] = error.GetType().Name });
+        }
         _ = logTimer.ElapsedMilliseconds;
         DeleteDiagnosticStage.Record("DELETE_ACCEPTANCE", taskId, requestTimer.Elapsed.TotalMilliseconds,
             "Accepted", preview.MovieCount, new() { ["taskCreateMs"] = taskCreateMs, ["previewMs"] = previewMs });
@@ -161,7 +197,11 @@ public sealed partial class SafeDeleteWorkflowService(
 
     public async Task<TaskMutationResult> CancelAsync(long id)
     {
-        var result = await UpdateCommandAsync(id, "Cancelled", "Cancelled", "删除任务已取消；已成功处理的项目不会回滚。", true);
+        bool duplicate = await IsDuplicateDeleteTaskAsync(id);
+        string message = duplicate
+            ? "重复影片删除已取消；成功项不会回滚，未完成项及保留影片受恢复保护。请在任务中心重试原任务，勿新建相同删除计划。"
+            : "删除任务已取消；已成功处理的项目不会回滚。";
+        var result = await UpdateCommandAsync(id, "Cancelled", "Cancelled", message, true);
         if (cancellations.TryGetValue(id, out CancellationTokenSource? source)) source.Cancel();
         return result;
     }
@@ -177,7 +217,8 @@ public sealed partial class SafeDeleteWorkflowService(
             "UPDATE Tasks SET Status='Pending',Stage='Pending',Progress=0,ErrorMessage=NULL,CompletedAt=NULL,CancellationRequested=0,RetryCount=RetryCount+1,UpdatedAt=$at WHERE Id=$id",
             CancellationToken.None, ("$at", Now()), ("$id", id));
         await logs.WriteAsync(id, "Info", "删除任务已重新进入队列；已成功项目不会重复执行。");
-        return new(id, "Pending", (int)snapshot.TotalItems, "删除任务已重新进入队列。");
+        return new(id, "Pending", (int)snapshot.TotalItems,
+            await IsDuplicateDeleteTaskAsync(id) ? "重复影片删除已重新进入队列；恢复保护将在未完成项成功后解除。" : "删除任务已重新进入队列。");
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -223,7 +264,8 @@ public sealed partial class SafeDeleteWorkflowService(
                 token.ThrowIfCancellationRequested();
                 await EnsureRunnableAsync(taskId, token);
                 SafeDeleteMovieResult result = payload.Mode == "permanent"
-                    ? await DeletePermanentAsync(taskId, item, payload.PermanentConfirmed, token)
+                    ? await DeletePermanentAsync(taskId, item, payload.PermanentConfirmed,
+                        payload.DuplicateMerges?.FirstOrDefault(plan => plan.SourceMovieId == item.MovieId), payload.DuplicateMerges, token)
                     : payload.Mode == "media"
                     ? await DeleteMediaItemAsync(item, payload.DeleteDatabaseInfo, payload.PreserveMovies, metrics, token)
                     : await DeleteMetadataItemAsync(item, metrics, token);
@@ -359,7 +401,8 @@ public sealed partial class SafeDeleteWorkflowService(
         return paths;
     }
 
-    private async Task<SafeDeleteMovieResult> DeletePermanentAsync(long taskId, SafeDeleteMoviePreview item, bool confirmed, CancellationToken token)
+    private async Task<SafeDeleteMovieResult> DeletePermanentAsync(long taskId, SafeDeleteMoviePreview item, bool confirmed,
+        DuplicateMergeItemPlan? duplicateMerge, IReadOnlyList<DuplicateMergeItemPlan>? allMerges, CancellationToken token)
     {
         var files = new List<SafeDeleteFileResult>();
         using var movieDiagnostic = new DeleteDiagnosticStage("DELETE_MOVIE", taskId, item.MovieId, item.Files.Count(file => file.WillDelete));
@@ -370,6 +413,10 @@ public sealed partial class SafeDeleteWorkflowService(
             string plan = JsonSerializer.Serialize(item);
             string? backup;
             await using (SqliteConnection read = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+                if (allMerges is not null && duplicateMerge is null)
+                    throw new IOException("重复删除任务缺少该影片的合并计划，禁止删除文件。");
+                if (duplicateMerge is not null)
+                    await ValidateDuplicateKeeperAsync(read, null, taskId, duplicateMerge, token);
                 await using var exists = read.CreateCommand();
                 exists.CommandText = "SELECT EXISTS(SELECT 1 FROM Movies WHERE Id=$movie)";
                 exists.Parameters.AddWithValue("$movie", item.MovieId);
@@ -403,6 +450,8 @@ public sealed partial class SafeDeleteWorkflowService(
                 await using SqliteTransaction tx = db.BeginTransaction(deferred: false);
                 prepareDiagnostic.Acquired();
                 await ValidatePermanentReferencesAsync(db, tx, item, token);
+                if (duplicateMerge is not null)
+                    await ValidateDuplicateKeeperAsync(db, tx, taskId, duplicateMerge, token);
                 await using var insert = db.CreateCommand(); insert.Transaction = tx;
                 insert.CommandText = "INSERT INTO DeleteProtections(ProtectionKey,MovieId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES('movie:'||$movie,$movie,$task,$plan,$backup,$at)";
                 insert.Parameters.AddWithValue("$movie", item.MovieId); insert.Parameters.AddWithValue("$task", taskId);
@@ -416,6 +465,12 @@ public sealed partial class SafeDeleteWorkflowService(
                 }
                 await tx.CommitAsync(token);
                 prepareDiagnostic.Complete();
+            }
+
+            if (duplicateMerge is not null) {
+                phase = "DuplicateMergePreflight";
+                await using SqliteConnection check = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+                await ValidateDuplicateMergeStateAsync(check, null, taskId, duplicateMerge, token);
             }
 
             // No SQLite connection or transaction is held across ANY file IO.
@@ -452,6 +507,8 @@ public sealed partial class SafeDeleteWorkflowService(
                 if (Convert.ToInt64(await owner.ExecuteScalarAsync(token)) != 1) throw new IOException("删除保护归属已改变，禁止清理影片记录。");
             }
             await ValidatePermanentReferencesAsync(final, commit, item, token);
+            if (duplicateMerge is not null)
+                await ApplyDuplicateMergeAsync(final, commit, taskId, duplicateMerge, token);
             // Remove the fence only inside the SAME final transaction as the
             // record deletion and success receipt. Rollback restores the fence.
             await using (var release = final.CreateCommand()) {
@@ -462,6 +519,9 @@ public sealed partial class SafeDeleteWorkflowService(
             }
             await RetainMovieResourcesAsync(final, commit, taskId, item, token);
             MutationResult result = await writer.DeleteMovieAsync(item.MovieId, new(preview.ConfirmationToken), backup, null, final, commit);
+            if (duplicateMerge is not null)
+                await ReleaseDuplicateKeeperIfFinishedAsync(final, commit, taskId, duplicateMerge.KeepMovieId,
+                    allMerges!, token);
             var success = new SafeDeleteMovieResult(item.MovieId, item.Code, "Success", "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。", files.ToArray(), result.AuditId);
             await SaveMovieReceiptAsync(taskId, success, token, final, commit);
             await commit.CommitAsync(token);
@@ -473,8 +533,10 @@ public sealed partial class SafeDeleteWorkflowService(
             string constraintDetail = error is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 19 } && phase == "FinalTransaction"
                 ? await DescribeMovieDeleteForeignKeyBlockersAsync(item.MovieId, CancellationToken.None)
                 : "";
-            string advice = phase is "Validation" or "RatingRetention" or "Admission" or "PrepareTransaction"
-                ? "未执行视频删除，请核实任务与当前影片状态。" : "未完成删除，影片记录和恢复状态保留，请重试原任务。";
+            string advice = duplicateMerge is not null
+                ? "影片记录、文件收据和保留影片保护已保留；解决冲突或文件错误后请重试原任务。"
+                : phase is "Validation" or "RatingRetention" or "Admission" or "PrepareTransaction" or "DuplicateMergePreflight"
+                    ? "未执行视频删除，请核实任务与当前影片状态。" : "未完成删除，影片记录和恢复状态保留，请重试原任务。";
             var failure = new SafeDeleteMovieResult(item.MovieId, item.Code, "DeleteFailed", error.Message + (constraintDetail.Length == 0 ? "" : " " + constraintDetail) + " " + advice, files.ToArray(), null);
             await SaveMovieReceiptAsync(taskId, failure, CancellationToken.None);
             return failure;
@@ -556,7 +618,7 @@ public sealed partial class SafeDeleteWorkflowService(
         await using var save = db.CreateCommand(); save.Transaction = tx;
         // Keep the historical MovieId in ResultJson even after another task removed the
         // movie; CurrentMovieId is a live foreign key and must never mask the real error.
-        save.CommandText = "UPDATE Tasks SET ResultJson=$result,ResultSummary=$summary,CurrentMovieId=(SELECT Id FROM Movies WHERE Id=$movie),UpdatedAt=$at WHERE Id=$id";
+        save.CommandText = "UPDATE Tasks SET ResultJson=$result,ResultSummary=CASE WHEN Status='Cancelled' THEN ResultSummary ELSE $summary END,CurrentMovieId=(SELECT Id FROM Movies WHERE Id=$movie),UpdatedAt=$at WHERE Id=$id";
         save.Parameters.AddWithValue("$summary", $"删除进度：{receipts.Count(v => v.Status == "Success")} 成功，{receipts.Count(v => v.Status == "DeleteFailed")} 失败，共 {total} 部；文件操作并发上限 1。");
         save.Parameters.AddWithValue("$movie", receipt.Status == "Success" ? DBNull.Value : (object)receipt.MovieId);
         save.Parameters.AddWithValue("$result", JsonSerializer.Serialize(new SafeDeleteTaskResult(total, receipts.Count(v => v.Status == "Success"), receipts.Count(v => v.Status == "DeleteFailed"), receipts)));
@@ -795,8 +857,8 @@ public sealed partial class SafeDeleteWorkflowService(
         if (!IsDeleteTask(snapshot.Type)) throw new KeyNotFoundException("删除任务不存在。");
         if (status == "Pending" && snapshot.Status != "Paused") throw new InvalidOperationException("只有已暂停的删除任务可以继续；失败或取消请重试原任务。");
         if (snapshot.Status is "Completed" or "CompletedWithErrors" or "Failed" or "Cancelled") throw new InvalidOperationException("删除任务已结束，请查看结果或重试原任务。");
-        await ExecuteAsync(connection, "UPDATE Tasks SET Status=$status,Stage=$stage,CancellationRequested=$cancel,CompletedAt=CASE WHEN $status='Cancelled' THEN $at ELSE CompletedAt END,UpdatedAt=$at WHERE Id=$id",
-            CancellationToken.None, ("$status", status), ("$stage", stage), ("$cancel", cancel ? 1 : 0), ("$at", Now()), ("$id", id));
+        await ExecuteAsync(connection, "UPDATE Tasks SET Status=$status,Stage=$stage,CancellationRequested=$cancel,ResultSummary=CASE WHEN $cancel=1 THEN $message ELSE ResultSummary END,CompletedAt=CASE WHEN $status='Cancelled' THEN $at ELSE CompletedAt END,UpdatedAt=$at WHERE Id=$id",
+            CancellationToken.None, ("$status", status), ("$stage", stage), ("$cancel", cancel ? 1 : 0), ("$message", message), ("$at", Now()), ("$id", id));
         await logs.WriteAsync(id, status == "Cancelled" ? "Warning" : "Info", message);
         return new(id, status, message);
     }
@@ -809,6 +871,15 @@ public sealed partial class SafeDeleteWorkflowService(
         await using SqliteDataReader reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync()) throw new KeyNotFoundException("任务不存在。");
         return new(reader.GetString(0), reader.GetString(1), reader.GetInt64(2));
+    }
+
+    private async Task<bool> IsDuplicateDeleteTaskAsync(long id)
+    {
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly);
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT COALESCE(json_array_length(json_extract(PayloadJson,'$.DuplicateMerges')),0) FROM Tasks WHERE Id=$id AND TaskType='DeleteMedia'";
+        command.Parameters.AddWithValue("$id", id);
+        return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L) > 0;
     }
 
     private static string NormalizeMode(string mode)

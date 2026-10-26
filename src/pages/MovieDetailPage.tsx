@@ -745,7 +745,7 @@ export default function MovieDetailPage() {
           <Button variant="outlined" disabled={busy} onClick={() => { setOrganizerOpen(true); setOrganizerPreview(undefined) }}>整理文件</Button>
           <Button variant="outlined" startIcon={<SellRoundedIcon/>} onClick={openTags}>编辑我的标签</Button>
           <Button variant="outlined" onClick={openActors}>编辑演员</Button>
-          <Button variant="text" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete}>永久删除影片</Button>
+          <Button variant="text" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete}>永久删除原始影片</Button>
         </Stack>
       </Box>
 

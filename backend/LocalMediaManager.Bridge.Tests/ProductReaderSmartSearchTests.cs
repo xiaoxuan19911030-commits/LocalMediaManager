@@ -513,6 +513,31 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DashboardCacheFileInventoryCompletesOutsideTheResponseAndUpdatesTheSnapshot()
+    {
+        string missingCache = Path.Combine(root, "missing-card-cache.jpg");
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, """
+                INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,CreatedAt)
+                VALUES(1,$path,$path,'CardThumbnail',$at)
+                """, ("$path", missingCache), ("$at", At));
+        }
+        MetadataHealthAnalysisService health = new(Database, new MediaStoragePathResolver(Database, root));
+        MetadataHealthSummary healthSnapshot = await health.GetAsync();
+        Assert.Equal(1, (await ProductReader.ReadDashboardAsync(Database, "http://localhost", healthSnapshot))
+            .Maintenance.CacheProblems);
+
+        DashboardSnapshotService service = new(Database, "http://localhost", health, root);
+        DashboardDto first = (await service.GetSnapshotAsync(true))!;
+        Assert.True(first.Maintenance.CacheProblems is null or 1);
+        Task? inventory = service.CacheFileCheckTaskForTests;
+        if (inventory is not null) await inventory;
+        Assert.Equal(1, service.GetSnapshotAndRefresh(false)!.Maintenance.CacheProblems);
+        Assert.Equal(1, (await service.GetSnapshotAsync(true))!.Maintenance.CacheProblems);
+    }
+
+    [Fact]
     public async Task DashboardRestartRefreshesCountsWhileResourceAnalysisIsStarting()
     {
         MetadataHealthAnalysisService health = new(Database, new MediaStoragePathResolver(Database, root));
@@ -548,19 +573,20 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.All(pending, item => Assert.Null(item));
         Task? build = first.RefreshTaskForTests;
         if (build is not null) await build;
+        Task? cacheInventory = first.CacheFileCheckTaskForTests;
+        if (cacheInventory is not null) await cacheInventory;
         DashboardDto? completed = first.GetSnapshotAndRefresh(false);
         Assert.NotNull(completed);
         Assert.Equal(1, first.RefreshCountForTests);
         string path = Path.Combine(root, "cache", "dashboard-response-snapshot.json");
         await WaitForFileAsync(path);
-        DateTime written = File.GetLastWriteTimeUtc(path);
         Stopwatch timer = Stopwatch.StartNew();
         DashboardDto?[] cached = await Task.WhenAll(Enumerable.Range(0, 20)
             .Select(_ => Task.Run(() => first.GetSnapshotAndRefresh(false))));
         timer.Stop();
         Assert.All(cached, item => Assert.Same(completed, item));
         Assert.True(timer.Elapsed < TimeSpan.FromMilliseconds(500));
-        Assert.Equal(written, File.GetLastWriteTimeUtc(path));
+        Assert.Equal(1, first.RefreshCountForTests);
         DashboardSnapshotService restarted = new(Database, "http://localhost", health, root);
         Assert.NotNull(restarted.GetSnapshotAndRefresh(false));
     }

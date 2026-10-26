@@ -159,6 +159,51 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ForegroundTrafficCoalescesScanProgressAndPersistsFinalCount()
+    {
+        const int fileCount = 513;
+        for (int index = 0; index < fileCount; index++)
+            await File.WriteAllBytesAsync(Path.Combine(MediaRoot, $"progress-{index:D4}.mp4"), [1, 2, 3]);
+
+        int progressWrites = 0;
+        var scanningService = new LibraryWorkflowService(Database,
+            progressUpdate: () => Interlocked.Increment(ref progressWrites));
+        LibraryMutationResult library = await scanningService.CreateLibraryAsync(new(
+            "Progress coalescing", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
+        ScanLaunchResult imported = await scanningService.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await scanningService.RunQueuedScanForTestsAsync(imported.TaskId));
+
+        progressWrites = 0;
+        ScanLaunchResult normal = await scanningService.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Stopwatch normalElapsed = Stopwatch.StartNew();
+        Assert.True(await scanningService.RunQueuedScanForTestsAsync(normal.TaskId));
+        normalElapsed.Stop();
+        int normalWrites = progressWrites;
+
+        progressWrites = 0;
+        ScanLaunchResult foreground = await scanningService.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<bool> foregroundRun = Task.Run(async () => {
+            await start.Task;
+            return await scanningService.RunQueuedScanForTestsAsync(foreground.TaskId);
+        });
+        Stopwatch foregroundElapsed = Stopwatch.StartNew();
+        using (SqlitePriority.EnterForeground()) {
+            start.SetResult();
+            Assert.True(await foregroundRun.WaitAsync(TimeSpan.FromSeconds(45)));
+        }
+        foregroundElapsed.Stop();
+
+        Assert.Equal(3, normalWrites);
+        Assert.Equal(2, progressWrites);
+        Assert.Equal("Completed", await WaitForTask(foreground.TaskId));
+        await using var verify = await Open();
+        Assert.Equal(fileCount, await Scalar(verify, "SELECT CompletedItems FROM Tasks WHERE Id=$id", ("$id", foreground.TaskId)));
+        Assert.Equal(100, await Scalar(verify, "SELECT Progress FROM Tasks WHERE Id=$id", ("$id", foreground.TaskId)));
+        Console.WriteLine($"SCAN_PROGRESS_COALESCING normalWrites={normalWrites} normalMs={normalElapsed.Elapsed.TotalMilliseconds:F0} foregroundWrites={progressWrites} foregroundMs={foregroundElapsed.Elapsed.TotalMilliseconds:F0}");
+    }
+
+    [Fact]
     public async Task UnchangedFullScanSkipsMediaFileWriteAndPreservesExistingState()
     {
         string path = Path.Combine(MediaRoot, "unchanged.mp4");

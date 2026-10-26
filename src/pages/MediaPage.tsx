@@ -221,9 +221,9 @@ export default function MediaPage() {
     if (item?.path) desktopPlatform.revealFile(item.path).then((message) => setNotice(message)).catch((reason: Error) => setNotice(reason.message))
     else setNotice('没有可定位的影片文件')
   }
-  const openSafeDelete = (movieIds: number[], mode: 'permanent' = 'permanent') => {
+  const openSafeDelete = (movieIds: number[]) => {
     closeContextMenu()
-    const command = { movieIds, mode, deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
+    const command = { movieIds, mode: 'permanent', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
   }
   const closeDeleteDialog = () => setDeleteCommand(undefined)
@@ -261,7 +261,7 @@ export default function MediaPage() {
          <MenuItem key="group-append" onClick={() => { closeContextMenu(); void appendMovieGroup() }} disabled={selected.length < 2}>追加到已有聚合</MenuItem>,
          <MenuItem key="group-view" onClick={() => { closeContextMenu(); void openMovieGroup() }} disabled={selected.length !== 1}>查看聚合成员</MenuItem>,
         <Divider key="batch-divider"/>,
-        <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>删除影片文件</MenuItem>,
+        <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>永久删除原始影片</MenuItem>,
       ] : [
         <MenuItem key="sync" onClick={syncContextMovie}>同步信息</MenuItem>,
         <MenuItem key="rename" onClick={openContextRename}>重命名</MenuItem>,
@@ -272,7 +272,7 @@ export default function MediaPage() {
         <MenuItem key="gif" onClick={() => generateContextImage('GIF')}>生成 GIF</MenuItem>,
         <Divider key="divider-2"/>,
         ...(clientCapabilities().canRevealLocalFile ? [<MenuItem key="location" onClick={openContextLocation}>打开位置</MenuItem>] : []),
-        <MenuItem key="delete-file" onClick={() => contextMenu?.item && openSafeDelete([contextMenu.item.dataId])}>删除影片文件</MenuItem>,
+        <MenuItem key="delete-file" onClick={() => contextMenu?.item && openSafeDelete([contextMenu.item.dataId])}>永久删除原始影片</MenuItem>,
       ]}
       </MenuList>
     </Paper>}

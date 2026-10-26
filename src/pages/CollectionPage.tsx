@@ -80,7 +80,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
   const openContextLocation = () => { const item = contextMenu?.item; closeContextMenu(); if (!clientCapabilities().canRevealLocalFile) { setNotice('远程媒体无法直接打开文件位置。'); return } if (item?.path) desktopPlatform.revealFile(item.path).then((message) => setNotice(message)).catch((reason: Error) => setNotice(reason.message)); else setNotice('没有可定位的影片文件') }
   const openSafeDelete = (movieIds: number[]) => {
     closeContextMenu()
-    const command = { movieIds, mode: 'media', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
+    const command = { movieIds, mode: 'permanent', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
   }
   const closeDeleteDialog = () => setDeleteCommand(undefined)
@@ -141,7 +141,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
           <MenuItem key="batch-gif" onClick={() => { closeContextMenu(); void createBatchImageTasks('GIF') }}>批量生成 GIF</MenuItem>,
           <MenuItem key="batch-rename" onClick={() => { closeContextMenu(); setNotice('批量重命名请到批量整理流程中执行。') }}>批量重命名</MenuItem>,
           <Divider key="batch-divider"/>,
-          <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>删除影片</MenuItem>,
+          <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>永久删除原始影片</MenuItem>,
         ] : [
           <MenuItem key="sync" onClick={syncContextMovie}>同步信息</MenuItem>,
           <Divider key="divider-1"/>,
@@ -151,7 +151,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
           <MenuItem key="gif" onClick={() => generateContextImage('GIF')}>生成 GIF</MenuItem>,
           <Divider key="divider-2"/>,
         ...(clientCapabilities().canRevealLocalFile ? [<MenuItem key="location" onClick={openContextLocation}>打开位置</MenuItem>] : []),
-          <MenuItem key="delete-file" onClick={() => openSafeDelete([contextMenu.item.dataId])}>删除影片</MenuItem>,
+          <MenuItem key="delete-file" onClick={() => openSafeDelete([contextMenu.item.dataId])}>永久删除原始影片</MenuItem>,
         ]}
       </MenuList>
     </Paper>}

@@ -520,3 +520,10 @@ fnOS 安装壳的已知稳定恢复产物：
 - 用户授权整合已核验候选改动并提交以制作下一版 NAS 镜像 tar＋FPK；发布源码修订号为 `2bfd28008b7ec4ddc95eea7ab028f088814740e4`。`VERSION` 及发布标记为 2.0.5；Server/Remote Edge 镜像、Web 与 FPK 修订号一致。
 - 可交付文件位于 `artifacts/fnos-release-2.0.5-final/`：`localmediamanager-images-2.0.5.tar`（SHA-256 `A79CB5CF709364E1FF596F953050E20653E95B246D7A9FB8B8FDBC62DB58B8AD`）和 `localmediamanager-2.0.5.fpk`（SHA-256 `1CA4062D09CC593C122E5D3036BEE38D96F64A556012B83CF398D25801081394`）。旧 `artifacts/fnos-release-2.0.5/` 是预检失败的诊断候选，不用于安装。
 - Bridge 949/949、Remote Edge 16/16、Controller 47/47、Web 构建、Compose 解析和最终发布预检通过；原生 Docker 集成覆盖授权目录切换/撤销、实际可写挂载、API、Gateway 恢复、worker 退出及故障终止。fnOS 平台升级事件与真实媒体库运行效果仍待用户手动安装后验收。当前 NAS 已安装版仍为 2.0.4；本轮未自动部署。
+
+## 2026-10-26 — NAS 2.0.5 运行证据及后续源码整改
+
+- 用户提供的 `performance-diagnostics-2026-10-26T06-25-55-666Z.zip` 记录 NAS Server/Web 2.0.5、buildRevision `2bfd28008b7ec4ddc95eea7ab028f088814740e4`、2512 部影片、122.6 秒完整诊断；同日 `/health` 只读复查返回 version 2.0.5、status ok、数据库和配置库可用。此前“NAS 仍为 2.0.4”是打包时点记录，现已过时；未由 Codex 部署。
+- 诊断中 Dashboard API 22 次 P50/P95 为 326.07/4691.89ms、最慢 6391.41ms；`TASK_QUEUE_WAIT` 435 次 P50/P95 710.88/2005.74ms，均为 `Deferred`，未见 `SQLITE_BUSY/LOCKED`；扫描一次 10791.48ms，其中 11 次进度更新累计 8794.56ms。POST `/api/delete/preview` 唯一 HTTP 错误为 422/17.505ms。后续源码修复尚未发布到 NAS，不得把隔离测试当真机修复后性能。
+- 当前工作区已做 Dashboard 缓存文件核查异步化、前台活跃时扫描进度合并及取消传播、收藏/最近播放页永久删除入口与数量预检提示三项源码整改；已通过各自定向隔离测试。未更改正式 NAS 2.0.5，也未生成或提交下一版产物；下次正式发布须按版本规则递增，并在用户手动安装后复测真机 Dashboard、扫描、删除及孤立资源流程。
+- 后续用户明确授权将独立重复影片整理入口改为永久删除，并授权核验后提交与生成下一合法版本候选包。当前候选源码已将重复整理的用户状态合并移入每候选成功删除的最终事务；10/10 新定向测试、72/72 删除回归、完整 Bridge Release 961/961、Remote Edge Release 16/16、fnOS Controller 47/47、TypeScript 与 Cargo lock 元数据检查通过。`VERSION` 已按规则递增至 2.0.6；镜像/FPK 与发布预检尚未完成，不能将此源码当作已安装 NAS 功能。取消/部分失败的重复任务需重试原任务以解除保留项保护，暂无安全放弃入口。

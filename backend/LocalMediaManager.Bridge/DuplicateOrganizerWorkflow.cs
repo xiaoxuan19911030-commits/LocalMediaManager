@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -6,7 +7,7 @@ using Microsoft.Data.Sqlite;
 namespace LocalMediaManager.Bridge;
 
 public sealed record DuplicateDeleteGroupCommand(string GroupKey, long KeepMovieId, IReadOnlyList<long> CandidateMovieIds);
-public sealed record DuplicateDeletePlanCommand(IReadOnlyList<DuplicateDeleteGroupCommand> Groups, string Mode = "media", bool DeleteDatabaseInfo = true);
+public sealed record DuplicateDeletePlanCommand(IReadOnlyList<DuplicateDeleteGroupCommand> Groups, string Mode = "permanent", bool DeleteDatabaseInfo = true);
 public sealed record DuplicateDeleteExecuteRequest(IReadOnlyList<DuplicateDeleteGroupCommand> Groups, string Mode, bool DeleteDatabaseInfo,
     string ConfirmationToken, bool ConfirmOriginalMedia = false, int? ConfirmCount = null);
 public sealed record DuplicateDeletePreview(SafeDeletePreview SafeDelete, IReadOnlyList<DuplicateMergePreview> Merges,
@@ -18,45 +19,76 @@ public sealed record DuplicateMergePreview(string GroupKey, long KeepMovieId, IR
 
 public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeDeleteWorkflowService safeDelete)
 {
+    private readonly ConcurrentDictionary<string, (DuplicateDeletePreview Preview, DateTimeOffset Expires)> confirmations = new();
+
     public async Task<DuplicateDeletePreview> PreviewAsync(DuplicateDeletePlanCommand command, CancellationToken token = default)
     {
+        if (!command.Mode.Equals("permanent", StringComparison.OrdinalIgnoreCase))
+            throw new PlatformNotSupportedException("重复影片整理仅支持明确确认后的永久视频删除。旧版回收站和仅删资料模式不会先行合并用户数据；请更新客户端后重新预检。");
+        if (!command.DeleteDatabaseInfo)
+            throw new ArgumentException("重复影片永久删除必须同时删除候选资料库记录。");
         DuplicateDeleteGroupCommand[] groups = NormalizeGroups(command.Groups);
         long[] deleteIds = groups.SelectMany(group => group.CandidateMovieIds.Where(id => id != group.KeepMovieId)).Distinct().Order().ToArray();
         if (deleteIds.Length == 0) throw new ArgumentException("请选择至少 1 部待处理重复影片。");
-        SafeDeletePreview safePreview = await safeDelete.PreviewAsync(new(deleteIds, command.Mode, command.DeleteDatabaseInfo, PreserveMovies: command.Mode.Equals("media", StringComparison.OrdinalIgnoreCase)), token);
+        SafeDeletePreview safePreview = await safeDelete.PreviewAsync(new(deleteIds, "permanent", true), token);
 
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
         var merges = new List<DuplicateMergePreview>();
         var blockers = new List<string>();
-        var conflictWarnings = new List<string>();
         foreach (DuplicateDeleteGroupCommand group in groups) {
             DuplicateMergePreview merge = await BuildMergePreviewAsync(connection, group, token);
             merges.Add(merge);
-            if (merge.RatingConflict) conflictWarnings.Add($"{merge.GroupKey}: 评分冲突，系统不会静默覆盖保留项已有评分。");
-            if (merge.NotesConflict) conflictWarnings.Add($"{merge.GroupKey}: 用户备注冲突，系统不会静默合并不同备注。");
+            if (merge.RatingConflict) {
+                string message = $"{merge.GroupKey}: 评分冲突，系统不会静默覆盖保留项已有评分。";
+                blockers.Add(message);
+            }
+            if (merge.NotesConflict) {
+                string message = $"{merge.GroupKey}: 用户备注冲突，系统不会静默合并不同备注。";
+                blockers.Add(message);
+            }
         }
 
         var warnings = new List<string> {
-            "Safe Delete 真实行为：media 模式会将原始影片、登记图片和 NFO 移入系统回收站；metadata 模式只删除数据库信息。",
-            "执行前会重新生成 Safe Delete 预览并校验确认令牌，重复范围或文件状态变化时会拒绝执行。",
-            "收藏、标签、播放次数和最后播放时间可自动合并到保留项；评分和备注冲突不会静默覆盖。"
+            "确认后永久删除候选影片的全部已登记视频；图片、NFO 和缓存保留待孤立资源检查。",
+            "执行前会校验一次性确认计划；重复范围或用户资料变化时需重新预览。",
+            "每个成功删除的候选会在同一数据库事务中合并收藏、评分、标签、播放次数、最后播放时间和无冲突备注；冲突时保留候选资料等待处理。"
         };
-        warnings.AddRange(conflictWarnings);
         warnings.AddRange(safePreview.Warnings);
         string confirmationToken = Token(groups, safePreview, merges);
-        return new(safePreview, merges, true, confirmationToken, warnings, blockers);
+        var result = new DuplicateDeletePreview(safePreview, merges, blockers.Count == 0, confirmationToken, warnings, blockers);
+        foreach (var stale in confirmations.Where(pair => pair.Value.Expires < DateTimeOffset.UtcNow).ToArray())
+            confirmations.TryRemove(stale.Key, out _);
+        confirmations[confirmationToken] = (result, DateTimeOffset.UtcNow.AddMinutes(15));
+        return result;
     }
 
     public async Task<SafeDeleteLaunchResult> ExecuteAsync(DuplicateDeleteExecuteRequest request, CancellationToken token = default)
     {
-        var preview = await PreviewAsync(new(request.Groups, request.Mode, request.DeleteDatabaseInfo), token);
+        if (!request.Mode.Equals("permanent", StringComparison.OrdinalIgnoreCase))
+            throw new PlatformNotSupportedException("旧版重复影片删除模式已停用，未合并或删除任何资料。请更新客户端并重新预检永久删除范围。");
+        if (!confirmations.TryGetValue(request.ConfirmationToken, out var saved) || saved.Expires < DateTimeOffset.UtcNow)
+            throw new UnauthorizedAccessException("重复删除确认已失效，请重新预览。");
+        DuplicateDeletePreview preview = saved.Preview;
+        VerifyToken(Token(NormalizeGroups(request.Groups), preview.SafeDelete, preview.Merges), request.ConfirmationToken);
+        if (request.ConfirmCount != preview.SafeDelete.MovieCount || !request.ConfirmOriginalMedia || !request.DeleteDatabaseInfo)
+            throw new UnauthorizedAccessException("永久删除必须确认影片数量和原始视频不可恢复删除。");
+        await using SqliteConnection check = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        foreach (DuplicateDeleteGroupCommand group in NormalizeGroups(request.Groups)) {
+            DuplicateMergePreview current = await BuildMergePreviewAsync(check, group, token);
+            DuplicateMergePreview original = preview.Merges.Single(merge => merge.GroupKey == group.GroupKey);
+            if (JsonSerializer.Serialize(current) != JsonSerializer.Serialize(original))
+                throw new InvalidOperationException("重复影片用户资料已变化，请重新预览。");
+        }
         VerifyToken(preview.ConfirmationToken, request.ConfirmationToken);
         if (!preview.CanExecute) throw new InvalidOperationException("重复处理预览存在阻塞项，请重新预览后再执行。");
 
-        await ApplyMergesAsync(preview.Merges, token);
         long[] deleteIds = preview.Merges.SelectMany(merge => merge.DeleteMovieIds).Distinct().Order().ToArray();
-        return await safeDelete.ExecuteAsync(new(deleteIds, request.Mode, request.DeleteDatabaseInfo, PreserveMovies: request.Mode.Equals("media", StringComparison.OrdinalIgnoreCase)),
-            new(preview.SafeDelete.ConfirmationToken, request.ConfirmOriginalMedia), token);
+        if (!confirmations.TryRemove(request.ConfirmationToken, out _))
+            throw new UnauthorizedAccessException("该重复删除计划已提交，请检查任务中心。");
+        DuplicateMergeItemPlan[] plans = preview.Merges.SelectMany(merge => merge.DeleteMovieIds.Select(id =>
+            new DuplicateMergeItemPlan(merge.GroupKey, merge.KeepMovieId, id))).ToArray();
+        return await safeDelete.ExecuteAsync(new(deleteIds, "permanent", true),
+            new(preview.SafeDelete.ConfirmationToken, true, deleteIds.Length, true), token, plans);
     }
 
     private async Task<DuplicateMergePreview> BuildMergePreviewAsync(SqliteConnection connection, DuplicateDeleteGroupCommand group, CancellationToken token)
@@ -115,47 +147,22 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
             tags, playCount, lastPlayed, notesConflict, notesDetail, warnings);
     }
 
-    private async Task ApplyMergesAsync(IReadOnlyList<DuplicateMergePreview> merges, CancellationToken token)
-    {
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
-        string now = DateTimeOffset.UtcNow.ToString("O");
-        foreach (DuplicateMergePreview merge in merges) {
-            long[] allIds = merge.DeleteMovieIds.Append(merge.KeepMovieId).Distinct().ToArray();
-            await ExecuteAsync(connection, transaction, $"""
-                INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt)
-                SELECT $keep,TagId,$at FROM MovieTags WHERE MovieId IN ({Placeholders(allIds, "tag")})
-                """, token, AddIdsToParams(allIds, "tag", ("$keep", merge.KeepMovieId), ("$at", now)));
-            await ExecuteAsync(connection, transaction, """
-                INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,PlayCount,LastPlayedAt,LastPositionSeconds,Notes,UpdatedAt)
-                VALUES($keep,$favorite,COALESCE($rating,0),$hasRating,$play,$last,0,NULL,$at)
-                ON CONFLICT(MovieId) DO UPDATE SET
-                    IsFavorite=CASE WHEN $favorite=1 THEN 1 ELSE IsFavorite END,
-                    UserRating=CASE WHEN $hasRating=1 AND COALESCE(HasUserRating,0)=0 THEN $rating ELSE UserRating END,
-                    HasUserRating=CASE WHEN $hasRating=1 THEN 1 ELSE COALESCE(HasUserRating,0) END,
-                    PlayCount=MAX(PlayCount,$play),
-                    LastPlayedAt=CASE WHEN $last IS NOT NULL AND (LastPlayedAt IS NULL OR LastPlayedAt<$last) THEN $last ELSE LastPlayedAt END,
-                    UpdatedAt=$at
-                """, token, ("$keep", merge.KeepMovieId), ("$favorite", merge.FavoriteWillMerge ? 1 : 0),
-                ("$rating", merge.RatingToApply), ("$hasRating", merge.RatingToApply is null ? 0 : 1),
-                ("$play", merge.PlayCountToApply), ("$last", merge.LastPlayedAtToApply), ("$at", now));
-            await ExecuteAsync(connection, transaction,
-                "INSERT INTO OperationAudit(OperationType,EntityType,EntityId,BeforeJson,AfterJson,CreatedAt) VALUES('DuplicateMerge','Movie',$id,NULL,$after,$at)",
-                token, ("$id", merge.KeepMovieId), ("$after", JsonSerializer.Serialize(merge)), ("$at", now));
-        }
-        await transaction.CommitAsync(token);
-    }
-
     private static DuplicateDeleteGroupCommand[] NormalizeGroups(IReadOnlyList<DuplicateDeleteGroupCommand> groups)
     {
         if (groups.Count == 0) throw new ArgumentException("请选择至少 1 个重复组。");
-        return groups.Select(group => {
+        var normalized = groups.Select(group => {
             if (group.KeepMovieId <= 0) throw new ArgumentException($"{group.GroupKey}: 必须选择保留项。");
             long[] ids = group.CandidateMovieIds.Distinct().Where(id => id > 0).ToArray();
             if (!ids.Contains(group.KeepMovieId)) throw new ArgumentException($"{group.GroupKey}: 保留项必须属于当前重复组。");
             if (ids.Length < 2) throw new ArgumentException($"{group.GroupKey}: 重复组至少需要 2 部影片。");
             return group with { CandidateMovieIds = ids };
         }).ToArray();
+        if (normalized.SelectMany(group => group.CandidateMovieIds).Distinct().Count()
+            != normalized.Sum(group => group.CandidateMovieIds.Count))
+            throw new ArgumentException("一部影片不能同时出现在多个重复组或同时作为保留项和删除项。");
+        if (normalized.Select(group => group.GroupKey).Distinct(StringComparer.Ordinal).Count() != normalized.Length)
+            throw new ArgumentException("重复组标识必须唯一。");
+        return normalized;
     }
 
     private static async Task EnsureMoviesExistAsync(SqliteConnection connection, long[] movieIds, CancellationToken token)

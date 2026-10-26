@@ -57,6 +57,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     // for fast scans while still reporting progress during slow scans.
     private const int ProgressUpdateBatchSize = 256;
     private static readonly TimeSpan ProgressUpdateInterval = TimeSpan.FromSeconds(5);
+    private const int ForegroundProgressUpdateBatchSize = 512;
+    private static readonly TimeSpan ForegroundProgressUpdateInterval = TimeSpan.FromSeconds(10);
 
     private sealed record ExistingMediaFile(long MovieId, long? LibraryId, string? FileHash, long FileSize, string? ExistsState);
 
@@ -533,13 +535,20 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 }
                 completed++;
                 double progress = candidates.Count == 0 ? 100 : completed * 100d / candidates.Count;
-                if (completed == candidates.Count || completed - lastProgressUpdate >= ProgressUpdateBatchSize
-                    || Stopwatch.GetElapsedTime(lastProgressUpdateAt) >= ProgressUpdateInterval) {
+                // A progress row is a UI hint. During foreground traffic,
+                // coalesce more of these short background writes; the final
+                // result is still persisted at scan completion.
+                bool foregroundActive = SqlitePriority.ForegroundActive;
+                int progressBatchSize = foregroundActive ? ForegroundProgressUpdateBatchSize : ProgressUpdateBatchSize;
+                TimeSpan progressInterval = foregroundActive ? ForegroundProgressUpdateInterval : ProgressUpdateInterval;
+                if (completed == candidates.Count || completed - lastProgressUpdate >= progressBatchSize
+                    || Stopwatch.GetElapsedTime(lastProgressUpdateAt) >= progressInterval) {
                     using (scanMetrics.Measure("PROGRESS_UPDATE"))
                     {
                         progressUpdate?.Invoke();
                         await ExecuteAsync(connection, null,
                             "UPDATE Tasks SET Progress=$progress,CompletedItems=$completed,UpdatedAt=$at WHERE Id=$id",
+                            control.Cancellation.Token,
                             ("$progress", progress), ("$completed", completed), ("$at", Now()), ("$id", taskId));
                     }
                     lastProgressUpdate = completed;
@@ -1210,13 +1219,17 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             VALUES($operation,$entity,$id,$before,$after,$at); SELECT last_insert_rowid();
             """, ("$operation", operation), ("$entity", entity), ("$id", id),
             ("$before", before is null ? null : JsonSerializer.Serialize(before)), ("$after", after is null ? null : JsonSerializer.Serialize(after)), ("$at", Now()));
-    private static async Task ExecuteAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, string sql, params (string Name, object? Value)[] values)
+    private static Task ExecuteAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, string sql, params (string Name, object? Value)[] values)
+        => ExecuteAsync(connection, transaction, sql, CancellationToken.None, values);
+
+    private static async Task ExecuteAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, string sql,
+        CancellationToken cancellationToken, params (string Name, object? Value)[] values)
     {
         // Scan progress, logs and final status use this autocommit path. Let an
         // active interactive read run before starting a background write.
         if (transaction is null && !SqlitePriority.IsForegroundRequestContext
             && !sql.StartsWith("PRAGMA", StringComparison.OrdinalIgnoreCase))
-            await SqlitePriority.WaitForBackgroundTurnAsync(CancellationToken.None);
+            await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
         using var commandDiagnostics = transaction is null ? SqliteLockDiagnostics.Begin("Library", "AutocommitCommand") : null;
         SqliteLockDiagnostics.AttachConnection(connection, "Library", "write");
         SqliteLockDiagnostics.ObserveSql(transaction, sql, "library");
@@ -1224,7 +1237,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         command.Transaction = transaction as SqliteTransaction;
         command.CommandText = sql;
         foreach ((string name, object? value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        try { await command.ExecuteNonQueryAsync(); commandDiagnostics?.Complete("success"); }
+        try { await command.ExecuteNonQueryAsync(cancellationToken); commandDiagnostics?.Complete("success"); }
         catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "library command"); throw; }
     }
     private static async Task<long> InsertIdAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, string sql, params (string Name, object? Value)[] values)

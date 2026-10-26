@@ -100,7 +100,7 @@ export interface DashboardMaintenance {
   duplicateMovies: number
   missingImages: number
   missingNfo: number
-  cacheProblems: number
+  cacheProblems: number | null
   invalidResourceRecords: number
   unregisteredResources: number
 }
