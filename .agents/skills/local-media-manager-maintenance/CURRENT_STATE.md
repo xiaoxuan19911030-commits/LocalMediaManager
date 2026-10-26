@@ -515,6 +515,8 @@ fnOS 安装壳的已知稳定恢复产物：
 - 用户明确选择保留现行授权媒体目录的可写挂载，以维持用户主动发起的重命名、整理、删除；扫描、同步、截图及其他后台自动任务不得擅自改动原始影片。当前 `media_auth_controller.py` 生成 `read_only: false`，Controller 隔离测试亦以此为预期；此前 `/media:ro` 的项目规范与现行代码及运行功能不一致，现已针对性修正当前规范，历史记录保留原时点事实。
 - 发布仍需核验真实 Source、Destination、ReadOnly=false、无授权不挂载，以及用户确认文件操作与自动任务的权限边界；真机验收以用户手动安装后的运行态为准。
 
-## 2026-10-26 — 2.0.5 NAS 手动安装候选准备中
+## 2026-10-26 — 2.0.5 NAS 手动安装候选已完成
 
-- 用户授权整合已核验候选改动并提交以制作下一版 NAS 镜像 tar＋FPK；`VERSION` 及发布标记已从 2.0.4 对齐到 2.0.5。Bridge 949/949、Remote Edge 16/16、Controller 47/47、Web 构建及主 Compose 解析通过。镜像、FPK 和最终发布门禁尚未完成，不存在可交付的 2.0.5 安装包；NAS 已安装版仍为 2.0.4。本轮不自动部署。
+- 用户授权整合已核验候选改动并提交以制作下一版 NAS 镜像 tar＋FPK；发布源码修订号为 `2bfd28008b7ec4ddc95eea7ab028f088814740e4`。`VERSION` 及发布标记为 2.0.5；Server/Remote Edge 镜像、Web 与 FPK 修订号一致。
+- 可交付文件位于 `artifacts/fnos-release-2.0.5-final/`：`localmediamanager-images-2.0.5.tar`（SHA-256 `A79CB5CF709364E1FF596F953050E20653E95B246D7A9FB8B8FDBC62DB58B8AD`）和 `localmediamanager-2.0.5.fpk`（SHA-256 `1CA4062D09CC593C122E5D3036BEE38D96F64A556012B83CF398D25801081394`）。旧 `artifacts/fnos-release-2.0.5/` 是预检失败的诊断候选，不用于安装。
+- Bridge 949/949、Remote Edge 16/16、Controller 47/47、Web 构建、Compose 解析和最终发布预检通过；原生 Docker 集成覆盖授权目录切换/撤销、实际可写挂载、API、Gateway 恢复、worker 退出及故障终止。fnOS 平台升级事件与真实媒体库运行效果仍待用户手动安装后验收。当前 NAS 已安装版仍为 2.0.4；本轮未自动部署。

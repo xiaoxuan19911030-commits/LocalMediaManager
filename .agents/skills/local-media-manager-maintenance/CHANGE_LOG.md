@@ -3327,3 +3327,9 @@
 - **版本与构建输入：** `VERSION`、Web/package、Tauri/Cargo、fnOS manifest、三份 Compose 的 Server/Edge tag 已对齐 `2.0.5`；`.dockerignore` 排除本机包管理缓存、旧检查输出、诊断结果及生成的 Web asset，防止 Docker 在 E 盘机械盘重复传输无关构建上下文。`fnos/app/docker/web` 的旧生成文件不作为本轮源码提交内容，FPK 脚本将从同一源码构建全新 Web staging。
 - **验证：** Bridge Release 测试 949/949、Remote Edge Release 16/16、fnOS Controller 47/47、Web 构建、Cargo lock 元数据检查及主 Compose `config --quiet` 已通过；正式镜像构建、媒体授权原生 Docker 回归、完整 FPK 预检和真机验收仍待后续步骤。当前正式 NAS 仍是 2.0.4，不能把候选源码当作已安装版本。
 
+## 2026-10-26 - LMM-2.0.5-NAS-PACKAGE-DELIVERY
+
+- **源码与原因：** 发布预检在本机 Docker 机械盘较慢时暴露授权媒体目录变更的 Compose 35 秒超时，随后测试网关探针在重建瞬间因 Docker exec 暂时不可用而中断。仅将 Server/Gateway 重建上限改为 90 秒，并使测试探针把瞬时 Docker exec 错误交给既有网关恢复重试；没有修改媒体权限、数据或自动任务行为。发布源码提交 `2bfd28008b7ec4ddc95eea7ab028f088814740e4`。
+- **构建与校验：** Server `sha256:f9bd335803b5ef035bc3be886d1d8607df2911255fb13cd47e9e1bc913e6a483`，Remote Edge `sha256:d1eb131b6e25ff8d97770234bc8c64f1393bad68d9fbef3ad6313258b24f121b`，均 linux/amd64、2.0.5、相同 OCI revision。合并 tar `artifacts/fnos-release-2.0.5-final/localmediamanager-images-2.0.5.tar` SHA-256 `A79CB5CF709364E1FF596F953050E20653E95B246D7A9FB8B8FDBC62DB58B8AD`；正式 fnpack FPK `artifacts/fnos-release-2.0.5-final/localmediamanager-2.0.5.fpk` SHA-256 `1CA4062D09CC593C122E5D3036BEE38D96F64A556012B83CF398D25801081394`。最终发布预检和原生 Docker 回归通过，日志为同目录 `preflight.log`。
+- **边界：** 这是 Windows 本机 Docker 的包与模拟官方 API 验收；fnOS 平台升级、用户真实数据库和媒体库效果未测试。用户须先手动导入 tar，再手动上传 FPK；本轮未向 NAS 部署、未删除或修改原始影片。
+
