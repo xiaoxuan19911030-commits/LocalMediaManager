@@ -18,7 +18,7 @@ public sealed class ProductReaderMovieDataTests : IAsyncLifetime
             "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql",
             "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql",
             "0014_ActorProfileFields.sql", "0015_LibraryTypesAndLocalMedia.sql", "0019_LibrarySourceAvailability.sql",
-            "0020_MediaFileIdentity.sql", "0023_MovieGenreFilterIndex.sql", "0024_PersonalRecommendationDuplicateIndexes.sql"
+            "0020_MediaFileIdentity.sql", "0023_MovieGenreFilterIndex.sql", "0024_PersonalRecommendationDuplicateIndexes.sql", "0027_TaskHistoryDismissals.sql", "0031_MediaFilePartsAndFolderPaths.sql"
         })
             await Execute(db, await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", migration)));
 
@@ -95,6 +95,25 @@ public sealed class ProductReaderMovieDataTests : IAsyncLifetime
             "TEST-002", null, null, null, null, null, null, null, null, 0, "all", "all", "all", "all", 1, "size:asc", 2, 0);
         Assert.Equal(1, result.Total);
         Assert.Equal(2, Assert.Single(result.Items).DataId);
+    }
+
+    [Fact]
+    public async Task FileCountSortProjectsValidFilesAndPartSummaryWithoutCountingMissingOrImages()
+    {
+        await using var db = new SqliteConnection($"Data Source={Database}");
+        await db.OpenAsync();
+        await AddFile(db, 10, 2, 200, primary: false);
+        await AddFile(db, 11, 2, 200, primary: false);
+        await Execute(db, "UPDATE MediaFiles SET FileName='FC2-PPV-123-Part1.mp4', FilePath=$path, NormalizedPath=$path WHERE Id=10", ("$path", "C:\\isolated\\FC2-PPV-123-Part1.mp4"));
+        await Execute(db, "UPDATE MediaFiles SET FileName='FC2-PPV-123-Part2.mp4', FilePath=$path, NormalizedPath=$path WHERE Id=11", ("$path", "C:\\isolated\\FC2-PPV-123-Part2.mp4"));
+
+        var page = await Search("files:desc", 24, 0);
+        Assert.Equal(new long[] { 2, 1, 6, 5, 4, 3 }, page.Items.Select(item => item.DataId));
+        var movie = page.Items.Single(item => item.DataId == 2);
+        Assert.Equal(3, movie.FileCount);
+        Assert.Equal(2, movie.SegmentCount);
+        Assert.Equal(2, page.Items.Single(item => item.DataId == 1).FileCount);
+        Assert.DoesNotContain(page.Items, item => item.DataId == 4 && item.FileCount > 1);
     }
 
     [Fact]

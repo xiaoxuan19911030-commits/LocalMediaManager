@@ -4,15 +4,17 @@ import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
 import FactCheckRoundedIcon from '@mui/icons-material/FactCheckRounded'
+import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import ImageRoundedIcon from '@mui/icons-material/ImageRounded'
 import PersonRoundedIcon from '@mui/icons-material/PersonRounded'
 import PublishedWithChangesRoundedIcon from '@mui/icons-material/PublishedWithChangesRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SellRoundedIcon from '@mui/icons-material/SellRounded'
+import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, InputAdornment, MenuItem, Paper, Snackbar, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState, HealthMeter, StatCard, SurfaceSection } from '@/components/ProductComponents'
@@ -24,14 +26,17 @@ import { bridge, serverOrigin } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { invalidateImageResource } from '@/services/imageResources'
-import type { MaintenanceIssue, MaintenanceReport, MetadataOverview } from '@/types/media'
+import type { MaintenanceIssue, MaintenanceReport, MetadataOverview, OrphanResourceSummary, SmartOrganizationReport } from '@/types/media'
 
 type DataCenterTab = 'overview' | 'problems' | 'duplicates'
 type ProblemStatus = 'all' | 'normal' | 'abnormal' | 'auto' | 'manual'
-type ProblemType = 'all' | 'missing-cover' | 'missing-fanart' | 'missing-preview' | 'missing-screenshot' | 'missing-gif' | 'missing-nfo' | 'missing-actors' | 'actor-profile-missing' | 'missing-directors' | 'missing-description' | 'missing-tags' | 'missing-series' | 'missing-studios' | 'image-path-invalid' | 'image-file-missing' | 'legacy-data' | 'relation-missing'
+type ProblemType = 'all' | 'missing-number' | 'missing-title' | 'missing-release-date' | 'missing-cover' | 'missing-fanart' | 'missing-preview' | 'missing-screenshot' | 'missing-gif' | 'missing-nfo' | 'missing-actors' | 'actor-profile-missing' | 'missing-directors' | 'missing-description' | 'missing-tags' | 'missing-series' | 'missing-studios' | 'image-path-invalid' | 'image-file-missing' | 'legacy-data' | 'relation-missing'
 
 const problemTypeLabels: Record<ProblemType, string> = {
   all: '全部问题',
+  'missing-number': '番号待核对',
+  'missing-title': '缺标题',
+  'missing-release-date': '缺发行日期',
   'missing-cover': '缺封面',
   'missing-fanart': '缺背景图',
   'missing-preview': '缺预览图',
@@ -64,6 +69,10 @@ export default function DataCenterPage() {
   const [params, setParams] = useSearchParams()
   const tab = normalizeTab(params.get('tab'))
   const [query, setQuery] = useState(params.get('q') ?? '')
+  const [quickHealth, setQuickHealth] = useState<SmartOrganizationReport>()
+  const [orphanSummary, setOrphanSummary] = useState<OrphanResourceSummary>()
+  const [quickHealthError, setQuickHealthError] = useState(false)
+  const [orphanError, setOrphanError] = useState(false)
   const setTab = (next: DataCenterTab) => {
     const value = new URLSearchParams(params)
     value.set('tab', next)
@@ -88,21 +97,46 @@ export default function DataCenterPage() {
     else value.delete('q')
     setParams(value, { replace: true })
   }, [query])
+  useEffect(() => {
+    const controller = new AbortController()
+    void bridge.smartOrganization(undefined, 1, controller.signal).then(value => {
+      if (!controller.signal.aborted) setQuickHealth(value)
+    }).catch(() => { if (!controller.signal.aborted) setQuickHealthError(true) })
+    void bridge.orphanSummary().then(value => {
+      if (!controller.signal.aborted) setOrphanSummary(value)
+    }).catch(() => { if (!controller.signal.aborted) setOrphanError(true) })
+    return () => controller.abort()
+  }, [])
+  const quickCount = (key: 'missing-media' | 'metadata' | 'images') =>
+    quickHealth?.categories.find(item => item.key === key)?.count.toLocaleString() ?? (quickHealthError ? '—' : '…')
+  const quickItems = [
+    { key: 'missing-media', label: '缺失文件', icon: <FolderOffRoundedIcon fontSize="small"/>, value: quickCount('missing-media'), onClick: () => navigate('/smart-organization?scope=problems&category=missing-media') },
+    { key: 'metadata', label: '资料不完整', icon: <DescriptionRoundedIcon fontSize="small"/>, value: quickCount('metadata'), onClick: () => navigate('/smart-organization?scope=problems&category=metadata') },
+    { key: 'images', label: '图片异常', icon: <BrokenImageRoundedIcon fontSize="small"/>, value: quickCount('images'), onClick: () => navigate('/smart-organization?scope=problems&category=images') },
+    { key: 'orphans', label: '孤立资源', icon: <DeleteSweepRoundedIcon fontSize="small"/>, value: orphanSummary ? (orphanSummary.status === 'Never' ? '待扫描' : orphanSummary.stale ? `${orphanSummary.confirmed.toLocaleString()} · 待更新` : orphanSummary.confirmed.toLocaleString()) : (orphanError ? '—' : '…'), onClick: () => navigate('/orphan-resources') },
+  ] as const
 
   return <WorkspacePage title="数据中心" description="统一查看完整性、诊断资源问题、处理重复影片和维护数据任务。"
     primaryActions={[
-      { key: 'metadata-repair', label: '离线元数据修复', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/metadata-repair') },
+      { key: 'metadata-repair', label: '关联已有图片/NFO', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/metadata-repair') },
       { key: 'metadata-completion', label: '定向元数据补全', icon: <PublishedWithChangesRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/metadata-completion') },
     ]}>
     <Paper variant="outlined" sx={{ borderRadius: 2.5, mb: 1.5, overflow: 'hidden' }}>
       <Box sx={{ p: 1.25, display: 'flex', gap: 1.25, alignItems: 'center', flexWrap: 'wrap' }}>
-        <Tabs value={tab} onChange={(_, value) => setTab(value)} variant="scrollable" scrollButtons="auto" sx={{ minHeight: 40, flex: '1 1 auto' }}>
+        <Tabs value={tab} onChange={(_, value) => setTab(value)} variant="scrollable" scrollButtons="auto" sx={{ minHeight: 40, flex: '0 1 auto', maxWidth: '100%' }}>
           <Tab value="overview" label="概览"/>
           <Tab value="problems" label="问题"/>
           <Tab value="duplicates" label="重复影片"/>
         </Tabs>
+        <Box aria-label="需要处理的项目" sx={{ display: 'flex', gap: .5, flex: '1 1 440px', flexWrap: 'wrap', minWidth: 0 }}>
+          {quickItems.map(item => <Button key={item.key} size="small" variant="outlined" onClick={item.onClick}
+            aria-label={`${item.label} ${item.value}`}
+            sx={{ minWidth: 0, px: 1, py: .5, lineHeight: 1.2, whiteSpace: 'nowrap', textTransform: 'none', gap: .5 }}>
+            {item.icon}<span>{item.label}</span><Box component="strong" sx={{ ml: .25 }}>{item.value}</Box>
+          </Button>)}
+        </Box>
         <TextField size="small" placeholder={tab === 'duplicates' ? '搜索番号、标题、路径' : '搜索番号、标题、演员、导演、路径'} value={query} onChange={(event) => setQuery(event.target.value)}
-          sx={{ width: { xs: '100%', sm: 320 } }} slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment> } }}/>
+          sx={{ width: { xs: '100%', md: 280 }, ml: { lg: 'auto' } }} slotProps={{ input: { startAdornment: <InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment> } }}/>
       </Box>
     </Paper>
     {tab === 'overview' && <OverviewTab query={query} onOpenIssue={openIssue} onOpenDuplicates={openDuplicates}/>}
@@ -169,7 +203,7 @@ function OverviewTab({ query, onOpenIssue, onOpenDuplicates }: { query: string; 
                     <Typography variant="body2" color="text.secondary" noWrap>{item.description}</Typography>
                   </Box>
                 </Stack>
-                <Button size="small" variant="outlined" onClick={(event) => { event.stopPropagation(); item.onClick() }}>{item.action}</Button>
+                <Box component="span" sx={{ display: 'inline-flex', alignItems: 'center', minHeight: 30, px: 1.25, border: 1, borderColor: 'primary.main', borderRadius: 1, color: 'primary.main', fontSize: 13, fontWeight: 700, whiteSpace: 'nowrap' }}>{item.action}</Box>
               </Stack>
             </CardContent>
           </CardActionArea>
@@ -199,7 +233,9 @@ function OverviewTab({ query, onOpenIssue, onOpenDuplicates }: { query: string; 
 
 function ProblemsTab({ query, initialType, onClearQuery }: { query: string; initialType: ProblemType; onClearQuery: () => void }) {
   const navigate = useNavigate()
-  const [report, setReport] = useState<MaintenanceReport>()
+  const activeLoad = useRef<AbortController | null>(null)
+  const [movieIssues, setMovieIssues] = useState<MaintenanceIssue[]>()
+  const [actorIssues, setActorIssues] = useState<MaintenanceIssue[]>()
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [status, setStatus] = useState<ProblemStatus>('all')
@@ -208,18 +244,27 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
   const [visibleCount, setVisibleCount] = useState(60)
   const [loading, setLoading] = useState(false)
   const load = useCallback(() => {
+    activeLoad.current?.abort()
+    const controller = new AbortController()
+    activeLoad.current = controller
     setError('')
     setLoading(true)
-    bridge.maintenanceReport(500, 0)
-      .then((next) => { setReport(next); setNotice(`发现 ${next.issues.length} 个问题`) })
-      .catch((reason: Error) => setError(reason.message))
-      .finally(() => setLoading(false))
+    Promise.all([bridge.movieIssues(controller.signal), bridge.actorProfileIssues(controller.signal).then(issues => ({ issues, error: '' }))
+      .catch((reason: Error) => { if (controller.signal.aborted) throw reason; return { issues: [] as MaintenanceIssue[], error: reason.message } })])
+      .then(([movies, actors]) => {
+        if (controller.signal.aborted) return
+        setMovieIssues(movies); setActorIssues(actors.issues)
+        setNotice(actors.error ? `已读取 ${movies.length} 个影片问题；演员缺项读取失败` : `发现 ${movies.length} 个影片问题；${actors.issues.length} 位演员需要补全`)
+        if (actors.error) setError(`演员缺项读取失败：${actors.error}`)
+      })
+      .catch((reason: Error) => { if (!controller.signal.aborted) setError(reason.message) })
+      .finally(() => { if (activeLoad.current === controller) { activeLoad.current = null; setLoading(false) } })
   }, [])
-  useEffect(load, [load])
+  useEffect(() => { load(); return () => { activeLoad.current?.abort(); activeLoad.current = null } }, [load])
   useEffect(() => setType(initialType), [initialType])
   useEffect(() => { setVisibleCount(60); setSelected([]) }, [query, status, type])
 
-  const allProblems = useMemo(() => (report?.issues ?? []).map(toProblem), [report])
+  const allProblems = useMemo(() => (type === 'actor-profile-missing' ? actorIssues ?? [] : [...(movieIssues ?? []), ...(actorIssues ?? [])]).map(toProblem), [movieIssues, actorIssues, type])
   const problems = useMemo(() => allProblems.filter((item) => {
     if (status === 'normal') return false
     if (status === 'abnormal' && item.status !== '异常') return false
@@ -287,7 +332,7 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
       {canBatchSync ? `将对 ${selectedProblems.length} 项执行“批量重新同步”，任务会进入任务中心。` : isMixedSelection ? '当前选择包含多种问题类型，请只选择同一种问题后再执行批量操作。' : '当前选择的问题暂不支持批量自动处理。'}
     </Alert>}
     {error && <Alert severity="error">{error}</Alert>}
-    {!report && !error ? <Stack spacing={1} sx={{ alignItems: 'center' }}><EmptyState title="尚未完成问题扫描" description="请先扫描媒体库问题。"/><Button variant="contained" onClick={load}>扫描问题</Button></Stack> :
+    {!movieIssues && !error ? <Stack spacing={1} sx={{ alignItems: 'center' }}><EmptyState title="尚未完成问题扫描" description="请先扫描媒体库问题。"/><Button variant="contained" onClick={load}>扫描问题</Button></Stack> :
       status === 'normal' ? <EmptyState title="正常影片不在问题列表展示" description="当前页面聚焦异常诊断与修复；概览中可查看正常数量。"/> :
       problems.length ? <Stack spacing={1}>
         {visibleProblems.map((item, index) => <ProblemCard key={`${item.movieId}-${item.type}-${index}`} item={item} selected={Boolean(item.movieId && selected.includes(item.movieId))}
@@ -410,8 +455,7 @@ function toProblem(item: MaintenanceIssue): ProblemItem {
   const inferred = inferProblemType(item)
   const legacy = isLegacyIssue(item)
   const fileMissing = isFileMissingIssue(item)
-  const relationMissing = ['missing-actors', 'missing-directors', 'missing-tags', 'missing-series', 'missing-studios'].includes(inferred)
-  const type = legacy ? 'legacy-data' : fileMissing ? 'image-file-missing' : relationMissing ? 'relation-missing' : inferred
+  const type = legacy ? 'legacy-data' : fileMissing ? 'image-file-missing' : inferred
   const name = item.detail?.split(' · ')[0]?.split(' 路 ')[0] || item.title
   const code = item.detail?.match(/[A-Z]{2,10}-\d{2,6}/i)?.[0] ?? name
   const reason = reasonFor(item, type)
@@ -441,6 +485,9 @@ function toProblem(item: MaintenanceIssue): ProblemItem {
 function inferProblemType(item: MaintenanceIssue): ProblemType {
   const text = `${item.category} ${item.title} ${item.detail}`.toLowerCase()
   if (text.includes('演员资料缺失')) return 'actor-profile-missing'
+  if (text.includes('番号缺失')) return 'missing-number'
+  if (text.includes('标题缺失')) return 'missing-title'
+  if (text.includes('发行日期缺失')) return 'missing-release-date'
   if (text.includes('fanart') || text.includes('背景')) return 'missing-fanart'
   if (text.includes('preview') || text.includes('预览')) return 'missing-preview'
   if (text.includes('screenshot') || text.includes('截图')) return 'missing-screenshot'
@@ -462,9 +509,10 @@ function reasonFor(item: MaintenanceIssue, type: ProblemType) {
   if (type === 'image-file-missing') return '数据库有记录，但本地文件不存在。'
   if (type === 'image-path-invalid') return '文件路径不可访问。'
   if (type === 'relation-missing') return '数据库缺少对应关联记录。'
-  if (type === 'missing-nfo') return 'NFO 未生成。'
-  if (type === 'missing-cover' || type === 'missing-fanart' || type === 'missing-preview' || type === 'missing-screenshot' || type === 'missing-gif') return '图片索引中没有可用记录。'
-  if (type.startsWith('missing-')) return '数据库没有记录，或当前刮削数据源未返回。'
+  if (type === 'missing-number') return '番号为空或未按统一格式保存。'
+  if (type === 'missing-nfo') return '没有可访问的 NFO 文件。'
+  if (type === 'missing-cover' || type === 'missing-fanart' || type === 'missing-preview' || type === 'missing-screenshot' || type === 'missing-gif') return '没有可访问的图片文件。'
+  if (type.startsWith('missing-')) return '数据库没有记录，或当前同步数据源未返回。'
   return item.detail || item.title || '暂时无法确定。'
 }
 
@@ -473,8 +521,8 @@ function reasonLabel(type: ProblemType) {
   if (type === 'relation-missing') return '关联缺失'
   if (type === 'image-path-invalid') return '路径不可访问'
   if (type === 'image-file-missing') return '文件不存在'
-  if (type === 'missing-cover' || type === 'missing-fanart' || type === 'missing-preview' || type === 'missing-screenshot' || type === 'missing-gif') return '图片索引失效'
-  if (type === 'missing-nfo') return 'NFO 未生成'
+  if (type === 'missing-cover' || type === 'missing-fanart' || type === 'missing-preview' || type === 'missing-screenshot' || type === 'missing-gif') return '图片不可访问'
+  if (type === 'missing-nfo') return 'NFO 不可访问'
   if (type === 'all') return '未知'
   return '数据库记录缺失'
 }
@@ -492,7 +540,9 @@ function stateDescription(item: MaintenanceIssue, type: ProblemType) {
   if (type === 'image-path-invalid') return '数据库记录存在；路径当前不可访问。'
   if (type === 'legacy-data') return item.path ? '数据库仍记录旧版路径；运行时不再使用旧图。' : '历史迁移数据中缺少该字段。'
   if (type === 'relation-missing') return '影片存在，但关联表中没有对应关系。'
-  if (type === 'missing-nfo') return '数据库未记录可用 NFO 文件。'
+  if (type === 'missing-nfo') return '当前没有可访问的 NFO 文件。'
+  if (['missing-cover', 'missing-fanart', 'missing-preview', 'missing-screenshot', 'missing-gif'].includes(type)) return '当前没有可访问的对应图片文件。'
+  if (type.startsWith('missing-')) return '该字段目前不符合完整性规则。'
   if (item.path) return '影片记录存在，相关资源未完整登记。'
   return '数据库当前未提供可用记录。'
 }
@@ -507,6 +557,9 @@ function sourceFor(item: MaintenanceIssue, type: ProblemType) {
 }
 
 function repairSuggestion(type: ProblemType) {
+  if (type === 'missing-number') return '先在影片详情核对或规范番号，再尝试联网补全。'
+  if (type === 'missing-title') return '核对影片标题，或用已确认的番号重新同步。'
+  if (type === 'missing-release-date') return '使用已确认的番号补全发行日期。'
   if (type === 'missing-cover') return '重新获取封面；当前可先重新同步元数据。'
   if (type === 'missing-fanart') return '重新检测本地背景图；仍未找到时重新获取背景图。'
   if (type === 'missing-preview') return '重新检测本地图片；仍未找到时重新生成预览图。'
@@ -523,7 +576,7 @@ function repairSuggestion(type: ProblemType) {
 }
 
 function canSyncIssue(type: ProblemType) {
-  return !['image-path-invalid', 'image-file-missing', 'legacy-data', 'missing-nfo', 'missing-screenshot', 'missing-gif', 'missing-preview', 'all'].includes(type)
+  return !['missing-number', 'image-path-invalid', 'image-file-missing', 'legacy-data', 'missing-nfo', 'missing-screenshot', 'missing-gif', 'missing-preview', 'all'].includes(type)
 }
 
 function actionsFor(item: MaintenanceIssue, type: ProblemType) {
@@ -575,7 +628,7 @@ function isLegacyIssue(item: MaintenanceIssue) {
 }
 
 function isFileMissingIssue(item: MaintenanceIssue) {
-  return Boolean(item.path && /不存在|Missing|缺失/i.test(`${item.title} ${item.detail}`))
+  return Boolean(item.path && /图片缓存失效|图片文件不存在|Image file missing/i.test(`${item.category} ${item.title}`))
 }
 
 function resourceStats(overview: MetadataOverview, maintenance: MaintenanceReport) {

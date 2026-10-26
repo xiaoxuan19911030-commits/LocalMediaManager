@@ -9,6 +9,7 @@ public sealed record ResolvedCover(string Path, string? ContentType, string Sour
 {
     internal bool CacheLookupIncluded { get; init; }
     internal (long Id, string Path)? CachedThumbnail { get; init; }
+    internal string? SourceFingerprint { get; init; }
 }
 
 // Keeps the display-only fallback separate from every formal poster workflow.
@@ -112,6 +113,7 @@ public sealed class CoverResolver(string databasePath)
             if (validation.Valid) return new ResolvedCover(path, validation.ContentType, source, id) {
                 CacheLookupIncluded = includeThumbnailCache,
                 CachedThumbnail = cachedThumbnails.TryGetValue(path, out var cache) ? cache : null,
+                SourceFingerprint = validation.Sha256,
             };
         }
         if (generatedCandidate is not { } generatedRow) return null;

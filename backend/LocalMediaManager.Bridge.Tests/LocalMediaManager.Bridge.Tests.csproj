@@ -47,5 +47,7 @@
     <Content Include="..\LocalMediaManager.Migration\migrations\0028_OrphanScanSnapshotLifetime.sql" Link="migrations\0028_OrphanScanSnapshotLifetime.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0029_CustomTagCategories.sql" Link="migrations\0029_CustomTagCategories.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\LocalMediaManager.Migration\migrations\0030_AutomationPlans.sql" Link="migrations\0030_AutomationPlans.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0031_MediaFilePartsAndFolderPaths.sql" Link="migrations\0031_MediaFilePartsAndFolderPaths.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\LocalMediaManager.Migration\migrations\0032_ManualMovieGroups.sql" Link="migrations\0032_ManualMovieGroups.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

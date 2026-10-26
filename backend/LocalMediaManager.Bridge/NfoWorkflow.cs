@@ -75,6 +75,26 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         return await WriteSafeAsync(movieId, path, data, "LocalMediaManager", cancellationToken);
     }
 
+    public async Task<(string? Path, bool Created)> WriteFromDatabaseToStorageAsync(long movieId, CancellationToken cancellationToken)
+    {
+        (NfoData data, _) = await ReadDatabaseDataAsync(movieId, cancellationToken);
+        string path = (await pathResolver.ResolveForMovieAsync(
+            new MediaStorageMovie(movieId, data.Code, data.Title), "NFO", ".nfo", null, null, cancellationToken)).FullPath;
+        (string? written, bool created) = await WriteSafeAsync(movieId, path, data, "ManualImport", cancellationToken);
+        if (written is null || !File.Exists(written)) return (written, created);
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
+        string? oldPath = await ScalarTextAsync(connection, "SELECT NfoPath FROM Movies WHERE Id=$id", cancellationToken, ("$id", movieId));
+        if (!string.IsNullOrWhiteSpace(oldPath) && File.Exists(oldPath)) return (written, created);
+        await using SqliteCommand update = connection.CreateCommand();
+        update.CommandText = "UPDATE Movies SET NfoPath=$path,UpdatedAt=$at WHERE Id=$id AND NfoPath IS $old";
+        update.Parameters.AddWithValue("$path", written);
+        update.Parameters.AddWithValue("$at", Now());
+        update.Parameters.AddWithValue("$id", movieId);
+        update.Parameters.AddWithValue("$old", (object?)oldPath ?? DBNull.Value);
+        await update.ExecuteNonQueryAsync(cancellationToken);
+        return (written, created);
+    }
+
     public async Task<NfoPreview> PreviewExportAsync(long movieId, CancellationToken cancellationToken = default)
     {
         (NfoData data, string path) = await ReadDatabaseDataAsync(movieId, cancellationToken);
@@ -249,7 +269,21 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
             data.FanartPath is { Length: > 0 } fanart ? new XElement("fanart", new XElement("thumb", fanart)) : null,
             data.ImageReferences.Count > 0 ? new XElement("fanart", data.ImageReferences.Order(StringComparer.OrdinalIgnoreCase).Select(value => new XElement("thumb", new XAttribute("preview", value), value))) : null,
             Element("source", data.Source), Element("sourceid", data.SourceId), new XElement("lmmownership", "LMM"));
+        foreach (XText text in root.DescendantNodes().OfType<XText>()) text.Value = XmlSafeText(text.Value);
+        foreach (XAttribute attribute in root.DescendantsAndSelf().Attributes()) attribute.Value = XmlSafeText(attribute.Value);
         return new(new XDeclaration("1.0", "utf-8", "yes"), root);
+    }
+
+    private static string XmlSafeText(string value)
+    {
+        var safe = new StringBuilder(value.Length);
+        foreach (Rune rune in value.EnumerateRunes()) {
+            int codePoint = rune.Value;
+            if (codePoint is 0x9 or 0xA or 0xD || codePoint >= 0x20 && codePoint <= 0xD7FF
+                || codePoint >= 0xE000 && codePoint <= 0xFFFD || codePoint >= 0x10000 && codePoint <= 0x10FFFF)
+                safe.Append(rune);
+        }
+        return safe.ToString();
     }
 
     private async Task<(NfoData Data, string Path)> ReadDatabaseDataAsync(long movieId, CancellationToken token)

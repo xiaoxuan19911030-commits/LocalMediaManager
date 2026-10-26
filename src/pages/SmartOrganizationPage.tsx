@@ -11,7 +11,7 @@ import { EmptyState } from '@/components/ProductComponents'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
-import type { SmartImageRepairTask, SmartOrganizationCategory, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
+import type { SmartImageRepairBreakdown, SmartImageRepairTask, SmartOrganizationCategory, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
 
 const repairTerminal = new Set(['Completed', 'CompletedWithErrors', 'CompletedWithWarnings', 'Failed', 'Blocked', 'NoResult', 'Cancelled', 'Skipped'])
 const repairLabel = (status: string) => status === 'Completed' ? '修复成功' : status === 'Pending' || status === 'Retrying' ? '等待修复' : status === 'Paused' ? '已暂停' : status === 'CompletedWithErrors' ? '部分修复' : status === 'Skipped' ? '已跳过' : repairTerminal.has(status) ? '修复失败' : '修复中'
@@ -26,11 +26,13 @@ const icons: Record<SmartOrganizationCategoryKey, ReactNode> = {
 
 export default function SmartOrganizationPage() {
   const navigate = useNavigate()
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
   const problemsOnly = params.get('scope') === 'problems'
   const [data, setData] = useState<SmartOrganizationReport>()
-  const [category, setCategory] = useState<SmartOrganizationCategoryKey>()
+  const routeCategory = params.get('category')
+  const category: SmartOrganizationCategoryKey | undefined = routeCategory === 'missing-media' || routeCategory === 'metadata' || routeCategory === 'images' || routeCategory === 'duplicates' || routeCategory === 'tasks' ? routeCategory : undefined
   const [error, setError] = useState('')
+  const [repairNotice, setRepairNotice] = useState('')
   const [selected, setSelected] = useState<number[]>([])
   const [repairs, setRepairs] = useState<SmartImageRepairTask[]>([])
   const [submitting, setSubmitting] = useState(false)
@@ -40,6 +42,7 @@ export default function SmartOrganizationPage() {
     fresh.forEach(item => applied.current.add(item.taskId))
     const fixed = new Set(fresh.map(item => item.movieId))
     setData(current => current && ({ ...current,
+      imageRepairBreakdown: fixed.size ? undefined : current.imageRepairBreakdown,
       categories: current.categories.map(item => item.key === 'images' ? { ...item, count: Math.max(0, item.count - fixed.size) } : item),
       issues: current.issues.filter(item => item.category !== 'images' || !fixed.has(item.movieId!)).map(item => {
         const partial = item.category === 'images' && states.find(state => state.movieId === item.movieId && state.status === 'CompletedWithErrors')
@@ -63,10 +66,13 @@ export default function SmartOrganizationPage() {
     return () => { controller.abort(); stop() }
   }, [activeRepairIds, applyRepairResults])
   const repair = async (ids: number[], all = false) => {
-    setSubmitting(true); setError('')
+    setSubmitting(true); setError(''); setRepairNotice('')
     try {
       const states = await bridge.repairSmartImages(ids, all)
       setRepairs(states); setSelected([]); applyRepairResults(states)
+      const linked = states.filter(item => item.taskId > 0).length
+      const skipped = states.length - linked
+      setRepairNotice(`本次检查 ${states.length} 部：${linked} 部已创建或复用图片修复任务，${skipped} 部未入队${skipped ? '（请查看逐部原因）' : ''}。`)
     } catch (reason) { setError((reason as Error).message) }
     finally { setSubmitting(false) }
   }
@@ -82,15 +88,16 @@ export default function SmartOrganizationPage() {
     finally { setSubmitting(false) }
   }
   const abortController = useRef<AbortController | undefined>(undefined)
-  const load = useCallback(() => {
+  const load = useCallback((refresh = false) => {
     abortController.current?.abort()
     const controller = new AbortController()
     abortController.current = controller
     setError('')
     const request = problemsOnly && !category
-      ? Promise.all((['missing-media', 'metadata', 'images'] as const).map(key => bridge.smartOrganization(key, 500, controller.signal)))
-        .then(reports => ({ categories: reports[0].categories, issues: reports.flatMap(report => report.issues) }))
-      : bridge.smartOrganization(category, 500, controller.signal)
+      ? (refresh ? bridge.smartOrganization(undefined, 1, controller.signal, true) : Promise.resolve()).then(() =>
+          Promise.all((['missing-media', 'metadata', 'images'] as const).map(key => bridge.smartOrganization(key, 500, controller.signal))))
+        .then(reports => ({ categories: reports[0].categories, issues: reports.flatMap(report => report.issues), imageRepairBreakdown: reports[0].imageRepairBreakdown }))
+      : bridge.smartOrganization(category, 500, controller.signal, refresh)
     request.then(result => {
       if (!controller.signal.aborted) setData(result)
     }).catch((reason: Error) => {
@@ -102,25 +109,31 @@ export default function SmartOrganizationPage() {
     return () => abortController.current?.abort()
   }, [load])
 
-  const select = (next: SmartOrganizationCategoryKey) => setCategory(current => current === next ? undefined : next)
+  const select = (next?: SmartOrganizationCategoryKey) => {
+    const value = new URLSearchParams(params)
+    if (!next || category === next) value.delete('category')
+    else value.set('category', next)
+    setParams(value)
+  }
   const imageIds = data?.issues.filter(item => item.category === 'images' && item.movieId).map(item => item.movieId!) ?? []
   const completed = repairs.filter(item => repairTerminal.has(item.status)).length
   const repairing = repairs.some(item => !repairTerminal.has(item.status))
-  return <WorkspacePage title="智能整理" description="查看需要关注的项目；图片异常可按需修复，不自动改动其他资料。" primaryActions={[refreshAction(load, '刷新')]}
+  return <WorkspacePage title="智能整理" description="查看需要关注的项目；图片异常可按需修复，不自动改动其他资料。" primaryActions={[refreshAction(() => load(true), '刷新')]}
     error={error} loading={!data}>
     {data && <Stack spacing={2}>
       <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
-        {data.categories.filter(item => !problemsOnly || ['missing-media', 'metadata', 'images'].includes(item.key)).map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)}/>) }
+        {data.categories.filter(item => !problemsOnly || ['missing-media', 'metadata', 'images'].includes(item.key)).map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)} imageBreakdown={item.key === 'images' ? data.imageRepairBreakdown : undefined}/>) }
       </Box>
-      {category && <Alert severity="info" action={<Button color="inherit" size="small" startIcon={<RefreshRoundedIcon/>} onClick={() => setCategory(undefined)}>查看全部</Button>}>
-        正在查看：{data.categories.find(item => item.key === category)?.label}。{category === 'images' ? '先恢复已有图片，仍缺失时才使用已配置的数据源。' : '仅展示检测结果，不执行修复。'}
+      {category && <Alert severity="info" action={<Button color="inherit" size="small" startIcon={<RefreshRoundedIcon/>} onClick={() => select()}>查看全部</Button>}>
+        正在查看：{data.categories.find(item => item.key === category)?.label}。{category === 'images' ? '先恢复已有图片，仍缺失时才使用已配置的数据源；未保存番号的影片会被此入口跳过，可在详情核对番号或上传图片。' : '仅展示检测结果，不执行修复。'}
       </Alert>}
-      <Alert severity="info">按类别统计，同一影片可出现在多个类别中。每类最多显示前 500 项；查看影片后可使用已有同步、补全入口。</Alert>
+      <Alert severity="info">“资料不完整”按缺少核心资料的影片计数；“图片异常”按缺少可访问 Poster 或 Fanart 的影片计数，同一影片可同时出现在两类。只补齐其中一张图片时，该影片仍计入图片异常。有番号也不保证来源有结果或图片可下载。离线元数据修复只关联磁盘上已有的资源，不能凭空补图；定向元数据补全每次最多处理 20 部。每类最多显示前 500 项。</Alert>
       {category === 'images' && <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
         <Button disabled={!imageIds.length || submitting} onClick={() => setSelected(selected.length ? [] : imageIds)}>{selected.length ? '取消全选' : '全选当前列表'}</Button>
         <Button variant="contained" disabled={!selected.length || submitting || repairing} onClick={() => void repair(selected)}>修复选中（{selected.length}）</Button>
-        <Button disabled={submitting || repairing || !data.categories.find(item => item.key === 'images')?.count} onClick={() => void repair([], true)}>修复全部</Button>
+        <Button disabled={submitting || repairing || !data.categories.find(item => item.key === 'images')?.count} onClick={() => void repair([], true)}>尝试修复全部缺图</Button>
       </Stack>}
+      {repairNotice && <Alert severity="info">{repairNotice}</Alert>}
       {repairs.length > 0 && <Stack spacing={1}>
         <Typography>处理进度 {completed}/{repairs.length} · 成功 {repairs.filter(item => item.status === 'Completed').length} · 部分修复 {repairs.filter(item => item.status === 'CompletedWithErrors').length} · 失败 {repairs.filter(item => repairTerminal.has(item.status) && !['Completed', 'CompletedWithErrors'].includes(item.status)).length}</Typography>
         <LinearProgress variant="determinate" value={completed * 100 / repairs.length}/>
@@ -138,12 +151,14 @@ export default function SmartOrganizationPage() {
   </WorkspacePage>
 }
 
-function CategoryCard({ item, active, onClick }: { item: SmartOrganizationCategory; active: boolean; onClick: () => void }) {
+function CategoryCard({ item, active, onClick, imageBreakdown }: { item: SmartOrganizationCategory; active: boolean; onClick: () => void; imageBreakdown?: SmartImageRepairBreakdown }) {
   return <Card variant="outlined" sx={{ borderColor: active ? 'primary.main' : 'divider', bgcolor: active ? 'action.selected' : undefined }}>
     <CardActionArea onClick={onClick} sx={{ minHeight: 112 }}>
       <CardContent sx={{ '&:last-child': { pb: 2 } }}>
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', color: item.count ? 'warning.main' : 'success.main' }}>{icons[item.key]}<Typography sx={{ fontWeight: 800 }}>{item.label}</Typography></Stack>
         <Typography variant="h4" sx={{ mt: 1, fontWeight: 850 }}>{item.count}</Typography>
+        {imageBreakdown && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>缺 Poster {imageBreakdown.missingPoster} · 缺 Fanart {imageBreakdown.missingFanart}</Typography>}
+        {imageBreakdown && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>有番号 {imageBreakdown.withNumber} · 无番号 {imageBreakdown.noNumber}</Typography>}
       </CardContent>
     </CardActionArea>
   </Card>

@@ -46,7 +46,7 @@ import { SmartImage, clearImageMemoryCache } from '@/components/SmartImage'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { bridge, serverOrigin } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
-import { playMovie } from '@/services/desktopPlayback'
+import { playMovie, playMovieFile } from '@/services/desktopPlayback'
 import { useResolvedImageResource } from '@/services/imageResources'
 import { chooseAndReplaceMovieImage } from '@/services/imageReplacement'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -60,6 +60,33 @@ const formatDuration = (seconds: number) => {
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.round((seconds % 3600) / 60)
   return hours ? `${hours} 小时 ${minutes} 分钟` : `${minutes} 分钟`
+}
+
+type PlaybackFile = {
+  id: number
+  fileName: string
+  extension?: string
+  fileSize: number
+  primary: boolean
+  existsState: string
+  partIndex?: number
+  edition?: string
+}
+
+const playbackPartNumber = (file: PlaybackFile) => {
+  if (Number.isFinite(file.partIndex) && (file.partIndex ?? 0) > 0) return file.partIndex as number
+  const value = /(?:part|cd|disc|分集)[ _-]*(\d+)/i.exec(file.fileName)?.[1]
+  return value ? Number(value) : 0
+}
+
+function playbackFileLabel(file: PlaybackFile) {
+  const part = playbackPartNumber(file)
+  const edition = file.edition?.trim() || (file.primary ? '原版' : '其他版本')
+  return `${edition}${part > 0 ? ` · 第 ${part} 段` : ''}`
+}
+
+function playbackFileName(file: PlaybackFile) {
+  return file.fileName || file.extension || '未命名文件'
 }
 
 function horizontalWheel(event: WheelEvent<HTMLElement>) {
@@ -188,7 +215,12 @@ function SourceLink({ value, onOpen }: { value?: string; onOpen: (value: string)
 }
 
 function InlineEntityList({ items, empty = '暂无', onOpen }: { items: NamedItem[]; empty?: string; onOpen: (item: NamedItem) => void }) {
-  const readable = (items ?? []).filter((item) => item.name && !item.name.includes('\uFFFD'))
+  const seen = new Set<number>()
+  const readable = (items ?? []).filter((item) => {
+    if (!item.name || item.name.includes('\uFFFD') || seen.has(item.id)) return false
+    seen.add(item.id)
+    return true
+  })
   if (!readable.length) return <Typography variant="body2" color="text.disabled">{empty}</Typography>
   return <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
     {readable.map((item) => <LinkText key={item.id} onClick={() => onOpen(item)}>{item.name}</LinkText>)}
@@ -348,6 +380,18 @@ export default function MovieDetailPage() {
     if (heroOverrideUrl && !displayedImages.some((asset) => asset.url === heroOverrideUrl)) setHeroOverrideUrl(undefined)
   }, [displayedImages, heroOverrideUrl])
   const primaryFile = movie?.mediaFiles.find(file => file.primary) ?? movie?.mediaFiles[0]
+  const playableFiles = useMemo(() => (movie?.mediaFiles ?? [])
+    .filter(file => file.extension && file.existsState !== 'Missing' && /\.(mp4|m4v|mkv|webm|mov|avi|ts)$/i.test(file.fileName || file.extension || ''))
+    .slice()
+    .sort((left, right) => {
+      const editionLeft = left.edition?.trim() || (left.primary ? '原版' : '其他版本')
+      const editionRight = right.edition?.trim() || (right.primary ? '原版' : '其他版本')
+      return Number(right.primary) - Number(left.primary)
+        || editionLeft.localeCompare(editionRight, 'zh-Hans')
+        || playbackPartNumber(left) - playbackPartNumber(right)
+        || left.fileName.localeCompare(right.fileName, 'zh-Hans')
+        || left.id - right.id
+    }), [movie?.mediaFiles])
   const metadataChecks = movie?.metadataStatus?.checks ?? []
   const metadataComplete = (matcher: (value: string) => boolean) => metadataChecks.some(item => matcher(`${item.key} ${item.label}`.toLowerCase()) && item.complete)
   const hasImageType = (type: string) => imageAssets.some(asset => asset.type === type && asset.url)
@@ -365,9 +409,15 @@ export default function MovieDetailPage() {
     navigate(`/media?${new URLSearchParams({ [param]: String(item.id), [nameParam]: item.name })}`)
   }
   const go = (movieId?: number) => movieId && navigate(`/movies/${movieId}`, { state: { context }, replace: true })
+  const playSelectedFile = (mediaFileId?: number) => {
+    if (!movie) return
+    const filters = context?.filters ?? { query: context?.search ?? '', sort: context?.sort ?? 'newest' }
+    const action = mediaFileId ? playMovieFile(movie.id, mediaFileId, filters) : playMovie(movie.id, filters)
+    action.then(() => setNotice(`正在打开：${movie.code || movie.title}`)).catch((reason: Error) => setNotice(reason.message))
+  }
   const play = () => {
     if (!movie) return
-    playMovie(movie.id, context?.filters ?? { query: context?.search ?? '', sort: context?.sort ?? 'newest' }).then(() => setNotice(`正在打开：${movie.code || movie.title}`)).catch((reason: Error) => setNotice(reason.message))
+    playSelectedFile(playableFiles[0]?.id)
   }
   const mutate = (action: Promise<unknown>) => {
     if (!movie) return
@@ -656,6 +706,21 @@ export default function MovieDetailPage() {
               <Button variant="outlined" endIcon={<NavigateNextRoundedIcon/>} disabled={!neighbors.nextId} onClick={() => go(neighbors.nextId)}>下一步</Button>
             </Stack>
           </Box>
+          {playableFiles.length > 1 && <Box sx={{ minWidth: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1 }}>
+            <SectionTitle icon={<FolderRoundedIcon/>} title="关联文件"/>
+            <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 76px), 1fr))', maxWidth: 568, gap: .75, minWidth: 0 }}>
+              {playableFiles.map((file) => <Tooltip key={file.id} title={playbackFileName(file)} placement="top" arrow>
+                <Button
+                  variant={file.primary ? 'contained' : 'outlined'}
+                  onClick={() => playSelectedFile(file.id)}
+                  sx={{ minWidth: 0, minHeight: 58, px: .5, py: .5, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textTransform: 'none', overflow: 'hidden', lineHeight: 1.2 }}
+                >
+                  <Typography component="span" variant="caption" sx={{ fontWeight: 800, lineHeight: 1.25, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>{playbackFileLabel(file)}</Typography>
+                  <Typography component="span" variant="caption" sx={{ opacity: .78, maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{playbackFileName(file)}</Typography>
+                </Button>
+              </Tooltip>)}
+            </Box>
+          </Box>}
         </Stack>
       </Box>
 

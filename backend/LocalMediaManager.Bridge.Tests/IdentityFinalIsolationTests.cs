@@ -82,7 +82,8 @@ public sealed class IdentityFinalIsolationTests
         Assert.True(await scanner.RunQueuedScanForTestsAsync(scan.TaskId));
         await using SqliteConnection verify = await db.OpenAsync();
         Assert.Equal(1, await db.ScalarAsync(verify, "SELECT COUNT(*) FROM Movies"));
-        Assert.Equal(1, await db.ScalarAsync(verify, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=1 AND ExistsState='Present'"));
+        Assert.True(await db.ScalarAsync(verify, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=1 AND ExistsState='Present'") == 1,
+            $"Reimport did not reattach: files={await db.TextAsync(verify, "SELECT GROUP_CONCAT(MovieId || ':' || ExistsState || ':' || FilePath) FROM MediaFiles")}; scan={await db.TextAsync(verify, $"SELECT Status || ':' || COALESCE(Stage,'') FROM Tasks WHERE Id={scan.TaskId}")}; error={await db.TextAsync(verify, $"SELECT GROUP_CONCAT(Message, ' | ') FROM TaskLogs WHERE TaskId={scan.TaskId}")}");
         Assert.Equal(1, await db.ScalarAsync(verify, "SELECT IsFavorite FROM UserMovieState WHERE MovieId=1"));
         Assert.Equal(5, await db.ScalarAsync(verify, "SELECT UserRating FROM UserMovieState WHERE MovieId=1"));
     }
@@ -126,7 +127,7 @@ public sealed class IdentityFinalIsolationTests
         {
             var db = new TestDb(); Directory.CreateDirectory(db.Root);
             await using SqliteConnection connection = await db.OpenAsync();
-            string[] files = ["0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0008_FileOrganizerWorkflow.sql", "0009_PlaybackSettings.sql", "0010_DeletedMovieRatings.sql", "0011_RemoveRatingRetentionClearSetting.sql", "0012_MediaStorageSettings.sql", "0013_DirectorMetadata.sql", "0015_LibraryTypesAndLocalMedia.sql", "0019_LibrarySourceAvailability.sql", "0020_MediaFileIdentity.sql"];
+            string[] files = ["0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0008_FileOrganizerWorkflow.sql", "0009_PlaybackSettings.sql", "0010_DeletedMovieRatings.sql", "0011_RemoveRatingRetentionClearSetting.sql", "0012_MediaStorageSettings.sql", "0013_DirectorMetadata.sql", "0015_LibraryTypesAndLocalMedia.sql", "0019_LibrarySourceAvailability.sql", "0020_MediaFileIdentity.sql", "0027_TaskHistoryDismissals.sql", "0031_MediaFilePartsAndFolderPaths.sql"];
             foreach (string file in files) { await using SqliteCommand command = connection.CreateCommand(); command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file)); await command.ExecuteNonQueryAsync(); }
             return db;
         }

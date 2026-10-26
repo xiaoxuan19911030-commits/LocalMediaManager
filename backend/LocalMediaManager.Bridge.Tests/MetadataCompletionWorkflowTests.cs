@@ -1,12 +1,15 @@
 using System.Collections.Concurrent;
+using System.Net;
 using LocalMediaManager.Bridge;
 using Microsoft.Data.Sqlite;
+using SkiaSharp;
 using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
 
 public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
 {
+    private const string LegacyManualHeader = "MovieId,Number,Result,StillMissing,Title,ReleaseDate,Studio,Actors,Genres,Director,Series,Description,PosterUrl,FanartUrl,Notes";
     private readonly string root = Path.Combine(Path.GetTempPath(), "lmm-metadata-completion-tests", Guid.NewGuid().ToString("N"));
     private string Database => Path.Combine(root, "data", "test.db");
     private string Storage => Path.Combine(root, "MediaStorage");
@@ -55,6 +58,60 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DryRunWithoutEligibleItemsEndsAsNoResult()
+    {
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(null));
+        MetadataCompletionPreview preview = await ScanAsync(service, Only("ReleaseDate"));
+
+        Assert.Equal("NoResult", preview.Status);
+        Assert.Equal("NoResult", preview.Stage);
+        Assert.False(preview.CanExecute);
+        Assert.Empty(preview.Items);
+        MetadataCompletionExportResult report = await service.ExportAsync(preview.TaskId);
+        Assert.True(File.Exists(report.CsvPath));
+    }
+
+    [Fact]
+    public async Task PendingCompletionCanBeCancelledButReadyPlanCannot()
+    {
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(null));
+        var commands = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, null!, completion: service);
+        MetadataCompletionLaunchResult pending = await service.StartDryRunAsync(Only("Actors"));
+        Assert.Equal("Cancelled", (await commands.CancelAsync(pending.TaskId)).Status);
+        await service.ProcessPendingOnceAsync();
+        Assert.Equal("Cancelled", (await service.GetAsync(pending.TaskId)).Status);
+
+        MetadataCompletionPreview ready = await ScanAsync(service, Only("Actors"));
+        Assert.Equal("PreviewReady", ready.Status);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => commands.CancelAsync(ready.TaskId));
+        Assert.Equal("PreviewReady", (await service.GetAsync(ready.TaskId)).Status);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM MovieActors"));
+    }
+
+    [Fact]
+    public async Task RunningCompletionCancelStaysCancelledAfterWorkerStops()
+    {
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var provider = new FakeProviderClient(DefaultMetadata("JavBus", "SONE-001", actors: ["Actor A"])) {
+            FirstCallStarted = started, ReleaseFirstCall = release,
+        };
+        MetadataCompletionWorkflow service = CreateService(provider);
+        MetadataCompletionPreview preview = await ScanAsync(service, Only("Actors"));
+        await service.ExecuteConfirmedAsync(preview.TaskId, preview.ConfirmationToken);
+        await service.StartAsync(CancellationToken.None);
+        try {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal("Cancelled", (await service.CancelAsync(preview.TaskId)).Status);
+            release.TrySetResult(true);
+            for (int i = 0; i < 20 && service.IsExecuting(preview.TaskId); i++) await Task.Delay(50);
+        } finally { release.TrySetResult(true); await service.StopAsync(CancellationToken.None); }
+
+        Assert.Equal("Cancelled", (await service.GetAsync(preview.TaskId)).Status);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM MovieActors"));
+    }
+
+    [Fact]
     public async Task CapabilityRoutesActorsToJavBusFirst()
     {
         MetadataCompletionPreview preview = await ScanAsync(CreateService(new FakeProviderClient(null)), Only("Actors"));
@@ -62,6 +119,194 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
         MetadataCompletionItem item = Assert.Single(preview.Items, value => value.MovieId == 1);
         Assert.Equal("JavBus", item.ProviderPlan[0]);
         Assert.Contains("Actors", preview.Capabilities.Single(value => value.Provider == "JavBus").Fields);
+    }
+
+    [Fact]
+    public async Task RepairPlanIncludesOtherEnabledSourcesAfterConfiguredPriority()
+    {
+        MetadataCompletionScanCommand options = Only("Poster") with {
+            ProviderPriorities = new Dictionary<string, IReadOnlyList<string>> { ["Poster"] = ["MetaTube"] }
+        };
+        MetadataCompletionPreview preview = await ScanAsync(CreateService(new FakeProviderClient(null)), options);
+        MetadataCompletionItem item = Assert.Single(preview.Items, value => value.MovieId == 1);
+        Assert.Equal("MetaTube", item.ProviderPlan[0]);
+        Assert.Contains("JavBus", item.ProviderPlan);
+    }
+
+    [Fact]
+    public async Task RetiredMdcNgIsNotUsedWhenLegacySettingIsEnabled()
+    {
+        await ExecuteAsync("UPDATE AppSettings SET ValueJson='true' WHERE Key='metadata.mdcNg.enabled'");
+        var provider = new FakeProviderClient(null) {
+            ErrorForProvider = source => source == "MDC-NG"
+                ? new InvalidOperationException("MDC-NG path mapping is not configured for this media file") : null
+        };
+        MetadataCompletionPreview completed = await ExecuteAsync(CreateService(provider), Only("Actors"));
+
+        MetadataCompletionItem item = Assert.Single(completed.Items);
+        Assert.Equal("NoResult", item.Status);
+        Assert.DoesNotContain("MDC-NG", item.ProviderPlan);
+        Assert.Equal(0, provider.Calls.Count(source => source == "MDC-NG"));
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM MovieActors"));
+    }
+
+    [Fact]
+    public async Task UnavailableSourceDoesNotBecomeFinalNoData()
+    {
+        var provider = new FakeProviderClient(null) {
+            ErrorForProvider = source => source == "JavBus"
+                ? new HttpRequestException("source unavailable") : null
+        };
+        MetadataCompletionPreview completed = await ExecuteAsync(CreateService(provider), Only("Actors"));
+
+        MetadataCompletionItem item = Assert.Single(completed.Items);
+        Assert.Equal("Failed", item.Status);
+        Assert.Equal("Network", item.FailureCategory);
+        Assert.Contains("尚不能认定所有来源无可用结果", item.Reason);
+        Assert.Equal(3, provider.Calls.Count(source => source == "JavBus"));
+    }
+
+    [Fact]
+    public async Task SourceDisabledAfterDryRunIsSkippedWithoutCallingProvider()
+    {
+        var provider = new FakeProviderClient(null);
+        MetadataCompletionWorkflow service = CreateService(provider);
+        MetadataCompletionPreview preview = await ScanAsync(service, Only("Actors"));
+        Assert.Contains(Assert.Single(preview.Items).ProviderPlan, source => source == "JavBus");
+        await ExecuteAsync("""
+            UPDATE AppSettings SET ValueJson='false'
+             WHERE Key IN ('metadata.javbus.enabled','metadata.metatube.enabled');
+            """);
+
+        await service.ExecuteConfirmedAsync(preview.TaskId, preview.ConfirmationToken);
+        await service.ProcessPendingOnceAsync();
+        MetadataCompletionItem item = Assert.Single((await service.GetAsync(preview.TaskId)).Items);
+
+        Assert.Equal("Failed", item.Status);
+        Assert.Equal("SourceUnavailable", item.FailureCategory);
+        Assert.Contains("尚不能认定所有来源无可用结果", item.Reason);
+        Assert.Empty(provider.Calls);
+    }
+
+    [Fact]
+    public async Task BrokenImageSourceFallsBackToNextEnabledProviderWithoutOverwritingMovieData()
+    {
+        using var handler = new FallbackImageHandler();
+        var provider = new FakeProviderClient(null) {
+            MetadataForProvider = source => DefaultMetadata(source, "SONE-001") with {
+                Images = [new MetadataImage("Poster", source == "MetaTube"
+                    ? "https://source.test/blocked.png" : "https://source.test/working.png", source)]
+            }
+        };
+        MetadataCompletionPreview completed = await ExecuteAsync(
+            CreateService(provider, factory: new DummyHttpClientFactory(handler)), Only("Poster"));
+        MetadataCompletionItem item = Assert.Single(completed.Items, value => value.MovieId == 1);
+        Assert.Equal("Completed", item.Status);
+        Assert.Contains("MetaTube", provider.Calls);
+        Assert.Contains("JavBus", provider.Calls);
+        Assert.Contains(item.Logs, log => log.Message.Contains("MetaTube") && log.Message.Contains("HTTP 403"));
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Poster'"));
+        Assert.Equal("Existing title", await TextAsync("SELECT Title FROM Movies WHERE Id=1"));
+    }
+
+    [Fact]
+    public async Task BrokenPrimaryImageUsesSameProviderDirectFallbackBeforeNextProvider()
+    {
+        using var handler = new FallbackImageHandler();
+        var provider = new FakeProviderClient(null) {
+            MetadataForProvider = source => source == "MetaTube"
+                ? DefaultMetadata(source, "SONE-001") with {
+                    Images = [new MetadataImage("Poster", "https://source.test/blocked.png", source)],
+                    FallbackImages = [new MetadataImage("Poster", "https://source.test/working.png", source)]
+                }
+                : null
+        };
+
+        MetadataCompletionScanCommand options = Only("Poster") with {
+            ProviderPriorities = new Dictionary<string, IReadOnlyList<string>> { ["Poster"] = ["MetaTube"] }
+        };
+        MetadataCompletionPreview completed = await ExecuteAsync(
+            CreateService(provider, factory: new DummyHttpClientFactory(handler)), options);
+
+        MetadataCompletionItem item = Assert.Single(completed.Items, value => value.MovieId == 1);
+        Assert.Equal("Completed", item.Status);
+        Assert.Contains("MetaTube", provider.Calls);
+        Assert.DoesNotContain("JavBus", provider.Calls);
+        Assert.Contains(item.Logs, log => log.Message.Contains("MetaTube") && log.Message.Contains("HTTP 403"));
+        Assert.Contains(item.Logs, log => log.Message.Contains("备用图片地址已落盘"));
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Poster'"));
+        Assert.Equal("Existing title", await TextAsync("SELECT Title FROM Movies WHERE Id=1"));
+    }
+
+    [Fact]
+    public async Task FallbackOnlyImageAddressCanCompleteMissingPoster()
+    {
+        using var handler = new FallbackImageHandler();
+        var provider = new FakeProviderClient(null) {
+            MetadataForProvider = source => source == "MetaTube"
+                ? DefaultMetadata(source, "SONE-001") with {
+                    Images = [],
+                    FallbackImages = [new MetadataImage("Poster", "https://source.test/working.png", source)]
+                }
+                : null
+        };
+        MetadataCompletionScanCommand options = Only("Poster") with {
+            ProviderPriorities = new Dictionary<string, IReadOnlyList<string>> { ["Poster"] = ["MetaTube"] }
+        };
+
+        MetadataCompletionPreview completed = await ExecuteAsync(
+            CreateService(provider, factory: new DummyHttpClientFactory(handler)), options);
+
+        Assert.Equal("Completed", Assert.Single(completed.Items).Status);
+        Assert.Equal(1, handler.RequestCount);
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Poster'"));
+    }
+
+    [Fact]
+    public async Task DisabledImageDownloadDoesNotBecomeAllSourcesNoResult()
+    {
+        await ExecuteAsync("""
+            INSERT INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES
+            ('metadata.metatube.downloadImages','false','boolean','2026-01-01T00:00:00Z'),
+            ('metadata.javbus.downloadImages','false','boolean','2026-01-01T00:00:00Z')
+            ON CONFLICT(Key) DO UPDATE SET ValueJson=excluded.ValueJson,UpdatedAt=excluded.UpdatedAt;
+            """);
+        var provider = new FakeProviderClient(null) {
+            MetadataForProvider = source => DefaultMetadata(source, "SONE-001") with {
+                Images = [new MetadataImage("Poster", "https://source.test/working.png", source)]
+            }
+        };
+
+        MetadataCompletionPreview completed = await ExecuteAsync(CreateService(provider), Only("Poster"));
+
+        MetadataCompletionItem item = Assert.Single(completed.Items);
+        Assert.Equal("Failed", item.Status);
+        Assert.Equal("ImageDownloadDisabled", item.FailureCategory);
+        Assert.Contains("图片下载已关闭", item.Reason);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Poster'"));
+    }
+
+    [Fact]
+    public async Task JavBusCompletionKeepsSourceRefererForExternalImageHost()
+    {
+        using var handler = new FallbackImageHandler();
+        var provider = new FakeProviderClient(null) {
+            MetadataForProvider = source => source == "JavBus"
+                ? DefaultMetadata(source, "SONE-001") with {
+                    Images = [new MetadataImage("Poster", "https://source.test/working.png", source)]
+                }
+                : null
+        };
+        MetadataCompletionScanCommand options = Only("Poster") with {
+            ProviderPriorities = new Dictionary<string, IReadOnlyList<string>> { ["Poster"] = ["JavBus"] }
+        };
+
+        MetadataCompletionPreview completed = await ExecuteAsync(
+            CreateService(provider, factory: new DummyHttpClientFactory(handler)), options);
+
+        Assert.Equal("Completed", Assert.Single(completed.Items, value => value.MovieId == 1).Status);
+        Assert.Equal(1, handler.RequestCount);
+        Assert.Equal("https://www.javbus.com/", handler.LastReferer?.ToString());
     }
 
     [Fact]
@@ -187,6 +432,230 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
         Assert.Equal("CompletedWithErrors", completed.Status);
         Assert.Equal("NoResult", item.Status);
         Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM MovieActors"));
+    }
+
+    [Fact]
+    public async Task ManualCsvImportFillsOnlyMissingActorsAndRejectsChangedFile()
+    {
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(null));
+        MetadataCompletionPreview completed = await ExecuteAsync(service, Only("Actors"));
+        Assert.Equal("NoResult", Assert.Single(completed.Items).Status);
+        long beforeScraped = await ScalarAsync("SELECT IsScraped FROM Movies WHERE Id=1");
+        string? beforeScrapeStatus = await TextAsync("SELECT ScrapeStatus FROM Movies WHERE Id=1");
+        string exported = System.Text.Encoding.UTF8.GetString(await service.ExportManualTemplateAsync(completed.TaskId));
+        string header = LegacyManualHeader;
+        string csv = header + "\n1,SONE-001,NoResult,Actors,,2026-01-01,,Manual A|Manual B,,,,,https://example.com/poster.jpg,,\n";
+        MetadataManualImportPreview rejected = await service.PreviewManualImportAsync(completed.TaskId, new(csv));
+        Assert.Equal(1, rejected.Conflict);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM MovieActors"));
+
+        csv = csv.Replace("https://example.com/poster.jpg", "");
+        MetadataManualImportPreview preview = await service.PreviewManualImportAsync(completed.TaskId, new(csv));
+        Assert.Equal(1, preview.Ready);
+        Assert.Equal(["Actors"], Assert.Single(preview.Items).Fields);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ExecuteManualImportAsync(
+            completed.TaskId, new(csv + " ", preview.ConfirmationToken)));
+        MetadataManualImportPreview applied = await service.ExecuteManualImportAsync(
+            completed.TaskId, new(csv, preview.ConfirmationToken));
+        Assert.Equal(1, applied.Ready);
+        Assert.Equal(2, await ScalarAsync("SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+        Assert.Equal("Existing title", await TextAsync("SELECT Title FROM Movies WHERE Id=1"));
+        Assert.Equal("Existing description", await TextAsync("SELECT Description FROM Movies WHERE Id=1"));
+        Assert.Equal("2026-01-01", await TextAsync("SELECT ReleaseDate FROM Movies WHERE Id=1"));
+        Assert.Equal(beforeScraped, await ScalarAsync("SELECT IsScraped FROM Movies WHERE Id=1"));
+        Assert.Equal(beforeScrapeStatus, await TextAsync("SELECT ScrapeStatus FROM Movies WHERE Id=1"));
+        Assert.Equal("ManualImport", await TextAsync("SELECT LegacySource FROM Actors ORDER BY Id LIMIT 1"));
+        Assert.Equal(0, (await service.PreviewManualImportAsync(completed.TaskId, new(csv))).Ready);
+    }
+
+    [Fact]
+    public async Task ManualCatalogLeavesCodeOnlyTitleBlankForSafeRoundtrip()
+    {
+        await ExecuteAsync("UPDATE Movies SET Title=Code WHERE Id=1");
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(null));
+        string exported = System.Text.Encoding.UTF8.GetString(await service.ExportManualCatalogAsync());
+
+        Assert.Contains("SONE-001", exported);
+        Assert.DoesNotContain(",\"SONE-001\",\"2026-01-01\"", exported);
+        MetadataManualImportPreview preview = await service.PreviewManualImportAsync(0, new(exported));
+        Assert.Equal(0, preview.Ready);
+        Assert.Equal(1, preview.Skipped);
+    }
+
+    [Fact]
+    public async Task FullManualCatalogExportsUnqueriedMoviesAndImportsOnlyEmptyFields()
+    {
+        await MakeMovieCompleteExceptActorsAsync();
+        string at = Now();
+        await ExecuteAsync("""
+            INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,UpdatedAt) VALUES(1,1,4.5,7,$at);
+            INSERT INTO Tags(Id,Name,NormalizedName,CreatedAt,UpdatedAt) VALUES(1,'User tag','USER TAG',$at,$at);
+            INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(1,1,$at);
+            """, ("$at", at));
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(null));
+        string exported = System.Text.Encoding.UTF8.GetString(await service.ExportManualCatalogAsync());
+        Assert.Contains("SONE-001", exported);
+        Assert.Contains("Actors", exported);
+        Assert.Contains("待来源补全", exported);
+        Assert.Contains("Existing title", exported);
+        Assert.Contains("2026-01-01", exported);
+        Assert.Contains("Existing description", exported);
+        Assert.DoesNotContain("无法补全", exported);
+
+        string header = LegacyManualHeader;
+        string csv = header + "\n" + string.Join(',', new[] {
+            "1", "SONE-001", "待来源补全", "Actors", "", "", "", "Manual A|Manual B",
+            "", "", "", "", "", "", ""
+        }) + "\n";
+        long beforeScraped = await ScalarAsync("SELECT IsScraped FROM Movies WHERE Id=1");
+        MetadataManualImportPreview preview = await service.PreviewManualImportAsync(0, new(csv));
+        Assert.Equal(1, preview.Ready);
+        Assert.Equal(["Actors"], Assert.Single(preview.Items).Fields);
+        MetadataManualImportPreview applied = await service.ExecuteManualImportAsync(0,
+            new(csv, preview.ConfirmationToken));
+        Assert.Equal(1, applied.Ready);
+        Assert.Equal(2, await ScalarAsync("SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+        Assert.Equal(beforeScraped, await ScalarAsync("SELECT IsScraped FROM Movies WHERE Id=1"));
+        Assert.Equal("Existing title", await TextAsync("SELECT Title FROM Movies WHERE Id=1"));
+        Assert.Equal(1, await ScalarAsync("SELECT IsFavorite FROM UserMovieState WHERE MovieId=1"));
+        Assert.Equal("4.5", await TextAsync("SELECT UserRating FROM UserMovieState WHERE MovieId=1"));
+        Assert.Equal(7, await ScalarAsync("SELECT PlayCount FROM UserMovieState WHERE MovieId=1"));
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM MovieTags WHERE MovieId=1"));
+    }
+
+    [Fact]
+    public async Task FullManualCatalogKeepsMissingNumbersForReviewWithoutWriting()
+    {
+        await ExecuteAsync("UPDATE Movies SET Code='' WHERE Id=1");
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(null));
+        string exported = System.Text.Encoding.UTF8.GetString(await service.ExportManualCatalogAsync());
+        Assert.Contains("番号待核对", exported);
+        string header = LegacyManualHeader;
+        string csv = header + "\n" + string.Join(',', new[] {
+            "1", "", "番号待核对", "Code|Actors", "", "", "", "Manual A",
+            "", "", "", "", "", "", ""
+        }) + "\n";
+        MetadataManualImportPreview preview = await service.PreviewManualImportAsync(0, new(csv));
+        Assert.Equal(0, preview.Ready);
+        Assert.Equal(1, preview.Skipped);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+    }
+
+    [Fact]
+    public async Task FullManualCatalogRequiresExplicitReviewForUncertainFileNumber()
+    {
+        await MakeMovieCompleteExceptActorsAsync();
+        await ExecuteAsync("UPDATE MediaFiles SET FileName='unknown.mp4' WHERE MovieId=1");
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(null));
+        string exported = System.Text.Encoding.UTF8.GetString(await service.ExportManualCatalogAsync());
+        Assert.Contains("文件名番号待核对", exported);
+        string header = LegacyManualHeader;
+        string[] values = ["1", "SONE-001", "文件名番号待核对", "Actors", "", "", "", "Manual A",
+            "", "", "", "", "", "", ""];
+        string unreviewed = header + "\n" + string.Join(',', values) + "\n";
+        MetadataManualImportPreview skipped = await service.PreviewManualImportAsync(0, new(unreviewed));
+        Assert.Equal(0, skipped.Ready);
+        Assert.Equal(1, skipped.Skipped);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+
+        values[2] = "番号已人工核对";
+        string reviewed = header + "\n" + string.Join(',', values) + "\n";
+        MetadataManualImportPreview preview = await service.PreviewManualImportAsync(0, new(reviewed));
+        Assert.Equal(1, preview.Ready);
+        MetadataManualImportPreview applied = await service.ExecuteManualImportAsync(0,
+            new(reviewed, preview.ConfirmationToken));
+        Assert.Equal(1, applied.Ready);
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+    }
+
+    [Fact]
+    public async Task ManualCatalogLinksPeopleAndSeriesNormalizesVerifiedNumberAndGeneratesNfo()
+    {
+        await ExecuteAsync("UPDATE Movies SET Code='',NfoPath='Z:\\missing\\old.nfo' WHERE Id=1");
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(null));
+        string exported = System.Text.Encoding.UTF8.GetString(await service.ExportManualCatalogAsync());
+        string header = exported.TrimStart('\uFEFF').Split('\n')[0].TrimEnd('\r');
+        Assert.Contains("ExistingFields", header);
+        Assert.Contains("NfoAction", header);
+        string csv = header + "\n" + string.Join(',', new[] {
+            "1", "SONE-001", "番号已人工核对", "Code|Actors|Director|Series|NFO", "Title|ReleaseDate|Description",
+            "Existing title", "2026-01-01", "", "Manual A|Manual B", "", "Director A", "Series A",
+            "Existing description", "", "", "Generate", ""
+        }) + "\n";
+        MetadataManualImportPreview preview = await service.PreviewManualImportAsync(0, new(csv));
+        Assert.Equal(1, preview.Ready);
+        Assert.Equal(["Code", "Director", "Series", "Actors", "NFO"], Assert.Single(preview.Items).Fields);
+
+        MetadataManualImportPreview applied = await service.ExecuteManualImportAsync(0, new(csv, preview.ConfirmationToken));
+        Assert.Equal(1, applied.Ready);
+        Assert.Equal("Imported", Assert.Single(applied.Items).Status);
+        Assert.Equal("SONE-001", await TextAsync("SELECT Code FROM Movies WHERE Id=1"));
+        Assert.Equal(2, await ScalarAsync("SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM MovieDirectors WHERE MovieId=1"));
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM MovieSeries WHERE MovieId=1"));
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM NfoDocuments WHERE MovieId=1"));
+        string? nfoPath = await TextAsync("SELECT NfoPath FROM Movies WHERE Id=1");
+        Assert.True(File.Exists(nfoPath));
+        Assert.True(await new MediaStoragePathResolver(Database, root).IsInsideMediaStorageAsync(nfoPath!));
+        Assert.Equal(0, await ScalarAsync("SELECT IsScraped FROM Movies WHERE Id=1"));
+        string after = System.Text.Encoding.UTF8.GetString(await service.ExportManualCatalogAsync());
+        Assert.Contains("Manual A|Manual B", after);
+        Assert.Contains("Director A", after);
+        Assert.Contains("Series A", after);
+    }
+
+    [Fact]
+    public async Task ManualCatalogImportsReadyRowDespiteAnotherRowConflict()
+    {
+        await AddStandardMoviesAsync(2, 2);
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(null));
+        string exported = System.Text.Encoding.UTF8.GetString(await service.ExportManualCatalogAsync());
+        string header = exported.TrimStart('\uFEFF').Split('\n')[0].TrimEnd('\r');
+        string csv = header + "\n" + string.Join(',', new[] {
+            "1", "SONE-001", "待来源补全", "Actors", "Title", "Wrong title", "", "", "Manual A", "", "", "", "", "", "", "", ""
+        }) + "\n" + string.Join(',', new[] {
+            "2", "SONE-002", "待来源补全", "Actors", "", "", "", "", "Manual B", "", "", "", "", "", "", "", ""
+        }) + "\n";
+        MetadataManualImportPreview preview = await service.PreviewManualImportAsync(0, new(csv));
+        Assert.Equal(1, preview.Ready);
+        Assert.Equal(1, preview.Conflict);
+        MetadataManualImportPreview result = await service.ExecuteManualImportAsync(0, new(csv, preview.ConfirmationToken));
+        Assert.Equal(1, result.Ready);
+        Assert.Equal(1, result.Conflict);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM MovieActors WHERE MovieId=2"));
+    }
+
+    [Fact]
+    public async Task ManualCatalogRejectsEveryDuplicateRowAndIsolatesMalformedRows()
+    {
+        await AddStandardMoviesAsync(2, 2);
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(null));
+        string csv = LegacyManualHeader + "\n" + string.Join(',', new[] {
+            "1", "SONE-001", "待来源补全", "Actors", "", "", "", "Duplicate A", "", "", "", "", "", "", ""
+        }) + "\n" + string.Join(',', new[] {
+            "1", "SONE-001", "待来源补全", "Actors", "", "", "", "Duplicate B", "", "", "", "", "", "", ""
+        }) + "\n" + string.Join(',', new[] {
+            "invalid", "SONE-001", "待来源补全", "Actors", "", "", "", "Invalid A", "", "", "", "", "", "", ""
+        }) + "\n999,SONE-999\n" + string.Join(',', new[] {
+            "2", "SONE-002", "待来源补全", "Actors", "", "", "", "Valid B", "", "", "", "", "", "", ""
+        }) + "\n";
+
+        MetadataManualImportPreview preview = await service.PreviewManualImportAsync(0, new(csv));
+        Assert.True(preview.Ready == 1, string.Join("; ", preview.Items.Select(item => $"{item.MovieId}:{item.Status}:{item.Reason}")));
+        Assert.Equal(4, preview.Conflict);
+        Assert.All(preview.Items.Take(2), item => Assert.Contains("重复 MovieId", item.Reason));
+        Assert.Contains("第 4 行", preview.Items[2].Reason);
+        Assert.Contains("第 5 行", preview.Items[3].Reason);
+
+        MetadataManualImportPreview applied = await service.ExecuteManualImportAsync(0,
+            new(csv, preview.ConfirmationToken));
+        Assert.Equal(1, applied.Ready);
+        Assert.Equal(4, applied.Conflict);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM MovieActors WHERE MovieId=2"));
+        string exported = System.Text.Encoding.UTF8.GetString(await service.ExportManualCatalogAsync());
+        Assert.Contains("Valid B", exported);
     }
 
     [Fact]
@@ -374,11 +843,11 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
     }
 
     private MetadataCompletionWorkflow CreateService(FakeProviderClient provider,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null, IHttpClientFactory? factory = null)
     {
         var resolver = new MediaStoragePathResolver(Database, root);
         var health = new MetadataHealthAnalysisService(Database, resolver);
-        var factory = new DummyHttpClientFactory();
+        factory ??= new DummyHttpClientFactory();
         return new(Database, resolver, new MetadataProviderSettingsService(Database), provider,
             new MetadataWriteService(Database), new ImageDownloadService(factory), new NfoService(Database, resolver),
             health, new MovieNumberExtractor(FindMovieNumberRules()), new TaskLogService(Database), delay);
@@ -515,6 +984,8 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
         private int failuresRemaining;
         private int callCount;
         public ConcurrentQueue<string> Calls { get; } = new();
+        public Func<string, ProviderMetadata?>? MetadataForProvider { get; init; }
+        public Func<string, Exception?>? ErrorForProvider { get; init; }
         public int FailuresRemaining { get => failuresRemaining; set => failuresRemaining = value; }
         public TaskCompletionSource<bool>? FirstCallStarted { get; init; }
         public TaskCompletionSource<bool>? ReleaseFirstCall { get; init; }
@@ -529,8 +1000,10 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
                 if (ReleaseFirstCall is not null) await ReleaseFirstCall.Task.WaitAsync(cancellationToken);
             }
             if (Interlocked.Decrement(ref failuresRemaining) >= 0) throw new HttpRequestException("transient network failure");
+            if (ErrorForProvider?.Invoke(provider) is { } error) throw error;
             await (context.ProviderLog?.Invoke(provider, "Detail HTTP 200", cancellationToken) ?? Task.CompletedTask);
-            ProviderMetadata? result = metadata is null ? null : metadata with { Provider = provider, ExternalId = code, Code = code };
+            ProviderMetadata? selected = MetadataForProvider is null ? metadata : MetadataForProvider(provider);
+            ProviderMetadata? result = selected is null ? null : selected with { Provider = provider, ExternalId = code, Code = code };
             return result;
         }
     }
@@ -541,8 +1014,32 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
         public Task DelayAsync(TimeSpan value, CancellationToken cancellationToken) { Values.Add(value); return Task.CompletedTask; }
     }
 
-    private sealed class DummyHttpClientFactory : IHttpClientFactory
+    private sealed class DummyHttpClientFactory(HttpMessageHandler? handler = null) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => new();
+        public HttpClient CreateClient(string name) => handler is null ? new() : new HttpClient(handler, disposeHandler: false);
+    }
+
+    private sealed class FallbackImageHandler : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+        public Uri? LastReferer { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            LastReferer = request.Headers.Referrer;
+            if (request.RequestUri?.AbsolutePath == "/blocked.png")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+            using var bitmap = new SKBitmap(32, 32);
+            using var canvas = new SKCanvas(bitmap);
+            canvas.Clear(SKColors.CornflowerBlue);
+            using SKImage image = SKImage.FromBitmap(bitmap);
+            using SKData png = image.Encode(SKEncodedImageFormat.Png, 100);
+            var response = new HttpResponseMessage(HttpStatusCode.OK) {
+                Content = new ByteArrayContent(png.ToArray())
+            };
+            response.Content.Headers.ContentType = new("image/png");
+            return Task.FromResult(response);
+        }
     }
 }

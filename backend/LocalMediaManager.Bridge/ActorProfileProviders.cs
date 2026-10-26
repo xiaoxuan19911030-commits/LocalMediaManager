@@ -15,6 +15,21 @@ public interface IActorProfileProvider
     Task<ProviderConnectionResult> TestConnectionAsync(WebMetadataSettingsDto settings, CancellationToken cancellationToken);
 }
 
+/// <summary>Deterministic actor provider used only by isolated load-clone runs.</summary>
+public sealed class MockActorProfileProvider : IActorProfileProvider
+{
+    public string Name => "Mock";
+    public Task<IReadOnlyList<ActorProfileCandidate>> SearchAsync(string name, IReadOnlyList<string> aliases, WebMetadataSettingsDto settings, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        string origin = Environment.GetEnvironmentVariable("LMM_TEST_PROVIDER_ORIGIN")?.TrimEnd('/') ?? "https://example.invalid";
+        ActorProfileData profile = new("1990-01-01", 165, "B", "Japan", "Active", $"Isolated profile for {name}", aliases, $"{origin}/actor.jpg");
+        return Task.FromResult<IReadOnlyList<ActorProfileCandidate>>([new(Name, name, $"{origin}/actors/{Uri.EscapeDataString(name)}", 0.99, profile, "isolated mock provider")]);
+    }
+    public Task<ProviderConnectionResult> TestConnectionAsync(WebMetadataSettingsDto settings, CancellationToken cancellationToken) =>
+        Task.FromResult(new ProviderConnectionResult(true, Name, "Offline deterministic actor provider is available.", 0));
+}
+
 public sealed record ActorProfilePreview(long ActorId, IReadOnlyList<ActorProfileCandidate> Candidates, IReadOnlyList<string> Warnings);
 public sealed record ActorProfileCompleteCommand(string? Search = null, int Limit = 24, bool AllActors = false);
 public sealed record ActorProfileCompleteResult(int Checked, int UpdatedProfiles, int DownloadedAvatars, int Skipped, IReadOnlyList<string> Warnings);
@@ -22,7 +37,7 @@ public sealed record ActorProfileCompleteLaunchResult(long TaskId, string Status
 
 public sealed class ActorProfileProviderService(string databasePath, MetadataProviderSettingsService settings, MinnanoActorProfileProvider minnano,
     WikipediaJpActorProfileProvider wikipedia, ActorProfileService profiles, MovieImageImporter? imageImporter = null, JavBusProvider? javBus = null,
-    AmaneActorProfileProvider? amane = null)
+    AmaneActorProfileProvider? amane = null, MockActorProfileProvider? mock = null)
 {
     public async Task<ActorProfilePreview> PreviewAsync(long actorId, string? source, CancellationToken cancellationToken)
     {
@@ -54,6 +69,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         int downloadedAvatars = 0;
         int skipped = 0;
         var warnings = new List<string>();
+        HashSet<string>? avatarSources = null;
 
         int index = 0;
         foreach (ActorProfileTarget actor in targets) {
@@ -90,23 +106,37 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
                         ? $"按来源优先级补全资料，新增字段：{string.Join(", ", updatedFields.Distinct(StringComparer.OrdinalIgnoreCase))}。"
                         : $"已匹配 {candidate.Source}，资料无需更新。");
 
-                ActorProfileCandidate? avatarCandidate = preview.Candidates.FirstOrDefault(value => value.Confidence >= 0.9
-                    && !string.IsNullOrWhiteSpace(value.Profile.AvatarUrl));
-                if (avatarCandidate is not null && !string.IsNullOrWhiteSpace(avatarCandidate.Profile.AvatarUrl) && imageImporter is not null) {
-                    AmaneSettingsDto? amaneSettings = avatarCandidate.Source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
-                        ? await settings.ReadAmaneAsync() : null;
-                    MovieImageImportResult avatar = await imageImporter.ImportActorImagesAsync(
-                        [new(actor.Name, avatarCandidate.Profile.AvatarUrl)], avatarCandidate.Source, 20, overwrite: false, cancellationToken,
-                        amaneSettings?.ApiToken, amaneSettings?.BaseUrl);
-                    downloadedAvatars += avatar.ActorImagesDownloaded;
-                    warnings.AddRange(avatar.Warnings);
-                    if (onActorLog is not null) {
-                        if (avatar.ActorImagesDownloaded > 0) await onActorLog(actor, $"演员头像已从 {avatarCandidate.Source} 补齐。");
-                        foreach (string warning in avatar.Warnings) await onActorLog(actor, warning);
+                bool avatarReady = false;
+                if (imageImporter is not null) {
+                    HashSet<string> enabledSources = avatarSources ??= (await ProvidersAsync(null))
+                        .Where(value => value.Item2.Enabled && value.Item2.DownloadImages)
+                        .Select(value => value.Item1.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    foreach (ActorProfileCandidate avatarCandidate in preview.Candidates
+                        .Where(value => value.Confidence >= 0.9 && !string.IsNullOrWhiteSpace(value.Profile.AvatarUrl)
+                            && enabledSources.Contains(value.Source))
+                        .DistinctBy(value => (value.Source, value.Profile.AvatarUrl))) {
+                        AmaneSettingsDto? amaneSettings = avatarCandidate.Source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+                            ? await settings.ReadAmaneAsync() : null;
+                        MovieImageImportResult avatar = await imageImporter.ImportActorImagesAsync(
+                            [new ActorImageImportTarget(actor.Id, actor.Name, avatarCandidate.Profile.AvatarUrl!)], avatarCandidate.Source,
+                            20, overwrite: false, cancellationToken, amaneSettings?.ApiToken, amaneSettings?.BaseUrl);
+                        downloadedAvatars += avatar.ActorImagesDownloaded;
+                        warnings.AddRange(avatar.Warnings);
+                        if (onActorLog is not null) {
+                            if (avatar.ActorImagesDownloaded > 0) await onActorLog(actor, $"演员头像已从 {avatarCandidate.Source} 补齐。");
+                            foreach (string warning in avatar.Warnings) await onActorLog(actor, $"{avatarCandidate.Source}: {warning}");
+                        }
+                        // No download and no error means an existing valid avatar was protected.
+                        if (avatar.ActorImagesDownloaded > 0 || avatar.Warnings.Count == 0) {
+                            avatarReady = true;
+                            break;
+                        }
                     }
                 }
-                else {
-                    downloadedAvatars += await TryDownloadJavBusActorAvatarAsync(actor, warnings, onActorLog, cancellationToken);
+                if (!avatarReady) {
+                    int javBusAvatars = await TryDownloadJavBusActorAvatarAsync(actor, warnings, onActorLog, cancellationToken);
+                    downloadedAvatars += javBusAvatars;
+                    if (javBusAvatars == 0) skipped++;
                 }
             } catch (Exception error) when (error is not OperationCanceledException) {
                 skipped++;
@@ -131,6 +161,8 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
                 amaneSettings.BaseUrl, Math.Min(amaneSettings.TimeoutSeconds, 35), 0, amaneSettings.ApiToken,
                 amaneSettings.DownloadImages, amaneSettings.FillMissingOnly)));
         }
+        if (mock is not null && string.Equals(Environment.GetEnvironmentVariable("LMM_ENABLE_MOCK_PROVIDER"), "1", StringComparison.Ordinal))
+            values.Add((mock, new WebMetadataSettingsDto(true, 0, Environment.GetEnvironmentVariable("LMM_TEST_PROVIDER_ORIGIN") ?? "http://127.0.0.1", 30, 0, "", true, true)));
         values = values.OrderBy(item => item.Item2.Priority).ToList();
         return string.IsNullOrWhiteSpace(source) ? values : values.Where(item => item.Item1.Name.Equals(source, StringComparison.OrdinalIgnoreCase)).ToArray();
     }
@@ -169,14 +201,16 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
                 if (image is null) continue;
 
                 MovieImageImportResult imported = await imageImporter.ImportActorImagesAsync(
-                    [new(actorInfo.Name, image.ImageUrl)], "JavBus", javBusSettings.TimeoutSeconds, overwrite: false, cancellationToken);
+                    [new ActorImageImportTarget(actor.Id, actorInfo.Name, image.ImageUrl)], "JavBus", javBusSettings.TimeoutSeconds, overwrite: false, cancellationToken,
+                    restrictedOrigin: javBusSettings.BaseUrl, cookie: javBusSettings.Cookie);
                 warnings.AddRange(imported.Warnings);
                 if (onActorLog is not null) {
                     if (imported.ActorImagesDownloaded > 0)
                         await onActorLog(actor, $"演员头像已从 JavBus 关联影片 {code} 补齐。");
                     foreach (string warning in imported.Warnings) await onActorLog(actor, warning);
                 }
-                return imported.ActorImagesDownloaded;
+                if (imported.ActorImagesDownloaded > 0 || imported.Warnings.Count == 0)
+                    return imported.ActorImagesDownloaded;
             } catch (Exception error) when (error is not OperationCanceledException) {
                 string warning = $"JavBus 头像兜底 {code}: {SafeError(error)}";
                 warnings.Add(warning);
@@ -184,7 +218,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
             }
         }
 
-        if (onActorLog is not null) await onActorLog(actor, "JavBus 关联影片中未找到该演员头像。");
+        if (onActorLog is not null) await onActorLog(actor, "JavBus 关联影片未提供可成功下载的演员头像；请查看各番号的来源错误。");
         return 0;
     }
 
@@ -214,6 +248,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         string search = command.AllActors ? "" : command.Search?.Trim() ?? "";
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
         await connection.OpenAsync(cancellationToken);
+        connection.CreateFunction("lmm_file_exists", (string? path) => !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? 1L : 0L);
         await using var count = connection.CreateCommand();
         count.CommandText = $"SELECT COUNT(*) FROM Actors a WHERE {MissingActorPredicate}";
         count.Parameters.AddWithValue("$search", search);
@@ -222,12 +257,12 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         return command.AllActors ? total : Math.Min(total, Math.Clamp(command.Limit, 1, 50));
     }
 
-    private const string MissingActorPredicate = """
+    internal const string MissingActorPredicate = """
         a.Id>0
         AND ($search='' OR a.Name LIKE $like ESCAPE '\' OR COALESCE(a.Alias,'') LIKE $like ESCAPE '\')
         AND (
              a.BirthDate IS NULL OR a.HeightCm IS NULL OR a.Cup IS NULL OR trim(COALESCE(a.Description,''))=''
-             OR NOT EXISTS(SELECT 1 FROM Images i WHERE i.ActorId=a.Id AND i.ImageType='ActorAvatar' AND trim(COALESCE(i.FilePath,''))<>'' AND COALESCE(i.SourceProvider,'')<>'LegacyFile')
+             OR NOT EXISTS(SELECT 1 FROM Images i WHERE i.ActorId=a.Id AND i.ImageType='ActorAvatar' AND trim(COALESCE(i.FilePath,''))<>'' AND lmm_file_exists(i.FilePath)=1)
         )
         """;
 
@@ -235,6 +270,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
     {
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
         await connection.OpenAsync(cancellationToken);
+        connection.CreateFunction("lmm_file_exists", (string? path) => !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? 1L : 0L);
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT a.Id,a.Name
@@ -501,7 +537,7 @@ public sealed class ActorProfileCompleteTaskService(
                 $"{actor.Name}: {message}", token));
         completed = result.Checked;
         string summary = $"已检查 {result.Checked} 个演员，更新资料 {result.UpdatedProfiles} 个，补头像 {result.DownloadedAvatars} 张，跳过 {result.Skipped} 个。";
-        string status = result.Skipped > 0 && (result.UpdatedProfiles > 0 || result.DownloadedAvatars > 0) ? "CompletedWithErrors" : "Completed";
+        string status = result.Skipped > 0 ? "CompletedWithErrors" : "Completed";
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await ExecuteAsync(connection, """
             UPDATE Tasks SET Status=$status,Stage='Completed',Progress=100,CompletedItems=$completed,ResultJson=$result,
@@ -608,12 +644,12 @@ public sealed class MinnanoActorProfileProvider(IHttpClientFactory clients) : IA
     {
         using HttpClient client = ActorHttp(clients, Name, settings);
         Uri search = new(new Uri(settings.BaseUrl), $"search_result.php?search_word={Uri.EscapeDataString(name)}");
-        string html = await GetTextAsync(client, search, cancellationToken);
+        string html = await GetTextAsync(client, search, settings, cancellationToken);
         var names = new[] { name }.Concat(aliases).Select(NormalizeName).Where(value => value.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var candidates = new List<ActorProfileCandidate>();
         foreach ((string url, string candidateName) in MinnanoParser.Results(html, search)) {
             if (!names.Contains(NormalizeName(candidateName))) continue;
-            string detail = await GetTextAsync(client, new Uri(url), cancellationToken);
+            string detail = await GetTextAsync(client, new Uri(url), settings, cancellationToken);
             ActorProfileData profile = MinnanoParser.Profile(detail);
             candidates.Add(new(Name, candidateName, url, NormalizeName(candidateName) == NormalizeName(name) ? 0.98 : 0.9, profile));
             if (candidates.Count >= 3) break;
@@ -631,13 +667,13 @@ public sealed class MinnanoActorProfileProvider(IHttpClientFactory clients) : IA
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36");
         client.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8");
         client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("ja-JP,ja;q=0.9,en-US;q=0.7,en;q=0.5");
-        if (!string.IsNullOrWhiteSpace(settings.Cookie)) client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie", settings.Cookie);
         return client;
     }
-    internal static async Task<string> GetTextAsync(HttpClient client, Uri uri, CancellationToken token)
+    internal static async Task<string> GetTextAsync(HttpClient client, Uri uri, WebMetadataSettingsDto settings, CancellationToken token)
     {
         try {
-            using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token);
+            using HttpResponseMessage response = await ScopedProviderHttp.GetAsync(client, uri,
+                new Uri(settings.BaseUrl), settings.Cookie, token);
             if (!response.IsSuccessStatusCode) throw new InvalidOperationException(ProviderParsing.StatusMessage(uri.Host, response.StatusCode));
             string text = await response.Content.ReadAsStringAsync(token);
             if (ProviderParsing.LooksBlocked(text)) throw new InvalidOperationException("来源返回了验证或登录页面。");
@@ -674,7 +710,7 @@ public sealed class WikipediaJpActorProfileProvider(IHttpClientFactory clients) 
     {
         using HttpClient client = MinnanoActorProfileProvider.ActorHttp(clients, Name, settings);
         Uri uri = new(new Uri(settings.BaseUrl), $"w/api.php?action=query&generator=search&gsrsearch={Uri.EscapeDataString(name)}&gsrlimit=5&prop=extracts|info&exintro=1&explaintext=1&inprop=url&format=json&formatversion=2");
-        string json = await MinnanoActorProfileProvider.GetTextAsync(client, uri, cancellationToken);
+        string json = await MinnanoActorProfileProvider.GetTextAsync(client, uri, settings, cancellationToken);
         return WikipediaJpParser.Parse(json, name, aliases);
     }
     public Task<ProviderConnectionResult> TestConnectionAsync(WebMetadataSettingsDto settings, CancellationToken cancellationToken) =>

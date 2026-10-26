@@ -89,6 +89,9 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
 
     private static PlaybackSettingsDto Normalize(PlaybackSettingsDto value) => value with {
         DefaultMode = value.DefaultMode == "fullscreen" ? "fullscreen" : "floating",
+        // Auto-play-next was removed from the UI. Ignore legacy persisted true
+        // values so an upgrade cannot silently turn it back on.
+        AutoPlayNext = false,
         SeekForwardSeconds = Math.Clamp(value.SeekForwardSeconds, 1, 600),
         SeekBackwardSeconds = Math.Clamp(value.SeekBackwardSeconds, 1, 600),
         PlaybackRate = double.IsFinite(value.PlaybackRate) && value.PlaybackRate is >= .5 and <= 2 ? value.PlaybackRate : 1,

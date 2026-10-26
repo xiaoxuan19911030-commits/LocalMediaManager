@@ -45,8 +45,8 @@ fnpack 输入必须采用官方 Docker App 结构：
 - Server/Remote Edge 必须是与 Compose tag 一致、由用户先导入 fnOS Docker 本地镜像库的版本化 linux/amd64 Release 镜像；禁止正式包使用 `fnos-test`。FPK 不内置镜像，lifecycle 不执行 `docker load`；GHCR 仅作可选备份，不是安装前置条件。
 - `/data` 绑定 `${TRIM_PKGVAR}/data`；`/app/target` 绑定 `${TRIM_APPDEST}`。不要混淆 `/var/packages` 的持久目录与 `/var/apps` 的应用目标目录。
 - FPK 必须在没有媒体授权时也有合法启动路径；合法启动不等于创建假的 `/media` 回退挂载。未授权时允许应用启动，媒体 UI/API 明确显示未授权，不得将应用自身 media 目录伪装为授权目录。
-- 已授权时实际挂载 Source 必须与 fnOS 授权目录一致、Destination 必须为 `/media`、ReadOnly 必须为 true。Source 不一致、挂载失败或实际可写必须明确报错，禁止静默回退。
-- 当前稳定范围是单 Root 到 `/media:ro`。多个授权路径不得拼成 `pathA:pathB:/media`，也不得未经专门验收自动生成多个 mount。
+- 已授权时实际挂载 Source 必须与 fnOS 授权目录一致、Destination 必须为 `/media`、ReadOnly 必须为 false。Source 不一致或挂载失败必须明确报错，禁止静默回退。可写权限只供用户确认后的文件操作使用；扫描、同步、截图和其他自动任务不得修改原始影片。
+- 当前稳定范围是单 Root 到 `/media` 的受控可写挂载。多个授权路径不得拼成 `pathA:pathB:/media`，也不得未经专门验收自动生成多个 mount。
 - 禁止依赖未经 fnOS 真实确认的 `docker-compose.override.yaml`。
 
 经用户批准的刮削服务结构：正式 Compose 必须同时定义 `metatube`（8080）和标准 HTTP forward-proxy `scraper-proxy`（17890），并由同一 Compose 管理普通 bridge `scraper-proxy-net`；不得依赖预先人工创建的 external network。Server 同网访问并使用固定服务名。MetaTube 配置放在 `${TRIM_PKGVAR}/scraper/metatube` 等应用私有持久目录；不得把 `/scrape` API 镜像当 HTTP 代理，不得写死容器 IP。FPK 不嵌入刮削或 LMM 镜像归档；发布前至少执行 `docker compose config` 并在隔离网络验证 DNS/端口，真实 fnOS 功能仍需用户验收。
@@ -68,7 +68,7 @@ Server 健康后，如本次确实发生了 Server 媒体挂载重建，只允�
 - install/upgrade/config callback 调用 refresh；main start 启动原生查询 worker，stop 以代际标记和锁等待 worker 退出。刷新当前 token 时替换 worker；token 仅存在内存/环境，不进入路径缓存、普通配置、命令行或日志。
 - 官方 Unix socket API 查询周期为 15 秒；官方 token 有效性与 fnOS 平台原生事件需真机验证，不假设设置授权变更一定触发 callback。有 token 时以官方结果更新持久状态；无当前 token或 socket/API 临时失败时使用最后一次成功的官方授权路径。只有官方查询成功并明确返回空授权时才清除持久路径并进入未授权状态。
 - 官方调用文档 `https://developer.fnnas.com/api/calling/` 明确系统调用 cmd/main 等脚本时注入当前 TRIM_API_TOKEN，重装/重新注册/环境变化可能更新；新的 lifecycle 进程须用本次环境启动或刷新 worker，不从文件恢复 token。此官方契约不代替当前 NAS 实际事件验证。
-- 授权状态单一真源：`media_auth_controller.py` 负责官方查询及 `${TRIM_PKGVAR}/run/fnos-authorized-media-path` 的原子更新。有效路径生成真实 Source → /media:ro、LMM_MEDIA_AUTHORIZED=1；官方成功空结果清除持久路径，无 /media bind，授权标志为 0；临时查询失败保留最后成功路径。状态位于同目录 `fnos-media-sync-status.json`，不得再建立独立 shell resolver。
+- 授权状态单一真源：`media_auth_controller.py` 负责官方查询及 `${TRIM_PKGVAR}/run/fnos-authorized-media-path` 的原子更新。有效路径生成真实 Source → /media（ReadOnly=false）、LMM_MEDIA_AUTHORIZED=1；官方成功空结果清除持久路径，无 /media bind，授权标志为 0；临时查询失败保留最后成功路径。状态位于同目录 `fnos-media-sync-status.json`，不得再建立独立 shell resolver。
 - 只有实际 Mount/环境不匹配时更新；同根新增子目录直接可见，无变化不重建。取消授权不能继续保留旧挂载。配置文件已正确生成不等于运行态已应用：Server 必须使用固定 Compose 参数 `up -d --force-recreate --no-deps --no-build --pull never localmediamanager-server`，健康后若 Gateway 原本运行，再以同样边界重建 `localmediamanager-gateway-proxy` 并等待恢复；不得依赖用户手工 force-recreate。
 - Docker 查询暂不可用时只暂存配置并记录状态，安装回调不因此失败。运行更新失败停止该 worker，不无限重建、不自动回滚、不删除数据。status Running=0，Stopped/不存在/Docker 不可用=3。
 - 真机升级已确认 callback 可由 package UID 执行，而升级后的 `cmd/main status` 由 root 周期调用。callback 无 Docker 权限时状态流转为 `staged-docker-unavailable`；root status 只在精确 staged 状态下、通过专用非阻塞锁调用现有 reconcile，先写 `privileged-reconciling`。普通 status 和非 root status 只读。
@@ -134,7 +134,7 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 
 - 媒体授权回归必须覆盖“容器先创建，授权 callback 后完成”的真实顺序；从本次实际生成的 Compose 创建/更新容器，再检查 Mounts、环境与目录 API。手工 `docker run --mount` 指定预期路径的测试只能证明 Server 能读取该路径，不能证明 lifecycle 正确。授权、换目录、取消授权分别核验运行态；同根新增子目录不应要求重建，配置未变不应重复重建。`tools/fnos-media-lifecycle-order-experiment.ps1` 仅验证本地 Docker 行为，不替代 fnOS 原生生命周期、Gateway/Edge 或发布门禁。
 
-- 必须通过 `fnOS media authorization regression`：覆盖无授权新安装、有授权新安装、原地升级、禁用后启用、Compose 重建、Docker 存储迁移后重建。每项记录授权状态、实际 Source/Destination/ReadOnly 和目录 API 结果；无授权时应用可启动且明确未授权，有授权时只读挂载真实目录且 API 返回其子目录。发布产物门禁必须有隔离生命周期和真实 Docker mount/API 证据，不得将六个相同模板渲染冒充回归；真机结果在用户手动安装后另行记录，失败则不得标记发布验收完成。
+- 必须通过 `fnOS media authorization regression`：覆盖无授权新安装、有授权新安装、原地升级、禁用后启用、Compose 重建、Docker 存储迁移后重建。每项记录授权状态、实际 Source/Destination/ReadOnly 和目录 API 结果；无授权时应用可启动且明确未授权，有授权时挂载真实目录且 ReadOnly=false，API 返回其子目录。隔离测试还须确认扫描、同步和截图不修改原始影片，重命名、整理和删除只由用户预检确认入口发起。发布产物门禁必须有隔离生命周期和真实 Docker mount/API 证据，不得将六个相同模板渲染冒充回归；真机结果在用户手动安装后另行记录，失败则不得标记发布验收完成。
 
 - FPK 格式、manifest、版本一致。
 - `app/docker/docker-compose.yaml` 在 staging 和最终 FPK payload 中均存在、非空。

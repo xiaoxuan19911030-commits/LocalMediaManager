@@ -40,8 +40,15 @@ export default defineConfig({
   server: {
     port: Number(process.env.LMM_PREVIEW_PORT || 1420),
     strictPort: true,
+    watch: process.env.LMM_PREVIEW_POLLING === '1'
+      ? {
+          usePolling: true,
+          interval: 2000,
+          ignored: ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/.codex-temp/**', '**/backend/**'],
+        }
+      : undefined,
     proxy: {
-      '/api': { target: process.env.LMM_PREVIEW_BRIDGE || 'http://127.0.0.1:47831', changeOrigin: false, headers: { 'X-LMM-Session': 'codex-local-preview' } },
+      '/api': { target: process.env.LMM_PREVIEW_BRIDGE || 'http://127.0.0.1:47831', changeOrigin: false, headers: { 'X-LMM-Session': process.env.VITE_LMM_BRIDGE_TOKEN || 'codex-local-preview' } },
       '/health': { target: process.env.LMM_PREVIEW_BRIDGE || 'http://127.0.0.1:47831', changeOrigin: false },
     },
   },

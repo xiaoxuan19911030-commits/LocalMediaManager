@@ -140,7 +140,7 @@ export interface UnifiedSettingsSaveResult { settings: UnifiedSettings; changedF
 
 export interface DataSafetyOverview {
   databasePath: string; databaseBytes: number; configDatabasePath: string
-  backupDirectory: string; cacheDirectory: string; logDirectory: string; lastBackupAt?: string
+  backupDirectory: string; cacheDirectory: string; logDirectory: string; lastBackupAt?: string; backupCount: number
 }
 export interface BackupCreateCommand { includeConfig: boolean; includeGeneratedCache: boolean }
 export interface BackupResult { backupPath: string; bytes: number; createdAt: string; included: string[]; warnings: string[] }
@@ -189,6 +189,7 @@ export interface FfmpegToolStatus {
   message: string
 }
 export interface FfmpegPluginSettings {
+  enabled: boolean
   executablePath: string
   threadCount: number
   autoScreenshotAfterLocalImport: boolean
@@ -227,3 +228,10 @@ export interface MdcNgToolStatus {
   status?: 'Connected' | 'NotInstalled' | 'Unknown'
 }
 export interface AmaneToolStatus extends ProviderConnectionResult {}
+export type AutomationSchedule = { id: number; planId: number; scheduleKey: string; name: string; taskType: string; isEnabled: boolean; scheduleKind: string; intervalMinutes?: number | null; runAt?: string | null; daysOfWeekMask: number; nextRunAt?: string | null; lastStatus?: string | null }
+export type AutomationPlan = { id: number; planKey: string; name: string; description?: string | null; taskType: string; isBuiltIn: boolean; isEnabled: boolean; schedules: AutomationSchedule[] }
+export type CustomAutomationPlan = { id: number; planKey: string; name: string; description?: string | null; check: string; isEnabled: boolean; schedule: AutomationSchedule }
+export type AutomationPlanRun = { id: number; planId: number; scheduleId: number; scheduleKey: string; occurrenceKey: string; taskId?: number | null; attempt: number; status: string; startedAt?: string | null; finishedAt?: string | null; errorMessage?: string | null; createdAt: string; updatedAt: string }
+export type AutomationCleanupItem = { key: string; name: string; content: string; retention: string; lastExecutedAt?: string | null; checkedCount?: number | null; deletedCount?: number | null; status?: string | null; failureReason?: string | null }
+export type AutomationScheduleUpdate = { isEnabled: boolean; scheduleKind: 'interval' | 'daily' | 'weekly' | 'manual'; intervalMinutes?: number | null; runAt?: string | null; daysOfWeekMask: number }
+export type CustomAutomationPlanRequest = { planKey: string; name: string; description?: string | null; check: string; scheduleKind: 'interval' | 'daily' | 'weekly' | 'manual'; intervalMinutes?: number | null; runAt?: string | null; daysOfWeekMask: number; enabled: boolean }

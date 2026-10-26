@@ -23,9 +23,34 @@ export function resolvePlaybackUrl(url: string, base = serverOrigin(), web = isW
   } catch { return '' }
 }
 
-export async function playMovie(movieId: number, filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, autoNext = false) {
+async function recordRemotePlaybackAfterStream(movieId: number, selectedMediaFileId: number, recordedMediaFileId: number, ticket: { token: string; expiresAt: string }) {
+  const resourceId = selectedMediaFileId || movieId
+  const expiry = Date.parse(ticket.expiresAt)
+  const deadline = Math.min(Date.now() + 30_000, Number.isFinite(expiry) ? expiry : Infinity)
+  while (Date.now() < deadline) {
+    let requested = false
+    try {
+      requested = (await bridge.streamTicketState(ticket.token, resourceId)).requested
+    } catch {
+      // A transient status request must not turn a player launch into a false play.
+    }
+    if (requested) {
+      const playedAt = new Date().toISOString()
+      await bridge.recordPlayback(movieId, {
+        mediaFileId: recordedMediaFileId,
+        startedAt: playedAt,
+        endedAt: playedAt,
+        playerName: 'windows-external-http-stream',
+      })
+      return
+    }
+    await new Promise(resolve => window.setTimeout(resolve, 1500))
+  }
+}
+
+export async function playMovie(movieId: number, _filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, mediaFileId?: number) {
   let source: PlaybackSource
-  try { source = await bridge.playSource(movieId) } catch (error) {
+  try { source = mediaFileId ? await bridge.playSourceFile(movieId, mediaFileId) : await bridge.playSource(movieId) } catch (error) {
     if (isConnectivityError(error)) throw new Error('Server 不可达，无法获取播放源。')
     throw error
   }
@@ -33,15 +58,18 @@ export async function playMovie(movieId: number, filters: AdvancedSearchFilters 
   if (resolved.type === 'Unavailable') throw new Error(resolved.message)
   if (isWebClient()) {
     let ticket: Awaited<ReturnType<typeof bridge.streamTicket>>
-    try { ticket = await bridge.streamTicket(movieId) } catch (error) {
+    try { ticket = mediaFileId ? await bridge.streamTicketFile(movieId, mediaFileId) : await bridge.streamTicket(movieId) } catch (error) {
       if (isConnectivityError(error)) throw new Error('Server 不可达，无法取得播放授权。')
       throw error
     }
     const url = resolvePlaybackUrl(ticket.url)
     if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
-    const neighbors = await bridge.neighbors(movieId, filters).catch(() => ({} as { nextId?: number }))
+    const movie = await bridge.movie(movieId).catch(() => undefined)
+    const primaryFile = movie?.mediaFiles.find(file => file.primary) ?? movie?.mediaFiles[0]
+    const fallbackName = primaryFile?.fileName || primaryFile?.path?.split(/[\\/]/).filter(Boolean).at(-1)
+    const displayName = movie?.code?.trim() || fallbackName || `影片 ${movieId}`
     window.dispatchEvent(new CustomEvent('lmm:web-playback', { detail: {
-      movieId, mediaFileId: resolved.mediaFileId ?? 0, url, nextMovieId: neighbors.nextId, filters, autoNext,
+      movieId, mediaFileId: resolved.mediaFileId ?? 0, url, displayName,
     }}))
     return
   }
@@ -52,7 +80,7 @@ export async function playMovie(movieId: number, filters: AdvancedSearchFilters 
     return
   }
   let ticket: Awaited<ReturnType<typeof bridge.streamTicket>>
-  try { ticket = await bridge.streamTicket(movieId) } catch (error) {
+  try { ticket = mediaFileId ? await bridge.streamTicketFile(movieId, mediaFileId) : await bridge.streamTicket(movieId) } catch (error) {
     if (isConnectivityError(error)) throw new Error('Server 不可达，无法取得播放授权。')
     throw error
   }
@@ -60,10 +88,12 @@ export async function playMovie(movieId: number, filters: AdvancedSearchFilters 
   if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
   const extension = resolved.extension || '.mp4'
   await bridge.openMedia(playback.useSystemDefault ? '' : playback.playerPath, url, extension, true)
-  return bridge.recordPlayback(movieId, {
-    mediaFileId: resolved.mediaFileId ?? 0,
-    startedAt: new Date().toISOString(),
-    endedAt: new Date().toISOString(),
-    playerName: 'windows-external-http-stream',
+  void recordRemotePlaybackAfterStream(movieId, mediaFileId ?? 0, resolved.mediaFileId ?? 0, ticket).catch(() => {
+    console.warn('远程播放器已读取视频，但播放记录写入失败。')
   })
+}
+
+/** Play one explicitly selected file while retaining movie-level compatibility. */
+export function playMovieFile(movieId: number, mediaFileId: number, filters: AdvancedSearchFilters = { query: '', sort: 'newest' }) {
+  return playMovie(movieId, filters, mediaFileId)
 }

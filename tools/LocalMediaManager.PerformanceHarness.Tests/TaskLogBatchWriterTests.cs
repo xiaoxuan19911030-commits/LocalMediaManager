@@ -10,6 +10,8 @@ public sealed class TaskLogBatchWriterTests
 
     [Fact] public async Task BatchCountCorrectness() { await WithDb(async (db, tasks) => { await using TaskLogBatchWriter writer = new(db, new(32, 8, 5)); for (int i = 1; i <= 25; i++) await writer.WriteAsync(i, 1, "Info", $"m{i}", CancellationToken.None); await writer.ShutdownAsync(); Assert.Equal(25, await Scalar(db, "SELECT COUNT(*) FROM TaskLogs")); Assert.InRange(writer.Snapshot().Transactions, 1, 25); }); }
 
+    [Fact] public async Task DetachedEnqueueIsDrainedOnShutdown() { await WithDb(async (db, tasks) => { await using TaskLogBatchWriter writer = new(db, new(32, 8, 5)); for (int i = 1; i <= 25; i++) await writer.EnqueueAsync(i, 1, "Info", $"detached{i}", CancellationToken.None); await writer.ShutdownAsync(); Assert.Equal(25, await Scalar(db, "SELECT COUNT(*) FROM TaskLogs")); Assert.Equal(0L, writer.Snapshot().Lost); Assert.True(writer.Snapshot().ShutdownDrainPass); }); }
+
     [Fact] public async Task SameTaskOrderingIsPreserved() { await WithDb(async (db, tasks) => { await using TaskLogBatchWriter writer = new(db, new(32, 8, 5)); for (int i = 1; i <= 40; i++) await writer.WriteAsync(i, 1, "Info", $"m{i}", CancellationToken.None); await writer.ShutdownAsync(); Assert.Equal(Enumerable.Range(1, 40).Select(i => $"m{i}"), await Messages(db)); }); }
 
     [Fact] public async Task MultipleTaskGlobalSequenceOrderingIsPreserved() { await WithDb(async (db, tasks) => { await using TaskLogBatchWriter writer = new(db, new(32, 8, 5)); for (int i = 1; i <= 30; i++) await writer.WriteAsync(i, i % 3 + 1, "Info", $"s{i}", CancellationToken.None); await writer.ShutdownAsync(); Assert.Equal(Enumerable.Range(1, 30).Select(i => $"s{i}"), await Messages(db)); }); }

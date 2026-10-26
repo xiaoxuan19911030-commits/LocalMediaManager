@@ -114,6 +114,18 @@ public sealed class AutomationPlanStore
         var result = new List<AutomationPlanRun>(); await using SqliteDataReader r = await q.ExecuteReaderAsync(token); while (await r.ReadAsync(token)) result.Add(ReadRun(r)); return result;
     }
 
+    public async Task<IReadOnlyList<AutomationPlanRun>> ReadAllRunsAsync(int limit = 200, CancellationToken token = default)
+    {
+        await using SqliteConnection c = await OpenAsync(token);
+        await using SqliteCommand q = c.CreateCommand();
+        q.CommandText = "SELECT Id,PlanId,ScheduleId,ScheduleKey,OccurrenceKey,TaskId,Attempt,Status,StartedAt,FinishedAt,ErrorMessage,CreatedAt,UpdatedAt FROM AutomationPlanRuns ORDER BY CreatedAt DESC,Id DESC LIMIT $limit";
+        q.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 500));
+        var result = new List<AutomationPlanRun>();
+        await using SqliteDataReader r = await q.ExecuteReaderAsync(token);
+        while (await r.ReadAsync(token)) result.Add(ReadRun(r));
+        return result;
+    }
+
     private async Task<IReadOnlyList<AutomationPlan>> AttachSchedulesAsync(SqliteConnection c, IReadOnlyList<AutomationPlan> plans, CancellationToken token)
     {
         var schedules = new Dictionary<long, List<AutomationSchedule>>(); await using SqliteCommand q = c.CreateCommand(); q.CommandText = "SELECT Id,PlanId,ScheduleKey,Name,TaskType,IsEnabled,ScheduleKind,IntervalMinutes,RunAt,DaysOfWeekMask,PayloadJson,LastRunAt,NextRunAt,LastOccurrenceKey,LastStatus,LastTaskId,SortOrder,CreatedAt,UpdatedAt FROM AutomationPlanSchedules ORDER BY PlanId,SortOrder,Id";

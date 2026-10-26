@@ -77,9 +77,9 @@ export async function describeFolder(path: string): Promise<string> {
   }
 }
 
-export async function selectFile(fileKind: DesktopFileKind = 'any', accept?: string): Promise<FileSelection | null> {
+export async function selectFile(fileKind: DesktopFileKind = 'any', accept?: string, defaultDirectory?: string): Promise<FileSelection | null> {
   if (clientCapabilities().isDesktop) {
-    const path = await selectLocalFile(fileKind)
+    const path = await selectLocalFile(fileKind, defaultDirectory)
     return path ? { path, displayName: fileName(path), platform: 'desktop' } : null
   }
   const file = await selectBrowserFile(accept)

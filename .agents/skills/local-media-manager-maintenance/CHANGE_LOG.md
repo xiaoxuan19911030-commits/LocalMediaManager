@@ -1,3 +1,104 @@
+## 2026-10-25 - PROVIDER-COOKIE-REDIRECT-SCOPE
+
+- **隔离运行证据：** 在本机用两个独立 loopback HTTP 服务验证 .NET `HttpClientHandler.AllowAutoRedirect=true`：从 `127.0.0.1` 302 到 `localhost` 后，请求的 `Cookie: lmm_redirect_probe=sent` 仍出现在第二主机。此探针使用虚构 Cookie，未请求外部站点、未使用真实凭据。源码发现 JavBus、DMM/JavDB HTML Provider 与 Minnano 演员来源把用户 Cookie 设置在 `DefaultRequestHeaders`，存在同类跨主机跳转作用域错误；诊断器本身已关闭自动跳转，图片下载器已逐跳限制。
+- **候选修复：** 新增 `ScopedProviderHttp`，最多跟随 5 次 HTTP(S) 重定向，并只向原来源主机及其 `www` 对应主机附 Cookie，HTTPS 来源跳向 HTTP 不附 Cookie。相关 Provider 去掉全局默认 Cookie，改为逐次请求；直连/手动代理的含 Cookie handler 关闭自动跳转，系统代理的命名客户端亦关闭自动跳转。保留无 Cookie MetaTube 原有自动重定向。顺带为创建的 Provider HttpClient 增加按次释放，底层共享 handler 仍保留连接复用。
+- **镜像作用域：** DMM/JavDB 详情和 JavBus 详情只在目标主机匹配用户已配置的主站或镜像时选择该站点为 Cookie 原点；来自未配置主机的详情地址不继承主站 Cookie。保留 `www`/裸域跳转的同站作用域，不把 Cookie 附给图片 CDN。
+- **诊断一致性：** JavBus 与 DMM/JavDB 真实请求失败后的诊断探测现沿用该请求的网络/代理配置；旧路径退回默认系统代理，可能把“代理下失败”误报成另一条连接路径的结果。修正只影响失败诊断内容，不更改用户代理设置。
+- **隔离验证准备：** 新增请求级跨主机/同主机/HTTPS 降级断言，以及含 Cookie 客户端必须把 302 留给受控请求器的 loopback 断言。用户明确要求暂不构建，所以这些用例未运行；NAS 仍为 2.0.3，不能宣称来源或头像下载已真机恢复。正式候选验收需覆盖 System/Direct/Manual proxy 三种模式和真实跳转来源。
+
+## 2026-10-25 - IMAGE-REPAIR-SOURCE-SCOPE-AUDIT
+
+- **路由核对：** `ImageRepairCommand` 只携带 MovieIds/All；创建任务 payload 不指定 Source，执行器的 `ReadProviderContextAsync` 默认 `PreferredSource=null`，因而不会主动限制为单个首选 Provider。实际查询前 `ProviderDiagnosticsService.FilterMovieProvidersAsync` 会跳过不可达来源及 MDC-NG 路径不满足项，并在任务日志说明；候选跨来源图片回退仅在 `PreferredSource` 为空时执行，此入口符合该条件。
+- **NAS 2.0.3 现场来源面板：** Amane/MetaTube/JavBus 显示 enabled 且 `Available`，MDC-NG enabled 但 `ConfigurationError`；这仅是当前面板健康状态，不证明逐部能找到/下载图片。VG-422 的 JavBus 查询因已确认的 HttpClient 状态异常未发出，不能由“面板 Available”推断其结果。
+- **结论：** 现有图片修复的主要先决阻碍是 865 部无保存番号；342 部有番号进入来源路由时，任何被健康检查跳过的来源必须在日志保留“未核查”结论。无需擅自修改用户的全局来源开关。未构建、安装或 NAS 写入。
+
+## 2026-10-25 - IMAGE-SOURCE-READ-ONLY-SAMPLE-VG-422
+
+- **真实来源查询：** 从 NAS 2.0.3 缺 Fanart、持久 Code 非空的影片中选择 VG-422，只调用 Provider Playground，不建同步/图片任务或改媒体。MetaTube 4.44 秒、Amane 2.97 秒均未找到匹配详情；JavBus 在 0 毫秒返回 `This instance has already started one or more requests. Properties can only be modified before sending the first request.`。因此该样本不能判定“所有来源无结果”：JavBus 根本没完成查询。
+- **根因与候选：** 已装版 `ProviderHttpClients` 复用发送过请求的 HttpClient，后续设置 Timeout/请求头抛异常；当前候选改为仅复用 handler、每次新建 HttpClient。原有隔离断言只验证两个尚未发送请求的客户端，本轮增加一次真实 loopback HTTP 请求后再创建并设置第二个客户端的回归用例，覆盖现场错误的触发顺序。
+- **验证边界：** 新断言按用户“先不要构建”要求未运行；NAS 仍为 2.0.3，JavBus 修复后的来源结果未知。不能把 MetaTube/Amane 的 NoMatch 外推到其余 342 部保存番号的缺图影片。
+
+## 2026-10-25 - NUMBERLESS-IMAGE-LOCAL-RECOVERY-AUDIT
+
+- **入口与执行顺序：** 当前 `EnqueueImageRepairAsync` SQL 在建任务前要求 `Movies.Code` 非空；真正执行时 `RunImageRepairAsync` 会先调用 `RecoverRepairImagesAsync`，随后才依据番号查询 Provider。恢复器可按影片注册视频的精确文件名、同目录同名图片及仅含本影片视频的专属目录寻找本地 Poster/Fanart，不必依赖保存番号；同时核对其他 Movie 引用、用户锁、真实图片解码，已有正常图不覆盖。因此入队门槛确实使无番号影片失去此入口的潜在纯本地恢复机会。
+- **暂未放宽批量门槛：** 865 部无番号缺图影片如果全部入队，当前流程会逐部扫描目录和文件并在未找到图片时产生失败任务；前次离线修复只证实 70 张截图关联，并未证实这 865 部有可恢复的 Poster/Fanart。未在没有收益证据时让“修复全部”生成数百个可能无效任务。后续可用既有资源盘点/只读候选预检确认可恢复数量，再实现受限本地恢复，不自动猜番号或访问来源。
+- **范围：** 本轮仅源码核对，无构建、部署、NAS 写入或媒体文件更动。
+
+## 2026-10-25 - IMAGE-REPAIR-FULL-ELIGIBILITY-READ-ONLY
+
+- **完整范围的现场只读分组：** NAS 2.0.3 `/api/search/advanced?metadataStatus=missing-fanart` 分页取得全部 1207 个不同 MovieId；逐一读详情中的持久 `Code`，1207/1207 成功：865 部为空、342 部非空。影片墙列表的显示 `code` 会回退为标题，不能用于资格判定；本次以详情持久 Code 为准。健康接口的缺标准番号 865 与之吻合。当前图片异常总数也为 1207，所有缺图项目均缺 Fanart。已保存番号的 342 部仅代表可进入后续判断，不代表来源一定有结果。
+- **候选源码改进：** 智能整理在原有一次图片问题扫描中同时统计缺 Poster、缺 Fanart、无番号、有番号；扩展报告 DTO 并在图片卡显示拆分数字，不再另发健康分析请求。无番号问题逐项提示该入口会跳过；页面说明有番号也不保证图片能下载。保留用户图片和番号原值。补充无番号跳过与拆分数字隔离断言，未运行。
+- **验证/限制：** 仅只读查询与 scoped diff 检查，未构建、安装、部署或批量修复。NAS 仍运行 2.0.3，候选显示和来源回退效果尚待真机验收；342 部内的号码有效性、来源状态及可落盘数尚未证实。
+
+## 2026-10-25 - IMAGE-REPAIR-MISSING-NUMBER-ENTRY-AUDIT
+
+- **真实只读证据：** 对 NAS 2.0.3 图片异常接口显示的前 500 个不同 MovieId，逐个读取影片详情，500/500 的 `Code` 均为空；未读取或修改原始影片文件。当前 `EnqueueImageRepairAsync` 在 SQL 入队阶段要求 `Code` 非空，因此这些项目点击“修复图片”会 `Skipped`，按“修复全部”也不能靠网络补图。这是图片异常高计数长期不降的重要功能限制，不能把“已检查/已跳过”表述为已修复。全库其余 707 项的番号分布尚未核实。
+- **候选改动：** 智能整理图片问题明示同一部影片缺 Poster/Fanart 的类型；无保存番号时明示该入口会跳过，并提示到详情核对番号或上传图片。合并原先两次缺图扫描为一次 SQL 读取，避免每部影片重复文件存在性检查；保留缺图计数和原有资源保护条件。添加无番号条目被跳过的隔离断言，但按用户要求未构建/运行，候选仍未安装或真机验收。
+- **后续判断：** 离线恢复已有图片不必依赖番号，而当前图片修复入队门槛会阻止无番号影片进入该阶段；是否在同一入口安全开放无番号的纯本地恢复，需先用真实资源清单估计收益并确认不产生大量无效任务。不得自动猜测或覆盖影片番号。
+
+## 2026-10-25 - SMART-REPAIR-IMAGE-BREAKDOWN
+
+- **真机只读复核：** NAS 2.0.3 `/api/metadata/health` 显示 2485 部 Standard、完整 1199、不完整 1286；缺 Poster 1120、缺 Fanart 1207、缺任一核心图片 1207。当前缺 Poster 的 1120 部也缺 Fanart，另 87 部仅缺 Fanart；只修 Poster 不会让图片异常卡减数。缺标准番号 865、发行日 1102、片商 1132、演员 1258、官方标签 1120、NFO 1103，解释资料修复只补一项时卡片数字仍可能不动。
+- **失败任务实证：** 安装版图片任务 #13192 尝试 Poster/Fanart 后仍双缺，日志仅写两个 `HttpRequestException`；#13191 没有可用于刮削的番号。候选源码已有来源/HTTP 失败细分及跨来源继续尝试，但仍未经新安装版验收。不能根据任务结束或“已入队”断言修复成功。
+- **页面候选调整：** 智能整理图片卡在同库全 Standard 时显示缺 Poster 与缺 Fanart 各自数量，说明单图补齐时总数可能不变；“修复全部”改为“尝试修复全部缺图”。复用既有健康 API，无数据库或原始媒体修改。仅做 scoped diff 静态核对，按用户要求暂不构建或部署；候选 UI 尚未运行验收。
+
+## 2026-10-25 - SMART-REPAIR-COUNTS-READ-ONLY-AUDIT
+
+- **现场只读证据：** NAS `GET /api/smart-organization?limit=1` 返回资料不完整 1288、图片异常 1207、失败任务 5。图片分类前 500 条均缺 Poster，首项亦缺 Fanart。未发起修复任务或更改影片/图片。
+- **计数含义：** 两卡片表示仍缺资料或实际图片文件的影片；仅创建任务、修好截图关联、或只补足 Poster/Fanart 之一，不必然减少总数。旧截图 1382/1220 和曾记录的 1529/1207 与本次读数不是同一快照，不可用来证明修复成效。
+- **可修范围与限制：** 离线已有图片可重新关联；已核对番号且来源可用的项目可跨 Provider 定向补全；健康失败、路径不满足、来源无结果、403/404 下载等须逐项记录，不能统称无法补全。候选人工 CSV 只导入空白文字字段，PosterUrl/FanartUrl 整行拒绝；图片走详情页上传。通用下载器未具备不可信人工 URL 的私网地址拦截，未贸然启用 CSV URL 抓图。
+- **验证边界：** 遵守用户暂不构建，候选源码未在新安装版验证，本轮未安装或部署 NAS。原始影片和已有用户数据未改动。
+
+## 2026-10-25 - ORPHAN-ALL-MATCHING-SELECTION
+
+- **授权/范围：** 用户要求孤立资源一次全选当前全部结果，代替每页只能选 200 项；只改已确认孤立资源的选择、预览请求和隔离回归。保留列表分页、执行前逐项引用及文件身份复核、确认令牌、任务重用/暂停/取消。不操作 NAS 正在运行的清理任务、不执行删除；按用户要求暂不构建。
+- **现场证据/根因：** 2.0.3 页面复选框仅把当前 200 条 ID 存入 `selected`，翻页时清空；Bridge `OrphanPageAsync` 单页上限 200。用户截图的扫描结果为已确认 874 条、任务 #13088 正清理 200 条。只读现场复查时任务进度 183/200、0 失败，列表当前已确认 684 条；总数随正在进行的清理变化。服务端预览旧显式 ID 上限 500，直接提高页长不能实现全部选择。
+- **处理：** 新增服务端 `AllMatching` 预览模式，从最新完成扫描快照按 `Confirmed` 与当前资源分类取得全部未删除 ID，并支持排除单项；此模式不受显式 ID 500 项上限。页面“全选”跨页生效，预览仍列出最终数量与预计大小，由用户再次确认才可提交。批量预览逐项复核可能超过原 15 秒请求超时，单独给全选预览 120 秒有界等待。原逐项保护和执行逻辑不变。
+- **验证/限制：** 已静态核对选取条件与列表条件、原清理复核/任务保护路径，新增 501 条及排除项隔离用例；相关文件 `git diff --check` 通过。遵照用户“先不要构建”，新用例未运行，NAS 仍为 2.0.3，尚无新页面或真实清理验收。回退可仅移除本次 AllMatching 参数、查询和前端选择状态，不涉及媒体或数据库迁移。
+
+## 2026-10-25 - FNOS-2.0.3-MANUAL-CANDIDATE
+
+- **授权与范围：** 用户要求先核查 2.0.2 安装包，随后重新生成 2.0.3；仅本机构建与候选检查，不上传或部署 NAS，不改媒体、数据库、设置和用户手动数据。构建前保存现有已跟踪修改补丁及未跟踪源码清单/副本到 `D:\自用软件\备份目录\本地媒体管理器\source-pre-2.0.3-build-20261025-003616`。
+- **包检查：** 2.0.2 FPK 可解包，manifest 为 2.0.2，主 Compose、Server entrypoint、Web 和原生 controller 均存在；双镜像 tar 仅含 Server/Remote Edge 2.0.2。FPK 另依赖 Amane 0.22.0，但 NAS 本地仅见 0.22.1；缺少该镜像是待验证安装因素，未取得平台拉取失败记录，不能认定为卡在 80% 的根因。
+- **候选产物：** 按当前 2.0.3 源码构建 linux/amd64 Server/Remote Edge，生成 `artifacts/fnos-release-2.0.3-candidate/localmediamanager-images-2.0.3.tar`（SHA-256 `8D613CC8B979411D6B91373C6373E61DC611F921D32EBAD8FFBE3EF9B0904381`）、`artifacts/fnpack-2.0.3-candidate/localmediamanager-2.0.3.fpk`（SHA-256 `78851E8564B756FE0646869D604C2E5DE500BC08203D6CFA173540F94BD62E9A`）；单独导出经 version/revision/linux/amd64 校验的 Amane 0.22.0 离线镜像 `artifacts/fnos-dependencies-2.0.3-candidate/amane-0.22.0-linux-amd64.tar`（SHA-256 `2C0DDA8B5E043525B40D8830D92A7CC418E080D66ADE51FCBFFED9CDB1AC1B49`）。Amane 不进入正式双镜像 tar 或 FPK。
+- **验证与限制：** 官方 Linux fnpack 的原生权限/内容检查、最终 FPK Compose/Web/版本及镜像归档预检、controller 46/46、隔离真实 Docker 授权生命周期回归通过；临时 tmpfs Server `/health` 返回 2.0.3 且数据库可用。`git diff --check` 全仓因既存大范围空白问题失败，相关 fnOS/版本文件的 scoped diff check 通过。当前工作树含尚未提交的更改，OCI revision `32292189e41e4edd42b876acb62077f43848ab7b` 只是基线 HEAD，不能作为完整候选源码的 Git 提交证明；因此产物保留为本地候选，不标记正式发布或 NAS 验收通过。待 NAS 重启并结束旧“更新中”事务后，用户按手动流程导入缺失依赖、双镜像 tar 和 FPK，再做真机验收。
+
+## 2026-10-25 - FNOS-2.0.2-UPGRADE-80-PERCENT-INVESTIGATION
+
+- **范围/证据：** 用户报告 NAS 升级停在 80%；只读核查飞牛应用中心仍为 2.0.1“更新中”，Docker 引擎健康、2.0.2 两镜像已导入、LMM Compose 未构建且容器 0、Remote Bridge 端口不可连。持久升级诊断日志约 2.4 GB，最新修改 00:01；用户提供的 46 字节同步状态是旧的 23:25 `synchronized`。本轮未改 NAS、日志或媒体。
+- **根因/处理：** 本次诊断日志末尾与安装终态尚未取得，根因未确认。现有 `upgrade_callback` 失败时会用 `sed` 扫描整个诊断日志取末尾 stage，2.4 GB 文件可能增加失败返回耗时；仅作为待验证因素，不据此重装或清理。优先取得末尾记录，再按真实失败阶段修复并验收。
+- **防复发：** 升级状态必须以平台终态、当前版本、容器和健康检查共同判定；旧 `synchronized` 状态或镜像已导入不能代表升级成功。诊断日志应有受控增长策略，不能在生命周期失败路径无界扫描历史日志。
+- **本地预防性修改：** `upgrade_callback` 只读取日志末尾 64 KiB 提取阶段；轮询中的 `status`、`daemon` 和授权 `query` 不再反复写成功阶段，成功 Docker 命令不再记录完整 stdout/stderr；失败时只记录返回码和经过脱敏、限长的 stderr。NAS 当前仍运行旧包，以上改动不构成 2.0.2 安装修复。Linux 控制器隔离回归 46/46、修改后的定向日志用例 1/1、`bash -n` 与 Python 编译通过；未构建或部署 NAS 新包，未改 NAS 原诊断日志。
+- **新增现场证据：** 用户放入 Windows 共享的 2,597,584,165 字节原日志末尾 16 MiB 显示最后一个非 `INIT` 阶段为旧 23:25:15 `GATEWAY_RECREATE`，后续只有周期性状态 `INIT` 至 00:01:15，没有新升级回调阶段/异常。2.0.2 FPK Compose 依赖 Amane `0.22.0`，NAS 镜像列表仅见 `0.22.1`；是否因缺失镜像等待拉取，仍需平台/Docker 本次任务记录确认。
+
+## 2026-10-25 - WINDOWS-2.0.3-UPGRADE-CANDIDATE
+
+- **范围/原因：** 用户确认 Windows 2.0.2 刚安装，NAS 2.0.2 正在安装；同版本 NSIS 会拒绝再次安装。按版本规则将源码版本从 2.0.2 单次递增至 2.0.3，并同步 Web、Tauri、Bridge、FPK manifest 与 Compose 版本标记。本轮仅构建 Windows 候选包，未安装到用户当前客户端，未改 NAS 或用户数据。
+- **验证/产物：** Bridge 与 Migration win-x64 Release publish、`pnpm tauri:build` 成功；生成 `src-tauri/target/release/bundle/nsis/Local Media Manager_2.0.3_x64-setup.exe`（72,717,224 bytes，SHA-256 `1A9186C92D46E1645ACCA924583E20759F77EF8752E37DCF8D2BBD36C192C2FF`）。桌面 EXE、Bridge DLL 与 Web 标记均为 2.0.3。尚未进行 2.0.3 安装版 Smoke；NAS 当前健康接口连接失败，符合安装期间服务暂不可用，不能推断安装成败。
+- **后续边界：** 保留用户刚安装的 Windows 2.0.2 与正在安装的 NAS 版本；待 NAS 完成后先只读核验其健康与真实版本，再测试现有客户端。2.0.3 候选包不能凭构建结果宣称可用于正式升级；若需配套 NAS 2.0.3，应单独构建并核验对应镜像/FPK。
+
+## 2026-10-25 - PERF-20261025-SCAN-PROGRESS-WRITE-CONTENTION
+
+- **范围/数据保护：** 只调整扫描任务的进度持久化节奏及对应隔离回归；不改 SQLite 参数、任务执行并发、原始影片或 NAS 正式数据，不部署 NAS。2.0.2 既有安装候选包早于本次源码修改，不能视为包含此修复。
+- **证据/根因：** 2026-10-24 真实诊断中，2694 项扫描总计 44,572.74ms；`PROGRESS_UPDATE` 43 次合计 25,982.64ms，平均 604.25ms、P95 2,301.81ms。现有每 64 项持久化一次，实际 43 次与此吻合，频繁 SQLite 写入在竞争下放大扫描耗时。历史隔离 2500 项扫描的 40 次写入不能代表 NAS 竞争状态。
+- **处理：** 进度写入按每 256 项或距上次成功写入 5 秒触发，扫描最后一项仍写入。首次用 2 秒时间兜底在慢速导入测试中产生 59 次写入，因此改为 5 秒，避免兜底比原方案更频繁。
+- **验证：** 隔离 `LargeUnchangedScanDoesNotCreatePerFileImportTransactions` 通过：2500 项首次导入 111,582ms、进度写入 23 次、导入事务 2500；不变重扫 1,192ms、进度写入 10 次、导入事务 0，最终任务进度 100%。与真实 NAS 日志的 43 次相比仅能证明写入频次减少，尚无 NAS 同负载修复后 P50/P95 或总耗时，不能宣称正式性能验收完成。
+- **防复发：** 进度仅作 UI 提示；同时用项数和时间约束写入频率，保留最终进度，并在真实同负载环境核对写入次数与耗时，避免只看隔离空载耗时。
+
+## 2026-10-24 - WINDOWS-DESKTOP-CONSOLIDATED-AUDIT-20261024
+
+- **范围：** 复核启动、安装升级、Remote Bridge/认证、影片墙、图片、搜索筛选、详情/播放、多文件聚合、文件夹媒体库、任务中心、批量入队/取消、自动化和设置保存入口；未发现新的可归因接口缺失或 DTO/路由不一致。
+- **真实桌面验收：** 更新后的 `D:\Local Media Manager Next` 启动后显示前端/服务 2.0.0、Remote `https://192.168.3.17:47931` 已连接；真实库 2485 部、影片墙 311 页，首屏 8 张海报显示，设置页完整加载，无空白、崩溃或 WebView 错误。多文件卡片可见，任务中心现有活动任务保持不变；本轮未提交同步/截图/元数据写入。
+- **性能结论：** 远端桌面日志中的图片 ticket 为 4.406–7.246 秒；隔离 Bridge 混合负载中同接口 P50/P95 约 0.6–1.4ms、图片内容约 2–92ms，现有证据指向远端 Bridge/网络/后台调度环境，不能把延迟归因于 `ImageTicketHttp`、SQLite 或 WebView2，因此未扩大修改。
+- **交付：** 重新构建并原地安装验证 2.0.0 NSIS 包；安装退出码 0，ProductVersion 2.0.0，Bridge DLL 存在。未部署 NAS，未删除、移动、重命名或覆盖原始影片。
+
+## 2026-10-24 - DESKTOP-MOVIEWALL-IMAGE-CACHE-20261024
+
+- **范围/数据保护：** 针对 Windows 桌面端影片墙加载与重复海报传输做只读诊断和最小前端修复；未改 SQLite、Channels、原始影片或用户数据，未部署 NAS。
+- **证据与根因：** 既有真实诊断中图片请求 557 次、缓存命中 395 次、重复读取 112 次，`IMAGE_TOTAL` P50/P95 为 317.6/1202.9ms；`SmartImage` 的资源票据 URL 曾追加每次渲染唯一 `lmmRequestId`，使相同海报产生不同浏览器/Bridge 缓存键。重复海报预览仅显示 64×96，却请求默认原图，造成不必要传输。
+- **处理：** 保持资源票据 URL 稳定，诊断 operationId 继续通过事件字段记录；Organizer 重复海报预览改用 `variant=thumbnail`。现有 MovieWall 请求取消、旧响应序列保护、票据 in-flight 去重、懒加载和裁切批量聚合保持不变。
+- **验证：** `pnpm test:image-resources` 3/3；性能/图片专项 Bridge 测试 56/56；`pnpm exec tsc --noEmit` 和 Web 构建通过；前端负责人核对 MovieWall/MediaCard 后未发现有证据支持的重复查询缺陷。桌面端继续使用现有 2.0.0 Bridge 和真实数据做只读验收，指标以新诊断会话为准，不把历史混合任务伪装成前后对照。重新生成 NSIS 包并在隔离目录安装验证成功：`D:\自用软件\源代码目录\本地媒体管理器\src-tauri\target\release\bundle\nsis\Local Media Manager_2.0.0_x64-setup.exe`，71,159,936 bytes，SHA-256 `324420DEAABB4BD1EB7AD50F11CEDA8D26C74F77FAB0F73A1771909CED642B08`，安装后 ProductVersion 2.0.0 且 Bridge DLL 存在。
+
 ## 2026-10-19 - DELETE-TASK-TERMINATION-AND-STALE-ORPHAN-FENCE
 
 - **范围/数据保护：** 用户授权修复删除任务、孤立资源保护释放和历史隐藏记录清理；仅改源码与隔离测试，不改版本、不部署、不读取或修改 NAS 正式任务/数据库/媒体。
@@ -100,6 +201,20 @@
 - **验证：** TypeScript/Web build PASS；演员图片路径、ticket 拼接、MovieWall layout gate、Stage-1 非致命错误与关闭行为专项测试 `9/9 PASS`。未生成新 FPK/tar，未部署或连接 NAS。
 - **未完成项：** 需在后续明确的合法发布版本中重建并在 NAS 真机确认演员图片 200、无图 fallback、影片墙加载结束及原功能回归。
 # 更新与修复记录
+
+## 2026-10-24 - MULTIWORKER-MOCK-INFRASTRUCTURE
+
+- **授权/范围：** 用户明确要求先补齐隔离测试基础设施，再执行多类型 Worker 混合验收；仅增加隔离测试开关、模拟 Provider、图片资源服务和任务种子脚本，不改变默认生产 Provider 行为。
+- **处理：** `LMM_ENABLE_MOCK_PROVIDER=1` 时允许现有 `MockMetadataProvider` 参与同步，`LMM_TEST_PROVIDER_ORIGIN` 指定本地图片来源；增加隔离 `MockActorProfileProvider`，并提供 `tools/MockProviderServer.ps1` 与 `tools/SeedMixedWorkerTasks.ps1`，生成有效 Sync/Screenshot/Actor 任务载荷和本地演员关联。
+- **安全边界：** 默认环境仍排除 Mock；脚本要求显式隔离数据库和媒体资源路径，不包含凭据，不连接 NAS，不修改正式数据。
+- **验证：** Bridge Debug 构建通过；演员相关定向测试 6/6 通过。混合运行尚未宣称完成，需在隔离 Bridge 使用这些基础设施后再验收。
+
+## 2026-10-24 - MULTIWORKER-MIXED-ACCEPTANCE-RECHECK
+
+- **范围：** 仅在 `load-clone` 隔离数据库和隔离媒体副本运行现有 Worker；扫描按单例互斥语义创建，不复制扫描任务。
+- **结果：** 标记批次一轮 `Sync 8/8 Completed`、`Screenshot 4/4 Completed`、`ActorProfileComplete Cancelled`（前台批量取消实际受理 1，演员头像计数由 116 增至 121）；第二轮加入单个 `Scan` 后 `Scan Completed`，`Sync 30/30 Completed`、`Screenshot 4/4 Completed`，演员任务再次被前台取消，头像计数由 121 增至 131。未发现标记批次重复执行或取消后继续写入。
+- **前台数据：** 混合运行期间影片墙 offset 0 P50/P95 641.49/673.07ms，offset 288 652.30/663.10ms；设置保存 200/P50/P95 22.446ms；批量取消 200/3.808ms。图片 ticket 与受保护图片请求均通过真实认证链路；报告为 `tools/results/bridge-mixed-20261024-005310.json`。
+- **结论：** 隔离环境已具备并完成一次真实混合执行验收；扫描遵守唯一约束。未引入 Channels/Worker 架构改造，未构建 NAS 安装候选包，未连接或修改 NAS。演员任务因验收清理被取消，因此不能把演员“全量完成”宣称为通过；其实际执行和头像写入已得到证据。
 
 ## 2026-10-12 - LMM-1.7.2-P0-TASK-CENTER-FOREGROUND-STARVATION
 
@@ -2111,4 +2226,1104 @@
 - 移除任务 1 新增的统一失败重试计算、`RetryLimit` 计划契约和默认三次额外重试；保留既有业务重试、Provider 网络重试、SQLite 有界重试及任务中心手动重试。
 - `AutomationPlanStore` 和 `Program.cs` 补齐子调度读取/保存、独立启停、下次运行初始化和执行记录查询 API；未注册业务处理器时调度器不执行实际任务。
 - 定向验证：Bridge 测试项目构建通过；自动化契约与迁移校验测试 14/14 通过；既有 TagCatalogService nullable 警告仍存在；未连接 NAS。
+
+## 2026-10-21 — 自动化任务 3：元数据自动同步处理器适配器
+
+- 用户授权：仅接入元数据自动同步计划的现有任务队列；不修改共享调度器、Program.cs、数据库迁移或设置界面，不连接 NAS。
+- 新增 `MetadataSyncAutomationHandler`，绑定 `metadata_sync/default` 子调度，复用 `MetadataSyncExecutor.EnqueueLibraryAsync`；该入口使用既有 `overwrite=false` 规则，只补充缺失资料并保留已有评分、收藏、标签、播放记录。现有执行器按影片去重活动中的同步任务；批量执行不伪造单一 TaskId，调度运行记录保留空 TaskId，实际影片任务仍由任务中心记录。
+- 新增隔离契约测试，覆盖正确委托、错误计划/子调度拒绝及取消令牌传播。
+- 验证：`MetadataSyncAutomationHandlerTests` 3/3 通过；未执行真实同步、未访问 NAS。
+
+
+## 2026-10-21 — 自动化任务 2～7：业务适配、备份清理与设置入口
+
+- 接入媒体库自动扫描与元数据同步适配器；均复用现有任务队列，默认关闭计划不会在启动时执行。
+- 接入数据库自动备份处理器；自动备份 manifest 标记为 `automatic`，独立保留最多 14 份，不改变手动备份保留设置。
+- 接入安全的自动清理处理器：仅清理达到 24/48 小时保留期的终态任务历史，并保留运行中及文件操作恢复依赖任务。
+- 新增自定义计划服务和 API，限定为元数据完整度、孤立资源、长时间任务三类只读检查；计划默认关闭，不删除文件或停止任务。
+- 设置页新增“自动化任务”入口，显示四项内置计划及自定义只读检查计划的启停状态和子调度。
+- 定向验证：Bridge 构建通过；自动化相关测试 11/11 通过；Web TypeScript 检查及生产构建通过。未连接或修改 NAS，未执行真实扫描、同步、备份或清理。
+
+## 2026-10-22 — PERF-DIAGNOSTIC-DASHBOARD-SQLITE-CONTENTION
+
+- **授权/范围：** 用户要求针对 20.4 秒 SQLiteRetry、46.3 秒 Dashboard 刷新、取消任务后的后台写入及约 15 秒接口共同依赖做因果排查；仅修改隔离验证确认相关的最小共享数据库占用路径，不连接或修改 NAS 正式数据。
+- **证据：** 性能诊断中没有 `SQLITE_WAIT`/`SQLITE_BUSY` 事件；20.4 秒和 15.6 秒 SQLiteRetry 外层跨度没有连接、SQL 或任务上下文。Dashboard 原实现把最多 10000 条缓存路径的 `File.Exists` 检查夹在同一个 SQLite 读连接生命周期内，存在慢挂载路径长期保留读快照的风险。
+- **处理：** Dashboard 先完成 SQL 查询并在缓存文件检查前关闭 SQLite 读连接；新增 `DASHBOARD_SCHEMA/COUNTS/QUERIES/CACHE_FILES` 阶段计时、ProductReader 连接打开/PRAGMA 计时及后台 SQLite 队列等待计时，便于区分连接、SQL 阶段、文件系统阶段和队列等待。
+- **取消路径核对：** GeneratedCover 取消后工作器仅吞掉取消异常；DeleteResources 与 MetadataRepair 取消后的额外数据库写入仅用于把任务状态收敛到 Cancelled，不继续执行正常删除/修复业务写入。相关隔离测试通过。
+- **验证：** 隔离数据库强制刷新 Dashboard：修复后约 382.9ms；阶段日志显示 SQL 查询约 100.2ms、缓存文件检查约 273.3ms，且缓存文件阶段记录 `databaseConnectionHeld=false`。Bridge 构建通过（既有 TagCatalogService nullable 警告）；GeneratedCoverSqliteLockTests、MetadataRepairWorkflowTests、OrphanResourceWorkflowTests 共 23/23 通过。未部署 NAS。
+
+## 2026-10-22 — PERF-DIAGNOSTIC-COVERCROP-CONNECTION-SCOPE
+
+- **授权/范围：** 用户要求基于 `performance-diagnostics-2026-10-22T00-21-09-427Z.zip` 继续排查后台 SQLite 队列、图片裁切和 Dashboard；仅处理已确认的封面裁切连接生命周期问题，不修改 NAS、自动化任务、锁策略或已交付阶段包。
+- **证据：** 诊断记录 `COVERCROP_SOURCE_RESOLVE` 最长约 1884ms；审查发现 `CoverCropService.ResolveCoreAsync` 原先使用未配置的可写连接贯穿数据库查询、文件检查和人脸检测，且诊断包没有 `SQLITE_BUSY/SQLITE_LOCKED` 事件。`TASK_QUEUE_WAIT` 的 272 次记录来自 `SqlitePriority` 的 2 秒后台让行上限，`Deferred` 表示等待后继续，不等同 SQLite 锁等待。
+- **处理：** 裁切读取改为配置过的只读连接，完成数据库查询后立即释放；文件检查和检测期间不持有数据库连接；仅在需要保存自动焦点时重新打开短生命周期的配置写连接。手动设置路径复用同一连接配置。
+- **验证：** `CoverCrop` 定向测试 4/4 通过；Bridge 构建通过，保留既有 TagCatalogService nullable 警告。未连接或修改 NAS。
+## 2026-10-22 — 自动化任务管理中心收尾：配置、检查与记录
+
+- 保留四项顶层内置计划：媒体库自动扫描（增量/全库子调度）、元数据自动同步、数据库自动备份、自动清理；不恢复统一失败任务自动重试计划。
+- 自动化设置页增加内置计划配置、周期和启停保存、下次执行时间、执行记录分类；自定义只读检查计划支持新增、编辑、启停、删除和记录查看。
+- 补齐自定义计划编辑 API，并将三类只读检查接入统一调度器的 `CustomCheck` 处理器。检查过程不修改媒体、元数据或任务状态。
+- 保留自动计划首次关闭和显式启用持久化规则；本轮仅完成隔离构建和定向验证，尚未在 NAS 正式环境执行扫描、同步、备份或清理。
+- 验证：Bridge 构建通过（既有 TagCatalogService nullable 警告）；Web TypeScript/生产构建通过；自动化相关定向测试 11/11 通过。
+
+## 2026-10-22 — 本地预览 Bridge 会话接入
+
+- 浏览器本地预览在非桌面运行时读取 `VITE_LMM_BRIDGE_TOKEN`，并通过 Vite 代理访问隔离 Bridge；仅用于本地预览，不改变 Remote/NAS 认证流程。
+- 使用隔离数据库完成 `/api/automation/plans` 访问验证，返回四项内置计划。
+
+
+## 2026-10-22 — 影片墙图片性能诊断能力补齐
+
+- 用户授权：仅补齐隔离环境性能测量所需的前后端诊断字段；不改变图片加载行为、URL、缓存、并发、数据库或生产配置，不打包、不部署 NAS。
+- 前端：记录图片解码、显示、取消事件及低频滚动位置/距离；Resource Timing 不可用时保留未提供值，不以 0 伪造传输或响应大小。
+- 后端：为图片 API、响应准备/完成和文件关联记录请求 ID；文件路径改用 SHA-256 前缀脱敏键，重复读取按脱敏键关联；框架无法提供实际传输大小时明确标记不可用。
+- 验证：Web TypeScript 检查通过；Bridge 构建通过；定向 Node 测试 7/7；Bridge 性能/图片相关测试 53/53。真实图片浏览器 A/B 测量仍需在含图片记录的隔离库中执行。
+- 后续补充：`ImageAssetWorkflow` 的文件检查事件也改为同一脱敏 `pathKey`，避免诊断输出原始媒体路径。
+
+## 2026-10-22 — PERF-IMAGE-PUBLIC-ORIGIN
+
+- 用户授权/范围：为影片墙图片性能隔离测量修复资源链接不可达问题；不改变图片读取、缓存、并发、数据库或正式媒体数据。
+- 证据：隔离 Bridge 监听 `0.0.0.0` 时，`/api/videos` 返回的 `coverUrl` 也使用 `http://0.0.0.0:...`，浏览器无法通过该地址加载图片；隔离配置已有 `LMM_PUBLIC_SERVER_ORIGIN`。
+- 处理：Bridge 将监听地址与浏览器可达的公共资源地址分离；`LMM_PUBLIC_SERVER_ORIGIN` 用于生成 API/图片资源 URL，监听仍使用 `LMM_BRIDGE_URL`。
+- 验证：待隔离 Bridge 重建后验证影片墙、图片 API 和真实浏览器测量；未连接 NAS。
+
+## 2026-10-22 — PERF-LOCAL-PREVIEW-PAIRING-ENTRY
+
+- 用户授权/范围：仅为隔离 Web 图片性能测量启用现有 Remote 配对入口；正式 Web/Gateway、Desktop、认证判断和生产凭据不变。
+- 处理：新增 VITE_LMM_LOCAL_PREVIEW_PAIRING=1 开关，使本地预览显示已有数据服务器/配对界面；默认未设置时 Web 能力保持原行为。
+- 验证：待隔离 Web 以该开发变量重启后完成浏览器配对及图片实测；未连接 NAS。
+
+## 2026-10-22 — PERF-IMAGE-THUMBNAIL-FAILURE-RECOVERY
+
+- **授权/范围：** 用户要求实施图片缓存异常回退、源图/缓存版本一致性、有限重建、请求取消和重复失败保护；仅修改派生影片墙缩略图链路与隔离定向测试，不修改正式图片来源、URL 选择、缓存键身份语义、SQLite 锁策略、NAS、版本或发布产物。
+- **证据：** `ImageAssetService.CreateThumbnailAsync` 对未登记但已损坏的目标文件会直接抛错，后续请求会持续命中同一路径；已有 `ReadCachedCoreAsync` 只验证缓存文件自身有效，没有把缓存键与当前源图内容版本绑定，且缓存文件异常会在请求路径同步打开写连接删除引用。原始 1.9.7 浏览器诊断中 `IMAGE_DECODE` P50/P95 约 4/16.7ms，而 ticket/API 多次出现 5～19秒耗时；该样本同时记录 1,076 次后台队列让行及大量 SQLite 诊断事件，不能作为图片缓存根因或修复前后基线。
+- **处理：** 缓存身份绑定当前源图 SHA-256 前缀；生成前、发布前和记录前重新核实源图版本；损坏/无效缓存只撤销对应索引引用，保留旧文件，并使用不可覆盖的新修复路径；缓存索引撤销复用已有有界后台元数据写队列；单资源并发生成按等待者计数，共享任务只在最后一个等待者取消后收到取消信号；失败进入 30 秒单资源重试冷却并回退到仍有效的当前源图；恢复诊断按资源/原因 15 秒限频且不记录完整缓存路径。前端图片 ticket 解析失败、请求取消和有限重试均标记为已终结，卸载时解绑并清除仅由该组件创建的 `Image` 请求处理器。
+- **验证：** Bridge 图片链路、ticket 有效期/权限与请求安全定向测试 79/79 通过；前端 TypeScript 检查通过；`git diff --check` 通过。隔离前后浏览器性能 A/B 未完成：历史样本受高频 SQLite/诊断负载污染，当前隔离预览没有可确认的有效浏览器授权状态，不能据此报告性能改善。未连接 NAS、未打包或部署。
+- **防复发：** 任何缓存命中须校验缓存身份与当前源图版本；临时产物仅在验证且源图版本未变后发布；共享生成按等待者取消；缓存失败只影响资源自身并有限重试；不得把服务端 ticket/API 长等待直接归因于图片文件或 SQLite 锁。
+
+## 2026-10-22 — PERF-LOCAL-PREVIEW-PROXY-TOKEN
+
+- **授权/范围：** 用户授权继续隔离 Web 图片性能实测；仅修复开发预览 Vite `/api` 代理读取隔离 Bridge 会话令牌的问题，不改变正式认证、Remote 配对协议、图片业务、缓存、数据库或 NAS。
+- **证据/根因：** 隔离 Bridge 接受容器配置的会话令牌，而 `vite.config.ts` 固定注入旧的 `codex-local-preview`，导致浏览器代理请求 `/api/libraries`、`/api/settings/all`、`/api/videos` 全部 401；使用同一 Bridge 的真实 `X-LMM-Session` 头直连均返回 200。
+- **处理：** `/api` 开发代理优先使用 `VITE_LMM_BRIDGE_TOKEN`，未设置时保留原本地预览回退值；仅影响 Vite 开发服务器。
+- **验证：** 待隔离 Web 重启后验证浏览器请求、影片墙真实图片显示和诊断事件；未连接或修改 NAS，未生成发布产物。
+- **实际验证补充：** 重启隔离 Web 后，通过 `http://127.0.0.1:1424/api/libraries`、`/api/settings/all`、`/api/videos` 均返回 200；浏览器影片墙实际显示 112 部测试影片及真实 JPEG 海报。`pnpm build:web`、图片 ticket 测试 3/3、Bridge `ImageAssetWorkflowTests` 42/42 通过。当前导出诊断仍混有旧高负载记录，且未形成干净 A/B/滚动 session，因此不报告性能改善百分比；未连接 NAS、未打包。
+- **隔离构建身份补充：** 隔离 Bridge 运行容器无 OCI labels，原诊断 revision 为 `unknown`。为本次隔离验收仅在 Bridge 容器环境设置 `LMM_SOURCE_REVISION=dirty-ba3f0af4-status-29adbd06-dll-4B3BCF38`；该值明确表示 dirty workspace status 指纹与现有 DLL SHA 前缀，不代表干净 Git 提交。只重建了隔离 Bridge 容器并保留其专用 `lmm-image-perf-linux` volume；正式版本号、源码构建文件及 NAS 未修改。
+
+## 2026-10-22 — PERF-IMAGE-FINAL-AB-MEASUREMENT
+
+- **隔离基线：** 当前 HEAD `ba3f0af407f3baefdc1e210f71bbb1d4f58a24dd`，工作区 43 项状态；隔离 Bridge 版本 1.9.7，运行 DLL SHA-256 `83860508A1C832602140ECD7428F238AB91B302277DD5FE2115F7D9E91AD9A03`，运行标识 `dirty-ba3f0af4-EEA02CCF`；测试卷为专用 `lmm-image-perf-linux`，未触碰正式数据。
+- **浏览器证据：** 之前已确认 1424 页面通过正常认证显示 112 部影片和真实 JPEG；但在本次新 Bridge 产物重启后，浏览器调试连接失效，无法完成可独立归属的首开/再次打开/正常滚动/快速滚动四组事件。现有历史浏览器样本含旧负载，未用于 A/B。
+- **纯净后端对照：** Session `perf-20261022T121705Z-5168a196dc834807bf6d7fc09992737b`，2026-10-22 20:17:05～20:17:49（Asia/Shanghai），直接隔离 API 探针 20 轮；`/api/videos` P50/P95 2.01/3.28ms，`/api/settings/all` 1.61/2.12ms，movie image-ticket 0.30/0.51ms；ticket 与普通 API 均未显示长 API 处理。该 session 的 `TASK_QUEUE_WAIT` 87 次，P50 1606.42ms、P95 2014.92ms、最大 2015.27ms；无 SQLITE_BUSY/LOCKED/WAIT；连接打开 P95 0.06ms，PRAGMA P95 0.05ms，MovieWall PAGE_QUERY P95 1.22ms。说明等待是后台让行/调度窗口，不是 ticket SQL 锁等待。
+- **结论/限制：** 该轮没有可用于图片传输、解码、显示、滚动或缓存 A/B 的独立浏览器 session，因此不能报告缓存修复前后百分比，也不能宣称具备下一阶段 FPK 构建条件。未连接 NAS、未打包或部署。
+## 2026-10-22 - GIT-SAVE-AND-RECOVERY-GATE
+
+- **授权/范围：** 用户明确授权更新项目技能规范；仅修改维护 Skill 与本变更日志，不修改业务代码、版本、数据库、发布产物或 NAS。
+- **处理：** 在 `SKILL.md` 增加 Git 保存与恢复门禁，要求任务开始记录分支/HEAD/工作树，保护既有脏修改，禁止敏感文件和临时产物入 Git；在切换 worktree、发布构建或清理前建立可恢复保存点；提交、推送、Tag 和 Release 分别受明确授权控制。
+- **验证：** 已完整读取 `CURRENT_STATE.md`、`FNOS_RUNBOOK.md`、`INCIDENTS.md`、`CHANGE_LOG.md` 和 `BASELINE_LOCKS.md`；本次仅做 Markdown 规范变更，完成 Git diff 与格式复核。
+- **防复发：** “已保存到 Git”必须由实际 commit SHA 证明；未获提交授权时只能报告脏工作树和补丁/备份路径，不得把构建成功或 `git diff` 当作 Git 保存证据。
+
+## 2026-10-22 - UI-SETTINGS-SEARCH-FILTER-CONTROLS
+
+- **授权/范围：** 用户要求调整设置 → 常规 → 搜索与筛选的控件样式，使两个下拉控件与设置页其他选择控件统一尺寸；仅修改本地 UI，不改变设置字段、默认值或保存行为。
+- **处理：** 将默认排序和默认筛选控件统一为 220px 宽、36px 高，并使用圆角外框；保留原有左右布局、选项和变更处理。
+- **验证：** `pnpm build:web` 通过；本地预览重启 Vite 后确认两个控件实际尺寸均为 220×36px，页面可正常加载。
+- **防复发：** 后续设置页选择控件继续复用 220×36px 的视觉尺寸，避免单个控件恢复为整列宽度。
+
+## 2026-10-22 - DEV-PREVIEW-VITE-POLLING
+
+- **授权/范围：** 用户要求本地 DK 预览保存源码后自动触发 UI 更新；仅调整开发预览 Web 容器和 Vite 文件监听，不改变正式构建、Bridge、数据库或 NAS。
+- **处理：** 新增 `LMM_PREVIEW_POLLING=1` 开关；本地预览启用 Vite polling，300ms 检查一次挂载源码变化，正式运行未设置该变量时保持默认文件监听。
+- **验证：** 待本地预览 Web 容器重新加载后，通过保存 UI 源码观察 Vite HMR；未连接 NAS。
+
+## 2026-10-22 - UI-SETTINGS-SEARCH-FILTER-ARROW
+
+- **授权/范围：** 用户要求将设置 → 常规 → 搜索与筛选下拉框的箭头移动到当前选中文字右侧；仅修改本地 UI 展示，不改变设置值、选项或保存逻辑。
+- **处理：** 隐藏 MUI 默认右侧下拉图标，在排序和筛选的选中值中以内联方式显示向下箭头，使箭头紧跟“最近加入”或“全部”；保留两个控件 220px × 36px 和文字居中。
+- **验证：** `pnpm build:web` 通过；本地预览服务健康检查返回 200，浏览器最终视觉复核待页面恢复后完成；未连接 NAS、未打包或部署。
+- **后续决定：** 用户随后取消该箭头调整，已撤回对应 UI 代码；保留 220px × 36px 控件尺寸调整。
+
+## 2026-10-22 - DEV-PREVIEW-POLLING-SCOPE-FIX
+
+- **授权/范围：** 用户报告本地预览网页无响应；仅修复开发预览 Vite polling 的监视范围和频率。
+- **证据：** Web 容器中的 Vite 进程持续高 CPU，页面 HTTP 请求超时；前端源码 `pnpm build:web` 仍可通过。
+- **处理：** 将 polling 间隔调整为 2 秒，并排除 `node_modules`、`.git`、`dist`、`.codex-temp` 和后端目录，避免轮询整个挂载工作区；不影响正式构建。
+- **恢复：** Docker 挂载环境仍出现 Vite 高占用和页面无响应，已将持久化预览的 polling 开关关闭，恢复稳定默认监听；`vite.config.ts` 中的 polling 支持保留为显式开关。
+
+## 2026-10-22 - DEV-PREVIEW-DIRECT-BRIDGE-FALLBACK
+
+- **授权/范围：** 用户报告本地预览网页异常；仅为本地开发预览增加显式 Bridge 直连地址，绕过失效的 Vite `/api` 代理。
+- **处理：** `VITE_LMM_SERVER_ORIGIN` 仅在 Vite 开发模式生效，预览页面直接访问 `127.0.0.1:47831`；正式 Web 未设置该变量时保持原有网关地址逻辑。
+
+## 2026-10-22 - UI-SETTINGS-SEARCH-FILTER-RESTORE-ARROW
+
+- **授权/范围：** 用户要求恢复搜索与筛选下拉框原有右侧箭头；保留 220px × 36px 尺寸和居中文字。
+- **处理：** 移除隐藏 MUI 默认下拉图标的样式，恢复默认箭头位置和交互。
+- **补充：** 开发预览仍命中旧的生成样式缓存，增加显式可见覆盖，确保手动刷新后箭头恢复。
+
+## 2026-10-22 - DEV-PREVIEW-DIRECT-BRIDGE-AUTH
+
+- **处理：** 本地 1423 开发预览直连隔离 Bridge 时使用 Local 运行模式，使既有预览令牌正常附加到请求；仅开发预览生效，正式 Web 仍保持 Remote 模式。
+
+## 2026-10-22 - UI-SETTINGS-SEARCH-FILTER-MENU-CENTER
+
+- **授权/范围：** 用户要求搜索与筛选下拉菜单展开后的选项文字居中；保留控件尺寸、箭头位置和选项内容。
+- **处理：** 为排序和筛选菜单项统一增加居中对齐样式。
+
+## 2026-10-22 - UI-SETTINGS-TRAY-SWITCH-STYLE
+
+- **授权/范围：** 用户要求将“启动后最小化到托盘”开关改为与设置按钮高度一致的胶囊样式；不改变开关值、保存逻辑或启动行为。
+- **处理：** 调整开关为 64×36px，关闭态灰色、开启态主题蓝色，滑块尺寸与圆角同步放大。
+
+## 2026-10-22 - DEV-PREVIEW-HMR-RESTORE
+
+- **授权/范围：** 用户要求恢复之前保存源码即可看到 UI 变化的本地预览体验；仅调整持久化 Web 预览监听开关，不改变正式构建或 Bridge 业务。
+- **处理：** 重新启用 `LMM_PREVIEW_POLLING=1`，沿用前端源码范围排除和 2 秒检查间隔，恢复 Docker 挂载目录下的 Vite 热更新。
+- **调整：** 该模式在当前 Docker 挂载环境仍导致 Vite 高 CPU 和页面无响应，已关闭 polling 以保护持久预览可用性；容器仍保持持久运行。
+
+## 2026-10-22 - DEV-PREVIEW-SESSION-VITE
+
+- **授权/范围：** 用户要求恢复昨天的 Codex 会话本地预览和快速热更新；停止持久化 Web 容器，改用工作区内置 Vite 开发服务器。
+- **处理：** 当前预览由宿主机 Vite 运行在 `127.0.0.1:1423`，保存前端源码后使用原生 HMR；隔离 Bridge 仅作为本地后端数据服务，不使用 Docker Web 预览。
+- **验证：** 浏览器手动刷新后正常显示设置页，服务 1.9.7 已连接；未连接 NAS、未打包发布。
+
+## 2026-10-22 - UI-SETTINGS-TRAY-SWITCH-WIDTH-85
+
+- **授权/范围：** 用户要求试用长度 85px 的托盘开关；高度保持 36px，逻辑不变。
+- **处理：** 开关宽度调整为 85px，并将开启态位移调整为 49px。
+
+## 2026-10-22 - UI-SETTINGS-TRAY-SWITCH-WIDTH-75
+
+- **授权/范围：** 用户将托盘开关试用长度改为 75px；高度保持 36px。
+- **处理：** 开关宽度调整为 75px，开启态位移调整为 39px。
+
+## 2026-10-22 - UI-SETTINGS-TRAY-SWITCH-HEIGHT-28
+
+- **授权/范围：** 用户要求将托盘开关高度改为 28px；宽度保持 75px。
+- **处理：** 开关调整为 75×28px，滑块调整为 20px，并同步开启态位移与圆角。
+
+## 2026-10-22 - UI-SETTINGS-TRAY-SWITCH-65X32
+
+- **授权/范围：** 用户要求将托盘开关调整为长度 65px、高度 32px。
+- **处理：** 开关调整为 65×32px，滑块调整为 24px，开启态位移为 33px。
+
+## 2026-10-22 - UI-SETTINGS-TRAY-SWITCH-WIDTH-62
+
+- **授权/范围：** 用户要求将托盘开关长度调整为 62px，高度保持 32px。
+- **处理：** 开关宽度调整为 62px，开启态位移调整为 30px。
+
+## 2026-10-22 - UI-SETTINGS-TRAY-SWITCH-WIDTH-60
+
+- **授权/范围：** 用户要求将托盘开关再缩短一点，高度保持 32px。
+- **处理：** 开关宽度调整为 60px，开启态位移调整为 28px。
+
+## 2026-10-22 - UI-SETTINGS-TRAY-SWITCH-HEIGHT-29
+
+- **授权/范围：** 用户要求将托盘开关高度调整为 29px，长度保持 60px。
+- **处理：** 开关高度调整为 29px，滑块调整为 21px，开启态位移调整为 31px。
+
+## 2026-10-22 - DEV-TRAY-SWITCH-SIZE-PREVIEW
+
+- **授权/范围：** 用户要求提供可实时调整托盘开关长高的临时输入框；仅开发预览显示，不写入设置或生产界面。
+- **处理：** 在开发模式下增加长度、高度输入框，输入值即时驱动开关预览；生产构建不渲染该调节区。
+
+## 2026-10-22 - UI-SETTINGS-SWITCHES-UNIFY-45X27
+
+- **授权/范围：** 用户要求设置页其他普通开关统一采用临时预览确认的 45×27px 样式，并将临时预览默认值设为 45×27。
+- **处理：** 增加共享 `SettingSwitch` 样式组件，统一设置页开关的尺寸、滑块、关闭灰色和开启主题蓝色；临时长度/高度输入框继续保留且仅开发预览显示。
+
+## 2026-10-22 - UI-THEME-DARK-REVERT
+
+- **授权/范围：** 用户报告设置页点击“深色”后界面闪烁并恢复浅色；仅修复主题切换状态回写，不调整自动保存方案及其他设置行为。
+- **证据/根因：** `ThemeContext` 每次渲染重新创建 `setMode`，导致设置页加载 effect 的依赖变化并重复读取尚未保存的后端主题值，覆盖刚选择的深色草稿。
+- **处理：** 使用 `useCallback` 稳定 `setMode` 引用，避免无关重新加载；继续保留原有后端保存和本地主题预览逻辑。
+- **验证：** 待 `pnpm build:web` 及本地预览中浅色→深色、深色→浅色点击回归；未连接 NAS、未修改数据库或生产配置。
+
+## 2026-10-22 - UI-THEME-DARK-REVERT-VERIFY
+
+- **验证：** `pnpm build:web`（含 TypeScript 检查）通过；本次仅确认主题状态回写修复已进入构建，未连接 NAS、未修改数据库或生产配置。浏览器点击回归仍由当前本地预览页面继续确认。
+
+## 2026-10-22 - UI-SETTINGS-AUTOSAVE
+
+- **授权/范围：** 用户明确确认实施自动保存；普通设置自动保存，高风险数据及服务设置继续手动确认。
+- **处理：** 所有统一设置字段及 GeneratedCover 设置在状态发生变化后立即自动保存；保存状态显示保存中、已保存或保存失败。后端继续接收统一设置并按差异写入；未变化的 GeneratedCover 设置不再重复提交。
+- **保护：** 备份、恢复、清理、删除等实际数据操作仍使用明确按钮和确认流程；底部“保存设置”按钮保留，用于手动重试或补充确认。
+- **验证：** 待 `pnpm build:web` 及本地预览中普通设置、失败状态和高风险设置手动保存回归；未连接 NAS、未修改数据库或生产配置。
+
+- **补充处理：** 自动化任务启停沿用独立操作入口，但增加明确确认；周期配置继续使用单独的“保存”按钮，不纳入普通设置防抖自动保存。
+
+- **界面提示：** 设置页顶部说明同步改为普通设置自动保存、高风险设置仍需底部确认，避免继续显示旧的统一草稿提示。
+
+- **浏览器验证：** 本地预览中将默认排序从“最近加入”切换为“最早加入”，等待自动保存后显示“设置已保存”，再切回“最近加入”并再次自动保存；最终恢复原设置。
+
+## 2026-10-23 - UI-PLUGIN-DIALOG-SAVE
+
+- **授权/范围：** 用户要求插件中心打开的插件设置弹窗在“关闭”旁增加“保存插件设置”按钮，并继续支持自动保存。
+- **处理：** 插件设置弹窗增加明确保存按钮，调用当前统一设置保存流程，保存成功后关闭弹窗；自动化任务配置继续保留自身配置保存按钮。
+- **验证：** 待 `pnpm build:web`；未连接 NAS、未修改数据库或生产配置。
+
+- **并发保护：** 立即保存期间若继续编辑，返回的旧保存结果不会覆盖最新草稿；最新草稿会在当前请求结束后继续提交。
+
+- **输入体验：** 开关和分段选项保持立即保存；文本、数值和规则输入在停止编辑约 500ms 后提交，避免逐字符写入。
+
+- **验证更新：** `pnpm build:web`（含 TypeScript 检查）通过；本地预览已确认插件设置弹窗显示“关闭”和“保存插件设置”两个按钮。
+
+## 2026-10-23 - UI-PLUGIN-ENABLE-LABEL
+
+- **授权/范围：** 用户要求移除插件中心启用开关旁的“启用”文字。
+- **处理：** 仅移除文字标签，保留原开关、状态徽章、刷新检测、测试和设置按钮。
+- **验证：** 待 `pnpm build:web`；未连接 NAS、未修改数据库或生产配置。
+
+## 2026-10-23 - UI-FFMPEG-ENABLE-SWITCH
+
+- **授权/范围：** 用户要求 FFmpeg 截图工具行增加与其他插件一致的开关。
+- **处理：** 为 FFmpeg 设置增加向后兼容的 `enabled` 字段；开关即时保存，关闭后扫描自动截图、备用封面截图和图片生成任务会安全跳过，设置弹窗仍可打开。
+- **保护：** 旧配置缺少该字段时默认保持启用；不删除已有截图、视频或插件配置。
+- **验证：** 待 Bridge 与 Web 定向构建；未连接 NAS、未修改生产数据库或配置。
+
+- **验证更新：** `dotnet build backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj --no-restore` 与 `pnpm build:web` 均通过；Bridge 仅有既有 `TagCatalogService` 可空性警告，无新增错误。运行中的本地 Bridge 尚未重启。
+
+## 2026-10-23 - UI-BACKUP-PICKER-COUNT
+
+- **授权/范围：** 用户要求选择备份文件时默认打开应用备份目录，同时保留选择其他文件夹的能力，并在备份页面显示已有备份文件数量。
+- **处理：** 桌面文件选择器新增可选初始目录参数，备份选择将当前服务端备份目录作为初始位置；原生选择器仍允许用户导航到其他目录，浏览器上传路径保持不变。数据安全概览新增顶层 ZIP 备份数量，并在页面显示数量与最近备份时间。
+- **保护：** 备份目录仅用于打开文件选择器和只读统计；未修改备份、恢复、校验和清理行为，未连接 NAS 或修改正式数据。
+- **验证：** `pnpm build:web`、`dotnet build backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj --no-restore` 和 `cargo check --manifest-path src-tauri/Cargo.toml` 均通过；Bridge 保留既有 3 个 `TagCatalogService` 可空性警告，无新增错误。运行中的本地 Bridge 未重启，因此数量字段要在下次 Bridge 重启后由实际接口刷新。
+
+## 2026-10-23 - UI-AUTOMATION-COMPACT-DIALOGS
+
+- **授权/范围：** 用户要求将设置 → 自动化任务改为紧凑列表、统一配置弹窗和主列表开关即时保存；保留四项内置计划、扫描的增量/全库子调度及现有执行记录 API，不修改调度器和扫描、同步、备份、清理业务。
+- **处理：** 内置及自定义计划统一为紧凑表格，显示周期、时间/间隔、本周期状态、自动执行、下次执行和配置入口；媒体库扫描保留父计划及两个子调度。重复的行内“记录”入口移除，执行记录只保留顶部分类。配置改为统一 `Dialog`，周期字段按“每隔 N 小时/每天/每周/手动”显示并按周期切换输入；保存/取消明确分离，自定义计划新建和编辑复用同一弹窗。
+- **开关保护：** 计划和扫描子调度沿用现有 API 即时保存，按计划/调度独立防并发；保存失败重新读取服务端状态并提示，不触发立即执行，也不影响其他设置草稿。
+- **验证：** `pnpm build:web` 通过；本地预览已确认内置表格显示 4 项计划、扫描父子行、统一配置弹窗和自定义计划入口；未连接 NAS、未构建 FPK 或修改生产数据。
+
+## 2026-10-23 - UI-AUTOMATION-FINAL-STRUCTURE
+
+- **授权/范围：** 用户确认自动化任务最终结构：界面显示三项顶层内置计划，数据库自动备份移至“数据与备份”，保留扫描父子调度、元数据单计划和现有后台调度能力。
+- **处理：** 自动化列表过滤数据库备份计划，保留媒体库扫描、元数据自动同步、自动清理三项；数据与备份页面增加定时自动备份入口，复用原 `database_backup` 计划和安全备份处理器，不创建第二套调度。备份配置支持独立启停和时间弹窗，默认保留每天 10:00 与最近 14 份规则。
+- **弹窗说明：** 扫描、元数据同步、自动清理及三类自定义只读检查弹窗增加与实际业务范围一致的说明；移除弹窗内重复启停开关，周期仅提供每隔 N 小时、每天、每周。
+- **保护：** 未删除历史备份计划、执行记录或备份文件；未新增元数据子调度；未改变扫描、同步、清理处理器；未连接 NAS、未修改生产数据库。
+- **验证：** `pnpm build:web` 与 `pnpm exec tsc --noEmit` 通过；本地预览确认自动化页面仅显示扫描、元数据同步、自动清理三项顶层计划，数据与备份页面提供定时备份入口，页面说明与弹窗说明已切换为自动化专用文案；未构建 FPK。
+
+## 2026-10-23 - METADATA-AUTOSYNC-TRIGGER-GUARD
+
+- **核对结论：** 扫描导入和定时同步都复用 `MetadataSyncExecutor.EnqueueAsync` 的按影片活动任务去重；定时计划使用 `overwrite=false`，不会继承手动“重新同步”的覆盖模式。扫描自动同步任务使用 `ScanImport` 触发，定时同步使用 `Library` 触发。
+- **最小修复：** 将 `Library` 纳入现有自动触发识别，使定时同步同样执行连续 3 次同原因资源失败后的暂停保护；没有删除“扫描后自动同步”或“失败 3 次暂停”开关，也没有新增同步执行器。
+- **限制说明：** 自动扫描适配器明确使用 `AutoSync=false`，不会因自动扫描再额外创建一套同步任务；扫描导入路径只在新影片导入时创建 `ScanImport` 同步任务，已有影片更新不会在扫描结束时重复创建同步任务。
+- **验证更新：** Bridge 构建通过（保留既有 3 个 `TagCatalogService` 可空性警告）；`MetadataAutoSyncFailureServiceTests`、`MetadataSyncAutomationHandlerTests`、`LibraryScanAutomationHandlerTests` 共 9/9 通过；Web 构建通过。未连接 NAS。
+
+## 2026-10-23 - UI-AUTOMATION-SWITCH-LINKAGE
+
+- **问题：** 自动化表格的开关同时以计划总开关和子调度开关决定显示状态；单独点击子调度只保存了子调度，计划总开关仍关闭，导致保存成功后页面仍显示灰色。
+- **最小修复：** 父计划开关现在同步其全部子调度；启用子调度时自动启用父计划，关闭最后一个子调度时自动关闭父计划。自定义计划总开关同步其唯一调度，保证保存状态与界面显示一致。
+- **验证：** 本地预览点击增量扫描开关后，父计划和子调度均显示开启并提示“自动化设置已保存”；关闭后两者均恢复关闭。`pnpm exec tsc --noEmit` 与 `pnpm build:web` 通过；未连接 NAS、未构建 FPK。
+
+## 2026-10-23 - RELEASE-1.9.8-AUTOMATION-SWITCH
+
+- **授权/范围：** 用户要求将自动化开关修复打包后自行安装验证；本次只构建本地 fnOS 候选，不连接、上传或安装 NAS。
+- **产物：** 版本从当前 1.9.7 按项目三段版本规则递增为 1.9.8；Server、Remote Edge、FPK 和 Web 使用完整源码 revision `ba3f0af407f3baefdc1e210f71bbb1d4f58a24dd`。镜像 tar 与 FPK 位于 `artifacts/fnos-release-1.9.8`。
+- **验证：** Web TypeScript/build、镜像 tar 内容、FPK 原生权限与 Web revision、Compose、FPK 不含镜像、Shell LF、Controller 44 项和真实 Docker 媒体授权生命周期回归均通过；`FNOS_PLATFORM_EVENTS=NOT_TESTED`，尚未进行 fnOS 真机验收。
+- **保护：** 未提交或重置原工作区，未修改 NAS、生产数据库、媒体、缓存或更新中心；用户应先导入匹配的镜像 tar，再手动安装 FPK。
+
+## 2026-10-23 - ACTOR-AVATAR-SAFETY-FIX
+
+- **范围：** 演员头像补全与长期本地预览前的最小安全修复；未修改演员 Provider 能力、认证、NAS 或正式数据库。
+- **修复：** 补全目标使用受控 `lmm_file_exists` 判断实际头像文件；演员头像解析允许迁移产生的 `LegacyFile` 记录继续进入统一文件校验；头像导入由明确 `ActorId` 传递，兼容的按姓名入口拒绝规范化重名而不再使用 `MAX(Id)`；无头像、下载失败或兜底失败计入跳过并使任务显示 `CompletedWithErrors`。
+- **验证：** Bridge 构建通过；现有 ActorProfileProvider/Service、ActorImageLockRecovery 定向测试 13/13 通过。尚未构建发布包，未连接 NAS；长期本地预览数据库验收待启动故障处理完成后继续。
+
+## 2026-10-23 - FNOS-STALE-SERVER-CONTAINER-GUARD
+
+- **证据：** fnOS Docker 项目中发现同一 Compose 项目下同时存在两个 `server` 服务容器；应用中心启用 LMM 时弹出“docker不可用”，随后应用回到“启用”状态并移除桌面入口。控制器原先遇到同项目同服务多个容器即抛出 `ambiguous-project-service`，该错误会被启用流程表现为 Docker 不可用。
+- **最小修复：** `media_auth_controller.py` 检查同项目 `server` 容器时，优先选择当前发布镜像的唯一容器；旧镜像容器保留不删除；若当前镜像仍有多个实例或检查结果无效，继续拒绝并记录明确错误。新增对应控制器回归测试。
+- **验证：** `wsl python3 -m unittest tools/test_fnos_media_controller.py` 45/45 通过；未删除/重启 NAS 容器，未修改数据库或媒体。已从上一阶段 1.9.8 FPK 与镜像内容制作独立 1.9.9 启动修复候选，FPK 和镜像 tar 已完成原生内容校验。
+
+
+## 2026-10-23 — TAG-DELETE-409-AND-MOVIEWALL-PHASED-PERF
+
+- **授权/范围：** 用户要求修复隔离环境中自定义标签删除 409 的前端重复提交问题，并对影片墙卡片查询做分阶段诊断与有证据支持的最小优化；不连接 NAS 执行删除、不修改正式数据库或媒体、不构建 FPK。
+- **标签删除证据与处理：** 当前代码确认删除确认按钮原先没有同步防重复提交保护；后端令牌仍按原有一次性、短时有效规则校验，令牌消费失败发生在数据库删除之前。`src/pages/EntityPage.tsx` 增加提交互斥、处理中状态、关闭/取消保护；令牌失效时明确说明标签尚未删除，并允许重新获取删除预览。没有放宽令牌校验、自动重试删除或修改服务端令牌生命周期。NAS 现场 409 的具体触发因素（重复请求、进程重启、路由到不同实例或超时）仍需对应时段 Server 日志确认。
+- **影片墙诊断与处理：** `backend/LocalMediaManager.Bridge/ProductReader.cs` 增加 `PAGE_SQL_FIRST_ROW`、`PAGE_ROW_READ`、`PAGE_CARD_MAPPING` 分段事件，并在每个只读连接内分别记忆文件/NFO 存在性检查结果；记忆范围限于单次连接，global/local 检查分离，连接释放即失效，不改变缓存、分页、SQLite 锁策略或认证。隔离同库、每页 48 条、offset 0/288/2496 对照显示约 2.3 秒来自 SQL 投影阶段重复文件存在性检查；逐行读取约 0.1–0.2 ms、卡片映射低于 1 ms，深分页未显示为主要因素。优化后 PAGE_QUERY 中位数约 2.52–2.53 秒，相对约 2.71–2.75 秒基线降低约 6.8–7.9%；该结果仅代表隔离容器对照，不宣称 NAS 真机收益。
+- **验证：** `pnpm exec tsc --noEmit` 通过；Bridge Debug 构建通过（保留 3 个既有 `TagCatalogService` 可空性警告）；`ProductWriterTests` 与 `ProductReaderSmartSearchTests` 合计 85/85 通过；`git diff --check` 通过。未执行 NAS 删除、未修改正式数据、未构建 FPK。
+- **未完成/后续：** 需要 NAS 对应时段 Server 日志才能确认现场 409 的具体运行时原因；仍需在隔离 Web 中补做快速连续点击、令牌失效重新预览及关联影片保护的浏览器级验收。若继续优化，须按相同数据和场景重新采样，不能把隔离容器结果直接外推为正式 NAS 性能。
+
+## 2026-10-23 — MULTI-FILE-FOLDER-LIBRARY-FOUNDATION
+
+- **授权/范围：** 用户要求统一开发同番号多文件聚合、FC2 分段、文件选择播放、文件夹媒体库和影片墙文件数展示；本轮仅本地源码、隔离迁移与定向测试，不构建 FPK、不部署 NAS、不上传更新中心。
+- **数据与扫描：** 新增迁移 `0031_MediaFilePartsAndFolderPaths.sql`，为 `MediaFiles` 增加 `PartIndex`、`Edition`、`FolderRelativePath`，为 `Libraries` 增加 `IsFolder` 标记及索引。Folder 逻辑类型兼容旧 `LibraryType` CHECK，实际保存为 `Local + IsFolder=1`；文件夹扫描不识别番号、不自动同步，并保存相对目录。标准库导入及缺失恢复保存分段编号；同番号唯一候选继续复用既有 Movie，多候选仍不自动合并。
+- **播放：** 保留原播放器和旧 movieId 接口，新增按 `MovieId + MediaFileId` 校验的播放源、stream ticket 和 stream 路径；详情页及影片墙多文件播放显示文件选择，播放记录继续使用 MediaFileId。不可访问文件不会进入可播放选项。
+- **影片墙：** 关联有效视频文件数和 Part 分段数在同一查询投影中返回；新增关联文件数量正/倒序和多文件/多分段标记，未增加逐卡数据库查询。
+- **文件夹浏览：** 新增文件夹页 API 与当前目录状态，前端提供目录卡片、多层进入及子目录首位“返回上一级”卡片；文件夹库不复用普通 Local 语义。文件夹项目数量排序、完整的目录专用筛选/统计排除、手动聚合/解除聚合和可靠版本分组仍未完成，不能宣称全部需求已交付。
+- **验证：** `pnpm build:web`、`pnpm exec tsc --noEmit`、Bridge build 通过（仅保留既有 TagCatalogService 3 个可空性警告）；迁移、Part/文件数/排序/番号和扫描相关定向测试通过（54 项），LibraryWorkflowService 定向测试通过（25 项）；`git diff --check` 通过。未连接 NAS 写入，未修改正式数据库、媒体或图片。
+- **剩余风险：** 影片墙/首页入口的多文件选择已接入共享动作，但仍需浏览器隔离验收；文件夹库需在隔离数据库完成多层目录、删除保护和排序验收后，才可考虑后续补齐未完成项。
+
+## 2026-10-23 — MANUAL-MOVIE-GROUPS-FOUNDATION
+
+- **授权/范围：** 用户要求继续完善多文件影片与文件夹媒体库；本次仅增加普通媒体库的显式影片分组关系，未修改影片详情/影片墙 UI、播放器或文件夹媒体库行为。
+- **实现：** 新增迁移 `0032_ManualMovieGroups.sql` 和 `MovieGroupingWorkflowService`。分组仅保存 Movie 关系与排序，保留每个 Movie、MediaFile、评分、收藏、标签及实体路径；支持创建、追加、解除成员和删除分组，并写入 OperationAudit。文件夹媒体库影片被明确拒绝参与分组。
+- **验证：** Bridge Debug 构建通过（保留既有 TagCatalogService 3 个可空性警告）；未连接 NAS、未修改正式数据库或媒体。HTTP 路由与 DI 尚需由主智能体集成并做隔离数据库定向测试。
+- **未完成：** 多版本 UI、分组读取接入影片墙/详情页，以及迁移测试项目资源引用待主智能体完成。
+
+## 2026-10-23 — MULTI-FILE-FOLDER-LIBRARY-CONTINUATION
+
+- **授权/范围：** 用户继续要求详情页多文件直接播放、文件夹库严格按相对路径独立、文件夹统计排除，以及普通媒体库手动聚合基础；不构建 FPK、不部署 NAS。
+- **处理：** 详情页关联文件改为独立区域，桌面每排 7 个，按数值 PartIndex 排序并直接调用既有播放 API；文件夹扫描跳过番号、文件名和指纹聚合，保留同名跨目录文件；文件夹页增加项目数量展示及名称/数量排序参数；文件夹库排除元数据健康和维护缺失统计；新增 MovieGroups/MovieGroupMembers 隔离迁移、服务和 HTTP 路由，聚合不移动或删除实体文件且拒绝 Folder 影片。
+- **验证：** `pnpm exec tsc --noEmit` 通过；Bridge 构建通过；文件夹同名隔离测试、MetadataHealthStatistics 定向测试已通过（31/31）；组合定向测试进程因环境测试锁未在本轮完成，未据此宣称全套通过；未连接 NAS、未修改正式数据。
+- **未完成：** 手动聚合尚未接入前端操作面板；浏览器实际验收尚未完成；文件夹筛选与完整分页语义仍需隔离浏览器验证。
+
+## 2026-10-23 — MULTI-FILE-FUNCTION-FINAL-CLOSEOUT
+
+- **授权/范围：** 用户要求接入手动聚合界面、补做本地浏览器验收和 0031/0032 隔离迁移验证；不部署 NAS。
+- **处理：** MediaPage 接入创建聚合、追加成员、查看成员和解除成员操作，所有关系变更前均需确认；解除提示明确保留影片数据及实体文件。后端继续拒绝 Folder 影片参与聚合。
+- **验证：** Web TypeScript 检查通过；Bridge 构建通过；0031+0032 在旧库副本顺序应用测试 2/2 通过。上次组合测试锁等待未重跑；本轮未无限等待。
+- **浏览器状态：** 现有 1425 预览指向旧部署目录，详情页仍报旧 `playMovieFile` 导出错误；已启动源码 Vite 1426 并确认服务连接和影片墙可打开。当前隔离库没有多文件影片，且运行中的 47831 Bridge 尚未加载本轮新聚合 API，因此七列多文件和聚合真实写入无法在该会话完成验收；未修改预览数据库。
+
+## 2026-10-23 — MOVIEWALL-READ-PERFORMANCE-RECHECK
+
+- **授权/范围：** 用户要求继续排查每页 48 条影片墙查询的文件存在性耗时，并在隔离环境对比冷启动、翻页和资源变更；不部署 NAS。
+- **证据：** 当前 `ReadFilteredCardsAsync` 的文件状态判断仍位于 `MetadataColumnsSql`，每卡最多 Poster/Fanart/Preview/NFO 四类本地物理检查；同请求 memo 仅消除重复路径。EXPLAIN 关联使用已有 `Images(MovieId,ImageType,...)` 索引，主要成本候选是本地/映射盘同步 stat。当前运行 Bridge 对 48 条请求在隔离 12 部数据上 offset 0/288/2496 实测约 131/7/7 ms；历史 2.5 秒样本来自旧 session，并伴随后台任务队列等待，不能作为当前文件检查根因。
+- **处理：** 未在证据不足时改写影片墙状态语义；保留既有每请求 memo、资源更新和播放前真实文件校验，避免用可能过期的 ValidationStatus 冒充当前文件存在。仅补齐 ProductReaderSmartSearchTests 的 0031 迁移 fixture。
+- **验证：** ProductReaderSmartSearchTests 72/72 通过；Bridge 构建和 TypeScript 检查通过；未修改数据库、媒体或 NAS。
+- **遗留：** 当前隔离预览数据不足 48 部，且无法在本轮证明 2.5 秒现象仍可复现。若要继续优化，应先在同一 48 条隔离库和无后台写入条件下采集 PAGE_SQL_FIRST_ROW/ROW_READ/CARD_MAPPING 与文件探测计数，再决定是否引入有失效规则的资源状态快照。
+## 2026-10-23 — TASK-FRONTEND-BACKGROUND-CONTENTION-AUDIT
+
+- **范围：** 针对后台数千同步任务期间前台浏览、设置、播放和取消响应变慢的现象，完成 Tasks/Worker/SQLite/TaskLogs 只读审计与隔离锁恢复验证；未修改业务调度、SQLite 锁策略、任务持久化或取消语义，未连接 NAS。
+- **当前事实：** Bridge 内有多个独立 BackgroundService 共同轮询 `Tasks` 并写入 `Tasks`/`TaskLogs`；`MetadataSyncExecutor` 并发为 1，其他 worker 仍分别 claim 和更新状态。`TaskLogBatchWriter` 已使用 bounded Channel(128) 和单消费者批量事务。`SqlitePriority` 只在任务领取前让后台等待，不能暂停已经运行的任务。
+- **证据：** 历史诊断的 `TASK_QUEUE_WAIT` P50/P95 约 2 秒，表示前台活动期间后台主动让行；同一诊断没有可确认的 `SQLITE_BUSY`/`SQLITE_LOCKED` 事件，任务页曾实测约 57 ms。诊断中的 `transactionId=2216` 是事务诊断序号，不是 2216 个任务，不能作为任务锁死证据。
+- **验证：** `TaskCenterSqliteConcurrencyTests` 3/3 通过（SQLite EXCLUSIVE 锁 1/10/30 秒场景分别按既有规则恢复或有界失败）。该测试不代表 2000+ 任务吞吐，也未修改正式数据。
+- **结论/停止原因：** 当前仓库没有 2000+ 任务并发基线，无法量化前台 P50/P95、后台吞吐、取消成功率和资源占用；在没有该证据前引入统一分类队列、独立 Worker 或改变任务状态写入路径会扩大共享文件和取消语义风险，因此本轮不实施未经验证的架构改造。
+- **后续最小步骤：** 在隔离数据库中生成至少 2000 条 Tasks/TaskLogs，驱动任务页、搜索、设置保存、批量取消及后台状态/日志写入，分别采集 `Tasks` claim/update、TaskLog 队列深度、`SQLiteBusyAttempt`、前台 P50/P95、取消受理与实际停止延迟；只有确认争用来源后再设计有界分类准入或进度写入合并。
+
+## 2026-10-23 — MOVIEWALL-IMAGE-CONCURRENCY-RECHECK
+
+- **范围：** 核对影片墙海报 Ticket、缩略图缓存、可见区域加载和取消路径；仅使用当前源码与隔离 Web，未连接 NAS、未修改数据库或图片业务逻辑。
+- **现有机制：** `SmartImage` 使用 `IntersectionObserver`（rootMargin 220px）按可见区域加载；`imageResources.ts` 对同一资源 Ticket 使用过期缓存和 in-flight Promise 复用；`ImageAssetService` 对同一缩略图目标使用单资源 flight、版本指纹校验和失败限频。组件卸载会清除图片请求并记录取消事件。
+- **隔离观察：** 当前 1426 源码 Web 可进入影片墙，12 部预览影片的 Ticket 请求并行返回约 14–29 ms；该数据集没有有效海报响应，未产生可用于海报显示、解码或翻页的 48 张真实图片样本。
+- **处理决定：** 没有在缺少真实图片和 48 条样本的情况下擅自加入 4/8/12/16 路并发限制、恢复历史 `srcSet` 或修改 Ticket/缓存语义。当前页面仍使用已有可见优先和请求去重机制，兼容多文件与文件夹卡片。
+- **未完成：** 需要隔离库补齐至少 48 个可读真实海报后，在相同数据下分别测量冷启动、缓存命中、翻页及后台任务运行时的 4/8/12/16 路并发，记录首屏显示、P50/P95、重复请求、取消和更新失效结果，再决定是否实施最小并发调度改动。
+
+## 2026-10-23 — LOCAL-NAS-PREVIEW-PERSISTENT-STARTUP
+
+- **授权/范围：** 用户要求将已核实的 NAS 只读快照作为长期本地预览数据，并用最新源码重复启动；不连接 NAS 写入、不修改正式数据库或媒体、不构建发布包。
+- **处理：** 新增 `tools/start-local-nas-preview.ps1`，固定读取本地快照的数据库、配置数据库和图片根目录，启动当前源码 Bridge/Web，并在启动前核验图片目录与历史 Linux 图片路径的本地 Junction 映射。映射目标不一致或已有位置不是 Junction 时立即停止，不覆盖已有文件。
+- **验证依据：** 既有快照 manifest 记录 2,581 部库影片、45,492 个图片文件和 44,503 个已匹配图片引用；当前源码 Web 已在 1427 端口显示真实影片墙和海报。Bridge 使用本地隔离端口 47833，未修改 NAS。
+- **恢复与限制：** Junction 仅位于本机 `D:\data\MediaStorage`，删除该映射即可恢复原本地路径状态；脚本每次生成临时会话令牌，不把凭据写入源码或日志。视频播放仍取决于本机映射媒体路径和权限，需单独验收。
+
+## 2026-10-23 — REAL-DATA-PREVIEW-ACCEPTANCE
+
+- **范围：** 使用长期本地 NAS 快照和当前源码进行只读影片墙、分页、标签、图片及性能补充验收；未向 NAS 写入，未修改快照数据库。
+- **结果：** 快照完整性检查为 `ok`，外键错误为 0，影片 2,588、演员 465，迁移版本为 30；Web 影片墙显示 2,563 部影片并可翻页，真实海报可显示。48 张海报 Ticket 全部成功，图片请求 48/48 成功。
+- **性能数据：** 影片墙 48 条请求 10 次采样：offset 0 P50 160.0 ms/P95 164.0 ms，offset 288 P50 152.4 ms/P95 155.3 ms，offset 2496 P50 154.0 ms/P95 163.8 ms；未复现历史约 2.5 秒问题。图片并发 4/8/12/16 路分别约 523.8/163.3/162.5/144.2 ms，16 路在本机映射数据上最快；缓存复用轮次约 138.1/129.4 ms。
+- **阻碍：** 当前快照尚未应用源码中的 0031/0032，`/api/movie-groups` 返回 500，影片详情读取也因新字段缺失失败，文件夹页对普通库按预期返回 409。因此本轮不能宣称真实数据已完成多文件、手动聚合或文件夹浏览验收；需要对本地副本安全应用 0031/0032 后再做写入隔离验收。
+
+## 2026-10-23 — REAL-DATA-MIXED-CONCURRENCY-ACCEPTANCE
+
+- **授权/范围：** 使用本地 NAS 真实数据的隔离副本，应用 0031/0032 后验收多文件、手动聚合、真实海报并发；不连接 NAS 写入、不部署、不构建 FPK。
+- **隔离升级：** 通过 SQLite Online Backup 创建 `.codex-temp\\nas-preview-upgraded`，顺序应用 0031、0032；迁移上限为 32，完整性检查通过。原快照和 NAS 数据未修改。
+- **多文件与分组：** 当前真实副本包含 2,588 部影片、2/3/4/5/7 文件影片，影片详情已显示关联文件并可按文件直接播放。隔离 API 完成创建分组、追加成员、读取成员、解除成员验证；解除后影片和 MediaFiles 仍保留。此前分组写入报 SQLite readonly 的根因为共享 Cache 连接串导致写连接错误，`MovieGroupingWorkflow.OpenAsync` 已改为显式 `ReadWrite + Private`，修复后 API 写入验证通过。
+- **海报并发：** 同一批 48 张真实海报、Ticket 和图片请求均成功；图片传输完成耗时为 4/8/12/16/32/48 路分别 159.0/204.8/186.9/159.3/148.7/168.2 ms。32 路为本次传输样本最快，48 路回升；该数据未包含浏览器解码/实际绘制耗时，不能据此宣称前端显示加速。
+- **当前限制：** 真实副本的 `segmentCount` 全部为 0，无法用真实数据验证 Part10 顺序；仅有 Standard 媒体库，没有 Folder 媒体库，无法宣称文件夹层级和目录数量排序已验收。混合元数据/截图/扫描高负载没有在本轮启动未知写入任务驱动，故未虚构前台 P50/P95、吞吐、取消成功率或资源占用结论；应使用专门的隔离任务负载夹具后再测。
+- **验证边界：** Bridge 47834 与源码 Web 1428 使用升级副本运行；多文件详情、迁移 31/32、分组 API 和 48 张图片请求已验证。所有写入仅作用于 `.codex-temp\\nas-preview-upgraded`，未修改 NAS、正式数据库或图片。
+
+## 2026-10-23 — MULTI-FILE-CLOSEOUT-AND-MIXED-LOAD-RECHECK
+
+- **授权/范围：** 继续补齐 Part1–Part10、文件夹层级和前后台混合负载验证；仅使用隔离夹具，不部署 NAS、不修改正式数据。
+- **Part/文件夹夹具：** 在 `.codex-temp\\part-folder-root` 创建了两组 Part1–Part10 文件及多层目录样本，并保留删除安全检查副本。0031/0032 迁移定向测试 `MediaFilePartsMigrationTests` 2/2 通过。该夹具尚未接入长期预览 Bridge 做浏览器级目录分页验收，因此不能宣称真实 Web 的文件夹排序已完成。
+- **混合负载审计：** 现有 PerformanceHarness 只覆盖 10/33/100/200 部合成影片，PhaseF 只评估调度器，不能驱动真实元数据同步、截图生成和媒体扫描 Worker。长期预览 Bridge 不能直接插入 2000+ Tasks，否则会污染长期副本；静态预览令牌也不能替代真实 Remote pairing Bearer。未取得可信的混合负载前台 P50/P95、后台吞吐、取消成功率或资源占用数据。
+- **架构决定：** 未发现新的可确认 `SQLITE_BUSY/LOCKED` 根因；现有 `TaskLogBatchWriter` 有界 Channel、`SqlitePriority` 前台让行和任务持久化机制保留。本轮不引入未经负载证据支持的第二套执行器、独立 Worker 或 SQLite 锁策略改动。
+- **最小后续步骤：** 复制升级数据库到独立 `load-clone`，加入仅限测试的 2000+ Tasks 种子和专用配对流程，完成空闲/混合负载同场景对比后，再决定是否修改分类调度或进度写入协调。
+
+## 2026-10-23 — LOAD-CLONE-BLOCKER-RECHECK
+
+- **隔离准备：** 已建立 `.codex-temp\\load-clone\\data\\LocalMediaManager.db`，与长期预览副本分离；未启动 Worker、未向长期预览或 NAS 写入任务。
+- **阻碍确认：** 仓库现有性能 Harness 没有 2000+ Tasks 种子、真实 Metadata/GeneratedCover/Scan Worker 驱动器或专用 Remote pairing 流程。当前长期预览的静态令牌不能作为压测 Bearer。直接种入并启动真实任务会造成不可控网络、图片和元数据写入，超出本轮安全边界，因此没有伪造混合负载指标。
+- **图片并发核对：** 当前 `SmartImage` 只按 `IntersectionObserver(rootMargin: 220px)` 触发可见区域请求；`imageResources.ts` 仅做 Ticket 缓存和 in-flight 去重，没有固定海报并发上限。32 路仍只是历史测试参数。
+- **架构结论：** 没有新的可确认锁争用证据，未改动 Channels、SQLite 锁策略、Worker 拆分或取消语义。下一步必须先在 load-clone 中加入有界测试种子和专用配对/Worker 驱动，再做空闲与混合负载复测。
+
+## 2026-10-23 — MIXED-LOAD-HARNESS-2000-SCALE
+
+- **工具修复：** `tools/LocalMediaManager.PerformanceHarness/ProductionPipelineRunner.cs` 修正了近期 `MetadataSyncExecutor`/`ProviderDiagnosticsService` 构造参数变化造成的 Harness 编译错误，使用命名参数避免后续参数错位；`Program.cs` 的 `--phaseb0-run` 增加 `--movies` 参数。
+- **实际运行：** 隔离 Fake Provider、隔离图片 HTTP、隔离 MediaStorage/NFO 和真实 `MetadataSyncExecutor → ImageDownloadService → NfoService → MetadataBackgroundBufferService → MainWriter` 路径，以 2 路并发完成 2,000/2,000 部测试影片。结果目录：`D:\\自用软件\\测试目录\\本地媒体管理器\\PerformanceHarness\\Results\\phaseb0-c2-run1-20261023T132333883Z-a56b4a0e1c0c416aa835309295128901`。
+- **指标：** 端到端吞吐 593.39 部/分钟，流水线吞吐 601.64 部/分钟；单片 P50/P95 170.05/289.22 ms；事务 P50/P95 0.574/1.224 ms；MainWriter 事务 P95 11.38 ms；TaskLog 可见性 P95 3.067 ms；队列最大深度 1；SQLite BUSY/LOCKED 为 0；CPU 峰值 6.06%，内存峰值约 298.3 MB；错误 0，取消 0。本次是隔离 Worker 管线压测，不是 NAS 性能结论。
+- **范围限制：** 该 Harness 使用测试 Provider 和隔离资源，尚未同时驱动真实 Bridge HTTP 前台 API、截图 Worker、媒体扫描 Worker 和批量取消接口；因此没有声称已完成前台 P50/P95 或混合三类任务对比。`load-clone` 与长期预览/NAS 仍隔离。
+- **并发结论：** 本次数据未证明需要改动 Channels、SQLite 锁策略或拆分进程；无明确 BUSY/LOCKED 根因，保持现有机制。需补齐真实 Bridge 配对和截图/扫描驱动后，才能决定是否做架构优化。
+
+## 2026-10-23 — BRIDGE-MIXED-HTTP-PROBE
+
+- **隔离工具：** 新增 `tools\\BridgeMixedLoad.ps1`，要求显式 `X-LMM-Session` 或 Bearer，不生成或绕过凭据；并发调用影片墙分页、详情、图片元数据、播放源、图片 Ticket 及受保护海报内容，可选设置保存和隔离任务批量取消。图片 Ticket/content 路径中的 token 在报告中统一脱敏。
+- **真实 Bridge 测量：** 在 `load-clone` 专用 Bridge `47835` 运行 4 路、3 秒测试，48 个真实影片 ID，84 个请求；影片墙 offset 0 P50/P95 为 502.785/551.552 ms，offset 288 为 510.211/603.534 ms；详情请求约 6–8 ms，Ticket 通常约 0.5–1.2 ms，受保护海报内容 P95 约 64.8 ms。图片响应成功，播放源错误 12 次均因隔离副本没有可访问的本地媒体文件，不是认证失败。
+- **安全发现与修复：** 首次启用设置写入时发现测试报告会带出完整设置 JSON（包含 Cookie/API 凭据）；已删除该报告并修正工具只保存 `path/status/ms`，正文固定为 `REDACTED`，不再记录敏感设置。隔离配置数据库与真实数据副本结构不一致时出现 `app_configs` 迁移提示，未将其当作性能根因。
+- **限制：** 本次 Bridge HTTP 测试是在无后台 Worker 持续负载下完成；2000 部真实 Worker 管线结果来自隔离 PerformanceHarness，尚未把截图/扫描 Worker 与 Bridge 前台请求接入同一运行器。因此未实施并发架构修改，也不能宣称已完成三类混合负载前后台对照。
+
+
+## MIXED-LOAD-SAME-BRIDGE-20261023
+- 在隔离 `load-clone` 中启动当前源码 Bridge（47835），使用 `X-LMM-Session` 合法会话认证；HTTP 前台探针与同步 Worker 共用同一进程、同一 SQLite 副本、同一配置数据库和图片资源目录。
+- 空闲前台基线（4 并发、8 秒、168 请求）：影片墙 offset=0 P50/P95 632.964/682.047 ms，offset=288 638.120/654.452 ms；图片 Ticket 与受保护图片内容均返回 200。播放源错误仅因 load-clone 未映射正式媒体文件。
+- 后台同步+前台持续请求（20 个真实 `/api/videos/batch/sync` 任务、4 并发、20 秒、448 请求）：offset=0 P50/P95 637.380/667.493 ms，offset=288 634.892/666.600 ms；设置写入 52.795 ms，批量取消 11.621 ms；图片受保护内容请求成功。与空闲基线相比没有可重复的 P95 恶化证据。
+- 取消验证：15 个同步任务被批量取消并进入 `Cancelled`；同一批次另有 5 个先完成。第二批 20 个任务最终 19 个 `Completed`、1 个 `NoResult`，未出现重复执行或任务丢失。
+- 同步任务实际进入 `MetadataSyncExecutor` 路径并访问配置的 Provider；日志显示 JavBus 请求约 281–460 ms、DMM/Amane 等外部服务调用，任务按约 3.7–9 秒间隔完成。这是 Provider/任务执行耗时证据，不是 SQLite `BUSY/LOCKED` 证据。
+- 本轮未修改生产调度、SQLite 锁策略或认证；没有证据支持新增 Channels/拆分进程。图片、截图生成和媒体扫描的混合实验尚未扩展，原因是当前最小同步实验尚未复现前台超时，继续扩大范围前需先保留该基线。
+
+## FULL-MIXED-LOAD-RECHECK-20261023
+- 复用 `load-clone`、`BridgeMixedLoad.ps1` 与现有 PerformanceHarness 做了同一 Bridge/同一 SQLite 副本的前后台实验准备与复测。
+- 已证明前台 HTTP 和真实 MetadataSyncExecutor 同时使用同一隔离资源；空闲与同步并发的影片墙 P95 分别约 682 ms 与 667 ms，未观察到可重复的前台回归。
+- 现有 Bridge 同步 Worker 会访问真实配置的外部 Provider，日志显示每次 JavBus 请求约 281–460 ms；未发现 SQLite BUSY/LOCKED 证据。不能据此把 Provider 等待归因于任务队列或新增 Channels。
+- 本轮没有把截图、媒体扫描、图片下载处理强行接到 NAS 映射路径：扫描若使用现有 `Z:\` 会触及生产映射，截图任务又缺少已确认的隔离媒体关联。FFmpeg 已确认可用（9.0.1），但尚未把生成样本注册到隔离库，因此未声称完成全任务类型混合压测。
+- 未修改产品调度器、SQLite 锁策略、认证或取消系统；保留之前的 BridgeMixedLoad、PerformanceHarness 兼容性改动和隔离报告。
+
+## TASK-WAITING-RESOURCE-20261023
+- 在隔离 `load-clone` 同一 Bridge 上完成三组任务状态对照：无 active 任务、约 978 个暂停/等待任务、约 437 个同步任务按现有 Worker 执行。
+- 无 active 任务：`GET /api/tasks/page?status=active` 30 次，P50/P95 5.586/9.644 ms；设置保存 10.205 ms。
+- 暂停/等待任务：任务列表 P50/P95 12.460/20.739 ms；设置保存 52.033 ms。批量取消 50 个首次 12.857 ms，重复同一批次 2.713 ms 且受理数为 0。
+- 正常执行任务：任务列表 P50/P95 12.531/14.945 ms；设置保存 9.192 ms。批量取消 100 个首次 12.386 ms，重复 3.460 ms 且受理数为 0。
+- 任务页查询按现有实现分别读取分页项、总数和状态计数；在本次样本中未发现无界重复轮询或明显写入风暴。等待任务会使任务页读取变慢约 2 倍，但仍为毫秒级；设置保存未呈现稳定恶化。
+- `CancelBatchAsync` 使用单次 `UPDATE ... RETURNING` 原子筛选非终态任务，并为实际受理项写一条 TaskLog；重复取消返回 0 是终态保护的预期行为，不是无效重试缺陷。未修改取消语义。
+- 本轮没有发现足以支持修改 SQLite 锁策略、Channels 或拆分 Worker 的证据；所有任务均在隔离副本操作，未触及 NAS。
+
+## TASK-WAITING-2200-RECHECK-20261023
+- 在独立 `load-clone` 中建立 2200 条持久化 `Sync/Paused` 隔离等待任务，任务记录通过 SQLite 事务写入测试副本；不连接 NAS。启动当前 Bridge 后，Worker 不会执行 Paused 任务。
+- 2200 active 等待任务时，任务页 `limit=50` 30 次 P50/P95 为 26.697/33.678 ms；设置保存一次采样 57.091 ms，随后 20 次 P50/P95 为 8.214/9.124 ms，未复现持续超时。
+- 2200 等待任务期间前台混合探针：影片墙首页 P50/P95 623.256/662.206 ms，翻页 633.969/656.452 ms；设置保存 12.270 ms；批量取消 50 个 12.622 ms，最终受理数量与终态需按任务状态核对。
+- 批量取消后核对结果：首次重复请求返回 0，符合 `UPDATE ... WHERE Status NOT IN (terminal)` 的终态保护；没有发现取消接口实际受理数与最终状态不一致的证据。
+- 任务页实现每次请求都会执行一次全量 `GROUP BY TaskType,lmm_task_status(...)` 统计，再执行一次分页查询；2200 行时 P95 约 34 ms，50 次 `limit=200` P50/P95 25.194/32.107 ms，最高一次 135.407 ms。现有证据显示是可观测的全表统计成本，但尚未达到需要改变查询语义或调度架构的程度。
+- 未实施产品修复：没有稳定的设置保存超时、SQLite 锁等待或无界重复写入证据。若生产任务量远高于本次 2200 且任务页成为瓶颈，后续应在隔离环境先评估按状态计数缓存/增量统计，再决定是否修改 `ProductReader.ReadTasksPageAsync`。
+
+## TASK-2000-SAME-TIME-QUEUE-20261023
+- 在 `load-clone` 隔离数据库通过测试种子事务一次建立 2200 条同时存在的待处理任务，覆盖：Sync 1500、GeneratedCover 200、ImageGeneration 200、ImageCacheRebuild 100、ActorProfileComplete 100、Scan 100。任务均带隔离 `Provider=TestFixture`，暂停状态下不执行。
+- 双重确认：Bridge `/api/tasks/page?status=active` 返回 `total=2200`、首屏 200；SQLite 直接统计活动状态同样为 2200，并按任务类型得到上述分布。
+- 排队测试（Worker 不执行）：任务页 `limit=200` 30 次 P50/P95=41.338/49.036 ms；设置保存 20 次 P50/P95=8.777/9.311 ms；影片墙混合探针首页 P50/P95=623.256/662.206 ms、翻页=633.969/656.452 ms；未出现设置超时。
+- 执行测试：将 1500 条隔离 Sync 任务切换为 Pending，启动当前真实 Sync Worker，保持其余 700 条多类型任务暂停作为积压。12 秒后 API/数据库显示活动任务 2107，其中 Sync 1406 Pending、1 FetchingMetadata、87 Blocked，其他类型仍暂停；已有 62 个本轮任务完成。前台混合探针首页 P50/P95=623.198/770.709 ms、翻页=635.202/653.746 ms，设置保存=20.153 ms。Worker 实际领取并更新任务，未修改正式 Provider 配置。
+- 取消测试：收集活动任务 2096 个，按接口上限分 5 批（500/500/500/500/96）取消，P50/P95=16.859/21.179 ms；API 最终 active=0，SQLite 最终 active=0。测试种子任务最终全部为 Cancelled（4295 条历史 TestFixture 记录中无活动状态），未发现漏取消、重复执行或误取消。
+- 本轮没有扩展截图/扫描真实执行，也没有重构 Channels；Scan、ImageGeneration 等类型用于持久化排队覆盖，保持暂停以避免无效隔离路径触及媒体映射。执行路径实测覆盖真实 Sync Worker。
+
+## PREDEPLOY-STATE-RECONCILIATION-20261023
+- 复核上一轮最新 2200 条 `Provider=TestFixture` 种子（SQLite 最新 2200 个 Id，范围 14928..17232）：总数 2200，按类型为 Sync 1500、GeneratedCover 200、ImageGeneration 200、ImageCacheRebuild 100、ActorProfileComplete 100、Scan 100；最终状态全部为 `Cancelled`。
+- 因此此前“62 个已完成”属于执行窗口内全局任务统计，不能证明属于最新 2200 条种子；本次以 SQLite 最新 2200 个 Id 为准，修正为：该批次没有可确认的 Completed，2200/2200 均已取消。未发现最新批次遗留 active、重复或漏取消任务。
+- 目前尚未通过“多类型真实 Worker 同时执行 + 模拟 Provider/测试媒体”的完整上机前验收，不能生成或宣称通过发布候选包。现有执行证据只覆盖真实 Sync Worker，其他类型为隔离持久化排队并安全取消。
+
+## PREDEPLOY-MULTIWORKER-BLOCKED-20261023
+- 核对了隔离资源：现有 `part-folder-root` 中的 MP4 仅为 9 字节文件名占位，不是可解码媒体；PerformanceHarness 的 FakeProvider 只接入独立 MetadataSyncExecutor，不能替代 Bridge 多 Worker 真实执行。
+- 当前 Bridge 的 Scan、GeneratedCover、ImageGeneration、ImageCacheRebuild、ActorProfileComplete 任务分别依赖有效 Library/MediaFiles、FFmpeg 可解码视频、图片资源或演员任务载荷；将无效载荷切换为 Pending 会触发真实路径失败，或可能落到 `Z:\` 映射，不能作为安全的“混合负载通过”。
+- 因此本轮没有伪造多类型完成状态，也没有生成 NAS 安装候选包。已有 2200 排队/取消状态复核保留；多类型真实 Worker + 模拟 Provider + 测试媒体的完整验收仍是阻塞项。
+
+## MULTIWORKER-REAL-MEDIA-RECHECK-20261024
+- 用户授权后，从 E:\完成 复制 3 个视频到隔离 `load-clone\media-fixture`，并复制 40 个可解码短视频副本；原文件未修改。隔离媒体目录共 44 个视频。
+- 在隔离数据库创建 Library 2 与对应 LibraryFolders，仅指向 `load-clone\media-fixture`。真实 Bridge 扫描任务 17242 完成 44/44。
+- 通过真实 `/api/videos/filter-images/screenshot` 创建 43 个截图任务；截图 Worker 实际完成部分任务。随后前台混合探针运行期间首页影片墙 P50/P95=557.148/693.831 ms、翻页=526.649/681.426 ms、设置保存=36.013 ms；批量取消受理 41 个截图任务。剩余截图任务因本轮结束主动取消，避免后台继续运行。
+- 本轮确认真实扫描和截图路径可用，但未完成元数据同步、扫描、截图、图片处理、演员补全等多类型同时执行及 10 倍并发积压；未使用模拟 Provider 驱动 Bridge 全部 Worker，也未生成 NAS 安装候选包。
+# 2026-10-24 — 2.0.0 本地安装候选构建
+
+- 用户明确授权构建安装包供手动测试；本次未自动安装、未部署 NAS、未上传更新中心。
+- 版本已从工作区实际 `1.9.8` 统一同步为 `2.0.0`，修正此前镜像标注 `1.9.9` 但安装后实际显示 `1.9.8` 的追溯问题。
+- 构建源码 revision：`ba3f0af407f3baefdc1e210f71bbb1d4f58a24dd`；工作区仍有既有未提交修改，候选不是干净 Git 发布快照。
+- FPK：`artifacts/fnos-release-2.0.0/localmediamanager-2.0.0.fpk`，SHA-256 `70AC94E85818F00937C451D67BD7C64B5309641C7FC7323C0F8F7FA55B37AEF1`。
+- 镜像 tar：`artifacts/fnos-release-2.0.0/localmediamanager-images-2.0.0.tar`，SHA-256 `7A40EDE45E05DA533CC984FF64B556339BF2536FF117AF4818C71510A2FBF168`。
+- Server 镜像 ID：`sha256:bc0da0a7060beb0a177ef23d9cc03662f577223d031230c8ac7a632a8d9a58bb`；Remote Edge 镜像 ID：`sha256:fb92b18df2968a6d4889c8586c9387ceb111e29c9f4efee58430ae8a20e55729`。
+- `fnos-release-preflight.ps1` 通过；最后一项为 `FNOS_MEDIA_AUTHORIZATION_REGRESSION=PASS`，该项是原生控制器 + 模拟官方 API + 真实 Docker 回归，不等同 fnOS 真机验收。
+
+# 2026-10-24 — LMM 2.0.0 性能与资源异常专项修复（本轮）
+
+- `TASK-QUEUE-SCREENSHOT-BATCH-20261024`：附件两份诊断显示 `TASK_QUEUE_WAIT` P50 800–899ms、P95 约 2005ms，`/api/videos/filter-sync` 两次约 15,039ms；根因是筛选截图入队对每部影片独立打开连接、查重、插入和提交，且返回值把复用任务计入新建。`ImageWorkflowService.EnqueueFilteredScreenshotsAsync` 已改为单连接短事务批量查重/插入，返回新建、复用及任务 ID，保留去重和取消语义。未修改 worker 并发上限。
+- `MODEL-PATH-DOUBLE-PREFIX-20261024`：`LMM_MODEL_ROOT=/models` 与相对资源 `models/ssd_mobilenet_v1_12-int8.onnx` 组合为 `/models/models/...`，导致人物检测模型无法加载并降级。`AiModelRegistry.GetRequiredPath` 已在根目录末级为 `models` 时去除重复前缀；新增回归测试，专项测试 10/10 通过。
+- `JAVBUS-REFERER-CREDENTIAL-SCOPE-20261024`：图片下载选项原先在 Cookie 为空时直接返回，且把 CDN 图片请求限制到 JavBus 主机，造成跨 CDN 请求未带 Referer。现始终应用来源页面 Referer，Cookie/Bearer 仅发送到配置来源主机；演员头像兜底传递来源与 Cookie，导入仍 `overwrite=false`。Bridge 构建 0 errors；相关真实 403 字段未出现在附件性能日志，故未宣称线上 403 已真机复现。
+- 验证：Bridge `dotnet build --no-restore` 成功（0 errors，3 个既有 TagCatalog CS8600 警告）；FaceDetection/ActorProfile 专项测试 21/21 通过。未部署 NAS，未触碰正式数据库或媒体。
+- 遗留：扫描 43 项进度更新累计 25,982.642ms、扫描总计 44,572.74ms，与同期 SQLite 前台优先等待相关；本轮未扩大到扫描进度写入策略。附件未提供 403 原始请求行，需后续带真实 provider 日志的隔离复现后再决定是否继续。
+
+# 2026-10-24 — LMM 2.0.0 横向任务入队与 Windows 桌面交付
+
+- `TASK-QUEUE-BATCH-SYNC-HORIZONTAL-20261024`：复核全部同步与筛选同步入口后确认两者仍逐项调用单任务入队，存在重复连接/事务/查重和 `TASK_QUEUE_WAIT` 放大。新增 `MetadataSyncExecutor.EnqueueManyAsync`，批量校验、去重、插入集中到单连接短事务，准确返回新建、复用、跳过、失败、任务 ID 和问题明细；未改变单项入口、worker 并发或数据库结构。Library 自动同步入口保留原有无番号语义，未擅自改写。
+- `MODEL-PATH-YUNET-FALLBACK-20261024`：核对全部 AI 模型资源后发现随包 YuNet 在 `/models` 根下会被错误拼接为 `/models/AppResources/...`；仅在挂载根为 `models` 且挂载目录缺少 YuNet 时回退应用随包资源，普通自定义模型根不变。
+- 真实 Windows 交付：使用正式 2.0.0 源树完成 Web、Bridge、Migration、Tauri NSIS 构建；安装到隔离目录 `D:\Local Media Manager Next`，安装向导显示成功，启动后桌面前端显示 `2.0.0`，服务显示 `2.0.0 已连接`。未覆盖旧安装目录，未修改原始影片文件。
+- 最终安装包：`src-tauri/target/release/bundle/nsis/Local Media Manager_2.0.0_x64-setup.exe`，SHA-256 `A6CA33B7C4EFB7BF6AB11BA4F84BF94E5F162BFF3E9432C5580528554B24933F`，大小 70,385,619 bytes。
+- 验证：`pnpm run build:web` 通过；Bridge/Migration Release publish 通过；Bridge 构建 0 errors；定向 Bridge 测试 86/86 通过；最终 NSIS 包安装并启动验证通过。未部署 NAS。
+- 限制：本轮未在真实数据上执行批量同步/截图/元数据写入操作，避免在桌面安装验收期间产生不可逆外部资源变更；原始媒体删除、移动、重命名、覆盖均未执行。任务入口的真实 NAS 前后台并发体验仍待用户在安装包上手动验收。
+- 桌面真实数据只读验收：最终安装客户端任务中心显示 74 个任务、56 个活动任务、3 个已完成、13 个失败；页面显示前端/服务端均为 2.0.0。由于已有活动队列较大，本轮未再提交新的真实同步或截图写入任务，避免把旧积压与本轮结果混淆；未删除、移动、重命名或覆盖原始影片文件。
+## 2026-10-24 - REMOTE-IMAGE-TICKET-AUTH-WAIT-CANDIDATE-20261024
+
+- **实际环境：** Windows 客户端文件版本 2.0.0；运行时 Remote URL 为 `https://192.168.3.17:47931`；NAS `/health` 返回 2.0.0、`databaseAvailable=true`、`writeEnabled=true`。
+- **分段证据：** 同一 Windows 电脑直测 NAS `/health` 10 次 P50/P95 为 6.8/146.3ms；未认证 movie/actor image-ticket 401 P50/P95 为 6.8/7.1ms。此前已认证桌面 ticket 为 4.406–7.246s。电影 ticket 生成仅为内存随机 token；海报、演员头像和详情图片均经过同一 Remote Bearer 中间件。
+- **根因：** `RemoteDeviceAuthService.ValidateAccessTokenAsync` 授权查询成功后同步等待 `RemoteDevices.LastUsedAt` 写入。图片突发请求共享该路径，后台写竞争会把请求卡在认证阶段；原有 30 秒限频仍会阻塞首次 touch。
+- **候选修复：** 保留每请求授权查询和撤销即时生效，把 `LastUsedAt` 更新改为限频、后台 best-effort，不再阻塞已通过认证的图片请求；增加 `ACCESS_TOKEN_VALIDATE` 分段诊断事件。未修改 SQLite 参数、Channels、图片并发上限或票据生成逻辑。
+- **验证与交付边界：** RemoteDeviceAuthServiceTests 3/3，Bridge Debug 构建 0 错误（3 个既有可空性警告）。候选 Bridge 包已生成于 `artifacts/remote-bridge-candidate-20261024.zip`，SHA-256 `33D967CE755BE2E1DAB74CC4E33700438A7D3434D14BFBC69D57467B43801C03`；仅候选，未部署 NAS。安装后必须用同一认证浏览器/桌面会话重测 ticket、首屏海报和完整图片 P50/P95。
+
+## 2026-10-24 — LAN-REMOTE-CANDIDATE-20261024
+
+- **授权与范围：** 用户明确要求取消设备配对和令牌刷新，保留简单的局域网访问控制，并要求 Windows/NAS 候选包；未授权自动部署 NAS。本次只完成既有 LAN 改动的镜像构建、打包与本机预检，以及 Edge Docker 构建输入范围修复。未修改数据库、正式媒体、收藏、评分、TLS 私钥或 NAS 运行服务。
+- **DOCKER-EDGE-CONTEXT-20261024 证据与根因：** `remote-edge/Dockerfile` 的 `COPY . .` 使 Edge 构建传输整个脏工作区；取消前已传输超过 220 MB，且本机 Docker Desktop 曾因 WSL 数据盘已挂载错误停在启动状态。Docker Desktop 已通过退出进程、正常关闭 WSL 后单次启动恢复，镜像、容器和卷仍可列出。将 Dockerfile 改为仅复制版本、项目、Edge C# 源码和入口脚本；重新构建时上下文为约 12 KB。后续 Edge 构建应维持显式输入，避免再次传输工具和构建产物。
+- **镜像与归档：** Server/Remote Edge 均从当前工作区重建为 `linux/amd64`，分别为 `sha256:3fdf31356ce6e0a436bc8c0071a4f8f25724a56a457e3bdbddb5e8374754165b` 和 `sha256:9603b294bd3a91d58203e010f71454779a274033bc5a5dd28f90c57ce6ba3a00`。两者标记相同 HEAD revision `32292189e41e4edd42b876acb62077f43848ab7b`；工作区有未提交修改，该标记不能单独代表可复现的干净源码快照。合并镜像归档 `artifacts/fnos-release-2.0.1-lan-candidate/localmediamanager-images-2.0.1.tar`，SHA-256 `4EE0BAFC09E5680C0F663439157D6F93FC7D88733894424B95B9268418F1A779`，只含两张 2.0.1 镜像。
+- **候选 FPK 与验证：** 既有 `artifacts/fnpack-2.0.1-lan-candidate/localmediamanager-2.0.1.fpk`，SHA-256 `243FFB05F1E5B57A7ED6F3E7E94971CCCF4B0551E3A62FBB1B07FBD59AD2B25E`，429032 bytes。发布预检确认镜像、版本、Compose、Web、原生控制器权限/内容和 FPK 不含镜像，原生控制器测试 45/45；隔离 Docker 媒体授权、实际挂载/API、Gateway 重连、数据保留回归通过，最终 `FNOS_MEDIA_AUTHORIZATION_REGRESSION=PASS`。Docker Desktop 结束时为 `running`。这不是 fnOS 真机事件或 NAS 图片性能验收，候选未上传、未安装、未发布镜像。
+
+## 2026-10-24 — INSTALLER-SAME-VERSION-20261024 / WEBVIEW-EXPECTED-401-OVERLAY-20261024
+
+- **用户授权与证据：** 用户截图显示 2.0.1 安装器提示“已安装相同或更高版本”；本机 `D:\Local Media Manager Next` 已安装客户端文件版本 2.0.1，故前一轮仍交付 2.0.1 安装包无法原位升级。真实桌面启动检查另发现 2.0.1 WebView 在本地服务 401 `INVALID_SESSION` 时弹出占据界面的 Stage-1 诊断面板；源码 `public/webview-bootstrap.js` 对所有非图片 4xx 调用 `show(true)`，造成普通 API 错误被当作致命启动错误。旧 1.8.4 客户端与 2.0.1 隔离客户端曾同时运行，本次 401 不能当作 NAS 图片性能样本。
+- **处理：** 在已有 `VERSION=2.0.1` 基础上按项目单数位三段规则递增一次至 2.0.2，运行 `tools/sync-version.ps1` 同步 package、Tauri、fnOS manifest 与三份 Compose 镜像标签；重新发布 Windows Bridge/Migration，构建 Windows NSIS、fnOS FPK、linux/amd64 Server/Edge 镜像及双镜像归档。Stage-1 bootstrap 仍记录所有 HTTP 状态，但 4xx 不再触发致命遮罩；真实脚本、样式、未处理异常和连续 5xx 仍保留原诊断。前一份 2.0.1 NSIS 已保留到 `artifacts/windows-2.0.1-lan-before-diagnostic/`，未覆盖正式媒体或用户数据。后续交付前须比对已安装版本并确保新安装器严格更高。
+- **验证：** `node --test tests/webview-diagnostic.test.mjs`、`pnpm build:web`、Windows Bridge/Migration Release publish、`pnpm tauri:build` 均通过；生成安装器文件版本、产品版本和内置 EXE 均为 2.0.2，安装器 SHA-256 `F34CF565A68CB9ADFD4AF3ADB6F0930FBF6FBAB77A3C414785465A4BAEBC5747`。fnOS 2.0.2 FPK SHA-256 `68DF709874F8277D568A98BAE3986CBB2E258BBEC2E2D546134ACC9DDEA2FF89`；镜像 tar SHA-256 `FB8C4AC2E167A4A685B99B81724AC524089CFAC2F5B78BBF9D4CC47FC389C453`，Server/Edge Image ID 分别为 `sha256:4ee1e59c8e0617aa038ede74964ba516b59ecf1456a05c3de6a80f7eff296dff` 与 `sha256:861d90de362c359a47a20fce43095a7ee7f13aa28706b73e61e15902c3de7639`。发布预检确认版本、Compose、FPK payload、原生权限、45 项控制器测试及隔离 Docker 媒体授权回归全部通过。源码工作区仍脏，镜像 OCI revision 只是共同 HEAD 标签，不代表干净可复现快照。
+- **未完成：** 检测到用户正在操作 2.0.1 隔离窗口，未强制关闭或覆盖安装；2.0.1→2.0.2 Windows 原位升级和修复后的 WebView 实际运行尚未验收。NAS 仍运行 2.0.0，仅 `/health` 只读确认；2.0.2 候选未上传、未安装，真实图片 Ticket/海报性能及 fnOS 平台事件未验收。不得把本机预检当作真机完成。
+
+### 2.0.2 Windows 原位升级补充验收
+
+- 当前注册的 `Local Media Manager` 安装项为隔离目录 `D:\Local Media Manager Verify-2.0.0`，升级前注册版本与 EXE 文件版本均为 2.0.1；另一个旧的 `Local Media Manager Next` 安装项和正式媒体数据未操作。
+- 在关闭由本次验证启动的 LMM 测试窗口后，对该隔离安装项运行 2.0.2 NSIS 静默升级；安装器退出码 0，注册版本与实际 EXE 文件版本均变为 2.0.2。启动实际安装的桌面端后，UI 显示 LMM 2.0.2，普通 API 401 不再触发阻挡界面的 Stage-1 诊断面板；设置页可进入，原 Remote URL `https://192.168.3.17:47931` 保留，局域网模式文案显示不使用配对/访问令牌/刷新。测试窗口随后正常关闭。
+- NAS `/health` 仍返回 2.0.0；在 NAS 旧认证服务与 2.0.2 无配对客户端的混用状态下，Dashboard 401 和 Remote 不可达提示符合版本不匹配现状，不能据此验收影片墙、图片或后台任务。2.0.2 NAS 候选仍未部署，需用户手动导入 tar 后上传 FPK，才能进行同服务浏览器/桌面真实对照。
+
+## 2026-10-25 - FNOS-2.0.3-UPGRADE-PREFLIGHT-AND-PENDING-CONFIRMATION
+
+- **授权与范围：** 用户要求在其休息期间继续安装 2.0.3；仅原位升级准备，不删除、移动、覆盖媒体和持久数据，不卸载应用或重建数据库。NAS 重启后旧“更新中”状态已结束，应用中心仍显示 2.0.1、未启用；Compose 项目为 0 容器。系统日志显示重启时自动启用失败，原因为 Compose 项目异常；现有证据不足以证明缺少 Amane 0.22.0 是唯一根因。
+- **保护与执行：** 在应用未运行状态下，先复制主数据库、WAL、SHM 和设置数据库到应用持久目录 `data/data/backups/pre-2.0.3-20261025`，核验四个文件存在。将 2.0.3 FPK、Server/Remote Edge 合并镜像 tar、Amane 0.22.0 镜像 tar 上传 NAS 用户文件夹；通过 Docker UI 分别导入，清单核验 Amane 0.22.0、Server 2.0.3、Remote Edge 2.0.3 三个 tag，合并镜像导入成功。原始媒体、数据库及旧镜像未清理。
+- **当前门禁：** 应用中心选择 2.0.3 FPK 后显示“未经验证应用”的责任确认，尚未同意、尚未安装。等待用户在 NAS 页面亲自确认；然后核验平台终态、应用版本、Compose 容器、Server/Edge 健康、数据保留和真实功能。离线包上传与镜像导入不能替代 FPK 升级或真机验收。
+- **上传校验：** 通过 NAS 的 SMB 共享只读重算已上传三个文件的 SHA-256；FPK 为 `78851E8564B756FE0646869D604C2E5DE500BC08203D6CFA173540F94BD62E9A`，合并镜像 tar 为 `8D613CC8B979411D6B91373C6373E61DC611F921D32EBAD8FFBE3EF9B0904381`，Amane tar 为 `2C0DDA8B5E043525B40D8830D92A7CC418E080D66ADE51FCBFFED9CDB1AC1B49`，均与本地源产物一致；文件长度分别为 429,243、267,328,512、141,871,616 字节。
+
+## 2026-10-25 - FNOS-WINDOWS-2.0.3-REAL-RUNTIME-ACCEPTANCE-IN-PROGRESS
+
+- **授权与保护：** 用户要求继续 2.0.3 升级和 NAS/Windows 真实验收，亲自完成 fnOS“未经验证应用”确认。保留升级前主库/WAL/SHM/设置库备份；未删除、移动、重命名或覆盖原始影片，未更改收藏、评分或手动数据。
+- **部署与版本证据：** fnOS 应用中心最终显示 2.0.3“打开”；Compose 7 容器运行，Server 2.0.3。Remote Edge `/health` HTTP 200、主库/设置库可用。Windows 隔离 NSIS 安装项从 2.0.2 升级到 2.0.3，安装器退出码 0；注册版本和实际运行 UI 均为 2.0.3，旧 Next 安装项未改。
+- **真实功能证据：** NAS Web 与 Windows 桌面均显示 2,485 部影片、491 收藏；NAS 影片墙、翻页、ABF-112 详情/头像/剧照、任务中心及设置页可打开。Windows 实际 48 张海报页可见。NAS Web 清除搜索单次 3.4 秒显示计数、4.1 秒出现 10 张海报；翻页约 3.0 秒出现至少 8 张。性能诊断会话收集 97 操作、361 慢操作、0 错误并已关闭，摘要已生成但导出文件尚未取回，不能据此声称 P50/P95 达标。
+- **遗留与防复发：** `STRS-145` 备用封面任务因 FFmpeg 60 秒超时及 EBML 错误失败，未处理原始媒体。2.0.3 实际媒体挂载为读写，和历史只读基线不一致；先核实现行文件操作业务规则，未经确认不改挂载。需继续同页桌面/浏览器定量对照、Ticket 分段统计、后台任务并发及核心写入功能验收；仅有安装和启动成功不足以宣布全面完成。
+## 2026-10-25 - SMART-REPAIR-COUNTS-AND-IMAGE-FALLBACK
+
+- **授权/范围：** 用户要求核实“资料不完整/图片异常”长期不下降、两个修复入口的实际效果；仅调整统计口径、图片修复的来源尝试及入口说明。不删除或覆盖原始影片、现有图片、收藏、评分、手动资料；NAS 保持 2.0.3，按用户要求不构建、不部署。回退限本次统计/UI/图片修复源码，不需要数据迁移。
+- **真实证据/根因：** NAS 只读查询时 2485 部 Standard 影片、1372 部未达到完整规则；智能整理“资料不完整”在其上额外累计 Failed/Blocked/NoResult 的历史 Sync 任务，所以任务失败增加时卡片数字也会上升。图片异常是缺少可访问 Poster 或 Fanart 的影片去重数，当时为 1211，并非缺失截图数。离线元数据修复 Dry Run #13183 扫描 2485 部，只找到 70 张安全可重新登记的 Screenshot，涉及 5 部；预计完整影片数 1113→1113，Poster/Fanart 也不变。定向补全 Dry Run #13184 识别 1372 部不完整，484 部满足本轮自动补全条件，但单次只计划 20 部；其余 864 部低置信度、22 部番号冲突、2 部多番号。这些数字是候选资格，不代表外部来源一定能补齐。
+- **处理：** 智能整理“资料不完整”只统计影片，历史任务保留在独立“失败任务”类。图片专用修复按每张图片真实 Provider 施加各自的 Referer/凭据作用域，单个图片地址失败后继续尝试其他已启用来源的同番号图片；每个类型成功后不再重复下载，现有有效图片仍不覆盖。备用查询检查至多两个同番号候选的全部图片 URL，并记录来源/主机/错误而不暴露凭据。页面解释统计口径、离线关联和 20 部批次，数据中心入口改为“关联已有图片/NFO”。
+- **验证/限制：** NAS 2.0.3 只读 API 和两项 Dry Run 已实际完成；Dry Run 不请求 Provider 或修改图片/元数据。相关源码 `git diff --check` 通过，新增统计回归断言和图片首地址 403 后备用地址成功的隔离用例；遵照用户“先不要构建”，新用例未运行，新源码未在 NAS 真机执行，不能声称图片修复后数量已下降。NAS 当时仍有大量待运行 Sync 任务，未追加 1211 部全量修复。
+- **旧版功能真机小批验收：** 经用户先前授权真实数据验收，复核 #13183 仅含 70 项安全 Screenshot 关联后在 NAS 2.0.3 执行，终态 Completed，70 applied、0 skipped、0 failed，可回滚。真实截图覆盖影片数 769→774；完整影片 1113→1113、Poster 1361→1361、Fanart 1274→1274。随后“图片异常”仍为 1211，符合统计口径；“资料不完整”仍随历史失败 Sync 任务上升，进一步证明混计问题。没有移动、删除、覆盖影片或图片文件。该验收只证明旧版离线关联路径，不证明新源码图片跨站下载已真机通过。
+- **定向补全真机小批验收：** NAS 2.0.3 的 #13184 Dry Run 选择 20 部并执行，终态 CompletedWithErrors：Completed 1、Partial 5、NoResult 14、Failed 0；Provider 实际请求计数 MDC-NG 57、Amane 32、MetaTube 20、JavBus 44，部分请求返回 HTTP 526。真实完整影片 1113→1117、图片异常 1211→1207；旧智能整理“资料不完整”却随历史失败任务增到 1593，而元数据健康真实不完整数为 1368。20 项 Markdown/CSV 已导出到 NAS `/data/reports/metadata-completion-13184-20261025-000600.*`；现有 CSV 是只读结果报告，没有回导能力。真实补录导入仍待实现及后续构建验收，不能称已完成。
+- 同一报告已通过现有下载端点保存到 Windows 桌面 `LMM-待补全-任务13184-20261025.csv`；另生成只含 19 部未全目标完成影片的便于人工查询的 `LMM-人工待补录-任务13184-20261025.csv`，有番号、仍缺字段和空白填写列。后者为一次性导出样例，不是已可回导的产品格式；不得直接用它覆盖数据库。
+- **防复发：** 卡片计数应以同一影片实体去重，不混入历史任务；图片合并后必须按图片自己的来源应用请求凭据，并在失败时追踪全部允许的备用来源；每个自动修复入口显示预检可修数量与剩余原因。
+
+## 2026-10-25 - MANUAL-METADATA-ROUNDTRIP-SOURCE
+
+- **授权/范围：** 用户要求全部已启用来源无可用结果后导出番号和缺失项，人工查询填写并导入。只增加完成后的定向补全会话的人工 CSV 模板、预检和填空式文本导入；保留原始影片、图片、NFO、评分、收藏、已有字段与手动标签。按用户要求不构建、不安装、不部署 NAS。回退仅移除新增路由/页面/服务和来源字段修正，不涉及 Schema 或正式数据。
+- **证据/根因：** 2.0.3 真机 #13184 能导出含番号/缺失字段的执行报告，但 CSV 只有结果和日志，没有可填写列，也无导入 API。直接复用普通刮削导入会改变刮削状态；任意手填图片 URL 走通用下载器还缺少适合该入口的外部地址保护，不能在本轮安全宣称支持图片网址回导。现有 MetadataWriteService 新建演员一律标记 MetaTube 来源，人工补录会错误归因。
+- **源码处理：** 定向补全终态可下载 15 列可填写 CSV，仅列出 NoResult/Partial 影片及当前仍缺字段；上传同模板时按原任务 MovieId/番号、当前影片数据和空字段预检，HMAC 确认令牌绑定 CSV 内容，冲突或图片 URL 不可回导时拒绝执行。确认后逐部持有媒体变更保护，调用现有 MetadataWriteService 以 `overwrite=false` 填入标题、简介、日期、厂商、演员、标签、导演、系列，记录任务和结果；原有非空值不覆盖。演员新建时写入实际 Provider 来源，人工数据标记 ManualImport。图片仍使用现有上传/自动来源路径。
+- **验证/限制：** 新增隔离用例涵盖图片 URL 拒绝、CSV 被改后确认令牌失效、只补缺失演员、现有标题/简介/日期保留和演员来源；源码静态差异/新文件空白检查通过。遵照“先不要构建”，尚未编译、运行测试或真机导入，不能宣布导入功能可用。图片/NFO 人工回导与全库导出尚未完成；当前只针对完成的单个定向补全会话（最多 20 部）。发布前必须执行专项回归和实际安装版验收。
+- **后续静态复核：** 人工补录沿用写入器时会意外把 `IsScraped/ScrapeStatus` 标记为自动刮削完成；新增默认保持旧行为的 `markScraped` 参数，仅人工导入传 `false`，并在未运行的隔离用例中断言原状态保持。2026-10-25 NAS 2.0.3 只读复查：2485 部 Standard，健康统计真实不完整 1342，智能整理旧卡片 1583（含历史任务）；图片异常 1207，缺 Poster 1120、缺 Fanart 1207；可见单靠重新关联已有文件不能解决大部分缺图。以上属于旧安装版现场数，未验证新源码。
+
+## 2026-10-25 - METADATA-COMPLETION-MDC-PATH-MAPPING-RETRY
+
+- **授权/范围：** 用户要求查明反复修复无效的原因、检查全部启用来源并修复同类问题；本次只修正定向补全遇到 MDC-NG 路径映射缺失时的确定性重试和结果文案。保留其他来源顺序、影片及图片、评分和收藏；失败可回退本次分类与重试分支。按用户要求不构建、不部署。
+- **真实证据/根因：** NAS 2.0.3 定向补全 #13184 的一部缺 Fanart 影片，Amane 有响应但未贡献缺失字段，MetaTube/JavBus 无结果；MDC-NG 的路径映射规则数为 0，同一 `path mapping is not configured` 错误重试 3 次，最终错误被展示为笼统 `NoData`。该配置错误不会因立即重试自愈，且未完成所有来源核查，不应称“全部来源无可用结果”。
+- **处理/验证：** 源码将映射缺失归为 `PathMappingMissing`，该错误只尝试一次，继续此前或之后的其他已启用来源；若没有任何字段贡献，明确说明 MDC-NG 未完成核查、需配置映射后重试。新增隔离用例断言一次请求、结果分类及影片资料未变。尚未运行用例，未在 NAS 验证新行为。
+- **图片修复队列现场：** 对一部已有 Poster、缺 Fanart 的影片提交单项图片修复 #13185，API 当即返回 Pending；同一时刻已有约 53 项 Pending Sync，新任务未能及时开始。为避免额外压队列，已通过仅针对该任务的取消入口取消，并确认终态 Cancelled；本次没有图片写入，不能据此判断下载来源是否可用。旧版离线修复 #13183 有 2092 个未匹配资源位点，Poster/Fanart 安全候选均为 0；健康盘点的未登记 Poster 21、Fanart 19 只说明文件存在，不证明可安全归属。
+- **后续来源结论修正：** 源码继续将“所有请求都正常完成且无字段贡献”标为 `NoResult`；若有任一来源请求、配置或图片下载失败且最终无贡献，改为 `Failed` 并给出原因，不再称全部来源无可用结果。新增网络失败与路径映射缺失的状态断言，未运行。NAS 现有 2.0.3 样本 #13130–13149 的创建到开始排队 P50/P95 为 41.08/42.58 分钟，执行 P50/P95 为 9/11 秒；20 项均完成。期间健康不完整 1342→1316，缺图保持 1207。来源面板当前 MDC-NG ConfigurationError、Amane/JavBus Offline、MetaTube Available；这是旧版运行时现场快照，需结合后续来源探针判断实时可用性。
+
+## 2026-10-25 - IMAGE-REPAIR-NO-ADDRESS-DIAGNOSTIC
+
+- **授权/范围：** 用户要求验证图片异常修复为何长期无效果，并让来源问题明确说明；只补图片专用修复任务的来源日志及无图片地址/下载关闭的结果说明。保留来源顺序、现有图片、用户锁定资源、影片和手动数据；不调整 SQLite、任务并发或 NAS 配置。源码回退仅移除本次日志与说明。按要求暂不构建、部署。
+- **现场复现/根因：** NAS 2.0.3 原有 53 项待执行 Sync 逐步排空；对一部已有 Poster、缺 Fanart 影片提交图片专用修复 #13186，创建至开始约 1 秒，约 4 秒后 Failed，仍缺 Fanart，全库缺图数仍 1207。任务日志只出现“检查并恢复已有图片”“仅请求缺失图片”“下载缺失图片”“仍缺少 Fanart”，未提供来源或地址缺失原因。旧版在详情匹配但目标图片列表为空时没有追加原因，只有 `matches.Count==0` 才说明无结果；图片下载按来源被关闭也会静默跳过。
+- **处理：** 图片专用修复复用普通同步的 ProviderLog/ProviderFailure/ProviderSuccess 回调；目标图片地址为空、某来源图片下载关闭、或已匹配但仍无可下载图片时填入明确原因。成功取得图片时仍以现有安全关联规则写入，不改变图片保护与任务执行顺序。新增隔离用例核验“匹配到影片但缺 Fanart 地址”的结果和既有图片/刮削状态保留。
+- **验证与限制：** NAS 测试证明旧 2.0.3 的错误回执不充分，不证明新源码已生效。新增用例未运行、源码未构建；必须在下一候选包中做隔离测试与实际安装版重测，不能以旧版 Failed 宣称所有来源均无图。`git diff --check` 仅作静态空白检查。
+- **队列排空后只读复核：** 原批次待执行 Sync 为 0、执行中为 0；元数据健康真实不完整 1342→1286、完整 1143→1199，图片异常仍 1207，缺 Poster 1120、缺 Fanart 1207。旧智能整理资料卡仍为 1528，与真实不完整 1286 不一致；统计修正依然仅在未构建源码中。
+- **同番号来源核对：** 对 #13186 的番号调用旧 NAS 的 Provider Playground 预览接口，源码确认 Writer 阶段跳过、不会修改影片。MetaTube 搜索空结果（约 1041ms），JavBus 对该番号空结果（约 0ms），Amane 返回 8 项资料与 Poster/Thumb/Thumb 图片类型（约 2146ms），没有 Fanart；MDC-NG 的媒体路径映射仍缺失，未能纳入本次可用来源验证。不能把 Thumb 未经人工核对改存 Fanart，也不能声称所有来源均无图。预览会写入进程内来源测试历史/缓存，不更改正式影片、图片或原媒体。
+- **MDC-NG 配置核验：** NAS 2.0.3 设置显示 MDC-NG 已启用，但 `pathMappings` 数为 0；插件状态为 `NotInstalled`，服务与 API 均不可达，配置地址指向容器回环接口。当前无法证明 MDC-NG 可见原媒体，更不能仅靠增加映射宣布该来源可用。源码提示由“配置映射后可重试”收紧为“先核对服务可用性及路径映射”；未改 NAS 配置、容器、媒体路径或来源启用状态。
+
+## 2026-10-25 - DESKTOP-REMOTE-PLAYER-LOCAL-ORIGIN-ARGUMENTS
+
+- **授权/范围：** 用户要求继续排查桌面端播放器只打开而未播放的问题，并明确先不构建。只调整 Windows Desktop 对系统关联播放器的远程 URL 启动参数；本地文件参数保持原状。不改 NAS、数据库、原始影片、用户手动数据或播放器设置。回退仅移除本次远程参数过滤。
+- **现场证据/根因判断：** NAS 2.0.3 为测试影片签发的短时播放地址在同一 Windows 上无需跳过证书即可返回 HTTP 206，Range 读取 1024 字节 `video/mp4` 成功。Windows `.mp4` 默认关联迅雷影音，系统打开命令含 `/sopenfrom WndExplr /sstartfrom LocalFile`；现有 Tauri 实现把这套本地文件标记用于 HTTPS 视频 URL。迅雷影音 UI 确有独立“打开 URL”入口。通过该入口输入本机 3 秒合成视频后出现加载画面，之后窗口呈黑屏，未能据此证明播放器可正常播放；Shell 启动测试被自动执行策略拒绝，未尝试绕过。
+- **处理：** 仅远程 URL 路径在展开系统关联命令后移除上述两个完整的本地来源参数对，保留 `/play`、URL 和其他参数；本地文件路径完整保留原关联命令。扩充 Windows 参数单元断言覆盖两种路径。
+- **验证/限制：** `git diff --check` 静态检查；按用户要求不构建、不运行 Rust 测试、不安装新桌面端，因此该改动仍待安装版真实播放验收，不能宣称故障已解决。临时合成视频服务已停止，测试未访问或修改用户影片。后续需核对外部播放器是否支持带短时 Ticket 的 HTTPS Range 视频，并观察真实 UI 播放，而不能仅凭进程成功启动。
+- **后续播放器实测：** 将本机合成测试视频延长至 15 秒，用仅绑定 `127.0.0.1` 的临时 HTTP 服务提供；迅雷影音“打开 URL”入口发出 `GET /probe-long.mp4`，UI 显示连续彩色测试画面。由此排除该播放器完全不支持 HTTP 视频的假设；此前 3 秒片段黑屏发生在播放结束后，不能作为不兼容证据。本次仍未运行改动后的 Desktop，也未验证 NAS HTTPS Ticket 在播放器内的实际消费。临时服务及播放器窗口均已关闭。
+- **2026-10-25 真实 NAS 播放补证与根因修正：** 现有 Windows Desktop 2.0.3（已安装 `local-media-manager.exe`）点击 NAS 影片 #2249 的“播放影片”后，迅雷影音停留在首页；主播放器进程的实际命令行仅有已脱敏的 HTTPS Ticket URL，没有 `/play`，也没有 `/sopenfrom`、`/sstartfrom`。Windows 当前 `.mp4` 关联命令明确为 `Xmp.exe /play "%1" /sopenfrom WndExplr /sstartfrom LocalFile`；`git diff` 证实已安装版本对应旧 `open_media` 只传 `.arg(&source)`，候选源码才新增 `default_player_arguments`。因此现场故障的已证实差异是**旧桌面端遗漏关联命令的 `/play`**，不能把已安装版故障归因于本地来源标记；移除来源标记只是候选版远程 URL 参数保护。对同一影片重新取得短时 Ticket，NAS Range 请求返回 HTTP 206；把同一 HTTPS 地址手动填入迅雷影音“打开 URL”后出现真实播放画面，证明播放器能消费该 NAS 流，证书或网络并未阻止这次手动播放。仅查询了进程参数与短时 Ticket，未记录或保存 Ticket、媒体内容、原片及用户字段；测试后暂停播放器。候选 `/play` 参数逻辑尚未构建和安装，仍须在候选桌面端点击“播放影片”实测后才能宣称修复。
+
+## 2026-10-25 - DESKTOP-REMOTE-PLAYBACK-FALSE-HISTORY
+
+- **范围/状态：** 继续核对 Windows Desktop 2.0.3 远程播放的用户状态影响；本项仅真实复现和源码分析，没有构建、部署或修改播放记录。此前两次正常“播放影片”操作均未实际开始播放，原始影片、收藏和评分保持不变。
+- **真实证据：** 两次从桌面端点击同一 NAS 影片后，迅雷影音仍停在首页；只读影片 API 返回该片 `PlayCount=2`，`LastPlayedAt` 对应第二次点击时间。之后手动经迅雷影音“打开 URL”播放同一 NAS 流，再次只读核对 `PlayCount` 仍为 2，证明手动播放不会调用 LMM 的记录接口。`src/services/desktopPlayback.ts` 在 `bridge.openMedia` 返回后立即调用 `bridge.recordPlayback`；`open_media` 的成功条件只有子进程 `spawn()` 成功；Server 的 `RecordPlaybackAsync` 每次都将 `PlayCount` 加一并插入 `PlayHistory`，且把 `Completed` 写为 1。现有链路没有确认播放器是否消费流，因此会把空播放器窗口记成一次已完成播放。
+- **处理边界/后续：** 不自动回退这两条已写入的正式用户历史，也不以简单删除远程播放记录来掩盖问题。候选版本需要在不改变已确认的收藏、评分和正常播放历史语义下，以真实流消费或播放器确认作为记账依据；同时验证 Web、桌面本地文件、远程单文件及多文件播放不重复计数。用户当前要求先不构建，故正式安装版仍未修复、未验收；不得仅凭 `openMedia` 成功宣称播放成功。
+- **候选源码处理：** `ResourceAccessTicketService` 为每个短时流 Ticket 记录是否收到过同资源的有效流请求；两个视频流入口仅在 `GET` 即将返回 HTTP 200/206 时标记，`HEAD`、图片 Ticket、错资源和失败响应均不计。新增认证后的只读 Ticket 状态接口；Windows Desktop 成功启动外部播放器后在票据有效期内最多轮询 30 秒，只有状态确认后才调用原 `recordPlayback` 一次。Web 的 `onPlay` 记账和桌面本地文件路径均未改；轮询不在视频响应上做数据库写入，不影响首字节返回。若桌面窗口在确认前关闭、状态接口持续不可达或播放器超过 30 秒才请求流，本次不会自动记录，属于需真机评估的漏记边界；不再以仅成功启动进程写入假记录。
+- **验证/发布门槛：** 仅完成源码与 `git diff --check` 静态核对，配套补充 Ticket 作用域用例；按用户要求未构建、未运行测试、未部署。候选 Windows 与 NAS Bridge 必须版本匹配；需分别在播放器停留首页、实际请求流、重复 Range、多文件分段和 Web `onPlay` 场景实测播放次数、历史、首帧及 SQLite 前台耗时。候选通过前不得声称正式数据问题已修复。
+
+## 2026-10-25 - MANUAL-METADATA-FULL-SCOPE-COVERAGE-GAP
+
+- **授权/范围：** 用户要求只有所有同步来源确无可用结果时才称“无法补全”，并可导出番号/缺失项、人工填写后导入。本次只读核对当前候选源码与 NAS 2.0.3 的实际覆盖面；不构建、不执行批量补全、不写入影片或图片。
+- **证据：** NAS 当前补全 Dry Run #13187 读取 2485 部 Standard，其中 1286 部不完整、398 部符合自动尝试条件、864 部文件名番号低可信、22 部番号冲突、2 部多番号；每批计划最多 20 部，Dry Run 不调用 Provider。现有候选 `ExportManualTemplateAsync` 只导出单次已执行任务中的 `NoResult`/`Partial` 项；`PreviewManualImportAsync` 也只接受该任务的这些 MovieId/番号。因此 888 部被排除项和未被 20 部样本选中的其余合格影片，不在该人工回填闭环中。
+- **根因与处理边界：** “不符合自动尝试条件”不等于“已查完所有来源且无结果”；缺少独立的全库缺项/排除原因清单及相应安全回填会话。不得把随机批次的乐观预计完整数当实际补齐数，也不得简单扩大 20 部 Provider 批次或放宽番号保护来覆盖全库。后续实现应区分待自动查询、来源失败、来源正常但无结果、番号待人工核对，再将可回填项与当前 MovieId/番号绑定并执行空字段预检；无番号影片须先独立核对身份。
+- **验证/状态：** 本轮仅 NAS 真实 Dry Run 与源码静态核对；无新全库导出/导入实现，不能称该用户需求已完成。现有人工会话导入本身也尚未构建或真机验证。
+- **后续源码处理：** 复用现有缺项状态读取和人工回填服务，新增全库 Standard 不完整影片的 CSV 下载与独立预检/执行入口。清单按当前 MovieId、番号和缺失字段生成，区分“待来源补全”“番号待核对/冲突/多番号”，不把未查询的影片写成“无法补全”；无有效番号项目保留在清单中但跳过导入，须先在详情核对。导入复查当前 MovieId/番号/完整度，只填空白文本字段、保留 `IsScraped` 和用户数据，继续拒绝图片 URL；单次实际写入上限 100，预检令牌绑定 CSV。新增隔离用例覆盖未查询项目的清单/文本导入与无番号跳过。
+- **新增实现的验证限制：** 仅完成源码和静态差异检查，遵照用户要求尚未构建、运行测试或安装验证；因此不能把全库导出/导入称为已可用。图片/NFO 网址或文件的人工导入仍未实现，批量人工回填的真实耗时与异常恢复待隔离及安装版验收。
+
+## 2026-10-25 - PROVIDER-HTTP-CLIENT-REUSE-AFTER-START
+
+- **授权/范围：** 用户要求核查首页修复长期无效及来源备用查询。只调整非 System 代理下 Provider 的 HTTP 客户端复用边界，保持已有代理、来源顺序、图片落盘及用户数据规则；按用户要求不构建、不部署。回退限 `ProviderHttpClients` 本次变更。
+- **真实证据：** NAS 2.0.3 对确实缺 Poster/Fanart 的单部影片做只读来源预览，MetaTube 返回 Poster/Fanart/Preview 地址，但 JavBus 报“请求已开始后不能修改属性”的 `HttpClient` 异常。源码中 `ProviderHttpClients` 按代理配置缓存并返回同一个 `HttpClient`，JavBus、MetaTube 和网页来源调用者每次都修改其 `Timeout`/默认请求头；第二次请求会抛异常，且不同来源的默认头可能互相影响。
+- **处理：** 仅共用连接处理器，每次创建独立 `HttpClient` 供来源设置超时和请求头；Cookie 不再进入处理器池键，Cookie 仍仅由来源调用者添加到客户端头。新增隔离用例断言同代理下客户端对象、超时和 Cookie 彼此隔离。处理器仍承担连接复用；未改系统代理路径。
+- **图片修复真机小批结果：** NAS 2.0.3 图片任务 #13188 仅处理该部影片，创建到开始约 1.0 秒，约 4 秒后 Failed，返回 Poster/Fanart 均 `HttpRequestException`；原有 24 张正常截图保持，Poster/Fanart 仍为 0，全库图片异常仍 1207。MetaTube 的 Poster 指向内部图片服务，Fanart 指向外部图片主机；地址存在不代表下载成功。旧版任务摘要没有具体来源/HTTP 状态，不能据此断言均为 403；新源码已有来源/主机/状态摘要但尚未构建验证。
+- **统计缺陷再确认：** 真机图片修复失败后旧智能整理“资料不完整”卡片 1528→1529，而健康统计真实不完整仍为 1286；这是旧部署版混入历史失败任务的已知口径问题。源码已拆分影片与任务统计，但未部署。离线资源关联只能恢复可证明归属的现有图片，定向补全受番号置信度、来源可用性和单批 20 部限制；重复点“修复”无法凭空补图。
+- **验证/待办：** `git diff --check` 通过；未按用户要求运行构建或测试。后续需先运行隔离回归，再安装候选版单部重试并核对各来源失败证据及缺图数，确认代理出口/上游图片地址是否可下载；不得批量重试 1207 部或宣称修复已在 NAS 生效。
+- **后续诊断补充：** 飞牛 CLI 当前 profile 无已保存会话，未取得 Docker 容器日志；不启动新 OAuth 登录或猜测图片失败 HTTP 状态。图片修复共用的 `ImageFailureSummary` 对无 HTTP 状态的 `HttpRequestException` 现记录 .NET 网络错误类别，并继续只显示来源/主机，不暴露完整图片 URL 或凭据。此补充仍未构建、未在 NAS 验证。
+- **网络模式交叉核对：** NAS 设置接口显示全局 `providerNetwork.proxyMode=System`，但三份正式 Compose 均设置专用 `LMM_JAVBUS_PROXY_URL`，`JavBusProvider.EffectiveNetwork` 会优先把它变为 Manual，从而进入上述共享客户端池。故全局设置为 System 不能排除此根因；当前未取得运行容器环境变量，仍需安装版核验。
+- **真机来源对照：** 强制刷新 NAS 2.0.3 来源连通探针，Amane、MetaTube、JavBus 均 Available，JavBus 约 486ms；随后对同一缺图番号绕过 Playground 缓存执行 JavBus 实际查询，0ms 就复现“请求已开始后不能修改属性”，失败类别为运行异常。说明连通探针通过不代表查询路径可用，当前旧版不能证明“JavBus 查无结果”。MDC-NG 为 ConfigurationError，亦不能计入已成功查询来源。
+- **四来源逐项预览：** 对相同番号绕过缓存后，Amane 约 2.6s 返回空搜索结果；MetaTube 约 2.0s HTTP 200，提供 Poster、Fanart、Preview 地址；JavBus 如上在请求前异常；MDC-NG 0ms 无可用搜索结果且诊断为配置错误。Playground Writer 阶段跳过，没有写入影片。由此该影片不是“所有同步来源正常查询后仍无图”，主要待查 MetaTube 图片下载错误与 JavBus 查询修复后的实际结果。
+- **运行环境补充：** 经已登录飞牛 Docker 页面只读检查，实际 Server 容器运行 `2.0.3`，且专用外部图片代理、JavBus 代理和内部 MetaTube 服务环境变量均存在。此前“尚未取得运行容器环境变量”只代表当时证据不足，现以此为准；未显示代理凭据或改变容器。
+- **同屏统计复核：** 现有 NAS 2.0.3 首页显示 Standard 2485、已同步 1199、缺少信息 184、未同步 1102；因此影片本身不完整为 1286。紧接着打开智能整理显示资料不完整 1529、图片异常 1207，差额为 243；旧部署 revision 的 `AddMetadataAsync` 明确额外累计失败/阻塞/无结果 Sync 任务行。页面另列失败任务 246，说明重复修复失败还可能使资料卡继续上升。当前源码已移除该混计，仍待构建及安装版同屏验收。
+
+## 2026-10-25 - METATUBE-PRIMARY-IMAGE-404-FALLBACK
+
+- **授权/范围：** 用户要求调查“图片异常”长期不下降并尽量使用其他已配置来源。只在主 Poster 下载失败后补充 MetaTube 详情提供的直链封面候选；正常主图优先级、已有图片保护、来源配置、数据库和媒体文件规则不变。回退限本次 `FallbackImages` 候选处理，按要求不构建、不部署。
+- **真实证据：** NAS 2.0.3 单部图片修复任务 #13188 的 Poster/Fanart 均失败；同一时间段 MetaTube Docker 日志记录 `GET /v1/images/primary/JAV321/ph-00120` 返回 HTTP 404，约 953 ms。该路径正是当前 MetaTube Provider 生成的 Poster 候选。详情响应另有外部 `cover_url`，而原源码因内部路径非空从不把它作为 Poster 备用候选。Fanart 外部下载的确切 HTTP 状态仍未核实，不能归因于同一 404。
+- **处理：** `ProviderMetadata` 区分常规 `Images` 与失败后才使用的 `FallbackImages`；MetaTube 内部主图仍是默认 Poster，直链封面仅进入备用集合。公共图片失败后查询会枚举同番号的常规与备用图片，仍按类型与已尝试 URL 去重。新增隔离断言覆盖正常主图优先及 404 后直链候选可被发现。
+- **验证/限制：** 仅静态检查本次文件的 `git diff --check`；用户要求不构建，隔离用例尚未运行，候选版未安装，不能宣称 404 已在 NAS 修复。直链图片实际能否经代理下载也尚未证明；安装版须先单部重试并核对任务日志、Poster/Fanart 文件与健康计数。
+
+## 2026-10-25 - JAVBUS-REFERER-CROSS-SOURCE-SCOPE
+
+- **授权/范围：** 用户要求排查外部图片下载和凭据作用域，只收紧普通同步与图片修复共用的 JavBus 图片请求头配置；保持来源优先级、Cookie 主机限制、图片覆盖规则及全部正式数据不变。回退限 `JavBusImageOptions` 的主机/已知来源 Referer 选项，不构建、不部署。
+- **源码证据/根因：** 普通同步一次批量下载可能包含不同 Provider 的图片，但旧 `JavBusImageOptions` 设置了 JavBus Referer 却未设置 `RestrictedHost`。`ImageDownloadService.RefererFor` 对无限定主机的显式 Referer 应用于任何图片 URL，故 MetaTube 等外部图片也可能收到 JavBus Referer；这属于请求头作用域错误。当前没有外部 Fanart 的实际 HTTP 状态，不能据此断定它导致 #13188 的 Fanart 失败。
+- **处理：** 将显式 JavBus Referer 限定在 JavBus 主机及子域；对已知的 JavBus/JavDB 图片主机使用各自来源 Referer，其他图片主机不附带 JavBus Referer。Cookie 继续限制在原 JavBus 主机。新增隔离断言覆盖 JavBus、JavDB 与无关外部主机。
+- **验证/待办：** 已静态核对修改行；`MetadataSyncWorkflow.cs` 既有工作树为整文件 CRLF 差异，`git diff --check` 对其大量行报告换行导致的尾随空白，不能作为通过证明。隔离用例未运行，NAS 2.0.3 仍沿用旧行为。后续需在隔离测试和候选版单部实际图片下载中核对请求头、HTTP 错误、已有资源保护与成功率。
+
+## 2026-10-25 - REPAIR-ENTRY-CURRENT-YIELD-AUDIT
+
+- **范围与数据保护：** 响应用户对“资料不完整/图片异常”和两个修复入口长期不下降的疑问，只在 NAS 2.0.3 对正式数据执行两项 Dry Run 预检及只读结果核对；未点击执行、未联网请求 Provider、未改影片元数据、图片、媒体文件或手动数据。遵照用户要求不构建、不部署。回退仅取消本次未执行的预检任务记录，无正式数据恢复需求。
+- **真实预检：** 离线元数据修复 #13189 扫描 2485 部 Standard、1594 部符合安全范围，未登记 Poster/Fanart/Preview/Screenshot/NFO 均为 0，可安全修复 0，预计完整影片 1199→1199、Poster 1365→1365、Fanart 1278→1278；871 部因番号低置信度、20 部因重识别不一致被排除。另有 1896 个资源位点无法匹配和 485 个未登记资源，不能据此认定可安全归属。上次 #13183 唯一 70 张可安全关联 Screenshot 已全部应用，故重复运行离线入口不再减少缺图数。
+- **联网补全的计划边界：** 定向元数据补全 Dry Run #13190 扫描同一批 2485 部，真实不完整 1286，自动尝试合格池 398，固定只挑 20 部；1199→1219 是能力路由的乐观上限，不是实际修复。旧版真实执行 #13184 的 20 部仅 1 Completed、5 Partial、14 NoResult（详见 SMART-REPAIR-COUNTS-AND-IMAGE-FALLBACK），因此不能把 398 称为已证实可补齐；余下 888 部需先处理番号可信度、冲突或多番号，不应无依据强行同步。
+- **根因与处置：** 离线入口只关联已有、可证明归属的文件，无法生成或下载 Poster/Fanart；当前已无安全候选。定向入口每批只试 20 部，外部来源故障和图片下载失败使结果可能为 Partial/NoResult。已在候选源码修正智能整理把失败任务混入“资料不完整”的统计及来源/图片回退链，但尚未安装，所以 NAS 旧卡片仍显示 1529，对照首页真实不完整 1286；“图片异常”1207 指缺可访问 Poster/Fanart 的影片数。此轮没有新的源码修复。
+- **验证与防复发：** 两项预检均到达“等待确认/计划已生成”，未执行写入。后续验收应分别记录离线安全候选数、联网合格池、实际 Completed/Partial/NoResult、真实健康统计和图片实体数量；不要用任务创建数或乐观预计数冒充修复成功。新源码仍未构建、测试或部署。
+
+## 2026-10-25 - COMPLETION-SAME-PROVIDER-IMAGE-FALLBACK
+
+- **授权/范围：** 用户要求尽可能使用已配置来源补齐缺失图片，并核查长期无效的修复入口。本次只补“定向元数据补全”下载主图片失败后的同来源备用 URL 尝试；不修改 Provider 顺序、20 部批次上限、SQL Schema、已有图片覆盖、原始影片或用户手动字段。源码回退限本次 `MetadataCompletionWorkflow` 备用候选循环及配套用例，正式数据无需迁移。按用户此前要求不构建、不部署。
+- **源码证据/根因：** MetaTube 详情已有主图和直链备用 `FallbackImages`，普通同步与单项图片修复已枚举备用候选；定向补全原实现仅对 `metadata.Images` 下载一次，主图片端点 404 后直接进入下一个 Provider，未尝试同一详情中的直链。NAS 2.0.3 曾实测 MetaTube 主 Poster 404，故此路径有现实触发条件；不能由此证明直链一定可下载。
+- **处理：** 定向补全仅对主图未落盘的目标类型逐个尝试同 Provider 的 `FallbackImages`，按类型与 URL 去重；备用成功即停止该类型继续下载，仍使用 `overwriteExisting=false`，并在日志记录主图失败、备用成功或具体来源/HTTP 失败。新增隔离用例覆盖主图 403、同来源备用成功、后续 JavBus 不再请求、已有标题不覆盖。
+- **验证/限制：** 两个修改文件的 `git diff --check` 无空白错误；用户要求暂不构建，因此用例未运行，源码未在 Windows/NAS 安装版验收。需在候选版对单部有该 MetaTube 地址的影片复测实际 Poster 文件、任务日志和健康计数，再决定是否批量补图。
+- **同类请求头核对：** 定向补全原有 `JavBusImageOptions` 也把显式 JavBus Referer 应用于任意图片主机，虽 Cookie 已限 JavBus 主机，但与普通同步刚修正的 Referer 作用域不一致。现将定向补全的显式 Referer 限于 JavBus 主机，对已知 JavBus/JavDB 图片主机使用各自来源 Referer；其他外部域不携带 JavBus Referer。新增隔离用例检查无关图片主机收到请求但不收到 JavBus Referer。此为源码横向修正，实际图片服务器是否要求其他 Referer 仍须安装版单部验证。
+
+## 2026-10-25 - COMPOSITE-MIXED-SOURCE-FAILURE-NOT-NORESULT
+
+- **授权/范围：** 用户要求只有全部同步来源正常查询且无可用结果时才保留“无法补全”结论。本次只修正普通同步组合来源在混合“无结果/请求失败”时的终态判断；不改变 Provider 顺序、来源启用状态、数据库写入、图片覆盖或用户数据。回退限 `CompositeAsync` 的失败计数及最终异常条件，正式数据无需迁移。按要求不构建、不部署。
+- **源码证据/根因：** `CompositeAsync` 原条件仅在所有来源的搜索均抛异常时才将无匹配标为失败；只要有一个来源正常搜索但返回空，另一来源请求失败，`merged=null` 仍返回给同步任务并落为 `NoResult`。详情阶段抛异常也没有增加失败计数。该判定把未完成来源核查误写成全部无结果，和已修正的定向补全状态不一致。
+- **处理：** 组合来源只要没有有效元数据且任一来源搜索或详情失败，就抛带明确说明的网络异常；普通同步候选循环也把这种异常保留为 Failed，而非再次包成 NoResult。所有已尝试来源均正常返回空/无可用详情时仍保持 NoResult。某来源失败但其他来源提供有效元数据时继续合并，不改变成功写入路径。新增隔离用例覆盖搜索空+另一来源失败、详情失败+另一来源无匹配，以及真实同步任务终态/原有影片状态保护。
+- **验证/待办：** 当前仅源码静态核对；隔离用例未运行、NAS 2.0.3 未安装该修正。候选版需分别验证普通同步 `NoResult` 与 `Failed` 的真实任务日志和状态，确保失败项可重试，避免错误声称所有来源都查无结果。
+- **预检跳过的同类修正：** `ProviderDiagnosticsService.FilterMovieProvidersAsync` 可在执行前因健康缓存或 MDC-NG 路径映射禁用已配置来源；若剩余来源正常返回空，旧普通同步仍会误给 `NoResult`。当前源码记录本次被跳过的已配置来源，在无元数据贡献时改为 `Blocked` 并说明来源未完成核查；如果另有真实详情请求失败则优先记 `Failed`。显式选择单一来源时仅检查该来源，不把其他配置来源算进来。新增隔离用例模拟 JavBus 健康缓存不可达、MetaTube 查空，断言任务为 Blocked、JavBus 未请求、影片未写入。网络/预检暂时故障继续不计入“稳定资源失败”连续次数。仍需在安装版观察自动任务再次扫描时的重试节奏与任务中心数量。
+
+## 2026-10-25 - MIXED-PROVIDER-IMAGE-HEADERS-CORRECTION
+
+- **授权/范围：** 延续用户要求排查图片来源和跨来源回退，仅纠正候选源码的图片请求头作用域及对应断言；不改来源顺序、图片覆盖规则、正式数据或 NAS 配置。按用户要求不构建、不部署；回退仅涉及本次 per-image options 传递与 JavBus Referer 配置。
+- **证据/根因：** 上文 `JAVBUS-REFERER-CROSS-SOURCE-SCOPE` 误把“所有外部域名均不带 JavBus Referer”作为正确行为，与项目既有 `JAVBUS-REFERER-CREDENTIAL-SCOPE-20261024` 现场结论冲突：JavBus 外部 CDN 图片需要 JavBus 来源页 Referer，但 Cookie 只准发送到 JavBus 主机。真正的作用域问题在普通同步把混合 Provider 的图片放进同批下载，却给整批使用同一个 JavBus options。该上文处理结论已被本条更正。
+- **处理：** 普通同步按每张图片的 Provider 选取 Referer/Cookie/Bearer 配置；JavBus 来源图片跨 CDN 保留 JavBus Referer、Cookie 限制到 JavBus 主机，MetaTube 图片不继承 JavBus 请求头；定向补全的 JavBus 来源图片也恢复该规则。隔离断言新增混合来源批次与跨 CDN Referer/凭据作用域。
+- **验证/限制：** 当前仅静态核对源码与断言，尚未运行隔离用例或在安装版验证外部图片 HTTP 结果。此前 #13188 的主 Poster 404 已有 NAS 日志，Fanart 的真实响应码仍未知；不能凭此次请求头调整声称缺图已修复。
+
+## 2026-10-25 - ACTOR-AVATAR-SOURCE-FALLBACK-AND-REDIRECT
+
+- **授权/范围：** 延续用户对演员头像补全、图片来源与同类缺陷的排查，只修改演员头像候选下载的失败回退和已有图片下载器的受控跳转复用。保留演员资料合并顺序、已有头像 `overwrite=false`、原始影片、手动资料、数据库及 NAS 配置。源码回退限 `ActorProfileProviders.CompleteMissingAsync` 的头像循环与 `MovieImageImporter` 请求路径；按要求不构建、不部署。
+- **源码证据/根因：** `CompleteMissingAsync` 原先只取第一个可信且有头像 URL 的候选，即使导入返回下载错误也直接给该演员计一次跳过，不尝试后续已查到的头像来源或 JavBus 兜底。`MetadataImages` 的 HttpClient 禁止自动跳转，但演员头像使用单次 `GetAsync`，来源发生 302 时不能到达 CDN；原实现还把 Cookie/Bearer 加到客户端默认请求头，而电影图片下载器已采用逐跳按目标主机限制凭据的逻辑。
+- **处理：** 对已启用图片下载的可信头像候选按原来源顺序、同来源 URL 去重逐一尝试，失败继续下一来源，全部失败后再试 JavBus；JavBus 兜底的首个关联番号头像下载失败时继续查后续关联番号，而不提前返回 0。成功或导入器确认已有有效头像时立即停止，跳过计数每个演员最多加一次。演员头像改用公共图片下载器的最多五次受控跳转，JavBus 来源页 Referer 可到 CDN，Cookie/Bearer 每一跳仅发送到配置主机。
+- **验证/限制：** 新增受控 302 跳转的隔离断言，检查 JavBus Referer 继续到 CDN 而 Cookie 不跟随、Amane Bearer 不跟随；本轮只完成静态检查，断言与真实 NAS 头像来源尚未重跑。现有 2.0.3 未包含修改，不能据此报告新增头像数或下载成功率；候选版需先对少量缺头像演员核对来源日志、图片实体和原头像保护，再扩大范围。
+
+## 2026-10-25 - SYNC-RECOVERED-CORE-IMAGE-STATUS
+
+- **授权/范围：** 延续用户对“部分图片写入失败”和修复后仍显示部分完成的排查，仅调整普通同步在下载结束后的 Poster/Fanart 失败汇总。每次来源失败的任务日志、其他图片类型的失败提示、下载顺序、已有图片保护和正式数据均不变；源码回退限本次 `unresolved` 判定。按要求不构建、不部署。
+- **源码证据/根因：** 普通同步将主来源失败和备用来源成功一并保留在 `allFailures`/`allSaved`。旧 `unresolved` 仅用 `recoveredTypes` 和同类型原失败次数判断；两个 Poster URL 失败而后续某个 Poster 成功时，仍可能把已解决的 Poster 计入部分失败。主批次内一个同类型图片成功、另一个失败时也没有按最终实体判断核心图片是否已补齐。
+- **处理：** Poster/Fanart 若本次下载结果已有可用实体，则来源失败仍逐条记入日志，但不再作为“核心图片未完成”的终态依据；仍缺实体时继续报告失败。Preview/Thumbnail 等非核心图片仍保留原有逐项告警判定。
+- **验证/限制：** 当前仅静态核对，未运行用例或候选版实际同步；NAS 2.0.3 的任务状态与两类统计尚不会改变。安装后需以“主地址失败、备用地址成功”和“所有地址失败”两类单部样本核对日志、任务终态及实际图片文件。
+
+## 2026-10-25 - HOME-HEALTH-FILTER-WALL-CONSISTENCY
+
+- **授权/范围：** 延续用户对首页缺少信息/未同步卡片、筛选同步数量一致性的要求，只调整影片墙接收首页健康状态时的前端初始状态和当前条件构造；不改变 Dashboard/搜索 SQL、入队资格规则、影片元数据或正式数据。回退限 `MovieWall` 的状态初始值/条件优先级与 `MediaPage` 路由键、标签展示。遵照要求不构建、不部署。
+- **源码证据/根因：** 首页导航传入 `health=incomplete|unscraped`，`MediaPage` 将其作为 `defaults.metadataStatus`。原 `MovieWall` 下拉状态却始终初始为 `all`，实际请求又优先使用 `defaults.metadataStatus`，因此页面显示“全部数据”但请求仍按健康状态筛选；用户在页面改下拉值也会被旧默认值覆盖。相同健康路由可重用 sessionStorage 中的旧搜索/评分/库条件，使首页卡片数与目标列表数不同。
+- **处理：** 显式健康状态成为进入影片墙的初始下拉值，后续请求使用当前下拉状态；健康入口不恢复旧 sessionStorage 附加筛选，同一路由参数变化时重新初始化；健康筛选值显示对应中文名称，避免旧健康标签在用户切换后继续显示。列表与筛选同步仍共用 `BuildAdvancedSearchPlanAsync`，候选数与新建任务数的区别仍由入队结果中的新建/复用/跳过/失败说明。
+- **验证/限制：** 前端 `pnpm exec tsc --noEmit` 最终通过，未生成 Web/桌面构建产物，NAS 2.0.3 页面未更新。候选版需在相同 NAS 数据上核对首页卡片数、进入影片墙总数、修改资料状态后列表和筛选同步预览数，并记录已有任务复用及跳过数；不能把筛选匹配数直接宣称为新建任务数。
+- **同次检查发现：** 首次 `tsc --noEmit` 在未构建的人工补录预检页面报 `Typography` 不支持 `display="block"` 属性（TS2769）；仅将该样式移入 `sx.display` 后复查通过。此为类型修正，未改变补录数据规则或执行入口，仍需候选版实机验收。
+
+## 2026-10-25 - FILTER-SYNC-SUBMISSION-COUNT-EXPLANATION
+
+- **授权/范围：** 延续用户对筛选结果与实际入队数不一致的排查，仅改影片墙筛选同步确认与提交后结果呈现；不改变匹配 SQL、任务创建/查重规则、任务中心全局计数或正式数据。源码回退限 `MediaPage` 本次结果对话框与确认文案，按要求不构建、不部署。
+- **源码证据/根因：** `/filter-sync/preview` 返回当前筛选匹配影片数；提交端 `EnqueueManyAsync` 将这些 ID 分为新建、复用、无番号跳过和验证未通过四类，四类总和才是提交时匹配数。任务中心“任务总数”通过 `Tasks` 全部可见历史记录按类型/终态分组，绝非本次批次大小。旧页面仅在 3.5 秒 Snackbar 显示后端说明，确认框则把匹配影片数简称“将同步”，容易被理解为等量新建任务。
+- **处理：** 确认框明确为匹配数及复用/跳过规则；提交后保留可关闭的结果对话框，显示提交时四类计数、预览与提交间筛选变化、前十条跳过/未创建原因，并说明任务中心总数口径。未在预览后承诺精确新建数，因为两次请求间任务/资料可变化。
+- **验证/限制：** `pnpm exec tsc --noEmit` 通过，未生成构建产物或修改 NAS 2.0.3。候选版需实际在同一筛选条件下核对预览数、结果四类总和、任务 ID 数与任务中心对应任务记录；历史任务总数不能作为本批验收值。
+
+## 2026-10-25 - METATUBE-IMAGE-QUERY-PRESERVATION
+
+- **授权/范围：** 延续用户对图片 403、来源回退及演员头像补全的排查，仅调整 MetaTube 返回的 HTTP(S) 图片 URL 解析与下载后来源地址保存。图片落盘位置、覆盖保护、Provider 顺序、媒体和用户手动数据不变；源码回退限 MetaTube URL 处理、公共 `SavedImage.SourceUrl` 脱敏及演员头像来源地址保存。按要求不构建、不部署。
+- **源码证据/根因：** `MetaTubeProvider` 对主封面、备用封面、Fanart、Preview 和演员头像统一调用 `StripQuery`，无条件删除 `?` 后参数；需要签名或变体参数的地址将以错误 URL 下载。当前尚无 NAS #13188 外部 Fanart 原始响应码/查询参数证据，不能认定这一点就是该次失败的实测根因。
+- **处理：** Provider 下载候选仅去除 URL fragment，保留查询参数供实际 HTTP 请求；图片成功或复用后写入 Images.SourceUrl 前统一剥除查询/fragment，避免将可能的签名参数保存到数据库。图片失败证据与演员头像导入警告改用错误类型、HTTP 状态或网络类别，不再拼接可能含完整 URL 的异常原文。补充假签名参数的隔离断言覆盖 Poster 备用地址、Fanart、Preview、演员头像、来源地址脱敏和失败日志脱敏。
+- **验证/限制：** 目前仅静态核对，隔离断言未运行，新候选源码未安装。真实图片主机是否需要参数、URL 是否会过期及新路径是否能下载，必须在候选版单部同步/补图中用响应状态和最终图片文件验证；现有 NAS 2.0.3 行为未改变。
+
+## 2026-10-25 - SERVER-HEALTH-INFO-LOG-FLOOD
+
+- **授权/范围：** 延续用户对 NAS 资源稳定性及超大日志的排查，仅收紧 Server 内 ASP.NET Core 成功请求的框架 Info 日志；保留应用任务日志、Warning/Error、健康检查频率、接口与全部正式数据。源码回退限 `Program.cs` 两条日志过滤器。按用户当前要求不构建、不部署。
+- **真实证据/根因：** NAS 2.0.3 Server 容器运行日志在健康探测期间反复出现 `Executing endpoint HTTP: GET /health`、`Setting HTTP status code 200`、`Writing value ... as Json` 和 `Executed endpoint`；Compose 每 15 秒探测一次。源码原本只将 `Microsoft.AspNetCore.Hosting.Diagnostics` 限到 Warning，未限制产生日志的 `Microsoft.AspNetCore.Routing.EndpointMiddleware` 与 `Microsoft.AspNetCore.Http.Result`。这证明健康探测产生冗余日志；尚不能仅凭该样本断定历史 2.6 GB 日志全部由此造成。
+- **处理/防复发：** 将上述两个框架类别的最小级别设为 Warning，保留业务级任务和故障证据；后续候选版验收对比同样 15 秒健康探测窗口内的容器日志条数、日志增长速率及 Warning/Error 可见性，不以关掉健康检查掩盖问题。
+- **验证/限制：** 已核对过滤类别与真实日志类别一致，`git diff --check` 通过；用户要求暂不构建，因此没有候选运行态前后数据，NAS 2.0.3 日志行为未改变。
+
+## 2026-10-25 - MANUAL-CATALOG-NUMBER-REVIEW-GATE
+
+- **授权/范围：** 延续用户要求全库缺项导出、人工查证后填写导入，仅收紧候选全库 CSV 的番号待核对行预检和执行保护。可信番号、单会话补录、已有字段保护、评分/收藏/媒体及 NAS 正式数据不变；回退限 `MetadataCompletionManualImport` 的 Result 核对条件及专项用例。按要求不构建、不部署。
+- **源码证据/根因：** 全库导出将文件名低置信度、番号冲突、多番号标为待核对，但导入只检查数据库 `HasNumber` 和 MovieId/Code 相同；若数据库已有非空番号，用户未核对就填写字段仍可写入，和导出的待核对提示不一致。另有 PosterUrl/FanartUrl 列目前仍拒绝回导，不能宣称图片人工导入已完成。
+- **处理/防复发：** 导出提示待核对行先在影片详情确认，确认现有番号正确后将本行 Result 改为“番号已人工核对”；全库预检与实际逐部写入前均复算当前文件名/番号状态，待核对且无该标记的行跳过。无数据库番号的行继续跳过，番号在导出后变化仍冲突；普通可信番号和已执行单会话导入不受此门槛影响。新增隔离断言覆盖低可信文件名未确认跳过、确认后填入原空字段。
+- **验证/限制：** 当前仅源码静态核对，专项用例未运行，候选版未安装；用户必须亲自核对番号后填写确认标记。仍需在候选版实际导出、修改、预检、执行及刷新健康统计，验证已有用户资料保护。
+
+## 2026-10-25 - MANUAL-IMAGE-URL-IMPORT-GAP
+
+- **范围/证据：** 继续核对全库缺项 CSV 的图片回填能力；仅做源码只读审查，未访问填写的网址或修改正式数据。CSV 具有 PosterUrl/FanartUrl 两列，但 `PreviewManualImportAsync` 遇到非空即返回 Conflict；页面明确说明图片 URL 暂不回导。
+- **原因/当前边界：** 现有图片下载器用于已配置 Provider 返回的 URL，`SendWithRedirectsAsync` 不校验任意手填地址及每次跳转是否指向内网；`PublicResourceProxy.IsBypassed` 只是代理路由判断，不是阻止请求的安全门。直接把任意 CSV URL 接入下载器可能请求 NAS 内部地址，且现有详情上传接口是用户逐部替换图片，不符合批量只补缺失的保护规则。
+- **处理/待验证：** 保持图片 URL 列拒绝回导和现有正常图片不覆盖。真正支持该能力时需先实现每跳外部地址校验、内容和大小验证、仅缺失图片落盘及逐项失败/来源记录，再做隔离和安装版小批验收；不能仅因 CSV 有列就宣称人工图片导入可用。按用户要求不构建、不部署。
+
+## 2026-10-25 - SMART-ORG-COMPLETENESS-SOURCE-FLAG
+
+- **授权/范围：** 用户要求查明“资料不完整”长期不下降及修复入口作用；仅修正智能整理统计条件，保留现有完整度规则、未刮削原因标签和正式数据。按要求不构建、不部署。
+- **源码证据/根因：** `AddMetadataAsync` 原先把所有 `IsScraped=0` 且没有 NFO 导入记录的标准影片列为“未刮削”，即使它们已经具备完整度规则要求的全部字段和实体文件；页面却将卡片解释为“缺少核心资料的影片计数”。因此修复资料后仅剩来源标志缺失时，卡片仍不下降，也可能与元数据健康统计不一致。历史失败任务混计问题已在此前源码移除，二者是独立原因；尚无正式库逐行统计证明本次截图 1382 中具体有多少属于此类。
+- **处理/防复发：** “未刮削”类也必须满足 `NOT Complete`；有来源记录且缺字段的另一分支不变。增加隔离用例：已具备全部核心字段、Poster/Fanart/NFO 实体但 `IsScraped=0` 且无 NFO 导入记录的影片不计入资料异常。未更改影片的 `IsScraped`、元数据或图片，也不伪造成功同步记录。
+- **验证/限制：** 静态核对条件与 `MetadataHealthDefinition.Complete` 一致；用户当前禁止构建，新增用例未运行，新条件未安装在 NAS 2.0.3。候选版需在相同正式库同屏对照完整度健康统计和智能整理资料卡，并逐部核实差异；不能把卡片预计下降量当作已测数据。
+- **2026-10-25 11:10 JST 只读复核：** 当前 NAS `/health` 仍报 2.0.3；`/api/metadata/health` 返回 Standard 2485、Complete 1199、Incomplete 1286，`/api/smart-organization?category=metadata` 的资料卡也为 1286，首页 1199/184/1102。故本次源码修正对当前正式数据的预计下降量是 0，不能归因截图里的 1382→1286；截图是更早的状态，现时两处统计已一致。仍需候选版验证边界用例。
+
+## 2026-10-25 - SMART-ORG-EXPLICIT-FILE-REFRESH
+
+- **授权/范围：** 用户反馈“修复后数字总是不变”，继续排查智能整理缓存；仅让该页的显式“刷新”重新扫描，不改后台轮询频率、媒体文件、统计规则或已有成功图片。源码回退限 `SmartOrganizationReader`、对应 API、Bridge 调用与页面刷新入口。
+- **源码证据/根因：** 图片异常依赖 `lmm_file_exists(Images.FilePath)` 检查磁盘，智能整理缓存却只用 SQLite 主库/WAL/SHM 修改时间作戳。外部恢复/删除已登记的图片文件、且没有数据库写入时，点击页面“刷新”仍直接返回旧报告；结果可能长期不变。该原因只影响此类文件变化，不能解释 Provider 查询无结果时数字不降。
+- **处理/防复发：** API 接受单次显式刷新标志，跳过旧缓存但仍与当前全量扫描共享同一运行任务；智能整理页和首页手动“刷新统计”触发一次全扫描。问题汇总视图先完成一次刷新，再从新缓存分别取各类别。普通首页导航、数据变更和轮询仍按已有缓存策略，避免每次打开都扫描全库。202 待生成轮询在首个请求后移除刷新标志，防止每次轮询重新启动扫描。增加无 DB 写入时显式刷新只重建一次的隔离用例。
+- **验证/限制：** 代码尚未构建或运行；需候选版实测在已登记图片文件的外部恢复场景下，普通读仍复用缓存、点击刷新更新类别数量，并观察扫描耗时和前台响应。NAS 2.0.3 尚不具备此行为。
+- **同期图片只读复核：** 当前 NAS 2.0.3 智能整理图片卡为 1207，健康统计缺核心图片影片也为 1207；2485 部标准影片中 Poster 实体 1365、Fanart 实体 1278，故 1120 部同时缺 Poster/Fanart，另 87 部只缺 Fanart（按当前健康统计集合推得）。这次读数低于用户截图 1220，不证明图片来源链已修好，也未执行图片写入。
+- **修复能力只读复核：** 现有离线 Dry Run #13189 为 `PreviewReady`，2485 部扫描、1594 部进入安全范围，但 `safeRepairs=0`，完整数投影 1199→1199；没有可关联的现有资源可让该入口继续下降。定向补全 Dry Run #13190 同为 `PreviewReady`，1286 部不完整中 398 部自动候选，每批只选 20 部；只是可尝试数量，不保证网站返回资料或图片。上述查询未执行正式修复任务。
+
+## 2026-10-25 - IMAGE-REPAIR-NUMERIC-STUDIO-NUMBER
+
+- **授权/范围：** 用户要求实际检查图片修复功能；在 NAS 2.0.3 对一部缺 Poster/Fanart 的现有影片执行单部图片修复，按已确认的现有图片保护规则。源码仅让图片修复复用主同步已经使用的番号提取器和 Provider 同号比较规则，不更改号码规则文件、Provider 启用状态、已有图片、媒体和用户手动数据。按当前要求不构建、不部署。
+- **真实证据/根因：** NAS 影片 #538 数据库番号 `435MFCS-087`，原本仅有 Screenshot，无 Poster/Fanart。图片修复任务 #13191 从创建到开始排队等待 1091ms，随后直接 Failed，日志“仍缺少 Poster、Fanart。没有可用于图片刮削的番号。”；任务没有发起任何网站查询，前后图片异常均为 1207。源码图片修复只调用 `NormalizeSyncCode`，其 `MovieCodeNormalizer` 正则要求字母前缀，拒绝合法的数字片商前缀；而主同步已先调用规则驱动的 `IMovieNumberExtractor`，规则 `NumericStudioSeparated` 能识别这种番号。图片修复详情比较还只做字符串压缩相等，未复用主同步的 `AreEquivalent` 对 Provider 编号别名及 ExternalId 交叉验证。
+- **处理/防复发：** 图片修复使用与主同步同一 `IMovieNumberExtractor` 规范化及低置信度门槛；未注入提取器的旧调用者仍走旧兼容分支。Provider 结果用同一 `AreEquivalent` 判定，数字片商前缀省略只有 ExternalId 精确佐证才允许。补充 `435MFCS-087` 规则、图片修复实际进入 Provider 查询、别名详情被接纳的隔离用例；有效现有图片不覆盖。
+- **验证/限制：** NAS #13191 旧版真实失败已确认；候选修复尚未构建/运行，所以不能称该片图片已补齐，图片异常仍为 1207。需候选版对 #538 单部重试，核对请求来源、HTTP 错误、实际 Poster/Fanart 落盘及异常计数，随后横向检查其他数字片商前缀。旧 #13188 任务及日志已被任务清理，无法再读，保留先前记录的 404 证据但不重新推断其完整来源链。
+- **同日对照任务：** 对普通番号 `PH-120`（影片 #1627，仅有 Screenshot）在现有 NAS 2.0.3 执行单部图片修复 #13192；创建至执行等待 1198ms，确实进入“仅请求缺失图片”和“下载缺失图片”，约 6.7 秒后 Failed，摘要只显示 Poster/Fanart 各一项 `HttpRequestException`，未列来源名、主机或 HTTP 状态；图片仍仅 Screenshot，图片异常 1207→1207。它与 #13191 的“番号门槛前失败”是不同层次的问题。候选源码已有 `ImageFailureSummary` 按来源/主机/状态记录并尝试备用来源，尚未安装，无法从 #13192 旧日志反推出全部来源是否尝试。
+- **Provider 范围核对：** 同期只读读取当前 NAS `/api/settings/all` 并仅输出非敏感开关，MDC-NG、Amane、MetaTube、JavBus 均为启用且允许图片下载。因此 #13192 失败不是四个来源整体被设置关闭；但旧任务日志不证明它实际逐站查询，也未显示最终 HTTP 状态。候选源码的 `FindAlternateImagesAsync` 遍历已启用来源并去重 URL，待构建后必须用 #1627 的新任务日志核对实际来源顺序、返回状态和落盘结果。
+
+## 2026-10-25 - PROVIDER-DETAIL-404-IS-ITEM-MISS
+
+- **授权/范围：** 用户要求缺图时继续尝试所有可用来源，横向核对同类 Provider 失败处理；仅改 MetaTube/JavBus 单部详情 HTTP 404 的语义。搜索结果为零、连接失败、认证/403、限速和健康检测机制保持原规则。按要求不构建、不部署。
+- **源码证据/根因：** MetaTube 搜索 404 已返回空候选，但详情 404 在 `GetJsonAsync` 内连续重试三次、做网络探测，再包装为 `ProviderNetworkException`；JavBus 搜索 404 已为空，但详情 404 抛 `InvalidOperationException`。`CompositeAsync` 将这些单部详情异常报告为 Provider 运行时失败，`ProviderDiagnosticsService` 会把整个来源标记不可达，后续影片的 `FilterMovieProvidersAsync` 因此跳过它。这把“这部没有详情”误当成“网站整体不可用”，与继续查询其他来源的目标冲突；#13192 的旧任务日志只暴露图片下载异常，不足以证明它当次触发了此分支。
+- **处理/防复发：** MetaTube 详情 404 立即返回空详情标记，不重试也不伪造图片；JavBus 详情 404 返回空页并在详情入口转为 `null`。Composite 和普通同步已经会把 `null` 当成当前候选无详情并继续，不会调用 ProviderFailure；其它 HTTP 错误保持原处理。新增两来源详情 404 的隔离用例，保留 JavBus 403/429 异常用例。
+- **验证/限制：** 仅静态核对；测试未运行、候选版未安装。后续需用候选版对可复现的详情 404 和下一部正常影片做连续运行，确认前者标记为单项无结果、后者来源仍可用，并检查任务日志和最终图片写入。
+
+## 2026-10-25 - AMANE-MOVIE-HEALTH-FILTER
+
+- **授权/范围：** 继续核对“启用全部来源”和实际任务调用范围，仅修正 Amane 影片元数据来源的健康探测、任务前过滤和可见日志。演员独立补全、令牌、远端任务续跑及媒体/用户数据不变；按要求不构建、不部署。
+- **源码证据/根因：** `ProviderDiagnosticsService` 周期探测的 Amane 项使用演员资料接口；`FilterMovieProvidersAsync` 只过滤 MDC-NG、MetaTube、JavBus，不过滤 Amane。运行时 `ReportRuntimeFailureAsync("Amane")` 虽将其缓存状态置为不可达，后续影片任务仍继续调用它，可能反复等待较长的远端任务超时。任务开始时的 `skippedSources` 也未列 Amane；因此仅凭四个设置开关均为启用，不能认定四站在当次任务均被查询。
+- **处理/防复发：** 正式 Bridge 已注册的 `AmaneProvider.TestConnectionAsync` 优先作为 Amane 影片资料健康探测；电影同步过滤 Amane 不可达状态并将其列入未完成核查来源。图片修复同样记录本次所选来源的健康/路径跳过，不再宣称“全部来源均无图”；各来源被暂时跳过时通过已有 `ProviderLog` 写入任务日志。仅在当前任务选择该来源时记录跳过，避免单来源任务误报其它来源。新增 Amane 运行时失败后跳过并记录原因的隔离用例。
+- **验证/限制：** 源码改动与测试均未构建运行；NAS #13192 的旧任务没有来源日志，不能据此证明 Amane 当次被跳过或超时。候选版需在 Amane 正常及不可达两种实际状态下核对健康探测、任务日志、剩余来源继续执行与前台响应。
+
+## 2026-10-25 - SMART-REPAIR-ACTIONABILITY-RECHECK
+
+- **范围/数据保护：** 回应“资料不完整/图片异常修复后仍不下降”的功能质疑，仅只读复核 NAS 2.0.3 统计、两项既有 Dry Run 与失败任务；未再次执行大批补全、未改数据库/图片/原片/手动资料，仍不构建、不部署。此项无正式数据回退需求。
+- **现场证据：** `/api/metadata/health` 为 2485 部 Standard、1199 部完整、1286 部不完整；Poster 缺 1120、Fanart 缺 1207，图片异常 1207。旧智能整理资料卡当前 1288，比健康统计多 2；任务异常列表正包含先前单部图片修复失败 #13191（MovieId 538）和 #13192（MovieId 1627），符合旧版把失败 Sync 任务混计的源码路径。截图 1382/1220 是更早的状态，不能与当前数字直接作本轮修复前后对照。
+- **可修复范围：** 离线 Dry Run #13189 扫描 2485，安全关联项 0、`canExecute=false`，预计完整 1199→1199，故此入口当前不能降低这两类数字。定向补全 Dry Run #13190 检出 1286 不完整，398 部满足自动尝试条件，但仅选 20 部且尚未调用来源；另外 864 部低置信番号、2 部多番号、22 部番号冲突需先核对，不能强行写入。398 是可尝试数，不是必然补齐数。此前真实 20 部批次 #13184 仅 1 Completed、5 Partial、14 NoResult，完整数 1113→1117、图片异常 1211→1207；说明功能确实有少量效果，但远未覆盖缺项总量。可用网站结果及下载成功率仍需逐部实际验收。
+- **结论/后续验收：** 两按钮作用不同：离线关联已存在且能证明归属的图片/NFO；定向补全联网查询且只填空字段。当前旧版图片修复 #13191 在番号识别前失败，#13192 进入下载后失败，候选源码有对应号码识别、来源回退和错误说明修正但尚未运行。候选版应先单部重试这两类样本，验证来源、HTTP 状态、实体落盘及计数，再决定扩大批次；若仍有来源未查，不能标成“全部来源无结果”。
+
+## 2026-10-25 - COMPLETION-IMAGE-DOWNLOAD-DISABLED-AND-FALLBACK-ONLY
+
+- **授权/范围：** 继续检查“定向元数据补全”是否会误报所有来源无结果；仅修正图片地址存在但下载开关关闭、以及来源只返回备用图片地址的处理。现有字段只填空、图片不覆盖、20 部批次、Provider 顺序与正式数据均不改；候选源码回退限 `MetadataCompletionWorkflow` 本次分支与两项隔离用例。按用户要求不构建、不部署。
+- **源码证据/根因：** 原 `HasValue` 只检查 `Images`，遗漏 `FallbackImages` 中独有的 Poster/Fanart URL，导致该来源图片分支根本不运行；若 `Images` 有目标地址而 `DownloadImages(provider)=false`，流程静默跳过下载，其他来源也没有可写字段时返回 `NoResult`，文字称“所有已尝试来源均未返回可写入字段”，混淆配置阻止与网站无图。
+- **处理/防复发：** Poster/Fanart 可用地址判断合并主/备用 URL；备用地址仍按现有下载、校验和已有图片保护路径执行。下载关闭时写入项目日志和 `ImageDownloadDisabled` 错误，若本项最终无写入则明确标为 `Failed` 并提示检查来源设置，不认定所有来源无图。新增备用地址独有时落盘、两个来源图片下载关闭时不误判无结果的隔离断言。
+- **验证/限制：** 仅静态复核代码路径与用例，遵照用户“先不要构建”，未运行测试或真实候选版；当前 NAS 四个来源的图片下载开关此前实测均开启，因此本缺陷不能被当作当前 1207 部缺图的已证实主因。后续候选运行需核对任务日志、实际图片实体和计数。
+- **现网来源只读检查：** 2026-10-25 11:32 JST 对 NAS 2.0.3 执行 Provider 健康探测，只记录状态与耗时：Amane Available 71ms、MDC-NG ConfigurationError 4ms、MetaTube Available 2ms、JavBus Available 549ms。旧版 Amane 状态只探演员接口，不证明影片元数据接口或每张图片可下载；MetaTube/JavBus 可达也不证明目标番号有结果。MDC-NG 的旧版状态标签不能单独证明配置错误，原始提示经脱敏分类为服务不可达并建议检查 URL；该来源不能计为已完成影片来源核查。未运行任何影片同步或下载。
+
+## 2026-10-25 - COMPLETION-RUNTIME-SOURCE-AVAILABILITY
+
+- **授权/范围：** 继续核对定向补全是否无效重试明确不可用的站点；仅让逐部执行阶段复用既有来源健康/媒体路径检查，并记录跳过与未完成核查。Dry Run 候选总数、20 部批次、来源顺序、元数据 Merge、图片/原片/用户资料保护不变；回退限 `MetadataCompletionWorkflow` 注入与执行分支、Program DI 和专项用例。按用户要求不构建、不部署。
+- **现网与源码证据：** NAS 2.0.3 来源健康检查 MDC-NG 返回 `ConfigurationError` 标签，仅耗 4ms；原始提示为服务不可达并附 URL 检查建议，旧版分类器因包含 `URL` 字样误标配置错误，真正是配置还是服务/网络状态尚未证明。此前 20 部真实补全批次 #13184 仍记录了 57 次 MDC-NG 请求。源码 `BuildPlanAsync` 只看来源 Enabled，`ProcessItemAsync` 原先直接遍历计划并调用 `FetchWithRetryAsync`，未调用现有 `ProviderDiagnosticsService.FilterMovieProvidersAsync`；对明确不可用的站点反复等待，且不能证明该来源已完成该片核查。
+- **处理/防复发：** 正式服务注入诊断组件，逐部执行前以当前影片路径过滤健康/配置/路径不可用来源；其他可用来源照原计划继续。跳过项写项目日志和 `SourceUnavailable`，全部无贡献时标为 Failed 并说明不能认定所有来源无结果。即使 Dry Run 后用户关闭来源，也不再调用它。新增“预检后关闭来源，执行不调用 Provider、且不误报无结果”的隔离断言。
+- **验证/限制：** 静态核对 DI、分支与 `git diff --check`（忽略 CRLF）通过；测试未运行、候选版未安装。当前正式 NAS 仍为 2.0.3，健康探测状态不是电影级结果。候选运行验收需记录相同配置下 MDC-NG 的实际请求次数、每片跳过说明、其他来源请求和完成率，不能仅凭减少请求宣称补全成功。
+
+## 2026-10-25 - PROVIDER-HEALTH-URL-ADVICE-MISCLASSIFICATION
+
+- **授权/范围：** 继续核准来源状态标签，避免把服务不可达误报成配置错误；仅收紧诊断分类器的无效 URL 条件及专项断言。不修改探测请求、来源开关、任务队列、正式数据或 NAS 配置；回退限本次状态分类与测试文件，按用户要求不构建、不部署。
+- **真实证据/根因：** NAS 2.0.3 MDC-NG 健康结果标签 `ConfigurationError`，原始提示经敏感内容屏蔽后确认为 `MDC-NG is not reachable. Check service URL...`；它没有宣告 URL 格式无效。旧 `ReadinessStatus` 只要消息包含 `URL` 就归为 `ConfigurationError`，把操作建议误当成已确定的根因。
+- **处理/防复发：** 仅显式 `invalid URL/URI`、`URL 无效/未配置`、`配置错误` 归配置错误；“服务不可达，检查 URL”归 `Unavailable`，依然过滤当前不可用来源。增加不可达建议与真无效 URL 两种分类断言。
+- **验证/限制：** 尚未构建或运行新测试。正式 NAS 标签仍来自旧 2.0.3；新分类只提高诊断准确性，不能恢复 MDC-NG 服务，也不能据此确认是 Docker、网络还是配置导致其不可达。
+
+## 2026-10-25 - PROVIDER-ITEM-FAILURE-DOES-NOT-QUARANTINE-SITE
+
+- **授权/范围：** 延续用户“只有全部来源无可用结果才下结论”的要求，横向核对运行时来源健康缓存；仅收紧单部异常与整站故障的分界。原任务错误、来源顺序、健康探测间隔、图片/媒体/用户数据均不变；回退限 `ProviderDiagnosticsService` 判断及诊断断言，按要求不构建、不部署。
+- **源码证据/根因：** `CompositeMetadataProvider.CompositeAsync` 对任何搜索或详情异常都调用 `ProviderFailure`；原 `ReportRuntimeFailureAsync` 除路径映射/媒体文件文字外，一律把整个来源标记 `Reachable=false`。因此某一部返回坏 JSON、番号不匹配或 Amane 单部远端任务超时，都可能让后续影片在健康过滤时跳过该站，尚未真正逐站核查却被误认为来源不可用。这是源码路径确认的风险，旧版任务日志不足以量化发生次数。
+- **处理/防复发：** 只有传输异常对应的网络失败、认证、限速、Cloudflare、明确 URL 配置故障，以及网络请求级超时，才暂时隔离整站；单部 Parser/NotFound/Unknown、Amane 远端任务级 `TimeoutException`、普通参数异常保留为本片失败，不污染整站缓存。路径映射和媒体文件错误仍不隔离站点。增加内容解析/番号/远端任务超时/非传输错误不隔离、连接拒绝/429 继续隔离的断言。
+- **验证/限制：** 已静态核对分类来源及回调路径，未运行新测试或安装版。候选运行需用连续两部影片验证第一部单项错误后第二部仍调用该站；对于真实整站断连则仍应跳过后续请求并在任务日志可见。
+
+## 2026-10-25 - SMART-METADATA-MISSING-FIELDS-VISIBILITY
+
+- **授权/范围：** 用户要求查明长期不下降的“资料不完整/图片异常”及修复按钮是否有功能问题；仅改智能整理中“资料不完整”的只读逐片说明。完整度判定、统计范围、任务创建、图片修复、原始影片和所有用户资料不变；可单独回退 `SmartOrganizationReader.AddMetadataAsync` 的展示查询。按要求不构建、不部署。
+- **真实证据/根因：** 现网 NAS 2.0.3 `/api/metadata/health` 为 Standard 2485、完整 1199、不完整 1286，缺 Poster 1120、Fanart 1207，图片异常 1207；`/api/smart-organization` 即使强制刷新仍报资料 1288、图片 1207。当前已知的两项失败 Sync 图片修复任务正好解释旧版多计的 2 项。逐片元数据列表只显示“未刮削”，没有番号或具体缺项，无法指导用户选择修复方式。
+- **处理/防复发：** 候选 `AddMetadataAsync` 使用同一 `MetadataHealthDefinition` 字段谓词，在一次只读查询中列出影片番号和缺少的核心字段，并区分是否已有同步/NFO 记录；保留已修正的“不把失败任务计入影片缺项”口径。无番号显示“未识别番号”，不推断网站已查空。
+- **验证/限制：** 只完成源码静态核对及 `git diff --check`，尚未构建、运行候选版或改变 NAS 现网。真正降低卡片数还需要字段、Poster/Fanart 和 NFO 达到完整度规则；单纯改变提示不会使数字下降。候选部署后应核对清单与健康统计一致，并抽查影片显示的缺项是否与详情相符。
+
+## 2026-10-25 - SYNC-ADDRESSLESS-IMAGE-FALLBACK
+
+- **授权/范围：** 用户要求缺图时尽量查询其他已启用网站；仅补普通 Metadata Sync 的“主合并结果没有图片地址”分支。已有有效图片不覆盖，指定单一来源时不越权查询其它站，定向字段、Provider 顺序、影片及用户资料规则不变。按要求不构建、不部署；回退限 `MetadataSyncWorkflow` 的图片回退触发及其诊断文字。
+- **源码证据/根因：** 普通同步仅在 `ImageDownloadBatchResult.Failures` 或下载被关闭时调用 `TryAlternateImagesAsync`。当合并结果没有 Poster/Fanart URL 时，下载批次空且失败列表空，虽本地实体缺图也不会向其它已启用来源索图；这和图片修复已有的“无地址也回退”路径不一致。该路径由源码确认，现网 #13192 的旧日志不足以证明其当次正好走了此分支。
+- **处理/防复发：** 对本次目标 Poster/Fanart，在首轮未保存、没有已有下载失败且实体确实缺失时生成明确的“当前来源未提供图片地址”回退条件；复用既有备用来源查询、下载和空字段合并。无地址诊断不伪装成 HTTP 下载异常。指定单一来源时只记录未补齐，不跨站；备用来源发现有效的已有图片文件时同样视作可用，避免继续无效候选请求。增加自动跨来源补齐及指定单一来源保持范围、已有 Poster 不覆盖的隔离用例。
+- **验证/限制：** 仅静态核对并检查 diff，隔离用例尚未运行，NAS 仍是 2.0.3。候选版需要用真实缺图影片核对备用来源查询日志、Poster/Fanart 文件、任务结果及图片异常计数；其他来源也无地址时应明确保留缺项，不宣称已修复。
+
+## 2026-10-25 - IMAGE-REPAIR-BIGPIC-FANART-PARITY
+
+- **授权/范围：** 横向核对图片异常与修复入口，只统一已有 `BigPic` 与 Fanart 的判定；不修改图片实体、用户锁定规则或完整度规则。按要求不构建、不部署；回退限图片修复的记录读取和锁定类型规范化。
+- **源码证据/根因：** 健康统计 `ImagePhysical(...,"Fanart")` 接受 `Fanart` 或 `BigPic`，但 `ImageRepairAssets.RepairRowsAsync` 只读 `Fanart`，图片修复可能把有效 BigPic 误判为缺图并再次访问来源。对于锁定但失效的 BigPic，修复入口的保护类型集合也未规范化为 Fanart，可能发起注定无法关联的下载。
+- **处理/防复发：** 修复记录读取同时纳入 BigPic 并在修复判断中映射为 Fanart；锁定类型使用同一 `NormalizeResourceType`。新增有效锁定 BigPic 无需网络请求、无需新增 Fanart 记录的隔离用例。
+- **验证/限制：** 新测试未运行、候选未安装；不能据此宣称现网 1207 已下降。候选运行后用含 BigPic 的样本确认统计与修复结果一致。
+
+## 2026-10-25 - MANUAL-CATALOG-PHYSICAL-FIELD-LIMITS
+
+- **授权/范围：** 继续核对用户要求的“导出缺项、人工填写、导回补全”闭环；仅让候选页面及 CSV 逐行说明实际支持范围，避免文字导入成功被误认为已消除全部缺项。人工图片 URL 仍拒绝，NFO 仍使用影片详情现有预览/导出确认流程；原片、图片、评分、收藏及正式数据不变。按要求不构建、不部署。
+- **源码证据/根因：** 当前人工 CSV 只回填标题、简介、日期、厂商、演员、标签、导演、系列；`PosterUrl`/`FanartUrl` 填值会在预检中被拒绝，NFO 也不在写入字段中。完整度规则同时要求实体 Poster、Fanart、NFO，因此文字回填成功后“资料不完整”仍可能不降。现有影片详情具备图片上传与 NFO 预览/导出入口。
+- **处理/防复发：** 全库导出若缺实体图片或 NFO，在 Notes 列明确后续入口；补全页面也提示 CSV 只补文字及计数可能不变。未扩大 CSV 的网络访问或写文件权限，避免无校验的任意 URL 下载。
+- **验证/限制：** 静态核对路由和页面，尚未构建及实机验证。图片 URL/NFO 的批量人工回导依然是未完成能力；只能通过当前逐片入口或已有 Provider 补全，不能宣称全库人工闭环已覆盖所有字段。
+
+## 2026-10-25 - IMAGE-REPAIR-ENQUEUE-TASK-IDENTITY
+
+- **授权/范围：** 响应用户对“修复按钮有无作用”的质疑，收紧智能整理图片修复批量入队后的任务号回查；任务创建条件、并发上限、原始影片及既有资料不变。按要求不构建、不部署；回退限 `EnqueueImageRepairAsync` 的反查 SQL。
+- **源码证据/根因：** 创建图片修复后，反查按同影片最新 `Sync` 任务和创建时间/活跃状态选取，但子查询未限定 `PayloadJson.Trigger='ImageRepair'`。同影片有更新的其它 Sync 任务时，反查会选错任务号；随后读取状态接口只接受图片修复任务，使前端显示“失败/未创建”，尽管真正的图片修复任务仍在排队。当前 NAS 旧版的 1207 缺图数据不能单独证明已出现该竞态。
+- **处理/防复发：** 反查子查询限定图片修复 Trigger，继续复用活跃旧图片修复或本次新建任务；混合任务隔离用例在同片较新的普通 Sync 存在时验证返回原图片修复 TaskId，不额外创建任务。
+- **验证/限制：** 已静态检查 SQL 和用例，未运行测试或安装版。候选部署后需在实际批量操作中核对返回任务数、任务中心同号状态和完成计数，不能仅凭按钮返回值认定资源已补齐。
+
+## 2026-10-25 - CURRENT-NAS-IMAGE-TICKET-WARM-BASELINE
+
+- **范围/数据保护：** 对当前 NAS 2.0.3 的现有影片 #2249 做 12 次顺序只读 Ticket 与缩略海报请求，作为后续候选版对照；没有压力测试、任务创建、下载到磁盘、数据写入或 NAS 部署。
+- **实测：** Windows 端访问 `https://192.168.3.17:47931`，Ticket P50 13.5ms、P95 30.8ms；同一影片缩略图内容 P50 20.4ms、P95 32.7ms，12/12 HTTP 200。此前单次缩略图 200694 字节、首字节约 93.8ms、总耗时约 96.6ms，反映首次连接/缓存与热请求可能不同。
+- **限制/后续：** 这是单影片、顺序、已热身的网络侧样本，只能说明当前 Ticket/传输在此条件下没有 4–7 秒慢请求；不能代表 48 张海报首屏、WebView2 解码渲染、冷启动或后台任务竞争。候选版仍需同一 NAS 数据下在实际桌面端与浏览器分别采集 P50/P95、首屏与翻页，并做真实任务并发验收。
+
+## 2026-10-25 - IMAGE-TICKET-CACHE-RESOURCE-PATH-IDENTITY
+
+- **授权/范围：** 持续核对 Windows/NAS 图片显示链，只调整前端资源 Ticket URL 的缓存身份；不修改 Bridge、SQLite、图片并发、已有图片或用户数据。按用户要求暂不构建、不安装；回退限 `src/services/imageResources.ts` 本次缓存键修改。
+- **真实证据/根因：** NAS 2.0.3 同一影片 #2627 的墙卡返回 `/api/images/2627/primary?variant=thumbnail&source=poster&v=wall-thumbnail-v4`，详情返回 `/api/images/2627/primary?source=fanart`。原 `resolveImageResource` 以 `movie:2627:image` 缓存整条带 Ticket URL，因此前者缓存未过期时详情可误用墙卡的缩略 Poster，反向访问也会串图；同一资源不同变体的并行请求还会共用错误的 in-flight URL。
+- **处理/防复发：** Ticket URL 缓存及 in-flight 键纳入当前 Bridge Origin 和去除 Ticket 参数后的资源路径，失效处理使用同一键；演员“无头像”负缓存也改按同一服务与路径隔离。相同 URL 仍可复用已有 Ticket 缓存，不同 `variant/source/v` 或不同 Bridge 的同号资源不再串用。未触碰图片实体和媒体文件。
+- **验证/限制：** 已从现网只读获取 48 部页面（2485 总数）及同片详情 URL 并静态核对前端路径；尚未构建或运行新前端，不能称桌面端显示已修好。后续需在候选桌面端先打开影片墙再进入同片详情，并反向访问，核对实际图片、Ticket 次数及加载耗时。
+- **同页网络基线：** 在现有 Windows 电脑上，对同一 NAS 2.0.3 影片墙第一页 48 部逐张顺序只读请求，48/48 海报内容 HTTP 200；已认证 Ticket 耗时 P50 13.3ms、P95 24.2ms，缩略图内容 P50 23.6ms、P95 55.3ms，共传输 6,092,725 字节。该数据是 curl 网络侧耗时，不包含 WebView2 解码/渲染、图片请求排队或后台任务竞争，也不代表修复前后对照；候选前端尚未运行。
+
+## 2026-10-25 - ACTOR-MISSING-IMAGE-NEGATIVE-CACHE-EXPIRY
+
+- **授权/范围：** 横向检查同一前端图片资源缓存对演员头像补全的影响，只调整“无头像”负缓存寿命；不修改头像来源、下载、已有图片、任务、NAS 数据或用户资料。回退限 `src/services/imageResources.ts` 的负缓存分支，按用户要求暂不构建、不安装。
+- **源码证据/根因：** `ImageTicketHttp` 对无头像演员返回 `hasImage=false`，前端原先把演员 ID 永久放进进程内 `noImageActors` 集合；后台头像补全任务完成后没有通用的失效通知，重新打开演员详情也会在请求 Bridge 前直接报“没有图片”。数据中心手动补录会明确失效，但全量演员补全没有逐人失效动作。
+- **处理/防复发：** 负缓存按当前 Bridge 与头像路径隔离，并在 30 秒后允许下一次页面加载重新查询；明确失效仍立即删除缓存，短期重复无图请求仍被抑制。
+- **验证/限制：** 仅完成源码静态核对；候选前端尚未运行。这个改动保证过期后的新请求能查询头像，不会主动刷新仍挂载的头像组件；候选版需用真实后台补全后重新进入演员详情/列表核对图片出现及 Ticket 请求次数。
+
+## 2026-10-25 - RESOURCE-TICKET-EXPIRY-SWEEP
+
+- **授权/范围：** 持续排查 NAS Bridge 运行稳定性与桌面播放 Ticket，只处理短时资源令牌的内存生命周期；不修改认证规则、有效期、资源范围、图片或影片文件、数据库、任务并发与用户资料。回退限 `ResourceAccessTicketService` 的后台清理及 `Program` 注册；按用户要求暂不构建、部署。
+- **源码证据/根因：** `ResourceAccessTicketService` 是 Bridge 单例，`Issue` 将每张图片/每次视频流 Ticket 放入 `ConcurrentDictionary`，原实现仅在后续 `Validate` 收到**同一已过期令牌**时删除它。正常浏览后不会再次使用旧 Ticket，因此持续签发会让过期项长期留存；影片墙首屏实测单次 48 张图片会签发 48 个 Ticket。该缺陷由源码和调用链确认，现网内存占用及历史条目数量未直接测得，不能据此量化已发生的泄漏大小。
+- **处理/防复发：** 将同一单例注册为托管后台服务，使用一个 `PeriodicTimer` 每分钟移除已过期条目；当前请求的 Ticket 签发/校验路径不做全表扫描，避免把清理耗时加到海报请求上。正常服务停止时取消循环并释放定时器，单次清理异常只记错误类型并继续下一轮。新增隔离断言覆盖过期移除、有效图片/视频 Ticket 保留与服务停止。
+- **验证/限制：** 仅静态检查，专项用例未运行、候选 NAS 未安装。候选版需在真实浏览/播放后观察 Bridge 工作集与 Ticket 请求耗时，并确认有效播放令牌在有效期内仍能确认流请求。现网 2.0.3 仍保留旧行为。
+
+## 2026-10-25 - CURRENT-NAS-WALL-QUERY-NETWORK-BASELINE
+
+- **范围：** 同一 Windows 电脑对当前 NAS 2.0.3 的影片墙第一页（`limit=48,offset=0`，默认筛选）执行 12 次顺序只读请求；不创建任务、诊断会话、导出包或修改媒体和业务数据。
+- **实测：** 12/12 HTTP 200，48 部查询网络侧 P50 184.0ms、P95 203.6ms、最大 203.6ms。此前同页 48 张缩略图逐张只读 P50 23.6ms、P95 55.3ms，48/48 HTTP 200；Ticket P50 13.3ms、P95 24.2ms。现网性能诊断会话仍显示 97 操作、361 慢操作、0 错误且已关闭，但 `status` 只暴露已生成摘要的容器内路径，不返回阶段数据；fnOS CLI 无已授权会话，未绕过登录或重新导出。
+- **结论/限制：** 在这组顺序热请求条件下，列表 API 本身不是 3–4 秒级；这不是桌面/WebView2 实际首屏时间，也不能与先前另一时段 NAS Web 的 3.4–4.1 秒 UI 观察直接作同条件前后对照。仍需从同一会话获取客户端 `FIRST_MOVIE_CARD`、图片解码/显示及资源竞争阶段，候选版安装后做桌面与浏览器同页对照。
+- **浏览器对照入口：** Remote Edge 根地址不是 Web 页面；同机独立浏览器打开 fnOS `/app/localmediamanager/` 返回 `invalid token`，因为该浏览器没有 fnOS 页面会话。没有尝试绕过登录或复用隐私凭据。本轮不能给出同条件浏览器端首屏/P50/P95；已安装桌面端和原有 fnOS 浏览器会话的真实 UI 仍需后续对照。
+
+## 2026-10-25 - INSTALLED-DESKTOP-WALL-REAL-UI-SAMPLE
+
+- **范围/环境：** 只读操作现有 Windows Desktop 2.0.3，连接同一 NAS Bridge 2.0.3；不构建候选、不执行同步/截图/播放、不写入原片及用户数据。测试完清除番号搜索并回到开始时第 39/311 页。
+- **页面口径校准：** 此窗口自适应每页 8 部，原现场为第 39 页（offset 304），NAS 同筛选、排序、`limit=8` 返回的 8 个番号与桌面页完全一致。此前 `limit=48,offset=0` 的网络基线是服务端默认分页样本，不等同于当前桌面画面，不能直接拿它算桌面端同页 API/渲染差值。
+- **真实 UI 观察：** 从第 40→41 页，自动化可访问树首次发现目标卡片约 739ms，约 810ms 截图时 8 张封面已可见；第 41→42 页目标卡片及图像约 677ms、约 746ms 截图时 8 张封面可见。一次已知番号 `ABF-112` 搜索约 402ms 显示唯一结果和海报，NAS 同查询也返回总数 1、同番号。真实任务页只读状态为 2 项失败 Sync、5 项 PreviewReady，无 Running/Pending，故这些数据只代表无后台执行负载。未在这两个样本上发现数秒卡顿；两次不足以报告稳定 P50/P95。
+- **限制/下一步：** UI 自动化轮询约 75–100ms，时间是操作到可访问树出现目标卡片的近似值；截图确认封面显示，但并非精确首像素计时。浏览器同页对照与大量后台任务运行时的 UI 表现仍未验收；候选前端修复也未构建运行。需要同一 NAS/同一 8 部页面继续采集页面性能事件与浏览器端样本，才能定位残余前端或 WebView2 长尾。
+
+## 2026-10-25 - DESKTOP-SMART-REPAIR-AND-ACTIVE-COUNT-RECHECK
+
+- **范围/真实操作：** 在现有 Windows 桌面端 2.0.3 只读打开设置、任务中心、首页与智能整理；未保存设置、创建修复任务、构建或部署。设置显示“已保存”，桌面端与服务均显示 2.0.3。智能整理当前显示资料不完整 1288、图片异常 1207；用户截图中的 1382/1220 为更早读数，不能作为本次修复前后对照。
+- **可修复性：** 延续已执行的 NAS Dry Run #13189/#13190：离线安全关联项 0；1286 部健康口径不完整中 398 部具备联网自动尝试资格，每次只选 20 部；864 部低置信番号、22 部冲突、2 部多番号需先核对。图片异常为缺可访问 Poster/Fanart，不是截图缺失；安装版智能整理前 500 项中抽查项同时缺 Poster/Fanart。先前单部图片修复 #13191/#13192 均失败且异常数不变，说明按钮发起任务不等于图片已修复。
+- **新发现/修正：** 同一桌面会话任务中心显示 0 活动任务、5 项 PreviewReady、2 项失败 Sync，首页却显示 5 活动任务。`ProductReader.ReadDashboardAsync` 用“非终态”计数，把等待用户决定的 Dry Run 预演也算成活动任务。改成与任务中心一致的明确活动状态集合，并排除已隐藏任务记录；预期当前环境首页应从 5 变为 0。未运行候选版，故尚未实测修正结果。
+- **限制：** 当前首页最后统计时间未随一次手动点击立即变化，仍显示旧快照 1199/184/1102；健康口径不完整为 1286，而旧智能整理多 2，已知来自失败图片修复 Sync 混计，候选源码已修正但未安装。其余图片能否从启用来源下载，仍需候选版逐部查看来源/HTTP 失败证据；不得对 1207 部盲目重复入队。
+
+## 2026-10-25 - MDC-NG-SETTINGS-VISIBILITY-CONSISTENCY
+
+- **真实 UI/源码证据：** 当前 Windows 桌面端 2.0.3 连接 NAS 2.0.3 的插件中心显示 Amane“已连接并认证”、MetaTube/JavBus“已连接”，且三项开关均启用；MetaTube 的“测试同步”只做连接测试，不能证明某部影片的图片下载成功。页面同时声称“当前版本不依赖 MDC-NG”，并且不显示 MDC-NG 开关或状态；但 Bridge 的普通同步、图片修复和定向补全仍会在 `MdcNg.Enabled` 时使用它，现网任务 #13184 曾记录 57 次 MDC-NG 请求。页面文案与真实调用链不一致，会掩盖一个可能需要路径映射或健康排查的来源。
+- **处理：** 候选插件中心显示已有 MDC-NG 配置的启停、连接检测与服务/API 地址，沿用现有统一设置保存和测试端点；路径映射说明改为按来源启用情况提示。Windows 桌面端连接远程 Bridge 时，映射改为输入 Bridge 视频路径与 MDC-NG 可访问路径，不再诱导选择无法命中 NAS 影片的 Windows 本机文件夹；测试路径也可输入 Bridge 路径。后端 MDC-NG 路径诊断中的“Windows”改为“Bridge”。外部来源说明明确“连接成功”不等于图片可下载。没有更改默认启用状态、Provider 优先级、请求、凭据、媒体或用户数据。
+- **验证/限制：** 静态核对现有 DTO、`testMdcNg` API、`currentClientRuntime()` 和 `PluginsSection` 接线；`pnpm exec tsc --noEmit` 通过，后端文字修改仅做 diff 检查。按用户要求未构建、安装或操作 NAS 配置；实机只做 MetaTube 无写入连接测试，随后将桌面端恢复到原第 39/311 页。候选界面、路径映射及切换保存仍需实际安装版验收；不能把来源绿色连接状态当作 1207 部缺图已可修复的证明。
+
+## 2026-10-25 - INSTALLED-DESKTOP-SETTINGS-PERSISTENCE-CHECK
+
+- **真实操作/范围：** 在现有 Windows 桌面端 2.0.3 连接 NAS 2.0.3 时，将“应用语言”由原“跟随系统”改为“简体中文”；观察即时“有未保存更改”，约 1.1 秒后显示“已保存”。切到影片墙再打开设置，仍为“简体中文”，证明这项设置的自动保存及重新读取生效。
+- **恢复：** 重新选“跟随系统”，再次观察“已保存”；离开设置并重新打开，原值仍被选中。最后返回原影片墙第 39/311 页，影片总数 2485，首项 PRST-025。没有修改影片、图片、收藏、评分、媒体路径、Provider 开关或自动化计划。
+- **边界：** 这是一项低负载、单字段的真机持久化检查；不能推出全部设置、后台高并发期间设置保存或未安装候选版均正常。按用户要求未构建、安装或部署。
+
+## 2026-10-25 - NFO-XML-CONTROL-CHARACTER-CANDIDATE-AUDIT
+
+- **授权/范围：** 用户此前报告真实同步任务的 NFO 写入失败，错误指出 XML 字符 `0x03` 无效，并要求继续排查、暂不构建。本次只核对已有候选源码并补记维护证据；不触碰正式 NFO、影片、数据库、收藏、评分或播放历史。若记录有误，只撤回本条文档，不改变产品代码或正式数据。
+- **证据/根因：** 用户截图中的同步任务返回 `NFO 写入失败: '\u0003', hexadecimal value 0x03, is an invalid character.`。当前 `NfoService.BuildDocument` 的未提交差异在 XML 序列化前逐个过滤文本节点和属性值，只保留 XML 1.0 允许的 Unicode 标量；按该条件 `U+0003` 会被去除。旧 NAS 2.0.3 尚未运行这段候选代码，不能由源码推断真机已恢复写入。没有取得该片后续成功写入 NFO 的证据。
+- **处理/验证/防复发：** 本轮没有新增产品修改。候选版发布门槛应以包含控制字符的隔离 NFO 输入验证序列化及重新解析，再在授权的真实单部同步中确认 NFO 落盘、任务终态和既有用户文件保护；同时核对图片部分失败仍能明确呈现。当前遵照“先不要构建”未运行编译、测试、安装或 NAS 部署。不得把这项静态审计写成实机修复完成。
+- **不构建的组件验证：** 在本机系统 .NET `System.Xml.Linq` 中分别构造含 `U+0003` 的文本节点和属性，二者均可先构造；在保存前移除该字符后，序列化与重新解析成功，得到 `AB` 和 `CD`。这排除了“构造节点时已先于过滤抛错”的具体疑点，但不是产品 `NfoService` 的端到端测试，也不证明 NAS 写入成功。
+
+## 2026-10-25 - ACTOR-SINGLE-PROFILE-ENTRY-REACHABILITY
+
+- **授权/范围：** 按用户持续要求验收演员资料与头像补全，给现有演员详情页增加单人补全入口，复用数据中心已有的预览、唯一候选自动应用、头像缓存失效和已有字段保护；不改演员来源/匹配算法、批量补全、数据库结构、NAS 配置、媒体或用户手动资料。前端回退只需移除此页入口和状态，不迁移正式数据。按最新要求暂不构建、安装或部署。
+- **源码与运行证据/根因：** 现有 Desktop 2.0.3 演员列表有 726 人，演员 #155 的详情可打开但头像及档案缺失。`ActorDetailPage` 原先只有展示，没有单人补全按钮；数据中心虽有单人动作，问题页请求 `maintenanceReport(500,0)` 被 API 硬限制到前 200 条，`MaintenanceReader` 又先追加大量影片缺项、最后才追加最多 200 位演员缺项，再统一 `Skip/Take`。在当前大量影片缺项下，“演员资料缺失”筛选对后端未返回的演员无效。这是页面入口可达性问题，不能据此判断来源没有该演员资料。
+- **处理/防复发：** 详情页增加“补全缺失资料与头像”，只在预览恰好一个候选时调用已有应用 API；零个或多个候选只显示原因，不写入。应用后读取同一演员详情、失效并重新挂载头像，分别提示成功、需人工核对或请求错误；防止同页重复点击。仍由后端保护已有资料及头像，不更改姓名匹配安全规则。
+- **同类入口处理：** 数据中心“演员资料缺失”筛选改为读取独立只读接口，绕过通用维护报告的 200 条截断；诊断 SQL 复用演员批量补全的同一缺项条件，涵盖缺生日、身高、罩杯、简介或可访问头像，不再对演员清单单独限制 200 人。普通维护报告仍保持原分页上限，避免一次返回全库影片问题。没有改动演员记录或图片实体。
+- **验证/限制：** 最终前端改动的 `pnpm exec tsc --noEmit` 与目标文件 diff 检查通过；本机内存 SQLite 用完整共享谓词验证缺头像、缺简介进入列表，资料和头像完整者不进入。候选页面/API 尚未构建或在桌面端运行，未对演员 #155 执行来源查询或写入。数据中心其他影片问题类型仍按通用报告前 200 条取数，本次只修演员筛选；其通用分页与服务端筛选仍是独立待办，不能称所有问题类型已完整展示。
+
+## 2026-10-25 - DATA-CENTER-MOVIE-ISSUE-LIST-TRUNCATION
+
+- **范围/根因：** 数据中心问题页原请求 `maintenanceReport(500,0)`，Bridge 实际将 `limit` 限为 200，再由前端按类型和搜索词筛选；全库问题多于 200 时，会出现统计非零但列表为空或结果不全。前端还把“缺演员/缺标签”等已有类别统一改判为“关联缺失”，并把带视频路径的“视频文件不存在”按关键字错误判成“图片文件不存在”。这影响诊断可见性，不代表对应资源已完成修复。
+- **处理：** 新增只读 `/api/maintenance/movie-issues`，对标准媒体库影片使用与 `MetadataOverview` 相同的 `MetadataHealthDefinition` 条件，列出番号、标题、发行日期、厂商、演员、Provider 标签、Poster、Fanart、NFO、Preview、Screenshot、GIF、导演、简介和系列的实际缺项，并列出活跃图片记录有路径但文件不存在的明细，排除不再用于运行时的历史 Jvedio 路径。图片/NFO 按可访问文件判定，避免数据库仅有失效路径时误称完整；单次请求内复用文件存在性结果，请求取消时终止遍历。问题页独立读取完整影片问题及已有演员问题接口，再于前端筛选；保留“缺演员/缺标签”等原类别，不再把视频文件问题错标为图片文件问题。原维护报告 200 条分页与其它调用保持原状；不更改修复任务、原始影片、数据库或人工数据。
+- **验证/限制：** `pnpm exec tsc --noEmit` 与目标文件 diff 检查通过；补接前端 AbortSignal，使刷新或离开问题页时中止旧请求，后端收到取消后停止遍历。按用户要求未构建、安装或运行候选 Bridge/桌面端。新只读查询会在打开数据中心问题页时检查标准媒体库的资源实体并返回全量问题，尚需在候选版真机测量查询耗时、返回量以及逐字段数量与健康统计的一致性。统计若使用旧快照或后台任务同时改变数据，页面数字仍可能短暂不同。现网 2.0.3 仍是旧行为。
+
+## 2026-10-25 - MIXED-LIBRARY-IMAGE-REPAIR-ELIGIBILITY
+
+- **范围/根因：** 图片修复原逻辑只要同一 Movie 的任意 MediaFile 来自 Local 普通媒体库，就把影片视为普通库，停止联网索图；Movie 可聚合标准库与普通库多个文件，因此一个 Local 副本会错误阻断其标准库影片的 Poster/Fanart 修复。该问题由源码路径确认，尚无 NAS 上特定混合库影片的真机样本，不解释全部 1207 部缺图。
+- **处理：** 只有影片存在 Local 主视频文件且不存在活动 Standard 主视频文件时才采用普通库“不按番号刮削”规则；标准库主文件仍可按既有安全检查、Provider 设置和图片覆盖保护继续修复。Local 库即使被停用，其主文件仍受原有不刮削保护。隔离用例分别覆盖标准库主文件带 Local 副本可请求来源、仅 Local 主文件不请求来源。未修改原始影片、数据库、Provider 优先级、图片覆盖规则或普通库的既有保护。
+- **验证/限制：** 仅做源码与 SQL 口径核对；遵照“先不要构建”，新增用例未运行，候选 Bridge 未安装。后续须在隔离测试通过后找一部真实混合库缺图影片验证任务状态和实体文件，再判断实际受影响数量。
+
+## 2026-10-25 - SMART-IMAGE-COUNT-AND-REPAIR-ALL-SCOPE
+
+- **范围/根因：** 智能整理“图片异常”前两条缺 Poster/Fanart 查询与“修复全部”均只取活动影片，但第三条“图片文件丢失”说明查询没有活动影片条件。仅有失效图片记录、视频已离线的影片会被额外算进卡片，却不会进入“修复全部”入队集合，造成计数与操作对象不一致。此为源码可证明的边界缺陷，未确认当前 NAS 1207 部中有多少触发。
+- **处理：** 第三条说明查询复用同一个 `ActiveMovie` 条件；活动影片仍按 Poster/Fanart 实体缺失去重计数，离线影片不误入可修复列表。新增隔离用例：视频标为 Missing 且图片记录失效时，图片卡片和全部修复 ID 集都为空。批量图片修复提交后，前端明确显示检查影片数、已创建或复用任务数、因无番号或冲突而未入队数；逐部返回原因继续保留。未执行删除、移动、覆盖或重命名。
+- **验证/限制：** 仅检查源码和 diff；按用户要求未构建、未运行新增用例、未部署，现网 2.0.3 仍是旧行为。候选版需核对图片异常计数、全量 ID 数与被跳过原因；不宜对现网 1207 部盲目入队。
+
+## 2026-10-25 - DESKTOP-EXPLICIT-DEFAULT-PLAYER-ARGUMENTS
+
+- **范围/证据：** 现网 Windows Desktop 2.0.3 的迅雷影音播放已证实：NAS HTTPS Ticket 地址手动“打开 URL”可播放，而旧桌面端只传 URL 给系统默认程序，未包含注册的 `/play`。候选版此前仅在设置为“系统默认播放器”时展开关联命令；手动指定同一个迅雷影音可执行文件仍只传 URL，存在同类启动路径缺口。本项是候选源码横向修正，未证明用户当前采用手动指定路径。
+- **处理：** 自定义播放器路径若与当前扩展名的 Windows 关联程序路径相同，复用已有关联命令展开与远程本地来源标记过滤；其它自定义播放器继续接收原来的单个文件或 URL 参数。未修改 Ticket、播放记录、媒体文件、用户设置或播放器关联。
+- **验证/限制：** 只做源码静态与 diff 检查；按用户“先不要构建”，未运行 Rust 测试或新桌面端。候选版须以系统默认和手动指定相同程序两种配置实际点击播放，确认播放器首帧、HTTP 206、单次播放记录；目前不能宣布桌面播放已修好。
+
+## 2026-10-25 - DASHBOARD-PENDING-FILTER-LIVE-CHECK
+
+- **范围/实测：** 在现有 Windows Desktop 2.0.3 连接 NAS 2.0.3 时，只读查看首页资料状态：Standard 2485、已同步 1199、缺少信息 184、未同步 1102。打开首页“缺少信息”后，影片墙显示“共 184 部影片”。没有创建任务、保存设置或修改用户数据。
+- **源码核对：** 首页的 `health=incomplete` 与影片墙后端 `AddMetadataStatusCondition` 都限定“已有同步或 NFO 来源证据且未达到完整规则”；“未同步”由 `health=unscraped` 单独筛选。此次真实点击结果与 184 部卡片数一致，不能把 1286 部总体不完整数误判为该入口应显示的数量。此项无需修改业务代码。
+- **限制：** 只核对了“缺少信息”入口，未对另两个首页状态入口做同样的真实点击验收。旧智能整理的资料卡混入失败任务仍为独立已确认缺陷，候选修正未构建/部署。本次无构建、安装或 NAS 部署。
+
+## 2026-10-25 - IMAGE-REPAIR-PROVIDER-READ-ONLY-SAMPLE
+
+- **范围/实测：** 现有 Windows Desktop 2.0.3 连接 NAS 2.0.3，在“日志与诊断 → Provider Playground”对先前图片修复任务 #13192 的同一番号分别做 MetaTube、Amane 和 JavBus 只读来源查询。Playground 仅保留进程内结果/缓存，不写入影片数据库；没有再次发起图片修复、下载实体图片或修改用户资料。MDC-NG 本次未查。
+- **结果：** MetaTube 约 2.7 秒返回可解析记录及 Poster/Fanart URL，但旧版 #13192 实际下载两类图片均失败，说明“有 URL”不能算可补齐。Amane 约 3.8 秒返回 `NoMatch`，不是该片的可用备用来源。JavBus 则返回 `HttpClient` 已开始请求后不能修改属性的异常，属于来源调用故障，不能记作网站无图；当前未构建源码中的 `ProviderHttpClients` 已改为仅共享 Handler、每次新建 Client，正针对这一类故障，仍须安装版验证。
+- **限制/下一步：** Playground 未下载图片、未核对 MetaTube 返回的资料与影片现有身份，也未遍历全部候选来源和地址；不能从单片推广到全库 1207 部。候选版应先对此样本核对 JavBus 请求恢复、图片 HTTP 状态/备用 URL、实体落盘和异常计数，然后才考虑扩大批次。用户要求暂不构建/部署，现网版本未改变。
+
+## 2026-10-25 — LMM-2.0.4-WINDOWS-CANDIDATE
+
+- **范围与证据：** 用户解除暂缓构建要求并请求安装包。候选源码版本为 2.0.4，NAS 实际 `/health` 仍为 2.0.3。修正候选源码中的 C# 变量重名和测试构造参数；同步、迁移、仪表盘及扫描测试夹具按现有业务与 Schema 32 更新，未修改正式数据库、原始影片或用户手动数据。
+- **验证：** Web 生产构建通过；Bridge Release 测试 918/918 通过；Windows Bridge、Migration、Tauri/NSIS 均按 2.0.4 构建。独立验证目录的桌面 EXE、Bridge、Migration 文件版本均为 2.0.4；实际桌面连接 NAS 2.0.3，首页、影片墙 2485 部、海报和第二页显示正常。2.0.3 与 2.0.4 同机同 NAS 的可见影片墙均流畅；此次未取得可信的首屏 P50/P95，因此不宣称量化提速。
+- **产物与限制（本节当时状态）：** Windows 安装包 `src-tauri/target/release/bundle/nsis/Local Media Manager_2.0.4_x64-setup.exe`，SHA-256 `FF57B18E3A4D3F97D9FF19AE0F10F468841DB884C9BF4B942D901A33C5A38EB6`。为保护 2.0.3 已安装程序，使用同批 Release 文件的独立目录作运行 Smoke，NSIS 升级仍由用户上机验证。NAS 构建后续进展见下一节；未部署 NAS。
+
+## 2026-10-25 — LMM-2.0.4-FNOS-CANDIDATE
+
+- **构建：** 绕开独立 BuildKit builder 的 session key 报错，以默认 Docker builder 构建 Server 与 Remote Edge linux/amd64 镜像；两者 OCI revision 均为 `32292189e41e4edd42b876acb62077f43848ab7b`。`pnpm build:web:fnos`、官方 fnpack 打包及 FPK 权限/内容检查通过，FPK 未嵌入镜像。
+- **产物：** `artifacts/fnos-release/localmediamanager-images-2.0.4.tar`，267362304 bytes，SHA-256 `D889EACEF68F4522A8857ACD4D2FD8AD0D4B04A726FEA15AAD253AD4C5309580`，恰含 Server 与 Remote Edge 两张镜像；`artifacts/fnos-release/localmediamanager-2.0.4.fpk`，433311 bytes，SHA-256 `7338536C2EA7AD2CEAA6B86012421C10F761DCE7664F3DDF89A45456E9B5D276`。
+- **验证/阻塞：** 独立 fnOS 原生媒体授权回归通过 46 项 Controller 用例及 9 个 Docker 场景。发布预检的重复回归业务断言亦通过，但 Docker Desktop 因临时容器清理遇到 fstrim 等待而未成功退出；随后启动失败，日志报 `sailor-ingest.sock` 旧 socket 无法 rename。尝试删除两个确切的本机 Docker socket 被自动审批策略拒绝，未进行绕过、Factory Reset 或卷清理。因此最终发布门禁尚未通过，文件仅为候选，不宣称 fnOS 真机验收。NAS 保持 2.0.3，未部署。
+
+## 2026-10-25 — PREVIEW-READY-DISCARD-AND-EMPTY-COUNT
+
+- **范围/证据/根因：** 用户要求丢弃 `PreviewReady` 元数据补全、修复预检并正确解释 `0/0 · 100%`。现有 `TaskCommandService.DeleteAsync` 只特别处理 MetadataRepair；MetadataCompletion 和 Organizer 进入仅允许终态的清理路径而被拒绝，任务页也只给修复预检显示删除按钮。预检阶段的 100% 是计划生成完成，并非实际修复完成。
+- **处理/防复发：** 三类尚未执行的预检可丢弃；Organizer 仅删除全为 `Planned` 的 journal，已执行或需要恢复的记录及 DeleteProtections 继续阻止删除。任务中心把空计划显示为“无可处理项目 · 预检完成”，其余预检标为待确认，避免把分析进度误写成修复进度。
+- **验证/限制：** 隔离库实际创建 0 项 MetadataCompletion 预检并丢弃，删除后读取为 404；对 70 项 MetadataRepair 预检也执行丢弃，删除后读取为 404。实际任务中心页面显示“无可处理项目 · 预检完成”“预检完成 · 70 项待确认”和对应丢弃按钮。`LegacyCompletionPart2Tests` 隔离 13/13，联合测试见后续条目。未触及正式 NAS 任务或媒体数据。
+
+## 2026-10-25 — MOVIE-DETAIL-ASSOCIATED-FILES-PLACEMENT
+
+- **范围/证据/根因：** 用户要求把详情页底部关联文件移到右侧播放按钮下；原布局把选择文件与播放操作分开，窗口窄时难以对应。
+- **处理/防复发：** 关联文件置于右侧播放区下方，原底部区域删除；保留版本、分段、文件选择与播放事件。容器网格依可用宽度收缩，最多七列，长文件名省略显示；未修改多文件身份或影片数据。
+- **验证/限制：** `tsc --noEmit` 与 Web 生产构建通过；隔离真实数据的 SAVR-1066 有 7 个文件，在 1920 像素视口实测全部位于右侧播放区下方同一排，最右按钮右边缘 1841 像素，页面宽 1920 无水平溢出；424 像素窄视口自动换为单列且页面宽仍为 424。文件按钮及版本标签在实际页面可见，未触发播放或修改影片。正式安装版未更新。
+
+## 2026-10-25 — MDC-NG-RETIRED-RUNTIME
+
+- **范围/证据/根因：** 用户明确要求移除已弃用 MDC-NG 设置及失效入口。仅删除 UI 会让旧 `metadata.mdcNg.enabled=true` 继续调用该来源；隔离 Bridge 启动时还观察到后台诊断请求 `127.0.0.1:5800/9207`。
+- **处理/防复发：** 删除设置页 MDC-NG 操作、路径映射、前端死工具与旧测试/状态 API 入口；保留旧配置字段而运行态强制禁用，Provider 排序及旧专用同步均不得调用。后台诊断不再探测 MDC-NG；Amane、MetaTube、JavBus 继续保留。保留旧配置数据以便回退，不迁移或清理数据库。
+- **验证/限制：** 隔离页面的插件中心实际仅显示三个有效来源，Bridge 重新启动后无 MDC-NG 启动探测；联合回归待完成。NAS 正式服务尚未更新。
+
+## 2026-10-25 — MANUAL-METADATA-RESEARCH-ROUNDTRIP
+
+- **范围/证据/根因：** 全库缺项 CSV 与预检/只填空字段导入已存在，但导出资料列全空，交给 ChatGPT 联网核查时缺少已有上下文；加入已知文字后隔离库 2563 行清单达 1,957,055 字节，原 2 MB 导入限制几乎耗尽。
+- **处理/防复发：** 全库与单会话模板导出已有标题、日期、简介和演员/标签/厂商/导演/系列名称；元数据补全页增加明确的下载、复制联网核查要求和预检回导说明。未知仍留空，MovieId/番号及旧字段保持；导入仍按当前数据库只填空字段、`ManualImport` 来源和 `markScraped=false` 写入，不碰收藏、评分、手工标签。CSV 字节上限提高到 16 MB，实际写入上限仍为每次 100 部；图片 URL 仍拒绝，图片与 NFO 走既有确认入口。
+- **验证/限制：** 隔离库实际页面显示入口并成功下载全库 CSV，已知资料列非空。对隔离副本 MovieId 116/ABP-583 预览为只填 Description，执行后番号与原标题保持，收藏 true、用户 4 星、手工标签“四星/无码”、`scraped=false` 和 `scrapeStatus=pending` 均保持；再次导入不同简介时预览为 Skipped，不覆盖。联合测试 182/182 通过。全量 2563 行原样导回的首次预检暴露 194 条番号占位标题被误判为待写入；全库及单任务模板现将占位标题留空，复测为 Ready 0、Skipped 2561、Conflict 2，用时 269ms，新增往返用例通过。未把用户媒体清单发送给 ChatGPT 或其他第三方，未修改 NAS 正式数据。
+
+## 2026-10-25 — METADATA-COMPLETION-NAVIGATION-AND-PLUS-LABEL
+
+- **范围/证据：** 用户截图证实左侧菜单没有“数据中心”；现有入口只能经首页“重复影片”卡片到数据中心再进入“定向元数据补全”。重命名文件常以 `+` 分隔番号与自定义标签，标签里的另一段番号会被误判成多个候选。
+- **处理：** 左侧菜单增加“数据中心”入口，保留原有页面和路由；番号提取只分析首个 `+` 前的部分，不改原文件名。保留 `ABF-089H` 未识别状态，现有规则不含 `H` 后缀且尚无可靠依据将其自动等同于 `ABF-089`。
+- **验证/限制：** 番号提取隔离用例 45/45 通过；元数据补全、修复、同步及番号提取联合测试 182/182 通过。菜单改动后 Web 构建通过，隔离浏览器实际从左侧“数据中心”进入“定向元数据补全”，可见 CSV 下载、复制查询要求与预检回填。正式 NAS 页面仍为已安装版本，菜单改动尚未部署。
+
+## 2026-10-25 — DATA-CENTER-QUICK-ISSUES
+
+- **范围/证据：** 用户要求在数据中心三个页签右侧集中展示原“智能整理”的缺失文件、资料不完整、图片异常，并加入孤立资源。原页面这些计数只在另外的页面可见，入口分散。
+- **处理：** 顶部栏新增四个紧凑快捷入口；前三项复用同一 `smart-organization` 报告计数，孤立资源复用原摘要并标明旧扫描“待更新”。点击前三项直接打开对应筛选与原有修复操作，点击孤立资源进入原扫描/清理页；没有复制修复逻辑。URL 保存智能整理分类，浏览器返回/刷新保持筛选。窄屏自动换行。顺手清理数据中心建议卡片的嵌套按钮，以及详情页关联实体重复 ID 导致的重复显示和 React key 告警。
+- **验证/限制：** 隔离副本数据中心显示缺失文件 0、资料不完整 2563、图片异常 1324、孤立资源 0（待更新）；点击“图片异常”直达分类筛选，显示 1324 和原有修复操作；孤立资源入口直达最近扫描详情。1920 与 875 像素视口均无水平溢出；`pnpm build:web` 通过。隔离副本数值与正式 NAS 当前数值不同，不能用它替代 NAS 验收；未部署 NAS。
+
+## 2026-10-25 — UI-COMPLETION-INTEGRATION-ACCEPTANCE
+
+- **回归结果：** Bridge 全量测试 924/924 通过；后续占位标题导出修正的元数据补全专项测试 35/35 通过；Web 生产构建与相关文件 `git diff --check` 通过。全量测试首次暴露 5 项旧 MDC-NG 服务预期，改为检验停用行为并保留旧响应的导入/图片持久化测试后复跑全绿。
+- **运行验收：** 使用 2026-10-23 的真实媒体库快照副本连接本机隔离 Bridge/前端，实际操作任务预检丢弃、全库 CSV 导出/预览及一条人工资料写入、七文件详情页、设置有效来源和数据中心四个快捷入口。没有修改 NAS 正式数据库、原始影片、收藏、评分或手工标签；没有向第三方发送影片清单，未安装或部署更新包。
+- **待确认/发布边界：** `ABF-089H` 后缀与 `ABF-089` 的等价性缺少可核对依据，维持待人工确认以避免误匹配。当前正式 NAS/Windows 安装版仍未包含此轮源码改动；正式发布需另行构建、版本递增并按部署规则验收。
+
+## 2026-10-25 — MANUAL-CATALOG-KNOWN-FIELDS-AND-ROW-ISOLATION
+
+- **授权/证据/根因：** 用户要求用导出的缺项 CSV 补演员、规范番号、导演、系列及其他非图片资料，并明确图片暂不回导。原 CSV 虽有已有资料列，但未单列已有字段；旧格式无法直接表达 NFO 生成意图。执行入口遇任一冲突即阻止所有可写行，逐行保护锁获取失败也可能中断整批。
+- **处理/防复发：** 全库和任务模板新增 `ExistingFields` 与显式 `NfoAction`；旧 15 列与过渡 16 列 CSV 仍可解析。导入前核对 MovieId、当前番号、已有文字与关联、人工番号确认、规范化结果和重复番号；番号空白时仅在文件名匹配或 Notes 给出 HTTPS 核查来源后允许写入。演员、导演、系列和 Provider 标签沿用现有关系写入器，只填缺项并保持 `markScraped=false`。冲突逐行隔离，预检显示匹配、待写值和风险，结果按成功、部分成功、跳过、冲突、失败统计并可下载完整结果 CSV。PosterUrl/FanartUrl 保持拒绝。
+- **验证/限制：** Bridge 全量测试 927/927、`pnpm build:web` 与相关文件 `git diff --check` 通过；真实库 2563 行的隔离副本新导出为 17 列，抽取 2 行：预检 1 Ready/1 Conflict，执行 1 Imported/1 Conflict。重新导出显示已补资料，冲突行未写；原评分、收藏、刮削状态及 MediaFile 记录与副本基线一致。浏览器实际上传隔离 CSV 后，预检框显示 MovieId、番号、标题、匹配结果、待写演员与来源风险。测试文字为明确的隔离标记，不是真实影片资料。用户提及的 `(2).csv` 未在已检索目录找到，因此未声称直接验收该文件；兼容其原 15 列格式的测试已通过。正式 NAS 未部署。
+
+## 2026-10-25 — MANUAL-NFO-RESOURCE-PATH
+
+- **授权/证据/根因：** 用户要求非图片实体可补 NFO。首次隔离执行复用了“影片旁导出”方法，真实数据库副本中的 NAS 媒体路径在 Windows 上被错误解析，造成 NFO 部分失败，并在本机非测试目录生成一份副本；原始影片未改。按文件时间、数据库关联及本轮测试演员标记确认后，仅删除那一份误生成的 NFO 和隔离数据库对应记录，没有递归清理目录。
+- **处理/防复发：** 仅人工 CSV 的 `NfoAction=Generate` 走应用 MediaStorage 路径，复用 NFO 安全写入和 XML 校验；已有用户 NFO 不覆盖。旧 `Movies.NfoPath` 不可访问时，将其指向新生成且已验证存在的资源文件；并发路径变化时不强行覆盖。普通“影片旁导出”规则保持原样。
+- **验证/限制：** 全新真实数据库隔离副本复测 1 Imported（演员、导演、系列、NFO）/1 Conflict。NFO 是有效 XML，路径位于隔离 MediaStorage，数据库正确关联；重新导出后该影片不再列为缺项，`PRAGMA quick_check=ok`。未触碰 NAS 正式库和影片；正式安装版尚未验收。
+
+## 2026-10-25 — PLAYBACK-TICKET-KEYBOARD-AND-LOG-RETENTION
+
+- **范围/真实证据：** NAS 2.0.4 已安装版的影片流 Ticket 首次 Range 为 206，签发 128 秒后同 URL 返回 401；配置仍存 `autoPlayNext=true`，故接近片尾会出现已移除功能的失败提示。真实浏览器同一 NAS、同一播放页按右/左键分别移动约 69.7/74.8 秒，而设置为 30/5 秒，影片墙还从第 1 页跳到第 2 页。NAS 影片墙 API 20 次采样在错误播放时 P50/P95 为 172.1/916.8ms，在正常播放时为 169.9/1175.1ms，未证明 Bridge 查询随播放明显变慢。飞牛旧升级诊断日志曾达 2,597,584,165 字节；编排仅 Amane 配有 Docker 日志轮转。
+- **修复：** 成功打开的视频流 Ticket 从初始 2 分钟转为活动状态 12 小时滑动有效期，未打开的 Ticket 仍按 2 分钟失效；移除前端自动连播调用，旧持久化开关在读写时强制关闭。播放器在捕获阶段处理快捷键，阻止浏览器原生跳转与影片墙方向键重复响应，设置保存后立即更新快捷键参数。七个 NAS 容器均设 json-file 10 MB × 3 轮转；fnOS 升级诊断日志设置 5 MB 当前文件及 5 MB 备份、单条 16 KB 上限，旧巨型日志下一次写入时仅保留有限尾部。应用日志清理目录改为实际数据根目录 `logs`，启动 10 分钟后每日按既有保留天数清理过期历史日志；同一次维护仅删除超过 24 小时、严格匹配应用命名的残留图片上传临时文件，保护当前活动日志、近期上传与其他文件，0 天永久保留日志设置仍生效。
+- **验证/限制：** 同 NAS 真实浏览器源码预览中右键 +30 秒、左键 −5 秒，影片墙保持第 1 页；上下键音量各 5%，测试后音量恢复原值 0.05。Bridge 定向 31/31、播放源 8/8、fnOS Controller 47/47 通过，三份 Compose `config --quiet` 均通过，Web 生产构建通过。当前 NAS 仍运行 2.0.4，长时 Ticket 修复、日志轮转和每日清理尚未在正式服务运行；未构建或部署新 NAS 包，未修改原始影片文件。长期连续播放后的前端内存/滚动对照仍需安装新版后实测。
+
+## 2026-10-26 — AUTOMATION-CLEANUP-RECOVERY-FENCE
+
+- **范围/真实证据：** 用户要求长期运行时定期清理日志和垃圾文件。NAS 2.0.4 的自动清理计划关闭；2026-10-23 最近一次执行失败，错误为 `SQLite Error 19: 'Unfinished deletion: retain task and recovery evidence'`。当前源码已有应用日志每日清理、图片上传临时文件 24 小时清理、诊断文件容量限制及 Docker 日志轮转，但自动清理任务历史的 SQL 没有排除 `DeleteProtections`，且把 ISO 时间戳直接与 SQLite `datetime()` 文本比较。
+- **处理/保护：** 自动清理只选择超过原有 24/48 小时门槛的终态任务；用 `julianday()` 计算真实时间；排除删除保护及文件恢复日志；每轮最多 250 项，并在同一事务中清理对应 TaskLogs。孤立资源扫描仅清空已移除任务的 `LastTaskId`，保留 `CompletedTaskId` 与资源快照。原始影片、图片、NFO、用户手动资料和正式数据库未触碰。NAS 现有计划保持关闭。
+- **验证/限制：** 全新隔离数据库定向测试验证过期完成任务被清理、删除保护任务及未到期失败任务保留、日志与任务一致、孤立资源扫描快照保留，以及每次最多 250 项；自动化契约定向测试 5/5 通过。尚未在真实 NAS 启用或验证自动清理；此前已修改但未部署的日志轮转/每日清理也未在正式服务验证。只有完成正式发布与真机保护检查后才能宣称长期清理可靠。
+
+## 2026-10-26 — MANUAL-CATALOG-ROW-ISOLATION-AND-REPORT-RETENTION
+
+- **范围/证据：** 用户确认 AI 辅助补全只回导文字资料，并要求长期运行时定期清理该功能产生的垃圾文件与日志。已下载 NAS 2.0.4 原始缺项 CSV：1281 行、旧版 15 列；当前源码导出的全库清单为 2563 行、17 列，旧格式仍可导入。源码预检原先只将第二个重复 MovieId 标为冲突，第一行仍可能写入；无效 MovieId 或列数会使整份 CSV 失败。服务端主动导出的 `metadata-completion-*.md/.csv` 报告没有保留期限。
+- **处理/保护：** 同一 CSV 的重复 MovieId 全部标冲突；无效 MovieId/列数只影响对应行，保留其他行的预检与回导。仅由应用生成、名称严格匹配且超过 90 天未修改的服务端补全报告由既有每日维护 Worker 每轮最多清理 250 份；不触碰用户下载的 CSV、其他报告、NFO、图片、原始影片或正式数据库。报告导出消息说明 90 天保留期。PosterUrl/FanartUrl 仍拒绝回导。
+- **隔离真数据验收：** 从既有 NAS 快照生成独立 SQLite 副本，使用当日 NAS 原始 CSV 填写 1 条测试演员。当前源码预检结果 1 Ready、1279 Skipped、1 Conflict；回导 1 Imported、0 Failed，冲突行未阻断。第二次在同一隔离副本补发行日期、厂商、导演、系列，预检仍为 1 Ready、1279 Skipped、1 Conflict，回导 1 Imported、0 Failed。重新导出后演员、导演、系列、厂商和日期均与写入值一致，演员不再列为缺失；数据库中 MovieActors、MovieDirectors、MovieSeries、MovieStudios 各有 1 条关联，演员来源为 ManualImport。除预期新增发行日期外，原影片资料、`IsScraped`、收藏评分、标签、媒体路径和图片保持原样；`PRAGMA quick_check=ok`，无生成图片。隔离 Bridge 已停止，NAS 未写入或部署。
+- **验证/限制：** 人工目录与报告保留定向测试 5/5 通过，覆盖重复行、损坏行隔离及报告文件名/年龄保护；尚未安装新版本，90 天报告清理未在正式 NAS 运行。正式安装版仍为 2.0.4，已下载到用户电脑的 CSV 由用户自行保管。
+
+## 2026-10-26 — PREVIEW-NO-ACTION-TERMINAL-AND-BULK-DISCARD
+
+- **范围/真实证据：** 用户要求元数据修复、补全等预演不再长期占据任务中心。NAS 2.0.4 只读任务清单有 5 条 `PreviewReady`，其中两条元数据修复记录均为 0/0、`CanExecute=false`，另外两条修复计划各有 70 项、一条补全计划有 20 项，仍待用户确认。源码扫描无安全项时仍置 `PreviewReady`，Organizer 的零项预演也允许进入确认路径；既有批量清理只处理终态任务。
+- **处理/保护：** MetadataRepair、MetadataCompletion、Organizer 没有可执行项时转为 `NoResult`，保留结果和零项报告；有可执行项的计划仍保持待确认。Organizer 零项不得确认执行。任务中心增加待确认预演筛选及显式批量丢弃，每轮最多 250 项；仅限三类尚未执行的预演，跳过删除保护、执行中及含非 Planned 或恢复状态 journal 的任务。仅清除可丢弃预演对应的任务日志与纯 Planned journal，不触碰影片、元数据或媒体文件。
+- **真实记录验收：** 在读取详情、日志和保护状态并保存只读备份后，用已安装 2.0.4 的现有单项丢弃 API 清除两条 0/0 旧预演；NAS `PreviewReady` 5→3、活动任务保持 0、两条详情变 404，三条有待确认计划仍在。影片健康统计 Standard 2487、Complete 1206 前后不变。没有部署 NAS 或修改影片资料。
+- **验证/限制：** 元数据修复、补全、文件整理、旧任务契约及来源回归合并专项 180/180 通过；TypeScript 检查通过。新终态及批量丢弃源码尚未安装 NAS，真实运行仅验证了 2.0.4 已有单项丢弃能力；安装后仍须验证新建零项预演自动终态及批量入口。保留有真实计划的预演，禁止按年龄自动丢弃。
+
+## 2026-10-26 — METADATA-PROVIDER-SPARSE-FIELDS-AND-IDENTITY
+
+- **范围/证据：** 用户要求持续提高缺项同步率且来源不确定不得猜写。源码中 MetaTube 的有效详情判定仅看标题、简介和图片，网页来源判定仅看标题、演员、标签和图片；仅有导演、厂商、系列或日期的有效详情会在合并前丢失。MetaTube 搜索条目无来源番号时曾用查询番号填充，详情也无番号时仍可能通过身份匹配。当前 NAS 2.0.4 缺项 CSV 1281 行中 865 行无持久番号；与 2026-10-23 隔离快照交集 864 行，宽松文件名前缀筛查仅 16 行具唯一候选，合并标题文本也仅 18 行，该数是人工核对上界，不是可自动写入数。
+- **处理/保护：** 统一按可写字段判断详情是否有用，涵盖导演、厂商、系列、日期等文字字段；MetaTube 搜索与详情均无来源番号时拒绝将查询号当作来源证明，详情提供匹配番号时仍可接受。同步写入继续只补缺失字段并保留手动标题、评分、收藏。无可信番号记录仍走现有人工核对，不批量猜号；不新增 Provider 或改变已有正确资料。
+- **验证/限制：** 稀疏 JavBus 详情解析后在隔离 SQLite 实际写入导演、厂商、系列和日期；MetaTube 双无号被拒绝、有号详情被接受。来源专项 99/99，和预演合并专项 180/180 通过。现有 60 部真实缺项样本的历史来源结果仅存已经通过旧判定的详情，无法证明其中有多少被本修复挽回；NAS 2.0.4 未安装新源码，真实同步增量和字段完整率变化尚未取得，不得把测试样本计作实测收益。
+- **同批补充复查：** 对旧 60 样本中 11 条未命中项做当前 NAS 2.0.4 只读来源复查：MetaTube 旧 NoMatch 5 条的搜索和详情均有号码，但全部与目标不符；旧 EmptyResult 抽 3 条搜索仍为空；另 3 条在 Amane 也无可用详情。11 条里可安全新增文字字段的影片为 0，不能外推其余 49 条，也不能据此宣称源码修复已有线上收益。MetaTube 内部服务端口本机不可直连，尚无法让新源码对同一 NAS 来源做完整端到端前后对照。
+
+## 2026-10-26 — METADATA-OPEN-SOURCE-COVERAGE-RECHECK
+
+- **范围/证据：** 复用 2026-10-25 同批 60 部真实高可信缺项样本的只读来源记录；现有 MetaTube 精确命中 22、JavBus 19、并集 23，对当时已有缺项只有 3 项导演文字可新增，五字段完整影片理论上 0→1。这是来源覆盖推算，不是数据库写入或新源码效果。
+- **隔离对照：** 从官方 release 下载并按官方 checksums.txt 验证 Javinizer-Go v1.6.5 CLI，仅在 Temp 目录运行独立来源。R18.dev 对 45 个普通番号精确命中 19、404 25、编号不符 1；LibreDMM 对 15 个 FC2 精确命中 0、无结果 14、编号不符 1。全部拒绝不符番号；所有有效结果与现有来源重叠，针对同批已缺字段的独有增益均为 0。因此不接入新的 Provider。
+- **其他来源/限制：** OpenAver 当前仓库仍维护，但独立 JavDB app 通道依赖非公开 app 签名及可轮换常量，不能作为长期可靠开放接口；未对剩余 37 个未命中番号发送签名请求，覆盖率记为未测而非 0。MDCx 仓库已归档。现有样本并非全库随机抽样，不能把 0 独有增益外推为所有影片。研究未写 NAS、数据库、媒体或项目产品代码；今后若有可合法稳定使用的独立来源，应先对相同未命中样本核对番号和新增字段。
+
+## 2026-10-26 — PREVIEW-CANCEL-STATE-GUARD
+
+- **范围/证据/根因：** 用户要求预演任务的取消、清理、状态统计和历史展示一致。当前源码的通用单项取消把 MetadataRepair/MetadataCompletion 交给仅识别 Scan 的 LibraryWorkflowService，运行中的元数据任务会报不存在；批量取消原按非终态选择，连尚待确认的 `PreviewReady` 也可能改成 `Cancelled`；Completion Worker 取消异常后可能把已取消任务回写为 `Paused`。Organizer 的零项确认及暂停/继续也缺少对应状态门禁。
+- **处理/保护：** 单项取消路由到各自元数据工作流；批量取消只接收实际活动状态，不动待确认预演。待执行和运行中的元数据任务可以取消，待确认计划必须用显式丢弃；Worker 更新状态时检查仍在允许的活动状态，不能覆盖 `Cancelled` 等终态。Organizer 零项和非对应状态拒绝执行、暂停或继续。保护已写入结果、文件恢复 journal、影片和手动数据。
+- **隔离真记录验收：** 在独立 NAS 快照副本中直接调用当前 TaskCommandService：两条有计划的 PreviewReady 批量取消返回 0，预演历史 2→2；显式丢弃返回 2，历史 2→0，影片 2588→2588、图片记录 44503→44503、对应任务日志随任务清理。没有取消正式 NAS 仍待确认的三条计划。合并元数据来源、预演、历史及批量取消专项 186/186、TypeScript 检查与 Web 生产构建通过；测试覆盖单项路由、Worker 取消后不回写、零项预演和恢复保护。新源码未部署 NAS，正式运行的取消闭环仍待新版验收。
+
+## 2026-10-26 — JAVBUS-MISSING-NUMBER-IDENTITY-GUARD
+
+- **范围/源码证据：** 横向复核 MetaTube 番号保护时发现 JavBus 搜索页缺 `識別碼` 会以查询番号替代页面番号，详情页缺同字段也会继续用查询番号解析；仅凭查询 URL 不能证明该页面是目标影片。该路径是源码确认的身份风险，本轮未取得真实错误写入案例。
+- **处理/保护：** JavBus 搜索必须从页面取得可匹配番号才返回候选；详情须再次核对页面番号与目标番号，不存在或不符则不写入。页面有正确番号时仍保留原解析和填空式写入。没有更改来源顺序、已有资料、图片下载或 NAS 正式配置。
+- **验证/限制：** 无番号及错误番号 HTML 均在搜索和详情阶段被拒绝；正常编号和稀疏字段用例仍通过。相关来源专项 101/101 通过。当前 NAS 2.0.4 尚未安装该保护，真实 JavBus 页面缺番号的发生频率未知。
+
+## 2026-10-26 — REAL-JAVBUS-REPLAY-AND-SINGLE-SYNC
+
+- **同源前后对照：** 对旧 60 部高可信缺项样本分层选 20 部，在 NAS 2.0.4 的现有 Playground 逐条读取 JavBus 原始响应并保存于本机 Temp；10 条有匹配原始 HTML、10 条无可重放页面。新源码在本机隔离重放这 10 份 HTML，旧版与新版均精确接受 10 条、新增命中 0；当日 NAS 资料对这 10 部的六项文字覆盖（演员、导演、厂商、系列、日期、简介）为 40/60，新来源字段仅可填 1 项导演，理论上 41/60，没有一部变成六项全齐。该对照只代表分层样本，不能外推全库或宣称本轮解析器已在 NAS 提升成功率。
+- **隔离真实数据库写入：** 将 2026-10-23 的 NAS 数据库快照 SQLite backup 到独立 Temp，使用上述 10 份真实 HTML 经当前来源解析和 MetadataWriteService 非覆盖写入，10/10 成功、6/10 至少新增一项。该旧快照六项字段覆盖 14/60→35/60（新增 21 项）；影片总数 2588、图片 44503、媒体文件 2776、用户状态、媒体路径和 `IsScraped` 均不变，`quick_check=ok`、外键错误 0。快照比现网旧三天，这 21 项不能当成当前 NAS 可补数量或新源码相对旧源码的增益。
+- **NAS 单片验收：** 当日同批一部来源编号精确匹配、当前仍缺导演的影片，经已部署 2.0.4 的非覆盖 JavBus 单项同步任务 #13880 实际补入导演、时长和 2 个 Provider 类型；标题、番号、收藏、评分、播放次数、手动标签、海报与媒体文件保持不变。任务为 `CompletedWithWarnings`，日志明确为 JavBus 未提供 Fanart 地址；简介、系列、Fanart 仍缺，不宣称完整补齐。该任务运行的是旧版，不能证明本轮身份/稀疏字段修复的线上效果。Windows 直连 JavBus 真实详情收到 verification 页面，故停止重复直连；未部署 NAS 新代码。
+
+## 2026-10-26 — REAL-AMANE-UNMATCHED-COVERAGE-AND-SINGLE-SYNC
+
+- **批量来源对照：** 对旧 60 部真实高可信缺项样本中 MetaTube/JavBus 都未精确命中的 37 部，在 NAS 2.0.4 使用现有 Playground 顺序执行 Amane 只读预览，逐条严格核对来源番号：12 部 FC2 精确命中，24 部无结果，1 部来源返回 Unknown 错误且复查仍失败。三站精确命中并集至少由 23/60 增至 35/60；不能把来源错误项计为无结果。12 部当前 NAS 的六项文字覆盖中，仅 1 部可新增演员、简介、日期共 3 项；其余虽命中但这些字段已存在或来源未提供，不应重复入队。
+- **NAS 单片验收：** 将上述有明确增益的单部 FC2 通过已部署 2.0.4 的非覆盖 Amane 同步任务 #13881 实际写入：演员关联 0→1、简介由空变有、发行日期由空变有；标题、番号、收藏、评分、手动标签及媒体文件不变。任务为 `CompletedWithWarnings`，日志明确 Amane 无 Fanart 地址。与 JavBus #13880 合计真实新增 4 项目标文字资料；NAS 健康统计仍为 Standard 2487、Complete 1206、Incomplete 1281，因为核心图片等必需项仍缺。新源码未部署；这两项旧版同步验收不能冒充本轮源码修复的增益。
+## 2026-10-26 - AUTOMATION-CLEANUP-REPORT-UNIFICATION
+
+- **证据与根因：** 现有 `ApplicationLogRetentionWorker` 每日独立清理 90 天前的服务端元数据补全报告，未受内置 Cleanup 计划开关控制；Cleanup 处理器仅清理任务历史。配置弹窗只提供周期和时间，没有逐项真实执行结果。旧任务规则为完成态 24 小时、失败/阻塞/取消态 48 小时、合计单次最多 250 条，保留删除保护与文件操作恢复依赖。
+- **处理：** 将报告清理从独立 worker 移入 Cleanup 处理器，保留严格的生成文件名、90 天和单次 250 个文件约束；报告清理失败作为自动化运行失败记录。新增只读清理项目 API 和应用数据区原子保存的最近一次逐项结果；无记录保持空值，弹窗显示“尚未执行”。三项规则和独立状态不可编辑，既有总开关及周期/时间保存路径不变。应用日志与废弃图片上传暂存文件仍属于既有应用维护机制，此次未改其保留规则或设置。
+- **隔离验证：** 临时数据库与临时报告目录的定向测试 8/8 通过：总计划关闭时调度不运行；开启并设置到期时间后，任务历史和过期生成报告清理、用户下载 CSV 保留、逐项计数持久化及重读均通过；锁定报告删除失败时保存失败原因且不抹去其他项目的结果。前端 `pnpm exec tsc --noEmit` 与 `pnpm build:web` 通过。未运行新源码的 NAS 安装版；未修改 NAS、正式影片、正式图片、NFO 或正式数据库。真实界面验收仍需候选版安装后复核。
+- **本机进程验收：** 用临时空库启动真实 Bridge（loopback `127.0.0.1:48891`），通过 API 将 Cleanup 调度保存为每天 00:00；关闭计划时状态仍为未执行，开启后自动调度删除 1 个 91 天前的测试生成报告，逐项接口显示检查 1、清理 1、Completed，运行记录亦为 Completed。重启 Bridge 后总开关、00:00 时间和逐项结果均读回。测试进程已停止；未连接 NAS。
+
+## 2026-10-26 - FNOS-WRITABLE-MEDIA-BOUNDARY-CONFIRMATION
+
+- **授权与范围：** 用户为下一版 NAS 安装包明确选择保留现行可写媒体挂载，并限定其只服务于用户主动确认的重命名、整理和删除；自动扫描、同步、截图不得改动原始影片。仅核对代码边界并修正当前发布规范，不扩展 Docker/socket/目录权限，不修改媒体或数据库。
+- **证据与根因：** `media_auth_controller.py` 当前生成真实授权 Source 到 `/media` 且 `read_only: false`，对应 Controller 测试已有断言；`AutomationSchedulerCore` 仅注册扫描、元数据同步、备份、清理四类内置计划，不注册文件整理或媒体删除。整理须从 Dry Run 的 `PreviewReady` 带确认令牌进入 Pending，原始媒体删除须通过预览、确认令牌及额外原片确认；扫描服务无文件移动/删除路径，截图与元数据图片写入受控资源目录。旧 `SKILL.md`/`FNOS_RUNBOOK.md`/`BASELINE_LOCKS.md` 仍写 `/media:ro`，与现行已使用的文件管理功能冲突。
+- **处理与防复发：** 只更新三份当前规范及 `CURRENT_STATE.md` 的 Source/Destination/ReadOnly 期望，明确可写挂载不等于授权后台任务改原片；历史事故及变更记录不改写。发布门禁保留授权生命周期和真实 Docker Mount/API 复核，并要求隔离核对自动任务与用户确认文件操作边界。源码业务权限未扩大。
+- **验证边界：** 源码入口与既有 Controller 断言已核对；完整 fnOS 生命周期回归及新包真机运行态仍待本轮发布门禁。未操作 NAS 或原始影片。
+
+## 2026-10-26 - LMM-2.0.5-NAS-PACKAGE-PREPARATION
+
+- **授权与范围：** 用户请求新的 NAS 安装包，并明确授权“整合已核验改动并提交”；按项目版本规则由 `2.0.4` 递增一次到 `2.0.5`。交付目标为同版 Server/Remote Edge 镜像合并 tar 与 fnOS FPK，用户自行导入/上传，不自动部署 NAS。保留原片、数据库、图片、评分、收藏与现有配置。
+- **版本与构建输入：** `VERSION`、Web/package、Tauri/Cargo、fnOS manifest、三份 Compose 的 Server/Edge tag 已对齐 `2.0.5`；`.dockerignore` 排除本机包管理缓存、旧检查输出、诊断结果及生成的 Web asset，防止 Docker 在 E 盘机械盘重复传输无关构建上下文。`fnos/app/docker/web` 的旧生成文件不作为本轮源码提交内容，FPK 脚本将从同一源码构建全新 Web staging。
+- **验证：** Bridge Release 测试 949/949、Remote Edge Release 16/16、fnOS Controller 47/47、Web 构建、Cargo lock 元数据检查及主 Compose `config --quiet` 已通过；正式镜像构建、媒体授权原生 Docker 回归、完整 FPK 预检和真机验收仍待后续步骤。当前正式 NAS 仍是 2.0.4，不能把候选源码当作已安装版本。
 

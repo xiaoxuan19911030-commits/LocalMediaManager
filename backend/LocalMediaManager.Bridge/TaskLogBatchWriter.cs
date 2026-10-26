@@ -43,6 +43,7 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
         internal required string Message { get; init; }
         internal required string CreatedAt { get; init; }
         internal required long SubmittedTicks { get; init; }
+        internal required bool AwaitPersistence { get; init; }
         internal readonly TaskCompletionSource<bool> Ack = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
@@ -83,7 +84,18 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
         worker = Task.Run(ConsumeAsync);
     }
 
-    internal async Task WriteAsync(long sequence, long taskId, string level, string message, CancellationToken token)
+    internal Task WriteAsync(long sequence, long taskId, string level, string message, CancellationToken token) =>
+        WriteCoreAsync(sequence, taskId, level, message, token, awaitPersistence: true);
+
+    // Accept a log entry into the same bounded writer without making the
+    // foreground API wait for the TaskLogs transaction to commit.  The writer
+    // still applies backpressure at its bounded channel and ShutdownAsync
+    // drains accepted entries, so this is not an unbounded fire-and-forget
+    // queue and does not change persistence ordering.
+    internal Task EnqueueAsync(long sequence, long taskId, string level, string message, CancellationToken token) =>
+        WriteCoreAsync(sequence, taskId, level, message, token, awaitPersistence: false);
+
+    private async Task WriteCoreAsync(long sequence, long taskId, string level, string message, CancellationToken token, bool awaitPersistence)
     {
         Interlocked.Increment(ref submitted);
         Pending pending = new()
@@ -94,6 +106,7 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
             Message = message,
             CreatedAt = DateTimeOffset.UtcNow.ToString("O"),
             SubmittedTicks = Stopwatch.GetTimestamp(),
+            AwaitPersistence = awaitPersistence,
         };
         WriterDiagnostics.EmitEvent("TASKLOG_ENQUEUE", $"task-{taskId}", ("taskId", taskId), ("sequence", sequence));
         while (true)
@@ -115,7 +128,7 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
             break;
         }
         // Once accepted, the caller cancellation token cannot retract the entry.
-        await pending.Ack.Task.ConfigureAwait(false);
+        if (awaitPersistence) await pending.Ack.Task.ConfigureAwait(false);
     }
 
     internal async Task ShutdownAsync(CancellationToken token = default)
@@ -172,7 +185,7 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
             while (channel.Reader.TryRead(out Pending? pending))
             {
                 Interlocked.Decrement(ref queueDepth);
-                pending.Ack.TrySetException(error);
+                if (pending.AwaitPersistence) pending.Ack.TrySetException(error);
                 Interlocked.Increment(ref lost);
             }
             Interlocked.Exchange(ref pendingAtShutdown, Math.Max(0, Volatile.Read(ref queueDepth)));
@@ -231,7 +244,7 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
                 {
                     Interlocked.Increment(ref persisted);
                     visibility.Add(Stopwatch.GetElapsedTime(entry.SubmittedTicks).TotalMilliseconds);
-                    entry.Ack.TrySetResult(true);
+                    if (entry.AwaitPersistence) entry.Ack.TrySetResult(true);
                     WriterDiagnostics.EmitEvent("TASKLOG_ACK", $"task-{entry.TaskId}", ("taskId", entry.TaskId), ("sequence", entry.Sequence));
                 }
                 return;
@@ -252,7 +265,8 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
         }
         Interlocked.Increment(ref errors);
         Interlocked.Add(ref lost, batch.Count);
-        foreach (Pending entry in batch) entry.Ack.TrySetException(last ?? new InvalidOperationException("TaskLog batch failed."));
+        foreach (Pending entry in batch)
+            if (entry.AwaitPersistence) entry.Ack.TrySetException(last ?? new InvalidOperationException("TaskLog batch failed."));
     }
 
     private static bool IsRetryable(Exception error) => error.Message.Contains("busy", StringComparison.OrdinalIgnoreCase) || error.Message.Contains("locked", StringComparison.OrdinalIgnoreCase);

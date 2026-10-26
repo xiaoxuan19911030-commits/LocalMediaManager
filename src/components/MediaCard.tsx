@@ -121,6 +121,9 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
           {recent && (
             <Chip size="small" color="success" icon={<NewReleasesRoundedIcon/>} label="新加入" sx={{ fontWeight: 750 }}/>
           )}
+          {((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1) && (
+            <Chip size="small" color="info" label={(item.segmentCount ?? 0) > 1 ? `${item.segmentCount} 个分段` : `${item.fileCount ?? 0} 个文件`} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white' }}/>
+          )}
           <Tooltip title={metadataStatusTooltip}>
             <Chip size="small" variant="outlined" color={metadataStatus.state === 'complete' ? 'success' : metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white', borderColor: 'rgba(255,255,255,.42)' }}/>
           </Tooltip>

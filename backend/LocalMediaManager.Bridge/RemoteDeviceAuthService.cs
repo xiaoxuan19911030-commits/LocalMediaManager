@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
@@ -37,7 +38,12 @@ public sealed class RemoteDeviceAuthService
     private static readonly TimeSpan PairingLifetime = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan AccessLifetime = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(30);
+    // LastUsedAt is an audit hint, not part of authorization. Updating it for
+    // every authenticated image request turns a burst of poster loads into a
+    // serialized SQLite write stream and makes remote clients wait seconds.
+    private static readonly TimeSpan LastUsedTouchInterval = TimeSpan.FromSeconds(30);
     private readonly string _databasePath;
+    private readonly ConcurrentDictionary<string, long> _lastUsedTouchTicks = new(StringComparer.Ordinal);
 
     public RemoteDeviceAuthService(string databasePath) => _databasePath = databasePath;
 
@@ -170,7 +176,17 @@ public sealed class RemoteDeviceAuthService
         if (!await reader.ReadAsync(token)) return null;
         var principal = new RemoteDevicePrincipal(reader.GetString(0), reader.GetString(1));
         await reader.DisposeAsync();
-        await TouchDeviceAsync(principal.DeviceId, token);
+        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        long previous = _lastUsedTouchTicks.GetOrAdd(principal.DeviceId, 0);
+        bool shouldTouch = previous == 0
+            ? _lastUsedTouchTicks.TryUpdate(principal.DeviceId, nowTicks, 0)
+            : nowTicks - previous >= LastUsedTouchInterval.Ticks
+              && _lastUsedTouchTicks.TryUpdate(principal.DeviceId, nowTicks, previous);
+        // LastUsedAt is audit metadata. Do not make every authenticated image
+        // request wait for a RemoteDevices write while background work owns the
+        // SQLite writer. Authorization has already succeeded from the read
+        // query above; the touch is best-effort and runs independently.
+        if (shouldTouch) _ = TouchDeviceInBackgroundAsync(principal.DeviceId);
         return principal;
     }
 
@@ -228,6 +244,12 @@ public sealed class RemoteDeviceAuthService
     private async Task TouchDeviceAsync(string deviceId, CancellationToken token)
     {
         await using var c = await OpenWriteAsync(token); await using var cmd = c.CreateCommand(); cmd.CommandText = "UPDATE RemoteDevices SET LastUsedAt=$now WHERE DeviceId=$id AND Status='Active'"; cmd.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O")); cmd.Parameters.AddWithValue("$id", deviceId); await cmd.ExecuteNonQueryAsync(token);
+    }
+
+    private async Task TouchDeviceInBackgroundAsync(string deviceId)
+    {
+        try { await TouchDeviceAsync(deviceId, CancellationToken.None); }
+        catch { /* audit metadata must not fail an otherwise valid request */ }
     }
 
     private static async Task RevokeFamilyAsync(SqliteConnection c, SqliteTransaction tx, string familyId, CancellationToken token)

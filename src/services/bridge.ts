@@ -7,34 +7,29 @@ import type { ActorDetail, ActorProfileCandidate, ActorProfileCompleteLaunchResu
 import type { SyncBatchLaunchResult, SyncBatchProgress } from '@/types/media'
 import type { JavBusSettings } from '@/types/settings'
 import type { MediaStorageAvailability, MetadataHealthAnalysisState, MetadataHealthSummary } from '@/types/media'
-import type { AmaneSettings, AmaneToolStatus, BackupCreateCommand, BackupResult, BackupValidation, DataSafetyOverview, DiagnosticScanStatus, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MdcNgSettings, MdcNgToolStatus, MetaTubeSettings, MediaDirectoryListing, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
+import type { AmaneSettings, AmaneToolStatus, AutomationCleanupItem, AutomationPlan, AutomationPlanRun, AutomationScheduleUpdate, BackupCreateCommand, BackupResult, BackupValidation, CustomAutomationPlan, CustomAutomationPlanRequest, DataSafetyOverview, DiagnosticScanStatus, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MetaTubeSettings, MediaDirectoryListing, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
 import type { ProviderDashboardItem, ProviderPlaygroundResult } from '@/types/providerEngine'
 
 export const DEFAULT_SERVER_ORIGIN = 'http://127.0.0.1:47831'
 let configuredServerOrigin: string | undefined
 export interface ClientRuntimeSettings { serverMode: 'Local' | 'Remote'; serverUrl: string }
-export interface RemoteAuthSecrets { serverUrl: string; deviceId: string; accessToken: string; refreshToken: string }
-export interface RemotePairingRequest { pairingId: string; deviceCode: string; userCode: string; expiresAt: string }
-export interface RemoteTokenResponse { accessToken: string; accessTokenExpiresAt: string; refreshToken: string; refreshTokenExpiresAt: string; deviceId: string }
 export interface ClientPlaybackSettings { playerPath: string; useSystemDefault: boolean }
 let clientRuntime: ClientRuntimeSettings | undefined
-let remoteAuth: RemoteAuthSecrets | undefined
 
 export async function initializeClientRuntime() {
   if (!isDesktopClient()) {
     configuredServerOrigin = webServerOrigin()
-    clientRuntime = { serverMode: 'Remote', serverUrl: configuredServerOrigin }
+    const localPreview = import.meta.env.DEV
+      && typeof window !== 'undefined'
+      && window.location.hostname === '127.0.0.1'
+      && window.location.port === '1423'
+    clientRuntime = { serverMode: localPreview ? 'Local' : 'Remote', serverUrl: configuredServerOrigin }
     return clientRuntime
   }
   try {
     const value = await invoke<ClientRuntimeSettings>('get_client_runtime')
     clientRuntime = value
     configuredServerOrigin = value.serverMode === 'Remote' ? value.serverUrl.trim().replace(/\/$/, '') : DEFAULT_SERVER_ORIGIN
-    try {
-      const secrets = await invoke<RemoteAuthSecrets | null>('get_remote_auth_secrets')
-      remoteAuth = secrets && (value.serverMode !== 'Remote' || secrets.serverUrl === configuredServerOrigin) ? secrets : undefined
-      if (secrets && value.serverMode === 'Remote' && !remoteAuth) await invoke('clear_remote_auth_secrets')
-    } catch { remoteAuth = undefined }
   } catch {
     configuredServerOrigin = import.meta.env.VITE_LMM_SERVER_ORIGIN?.trim().replace(/\/$/, '') || DEFAULT_SERVER_ORIGIN
     clientRuntime = { serverMode: 'Local', serverUrl: DEFAULT_SERVER_ORIGIN }
@@ -63,12 +58,6 @@ export async function saveClientRuntime(settings: ClientRuntimeSettings) {
   clientRuntime = saved
   configuredServerOrigin = saved.serverMode === 'Remote' ? saved.serverUrl : DEFAULT_SERVER_ORIGIN
   tokenPromise = undefined
-  if (saved.serverMode === 'Local') {
-    // Keep the remote credential encrypted on disk so switching back does not require pairing again.
-  } else if (remoteAuth && remoteAuth.serverUrl !== saved.serverUrl) {
-    remoteAuth = undefined
-    if (isDesktopClient()) await invoke('clear_remote_auth_secrets').catch(() => undefined)
-  }
   return saved
 }
 
@@ -99,58 +88,13 @@ function sharedGet<T>(key: string, loader: () => Promise<T>): Promise<T> {
 }
 
 let tokenPromise: Promise<string> | undefined
-let remoteRefreshPromise: Promise<void> | undefined
 const sessionToken = (refresh = false) => {
-  if (!isDesktopClient()) return Promise.resolve('')
   if (refresh) tokenPromise = undefined
   if (clientRuntime?.serverMode === 'Remote') return Promise.resolve('')
+  if (!isDesktopClient()) return Promise.resolve(import.meta.env.VITE_LMM_BRIDGE_TOKEN || '')
   return tokenPromise ??= invoke<string>('bridge_session_token')
     .then(token => token || import.meta.env.VITE_LMM_BRIDGE_TOKEN || '')
     .catch(() => import.meta.env.VITE_LMM_BRIDGE_TOKEN || '')
-}
-
-async function refreshRemoteAuth() {
-  if (!remoteAuth?.refreshToken) throw new Error('Remote 设备尚未配对，请先完成配对。')
-  if (remoteRefreshPromise) return remoteRefreshPromise
-  remoteRefreshPromise = (async () => {
-    const response = await fetch(`${serverOrigin()}/api/remote-auth/token/refresh`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: remoteAuth?.refreshToken }),
-    })
-    if (!response.ok) {
-      remoteAuth = undefined
-      if (isDesktopClient()) await invoke('clear_remote_auth_secrets').catch(() => undefined)
-      throw new Error('Remote 设备凭据已失效或已撤销，请重新配对。')
-    }
-    const next = await response.json() as RemoteTokenResponse
-    remoteAuth = { serverUrl: serverOrigin(), deviceId: next.deviceId, accessToken: next.accessToken, refreshToken: next.refreshToken }
-    if (isDesktopClient()) await invoke('save_remote_auth_secrets', { secrets: remoteAuth })
-  })().finally(() => { remoteRefreshPromise = undefined })
-  return remoteRefreshPromise
-}
-
-export async function completeRemotePairing(pairingId: string, deviceCode: string) {
-  const response = await fetch(`${serverOrigin()}/api/remote-auth/pairing-requests/${encodeURIComponent(pairingId)}/complete`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceCode }),
-  })
-  const body = await response.text()
-  if (!response.ok) {
-    const error = parseBridgeError(body, response.status)
-    throw new Error(error.message)
-  }
-  const tokens = JSON.parse(body) as RemoteTokenResponse
-  remoteAuth = { serverUrl: serverOrigin(), deviceId: tokens.deviceId, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken }
-  if (isDesktopClient()) await invoke('save_remote_auth_secrets', { secrets: remoteAuth })
-  return tokens
-}
-
-export async function createRemotePairingRequest(deviceName: string) {
-  const response = await fetch(`${serverOrigin()}/api/remote-auth/pairing-requests`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceName }),
-  })
-  const body = await response.text()
-  if (!response.ok) throw new Error(parseBridgeError(body, response.status).message)
-  return JSON.parse(body) as RemotePairingRequest
 }
 
 function parseBridgeError(body: string, status: number) {
@@ -165,15 +109,13 @@ function parseBridgeError(body: string, status: number) {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit, retrySession = true, timeoutMs = bridgeRequestTimeoutMs, externalSignal?: AbortSignal, notifyGlobal = true): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, retrySession = true, timeoutMs = bridgeRequestTimeoutMs, externalSignal?: AbortSignal, notifyGlobal = true, transientRetries = 2): Promise<T> {
   const startedAt = performanceDiagnosticsEnabled() ? performance.now() : 0
   const headers = new Headers(init?.headers)
   Object.entries(performanceOperationHeaders()).forEach(([key, value]) => headers.set(key, value))
   const method = (init?.method ?? 'GET').toUpperCase()
   if (path !== '/health') {
-    if (clientRuntime?.serverMode === 'Remote') {
-      if (remoteAuth?.accessToken) headers.set('Authorization', `Bearer ${remoteAuth.accessToken}`)
-    } else {
+    if (clientRuntime?.serverMode !== 'Remote') {
       const token = await sessionToken()
       if (token) headers.set('X-LMM-Session', token)
     }
@@ -187,12 +129,12 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
   try {
     const response = await fetch(`${serverOrigin()}${path}`, { ...init, headers, signal: controller.signal })
     if (!response.ok) {
+    if (method === 'GET' && transientRetries > 0 && [502, 503, 504].includes(response.status)) {
+      await new Promise(resolve => window.setTimeout(resolve, (3 - transientRetries) * 500 + 500))
+      return request<T>(path, init, retrySession, timeoutMs, externalSignal, notifyGlobal, transientRetries - 1)
+    }
     const body = await response.text()
     const error = parseBridgeError(body, response.status)
-    if (response.status === 401 && clientRuntime?.serverMode === 'Remote' && retrySession) {
-      await refreshRemoteAuth()
-      return request<T>(path, init, false, timeoutMs, externalSignal, notifyGlobal)
-    }
     if (response.status === 401 && retrySession && error.code === 'INVALID_SESSION') {
       console.warn('[bridge] Session token was rejected; refreshing once and retrying.', { path, method, status: response.status })
       await sessionToken(true)
@@ -226,9 +168,7 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
 
 async function download(path: string, fileName: string): Promise<void> {
   const headers = new Headers()
-  if (clientRuntime?.serverMode === 'Remote') {
-    if (remoteAuth?.accessToken) headers.set('Authorization', `Bearer ${remoteAuth.accessToken}`)
-  } else {
+  if (clientRuntime?.serverMode !== 'Remote') {
     const token = await sessionToken()
     if (token) headers.set('X-LMM-Session', token)
   }
@@ -297,11 +237,13 @@ function waitForBridgeRetry(milliseconds: number, signal?: AbortSignal) {
   })
 }
 
-async function readSmartOrganization(category?: SmartOrganizationCategoryKey, limit = 200, signal?: AbortSignal) {
+async function readSmartOrganization(category?: SmartOrganizationCategoryKey, limit = 200, signal?: AbortSignal, refresh = false) {
   const query = new URLSearchParams({ category: category ?? 'all', limit: String(limit) })
+  if (refresh) query.set('refresh', 'true')
   while (true) {
     const value = await request<SmartOrganizationReport | SmartOrganizationPending>(`/api/smart-organization?${query}`, undefined, true, 15_000, signal)
     if (!isSmartOrganizationPending(value)) return value
+    query.delete('refresh')
     await waitForBridgeRetry(Math.min(5000, Math.max(250, value.retryAfterMilliseconds ?? 1500)), signal)
   }
 }
@@ -322,11 +264,27 @@ export const bridge = {
     return request<MediaPageResult>(`/api/videos?${query}`)
   },
   videoCards: (ids: number[]) => request<MediaItem[]>(`/api/videos/cards?${new URLSearchParams({ ids: ids.join(',') })}`),
+  movieGroups: (movieId?: number) => request<import('@/types/media').MovieGroup[]>(`/api/movie-groups${movieId ? `?movieId=${movieId}` : ''}`),
+  createMovieGroup: (movieIds: number[], canonicalMovieId?: number) => request<{ message: string; groupId: number }>('/api/movie-groups', { method: 'POST', body: JSON.stringify({ movieIds, canonicalMovieId }) }),
+  addMovieGroupMembers: (groupId: number, movieIds: number[], canonicalMovieId?: number) => request<{ message: string; groupId: number }>(`/api/movie-groups/${groupId}/members`, { method: 'POST', body: JSON.stringify({ movieIds, canonicalMovieId }) }),
+  removeMovieGroupMember: (groupId: number, movieId: number) => request<{ message: string }>(`/api/movie-groups/${groupId}/members/${movieId}`, { method: 'DELETE' }),
+  deleteMovieGroup: (groupId: number) => request<{ message: string }>(`/api/movie-groups/${groupId}`, { method: 'DELETE' }),
   settings: (signal?: AbortSignal) => request<SettingsSnapshot>('/api/settings', undefined, true, bridgeRequestTimeoutMs, signal),
   allSettings: () => sharedGet('/api/settings/all', () => request<UnifiedSettings>('/api/settings/all')),
   defaultSettings: () => request<UnifiedSettings>('/api/settings/defaults'),
   saveAllSettings: (value: UnifiedSettings, createMissingMediaStorageRoot = false) => request<UnifiedSettingsSaveResult>(`/api/settings/all?${new URLSearchParams({ createMissingMediaStorageRoot: String(createMissingMediaStorageRoot) })}`, { method: 'PUT', body: JSON.stringify(value) }),
   dataSafetyOverview: (signal?: AbortSignal) => request<DataSafetyOverview>('/api/settings/data-safety/overview', undefined, true, bridgeRequestTimeoutMs, signal),
+  automationPlans: () => request<AutomationPlan[]>('/api/automation/plans'),
+  automationCleanupItems: () => request<AutomationCleanupItem[]>('/api/automation/cleanup/items'),
+  automationPlanEnabled: (id: number, enabled: boolean) => request<AutomationPlan>(`/api/automation/plans/${id}/enabled`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  automationSchedule: (id: number, value: AutomationScheduleUpdate) => request<AutomationPlan[]>('/api/automation/schedules/' + id, { method: 'PUT', body: JSON.stringify(value) }),
+  automationRuns: (planId: number, scheduleId?: number) => request<AutomationPlanRun[]>(`/api/automation/plans/${planId}/runs${scheduleId ? `?scheduleId=${scheduleId}` : ''}`),
+  automationAllRuns: (limit = 200) => request<AutomationPlanRun[]>(`/api/automation/runs?limit=${limit}`),
+  customAutomationPlans: () => request<CustomAutomationPlan[]>('/api/automation/custom-plans'),
+  createCustomAutomationPlan: (value: CustomAutomationPlanRequest) => request<CustomAutomationPlan>('/api/automation/custom-plans', { method: 'POST', body: JSON.stringify(value) }),
+  updateCustomAutomationPlan: (id: number, value: CustomAutomationPlanRequest) => request<CustomAutomationPlan>(`/api/automation/custom-plans/${id}`, { method: 'PUT', body: JSON.stringify(value) }),
+  customAutomationPlanEnabled: (id: number, enabled: boolean) => request<CustomAutomationPlan[]>(`/api/automation/custom-plans/${id}/enabled`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  deleteCustomAutomationPlan: (id: number) => request<void>(`/api/automation/custom-plans/${id}`, { method: 'DELETE' }),
   createBackup: (value: BackupCreateCommand) => request<BackupResult>('/api/settings/data-safety/backup', { method: 'POST', body: JSON.stringify(value) }),
   uploadBackup: (file: File) => {
     const form = new FormData()
@@ -351,7 +309,6 @@ export const bridge = {
   startDiagnosticScan: (libraryId: number) => request<DiagnosticScanStatus>(`/api/libraries/${libraryId}/diagnostic-scan`, { method: 'POST' }),
   exportDiagnosticScan: (hideMediaFileNames = true) => download(`/api/sqlite-diagnostic-scan/export?${new URLSearchParams({ hideMediaFileNames: String(hideMediaFileNames) })}`, `performance-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.zip`),
   checkUpdates: () => request<UpdateCheckResult>('/api/system/update/check', { method: 'POST' }),
-  testMdcNg: (value: MdcNgSettings) => request<ProviderConnectionResult>('/api/settings/providers/mdc-ng/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testAmane: (value: AmaneSettings) => request<ProviderConnectionResult>('/api/settings/providers/amane/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testMetaTube: (value: MetaTubeSettings) => request<ProviderConnectionResult>('/api/settings/providers/metatube/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
   testJavBus: (value: JavBusSettings) => request<ProviderConnectionResult>('/api/settings/providers/javbus/test', { method: 'POST', body: JSON.stringify(value) }, true, 60_000),
@@ -368,7 +325,6 @@ export const bridge = {
   personDetectionStatus: () => request<PersonDetectionStatus>('/api/plugins/ffmpeg/person-detection'),
   renameSettings: () => request<RenameSettings>('/api/settings/rename'),
   saveRenameSettings: (value: RenameSettings) => request<RenameSettings>('/api/settings/rename', { method: 'PUT', body: JSON.stringify(value) }),
-  mdcNgStatus: () => request<MdcNgToolStatus>('/api/plugins/mdc-ng/status'),
   amaneStatus: () => request<AmaneToolStatus>('/api/plugins/amane/status'),
   movie: (id: number) => request<MovieDetail>(`/api/videos/${id}`),
   reidentifyMovieNumber: (id: number) => request<MovieNumberUpdateResult>(`/api/videos/${id}/number/reidentify`, { method: 'POST' }),
@@ -414,6 +370,12 @@ export const bridge = {
   rollbackMetadataCompletion: (taskId: number) => request<MetadataCompletionLaunchResult>(`/api/metadata/completion/${taskId}/rollback`, { method: 'POST' }),
   exportMetadataCompletion: (taskId: number) => request<MetadataCompletionExportResult>(`/api/metadata/completion/${taskId}/export`, { method: 'POST' }),
   downloadMetadataCompletion: (taskId: number) => download(`/api/metadata/completion/${taskId}/export/download`, `metadata-completion-${taskId}.csv`),
+  downloadMetadataManualTemplate: (taskId: number) => download(`/api/metadata/completion/${taskId}/manual-template/download`, `metadata-manual-${taskId}.csv`),
+  downloadMetadataManualCatalog: () => download('/api/metadata/completion/manual-catalog/download', 'metadata-manual-catalog.csv'),
+  previewMetadataManualCatalog: (csv: string) => request<import('@/types/media').MetadataManualImportPreview>('/api/metadata/completion/manual-catalog/preview', { method: 'POST', body: JSON.stringify({ csv }) }),
+  executeMetadataManualCatalog: (csv: string, confirmationToken: string) => request<import('@/types/media').MetadataManualImportPreview>('/api/metadata/completion/manual-catalog/execute', { method: 'POST', body: JSON.stringify({ csv, confirmationToken }) }, true, 120_000),
+  previewMetadataManualImport: (taskId: number, csv: string) => request<import('@/types/media').MetadataManualImportPreview>(`/api/metadata/completion/${taskId}/manual-import/preview`, { method: 'POST', body: JSON.stringify({ csv }) }),
+  executeMetadataManualImport: (taskId: number, csv: string, confirmationToken: string) => request<import('@/types/media').MetadataManualImportPreview>(`/api/metadata/completion/${taskId}/manual-import/execute`, { method: 'POST', body: JSON.stringify({ csv, confirmationToken }) }, true, 120_000),
   previewDuplicateDelete: (groups: DuplicateDeleteGroupCommand[], mode: 'metadata' | 'media' = 'media', deleteDatabaseInfo = true) =>
     request<DuplicateDeletePreview>('/api/organizer/duplicates/preview-delete', { method: 'POST', body: JSON.stringify({ groups, mode, deleteDatabaseInfo }) }),
   executeDuplicateDelete: (groups: DuplicateDeleteGroupCommand[], mode: 'metadata' | 'media', deleteDatabaseInfo: boolean, confirmationToken: string, confirmOriginalMedia = false) =>
@@ -465,12 +427,15 @@ export const bridge = {
   advancedSearch: (filters: AdvancedSearchFilters, signal?: AbortSignal) => {
     return request<MediaPageResult>(`/api/search/advanced?${searchParams(filters)}`, undefined, true, bridgeRequestTimeoutMs, signal)
   },
+  folderPage: (libraryId: number, path = '', sort = 'folderNameAsc', limit = 48, offset = 0, signal?: AbortSignal) => request<import('@/types/media').FolderPageResult>(`/api/libraries/${libraryId}/folder-page?${new URLSearchParams({ path, sort, limit: String(limit), offset: String(offset) })}`, undefined, true, bridgeRequestTimeoutMs, signal),
   randomMovie: (filters: AdvancedSearchFilters) => request<RandomMovieResult>(`/api/search/random?${searchParams(filters)}`),
   metadataOverview: () => request<MetadataOverview>('/api/metadata/overview'),
   diagnostics: () => request<DiagnosticsResult>('/api/diagnostics'),
   duplicates: (rule: 'all' | 'code' | 'path' | 'hash' = 'all', limit = 100) => request<DuplicateResults>(`/api/duplicates?${new URLSearchParams({ rule, limit: String(limit) })}`),
   maintenanceReport: (limit = 50, offset = 0) => request<MaintenanceReport>(`/api/maintenance/report?${new URLSearchParams({ limit: String(limit), offset: String(offset) })}`),
-  smartOrganization: (category?: SmartOrganizationCategoryKey, limit = 200, signal?: AbortSignal) => readSmartOrganization(category, limit, signal),
+  actorProfileIssues: (signal?: AbortSignal) => request<import('@/types/media').MaintenanceIssue[]>('/api/maintenance/actor-profile-issues', undefined, true, bridgeRequestTimeoutMs, signal),
+  movieIssues: (signal?: AbortSignal) => request<import('@/types/media').MaintenanceIssue[]>('/api/maintenance/movie-issues', undefined, true, bridgeRequestTimeoutMs, signal),
+  smartOrganization: (category?: SmartOrganizationCategoryKey, limit = 200, signal?: AbortSignal, refresh = false) => readSmartOrganization(category, limit, signal, refresh),
   repairSmartImages: (movieIds: number[], all = false) => request<import('@/types/media').SmartImageRepairTask[]>('/api/smart-organization/images/repair', { method: 'POST', body: JSON.stringify({ movieIds, all }) }, true, bridgeRequestTimeoutMs, undefined, false),
   smartImageRepairStates: (taskIds: number[], signal?: AbortSignal) => request<import('@/types/media').SmartImageRepairTask[]>('/api/smart-organization/images/repair-state', { method: 'POST', body: JSON.stringify(taskIds) }, true, bridgeRequestTimeoutMs, signal, false),
   controlQueuedImageRepairs: (taskIds: number[], action: 'pause' | 'resume' | 'cancel') => request<{ count: number; message: string }>('/api/smart-organization/images/repair-control', { method: 'POST', body: JSON.stringify({ taskIds, action }) }, true, bridgeRequestTimeoutMs, undefined, false),
@@ -479,17 +444,15 @@ export const bridge = {
       method: 'POST',
     }),
   playSource: (dataId: number) => request<PlaybackSource>(`/api/videos/${dataId}/play-source`),
+  playSourceFile: (dataId: number, mediaFileId: number) => request<PlaybackSource>(`/api/videos/${dataId}/media-files/${mediaFileId}/play-source`),
   streamTicket: (dataId: number) => request<{ token: string; expiresAt: string; url: string }>(`/api/videos/${dataId}/stream-ticket`),
+  streamTicketFile: (dataId: number, mediaFileId: number) => request<{ token: string; expiresAt: string; url: string }>(`/api/videos/${dataId}/media-files/${mediaFileId}/stream-ticket`),
+  streamTicketState: (token: string, resourceId: number) => request<{ requested: boolean }>('/api/videos/stream-ticket-state',
+    { method: 'POST', body: JSON.stringify({ token, resourceId }) }, true, 5000, undefined, false, 0),
   clientPlaybackSettings: () => invoke<ClientPlaybackSettings>('get_client_playback'),
   saveClientPlaybackSettings: (settings: ClientPlaybackSettings) => invoke<ClientPlaybackSettings>('save_client_playback', { settings }),
   playbackSettings: () => request<UnifiedSettings['playback']>('/api/settings/playback'),
   savePlaybackSettings: (settings: UnifiedSettings['playback']) => request<UnifiedSettings['playback']>('/api/settings/playback/preferences', { method: 'PUT', body: JSON.stringify(settings) }),
-  createRemotePairingRequest,
-  completeRemotePairing,
-  remotePairings: (limit = 50) => request<Array<{ pairingId:string; deviceName:string; confirmationCode?:string; status:string; createdAt:string; expiresAt:string }>>(`/api/remote-auth/pairing-requests?limit=${limit}`),
-  decideRemotePairing: (id: string, approve: boolean) => request<void>(`/api/remote-auth/pairing-requests/${encodeURIComponent(id)}/${approve ? 'approve' : 'reject'}`, { method: 'POST' }),
-  remoteDevices: () => request<Array<{ deviceId:string; deviceName:string; status:string; createdAt:string; lastUsedAt?:string; revokedAt?:string }>>('/api/remote-auth/devices'),
-  revokeRemoteDevice: (id: string) => request<void>(`/api/remote-auth/devices/${encodeURIComponent(id)}/revoke`, { method: 'POST' }),
   saveClientRuntime,
   openMedia: (playerPath: string, source: string, extension = '.mp4', remote = false) => invoke<void>('open_media', { playerPath, source, extension, remote }),
   recordPlayback: (dataId: number, value: PlaybackRecordCommand) => request<{ recorded: boolean }>(`/api/videos/${dataId}/playback-record`, { method: 'POST', body: JSON.stringify(value) }),
@@ -507,7 +470,7 @@ export const bridge = {
   orphanSummary: () => request<import('@/types/media').OrphanResourceSummary>('/api/orphan-resources/summary'),
   orphanResources: (kind = '', classification = 'Confirmed', limit = 200, offset = 0) => request<import('@/types/media').OrphanResourcePage>(`/api/orphan-resources?${new URLSearchParams({kind, classification, limit: String(limit), offset: String(offset)})}`),
   scanOrphans: () => request<SafeDeleteLaunchResult>('/api/orphan-resources/scan', { method: 'POST' }),
-  previewOrphanCleanup: (resourceIds: number[]) => request<import('@/types/media').OrphanCleanPreview>('/api/orphan-resources/preview', { method: 'POST', body: JSON.stringify({resourceIds}) }),
+  previewOrphanCleanup: (resourceIds: number[], allMatching = false, kind = '', excludedIds: number[] = []) => request<import('@/types/media').OrphanCleanPreview>('/api/orphan-resources/preview', { method: 'POST', body: JSON.stringify({resourceIds, allMatching, kind, excludedIds}) }, true, allMatching ? 120_000 : bridgeRequestTimeoutMs),
   executeOrphanCleanup: (confirmationToken: string, confirmCount: number) => request<SafeDeleteLaunchResult>('/api/orphan-resources/execute', { method: 'POST', body: JSON.stringify({confirmationToken, confirmCount}) }),
   orphanTask: (id: number, signal?: AbortSignal) => request<TaskItem>(`/api/orphan-resources/tasks/${id}`, undefined, true, bridgeRequestTimeoutMs, signal),
   deleteWallCount: (filters: AdvancedSearchFilters, excludedMovieIds: number[], signal?: AbortSignal) => request<{total: number}>('/api/delete/wall-count', {method: 'POST', body: JSON.stringify({filters, excludedMovieIds})}, true, bridgeRequestTimeoutMs, signal),

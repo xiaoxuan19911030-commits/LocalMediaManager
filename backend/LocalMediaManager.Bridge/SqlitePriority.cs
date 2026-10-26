@@ -35,9 +35,14 @@ internal static class SqlitePriority
 
     internal static async Task WaitForBackgroundTurnAsync(CancellationToken token)
     {
+        long started = Stopwatch.GetTimestamp();
         long deadline = Environment.TickCount64 + MaximumBackgroundDeferralMilliseconds;
         while (ForegroundActive && Environment.TickCount64 < deadline)
             await Task.Delay(BackgroundPollMilliseconds, token);
+        double elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (elapsed >= BackgroundPollMilliseconds)
+            PerformanceDiagnosticsRuntime.Service?.Record("Database", "SQLite", "TASK_QUEUE_WAIT", elapsed,
+                "Deferred", null, new Dictionary<string, object?> { ["queue"] = "background-sqlite" });
     }
 
     internal static async Task ConfigureConnectionAsync(SqliteConnection connection, SqliteOpenMode mode,

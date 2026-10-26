@@ -90,6 +90,21 @@ public sealed class PlaybackSettingsServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RemovedAutoPlayNextIgnoresAStoredEnabledValue()
+    {
+        await using var connection = new SqliteConnection($"Data Source={Database}");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "INSERT INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES('playback.autoPlayNext','true','boolean',$at)";
+        command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+        await command.ExecuteNonQueryAsync();
+
+        var service = new PlaybackSettingsService(Database, LegacyDatabase);
+        Assert.False((await service.ReadAsync()).AutoPlayNext);
+        Assert.False((await service.SavePreferencesAsync(new("", true, AutoPlayNext: true))).AutoPlayNext);
+    }
+
+    [Fact]
     public async Task SavingWindowPreferencesDoesNotRewriteOrValidateDesktopPlayerPath()
     {
         var service = new PlaybackSettingsService(Database, LegacyDatabase);

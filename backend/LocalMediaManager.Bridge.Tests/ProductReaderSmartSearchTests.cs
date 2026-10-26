@@ -23,7 +23,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Directory.CreateDirectory(root);
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0014_ActorProfileFields.sql", "0015_LibraryTypesAndLocalMedia.sql", "0019_LibrarySourceAvailability.sql", "0020_MediaFileIdentity.sql", "0023_MovieGenreFilterIndex.sql", "0024_PersonalRecommendationDuplicateIndexes.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0014_ActorProfileFields.sql", "0015_LibraryTypesAndLocalMedia.sql", "0019_LibrarySourceAvailability.sql", "0020_MediaFileIdentity.sql", "0023_MovieGenreFilterIndex.sql", "0024_PersonalRecommendationDuplicateIndexes.sql", "0027_TaskHistoryDismissals.sql", "0031_MediaFilePartsAndFolderPaths.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -986,6 +986,27 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SmartOrganizationDoesNotCountCompleteMovieWithoutSyncFlagAsIncomplete()
+    {
+        string assets = Path.Combine(root, "complete-without-sync-flag");
+        Directory.CreateDirectory(assets);
+        string poster = Path.Combine(assets, "poster.jpg");
+        string fanart = Path.Combine(assets, "fanart.jpg");
+        string nfo = Path.Combine(assets, "movie.nfo");
+        await File.WriteAllBytesAsync(poster, [1]);
+        await File.WriteAllBytesAsync(fanart, [1]);
+        await File.WriteAllTextAsync(nfo, "<movie />");
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "UPDATE Movies SET IsScraped=0,NfoPath=$nfo WHERE Id=1", ("$nfo", nfo));
+            await Execute(connection, "INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt) VALUES(1,'Poster',$poster,1,$at,$at),(1,'Fanart',$fanart,0,$at,$at)", ("$poster", poster), ("$fanart", fanart), ("$at", At));
+        }
+
+        SmartOrganizationReportDto report = await SmartOrganizationReader.ReadAsync(Database, "metadata", 500);
+        Assert.DoesNotContain(report.Issues, item => item.MovieId == 1);
+    }
+
+    [Fact]
     public async Task SmartOrganizationDetectsOnlyReadOnlyProblemsAndKeepsHealthyMovieOutOfResults()
     {
         string assets = Path.Combine(root, "smart-organization-assets");
@@ -1016,9 +1037,23 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.True(all.Categories.Single(item => item.Key == "duplicates").Count >= 2);
         Assert.Equal(1, all.Categories.Single(item => item.Key == "missing-media").Count);
         Assert.Contains(all.Issues, item => item.Category == "metadata" && item.MovieId == 6 && item.Title == "未刮削");
+        Assert.DoesNotContain(all.Issues, item => item.Category == "metadata" && item.TaskId is not null);
         Assert.Contains(all.Issues, item => item.Category == "images" && item.MovieId == 4 && item.Detail.Contains("图片文件丢失"));
         Assert.Contains(tasks.Issues, item => item.TaskId is not null && item.Detail.Contains("当前状态"));
         Assert.DoesNotContain(all.Issues, item => item.MovieId == 7);
+    }
+
+    [Fact]
+    public async Task SmartOrganizationExplicitRefreshRebuildsWithoutDatabaseChange()
+    {
+        await SmartOrganizationReader.ReadAsync(Database, "images", 200);
+        Assert.Equal(1, SmartOrganizationReader.BuildCountForTests(Database));
+
+        await SmartOrganizationReader.ReadAsync(Database, "images", 200, forceRefresh: true);
+        Assert.Equal(2, SmartOrganizationReader.BuildCountForTests(Database));
+
+        await SmartOrganizationReader.ReadAsync(Database, "images", 200);
+        Assert.Equal(2, SmartOrganizationReader.BuildCountForTests(Database));
     }
 
     [Fact]

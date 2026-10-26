@@ -8,12 +8,12 @@ public sealed record ProviderDiagnosticResult(string Provider, bool Reachable, s
 
 public sealed class ProviderDiagnosticsService(
     MetadataProviderSettingsService settings,
-    MdcNgProvider mdcNg,
     MetaTubeProvider metaTube,
     JavBusProvider javBus,
     AmaneActorProfileProvider? amaneActors = null,
     bool enableNetworkFiltering = true,
-    ProviderManager? providerManager = null) : BackgroundService
+    ProviderManager? providerManager = null,
+    AmaneProvider? amaneMovie = null) : BackgroundService
 {
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(10);
     private readonly ConcurrentDictionary<string, ProviderDiagnosticResult> cache = new(StringComparer.OrdinalIgnoreCase);
@@ -51,27 +51,20 @@ public sealed class ProviderDiagnosticsService(
         bool allowed(string provider, bool configured) =>
             configured && (!cache.TryGetValue(provider, out ProviderDiagnosticResult? result) || result.Reachable);
 
-        bool mdcNgAllowed = allowed("MDC-NG", context.MdcNg.Enabled);
-        string? mdcNgBlockReason = null;
-        if (mdcNgAllowed && string.IsNullOrWhiteSpace(context.CurrentMoviePath)) {
-            mdcNgAllowed = false;
-            mdcNgBlockReason = "PathMappingMissing: 当前影片没有可供 MDC-NG 使用的媒体路径";
-        }
-        else if (mdcNgAllowed && Path.IsPathFullyQualified(context.CurrentMoviePath!)) {
-            if (!File.Exists(context.CurrentMoviePath!)) {
-                mdcNgAllowed = false;
-                mdcNgBlockReason = "PathMappingMissing: 当前媒体离线；MDC-NG 路径任务已跳过";
-            }
-            else if (MdcNgPathMapper.Map(context.CurrentMoviePath!, context.MdcNg.PathMappings ?? []) is null) {
-                mdcNgAllowed = false;
-                mdcNgBlockReason = "PathMappingMissing: 当前媒体路径没有已确认的 MDC-NG 映射";
+        if (context.ProviderLog is not null) {
+            foreach ((string name, bool configured) in new[] {
+                         ("Amane", context.Amane.Enabled),
+                         ("MetaTube", context.MetaTube.Enabled), ("JavBus", context.JavBus.Enabled) }) {
+                if (configured && (string.IsNullOrWhiteSpace(context.PreferredSource)
+                        || context.PreferredSource.Equals(name, StringComparison.OrdinalIgnoreCase))
+                    && cache.TryGetValue(name, out ProviderDiagnosticResult? result) && !result.Reachable)
+                    await context.ProviderLog(name, $"来源健康检查未通过（{result.Status}），本次跳过；其他已启用来源继续查询。", cancellationToken);
             }
         }
-        if (mdcNgBlockReason is not null && context.ProviderLog is not null)
-            await context.ProviderLog("MDC-NG", $"{mdcNgBlockReason}；MetaTube/JavBus 仍按番号继续。", cancellationToken);
 
         return context with {
-            MdcNg = context.MdcNg with { Enabled = mdcNgAllowed },
+            MdcNg = context.MdcNg with { Enabled = false },
+            Amane = context.Amane with { Enabled = allowed("Amane", context.Amane.Enabled) },
             MetaTube = context.MetaTube with { Enabled = allowed("MetaTube", context.MetaTube.Enabled) },
             JavBus = context.JavBus with { Enabled = allowed("JavBus", context.JavBus.Enabled) },
         };
@@ -80,9 +73,8 @@ public sealed class ProviderDiagnosticsService(
     public Task ReportRuntimeFailureAsync(string provider, Exception error, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (!ShouldQuarantineRuntimeFailure(error)) return Task.CompletedTask;
         string message = error.Message;
-        if (message.Contains("path mapping", StringComparison.OrdinalIgnoreCase)
-            || message.Contains("media file", StringComparison.OrdinalIgnoreCase)) return Task.CompletedTask;
         string status = ReadinessStatus(new(false, provider, message, 0));
         ProviderDiagnosticResult previous = cache.TryGetValue(provider, out ProviderDiagnosticResult? current)
             ? current
@@ -97,6 +89,25 @@ public sealed class ProviderDiagnosticsService(
         providerManager?.ReportHealth(provider, ToEngineStatus(status));
         refreshedAt = DateTimeOffset.UtcNow;
         return Task.CompletedTask;
+    }
+
+    internal static bool ShouldQuarantineRuntimeFailure(Exception error)
+    {
+        string message = error.Message;
+        if (message.Contains("path mapping", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("media file", StringComparison.OrdinalIgnoreCase)) return false;
+        ProviderFailureCategory category = ProviderFailureClassifier.Classify(error);
+        if (category == ProviderFailureCategory.Network)
+            return error is HttpRequestException or System.Net.Sockets.SocketException;
+        if (category == ProviderFailureCategory.Configuration)
+            return message.Contains("invalid URL", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("invalid URI", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("base URL", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("配置错误", StringComparison.OrdinalIgnoreCase);
+        return category is ProviderFailureCategory.Authentication or ProviderFailureCategory.RateLimited
+            or ProviderFailureCategory.Cloudflare
+            || (category == ProviderFailureCategory.Timeout
+                && error is (HttpRequestException or TaskCanceledException));
     }
 
     public Task ReportRuntimeSuccessAsync(string provider, CancellationToken cancellationToken)
@@ -123,7 +134,7 @@ public sealed class ProviderDiagnosticsService(
 
     private IReadOnlyList<ProviderDiagnosticResult> Snapshot()
     {
-        string[] order = ["Amane", "MDC-NG", "MetaTube", "JavBus"];
+        string[] order = ["Amane", "MetaTube", "JavBus"];
         return order.Where(cache.ContainsKey).Select(provider => cache[provider]).ToArray();
     }
 
@@ -141,11 +152,13 @@ public sealed class ProviderDiagnosticsService(
             };
 
             var probes = new List<(string Scope, Func<Task<ProviderConnectionResult>> Run)> {
-                ("影片资料 / 演员 / 标签 / 封面 / 预览图", () => mdcNg.TestConnectionAsync(context, cancellationToken)),
                 ("影片搜索 / 演员 / 标签 / 图片", () => metaTube.TestConnectionAsync(context, cancellationToken)),
                 ("影片标题 / 演员 / 导演 / 系列 / 标签 / 封面", () => javBus.TestConnectionAsync(context, cancellationToken)),
             };
-            if (amaneActors is not null && context.Amane.Enabled) {
+            cache.TryRemove("MDC-NG", out _);
+            if (amaneMovie is not null && context.Amane.Enabled) {
+                probes.Add(("Amane 影片资料 / 图片", () => amaneMovie.TestConnectionAsync(context, cancellationToken)));
+            } else if (amaneActors is not null && context.Amane.Enabled) {
                 var actorSettings = new WebMetadataSettingsDto(true, 1, context.Amane.BaseUrl, Math.Min(context.Amane.TimeoutSeconds, 35),
                     0, context.Amane.ApiToken, context.Amane.DownloadImages, context.Amane.FillMissingOnly);
                 probes.Add(("Amane 演员资料 / 别名 / 头像", () => amaneActors.TestConnectionAsync(actorSettings, cancellationToken)));
@@ -189,7 +202,7 @@ public sealed class ProviderDiagnosticsService(
             DateTimeOffset.UtcNow.ToString("O"), result.ElapsedMilliseconds, status, lastSuccess);
     }
 
-    private static string ReadinessStatus(ProviderConnectionResult result)
+    internal static string ReadinessStatus(ProviderConnectionResult result)
     {
         if (result.Success)
             return result.Provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase) ? "Partial" : "Available";
@@ -198,8 +211,11 @@ public sealed class ProviderDiagnosticsService(
             || result.Message.Contains("login", StringComparison.OrdinalIgnoreCase)) return "AuthenticationRequired";
         if (result.Message.Contains("429", StringComparison.OrdinalIgnoreCase)
             || result.Message.Contains("rate", StringComparison.OrdinalIgnoreCase)) return "RateLimited";
-        if (result.Message.Contains("URL", StringComparison.OrdinalIgnoreCase)
-            || result.Message.Contains("配置", StringComparison.OrdinalIgnoreCase)) return "ConfigurationError";
+        if (result.Message.Contains("invalid URL", StringComparison.OrdinalIgnoreCase)
+            || result.Message.Contains("invalid URI", StringComparison.OrdinalIgnoreCase)
+            || result.Message.Contains("URL 无效", StringComparison.OrdinalIgnoreCase)
+            || result.Message.Contains("URL 未配置", StringComparison.OrdinalIgnoreCase)
+            || result.Message.Contains("配置错误", StringComparison.OrdinalIgnoreCase)) return "ConfigurationError";
         return "Unavailable";
     }
 

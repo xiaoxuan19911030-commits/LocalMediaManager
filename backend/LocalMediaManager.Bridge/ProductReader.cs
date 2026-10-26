@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -6,7 +8,12 @@ namespace LocalMediaManager.Bridge;
 public sealed record MetadataCheckDto(string Key, string Label, bool Complete);
 public sealed record MetadataStatusDto(string State, string Icon, string Label, IReadOnlyList<string> MissingItems, IReadOnlyList<MetadataCheckDto> Checks);
 public sealed record MediaCardDto(long DataId, string Code, string Title, string Path, double Grade,
-    bool Favorite, string ReleaseDate, string ImportedAt, string? CoverUrl, MetadataStatusDto MetadataStatus);
+    bool Favorite, string ReleaseDate, string ImportedAt, string? CoverUrl, MetadataStatusDto MetadataStatus)
+{
+    // These values are projected with the movie-wall query so cards do not need per-card database reads.
+    public long FileCount { get; init; } = 1;
+    public long SegmentCount { get; init; }
+}
 public sealed record DashboardActivityDto(string Type, string Title, string Detail, string? CreatedAt, long? MovieId);
 public sealed record DashboardEntityDto(long Id, string Name, long MovieCount);
 public sealed record DashboardLibraryDto(long Id, string Name, long MovieCount, long FileBytes, string? LastUpdatedAt);
@@ -44,7 +51,8 @@ public sealed record TaskLogDto(long Id, string Level, string Message, string Cr
 public sealed record NamedDto(long Id, string Name);
 public sealed record MediaFileDto(long Id, string Path, string FileName, string? Extension, long FileSize,
     string SourceType, string ExistsState, bool Primary, string? FileHash = null, bool RenamedByLmm = false,
-    string? OriginalFileName = null, string? ManagedFileName = null);
+    string? OriginalFileName = null, string? ManagedFileName = null, int? PartIndex = null,
+    string? Edition = null, string? FolderRelativePath = null);
 public sealed record MovieDetailDto(long Id, string? Code, string? Title, string? OriginalTitle, string? ReleaseDate,
     long DurationSeconds, string? Description, double ProviderRating, bool Scraped, string ScrapeStatus,
     string? NfoPath, string? ImportedAt, string UpdatedAt, bool Favorite, double UserRating, bool UserRatingSet, long PlayCount,
@@ -72,6 +80,8 @@ internal sealed record EntityConfig(string Table, string Relation, string Key, s
     };
 }
 public sealed record MediaPageDto(IReadOnlyList<MediaCardDto> Items, long Total, int Limit, int Offset);
+public sealed record FolderEntryDto(string Name, int ItemCount);
+public sealed record FolderPageDto(IReadOnlyList<FolderEntryDto> Folders, MediaPageDto Movies, string CurrentPath);
 public sealed record MetadataOverviewDto(long TotalMovies, long ScrapedMovies, long CompleteMovies, long PendingMovies, long UnscrapedMovies,
     long MissingTitle, long MissingCover, long MissingFanart, long MissingPreview, long MissingActors, long MissingTags,
     long MissingDescription, long MissingNfo, long MissingFiles, long MissingScreenshots, long MissingGif, long MissingDirectors,
@@ -95,31 +105,37 @@ public static class ProductReader
     public static async Task<DashboardDto> ReadDashboardAsync(string databasePath, string bridgeUrl, MetadataHealthSummary health, CancellationToken token = default)
     {
         await using var connection = await OpenAsync(databasePath);
+        long dashboardStarted = Stopwatch.GetTimestamp();
+        void RecordPhase(string phase, long started, string result = "Success") =>
+            PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "SnapshotRefresh", $"DASHBOARD_{phase}",
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds, result, null,
+                new Dictionary<string, object?> { ["databaseConnectionHeld"] = connection.State != System.Data.ConnectionState.Closed, ["totalElapsedMs"] = Stopwatch.GetElapsedTime(dashboardStarted).TotalMilliseconds });
+        long phaseStarted = Stopwatch.GetTimestamp();
         bool hasDirectors = await HasDirectorsAsync(connection);
+        RecordPhase("SCHEMA", phaseStarted);
+        phaseStarted = Stopwatch.GetTimestamp();
         // 元数据健康快照可能仍在后台刷新；入口数量必须读取当前影片集合。
         var scope = await ReadDashboardScopeAsync(connection, token);
         var (favorites, played) = await ReadDashboardUserStateCountsAsync(connection, token);
-        long missing = await ScalarAsync(connection, "SELECT COUNT(DISTINCT MovieId) FROM MediaFiles WHERE ExistsState='Missing'");
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
+        string missingFolderFilter = hasFolderColumn
+            ? " AND NOT EXISTS (SELECT 1 FROM Libraries lf WHERE lf.Id=MediaFiles.LibraryId AND COALESCE(lf.IsFolder,0)=1)"
+            : string.Empty;
+        long missing = await ScalarAsync(connection, $"SELECT COUNT(DISTINCT MovieId) FROM MediaFiles WHERE ExistsState='Missing'{missingFolderFilter}");
         long libraries = await ScalarAsync(connection, "SELECT COUNT(*) FROM Libraries WHERE IsEnabled=1");
-        long tasks = await ScalarAsync(connection, "SELECT COUNT(*) FROM Tasks WHERE Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')");
+        // Keep the dashboard's "active" count aligned with the task center.
+        // PreviewReady dry runs await a decision; they are not executing tasks.
+        long tasks = await ScalarAsync(connection, "SELECT COUNT(*) FROM Tasks WHERE Status IN ('Pending','Preparing','FetchingMetadata','DownloadingImages','WritingMetadata','WritingNfo','Retrying','Running','Paused') AND NOT EXISTS (SELECT 1 FROM TaskHistoryDismissals h WHERE h.TaskId=Tasks.Id)");
         (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection);
         long actors = await ScalarAsync(connection, "SELECT COUNT(*) FROM Actors");
         long directors = hasDirectors ? await ScalarAsync(connection, "SELECT COUNT(*) FROM Directors") : 0;
         long tags = await ScalarAsync(connection, "SELECT COUNT(*) FROM Tags");
         long series = await ScalarAsync(connection, "SELECT COUNT(*) FROM Series");
         long studios = await ScalarAsync(connection, "SELECT COUNT(*) FROM Studios");
+        RecordPhase("COUNTS", phaseStarted);
+        phaseStarted = Stopwatch.GetTimestamp();
         long missingImages = health.Coverage.MissingCoreImageMovies;
         long missingNfo = Math.Max(0, health.TotalMovies - health.Coverage.Nfo.PhysicalMovies);
-        var maintenance = new DashboardMaintenanceDto(
-            complete,
-            pending,
-            unscraped,
-            await CountDuplicateMovieIdsAsync(connection),
-            missingImages,
-            missingNfo,
-            await CountInvalidCacheRowsAsync(connection, token),
-            health.Coverage.InvalidResourceRecords,
-            health.Coverage.UnregisteredResources);
         DashboardMetadataCompletionDto metadataCompletion = await ReadMetadataCompletionDashboardAsync(connection);
         var recentActivity = await ReadDashboardActivityAsync(connection);
         var libraryStats = await ReadDashboardLibrariesAsync(connection);
@@ -131,6 +147,24 @@ public static class ProductReader
         var recommendations = await ReadPersonalRecommendationsAsync(databasePath, bridgeUrl);
         var recentImports = await ReadCardsAsync(connection, bridgeUrl, "m.ImportedAt DESC, m.Id DESC", 8, false, false, token);
         var recentPlays = await ReadCardsAsync(connection, bridgeUrl, "s.LastPlayedAt DESC, m.Id DESC", 8, true, false, token);
+        RecordPhase("QUERIES", phaseStarted);
+        // File.Exists can block on an unavailable mounted path. Do it only
+        // after all SQL reads have completed so the shared connection is not
+        // retained while the filesystem is slow.
+        phaseStarted = Stopwatch.GetTimestamp();
+        long duplicateMovieIds = await CountDuplicateMovieIdsAsync(connection);
+        long invalidCacheRows = await CountInvalidCacheRowsAsync(connection, token);
+        RecordPhase("CACHE_FILES", phaseStarted);
+        var maintenance = new DashboardMaintenanceDto(
+            complete,
+            pending,
+            unscraped,
+            duplicateMovieIds,
+            missingImages,
+            missingNfo,
+            invalidCacheRows,
+            health.Coverage.InvalidResourceRecords,
+            health.Coverage.UnregisteredResources);
         return new(scope.AllMovies, scope.StandardMovies, scope.LocalMovies, scope.UnassignedMovies,
             favorites, played, missing, libraries, tasks, complete, pending, unscraped,
             actors, directors, tags, series, studios, maintenance, health, metadataCompletion, recentActivity, libraryStats,
@@ -158,11 +192,12 @@ public static class ProductReader
 
     private static async Task<MetadataHealthScope> ReadDashboardScopeAsync(SqliteConnection connection, CancellationToken token)
     {
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.ActiveMovie("m")} THEN 1 ELSE 0 END),0),
-                   COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.StandardMovie("m")} THEN 1 ELSE 0 END),0),
-                   COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.LocalMovie("m")} THEN 1 ELSE 0 END),0),
+            SELECT COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.ActiveMovie("m", hasFolderColumn)} THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)} THEN 1 ELSE 0 END),0),
+                   COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.LocalMovie("m", hasFolderColumn)} THEN 1 ELSE 0 END),0),
                    COALESCE(SUM(CASE WHEN {MetadataHealthDefinition.UnassignedMovie("m")} THEN 1 ELSE 0 END),0)
               FROM Movies m
             """;
@@ -401,18 +436,25 @@ public static class ProductReader
     {
         await using var connection = await OpenAsync(databasePath);
         var libraries = new List<(long Id,string Name,string? Description,bool Enabled,long Movies,long Missing,string Type,
-            string SourceType,string AvailabilityStatus,string? LastAvailabilityCheckAt)>();
+            bool IsFolder,string SourceType,string AvailabilityStatus,string? LastAvailabilityCheckAt)>();
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
         await using (var command = connection.CreateCommand()) {
-            command.CommandText = """
+            string folderProjection = hasFolderColumn ? "COALESCE(l.IsFolder,0)" : "0";
+            string missingMovieProjection = hasFolderColumn
+                ? "COUNT(DISTINCT CASE WHEN COALESCE(l.IsFolder,0)=0 AND f.ExistsState='Missing' THEN f.MovieId END)"
+                : "COUNT(DISTINCT CASE WHEN f.ExistsState='Missing' THEN f.MovieId END)";
+            command.CommandText = $"""
                 SELECT l.Id,l.Name,l.Description,l.IsEnabled,
-                       COUNT(DISTINCT f.MovieId),COUNT(DISTINCT CASE WHEN f.ExistsState='Missing' THEN f.MovieId END),l.LibraryType,
+                       COUNT(DISTINCT f.MovieId),
+                       {missingMovieProjection},l.LibraryType,
+                       {folderProjection},
                        l.SourceType,l.AvailabilityStatus,l.LastAvailabilityCheckAt
                   FROM Libraries l LEFT JOIN MediaFiles f ON f.LibraryId=l.Id
                  GROUP BY l.Id ORDER BY l.SortOrder,l.Name
                 """;
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync()) libraries.Add((reader.GetInt64(0),reader.GetString(1),Text(reader,2),reader.GetInt64(3)==1,
-                reader.GetInt64(4),reader.GetInt64(5),reader.GetString(6),reader.GetString(7),reader.GetString(8),Text(reader,9)));
+                reader.GetInt64(4),reader.GetInt64(5),reader.GetString(6),reader.GetInt64(7)==1,reader.GetString(8),reader.GetString(9),Text(reader,10)));
         }
         var result = new List<LibraryDto>();
         foreach (var library in libraries) {
@@ -428,10 +470,84 @@ public static class ProductReader
                 folders.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetInt64(2)==1,
                     reader.GetInt64(3)==1,reader.GetString(4),Text(reader,5),excludePatterns));
             }
-            result.Add(new(library.Id,library.Name,library.Description,library.Enabled,library.Movies,library.Missing,folders,library.Type,
-                library.SourceType,library.AvailabilityStatus,library.LastAvailabilityCheckAt));
+            result.Add(new(library.Id,library.Name,library.Description,library.Enabled,library.Movies,library.Missing,folders,
+                library.IsFolder ? "Folder" : library.Type,library.SourceType,library.AvailabilityStatus,library.LastAvailabilityCheckAt));
         }
         return result;
+    }
+
+    public static async Task<FolderPageDto> ReadFolderPageAsync(string databasePath, string bridgeUrl, long libraryId, string? relativePath, string? sort, int limit, int offset)
+    {
+        await using var connection = await OpenAsync(databasePath);
+        string current = (relativePath ?? string.Empty).Trim().Trim('/').Replace('\\', '/');
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
+        string libraryCheck = hasFolderColumn
+            ? "l.LibraryType='Local' AND COALESCE(l.IsFolder,0)=1"
+            : "1=0";
+        await using (var check = connection.CreateCommand()) {
+            check.CommandText = $"SELECT COUNT(*) FROM Libraries l WHERE l.Id=$library AND l.IsEnabled=1 AND {libraryCheck}";
+            check.Parameters.AddWithValue("$library", libraryId);
+            if (Convert.ToInt64(await check.ExecuteScalarAsync() ?? 0) == 0)
+                throw new InvalidOperationException("目标媒体库不是文件夹媒体库，或当前不可用。");
+        }
+        string prefix = current.Length == 0 ? string.Empty : current + "/";
+        var folderCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        await using (var command = connection.CreateCommand()) {
+            command.CommandText = """
+                SELECT DISTINCT substr(f.FolderRelativePath, $start, instr(substr(f.FolderRelativePath, $start), '/') - 1)
+                  FROM MediaFiles f
+                 WHERE f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
+                   AND f.FolderRelativePath IS NOT NULL AND f.FolderRelativePath LIKE $prefix || '%'
+                   AND instr(substr(f.FolderRelativePath, $start), '/') > 0
+                 ORDER BY 1 COLLATE NOCASE
+                """;
+            command.Parameters.AddWithValue("$library", libraryId);
+            command.Parameters.AddWithValue("$prefix", prefix);
+            command.Parameters.AddWithValue("$start", prefix.Length + 1);
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync() && !reader.IsDBNull(0)) {
+                string value = reader.GetString(0);
+                if (value.Length > 0) folderCounts[value] = 0;
+            }
+        }
+        // Count direct projects in each child folder.  The count is derived from
+        // relative paths and never affects movie totals or pagination.
+        await using (var countCommand = connection.CreateCommand()) {
+            countCommand.CommandText = "SELECT FolderRelativePath FROM MediaFiles WHERE LibraryId=$library AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing' AND FolderRelativePath IS NOT NULL AND FolderRelativePath LIKE $prefix || '%'";
+            countCommand.Parameters.AddWithValue("$library", libraryId);
+            countCommand.Parameters.AddWithValue("$prefix", prefix);
+            await using var countReader = await countCommand.ExecuteReaderAsync();
+            while (await countReader.ReadAsync()) {
+                string path = countReader.GetString(0);
+                string tail = path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? path[prefix.Length..] : path;
+                int slash = tail.IndexOf('/');
+                string folder = slash >= 0 ? tail[..slash] : string.Empty;
+                if (folder.Length > 0 && folderCounts.ContainsKey(folder)) folderCounts[folder]++;
+            }
+        }
+        string folderSort = sort?.ToLowerInvariant() switch {
+            "foldercountasc" => "count ASC, name COLLATE NOCASE ASC",
+            "foldercountdesc" => "count DESC, name COLLATE NOCASE ASC",
+            "foldernamedesc" => "name COLLATE NOCASE DESC",
+            _ => "name COLLATE NOCASE ASC",
+        };
+        var folders = folderCounts.Select(item => new FolderEntryDto(item.Key, item.Value)).ToList();
+        folders.Sort((left, right) => {
+            int compare = folderSort.StartsWith("count", StringComparison.Ordinal) ? left.ItemCount.CompareTo(right.ItemCount) : string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase);
+            if (folderSort.Contains("DESC", StringComparison.Ordinal)) compare = -compare;
+            return compare != 0 ? compare : string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase);
+        });
+        // The projected primary file must belong to this folder library and the
+        // current directory.  Otherwise a Movie row with a primary file from a
+        // different library can leak into the folder view and show the wrong
+        // path.  Folder imports create one Movie per path, so this also keeps
+        // same-named files in separate directories independent.
+        string directCondition = current.Length == 0
+            ? "f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND instr(COALESCE(f.FolderRelativePath,''), '/')=0"
+            : "f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND f.FolderRelativePath LIKE $relative || '/%' AND instr(substr(f.FolderRelativePath,length($relative)+2),'/')=0";
+        var parameters = new List<(string Name, object Value)> { ("$library", libraryId), ("$relative", current) };
+        MediaPageDto movies = await ReadFilteredCardsAsync(databasePath, bridgeUrl, directCondition, parameters, "m.Title COLLATE NOCASE ASC,m.Id ASC", limit, offset);
+        return new(folders, movies, current);
     }
 
     public static async Task<IReadOnlyList<TaskDto>> ReadTasksAsync(string databasePath, int? limit = null, CancellationToken cancellationToken = default)
@@ -485,6 +601,7 @@ public static class ProductReader
     private static string[] ParseTaskTypes(string? types) => (types ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().Take(30).ToArray();
     private static bool MatchesTaskStatus(string value, string? filter) => filter switch {
         "active" => value is "Pending" or "Preparing" or "FetchingMetadata" or "DownloadingImages" or "WritingMetadata" or "WritingNfo" or "Retrying" or "Running" or "Paused",
+        "preview" => value == "PreviewReady",
         "completed" => value == "Completed", "warning" => value is "CompletedWithErrors" or "CompletedWithWarnings" or "NoResult" or "Blocked",
         "attention" => value is "Failed" or "Blocked" or "NoResult", "failed" => value == "Failed", "cancelled" => value == "Cancelled", _ => true,
     };
@@ -502,6 +619,7 @@ public static class ProductReader
         const string normalized = "lmm_task_status(TaskType,Status,ResultSummary,TotalItems)";
         string filter = $"""
             (CASE $status WHEN 'active' THEN {normalized} IN ('Pending','Preparing','FetchingMetadata','DownloadingImages','WritingMetadata','WritingNfo','Retrying','Running','Paused')
+            WHEN 'preview' THEN {normalized}='PreviewReady'
             WHEN 'completed' THEN {normalized}='Completed' WHEN 'warning' THEN {normalized} IN ('CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked')
             WHEN 'attention' THEN {normalized} IN ('Failed','Blocked','NoResult') WHEN 'failed' THEN {normalized}='Failed' WHEN 'cancelled' THEN {normalized}='Cancelled' ELSE 1 END)
             AND (json_array_length($types)=0 OR TaskType IN (SELECT value FROM json_each($types)))
@@ -871,6 +989,7 @@ public static class ProductReader
             "rating" => $"s.UserRating {(ascending ? "ASC" : "DESC")},m.Id {(ascending ? "ASC" : "DESC")}",
             "release" => $"m.ReleaseDate {(ascending ? "ASC" : "DESC")},m.Id {(ascending ? "ASC" : "DESC")}",
             "size" => $"CASE WHEN {movieSize} IS NULL THEN 1 ELSE 0 END,{movieSize} {direction},m.Id {direction}",
+            "files" or "filecount" => $"(SELECT COUNT(*) FROM MediaFiles sf WHERE sf.MovieId=m.Id AND sf.MediaType='Video' AND sf.ExistsState<>'Missing') {direction},m.Id {direction}",
             _ => newestById ? $"m.Id {direction}" : $"m.ImportedAt {direction},m.Id {direction}"
         };
     }
@@ -1195,9 +1314,16 @@ public static class ProductReader
         var files = new List<MediaFileDto>();
         await using (var command = connection.CreateCommand()) {
             bool hasIdentityColumns = await HasColumnAsync(connection, "MediaFiles", "RenamedByLmm");
+            bool hasPartIndex = await HasColumnAsync(connection, "MediaFiles", "PartIndex");
+            bool hasEdition = await HasColumnAsync(connection, "MediaFiles", "Edition");
+            bool hasFolderRelativePath = await HasColumnAsync(connection, "MediaFiles", "FolderRelativePath");
             string identitySelect = hasIdentityColumns ? ",FileHash,COALESCE(RenamedByLmm,0),OriginalFileName,ManagedFileName" : ",FileHash,0,NULL,NULL";
-            command.CommandText=$"SELECT Id,FilePath,FileName,Extension,FileSize,SourceType,ExistsState,IsPrimary{identitySelect} FROM MediaFiles WHERE MovieId=$id ORDER BY IsPrimary DESC,Id"; command.Parameters.AddWithValue("$id",movieId);
-            await using var reader=await command.ExecuteReaderAsync(); while(await reader.ReadAsync()) files.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),Text(reader,3),reader.GetInt64(4),reader.GetString(5),reader.GetString(6),reader.GetInt64(7)==1,Text(reader,8),reader.GetInt64(9)==1,Text(reader,10),Text(reader,11)));
+            string partSelect = hasPartIndex ? ",PartIndex" : ",NULL";
+            string editionSelect = hasEdition ? ",Edition" : ",NULL";
+            string relativeSelect = hasFolderRelativePath ? ",FolderRelativePath" : ",NULL";
+            string partOrder = hasPartIndex ? "COALESCE(PartIndex,2147483647)" : "CASE WHEN 1=1 THEN 2147483647 END";
+            command.CommandText=$"SELECT Id,FilePath,FileName,Extension,FileSize,SourceType,ExistsState,IsPrimary{identitySelect}{partSelect}{editionSelect}{relativeSelect} FROM MediaFiles WHERE MovieId=$id ORDER BY IsPrimary DESC,{partOrder},Id"; command.Parameters.AddWithValue("$id",movieId);
+            await using var reader=await command.ExecuteReaderAsync(); while(await reader.ReadAsync()) files.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),Text(reader,3),reader.GetInt64(4),reader.GetString(5),reader.GetString(6),reader.GetInt64(7)==1,Text(reader,8),reader.GetInt64(9)==1,Text(reader,10),Text(reader,11),reader.IsDBNull(12) ? null : Convert.ToInt32(reader.GetInt64(12)),Text(reader,13),Text(reader,14)));
         }
         bool standardLibrary = true;
         if (await ColumnExistsAsync(connection, "Libraries", "LibraryType")) await using (var command = connection.CreateCommand()) {
@@ -1346,18 +1472,53 @@ public static class ProductReader
         command.CommandText = $"""
             SELECT m.Id,COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(m.Title,''),COALESCE(f.FilePath,''),
                    COALESCE(s.UserRating,0),CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),{displayCover},
-                   {metadataColumns}
+                   {metadataColumns},
+                   (SELECT COUNT(*) FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' AND mf.ExistsState<>'Missing'),
+                   (SELECT COUNT(*) FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' AND mf.ExistsState<>'Missing' AND lower(COALESCE(mf.FileName,'')) GLOB '*-part[0-9]*.*')
               FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id
               WHERE {condition} GROUP BY m.Id ORDER BY {FilePresenceOrderSql(filePresenceFirst)},{orderBy} LIMIT $limit OFFSET $offset
             """;
         foreach (var parameter in parameters) command.Parameters.AddWithValue(parameter.Name, parameter.Value);
         command.Parameters.AddWithValue("$limit", limit); command.Parameters.AddWithValue("$offset", offset);
         var items = new List<MediaCardDto>();
+        PerformanceDiagnosticsService? diagnostics = PerformanceDiagnosticsRuntime.Service;
+        bool measurePhases = diagnostics?.Enabled == true;
+        double firstRowElapsedMs = 0;
+        double rowReadElapsedMs = 0;
+        double cardMappingElapsedMs = 0;
+        int subsequentReadCount = 0;
+        bool firstRowReturned = false;
         using (PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "PAGE_QUERY", limit,
             new Dictionary<string, object?> { ["totalMovies"] = total, ["limit"] = limit, ["offset"] = offset }))
         {
+            long sqlStarted = measurePhases ? Stopwatch.GetTimestamp() : 0;
             await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync()) items.Add(Card(reader, bridgeUrl, cardImageSource));
+            firstRowReturned = await reader.ReadAsync();
+            if (measurePhases) firstRowElapsedMs = Stopwatch.GetElapsedTime(sqlStarted).TotalMilliseconds;
+            bool hasRow = firstRowReturned;
+            while (hasRow) {
+                long mapStarted = measurePhases ? Stopwatch.GetTimestamp() : 0;
+                items.Add(Card(reader, bridgeUrl, cardImageSource, 9 + 14));
+                if (measurePhases) cardMappingElapsedMs += Stopwatch.GetElapsedTime(mapStarted).TotalMilliseconds;
+                if (measurePhases) sqlStarted = Stopwatch.GetTimestamp();
+                hasRow = await reader.ReadAsync();
+                if (measurePhases) {
+                    rowReadElapsedMs += Stopwatch.GetElapsedTime(sqlStarted).TotalMilliseconds;
+                    subsequentReadCount++;
+                }
+            }
+            if (measurePhases) {
+                var phaseContext = new Dictionary<string, object?> {
+                    ["totalMovies"] = total, ["limit"] = limit, ["offset"] = offset,
+                    ["rowsReturned"] = items.Count, ["firstRowReturned"] = firstRowReturned
+                };
+                diagnostics!.Record("Database", "MovieWall.AdvancedSearch", "PAGE_SQL_FIRST_ROW",
+                    firstRowElapsedMs, "Success", items.Count, phaseContext);
+                diagnostics.Record("Database", "MovieWall.AdvancedSearch", "PAGE_ROW_READ",
+                    rowReadElapsedMs, "Success", subsequentReadCount, phaseContext);
+                diagnostics.Record("Database", "MovieWall.AdvancedSearch", "PAGE_CARD_MAPPING",
+                    cardMappingElapsedMs, "Success", items.Count, phaseContext);
+            }
         }
         return new(items, total, limit, offset);
     }
@@ -1369,7 +1530,11 @@ public static class ProductReader
         foreach (var parameter in parameters) count.Parameters.AddWithValue(parameter.Name, parameter.Value);
         return Convert.ToInt64(await count.ExecuteScalarAsync() ?? 0L);
     }
-    private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource)=>new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{reader.GetInt64(0)}/primary?variant=thumbnail&source={imageSource}&v=wall-thumbnail-v4":null,MetadataStatusFromReader(reader,9));
+    private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource, int aggregateStart = -1)
+    {
+        MediaCardDto card = new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{reader.GetInt64(0)}/primary?variant=thumbnail&source={imageSource}&v=wall-thumbnail-v4":null,MetadataStatusFromReader(reader,9));
+        return aggregateStart >= 0 ? card with { FileCount = reader.GetInt64(aggregateStart), SegmentCount = reader.GetInt64(aggregateStart + 1) } : card;
+    }
     private static async Task<IReadOnlyList<SearchEntityDto>> ReadEntitiesAsync(SqliteConnection connection,string table,string relation,string key,string like,int limit){
         await using var command=connection.CreateCommand();command.CommandText=$"SELECT e.Id,e.Name,COUNT(r.MovieId) FROM {table} e LEFT JOIN {relation} r ON r.{key}=e.Id WHERE e.Name LIKE $like ESCAPE '\\' GROUP BY e.Id ORDER BY COUNT(r.MovieId) DESC,e.Name LIMIT $limit";command.Parameters.AddWithValue("$like",like);command.Parameters.AddWithValue("$limit",limit);
         var result=new List<SearchEntityDto>();await using var reader=await command.ExecuteReaderAsync();while(await reader.ReadAsync())result.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetInt64(2)));return result;
@@ -1403,11 +1568,19 @@ public static class ProductReader
         if (!await TableExistsAsync(connection, "ImageCacheEntries")) return 0;
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT CachePath FROM ImageCacheEntries LIMIT 10000";
-        long count = 0;
+        var paths = new List<string>();
         await using var reader = await command.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token)) {
             token.ThrowIfCancellationRequested();
-            if (!reader.IsDBNull(0) && !MetadataHealthDefinition.RequiresNetworkAccess(reader.GetString(0)) && !File.Exists(reader.GetString(0))) count++;
+            if (!reader.IsDBNull(0)) paths.Add(reader.GetString(0));
+        }
+        // No SQL work follows this helper. Release the read connection before
+        // probing paths so a slow filesystem cannot retain a SQLite snapshot.
+        connection.Close();
+        long count = 0;
+        foreach (string path in paths) {
+            token.ThrowIfCancellationRequested();
+            if (!MetadataHealthDefinition.RequiresNetworkAccess(path) && !File.Exists(path)) count++;
         }
         return count;
     }
@@ -1484,7 +1657,48 @@ public static class ProductReader
         await TableExistsAsync(connection, table) && await TableExistsAsync(connection, relation) ? await ReadNamesAsync(connection,table,relation,key,movieId) : [];
     private static async Task<long> ScalarAsync(SqliteConnection connection,string sql){await using var command=connection.CreateCommand();command.CommandText=sql;return Convert.ToInt64(await command.ExecuteScalarAsync()??0);}
     private static async Task<long> CountRowsAsync(SqliteConnection connection,string sql){await using var command=connection.CreateCommand();command.CommandText=sql;await using var reader=await command.ExecuteReaderAsync();long count=0;while(await reader.ReadAsync())count++;return count;}
-    private static async Task<SqliteConnection> OpenAsync(string path){var connection=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Mode=SqliteOpenMode.ReadOnly,Cache=SqliteCacheMode.Shared}.ToString());MetadataHealthDefinition.RegisterFileFunctions(connection);await connection.OpenAsync();SqliteLockDiagnostics.AttachConnection(connection,"ProductReader","read");await SqlitePriority.ConfigureConnectionAsync(connection,SqliteOpenMode.ReadOnly);return connection;}
+    private static async Task<SqliteConnection> OpenAsync(string path)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared }.ToString());
+        MetadataHealthDefinition.RegisterFileFunctions(connection);
+        // A wall projection can evaluate the same image/NFO path in several
+        // correlated metadata checks before LIMIT is applied. Memoize only for
+        // this read connection: it avoids repeated filesystem probes while
+        // keeping results bounded to one request and naturally invalidated on
+        // connection disposal.
+        var fileExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var localFileExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var nfoExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var localNfoExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        connection.CreateFunction("lmm_file_exists", (string? value) =>
+            fileExistsMemo.GetOrAdd(value ?? string.Empty, static path => MetadataHealthDefinition.FileExists(path)) ? 1L : 0L);
+        connection.CreateFunction("lmm_file_exists_local", (string? value) =>
+            localFileExistsMemo.GetOrAdd(value ?? string.Empty, static path => MetadataHealthDefinition.FileExistsWithoutNetworkAccess(path)) ? 1L : 0L);
+        connection.CreateFunction("lmm_nfo_exists", (string? value) =>
+            nfoExistsMemo.GetOrAdd(value ?? string.Empty, static path => MetadataHealthDefinition.ValidNfoPath(path) && MetadataHealthDefinition.FileExists(path)) ? 1L : 0L);
+        connection.CreateFunction("lmm_nfo_exists_local", (string? value) =>
+            localNfoExistsMemo.GetOrAdd(value ?? string.Empty, static path => MetadataHealthDefinition.ValidNfoPath(path) && MetadataHealthDefinition.FileExistsWithoutNetworkAccess(path)) ? 1L : 0L);
+        long started = Stopwatch.GetTimestamp();
+        try {
+            await connection.OpenAsync();
+            PerformanceDiagnosticsRuntime.Service?.Record("Database", "SQLite", "DB_CONNECTION_OPEN",
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Success", null,
+                new Dictionary<string, object?> { ["module"] = "ProductReader", ["role"] = "read" });
+            SqliteLockDiagnostics.AttachConnection(connection, "ProductReader", "read");
+            long pragmaStarted = Stopwatch.GetTimestamp();
+            await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly);
+            PerformanceDiagnosticsRuntime.Service?.Record("Database", "SQLite", "DB_CONNECTION_PRAGMA",
+                Stopwatch.GetElapsedTime(pragmaStarted).TotalMilliseconds, "Success", null,
+                new Dictionary<string, object?> { ["module"] = "ProductReader", ["role"] = "read" });
+            return connection;
+        } catch {
+            PerformanceDiagnosticsRuntime.Service?.Record("Database", "SQLite", "DB_CONNECTION_OPEN",
+                Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Error", null,
+                new Dictionary<string, object?> { ["module"] = "ProductReader", ["role"] = "read" });
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
     private static async Task<bool> HasDirectorsAsync(SqliteConnection connection) => await TableExistsAsync(connection, "Directors") && await TableExistsAsync(connection, "MovieDirectors");
     private static async Task<bool> TableExistsAsync(SqliteConnection connection, string table)
     {

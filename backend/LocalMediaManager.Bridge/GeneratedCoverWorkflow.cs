@@ -189,6 +189,7 @@ public sealed class GeneratedCoverTaskService(
             string? video = await TextAsync(connection, "SELECT FilePath FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' AND ExistsState<>'Missing' ORDER BY IsPrimary DESC,Id LIMIT 1", token, ("$movie", movieId));
             if (string.IsNullOrWhiteSpace(video) || !File.Exists(video)) throw new FileNotFoundException("影片文件不存在，无法生成备用封面。", video);
             FfmpegPluginSettingsDto captureSettings = await (ffmpegSettings ?? new FfmpegPluginSettingsService(databasePath)).ReadAsync(token);
+            if (!captureSettings.Enabled) { await CompleteAsync(taskId, "FFmpeg 截图工具已关闭，跳过生成。", token); return; }
             FfmpegLookupResult lookup = !string.IsNullOrWhiteSpace(captureSettings.ExecutablePath) && File.Exists(captureSettings.ExecutablePath)
                 ? new(true, captureSettings.ExecutablePath, "Configured", "使用插件设置中的 FFmpeg。")
                 : ffmpegLocator.Locate();

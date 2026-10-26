@@ -1,10 +1,46 @@
 using LocalMediaManager.Bridge;
+using Microsoft.Data.Sqlite;
+using System.Security.Cryptography;
+using System.Text;
 using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
 
 public sealed partial class SafeDeleteWorkflowTests
 {
+    [Fact]
+    public async Task AllMatchingPreviewSelectsBeyondPageAndExplicitLimitButHonorsExclusions()
+    {
+        const int count = 501;
+        const string metadata = "{\"source\":\"isolated-test\"}";
+        string ticket = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(metadata)));
+        await using (var db = await Open()) {
+            await using SqliteTransaction tx = (SqliteTransaction)await db.BeginTransactionAsync();
+            await Execute(db, tx, "UPDATE OrphanResourceScan SET Status='Completed',CompletedTaskId=9000,CompletedAt='at',Confirmed=$count WHERE Id=1", ("$count", count));
+            for (int id = 1000; id < 1000 + count; id++) {
+                await Execute(db, tx, "INSERT INTO RetainedResources(Id,Kind,PathKey,MetadataJson,Classification,UpdatedAt) VALUES($id,'Metadata',$key,$metadata,'Confirmed','at')", ("$id", id), ("$key", "bulk-" + id), ("$metadata", metadata));
+                await Execute(db, tx, "INSERT INTO OrphanResourceScanItems(ScanTaskId,ResourceId,Classification,Reason,Size,IdentityTicket) VALUES(9000,$id,'Confirmed','test',1,$ticket)", ("$id", id), ("$ticket", ticket));
+            }
+            await Execute(db, tx, "INSERT INTO RetainedResources(Id,Kind,PathKey,MetadataJson,Classification,UpdatedAt) VALUES(1600,'Metadata','bulk-possible',$metadata,'Possible','at')", ("$metadata", metadata));
+            await Execute(db, tx, "INSERT INTO OrphanResourceScanItems(ScanTaskId,ResourceId,Classification,Reason,Size,IdentityTicket) VALUES(9000,1600,'Possible','test',1,$ticket)", ("$ticket", ticket));
+            await tx.CommitAsync();
+        }
+        using var service = PermanentService(new TestPermanentFiles());
+        var firstPage = await service.OrphanPageAsync(null, "Confirmed", 200, 0);
+        Assert.Equal(count, firstPage.Total);
+        Assert.Equal(200, firstPage.Items.Count);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.PreviewOrphanCleanAsync(new(Enumerable.Range(1000, count).Select(id => (long)id).ToArray())));
+
+        var all = await service.PreviewOrphanCleanAsync(new([], AllMatching: true, Kind: "Metadata"));
+        Assert.Equal(count, all.Items.Count);
+        Assert.Contains(all.Items, item => item.Id == 1500);
+        Assert.DoesNotContain(all.Items, item => item.Id == 1600);
+
+        var excluded = await service.PreviewOrphanCleanAsync(new([], AllMatching: true, Kind: "Metadata", ExcludedIds: [1500]));
+        Assert.Equal(count - 1, excluded.Items.Count);
+        Assert.DoesNotContain(excluded.Items, item => item.Id == 1500);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

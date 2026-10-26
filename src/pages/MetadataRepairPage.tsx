@@ -129,8 +129,8 @@ export default function MetadataRepairPage() {
   const running = Boolean(preview && ['Pending', 'Running'].includes(preview.status))
 
   return <WorkspacePage
-    title="元数据修复"
-    description="只扫描 Standard 影片已有的图片与 NFO。必须先完成 Dry Run 并确认计划，才会修改数据库关联。"
+    title="已有图片与 NFO 关联修复"
+    description="只查找磁盘上已有但未正确关联的图片、截图和 NFO，不联网获取新资料。先预检可安全关联的数量，再确认执行。"
     primaryActions={[
       { key: 'scan', label: running ? '扫描中' : '开始扫描', icon: <SearchRoundedIcon/>, variant: 'contained', disabled: busy || running, onClick: () => void start() },
       { key: 'refresh', label: '查看计划', icon: <RefreshRoundedIcon/>, disabled: !taskId || busy, onClick: () => void load() },
@@ -293,8 +293,8 @@ function Projection({ before, projected }: { before: MetadataRepairProjection; p
 function resourceLabel(key: keyof Pick<MetadataRepairScanCommand, 'poster' | 'fanart' | 'preview' | 'screenshot' | 'nfo'>) {
   return ({ poster: 'Poster', fanart: 'Fanart', preview: 'Preview', screenshot: 'Screenshot', nfo: 'NFO' })[key]
 }
-function statusLabel(value: string) { return ({ Pending: '等待扫描', Running: '执行中', PreviewReady: '计划已生成', Completed: '已完成', CompletedWithErrors: '完成但统计刷新异常', Failed: '失败', Cancelled: '已取消' } as Record<string, string>)[value] ?? value }
-function stageLabel(value: string) { return ({ Scan: '等待扫描', AnalyzingCurrentHealth: '读取当前状态', IndexingStorage: '建立目录缓存', Scanning: '扫描资源', PreviewReady: '等待确认', Apply: '等待执行', Applying: '写入事务', Recalculating: '重新统计', HealthRefreshFailed: '统计刷新失败', Completed: '完成', RolledBack: '已回滚', Failed: '失败', Cancelled: '取消' } as Record<string, string>)[value] ?? value }
+function statusLabel(value: string) { return ({ Pending: '等待扫描', Running: '执行中', PreviewReady: '计划已生成', NoResult: '无可安全修复项', Completed: '已完成', CompletedWithErrors: '完成但统计刷新异常', Failed: '失败', Cancelled: '已取消' } as Record<string, string>)[value] ?? value }
+function stageLabel(value: string) { return ({ Scan: '等待扫描', AnalyzingCurrentHealth: '读取当前状态', IndexingStorage: '建立目录缓存', Scanning: '扫描资源', PreviewReady: '等待确认', NoResult: '预演已结束', Apply: '等待执行', Applying: '写入事务', Recalculating: '重新统计', HealthRefreshFailed: '统计刷新失败', Completed: '完成', RolledBack: '已回滚', Failed: '失败', Cancelled: '取消' } as Record<string, string>)[value] ?? value }
 function statusTone(value: string): 'success' | 'info' | 'warning' | 'error' | 'neutral' { return value === 'Completed' ? 'success' : value === 'CompletedWithErrors' ? 'warning' : value === 'Failed' ? 'error' : value === 'Cancelled' ? 'warning' : value === 'PreviewReady' ? 'info' : 'neutral' }
 function repairStatusLabel(value: string) { return ({ Safe: '安全修复', Applied: '已应用', Conflict: '多候选冲突', LowConfidence: '低置信度', Skipped: '安全跳过' } as Record<string, string>)[value] ?? value }
 function actionLabel(value: string) { return ({ RegisterImage: '登记图片', RepairImagePath: '修正图片路径', MarkMissing: '标记实体缺失', LinkNfo: '关联 NFO', RepairNfoPath: '修正 NFO 路径', ManualReview: '人工核对' } as Record<string, string>)[value] ?? value }

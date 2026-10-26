@@ -20,7 +20,7 @@
 ## fnOS 授权媒体目录映射
 
 - 状态：已实现并通过隔离专项回归；真机结果须在用户手动安装后单独验收。
-- 保护范围：fnOS 实际授权媒体目录必须映射为 `/media:ro`；未授权允许应用启动但必须明确未授权，不得创建应用自身 media 目录的假回退挂载。
+- 保护范围：fnOS 实际授权媒体目录必须映射为 `/media`（ReadOnly=false），以支持用户明确确认的文件操作；扫描、同步、截图及其他后台自动任务不得修改原始影片。未授权允许应用启动但必须明确未授权，不得创建应用自身 media 目录的假回退挂载。
 - 允许修改条件：涉及 `TRIM_DATA_ACCESSIBLE_PATHS`、`/media`、fnOS 授权及 Compose media volume 必须明确授权；保留用户数据与其他受保护模块。
 - 回归要求：执行 FNOS_RUNBOOK.md 定义的 `fnOS media authorization regression` 六类场景，核验实际 Source、Destination、ReadOnly 与 API；失败或证据缺失禁止发布。
 - 关联记录：CHANGE_LOG.md「FNOS-MEDIA-AUTH-FALLBACK」。
@@ -37,7 +37,7 @@
 
 - 状态：已恢复，长期保护
 - 保护范围：媒体库“选择媒体文件夹”固定打开 LMM 深色 `MediaDirectoryBrowser`，以 `/media` 为根浏览、展开和选择子目录；该流程禁止调用 fnOS 白色系统授权选择器或 fallback。未授权时仅在页面提示“媒体目录未授权，请先到 fnOS 应用设置中授权媒体目录。”；其他错误显示真实错误。
-- 允许修改条件：仅为明确的媒体目录选择回归修复，并保持 fnOS 授权路径 → `/media:ro`、数据库和媒体数据不变。
+- 允许修改条件：仅为明确的媒体目录选择回归修复，并保持 fnOS 授权路径 → `/media` 的受控可写映射、数据库和媒体数据不变。
 - 回归要求：已授权只显示黑色 LMM 选择器；未授权显示提示且不弹白色界面；API 异常显示真实错误且不弹白色界面；子目录可展开、选择并应用；重启、升级、Compose 重建后分流保持不变。
 - 关联记录：CHANGE_LOG.md「FNOS-MEDIA-PICKER-ROUTING」。
 

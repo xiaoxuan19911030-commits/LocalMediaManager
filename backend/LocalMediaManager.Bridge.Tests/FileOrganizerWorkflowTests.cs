@@ -33,6 +33,8 @@ public sealed class FileOrganizerWorkflowTests : IAsyncLifetime
 
         Assert.True(File.Exists(Source)); Assert.False(File.Exists(preview.Items[0].DestinationPath));
         Assert.Equal("PreviewReady", preview.Status); Assert.Equal(1, preview.ValidItems);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CancelAsync(preview.TaskId));
+        Assert.Equal("PreviewReady", (await service.PreviewAsync(preview.TaskId)).Status);
 
         OrganizerLaunchResult launch = await service.ExecuteConfirmedAsync(preview.TaskId, preview.ConfirmationToken);
         await service.StartAsync(CancellationToken.None);
@@ -59,7 +61,10 @@ public sealed class FileOrganizerWorkflowTests : IAsyncLifetime
 
         OrganizerPreview preview=await service.DryRunAsync(new([1],"{Code}",Destination));
 
+        Assert.Equal("NoResult", preview.Status);
         Assert.Equal(1,preview.ConflictItems);Assert.Contains("禁止覆盖",preview.Items[0].Conflict);
+        await using (SqliteConnection verify = await Open())
+            Assert.Equal("NoResult", await Text(verify, $"SELECT Status FROM Tasks WHERE Id={preview.TaskId}"));
         await Assert.ThrowsAsync<InvalidOperationException>(()=>service.ExecuteConfirmedAsync(preview.TaskId,preview.ConfirmationToken));
         Assert.True(File.Exists(Source));Assert.Equal(new byte[]{9,9,9},await File.ReadAllBytesAsync(target));
     }

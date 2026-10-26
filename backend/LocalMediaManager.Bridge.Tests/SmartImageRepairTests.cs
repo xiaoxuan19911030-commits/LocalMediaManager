@@ -41,6 +41,100 @@ public sealed partial class MetadataSyncWorkflowTests
         }
     }
 
+    [Fact]
+    public async Task ImageIssueExplainsWhyMissingNumberCannotBeQueued()
+    {
+        await SeedRepairMovie();
+        await using (var db = await Open()) await Execute(db, "UPDATE Movies SET Code='' WHERE Id=1");
+
+        SmartOrganizationReportDto report = await SmartOrganizationReader.ReadAsync(Database, "images", 500, forceRefresh: true);
+        SmartOrganizationIssueDto issue = Assert.Single(report.Issues);
+        Assert.Contains("Poster、Fanart", issue.Detail);
+        Assert.Contains("未保存番号", issue.Detail);
+        Assert.Equal(new SmartImageRepairBreakdownDto(1, 1, 1, 0), report.ImageRepairBreakdown);
+
+        using var executor = CreateExecutor();
+        var tasks = await executor.EnqueueImageRepairAsync(new([1]));
+        Assert.Equal("Skipped", Assert.Single(tasks).Status);
+    }
+
+    [Fact]
+    public async Task ImageRepairUsesConfiguredNumberExtractorForNumericStudioPrefix()
+    {
+        await SeedRepairMovie(code: "435MFCS-087");
+        int requests = 0;
+        var factory = new FakeHttpClientFactory(_ => {
+            requests++;
+            return new(HttpStatusCode.OK) { Content = new StringContent("{\"data\":[]}") };
+        });
+        var executor = RepairExecutor(factory, new MovieNumberExtractor(FindRepairNumberRules()));
+        var tasks = await executor.EnqueueImageRepairAsync(new([1]));
+        await executor.StartAsync(default);
+        try {
+            Assert.Equal("Failed", await AwaitRepair(tasks[0].TaskId));
+            Assert.True(requests > 0);
+            var state = Assert.Single(await executor.ReadImageRepairStatesAsync([tasks[0].TaskId]));
+            Assert.DoesNotContain("没有可用于图片刮削的番号", state.Message);
+        } finally { await executor.StopAsync(default); executor.Dispose(); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImageRepairUsesStandardLibraryWhenMovieAlsoHasLocalCopy(bool standardCopy)
+    {
+        string directory = await SeedRepairMovie();
+        await using (var db = await Open()) {
+            await Execute(db, "INSERT INTO Libraries(Id,Name,LibraryType,IsEnabled,SortOrder,CreatedAt,UpdatedAt) VALUES(1,'Standard','Standard',1,0,'at','at'),(2,'Local','Local',1,1,'at','at')");
+            await Execute(db, "UPDATE MediaFiles SET LibraryId=$library WHERE MovieId=1", ("$library", standardCopy ? 1 : 2));
+            if (standardCopy) {
+                string localPath = Path.Combine(directory, "TEST-001-local.mp4");
+                await File.WriteAllTextAsync(localPath, "local copy");
+                await Execute(db, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(1,2,$path,$path,'TEST-001-local.mp4','Video','Test',0,'Present','at','at')", ("$path", localPath));
+            }
+        }
+        int requests = 0;
+        var factory = new FakeHttpClientFactory(_ => {
+            requests++;
+            return new(HttpStatusCode.OK) { Content = new StringContent("{\"data\":[]}") };
+        });
+        var executor = RepairExecutor(factory);
+        ImageRepairTask task = Assert.Single(await executor.EnqueueImageRepairAsync(new([1])));
+        await executor.StartAsync(default);
+        try {
+            Assert.Equal("Failed", await AwaitRepair(task.TaskId));
+            ImageRepairTask state = Assert.Single(await executor.ReadImageRepairStatesAsync([task.TaskId]));
+            if (standardCopy) {
+                Assert.True(requests > 0);
+                Assert.DoesNotContain("普通媒体库", state.Message);
+            } else {
+                Assert.Equal(0, requests);
+                Assert.Contains("普通媒体库", state.Message);
+            }
+        } finally { await executor.StopAsync(default); executor.Dispose(); }
+    }
+
+    [Fact]
+    public async Task ImageRepairAcceptsProviderAliasOnlyWithMatchingExternalId()
+    {
+        await SeedRepairMovie(code: "435MFCS-087");
+        var settings = new MetadataProviderSettingsService(Database);
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var factory = new FakeHttpClientFactory(_ => new(HttpStatusCode.OK));
+        using var executor = new MetadataSyncExecutor(Database, resolver, settings, CreateDiagnostics(settings, factory),
+            new NumericStudioAliasRepairProvider(), new MetadataWriteService(Database), new ImageDownloadService(factory),
+            new NfoService(Database, resolver), new TaskLogService(Database),
+            movieNumberExtractor: new MovieNumberExtractor(FindRepairNumberRules()));
+        ImageRepairTask task = Assert.Single(await executor.EnqueueImageRepairAsync(new([1])));
+        await executor.StartAsync(default);
+        try {
+            Assert.Equal("Failed", await AwaitRepair(task.TaskId));
+            ImageRepairTask state = Assert.Single(await executor.ReadImageRepairStatesAsync([task.TaskId]));
+            Assert.Contains("来源 MetaTube 未提供", state.Message);
+            Assert.DoesNotContain("没有可用于图片刮削的番号", state.Message);
+        } finally { await executor.StopAsync(default); }
+    }
+
     [Theory]
     [InlineData("Poster")]
     [InlineData("Fanart")]
@@ -103,6 +197,26 @@ public sealed partial class MetadataSyncWorkflowTests
     }
 
     [Fact]
+    public async Task ImageRepairTreatsValidBigPicAsExistingFanart()
+    {
+        string directory = await SeedRepairMovie();
+        await RegisterRepairPicture(1, "Poster", await RepairPicture(directory, "poster.png"), true);
+        await RegisterRepairPicture(1, "BigPic", await RepairPicture(directory, "bigpic.png"), true);
+        int requests = 0;
+        var factory = new FakeHttpClientFactory(_ => { requests++; return new(HttpStatusCode.ServiceUnavailable); });
+        using var executor = RepairExecutor(factory);
+        ImageRepairTask task = Assert.Single(await executor.EnqueueImageRepairAsync(new([1])));
+        await executor.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitRepair(task.TaskId));
+            Assert.Equal(0, requests);
+            await using var db = await Open();
+            Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='BigPic'"));
+            Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Fanart'"));
+        } finally { await executor.StopAsync(default); }
+    }
+
+    [Fact]
     public async Task ImageRepairMissingLockedImageAndNoProviderResultAreExplicit()
     {
         string directory = await SeedRepairMovie();
@@ -117,6 +231,29 @@ public sealed partial class MetadataSyncWorkflowTests
             Assert.Contains("锁定", state.Message); Assert.Contains("没有返回匹配结果", state.Message);
             await using var db = await Open(); Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM Images"));
         } finally { await executor.StopAsync(default); executor.Dispose(); }
+    }
+
+    [Fact]
+    public async Task ImageRepairExplainsMatchedMovieWithoutRequestedImageAddress()
+    {
+        string directory = await SeedRepairMovie();
+        await RegisterRepairPicture(1, "Poster", await RepairPicture(directory, "poster.png"), true);
+        var settings = new MetadataProviderSettingsService(Database);
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var factory = new FakeHttpClientFactory(_ => new(HttpStatusCode.OK));
+        using var executor = new MetadataSyncExecutor(Database, resolver, settings, CreateDiagnostics(settings, factory),
+            new EmptyImageRepairProvider(), new MetadataWriteService(Database), new ImageDownloadService(factory),
+            new NfoService(Database, resolver), new TaskLogService(Database));
+        ImageRepairTask task = Assert.Single(await executor.EnqueueImageRepairAsync(new([1])));
+        await executor.StartAsync(default);
+        try {
+            Assert.Equal("Failed", await AwaitRepair(task.TaskId));
+            ImageRepairTask state = Assert.Single(await executor.ReadImageRepairStatesAsync([task.TaskId]));
+            Assert.Contains("来源 MetaTube 未提供 Fanart 图片地址", state.Message);
+            await using var db = await Open();
+            Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM Images WHERE MovieId=1"));
+            Assert.Equal(0, await Scalar(db, "SELECT IsScraped FROM Movies WHERE Id=1"));
+        } finally { await executor.StopAsync(default); }
     }
 
     [Theory]
@@ -157,6 +294,91 @@ public sealed partial class MetadataSyncWorkflowTests
     }
 
     [Fact]
+    public async Task ImageRepairContinuesAfterOneImageSourceReturnsForbidden()
+    {
+        await SeedRepairMovie();
+        byte[] png = CreatePng(120, 160, SKColors.Green);
+        int forbidden = 0, recovered = 0;
+        var factory = new FakeHttpClientFactory(request => {
+            if (request.RequestUri?.Host == "bad.example") { forbidden++; return new(HttpStatusCode.Forbidden); }
+            if (request.RequestUri?.Host == "good.example") {
+                recovered++;
+                var content = new ByteArrayContent(png); content.Headers.ContentType = new("image/png");
+                return new(HttpStatusCode.OK) { Content = content };
+            }
+            return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        });
+        var settings = new MetadataProviderSettingsService(Database);
+        await settings.SaveMetaTubeAsync(new(true, "http://localhost:8080/", 10, true, false, false, true));
+        var resolver = new MediaStoragePathResolver(Database, root);
+        using var executor = new MetadataSyncExecutor(Database, resolver, settings, CreateDiagnostics(settings, factory),
+            new AlternateRepairProvider(), new MetadataWriteService(Database), new ImageDownloadService(factory),
+            new NfoService(Database, resolver), new TaskLogService(Database));
+        var task = Assert.Single(await executor.EnqueueImageRepairAsync(new([1])));
+        await executor.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitRepair(task.TaskId));
+            Assert.Equal(1, forbidden);
+            Assert.Equal(2, recovered);
+            Assert.Empty(await SmartOrganizationReader.ReadImageIssueIdsAsync(Database));
+            await using var db = await Open();
+            Assert.Equal(0, await Scalar(db, "SELECT IsScraped FROM Movies WHERE Id=1"));
+            Assert.Equal("TEST-001", await Text(db, "SELECT Title FROM Movies WHERE Id=1"));
+        } finally { await executor.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task NormalSyncChecksAlternateSitesWhenPrimaryHasNoImageAddresses()
+    {
+        await SeedRepairMovie();
+        byte[] png = CreatePng(120, 160, SKColors.Green);
+        var factory = new FakeHttpClientFactory(_ => {
+            var content = new ByteArrayContent(png); content.Headers.ContentType = new("image/png");
+            return new(HttpStatusCode.OK) { Content = content };
+        });
+        var settings = new MetadataProviderSettingsService(Database);
+        await settings.SaveMetaTubeAsync(new(true, "http://localhost:8080/", 10, true, false, false, true));
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var provider = new AddresslessSyncProvider();
+        using var executor = new MetadataSyncExecutor(Database, resolver, settings, CreateDiagnostics(settings, factory),
+            provider, new MetadataWriteService(Database), new ImageDownloadService(factory),
+            new NfoService(Database, resolver), new TaskLogService(Database));
+        MetadataSyncLaunchResult task = await executor.EnqueueAsync(1, "Manual");
+        await executor.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await WaitForTerminalStatusAsync(task.TaskId));
+            Assert.Equal(1, provider.FallbackCalls);
+            Assert.Equal(new[] { "Fanart", "Poster" }, provider.MissingTypes);
+            await using var db = await Open();
+            Assert.Equal(2, await Scalar(db, "SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType IN ('Poster','Fanart')"));
+        } finally { await executor.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task NormalSyncDoesNotLeaveSelectedSourceWhenImageAddressesAreMissing()
+    {
+        string directory = await SeedRepairMovie();
+        await RegisterRepairPicture(1, "Poster", await RepairPicture(directory, "poster.png"), true);
+        var factory = new FakeHttpClientFactory(_ => throw new InvalidOperationException("Unexpected image request"));
+        var settings = new MetadataProviderSettingsService(Database);
+        await settings.SaveMetaTubeAsync(new(true, "http://localhost:8080/", 10, true, false, false, true));
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var provider = new AddresslessSyncProvider();
+        using var executor = new MetadataSyncExecutor(Database, resolver, settings, CreateDiagnostics(settings, factory),
+            provider, new MetadataWriteService(Database), new ImageDownloadService(factory),
+            new NfoService(Database, resolver), new TaskLogService(Database));
+        MetadataSyncLaunchResult task = await executor.EnqueueAsync(1, "Manual", source: "MetaTube");
+        await executor.StartAsync(default);
+        try {
+            Assert.Equal("CompletedWithWarnings", await WaitForTerminalStatusAsync(task.TaskId));
+            Assert.Equal(0, provider.FallbackCalls);
+            await using var db = await Open();
+            Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Fanart'"));
+            Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Poster' AND IsLocked=1"));
+        } finally { await executor.StopAsync(default); }
+    }
+
+    [Fact]
     public async Task ImageRepairBatchPausesCancelsAndContinuesPastFailure()
     {
         for (int id = 1; id <= 3; id++) {
@@ -178,10 +400,19 @@ public sealed partial class MetadataSyncWorkflowTests
         } finally { await executor.StopAsync(default); executor.Dispose(); }
     }
 
-    private MetadataSyncExecutor RepairExecutor(IHttpClientFactory factory)
+    private MetadataSyncExecutor RepairExecutor(IHttpClientFactory factory, IMovieNumberExtractor? extractor = null)
     {
         var settings = new MetadataProviderSettingsService(Database); var resolver = new MediaStoragePathResolver(Database, root);
-        return new(Database, resolver, settings, CreateDiagnostics(settings, factory), new MetaTubeProvider(factory), new MetadataWriteService(Database), new ImageDownloadService(factory), new NfoService(Database, resolver), new TaskLogService(Database));
+        return new(Database, resolver, settings, CreateDiagnostics(settings, factory), new MetaTubeProvider(factory), new MetadataWriteService(Database), new ImageDownloadService(factory), new NfoService(Database, resolver), new TaskLogService(Database), movieNumberExtractor: extractor);
+    }
+
+    private static string FindRepairNumberRules()
+    {
+        for (DirectoryInfo? current = new(AppContext.BaseDirectory); current is not null; current = current.Parent) {
+            string file = Path.Combine(current.FullName, "backend", "LocalMediaManager.Bridge", "movie-number-rules.json");
+            if (File.Exists(file)) return file;
+        }
+        throw new FileNotFoundException("movie-number-rules.json");
     }
 
     [Fact]
@@ -201,6 +432,40 @@ public sealed partial class MetadataSyncWorkflowTests
         Assert.Equal(501, tasks.Count); Assert.All(tasks, task => Assert.True(task.TaskId > 0));
         Assert.Equal(501, (await executor.EnqueueImageRepairAsync(new(All: true))).Count);
         await using var verify = await Open(); Assert.Equal(501, await Scalar(verify, "SELECT COUNT(*) FROM Tasks"));
+    }
+
+    [Fact]
+    public async Task ImageIssueCountExcludesOfflineMovieWithMissingImageRecord()
+    {
+        await SeedRepairMovie();
+        await RegisterRepairPicture(1, "Poster", Path.Combine(root, "missing-poster.png"));
+        await using (var db = await Open())
+            await Execute(db, "UPDATE MediaFiles SET ExistsState='Missing' WHERE MovieId=1");
+
+        var report = await SmartOrganizationReader.ReadAsync(Database, "images", 500);
+        Assert.Equal(0, report.Categories.Single(item => item.Key == "images").Count);
+        Assert.Empty(report.Issues);
+        Assert.Empty(await SmartOrganizationReader.ReadImageIssueIdsAsync(Database));
+    }
+
+    [Fact]
+    public async Task ImageRepairEnqueueReturnsItsOwnTaskWhenAnotherSyncIsNewer()
+    {
+        await SeedRepairMovie();
+        using var executor = CreateExecutor();
+        ImageRepairTask first = Assert.Single(await executor.EnqueueImageRepairAsync(new([1])));
+        await using (var db = await Open()) await Execute(db, """
+            INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
+            VALUES('Sync','Pending','Pending',0,1,0,'{"MovieId":1,"Trigger":"Manual"}',$at,$at,1)
+            """, ("$at", DateTimeOffset.UtcNow.ToString("O")));
+
+        ImageRepairTask repeated = Assert.Single(await executor.EnqueueImageRepairAsync(new([1])));
+
+        Assert.True(first.TaskId > 0);
+        Assert.Equal(first.TaskId, repeated.TaskId);
+        Assert.Equal("Pending", repeated.Status);
+        await using var verify = await Open();
+        Assert.Equal(2, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE CurrentMovieId=1"));
     }
 
     [Fact]
@@ -271,5 +536,78 @@ public sealed partial class MetadataSyncWorkflowTests
         public Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken token) => throw new NotSupportedException();
         public Task<IReadOnlyList<MetadataImage>> GetImagesAsync(ProviderMetadata metadata, CancellationToken token) => throw new NotSupportedException();
         public Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken token) => throw new NotSupportedException();
+    }
+
+    private sealed class EmptyImageRepairProvider : IMetadataProvider
+    {
+        public string Name => "MetaTube";
+        public Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<MetadataSearchResult>>([new("MetaTube", code, code, code)]);
+        public Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult<ProviderMetadata?>(new ProviderMetadata("MetaTube", result.Code, result.Code, "matched", null,
+                null, null, null, null, null, null, null, [], [], []));
+        public Task<IReadOnlyList<MetadataImage>> GetImagesAsync(ProviderMetadata metadata, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<MetadataImage>>([]);
+        public Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult(new ProviderConnectionResult(true, Name, "ok", 0));
+    }
+
+    private sealed class NumericStudioAliasRepairProvider : IMetadataProvider
+    {
+        public string Name => "MetaTube";
+        public Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<MetadataSearchResult>>([new("MetaTube", "435MFCS-087", "MFCS-087", "alias")]);
+        public Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult<ProviderMetadata?>(new ProviderMetadata("MetaTube", result.ExternalId, result.Code, "alias", null,
+                null, null, null, null, null, null, null, [], [], []));
+        public Task<IReadOnlyList<MetadataImage>> GetImagesAsync(ProviderMetadata metadata, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<MetadataImage>>([]);
+        public Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult(new ProviderConnectionResult(true, Name, "ok", 0));
+    }
+
+    private sealed class AlternateRepairProvider : IMetadataProvider, IImageFallbackProvider
+    {
+        public string Name => "MetaTube";
+        public Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<MetadataSearchResult>>([new("MetaTube", code, code, code)]);
+        public Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult<ProviderMetadata?>(new ProviderMetadata("MetaTube", result.Code, result.Code, result.Code,
+                null, null, null, null, null, null, null, null, [], [],
+                [new("Poster", "https://bad.example/poster.png", "MetaTube"),
+                 new("Fanart", "https://good.example/fanart.png", "MetaTube")]));
+        public Task<IReadOnlyList<MetadataImage>> GetImagesAsync(ProviderMetadata metadata, CancellationToken token) =>
+            Task.FromResult(metadata.Images);
+        public Task<IReadOnlyList<MetadataImage>> FindAlternateImagesAsync(string code, MetadataProviderContext settings,
+            IReadOnlyList<ImageDownloadFailure> failures, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<MetadataImage>>([new("Poster", "https://good.example/poster.png", "MetaTube")]);
+        public Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult(new ProviderConnectionResult(true, Name, "ok", 0));
+    }
+
+    private sealed class AddresslessSyncProvider : IMetadataProvider, IImageFallbackProvider
+    {
+        public string Name => "MetaTube";
+        public int FallbackCalls { get; private set; }
+        public string[] MissingTypes { get; private set; } = [];
+        public Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<MetadataSearchResult>>([new(Name, code, code, code)]);
+        public Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult<ProviderMetadata?>(new ProviderMetadata(Name, result.Code, result.Code, "Title", null,
+                null, null, null, null, null, null, null, [], [], []));
+        public Task<IReadOnlyList<MetadataImage>> GetImagesAsync(ProviderMetadata metadata, CancellationToken token) =>
+            Task.FromResult<IReadOnlyList<MetadataImage>>([]);
+        public Task<IReadOnlyList<MetadataImage>> FindAlternateImagesAsync(string code, MetadataProviderContext settings,
+            IReadOnlyList<ImageDownloadFailure> failures, CancellationToken token)
+        {
+            FallbackCalls++;
+            MissingTypes = failures.Select(failure => failure.Type).Order(StringComparer.Ordinal).ToArray();
+            return Task.FromResult<IReadOnlyList<MetadataImage>>([
+                new("Poster", "https://img.example/poster.png", Name),
+                new("Fanart", "https://img.example/fanart.png", Name),
+            ]);
+        }
+        public Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken token) =>
+            Task.FromResult(new ProviderConnectionResult(true, Name, "ok", 0));
     }
 }

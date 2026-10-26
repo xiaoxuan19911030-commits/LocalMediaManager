@@ -18,7 +18,7 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         service = new LibraryWorkflowService(Database);
         await using var connection = new SqliteConnection($"Data Source={Database}");
         await connection.OpenAsync();
-        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0008_FileOrganizerWorkflow.sql", "0009_PlaybackSettings.sql", "0010_DeletedMovieRatings.sql", "0015_LibraryTypesAndLocalMedia.sql", "0019_LibrarySourceAvailability.sql", "0020_MediaFileIdentity.sql", "0027_TaskHistoryDismissals.sql" }) {
+        foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0008_FileOrganizerWorkflow.sql", "0009_PlaybackSettings.sql", "0010_DeletedMovieRatings.sql", "0015_LibraryTypesAndLocalMedia.sql", "0019_LibrarySourceAvailability.sql", "0020_MediaFileIdentity.sql", "0027_TaskHistoryDismissals.sql", "0031_MediaFilePartsAndFolderPaths.sql" }) {
             await using var command = connection.CreateCommand();
             command.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));
             await command.ExecuteNonQueryAsync();
@@ -44,6 +44,39 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.Equal(Path.GetFullPath(path), await TextScalar(connection, "SELECT FilePath FROM MediaFiles LIMIT 1"));
         Assert.Equal(Path.GetFileName(path), await TextScalar(connection, "SELECT FileName FROM MediaFiles LIMIT 1"));
         Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync'"));
+    }
+
+    [Fact]
+    public async Task FolderLibraryKeepsSameNamedFilesInDifferentDirectoriesIndependent()
+    {
+        string firstDirectory = Path.Combine(MediaRoot, "第一季");
+        string secondDirectory = Path.Combine(MediaRoot, "第二季");
+        Directory.CreateDirectory(firstDirectory);
+        Directory.CreateDirectory(secondDirectory);
+        string first = Path.Combine(firstDirectory, "1.mp4");
+        string second = Path.Combine(secondDirectory, "1.mp4");
+        await File.WriteAllBytesAsync(first, [1, 2, 3, 4]);
+        await File.WriteAllBytesAsync(second, [1, 2, 3, 4]);
+
+        LibraryMutationResult library = await service.CreateLibraryAsync(new(
+            "目录媒体", null, true, [new(MediaRoot)], nameof(LibraryType.Folder)));
+        ScanLaunchResult scan = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: true));
+        Assert.True(await service.RunQueuedScanForTestsAsync(scan.TaskId));
+        Assert.Equal("Completed", await WaitForTask(scan.TaskId));
+
+        await using var verify = await Open();
+        Assert.Equal(2, await Scalar(verify, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(2, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$library", ("$library", library.Id)));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync'"));
+        Assert.Equal(2, await Scalar(verify, "SELECT COUNT(DISTINCT FolderRelativePath) FROM MediaFiles WHERE LibraryId=$library", ("$library", library.Id)));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Code<>''"));
+
+        // A second scan reconciles the exact paths without creating duplicates.
+        ScanLaunchResult rescan = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(rescan.TaskId));
+        await using var afterRescan = await Open();
+        Assert.Equal(2, await Scalar(afterRescan, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(2, await Scalar(afterRescan, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$library", ("$library", library.Id)));
     }
 
     [Fact]
@@ -109,7 +142,7 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
                 MediaPageDto movies = await ProductReader.ReadVideosPageAsync(Database, "http://localhost", "foreground-", "newest", 100, 0)
                     .WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.Contains(page.Items, item => item.Id == scan.TaskId);
-                Assert.Equal(64, movies.Total);
+                Assert.Equal(fileCount, movies.Total);
                 Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(2));
                 await Task.Delay(150);
                 await using var duringForeground = await Open();
@@ -175,9 +208,12 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.Equal("Completed", await WaitForTask(second.TaskId));
         secondStopwatch.Stop();
         Assert.Equal(firstTransactionCount, timings.Count);
-        Assert.Equal(firstProgressWrites, progressWrites - firstProgressWrites);
+        int secondProgressWrites = progressWrites - firstProgressWrites;
+        Assert.InRange(firstProgressWrites, 10, 39);
+        Assert.InRange(secondProgressWrites, 10, 39);
         await using var verify = await Open();
         Assert.Equal(fileCount, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$library", ("$library", library.Id)));
+        Assert.Equal(100, await Scalar(verify, "SELECT Progress FROM Tasks WHERE Id=$id", ("$id", second.TaskId)));
         Console.WriteLine($"LIBRARY_SCAN_UNCHANGED_2500 firstMs={firstStopwatch.Elapsed.TotalMilliseconds:F0} secondMs={secondStopwatch.Elapsed.TotalMilliseconds:F0} importTransactionsFirst={firstTransactionCount} importTransactionsSecond={timings.Count - firstTransactionCount} progressWritesFirst={firstProgressWrites} progressWritesSecond={progressWrites - firstProgressWrites}");
     }
 

@@ -20,10 +20,26 @@ public sealed record ProviderMetadata(
     IReadOnlyList<MetadataImage> Images, decimal? Rating = null, string? OriginalTitle = null,
     string? Country = null, IReadOnlyList<ActorImageMetadata>? ActorImages = null,
     double Confidence = 0, IReadOnlyDictionary<string, string>? FieldSources = null,
-    string? RawResponseHash = null, string? ErrorCode = null, string? ErrorMessage = null);
+    string? RawResponseHash = null, string? ErrorCode = null, string? ErrorMessage = null,
+    IReadOnlyList<MetadataImage>? FallbackImages = null);
 
 public static class ProviderMetadataEvidence
 {
+    public static bool HasUsefulMetadata(ProviderMetadata value) =>
+        !string.IsNullOrWhiteSpace(value.Title)
+        || !string.IsNullOrWhiteSpace(value.OriginalTitle)
+        || !string.IsNullOrWhiteSpace(value.Description)
+        || !string.IsNullOrWhiteSpace(value.Director)
+        || !string.IsNullOrWhiteSpace(value.Studio)
+        || !string.IsNullOrWhiteSpace(value.Publisher)
+        || !string.IsNullOrWhiteSpace(value.Series)
+        || !string.IsNullOrWhiteSpace(value.ReleaseDate)
+        || value.DurationSeconds is > 0
+        || value.Rating is > 0
+        || value.Actors.Count > 0
+        || value.Genres.Count > 0
+        || value.Images.Count > 0;
+
     public static ProviderMetadata Attach(ProviderMetadata metadata, string source, string rawResponse, double confidence)
     {
         var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Code"] = source };
@@ -64,6 +80,12 @@ public interface IMetadataProvider
     Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken cancellationToken);
 }
 
+public interface IImageFallbackProvider
+{
+    Task<IReadOnlyList<MetadataImage>> FindAlternateImagesAsync(string code, MetadataProviderContext settings,
+        IReadOnlyList<ImageDownloadFailure> failures, CancellationToken cancellationToken);
+}
+
 public sealed record MdcNgToolStatusDto(
     string ServiceUrl,
     string ApiUrl,
@@ -93,9 +115,9 @@ public sealed class MdcNgProvider(IHttpClientFactory? clients = null) : IMetadat
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(settings.CurrentMoviePath)) return null;
-        bool windowsPath = Path.IsPathFullyQualified(settings.CurrentMoviePath);
-        if (windowsPath && !File.Exists(settings.CurrentMoviePath)) throw new FileNotFoundException($"[MDC-NG] Windows media file does not exist: {RedactPath(settings.CurrentMoviePath)}");
-        MdcNgPathMappingResult? mapping = windowsPath
+        bool absolutePath = Path.IsPathFullyQualified(settings.CurrentMoviePath);
+        if (absolutePath && !File.Exists(settings.CurrentMoviePath)) throw new FileNotFoundException($"[MDC-NG] Bridge media file does not exist: {RedactPath(settings.CurrentMoviePath)}");
+        MdcNgPathMappingResult? mapping = absolutePath
             ? MdcNgPathMapper.Map(settings.CurrentMoviePath, settings.MdcNg.PathMappings ?? [])
             : new(settings.CurrentMoviePath, settings.CurrentMoviePath.Replace('\\', '/'), new("/", "/", true, 0));
         if (mapping is null) {
@@ -103,7 +125,7 @@ public sealed class MdcNgProvider(IHttpClientFactory? clients = null) : IMetadat
             await (settings.ProviderLog?.Invoke(Name, $"未找到媒体路径映射：{RedactPath(settings.CurrentMoviePath)}；已启用规则：{enabled}", cancellationToken) ?? Task.CompletedTask);
             throw new InvalidOperationException($"MDC-NG path mapping is not configured for {RedactPath(settings.CurrentMoviePath)}");
         }
-        await (settings.ProviderLog?.Invoke(Name, $"路径映射已命中：Windows={RedactPath(settings.CurrentMoviePath)}；Provider={RedactPath(mapping.ProviderPath)}", cancellationToken) ?? Task.CompletedTask);
+        await (settings.ProviderLog?.Invoke(Name, $"路径映射已命中：Bridge={RedactPath(settings.CurrentMoviePath)}；Provider={RedactPath(mapping.ProviderPath)}", cancellationToken) ?? Task.CompletedTask);
         MdcNgScrapeResult scrape = await ScrapeAsync(
             new(mapping.ProviderPath, result.Code, TimeoutSeconds: settings.MdcNg.TimeoutSeconds),
             settings.MdcNg,
@@ -474,7 +496,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     public async Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         MetaTubeSettingsDto settings = context.MetaTube;
-        HttpClient client = CreateClient(settings, context.NetworkSettings);
+        using HttpClient client = CreateClient(settings, context.NetworkSettings);
         using JsonDocument document = await GetJsonAsync(client,
             new Uri(new Uri(settings.BaseUrl), $"v1/movies/search?q={Uri.EscapeDataString(NormalizeCode(code))}&fallback=True"), cancellationToken, notFoundAsEmpty: true);
         if (context.ResponseCapture is not null)
@@ -487,7 +509,9 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
             string id = String(item, "id");
             string number = String(item, "number");
             if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(provider)) continue;
-            results.Add(new(provider, id, JavBusCode.Normalize(NormalizeCode(string.IsNullOrWhiteSpace(number) ? code : number)), NullableString(item, "title")));
+            // A missing source number is not evidence that this result matches the query.
+            // The detail endpoint may still supply a verifiable number.
+            results.Add(new(provider, id, JavBusCode.Normalize(NormalizeCode(number)), NullableString(item, "title")));
         }
         string target = Comparable(code);
         return results
@@ -499,15 +523,18 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         MetaTubeSettingsDto settings = context.MetaTube;
-        HttpClient client = CreateClient(settings, context.NetworkSettings);
+        using HttpClient client = CreateClient(settings, context.NetworkSettings);
         Uri detailUrl = new(new Uri(settings.BaseUrl), $"v1/movies/{Uri.EscapeDataString(result.Provider)}/{Uri.EscapeDataString(result.ExternalId)}?lazy=True");
         using JsonDocument document = await GetJsonAsync(client, detailUrl, cancellationToken);
         if (context.ResponseCapture is not null)
             await context.ResponseCapture(Name, "json", document.RootElement.GetRawText(), cancellationToken);
         JsonElement root = document.RootElement;
+        if (root.TryGetProperty("data", out JsonElement missing) && missing.ValueKind == JsonValueKind.Null)
+            return null;
         JsonElement movie = root.TryGetProperty("data", out JsonElement data) && data.ValueKind == JsonValueKind.Object ? data : root;
         string code = JavBusCode.Normalize(NormalizeCode(String(movie, "number")));
         if (string.IsNullOrWhiteSpace(code)) code = result.Code;
+        if (string.IsNullOrWhiteSpace(code)) return null;
         string? releaseDate = NormalizeDate(NullableString(movie, "release_date"));
         int? runtimeMinutes = NullableInt(movie, "runtime");
         string? primary = null;
@@ -516,13 +543,17 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         primary ??= FirstUrl(movie, "big_cover_url", "cover_url", "big_thumb_url", "thumb_url");
         var images = new List<MetadataImage>();
         string evidenceSource = $"MetaTube/{result.Provider}";
-        if (!string.IsNullOrWhiteSpace(primary)) images.Add(new("Poster", StripQuery(primary), evidenceSource));
+        if (!string.IsNullOrWhiteSpace(primary)) images.Add(new("Poster", StripFragment(primary), evidenceSource));
+        string? directCover = FirstUrl(movie, "big_cover_url", "cover_url", "big_thumb_url", "thumb_url");
+        MetadataImage[] fallbackImages = !string.IsNullOrWhiteSpace(directCover)
+            && !string.Equals(StripFragment(directCover), StripFragment(primary ?? ""), StringComparison.OrdinalIgnoreCase)
+                ? [new("Poster", StripFragment(directCover), evidenceSource)] : [];
         string? fanart = FirstUrl(movie, "backdrop_url", "fanart_url", "background_url", "landscape_url")
             ?? FirstUrl(movie, "big_cover_url", "cover_url");
-        if (!string.IsNullOrWhiteSpace(fanart)) images.Add(new("Fanart", StripQuery(fanart), evidenceSource));
+        if (!string.IsNullOrWhiteSpace(fanart)) images.Add(new("Fanart", StripFragment(fanart), evidenceSource));
         MetadataImage[] previewImages = movie.TryGetProperty("preview_images", out JsonElement previews) && previews.ValueKind == JsonValueKind.Array
             ? previews.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String)
-                .Select(value => value.GetString()).Where(IsHttpUrl).Select(value => new MetadataImage("Preview", StripQuery(value!), evidenceSource)).Take(30).ToArray()
+                .Select(value => value.GetString()).Where(IsHttpUrl).Select(value => new MetadataImage("Preview", StripFragment(value!), evidenceSource)).Take(30).ToArray()
             : [];
         if (string.IsNullOrWhiteSpace(fanart)) {
             string? fallbackFanart = previewImages.FirstOrDefault()?.Url ?? primary;
@@ -535,7 +566,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
             NullableString(movie, "series"), runtimeMinutes is > 0 ? runtimeMinutes * 60 : null, releaseDate,
             NullableString(movie, "homepage") ?? detailUrl.ToString(), Strings(movie, "genres"), ActorNames(movie),
             images.DistinctBy(image => $"{image.Type}\u0000{image.Url}", StringComparer.OrdinalIgnoreCase).ToArray(),
-            ActorImages: ActorImages(movie));
+            ActorImages: ActorImages(movie), FallbackImages: fallbackImages);
         metadata = ProviderMetadataEvidence.Attach(metadata, evidenceSource, movie.GetRawText(),
             Comparable(code) == Comparable(result.Code) ? 0.98 : 0.85);
         return HasUsefulMetadata(metadata) ? metadata : null;
@@ -592,8 +623,8 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
                 using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                if (notFoundAsEmpty && response.StatusCode == System.Net.HttpStatusCode.NotFound)
-                    return JsonDocument.Parse("{\"data\":[]}");
+                if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                    return JsonDocument.Parse(notFoundAsEmpty ? "{\"data\":[]}" : "{\"data\":null}");
                 if (!response.IsSuccessStatusCode)
                     throw new HttpRequestException($"MetaTube 请求失败：HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
                 await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
@@ -609,8 +640,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         throw new ProviderNetworkException("MetaTube", uri, $"MetaTube 连续请求 3 次均失败。最后错误：{lastError?.Message ?? "未知错误"}。{trace}", lastError);
     }
 
-    private static bool HasUsefulMetadata(ProviderMetadata value) =>
-        !string.IsNullOrWhiteSpace(value.Title) || !string.IsNullOrWhiteSpace(value.Description) || value.Images.Count > 0;
+    private static bool HasUsefulMetadata(ProviderMetadata value) => ProviderMetadataEvidence.HasUsefulMetadata(value);
     private static string NormalizeCode(string value) => string.Join(' ', (value ?? "").Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant().Replace('_', '-');
     private static string Comparable(string value) => NormalizeCode(value).Replace("-", "").Replace(" ", "");
     private static string String(JsonElement source, string name) => NullableString(source, name) ?? "";
@@ -656,13 +686,13 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         string? name = FirstString(source, nameKeys);
         string? image = FirstUrl(source, "image_url", "avatar_url", "photo_url", "portrait_url", "thumbnail_url", "thumb_url", "url", "image", "avatar", "photo", "portrait", "thumbnail");
         if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(image))
-            result.Add(new(name.Trim(), StripQuery(image)));
+            result.Add(new(name.Trim(), StripFragment(image)));
     }
     private static string? FirstString(JsonElement source, params string[] names) =>
         names.Select(name => NullableString(source, name)).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
     private static string? FirstUrl(JsonElement source, params string[] names) => names.Select(name => NullableString(source, name)).FirstOrDefault(IsHttpUrl);
     private static bool IsHttpUrl(string? value) => Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https";
-    private static string StripQuery(string value) { int index = value.IndexOfAny(['?', '#']); return index >= 0 ? value[..index] : value; }
+    private static string StripFragment(string value) { int index = value.IndexOf('#'); return index >= 0 ? value[..index] : value; }
     private static string? NormalizeDate(string? value) {
         if (string.IsNullOrWhiteSpace(value)) return null;
         return DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out DateTime date) && date.Year > 1900
@@ -671,7 +701,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
 }
 
 public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider amane, MetaTubeProvider metaTube, JavBusProvider javBus,
-    IMovieNumberExtractor? movieNumberExtractor = null) : IMetadataProvider
+    IMovieNumberExtractor? movieNumberExtractor = null) : IMetadataProvider, IImageFallbackProvider
 {
     private readonly ProviderManager providerManager = new(
         new IMetadataProvider[] { mdcNg, amane, metaTube, javBus }, movieNumberExtractor);
@@ -692,7 +722,7 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
     public async Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
         if (!Ordered(settings).Any())
-            throw new MetadataProviderBlockedException("当前没有可用于此影片的元数据来源；请检查 Provider 健康状态或 MDC-NG 路径映射。");
+            throw new MetadataProviderBlockedException("当前没有可用于此影片的元数据来源；请检查已启用 Provider 的健康状态。");
         if (string.IsNullOrWhiteSpace(settings.PreferredSource))
             return [new("Composite", code, code, null)];
         var providers = Ordered(settings).ToArray();
@@ -746,6 +776,44 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
     public Task<IReadOnlyList<MetadataImage>> GetImagesAsync(ProviderMetadata metadata, CancellationToken cancellationToken) =>
         Task.FromResult(metadata.Images);
 
+    public async Task<IReadOnlyList<MetadataImage>> FindAlternateImagesAsync(string code, MetadataProviderContext settings,
+        IReadOnlyList<ImageDownloadFailure> failures, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(settings.PreferredSource) || failures.Count == 0) return [];
+        string[] needed = failures.Select(failure => MediaStoragePathResolver.NormalizeResourceType(failure.Type))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var attemptedUrls = failures.Select(failure => MediaStoragePathResolver.NormalizeResourceType(failure.Type) + "\0" + failure.Url)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var alternatives = new List<MetadataImage>();
+        foreach (IProviderSdk source in Ordered(settings)) {
+            cancellationToken.ThrowIfCancellationRequested();
+            string sourceName = source.Descriptor.Name;
+            if (!settings.DownloadImages(sourceName)) continue;
+            try {
+                MetadataProviderContext scoped = settings with { PreferredSource = sourceName, RequestedFields = needed.ToHashSet(StringComparer.OrdinalIgnoreCase) };
+                IReadOnlyList<MetadataSearchResult> matches = await source.SearchAsync(code, scoped, cancellationToken);
+                foreach (MetadataSearchResult match in matches.Take(2)) {
+                    try {
+                        ProviderMetadata? detail = await source.GetDetailAsync(match, scoped, cancellationToken);
+                        if (detail is null || !(movieNumberExtractor?.AreEquivalent(code, detail.Code, detail.ExternalId)
+                            ?? JavBusCode.Normalize(detail.Code).Equals(JavBusCode.Normalize(code), StringComparison.OrdinalIgnoreCase))) continue;
+                        foreach (MetadataImage image in detail.Images.Concat(detail.FallbackImages ?? [])) {
+                            string type = MediaStoragePathResolver.NormalizeResourceType(image.Type);
+                            if (needed.Contains(type, StringComparer.OrdinalIgnoreCase)
+                                && !string.IsNullOrWhiteSpace(image.Url) && attemptedUrls.Add(type + "\0" + image.Url))
+                                alternatives.Add(image with { Type = type, Provider = image.Provider ?? sourceName });
+                        }
+                    } catch (Exception error) when (error is not OperationCanceledException) {
+                        await (settings.ProviderLog?.Invoke(sourceName, $"图片备用候选查询失败：{error.GetType().Name}", cancellationToken) ?? Task.CompletedTask);
+                    }
+                }
+            } catch (Exception error) when (error is not OperationCanceledException) {
+                await (settings.ProviderLog?.Invoke(sourceName, $"图片备用来源查询失败：{error.GetType().Name}", cancellationToken) ?? Task.CompletedTask);
+            }
+        }
+        return alternatives;
+    }
+
     public Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken cancellationToken) =>
         metaTube.TestConnectionAsync(settings, cancellationToken);
 
@@ -756,13 +824,12 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
         provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase) ? "MDC-NG"
         : provider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? "Amane"
         : provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? "JavBus"
-        : "MetaTube";
+        : provider.Equals("Mock", StringComparison.OrdinalIgnoreCase) && string.Equals(Environment.GetEnvironmentVariable("LMM_ENABLE_MOCK_PROVIDER"), "1", StringComparison.Ordinal) ? "Mock" : "MetaTube";
 
     private async Task<ProviderMetadata?> CompositeAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
         ProviderMetadata? merged = null;
         int providerFailures = 0;
-        int completedSearches = 0;
         foreach (IProviderSdk source in Ordered(settings)) {
             string sourceName = source.Descriptor.Name;
             if (!MetadataProviderCapabilities.SupportsAny(sourceName, settings.RequestedFields)) {
@@ -773,7 +840,6 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
             IReadOnlyList<MetadataSearchResult> results;
             try {
                 results = await source.SearchAsync(code, settings, cancellationToken);
-                completedSearches++;
                 await LogAsync(settings, sourceName, $"搜索结束：候选 {results.Count} 个", cancellationToken);
             }
             catch (Exception error) when (error is not OperationCanceledException) {
@@ -806,6 +872,7 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
                     break;
                 }
                 catch (Exception error) when (error is not OperationCanceledException) {
+                    providerFailures++;
                     await (settings.ProviderFailure?.Invoke(sourceName, error, cancellationToken) ?? Task.CompletedTask);
                     await LogAsync(settings, sourceName, $"详情失败：{error.Message}", cancellationToken);
                 }
@@ -823,8 +890,8 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
                 break;
             }
         }
-        if (merged is null && providerFailures > 0 && completedSearches == 0)
-            throw new HttpRequestException("所有已启用 Provider 均发生网络或解析异常；详见任务日志。");
+        if (merged is null && providerFailures > 0)
+            throw new HttpRequestException("部分已启用 Provider 查询或详情失败，尚不能认定全部来源均无结果；详见任务日志。");
         if (merged is not null)
             await LogAsync(settings, "元数据合并", $"最终字段：{Describe(merged)}", cancellationToken);
         return merged;
@@ -871,6 +938,8 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
         Genres = FillMissingValues(primary.Genres, fallback.Genres),
         Actors = FillMissingValues(primary.Actors, fallback.Actors),
         Images = MergeImages(primary.Images, fallback.Images),
+        FallbackImages = (primary.FallbackImages ?? []).Concat(fallback.FallbackImages ?? [])
+            .DistinctBy(image => $"{image.Type}\u0000{image.Url}", StringComparer.OrdinalIgnoreCase).ToArray(),
         ActorImages = FillMissingActorImages(primary.ActorImages ?? [], fallback.ActorImages ?? []),
         Confidence = Math.Max(primary.Confidence, fallback.Confidence),
         FieldSources = MergeFieldSources(primary, fallback),
@@ -1011,14 +1080,14 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         foreach (JavBusSettingsDto candidate in Candidates(settings)) {
             try {
                 Uri uri = new(new Uri(candidate.BaseUrl), urlCode);
-                HttpClient client = CreateClient(candidate, context.NetworkSettings);
-                string html = await GetHtmlAsync(client, uri, candidate, cancellationToken, notFoundAsEmpty: true);
+                using HttpClient client = CreateClient(candidate, context.NetworkSettings);
+                string html = await GetHtmlAsync(client, uri, candidate, context.NetworkSettings, cancellationToken);
                 if (context.ResponseCapture is not null && !string.IsNullOrWhiteSpace(html))
                     await context.ResponseCapture(Name, "html", html, cancellationToken);
                 if (string.IsNullOrWhiteSpace(html)) continue;
                 JavBusPageGuard.EnsureMoviePage(html);
-                string parsedCode = JavBusParser.Code(html) ?? normalized;
-                if (Comparable(parsedCode) == Comparable(normalized)) {
+                string? parsedCode = JavBusParser.Code(html);
+                if (!string.IsNullOrWhiteSpace(parsedCode) && Comparable(parsedCode) == Comparable(normalized)) {
                     StorePage(uri, candidate, html);
                     return [new("JavBus", uri.ToString(), parsedCode, JavBusParser.Title(html))];
                 }
@@ -1036,15 +1105,20 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         Uri uri = Uri.TryCreate(result.ExternalId, UriKind.Absolute, out Uri? absolute)
             ? absolute
             : new Uri(new Uri(settings.BaseUrl), Uri.EscapeDataString(JavBusCode.Normalize(result.ExternalId)));
-        JavBusSettingsDto effective = settings with { BaseUrl = uri.GetLeftPart(UriPartial.Authority) + "/" };
+        JavBusSettingsDto effective = Candidates(settings).FirstOrDefault(candidate =>
+            Uri.TryCreate(candidate.BaseUrl, UriKind.Absolute, out Uri? origin)
+            && origin.Host.Equals(uri.Host, StringComparison.OrdinalIgnoreCase)) ?? settings;
         bool cacheHit = TryTakePage(uri, effective, out string html);
         if (!cacheHit) {
-            HttpClient client = CreateClient(effective, context.NetworkSettings);
-            html = await GetHtmlAsync(client, uri, effective, cancellationToken);
+            using HttpClient client = CreateClient(effective, context.NetworkSettings);
+            html = await GetHtmlAsync(client, uri, effective, context.NetworkSettings, cancellationToken);
         }
+        if (string.IsNullOrWhiteSpace(html)) return null;
         if (context.ResponseCapture is not null && !cacheHit)
             await context.ResponseCapture(Name, "html", html, cancellationToken);
         JavBusPageGuard.EnsureMoviePage(html);
+        string? pageCode = JavBusParser.Code(html);
+        if (string.IsNullOrWhiteSpace(pageCode) || Comparable(pageCode) != Comparable(result.Code)) return null;
         ProviderMetadata parsed = JavBusParser.Parse(html, uri.ToString(), result.Code);
         ProviderMetadata metadata = ProviderMetadataEvidence.Attach(parsed with {
             Images = parsed.Images.Select(image => image with { Provider = "JavBus" }).ToArray(),
@@ -1084,8 +1158,6 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36");
         client.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
         client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("ja-JP,ja;q=0.9,en-US;q=0.7,en;q=0.5");
-        if (!string.IsNullOrWhiteSpace(settings.Cookie))
-            client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie", settings.Cookie);
         return client;
     }
 
@@ -1101,16 +1173,17 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
             .Select(url => settings with { BaseUrl = url })
             .ToArray();
 
-    private static async Task<string> GetHtmlAsync(HttpClient client, Uri uri, JavBusSettingsDto settings, CancellationToken cancellationToken, bool notFoundAsEmpty = false)
+    private static async Task<string> GetHtmlAsync(HttpClient client, Uri uri, JavBusSettingsDto settings,
+        ProviderNetworkSettingsDto network, CancellationToken cancellationToken)
     {
         Exception? lastError = null;
         int attempts = Math.Max(1, settings.RetryCount + 1);
         for (int attempt = 0; attempt < attempts; attempt++) {
             try {
-                using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                using HttpResponseMessage response = await ScopedProviderHttp.GetAsync(client, uri,
+                    new Uri(settings.BaseUrl), settings.Cookie, cancellationToken);
                 if (response.StatusCode == HttpStatusCode.NotFound) {
-                    if (notFoundAsEmpty) return "";
-                    throw new InvalidOperationException("JavBus 未找到对应番号。");
+                    return "";
                 }
                 if (response.StatusCode is HttpStatusCode.Forbidden or (HttpStatusCode)429)
                     throw new InvalidOperationException(JavBusErrors.ForStatus(response.StatusCode));
@@ -1126,13 +1199,14 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
             }
         }
         string trace = await ProviderNetworkDiagnostics.ProbeAsync("JavBus", uri, settings.TimeoutSeconds,
-            request => ProviderNetworkDiagnostics.BrowserHeaders(request, settings.Cookie, settings.BaseUrl), CancellationToken.None, EffectiveNetwork(ProviderNetworkSettingsDto.Default));
+            request => ProviderNetworkDiagnostics.BrowserHeaders(request,
+                ScopedProviderHttp.CredentialHostMatches(uri, new Uri(settings.BaseUrl)) ? settings.Cookie : null,
+                settings.BaseUrl), CancellationToken.None, EffectiveNetwork(network));
         throw new ProviderNetworkException("JavBus", uri,
             lastError is TaskCanceledException ? $"JavBus 请求超时，请检查网络或代理。{trace}" : $"JavBus 网络错误：{lastError?.Message ?? "未知错误"}。{trace}", lastError);
     }
 
-    private static bool HasUsefulMetadata(ProviderMetadata value) =>
-        !string.IsNullOrWhiteSpace(value.Title) || value.Images.Count > 0 || value.Actors.Count > 0;
+    private static bool HasUsefulMetadata(ProviderMetadata value) => ProviderMetadataEvidence.HasUsefulMetadata(value);
     private static string Comparable(string value) => value.Replace("-", "").Replace("_", "").Replace(" ", "").Trim();
 
     private void StorePage(Uri uri, JavBusSettingsDto settings, string html)

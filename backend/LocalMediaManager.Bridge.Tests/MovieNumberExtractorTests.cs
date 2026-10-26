@@ -29,12 +29,14 @@ public sealed class MovieNumberExtractorTests
         ["1pondo-123456_789.mp4", "1PONDO-123456_789", "OnePondo", null],
         ["259LUXU1234.mp4", "259LUXU-1234", "Luxu", null],
         ["390JAC-234.mp4", "390JAC-234", "NumericStudioSeparated", null],
+        ["435MFCS-087.mp4", "435MFCS-087", "NumericStudioSeparated", null],
         ["390jac234.mp4", "390JAC-234", "NumericStudioCompact", null],
         ["SEG-1274153949.mp4", "SEG-1274153949", "StandardSeparated", null],
         ["2.me@390JAC-234.mp4", "390JAC-234", "NumericStudioSeparated", null],
         ["CARIB-123456-789.mp4", "CARIB-123456-789", "Caribbean", null],
         ["HEYDOUGA-1234-567.mp4", "HEYDOUGA-1234-567", "Heydouga", null],
         ["WAAA-448+五星+娇小可爱清纯+持续输出+高颜值+小坂七香.mp4", "WAAA-448", "StandardSeparated", null],
+        ["ABF-017+四星+高颜值.mp4", "ABF-017", "StandardSeparated", null],
         ["WAAA-448 - 五星 - 小坂七香.mp4", "WAAA-448", "StandardSeparated", null],
         ["WAAA-448_五星_小坂七香.mp4", "WAAA-448", "StandardSeparated", null],
     ];
@@ -55,6 +57,8 @@ public sealed class MovieNumberExtractorTests
     [Theory]
     [InlineData("普通中文标题.mp4")]
     [InlineData("2026-07-23-test-video.mp4")]
+    [InlineData("ABF-089H+五星+娇小可爱清纯+高颜值.mp4")]
+    [InlineData("AAAAAAAAAASTARS-638+五星.mp4")]
     public void LeavesNonNumbersUnrecognized(string source)
     {
         MovieNumberExtractionResult result = Create().Extract(source);
@@ -68,6 +72,15 @@ public sealed class MovieNumberExtractorTests
         MovieNumberExtractionResult result = Create().Extract("SONE-454 ABW-001.mp4");
         Assert.True(result.Confidence < 0.7);
         Assert.Contains(result.Warnings, warning => warning.StartsWith("MultipleCandidates", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void PlusSeparatedUserTagsCannotIntroduceCompetingNumbers()
+    {
+        MovieNumberExtractionResult result = Create().Extract("ABF-017+四星+ABW-001.mp4");
+        Assert.Equal("ABF-017", result.NormalizedNumber);
+        Assert.DoesNotContain(result.Warnings, warning => warning.StartsWith("MultipleCandidates", StringComparison.Ordinal));
+        Assert.True(result.Confidence >= Create().MinimumAutoSyncConfidence);
     }
 
     [Fact]

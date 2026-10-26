@@ -9,6 +9,9 @@ public static class BridgeRequestSecurity
         "tauri://localhost",
         "http://localhost:1420",
         "http://127.0.0.1:1420",
+        // Local Vite preview uses 1423 when the default port is occupied.
+        "http://localhost:1423",
+        "http://127.0.0.1:1423",
     ];
 
     public static bool IsAllowedBrowserOrigin(string origin) =>
@@ -24,6 +27,18 @@ public static class BridgeRequestSecurity
         if (read && IsAnonymousImagePath(path)) return false;
         return !read || path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// Remote Edge is bound to the NAS LAN address and marks requests after
+    /// validating the client address. This keeps the desktop path simple
+    /// without reintroducing per-device pairing or refresh tokens.
+    /// </summary>
+    public static bool IsLanModeRequest(HttpContext context) =>
+        Environment.GetEnvironmentVariable("LMM_REMOTE_LAN_MODE") == "1"
+        && context.Request.Headers.TryGetValue("X-LMM-LAN-ACCESS", out var value)
+        && value.Count == 1
+        && value[0] == "1";
+
 
     public static bool IsRemoteAuthPublicPath(string method, string path) =>
         (method.Equals("POST", StringComparison.OrdinalIgnoreCase) && path.Equals("/api/remote-auth/pairing-requests", StringComparison.OrdinalIgnoreCase))

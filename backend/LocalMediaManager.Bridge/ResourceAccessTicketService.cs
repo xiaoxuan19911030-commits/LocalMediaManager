@@ -1,13 +1,37 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using Microsoft.Extensions.Hosting;
 
 namespace LocalMediaManager.Bridge;
 
-public sealed record ResourceAccessTicket(string Token, long ResourceId, DateTimeOffset ExpiresAt, string Purpose, string ResourceType);
+public sealed record ResourceAccessTicket(string Token, long ResourceId, DateTimeOffset ExpiresAt, string Purpose, string ResourceType, bool StreamRequested = false);
 
-public sealed class ResourceAccessTicketService
+public sealed class ResourceAccessTicketService : BackgroundService
 {
+    private static readonly TimeSpan ActiveStreamLifetime = TimeSpan.FromHours(12);
     private readonly ConcurrentDictionary<string, ResourceAccessTicket> tickets = new(StringComparer.Ordinal);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+        try {
+            while (await timer.WaitForNextTickAsync(stoppingToken)) {
+                try { PruneExpired(DateTimeOffset.UtcNow); }
+                catch (Exception error) { Console.Error.WriteLine($"Resource ticket cleanup failed: {error.GetType().Name}"); }
+            }
+        } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+    }
+
+    internal int PruneExpired(DateTimeOffset now)
+    {
+        int removed = 0;
+        foreach (KeyValuePair<string, ResourceAccessTicket> pair in tickets) {
+            if (pair.Value.ExpiresAt <= now && tickets.TryRemove(pair.Key, out _)) removed++;
+        }
+        return removed;
+    }
+
+    internal int TicketCount => tickets.Count;
 
     public ResourceAccessTicket Issue(long resourceId, string purpose = "stream", TimeSpan? lifetime = null, string resourceType = "video")
     {
@@ -29,4 +53,23 @@ public sealed class ResourceAccessTicketService
         }
         return ticket.ResourceId == resourceId && ticket.Purpose == purpose && ticket.ResourceType == resourceType;
     }
+
+    public bool MarkStreamRequested(string token, long resourceId)
+    {
+        while (tickets.TryGetValue(token, out var ticket)) {
+            if (ticket.ExpiresAt <= DateTimeOffset.UtcNow || ticket.ResourceId != resourceId
+                || ticket.Purpose != "stream" || ticket.ResourceType != "video") return false;
+            // The initial URL expires quickly if no player opens it. Once a
+            // successful video response starts, later Range requests must stay
+            // authorized for a long film or a pause/resume session.
+            var renewed = ticket with { StreamRequested = true, ExpiresAt = DateTimeOffset.UtcNow.Add(ActiveStreamLifetime) };
+            if (tickets.TryUpdate(token, renewed, ticket)) return true;
+        }
+        return false;
+    }
+
+    public bool WasStreamRequested(string token, long resourceId) =>
+        Validate(token, resourceId, "stream")
+        && tickets.TryGetValue(token, out var ticket)
+        && ticket.StreamRequested;
 }

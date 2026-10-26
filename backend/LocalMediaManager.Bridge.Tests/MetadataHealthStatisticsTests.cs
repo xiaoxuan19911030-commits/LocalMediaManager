@@ -24,6 +24,20 @@ public sealed class MetadataHealthStatisticsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FolderLibrariesAreExcludedFromMetadataScope()
+    {
+        Scenario scenario = await CreateScenarioAsync();
+        await ExecuteAsync(scenario.Database, "ALTER TABLE Libraries ADD COLUMN IsFolder INTEGER NOT NULL DEFAULT 0; UPDATE Libraries SET IsFolder=1 WHERE Id=2");
+
+        MetadataHealthSummary result = await AnalyzeAsync(scenario);
+
+        Assert.Equal(2, result.Scope.AllMovies);
+        Assert.Equal(0, result.Scope.LocalMovies);
+        Assert.Equal(1, result.Scope.StandardMovies);
+        Assert.Equal(1, result.TotalMovies);
+    }
+
+    [Fact]
     public async Task UnassignedMoviesDoNotEnterStandardDenominator()
     {
         Scenario scenario = await CreateScenarioAsync();
@@ -388,7 +402,7 @@ public sealed class MetadataHealthStatisticsTests : IAsyncLifetime
         await connection.OpenAsync();
         foreach (string file in new[] {
             "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0005_MetadataSyncWorkflow.sql",
-            "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0009_PlaybackSettings.sql", "0012_MediaStorageSettings.sql", "0015_LibraryTypesAndLocalMedia.sql",
+            "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql", "0009_PlaybackSettings.sql", "0012_MediaStorageSettings.sql", "0015_LibraryTypesAndLocalMedia.sql", "0027_TaskHistoryDismissals.sql",
         }) {
             await using SqliteCommand migration = connection.CreateCommand();
             migration.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file));

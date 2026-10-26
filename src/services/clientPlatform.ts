@@ -14,6 +14,12 @@ export function isDesktopClient(): boolean {
 export function clientPlatform(): ClientPlatformKind { return isDesktopClient() ? 'desktop' : 'web' }
 export function isWebClient(): boolean { return !isDesktopClient() }
 
+// The local preview can opt into the existing Remote pairing UI without
+// changing the capabilities of production Web/Gateway deployments.
+export function isLocalPreviewPairingEnabled(): boolean {
+  return import.meta.env.VITE_LMM_LOCAL_PREVIEW_PAIRING === '1'
+}
+
 export interface ClientCapabilities {
   isDesktop: boolean
   isWeb: boolean
@@ -36,7 +42,7 @@ export function clientCapabilities(): ClientCapabilities {
     canOpenLocalFolder: isDesktop,
     canRevealLocalFile: isDesktop,
     canUseExternalPlayer: isDesktop,
-    canConfigureRuntime: isDesktop,
+    canConfigureRuntime: isDesktop || isLocalPreviewPairingEnabled(),
     canConfigureWindowsPathMappings: isDesktop,
   }
 }
@@ -48,6 +54,12 @@ export function webGatewayPrefix(): string {
   return window.location.pathname === WEB_GATEWAY_PREFIX || window.location.pathname.startsWith(`${WEB_GATEWAY_PREFIX}/`) ? WEB_GATEWAY_PREFIX : ''
 }
 export function webServerOrigin(): string {
+  const isPersistentLocalPreview = typeof window !== 'undefined'
+    && window.location.hostname === '127.0.0.1'
+    && window.location.port === '1423'
+  const previewOrigin = import.meta.env.DEV
+    && (import.meta.env.VITE_LMM_SERVER_ORIGIN?.trim().replace(/\/$/, '') || (isPersistentLocalPreview ? 'http://127.0.0.1:47831' : ''))
+  if (previewOrigin) return previewOrigin
   if (typeof window === 'undefined') return WEB_GATEWAY_PREFIX
   return `${window.location.origin}${webGatewayPrefix()}`
 }

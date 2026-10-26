@@ -21,6 +21,139 @@ public sealed class AutomationSchedulerContractTests
     }
 
     [Fact]
+    public async Task DailyCleanupKeepsRecoveryEvidenceAndUsesActualElapsedTime()
+    {
+        await WithFreshDatabaseAsync(async c =>
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            string completed = now.AddHours(-25).ToString("O");
+            string recentFailure = now.AddHours(-47).ToString("O");
+            string oldFailure = now.AddHours(-49).ToString("O");
+            await Execute(c, $"""
+                INSERT INTO Tasks(Id,TaskType,Status,CreatedAt,CompletedAt,UpdatedAt) VALUES
+                  (101,'Sync','Completed','{completed}','{completed}','{completed}'),
+                  (102,'DeleteResources','Failed','{oldFailure}','{oldFailure}','{oldFailure}'),
+                  (103,'Sync','Failed','{recentFailure}','{recentFailure}','{recentFailure}'),
+                  (104,'OrphanResourceScan','Completed','{completed}','{completed}','{completed}');
+                INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,PathKey,UpdatedAt)
+                  VALUES(102,999,'Metadata','maintenance:102','{oldFailure}');
+                INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt)
+                  VALUES('maintenance:102',102,102,char(123)||char(125),'fixture','{oldFailure}');
+                INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt)
+                  SELECT Id,'Info','fixture',CreatedAt FROM Tasks WHERE Id BETWEEN 101 AND 104;
+                UPDATE OrphanResourceScan SET LastTaskId=104,CompletedTaskId=104 WHERE Id=1;
+                """);
+            var store = new AutomationPlanStore(c.DataSource);
+            AutomationPlan plan = Assert.Single(await store.ReadPlansAsync(), p => p.PlanKey == "cleanup");
+            var handler = new AutomationMaintenanceHandler(null!, c.DataSource);
+            await handler.CleanupAsync(plan, Assert.Single(plan.Schedules), CancellationToken.None);
+
+            Assert.Equal(0, await ScalarLong(c, "SELECT COUNT(*) FROM Tasks WHERE Id IN (101,104)"));
+            Assert.Equal(2, await ScalarLong(c, "SELECT COUNT(*) FROM Tasks WHERE Id IN (102,103)"));
+            Assert.Equal(2, await ScalarLong(c, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId IN (102,103)"));
+            Assert.Equal(0, await ScalarLong(c, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId IN (101,104)"));
+            Assert.Equal(0, await ScalarLong(c, "SELECT COUNT(*) FROM OrphanResourceScan WHERE LastTaskId IS NOT NULL"));
+            Assert.Equal(104, await ScalarLong(c, "SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1"));
+        });
+    }
+
+    [Fact]
+    public async Task DailyCleanupUsesBoundedBatches()
+    {
+        await WithFreshDatabaseAsync(async c =>
+        {
+            string old = DateTimeOffset.UtcNow.AddDays(-4).ToString("O");
+            await Execute(c, $"""
+                WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<300)
+                INSERT INTO Tasks(Id,TaskType,Status,CreatedAt,CompletedAt,UpdatedAt)
+                SELECT 1000+x,'Sync','Completed','{old}','{old}','{old}' FROM n;
+                """);
+            var store = new AutomationPlanStore(c.DataSource);
+            AutomationPlan plan = Assert.Single(await store.ReadPlansAsync(), p => p.PlanKey == "cleanup");
+            var handler = new AutomationMaintenanceHandler(null!, c.DataSource);
+            await handler.CleanupAsync(plan, Assert.Single(plan.Schedules), CancellationToken.None);
+            Assert.Equal(50, await ScalarLong(c, "SELECT COUNT(*) FROM Tasks WHERE Id BETWEEN 1001 AND 1300"));
+            await handler.CleanupAsync(plan, Assert.Single(plan.Schedules), CancellationToken.None);
+            Assert.Equal(0, await ScalarLong(c, "SELECT COUNT(*) FROM Tasks WHERE Id BETWEEN 1001 AND 1300"));
+        });
+    }
+
+    [Fact]
+    public async Task CleanupPlanRecordsActualCountsAndOnlyDeletesExpiredGeneratedReports()
+    {
+        await WithFreshDatabaseAsync(async c =>
+        {
+            string root = Path.GetDirectoryName(Path.GetDirectoryName(c.DataSource)!)!;
+            string reports = Path.Combine(root, "reports");
+            Directory.CreateDirectory(reports);
+            string generated = Path.Combine(reports, "metadata-completion-101-20260101-120000.csv");
+            string downloaded = Path.Combine(reports, "metadata-manual-catalog.csv");
+            File.WriteAllText(generated, "generated");
+            File.WriteAllText(downloaded, "user download");
+            File.SetLastWriteTimeUtc(generated, DateTime.UtcNow.AddDays(-91));
+            File.SetLastWriteTimeUtc(downloaded, DateTime.UtcNow.AddDays(-91));
+            string old = DateTimeOffset.UtcNow.AddHours(-50).ToString("O");
+            await Execute(c, $"INSERT INTO Tasks(Id,TaskType,Status,CreatedAt,CompletedAt,UpdatedAt) VALUES (210,'Sync','Completed','{old}','{old}','{old}'),(211,'Sync','Failed','{old}','{old}','{old}')");
+            var status = new AutomationCleanupStatusStore(root);
+            Assert.All(await status.ReadAsync(), item => { Assert.Null(item.LastExecutedAt); Assert.Null(item.CheckedCount); });
+            var plans = new AutomationPlanStore(c.DataSource);
+            AutomationPlan plan = Assert.Single(await plans.ReadPlansAsync(), p => p.PlanKey == "cleanup");
+            Assert.False(plan.IsEnabled);
+            await plans.SetScheduleAsync(Assert.Single(plan.Schedules).Id, new(true, "daily", null, "00:00", 127));
+            var handler = new AutomationMaintenanceHandler(null!, c.DataSource, status, reports);
+            var scheduler = new UnifiedAutomationScheduler(plans);
+            scheduler.RegisterHandler("Cleanup", handler.CleanupAsync);
+            await scheduler.RunOnceAsync();
+            Assert.True(File.Exists(generated));
+            Assert.Equal(2, await ScalarLong(c, "SELECT COUNT(*) FROM Tasks WHERE Id IN (210,211)"));
+            Assert.All(await status.ReadAsync(), item => Assert.Null(item.LastExecutedAt));
+
+            await plans.SetPlanEnabledAsync(plan.Id, true);
+            AutomationPlan saved = (await plans.ReadPlanAsync(plan.Id))!;
+            Assert.True(saved.IsEnabled);
+            Assert.Equal("00:00", Assert.Single(saved.Schedules).RunAt);
+            await scheduler.RunOnceAsync();
+
+            Assert.Equal(0, await ScalarLong(c, "SELECT COUNT(*) FROM Tasks WHERE Id IN (210,211)"));
+            Assert.False(File.Exists(generated));
+            Assert.True(File.Exists(downloaded));
+            var items = await new AutomationCleanupStatusStore(root).ReadAsync();
+            Assert.Equal(3, items.Count);
+            Assert.All(items, item => { Assert.NotNull(item.LastExecutedAt); Assert.Equal("Completed", item.Status); Assert.Null(item.FailureReason); });
+            Assert.Equal(1, Assert.Single(items, item => item.Key == "completed_tasks").DeletedCount);
+            Assert.Equal(1, Assert.Single(items, item => item.Key == "failed_tasks").DeletedCount);
+            Assert.Equal(1, Assert.Single(items, item => item.Key == "metadata_reports").DeletedCount);
+        });
+    }
+
+    [Fact]
+    public async Task CleanupFailurePersistsReasonWithoutDiscardingOtherItemResults()
+    {
+        await WithFreshDatabaseAsync(async c =>
+        {
+            string root = Path.GetDirectoryName(Path.GetDirectoryName(c.DataSource)!)!;
+            string reports = Path.Combine(root, "reports");
+            Directory.CreateDirectory(reports);
+            string lockedReport = Path.Combine(reports, "metadata-completion-303-20260101-120000.csv");
+            File.WriteAllText(lockedReport, "generated");
+            File.SetLastWriteTimeUtc(lockedReport, DateTime.UtcNow.AddDays(-91));
+            var status = new AutomationCleanupStatusStore(root);
+            var plans = new AutomationPlanStore(c.DataSource);
+            AutomationPlan plan = Assert.Single(await plans.ReadPlansAsync(), p => p.PlanKey == "cleanup");
+            var handler = new AutomationMaintenanceHandler(null!, c.DataSource, status, reports);
+            using (var lockHandle = new FileStream(lockedReport, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => handler.CleanupAsync(plan, Assert.Single(plan.Schedules), CancellationToken.None));
+                Assert.True(File.Exists(lockedReport));
+                var items = await status.ReadAsync();
+                Assert.Equal("Failed", Assert.Single(items, item => item.Key == "metadata_reports").Status);
+                Assert.NotNull(Assert.Single(items, item => item.Key == "metadata_reports").FailureReason);
+                Assert.Equal("Completed", Assert.Single(items, item => item.Key == "completed_tasks").Status);
+            }
+        });
+    }
+
+    [Fact]
     public async Task BuiltInsAreProtectedAndScheduleSettingsPersistSeparately()
     {
         await WithFreshDatabaseAsync(async c =>

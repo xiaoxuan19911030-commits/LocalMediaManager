@@ -528,11 +528,36 @@ public sealed class ImageGenerationTaskService(
             command.GenreId, command.StudioId);
         if (ids.Count == 0) return new(0, "当前筛选结果没有匹配影片，未创建截图任务。");
 
+        // Admit the whole filtered batch in one short transaction.  The old
+        // per-movie enqueue opened/configured/committed SQLite once per item,
+        // so foreground load serialized the request behind TASK_QUEUE_WAIT and
+        // made a 100-item batch trickle into the task center.
+        int created = 0, reused = 0;
+        var taskIds = new List<long>(ids.Count);
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
+        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         foreach (long id in ids) {
             cancellationToken.ThrowIfCancellationRequested();
-            await EnqueueAsync(id, "Screenshot", cancellationToken);
+            await using var exists = connection.CreateCommand();
+            exists.Transaction = transaction;
+            exists.CommandText = "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='Screenshot' AND CurrentMovieId=$movie AND Status NOT IN ('Completed','Failed','Cancelled')";
+            exists.Parameters.AddWithValue("$movie", id);
+            long existing = Convert.ToInt64(await exists.ExecuteScalarAsync(cancellationToken) ?? 0L);
+            if (existing > 0) { reused++; taskIds.Add(existing); continue; }
+            await using var insert = connection.CreateCommand();
+            insert.Transaction = transaction;
+            insert.CommandText = "INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId) VALUES('Screenshot','Pending','Pending',0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();";
+            insert.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(new { MovieId = id, Type = "Screenshot" }));
+            insert.Parameters.AddWithValue("$at", Now());
+            insert.Parameters.AddWithValue("$movie", id);
+            long taskId = Convert.ToInt64(await insert.ExecuteScalarAsync(cancellationToken));
+            created++; taskIds.Add(taskId);
         }
-        return new(ids.Count, $"已为当前筛选结果的 {ids.Count} 部影片创建截图任务。");
+        await transaction.CommitAsync(cancellationToken);
+        foreach (long taskId in taskIds)
+            await logs.EnqueueDetachedAsync(taskId, "Info", "截图生成任务已创建（批量筛选）。", cancellationToken);
+        return new(created, $"筛选结果 {ids.Count} 部：新建 {created} 项，已有任务 {reused} 项。",
+            reused, 0, 0, taskIds.Distinct().ToArray(), []);
     }
 
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "图片生成任务已暂停。", false);
@@ -588,6 +613,12 @@ public sealed class ImageGenerationTaskService(
             if (string.IsNullOrWhiteSpace(videoPath) || !File.Exists(videoPath))
                 throw new FileNotFoundException("影片文件不存在，无法生成图片。", videoPath);
             FfmpegPluginSettingsDto settings = await pluginSettings.ReadAsync(token);
+            if (!settings.Enabled)
+            {
+                await logs.WriteAsync(taskId, "Info", "FFmpeg 截图工具已关闭，跳过图片生成。", token);
+                await CompleteAsync(taskId, input, token);
+                return;
+            }
             if (input.Type.Equals("Screenshot", StringComparison.OrdinalIgnoreCase) && settings.SkipWhenScreenshotsExist
                 && await HasGeneratedScreenshotsAsync(input.MovieId, token))
             {

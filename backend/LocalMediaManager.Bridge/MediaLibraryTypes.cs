@@ -4,6 +4,8 @@ public enum LibraryType
 {
     Standard,
     Local,
+    /// <summary>Folder hierarchy browsing; persisted separately for old schema compatibility.</summary>
+    Folder,
 }
 
 public enum LibrarySourceType
@@ -45,7 +47,12 @@ public static class MediaLibraryType
     public static LibraryType Parse(string? value) =>
         Enum.TryParse(value?.Trim(), ignoreCase: true, out LibraryType result)
             ? result
-            : throw new ArgumentException("媒体库类型只支持 Standard 或 Local。");
+            : throw new ArgumentException("媒体库类型只支持 Standard、Local 或 Folder。");
+
+    // Migration 0031 adds IsFolder instead of changing the historical
+    // Libraries.LibraryType CHECK constraint. Keep this mapping in one place
+    // until all supported databases have the new column.
+    public static string StorageValue(LibraryType value) => value == LibraryType.Folder ? nameof(LibraryType.Local) : value.ToString();
 }
 
 public static class MediaLibrarySourceType

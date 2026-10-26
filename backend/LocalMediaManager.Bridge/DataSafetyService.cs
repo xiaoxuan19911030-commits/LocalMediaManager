@@ -6,8 +6,8 @@ using Microsoft.Data.Sqlite;
 namespace LocalMediaManager.Bridge;
 
 public sealed record DataSafetyOverviewDto(string DatabasePath, long DatabaseBytes, string ConfigDatabasePath,
-    string BackupDirectory, string CacheDirectory, string LogDirectory, string? LastBackupAt);
-public sealed record BackupCreateCommand(bool IncludeConfig = true, bool IncludeGeneratedCache = false);
+    string BackupDirectory, string CacheDirectory, string LogDirectory, string? LastBackupAt, int BackupCount);
+public sealed record BackupCreateCommand(bool IncludeConfig = true, bool IncludeGeneratedCache = false, string Kind = "manual");
 public sealed record BackupResultDto(string BackupPath, long Bytes, string CreatedAt, IReadOnlyList<string> Included, IReadOnlyList<string> Warnings);
 public sealed record BackupValidationDto(bool Valid, string BackupPath, long Bytes, string CreatedAt, bool HasDatabase,
     bool HasConfig, IReadOnlyList<string> Entries, IReadOnlyList<string> Errors);
@@ -31,9 +31,9 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
     public Task<DataSafetyOverviewDto> OverviewAsync()
     {
         Directory.CreateDirectory(BackupRoot);
-        string? last = Directory.EnumerateFiles(BackupRoot, "*.zip").Select(File.GetLastWriteTimeUtc).DefaultIfEmpty().Max().ToString("O");
-        if (!Directory.EnumerateFiles(BackupRoot, "*.zip").Any()) last = null;
-        return Task.FromResult(new DataSafetyOverviewDto(databasePath, Size(databasePath), configDatabasePath, BackupRoot, CacheRoot, LogRoot, last));
+        FileInfo[] backups = new DirectoryInfo(BackupRoot).EnumerateFiles("*.zip", SearchOption.TopDirectoryOnly).ToArray();
+        string? last = backups.Length == 0 ? null : backups.MaxBy(file => file.LastWriteTimeUtc)!.LastWriteTimeUtc.ToString("O");
+        return Task.FromResult(new DataSafetyOverviewDto(databasePath, Size(databasePath), configDatabasePath, BackupRoot, CacheRoot, LogRoot, last, backups.Length));
     }
 
     public async Task<BackupResultDto> CreateBackupAsync(BackupCreateCommand command, CancellationToken token = default)
@@ -63,17 +63,19 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
                     }
                     included.Add("generated-cache");
                 }
+                string kind = string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase) ? "automatic" : "manual";
                 var manifest = new {
                     product = "Local Media Manager",
                     version = ProductVersion.Current,
                     createdAt = DateTime.UtcNow,
+                    kind,
                     includes = included,
                     excludes = new[] { "original media files", "original images", "cookies", "tokens" },
                 };
                 await AddTextAsync(archive, "manifest.json", JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), token);
             }
             File.Move(temp, final, true);
-            await PruneBackupsAsync(await ReadRetentionCountAsync(token), token);
+            await PruneBackupsAsync(string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase) ? 14 : await ReadRetentionCountAsync(token), token, string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase));
             return new(final, Size(final), DateTime.UtcNow.ToString("O"), included, warnings);
         } catch {
             if (File.Exists(temp)) File.Delete(temp);
@@ -290,17 +292,29 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
             return 10;
         }
     }
-    private Task PruneBackupsAsync(int retentionCount, CancellationToken token)
+    private Task PruneBackupsAsync(int retentionCount, CancellationToken token, bool automaticOnly = false)
     {
         Directory.CreateDirectory(BackupRoot);
-        foreach (FileInfo backup in new DirectoryInfo(BackupRoot)
+        IEnumerable<FileInfo> candidates = new DirectoryInfo(BackupRoot)
             .EnumerateFiles("lmm-backup-*.zip", SearchOption.TopDirectoryOnly)
-            .OrderByDescending(file => file.LastWriteTimeUtc)
-            .Skip(Math.Max(1, retentionCount))) {
+            .Where(file => !automaticOnly || IsAutomaticBackup(file.FullName))
+            .OrderByDescending(file => file.LastWriteTimeUtc);
+        foreach (FileInfo backup in candidates.Skip(Math.Max(1, retentionCount))) {
             token.ThrowIfCancellationRequested();
             try { backup.Delete(); } catch { }
         }
         return Task.CompletedTask;
+    }
+    private static bool IsAutomaticBackup(string path)
+    {
+        try {
+            using var archive = ZipFile.OpenRead(path);
+            var entry = archive.GetEntry("manifest.json");
+            if (entry is null) return false;
+            using var reader = new StreamReader(entry.Open());
+            using var json = JsonDocument.Parse(reader.ReadToEnd());
+            return json.RootElement.TryGetProperty("kind", out var kind) && kind.GetString()?.Equals("automatic", StringComparison.OrdinalIgnoreCase) == true;
+        } catch { return false; }
     }
     private static DiagnosticCheckDto Check(string key, string label, bool ok, string detail) => new(key, label, ok ? "success" : "error", detail);
     private static bool CanWriteDirectory(string path)

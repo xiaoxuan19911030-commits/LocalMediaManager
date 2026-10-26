@@ -65,6 +65,7 @@ const sourceNames: Record<string, string> = {
 const statusOptions = [
   { value: 'all', label: '全部任务' },
   { value: 'active', label: '执行中' },
+  { value: 'preview', label: '待确认预演' },
   { value: 'completed', label: '已完成' },
   { value: 'warning', label: '部分错误' },
   { value: 'attention', label: '需要处理' },
@@ -78,6 +79,8 @@ interface TaskTypeOption { value: string; label: string; types: string[] }
 
 const activeStates = ['Pending', 'Preparing', 'FetchingMetadata', 'DownloadingImages', 'WritingMetadata', 'WritingNfo', 'Retrying', 'Running', 'Paused']
 const terminalStates = ['Completed', 'CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked', 'Failed', 'Cancelled']
+const disposablePreviewTypes = ['MetadataCompletion', 'MetadataRepair', 'Organizer']
+const isDisposablePreview = (task: TaskItem | undefined) => task?.status === 'PreviewReady' && disposablePreviewTypes.includes(task.type)
 
 const numberLogEmptyLabels: Record<string, string> = {
   None: '无',
@@ -213,6 +216,8 @@ export default function TasksPage() {
   const warning = countStatus(['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'])
   const failed = countStatus(['Failed'])
   const activeCount = matchingCount(activeStates), terminalCount = matchingCount(terminalStates)
+  const previewCount = counts.filter(item => item.status === 'PreviewReady' && disposablePreviewTypes.includes(item.type)
+    && (!selectedTypes || selectedTypes.split(',').includes(item.type))).reduce((sum, item) => sum + item.count, 0)
   useEffect(() => {
     if (active === 0) return
     return serialPoll(() => load(false, true), 3000)
@@ -320,10 +325,10 @@ export default function TasksPage() {
 
   const cleanupStatus = cleanupStatusFor(statusFilter)
   const mainButtonIsCancel = statusFilter === 'active'
-  const mainButtonDisabled = busy !== undefined || (mainButtonIsCancel ? activeCount === 0 : terminalCount === 0)
+  const mainButtonDisabled = busy !== undefined || (mainButtonIsCancel ? activeCount === 0 : statusFilter === 'preview' ? previewCount === 0 : terminalCount === 0)
   const mainButton = mainButtonIsCancel
     ? <Button variant="contained" color="warning" startIcon={<CancelRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => setBulkAction('cancel')} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>取消任务</Button>
-    : <Button variant="contained" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(cleanupStatus); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除任务</Button>
+    : <Button variant="contained" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(cleanupStatus); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{statusFilter === 'preview' ? '丢弃预演' : '清除任务'}</Button>
 
   const stats = tasks && <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 1.5 }}>
     <StatCard label="任务总数" value={counts.reduce((sum, item) => sum + item.count, 0)} icon={<HourglassTopRoundedIcon/>}/>
@@ -349,8 +354,8 @@ export default function TasksPage() {
     {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => setPage(page + 1)}>下一页</Button></Stack>}
     <Dialog open={Boolean(cancelTarget)} onClose={busy ? undefined : () => setCancelTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>取消任务</DialogTitle><DialogContent dividers><Alert severity="warning">将取消“{cancelTarget?.name}”。已经完成并提交的单项不会回滚，未处理项目将停止。</Alert></DialogContent><DialogActions><Button onClick={() => setCancelTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancel()} disabled={busy !== undefined}>取消任务</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cancel'} onClose={busy ? undefined : () => setBulkAction(undefined)} fullWidth maxWidth="sm"><DialogTitle>取消任务</DialogTitle><DialogContent dividers><Alert severity="warning">将取消当前筛选结果中的 {activeCount} 个执行中任务，包括等待中和排队中的任务。已经完成并提交的单项不会回滚。</Alert></DialogContent><DialogActions><Button onClick={() => setBulkAction(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancelVisible()} disabled={busy !== undefined || activeCount === 0}>确认取消</Button></DialogActions></Dialog>
-    <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>清除任务</DialogTitle><DialogContent dividers><Alert severity="warning">将清除当前筛选结果中的 {terminalCount} 个终态任务记录和对应日志。执行中和仍有恢复或快照依赖的任务会保留，媒体文件和业务数据不受影响。</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || terminalCount === 0}>确认清除</Button></DialogActions></Dialog>
-  <Dialog open={Boolean(deleteTarget)} onClose={busy ? undefined : () => setDeleteTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>{deleteTarget?.type === 'MetadataRepair' && deleteTarget.status === 'PreviewReady' ? '丢弃元数据修复预演？' : '删除任务记录'}</DialogTitle><DialogContent dividers><Alert severity="warning">{deleteTarget?.type === 'MetadataRepair' && deleteTarget.status === 'PreviewReady' ? '将丢弃这次预演计划，不会执行任何元数据修复，也不会删除影片、图片、NFO 或用户数据。' : '将“'+deleteTarget?.name+'”从任务中心移除。若记录仍被资源保护、孤立资源快照或文件恢复流程引用，系统会保留底层恢复数据和日志，仅隐藏任务历史。活动任务不会被删除，媒体文件和数据库业务数据不受影响。'}</Alert></DialogContent><DialogActions><Button onClick={() => setDeleteTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void deleteTask()} disabled={busy !== undefined}>{deleteTarget?.type === 'MetadataRepair' && deleteTarget.status === 'PreviewReady' ? '丢弃预演' : '删除记录'}</Button></DialogActions></Dialog>
+    <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>{cleanupTarget === 'preview' ? '丢弃预演计划' : '清除任务'}</DialogTitle><DialogContent dividers><Alert severity="warning">{cleanupTarget === 'preview' ? `将丢弃 ${previewCount} 个尚未执行的预演计划，每次最多处理 250 个；有资源保护或恢复记录的计划保留。不会修改影片和元数据。` : `将清除当前筛选结果中的 ${terminalCount} 个终态任务记录和对应日志。执行中和仍有恢复或快照依赖的任务会保留，媒体文件和业务数据不受影响。`}</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || (cleanupTarget === 'preview' ? previewCount === 0 : terminalCount === 0)}>{cleanupTarget === 'preview' ? '确认丢弃' : '确认清除'}</Button></DialogActions></Dialog>
+  <Dialog open={Boolean(deleteTarget)} onClose={busy ? undefined : () => setDeleteTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>{isDisposablePreview(deleteTarget) ? '丢弃预检计划？' : '删除任务记录'}</DialogTitle><DialogContent dividers><Alert severity="warning">{isDisposablePreview(deleteTarget) ? '将丢弃这次未执行的预检计划，不会修改影片、图片、NFO、媒体文件或用户数据。' : '将“'+deleteTarget?.name+'”从任务中心移除。若记录仍被资源保护、孤立资源快照或文件恢复流程引用，系统会保留底层恢复数据和日志，仅隐藏任务历史。活动任务不会被删除，媒体文件和数据库业务数据不受影响。'}</Alert></DialogContent><DialogActions><Button onClick={() => setDeleteTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void deleteTask()} disabled={busy !== undefined}>{isDisposablePreview(deleteTarget) ? '丢弃预检' : '删除记录'}</Button></DialogActions></Dialog>
     <Dialog open={Boolean(logs)} onClose={() => setLogs(undefined)} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs?.task.name}</DialogTitle><DialogContent dividers>{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button disabled={!logs?.items?.length} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])] } : current) } catch (reason) { setError((reason as Error).message) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
   </WorkspacePage>
 }
@@ -360,7 +365,7 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs }: { task: 
   const completedWithErrors = ['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'].includes(task.status)
   const failedTask = task.status === 'Failed'
   const terminalCompletion = complete || completedWithErrors
-  const progress = terminalCompletion ? 100 : Math.max(0, Math.min(100, task.progress))
+  const progress = terminalCompletion || task.status === 'PreviewReady' ? 100 : Math.max(0, Math.min(100, task.progress))
   const completedItems = terminalCompletion ? Math.max(task.completedItems, task.totalItems) : task.completedItems
   const Icon = complete ? CheckCircleRoundedIcon : completedWithErrors || failedTask ? ErrorRoundedIcon : HourglassTopRoundedIcon
   const canPause = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && activeStates.includes(task.status) && task.status !== 'Paused'
@@ -368,18 +373,23 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs }: { task: 
   const canCancel = activeStates.includes(task.status)
   const canRetry = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && ['Failed', 'Cancelled', 'CompletedWithErrors', 'NoResult', 'Blocked'].includes(task.status)
   const canDelete = terminalStates.includes(task.status)
+  const preview = isDisposablePreview(task)
+  const noActionableItems = task.status === 'PreviewReady' && task.totalItems === 0
+  const progressLabel = noActionableItems ? '无可处理项目 · 预检完成'
+    : task.status === 'PreviewReady' ? `预检完成 · ${task.totalItems} 项待确认`
+      : `${completedItems}/${task.totalItems} · ${progress.toFixed(0)}%`
   return <Card sx={{ p: 2 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 115px minmax(160px,1fr) minmax(170px,1.1fr) 155px auto' }, gap: 2, alignItems: 'center' }}>
     <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}><Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'}/><Typography sx={{ fontWeight: 750 }}>{labelForType(task.type)}</Typography></Box>
     <TaskStatusBadge status={task.status}/>
     <Box sx={{ minWidth: 0 }}><Typography noWrap title={task.name}>{task.name}</Typography><Typography variant="caption" color="text.secondary">{task.provider || sourceNames[task.type] || '本地任务'}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''}</Typography></Box>
-    <Box><LinearProgress variant="determinate" value={progress}/><Typography variant="caption" color="text.secondary">{completedItems}/{task.totalItems} · {progress.toFixed(0)}%</Typography></Box>
+    <Box><LinearProgress variant="determinate" value={progress}/><Typography variant="caption" color="text.secondary">{progressLabel}</Typography></Box>
     <Typography variant="body2" color="text.secondary">{formatDate(task.createdAt)}</Typography>
     <Stack direction="row" spacing={0.25}>
       {canPause && <Tooltip title="暂停"><span><IconButton size="small" aria-label="暂停任务" disabled={busy === task.id} onClick={() => onMutate(task, 'pause')}><PauseRoundedIcon/></IconButton></span></Tooltip>}
       {canResume && <Tooltip title="继续"><span><IconButton size="small" aria-label="继续任务" disabled={busy === task.id} onClick={() => onMutate(task, 'resume')}><PlayArrowRoundedIcon/></IconButton></span></Tooltip>}
       {canRetry && <Tooltip title="重试"><span><IconButton size="small" aria-label="重试任务" disabled={busy === task.id} onClick={() => onMutate(task, 'retry')}><ReplayRoundedIcon/></IconButton></span></Tooltip>}
       {canCancel && <Tooltip title="取消"><span><IconButton size="small" aria-label="取消任务" color="error" disabled={busy === task.id} onClick={onCancel}><CancelRoundedIcon/></IconButton></span></Tooltip>}
-      {(canDelete || (task.type === 'MetadataRepair' && task.status === 'PreviewReady')) && <Tooltip title={task.type === 'MetadataRepair' && task.status === 'PreviewReady' ? '丢弃预演结果' : '删除记录'}><span><IconButton size="small" aria-label={task.type === 'MetadataRepair' && task.status === 'PreviewReady' ? '丢弃预演结果' : '删除任务记录'} color="error" disabled={busy === task.id} onClick={onDelete}><DeleteOutlineRoundedIcon/></IconButton></span></Tooltip>}
+      {(canDelete || preview) && <Tooltip title={preview ? '丢弃预检计划' : '删除记录'}><span><IconButton size="small" aria-label={preview ? '丢弃预检计划' : '删除任务记录'} color="error" disabled={busy === task.id} onClick={onDelete}><DeleteOutlineRoundedIcon/></IconButton></span></Tooltip>}
       <Tooltip title="查看日志"><IconButton size="small" aria-label="查看任务日志" onClick={onLogs}><ListAltRoundedIcon/></IconButton></Tooltip>
     </Stack>
   </Box>{task.resultSummary && !task.errorMessage && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>{task.resultSummary}</Typography>}{task.errorMessage && <Alert severity={failedTask ? 'error' : 'warning'} sx={{ mt: 1.5 }}>{task.errorMessage}</Alert>}</Card>
@@ -388,6 +398,7 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs }: { task: 
 function matchesStatus(task: TaskItem, filter: StatusFilter) {
   if (filter === 'all') return true
   if (filter === 'active') return activeStates.includes(task.status)
+  if (filter === 'preview') return task.status === 'PreviewReady'
   if (filter === 'completed') return task.status === 'Completed'
   if (filter === 'warning') return ['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'].includes(task.status)
   if (filter === 'attention') return ['Failed', 'Blocked', 'NoResult'].includes(task.status)
@@ -402,6 +413,7 @@ function matchesType(task: TaskItem, filter: string, options: TaskTypeOption[]) 
 }
 
 function cleanupStatusFor(filter: StatusFilter): CleanupStatus {
+  if (filter === 'preview') return 'preview'
   if (filter === 'completed') return 'completed'
   if (filter === 'failed') return 'failed'
   if (filter === 'cancelled') return 'cancelled'

@@ -63,6 +63,17 @@ public sealed class FaceDetectionResultTests
     }
 
     [Fact]
+    public void ModelRootMountFallsBackToPackagedYuNetModel()
+    {
+        string packaged = Path.Combine(AppContext.BaseDirectory, "AppResources", "AI", "Models", "face_detection_yunet_2023mar.onnx");
+        if (!File.Exists(packaged)) return;
+
+        var registry = new AiModelRegistry(Path.Combine(Path.GetTempPath(), "lmm-models-test", "models"));
+
+        Assert.Equal(packaged, registry.GetRequiredPath(AiModelRegistry.YuNetFaceDetector.Id));
+    }
+
+    [Fact]
     public void SessionManagerReusesTheLoadedYuNetSession()
     {
         using var sessions = new AiModelSessionManager(new AiModelRegistry(AppContext.BaseDirectory));

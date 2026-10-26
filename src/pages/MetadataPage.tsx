@@ -20,10 +20,10 @@ export default function MetadataPage() {
     <StatCard label="影片总数" value={data.totalMovies} icon={<MovieFilterRoundedIcon/>}/>
     <StatCard label="已完整" value={data.completeMovies} icon={<DescriptionRoundedIcon/>} tone="success.main"/>
     <StatCard label="待完善" value={data.pendingMovies} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/>
-    <StatCard label="未刮削" value={data.unscrapedMovies} icon={<BrokenImageRoundedIcon/>} tone="error.main"/>
+    <StatCard label="未同步" value={data.unscrapedMovies} icon={<BrokenImageRoundedIcon/>} tone="error.main"/>
   </Box>
 
-  return <WorkspacePage title="元数据中心" description="只读汇总真实数据库中的刮削、海报、关联和 NFO 状态。" stats={stats} loading={!data && !error} error={error} primaryActions={[refreshAction(load)]}>
+  return <WorkspacePage title="元数据中心" description="只读汇总真实数据库中的同步、海报、关联和 NFO 状态。" stats={stats} loading={!data && !error} error={error} primaryActions={[refreshAction(load)]}>
     {data && <>
       <SurfaceSection title="完整度" description="数值直接由 Bridge 查询数据库，不在页面中访问 SQLite。"><Box sx={{ display: 'grid', gap: 2 }}>
         <HealthMeter label="标题" value={percent(data.missingTitle)} detail={`${data.missingTitle} 部缺失`} tone={data.missingTitle ? 'warning' : 'success'}/>
@@ -35,7 +35,7 @@ export default function MetadataPage() {
         <HealthMeter label="简介" value={percent(data.missingDescription)} detail={`${data.missingDescription} 部缺失`} tone={data.missingDescription ? 'warning' : 'success'}/>
         <HealthMeter label="NFO" value={percent(data.missingNfo)} detail={`${data.missingNfo} 部缺失`} tone={data.missingNfo ? 'warning' : 'success'}/>
       </Box></SurfaceSection>
-      <Alert severity="info" icon={<SellRoundedIcon/>} sx={{ mt: 2 }}>本页只做状态聚合；批量刮削、字段覆盖和关系修复继续通过现有任务与维护入口处理。</Alert>
+    <Alert severity="info" icon={<SellRoundedIcon/>} sx={{ mt: 2 }}>本页只做状态聚合；批量同步、字段覆盖和关系修复继续通过现有任务与维护入口处理。</Alert>
     </>}
   </WorkspacePage>
 }

@@ -20,10 +20,11 @@ public sealed record FfmpegPluginSettingsDto(
     bool FilterDarkFrames,
     bool FilterBlurredFrames,
     bool FilterDuplicateFrames,
+    bool Enabled = true,
     int SettingsVersion = 0)
 {
     public static FfmpegPluginSettingsDto Default => new("", Math.Max(1, Environment.ProcessorCount / 2), false, true,
-        30, 12, 30, 5, "Percent", 10, "Percent", true, true, true, true, true, 2);
+        30, 12, 30, 5, "Percent", 10, "Percent", true, true, true, true, true, true, 2);
 }
 
 public sealed class FfmpegPluginSettingsService(string databasePath)

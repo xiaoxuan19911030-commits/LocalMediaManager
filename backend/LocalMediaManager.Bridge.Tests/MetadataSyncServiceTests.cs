@@ -33,7 +33,7 @@ public sealed class MetadataSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SyncSuccessReturnsUnifiedMetadataResult()
+    public async Task RetiredProviderReturnsDisabledInsteadOfRunningLegacySync()
     {
         var service = CreateService(request => {
             if (request.Method == HttpMethod.Post) return new(HttpStatusCode.OK) { Content = new StringContent("") };
@@ -48,21 +48,15 @@ public sealed class MetadataSyncServiceTests : IAsyncLifetime
 
         MetadataSyncResult result = await service.SyncAsync(new("SONE-104", "/media/SONE-104.mp4", "mdc-ng"), CancellationToken.None);
 
-        Assert.True(result.Success);
+        Assert.False(result.Success);
         Assert.Equal("mdc-ng", result.ProviderId);
         Assert.True(result.ElapsedMilliseconds >= 0);
-        Assert.Null(result.ErrorCode);
-        Assert.NotNull(result.Metadata);
-        Assert.Equal("SONE-104", result.Metadata.Code);
-        Assert.Equal("Remote title", result.Metadata.Title);
-        Assert.Contains("Actor A", result.Metadata.Actors);
-        Assert.Equal("Studio A", result.Metadata.Studio);
-        Assert.Equal(7440, result.Metadata.DurationSeconds);
-        Assert.Equal(4.17m, result.Metadata.Rating);
+        Assert.Equal("PROVIDER_DISABLED", result.ErrorCode);
+        Assert.Null(result.Metadata);
     }
 
     [Fact]
-    public async Task SyncMovieImportsMovieMetadataIntoSqliteAndDetailReadsFromDatabase()
+    public async Task LegacyScrapeFixtureStillImportsMovieMetadataIntoSqlite()
     {
         await using (SqliteConnection connection = await Open()) {
             string at = DateTimeOffset.UtcNow.ToString("O");
@@ -75,7 +69,7 @@ public sealed class MetadataSyncServiceTests : IAsyncLifetime
                 VALUES(1,'/media/SONE-104.mp4','/media/SONE-104.mp4','SONE-104.mp4','Video','Test',1,'Present',$at,$at)
                 """, ("$at", at));
         }
-        var service = CreateService(request => {
+        var factory = new FakeFactory(request => {
             if (request.Method == HttpMethod.Post) return new(HttpStatusCode.OK) { Content = new StringContent("") };
             if (request.RequestUri!.AbsolutePath == "/api/manual-jobs")
                 return Json("""{"data":[{"id":11,"source_pathes":"[\"/media/SONE-104.mp4\"]","status":1,"total_count":1}]}""");
@@ -100,12 +94,23 @@ public sealed class MetadataSyncServiceTests : IAsyncLifetime
                 };
             }
             return new(HttpStatusCode.NotFound);
-        }, withImporter: true, withImages: true);
+        });
 
-        MetadataSyncResult result = await service.SyncMovieAsync(1, "mdc-ng", overwrite: false, CancellationToken.None);
-
-        Assert.True(result.Success);
-        Assert.NotNull(result.ImportTaskId);
+        // The legacy source is disabled in production, but this saved response
+        // still exercises the shared importer and image persistence pipeline.
+        var settings = new MdcNgSettingsDto(true, "http://mdc/", "http://mdc/", 30);
+        var scrape = await new MdcNgProvider(factory).ScrapeAsync(
+            new("/media/SONE-104.mp4", "SONE-104"), settings, CancellationToken.None);
+        Assert.True(scrape.Success);
+        Assert.NotNull(scrape.Metadata);
+        var importer = new MovieMetadataImporter(Database, new MetadataWriteService(Database));
+        var imageImporter = new MovieImageImporter(Database, Path.Combine(root, "MediaStorage"),
+            new MediaStoragePathResolver(Database, root), new ImageDownloadService(factory), factory);
+        SyncMovie movie = await importer.ReadMovieAsync(1, CancellationToken.None);
+        MovieImageImportResult images = await imageImporter.PrepareAsync(movie, scrape.Metadata, 30, false, CancellationToken.None);
+        MovieMetadataImportResult result = await importer.ImportAsync(1, scrape.Metadata, false, images.PreparedFiles, CancellationToken.None);
+        await imageImporter.ImportActorImagesAsync(scrape.Metadata, 30, false, CancellationToken.None);
+        Assert.True(result.TaskId > 0);
         await using SqliteConnection verify = await Open();
         Assert.Equal("Imported title", await Text(verify, "SELECT Title FROM Movies WHERE Id=1"));
         Assert.Equal("Original imported title", await Text(verify, "SELECT OriginalTitle FROM Movies WHERE Id=1"));
@@ -137,7 +142,7 @@ public sealed class MetadataSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ProviderFailureReturnsStructuredError()
+    public async Task InvalidRequestReturnsStructuredError()
     {
         var service = CreateService(request => {
             if (request.Method == HttpMethod.Post) return new(HttpStatusCode.OK) { Content = new StringContent("") };
@@ -148,11 +153,11 @@ public sealed class MetadataSyncServiceTests : IAsyncLifetime
             return new(HttpStatusCode.NotFound);
         });
 
-        MetadataSyncResult result = await service.SyncAsync(new("NO-RESULT", "/media/NO-RESULT.mp4", "mdc-ng"), CancellationToken.None);
+        MetadataSyncResult result = await service.SyncAsync(new("", "/media/NO-RESULT.mp4", "mdc-ng"), CancellationToken.None);
 
         Assert.False(result.Success);
         Assert.Null(result.Metadata);
-        Assert.Equal("PROVIDER_FAILED", result.ErrorCode);
+        Assert.Equal("INVALID_REQUEST", result.ErrorCode);
         Assert.NotEmpty(result.Warnings);
     }
 
@@ -168,16 +173,10 @@ public sealed class MetadataSyncServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public void ScrapePreviewEndpointUsesMetadataSyncService()
+    public void RetiredScrapePreviewEndpointIsRemoved()
     {
         string program = File.ReadAllText(FindRepoFile("backend/LocalMediaManager.Bridge/Program.cs"));
-        int route = program.IndexOf("/api/settings/providers/mdc-ng/scrape-preview", StringComparison.Ordinal);
-        Assert.True(route >= 0);
-        string endpoint = program[route..Math.Min(program.Length, route + 320)];
-
-        Assert.Contains("MetadataSyncService", endpoint);
-        Assert.DoesNotContain("MdcNgProvider provider", endpoint);
-        Assert.DoesNotContain("provider.ScrapeAsync", endpoint);
+        Assert.DoesNotContain("/api/settings/providers/mdc-ng/scrape-preview", program, StringComparison.Ordinal);
     }
 
     [Fact]

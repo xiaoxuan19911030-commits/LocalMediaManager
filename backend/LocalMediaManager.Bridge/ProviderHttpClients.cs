@@ -5,26 +5,30 @@ namespace LocalMediaManager.Bridge;
 
 internal static class ProviderHttpClients
 {
-    private static readonly ConcurrentDictionary<string, Lazy<HttpClient>> Pool = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, Lazy<HttpMessageHandler>> Pool = new(StringComparer.Ordinal);
 
     public static HttpClient Create(int timeoutSeconds, ProviderNetworkSettingsDto? network, string? cookie = null)
     {
         ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
         int timeout = Math.Clamp(timeoutSeconds, 5, 180);
-        string key = $"{timeout}|{clean.ProxyMode}|{clean.ProxyUrl}|{clean.Username}|{clean.Password}|{cookie ?? ""}";
-        return Pool.GetOrAdd(key, _ => new Lazy<HttpClient>(() => CreatePooled(timeout, clean), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        bool automaticRedirects = string.IsNullOrWhiteSpace(cookie);
+        string key = $"{clean.ProxyMode}|{clean.ProxyUrl}|{clean.Username}|{clean.Password}|{automaticRedirects}";
+        HttpMessageHandler handler = Pool.GetOrAdd(key, _ => new Lazy<HttpMessageHandler>(() => CreatePooled(clean, automaticRedirects), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        // Callers configure headers and timeouts per request source. Only the handler
+        // can be shared: a sent HttpClient rejects later Timeout changes, and shared
+        // DefaultRequestHeaders can leak source cookies into concurrent requests.
+        return new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(timeout) };
     }
 
-    private static HttpClient CreatePooled(int timeoutSeconds, ProviderNetworkSettingsDto network)
+    private static HttpMessageHandler CreatePooled(ProviderNetworkSettingsDto network, bool automaticRedirects)
     {
         var handler = new HttpClientHandler {
+            AllowAutoRedirect = automaticRedirects,
             AutomaticDecompression = DecompressionMethods.All,
             UseCookies = false,
         };
         ApplyProxy(handler, network);
-        return new(handler, disposeHandler: true) {
-            Timeout = TimeSpan.FromSeconds(timeoutSeconds),
-        };
+        return handler;
     }
 
     public static void ApplyProxy(HttpClientHandler handler, ProviderNetworkSettingsDto? network)

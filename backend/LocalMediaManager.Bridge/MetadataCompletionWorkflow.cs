@@ -195,7 +195,7 @@ public sealed class MetadataCompletionProviderClient(
     }
 }
 
-public sealed class MetadataCompletionWorkflow : BackgroundService
+public sealed partial class MetadataCompletionWorkflow : BackgroundService
 {
     private const string TaskType = "MetadataCompletion";
     private const int MaximumAttempts = 3;
@@ -222,6 +222,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
     private readonly MetadataHealthAnalysisService health;
     private readonly IMovieNumberExtractor movieNumberExtractor;
     private readonly TaskLogService logs;
+    private readonly ProviderDiagnosticsService? diagnostics;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
@@ -239,7 +240,8 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         MetadataHealthAnalysisService health,
         IMovieNumberExtractor movieNumberExtractor,
         TaskLogService logs,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null,
+        ProviderDiagnosticsService? diagnostics = null)
     {
         this.databasePath = databasePath;
         this.pathResolver = pathResolver;
@@ -252,6 +254,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         this.movieNumberExtractor = movieNumberExtractor;
         this.logs = logs;
         this.delay = delay ?? Task.Delay;
+        this.diagnostics = diagnostics;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -368,6 +371,20 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         return new(taskId, "Paused", "任务已暂停，可从断点继续。");
     }
 
+    public async Task<TaskMutationResult> CancelAsync(long taskId)
+    {
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, CancellationToken.None);
+        int changed = await ExecuteSqlAsync(connection, null, """
+            UPDATE Tasks SET Status='Cancelled',Stage='Cancelled',CancellationRequested=1,
+                CompletedAt=$at,UpdatedAt=$at
+             WHERE Id=$id AND TaskType='MetadataCompletion' AND Status IN ('Pending','Running','Paused')
+            """, CancellationToken.None, ("$at", Now()), ("$id", taskId));
+        if (changed != 1) throw new InvalidOperationException("只有等待、运行或暂停的定向补全任务可以取消；待确认计划请使用丢弃预演。");
+        if (cancellations.TryGetValue(taskId, out CancellationTokenSource? source)) source.Cancel();
+        await logs.WriteAsync(taskId, "Warning", "定向补全已取消；已提交项目保留，可按会话审计回滚。", CancellationToken.None);
+        return new(taskId, "Cancelled", "定向补全任务已取消；已提交项目保留。");
+    }
+
     public async Task<MetadataCompletionLaunchResult> ResumeAsync(long taskId, CancellationToken cancellationToken = default)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
@@ -424,7 +441,8 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
     public async Task<MetadataCompletionExportResult> ExportAsync(long taskId, CancellationToken cancellationToken = default)
     {
         MetadataCompletionPreview preview = await GetAsync(taskId, cancellationToken);
-        if (preview.Items.Count == 0) throw new InvalidOperationException("分析尚未完成，没有可导出的补全计划。");
+        if (preview.Items.Count == 0 && preview.Status != "NoResult")
+            throw new InvalidOperationException("分析尚未完成，没有可导出的补全计划。");
         string dataRoot = Directory.GetParent(Path.GetDirectoryName(databasePath) ?? string.Empty)?.FullName
             ?? Path.GetDirectoryName(databasePath) ?? AppContext.BaseDirectory;
         string reportDirectory = Path.Combine(dataRoot, "reports");
@@ -434,7 +452,47 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         string csvPath = Path.Combine(reportDirectory, stem + ".csv");
         await File.WriteAllTextAsync(markdownPath, RenderMarkdown(preview), new UTF8Encoding(true), cancellationToken);
         await File.WriteAllTextAsync(csvPath, RenderCsv(preview), new UTF8Encoding(true), cancellationToken);
-        return new(markdownPath, csvPath, preview.Items.Count, "Metadata Completion 报告已导出。");
+        return new(markdownPath, csvPath, preview.Items.Count,
+            $"Metadata Completion 报告已导出；服务端副本保留 {MetadataCompletionReportRetention.RetentionDays} 天，需要长期保存请另存。");
+    }
+
+    public async Task<byte[]> ExportManualTemplateAsync(long taskId, CancellationToken cancellationToken = default)
+    {
+        MetadataCompletionPreview preview = await GetAsync(taskId, cancellationToken);
+        if (preview.Status is not ("Completed" or "CompletedWithErrors"))
+            throw new InvalidOperationException("补全任务尚未结束，不能导出人工补录模板。");
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken, registerFileFunctions: true);
+        bool hasDirectors = await TableExistsAsync(connection, "MovieDirectors", cancellationToken)
+            && await TableExistsAsync(connection, "Directors", cancellationToken);
+        Dictionary<long, CompletionMovieState> currentMovies = (await ReadMovieStatesAsync(connection, hasDirectors, cancellationToken))
+            .ToDictionary(movie => movie.MovieId);
+        Dictionary<long, string[]> knownRelations = await ReadManualCatalogRelationsAsync(connection, hasDirectors, cancellationToken);
+        var builder = new StringBuilder();
+        builder.AppendLine(string.Join(',', ManualColumns));
+        foreach (MetadataCompletionItem item in preview.Items.Where(value => value.Status is "NoResult" or "Partial")) {
+            string[] remaining = item.MissingFields.Where(field => !HasCompletionSnapshotValue(item.AfterValues, field)).ToArray();
+            currentMovies.TryGetValue(item.MovieId, out CompletionMovieState? current);
+            if (ManualKnownTitle(current) is null && !remaining.Contains("Title", StringComparer.Ordinal))
+                remaining = [.. remaining, "Title"];
+            knownRelations.TryGetValue(item.MovieId, out string[]? relations);
+            builder.AppendLine(string.Join(',', new[] {
+                item.MovieId.ToString(CultureInfo.InvariantCulture), Csv(item.Number), Csv(item.Status), Csv(string.Join('|', remaining)), Csv(ExistingManualFields(current)),
+                Csv(ManualKnownTitle(current)), Csv(current?.ReleaseDate), Csv(relations?[0]), Csv(relations?[1]),
+                Csv(relations?[2]), Csv(relations?[3]), Csv(relations?[4]), Csv(current?.Description),
+                Csv(null), Csv(null), Csv(null), Csv(null),
+            }));
+        }
+        return new UTF8Encoding(true).GetPreamble().Concat(Encoding.UTF8.GetBytes(builder.ToString())).ToArray();
+    }
+
+    private static bool HasCompletionSnapshotValue(IReadOnlyDictionary<string, string?> values, string field)
+    {
+        string key = field switch {
+            "Actors" => "Actors", "Genres" => "Genres", "Poster" => "Poster", "Fanart" => "Fanart",
+            "NFO" => "NFO", "Description" => "Description", "Series" => "Series",
+            "Director" => "Directors", "Studio" => "Studios", "ReleaseDate" => "ReleaseDate", _ => field,
+        };
+        return values.TryGetValue(key, out string? value) && !string.IsNullOrWhiteSpace(value);
     }
 
     internal async Task ProcessPendingOnceAsync(CancellationToken cancellationToken = default)
@@ -468,13 +526,14 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         string summary = $"P1 Dry Run：扫描 {plan.Counts.ScannedStandardMovies} 部 Standard；合格池 {plan.Counts.EligibleMovies} 部；" +
             $"固定选择 {plan.Counts.PlannedNetworkMovies} 部（seed {plan.Selection.Seed}）；" +
             $"当前完整 {plan.Projection.CompleteBefore}，乐观预计 {plan.Projection.CompleteProjected}。";
+        string status = plan.Items.Any(item => item.Status == "Pending") ? "PreviewReady" : "NoResult";
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await ExecuteSqlAsync(connection, null, """
-            UPDATE Tasks SET Status='PreviewReady',Stage='PreviewReady',Progress=100,
+            UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,
                 TotalItems=$total,CompletedItems=$completed,ResultJson=$result,ResultSummary=$summary,
                 CompletedAt=$at,UpdatedAt=$at,CurrentMovieId=NULL
              WHERE Id=$id AND TaskType='MetadataCompletion'
-            """, token, ("$total", plan.Items.Count), ("$completed", plan.Items.Count),
+            """, token, ("$status", status), ("$total", plan.Items.Count), ("$completed", plan.Items.Count),
             ("$result", JsonSerializer.Serialize(plan, JsonOptions)), ("$summary", summary),
             ("$at", Now()), ("$id", taskId));
         await logs.WriteAsync(taskId, "Info", summary + " Dry Run 未调用 Provider，也未写入影片元数据。", token);
@@ -605,6 +664,17 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
             if (remaining.Count == 0)
                 return Complete("Skipped", "缺失字段已被其他任务补齐，或当前字段受用户保护。", "ExistingProtected", []);
 
+            MetadataProviderContext checkedContext = baseContext with {
+                CurrentMoviePath = current.VideoPath,
+                ProviderLog = async (source, message, logToken) => {
+                    AddItemLog(itemLogs, source, "ProviderHealth", "Warning", message, 0, timer.ElapsedMilliseconds);
+                    await logs.WriteAsync(taskId, "Warning", $"【影片 {item.MovieId} · {item.Number}】【{source}】{message}", logToken);
+                },
+            };
+            if (diagnostics is not null)
+                checkedContext = await diagnostics.FilterMovieProvidersAsync(checkedContext, token);
+            HashSet<string> availableProviders = EnabledProviders(checkedContext);
+
             ProviderMetadata? aggregate = null;
             ProviderMetadata? nfoSource = null;
             var savedImages = new List<SavedImage>();
@@ -616,8 +686,16 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
                 token.ThrowIfCancellationRequested();
                 string[] providerFields = remaining.Where(field => Supports(provider, field)).ToArray();
                 if (providerFields.Length == 0) continue;
+                if (!availableProviders.Contains(provider)) {
+                    errors.Add($"{provider}:SourceUnavailable");
+                    contributions[provider] = [];
+                    AddItemLog(itemLogs, provider, "ProviderHealth", "Warning",
+                        "当前来源已关闭、健康检查未通过或媒体路径不满足来源要求，未发起请求。",
+                        0, timer.ElapsedMilliseconds, null, "SourceUnavailable");
+                    continue;
+                }
                 ProviderFetchResult fetched = await FetchWithRetryAsync(taskId, item.MovieId, provider, item.Number,
-                    current.VideoPath, baseContext, itemLogs, timer, token);
+                    current.VideoPath, checkedContext, itemLogs, timer, token);
                 attempts += fetched.Attempts;
                 if (fetched.Metadata is null) {
                     errors.Add($"{provider}:{fetched.FailureCategory ?? "NoResult"}");
@@ -632,22 +710,78 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
                 }
 
                 string[] imageTargets = providerFields.Where(field => field is "Poster" or "Fanart" && HasValue(metadata, field)).ToArray();
-                if (imageTargets.Length > 0 && baseContext.DownloadImages(provider)) {
+                if (imageTargets.Length > 0 && !checkedContext.DownloadImages(provider)) {
+                    errors.Add($"{provider}:ImageDownloadDisabled");
+                    AddItemLog(itemLogs, provider, "ImageDownload", "Warning",
+                        "来源返回了缺失图片地址，但当前来源的图片下载已关闭；继续尝试其他已启用来源。",
+                        attempts, timer.ElapsedMilliseconds, null, "ImageDownloadDisabled");
+                }
+                if (imageTargets.Length > 0 && checkedContext.DownloadImages(provider)) {
                     try {
                         AddItemLog(itemLogs, provider, "ImageDownload", "Info",
                             $"开始下载目标图片字段：{string.Join(',', imageTargets)}。", attempts, timer.ElapsedMilliseconds);
                         IReadOnlyList<MetadataImage> selected = metadata.Images
                             .Where(image => imageTargets.Contains(MediaStoragePathResolver.NormalizeResourceType(image.Type), StringComparer.OrdinalIgnoreCase))
                             .ToArray();
-                        IReadOnlyList<SavedImage> downloaded = await images.DownloadAsync(pathResolver,
+                        ImageDownloadBatchResult download = await images.DownloadBatchAsync(pathResolver,
                             new MediaStorageMovie(current.MovieId, current.Code, current.Title), selected,
-                            baseContext.TimeoutSeconds(provider), false, token, ImageOptions(provider, baseContext));
-                        savedImages.AddRange(downloaded);
-                        createdPaths.AddRange(downloaded.Where(value => value.Created).Select(value => value.Path));
-                        foreach (string field in imageTargets.Where(field => downloaded.Any(image => image.Type.Equals(field, StringComparison.OrdinalIgnoreCase))))
+                            checkedContext.TimeoutSeconds(provider), false, token, ImageOptions(provider, checkedContext));
+                        savedImages.AddRange(download.Images);
+                        createdPaths.AddRange(download.Images.Where(value => value.Created).Select(value => value.Path));
+                        foreach (string field in imageTargets.Where(field => download.Images.Any(image => image.Type.Equals(field, StringComparison.OrdinalIgnoreCase))))
                             provided.Add(field);
+                        foreach (ImageDownloadFailure failure in download.Failures) {
+                            string host = Uri.TryCreate(failure.Url, UriKind.Absolute, out Uri? uri) ? uri.Host : "无效地址";
+                            string failureCategory = failure.Error is HttpRequestException http && http.StatusCode is { } httpStatus
+                                ? $"HTTP {(int)httpStatus}" : failure.Error.GetType().Name;
+                            errors.Add($"{provider}:Image:{failure.Type}:{failureCategory}");
+                            AddItemLog(itemLogs, provider, "ImageDownload", "Warning",
+                                $"{failure.Type} 图片来源 {failure.Provider}（{host}）失败：{failureCategory}；继续尝试其他已启用来源。",
+                                attempts, timer.ElapsedMilliseconds, null, failureCategory);
+                        }
+                        // A provider may expose a direct image URL only as a fallback for its
+                        // primary image endpoint. Try it for types that the primary download
+                        // did not supply, without touching an already valid image.
+                        var unresolvedImages = imageTargets.Where(field => !provided.Contains(field))
+                            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        var attemptedImages = selected.Select(image =>
+                                MediaStoragePathResolver.NormalizeResourceType(image.Type) + "\0" + image.Url)
+                            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        foreach (MetadataImage alternate in metadata.FallbackImages ?? []) {
+                            string type = MediaStoragePathResolver.NormalizeResourceType(alternate.Type);
+                            if (!unresolvedImages.Contains(type) || string.IsNullOrWhiteSpace(alternate.Url)
+                                || !attemptedImages.Add(type + "\0" + alternate.Url)) continue;
+                            try {
+                                ImageDownloadBatchResult retry = await images.DownloadBatchAsync(pathResolver,
+                                    new MediaStorageMovie(current.MovieId, current.Code, current.Title), [alternate],
+                                    checkedContext.TimeoutSeconds(provider), false, token, ImageOptions(provider, checkedContext));
+                                savedImages.AddRange(retry.Images);
+                                createdPaths.AddRange(retry.Images.Where(value => value.Created).Select(value => value.Path));
+                                if (retry.Images.Any(image => image.Type.Equals(type, StringComparison.OrdinalIgnoreCase))) {
+                                    provided.Add(type);
+                                    unresolvedImages.Remove(type);
+                                    AddItemLog(itemLogs, provider, "ImageDownload", "Info",
+                                        $"{type} 主地址失败后，备用图片地址已落盘。", attempts, timer.ElapsedMilliseconds);
+                                }
+                                foreach (ImageDownloadFailure failure in retry.Failures) {
+                                    string host = Uri.TryCreate(failure.Url, UriKind.Absolute, out Uri? uri) ? uri.Host : "无效地址";
+                                    string failureCategory = failure.Error is HttpRequestException http && http.StatusCode is { } httpStatus
+                                        ? $"HTTP {(int)httpStatus}" : failure.Error.GetType().Name;
+                                    errors.Add($"{provider}:Image:{failure.Type}:{failureCategory}");
+                                    AddItemLog(itemLogs, provider, "ImageDownload", "Warning",
+                                        $"{failure.Type} 备用图片来源 {failure.Provider}（{host}）失败：{failureCategory}；继续尝试其他已启用来源。",
+                                        attempts, timer.ElapsedMilliseconds, null, failureCategory);
+                                }
+                            }
+                            catch (Exception error) when (error is not OperationCanceledException) {
+                                errors.Add($"{provider}:Image:{Classify(error)}");
+                                AddItemLog(itemLogs, provider, "ImageDownload", "Warning",
+                                    $"{type} 备用图片下载失败：{Classify(error)}；继续尝试其他已启用来源。",
+                                    attempts, timer.ElapsedMilliseconds, null, Classify(error));
+                            }
+                        }
                         AddItemLog(itemLogs, provider, "ImageDownload", "Info",
-                            $"图片落盘完成：{downloaded.Count} 个有效资源。", attempts, timer.ElapsedMilliseconds);
+                            $"图片落盘完成：{imageTargets.Count(field => provided.Contains(field))} 个目标类型。", attempts, timer.ElapsedMilliseconds);
                     }
                     catch (Exception error) when (error is not OperationCanceledException) {
                         errors.Add($"{provider}:Image:{Classify(error)}");
@@ -690,9 +824,20 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
                 .Any(field => !field.Equals("NFO", StringComparison.OrdinalIgnoreCase));
             bool hasPhysicalContribution = savedImages.Count > 0
                 || (!string.IsNullOrWhiteSpace(nfoPath) && File.Exists(nfoPath));
-            if (!hasDatabaseContribution && !hasPhysicalContribution)
-                return Complete("NoResult", "所有计划 Provider 均未返回可写入的缺失字段。",
-                    errors.FirstOrDefault()?.Split(':').LastOrDefault() ?? "NoData", []);
+            if (!hasDatabaseContribution && !hasPhysicalContribution) {
+                string? failedSource = errors.Select(error => error.Split(':').LastOrDefault())
+                    .FirstOrDefault(category => category is not null and not "NoData");
+                if (failedSource is not null)
+                    return Complete("Failed", failedSource == "PathMappingMissing"
+                            ? "MDC-NG 缺少媒体路径映射，本次未能完成全部来源核查；请先核对服务可用性及路径映射，再重试。"
+                            : failedSource == "SourceUnavailable"
+                            ? "部分已计划来源因配置、健康状态或媒体路径被跳过，尚不能认定所有来源无可用结果；请查看 Provider 记录。"
+                            : failedSource == "ImageDownloadDisabled"
+                            ? "来源返回了缺失图片地址，但图片下载已关闭；请检查对应来源设置，不能认定所有来源无可用图片。"
+                            : "部分来源请求或图片下载失败，尚不能认定所有来源无可用结果；请查看 Provider 记录后重试。",
+                        failedSource, []);
+                return Complete("NoResult", "所有已尝试来源均未返回可写入的缺失字段。", "NoData", []);
+            }
 
             aggregate ??= EmptyMetadata(lastProvider ?? "MetadataCompletion", item.Number);
             await writeGate.WaitAsync(token);
@@ -750,7 +895,9 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
         CancellationToken token)
     {
         Exception? last = null;
+        int attemptsMade = 0;
         for (int attempt = 1; attempt <= MaximumAttempts; attempt++) {
+            attemptsMade = attempt;
             Stopwatch requestTimer = Stopwatch.StartNew();
             string prefix = $"【影片 {movieId} · {code}】【{provider}】";
             AddItemLog(itemLogs, provider, "RequestStart", "Info", "Provider 请求开始。", attempt,
@@ -787,11 +934,12 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
                 AddItemLog(itemLogs, provider, "RequestFailure", "Warning", error.Message, attempt,
                     itemTimer.ElapsedMilliseconds, ParseHttpStatus(error.Message), category);
                 await logs.WriteAsync(taskId, "Warning", $"{prefix}第 {attempt}/{MaximumAttempts} 次请求失败：{category}；{error.Message}", token);
+                if (category == "PathMappingMissing") break;
                 if (attempt < MaximumAttempts)
                     await delay(TimeSpan.FromMilliseconds(250 * Math.Pow(2, attempt - 1)), token);
             }
         }
-        return new(null, MaximumAttempts, last is null ? "NoData" : Classify(last));
+        return new(null, attemptsMade, last is null ? "NoData" : Classify(last));
     }
 
     private async Task<T> WithThrottleAsync<T>(string provider, Func<CancellationToken, Task<T>> action, CancellationToken token)
@@ -992,6 +1140,12 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
                     && !result.Contains(provider, StringComparer.OrdinalIgnoreCase)) result.Add(provider);
             }
         }
+        // Priorities determine order, not an exclusive allow-list. A repair may
+        // use every enabled provider that declares support for a still-missing field.
+        foreach (MetadataCompletionProviderCapability source in CapabilityCatalog) {
+            if (enabled.Contains(source.Provider) && fields.Any(field => Supports(source.Provider, field))
+                && !result.Contains(source.Provider, StringComparer.OrdinalIgnoreCase)) result.Add(source.Provider);
+        }
         return result;
     }
 
@@ -1038,8 +1192,8 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
     private static bool HasValue(ProviderMetadata metadata, string field) => field switch {
         "Actors" => metadata.Actors.Count > 0,
         "Genres" => metadata.Genres.Count > 0,
-        "Poster" => metadata.Images.Any(image => MediaStoragePathResolver.NormalizeResourceType(image.Type) == "Poster"),
-        "Fanart" => metadata.Images.Any(image => MediaStoragePathResolver.NormalizeResourceType(image.Type) == "Fanart"),
+        "Poster" => metadata.Images.Concat(metadata.FallbackImages ?? []).Any(image => MediaStoragePathResolver.NormalizeResourceType(image.Type) == "Poster"),
+        "Fanart" => metadata.Images.Concat(metadata.FallbackImages ?? []).Any(image => MediaStoragePathResolver.NormalizeResourceType(image.Type) == "Fanart"),
         "NFO" => true,
         "Description" => !string.IsNullOrWhiteSpace(metadata.Description),
         "Series" => !string.IsNullOrWhiteSpace(metadata.Series),
@@ -1099,17 +1253,18 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
     private static ImageDownloadOptions? JavBusImageOptions(string provider, JavBusSettingsDto settings)
     {
         if (!provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
-            || string.IsNullOrWhiteSpace(settings.Cookie)
             || !Uri.TryCreate(settings.BaseUrl, UriKind.Absolute, out Uri? uri)) return null;
-        return new(settings.Cookie, uri.GetLeftPart(UriPartial.Authority) + "/", uri.Host);
+        return new(string.IsNullOrWhiteSpace(settings.Cookie) ? null : settings.Cookie,
+            uri.GetLeftPart(UriPartial.Authority) + "/", null,
+            CookieRestrictedHost: uri.Host);
     }
 
     private static ImageDownloadOptions? ImageOptions(string provider, MetadataProviderContext settings)
     {
         if (provider.Equals("Amane", StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(settings.Amane.ApiToken)
             && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? uri))
-            return new(RestrictedHost: uri.Host, BearerToken: settings.Amane.ApiToken);
+            return new(RestrictedHost: uri.Host, BearerToken: settings.Amane.ApiToken,
+                UseKnownSourceReferer: true);
         return JavBusImageOptions(provider, settings.JavBus);
     }
 
@@ -1373,6 +1528,8 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
     private static string Classify(Exception error)
     {
         string message = error.Message;
+        if (message.Contains("path mapping is not configured", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("未找到媒体路径映射", StringComparison.OrdinalIgnoreCase)) return "PathMappingMissing";
         if (message.Contains("429", StringComparison.OrdinalIgnoreCase) || message.Contains("rate limit", StringComparison.OrdinalIgnoreCase)) return "RateLimit";
         if (error is TaskCanceledException or TimeoutException || message.Contains("timeout", StringComparison.OrdinalIgnoreCase)) return "Timeout";
         if (error is HttpRequestException) return "Network";
@@ -1484,7 +1641,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
             await ExecuteSqlAsync(connection, null, """
                 UPDATE Tasks SET Status='Paused',CancellationRequested=1,
                     ResultSummary='任务已暂停，断点已保留。',UpdatedAt=$at
-                 WHERE Id=$id AND TaskType='MetadataCompletion' AND Status<>'Paused'
+                 WHERE Id=$id AND TaskType='MetadataCompletion' AND Status IN ('Pending','Running')
                 """, CancellationToken.None, ("$at", Now()), ("$id", taskId));
         }
         catch (Exception error) { Console.Error.WriteLine(error); }
@@ -1497,7 +1654,7 @@ public sealed class MetadataCompletionWorkflow : BackgroundService
             await ExecuteSqlAsync(connection, null, """
                 UPDATE Tasks SET Status='Failed',Stage='Failed',ErrorMessage=$error,
                     ResultSummary='定向补全失败，已完成项目保留并可按审计回滚。',CompletedAt=$at,UpdatedAt=$at
-                 WHERE Id=$id
+                 WHERE Id=$id AND TaskType='MetadataCompletion' AND Status IN ('Pending','Running') AND CancellationRequested=0
                 """, CancellationToken.None, ("$error", error.Message), ("$at", Now()), ("$id", taskId));
             await logs.WriteAsync(taskId, "Error", error.Message, CancellationToken.None);
         }

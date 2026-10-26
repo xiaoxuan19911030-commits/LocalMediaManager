@@ -12,15 +12,6 @@ struct BridgeLifecycle(Mutex<()>);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RemoteAuthSecrets {
-    server_url: String,
-    device_id: String,
-    access_token: String,
-    refresh_token: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct ClientRuntimeSettings {
     server_mode: String,
     server_url: String,
@@ -53,30 +44,7 @@ fn read_runtime(app: &AppHandle) -> ClientRuntimeSettings {
 
 fn remote_secrets_path(app: &AppHandle) -> PathBuf { runtime_root(app).join("remote-device-secrets.dpapi") }
 
-#[tauri::command]
-fn get_remote_auth_secrets(app: AppHandle) -> Result<Option<RemoteAuthSecrets>, String> {
-    let path = remote_secrets_path(&app);
-    let Ok(bytes) = fs::read(path) else { return Ok(None) };
-    let encrypted = decode_hex(&bytes).map_err(|error| format!("Remote 凭据读取失败：{error}"))?;
-    let plain = unprotect_secret(&encrypted)?;
-    serde_json::from_slice(&plain).map(Some).map_err(|error| format!("Remote 凭据格式无效：{error}"))
-}
-
-#[tauri::command]
-fn save_remote_auth_secrets(app: AppHandle, secrets: RemoteAuthSecrets) -> Result<(), String> {
-    if secrets.server_url.trim().is_empty() || secrets.device_id.trim().is_empty()
-        || secrets.access_token.trim().is_empty() || secrets.refresh_token.trim().is_empty() {
-        return Err("Remote 凭据不完整。".into());
-    }
-    let encrypted = protect_secret(&serde_json::to_vec(&secrets).map_err(|error| error.to_string())?)?;
-    let root = runtime_root(&app); fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let path = remote_secrets_path(&app); let tmp = path.with_extension("dpapi.tmp");
-    fs::write(&tmp, encode_hex(&encrypted)).map_err(|error| error.to_string())?;
-    fs::rename(&tmp, &path).map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn clear_remote_auth_secrets(app: AppHandle) -> Result<(), String> {
+fn clear_remote_auth_secrets(app: &AppHandle) -> Result<(), String> {
     let path = remote_secrets_path(&app);
     match fs::remove_file(path) { Ok(()) => Ok(()), Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()), Err(error) => Err(error.to_string()) }
 }
@@ -151,7 +119,6 @@ fn wait_for_local_bridge(process: &BridgeProcess, timeout: Duration) -> Result<(
         thread::sleep(Duration::from_millis(100));
     }
 }
-
 fn stop_managed_bridge(process: &BridgeProcess) {
     if let Ok(mut guard) = process.0.lock() {
         if let Some(mut child) = guard.take() { let _ = child.kill(); let _ = child.wait(); }
@@ -220,47 +187,6 @@ fn bridge_session_token(token: tauri::State<'_, BridgeSessionToken>) -> String {
     token.0.lock().map(|value| value.clone()).unwrap_or_default()
 }
 
-fn encode_hex(bytes: &[u8]) -> Vec<u8> { bytes.iter().flat_map(|byte| format!("{byte:02x}").into_bytes()).collect() }
-
-fn decode_hex(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    if bytes.len() % 2 != 0 { return Err("加密凭据长度无效。".into()); }
-    (0..bytes.len()).step_by(2).map(|index| u8::from_str_radix(std::str::from_utf8(&bytes[index..index + 2]).map_err(|_| "加密凭据不是文本。" )?, 16).map_err(|_| "加密凭据不是有效十六进制。".to_string())).collect()
-}
-
-#[cfg(windows)]
-fn protect_secret(plain: &[u8]) -> Result<Vec<u8>, String> {
-    use std::ptr::null;
-    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN};
-    use windows_sys::Win32::Foundation::LocalFree;
-    let mut input = CRYPT_INTEGER_BLOB { cbData: plain.len() as u32, pbData: plain.as_ptr() as *mut u8 };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-    let ok = unsafe { CryptProtectData(&mut input, null(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
-    if ok == 0 { return Err("Windows DPAPI 加密失败。".into()); }
-    let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
-    unsafe { LocalFree(output.pbData as _); }
-    Ok(bytes)
-}
-
-#[cfg(windows)]
-fn unprotect_secret(encrypted: &[u8]) -> Result<Vec<u8>, String> {
-    use std::ptr::null;
-    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN};
-    use windows_sys::Win32::Foundation::LocalFree;
-    let mut input = CRYPT_INTEGER_BLOB { cbData: encrypted.len() as u32, pbData: encrypted.as_ptr() as *mut u8 };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-    let ok = unsafe { CryptUnprotectData(&mut input, std::ptr::null_mut(), null(), null(), null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
-    if ok == 0 { return Err("Windows DPAPI 解密失败。".into()); }
-    let bytes = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
-    unsafe { LocalFree(output.pbData as _); }
-    Ok(bytes)
-}
-
-#[cfg(not(windows))]
-fn protect_secret(_: &[u8]) -> Result<Vec<u8>, String> { Err("Remote 凭据安全存储仅支持 Windows。".into()) }
-
-#[cfg(not(windows))]
-fn unprotect_secret(_: &[u8]) -> Result<Vec<u8>, String> { Err("Remote 凭据安全存储仅支持 Windows。".into()) }
-
 #[tauri::command]
 fn close_local_media_manager(app: AppHandle) {
     app.exit(0);
@@ -309,7 +235,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 }
 
 #[tauri::command]
-fn choose_file(file_kind: Option<String>) -> Result<Option<String>, String> {
+fn choose_file(file_kind: Option<String>, default_directory: Option<String>) -> Result<Option<String>, String> {
     let filter = match file_kind.as_deref() {
         Some("backup") => "Local Media Manager backup (*.zip)|*.zip|All files (*.*)|*.*",
         Some("image") => "Image files|*.jpg;*.jpeg;*.png;*.webp;*.gif;*.bmp|All files (*.*)|*.*",
@@ -319,12 +245,19 @@ fn choose_file(file_kind: Option<String>) -> Result<Option<String>, String> {
         Some("config") => "Configuration files|*.json;*.zip|All files (*.*)|*.*",
         _ => "All files (*.*)|*.*",
     };
+    // PowerShell single-quoted strings escape apostrophes by doubling them.
+    // The optional directory only controls the initial view; users can still
+    // navigate to any other folder in the native picker.
+    let default_directory = default_directory.unwrap_or_default().replace('\'', "''");
     let script = format!(r#"
 Add-Type -AssemblyName System.Windows.Forms
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $dialog = New-Object System.Windows.Forms.OpenFileDialog
 $dialog.Filter = '{filter}'
 $dialog.Multiselect = $false
+if ('{default_directory}' -ne '' -and (Test-Path -LiteralPath '{default_directory}' -PathType Container)) {{
+    $dialog.InitialDirectory = '{default_directory}'
+}}
 if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
     Write-Output $dialog.FileName
 }}
@@ -532,11 +465,15 @@ fn open_media(player_path: String, source: String, extension: String, remote: bo
     {
         if remote && !(source.starts_with("http://") || source.starts_with("https://")) { return Err("远程播放地址无效。".into()); }
         if !remote && !Path::new(&source).is_file() { return Err("本地视频文件不存在。".into()); }
-        let path = if !player_path.trim().is_empty() {
-            PathBuf::from(player_path.trim())
+        let (path, arguments) = if !player_path.trim().is_empty() {
+            let path = PathBuf::from(player_path.trim());
+            let arguments = if default_player_for_extension(&extension).is_some_and(|associated| {
+                associated.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy())
+            }) { default_player_arguments(&extension, &source, remote) } else { vec![source.clone()] };
+            (path, arguments)
         } else {
             match default_player_for_extension(&extension) {
-                Some(path) => path,
+                Some(path) => (path, default_player_arguments(&extension, &source, remote)),
                 None => {
                     use windows_sys::Win32::UI::Shell::{SHOpenWithDialog, OPENASINFO, OAIF_ALLOW_REGISTRATION};
                     let chooser_file = format!("LMM playback{}", extension);
@@ -554,7 +491,7 @@ fn open_media(player_path: String, source: String, extension: String, remote: bo
             eprintln!("PlaybackSourceType={} PlayerPath={} PlayerExists={} LaunchAttempt=true Source={}", if remote { "HttpStream" } else { "LocalFile" }, path.display(), exists, safe_source);
         }
         if !exists { return Err("配置的外部播放器不存在。".into()); }
-        let child = Command::new(path).arg(&source).spawn().map_err(|e| format!("外部播放器启动失败：{e}"))?;
+        let child = Command::new(path).args(&arguments).spawn().map_err(|e| format!("外部播放器启动失败：{e}"))?;
         if std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1") {
             eprintln!("LaunchResult=success PlayerPID={}", child.id());
         }
@@ -579,6 +516,59 @@ fn default_player_for_extension(extension: &str) -> Option<PathBuf> {
     let end = buffer.iter().position(|value| *value == 0).unwrap_or(buffer.len());
     let path = PathBuf::from(String::from_utf16_lossy(&buffer[..end]));
     path.is_file().then_some(path)
+}
+
+#[cfg(windows)]
+fn default_player_arguments(extension: &str, source: &str, remote: bool) -> Vec<String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::UI::Shell::{AssocQueryStringW, CommandLineToArgvW, ASSOCF_NONE, ASSOCSTR_COMMAND};
+
+    let ext = if extension.starts_with('.') { extension.to_ascii_lowercase() } else { format!(".{extension}").to_ascii_lowercase() };
+    let wide: Vec<u16> = ext.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut chars = 0u32;
+    let hr = unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_COMMAND, wide.as_ptr(), std::ptr::null(), std::ptr::null_mut(), &mut chars) };
+    if chars == 0 || (hr < 0 && hr != 0x8007007a_u32 as i32) { return vec![source.to_string()]; }
+    let mut command = vec![0u16; chars as usize + 1];
+    let mut capacity = command.len() as u32;
+    if unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_COMMAND, wide.as_ptr(), std::ptr::null(), command.as_mut_ptr(), &mut capacity) } < 0 {
+        return vec![source.to_string()];
+    }
+    let mut argc = 0i32;
+    let argv = unsafe { CommandLineToArgvW(command.as_ptr(), &mut argc) };
+    if argv.is_null() || argc < 1 { return vec![source.to_string()]; }
+    let parts: Vec<String> = unsafe { std::slice::from_raw_parts(argv, argc as usize) }.iter().map(|value| {
+        let mut len = 0usize;
+        while unsafe { *value.add(len) } != 0 { len += 1; }
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(*value, len) })
+    }).collect();
+    let _ = unsafe { LocalFree(argv.cast()) };
+    expand_player_arguments(&parts[1..], source, remote)
+}
+
+#[cfg(windows)]
+fn expand_player_arguments(template: &[String], source: &str, remote: bool) -> Vec<String> {
+    let mut inserted = false;
+    let mut arguments: Vec<String> = template.iter().filter_map(|argument| {
+        if argument == "%*" { return None; }
+        let replacement = argument.replace("%1", source).replace("%L", source).replace("%l", source);
+        if replacement != *argument { inserted = true; }
+        Some(replacement)
+    }).collect();
+    if !inserted { arguments.push(source.to_string()); }
+    if remote {
+        // Some file associations append local-file origin markers to the open verb.
+        // They must not accompany a signed HTTP playback URL.
+        let mut index = 0;
+        while index + 1 < arguments.len() {
+            let local_origin = (arguments[index].eq_ignore_ascii_case("/sopenfrom")
+                && arguments[index + 1].eq_ignore_ascii_case("WndExplr"))
+                || (arguments[index].eq_ignore_ascii_case("/sstartfrom")
+                    && arguments[index + 1].eq_ignore_ascii_case("LocalFile"));
+            if local_origin { arguments.drain(index..index + 2); }
+            else { index += 1; }
+        }
+    }
+    arguments
 }
 
 fn bridge_port_state() -> BridgePortState {
@@ -614,8 +604,9 @@ fn is_local_media_manager_health(response: &[u8]) -> bool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![bridge_session_token, get_client_runtime, save_client_runtime, get_remote_auth_secrets, save_remote_auth_secrets, clear_remote_auth_secrets, get_client_playback, save_client_playback, close_local_media_manager, hide_main_window, show_main_window, open_media, choose_directory, choose_file, choose_save_file, write_download_file, choose_image_file, read_image_file, open_directory_local, reveal_file_local, open_url_local])
+        .invoke_handler(tauri::generate_handler![bridge_session_token, get_client_runtime, save_client_runtime, get_client_playback, save_client_playback, close_local_media_manager, hide_main_window, show_main_window, open_media, choose_directory, choose_file, choose_save_file, write_download_file, choose_image_file, read_image_file, open_directory_local, reveal_file_local, open_url_local])
         .setup(|app| {
+            let _ = clear_remote_auth_secrets(app.handle());
             let test_mode = std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1");
             if test_mode {
                 if let Some(window) = app.get_webview_window("main") {
@@ -691,6 +682,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{is_local_media_manager_health, rotate_log};
+    #[cfg(windows)]
+    use super::expand_player_arguments;
     use std::{fs::{self, OpenOptions}, path::PathBuf};
     use uuid::Uuid;
 
@@ -714,5 +707,18 @@ mod tests {
         assert!(is_local_media_manager_health(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"product\":\"Local Media Manager\",\"status\":\"ok\"}"));
         assert!(!is_local_media_manager_health(b"HTTP/1.1 200 OK\r\n\r\n{\"product\":\"Other Service\",\"status\":\"ok\"}"));
         assert!(!is_local_media_manager_health(b"HTTP/1.1 503 Service Unavailable\r\n\r\n{\"product\":\"Local Media Manager\",\"status\":\"ok\"}"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn associated_player_command_keeps_local_arguments_but_drops_local_origin_for_remote_urls() {
+        let url = "https://192.168.3.17:47931/api/videos/1/stream?ticket=example";
+        let template = ["/play", "%1", "/sopenfrom", "WndExplr", "/sstartfrom", "LocalFile"]
+            .map(str::to_string);
+        assert_eq!(expand_player_arguments(&template, url, true), ["/play", url]);
+        let file = "C:\\media\\probe.mp4";
+        assert_eq!(expand_player_arguments(&template, file, false), [
+            "/play", file, "/sopenfrom", "WndExplr", "/sstartfrom", "LocalFile",
+        ]);
     }
 }

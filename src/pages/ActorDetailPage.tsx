@@ -1,4 +1,5 @@
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
+import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import BadgeRoundedIcon from '@mui/icons-material/BadgeRounded'
 import CakeRoundedIcon from '@mui/icons-material/CakeRounded'
 import FitnessCenterRoundedIcon from '@mui/icons-material/FitnessCenterRounded'
@@ -11,6 +12,7 @@ import { MovieWall } from '@/components/workspace/MovieWall'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge, serverOrigin } from '@/services/bridge'
+import { invalidateImageResource } from '@/services/imageResources'
 import type { ActorDetail } from '@/types/media'
 
 const fallbackText = (value?: string | number) => value === undefined || value === null || value === '' ? '暂无' : String(value)
@@ -23,6 +25,10 @@ export default function ActorDetailPage() {
   const [actor, setActor] = useState<ActorDetail>()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [completing, setCompleting] = useState(false)
+  const [completionMessage, setCompletionMessage] = useState('')
+  const [completionTone, setCompletionTone] = useState<'info' | 'warning' | 'error'>('info')
+  const [avatarVersion, setAvatarVersion] = useState(0)
 
   useEffect(() => {
     if (!Number.isFinite(actorId) || actorId <= 0) {
@@ -54,14 +60,49 @@ export default function ActorDetailPage() {
 
   const avatarUrl = `${serverOrigin()}/api/actors/${actor.id}/image`
 
+  const completeProfile = async () => {
+    if (completing) return
+    setCompleting(true)
+    setCompletionMessage('')
+    setCompletionTone('info')
+    try {
+      const preview = await bridge.actorProfilePreview(actor.id)
+      if (preview.candidates.length !== 1) {
+        setCompletionTone('warning')
+        setCompletionMessage(preview.warnings[0] || `找到 ${preview.candidates.length} 个候选，请先人工核对，未写入资料。`)
+        return
+      }
+      const result = await bridge.applyActorProfile(actor.id, preview.candidates[0])
+      invalidateImageResource({ type: 'actor', id: actor.id, path: `/api/actors/${actor.id}/image` })
+      setAvatarVersion(value => value + 1)
+      const message = result.updatedFields.length
+        ? `已补充：${result.updatedFields.join('、')}`
+        : result.conflicts.length ? '已有资料受到保护，检测到来源冲突。' : '没有需要补充的字段。'
+      setCompletionMessage(message)
+      try { setActor(await bridge.actor(actor.id)) }
+      catch { setCompletionTone('warning'); setCompletionMessage(`${message} 资料刷新失败，请重新打开页面核对。`) }
+    } catch (reason) {
+      setCompletionTone('error')
+      setCompletionMessage((reason as Error).message)
+    } finally {
+      setCompleting(false)
+    }
+  }
+
   return <Stack spacing={2.25}>
     <Box>
       <Button color="inherit" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button>
+      <Button startIcon={<AutoFixHighRoundedIcon/>} disabled={completing} onClick={() => void completeProfile()}>
+        {completing ? '正在检查来源…' : '补全缺失资料与头像'}
+      </Button>
     </Box>
+
+    {completionMessage && <Alert severity={completionTone} onClose={() => setCompletionMessage('')}>{completionMessage}</Alert>}
 
     <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.5 }, borderRadius: 1 }}>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '132px minmax(0,1fr)' }, gap: 2.25, alignItems: 'start' }}>
         <ResourceAvatar
+          key={avatarVersion}
           src={avatarUrl}
           alt={actor.name}
           sx={{ width: 116, height: 116, bgcolor: 'action.selected', color: 'text.secondary', border: 1, borderColor: 'divider', mx: { xs: 'auto', md: 0 }, fontSize: 42, fontWeight: 850 }}

@@ -187,14 +187,14 @@ public sealed class MetadataRepairWorkflow(
 
     public async Task<TaskMutationResult> CancelAsync(long taskId)
     {
-        if (cancellations.TryGetValue(taskId, out CancellationTokenSource? source)) source.Cancel();
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, CancellationToken.None);
         int changed = await ExecuteAsync(connection, null, """
             UPDATE Tasks SET Status='Cancelled',Stage='Cancelled',CancellationRequested=1,
                 CompletedAt=$at,UpdatedAt=$at
              WHERE Id=$id AND TaskType='MetadataRepair' AND Status IN ('Pending','Running')
             """, CancellationToken.None, ("$at", Now()), ("$id", taskId));
-        if (changed == 0) throw new InvalidOperationException("只有等待中或运行中的元数据修复任务可以取消。");
+        if (changed == 0) throw new InvalidOperationException("只有等待中或运行中的元数据修复任务可以取消；待确认计划请使用丢弃预演。");
+        if (cancellations.TryGetValue(taskId, out CancellationTokenSource? source)) source.Cancel();
         await logs.WriteAsync(taskId, "Warning", "元数据修复任务已取消；扫描计划之外的数据未被修改。");
         return new(taskId, "Cancelled", "元数据修复任务已取消。");
     }
@@ -237,7 +237,8 @@ public sealed class MetadataRepairWorkflow(
     public async Task<MetadataRepairExportResult> ExportAsync(long taskId, CancellationToken cancellationToken = default)
     {
         MetadataRepairPreview preview = await GetAsync(taskId, cancellationToken);
-        if (preview.Items.Count == 0) throw new InvalidOperationException("扫描尚未完成，没有可导出的修复计划。");
+        if (preview.Items.Count == 0 && preview.Status != "NoResult")
+            throw new InvalidOperationException("扫描尚未完成，没有可导出的修复计划。");
         string dataRoot = Directory.GetParent(Path.GetDirectoryName(databasePath) ?? string.Empty)?.FullName
             ?? Path.GetDirectoryName(databasePath) ?? AppContext.BaseDirectory;
         string reportDirectory = Path.Combine(dataRoot, "reports");
@@ -284,13 +285,16 @@ public sealed class MetadataRepairWorkflow(
             databasePath, storage, null, token, true, storageIndex.HealthInventory);
         RepairPlanDocument plan = await BuildPlanAsync(taskId, input, beforeHealth, storageIndex, warnings, token);
         string summary = $"Dry Run：扫描 {plan.Counts.ScannedStandardMovies} 部 Standard，安全修复 {plan.Counts.SafeRepairs} 项，冲突 {plan.Counts.Conflicts} 项，低置信度 {plan.Counts.LowConfidence} 项。";
+        // A plan with nothing safe to apply has finished. Keep its result for
+        // review/export, but do not leave it waiting for an impossible confirm.
+        string status = plan.Items.Any(item => item.SafeToApply) ? "PreviewReady" : "NoResult";
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await ExecuteAsync(connection, null, """
-            UPDATE Tasks SET Status='PreviewReady',Stage='PreviewReady',Progress=100,
+            UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,
                 TotalItems=$total,CompletedItems=$completed,ResultJson=$result,ResultSummary=$summary,
                 CompletedAt=$at,UpdatedAt=$at,CurrentMovieId=NULL
              WHERE Id=$id AND TaskType='MetadataRepair'
-            """, token, ("$total", plan.Items.Count), ("$completed", plan.Items.Count),
+            """, token, ("$status", status), ("$total", plan.Items.Count), ("$completed", plan.Items.Count),
             ("$result", JsonSerializer.Serialize(plan, JsonOptions)), ("$summary", summary), ("$at", Now()), ("$id", taskId));
         await logs.WriteAsync(taskId, "Info", summary + " 尚未修改资源关联。", token);
     }
@@ -1121,7 +1125,7 @@ public sealed class MetadataRepairWorkflow(
         await ExecuteAsync(connection, null, """
             UPDATE Tasks SET Status='Cancelled',Stage='Cancelled',CancellationRequested=1,
                 ResultSummary='扫描或修复已取消；未提交当前事务。',CompletedAt=$at,UpdatedAt=$at,CurrentMovieId=NULL
-             WHERE Id=$id AND TaskType='MetadataRepair' AND Status<>'Completed'
+             WHERE Id=$id AND TaskType='MetadataRepair' AND Status IN ('Pending','Running')
             """, CancellationToken.None, ("$at", Now()), ("$id", taskId));
     }
 
@@ -1131,7 +1135,7 @@ public sealed class MetadataRepairWorkflow(
         await ExecuteAsync(connection, null, """
             UPDATE Tasks SET Status='Failed',Stage='Failed',ErrorMessage=$error,
                 ResultSummary='元数据修复失败，当前事务未提交。',CompletedAt=$at,UpdatedAt=$at,CurrentMovieId=NULL
-             WHERE Id=$id AND TaskType='MetadataRepair'
+             WHERE Id=$id AND TaskType='MetadataRepair' AND Status IN ('Pending','Running') AND CancellationRequested=0
             """, CancellationToken.None, ("$error", error.Message), ("$at", Now()), ("$id", taskId));
         await logs.WriteAsync(taskId, "Error", error.Message);
     }

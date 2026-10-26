@@ -33,10 +33,11 @@ try
         string arm = ReadOption("--arm") ?? "A_BASELINE";
         int concurrency = ReadIntOption("--concurrency", 2);
         int sequence = ReadIntOption("--sequence", 1);
-        options = options with { Movies = 256, Concurrency = concurrency, ProviderDelayMs = 50, ProviderProfile = "PROVIDER_PHASEB0_50MS", ResourceSampleIntervalMs = 250, DiagnosticsEnabled = true, WriterArm = arm };
+        int movies = ReadIntOption("--movies", 256);
+        options = options with { Movies = movies, Concurrency = concurrency, ProviderDelayMs = 50, ProviderProfile = "PROVIDER_PHASEB0_50MS", ResourceSampleIntervalMs = 250, DiagnosticsEnabled = true, WriterArm = arm };
         PipelineRunResult run = await new ProductionPipelineRunner().RunPhaseB0SingleAsync(options, sequence);
         Console.WriteLine($"PHASEB0_RESULT_NAME={Path.GetFileName(run.ResultDirectory)}");
-        Console.WriteLine($"PHASEB0_{arm}_C{concurrency}: {(run.Passed ? "PASS" : "FAIL")} completed={run.Completed}/256 pipelineThroughput={run.PipelineThroughputMoviesPerMinute:F2} results={run.ResultDirectory}");
+        Console.WriteLine($"PHASEB0_{arm}_C{concurrency}: {(run.Passed ? "PASS" : "FAIL")} completed={run.Completed}/{movies} pipelineThroughput={run.PipelineThroughputMoviesPerMinute:F2} results={run.ResultDirectory}");
         Environment.ExitCode = run.Passed ? 0 : 1;
     }
     else if (args.Any(static arg => arg.Equals("--phaseb1-run", StringComparison.OrdinalIgnoreCase)))

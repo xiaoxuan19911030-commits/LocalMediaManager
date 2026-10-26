@@ -47,7 +47,7 @@ Unified Server API
 
 ### 固定容器路径
 
-fnOS 授权媒体目录 → `/media:ro` 是受保护基线。未授权时允许应用启动，但媒体 UI/API 必须明确表示未授权，不得创建应用自身 media 目录的假挂载。已授权时必须核验实际 Source 与授权目录一致、Destination 为 `/media`、ReadOnly 为 true；不一致必须明确报错。涉及 `TRIM_DATA_ACCESSIBLE_PATHS`、fnOS 授权或 Compose media volume 的修改必须有明确授权，并通过 `fnOS media authorization regression` 才能发布；不可用模板检查代替实际挂载验证。
+fnOS 授权媒体目录 → `/media` 保留当前可写挂载，以支持用户明确发起的重命名、整理和删除。未授权时允许应用启动，但媒体 UI/API 必须明确表示未授权，不得创建应用自身 media 目录的假挂载。已授权时必须核验实际 Source 与授权目录一致、Destination 为 `/media`、ReadOnly 为 false；不一致必须明确报错。可写挂载不授权扫描、同步、截图或其他后台自动任务改动原始影片；原始影片的移动与删除仍须走用户确认、预检及现有恢复保护。涉及 `TRIM_DATA_ACCESSIBLE_PATHS`、fnOS 授权或 Compose media volume 的修改必须有明确授权，并通过 `fnOS media authorization regression` 才能发布；不可用模板检查代替实际挂载验证。
 
 - `/data`：持久数据和数据库
 - `/media`：媒体库根目录
@@ -186,6 +186,25 @@ Remote Edge TLS 持久目录及其证书、私钥属于需要保护和安全备�
 - 只有确实需要隔离时才新建临时容器/Compose 项目；验证完成后删除无用途的临时容器、无引用的临时测试镜像并清理对应 BuildKit 构建缓存，不得长期堆积 probe、smoke、e2e 或 lock-pressure 环境。
 - Docker Volume 默认受保护，不自动删除；只有明确确认其为纯临时测试数据并获得授权后才可删除。
 - 每次正式发布完成后检查历史测试容器、无引用测试镜像和 BuildKit 缓存，清理不再需要的内容；不得影响正式镜像、Volume 或用户数据。
+
+## Git 保存与恢复门禁
+
+每次开始任务时，先记录正式源码仓库绝对路径、当前分支、当前 HEAD
+完整 SHA、`git status --short` 结果，以及任务开始前已有的修改和未跟踪文件。
+
+- 不得使用 `git reset --hard`、`git clean -fd`、`git checkout --`、无范围
+  `git stash` 或其他会覆盖、删除或隐藏用户已有修改的命令。
+- 新文件必须先确认属于源码、测试、配置或长期文档；数据库、媒体、WAL/SHM、
+  密钥、Token、Cookie、密码、私钥、`.env`、缓存、构建产物、安装包、诊断归档
+  和临时目录不得加入 Git。
+- 切换分支、切换 worktree、执行发布构建、清理目录或其他可能影响现场的操作前，
+  必须先建立可恢复的保存点，或生成经核对的补丁/备份，并记录基线 HEAD、分支和文件清单。
+- 只有用户明确授权时，才可执行 `git add`/`git commit`；提交前必须完成敏感文件检查、
+  `git diff --check`、提交文件清单复核和与本次变更相称的验证。
+- 本地提交不等于远程保存。`git push`、创建 Tag/Release 或上传远程仓库必须单独获得
+  用户明确授权。
+- 提交完成后必须记录完整 commit SHA、提交范围、排除范围、验证结果和恢复方法。
+  没有提交授权时，只能保留原有脏修改并报告状态和可恢复补丁路径，不得宣称“已保存到 Git”。
 
 ## 文档职责
 

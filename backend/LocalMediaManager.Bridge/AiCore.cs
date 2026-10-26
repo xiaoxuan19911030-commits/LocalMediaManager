@@ -44,7 +44,18 @@ public sealed class AiModelRegistry
         if (string.Equals(new DirectoryInfo(ModelRoot).Name, "models", StringComparison.OrdinalIgnoreCase)
             && relativePath.StartsWith("models" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             relativePath = relativePath[("models" + Path.DirectorySeparatorChar).Length..];
-        return Path.Combine(ModelRoot, relativePath);
+        string configuredPath = Path.Combine(ModelRoot, relativePath);
+        // YuNet is shipped inside the application image while /models is a
+        // read-only mount for the external SSD model. If that mount does not
+        // contain the bundled resource, use the packaged copy instead.
+        if (string.Equals(new DirectoryInfo(ModelRoot).Name, "models", StringComparison.OrdinalIgnoreCase)
+            && !File.Exists(configuredPath)
+            && relativePath.StartsWith("AppResources" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            string bundledPath = Path.Combine(AppContext.BaseDirectory, relativePath);
+            if (File.Exists(bundledPath)) return bundledPath;
+        }
+        return configuredPath;
     }
 }
 

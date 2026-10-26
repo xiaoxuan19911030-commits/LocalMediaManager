@@ -30,6 +30,7 @@ $testCommand = @(
   'python3 -B /repo/tools/fnos_native_media_integration.py'
 ) -join "`n"
 $arguments = @('run', '--rm', '--name', 'lmm-test-native-auth', '--pull', 'never',
+  '--tmpfs', '/tmp:rw,exec,mode=1777,size=512m',
   '--mount', "type=bind,source=$repo,target=/repo,readonly",
   '--mount', "type=bind,source=$root,target=$daemonRoot",
   '--mount', 'type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock',

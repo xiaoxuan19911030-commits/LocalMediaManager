@@ -8,7 +8,8 @@ namespace LocalMediaManager.Bridge;
 public sealed record OrphanResourceSummary(string Status,long? TaskId,string? CompletedAt,long Total,long Confirmed,long Possible,long Unknown,long EstimatedBytes,bool Stale);
 public sealed record OrphanResourceItem(long Id,long? OriginalMovieId,string Kind,string? Path,long Size,string Classification,string Reason,string? IdentityTicket,string? MetadataJson);
 public sealed record OrphanResourcePage(IReadOnlyList<OrphanResourceItem> Items,long Total,int Limit,int Offset);
-public sealed record OrphanCleanCommand(IReadOnlyList<long> ResourceIds);
+public sealed record OrphanCleanCommand(IReadOnlyList<long> ResourceIds, bool AllMatching = false,
+    string? Kind = null, IReadOnlyList<long>? ExcludedIds = null);
 public sealed record OrphanCleanConfirm(string ConfirmationToken,int ConfirmCount);
 public sealed record OrphanCleanPreview(string ConfirmationToken,long EstimatedBytes,IReadOnlyList<OrphanResourceItem> Items);
 internal sealed record OrphanTaskPayload(string Mode,IReadOnlyList<OrphanResourceItem> Items);
@@ -77,12 +78,27 @@ public sealed partial class SafeDeleteWorkflowService
 
     public async Task<OrphanCleanPreview> PreviewOrphanCleanAsync(OrphanCleanCommand command,CancellationToken token=default)
     {
-        long[] ids=command.ResourceIds.Distinct().Where(id=>id>0).ToArray();
-        if(ids.Length is 0 or >500) throw new ArgumentException("请选择 1 到 500 项已确认孤立资源。");
         var summary=await OrphanSummaryAsync(token);
         if(summary.CompletedAt is null) throw new InvalidOperationException("扫描结果需要更新，请先完成一次资源扫描。");
         var plans=new List<OrphanResourceItem>();
         await using var db=await OpenAsync(SqliteOpenMode.ReadOnly,token);
+        long[] ids;
+        if(command.AllMatching) {
+            if(command.ResourceIds.Count>0) throw new ArgumentException("全选当前结果时不能同时提交单独选择的资源。");
+            long[] excluded=(command.ExcludedIds??[]).Distinct().Where(id=>id>0).ToArray();
+            await using var all=db.CreateCommand();
+            all.CommandText="SELECT r.Id FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=(SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1) AND s.Classification='Confirmed' AND r.Classification<>'Deleted' AND ($kind='' OR r.Kind=$kind) AND r.Id NOT IN (SELECT value FROM json_each($excluded)) ORDER BY r.Id";
+            all.Parameters.AddWithValue("$kind",command.Kind??"");
+            all.Parameters.AddWithValue("$excluded",JsonSerializer.Serialize(excluded));
+            var matching=new List<long>();
+            await using var rows=await all.ExecuteReaderAsync(token);
+            while(await rows.ReadAsync(token)) matching.Add(rows.GetInt64(0));
+            ids=matching.ToArray();
+        } else {
+            ids=command.ResourceIds.Distinct().Where(id=>id>0).ToArray();
+            if(ids.Length>500) throw new ArgumentException("单独选择最多 500 项；全选当前结果可覆盖全部已确认资源。");
+        }
+        if(ids.Length==0) throw new ArgumentException("请选择至少 1 项已确认孤立资源。");
         foreach(long id in ids) {
             await using var q=db.CreateCommand();q.CommandText="SELECT r.Id,r.OriginalMovieId,r.Kind,r.Path,s.Size,s.Classification,s.Reason,s.IdentityTicket,r.MetadataJson FROM RetainedResources r JOIN OrphanResourceScanItems s ON s.ResourceId=r.Id WHERE r.Id=$id AND s.ScanTaskId=(SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1) AND r.Classification<>'Deleted'";q.Parameters.AddWithValue("$id",id);
             await using var rows=await q.ExecuteReaderAsync(token);

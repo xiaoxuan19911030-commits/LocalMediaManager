@@ -246,6 +246,7 @@ function LibraryEditor({ editor, busy, setEditor, updateEditor, updateFolder, sa
       <TextField select label="媒体库类型" value={editor.value.libraryType} onChange={event => updateEditor({ libraryType: event.target.value as LibraryInput['libraryType'] })} required fullWidth>
         <MenuItem value="Standard">标准影片库</MenuItem>
         <MenuItem value="Local">普通媒体库</MenuItem>
+        <MenuItem value="Folder">文件夹媒体库</MenuItem>
       </TextField>
       <TextField select label="来源类型" value={editor.value.sourceType} onChange={event => updateEditor({ sourceType: event.target.value as LibraryInput['sourceType'] })} required fullWidth>
         <MenuItem value="LocalStorage">{webClient ? 'NAS 本地' : '本机本地'}</MenuItem>
@@ -253,8 +254,10 @@ function LibraryEditor({ editor, busy, setEditor, updateEditor, updateFolder, sa
       </TextField>
       {editor.value.sourceType === 'RemoteMount' && <Alert severity="warning">远程挂载不可访问时会自动标记为离线并跳过扫描，现有影片、评分、收藏、自定义标签和元数据不会删除。</Alert>}
       <Alert severity="info">{editor.value.libraryType === 'Standard'
-        ? '适用于具有标准番号的影片。支持自动识别番号，并通过 MDC-NG、MetaTube、JavBus 获取标题、演员、标签、封面、预览图和其他元数据。'
-        : '适用于国产、欧美、自拍、短视频及其他没有标准番号的本地视频。不进行番号刮削，支持本地封面、标签、收藏、评分、分类和智能搜索；自动视频截图入口已预留。'}</Alert>
+        ? '适用于具有标准番号的影片。支持自动识别番号，并通过已启用且可用的元数据来源获取标题、演员、标签、封面、预览图和其他资料。'
+        : editor.value.libraryType === 'Folder'
+          ? '按真实目录层级浏览文件夹和其中的影片，不识别番号、不参与元数据同步和缺失资料统计。'
+          : '适用于国产、欧美、自拍、短视频及其他没有标准番号的本地视频。不进行番号同步，支持本地封面、标签、收藏、评分、分类和智能搜索；自动视频截图入口已预留。'}</Alert>
       <TextField label="说明" value={editor.value.description || ''} onChange={event => updateEditor({ description: event.target.value })} fullWidth/>
       <FormControlLabel control={<Checkbox checked={editor.value.enabled} onChange={event => updateEditor({ enabled: event.target.checked })}/>} label="启用媒体库"/>
       <Typography variant="h6">媒体文件夹</Typography>

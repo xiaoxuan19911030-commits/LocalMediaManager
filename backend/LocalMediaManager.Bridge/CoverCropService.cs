@@ -31,17 +31,16 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
             new Dictionary<string, object?> { ["movieId"] = movieId });
         PerformanceDiagnosticsRuntime.Service?.Record("Image", "CoverCrop", "COVERCROP_RESOLVE", 0, "Started",
             null, new Dictionary<string, object?> { ["movieId"] = movieId });
-        await using SqliteConnection connection = Open();
         (string mode, double? focusX, double? focusY, string? version) state;
-        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_DB_LOOKUP", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
-            state = await ReadAsync(connection, movieId, token);
-        string effectiveMode;
-        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_SETTINGS", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
-            effectiveMode = NormalizeMode(state.mode, await GlobalModeAsync(connection, token));
-        if (effectiveMode is "Left" or "Center" or "Right") return Manual(effectiveMode);
         string? path;
-        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_SOURCE_RESOLVE", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
-            path = await CoverPathAsync(connection, movieId, token);
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+            using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_DB_LOOKUP", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
+                state = await ReadAsync(connection, movieId, token);
+            string effectiveMode = NormalizeMode(state.mode, await GlobalModeAsync(connection, token));
+            if (effectiveMode is "Left" or "Center" or "Right") return Manual(effectiveMode);
+            using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_SOURCE_RESOLVE", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
+                path = await CoverPathAsync(connection, movieId, token);
+        }
         FileInfo file;
         using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_FILE_CHECK", null, new Dictionary<string, object?> { ["movieId"] = movieId })) {
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return Fallback(movieId, "MissingSource");
@@ -66,8 +65,10 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
             return Fallback(movieId, "ExpectedDetectionFailure", error);
         }
         double x = face is null ? .5 : Math.Clamp(face.CenterX, .2, .8);
-        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_DB_SAVE", null, new Dictionary<string, object?> { ["movieId"] = movieId }))
-            await StoreAsync(connection, movieId, "AutoFace", x, .5, nextVersion, token);
+        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "CoverCrop", "COVERCROP_DB_SAVE", null, new Dictionary<string, object?> { ["movieId"] = movieId })) {
+            await using SqliteConnection writeConnection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+            await StoreAsync(writeConnection, movieId, "AutoFace", x, .5, nextVersion, token);
+        }
         return new("AutoFace", x, .5, false);
     }
 
@@ -75,15 +76,17 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
     {
         flights.TryRemove(movieId, out _);
         string mode = NormalizeMode(command.Mode, "AutoFace");
-        await using SqliteConnection connection = Open();
-        if (await ScalarAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", token, ("$id", movieId)) == 0) throw new KeyNotFoundException("影片不存在。");
-        if (mode == "AutoFace") {
-            await ExecuteAsync(connection, "DELETE FROM MovieCoverCropSettings WHERE MovieId=$id", token, ("$id", movieId));
-            return await ResolveAsync(movieId, token);
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token)) {
+            if (await ScalarAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", token, ("$id", movieId)) == 0) throw new KeyNotFoundException("影片不存在。");
+            if (mode == "AutoFace") {
+                await ExecuteAsync(connection, "DELETE FROM MovieCoverCropSettings WHERE MovieId=$id", token, ("$id", movieId));
+            } else {
+                CoverCropDto value = Manual(mode);
+                await StoreAsync(connection, movieId, mode, value.FocusX, value.FocusY, null, token);
+                return value;
+            }
         }
-        CoverCropDto value = Manual(mode);
-        await StoreAsync(connection, movieId, mode, value.FocusX, value.FocusY, null, token);
-        return value;
+        return await ResolveAsync(movieId, token);
     }
 
     public async Task<IReadOnlyDictionary<long, CoverCropDto>> ResolveManyAsync(IEnumerable<long> movieIds, CancellationToken token = default)
@@ -107,7 +110,23 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
         return new("AutoFace", .5, .5, false);
     }
     private static string NormalizeMode(string? value, string fallback) => value is "AutoFace" or "Left" or "Center" or "Right" ? value : fallback;
-    private SqliteConnection Open() { var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWriteCreate }.ToString()); c.Open(); return c; }
+    private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = databasePath,
+            Mode = mode,
+            Cache = SqliteCacheMode.Private,
+            DefaultTimeout = mode == SqliteOpenMode.ReadOnly ? 2 : 1
+        }.ToString());
+        try {
+            await connection.OpenAsync(token);
+            await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
+            return connection;
+        } catch {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
     private static async Task<(string Mode, double? X, double? Y, string? Version)> ReadAsync(SqliteConnection c, long id, CancellationToken token)
     {
         await using SqliteCommand command = c.CreateCommand(); command.CommandText = "SELECT CoverCropMode,CoverFocusX,CoverFocusY,CoverVersion FROM MovieCoverCropSettings WHERE MovieId=$id"; command.Parameters.AddWithValue("$id", id);

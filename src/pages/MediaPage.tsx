@@ -2,7 +2,7 @@ import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded'
 import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRightRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
-import { Divider, MenuItem, MenuList, Paper, Snackbar, Stack } from '@mui/material'
+import { Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, MenuItem, MenuList, Paper, Snackbar, Stack, Typography } from '@mui/material'
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
@@ -13,7 +13,7 @@ import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { serialPoll } from '@/services/serialPoll'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
-import type { AdvancedSearchFilters, MediaItem, SafeDeletePreviewCommand } from '@/types/media'
+import type { AdvancedSearchFilters, FilteredMovieSyncResult, MediaItem, MovieGroup, SafeDeletePreviewCommand } from '@/types/media'
 
 const numericParam = (params: URLSearchParams, name: string) => {
   const value = Number(params.get(name) || 0)
@@ -48,6 +48,7 @@ export default function MediaPage() {
   const [selected, setSelected] = useState<number[]>([])
   const [editMode, setEditMode] = useState(false)
   const [syncAllBusy, setSyncAllBusy] = useState(false)
+  const [syncLaunchSummary, setSyncLaunchSummary] = useState<{ previewCount: number; result: FilteredMovieSyncResult }>()
   const [reloadSignal, setReloadSignal] = useState(0)
   const [syncTaskIds, setSyncTaskIds] = useState<number[]>([])
   const [contextMenu, setContextMenu] = useState<{ mouseX: number; mouseY: number; item: MediaItem; cropMode: 'AutoFace' | 'Left' | 'Center' | 'Right' }>()
@@ -55,6 +56,7 @@ export default function MediaPage() {
   const cropSubmenuRef = useRef<HTMLDivElement>(null)
   const [cropSubmenuOpen, setCropSubmenuOpen] = useState(false)
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
+  const [groupDialog, setGroupDialog] = useState<{ group?: MovieGroup; busy: boolean }>()
   const refresh = () => setReloadSignal((value) => value + 1)
   const trackSyncTasks = (taskIds?: number[]) => {
     if (taskIds?.length) setSyncTaskIds((current) => Array.from(new Set([...current, ...taskIds])))
@@ -139,9 +141,9 @@ export default function MediaPage() {
     try {
       const preview = await bridge.previewFilteredSync(filters)
       if (preview.count === 0) { setNotice('当前筛选结果没有匹配影片。'); return }
-      if (!window.confirm(`将同步当前筛选结果，共 ${preview.count} 部影片。`)) return
+      if (!window.confirm(`当前筛选匹配 ${preview.count} 部影片。已有任务将复用，不符合入队条件的影片会列明原因。继续提交？`)) return
       const result = await bridge.createFilteredSync(filters)
-      setNotice(result.message)
+      setSyncLaunchSummary({ previewCount: preview.count, result })
       trackSyncTasks(result.taskIds)
     } catch (reason) {
       setNotice((reason as Error).message)
@@ -152,6 +154,41 @@ export default function MediaPage() {
   const createBatchImageTasks = (type: string) => selected.length && Promise.all(selected.map((id) => bridge.generateMovieImage(id, type)))
     .then((results) => { setNotice(`已创建 ${results.length} 个${type === 'GIF' ? ' GIF' : '截图'}任务，可在任务中心查看进度。`); setSelected([]) })
     .catch((reason: Error) => setNotice(reason.message))
+  const createMovieGroup = async () => {
+    if (selected.length < 2 || !window.confirm(`将 ${selected.length} 部影片创建为聚合组？原影片和实体文件都会保留。`)) return
+    try {
+      const result = await bridge.createMovieGroup(selected, selected[0])
+      setNotice(result.message); setSelected([]); setEditMode(false); refresh()
+    } catch (reason) { setNotice((reason as Error).message) }
+  }
+  const openMovieGroup = async () => {
+    const movieId = selected[0]
+    if (!movieId) return
+    try {
+      const groups = await bridge.movieGroups(movieId)
+      if (!groups.length) { setNotice('所选影片尚未加入聚合组。'); return }
+      setGroupDialog({ group: groups[0], busy: false })
+    } catch (reason) { setNotice((reason as Error).message) }
+  }
+  const appendMovieGroup = async () => {
+    if (selected.length < 2 || !window.confirm('将所选影片追加到已有聚合组？原影片和实体文件都会保留。')) return
+    try {
+      const groups = await bridge.movieGroups(selected[0])
+      if (!groups.length) { setNotice('所选第一部影片尚未加入聚合组，请先创建聚合。'); return }
+      const result = await bridge.addMovieGroupMembers(groups[0].id, selected.slice(1), groups[0].canonicalMovieId)
+      setNotice(result.message); setSelected([]); setEditMode(false); refresh()
+    } catch (reason) { setNotice((reason as Error).message) }
+  }
+  const removeGroupMember = async (group: MovieGroup, movieId: number) => {
+    if (!window.confirm('解除后不会删除影片或实体文件，确定继续吗？')) return
+    setGroupDialog({ group, busy: true })
+    try {
+      const result = await bridge.removeMovieGroupMember(group.id, movieId)
+      setNotice(result.message)
+      const groups = await bridge.movieGroups(group.canonicalMovieId)
+      setGroupDialog(groups[0] ? { group: groups[0], busy: false } : undefined); refresh()
+    } catch (reason) { setNotice((reason as Error).message); setGroupDialog({ group, busy: false }) }
+  }
   const syncContextMovie = () => {
     const item = contextMenu?.item
     closeContextMenu()
@@ -193,11 +230,11 @@ export default function MediaPage() {
   const handleDeleteLaunched = (result: { message: string }) => { setNotice(`${result.message} 可在任务中心查看结果。`); closeDeleteDialog(); setSelected([]) }
 
   return <>
-    <MovieWall title="影片墙" description={(total) => `共 ${total} 部影片`} stateKey="lmm.movieWall.media" defaults={category.defaults} defaultLabel={category.label ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><StatusBadge tone="info" label={category.label}/></Stack> : undefined}
+    <MovieWall key={JSON.stringify(category.defaults)} title="影片墙" description={(total) => `共 ${total} 部影片`} stateKey="lmm.movieWall.media" defaults={category.defaults} defaultLabel={category.label && !category.defaults.metadataStatus ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><StatusBadge tone="info" label={category.label}/></Stack> : undefined}
       selectable={editMode} selectedIds={selected} onSelect={(item, checked) => setSelected((current) => checked ? Array.from(new Set([...current, item.dataId])) : current.filter((id) => id !== item.dataId))} onContextMenu={openContextMenu}
       onOpenItem={(item, openDefault) => editMode ? toggleSelect(item) : openDefault()} reloadSignal={reloadSignal}
-      primaryActions={(context) => {
-        const { items } = context
+       primaryActions={(context) => {
+         const { items, folderMode } = context
         const pageIds = items.map((item) => item.dataId)
         const allSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id))
         return !editMode
@@ -220,6 +257,9 @@ export default function MediaPage() {
         <MenuItem key="batch-screenshot" onClick={() => { closeContextMenu(); void createBatchImageTasks('Screenshot') }}>批量生成截图</MenuItem>,
         <MenuItem key="batch-gif" onClick={() => { closeContextMenu(); void createBatchImageTasks('GIF') }}>批量生成 GIF</MenuItem>,
         <MenuItem key="batch-rename" onClick={openContextRename}>批量重命名</MenuItem>,
+         <MenuItem key="group-create" onClick={() => { closeContextMenu(); void createMovieGroup() }} disabled={selected.length < 2}>创建影片聚合</MenuItem>,
+         <MenuItem key="group-append" onClick={() => { closeContextMenu(); void appendMovieGroup() }} disabled={selected.length < 2}>追加到已有聚合</MenuItem>,
+         <MenuItem key="group-view" onClick={() => { closeContextMenu(); void openMovieGroup() }} disabled={selected.length !== 1}>查看聚合成员</MenuItem>,
         <Divider key="batch-divider"/>,
         <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>删除影片文件</MenuItem>,
       ] : [
@@ -242,6 +282,28 @@ export default function MediaPage() {
       </MenuList>
     </Paper>}
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
+    <Dialog open={Boolean(syncLaunchSummary)} onClose={() => setSyncLaunchSummary(undefined)} fullWidth maxWidth="sm">
+      <DialogTitle>本次筛选同步提交结果</DialogTitle>
+      <DialogContent dividers>
+        {syncLaunchSummary && <Stack spacing={1}>
+          <Typography>提交时匹配 {syncLaunchSummary.result.count + (syncLaunchSummary.result.reused ?? 0) + (syncLaunchSummary.result.skipped ?? 0) + (syncLaunchSummary.result.failed ?? 0)} 部影片；新建 {syncLaunchSummary.result.count} 项，复用已有任务 {syncLaunchSummary.result.reused ?? 0} 项，跳过 {syncLaunchSummary.result.skipped ?? 0} 项，未创建 {syncLaunchSummary.result.failed ?? 0} 项。</Typography>
+          {syncLaunchSummary.previewCount !== syncLaunchSummary.result.count + (syncLaunchSummary.result.reused ?? 0) + (syncLaunchSummary.result.skipped ?? 0) + (syncLaunchSummary.result.failed ?? 0)
+            && <Typography color="warning.main">确认前预览为 {syncLaunchSummary.previewCount} 部；提交时筛选数据已变化，请以提交结果为准。</Typography>}
+          <Typography variant="body2" color="text.secondary">任务中心顶部统计的是全部可见历史任务，不代表本批新建数。任务完成后才会更新影片资料状态。</Typography>
+          {(syncLaunchSummary.result.issues ?? []).slice(0, 10).map(issue => <Typography key={issue.movieId} variant="body2">影片 {issue.movieId}：{issue.reason}</Typography>)}
+          {(syncLaunchSummary.result.issues?.length ?? 0) > 10 && <Typography variant="body2" color="text.secondary">其余 {syncLaunchSummary.result.issues!.length - 10} 项原因已计入上方汇总。</Typography>}
+        </Stack>}
+      </DialogContent>
+      <DialogActions><Button onClick={() => setSyncLaunchSummary(undefined)}>关闭</Button><Button onClick={() => { setSyncLaunchSummary(undefined); navigate('/tasks') }}>查看任务中心</Button></DialogActions>
+    </Dialog>
     <SafeDeleteDialog command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>
+    <Dialog open={Boolean(groupDialog)} onClose={() => !groupDialog?.busy && setGroupDialog(undefined)} fullWidth maxWidth="sm">
+      <DialogTitle>影片聚合成员</DialogTitle>
+      <DialogContent dividers>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>解除聚合只移除关系，不删除影片数据或实体文件。</Typography>
+        <Stack spacing={.75}>{groupDialog?.group?.members.map(member => <Stack key={member.movieId} direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}><Typography>{member.code || `影片 ${member.movieId}`} {member.title ? `· ${member.title}` : ''}</Typography><Button size="small" color="warning" disabled={groupDialog.busy} onClick={() => groupDialog.group && void removeGroupMember(groupDialog.group, member.movieId)}>解除</Button></Stack>)}</Stack>
+      </DialogContent>
+      <DialogActions><Button onClick={() => setGroupDialog(undefined)} disabled={groupDialog?.busy}>关闭</Button></DialogActions>
+    </Dialog>
   </>
 }

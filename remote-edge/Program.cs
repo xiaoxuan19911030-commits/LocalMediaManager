@@ -9,6 +9,7 @@ builder.Logging.AddFilter("System.Net.Http.HttpClient.upstream", LogLevel.Warnin
 string upstream = (Environment.GetEnvironmentVariable("LMM_EDGE_SERVER_ORIGIN") ?? "http://localmediamanager-server:47831").TrimEnd('/');
 string listen = Environment.GetEnvironmentVariable("LMM_EDGE_URL") ?? "https://0.0.0.0:47931";
 bool allowHttpTest = Environment.GetEnvironmentVariable("LMM_EDGE_ALLOW_HTTP_TEST") == "1";
+bool lanOnly = Environment.GetEnvironmentVariable("LMM_EDGE_LAN_ONLY") != "0";
 if (listen.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !allowHttpTest)
     throw new InvalidOperationException("Remote Edge 必须使用 HTTPS；仅隔离测试可设置 LMM_EDGE_ALLOW_HTTP_TEST=1。");
 if (!allowHttpTest)
@@ -31,6 +32,12 @@ var rateLimiter = new EdgeRateLimiter();
 app.UseCors();
 app.Use(async (context, next) => {
     string clientAddress = context.Connection.RemoteIpAddress?.MapToIPv4().ToString() ?? "unknown";
+    if (lanOnly && !EdgeLanAccess.IsAllowed(context.Connection.RemoteIpAddress))
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        await context.Response.WriteAsJsonAsync(new { code = "LAN_ONLY", message = "Remote Bridge 仅允许局域网访问。" });
+        return;
+    }
     EdgeRateLimitDecision decision = rateLimiter.TryEnter(clientAddress, context.Request.Path.Value);
     if (!decision.Allowed)
     {
@@ -44,6 +51,7 @@ app.Use(async (context, next) => {
     }
     if (context.Request.ContentLength is > 64 * 1024 * 1024) { context.Response.StatusCode = 413; return; }
     context.Request.Headers.Remove("X-LMM-Session");
+    context.Request.Headers.Remove("X-LMM-LAN-ACCESS");
     foreach (string header in context.Request.Headers.Keys.Where(k => k.StartsWith("X-Forwarded-", StringComparison.OrdinalIgnoreCase) || k.Equals("Forwarded", StringComparison.OrdinalIgnoreCase)).ToArray()) context.Request.Headers.Remove(header);
     await next();
 });
@@ -56,6 +64,7 @@ app.Run(async context => {
         if (pair.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) || pair.Key.Equals("X-LMM-Session", StringComparison.OrdinalIgnoreCase) || pair.Key.StartsWith("X-Forwarded-", StringComparison.OrdinalIgnoreCase) || pair.Key.Equals("Forwarded", StringComparison.OrdinalIgnoreCase)) continue;
         if (!request.Headers.TryAddWithoutValidation(pair.Key, pair.Value.ToArray()) && request.Content is not null) request.Content.Headers.TryAddWithoutValidation(pair.Key, pair.Value.ToArray());
     }
+    request.Headers.TryAddWithoutValidation("X-LMM-LAN-ACCESS", "1");
     using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
     context.Response.StatusCode = (int)response.StatusCode;
     foreach (var pair in response.Headers) context.Response.Headers[pair.Key] = pair.Value.ToArray();

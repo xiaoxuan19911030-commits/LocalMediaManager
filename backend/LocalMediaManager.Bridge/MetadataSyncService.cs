@@ -25,13 +25,14 @@ public sealed class MetadataSyncService(
         var watch = Stopwatch.StartNew();
         string providerId = NormalizeProviderId(request.ProviderId);
         try {
+            cancellationToken.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(request.Code))
                 return Failure(providerId, watch, "INVALID_REQUEST", "Code is required.");
             if (providerId != MdcNgProviderId)
                 return Failure(providerId, watch, "PROVIDER_UNSUPPORTED", $"Unsupported metadata provider: {providerId}.");
 
             MdcNgSettingsDto mdcSettings = await settings.ReadMdcNgAsync();
-            if (string.IsNullOrWhiteSpace(request.ProviderId) && !mdcSettings.Enabled)
+            if (!mdcSettings.Enabled)
                 return Failure(providerId, watch, "PROVIDER_DISABLED", "MDC-NG metadata provider is disabled.");
 
             MdcNgScrapeResult scrape = await mdcNg.ScrapeAsync(

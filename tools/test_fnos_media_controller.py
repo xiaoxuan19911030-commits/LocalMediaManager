@@ -18,6 +18,23 @@ spec.loader.exec_module(m)
 TEMPLATE = (ROOT / 'fnos/cmd/media-auth.compose.yaml').read_text()
 
 
+class DiagnosticLogRetentionTests(unittest.TestCase):
+    def test_diagnostic_log_and_backup_remain_bounded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'fnos-upgrade-diagnostic.log'
+            path.write_bytes(b'legacy\n' * 1000)
+            with patch.object(m, 'LOG_PATH', str(path)), \
+                    patch.object(m, 'MAX_DIAGNOSTIC_LOG_BYTES', 256), \
+                    patch.object(m, 'MAX_DIAGNOSTIC_ENTRY_BYTES', 80), \
+                    patch.object(m, 'LOG_STAGES', True):
+                for number in range(20):
+                    m.diagnostic('entry-%02d %s' % (number, 'x' * 100))
+                m.stage('COMPLETE')
+            self.assertLessEqual(path.stat().st_size, 256)
+            self.assertLessEqual(Path(str(path) + '.1').stat().st_size, 256)
+            self.assertIn(b'stage=COMPLETE', path.read_bytes())
+
+
 class FakeController(m.Controller):
     def __init__(self, root):
         self.app, self.var = str(root / 'app'), str(root / 'state')
@@ -339,6 +356,13 @@ class ControllerTests(unittest.TestCase):
         with patch.object(self.c, 'docker', return_value='one\ntwo\n'), self.assertRaises(m.SyncError):
             m.Controller.container(self.c, m.SERVER)
 
+    def test_stale_server_container_is_ignored_when_current_image_is_unique(self):
+        stale = {'Config': {'Image': 'ghcr.io/example/localmediamanager-server:1.9.7'}, 'State': {'Running': True}}
+        current = copy.deepcopy(self.c.server)
+        with patch.object(self.c, 'docker', side_effect=['stale\ncurrent\n', json.dumps([stale]), json.dumps([current])]):
+            selected = m.Controller.container(self.c, m.SERVER)
+        self.assertEqual(selected['Config']['Image'], self.c.image)
+
     def test_non_media_changes_refused(self):
         config = {'services': {m.SERVER: {'volumes': []}}}
         with patch.object(self.c, 'docker', return_value=json.dumps(config)), self.assertRaises(m.SyncError):
@@ -484,6 +508,21 @@ class ControllerTests(unittest.TestCase):
         with patch.object(m.subprocess, 'run', return_value=result):
             with self.assertRaisesRegex(m.SyncError, '^docker-operation-failed$'):
                 m.Controller.docker(self.c, 'ps')
+
+    def test_polled_docker_success_does_not_append_output_and_failure_is_bounded(self):
+        log = self.root / 'upgrade.log'
+        success = type('Result', (), {'returncode': 0, 'stdout': 'private-output' * 10000, 'stderr': ''})()
+        failure = type('Result', (), {'returncode': 1, 'stdout': '',
+                                      'stderr': 'x' * 10000 + ' token=private-token'})()
+        with patch.object(m, 'LOG_PATH', str(log)), patch.object(m.subprocess, 'run', return_value=success):
+            self.assertEqual(m.Controller.docker(self.c, 'ps'), success.stdout)
+        self.assertFalse(log.exists())
+        with patch.object(m, 'LOG_PATH', str(log)), patch.object(m.subprocess, 'run', return_value=failure):
+            with self.assertRaisesRegex(m.SyncError, '^docker-operation-failed$'):
+                m.Controller.docker(self.c, 'ps')
+        recorded = log.read_text()
+        self.assertLess(len(recorded), 2300)
+        self.assertNotIn('private-token', recorded)
 
 
 if __name__ == '__main__':

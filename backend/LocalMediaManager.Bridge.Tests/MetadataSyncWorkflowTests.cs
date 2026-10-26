@@ -67,6 +67,41 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         Assert.Equal(1, requests);
     }
 
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("ABP-001", true)]
+    public async Task MetaTubeSearchWithoutNumberRequiresVerifiableDetailNumber(string detailNumber, bool accepted)
+    {
+        var provider = new MetaTubeProvider(new FakeHttpClientFactory(request => {
+            string body = request.RequestUri!.AbsolutePath.Contains("search")
+                ? """{"data":[{"provider":"FANZA","id":"remote-1","title":"Candidate without number"}]}"""
+                : $"{{\"data\":{{\"number\":\"{detailNumber}\",\"title\":\"Candidate without number\"}}}}";
+            return new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        }));
+
+        MetadataSearchResult result = Assert.Single(await provider.SearchAsync("ABP-001", Context(), CancellationToken.None));
+        Assert.Equal("", result.Code);
+        ProviderMetadata? metadata = await provider.GetMetadataAsync(result, Context(), CancellationToken.None);
+        Assert.Equal(accepted, metadata is not null);
+        if (accepted) Assert.Equal("ABP-001", metadata!.Code);
+    }
+
+    [Fact]
+    public async Task MetaTubeDetailNotFoundReturnsNoCandidateWithoutRetries()
+    {
+        int requests = 0;
+        var provider = new MetaTubeProvider(new FakeHttpClientFactory(_ => {
+            requests++;
+            return new(HttpStatusCode.NotFound) { Content = new StringContent("not found") };
+        }));
+
+        ProviderMetadata? metadata = await provider.GetMetadataAsync(
+            new("FANZA", "missing", "ABP-404", null), Context(), CancellationToken.None);
+
+        Assert.Null(metadata);
+        Assert.Equal(1, requests);
+    }
+
     [Fact]
     public async Task MetaTubeUsesFirstPreviewAsFanartWhenProviderOmitsBackdrop()
     {
@@ -105,9 +140,88 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
 
         Assert.NotNull(metadata);
         Assert.Contains(metadata.Images, image => image.Type == "Poster" && image.Url == "http://127.0.0.1:8080/v1/images/primary/FANZA/118abf252");
+        Assert.Single(metadata.Images.Where(image => image.Type == "Poster"));
+        Assert.Contains(metadata.FallbackImages!, image => image.Type == "Poster" && image.Url == "https://img.example/full-jacket.jpg");
         Assert.Contains(metadata.Images, image => image.Type == "Fanart" && image.Url == "https://img.example/full-jacket.jpg");
         Assert.DoesNotContain(metadata.Images, image => image.Type == "Fanart" && image.Url == "https://img.example/preview-1.jpg");
         Assert.Contains(metadata.Images, image => image.Type == "Preview" && image.Url == "https://img.example/preview-1.jpg");
+    }
+
+    [Fact]
+    public async Task MetaTubePreservesImageQueryForDownloadButNotStoredProvenance()
+    {
+        var provider = new MetaTubeProvider(new FakeHttpClientFactory(_ => new(HttpStatusCode.OK) {
+            Content = new StringContent("""{"data":{"provider":"FANZA","id":"signed","number":"ABF-252","title":"Signed","cover_url":"https://img.example/cover.jpg?signature=example","backdrop_url":"https://img.example/backdrop.jpg?signature=example","preview_images":["https://img.example/preview.jpg?signature=example"],"actor_images":[{"name":"Actor A","image_url":"https://img.example/actor.jpg?signature=example"}]}}""", Encoding.UTF8, "application/json"),
+        }));
+        ProviderMetadata? metadata = await provider.GetMetadataAsync(new("FANZA", "signed", "ABF-252", null),
+            Context(new(true, "http://127.0.0.1:8080/", 30, true, false, true, true)), CancellationToken.None);
+
+        Assert.NotNull(metadata);
+        Assert.Contains(metadata.FallbackImages!, image => image.Url == "https://img.example/cover.jpg?signature=example");
+        Assert.Contains(metadata.Images, image => image.Type == "Fanart" && image.Url == "https://img.example/backdrop.jpg?signature=example");
+        Assert.Contains(metadata.Images, image => image.Type == "Preview" && image.Url == "https://img.example/preview.jpg?signature=example");
+        Assert.Contains(metadata.ActorImages!, image => image.ImageUrl == "https://img.example/actor.jpg?signature=example");
+        Assert.Equal("https://img.example/cover.jpg", ImageDownloadService.SourceUrlForStorage(metadata.FallbackImages![0].Url));
+    }
+
+    [Fact]
+    public async Task FailedMetaTubePrimaryPosterOffersDirectCoverAsAlternate()
+    {
+        var factory = new FakeHttpClientFactory(request => {
+            string body = request.RequestUri!.AbsolutePath.Contains("search")
+                ? """{"data":[{"provider":"FANZA","id":"118abf252","number":"ABF-252","title":"ABF"}]}"""
+                : """{"data":{"provider":"FANZA","id":"118abf252","number":"ABF-252","title":"ABF","cover_url":"https://img.example/full-jacket.jpg"}}""";
+            return new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        });
+        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(factory), new JavBusProvider(factory));
+        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { Enabled = false }) with {
+            RequestedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Poster" },
+        };
+        var failure = new ImageDownloadFailure("Poster", "MetaTube/FANZA",
+            "http://127.0.0.1:8080/v1/images/primary/FANZA/118abf252", false,
+            new HttpRequestException("Not Found", null, HttpStatusCode.NotFound));
+
+        IReadOnlyList<MetadataImage> alternatives = await provider.FindAlternateImagesAsync("ABF-252", context,
+            [failure], CancellationToken.None);
+
+        Assert.Contains(alternatives, image => image.Type == "Poster" && image.Url == "https://img.example/full-jacket.jpg");
+        Assert.DoesNotContain(alternatives, image => image.Url == failure.Url);
+    }
+
+    [Fact]
+    public async Task CompositeNoMatchWithAnotherSourceFailureIsNotNoResult()
+    {
+        var metaTubeFactory = new FakeHttpClientFactory(_ => new(HttpStatusCode.OK) {
+            Content = new StringContent("{\"data\":[]}", Encoding.UTF8, "application/json")
+        });
+        var javBusFactory = new FakeHttpClientFactory(_ => new(HttpStatusCode.ServiceUnavailable));
+        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory),
+            new JavBusProvider(javBusFactory));
+        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { RetryCount = 0 });
+
+        HttpRequestException error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            provider.GetMetadataAsync(new("Composite", "ABP-001", "ABP-001", null), context, CancellationToken.None));
+
+        Assert.Contains("尚不能认定全部来源均无结果", error.Message);
+    }
+
+    [Fact]
+    public async Task CompositeDetailFailureWithAnotherNoMatchIsNotNoResult()
+    {
+        var metaTubeFactory = new FakeHttpClientFactory(request => new(request.RequestUri!.AbsolutePath.Contains("search")
+            ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable) {
+            Content = new StringContent("{\"data\":[{\"provider\":\"FANZA\",\"id\":\"abp\",\"number\":\"ABP-001\"}]}",
+                Encoding.UTF8, "application/json")
+        });
+        var javBusFactory = new FakeHttpClientFactory(_ => new(HttpStatusCode.NotFound));
+        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory),
+            new JavBusProvider(javBusFactory));
+        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { RetryCount = 0 });
+
+        HttpRequestException error = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            provider.GetMetadataAsync(new("Composite", "ABP-001", "ABP-001", null), context, CancellationToken.None));
+
+        Assert.Contains("尚不能认定全部来源均无结果", error.Message);
     }
 
     [Fact]
@@ -155,23 +269,8 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
     [Fact]
     public async Task CompositeProviderFillsMissingFieldsWithoutAppendingExistingCollections()
     {
-        int manualJobReads = 0;
         int javBusRequests = 0;
         var providerLogs = new List<string>();
-        var mdcFactory = new FakeHttpClientFactory(request => {
-            if (request.RequestUri!.AbsolutePath == "/api/version")
-                return new(HttpStatusCode.OK) { Content = new StringContent("15.9") };
-            if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath == "/api/manual-jobs")
-                return new(HttpStatusCode.OK) { Content = new StringContent("") };
-            if (request.RequestUri.AbsolutePath == "/api/manual-jobs") {
-                manualJobReads++;
-                string body = manualJobReads == 1 ? "{\"data\":[]}" : "{\"data\":[{\"id\":11,\"source_pathes\":\"[\\\"/media/ABW-276.mp4\\\"]\",\"status\":1,\"total_count\":1}]}";
-                return new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
-            }
-            if (request.RequestUri.AbsolutePath == "/api/tasks_full")
-                return new(HttpStatusCode.OK) { Content = new StringContent("{\"data\":[{\"id\":21,\"manual_job_id\":11,\"status\":1,\"metadata\":{\"Number\":\"ABW-276\",\"Title\":\"MDC title\",\"Director\":\"Director\",\"Studio\":\"Studio\",\"Series\":\"Series\",\"Actors\":\"Actor\",\"Tags\":\"Tag\",\"Runtime\":\"120\",\"Release\":\"2024-01-01\",\"Preview_images\":[\"https://img.example/preview.jpg\"]}}]}", Encoding.UTF8, "application/json") };
-            return new(HttpStatusCode.NotFound);
-        });
         var metaTubeFactory = new FakeHttpClientFactory(request => {
             string body = request.RequestUri!.AbsolutePath.Contains("search")
                 ? "{\"data\":[{\"provider\":\"FANZA\",\"id\":\"abw\",\"number\":\"ABW-276\",\"title\":\"MetaTube title\"}]}"
@@ -182,7 +281,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             javBusRequests++;
             return new(HttpStatusCode.OK) { Content = new StringContent(JavBusHtml().Replace("ABP-001", "ABW-276"), Encoding.UTF8, "text/html") };
         });
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(mdcFactory), new MetaTubeProvider(metaTubeFactory), new JavBusProvider(javBusFactory));
+        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory), new JavBusProvider(javBusFactory));
         MetadataProviderContext context = Context(new(true, "http://metatube/", 30, true, false, true, true),
             new(true, 3, "https://www.javbus.com/", 30, 0, "", true, true)) with {
             CurrentMoviePath = "/media/ABW-276.mp4",
@@ -193,24 +292,21 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         ProviderMetadata? metadata = await provider.GetMetadataAsync(new("Composite", "ABW-276", "ABW-276", null), context, CancellationToken.None);
 
         Assert.NotNull(metadata);
-        Assert.Equal("MDC title", metadata.Title);
-        Assert.Contains("Tag", metadata.Genres);
-        Assert.DoesNotContain("Meta genre", metadata.Genres);
+        Assert.Equal("MetaTube title", metadata.Title);
+        Assert.Contains("Meta genre", metadata.Genres);
         Assert.DoesNotContain("Drama", metadata.Genres);
-        Assert.Contains("Actor", metadata.Actors);
-        Assert.DoesNotContain("Meta actor", metadata.Actors);
+        Assert.Contains("Meta actor", metadata.Actors);
         Assert.DoesNotContain("Actor A", metadata.Actors);
-        Assert.Contains(metadata.Images, image => image.Type == "Preview" && image.Url == "https://img.example/preview.jpg");
-        Assert.DoesNotContain(metadata.Images, image => image.Type == "Preview" && image.Url == "https://img.example/meta-preview.jpg");
+        Assert.Contains(metadata.Images, image => image.Type == "Preview" && image.Url == "https://img.example/meta-preview.jpg");
         Assert.Single(metadata.Images, image => image.Type == "Preview");
         Assert.Contains(metadata.Images, image => image.Type == "Poster");
         Assert.Contains(metadata.Images, image => image.Type == "Fanart");
-        Assert.Equal(0, javBusRequests);
-        Assert.Contains(providerLogs, message => message.StartsWith("MDC-NG:开始"));
+        Assert.True(javBusRequests > 0);
+        Assert.DoesNotContain(providerLogs, message => message.StartsWith("MDC-NG:开始"));
         Assert.Contains(providerLogs, message => message.StartsWith("MetaTube:开始"));
-        Assert.DoesNotContain(providerLogs, message => message.StartsWith("JavBus:开始"));
+        Assert.Contains(providerLogs, message => message.StartsWith("JavBus:开始"));
         Assert.Contains(providerLogs, message => message.StartsWith("元数据合并:最终字段"));
-        Assert.Equal("MDC-NG", metadata.FieldSources!["Genres"]);
+        Assert.Equal("MetaTube/FANZA", metadata.FieldSources!["Genres"]);
     }
 
     [Fact]
@@ -453,7 +549,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Thu063SyncCompletesWithoutWarningWhenProviderOmitsDirector()
+    public async Task Thu063SyncPreservesDirectorAndReportsMissingImages()
     {
         await using (var connection = await Open()) {
             await InsertMovie(connection, 1, "THU-063");
@@ -476,9 +572,9 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         await executor.StopAsync(CancellationToken.None);
 
         await using var verify = await Open();
-        Assert.Equal("Completed", status);
+        Assert.Equal("CompletedWithWarnings", status);
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MovieDirectors md JOIN Directors d ON d.Id=md.DirectorId WHERE md.MovieId=1 AND d.Name='Director Old'"));
-        Assert.Equal(0, await Scalar(verify, $"SELECT COUNT(*) FROM TaskLogs WHERE TaskId={launch.TaskId} AND Level='Warning'"));
+        Assert.True(await Scalar(verify, $"SELECT COUNT(*) FROM TaskLogs WHERE TaskId={launch.TaskId} AND Level='Warning' AND Message LIKE '%图片%' ") > 0);
     }
 
     [Fact]
@@ -503,7 +599,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             await Execute(connection, "UPDATE Tasks SET CreatedAt=$at WHERE Id=$id", ("$at", DateTimeOffset.UtcNow.AddMinutes(-6).ToString("O")), ("$id", launch.TaskId));
 
         await executor.StartAsync(CancellationToken.None);
-        Assert.Equal("Completed", await WaitForTerminalStatusAsync(launch.TaskId));
+        Assert.Equal("CompletedWithWarnings", await WaitForTerminalStatusAsync(launch.TaskId));
         await executor.StopAsync(CancellationToken.None);
 
         await using var verify = await Open();
@@ -677,6 +773,51 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task JavBusKeepsDirectorStudioSeriesAndDateWhenPageHasNoTitleCastOrImage()
+    {
+        const string html = """
+            <html><body>
+            <p><span class="header">識別碼:</span> ABP-001</p>
+            <p><span class="header">發行日期:</span> 2024-01-02</p>
+            <p><span class="header">導演:</span> <a>Director A</a></p>
+            <p><span class="header">製作商:</span> <a>Studio A</a></p>
+            <p><span class="header">系列:</span> <a>Series A</a></p>
+            </body></html>
+            """;
+        var provider = new JavBusProvider(new FakeHttpClientFactory(_ => new(HttpStatusCode.OK) {
+            Content = new StringContent(html, Encoding.UTF8, "text/html")
+        }));
+        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { Enabled = true });
+
+        MetadataSearchResult result = Assert.Single(await provider.SearchAsync("ABP-001", context, CancellationToken.None));
+        ProviderMetadata? metadata = await provider.GetMetadataAsync(result, context, CancellationToken.None);
+
+        Assert.NotNull(metadata);
+        Assert.Null(metadata.Title);
+        Assert.Equal("Director A", metadata.Director);
+        Assert.Equal("Studio A", metadata.Studio);
+        Assert.Equal("Series A", metadata.Series);
+        Assert.Equal("2024-01-02", metadata.ReleaseDate);
+
+        await using var connection = await Open();
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await Execute(connection, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'ABP-001','Manual title',0,0,'pending','Test',$at,$at)", ("$at", at));
+        await Execute(connection, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,UpdatedAt) VALUES(1,1,4,$at)", ("$at", at));
+        await Execute(connection, "INSERT INTO Tasks(Id,TaskType,Status,Progress,TotalItems,CompletedItems,CreatedAt,CurrentMovieId) VALUES(1,'Sync','WritingMetadata',80,1,0,$at,1)", ("$at", at));
+        await new MetadataWriteService(Database).ApplyAsync(1,
+            new SyncMovie(1, "ABP-001", "Manual title", null, null, 0, null, null),
+            metadata, new([], null, []), false, CancellationToken.None);
+
+        Assert.Equal("Manual title", await Text(connection, "SELECT Title FROM Movies WHERE Id=1"));
+        Assert.Equal("2024-01-02", await Text(connection, "SELECT ReleaseDate FROM Movies WHERE Id=1"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM MovieDirectors WHERE MovieId=1"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM MovieStudios WHERE MovieId=1"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM MovieSeries WHERE MovieId=1"));
+        Assert.Equal(1, await Scalar(connection, "SELECT IsFavorite FROM UserMovieState WHERE MovieId=1"));
+        Assert.Equal(4, await Scalar(connection, "SELECT UserRating FROM UserMovieState WHERE MovieId=1"));
+    }
+
+    [Fact]
     public async Task OfflineStandardMovieStillSynchronizesByNumberWithoutChangingMediaPath()
     {
         await using (var connection = await Open()) {
@@ -706,7 +847,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         }
         await executor.StopAsync(CancellationToken.None);
 
-        Assert.Equal("Completed", status);
+        Assert.Equal("CompletedWithWarnings", status);
         await using SqliteConnection verify = await Open();
         Assert.Equal("Offline metadata", await Text(verify, "SELECT Title FROM Movies WHERE Id=1"));
         Assert.Equal("Z:\\offline\\OFF-001.mp4", await Text(verify, "SELECT FilePath FROM MediaFiles WHERE MovieId=1"));
@@ -744,7 +885,74 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ProviderDiagnosticsSkipsPathBasedMdcNgForOfflineMediaOnly()
+    public async Task SyncTaskMarksMixedNoMatchAndProviderFailureAsFailed()
+    {
+        await using (var connection = await Open()) {
+            await InsertMovie(connection, 1, "NONE-002");
+            await InsertPrimaryFile(connection, 1, "NONE-002");
+        }
+        MetadataProviderSettingsService settings = new(Database);
+        await settings.SaveMetaTubeAsync(new(true, "http://127.0.0.1:8080/", 30, true, false, true, true));
+        await settings.SaveJavBusAsync(SettingsDefaults.JavBus with { RetryCount = 0 });
+        var metaTubeFactory = new FakeHttpClientFactory(_ => new(HttpStatusCode.OK) {
+            Content = new StringContent("{\"data\":[]}", Encoding.UTF8, "application/json")
+        });
+        var javBusFactory = new FakeHttpClientFactory(_ => new(HttpStatusCode.ServiceUnavailable));
+        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory),
+            new JavBusProvider(javBusFactory));
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var executor = new MetadataSyncExecutor(Database, resolver, settings, CreateDiagnostics(settings), provider,
+            new MetadataWriteService(Database), new ImageDownloadService(metaTubeFactory), new NfoService(Database, resolver),
+            new TaskLogService(Database));
+
+        MetadataSyncLaunchResult launch = await executor.EnqueueAsync(1, "Manual");
+        await executor.StartAsync(CancellationToken.None);
+        string status = await WaitForTerminalStatusAsync(launch.TaskId);
+        await executor.StopAsync(CancellationToken.None);
+
+        Assert.Equal("Failed", status);
+        await using SqliteConnection verify = await Open();
+        Assert.Contains("尚不能认定", await Text(verify, $"SELECT ErrorMessage FROM Tasks WHERE Id={launch.TaskId}"));
+        Assert.Equal(0, await Scalar(verify, "SELECT IsScraped FROM Movies WHERE Id=1"));
+    }
+
+    [Fact]
+    public async Task SyncTaskDoesNotCallPreflightSkippedSourceAsNoResult()
+    {
+        await using (var connection = await Open()) {
+            await InsertMovie(connection, 1, "NONE-003");
+            await InsertPrimaryFile(connection, 1, "NONE-003");
+        }
+        MetadataProviderSettingsService settings = new(Database);
+        await settings.SaveMetaTubeAsync(new(true, "http://127.0.0.1:8080/", 30, true, false, true, true));
+        await settings.SaveJavBusAsync(SettingsDefaults.JavBus with { RetryCount = 0 });
+        var metaTubeFactory = new FakeHttpClientFactory(_ => new(HttpStatusCode.OK) {
+            Content = new StringContent("{\"data\":[]}", Encoding.UTF8, "application/json")
+        });
+        var javBusFactory = new FakeHttpClientFactory(_ => throw new InvalidOperationException("Skipped JavBus was queried"));
+        var diagnostics = new ProviderDiagnosticsService(settings,
+            new MetaTubeProvider(metaTubeFactory), new JavBusProvider(javBusFactory));
+        await diagnostics.ReportRuntimeFailureAsync("JavBus", new HttpRequestException("source offline"), CancellationToken.None);
+        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory),
+            new JavBusProvider(javBusFactory));
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var executor = new MetadataSyncExecutor(Database, resolver, settings, diagnostics, provider,
+            new MetadataWriteService(Database), new ImageDownloadService(metaTubeFactory), new NfoService(Database, resolver),
+            new TaskLogService(Database));
+
+        MetadataSyncLaunchResult launch = await executor.EnqueueAsync(1, "Manual");
+        await executor.StartAsync(CancellationToken.None);
+        string status = await WaitForTerminalStatusAsync(launch.TaskId);
+        await executor.StopAsync(CancellationToken.None);
+
+        Assert.Equal("Blocked", status);
+        await using SqliteConnection verify = await Open();
+        Assert.Contains("JavBus 未完成核查", await Text(verify, $"SELECT ErrorMessage FROM Tasks WHERE Id={launch.TaskId}"));
+        Assert.Equal(0, await Scalar(verify, "SELECT IsScraped FROM Movies WHERE Id=1"));
+    }
+
+    [Fact]
+    public async Task ProviderDiagnosticsAlwaysSkipsRetiredMdcNg()
     {
         var factory = new FakeHttpClientFactory(request => request.RequestUri!.AbsolutePath switch {
             "/api/version" => new(HttpStatusCode.OK) { Content = new StringContent("v1.36.0") },
@@ -753,7 +961,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             _ => new(HttpStatusCode.OK) { Content = new StringContent("<html><body>ok</body></html>") },
         });
         MetadataProviderSettingsService settings = new(Database);
-        var diagnostics = new ProviderDiagnosticsService(settings, new MdcNgProvider(factory), new MetaTubeProvider(factory), new JavBusProvider(factory));
+        var diagnostics = new ProviderDiagnosticsService(settings, new MetaTubeProvider(factory), new JavBusProvider(factory));
         await diagnostics.ReportRuntimeSuccessAsync("MDC-NG", CancellationToken.None);
         await diagnostics.ReportRuntimeSuccessAsync("MetaTube", CancellationToken.None);
         await diagnostics.ReportRuntimeSuccessAsync("JavBus", CancellationToken.None);
@@ -768,7 +976,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
 
         Assert.False(filtered.MdcNg.Enabled);
         Assert.True(filtered.MetaTube.Enabled);
-        Assert.Contains(messages, message => message.Contains("PathMappingMissing") && message.Contains("按番号继续"));
+        Assert.DoesNotContain(messages, message => message.Contains("MDC-NG"));
     }
 
     [Fact]
@@ -819,7 +1027,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             _ => new(HttpStatusCode.OK) { Content = new StringContent("<html><body>ok</body></html>") },
         });
         MetadataProviderSettingsService settings = new(Database);
-        var diagnostics = new ProviderDiagnosticsService(settings, new MdcNgProvider(factory), new MetaTubeProvider(factory), new JavBusProvider(factory));
+        var diagnostics = new ProviderDiagnosticsService(settings, new MetaTubeProvider(factory), new JavBusProvider(factory));
         await diagnostics.ReportRuntimeSuccessAsync("MDC-NG", CancellationToken.None);
         await diagnostics.ReportRuntimeSuccessAsync("MetaTube", CancellationToken.None);
         await diagnostics.ReportRuntimeSuccessAsync("JavBus", CancellationToken.None);
@@ -828,6 +1036,27 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
 
         Assert.False(filtered.MetaTube.Enabled);
         Assert.True(filtered.JavBus.Enabled);
+    }
+
+    [Fact]
+    public async Task RuntimeAmaneFailureSkipsMovieRequestsAndExplainsWhy()
+    {
+        var factory = new FakeHttpClientFactory(_ => new(HttpStatusCode.OK));
+        MetadataProviderSettingsService settings = new(Database);
+        var diagnostics = new ProviderDiagnosticsService(settings,
+            new MetaTubeProvider(factory), new JavBusProvider(factory));
+        await diagnostics.ReportRuntimeFailureAsync("Amane", new HttpRequestException("connection refused"), CancellationToken.None);
+        var messages = new List<string>();
+        MetadataProviderContext context = Context() with {
+            Amane = new AmaneSettingsDto(true, "http://amane/"),
+            ProviderLog = (source, message, _) => { messages.Add($"{source}: {message}"); return Task.CompletedTask; },
+        };
+
+        MetadataProviderContext filtered = await diagnostics.FilterMovieProvidersAsync(context, CancellationToken.None);
+
+        Assert.False(filtered.Amane.Enabled);
+        Assert.True(filtered.MetaTube.Enabled);
+        Assert.Contains(messages, message => message.Contains("Amane") && message.Contains("健康检查未通过"));
     }
 
     [Fact]
@@ -845,7 +1074,24 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.NotFound, "未找到")]
+    [InlineData("")]
+    [InlineData("ABP-999")]
+    public async Task JavBusDoesNotTrustQueryNumberWhenPageNumberIsMissingOrDifferent(string pageCode)
+    {
+        string codeField = pageCode.Length == 0 ? "" : $"<p><span class=\"header\">識別碼:</span> {pageCode}</p>";
+        string html = $"<html><body><h3>Unrelated title</h3>{codeField}<p><span class=\"header\">導演:</span> Another director</p></body></html>";
+        var provider = new JavBusProvider(new FakeHttpClientFactory(_ => new(HttpStatusCode.OK) {
+            Content = new StringContent(html, Encoding.UTF8, "text/html")
+        }));
+        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { Enabled = true });
+
+        Assert.Empty(await provider.SearchAsync("ABP-001", context, CancellationToken.None));
+        ProviderMetadata? metadata = await provider.GetMetadataAsync(
+            new("JavBus", "https://www.javbus.com/ABP-001", "ABP-001", null), context, CancellationToken.None);
+        Assert.Null(metadata);
+    }
+
+    [Theory]
     [InlineData(HttpStatusCode.Forbidden, "请求被拒绝")]
     [InlineData((HttpStatusCode)429, "请求过于频繁")]
     public async Task JavBusClassifiesHttpFailures(HttpStatusCode status, string expected)
@@ -856,6 +1102,17 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             provider.GetMetadataAsync(new("JavBus", "ABP-404", "ABP-404", null), Context(), CancellationToken.None));
 
         Assert.Contains(expected, error.Message);
+    }
+
+    [Fact]
+    public async Task JavBusDetailNotFoundReturnsNoCandidate()
+    {
+        var provider = new JavBusProvider(new FakeHttpClientFactory(_ => new(HttpStatusCode.NotFound)));
+
+        ProviderMetadata? metadata = await provider.GetMetadataAsync(
+            new("JavBus", "ABP-404", "ABP-404", null), Context(), CancellationToken.None);
+
+        Assert.Null(metadata);
     }
 
     [Fact]
@@ -1143,14 +1400,14 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
 
         await executor.StartAsync(CancellationToken.None);
         string? status = null;
-        for (int attempt = 0; attempt < 50 && status != "Completed"; attempt++) {
+        for (int attempt = 0; attempt < 50 && status is not ("Completed" or "CompletedWithWarnings"); attempt++) {
             await Task.Delay(50);
             await using SqliteConnection check = await Open();
             status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
         }
         await executor.StopAsync(CancellationToken.None);
 
-        Assert.Equal("Completed", status);
+        Assert.Equal("CompletedWithWarnings", status);
     }
 
     [Fact]
@@ -1254,14 +1511,14 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
 
         await executor.StartAsync(CancellationToken.None);
         string? status = null;
-        for (int attempt = 0; attempt < 50 && status != "Completed"; attempt++) {
+        for (int attempt = 0; attempt < 50 && status is not ("Completed" or "CompletedWithWarnings"); attempt++) {
             await Task.Delay(50);
             await using SqliteConnection check = await Open();
             status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
         }
         await executor.StopAsync(CancellationToken.None);
 
-        Assert.Equal("Completed", status);
+        Assert.Equal("CompletedWithWarnings", status);
         Assert.Contains("q=SSIS-906", searchQuery);
     }
 
@@ -1287,14 +1544,14 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
 
         await executor.StartAsync(CancellationToken.None);
         string? status = null;
-        for (int attempt = 0; attempt < 50 && status != "Completed"; attempt++) {
+        for (int attempt = 0; attempt < 50 && status is not ("Completed" or "CompletedWithWarnings"); attempt++) {
             await Task.Delay(50);
             await using SqliteConnection check = await Open();
             status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
         }
         await executor.StopAsync(CancellationToken.None);
 
-        Assert.Equal("Completed", status);
+        Assert.Equal("CompletedWithWarnings", status);
     }
 
     [Fact]
@@ -1353,7 +1610,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
     private static ProviderDiagnosticsService CreateDiagnostics(MetadataProviderSettingsService settings, IHttpClientFactory? factory = null)
     {
         IHttpClientFactory diagnosticsFactory = factory ?? new FakeHttpClientFactory(_ => new(HttpStatusCode.OK) { Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json") });
-        return new(settings, new MdcNgProvider(), new MetaTubeProvider(diagnosticsFactory), new JavBusProvider(diagnosticsFactory),
+        return new(settings, new MetaTubeProvider(diagnosticsFactory), new JavBusProvider(diagnosticsFactory),
             enableNetworkFiltering: false);
     }
     private LibraryWorkflowService CreateLibraryService() => new(Database);

@@ -54,6 +54,7 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
       return
     }
     const startedAt = performance.now()
+    let completed = false
     const requestId = performanceDiagnosticsEnabled() ? createOperationId() : undefined
     recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_REQUEST', durationMs: 0, result: 'Started', extra: { source: src.split('?')[0], lazy: !eager } })
     const retry = createOneShotRetry()
@@ -65,11 +66,13 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
         const url = resource ? await resolveImageResource(resource, force) : src
         if (!active) return
         recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_TICKET_READY', durationMs: performance.now() - ticketStartedAt, result: 'Success', extra: { attempt, ticketSource: resource ? 'ExistingResolver-cache-or-shared-request' : 'NotApplicable', ticketRequestRelationship: 'Unknown' } })
-        const networkUrl = requestId && resource ? `${url}${url.includes('?') ? '&' : '?'}lmmRequestId=${requestId}` : url
         recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_NETWORK_DISPATCH', durationMs: performance.now() - startedAt, result: 'Started', extra: { source: src.split('?')[0], clientStartedUtcMs: performance.timeOrigin + startedAt, dispatchUtcMs: Date.now(), gatewayNetworkVisibility: 'Unknown' } })
-        image.src = networkUrl
+        // Keep the ticket URL stable so browser and Bridge caches can reuse
+        // the same response. Diagnostics already carry the operation id.
+        image.src = url
       } catch {
         if (active) {
+          completed = true
           recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_TICKET_READY', durationMs: performance.now() - ticketStartedAt, result: 'Error', extra: { attempt, reason: 'TicketResolutionFailed' } })
           callbacks.current.onError?.()
         }
@@ -77,7 +80,14 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
     }
     image.onload = () => {
       if (active) {
+        completed = true
         if (!resource) memoryCache.set(src, image.src)
+        const decodeStartedAt = performance.now()
+        const decode = typeof image.decode === 'function' ? image.decode().catch(() => undefined) : Promise.resolve()
+        void decode.then(() => {
+          if (!active) return
+          recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_DECODE', durationMs: performance.now() - decodeStartedAt, result: 'Success', extra: { source: image.src.split('?')[0], decodeAvailable: typeof image.decode === 'function' } })
+        })
         setLoaded(image.src)
         const timing = performance.getEntriesByName(image.src, 'resource').at(-1) as PerformanceResourceTiming | undefined
         const rect = ref.current?.getBoundingClientRect()
@@ -87,10 +97,13 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
           responseStartUtcMs: timing?.responseStart ? performance.timeOrigin + timing.responseStart : undefined,
           responseEndUtcMs: timing ? performance.timeOrigin + timing.responseEnd : undefined,
           timingVisibility: timing?.requestStart ? 'BrowserResourceTiming' : 'Unavailable', gatewayNetworkVisibility: 'Unknown', clockAlignment: 'NotVerified',
-          source: image.src.split('?')[0], cache: timing?.transferSize === 0 ? 'browser' : 'network', transferBytes: timing?.transferSize ?? 0,
-          responseBytes: timing?.decodedBodySize ?? 0, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight,
+          source: image.src.split('?')[0], cache: timing ? (timing.transferSize === 0 ? 'browser' : 'network') : 'Unavailable',
+          transferBytes: timing ? timing.transferSize : undefined, responseBytes: timing?.decodedBodySize, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight,
           displayWidth: Math.round(rect?.width ?? 0), displayHeight: Math.round(rect?.height ?? 0), lazy: !eager,
         } })
+        requestAnimationFrame(() => {
+          if (active) recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_DISPLAY', durationMs: performance.now() - startedAt, result: 'Success', extra: { source: image.src.split('?')[0], displayTiming: 'requestAnimationFrame-after-state' } })
+        })
         callbacks.current.onLoad?.()
       }
     }
@@ -99,14 +112,22 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
       recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_FAILURE', durationMs: performance.now() - startedAt, result: 'Error', extra: { source: src.split('?')[0], reason: 'BrowserImageError-status-unavailable' } })
       if (resource) {
         void retry.run(async () => { invalidateImageResource(resource); await load(true) })
-          .then(attempted => { if (!attempted && active) callbacks.current.onError?.() })
-          .catch(() => { if (active) callbacks.current.onError?.() })
+          .then(attempted => { if (!attempted) { completed = true; if (active) callbacks.current.onError?.() } })
+          .catch(() => { completed = true; if (active) callbacks.current.onError?.() })
         return
       }
+      completed = true
       callbacks.current.onError?.()
     }
     void load()
-    return () => { active = false; setLoaded(undefined) }
+    return () => {
+      active = false
+      setLoaded(undefined)
+      image.onload = null
+      image.onerror = null
+      image.removeAttribute('src')
+      if (!completed) recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_CANCELLED', durationMs: performance.now() - startedAt, result: 'Cancelled', extra: { source: src.split('?')[0], reason: 'component-unmounted-or-source-changed' } })
+    }
   }, [src, visible])
 
   return <Box ref={ref} sx={{ width: '100%', height: '100%', minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'block', bgcolor }}>

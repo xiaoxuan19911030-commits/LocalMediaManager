@@ -28,6 +28,11 @@ services:
     image: docker.io/teddysun/xray:26.9.9@sha256:0b86108225086a4bf831f6250c102c0d5ee162a5afa01417000c8b77d8e081d5
     platform: linux/amd64
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     entrypoint: ["/bin/sh", "/opt/lmm-xray-egress/entrypoint.sh"]
     environment:
       LMM_XRAY_EGRESS_NODE: Japan-Tokyo
@@ -48,6 +53,11 @@ services:
   metatube:
     image: ghcr.io/metatube-community/metatube-server:latest
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     command: ["-dsn", "/config/metatube.db"]
     environment:
       HTTP_PROXY: http://scraper-proxy:17890
@@ -68,6 +78,11 @@ services:
   scraper-proxy:
     image: ubuntu/squid:latest
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     depends_on:
       xray-egress:
         condition: service_healthy
@@ -87,8 +102,13 @@ services:
           - scraper-proxy
 
   localmediamanager-server:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:1.9.5
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.0.5
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     expose:
       - "47831"
     entrypoint: ["/bin/sh", "/app/target/docker/server-entrypoint.sh"]
@@ -110,6 +130,7 @@ services:
       LMM_DOCKER_PROVIDER_MODE: "1"
       LMM_EXTERNAL_IMAGE_PROXY: http://scraper-proxy:17890
       LMM_JAVBUS_PROXY_URL: http://scraper-proxy:17890
+      LMM_REMOTE_LAN_MODE: "1"
     networks:
       - default
       - scraper-proxy-net
@@ -130,6 +151,11 @@ services:
   localmediamanager-gateway-proxy:
     image: nginx:1.27-alpine
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     depends_on:
       localmediamanager-server:
         condition: service_healthy
@@ -149,8 +175,13 @@ services:
       start_period: 5s
 
   localmediamanager-remote-edge:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:1.9.5
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.0.5
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
     depends_on:
       localmediamanager-server:
         condition: service_healthy
@@ -163,6 +194,7 @@ services:
       LMM_EDGE_URL: https://0.0.0.0:47931
       LMM_EDGE_CERTIFICATE_PATH: /certs/edge.crt
       LMM_EDGE_CERTIFICATE_KEY_PATH: /certs/edge.key
+      LMM_EDGE_LAN_ONLY: "1"
     volumes:
       - /vol1/@appdata/localmediamanager/tls:/certs:ro
     healthcheck:

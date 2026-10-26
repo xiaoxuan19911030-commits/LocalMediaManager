@@ -66,6 +66,22 @@ public sealed class ImageUploadSecurityTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(root));
     }
 
+    [Fact]
+    public void AbandonedUploadCleanupKeepsRecentAndUnrelatedFiles()
+    {
+        string old = Path.Combine(root, $"lmm-upload-{Guid.NewGuid():N}.png");
+        string recent = Path.Combine(root, $"lmm-upload-{Guid.NewGuid():N}.png");
+        string unrelated = Path.Combine(root, "lmm-upload-user-notes.png");
+        foreach (string path in new[] { old, recent, unrelated }) File.WriteAllText(path, "temporary test data");
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-2));
+        File.SetLastWriteTimeUtc(unrelated, DateTime.UtcNow.AddDays(-2));
+
+        Assert.Equal(1, ImageUploadStaging.CleanupAbandonedUploads(root));
+        Assert.False(File.Exists(old));
+        Assert.True(File.Exists(recent));
+        Assert.True(File.Exists(unrelated));
+    }
+
     public void Dispose() { try { Directory.Delete(root, true); } catch { } }
 
     private static IFormFile Form(byte[] bytes, string name, string mime) => new FormFile(new MemoryStream(bytes), 0, bytes.Length, "file", name) {

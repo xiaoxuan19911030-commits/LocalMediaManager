@@ -6,7 +6,7 @@ import HandymanRoundedIcon from '@mui/icons-material/HandymanRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
@@ -29,7 +29,7 @@ type EntityPageType = 'actors' | 'directors' | 'series' | 'studios' | 'genres' |
 const pageMeta: Record<EntityPageType, { title: string; description: string; searchPlaceholder: string; mediaParam: string; mediaNameParam: string; noun: string }> = {
   tags: { title: '自定义标签', description: '浏览用户手动创建和维护的自定义标签。', searchPlaceholder: '搜索自定义标签', mediaParam: 'customTagId', mediaNameParam: 'customTagName', noun: '自定义标签' },
   'movie-tags': { title: '标签', description: '浏览影片已有标签。', searchPlaceholder: '搜索标签', mediaParam: 'movieTagId', mediaNameParam: 'movieTagName', noun: '标签' },
-  genres: { title: '标签', description: '按刮削标签浏览影片。', searchPlaceholder: '搜索标签', mediaParam: 'genreId', mediaNameParam: 'genreName', noun: '标签' },
+  genres: { title: '标签', description: '按同步标签浏览影片。', searchPlaceholder: '搜索标签', mediaParam: 'genreId', mediaNameParam: 'genreName', noun: '标签' },
   actors: { title: '演员', description: '按作品数量或名称浏览演员及其关联影片。', searchPlaceholder: '搜索演员', mediaParam: 'actorId', mediaNameParam: 'actorName', noun: '演员' },
   directors: { title: '导演', description: '按作品数量或名称浏览导演及其关联影片。', searchPlaceholder: '搜索导演', mediaParam: 'directorId', mediaNameParam: 'directorName', noun: '导演' },
   series: { title: '系列', description: '按作品数量或名称浏览系列及其关联影片。', searchPlaceholder: '搜索系列', mediaParam: 'seriesId', mediaNameParam: 'seriesName', noun: '系列' },
@@ -59,7 +59,9 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [editName, setEditName] = useState('')
   const [creating, setCreating] = useState(false)
   const [deletePreview, setDeletePreview] = useState<{ item: EntityCard; token: string; count: number } | null>(null)
-  const [deleteFeedback, setDeleteFeedback] = useState<{ title: string; message: string } | null>(null)
+  const [deleteFeedback, setDeleteFeedback] = useState<{ title: string; message: string; canRefreshPreview?: boolean } | null>(null)
+  const [deletePending, setDeletePending] = useState(false)
+  const deletePendingRef = useRef(false)
   const [actorRepair, setActorRepair] = useState<ActorRepairPreview>()
   const [actorAlias, setActorAlias] = useState('')
   const [actorGender, setActorGender] = useState('')
@@ -196,8 +198,28 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       .catch((reason: Error) => setDeleteFeedback({ title: '无法删除标签', message: reason.message }))
   }
   const confirmDelete = () => {
-    if (!deletePreview) return
-    bridge.deleteTag(deletePreview.item.id, deletePreview.token).then((result) => { setNotice(result.message); setUndoAudit(result.auditId); setBatchTagIds(ids => ids.filter(id => id !== deletePreview.item.id)); setTagCategories(categories => categories.map(category => ({ ...category, tags: category.tags.filter(tag => tag.id !== deletePreview.item.id) }))); if (matchesCustomQuery(deletePreview.item.name)) setTotal(value => Math.max(0, value - 1)); setDeletePreview(null); setDeleteFeedback(null) }).catch((reason: Error) => setDeleteFeedback({ title: '无法删除标签', message: reason.message }))
+    if (!deletePreview || deletePendingRef.current) return
+    const target = deletePreview
+    deletePendingRef.current = true
+    setDeletePending(true)
+    bridge.deleteTag(target.item.id, target.token)
+      .then((result) => { setNotice(result.message); setUndoAudit(result.auditId); setBatchTagIds(ids => ids.filter(id => id !== target.item.id)); setTagCategories(categories => categories.map(category => ({ ...category, tags: category.tags.filter(tag => tag.id !== target.item.id) }))); if (matchesCustomQuery(target.item.name)) setTotal(value => Math.max(0, value - 1)); setDeletePreview(null); setDeleteFeedback(null) })
+      .catch((reason: Error) => {
+        const tokenExpired = reason.message.includes('确认令牌无效或已过期')
+        setDeleteFeedback({ title: '无法删除标签', message: tokenExpired ? '删除确认已失效或过期。标签尚未删除，请重新获取删除预览后再确认。' : reason.message, canRefreshPreview: tokenExpired })
+      })
+      .finally(() => { deletePendingRef.current = false; setDeletePending(false) })
+  }
+  const refreshDeletePreview = () => {
+    if (!deletePreview || deletePendingRef.current) return
+    const item = deletePreview.item
+    deletePendingRef.current = true
+    setDeletePending(true)
+    setDeleteFeedback(null)
+    bridge.previewDeleteTag(item.id)
+      .then((preview) => setDeletePreview({ item, token: preview.confirmationToken, count: preview.affectedMovies }))
+      .catch((reason: Error) => setDeleteFeedback({ title: '无法重新获取删除预览', message: reason.message, canRefreshPreview: true }))
+      .finally(() => { deletePendingRef.current = false; setDeletePending(false) })
   }
   const viewRelatedMovies = () => {
     if (!deletePreview) return
@@ -288,7 +310,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     </Box> : <EmptyState title="没有匹配内容" description="尝试清除搜索条件。"/>)}
     {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={(value) => { setPage(value); window.scrollTo({ top: 0, behavior: 'smooth' }) }}/>} 
     <Dialog open={Boolean(editItem)} onClose={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }} fullWidth maxWidth={actorMode ? 'sm' : 'xs'}><DialogTitle>{creating ? (tagCategoryId === 'new' ? '新建主分类' : '新建标签') : `编辑${actorMode ? '演员' : '标签'}`}</DialogTitle><DialogContent dividers><TextField autoFocus fullWidth margin="normal" label={creating && tagCategoryId === 'new' ? '主分类名称' : '名称'} placeholder={creating && tagCategoryId === 'new' ? '输入新的主分类名称' : undefined} value={editName} onChange={(event) => setEditName(event.target.value)} slotProps={{ htmlInput: { maxLength: 100 } }}/>{customTagMode && creating && <TextField select fullWidth margin="normal" label="所属分类" value={tagCategoryId} onChange={(event) => setTagCategoryId(event.target.value === 'new' ? 'new' : Number(event.target.value))}>{tagCategories.filter(category => !category.isSystem).map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}<MenuItem value="new">＋ 新建主分类</MenuItem></TextField>}{actorMode && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 160px' }, gap: 1.5 }}><TextField label="别名" value={actorAlias} onChange={(event) => setActorAlias(event.target.value)}/><TextField select label="性别" value={actorGender} onChange={(event) => setActorGender(event.target.value)}><MenuItem value="">未设置</MenuItem><MenuItem value="0">未知</MenuItem><MenuItem value="1">男</MenuItem><MenuItem value="2">女</MenuItem></TextField><TextField label="生日" type="date" value={actorBirthDate.slice(0, 10)} onChange={(event) => setActorBirthDate(event.target.value)} slotProps={{ inputLabel: { shrink: true } }}/><TextField label="简介" multiline minRows={3} value={actorDescription} onChange={(event) => setActorDescription(event.target.value)} sx={{ gridColumn: { sm: '1 / -1' } }}/></Box>}</DialogContent><DialogActions><Button onClick={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }}>取消</Button><Button variant="contained" disabled={!editName.trim() || (customTagMode && creating && tagCategoryId === '')} onClick={saveEdit}>保存</Button></DialogActions></Dialog>
-    <Dialog open={Boolean(deletePreview || deleteFeedback)} onClose={() => { setDeletePreview(null); setDeleteFeedback(null) }} fullWidth maxWidth="xs"><DialogTitle>{deleteFeedback?.title ?? (deletePreview && deletePreview.count > 0 ? '无法删除标签' : '确认删除标签')}</DialogTitle><DialogContent dividers><DialogContentText>{deleteFeedback?.message ?? (deletePreview && deletePreview.count > 0 ? `标签“${deletePreview.item.name}”当前关联 ${deletePreview.count} 部影片，不能直接删除。请先处理这些影片的标签关联。` : `确定删除标签“${deletePreview?.item.name ?? ''}”吗？该标签目前没有关联影片。`)}</DialogContentText></DialogContent><DialogActions>{deleteFeedback ? <Button onClick={() => { setDeletePreview(null); setDeleteFeedback(null) }}>关闭</Button> : <><Button onClick={() => setDeletePreview(null)}>取消</Button>{deletePreview && deletePreview.count > 0 ? <Button variant="contained" onClick={viewRelatedMovies}>查看关联影片</Button> : <Button color="error" variant="contained" onClick={confirmDelete}>确认删除</Button>}</>}</DialogActions></Dialog>
+    <Dialog open={Boolean(deletePreview || deleteFeedback)} onClose={() => { if (deletePending) return; setDeletePreview(null); setDeleteFeedback(null) }} fullWidth maxWidth="xs"><DialogTitle>{deleteFeedback?.title ?? (deletePreview && deletePreview.count > 0 ? '无法删除标签' : '确认删除标签')}</DialogTitle><DialogContent dividers><DialogContentText>{deletePending ? '正在处理，请稍候…' : deleteFeedback?.message ?? (deletePreview && deletePreview.count > 0 ? `标签“${deletePreview.item.name}”当前关联 ${deletePreview.count} 部影片，不能直接删除。请先处理这些影片的标签关联。` : `确定删除标签“${deletePreview?.item.name ?? ''}”吗？该标签目前没有关联影片。`)}</DialogContentText></DialogContent><DialogActions>{deleteFeedback ? <><Button disabled={deletePending} onClick={() => { setDeletePreview(null); setDeleteFeedback(null) }}>关闭</Button>{deleteFeedback.canRefreshPreview && <Button variant="contained" disabled={deletePending || !deletePreview} onClick={refreshDeletePreview}>{deletePending ? '正在获取…' : '重新获取删除预览'}</Button>}</> : <><Button disabled={deletePending} onClick={() => setDeletePreview(null)}>取消</Button>{deletePreview && deletePreview.count > 0 ? <Button variant="contained" disabled={deletePending} onClick={viewRelatedMovies}>查看关联影片</Button> : <Button color="error" variant="contained" disabled={deletePending} onClick={confirmDelete}>{deletePending ? '删除中…' : '确认删除'}</Button>}</>}</DialogActions></Dialog>
     <Dialog open={Boolean(actorRepair)} onClose={() => setActorRepair(undefined)} fullWidth maxWidth="sm"><DialogTitle>修复演员关系？</DialogTitle><DialogContent dividers><Alert severity="warning" sx={{ mb: 1.5 }}>将修复 {actorRepair?.affectedRelations ?? 0} 条 ActorID=0 关系。</Alert>{actorRepair?.warnings.map((warning) => <Typography key={warning} variant="body2">{warning}</Typography>)}</DialogContent><DialogActions><Button onClick={() => setActorRepair(undefined)}>取消</Button><Button color="warning" variant="contained" onClick={confirmActorRepair}>确认修复</Button></DialogActions></Dialog>
   </WorkspacePage>
 }

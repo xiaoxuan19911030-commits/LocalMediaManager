@@ -223,6 +223,39 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MixedProviderBatchAppliesHeadersPerImageWithoutLeakingCookie()
+    {
+        byte[] png = CreatePng(48, 72, SKColors.CornflowerBlue);
+        var headers = new Dictionary<string, (string? Referer, string? Cookie)>(StringComparer.OrdinalIgnoreCase);
+        var service = new ImageDownloadService(new FakeHttpClientFactory(request => {
+            headers[request.RequestUri!.Host] = (request.Headers.Referrer?.ToString(),
+                request.Headers.TryGetValues("Cookie", out var cookies) ? string.Join("; ", cookies) : null);
+            return new(HttpStatusCode.OK) {
+                Content = new ByteArrayContent(png) { Headers = { ContentType = new("image/png") } }
+            };
+        }));
+        await using (SqliteConnection connection = await Open())
+            await InsertMovie(connection, 11, "TEST-011", "Mixed sources");
+
+        ImageDownloadBatchResult result = await service.DownloadBatchAsync(Resolver(), new(11, "TEST-011", "Mixed sources"),
+            [new("Poster", "https://imgs02.aventertainments.com/poster", "MetaTube"),
+             new("Fanart", "https://cdn.javbus.example/fanart", "JavBus"),
+             new("Preview", "https://www.javbus.com/preview", "JavBus")],
+            10, false, CancellationToken.None,
+            optionsForImage: image => image.Provider == "JavBus"
+                ? new ImageDownloadOptions("session=secret", "https://www.javbus.com/", CookieRestrictedHost: "www.javbus.com")
+                : null);
+
+        Assert.Equal(3, result.Images.Count);
+        Assert.Empty(result.Failures);
+        Assert.Null(headers["imgs02.aventertainments.com"].Referer);
+        Assert.Null(headers["imgs02.aventertainments.com"].Cookie);
+        Assert.Equal("https://www.javbus.com/", headers["cdn.javbus.example"].Referer);
+        Assert.Null(headers["cdn.javbus.example"].Cookie);
+        Assert.Equal("session=secret", headers["www.javbus.com"].Cookie);
+    }
+
+    [Fact]
     public async Task GeneratedCardReplacementWritesToWallCropsDirectory()
     {
         string source = Path.Combine(root, "manual-crop.png");
@@ -334,14 +367,14 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     public async Task ConcurrentExistingThumbnailRequestsReadTheSameCacheEntry()
     {
         string source = Path.Combine(root, "MediaStorage", "Covers", "CONCURRENT-001", "CONCURRENT-001.png");
-        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", "1-existing.jpg");
         Directory.CreateDirectory(Path.GetDirectoryName(source)!);
-        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
         await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.CornflowerBlue));
+        ImageValidationResult sourceValidation = await ImageFileValidator.ValidateAsync(source);
+        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"1-{sourceValidation.Sha256![..16]}-card-v4-w720.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
         await File.WriteAllBytesAsync(cache, CreatePng(72, 96, SKColors.DarkSlateBlue));
         await using (SqliteConnection connection = await Open()) {
             await InsertMovie(connection, 1, "CONCURRENT-001", "Concurrent");
-            ImageValidationResult sourceValidation = await ImageFileValidator.ValidateAsync(source);
             string at = DateTimeOffset.UtcNow.ToString("O");
             await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(1,1,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
             await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV4',72,96,$size,$hash,$at,$at)",
@@ -406,15 +439,15 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     public async Task ExistingThumbnailReadDoesNotWaitForUnrelatedWriteLock()
     {
         string source = Path.Combine(root, "MediaStorage", "Covers", "LOCK-001", "LOCK-001.png");
-        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", "1-existing.jpg");
         Directory.CreateDirectory(Path.GetDirectoryName(source)!);
-        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
         await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.CornflowerBlue));
+        ImageValidationResult sourceValidation = await ImageFileValidator.ValidateAsync(source);
+        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"1-{sourceValidation.Sha256![..16]}-card-v4-w720.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
         await File.WriteAllBytesAsync(cache, CreatePng(72, 96, SKColors.DarkSlateBlue));
         await using (SqliteConnection connection = await Open()) {
             await Execute(connection, "PRAGMA journal_mode=WAL");
             await InsertMovie(connection, 1, "LOCK-001", "Lock");
-            ImageValidationResult sourceValidation = await ImageFileValidator.ValidateAsync(source);
             string at = DateTimeOffset.UtcNow.ToString("O");
             await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(1,1,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
             await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV4',72,96,$size,$hash,$at,$at)",
@@ -555,7 +588,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task FailedThumbnailFlightIsRemovedAndCanRetry()
+    public async Task CorruptUnindexedThumbnailIsRebuiltToNewPathAndThenReused()
     {
         string source = Path.Combine(root, "MediaStorage", "Covers", "RETRY-001", "RETRY-001.png");
         Directory.CreateDirectory(Path.GetDirectoryName(source)!);
@@ -569,13 +602,100 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(source);
         string hash = validation.Sha256!;
         string target = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"3-{hash[..16]}-card-v4-w720.jpg");
-        Directory.CreateDirectory(target);
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        await File.WriteAllBytesAsync(target, [1, 2, 3, 4, 5]);
         var service = new ImageAssetService(Database, ImageRoot);
 
-        await Assert.ThrowsAnyAsync<IOException>(() => service.ResolveMovieAsync(3, "thumbnail"));
-        Directory.Delete(target);
-
         ImageAssetContent? result = await service.ResolveMovieAsync(3, "thumbnail");
+        Assert.NotNull(result);
+        Assert.NotEqual(target, result!.Path);
+        Assert.True(File.Exists(target)); // A damaged old artifact is not overwritten in place.
+        Assert.True(File.Exists(result.Path));
+        await WaitUntilAsync(async () => {
+            await using SqliteConnection verify = await Open();
+            return await Text(verify, "SELECT CachePath FROM ImageCacheEntries WHERE MovieId=3 AND CacheKind='CardThumbnailV4' ORDER BY Id DESC LIMIT 1") == result.Path;
+        });
+        ImageAssetContent? reused = await service.ResolveMovieAsync(3, "thumbnail");
+        Assert.Equal(result.Path, reused?.Path);
+    }
+
+    [Fact]
+    public async Task ChangedSourceNeverServesOldThumbnailAndKeepsOldArtifactUnpublished()
+    {
+        string source = Path.Combine(root, "MediaStorage", "Covers", "SOURCE-UPDATE", "cover.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        await File.WriteAllBytesAsync(source, CreatePng(160, 240, SKColors.SteelBlue));
+        ImageValidationResult oldSource = await ImageFileValidator.ValidateAsync(source);
+        string oldTarget = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"44-{oldSource.Sha256![..16]}-card-v4-w720.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(oldTarget)!);
+        await File.WriteAllBytesAsync(oldTarget, CreatePng(72, 108, SKColors.Black));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 44, "SOURCE-UPDATE", "Source update");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(44,44,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
+            await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(44,$source,$cache,'CardThumbnailV4',72,108,$size,$hash,$at,$at)",
+                ("$source", source), ("$cache", oldTarget), ("$size", new FileInfo(oldTarget).Length), ("$hash", (await ImageFileValidator.ValidateAsync(oldTarget)).Sha256 ?? ""), ("$at", at));
+        }
+        await File.WriteAllBytesAsync(source, CreatePng(160, 240, SKColors.Goldenrod));
+        ImageValidationResult newSource = await ImageFileValidator.ValidateAsync(source);
+
+        ImageAssetContent? result = await new ImageAssetService(Database, ImageRoot).ResolveMovieAsync(44, "thumbnail");
+
+        Assert.NotNull(result);
+        Assert.NotEqual(oldTarget, result!.Path);
+        Assert.Contains($"44-{newSource.Sha256![..16]}-card-v4-w720", result.Path, StringComparison.OrdinalIgnoreCase);
+        Assert.True(File.Exists(oldTarget));
+        await WaitUntilAsync(async () => {
+            await using SqliteConnection verify = await Open();
+            return await Text(verify, "SELECT CachePath FROM ImageCacheEntries WHERE MovieId=44 AND CacheKind='CardThumbnailV4' ORDER BY Id DESC LIMIT 1") == result.Path;
+        });
+    }
+
+    [Fact]
+    public async Task ThumbnailWriteFailureFallsBackToValidSourceAndIsRateLimited()
+    {
+        string source = Path.Combine(root, "MediaStorage", "Covers", "WRITE-FAIL", "cover.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        await File.WriteAllBytesAsync(source, CreatePng(160, 240, SKColors.CadetBlue));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 46, "WRITE-FAIL", "Write failure");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(46,46,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
+        }
+        string cacheParent = Path.Combine(ImageRoot, ".lmm-cache");
+        Directory.CreateDirectory(ImageRoot);
+        await File.WriteAllTextAsync(cacheParent, "isolated test blocker");
+        await using var service = new ImageAssetService(Database, ImageRoot);
+
+        ImageAssetContent? first = await service.ResolveMovieAsync(46, "thumbnail");
+        ImageAssetContent? second = await service.ResolveMovieAsync(46, "thumbnail");
+
+        Assert.Equal(source, first?.Path);
+        Assert.Equal(source, second?.Path);
+        Assert.True(File.Exists(source));
+        Assert.False(Directory.Exists(Path.Combine(cacheParent, "thumbnails")));
+    }
+
+    [Fact]
+    public async Task CancellingOneThumbnailWaiterDoesNotCancelSharedGeneration()
+    {
+        string source = Path.Combine(root, "MediaStorage", "Covers", "CANCEL-SHARED", "cover.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+        await File.WriteAllBytesAsync(source, CreatePng(1800, 2700, SKColors.DarkSeaGreen));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 45, "CANCEL-SHARED", "Cancel shared");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(45,45,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
+        }
+        await using var service = new ImageAssetService(Database, ImageRoot);
+        using CancellationTokenSource firstWaiter = new();
+        Task<ImageAssetContent?> cancelled = service.ResolveMovieAsync(45, "thumbnail", firstWaiter.Token);
+        await Task.Delay(5);
+        Task<ImageAssetContent?> remaining = service.ResolveMovieAsync(45, "thumbnail");
+        firstWaiter.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        ImageAssetContent? result = await remaining.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.NotNull(result);
         Assert.True(File.Exists(result!.Path));
     }

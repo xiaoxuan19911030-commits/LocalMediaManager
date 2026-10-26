@@ -57,6 +57,26 @@ public sealed class NfoWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ExportRemovesInvalidXmlControlsWithoutChangingSavedMetadata()
+    {
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, "UPDATE Movies SET Description=$description WHERE Id=1", ("$description", "介绍\u0003继续"));
+            await Execute(connection, "UPDATE Genres SET Name=$name WHERE Id=1", ("$name", "场景\u0003测试"));
+        }
+
+        var exporter = new MovieNfoExporter(Service());
+        NfoPreview preview = await exporter.PreviewAsync(1);
+        NfoMutationResult result = await exporter.ExportAsync(1, preview.ConfirmationToken, false);
+        NfoData parsed = await NfoService.ParseAsync(result.Path);
+
+        Assert.Equal("介绍继续", parsed.Plot);
+        Assert.Contains("场景测试", parsed.Genres);
+        await using SqliteConnection verify = await Open();
+        Assert.Equal("介绍\u0003继续", await Text(verify, "SELECT Description FROM Movies WHERE Id=1"));
+        Assert.Equal("场景\u0003测试", await Text(verify, "SELECT Name FROM Genres WHERE Id=1"));
+    }
+
+    [Fact]
     public async Task SQLiteExporterUsesSavedLocalImagePaths()
     {
         string imageDirectory = Path.Combine(root, "images");

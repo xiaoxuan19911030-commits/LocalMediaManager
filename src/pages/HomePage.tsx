@@ -87,7 +87,7 @@ export default function HomePage() {
   const consecutiveFailures = useRef(0)
   const cooldownUntil = useRef(0)
 
-  const load = useCallback(async (showLoading = false, forceRefresh = false, userStateOnly = false) => {
+  const load = useCallback(async (showLoading = false, forceRefresh = false, userStateOnly = false, refreshOrganization = false) => {
     if (disposed.current) return
     if (inFlight.current) {
       if (forceRefresh) {
@@ -116,10 +116,10 @@ export default function HomePage() {
           }
           if (disposed.current) return
           setDashboard(value)
-          if (!userStateOnly && !organizationInFlight.current && Date.now() - organizationLoadedAt.current >= 60_000) {
+          if (!userStateOnly && !organizationInFlight.current && (refreshOrganization || Date.now() - organizationLoadedAt.current >= 60_000)) {
             const organizationController = new AbortController()
             organizationAbortController.current = organizationController
-            const organizationRun = bridge.smartOrganization(undefined, 200, organizationController.signal).then(result => {
+            const organizationRun = bridge.smartOrganization(undefined, 200, organizationController.signal, refreshOrganization).then(result => {
               if (!disposed.current) {
                 organizationLoadedAt.current = Date.now()
                 setOrganization(result)
@@ -230,7 +230,7 @@ export default function HomePage() {
           <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap' }}>
             <Stack direction="row" spacing={.5} sx={{ alignItems: 'center' }}>
               <Typography variant="caption" color="text.secondary">最后统计 {formatDateTime(dashboardView.metadataHealth.analyzedAt)}</Typography>
-              <Tooltip title="刷新统计"><span><IconButton size="small" aria-label="刷新统计" disabled={refreshing} onClick={() => void load(false, true)}>{refreshing ? <CircularProgress size={18}/> : <RefreshRoundedIcon/>}</IconButton></span></Tooltip>
+              <Tooltip title="刷新统计"><span><IconButton size="small" aria-label="刷新统计" disabled={refreshing} onClick={() => void load(false, true, false, true)}>{refreshing ? <CircularProgress size={18}/> : <RefreshRoundedIcon/>}</IconButton></span></Tooltip>
             </Stack>
             <Button variant="contained" startIcon={<MovieRoundedIcon/>} onClick={() => navigate('/media')}>影片墙</Button>
             <Button variant="outlined" startIcon={<SearchRoundedIcon/>} onClick={() => navigate('/search')}>搜索</Button>
@@ -259,9 +259,9 @@ export default function HomePage() {
       <SurfaceSection title="资料状态" description={`覆盖率分母：Standard ${dashboardView.standardMovieCount} 部`}>
           <Stack spacing={2}>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(3,minmax(0,1fr))' }, gap: 1 }}>
-              <Box onClick={() => navigate('/media?health=complete')} sx={{ cursor: 'pointer' }}><StatCard label="已刮削" value={dashboardView.metadataHealth.completeMovies} icon={<TaskAltRoundedIcon/>} tone="success.main"/></Box>
+              <Box onClick={() => navigate('/media?health=complete')} sx={{ cursor: 'pointer' }}><StatCard label="已同步" value={dashboardView.metadataHealth.completeMovies} icon={<TaskAltRoundedIcon/>} tone="success.main"/></Box>
               <Box onClick={() => navigate('/media?health=incomplete')} sx={{ cursor: 'pointer' }}><StatCard label="缺少信息" value={dashboardView.pendingMetadataCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
-              <Box onClick={() => navigate('/media?health=unscraped')} sx={{ cursor: 'pointer' }}><StatCard label="未刮削" value={dashboardView.unscrapedCount} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
+              <Box onClick={() => navigate('/media?health=unscraped')} sx={{ cursor: 'pointer' }}><StatCard label="未同步" value={dashboardView.unscrapedCount} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
             </Box>
             <Typography variant="caption" color="text.secondary">完整规则：{dashboardView.metadataHealth.completeRule.join('、')}</Typography>
           </Stack>

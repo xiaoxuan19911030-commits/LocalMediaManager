@@ -42,25 +42,55 @@ LEGACY_AUTH_CACHE_NAME = 'fnos-authorized-media-path'
 MEDIA_CONTAINER_ROOT = '/media-roots'
 
 STAGE = 'INIT'
+LOG_STAGES = True
 LOG_PATH = os.path.join(os.environ.get('TRIM_PKGVAR', '/var/packages/localmediamanager'), 'run', 'fnos-upgrade-diagnostic.log')
+MAX_DIAGNOSTIC_LOG_BYTES = 5 * 1024 * 1024
+MAX_DIAGNOSTIC_ENTRY_BYTES = 16 * 1024
+
+def append_diagnostic_line(message):
+    payload = (message + '\n').encode('utf-8', errors='replace')
+    if len(payload) > MAX_DIAGNOSTIC_ENTRY_BYTES:
+        payload = payload[:MAX_DIAGNOSTIC_ENTRY_BYTES - 16].decode('utf-8', errors='ignore').encode('utf-8') + b'...[truncated]\n'
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), mode=0o755, exist_ok=True)
+        flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+        lock_fd = os.open(LOG_PATH + '.lock', flags, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            log_fd = os.open(LOG_PATH, flags, 0o600)
+            try:
+                size = os.fstat(log_fd).st_size
+                if size + len(payload) > MAX_DIAGNOSTIC_LOG_BYTES:
+                    # Preserve only a bounded tail when an older version left a huge log.
+                    os.lseek(log_fd, max(0, size - MAX_DIAGNOSTIC_LOG_BYTES), os.SEEK_SET)
+                    tail = os.read(log_fd, MAX_DIAGNOSTIC_LOG_BYTES)
+                    backup_fd = os.open(LOG_PATH + '.1', os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                    try:
+                        with os.fdopen(backup_fd, 'wb', closefd=False) as backup:
+                            backup.write(tail)
+                    finally:
+                        os.close(backup_fd)
+                    os.ftruncate(log_fd, 0)
+                os.write(log_fd, payload)
+            finally:
+                os.close(log_fd)
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
+    except OSError:
+        pass
+
 def stage(name):
     global STAGE
     STAGE = name
-    try:
-        os.makedirs(os.path.dirname(LOG_PATH), mode=0o755, exist_ok=True)
-        with open(LOG_PATH, 'a', encoding='utf-8') as f:
-            f.write('%s stage=%s\n' % (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), name))
-    except OSError:
-        pass
+    if not LOG_STAGES:
+        return
+    append_diagnostic_line('%s stage=%s' % (time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), name))
 def safe_text(value):
     text = value or ''
     return re.sub(r'(?i)(token|password|secret|authorization)[^=:\n]*[=:][^\s\n]+', r'\1=<redacted>', text)
 def diagnostic(message):
-    try:
-        with open(LOG_PATH, 'a', encoding='utf-8') as f:
-            f.write(safe_text(message) + '\n')
-    except OSError:
-        pass
+    append_diagnostic_line(safe_text(message))
 
 
 def configure_control():
@@ -296,11 +326,11 @@ class Controller:
             raise SyncError('invalid-service-port')
 
     def docker(self, *args, document=None, timeout=10):
-        diagnostic('command=' + ' '.join([DOCKER, *args]))
         result = subprocess.run([DOCKER, *args], input=document, text=True, capture_output=True, timeout=timeout,
                                 env=self.env, cwd=CONTROL)
-        diagnostic('rc=%s stdout=%s stderr=%s' % (result.returncode, result.stdout, result.stderr))
         if result.returncode:
+            diagnostic('docker-error command=%s rc=%s stderr=%s' %
+                       (' '.join([DOCKER, *args]), result.returncode, safe_text(result.stderr)[-2048:]))
             # Never forward Docker stderr/config output: it can contain environment credentials.
             raise SyncError('docker-operation-failed')
         return result.stdout
@@ -308,11 +338,28 @@ class Controller:
     def container(self, service):
         ids = self.docker('ps', '-aq', '--filter', 'label=com.docker.compose.project=' + PROJECT,
                           '--filter', 'label=com.docker.compose.service=' + service).split()
-        if len(ids) > 1:
-            raise SyncError('ambiguous-project-service')
         if not ids:
             return None
-        return json.loads(self.docker('inspect', ids[0]))[0]
+        inspected = []
+        for container_id in ids:
+            try:
+                rows = json.loads(self.docker('inspect', container_id))
+            except (TypeError, ValueError) as exc:
+                raise SyncError('invalid-project-service-inspect') from exc
+            if len(rows) != 1:
+                raise SyncError('invalid-project-service-inspect')
+            inspected.append(rows[0])
+        # A previous package can leave a stale container with the same Compose
+        # project/service label while the current release is being enabled.
+        # Keep that container untouched and select the one using this release's
+        # exact image. Multiple current-image containers remain unsafe.
+        if service == SERVER:
+            current = [item for item in inspected if item.get('Config', {}).get('Image') == self.image]
+            if len(current) == 1:
+                return current[0]
+        if len(inspected) > 1:
+            raise SyncError('ambiguous-project-service')
+        return inspected[0]
 
     def current_paths(self):
         account = pwd.getpwnam(PROJECT)
@@ -488,6 +535,10 @@ def generation():
 
 
 def run(mode):
+    global LOG_STAGES
+    # status and daemon are polled continuously; their normal output must not
+    # grow the persistent upgrade log. Failure paths still record diagnostics.
+    LOG_STAGES = mode in {'refresh', 'start', 'stop'}
     stage('INIT')
     if mode == 'query':
         stage('RESOLVE_AUTH')
@@ -500,7 +551,8 @@ def run(mode):
     expected_owner = 0 if os.geteuid() == 0 else os.geteuid()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_owner or stat.S_IMODE(info.st_mode) != 0o700:
         raise SyncError('unsafe-control-directory')
-    diagnostic('identity=euid=%s control=%s' % (os.geteuid(), CONTROL))
+    if LOG_STAGES:
+        diagnostic('identity=euid=%s control=%s' % (os.geteuid(), CONTROL))
     controller = Controller()
     if mode == 'status':
         # fnOS has been observed to poll status as root after a non-root

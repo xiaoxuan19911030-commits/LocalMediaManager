@@ -291,7 +291,7 @@ function DuplicateDeleteDialog({ preview, busy, confirmOriginal, onConfirmOrigin
 
 function DuplicatePoster({ movieId, title }: { movieId: number; title: string }) {
   const [failed, setFailed] = useState(false)
-  const src = `${serverOrigin()}/api/images/${movieId}/primary`
+  const src = `${serverOrigin()}/api/images/${movieId}/primary?variant=thumbnail`
   return <Box sx={{ width: 64, aspectRatio: '2 / 3', borderRadius: 1.25, overflow: 'hidden', bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}>
     {failed ? <Typography variant="caption" color="text.disabled">暂无海报</Typography> : <SmartImage src={src} alt={title} onError={() => setFailed(true)}/>}
   </Box>
@@ -402,7 +402,7 @@ function OrganizerPreviewDialog({ kind, selectedCount, template, destination, pr
         </Paper>)}
       </Stack>}
     </Stack></DialogContent>
-    <DialogActions><Button disabled={busy} onClick={onClose}>取消</Button><Button variant="outlined" disabled={busy || selectedCount === 0} onClick={onPreview}>生成预览</Button><Button variant="contained" disabled={busy || !preview || preview.conflictItems > 0} onClick={onExecute}>确认并进入任务</Button></DialogActions>
+    <DialogActions><Button disabled={busy} onClick={onClose}>取消</Button><Button variant="outlined" disabled={busy || selectedCount === 0} onClick={onPreview}>生成预览</Button><Button variant="contained" disabled={busy || !preview || preview.validItems === 0 || preview.conflictItems > 0} onClick={onExecute}>确认并进入任务</Button></DialogActions>
   </Dialog>
 }
 

@@ -81,6 +81,10 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         string source = Path.GetFileNameWithoutExtension(original).Trim();
         var warnings = new List<string>();
         foreach (CompiledTextRule rule in noise) source = rule.Regex.Replace(source, rule.Replacement);
+        // LMM-managed filenames use '+' to separate the number from user labels.
+        // A label may itself look like another number; it must not become a competing candidate.
+        int labelSeparator = source.IndexOf('+');
+        if (labelSeparator >= 0) source = source[..labelSeparator].Trim();
 
         var matches = new List<CandidateMatch>();
         foreach (CompiledCandidateRule rule in candidates)

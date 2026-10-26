@@ -56,8 +56,10 @@ public sealed partial class MetadataSyncExecutor
         var results = new List<ImageRepairTask>();
         await using var read = db.CreateCommand();
         read.CommandText = """
-            SELECT m.Id,t.Id,t.Status FROM Movies m LEFT JOIN Tasks t ON t.Id=(
-              SELECT MAX(Id) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=m.Id AND (CreatedAt=$at OR Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')))
+            SELECT m.Id,t.Id FROM Movies m LEFT JOIN Tasks t ON t.Id=(
+              SELECT MAX(Id) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=m.Id
+                AND json_extract(PayloadJson,'$.Trigger')='ImageRepair'
+                AND (CreatedAt=$at OR Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')))
             WHERE m.Id IN (SELECT value FROM json_each($ids))
             """;
         read.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
@@ -119,16 +121,37 @@ public sealed partial class MetadataSyncExecutor
                     read.CommandText = "SELECT DISTINCT ImageType FROM Images WHERE MovieId=$id AND (IsLocked=1 OR Ownership='User')";
                     read.Parameters.AddWithValue("$id", movie.Id);
                     await using var rows = await read.ExecuteReaderAsync(operation);
-                    while (await rows.ReadAsync(operation)) protectedTypes.Add(rows.GetString(0));
+                    while (await rows.ReadAsync(operation)) protectedTypes.Add(
+                        MediaStoragePathResolver.NormalizeResourceType(rows.GetString(0)));
                 }
                 var requested = missing.Where(type => !protectedTypes.Contains(type)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                bool local = await ScalarLongAsync(db, "SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=$id AND l.LibraryType='Local'", ("$id", movie.Id)) > 0;
-                if (requested.Count > 0 && !local) {
-                    string? code = NormalizeSyncCode(movie.Code);
-                    if (string.IsNullOrWhiteSpace(code)) errors.Add("没有可用于图片刮削的番号。");
+                bool localOnly = await ScalarLongAsync(db,
+                    $"SELECT COUNT(*) FROM Movies m WHERE m.Id=$id AND EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND l.LibraryType='Local') AND NOT ({MetadataHealthDefinition.StandardMovie("m")})",
+                    ("$id", movie.Id)) > 0;
+                if (requested.Count > 0 && !localOnly) {
+                    MovieNumberExtractionResult? extraction = movieNumberExtractor?.Extract(movie.Code);
+                    string? code = extraction?.NormalizedNumber ?? NormalizeSyncCode(movie.Code);
+                    if (!string.IsNullOrWhiteSpace(extraction?.NormalizedNumber)
+                        && extraction.Confidence < movieNumberExtractor!.MinimumAutoSyncConfidence)
+                        errors.Add($"番号识别置信度 {extraction.Confidence:0.00} 低于自动同步阈值 {movieNumberExtractor.MinimumAutoSyncConfidence:0.00}，未请求图片来源。");
+                    else if (string.IsNullOrWhiteSpace(code)) errors.Add("没有可用于图片刮削的番号。");
                     else {
-                        settings = settings with { CurrentMoviePath = movie.PrimaryFile, RequestedFields = requested };
+                        settings = settings with {
+                            CurrentMoviePath = movie.PrimaryFile,
+                            RequestedFields = requested,
+                            ProviderLog = (source, message, logToken) => logs.WriteAsync(taskId, "Info", $"【{source}】{message}", logToken),
+                            ProviderFailure = diagnostics.ReportRuntimeFailureAsync,
+                            ProviderSuccess = diagnostics.ReportRuntimeSuccessAsync,
+                        };
+                        MetadataProviderContext configuredSettings = settings;
                         settings = await diagnostics.FilterMovieProvidersAsync(settings, operation);
+                        var uncheckedSources = new List<string>();
+                        bool selectedSource(string name) => string.IsNullOrWhiteSpace(configuredSettings.PreferredSource)
+                            || configuredSettings.PreferredSource.Equals(name, StringComparison.OrdinalIgnoreCase);
+                        if (selectedSource("MDC-NG") && configuredSettings.MdcNg.Enabled && !settings.MdcNg.Enabled) uncheckedSources.Add("MDC-NG");
+                        if (selectedSource("Amane") && configuredSettings.Amane.Enabled && !settings.Amane.Enabled) uncheckedSources.Add("Amane");
+                        if (selectedSource("MetaTube") && configuredSettings.MetaTube.Enabled && !settings.MetaTube.Enabled) uncheckedSources.Add("MetaTube");
+                        if (selectedSource("JavBus") && configuredSettings.JavBus.Enabled && !settings.JavBus.Enabled) uncheckedSources.Add("JavBus");
                         await StageAsync(taskId, "FetchingMetadata", 30, "仅请求缺失图片", operation);
                         IReadOnlyList<MetadataSearchResult> matches;
                         using (await gates.Provider.EnterAsync(operation)) matches = await provider.SearchAsync(code, settings, operation);
@@ -136,23 +159,63 @@ public sealed partial class MetadataSyncExecutor
                             await EnsureRunnableAsync(taskId, operation);
                             ProviderMetadata? metadata;
                             using (await gates.Provider.EnterAsync(operation)) metadata = await provider.GetMetadataAsync(match, settings, operation);
-                            if (metadata is null || !Comparable(metadata.Code).Equals(Comparable(code), StringComparison.OrdinalIgnoreCase)) continue;
-                            if (!settings.DownloadImages(metadata.Provider)) { errors.Add("当前数据源未启用图片下载。"); continue; }
+                            if (metadata is null || !(movieNumberExtractor?.AreEquivalent(code, metadata.Code, metadata.ExternalId)
+                                ?? Comparable(metadata.Code).Equals(Comparable(code), StringComparison.OrdinalIgnoreCase))) continue;
                             var candidates = (await provider.GetImagesAsync(metadata, operation)).Where(image => requested.Contains(MediaStoragePathResolver.NormalizeResourceType(image.Type))).ToArray();
+                            if (candidates.Length == 0)
+                                errors.Add($"来源 {metadata.Provider} 未提供 {string.Join("、", requested)} 图片地址。");
                             await StageAsync(taskId, "DownloadingImages", 60, "下载缺失图片", operation);
-                            var options = (JavBusImageOptions(settings.JavBus) ?? new()) with { UniqueSuffix = $"repair-{taskId}-{Guid.NewGuid():N}" };
-                            var download = await images.DownloadBatchAsync(pathResolver, new(movie.Id, movie.Code, movie.Title), candidates, settings.TimeoutSeconds(metadata.Provider), false, operation, options);
-                            foreach (var image in download.Images) {
-                                await EnsureRunnableAsync(taskId, operation);
-                                await assets.AttachRepairImageAsync(movie.Id, image.Type, image.Path, metadata.Provider, operation);
-                                requested.Remove(image.Type);
+                            var failed = new List<ImageDownloadFailure>();
+                            async Task TryCandidateAsync(MetadataImage candidate)
+                            {
+                                string type = MediaStoragePathResolver.NormalizeResourceType(candidate.Type);
+                                if (!requested.Contains(type)) return;
+                                string source = candidate.Provider?.Split('/')[0] ?? metadata.Provider;
+                                if (!settings.DownloadImages(source)) {
+                                    errors.Add($"来源 {source} 的图片下载已关闭。");
+                                    return;
+                                }
+                                ImageDownloadOptions options = RepairImageOptions(settings, source) with {
+                                    UniqueSuffix = $"repair-{taskId}-{Guid.NewGuid():N}"
+                                };
+                                try {
+                                    ImageDownloadBatchResult result = await images.DownloadBatchAsync(pathResolver,
+                                        new(movie.Id, movie.Code, movie.Title), [candidate], settings.TimeoutSeconds(source), false, operation, options);
+                                    foreach (SavedImage image in result.Images) {
+                                        await EnsureRunnableAsync(taskId, operation);
+                                        await assets.AttachRepairImageAsync(movie.Id, image.Type, image.Path, source, operation);
+                                        requested.Remove(image.Type);
+                                    }
+                                    failed.AddRange(result.Failures);
+                                } catch (Exception error) when (error is not OperationCanceledException) {
+                                    failed.Add(new(type, source, candidate.Url, false, error));
+                                }
                             }
-                            errors.AddRange(download.Failures.Select(failure => $"{failure.Type} 下载失败：{failure.Error.GetType().Name}"));
+                            foreach (MetadataImage candidate in candidates) await TryCandidateAsync(candidate);
+                            if (requested.Count > 0 && provider is IImageFallbackProvider fallback
+                                && string.IsNullOrWhiteSpace(settings.PreferredSource)) {
+                                foreach (string type in requested.Where(type => failed.All(failure =>
+                                             !MediaStoragePathResolver.NormalizeResourceType(failure.Type).Equals(type, StringComparison.OrdinalIgnoreCase))))
+                                    failed.Add(new(type, metadata.Provider, string.Empty, false,
+                                        new InvalidOperationException("当前来源没有可用图片地址。")));
+                                IReadOnlyList<MetadataImage> alternatives;
+                                using (await gates.Provider.EnterAsync(operation))
+                                    alternatives = await fallback.FindAlternateImagesAsync(code, settings, failed, operation);
+                                foreach (MetadataImage alternative in alternatives) await TryCandidateAsync(alternative);
+                            }
+                            errors.AddRange(failed.Where(failure => requested.Contains(MediaStoragePathResolver.NormalizeResourceType(failure.Type)))
+                                .Select(failure => ImageFailureSummary([failure])));
+                            if (requested.Count > 0 && uncheckedSources.Count == 0 && string.IsNullOrWhiteSpace(settings.PreferredSource))
+                                errors.Add("当前已启用的图片来源未能补齐缺失图片，请查看上述来源与 HTTP 错误。");
                             if (requested.Count == 0) break;
                         }
                         if (matches.Count == 0) errors.Add("图片数据源没有返回匹配结果。");
+                        else if (requested.Count > 0 && errors.Count == 0)
+                            errors.Add($"找到候选，但当前来源未提供可下载的 {string.Join("、", requested)} 图片。");
+                        if (requested.Count > 0 && uncheckedSources.Count > 0)
+                            errors.Add($"来源 {string.Join("、", uncheckedSources)} 未完成健康或路径核查，不能认定全部来源均无可用图片。");
                     }
-                } else if (local) errors.Add("普通媒体库没有可用的现有图片，不执行番号刮削。");
+                } else if (localOnly) errors.Add("普通媒体库没有可用的现有图片，不执行番号刮削。");
             }
             var remaining = await assets.MissingRepairImagesAsync(movie.Id, operation);
             await EnsureRunnableAsync(taskId, operation);
@@ -172,5 +235,16 @@ public sealed partial class MetadataSyncExecutor
             else await FailAsync(taskId, new TimeoutException("图片修复请求超时，已有图片和已完成的关联保留，可稍后重试。"));
         }
         catch (Exception error) { await FailAsync(taskId, error); }
+    }
+
+    private static ImageDownloadOptions RepairImageOptions(MetadataProviderContext settings, string source)
+    {
+        if (source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? amaneUri))
+            return new(RestrictedHost: amaneUri.Host, BearerToken: settings.Amane.ApiToken,
+                UseKnownSourceReferer: true);
+        return source.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
+            ? JavBusImageOptions(settings.JavBus) ?? new()
+            : new();
     }
 }

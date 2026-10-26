@@ -10,11 +10,13 @@ public sealed partial class ImageWorkflowService
     {
         await using var owned = borrowed is null ? await OpenAsync(SqliteOpenMode.ReadOnly, token) : null;
         await using var read = (borrowed ?? owned!).CreateCommand(); read.Transaction = tx;
-        read.CommandText = "SELECT Id,ImageType,COALESCE(FilePath,''),IsLocked=1 OR Ownership='User',UpdatedAt FROM Images WHERE MovieId=$id AND ImageType IN ('Poster','Fanart') ORDER BY Id";
+        read.CommandText = "SELECT Id,ImageType,COALESCE(FilePath,''),IsLocked=1 OR Ownership='User',UpdatedAt FROM Images WHERE MovieId=$id AND ImageType IN ('Poster','Fanart','BigPic') ORDER BY Id";
         read.Parameters.AddWithValue("$id", movieId);
         var rows = new List<RepairImageRow>();
         await using var reader = await read.ExecuteReaderAsync(token);
-        while (await reader.ReadAsync(token)) rows.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetBoolean(3), reader.GetString(4)));
+        while (await reader.ReadAsync(token)) rows.Add(new(reader.GetInt64(0),
+            reader.GetString(1) == "BigPic" ? "Fanart" : reader.GetString(1),
+            reader.GetString(2), reader.GetBoolean(3), reader.GetString(4)));
         return rows;
     }
 

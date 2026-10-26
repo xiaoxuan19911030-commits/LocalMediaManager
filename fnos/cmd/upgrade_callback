@@ -12,7 +12,7 @@ if [ "$rc" -eq 0 ]; then
   echo "LMM-UPGRADE-SUCCESS rc=0" >&2
 else
   log="${TRIM_PKGVAR:-/var/packages/localmediamanager}/run/fnos-upgrade-diagnostic.log"
-  stage=$(sed -n 's/.*stage=\([^ ]*\).*/\1/p' "$log" 2>/dev/null | tail -n 1)
+  stage=$(tail -c 65536 "$log" 2>/dev/null | sed -n 's/.*stage=\([^ ]*\).*/\1/p' | tail -n 1)
   echo "LMM-UPGRADE-FAILED stage=${stage:-UNKNOWN} rc=$rc log=$log" >&2
 fi
 exit "$rc"

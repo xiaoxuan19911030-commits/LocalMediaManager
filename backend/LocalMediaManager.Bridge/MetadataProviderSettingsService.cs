@@ -158,7 +158,7 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         command.CommandText = "SELECT Key,ValueJson FROM AppSettings WHERE Key LIKE 'metadata.mdcNg.%'";
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) values[reader.GetString(0)] = reader.GetString(1);
-        return NormalizeMdcNg(new(
+        MdcNgSettingsDto stored = NormalizeMdcNg(new(
             Bool(values, "metadata.mdcNg.enabled", defaults.Enabled),
             Text(values, "metadata.mdcNg.serviceUrl", defaults.ServiceUrl),
             Text(values, "metadata.mdcNg.apiUrl", defaults.ApiUrl),
@@ -166,6 +166,8 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             Text(values, "metadata.mdcNg.apiKey", defaults.ApiKey),
             Bool(values, "metadata.mdcNg.downloadImages", defaults.DownloadImages),
             JsonValue(values, "metadata.mdcNg.pathMappings", defaults.PathMappings ?? Array.Empty<MdcNgPathMappingDto>())));
+        // Keep legacy configuration for rollback, but never activate the retired source at runtime.
+        return stored with { Enabled = false };
     }
 
     public async Task<AmaneSettingsDto> ReadAmaneAsync()

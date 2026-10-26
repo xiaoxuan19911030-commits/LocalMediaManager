@@ -35,6 +35,7 @@ export function TaskStatusBadge({ status }: { status: string }) {
     WritingNfo: '写入 NFO',
     Retrying: '等待重试',
     Running: '进行中',
+    PreviewReady: '预检待确认',
     Paused: '已暂停',
     Completed: '已完成',
     CompletedWithErrors: '部分错误',

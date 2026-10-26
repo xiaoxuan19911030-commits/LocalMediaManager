@@ -20,6 +20,8 @@ export default function OrphanResourcesPage() {
   const [kind, setKind] = useState('')
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<number[]>([])
+  const [allMatching, setAllMatching] = useState(false)
+  const [excluded, setExcluded] = useState<number[]>([])
   const [preview, setPreview] = useState<OrphanCleanPreview>()
   const [task, setTask] = useState<TaskItem>()
   const [trackedIds, setTrackedIds] = useState<number[]>([])
@@ -32,7 +34,9 @@ export default function OrphanResourcesPage() {
     if (page > 1 && resources.items.length === 0) setPage(Math.max(1, Math.ceil(resources.total / pageSize)))
     if (snapshot.taskId && ['Pending', 'Running', 'Paused'].includes(snapshot.status)) setTask(await bridge.orphanTask(snapshot.taskId))
   }, [kind, classification, page])
-  useEffect(() => { setSelected([]); void load().catch((e: Error) => setError(e.message)) }, [load])
+  useEffect(() => { setSelected([]); setAllMatching(false); setExcluded([]) }, [kind, classification])
+  useEffect(() => { void load().catch((e: Error) => setError(e.message)) }, [load])
+  useEffect(() => { if (!allMatching) setSelected([]) }, [page])
   useEffect(() => {
     if (!task || !['Pending', 'Running', 'Paused'].includes(task.status)) return
     const controller = new AbortController()
@@ -57,7 +61,7 @@ export default function OrphanResourcesPage() {
     setBusy(true); setError('')
     try { await run() } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
-  const valid = data?.items.filter(item => item.classification === 'Confirmed').map(item => item.id) ?? []
+  const selectedCount = allMatching ? Math.max(0, (data?.total ?? 0) - excluded.length) : selected.length
   return <WorkspacePage title="孤立资源" description="只清理可以证明不再使用的资源；未知归属、共享资源及离线文件保持不变。" primaryActions={[
     { key: 'scan', label: '后台扫描', onClick: () => void action(async () => { const result = await bridge.scanOrphans(); setTask(await bridge.orphanTask(result.taskId)); await load() }) },
     { key: 'refresh', label: '读取最新结果', onClick: () => void action(load) },
@@ -85,20 +89,22 @@ export default function OrphanResourcesPage() {
         <TextField select label="分类" size="small" value={kind} onChange={e => { setPage(1); setKind(e.target.value) }} sx={{ minWidth: 140 }}>
           <MenuItem value="">全部</MenuItem>{Object.entries(kinds).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
         </TextField>
-        <Button disabled={busy || !selected.length} color="error" onClick={() => void action(async () => { setPreview(await bridge.previewOrphanCleanup(selected)) })}>清理所选 {selected.length} 项…</Button>
+        <Button disabled={busy || !selectedCount} color="error" onClick={() => void action(async () => { setPreview(await bridge.previewOrphanCleanup(allMatching ? [] : selected, allMatching, kind, excluded)) })}>清理所选 {selectedCount} 项…</Button>
       </Stack>
-      <FormControlLabel label="全选当前页已确认资源" control={<Checkbox disabled={!valid.length} checked={valid.length > 0 && valid.every(id => selected.includes(id))} onChange={(_, checked) => setSelected(checked ? valid : [])}/>}/>
+      <FormControlLabel label={`全选当前筛选下全部已确认资源（${classification === 'Confirmed' ? data?.total ?? 0 : 0} 项）`} control={<Checkbox disabled={busy || classification !== 'Confirmed' || !data?.total} checked={allMatching} onChange={(_, checked) => { setAllMatching(checked); setSelected([]); setExcluded([]) }}/>} />
       {!data?.items.length ? <EmptyState title="暂无对应资源" description="尚未扫描时请手动发起扫描。未确认的资源不能清理。"/> : data.items.map(item => <Stack key={item.id} direction="row" spacing={1}>
-        <Checkbox checked={selected.includes(item.id)} disabled={item.classification !== 'Confirmed' || busy} onChange={(_, checked) => setSelected(ids => checked ? [...ids, item.id] : ids.filter(id => id !== item.id))}/>
+        <Checkbox checked={allMatching ? !excluded.includes(item.id) : selected.includes(item.id)} disabled={item.classification !== 'Confirmed' || busy} onChange={(_, checked) => allMatching
+          ? setExcluded(ids => checked ? ids.filter(id => id !== item.id) : [...ids, item.id])
+          : setSelected(ids => checked ? [...ids, item.id] : ids.filter(id => id !== item.id))}/>
         <Stack sx={{ minWidth: 0 }}><Typography sx={{ overflowWrap: 'anywhere' }}>{item.path || `影片 ${item.originalMovieId} 的元数据存档`}</Typography><Typography variant="body2" color="text.secondary">{kinds[item.kind] || item.kind} · {bytes(item.size)} · {item.reason}</Typography></Stack>
       </Stack>)}
       {data && <Pagination count={Math.max(1, Math.ceil(data.total / pageSize))} page={page} onChange={(_, value) => setPage(value)}/>}
     </Stack>
     <Dialog open={Boolean(preview)} onClose={busy ? undefined : () => setPreview(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>永久清理孤立资源？</DialogTitle><DialogContent dividers><Stack spacing={1}>
-        <Typography>确定永久清理本次选中的 {preview?.items.length ?? 0} 项孤立资源吗？此操作不可撤销。</Typography>
+        <Typography>确定永久清理本次选中的 {preview?.items.length ?? 0} 项孤立资源吗？预计释放 {bytes(preview?.estimatedBytes ?? 0)}。此操作不可撤销。</Typography>
         {error && <Alert severity="error">{error}</Alert>}
-      </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setPreview(undefined)}>取消</Button><Button color="error" disabled={busy || !preview} onClick={() => void action(async () => { if (!preview) return; const result = await bridge.executeOrphanCleanup(preview.confirmationToken, preview.items.length); setTrackedIds(result.taskId > 0 ? result.taskIds ?? [result.taskId] : []); setTask(result.taskId > 0 ? await bridge.orphanTask(result.taskId) : undefined); setNotice(result.message); setPreview(undefined); setSelected([]); await load() })}>确认清理</Button></DialogActions>
+      </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setPreview(undefined)}>取消</Button><Button color="error" disabled={busy || !preview} onClick={() => void action(async () => { if (!preview) return; const result = await bridge.executeOrphanCleanup(preview.confirmationToken, preview.items.length); setTrackedIds(result.taskId > 0 ? result.taskIds ?? [result.taskId] : []); setTask(result.taskId > 0 ? await bridge.orphanTask(result.taskId) : undefined); setNotice(result.message); setPreview(undefined); setSelected([]); setAllMatching(false); setExcluded([]); await load() })}>确认清理</Button></DialogActions>
     </Dialog>
   </WorkspacePage>
 }

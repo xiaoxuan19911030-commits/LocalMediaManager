@@ -42,6 +42,119 @@ public sealed class LegacyCompletionPart2Tests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task PreviewReadyMetadataPlansCanBeDiscardedWithoutTouchingActiveTasks()
+    {
+        await using var connection = await Open();
+        const string at = "2026-10-25T00:00:00Z";
+        await Execute(connection, """
+            INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,CreatedAt,UpdatedAt) VALUES
+            (10,'MetadataCompletion','PreviewReady','PreviewReady',100,0,0,$at,$at),
+            (11,'MetadataRepair','PreviewReady','PreviewReady',100,1,1,$at,$at),
+            (12,'MetadataCompletion','Running','Executing',25,2,0,$at,$at),
+            (13,'Sync','PreviewReady','PreviewReady',100,0,0,$at,$at);
+            INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt) VALUES
+            (10,'Info','completion plan',$at),(11,'Info','repair plan',$at),(12,'Info','active',$at);
+            """, ("$at", at));
+        var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, CreateActorProfileCompleteTaskService());
+
+        Assert.Equal(1, (await service.DeleteAsync(10)).Count);
+        Assert.Equal(1, (await service.DeleteAsync(11)).Count);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteAsync(12));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteAsync(13));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id IN (10,11)"));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId IN (10,11)"));
+        Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id IN (12,13)"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId=12"));
+    }
+
+    [Fact]
+    public async Task BulkPreviewDiscardKeepsProtectedAndNonPreviewTasks()
+    {
+        await using var connection = await Open();
+        const string at = "2026-10-25T00:00:00Z";
+        await Execute(connection, "CREATE TABLE DeleteProtections (TaskId INTEGER NOT NULL)");
+        await Execute(connection, """
+            INSERT INTO Tasks(Id,TaskType,Status,Stage,CreatedAt,UpdatedAt) VALUES
+            (30,'MetadataCompletion','PreviewReady','PreviewReady',$at,$at),
+            (31,'MetadataRepair','PreviewReady','PreviewReady',$at,$at),
+            (32,'MetadataRepair','PreviewReady','PreviewReady',$at,$at),
+            (33,'Sync','PreviewReady','PreviewReady',$at,$at),
+            (34,'MetadataCompletion','Running','Execute',$at,$at),
+            (35,'MetadataRepair','NoResult','NoResult',$at,$at);
+            INSERT INTO DeleteProtections(TaskId) VALUES(32);
+            INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt)
+            VALUES(30,'Info','plan',$at),(31,'Info','plan',$at),(32,'Info','protected',$at);
+            """, ("$at", at));
+        var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, CreateActorProfileCompleteTaskService());
+
+        Assert.Equal(4, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "preview")).Total);
+        Assert.Equal(1, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "warning")).Total);
+        TaskCleanupResult result = await service.CleanupAsync("preview");
+
+        Assert.Equal(2, result.Count);
+        Assert.Equal(2, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "preview")).Total);
+        Assert.Equal(1, (await ProductReader.ReadTasksPageAsync(Database, 50, 0, "warning")).Total);
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id IN (30,31)"));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId IN (30,31)"));
+        Assert.Equal(4, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id IN (32,33,34,35)"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM TaskLogs WHERE TaskId=32"));
+    }
+
+    [Fact]
+    public async Task OrganizerPreviewDiscardRemovesOnlyPlannedJournalAndPreservesRecoveryEntries()
+    {
+        await using var connection = await Open();
+        const string at = "2026-10-25T00:00:00Z";
+        await Execute(connection, """
+            INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+            VALUES(1,'TEST-001','Test',0,0,'pending','Test',$at,$at,$at);
+            INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+            VALUES(1,1,'fixture.mp4','fixture.mp4','fixture.mp4','.mp4',1,'Video','Test',1,'Present',$at,$at);
+            INSERT INTO Tasks(Id,TaskType,Status,Stage,CreatedAt,UpdatedAt) VALUES
+            (20,'Organizer','PreviewReady','DryRun',$at,$at),(21,'Organizer','PreviewReady','DryRun',$at,$at);
+            INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,CreatedAt,UpdatedAt)
+            VALUES(20,1,1,'fixture.mp4','future.mp4','Move','Planned','fixture',$at,$at),
+                  (21,1,1,'fixture.mp4','recovery.mp4','Move','RecoveryRequired','fixture',$at,$at);
+            """, ("$at", at));
+        var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, CreateActorProfileCompleteTaskService());
+
+        Assert.Equal(1, (await service.DeleteAsync(20)).Count);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.DeleteAsync(21));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=20"));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM FileOperationJournal WHERE TaskId=20"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=21"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM FileOperationJournal WHERE TaskId=21 AND Status='RecoveryRequired'"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM MediaFiles WHERE Id=1"));
+    }
+
+    [Fact]
+    public async Task NoActionOrganizerPlanCanBeCleanedWithOnlyPlannedJournal()
+    {
+        await using var connection = await Open();
+        const string at = "2026-10-25T00:00:00Z";
+        await Execute(connection, """
+            INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+            VALUES(1,'TEST-001','Test',0,0,'pending','Test',$at,$at,$at);
+            INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+            VALUES(1,1,'fixture.mp4','fixture.mp4','fixture.mp4','.mp4',1,'Video','Test',1,'Present',$at,$at);
+            INSERT INTO Tasks(Id,TaskType,Status,Stage,CreatedAt,UpdatedAt) VALUES
+            (40,'Organizer','NoResult','NoResult',$at,$at),(41,'Organizer','NoResult','NoResult',$at,$at);
+            INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,CreatedAt,UpdatedAt)
+            VALUES(40,1,1,'fixture.mp4','future.mp4','Move','Planned','fixture',$at,$at),
+                  (41,1,1,'fixture.mp4','recovery.mp4','Move','RecoveryRequired','fixture',$at,$at);
+            """, ("$at", at));
+        var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, CreateActorProfileCompleteTaskService());
+
+        Assert.Equal(1, (await service.CleanupAsync("terminal")).Count);
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=40"));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM FileOperationJournal WHERE TaskId=40"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=41"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM FileOperationJournal WHERE TaskId=41"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM MediaFiles WHERE Id=1"));
+    }
+
+    [Fact]
     public async Task CleanupSkipsTerminalTasksStillHeldByDeleteProtection()
     {
         await using var connection = await Open();

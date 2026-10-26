@@ -29,8 +29,9 @@ public abstract class HtmlMetadataProvider(IHttpClientFactory clients) : IMetada
         Exception? last = null;
         foreach (WebMetadataSettingsDto candidate in Candidates(settings)) {
             try {
-                HttpClient client = CreateClient(candidate, context.NetworkSettings);
-                (string html, Uri uri) = await GetAsync(client, SearchUri(candidate, normalized), candidate, cancellationToken, true);
+                using HttpClient client = CreateClient(candidate, context.NetworkSettings);
+                (string html, Uri uri) = await GetAsync(client, SearchUri(candidate, normalized), candidate,
+                    context.NetworkSettings, cancellationToken, true);
                 MetadataSearchResult[] results = ParseSearch(html, uri, normalized)
                     .Where(item => ProviderParsing.Comparable(item.Code) == ProviderParsing.Comparable(normalized)).ToArray();
                 if (results.Length > 0 || candidate == Candidates(settings).Last()) return results;
@@ -45,8 +46,12 @@ public abstract class HtmlMetadataProvider(IHttpClientFactory clients) : IMetada
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         WebMetadataSettingsDto settings = Settings(context);
-        HttpClient client = CreateClient(settings, context.NetworkSettings);
-        (string html, Uri uri) = await GetAsync(client, new Uri(result.ExternalId), settings, cancellationToken, false);
+        Uri detailUri = new(result.ExternalId);
+        WebMetadataSettingsDto scoped = Candidates(settings).FirstOrDefault(candidate =>
+            Uri.TryCreate(candidate.BaseUrl, UriKind.Absolute, out Uri? origin)
+            && origin.Host.Equals(detailUri.Host, StringComparison.OrdinalIgnoreCase)) ?? settings;
+        using HttpClient client = CreateClient(scoped, context.NetworkSettings);
+        (string html, Uri uri) = await GetAsync(client, detailUri, scoped, context.NetworkSettings, cancellationToken, false);
         ProviderMetadata metadata = ParseDetail(html, uri, result);
         if (ProviderParsing.Comparable(metadata.Code) != ProviderParsing.Comparable(result.Code))
             throw new InvalidDataException($"{Name} returned a different movie code.");
@@ -62,8 +67,9 @@ public abstract class HtmlMetadataProvider(IHttpClientFactory clients) : IMetada
         var watch = Stopwatch.StartNew();
         try {
             Uri uri = new(settings.BaseUrl);
-            HttpClient client = CreateClient(settings, context.NetworkSettings);
-            using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            using HttpClient client = CreateClient(settings, context.NetworkSettings);
+            using HttpResponseMessage response = await ScopedProviderHttp.GetAsync(client, uri,
+                new Uri(settings.BaseUrl), settings.Cookie, cancellationToken);
             if (!response.IsSuccessStatusCode)
                 return new(false, Name, ProviderParsing.StatusMessage(Name, response.StatusCode), watch.ElapsedMilliseconds);
             string html = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -94,7 +100,6 @@ public abstract class HtmlMetadataProvider(IHttpClientFactory clients) : IMetada
         client.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
         client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("ja-JP,ja;q=0.9,en-US;q=0.7,en;q=0.5");
         client.DefaultRequestHeaders.TryAddWithoutValidation("Upgrade-Insecure-Requests", "1");
-        if (!string.IsNullOrWhiteSpace(settings.Cookie)) client.DefaultRequestHeaders.TryAddWithoutValidation("Cookie", settings.Cookie);
         return client;
     }
 
@@ -105,12 +110,13 @@ public abstract class HtmlMetadataProvider(IHttpClientFactory clients) : IMetada
             .ToArray();
 
     protected static async Task<(string Html, Uri Uri)> GetAsync(HttpClient client, Uri uri, WebMetadataSettingsDto settings,
-        CancellationToken cancellationToken, bool notFoundAsEmpty)
+        ProviderNetworkSettingsDto network, CancellationToken cancellationToken, bool notFoundAsEmpty)
     {
         Exception? last = null;
         for (int attempt = 0; attempt <= settings.RetryCount; attempt++) {
             try {
-                using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                using HttpResponseMessage response = await ScopedProviderHttp.GetAsync(client, uri,
+                    new Uri(settings.BaseUrl), settings.Cookie, cancellationToken);
                 if (response.StatusCode == HttpStatusCode.NotFound && notFoundAsEmpty) return ("", response.RequestMessage?.RequestUri ?? uri);
                 if (!response.IsSuccessStatusCode) throw new InvalidOperationException(ProviderParsing.StatusMessage(uri.Host, response.StatusCode));
                 string html = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -122,7 +128,9 @@ public abstract class HtmlMetadataProvider(IHttpClientFactory clients) : IMetada
             }
         }
         string trace = await ProviderNetworkDiagnostics.ProbeAsync(uri.Host, uri, settings.TimeoutSeconds,
-            request => ProviderNetworkDiagnostics.BrowserHeaders(request, settings.Cookie, uri.GetLeftPart(UriPartial.Authority) + "/"), CancellationToken.None);
+            request => ProviderNetworkDiagnostics.BrowserHeaders(request,
+                ScopedProviderHttp.CredentialHostMatches(uri, new Uri(settings.BaseUrl)) ? settings.Cookie : null,
+                uri.GetLeftPart(UriPartial.Authority) + "/"), CancellationToken.None, network);
         throw new ProviderNetworkException(uri.Host, uri, last is TaskCanceledException ? $"{uri.Host} request timed out. {trace}" : $"{last?.Message}. {trace}", last);
     }
 }
@@ -151,10 +159,10 @@ public sealed class JavDbProvider(IHttpClientFactory clients) : HtmlMetadataProv
     public async Task<IReadOnlyList<RemoteMetadataResult>> SearchKeywordAsync(string keyword, string kind, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         WebMetadataSettingsDto settings = Settings(context);
-        HttpClient client = CreateClient(settings, context.NetworkSettings);
+        using HttpClient client = CreateClient(settings, context.NetworkSettings);
         string prefix = kind.ToLowerInvariant() switch { "actor" => "actors", "tag" => "tags", _ => "search" };
         Uri uri = prefix == "search" ? SearchUri(settings, keyword) : new(new Uri(settings.BaseUrl), $"{prefix}?q={Uri.EscapeDataString(keyword)}");
-        (string html, Uri response) = await GetAsync(client, uri, settings, cancellationToken, true);
+        (string html, Uri response) = await GetAsync(client, uri, settings, context.NetworkSettings, cancellationToken, true);
         return JavDbParser.Remote(html, response);
     }
 }
@@ -245,7 +253,7 @@ internal static class ProviderParsing
     public static string? Absolute(string? value, Uri baseUri) => string.IsNullOrWhiteSpace(value) ? null : Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) ? uri.ToString() : new Uri(baseUri, WebUtility.HtmlDecode(value)).ToString();
     public static int? Minutes(string? value) => Regex.Match(value ?? "", @"\d+") is { Success: true } match && int.TryParse(match.Value, out int minutes) ? minutes * 60 : null;
     public static string? Date(string? value) => DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime date) && date.Year > 1900 ? date.ToString("yyyy-MM-dd") : null;
-    public static bool Useful(ProviderMetadata value) => !string.IsNullOrWhiteSpace(value.Title) || value.Actors.Count > 0 || value.Genres.Count > 0 || value.Images.Count > 0;
+    public static bool Useful(ProviderMetadata value) => ProviderMetadataEvidence.HasUsefulMetadata(value);
     public static bool LooksBlocked(string html) => Regex.IsMatch(html, "captcha|cf-chl|cloudflare|turnstile|年齢認証|age.?check|sign.?in|login|not-available-in-your-region|This content is not available in your region|region", RegexOptions.IgnoreCase);
     public static string StatusMessage(string provider, HttpStatusCode status) => status switch {
         HttpStatusCode.Forbidden => $"{provider} 请求被拒绝，请检查 Cookie、代理或地区网络。",

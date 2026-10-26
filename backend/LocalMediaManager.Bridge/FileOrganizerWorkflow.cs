@@ -80,9 +80,12 @@ public sealed class FileOrganizerService(
                 ("$source", item.SourcePath), ("$destination", item.DestinationPath), ("$operation", item.Operation),
                 ("$fingerprint", Fingerprint(item.SourcePath)), ("$error", item.Conflict), ("$at", now));
         }
+        bool actionable = items.Any(item => item.Valid);
         await ExecuteAsync(connection, transaction,
-            "UPDATE Tasks SET TotalItems=$total,ResultSummary=$summary WHERE Id=$id",
-            ("$total", items.Count), ("$summary", $"Dry Run：{items.Count(item => item.Valid)} 可执行，{items.Count(item => !item.Valid)} 冲突。"), ("$id", taskId));
+            "UPDATE Tasks SET Status=$status,Stage=$stage,Progress=100,CompletedAt=$completed,TotalItems=$total,ResultSummary=$summary WHERE Id=$id",
+            ("$status", actionable ? "PreviewReady" : "NoResult"), ("$stage", actionable ? "DryRun" : "NoResult"),
+            ("$completed", actionable ? DBNull.Value : now), ("$total", items.Count),
+            ("$summary", $"Dry Run：{items.Count(item => item.Valid)} 可执行，{items.Count(item => !item.Valid)} 冲突。"), ("$id", taskId));
         await transaction.CommitAsync(cancellationToken);
         diagnostics?.Complete("commit");
         await logs.WriteAsync(taskId, "Info", "文件整理 Dry Run 已完成；尚未修改任何文件路径。", cancellationToken);
@@ -117,7 +120,8 @@ public sealed class FileOrganizerService(
     {
         OrganizerPreview preview = await PreviewAsync(taskId, cancellationToken);
         Verify(preview.ConfirmationToken, confirmationToken);
-        if (preview.ConflictItems > 0) throw new InvalidOperationException("预览仍有冲突，必须修正后重新 Dry Run。");
+        if (preview.ValidItems == 0 || preview.ConflictItems > 0)
+            throw new InvalidOperationException("预览没有可执行项目或仍有冲突，必须修正后重新 Dry Run。");
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         int changed = await ExecutePlainAsync(connection,
             "UPDATE Tasks SET Status='Pending',Stage='Pending',ErrorMessage=NULL,CompletedAt=NULL,CancellationRequested=0,UpdatedAt=$at WHERE Id=$id AND TaskType='Organizer' AND Status='PreviewReady'",
@@ -217,7 +221,27 @@ public sealed class FileOrganizerService(
     private static string PreviewToken(long taskId,IEnumerable<OrganizerItem> items){string state=string.Join('|',items.Select(item=>$"{item.MediaFileId}:{Path.GetFullPath(item.SourcePath)}:{Path.GetFullPath(item.DestinationPath)}:{Fingerprint(item.SourcePath)}:{item.Conflict}"));return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"organizer|{taskId}|{state}"))).ToLowerInvariant();}
     private static void Verify(string expected,string supplied){if(!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected),Encoding.UTF8.GetBytes(supplied??"")))throw new UnauthorizedAccessException("整理预览已变化，请重新 Dry Run 后确认。");}
     private async Task<long?> ClaimAsync(CancellationToken token){await using SqliteConnection c=await OpenAsync(SqliteOpenMode.ReadWrite,token);long id=await ScalarLongAsync(c,"SELECT COALESCE(MIN(Id),0) FROM Tasks WHERE TaskType='Organizer' AND Status='Pending'",token);if(id==0)return null;await ExecutePlainAsync(c,"UPDATE Tasks SET Status='Preparing',Stage='Preparing',UpdatedAt=$at WHERE Id=$id AND Status='Pending'",token,("$at",Now()),("$id",id));return id;}
-    private async Task<TaskMutationResult> UpdateCommandAsync(long id,string status,string stage,string message,bool cancel){await using SqliteConnection c=await OpenAsync(SqliteOpenMode.ReadWrite);if(await ScalarLongAsync(c,"SELECT COUNT(*) FROM Tasks WHERE Id=$id AND TaskType='Organizer'",CancellationToken.None,("$id",id))==0)throw new KeyNotFoundException("整理任务不存在。");await ExecutePlainAsync(c,"UPDATE Tasks SET Status=$status,Stage=$stage,CancellationRequested=$cancel,CompletedAt=CASE WHEN $status='Cancelled' THEN $at ELSE CompletedAt END,UpdatedAt=$at WHERE Id=$id",CancellationToken.None,("$status",status),("$stage",stage),("$cancel",cancel?1:0),("$at",Now()),("$id",id));await logs.WriteAsync(id,status=="Cancelled"?"Warning":"Info",message);return new(id,status,message);}
+    private async Task<TaskMutationResult> UpdateCommandAsync(long id,string status,string stage,string message,bool cancel)
+    {
+        await using SqliteConnection c=await OpenAsync(SqliteOpenMode.ReadWrite);
+        if(await ScalarLongAsync(c,"SELECT COUNT(*) FROM Tasks WHERE Id=$id AND TaskType='Organizer'",CancellationToken.None,("$id",id))==0)
+            throw new KeyNotFoundException("整理任务不存在。");
+        string[] allowed = status switch {
+            "Paused" => ["Pending","Preparing","Running"],
+            "Pending" => ["Paused"],
+            "Cancelled" => ["Pending","Preparing","Running","Paused"],
+            _ => throw new InvalidOperationException("不支持的整理任务状态变化。"),
+        };
+        int changed=await ExecutePlainAsync(c,"""
+            UPDATE Tasks SET Status=$status,Stage=$stage,CancellationRequested=$cancel,
+                CompletedAt=CASE WHEN $status='Cancelled' THEN $at ELSE CompletedAt END,UpdatedAt=$at
+             WHERE Id=$id AND TaskType='Organizer' AND Status IN (SELECT value FROM json_each($allowed))
+            """,CancellationToken.None,("$status",status),("$stage",stage),("$cancel",cancel?1:0),
+            ("$at",Now()),("$id",id),("$allowed",JsonSerializer.Serialize(allowed)));
+        if(changed!=1)throw new InvalidOperationException("整理任务不在可变更状态；待确认计划请使用丢弃预演。");
+        await logs.WriteAsync(id,status=="Cancelled"?"Warning":"Info",message);
+        return new(id,status,message);
+    }
     private static async Task<List<JournalRow>> ReadJournalAsync(SqliteConnection c,long taskId,CancellationToken token){await using SqliteCommand x=c.CreateCommand();x.CommandText="SELECT Id,MovieId,MediaFileId,SourcePath,DestinationPath,SourceFingerprint FROM FileOperationJournal WHERE TaskId=$task AND Status IN ('Planned','Failed','RolledBack') ORDER BY Id";x.Parameters.AddWithValue("$task",taskId);var rows=new List<JournalRow>();await using SqliteDataReader r=await x.ExecuteReaderAsync(token);while(await r.ReadAsync(token))rows.Add(new(r.GetInt64(0),r.GetInt64(1),r.GetInt64(2),r.GetString(3),r.GetString(4),r.GetString(5)));return rows;}
     private static Task MarkJournalAsync(SqliteConnection c,long id,string status,string? error,CancellationToken token)=>ExecutePlainAsync(c,"UPDATE FileOperationJournal SET Status=$status,ErrorMessage=$error,UpdatedAt=$at,CompletedAt=CASE WHEN $done=1 THEN $at ELSE CompletedAt END WHERE Id=$id",token,("$status",status),("$error",error),("$at",Now()),("$done",status is "DbUpdated" or "RolledBack" or "Failed"?1:0),("$id",id));
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode,CancellationToken token=default){var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=mode,Cache=SqliteCacheMode.Private}.ToString());await c.OpenAsync(token);await SqlitePriority.ConfigureConnectionAsync(c,mode,token);return c;}

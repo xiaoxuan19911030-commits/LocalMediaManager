@@ -22,6 +22,31 @@ public static class ImageUploadStaging
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
         { ".jpg", ".jpeg", ".png", ".webp", ".gif" };
 
+    public static int CleanupAbandonedUploads(string? temporaryRoot = null, DateTime? utcNow = null)
+    {
+        string root = temporaryRoot is null ? System.IO.Path.GetTempPath() : System.IO.Path.GetFullPath(temporaryRoot);
+        if (!Directory.Exists(root)) return 0;
+        DateTime cutoff = (utcNow ?? DateTime.UtcNow).AddDays(-1);
+        int deleted = 0;
+        foreach (string path in Directory.EnumerateFiles(root, "lmm-upload-*", SearchOption.TopDirectoryOnly))
+        {
+            string name = System.IO.Path.GetFileNameWithoutExtension(path);
+            if (!name.StartsWith("lmm-upload-", StringComparison.Ordinal)
+                || !Guid.TryParseExact(name["lmm-upload-".Length..], "N", out _)
+                || !AllowedExtensions.Contains(System.IO.Path.GetExtension(path))) continue;
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 || File.GetLastWriteTimeUtc(path) >= cutoff)
+                    continue;
+                File.Delete(path);
+                deleted++;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return deleted;
+    }
+
     public static async Task<StagedImageUpload> StageAsync(IFormFile file, CancellationToken token = default,
         string? temporaryRoot = null)
     {

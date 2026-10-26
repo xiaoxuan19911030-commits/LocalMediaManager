@@ -177,6 +177,40 @@ public sealed class MetadataRepairWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DryRunWithoutSafeActionsEndsAsNoResultAndKeepsReport()
+    {
+        MetadataRepairWorkflow service = CreateService();
+        MetadataRepairPreview preview = await ScanAsync(service);
+
+        Assert.Equal("NoResult", preview.Status);
+        Assert.Equal("NoResult", preview.Stage);
+        Assert.False(preview.CanExecute);
+        Assert.Empty(preview.Items);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM Images"));
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM NfoDocuments"));
+        MetadataRepairExportResult report = await service.ExportAsync(preview.TaskId);
+        Assert.True(File.Exists(report.CsvPath));
+    }
+
+    [Fact]
+    public async Task PendingRepairCanBeCancelledButReadyPlanCannot()
+    {
+        MetadataRepairWorkflow service = CreateService();
+        var commands = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, null!, repair: service);
+        MetadataRepairLaunchResult pending = await service.StartDryRunAsync(defaultOptions);
+        Assert.Equal("Cancelled", (await commands.CancelAsync(pending.TaskId)).Status);
+        await service.ProcessPendingOnceAsync();
+        Assert.Equal("Cancelled", (await service.GetAsync(pending.TaskId)).Status);
+
+        Write(Path.Combine(Storage, "Fanart", "SONE-001.jpg"));
+        MetadataRepairPreview ready = await ScanAsync(service);
+        Assert.Equal("PreviewReady", ready.Status);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => commands.CancelAsync(ready.TaskId));
+        Assert.Equal("PreviewReady", (await service.GetAsync(ready.TaskId)).Status);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM Images"));
+    }
+
+    [Fact]
     public async Task ExecuteWritesAllItemsInOneTransaction()
     {
         Write(Path.Combine(Storage, "Fanart", "SONE-001.jpg"));

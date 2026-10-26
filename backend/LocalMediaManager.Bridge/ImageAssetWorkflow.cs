@@ -60,7 +60,7 @@ public static class ImageFileValidator
         long sourceBytes = 0;
         try { sourceBytes = new FileInfo(path).Length; } catch { }
         using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Validate", "IMAGE_FILE_CHECK", null,
-            new Dictionary<string, object?> { ["path"] = path, ["sourceBytes"] = sourceBytes });
+            new Dictionary<string, object?> { ["pathKey"] = DiagnosticPathKey(path), ["sourceBytes"] = sourceBytes });
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             return Store(new(false, "Missing", null, 0, 0, 0, null, "图片文件不存在。"));
 
@@ -109,6 +109,12 @@ public static class ImageFileValidator
         try { FileInfo file = new(full); return $"{full}|{file.Length}|{file.LastWriteTimeUtc.Ticks}|{declaredContentType}"; }
         catch { return $"{full}|missing|{declaredContentType}"; }
     }
+
+    internal static string DiagnosticPathKey(string path)
+    {
+        string full = Path.GetFullPath(path ?? string.Empty);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(full))).ToLowerInvariant()[..16];
+    }
 }
 
 public sealed class ImageAssetService(string databasePath, string imageRoot, CoverResolver? coverResolver = null, MainWriter? mainWriter = null) : IAsyncDisposable
@@ -118,7 +124,10 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
 
     private readonly CoverResolver coverResolver = coverResolver ?? new CoverResolver(databasePath);
     private readonly MainWriter mainWriter = mainWriter ?? new MainWriter();
-    private readonly ConcurrentDictionary<string, Lazy<Task<ImageAssetContent>>> thumbnailFlights = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ThumbnailFlight> thumbnailFlights = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (long RetryAfter, string Reason)> thumbnailFailures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, long> thumbnailIssueLogThrottle = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan ThumbnailFailureCooldown = TimeSpan.FromSeconds(30);
     private readonly ConcurrentDictionary<string, Func<CancellationToken, Task>> pendingMetadataWrites = new(StringComparer.OrdinalIgnoreCase);
     private readonly Channel<string> metadataWriteQueue = Channel.CreateBounded<string>(new BoundedChannelOptions(1024) {
         FullMode = BoundedChannelFullMode.Wait, SingleReader = true, SingleWriter = false,
@@ -135,10 +144,45 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     private long cacheRecordLost;
     private long cacheRecordErrors;
     private sealed record CacheRecord(long MovieId, string SourcePath, string Target, ImageValidationResult Result, IDisposable DeletePermit);
+    private sealed class ThumbnailFlight(Func<CancellationToken, Task<ImageAssetContent>> factory)
+    {
+        private readonly object gate = new();
+        private readonly CancellationTokenSource cancellation = new();
+        private Task<ImageAssetContent>? task;
+        private int waiters;
+        private bool retired;
+        private bool cancellationDisposed;
+
+        public bool TryAcquire() { lock (gate) { if (retired) return false; waiters++; return true; } }
+        public Task<ImageAssetContent> GetTask() { lock (gate) return task ??= factory(cancellation.Token); }
+        public bool Release() { lock (gate) { if (--waiters != 0) return false; retired = true; return true; } }
+        public void CancelWhenUnobserved()
+        {
+            try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
+            Task<ImageAssetContent>? current;
+            lock (gate) current = task;
+            if (current is null || current.IsCompleted) DisposeCancellation();
+            else _ = current.ContinueWith(_ => cancellation.Dispose(), CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+
+        public void DisposeIfCompleted() { lock (gate) if (task?.IsCompleted == true) DisposeCancellation(); }
+
+        private void DisposeCancellation()
+        {
+            lock (gate) {
+                if (cancellationDisposed) return;
+                cancellationDisposed = true;
+            }
+            cancellation.Dispose();
+        }
+    }
+    private sealed class ImageSourceVersionChangedException : IOException { }
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
     private const string CardThumbnailCacheKind = "CardThumbnailV4";
     private const int CardThumbnailWidth = 720;
     private const string ActiveImagePredicate = "COALESCE(SourceProvider,'')<>'LegacyFile' AND NOT (COALESCE(FilePath,'') LIKE '%JVDIO%' OR COALESCE(FilePath,'') LIKE '%Jvedio%' OR COALESCE(FilePath,'') LIKE '%BigPic%' OR COALESCE(FilePath,'') LIKE '%SmallPic%' OR COALESCE(FilePath,'') LIKE '%ExtraPic%')";
+    private const string ActiveActorImagePredicate = "NOT (COALESCE(FilePath,'') LIKE '%JVDIO%' OR COALESCE(FilePath,'') LIKE '%Jvedio%' OR COALESCE(FilePath,'') LIKE '%BigPic%' OR COALESCE(FilePath,'') LIKE '%SmallPic%' OR COALESCE(FilePath,'') LIKE '%ExtraPic%')";
     private const string ActiveCachePredicate = "NOT (COALESCE(SourceImagePath,'') LIKE '%JVDIO%' OR COALESCE(SourceImagePath,'') LIKE '%Jvedio%' OR COALESCE(SourceImagePath,'') LIKE '%BigPic%' OR COALESCE(SourceImagePath,'') LIKE '%SmallPic%' OR COALESCE(SourceImagePath,'') LIKE '%ExtraPic%')";
 
     public async Task<IReadOnlyList<ImageAssetDto>> ReadMovieAssetsAsync(long movieId, string bridgeUrl,
@@ -224,10 +268,18 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 includeThumbnailCache: normalized == "thumbnail");
             if (resolved is not null) {
                 if (normalized == "original" || resolved.ImageId is null) return new(resolved.Path, resolved.ContentType!);
-                ImageAssetContent? cached = await ReadCachedAsync(movieId, resolved, cancellationToken);
-                if (cached is not null) return cached;
                 ImageValidationResult resolvedValidation = await ImageFileValidator.ValidateAsync(resolved.Path, resolved.ContentType, cancellationToken, validationMemo);
-                return await CreateThumbnailAsync(movieId, resolved.ImageId.Value, resolved.Path, resolvedValidation, cancellationToken);
+                if (!resolvedValidation.Valid) return null;
+                string sourceFingerprint = resolved.SourceFingerprint ?? resolvedValidation.Sha256 ?? string.Empty;
+                ImageAssetContent? cached;
+                try { cached = await ReadCachedAsync(movieId, resolved, cancellationToken, sourceFingerprint); }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception error) when (error is not OutOfMemoryException) {
+                    RecordThumbnailIssue(movieId, error.GetType().Name, "source-fallback", "cache-lookup");
+                    return await ResolveCurrentSourceFallbackAsync(resolved.Path, cancellationToken);
+                }
+                if (cached is not null) return cached;
+                return await CreateThumbnailOrFallbackAsync(movieId, resolved.Path, sourceFingerprint, cancellationToken);
             }
         }
         (long Id, string Path, string? ContentType)? image;
@@ -238,7 +290,8 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         QueueValidationWrite(image.Value.Id, validation);
         if (!validation.Valid) return null;
         if (normalized == "original") return new(image.Value.Path, validation.ContentType!);
-        return await CreateThumbnailAsync(movieId, image.Value.Id, image.Value.Path, validation, cancellationToken);
+        return await CreateThumbnailOrFallbackAsync(movieId, image.Value.Path,
+            validation.Sha256 ?? string.Empty, cancellationToken);
     }
 
     public async Task<ImageAssetContent?> ResolveAssetAsync(long imageId, CancellationToken cancellationToken = default)
@@ -265,7 +318,9 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             try {
                 await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
                 await using SqliteCommand command = connection.CreateCommand();
-                command.CommandText = $"SELECT Id,FilePath FROM Images WHERE ActorId=$id AND FilePath IS NOT NULL AND {ActiveImagePredicate} ORDER BY IsLocked DESC,IsPrimary DESC,Id LIMIT 1";
+                bool hasImageType = await HasColumnAsync(connection, "Images", "ImageType", token);
+                string typePredicate = hasImageType ? "ImageType='ActorAvatar'" : "1=1";
+                command.CommandText = $"SELECT Id,FilePath FROM Images WHERE ActorId=$id AND {typePredicate} AND FilePath IS NOT NULL AND {ActiveActorImagePredicate} ORDER BY IsLocked DESC,IsPrimary DESC,Id LIMIT 1";
                 command.Parameters.AddWithValue("$id", actorId);
                 await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
                 (long Id, string Path)? result = await reader.ReadAsync(token) ? (reader.GetInt64(0), reader.GetString(1)) : null;
@@ -410,14 +465,16 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         return imported;
     }
 
-    internal Task<ImageAssetContent?> ReadCachedAsync(long movieId, ResolvedCover resolved, CancellationToken token = default) =>
+    internal Task<ImageAssetContent?> ReadCachedAsync(long movieId, ResolvedCover resolved, CancellationToken token = default,
+        string? expectedSourceFingerprint = null) =>
         SqliteBusyRetry.ExecuteAsync(async retryToken => {
             using var scope = SqliteLockDiagnostics.Begin("ImageAssetService", nameof(ReadCachedAsync), movieId: movieId, connectionRole: "read");
-            try { var result = await ReadCachedCoreAsync(movieId, resolved, retryToken); scope?.Complete("success"); return result; }
+            try { var result = await ReadCachedCoreAsync(movieId, resolved, retryToken, expectedSourceFingerprint); scope?.Complete("success"); return result; }
             catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "image cache query"); scope?.Complete(error is OperationCanceledException ? "cancelled" : "failed"); throw; }
         }, token);
 
-    private async Task<ImageAssetContent?> ReadCachedCoreAsync(long movieId, ResolvedCover resolved, CancellationToken token)
+    private async Task<ImageAssetContent?> ReadCachedCoreAsync(long movieId, ResolvedCover resolved, CancellationToken token,
+        string? expectedSourceFingerprint)
     {
         long id;
         string path;
@@ -440,18 +497,25 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         }
 
         using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Cache", "IMAGE_CACHE_LOOKUP", null,
-            new Dictionary<string, object?> { ["cachePath"] = path })) {
-            if (!IsInsideCache(path) || !File.Exists(path)) {
-                await using SqliteConnection cleanupConnection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-                await DeleteCacheRowAsync(cleanupConnection, id, token);
+            new Dictionary<string, object?> { ["pathKey"] = ImageFileValidator.DiagnosticPathKey(path) })) {
+            if (!string.IsNullOrWhiteSpace(expectedSourceFingerprint)
+                && !IsThumbnailForSource(movieId, path, expectedSourceFingerprint)) {
+                await RemoveCacheReferenceAsync(id, path, movieId, "source-version-mismatch", token);
                 return null;
             }
-            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, token);
+            if (!IsInsideCache(path) || !File.Exists(path)) {
+                await RemoveCacheReferenceAsync(id, path, movieId, File.Exists(path) ? "outside-cache-root" : "missing-file", token);
+                return null;
+            }
+            ImageValidationResult validation;
+            try { validation = await ImageFileValidator.ValidateAsync(path, null, token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception error) when (error is not OutOfMemoryException) {
+                await RemoveCacheReferenceAsync(id, path, movieId, error.GetType().Name, token);
+                return null;
+            }
             if (!validation.Valid) {
-                using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [path], token);
-                try { File.Delete(path); } catch { }
-                await using SqliteConnection invalidConnection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-                await DeleteCacheRowAsync(invalidConnection, id, token);
+                await RemoveCacheReferenceAsync(id, path, movieId, "invalid-image", token);
                 return null;
             }
             // Access statistics are intentionally not updated on this hot path.
@@ -505,24 +569,35 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         _ => "poster"
     };
 
-    private async Task<ImageAssetContent> CreateThumbnailAsync(long movieId, long sourceId,
-        string sourcePath, ImageValidationResult source, CancellationToken token)
+    private async Task<ImageAssetContent> CreateThumbnailAsync(long movieId,
+        string sourcePath, string sourceFingerprint, CancellationToken token)
     {
         Directory.CreateDirectory(CacheRoot);
-        string hash = source.Sha256 ?? sourceId.ToString();
-        string target = Path.Combine(CacheRoot, $"{movieId}-{hash[..Math.Min(hash.Length, 16)]}-card-v4-w{CardThumbnailWidth}.jpg");
-        if (File.Exists(target)) return await RecordThumbnailAsync(movieId, sourcePath, target, token);
+        string target = ThumbnailPath(movieId, sourceFingerprint);
+        if (File.Exists(target)) {
+            ImageValidationResult existing = await ImageFileValidator.ValidateAsync(target, "image/jpeg", token);
+            if (existing.Valid) return await RecordThumbnailAsync(movieId, sourcePath, target, sourceFingerprint, token);
+            // A damaged cache is never overwritten in place: readers may still
+            // hold it and its database reference may belong to another request.
+            target = ThumbnailRepairPath(movieId, sourceFingerprint);
+            RecordThumbnailIssue(movieId, "invalid-unindexed-cache", "repair-scheduled", "thumbnail-target-check");
+        } else if (Directory.Exists(target)) {
+            target = ThumbnailRepairPath(movieId, sourceFingerprint);
+            RecordThumbnailIssue(movieId, "cache-path-is-directory", "repair-scheduled", "thumbnail-target-check");
+        }
 
         // Only cache misses enter this key-scoped flight. A slow encode for one
         // movie cannot serialize unrelated poster requests.
-        Lazy<Task<ImageAssetContent>> candidate = new(() => GenerateThumbnailAsync(movieId, sourcePath, target),
-            LazyThreadSafetyMode.ExecutionAndPublication);
-        Lazy<Task<ImageAssetContent>> flight = thumbnailFlights.GetOrAdd(target, candidate);
-        Task<ImageAssetContent> generation = flight.Value;
-        bool joinedExistingFlight = !ReferenceEquals(flight, candidate);
-        _ = generation.ContinueWith(_ => thumbnailFlights.TryRemove(
-                new KeyValuePair<string, Lazy<Task<ImageAssetContent>>>(target, flight)),
-            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        ThumbnailFlight flight;
+        bool joinedExistingFlight;
+        while (true) {
+            ThumbnailFlight candidate = new(sharedToken => GenerateThumbnailAsync(movieId, sourcePath, target, sourceFingerprint, sharedToken));
+            flight = thumbnailFlights.GetOrAdd(target, candidate);
+            joinedExistingFlight = !ReferenceEquals(flight, candidate);
+            if (flight.TryAcquire()) break;
+            thumbnailFlights.TryRemove(new KeyValuePair<string, ThumbnailFlight>(target, flight));
+        }
+        Task<ImageAssetContent> generation = flight.GetTask();
         Stopwatch? waitTimer = joinedExistingFlight ? Stopwatch.StartNew() : null;
         try {
             return await generation.WaitAsync(token);
@@ -530,17 +605,135 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             if (waitTimer is not null)
                 PerformanceDiagnosticsRuntime.Service?.Record("Image", "Thumbnail", "IMAGE_THUMBNAIL_WAIT",
                     waitTimer.Elapsed.TotalMilliseconds, generation.IsCompletedSuccessfully ? "Success" : "Cancelled", null,
-                    new Dictionary<string, object?> { ["cachePath"] = target, ["sharedFlight"] = true });
+                    new Dictionary<string, object?> { ["pathKey"] = ImageFileValidator.DiagnosticPathKey(target), ["sharedFlight"] = true });
+            if (flight.Release()) {
+                thumbnailFlights.TryRemove(new KeyValuePair<string, ThumbnailFlight>(target, flight));
+                flight.CancelWhenUnobserved();
+            } else flight.DisposeIfCompleted();
         }
     }
 
-    private async Task<ImageAssetContent> GenerateThumbnailAsync(long movieId, string sourcePath, string target)
+    private async Task<ImageAssetContent?> CreateThumbnailOrFallbackAsync(long movieId,
+        string sourcePath, string sourceFingerprint, CancellationToken token)
     {
-        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [sourcePath, target], CancellationToken.None);
+        if (string.IsNullOrWhiteSpace(sourceFingerprint))
+            return await ResolveCurrentSourceFallbackAsync(sourcePath, token);
+
+        string failureKey = ThumbnailPath(movieId, sourceFingerprint);
+        long now = Environment.TickCount64;
+        if (thumbnailFailures.TryGetValue(failureKey, out var failure)) {
+            if (failure.RetryAfter > now) {
+                RecordThumbnailIssue(movieId, failure.Reason, "retry-suppressed", "thumbnail-rebuild");
+                return await ResolveCurrentSourceFallbackAsync(sourcePath, token);
+            }
+            thumbnailFailures.TryRemove(new KeyValuePair<string, (long RetryAfter, string Reason)>(failureKey, failure));
+        }
+
+        try {
+            return await CreateThumbnailAsync(movieId, sourcePath, sourceFingerprint, token);
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+            RecordThumbnailIssue(movieId, "request-cancelled", "cancelled", "thumbnail-rebuild");
+            throw;
+        } catch (ImageSourceVersionChangedException) {
+            RecordThumbnailIssue(movieId, "source-version-changed", "re-resolve-source", "thumbnail-rebuild");
+            return await ResolveCurrentSourceFallbackAsync(sourcePath, token);
+        } catch (Exception error) when (error is not OutOfMemoryException) {
+            RememberThumbnailFailure(failureKey, error.GetType().Name);
+            RecordThumbnailIssue(movieId, error.GetType().Name, "source-fallback", "thumbnail-rebuild");
+            return await ResolveCurrentSourceFallbackAsync(sourcePath, token);
+        }
+    }
+
+    private static async Task<ImageAssetContent?> ResolveCurrentSourceFallbackAsync(string sourcePath, CancellationToken token)
+    {
+        try {
+            ImageValidationResult current = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token);
+            return current.Valid ? new(sourcePath, current.ContentType!) : null;
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is not OutOfMemoryException) { return null; }
+    }
+
+    private string ThumbnailPath(long movieId, string sourceFingerprint) =>
+        Path.Combine(CacheRoot, $"{movieId}-{sourceFingerprint[..Math.Min(sourceFingerprint.Length, 16)]}-card-v4-w{CardThumbnailWidth}.jpg");
+
+    private string ThumbnailRepairPath(long movieId, string sourceFingerprint) =>
+        Path.Combine(CacheRoot, $"{Path.GetFileNameWithoutExtension(ThumbnailPath(movieId, sourceFingerprint))}-repair-{Guid.NewGuid():N}.jpg");
+
+    private bool IsThumbnailForSource(long movieId, string path, string sourceFingerprint)
+    {
+        string expected = Path.GetFileName(ThumbnailPath(movieId, sourceFingerprint));
+        string actual = Path.GetFileName(path);
+        return string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)
+            || actual.StartsWith(Path.GetFileNameWithoutExtension(expected) + "-repair-", StringComparison.OrdinalIgnoreCase)
+                && actual.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void RememberThumbnailFailure(string key, string reason)
+    {
+        if (thumbnailFailures.Count >= 256) {
+            long now = Environment.TickCount64;
+            foreach (var entry in thumbnailFailures)
+                if (entry.Value.RetryAfter <= now) thumbnailFailures.TryRemove(entry.Key, out _);
+            foreach (string stale in thumbnailFailures.Keys.Take(Math.Max(0, thumbnailFailures.Count - 255)))
+                thumbnailFailures.TryRemove(stale, out _);
+        }
+        thumbnailFailures[key] = (Environment.TickCount64 + (long)ThumbnailFailureCooldown.TotalMilliseconds, reason);
+    }
+
+    private void RecordThumbnailIssue(long movieId, string reason, string fallback, string stage)
+    {
+        string key = $"{movieId}:{stage}:{reason}:{fallback}";
+        long now = Environment.TickCount64;
+        long until = now + 15_000;
+        while (true) {
+            if (thumbnailIssueLogThrottle.TryGetValue(key, out long existing)) {
+                if (existing > now) return;
+                if (thumbnailIssueLogThrottle.TryUpdate(key, until, existing)) break;
+            } else if (thumbnailIssueLogThrottle.TryAdd(key, until)) break;
+        }
+        if (thumbnailIssueLogThrottle.Count > 512) {
+            foreach (var entry in thumbnailIssueLogThrottle)
+                if (entry.Value <= now) thumbnailIssueLogThrottle.TryRemove(entry.Key, out _);
+        }
+        PerformanceDiagnosticsRuntime.Service?.Record("Image", "Thumbnail", "IMAGE_THUMBNAIL_RECOVERY", 0,
+            fallback, null, new Dictionary<string, object?> {
+                ["movieId"] = movieId, ["cacheKind"] = CardThumbnailCacheKind,
+                ["stage"] = stage, ["reason"] = reason, ["fallback"] = fallback,
+                ["logCooldownMs"] = 15_000, ["affectsOtherRequests"] = false,
+            });
+    }
+
+    private Task RemoveCacheReferenceAsync(long id, string path, long movieId, string reason, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        string key = $"cache-invalidate:{id}:{ImageFileValidator.DiagnosticPathKey(path)}";
+        QueueMetadataWrite(key, async workerToken => {
+            await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, workerToken);
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM ImageCacheEntries WHERE Id=$id AND MovieId=$movie AND CachePath=$path";
+            command.Parameters.AddWithValue("$id", id);
+            command.Parameters.AddWithValue("$movie", movieId);
+            command.Parameters.AddWithValue("$path", path);
+            await command.ExecuteNonQueryAsync(workerToken);
+        });
+        RecordThumbnailIssue(movieId, reason, "cache-reference-invalidated-rebuild-scheduled", "cache-validation");
+        // Keep the file until reference ownership is certain; the next generated
+        // version uses a distinct immutable path and cannot publish over it.
+        return Task.CompletedTask;
+    }
+
+    private async Task<ImageAssetContent> GenerateThumbnailAsync(long movieId, string sourcePath, string target,
+        string sourceFingerprint, CancellationToken token)
+    {
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [sourcePath, target], token);
         string temporary = target + $".{Guid.NewGuid():N}.part";
         using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Thumbnail", "IMAGE_THUMBNAIL_GENERATE", null,
-            new Dictionary<string, object?> { ["cachePath"] = target });
+            new Dictionary<string, object?> { ["pathKey"] = ImageFileValidator.DiagnosticPathKey(target) });
         try {
+            ImageValidationResult before = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token);
+            if (!before.Valid) throw new InvalidDataException(before.Error ?? "源图不可用。");
+            if (!string.Equals(before.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
+                throw new ImageSourceVersionChangedException();
             using SKBitmap? bitmap = SKBitmap.Decode(sourcePath);
             if (bitmap is null) throw new InvalidDataException("源图无法解码。");
             SKRectI sourceRect = TrimSolidBlackBottom(bitmap);
@@ -555,9 +748,12 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             using SKData data = image.Encode(SKEncodedImageFormat.Jpeg, 88);
             await using (FileStream output = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
                 data.SaveTo(output);
-                await output.FlushAsync(CancellationToken.None);
+                await output.FlushAsync(token);
             }
-            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, "image/jpeg", CancellationToken.None);
+            ImageValidationResult currentSource = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token);
+            if (!currentSource.Valid || !string.Equals(currentSource.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
+                throw new ImageSourceVersionChangedException();
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, "image/jpeg", token);
             if (!validation.Valid) throw new InvalidDataException(validation.Error);
             try {
                 File.Move(temporary, target, false);
@@ -566,16 +762,20 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 // this worker was encoding. Its result is safe to reuse.
                 try { File.Delete(temporary); } catch { }
             }
-            return await RecordThumbnailAsync(movieId, sourcePath, target, CancellationToken.None);
+            return await RecordThumbnailAsync(movieId, sourcePath, target, sourceFingerprint, token);
         } catch {
             try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
             throw;
         }
     }
 
-    private async Task<ImageAssetContent> RecordThumbnailAsync(long movieId, string sourcePath, string target, CancellationToken token)
+    private async Task<ImageAssetContent> RecordThumbnailAsync(long movieId, string sourcePath, string target,
+        string sourceFingerprint, CancellationToken token)
     {
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [sourcePath, target], token);
+        ImageValidationResult currentSource = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token);
+        if (!currentSource.Valid || !string.Equals(currentSource.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
+            throw new ImageSourceVersionChangedException();
         ImageValidationResult result = await ImageFileValidator.ValidateAsync(target, "image/jpeg", token);
         if (!result.Valid) throw new InvalidDataException(result.Error);
         await QueueCacheRecordWriteAsync(movieId, sourcePath, target, result, token);
@@ -756,4 +956,13 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         DefaultTimeout = mode == SqliteOpenMode.ReadOnly ? ReadOnlyOpenTimeoutSeconds : 30
     }.ToString();
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
+
+    private static async Task<bool> HasColumnAsync(SqliteConnection connection, string table, string column, CancellationToken token)
+    {
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT 1 FROM pragma_table_info($table) WHERE name=$column LIMIT 1";
+        command.Parameters.AddWithValue("$table", table);
+        command.Parameters.AddWithValue("$column", column);
+        return await command.ExecuteScalarAsync(token) is not null;
+    }
 }

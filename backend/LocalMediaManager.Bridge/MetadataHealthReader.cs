@@ -48,14 +48,17 @@ public static class MetadataHealthDefinition
         "标准化番号", "标题", "发行日期", "片商", "演员", "Provider 标签", "Poster 实体", "Fanart 实体", "NFO 实体",
     ];
 
-    public static string ActiveMovie(string movieAlias) =>
-        $"EXISTS(SELECT 1 FROM MediaFiles hf WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
+    public static string ActiveMovie(string movieAlias) => ActiveMovie(movieAlias, false);
+    public static string ActiveMovie(string movieAlias, bool excludeFolderLibraries) =>
+        $"EXISTS(SELECT 1 FROM MediaFiles hf {(excludeFolderLibraries ? "LEFT JOIN Libraries hfl ON hfl.Id=hf.LibraryId" : "")} WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing'{(excludeFolderLibraries ? " AND (hf.LibraryId IS NULL OR COALESCE(hfl.IsFolder,0)=0)" : "")})";
 
-    public static string StandardMovie(string movieAlias) =>
-        $"EXISTS(SELECT 1 FROM MediaFiles hf JOIN Libraries hl ON hl.Id=hf.LibraryId AND hl.IsEnabled=1 AND hl.LibraryType='Standard' WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
+    public static string StandardMovie(string movieAlias) => StandardMovie(movieAlias, false);
+    public static string StandardMovie(string movieAlias, bool excludeFolderLibraries) =>
+        $"EXISTS(SELECT 1 FROM MediaFiles hf JOIN Libraries hl ON hl.Id=hf.LibraryId AND hl.IsEnabled=1 AND hl.LibraryType='Standard'{(excludeFolderLibraries ? " AND COALESCE(hl.IsFolder,0)=0" : "")} WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
 
-    public static string LocalMovie(string movieAlias) =>
-        $"EXISTS(SELECT 1 FROM MediaFiles hf JOIN Libraries hl ON hl.Id=hf.LibraryId AND hl.IsEnabled=1 AND hl.LibraryType='Local' WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
+    public static string LocalMovie(string movieAlias) => LocalMovie(movieAlias, false);
+    public static string LocalMovie(string movieAlias, bool excludeFolderLibraries) =>
+        $"EXISTS(SELECT 1 FROM MediaFiles hf JOIN Libraries hl ON hl.Id=hf.LibraryId AND hl.IsEnabled=1 AND hl.LibraryType='Local'{(excludeFolderLibraries ? " AND COALESCE(hl.IsFolder,0)=0" : "")} WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
 
     public static string UnassignedMovie(string movieAlias) =>
         $"EXISTS(SELECT 1 FROM MediaFiles hf WHERE hf.MovieId={movieAlias}.Id AND hf.LibraryId IS NULL AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
@@ -190,10 +193,11 @@ public static class MetadataHealthReader
         await db.OpenAsync(cancellationToken);
         int completedSteps = 0;
         void Report(string stage) => progress?.Report((stage, ++completedSteps, AnalysisSteps));
+        bool hasFolderColumn = await ColumnExistsAsync(db, "Libraries", "IsFolder", cancellationToken);
 
-        long all = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.ActiveMovie("m")}", cancellationToken);
-        long standard = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.StandardMovie("m")}", cancellationToken);
-        long local = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.LocalMovie("m")}", cancellationToken);
+        long all = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.ActiveMovie("m", hasFolderColumn)}", cancellationToken);
+        long standard = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)}", cancellationToken);
+        long local = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.LocalMovie("m", hasFolderColumn)}", cancellationToken);
         long unassigned = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.UnassignedMovie("m")}", cancellationToken);
         Report("读取统计范围");
 
@@ -439,6 +443,16 @@ public static class MetadataHealthReader
         await using SqliteCommand command = db.CreateCommand();
         command.CommandText = sql;
         return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0L);
+    }
+
+    private static async Task<bool> ColumnExistsAsync(SqliteConnection db, string table, string column, CancellationToken token)
+    {
+        await using SqliteCommand command = db.CreateCommand();
+        command.CommandText = $"PRAGMA table_info([{table}])";
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     private static async Task<bool> TableExistsAsync(SqliteConnection db, string table, CancellationToken token)

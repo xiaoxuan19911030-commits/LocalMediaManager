@@ -23,8 +23,8 @@
     { "id": "EditionSuffix", "pattern": "(?i)^[\\s._-]*(?:J|A|B|C)(?=$|[^A-Z0-9])" }
   ],
   "partRules": [
-    { "id": "NumericPart", "pattern": "(?i)^[\\s._-]+(?<part>[1-8])(?=$|[^A-Z0-9])" },
-    { "id": "CdPart", "pattern": "(?i)^[\\s._-]*(?:CD|DISC|PART)[\\s._-]*(?<part>[1-8])(?=$|[^0-9])" }
+    { "id": "NumericPart", "pattern": "(?i)^[\\s._-]+(?<part>\\d{1,4})(?=$|[^A-Z0-9])" },
+    { "id": "CdPart", "pattern": "(?i)^[\\s._-]*(?:CD|DISC|PART)[\\s._-]*(?<part>\\d{1,4})(?=$|[^0-9])" }
   ],
   "comparisonAliasRules": [
     { "id": "LuxuProviderAlias", "pattern": "(?i)^259(?<code>LUXU-\\d{3,6})$", "replacement": "${code}" },

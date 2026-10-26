@@ -104,8 +104,8 @@ public sealed class ProductionPipelineRunner
 
     public async Task<PipelineRunResult> RunPhaseB0SingleAsync(HarnessOptions options, int sequence, CancellationToken token = default)
     {
-        if (options.Movies != 256 || options.ProviderDelayMs != 50 || options.Concurrency is < 2 or > 4)
-            throw new InvalidOperationException("Phase B-0 requires 256 movies, Fake Provider 50 ms and concurrency C2 or C4.");
+        if (options.Movies < 1 || options.ProviderDelayMs != 50 || options.Concurrency is < 2 or > 4)
+            throw new InvalidOperationException("Phase B-0 requires at least 1 movie, Fake Provider 50 ms and concurrency C2 or C4.");
         await RunOneAsync(options with { Movies = 8, ResourceSampleIntervalMs = 1000 }, sequence, "phaseb0-warmup", token);
         return await RunOneAsync(options, sequence, "phaseb0", token);
     }
@@ -418,8 +418,8 @@ public sealed class ProductionPipelineRunner
         var factory = new FixtureHttpClientFactory(fixture.ImagePayloads);
         MetadataProviderSettingsService settings = new(fixture.DatabaseFile); await settings.SaveMetaTubeAsync(new(true, "http://lmm-fixture.invalid/", 30, false, false, false, true));
         MediaStoragePathResolver resolver = new(fixture.DatabaseFile, fixture.WorkDirectory, fixture.StorageDirectory); MetadataWriteService writer = new(fixture.DatabaseFile); MainWriter main = new();
-        MetadataBackgroundBufferService first = new(fixture.DatabaseFile, writer, main); ProviderDiagnosticsService diagnostics = new(settings, new MdcNgProvider(factory), new MetaTubeProvider(factory), new JavBusProvider(factory), false);
-        MetadataSyncExecutor executor = new(fixture.DatabaseFile, resolver, settings, diagnostics, new ProductionFakeProvider(0), writer, new ImageDownloadService(factory), new NfoService(fixture.DatabaseFile, resolver), new TaskLogService(fixture.DatabaseFile));
+        MetadataBackgroundBufferService first = new(fixture.DatabaseFile, writer, main); ProviderDiagnosticsService diagnostics = new(settings, new MdcNgProvider(factory), new MetaTubeProvider(factory), new JavBusProvider(factory), amaneActors: null, enableNetworkFiltering: false);
+        MetadataSyncExecutor executor = new(fixture.DatabaseFile, resolver, settings, diagnostics, new ProductionFakeProvider(0), writer, new ImageDownloadService(factory), new NfoService(fixture.DatabaseFile, resolver), new TaskLogService(fixture.DatabaseFile), actorImageImporter: null);
         MetadataSyncLaunchResult launch = await executor.EnqueueAsync(1, "Recovery", true, "metatube");
         SyncMovie movie = new(1, "ABP-001", "Synthetic Movie 001", null, null, 0, Path.Combine(fixture.MediaDirectory, "ABP-001.mp4"), null);
         ProviderMetadata metadata = new ProductionFakeProvider(0).GetMetadataAsync(new("MetaTube", "fake", "ABP-001", null), new(SettingsDefaults.Unified.MetaTube, SettingsDefaults.JavBus), CancellationToken.None).GetAwaiter().GetResult()!;

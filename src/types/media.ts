@@ -27,6 +27,8 @@ export interface MediaItem {
   importedAt: string
   coverUrl?: string
   metadataStatus: MetadataStatus
+  fileCount?: number
+  segmentCount?: number
 }
 
 export interface MediaPageResult {
@@ -35,6 +37,10 @@ export interface MediaPageResult {
   limit: number
   offset: number
 }
+export interface MovieGroupMember { movieId: number; code?: string; title?: string; sortOrder: number }
+export interface MovieGroup { id: number; canonicalMovieId: number; members: MovieGroupMember[] }
+export interface FolderEntry { name: string; itemCount: number }
+export interface FolderPageResult { folders: FolderEntry[]; movies: MediaPageResult; currentPath: string }
 
 export interface BridgeHealth {
   product?: string
@@ -172,7 +178,7 @@ export interface MediaLibrary {
   lastAvailabilityCheckAt?: string
 }
 
-export type LibraryType = 'Standard' | 'Local'
+export type LibraryType = 'Standard' | 'Local' | 'Folder'
 export type LibrarySourceType = 'LocalStorage' | 'RemoteMount'
 export type LibraryAvailabilityStatus = 'Online' | 'Offline'
 export type ScreenshotStatus = 'None' | 'Pending' | 'Processing' | 'Completed' | 'Failed'
@@ -258,6 +264,9 @@ export interface MediaFileItem {
   renamedByLmm?: boolean
   originalFileName?: string
   managedFileName?: string
+  partIndex?: number
+  edition?: string
+  folderRelativePath?: string
 }
 
 export interface MovieDetail {
@@ -404,6 +413,8 @@ export interface MetadataCompletionPreview {
   canRollback: boolean; dryRun: boolean
 }
 export interface MetadataCompletionExportResult { markdownPath: string; csvPath: string; items: number; message: string }
+export interface MetadataManualImportItem { movieId: number; number: string; status: string; fields: string[]; reason: string; taskId?: number; values?: Record<string, string>; matchedTitle?: string; risk?: string }
+export interface MetadataManualImportPreview { confirmationToken: string; ready: number; skipped: number; conflict: number; failed?: number; partial?: number; items: MetadataManualImportItem[] }
 export interface SyncBatchItemIssue { movieId: number; reason: string }
 export interface SyncBatchLaunchResult { count: number; reused: number; skipped: number; failed: number; taskIds: number[]; issues: SyncBatchItemIssue[]; message: string }
 export interface SyncBatchProgress { total: number; active: number; succeeded: number; failed: number }
@@ -476,7 +487,8 @@ export interface MaintenanceReport {
 export type SmartOrganizationCategoryKey = 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks'
 export interface SmartOrganizationCategory { key: SmartOrganizationCategoryKey; label: string; count: number }
 export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number }
-export interface SmartOrganizationReport { categories: SmartOrganizationCategory[]; issues: SmartOrganizationIssue[] }
+export interface SmartImageRepairBreakdown { missingPoster: number; missingFanart: number; noNumber: number; withNumber: number }
+export interface SmartOrganizationReport { categories: SmartOrganizationCategory[]; issues: SmartOrganizationIssue[]; imageRepairBreakdown?: SmartImageRepairBreakdown }
 export interface MutationResult { changed: boolean; auditId: number; message: string }
 export interface TagSuggestion { id: number; name: string; evidenceMovies: number; reason: string }
 export interface ImpactPreview { operation: string; entityId: number; name: string; affectedMovies: number; confirmationToken: string; warnings: string[] }

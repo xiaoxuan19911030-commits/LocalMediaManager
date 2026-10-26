@@ -172,9 +172,10 @@ public sealed class MockMetadataProvider : IMetadataProvider
         const string raw = "{\"provider\":\"Mock\",\"offline\":true}";
         if (context.ResponseCapture is not null)
             await context.ResponseCapture(Name, "json", raw, cancellationToken);
+        string origin = Environment.GetEnvironmentVariable("LMM_TEST_PROVIDER_ORIGIN")?.TrimEnd('/') ?? "https://example.invalid";
         ProviderMetadata metadata = new(Name, result.ExternalId, result.Code, $"Mock {result.Code}", "Offline deterministic fixture",
             "Mock Director", "Mock Studio", null, "Mock Series", 5400, "2026-01-01", "https://example.invalid/mock",
-            ["Mock Genre"], ["Mock Actor"], [new("Poster", "https://example.invalid/poster.jpg", Name), new("Fanart", "https://example.invalid/fanart.jpg", Name)],
+            ["Mock Genre"], ["Mock Actor"], [new("Poster", $"{origin}/poster.jpg", Name), new("Fanart", $"{origin}/fanart.jpg", Name)],
             8.5m, Country: "JP");
         return ProviderMetadataEvidence.Attach(metadata, Name, raw, 1);
     }
@@ -231,7 +232,8 @@ public sealed class ProviderManager
 
     public IReadOnlyList<IProviderSdk> OrderedProviders(MetadataProviderContext context)
     {
-        IEnumerable<string> names = Registered.Where(value => value.Name != "Mock").Select(value => value.Name);
+        bool testMock = string.Equals(Environment.GetEnvironmentVariable("LMM_ENABLE_MOCK_PROVIDER"), "1", StringComparison.Ordinal);
+        IEnumerable<string> names = Registered.Where(value => testMock || value.Name != "Mock").Select(value => value.Name);
         if (!string.IsNullOrWhiteSpace(context.PreferredSource)) names = names.Where(value => value.Equals(context.PreferredSource, StringComparison.OrdinalIgnoreCase));
         return names.Where(name => IsEnabled(name, context)).Select(Resolve).ToArray();
     }
@@ -245,7 +247,7 @@ public sealed class ProviderManager
     }
 
     public bool IsEnabled(string provider, MetadataProviderContext context) => provider.ToUpperInvariant() switch {
-        "MDC-NG" => context.MdcNg.Enabled,
+        "MDC-NG" => false,
         "AMANE" => context.Amane.Enabled,
         "METATUBE" => context.MetaTube.Enabled,
         "JAVBUS" => context.JavBus.Enabled,

@@ -12,9 +12,9 @@ export async function selectLocalFolder(): Promise<string | null> {
 
 export type DesktopFileKind = 'backup' | 'image' | 'video' | 'nfo' | 'executable' | 'config' | 'any'
 
-export async function selectLocalFile(fileKind: DesktopFileKind = 'any'): Promise<string | null> {
+export async function selectLocalFile(fileKind: DesktopFileKind = 'any', defaultDirectory?: string): Promise<string | null> {
   requireCapability(clientCapabilities().canSelectLocalFile, '浏览器模式不能选择 Windows 本地文件。')
-  return invoke<string | null>('choose_file', { fileKind })
+  return invoke<string | null>('choose_file', { fileKind, defaultDirectory })
 }
 
 export async function selectLocalSaveLocation(suggestedName: string): Promise<string | null> {

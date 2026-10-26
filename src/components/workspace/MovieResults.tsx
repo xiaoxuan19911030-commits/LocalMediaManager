@@ -7,16 +7,19 @@ import { useNavigate } from 'react-router'
 import { MediaCard, MediaCardGrid } from '@/components/MediaCard'
 import { EmptyState, SectionTitle } from '@/components/ProductComponents'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
-import type { MediaItem } from '@/types/media'
+import type { MediaItem, MovieDetail } from '@/types/media'
 import type { WorkspaceViewMode } from '@/components/workspace/Workspace'
+import { bridge } from '@/services/bridge'
 import { playMovie } from '@/services/desktopPlayback'
 import { movieWallDiagnostic } from '@/components/workspace/movieWallDiagnostics'
 import type { CoverCropBatchScope } from '@/services/coverCropBatch'
 
 export function useMovieActions({
   onNotice,
+  onChooseFile,
 }: {
   onNotice: (message: string) => void
+  onChooseFile?: (item: MediaItem, movie: MovieDetail) => void
 }) {
   const navigate = useNavigate()
   return {
@@ -24,7 +27,11 @@ export function useMovieActions({
       const id = 'dataId' in item ? item.dataId : item.movieId
       if (id) navigate(`/movies/${id}`, context ? { state: { context } } : undefined)
     },
-    playMovie: (item: MediaItem) => playMovie(item.dataId).then(() => onNotice(`正在打开：${item.code || item.title || item.dataId}`)).catch((reason: Error) => onNotice(reason.message)),
+    playMovie: (item: MediaItem) => bridge.movie(item.dataId).then(movie => {
+      const playable = movie.mediaFiles.filter(file => file.existsState !== 'Missing')
+      if (playable.length > 1 && onChooseFile) { onChooseFile(item, movie); return }
+      return playMovie(item.dataId).then(() => onNotice(`正在打开：${item.code || item.title || item.dataId}`))
+    }).catch((reason: Error) => onNotice(reason.message)),
   }
 }
 

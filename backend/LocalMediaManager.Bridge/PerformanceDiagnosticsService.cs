@@ -345,12 +345,15 @@ public sealed class PerformanceDiagnosticsService : IDisposable
             if (entry.Stage != "SLOW_OPERATION")
                 RecordUnsafe(entry with { Stage = "SLOW_OPERATION", Extra = Merge(entry.Extra, "thresholdMs", SlowThreshold(entry.Category, entry.Stage)) });
         }
-        if (entry.Category == "Image" && entry.Stage == "IMAGE_FILE_OPEN" && entry.Extra?.TryGetValue("path", out object? value) == true && value is string path)
+        if (entry.Category == "Image" && entry.Stage == "IMAGE_FILE_OPEN")
         {
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            if (recentImageReads.TryGetValue(path, out DateTimeOffset previous) && now - previous <= TimeSpan.FromMinutes(1))
+            string pathKey = entry.Extra?.TryGetValue("pathKey", out object? keyValue) == true
+                ? Convert.ToString(keyValue) ?? string.Empty
+                : entry.Extra?.TryGetValue("path", out object? pathValue) == true ? Convert.ToString(pathValue) ?? string.Empty : string.Empty;
+            if (pathKey.Length > 0 && recentImageReads.TryGetValue(pathKey, out DateTimeOffset previous) && now - previous <= TimeSpan.FromMinutes(1))
                 RecordUnsafe(entry with { Stage = "DUPLICATE_IMAGE_READ", DurationMs = 0, Extra = Merge(entry.Extra, "previousReadAt", previous) });
-            recentImageReads[path] = now;
+            if (pathKey.Length > 0) recentImageReads[pathKey] = now;
         }
     }
 

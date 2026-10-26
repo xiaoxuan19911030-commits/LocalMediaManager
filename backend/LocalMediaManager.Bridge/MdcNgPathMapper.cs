@@ -34,7 +34,7 @@ public static class MdcNgPathMapper
 
     private static string NormalizeLocalPrefix(string value)
     {
-        if (string.IsNullOrWhiteSpace(value) || !Path.IsPathFullyQualified(value)) throw new ArgumentException("MDC-NG Windows path prefix must be an absolute path.");
+        if (string.IsNullOrWhiteSpace(value) || !Path.IsPathFullyQualified(value)) throw new ArgumentException("MDC-NG Bridge path prefix must be an absolute path.");
         string full = Path.GetFullPath(value.Replace('/', Path.DirectorySeparatorChar));
         string root = Path.GetPathRoot(full)!;
         return full.Equals(root, StringComparison.OrdinalIgnoreCase) ? root : full.TrimEnd(Path.DirectorySeparatorChar);

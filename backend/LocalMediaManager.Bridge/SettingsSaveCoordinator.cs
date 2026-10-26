@@ -125,7 +125,7 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "metadata.metatube.autoExecute", clean.MetaTube.AutoExecute, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.nonDestructive", true, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.skipRepeatedResourceFailures", clean.MetaTube.SkipRepeatedResourceFailures, "boolean", token);
-        await MetadataProviderSettingsService.StoreMdcNgAsync(connection, transaction, clean.MdcNg);
+        // MDC-NG is retired; ordinary settings saves must not rewrite its legacy configuration.
         await MetadataProviderSettingsService.StoreAmaneAsync(connection, transaction, clean.Amane ?? SettingsDefaults.Amane);
         await MetadataProviderSettingsService.StoreJavBusAsync(connection, transaction, clean.JavBus);
         await MetadataProviderSettingsService.StoreWebAsync(connection, transaction, "dmm", clean.Dmm!);
@@ -216,6 +216,7 @@ public sealed class SettingsSaveCoordinator(
             new(nfoPolicy, nfoOutput, true, true),
             input.Playback with { PlayerPath = player, UseSystemDefault = useSystemDefault,
                 DefaultMode = input.Playback.DefaultMode == "fullscreen" ? "fullscreen" : "floating",
+                AutoPlayNext = false,
                 SeekForwardSeconds = Math.Clamp(input.Playback.SeekForwardSeconds, 1, 600),
                 SeekBackwardSeconds = Math.Clamp(input.Playback.SeekBackwardSeconds, 1, 600),
                 WindowWidth = Math.Clamp(input.Playback.WindowWidth, 480, 2400),
@@ -600,7 +601,6 @@ public sealed class SettingsSaveCoordinator(
     private static IReadOnlyList<string> ChangedFields(UnifiedSettingsDto before, UnifiedSettingsDto after)
     {
         var changed = new List<string>();
-        if (before.MdcNg != after.MdcNg) changed.Add("mdcNg");
         if (before.Amane != after.Amane) changed.Add("amane");
         if (before.MetaTube != after.MetaTube) changed.Add("metaTube");
         if (JavBusChanged(before.JavBus, after.JavBus)) changed.Add("javBus");
