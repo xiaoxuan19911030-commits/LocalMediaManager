@@ -3357,3 +3357,9 @@
 - **处理/防复发：** 重复整理仅允许明确确认的永久视频删除；旧 `media`/`metadata` API 在合并前直接拒绝，避免旧客户端再触发状态分裂。一次性预览绑定分组、保留项和文件计划，界面展示候选影片及现存视频数量、提交时再次确认影片数量；评分/备注冲突和跨组重叠直接阻断。任务计划与保留项 `DeleteProtections` 在同一短事务写入；每个候选只有在文件成功处理后，才在现有最终事务中合并当时的收藏、评分、标签、播放次数、最后播放时间、无冲突备注和播放历史，随后删除候选记录并提交成功收据。失败/取消保留原任务、保留项保护和恢复证据，重试原任务成功项不再重复合并。任务已提交后日志写入失败仍返回已受理 TaskId，避免误报提交失败。未改旧 Migration SQL、没有新表、未对物理图片/NFO 逐项清理。
 - **验证/遗留：** 新重复整理定向隔离 10/10 通过，删除相关回归 72/72、完整 Bridge Release 961/961、Remote Edge Release 16/16、fnOS Controller 47/47、TypeScript 与 Cargo lock 元数据检查通过；覆盖正常合并、共享视频/用户冲突阻断、确认不符拒绝、入队回滚、晚到评分冲突后的收据恢复、多候选部分失败、取消与重试幂等、保留项保护、提交后日志失败回执。取消或部分失败的保留项保持保护，直到原任务重试成功；目前没有安全放弃入口，任务中心提示恢复方法。隔离测试目录无残留；未对 NAS 原片或正式数据库执行删除，真机验收仍待新版手动安装。
 
+## 2026-10-26 - LMM-2.0.6-NAS-PACKAGE-DELIVERY
+
+- **授权与源码：** 用户授权在重复整理安全改造后，提交核验范围并制作下一合法版本镜像 tar 与 FPK。版本从 2.0.5 递增一次到 2.0.6；发布源码提交 `104fc25b45306df1bfa4ed327374114eeb27a766`。只提交 29 个相关源码、测试、记录和版本输入，原有未提交 Web 生成文件及其它临时文件未进入提交。
+- **验证与产物：** 完整 Bridge Release 961/961、Remote Edge Release 16/16、fnOS Controller 47/47、TypeScript、Cargo lock 元数据及最终 `fnos-release-preflight.ps1` 通过。两个镜像均为 linux/amd64、相同 OCI revision；Server Image ID `sha256:b9ee11d8654bc82b035aa585b06e06daca3df1d90902fe5b0a9f8816f9bed461`，Remote Edge Image ID `sha256:f81c5d6cbe09d0859ab0445546fde05da32d39612cee869dfcda55d26ac166c5`。合并 tar `artifacts/fnos-release-2.0.6/localmediamanager-images-2.0.6.tar` SHA-256 `082975C9DCEBC35823D2A64FC5EEA61D1FA38372CE79DE4C6A9CD0B7023BAFC6`；正式 FPK `artifacts/fnos-release-2.0.6/localmediamanager-2.0.6.fpk` SHA-256 `A3F7E2754DFE9801EC99EFC1FDB50674E5F87B1B988FC1329E5EE12477F1F323`。预检日志为同目录 `preflight.log`，包含 tar 双镜像清单、FPK Web 与 Compose、Linux 原生权限、授权媒体挂载及 Docker 生命周期检查。
+- **交付边界：** 仅为本机隔离包验收；未自动上传、部署 NAS，未操作真实原始影片或正式数据库。用户须先在 fnOS Docker 导入镜像 tar，再通过应用中心手动上传 FPK 原位升级。Dashboard、扫描、删除的新版真实 NAS 耗时及数据安全验收待用户安装后同负载复测，不能把本机结果写作真机改善。
+
