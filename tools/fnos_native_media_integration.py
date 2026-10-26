@@ -128,9 +128,12 @@ original_request = m.unix_request
 
 def gateway_transport(path, url, *args, **kwargs):
     if path == str(APP / 'app.sock'):
-        gateway = inspect_service('localmediamanager-gateway-proxy')['Id']
-        code = docker('exec', gateway, 'curl', '--silent', '--max-time', '5', '--unix-socket', '/app/target/app.sock',
-                      '-o', '/dev/null', '-w', '%{http_code}', 'http://localhost' + url)
+        try:
+            gateway = inspect_service('localmediamanager-gateway-proxy')['Id']
+            code = docker('exec', gateway, 'curl', '--silent', '--max-time', '5', '--unix-socket', '/app/target/app.sock',
+                          '-o', '/dev/null', '-w', '%{http_code}', 'http://localhost' + url)
+        except RuntimeError as exc:
+            raise OSError('gateway probe temporarily unavailable') from exc
         return int(code), b''
     return original_request(path, url, *args, **kwargs)
 
