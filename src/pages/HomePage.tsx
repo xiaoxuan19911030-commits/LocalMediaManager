@@ -164,7 +164,9 @@ export default function HomePage() {
 
   useEffect(() => {
     disposed.current = false
-    void load(true, true)
+    // Reuse the persisted snapshot for first paint; explicit refresh still uses the
+    // force-refresh path below and avoids the cold dashboard/cleanup contention.
+    void load(false, false)
     const refreshWhenVisible = () => { if (document.visibilityState === 'visible') void load() }
     const refreshAfterChange = (event: Event) => {
       const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''

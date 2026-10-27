@@ -68,8 +68,12 @@ export default function AppShell(){
         setBridgeOnline(true)
         if (!cleanupObserved) {
           cleanupObserved=true
-          openingCleanup ??= bridge.cleanupTasks('terminal').then(() => {
-            window.dispatchEvent(new Event(historyChanged))
+          openingCleanup ??= new Promise<void>((resolve, reject) => {
+            window.setTimeout(() => {
+              void bridge.cleanupTasks('terminal').then(() => {
+                window.dispatchEvent(new Event(historyChanged))
+              }).then(resolve, reject)
+            }, 1500)
           })
           void openingCleanup.catch((reason: Error) => { if (active) setCleanupError('自动整理任务历史失败：' + reason.message) })
         }

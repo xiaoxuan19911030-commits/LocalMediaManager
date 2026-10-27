@@ -11,6 +11,27 @@ export function isDesktopClient(): boolean {
   const value = window as Window & { __TAURI__?: unknown; __TAURI_INTERNALS__?: unknown }
   return Boolean(value.__TAURI_INTERNALS__ || value.__TAURI__)
 }
+
+/** Pure URL routing rule, separated so the container-host boundary is testable. */
+export function rewriteInternalBridgeAssetUrl(value: string, gatewayOrigin: string): string {
+  try {
+    const parsed = new URL(value)
+    const internalLoopback = (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '0.0.0.0')
+      && (parsed.port === '47831' || parsed.port === '47931')
+    if (!internalLoopback) return value
+    const origin = gatewayOrigin.replace(/\/$/, '')
+    return `${origin}${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return value
+  }
+}
+
+/** Route container loopback media URLs through the active Web Gateway. */
+export function normalizeWebAssetUrl(value?: string | null): string | undefined {
+  if (!value) return undefined
+  if (isDesktopClient() || typeof window === 'undefined') return value
+  return rewriteInternalBridgeAssetUrl(value, webServerOrigin())
+}
 export function clientPlatform(): ClientPlatformKind { return isDesktopClient() ? 'desktop' : 'web' }
 export function isWebClient(): boolean { return !isDesktopClient() }
 

@@ -1,4 +1,5 @@
 import { bridge, serverOrigin } from '@/services/bridge'
+import { normalizeWebAssetUrl } from '@/services/clientPlatform'
 import { createOneShotRetry, ImageTicketUrlCache } from '@/services/imageTicketCache'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -19,6 +20,7 @@ function resourceCacheKey(resource: ImageResource) {
 }
 
 export function imageResourceFromUrl(src?: string): ImageResource | undefined {
+  src = normalizeWebAssetUrl(src)
   if (!src) return undefined
   let url: URL
   try { url = new URL(src, serverOrigin()) } catch { return undefined }
@@ -68,6 +70,7 @@ export function invalidateImageResource(resource: ImageResource) { const key = r
 export function clearImageResourceCache() { cache.clear(); noImageActors.clear() }
 
 export function useResolvedImageResource(src?: string) {
+  src = normalizeWebAssetUrl(src)
   const [url, setUrl] = useState<string | undefined>(() => imageResourceFromUrl(src) ? undefined : src)
   const retry = useRef(createOneShotRetry())
   useEffect(() => {

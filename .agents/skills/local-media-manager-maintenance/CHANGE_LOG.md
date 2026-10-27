@@ -3363,3 +3363,19 @@
 - **验证与产物：** 完整 Bridge Release 961/961、Remote Edge Release 16/16、fnOS Controller 47/47、TypeScript、Cargo lock 元数据及最终 `fnos-release-preflight.ps1` 通过。两个镜像均为 linux/amd64、相同 OCI revision；Server Image ID `sha256:b9ee11d8654bc82b035aa585b06e06daca3df1d90902fe5b0a9f8816f9bed461`，Remote Edge Image ID `sha256:f81c5d6cbe09d0859ab0445546fde05da32d39612cee869dfcda55d26ac166c5`。合并 tar `artifacts/fnos-release-2.0.6/localmediamanager-images-2.0.6.tar` SHA-256 `082975C9DCEBC35823D2A64FC5EEA61D1FA38372CE79DE4C6A9CD0B7023BAFC6`；正式 FPK `artifacts/fnos-release-2.0.6/localmediamanager-2.0.6.fpk` SHA-256 `A3F7E2754DFE9801EC99EFC1FDB50674E5F87B1B988FC1329E5EE12477F1F323`。预检日志为同目录 `preflight.log`，包含 tar 双镜像清单、FPK Web 与 Compose、Linux 原生权限、授权媒体挂载及 Docker 生命周期检查。
 - **交付边界：** 仅为本机隔离包验收；未自动上传、部署 NAS，未操作真实原始影片或正式数据库。用户须先在 fnOS Docker 导入镜像 tar，再通过应用中心手动上传 FPK 原位升级。Dashboard、扫描、删除的新版真实 NAS 耗时及数据安全验收待用户安装后同负载复测，不能把本机结果写作真机改善。
 
+
+## 2026-10-27 - LMM-2.0.7-NAS-WEB-PERFORMANCE-CANDIDATE
+
+- **授权与范围：** 用户授权核验并提交本轮 NAS 网页性能改动，生成下一合法版本镜像 tar 与 FPK；不自动上传或部署 NAS。版本从 2.0.6 递增至 2.0.7。
+- **本轮内容：** 网页端统一把容器回环图片地址改写到当前 Gateway，覆盖影片海报、详情图、演员头像和共享图片资源；首页首屏复用持久化 Dashboard 快照，显式刷新仍强制刷新；任务历史清理延迟执行，避免首屏资源竞争。桌面端 Bridge 地址、SQLite、Channels、图片并发及媒体挂载保持不变。
+- **证据与验证：** 2.0.6 NAS 真实接口热态样本：视频列表 P50/P95 166.9/251.2ms、153.2/188.3ms，搜索 93.0/129.9ms，Dashboard 10.0/14.9ms，图片 Ticket 6.1/8.5ms，海报传输 11.1/13.5ms，全部 30/30 成功；首屏 48 条中 46 条回环图片地址为已确认根因。URL、图片缓存及性能诊断专项 9/9 通过。
+- **限制：** 2.0.7 仅为候选包；必须由用户手动导入镜像 tar、上传 FPK 后，才能在同一 NAS 真实测量首屏、48 张海报、翻页、滚动、设置保存和后台负载表现。浏览器无有效 Gateway 会话时的计时不纳入结论。
+
+## 2026-10-27 - LMM-NAS-WEB-LOOPBACK-ASSET-AND-FIRST-PAINT
+
+- **授权/证据：** 用户反馈同一电脑端操作很快而 NAS 网页端影片墙较慢。2.0.6 NAS 实测 /api/videos P50/P95 约 0.15/0.24 秒、图片 Ticket 约 7–9ms、图片传输约 16–20ms；但 API 返回 http://127.0.0.1:47831/api/images/...，网页浏览器会访问用户电脑自身回环地址并等待失败。首次进入还同时出现 /api/dashboard?refresh=true 约 5.2 秒和 /api/tasks/cleanup 约 4.18 秒。
+- **处理/防复发：** Web 客户端统一将容器回环图片地址改写为当前 Gateway 前缀，覆盖 SmartImage、演员头像及共享图片资源解析；桌面端保持原有 Bridge 地址不变。首页首屏复用持久化 Dashboard 快照，显式刷新仍走强制刷新；任务历史清理延迟 1.5 秒执行，避免与首屏数据库/磁盘访问竞争。未改 SQLite、Channels、图片并发、Compose、媒体挂载或 Server 业务接口。
+- **验证/遗留：** pnpm exec tsc --noEmit 通过，git diff --check 仅报告既有生成的 Web 文件尾随空格；未部署 NAS，未生成新版本包。待用户安装候选版本后，在同一 NAS 重新测量错误回环请求数、首屏时间、48 张海报完成时间和后台任务并发表现。
+- **复测补充：** 当前 2.0.6 同机直连 Bridge 30 次热态样本：视频首/次页 P50/P95 为 166.9/251.2ms、153.2/188.3ms，搜索 93.0/129.9ms，缓存 Dashboard 10.0/14.9ms，图片 Ticket 6.1/8.5ms，海报传输 11.1/13.5ms，全部 30/30 HTTP 200。Gateway 无会话应用入口返回 invalid token，未获得有效 Gateway 页面耗时，相关请求已排除。新增回环 URL 专项回归 2/2 通过，并确认 Dashboard 非强制读取复用现有持久化快照。命令行没有 Gateway 浏览器会话，因此 Gateway API 对照及浏览器/桌面端同分页 UI 的解码、首屏、翻页、滚动、设置保存和后台负载测试尚未完成；无会话请求不纳入性能结论。NAS 未部署更新。
+- **线上核实补充：** 当前 NAS 返回的首屏 48 条中有 46 条海报地址指向 127.0.0.1:47831，证实问题仍在当前已安装 2.0.6 中。本机未带浏览器会话访问 Gateway 时，应用入口/API 返回 13 字节 invalid token；此前记录的 Gateway HTML 2.6/7ms 属于无效会话响应，不能作为 Gateway 性能数据，已更正为排除。带真实会话的 Gateway 浏览器 UI 复测仍需通过安装候选版本后在用户浏览器验收。
+- **后台负载复测：** 前后读取只读任务汇总均为 1,621 Pending、1 FetchingMetadata（可见任务总数 1,625）；其间 20 次采样的视频首/次页 P50/P95 为 175/196ms、156/200ms，Dashboard 10/16ms，搜索 95/130ms，海报传输 12/17ms，均 20/20 HTTP 200。该数据是旧版 NAS 在现存后台任务负载下的基线，不代表本次前端修复后的真机结果；没有启动/取消任务或清理历史。

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { imageResourceFromUrl, invalidateImageResource, resolveImageResource } from '@/services/imageResources'
 import { createOneShotRetry } from '@/services/imageTicketCache'
 import { createOperationId, performanceDiagnosticsEnabled, recordPerformanceEvent } from '@/services/performanceDiagnostics'
+import { normalizeWebAssetUrl } from '@/services/clientPlatform'
 
 const memoryCache = new Map<string, string>()
 
@@ -12,10 +13,11 @@ export function clearImageMemoryCache(url?: string) {
 }
 
 export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, onLoad, onVisible, bgcolor = 'action.hover', position = '50% 50%' }: { src?: string; alt: string; fit?: 'cover' | 'contain'; eager?: boolean; onError?: () => void; onLoad?: () => void; onVisible?: () => void; bgcolor?: string; position?: string }) {
+  const normalizedSrc = normalizeWebAssetUrl(src)
   const ref = useRef<HTMLDivElement | null>(null)
   const callbacks = useRef({ onError, onLoad })
   const [visible, setVisible] = useState(eager)
-  const [loaded, setLoaded] = useState(src && !imageResourceFromUrl(src) ? memoryCache.get(src) : undefined)
+  const [loaded, setLoaded] = useState(normalizedSrc && !imageResourceFromUrl(normalizedSrc) ? memoryCache.get(normalizedSrc) : undefined)
 
   useEffect(() => { callbacks.current = { onError, onLoad } }, [onError, onLoad])
 
@@ -39,34 +41,34 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
       onVisible?.()
     }
     return () => observer?.disconnect()
-  }, [eager, onVisible, src])
+  }, [eager, onVisible, normalizedSrc])
 
   useEffect(() => {
-    if (!src || !visible) { setLoaded(undefined); return }
+    if (!normalizedSrc || !visible) { setLoaded(undefined); return }
     let active = true
     const image = new Image()
-    const resource = imageResourceFromUrl(src)
-    const cached = resource ? undefined : memoryCache.get(src)
+    const resource = imageResourceFromUrl(normalizedSrc)
+    const cached = resource ? undefined : memoryCache.get(normalizedSrc)
     if (cached) {
       setLoaded(cached)
-      recordPerformanceEvent({ category: 'Image', action: 'Load', stage: 'IMAGE_TOTAL', durationMs: 0, result: 'Success', extra: { cache: 'memory', source: src.split('?')[0] } })
+      recordPerformanceEvent({ category: 'Image', action: 'Load', stage: 'IMAGE_TOTAL', durationMs: 0, result: 'Success', extra: { cache: 'memory', source: normalizedSrc.split('?')[0] } })
       callbacks.current.onLoad?.()
       return
     }
     const startedAt = performance.now()
     let completed = false
     const requestId = performanceDiagnosticsEnabled() ? createOperationId() : undefined
-    recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_REQUEST', durationMs: 0, result: 'Started', extra: { source: src.split('?')[0], lazy: !eager } })
+    recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_REQUEST', durationMs: 0, result: 'Started', extra: { source: normalizedSrc.split('?')[0], lazy: !eager } })
     const retry = createOneShotRetry()
     let attempt = 0
     const load = async (force = false) => {
       attempt += 1
       const ticketStartedAt = performance.now()
       try {
-        const url = resource ? await resolveImageResource(resource, force) : src
+        const url = resource ? await resolveImageResource(resource, force) : normalizedSrc
         if (!active) return
         recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_TICKET_READY', durationMs: performance.now() - ticketStartedAt, result: 'Success', extra: { attempt, ticketSource: resource ? 'ExistingResolver-cache-or-shared-request' : 'NotApplicable', ticketRequestRelationship: 'Unknown' } })
-        recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_NETWORK_DISPATCH', durationMs: performance.now() - startedAt, result: 'Started', extra: { source: src.split('?')[0], clientStartedUtcMs: performance.timeOrigin + startedAt, dispatchUtcMs: Date.now(), gatewayNetworkVisibility: 'Unknown' } })
+        recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_NETWORK_DISPATCH', durationMs: performance.now() - startedAt, result: 'Started', extra: { source: normalizedSrc.split('?')[0], clientStartedUtcMs: performance.timeOrigin + startedAt, dispatchUtcMs: Date.now(), gatewayNetworkVisibility: 'Unknown' } })
         // Keep the ticket URL stable so browser and Bridge caches can reuse
         // the same response. Diagnostics already carry the operation id.
         image.src = url
@@ -81,7 +83,7 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
     image.onload = () => {
       if (active) {
         completed = true
-        if (!resource) memoryCache.set(src, image.src)
+        if (!resource) memoryCache.set(normalizedSrc, image.src)
         const decodeStartedAt = performance.now()
         const decode = typeof image.decode === 'function' ? image.decode().catch(() => undefined) : Promise.resolve()
         void decode.then(() => {
@@ -109,7 +111,7 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
     }
     image.onerror = () => {
       if (!active) return
-      recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_FAILURE', durationMs: performance.now() - startedAt, result: 'Error', extra: { source: src.split('?')[0], reason: 'BrowserImageError-status-unavailable' } })
+      recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_FAILURE', durationMs: performance.now() - startedAt, result: 'Error', extra: { source: normalizedSrc.split('?')[0], reason: 'BrowserImageError-status-unavailable' } })
       if (resource) {
         void retry.run(async () => { invalidateImageResource(resource); await load(true) })
           .then(attempted => { if (!attempted) { completed = true; if (active) callbacks.current.onError?.() } })
@@ -126,9 +128,9 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
       image.onload = null
       image.onerror = null
       image.removeAttribute('src')
-      if (!completed) recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_CANCELLED', durationMs: performance.now() - startedAt, result: 'Cancelled', extra: { source: src.split('?')[0], reason: 'component-unmounted-or-source-changed' } })
+      if (!completed) recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_CANCELLED', durationMs: performance.now() - startedAt, result: 'Cancelled', extra: { source: normalizedSrc.split('?')[0], reason: 'component-unmounted-or-source-changed' } })
     }
-  }, [src, visible])
+  }, [normalizedSrc, visible])
 
   return <Box ref={ref} sx={{ width: '100%', height: '100%', minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'block', bgcolor }}>
     {loaded && (
