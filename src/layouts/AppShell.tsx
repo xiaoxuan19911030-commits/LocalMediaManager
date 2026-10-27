@@ -24,9 +24,6 @@ import type { PlaybackSettings } from '@/types/settings'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { closeDesktopApp, hideDesktopWindow, onDesktopCloseRequested, onDesktopTrayQuit } from '@/services/desktopWindow'
 
-// One request per page opening, including React StrictMode's effect replay.
-let openingCleanup: Promise<unknown> | undefined
-const historyChanged = 'lmm:task-history-changed'
 const defaultPlaybackSettings: PlaybackSettings = { playerPath: '', useSystemDefault: true, rememberPosition: true, rememberSize: true, defaultMode: 'floating', seekForwardSeconds: 30, seekBackwardSeconds: 5, rememberProgress: true, playbackRate: 1, autoPlayNext: false, rememberVolume: true, defaultMuted: false, volume: 1, windowX: 0, windowY: 0, windowWidth: 960, windowHeight: 600 }
 function clampPlayerRect(rect:{x:number;y:number;width:number;height:number}) { const minWidth=Math.min(480,Math.max(240,window.innerWidth-16));const minHeight=Math.min(320,Math.max(180,window.innerHeight-16));const width=Math.min(Math.max(rect.width,minWidth),Math.max(minWidth,window.innerWidth-16));const height=Math.min(Math.max(rect.height,minHeight),Math.max(minHeight,window.innerHeight-16));return {x:Math.min(Math.max(8,rect.x),Math.max(8,window.innerWidth-width-8)),y:Math.min(Math.max(8,rect.y),Math.max(8,window.innerHeight-height-8)),width,height} }
 
@@ -36,7 +33,6 @@ const visibleUtility:NavItem[]=[['数据中心','/data-center',<StorageRoundedIc
 
 export default function AppShell(){
   const navigate=useNavigate();const{pathname,search:locationSearch}=useLocation();const routeKey=pathname+locationSearch;const[search,setSearch]=useState('');const[bridgeOnline,setBridgeOnline]=useState<boolean>();const[health,setHealth]=useState<BridgeHealth>()
-  const [cleanupError, setCleanupError] = useState('')
   const [webPlayback, setWebPlayback] = useState<{ movieId: number; mediaFileId: number; url: string; displayName: string }>()
   const [webPlaybackRecorded, setWebPlaybackRecorded] = useState(false)
   const [playerError, setPlayerError] = useState('')
@@ -57,7 +53,6 @@ export default function AppShell(){
   useEffect(()=>{
     let active=true
     let consecutiveFailures=0
-    let cleanupObserved=false
     let timer:number|undefined
     const check=async()=>{
       try {
@@ -66,17 +61,6 @@ export default function AppShell(){
         consecutiveFailures=0
         setHealth(value)
         setBridgeOnline(true)
-        if (!cleanupObserved) {
-          cleanupObserved=true
-          openingCleanup ??= new Promise<void>((resolve, reject) => {
-            window.setTimeout(() => {
-              void bridge.cleanupTasks('terminal').then(() => {
-                window.dispatchEvent(new Event(historyChanged))
-              }).then(resolve, reject)
-            }, 1500)
-          })
-          void openingCleanup.catch((reason: Error) => { if (active) setCleanupError('自动整理任务历史失败：' + reason.message) })
-        }
       } catch {
         if(!active)return
         consecutiveFailures+=1
@@ -157,7 +141,7 @@ export default function AppShell(){
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}><List sx={{px:1,py:1}}>{nav(primary)}</List><Divider sx={{mx:1}}/><List sx={{px:1,py:1}}>{nav(visibleUtility)}</List></Box>
       <Box><Divider/><Box sx={{px:2,py:1.25}}><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'} title={buildInfo.revision} sx={{display:'block',overflowWrap:'anywhere'}}>LMM {buildInfo.version}</Typography><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'}>{bridgeOnline===false?'服务暂时无响应':`服务 ${health?.version ?? 'unknown'} 已连接`}</Typography></Box></Box>
     </Paper>
-    <Box component="main" sx={{overflowY:'auto',p:{xs:2,md:3},minWidth:0,bgcolor:pathname.startsWith('/settings')?'background.paper':undefined}}>{bridgeOnline===false&&<Alert severity="error" sx={{mb:2}}>服务已停止响应。请稍后重试；未完成的持久任务会在下次连接后恢复为可重试状态。</Alert>}{cleanupError && <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setCleanupError('')}>{cleanupError}</Alert>}<Outlet/></Box>
+    <Box component="main" sx={{overflowY:'auto',p:{xs:2,md:3},minWidth:0,bgcolor:pathname.startsWith('/settings')?'background.paper':undefined}}>{bridgeOnline===false&&<Alert severity="error" sx={{mb:2}}>服务已停止响应。请稍后重试；未完成的持久任务会在下次连接后恢复为可重试状态。</Alert>}<Outlet/></Box>
     {webPlayback&&playbackSettingsLoaded&&<Box ref={playerRef} onPointerUp={()=>{if(playerRef.current){const r=playerRef.current.getBoundingClientRect();persistPlayerRect(clampPlayerRect({x:r.left,y:r.top,width:r.width,height:r.height}))}}} sx={{position:'fixed',left:playerRect.x,top:playerRect.y,width:playerRect.width,height:playerRect.height,minWidth:Math.min(480,window.innerWidth-16),minHeight:Math.min(320,window.innerHeight-16),maxWidth:'calc(100vw - 16px)',maxHeight:'calc(100vh - 16px)',zIndex:playerPinned?1600:10,resize:'both',overflow:'hidden',display:'flex',flexDirection:'column',bgcolor:'#101319',color:'white',border:'1px solid rgba(255,255,255,.18)',borderRadius:1.5,boxShadow:'0 20px 70px rgba(0,0,0,.55)'}}>
       <Box onPointerDown={event=>{if((event.target as HTMLElement).closest('button'))return;dragRef.current={x:event.clientX,y:event.clientY,left:playerRect.x,top:playerRect.y};event.currentTarget.setPointerCapture(event.pointerId)}} onPointerMove={event=>{const drag=dragRef.current;if(!drag)return;persistPlayerRect(clampPlayerRect({...playerRect,x:drag.left+event.clientX-drag.x,y:drag.top+event.clientY-drag.y}))}} onPointerUp={()=>{dragRef.current=undefined}} sx={{height:42,flex:'0 0 42px',display:'flex',alignItems:'center',justifyContent:'center',position:'relative',px:1.25,cursor:'move',userSelect:'none',borderBottom:'1px solid rgba(255,255,255,.12)'}}><Typography variant="body1" noWrap sx={{ maxWidth: 'calc(100% - 100px)', fontWeight: 700, fontSize: '1.05rem', textAlign: 'center' }}>{webPlayback.displayName}</Typography><Box sx={{display:'flex',gap:.5,position:'absolute',right:8}}><Button size="small" color={playerPinned?'primary':'inherit'} title={playerPinned?'取消置顶':'置顶播放器'} aria-label={playerPinned?'取消置顶':'置顶播放器'} aria-pressed={playerPinned} onClick={()=>setPlayerPinned(value=>!value)}><PushPinRoundedIcon fontSize="small" sx={{ opacity: playerPinned ? 1 : .55, transform: playerPinned ? 'none' : 'rotate(45deg)' }}/></Button><Button size="small" color="inherit" title="播放器设置" aria-label="播放器设置" onClick={()=>{closePlayback();navigate('/settings?section=playback')}}><SettingsRoundedIcon fontSize="small"/></Button><Button size="small" color="inherit" aria-label="关闭播放器" onClick={closePlayback}><CloseRoundedIcon fontSize="small"/></Button></Box></Box>
       {playerError&&<Alert severity="warning" onClose={()=>setPlayerError('')}>{playerError}</Alert>}
