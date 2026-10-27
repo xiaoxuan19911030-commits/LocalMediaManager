@@ -51,6 +51,8 @@ function Test-ReleaseImage([string]$Reference) {
   if ($null -eq $item) { throw "image inspect returned no data: $Reference" }
   $revision = [string]$item.Config.Labels.'org.opencontainers.image.revision'
   if ($revision -ne $SourceRevision) { throw "release image revision mismatch: $Reference expected=$SourceRevision actual=$revision" }
+  $imageVersion = [string]$item.Config.Labels.'org.opencontainers.image.version'
+  if ($imageVersion -ne $version) { throw "release image version mismatch: $Reference expected=$version actual=$imageVersion" }
   if ([string]$item.Os -ne 'linux' -or [string]$item.Architecture -ne 'amd64') { throw "release image platform mismatch: $Reference" }
   if (@($item.RepoTags) -notcontains $Reference) { throw "release image tag is missing: $Reference" }
   Write-Output "IMAGE=$Reference"

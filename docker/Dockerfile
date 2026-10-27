@@ -14,8 +14,10 @@ RUN dotnet publish backend/LocalMediaManager.Migration/LocalMediaManager.Migrati
 
 FROM mcr.microsoft.com/dotnet/aspnet:8.0
 ARG SOURCE_REVISION=unknown
+ARG RELEASE_VERSION=unknown
 LABEL org.opencontainers.image.source="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" \
-      org.opencontainers.image.revision=$SOURCE_REVISION
+      org.opencontainers.image.revision=$SOURCE_REVISION \
+      org.opencontainers.image.version=$RELEASE_VERSION
 ENV LMM_SOURCE_REVISION=$SOURCE_REVISION
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ffmpeg libfontconfig1 libfreetype6 \

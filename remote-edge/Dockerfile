@@ -7,8 +7,10 @@ COPY remote-edge/entrypoint.sh remote-edge/
 RUN dotnet publish remote-edge/LocalMediaManager.RemoteEdge.csproj -c Release -o /out
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 ARG SOURCE_REVISION=unknown
+ARG RELEASE_VERSION=unknown
 LABEL org.opencontainers.image.source="https://github.com/xiaoxuan19911030-commits/LocalMediaManager" \
-      org.opencontainers.image.revision=$SOURCE_REVISION
+      org.opencontainers.image.revision=$SOURCE_REVISION \
+      org.opencontainers.image.version=$RELEASE_VERSION
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl openssl \
     && rm -rf /var/lib/apt/lists/*
