@@ -600,3 +600,9 @@ fnOS 安装壳的已知稳定恢复产物：
 - 本轮增加了 root lifecycle 镜像自动选择控制器及并发锁，隔离测试 4/4、fnOS Controller 49/49 通过。
 - 规范已固定：首次安装或 Registry 不可用时使用完整七镜像 tar；已有安装升级优先本地层和 Registry 缺层拉取，正常情况下只上传 FPK。完整 tar 继续作为离线回退，不嵌入 FPK。
 - 2.1.1 既有产物不包含本轮控制器；下一合法版本必须重新构建并通过完整发布门禁。当前不连接、不上传、不部署 NAS。
+
+## 2026-10-29 - 2.1.2 候选包已完成
+
+- 2.1.2 tar/FPK 已生成并完成本地发布门禁、实际 tar load 及 7/7 镜像校验；源码 revision 为 `928386a78309473f6f3088a3aad2cb90f9f0c354`。
+- 以后已有安装的普通升级通常只上传 FPK：root lifecycle 复用本地层并拉取缺失层；首次安装、Registry 不可用或回退才需要完整 tar。当前未在 NAS 部署，需用户手动安装后再记录真实 fnOS 耗时。
+- 运行层重复 apt 安装已从 Dockerfile 移除，后续应用镜像构建复用固定 FFmpeg runtime；本机 host publish 构建因 BuildKit NuGet 恢复长时间无输出而改用已验证本地 .NET 发布目录，需后续在 CI/构建机复核标准 Docker build 网络条件。

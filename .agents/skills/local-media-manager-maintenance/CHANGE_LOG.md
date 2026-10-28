@@ -3546,3 +3546,12 @@
 - **实现：** root `cmd/main status` 调用受限 `cmd/image_update_controller.py`。控制器动态读取 Compose 的七个固定 tag，先复用本地完整镜像；缺失时逐层 Registry pull；Registry 失败时仅从配置的完整离线 tar 回退；两个来源都不可用则失败并保留现有服务。状态写入 `image-update/state.json`，并用锁文件防止并发 pull/load。
 - **验证：** 镜像控制器 4/4、fnOS Controller 49/49、Shell 语法及 diff 检查通过。已有 2.1.1 隔离升级与离线回退记录继续有效；下一包需重新构建以包含本控制器。
 - **长期安装规则：** 首次安装或离线回退需要完整镜像 tar；已有安装的普通升级优先复用本地层或拉取缺失层，通常只上传 FPK，不要求每次重新上传完整镜像。完整 tar 仍随版本生成作为离线兜底。
+
+## 2026-10-29 - LMM 2.1.2 Registry lifecycle candidate
+
+- **源码提交：** `928386a78309473f6f3088a3aad2cb90f9f0c354`。
+- **镜像：** Server `sha256:b9dc849de92b387d8d056b93dc7d61fac59761901d3e97916098ce98be11617f`；Remote Edge `sha256:3cf7adde8d760ff458f0481763f07c3cd63a7ca24c6292a3060fcc4c6f7170a9`；均为 linux/amd64，版本 2.1.2，revision 与源码一致。
+- **产物：** `artifacts/fnos-release-2.1.2/localmediamanager-images-2.1.2.tar`，656,541,184 字节，SHA-256 `2323C5B27CA39FFD4CA20BA6D06D8CA9DC39D130B832BA17DDD7E670B52B71F9`；`artifacts/fnos-release-2.1.2/localmediamanager-2.1.2.fpk`，437,097 字节，SHA-256 `198767BF191C433D748C429478EA11C81345009417BB03AF7B92D8FB5F25BB00`。
+- **门禁：** 七镜像 tar 内容/平台检查、FPK 原生权限/Web/Compose 检查、镜像实际 `docker load` 后 7/7 tag 验证通过；镜像控制器 4/4、fnOS Controller 49/49、原生媒体授权回归 PASS（平台事件未测试）。
+- **构建修正：** Dockerfile 现在真正使用锁定的 `lmm-server-runtime:ffmpeg-current`，不再在每个版本重复执行 207 个 Debian/FFmpeg 包安装；本地 host publish 构建用于本轮因 BuildKit NuGet 恢复阻塞，产物内容已做同等镜像/FPK 门禁。
+- **边界：** 未连接、上传或部署 NAS；2.1.2 需要手动安装验证。
