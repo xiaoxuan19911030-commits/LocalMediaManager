@@ -3,6 +3,7 @@ name: localmediamanager
 services:
   amane:
     image: ghcr.io/sqzw-x/amane:0.22.0
+    pull_policy: missing
     restart: unless-stopped
     environment:
       AMANE_DATA_DIR: /data
@@ -25,7 +26,8 @@ services:
         max-file: "3"
 
   xray-egress:
-    image: docker.io/teddysun/xray:26.9.9@sha256:0b86108225086a4bf831f6250c102c0d5ee162a5afa01417000c8b77d8e081d5
+    image: teddysun/xray:26.9.9
+    pull_policy: missing
     platform: linux/amd64
     restart: unless-stopped
     logging:
@@ -51,7 +53,8 @@ services:
       start_period: 5s
 
   metatube:
-    image: ghcr.io/metatube-community/metatube-server:latest
+    image: ghcr.io/metatube-community/metatube-server:1.4.0
+    pull_policy: missing
     restart: unless-stopped
     logging:
       driver: json-file
@@ -76,7 +79,8 @@ services:
       - scraper-proxy-net
 
   scraper-proxy:
-    image: ubuntu/squid:latest
+    image: ubuntu/squid:6.6-24.04_beta
+    pull_policy: missing
     restart: unless-stopped
     logging:
       driver: json-file
@@ -102,7 +106,8 @@ services:
           - scraper-proxy
 
   localmediamanager-server:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.1.0
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.1.1
+    pull_policy: missing
     restart: unless-stopped
     logging:
       driver: json-file
@@ -151,6 +156,7 @@ services:
 
   localmediamanager-gateway-proxy:
     image: nginx:1.27-alpine
+    pull_policy: missing
     restart: unless-stopped
     logging:
       driver: json-file
@@ -176,7 +182,8 @@ services:
       start_period: 5s
 
   localmediamanager-remote-edge:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.1.0
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.1.1
+    pull_policy: missing
     restart: unless-stopped
     logging:
       driver: json-file

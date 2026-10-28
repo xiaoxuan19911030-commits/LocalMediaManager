@@ -104,6 +104,43 @@ class ControllerTests(unittest.TestCase):
     def test_trusted_template_matches_release_template(self):
         self.assertEqual(TEMPLATE, (ROOT / 'fnos/app/docker/docker-compose.media-template.yaml').read_text())
 
+    def test_all_runtime_images_pull_only_when_missing(self):
+        files = [
+            ROOT / 'fnos/app/docker/docker-compose.yaml',
+            ROOT / 'fnos/app/docker/docker-compose.media-template.yaml',
+            ROOT / 'fnos/cmd/media-auth.compose.yaml',
+        ]
+        expected_services = {
+            'amane',
+            'xray-egress',
+            'metatube',
+            'scraper-proxy',
+            'localmediamanager-server',
+            'localmediamanager-gateway-proxy',
+            'localmediamanager-remote-edge',
+        }
+        for path in files:
+            text = path.read_text()
+            blocks = re.findall(
+                r'(?ms)^  ([A-Za-z0-9_-]+):\s*\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|^networks:\s*$|\Z)',
+                text,
+            )
+            image_blocks = {
+                name: body for name, body in blocks if re.search(r'(?m)^    image:', body)
+            }
+            with self.subTest(path=path.name):
+                self.assertEqual(set(image_blocks), expected_services)
+                for service, body in image_blocks.items():
+                    with self.subTest(service=service):
+                        self.assertRegex(body, r'(?m)^    pull_policy: missing\s*$')
+                self.assertRegex(image_blocks['xray-egress'], r'(?m)^    image: teddysun/xray:26\.9\.9\s*$')
+                self.assertNotIn('@sha256:', image_blocks['xray-egress'])
+
+    def test_media_order_fixture_keeps_its_two_local_release_images(self):
+        path = ROOT / 'tools/fixtures/fnos-media-order/docker-compose.media-template.yaml'
+        text = path.read_text()
+        self.assertEqual(text.count('pull_policy: missing'), 2)
+
     def test_malformed_and_non_success_are_not_authorization(self):
         for status, body in [(500, self.response(['/one'])), (200, '{}'), (200, 'bad'), (200, '{"code":true,"data":{"paths":[]}}')]:
             with self.subTest(body=body), self.assertRaises(m.SyncError):

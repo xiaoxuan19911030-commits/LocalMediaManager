@@ -28,6 +28,29 @@ $env:TRIM_DATA_ACCESSIBLE_PATHS = '/vol1/1000/A'
 $json = docker compose -f $ComposeFile config --format json
 if ($LASTEXITCODE -ne 0) { throw 'docker compose config failed' }
 $cfg = $json | ConvertFrom-Json -AsHashtable
+$serviceImages = @(
+  foreach ($service in $cfg['services'].GetEnumerator()) {
+    $reference = [string]$service.Value['image']
+    if ([string]::IsNullOrWhiteSpace($reference)) { throw "Compose service has no image: $($service.Key)" }
+    if ($reference.Contains('@')) { throw "Offline image references must use loadable tags: $($service.Key)=$reference" }
+    $slash = $reference.LastIndexOf('/')
+    $colon = $reference.LastIndexOf(':')
+    if ($colon -le $slash) { throw "Compose image must have an explicit tag: $($service.Key)=$reference" }
+    if ($reference.Substring($colon + 1) -eq 'latest') { throw "Compose image must not use latest with pull_policy: missing: $($service.Key)=$reference" }
+    [pscustomobject]@{ Service = [string]$service.Key; Reference = $reference }
+  }
+)
+$expectedImageTags = @($serviceImages | Select-Object -ExpandProperty Reference -Unique)
+$serverReference = [string]$cfg['services']['localmediamanager-server']['image']
+$edgeReference = [string]$cfg['services']['localmediamanager-remote-edge']['image']
+if ($expectedImageTags -notcontains $ServerImage -or $serverReference -ne $ServerImage) { throw 'Compose Server image does not match the release image tag' }
+if ($expectedImageTags -notcontains $EdgeImage -or $edgeReference -ne $EdgeImage) { throw 'Compose Remote Edge image does not match the release image tag' }
+if ($expectedImageTags.Count -lt 3) { throw "Compose image set is unexpectedly small: $($expectedImageTags.Count)" }
+foreach ($serviceImage in $serviceImages) {
+  if ([string]$cfg['services'][$serviceImage.Service]['pull_policy'] -ne 'missing') {
+    throw "Compose pull policy must reuse local layers and fetch missing images: $($serviceImage.Service)"
+  }
+}
 $volumes = @($cfg['services']['localmediamanager-server']['volumes'] | ForEach-Object { $_ }) + @($cfg['services']['localmediamanager-gateway-proxy']['volumes'] | ForEach-Object { $_ })
 foreach ($v in $volumes) {
   if (-not $v.target.StartsWith('/')) { throw "invalid container target: $($v.target)" }
@@ -38,38 +61,42 @@ if ($dataMounts.Count -ne 1) { throw '/data mount must be unique' }
 $unauthorizedMediaMounts = @($volumes | Where-Object { $_.target -eq '/media' })
 if ($unauthorizedMediaMounts.Count -ne 0) { throw 'unauthorized baseline must not create a false /media mount' }
 if ($json -match '/var/packages/localmediamanager/target|fnos-test|pull_policy:\s*never') { throw 'forbidden release reference found' }
-if ([string]$cfg['services']['localmediamanager-server']['image'] -ne $ServerImage) { throw 'Compose Server image does not match the release image tag' }
-if ([string]$cfg['services']['localmediamanager-remote-edge']['image'] -ne $EdgeImage) { throw 'Compose Remote Edge image does not match the release image tag' }
 if ([string]$cfg['services']['amane']['image'] -ne $AmaneImage) { throw 'Compose Amane image does not match the fixed 0.22.0 image tag' }
 if (-not $cfg['services']['amane']['healthcheck']) { throw 'Compose Amane healthcheck is missing' }
 if (@($cfg['services']['amane']['volumes'] | Where-Object { $_.target -eq '/data' }).Count -ne 1) { throw 'Amane /data persistence mount is missing' }
 
-function Test-ReleaseImage([string]$Reference) {
+function Get-ComposeImageInfo([string]$Reference, [switch]$ReleaseImage) {
   $inspectJson = docker image inspect $Reference
-  if ($LASTEXITCODE -ne 0) { throw "release image is not available locally: $Reference" }
+  if ($LASTEXITCODE -ne 0) { throw "Compose image is not available locally: $Reference" }
   $item = @($inspectJson | ConvertFrom-Json)[0]
   if ($null -eq $item) { throw "image inspect returned no data: $Reference" }
-  $revision = [string]$item.Config.Labels.'org.opencontainers.image.revision'
-  if ($revision -ne $SourceRevision) { throw "release image revision mismatch: $Reference expected=$SourceRevision actual=$revision" }
-  $imageVersion = [string]$item.Config.Labels.'org.opencontainers.image.version'
-  if ($imageVersion -ne $version) { throw "release image version mismatch: $Reference expected=$version actual=$imageVersion" }
   if ([string]$item.Os -ne 'linux' -or [string]$item.Architecture -ne 'amd64') { throw "release image platform mismatch: $Reference" }
   if (@($item.RepoTags) -notcontains $Reference) { throw "release image tag is missing: $Reference" }
-  Write-Output "IMAGE=$Reference"
-  Write-Output "IMAGE_ID=$($item.Id)"
-  Write-Output "IMAGE_REVISION=$revision"
+  if ($ReleaseImage) {
+    $revision = [string]$item.Config.Labels.'org.opencontainers.image.revision'
+    if ($revision -ne $SourceRevision) { throw "release image revision mismatch: $Reference expected=$SourceRevision actual=$revision" }
+    $imageVersion = [string]$item.Config.Labels.'org.opencontainers.image.version'
+    if ($imageVersion -ne $version) { throw "release image version mismatch: $Reference expected=$version actual=$imageVersion" }
+  }
+  return $item
 }
 
-Test-ReleaseImage $ServerImage
-Test-ReleaseImage $EdgeImage
-$amaneInspect = docker image inspect $AmaneImage
-if ($LASTEXITCODE -ne 0) { throw "release Amane image is not available locally: $AmaneImage" }
-$amaneItem = @($amaneInspect | ConvertFrom-Json)[0]
-if ([string]$amaneItem.Config.Labels.'org.opencontainers.image.version' -ne '0.22.0' -or [string]$amaneItem.Config.Labels.'org.opencontainers.image.revision' -ne 'fd627d318839011c58e59b738d6822f505792390') { throw 'Amane image version/revision mismatch' }
-if ([string]$amaneItem.Os -ne 'linux' -or [string]$amaneItem.Architecture -ne 'amd64') { throw 'Amane image platform mismatch' }
-Write-Output "IMAGE=$AmaneImage"
-Write-Output "IMAGE_ID=$($amaneItem.Id)"
-Write-Output 'AMANE_IMAGE=PASS'
+$composeImageInfos = @{}
+foreach ($reference in $expectedImageTags) {
+  $item = Get-ComposeImageInfo $reference -ReleaseImage:($reference -in @($ServerImage, $EdgeImage))
+  if ($reference -eq $AmaneImage -and
+      ([string]$item.Config.Labels.'org.opencontainers.image.version' -ne '0.22.0' -or
+       [string]$item.Config.Labels.'org.opencontainers.image.revision' -ne 'fd627d318839011c58e59b738d6822f505792390')) {
+    throw 'Amane image version/revision mismatch'
+  }
+  $composeImageInfos[$reference] = $item
+  Write-Output "IMAGE=$reference"
+  Write-Output "IMAGE_ID=$($item.Id)"
+  if ($reference -in @($ServerImage, $EdgeImage)) {
+    Write-Output "IMAGE_REVISION=$($item.Config.Labels.'org.opencontainers.image.revision')"
+  }
+}
+Write-Output 'COMPOSE_IMAGES=PASS'
 if ($ImageTar) {
   $resolvedTar = (Resolve-Path $ImageTar).Path
   $tarAudit = Join-Path $env:TEMP ('lmm-release-tar-' + [guid]::NewGuid().ToString('N'))
@@ -79,11 +106,33 @@ if ($ImageTar) {
     if ($LASTEXITCODE -ne 0) { throw 'image tar manifest extraction failed' }
     $tarManifestJson = Get-Content -Raw (Join-Path $tarAudit 'manifest.json')
     $tarManifest = @(ConvertFrom-Json -InputObject $tarManifestJson | ForEach-Object { $_ })
-    $tarTags = @($tarManifest | ForEach-Object { @($_.RepoTags) })
-    $expectedTags = @($ServerImage, $EdgeImage)
-    if ($tarManifest.Count -ne 2) { throw 'image tar must contain exactly two images (Server and Remote Edge)' }
-    foreach ($tag in $expectedTags) { if ($tarTags -notcontains $tag) { throw "image tar is missing expected tag: $tag" } }
-    foreach ($tag in $tarTags) { if ($expectedTags -notcontains $tag) { throw "image tar contains unexpected tag: $tag" } }
+    $tarTags = @($tarManifest | ForEach-Object { @($_.RepoTags) } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+    if ($tarTags.Count -ne $expectedImageTags.Count) { throw "image tar tag count mismatch: expected=$($expectedImageTags.Count) actual=$($tarTags.Count)" }
+    foreach ($tag in $expectedImageTags) { if ($tarTags -notcontains $tag) { throw "image tar is missing expected loadable tag: $tag" } }
+    foreach ($tag in $tarTags) { if ($expectedImageTags -notcontains $tag) { throw "image tar contains unexpected tag: $tag" } }
+    foreach ($entry in $tarManifest) {
+      $entryTags = @($entry.RepoTags | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+      if ($entryTags.Count -eq 0) { throw 'image tar contains an untagged image' }
+      $savedConfigJson = tar -xOf $resolvedTar ([string]$entry.Config)
+      if ($LASTEXITCODE -ne 0) { throw "image tar config is unreadable: $($entry.Config)" }
+      $savedConfig = $savedConfigJson | ConvertFrom-Json
+      if ([string]$savedConfig.os -ne 'linux' -or [string]$savedConfig.architecture -ne 'amd64') {
+        throw "image tar platform mismatch: $($entryTags -join ',')"
+      }
+      foreach ($tag in $entryTags) {
+        if ($tag -in @($ServerImage, $EdgeImage)) {
+          $savedRevision = [string]$savedConfig.config.Labels.'org.opencontainers.image.revision'
+          $savedVersion = [string]$savedConfig.config.Labels.'org.opencontainers.image.version'
+          if ($savedRevision -ne $SourceRevision) { throw "image tar release revision mismatch: $tag" }
+          if ($savedVersion -ne $version) { throw "image tar release version mismatch: $tag" }
+        }
+        if ($tag -eq $AmaneImage -and
+            ([string]$savedConfig.config.Labels.'org.opencontainers.image.version' -ne '0.22.0' -or
+             [string]$savedConfig.config.Labels.'org.opencontainers.image.revision' -ne 'fd627d318839011c58e59b738d6822f505792390')) {
+          throw 'image tar Amane version/revision mismatch'
+        }
+      }
+    }
     Write-Output "IMAGE_TAR=$resolvedTar"
     Write-Output "IMAGE_TAR_SHA256=$((Get-FileHash -LiteralPath $resolvedTar -Algorithm SHA256).Hash)"
     Write-Output 'IMAGE_TAR_CONTENTS=PASS'
@@ -102,6 +151,7 @@ if ($VerifyRegistryBackup) {
 Write-Output 'COMPOSE_CONFIG=PASS'
 Write-Output 'VOLUME_CHECK=PASS'
 Write-Output 'LOCAL_RELEASE_IMAGES=PASS'
+Write-Output "COMPOSE_IMAGE_COUNT=$($expectedImageTags.Count)"
 if ($FpkFile) {
   $resolvedFpk = (Resolve-Path $FpkFile).Path
   $fpkAudit = Join-Path $env:TEMP ('lmm-final-fpk-' + [guid]::NewGuid().ToString('N'))

@@ -102,7 +102,9 @@
 ## fnOS 手动镜像导入与 FPK 升级流程
 
 - 状态：用户确认，长期保护
-- 保护范围：fnOS 正式发布同时交付合并镜像 tar 与 FPK；Codex 只负责构建、校验和交付产物，不自动操作 fnOS 上传。用户先手动导入镜像 tar，再手动上传 FPK 原地升级；FPK 不内置镜像，lifecycle 不执行 `docker load`，GHCR 不是安装前置条件。
+- 保护范围：fnOS 正式发布同时交付完整合并镜像 tar 与 FPK；tar 精确覆盖当前 Compose 所需全部唯一镜像（目前七个 tag），Server/Remote Edge 使用同一 Release 的完整 Git revision。Codex 只负责构建、校验和交付产物，不自动操作 fnOS 上传。用户先手动导入镜像 tar，再手动上传 FPK 原地升级；FPK 不内置镜像，lifecycle 不执行 `docker load`，GHCR 不是离线安装前置条件。
+- Registry/离线标签基线：Compose 固定可加载镜像 tag 并使用 `pull_policy: missing`；禁止浮动 `latest`。当前 MetaTube=`ghcr.io/metatube-community/metatube-server:1.4.0`、Squid=`ubuntu/squid:6.6-24.04_beta`、Xray=`teddysun/xray:26.9.9`。
 - 允许修改条件：仅在用户明确要求变更 fnOS 正式发布方式，并重新确认镜像分发、数据保护和失败边界后。
-- 回归要求：Server/Remote Edge tag 与完整 revision 一致；合并 tar/FPK SHA-256、Image ID 和门禁结果可核验；安装流程不修改 `/data`、`/media`、数据库或用户数据。
+- 回归要求：全部 Compose 镜像 tag 与合并 tar 精确一致；Server/Remote Edge tag 与完整 revision 一致；合并 tar/FPK SHA-256、Image ID 和门禁结果可核验；安装流程不修改 `/data`、`/media`、数据库或用户数据。
 - 关联记录：CHANGE_LOG.md「fnOS 正式发布改为手动导入合并镜像 tar」
+- Registry 分层拉取目前仅为候选路径：在用户另行授权且通过目标 fnOS 的认证、全部镜像拉取、离线 tar 回退、失败保留旧容器/数据卷和原地升级回归前，正式交付仍要求完整镜像 tar＋FPK，并由用户先手动导入镜像 tar。

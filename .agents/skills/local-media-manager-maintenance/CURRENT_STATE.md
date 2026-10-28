@@ -527,3 +527,57 @@ fnOS 安装壳的已知稳定恢复产物：
 - 诊断中 Dashboard API 22 次 P50/P95 为 326.07/4691.89ms、最慢 6391.41ms；`TASK_QUEUE_WAIT` 435 次 P50/P95 710.88/2005.74ms，均为 `Deferred`，未见 `SQLITE_BUSY/LOCKED`；扫描一次 10791.48ms，其中 11 次进度更新累计 8794.56ms。POST `/api/delete/preview` 唯一 HTTP 错误为 422/17.505ms。后续源码修复尚未发布到 NAS，不得把隔离测试当真机修复后性能。
 - 当前工作区已做 Dashboard 缓存文件核查异步化、前台活跃时扫描进度合并及取消传播、收藏/最近播放页永久删除入口与数量预检提示三项源码整改；已通过各自定向隔离测试。未更改正式 NAS 2.0.5，也未生成或提交下一版产物；下次正式发布须按版本规则递增，并在用户手动安装后复测真机 Dashboard、扫描、删除及孤立资源流程。
 - 后续用户明确授权将独立重复影片整理入口改为永久删除，并授权核验后提交与生成下一合法版本候选包。重复整理的用户状态合并已移入每候选成功删除的最终事务；10/10 新定向测试、72/72 删除回归、完整 Bridge Release 961/961、Remote Edge Release 16/16、fnOS Controller 47/47、TypeScript 与 Cargo lock 元数据检查通过。`VERSION` 已按规则递增至 2.0.6。发布源码提交 `104fc25b45306df1bfa4ed327374114eeb27a766`，镜像 tar 与 FPK 位于 `artifacts/fnos-release-2.0.6/`，正式预检及原生 Docker 回归通过；哈希和镜像 ID 见 CHANGE_LOG 的 `LMM-2.0.6-NAS-PACKAGE-DELIVERY`。未自动部署 NAS，当前真实服务仍为 2.0.5；新版 Dashboard、扫描、删除的真机性能和数据安全仍待手动安装后验收。取消/部分失败的重复任务需重试原任务以解除保留项保护，暂无安全放弃入口。
+
+## 2026-10-28 — Registry 分层更新候选隔离验证
+
+- 新增 `tools/fnos-registry-update-candidate.ps1`，只处理目标 Server/Remote Edge 镜像的存在性、linux/amd64、revision、OCI Registry 探针、分层 pull 和严格离线 tar 回退；不执行 Compose，不修改 Docker 全局代理、数据卷、数据库或媒体。
+- 候选工具现在也从现有 Compose 或显式当前 tag 识别已有安装，目标新 tag 缺失时不会误报为首次安装。
+- 保留 Compose 中本地 2.1.0、移除目标 tag 的隔离升级路径判定为 `FirstInstall=false`、`ExistingRelease=true`、`SelectedSource=registry-layered`；pull 后两个目标镜像均通过校验，单机耗时 2.806 秒/10.660 秒。
+- 新增 `tools/fnos-registry-upgrade-simulation.ps1` 并通过实际 LMM Server 隔离回归：2.1.0 启动 4.260 秒、2.1.1 启动 4.723 秒，两个版本 `/health` 200，数据库和配置库路径未改变。后续代码复核发现该轮回退基线捕获过晚，3.732 秒记录未验证恢复到 2.1.0；已修正并重测，详见下条及 CHANGE_LOG 的 `LMM-REGISTRY-UPGRADE-SIMULATION-ROLLBACK-FIX`。该结果不替代 fnOS 真机验收。
+- 修正模拟器后，本机隔离重测：2.1.0 健康启动 3.758 秒，升级到 2.1.1 健康启动 4.700 秒；`alpine:3.21` 故障容器确实启动并以 exit code 127 退出，触发回退后 `/health` 明确为 2.1.0，用时 3.866 秒。数据库/配置库容器路径保持，数据标记及数据库存在，结果 `PASS`。仅为本机 Compose 隔离结果，不代表 fnOS/GHCR 实际安装。
+- 固定运行层已落到 Dockerfile：`docker/runtime.Dockerfile` 构建 Debian/glibc＋FFmpeg 层，`docker/Dockerfile` 不再重复 apt 安装，`docker/runtime.lock.json` 记录 image ID 与 RootFS 层。首次运行层构建 apt 步骤 584.5 秒；两个应用版本 2.1.2/2.1.3 构建后共 12 个 RootFS 层完全一致，`ffmpeg -version` 正常。运行层尚未发布 Registry 或接入正式 fnOS 包。
+- 本机 `registry:2` 绑定 `127.0.0.1` 的隔离验证通过：缺少目标 tag 时选择 `registry-layered` 并成功 pull；停止 Registry 后选择 `offline-tar`，270,169,600 字节 tar 的 load 用时 31.015 秒，两个目标镜像重新校验通过；无 Registry 且无 tar 时明确失败。
+- Server 2.1.0→2.1.1 层差异：可复用 90,396,364 字节、新增 174,632,889 字节；同 Debian/glibc 基线 Edge 2.1.0→2.1.2：可复用 90,396,244 字节、新增 5,088,204 字节。合计约 360.5 MB→179.7 MB，仅为本机隔离 Registry 估算。
+- 正式 fnOS controller 仍固定 `--pull never`，GHCR LMM 2.1.0 manifest 当前不可用；本轮未生成包、未操作 NAS。Registry 认证、lifecycle 接入、失败回退和原地升级卷/数据回归仍未完成。
+- 离线 Compose 回退模拟器的 PowerShell JSON 解析误判已修正。回环 Registry 拉取失败后旧容器保持运行；3,734,016 字节测试 tar 导入后离线重试成功，数据标记保持；测试容器、tag、临时目录均清零。`tools.test_fnos_media_controller` 48/48 通过。仅本机隔离验证。
+# 2026-10-28 固定运行层最终隔离复核
+
+- 固定 Debian/glibc＋FFmpeg 运行层已由 `docker/runtime.lock.json` 锁定；本次用 `default` Docker context 构建并运行 Server 隔离 Compose，Server 健康检查 HTTP 200，数据库迁移初始化、`/data/data/LocalMediaManager.db`、`/data/config/app_configs.sqlite` 和容器内 FFmpeg 5.1.9 均正常。
+- Server RootFS 前 7 层与运行层锁完全一致，说明应用层构建复用了固定运行层。隔离容器、网络和卷已清理，未触碰正式数据。
+- 专用 `lmm-test-builder` 已按维护流程登记所有权，但 Docker Desktop BuildKit 仍报 `x-docker-expose-session-sharedkey` 不可打印字符；重启 builder 后仍复现。因此 `lmm-docker-test.ps1 -Action build` 的专用 builder 门禁尚未通过，替代 context 验证不能替代该门禁。
+- 新建的临时 `docker-container` builder 也复现相同错误，已清理；问题应归因于当前 Docker Desktop 的 docker-container 会话通道，而非原 builder 缓存所有权。
+- 当前仍不生成正式 FPK/镜像 tar，不部署 NAS；待 Docker Desktop/builder 环境修复后再补跑脚本门禁。
+
+## 2026-10-28 — NAS 与 GHCR 只读连通性核验进度
+
+- Windows 到 NAS `192.168.3.17` 的管理端口 5667 与 LMM Bridge 47931 可连通；只读 `/health` 返回 HTTP 200、LMM 2.1.0、status ok，数据库及配置库可用。未读取或修改 Docker daemon、正式数据或代理设置。
+- GHCR `/v2/` 认证挑战正常；以匿名 pull token 读取两个官方镜像仓库的 tag 列表均返回 HTTP 200，但 Server 与 Remote Edge 都没有当前源码版本 `2.1.0`。服务端列表最高仅见 `2.0.0-authfix-20261024`，Edge 列表最高为 `1.1.9`。因此开发机可访问 GHCR，但当前 2.1.0 不能从这些公开 tag 拉取；不能据此判断 NAS 到 GHCR 的网络状态。
+- `trim-cli` 已有 Windows 可执行文件，但当前没有已保存会话；以独立 profile 做只读 `system info` 返回需要先登录，Docker context 也只有本机 Docker Desktop。NAS Docker 镜像清单、代理配置和实际 registry 请求尚未读取；建立 CLI 会话需用户亲自进行 OAuth 授权，且当前 CLI 请求的 Docker scope 不区分只读与写入。
+- 用户已授权当前 scope 仅用于只读查询；CLI 会话仍未建立。一次性授权信息没有提交给 CLI 的 `Authorization code` 提示，未产生已认证 NAS 查询；需由用户在正确的交互式 trim-cli 提示中输入新的有效 code。
+
+## 2026-10-28 — Registry 七镜像分层与离线完整包复核
+
+- 当前 3 份生产 Compose 的 7 个运行服务均设置 `pull_policy: missing`。`tools/build-fnos-image-tar.ps1`、`tools/fnos-release-preflight.ps1` 与独立候选工具从 Compose 动态读取全部唯一镜像引用；完整离线 tar 必须精确包含全部 7 个可加载 tag。
+- 修复 Xray 离线加载缺陷：Compose 原先仅使用 digest 引用，不能满足完整 tar 对可加载 repo tag 的要求；改为相同镜像的固定 tag `teddysun/xray:26.9.9`。测试确认 tag 指向现有镜像 ID `0b8610822508…`，未更换镜像内容。
+- 完整隔离 tar 共有 7 个 tag、无 untagged image，大小 553,703,424 字节，LMM revision 为 `5b1c5af43379bfe36a1e1e12f7a9f114b78eb1e3`；release preflight 与 7/7 镜像导入校验通过。隔离 `docker load` 用时 74.495 秒。
+- 新增本机回环 Registry 七镜像缺失场景：候选工具识别为已有安装（非首次安装），计划选 `registry-layered`；实际拉取 7/7 镜像成功并通过平台/tag/revision 校验，pull 合计 28.812 秒。此为本机回环 Registry 测试，不代表 NAS 外网速度。
+- Registry 不可用/失败时完整离线 tar 回退及失败保留旧容器的隔离路径先前已通过；本轮未改 NAS、Docker 全局代理、正式数据库或媒体，也未构建 FPK/发布包。Registry 尚未接入 lifecycle，正式手动 tar＋FPK 基线保持。
+- NAS 只读核验仍未完成：`trim-cli` 的交互式 OAuth code 尚未由用户亲自输入；不得读取桌面文档或代填 code。真实 NAS Docker/Registry 出口情况仍未知。
+
+## 2026-10-28 — 固定分层拉取镜像标签
+
+- Compose 的 MetaTube 与 Squid 原先使用 `latest`，与 `pull_policy: missing` 的预期本地 tag 复用策略不一致。Registry manifest 核验确认 MetaTube `latest` 与 `1.4.0` 同为 `sha256:04d58879b76624e180cfdb24cde042b657189eabd3bd4cba851f1d56f7a5be82`；Squid `latest` 与 `6.6-24.04_beta` 同为 `sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029`，均为 linux/amd64。
+- 三份生产 Compose 已固定到上述标签，内容 digest 保持不变；候选计划现解析全部 7 个 tag 并报告 `local-complete`、0 个缺失镜像。release preflight 与 Registry candidate 已增加拒绝 `latest` 的门禁。
+- 三份 Compose config 与两个 PowerShell 脚本语法检查通过。该结果为开发机本地验证；未构建 FPK/正式包，未修改 NAS 或 Docker 全局代理，NAS Registry 拉取尚未验收。
+- 现有临时 QA tar `tmp/lmm-offline-bundle-qa2-20261028/localmediamanager-images-2.1.0.tar` 仍含 MetaTube/Squid 的旧 `latest` tag；对当前 Compose 精确校验会缺少 `1.4.0`、`6.6-24.04_beta` 并检出旧 tag，不能作为当前候选包交付。候选/预检的 `latest` 负例运行测试因执行环境拦截临时文件测试命令未执行；脚本解析及正常 7 镜像计划已验证。
+
+## 2026-10-28 — 当前七镜像 QA 离线归档
+
+- 按用户确认的范围，用当前 Compose 重建 `tmp/lmm-offline-bundle-qa3-20261028/localmediamanager-images-2.1.0.tar`：553,703,936 字节，SHA-256 `1EB62B9775D488973BD756D5FBB2B6E3CDAA1224419931D9BCD6B37DFE2F29D6`。七个精确标签、平台及 LMM revision 校验通过；候选器 Plan 接受完整离线 tar；实际 `docker load` 成功，7 个 Image ID 前后不变，耗时 68.111 秒。
+- 该 QA 包为当前已安装版 2.1.0，不是下一版候选安装包；Registry 不可用时实际触发七镜像离线回退仍需隔离缺层/失败场景验证。NAS 只读 Docker/Registry 核验仍待用户亲自在 trim-cli 输入 OAuth code。
+
+## 2026-10-28 — 七镜像回退与专用构建门禁复核
+
+- 新增并运行 `tools/fnos-registry-full-offline-fallback-simulation.ps1`：临时隔离中模拟全部 7 个 Compose tag 缺失、Registry 不可达，候选器自动选择完整离线 tar 并实际装载。7/7 linux/amd64、Server/Edge revision 验证通过，原镜像 ID、容器集合保持，临时标签和测试目录已清理；load 用时 82.399 秒。独立首次安装 Plan 返回 `FirstInstall=true`、`ExistingRelease=false`，完整本地镜像集选择 `local-complete`。
+- `lmm-docker-test.ps1 -Action build` 复核：固定运行层缓存命中并于 1.6 秒构建完成；专用 `lmm-test-builder` 的 Server 构建仍因 Docker Desktop BuildKit gRPC 头 `x-docker-expose-session-sharedkey` 包含非可打印字符失败。未绕过改用默认 builder；无新 FPK、release tar、NAS 操作。
+- NAS GHCR 连通性、主机侧拉取认证、Docker/Compose 版本及 App Center 升级行为仍未核验；需完成交互式 trim-cli OAuth 后只读检查。LMM `scraper-proxy` 只用于容器业务请求，不能推定为 Docker daemon 镜像拉取代理。

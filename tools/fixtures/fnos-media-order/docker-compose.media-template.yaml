@@ -2,6 +2,7 @@
 services:
   localmediamanager-server:
     image: ${LMM_ORDER_SERVER_IMAGE:?}
+    pull_policy: missing
     entrypoint: ["/bin/sh", "/app/target/docker/server-entrypoint.sh"]
     environment:
       LMM_BRIDGE_URL: http://0.0.0.0:47831
@@ -28,6 +29,7 @@ services:
     command: ["sleep", "3600"]
   localmediamanager-remote-edge:
     image: ${LMM_ORDER_EDGE_IMAGE:?}
+    pull_policy: missing
     environment:
       LMM_EDGE_SERVER_ORIGIN: http://localmediamanager-server:47831
     tmpfs:

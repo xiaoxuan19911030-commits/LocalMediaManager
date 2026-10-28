@@ -1,0 +1,16 @@
+{
+  "image": "lmm-server-runtime:ffmpeg-current",
+  "imageId": "sha256:a2b6987e050f1f148bb00e9a421a716f0afe92656b46e5aee91a4a225517d125",
+  "runtimeLock": "debian-bookworm-ffmpeg-20261028",
+  "os": "linux",
+  "architecture": "amd64",
+  "rootfsLayers": [
+    "sha256:44a87794b739d471ec360bec56cc0ceac640d06bbf579ee7d9061a0b88d09818",
+    "sha256:8102dd512839b848b9ba736d4e3a0de74c5f1284c377eb6946bfb8b34dee118b",
+    "sha256:14839259fbdda2c6b8c3b35270c7d716a4c7e302991f3dd06f6b260e4a1da8c0",
+    "sha256:235fc228680aacf8ca7478cdafad94a30f5ddeb25e5550b959a4779a64822594",
+    "sha256:eba237cdd93c59ca42eab84ae095fa6f0f22f00ee884ae7d607e12c38c17b768",
+    "sha256:8ae4b34004dc6987157bebdc016d971179b34224295c7a629bfdf3d4f2a55238",
+    "sha256:745f5ac77df203adb3a618ddd10e3b8bc50880889c593b77d22b2409040ecde7"
+  ]
+}

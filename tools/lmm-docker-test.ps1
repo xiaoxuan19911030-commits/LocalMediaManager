@@ -21,8 +21,6 @@ switch ($Action) {
   'build' {
     & $maintenance -Action PrepareBuild
     & $maintenance -Action DockerBeforeTest
-    $revision = (git rev-parse HEAD).Trim()
-    if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Cannot identify LMM test source revision.' }
     $builders = @(docker buildx ls --format '{{.Name}}')
     if ($LASTEXITCODE -ne 0) { throw 'Unable to enumerate Docker builders.' }
     if ($builders -notcontains 'lmm-test-builder') {
@@ -31,6 +29,11 @@ switch ($Action) {
       & $maintenance -Action RegisterBuilder
     }
     & $maintenance -Action AssertBuilderOwned
+    if ($LASTEXITCODE -ne 0) { throw 'Dedicated LMM test builder ownership check failed.' }
+    & (Join-Path (Get-Location) 'tools\build-lmm-runtime.ps1') -Builder 'lmm-test-builder'
+    if ($LASTEXITCODE -ne 0) { throw 'Fixed LMM runtime build failed.' }
+    $revision = (git rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Cannot identify LMM test source revision.' }
     docker buildx build --builder lmm-test-builder --load --platform linux/amd64 -f (Join-Path (Get-Location) 'docker\Dockerfile') `
       --build-arg "SOURCE_REVISION=$revision" `
       --label 'lmm.local-test=true' --label 'lmm.project=local-media-manager' `

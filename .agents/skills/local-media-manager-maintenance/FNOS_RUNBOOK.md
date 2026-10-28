@@ -42,7 +42,7 @@ fnpack 输入必须采用官方 Docker App 结构：
 - Project 名永远固定为 `localmediamanager`；`fnos/config/resource` 与 Compose `name` 必须一致。
 - Server service 固定为 `localmediamanager-server`；状态判断依靠 Compose labels，不依赖完整容器名。
 - Gateway service 保持稳定实现，依赖 Server healthy。
-- Server/Remote Edge 必须是与 Compose tag 一致、由用户先导入 fnOS Docker 本地镜像库的版本化 linux/amd64 Release 镜像；禁止正式包使用 `fnos-test`。FPK 不内置镜像，lifecycle 不执行 `docker load`；GHCR 仅作可选备份，不是安装前置条件。
+- Server/Remote Edge 必须是与 Compose tag 一致的版本化 linux/amd64 Release 镜像；禁止正式包使用 `fnos-test`。当前 Compose 七个运行服务都显式使用 `pull_policy: missing`：本地精确 tag 存在时复用，缺失时由 Compose 尝试 Registry 拉取。禁止使用 `latest` tag，因为它会触发 Compose 的特殊拉取行为。离线备用要求完整 tar 精确包含所有唯一 Compose 镜像，并由用户先在 fnOS Docker 导入，再上传 FPK。FPK 不内置镜像，lifecycle 不执行 `docker load`；媒体授权控制器的 Server/Gateway 重建仍显式 `--pull never`。
 - `/data` 绑定 `${TRIM_PKGVAR}/data`；`/app/target` 绑定 `${TRIM_APPDEST}`。不要混淆 `/var/packages` 的持久目录与 `/var/apps` 的应用目标目录。
 - FPK 必须在没有媒体授权时也有合法启动路径；合法启动不等于创建假的 `/media` 回退挂载。未授权时允许应用启动，媒体 UI/API 明确显示未授权，不得将应用自身 media 目录伪装为授权目录。
 - 已授权时实际挂载 Source 必须与 fnOS 授权目录一致、Destination 必须为 `/media`、ReadOnly 必须为 false。Source 不一致或挂载失败必须明确报错，禁止静默回退。可写权限只供用户确认后的文件操作使用；扫描、同步、截图和其他自动任务不得修改原始影片。
@@ -91,10 +91,44 @@ Server 健康后，如本次确实发生了 Server 媒体挂载重建，只允�
 发布前核对：
 
 1. 镜像 tag 与 manifest/Server/Web 目标版本一致；Server 与 Remote Edge 使用同一完整 Git revision。
-2. 对两个本地镜像执行 `docker image inspect`，确认 `linux/amd64`、完整 OCI revision、tag 与 Image ID；若同时发布 GHCR 备份，再执行 `docker buildx imagetools inspect <image>` 并记录 Registry Digest。
-3. `docker save` 生成单一 `localmediamanager-images-<版本>.tar`，归档内恰含 Server 与 Remote Edge 两个 Release 镜像；计算 SHA-256。该 tar 不得进入 FPK。
+2. 对当前 Compose 的全部唯一镜像执行 `docker image inspect`，确认 `linux/amd64`、tag 与 Image ID；Server/Remote Edge 额外核对完整 OCI revision 和版本；若同时发布 GHCR 备份，再执行 `docker buildx imagetools inspect <image>` 并记录版本化 Registry Digest。
+3. `docker save` 生成单一 `localmediamanager-images-<版本>.tar`，归档内恰含当前 Compose 的全部唯一镜像（当前 7 个 tag）；计算 SHA-256。该 tar 不得进入 FPK。
 4. Server entrypoint `/app/target/docker/server-entrypoint.sh` 与 Gateway entrypoint 都在最终 FPK payload 中。
 5. Server healthcheck 所用 `curl` 在镜像内存在，实际地址为 `http://127.0.0.1:47831/health`，返回 200。
+
+### FFmpeg 运行层复用检查
+
+Server Dockerfile 的 FFmpeg 及系统依赖必须来自固定、可追溯的 Debian/glibc 运行层。正式构建前不得让每个版本重新从滚动 Debian 源安装未锁定的 FFmpeg 依赖，否则会造成约 432 MB 运行层反复变化，破坏 Docker 层复用。实现固定运行层后，至少要：
+
+1. 连续构建两个不同版本，确认 FFmpeg 运行层 RootFS digest 完全一致，只有应用层发生变化；
+2. 在隔离容器核验 `/health`、数据库迁移和 `ffmpeg -version`；
+3. 记录首次运行层迁移耗时与后续复用构建耗时；
+4. 明确合并镜像 tar 仍是完整归档，不能把层复用结果当作真正的增量安装；
+5. 禁止以 Alpine/musl 替代 Debian/glibc，除非重新解决 SQLite 原生库兼容性并完成独立发布授权。
+
+这项检查只优化后续构建和 Docker 层重复解包。若要减少 fnOS 上传完整 tar 的时间，必须另行设计并授权增量分发或注册表拉取流程，不得在本规则下擅自改变手动导入发布基线。
+
+## Registry 分层更新候选流程
+
+当前生产 Compose 的全部运行服务均使用 `pull_policy: missing`。`tools/fnos-registry-update-candidate.ps1` 是独立预检/拉取/严格 tar 回退工具，不由 lifecycle 自动执行；它不启动 Compose，也不读取或修改 `/data`、`/media`、数据库、配置或 Docker 全局代理。
+
+候选验证顺序固定为：
+
+1. 从现有 Compose/容器标签识别已有安装，动态读取 Compose 中全部唯一镜像引用；每个服务都必须有可加载 tag 并使用 `pull_policy: missing`。镜像必须为 `linux/amd64`，并对 Server/Remote Edge 校验完整 source revision。
+2. 任一镜像缺失或无效时，使用支持 OCI index 的 Registry 探针；Registry 可用则逐个 pull 缺失镜像，由 Docker 复用本机已有层，完成后复核 Compose 所需镜像全部有效。
+3. Registry 不可用或实际 pull/校验失败时，严格检查完整离线 `docker save` tar：tag 集必须与当前 Compose 全部唯一镜像引用完全一致，不含漏项、额外或无 tag 镜像；再执行 `docker load` 并重新核验全部镜像。
+4. 当前 Compose 有 7 个唯一镜像；其中 Xray 使用可加载固定 tag `teddysun/xray:26.9.9`，MetaTube/Squid 固定为 `ghcr.io/metatube-community/metatube-server:1.4.0` 和 `ubuntu/squid:6.6-24.04_beta`，禁止 `latest`。Server 与 Remote Edge 额外校验本轮版本和完整源码 revision。
+5. Registry 与完整 tar 都不可用或校验失败时终止，不执行 Compose 或版本切换。
+
+`tools/fnos-registry-full-offline-fallback-simulation.ps1` 在本机用唯一 loopback tag 隔离验证完整七镜像回退：模拟 Registry 不可达及七个镜像 tag 缺失，检查候选器选择完整 tar、实际 `docker load` 后 7/7 标签和平台有效，并断言原镜像 ID 与容器集合未改变。此模拟不启动 LMM/代理服务，不访问 NAS，不替代目标 fnOS 验收。
+
+Docker 镜像拉取由 NAS 主机上的 Docker daemon/Compose 发起；LMM 容器内 `scraper-proxy` 只用于业务同步和图片等容器请求，不代表 Docker daemon 有代理，也不得把它当作 Registry 出口。只读验收需检查主机 DNS、路由、TLS/Registry 认证挑战及 Docker/Compose 版本，并区分 NAS 主机到 Registry 的链路与 Server 容器业务代理链路。不得擅改 NAS 全局 Docker 代理；不可达时保持完整离线 tar，替代 Registry 仅按可信发布源、digest/platform、认证与 layer reuse 证据评估。
+
+Compose 本地 Registry 模拟与候选工具隔离结果不能代替 fnOS 真机验收。正式交付基线仍同时包含完整合并 tar＋FPK，用户先导入 tar 再上传 FPK；在用户另行授权并通过目标环境完整回归前，不得把 Registry 候选路径当作已获正式验收的替代流程。只有目标环境 pull、认证条件、缺层补齐、完整离线回退、失败时旧容器与数据卷保持，以及原地升级回归均有证据，才可宣称 Registry 路径通过。当前任务禁止部署 NAS。
+
+`tools/fnos-registry-upgrade-simulation.ps1` 用临时绑定数据目录验证升级生命周期：旧/新 LMM Server 健康检查、数据库/配置路径保持、故意不健康镜像触发失败以及恢复上一份已知良好 Compose。它只允许使用临时目录和 `--pull never`，结果不能作为正式 NAS 部署授权。
+
+Server 构建先执行 `tools/build-lmm-runtime.ps1`，生成并核对 `docker/runtime.lock.json`，再构建 `docker/Dockerfile`。正式构建必须记录运行层 image ID、RootFS 层和 lock 值；连续两个应用版本必须保持运行层层摘要一致，并分别验证 `/health`、migration 和 `ffmpeg -version`。运行层第一次迁移的完整导入耗时必须单独披露。
 
 诊断 unhealthy 时必须先取得：
 
@@ -119,13 +153,13 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 ## 更新与发布
 
 1. 读取 `CURRENT_STATE.md`，再核对真实已安装版本和当前工作树。
-2. 使用 `SKILL.md` 的统一三段单数位版本规则。历史 `0.9.20` 之后禁止生成 `0.9.21`；未另行指定时使用 `1.0.0`。
+2. 使用 `SKILL.md` 的统一三段单数字版本规则；基于当前合法 `VERSION` 默认递增 `0.0.1` 并按十进制进位，不重复正式版本。
 3. 统一 About、Web、Server、manifest 和 Compose image tag。
 4. 只构建任务涉及的 Server/Web；禁止夹带未验收修改。
-5. 构建 linux/amd64 Server 与 Remote Edge，确认相同完整 Git revision，生成合并镜像 tar 并记录 Image ID、Digest 和 SHA-256；GHCR Push 可作为备份，但不是 fnOS 安装前置。
+5. 构建 linux/amd64 Server 与 Remote Edge，确认相同完整 Git revision，核验 Compose 其余依赖镜像的固定来源/tag；生成包含全部 Compose 镜像的合并 tar 并记录 Image ID、Digest 和 SHA-256。若交付 Registry 候选，发布并核对 Server/Edge 两个版本化 manifest/digest，再逐项验证当前 Compose 镜像的 Registry 可用性；tar 保留为离线备用。
 6. 从干净 staging 运行 `fnpack build`，不得覆盖旧包；FPK 不得包含镜像 tar。
 7. 对最终 FPK 做只读 payload 检查和 SHA-256 计算；生成后不得二次修改。
-8. 产物完成后停止自动部署，只向用户交付 tar/FPK 路径、SHA-256、revision、Image ID 和门禁结果；用户自行先导入镜像 tar，再手动上传 FPK 原地升级。
+8. 产物完成后停止自动部署，只向用户交付 tar/FPK 路径、SHA-256、revision、Image ID 和门禁结果；当前正式流程须先导入完整镜像 tar，再手动上传 FPK。只有 Registry 路径另获授权并通过目标环境完整回归后，才能调整该顺序。
 9. 仅在用户确认安装完成后，记录并核验真实 fnOS 版本、容器和真机结果到 `CURRENT_STATE.md`。
 
 ## 发布前强制检查
@@ -142,8 +176,8 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 - Server/Gateway entrypoint 和 Web assets 存在。
 - Project 固定 `localmediamanager`。
 - 无 `fnos-test`、无 `pull_policy: never`、无错误 `/var/packages/.../target`、无 `pathA:pathB:/media`、无 override 依赖。
-- 合并镜像 tar 存在、只含本轮 Server/Remote Edge、两者完整 revision 一致，且 SHA-256 已记录；用户导入前不得开始 fnOS 安装验收。
-- GHCR manifest/digest 检查为可选备份发布项，不得把 GHCR pull 作为 fnOS 安装门禁。
+- 合并镜像 tar 存在、精确包含当前 Compose 全部唯一镜像 tag、无漏项/额外/untagged 镜像，Server/Remote Edge 完整 revision 一致，且 SHA-256 已记录；离线安装前必须导入并确认全部精确 tag。
+- Registry-first 候选必须检查 Server/Remote Edge 版本化 manifest/digest 和目标环境可 pull；开发机可达不代表 NAS 可达。目标环境条件未验证时，将 Registry 支持标为候选，不宣称真机通过。
 - lifecycle 无 Docker CLI 时只暂存配置，不阻断 install/upgrade；status Running=0、Stopped=3、无 Docker=3。原 Windows bash lifecycle mocks 已废弃，门禁使用 Linux 原生控制器测试。
 - 最终 FPK 必须含与本次源码一致的 cmd 控制器、可信模板及 root privilege 声明；cmd 原生文件/目录不可组或全局写入，并单独核验真机祖先路径权限。Windows fnpack 宽权限归档不得静默放行，也不得通过解包重压规避标准构建。
 - `/data` 挂载和 Migration 不因安装壳更新而改变。
@@ -167,7 +201,7 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 ## 真机验收顺序
 
 1. 记录升级前版本、Project 名、容器状态和 `/data` 基本存在性；不输出敏感内容。
-2. 用户先在 fnOS Docker“本地镜像”中导入唯一的合并镜像 tar，并确认 Compose 所需 Server/Remote Edge 本地 tag 均存在。
+2. 用户先在 fnOS Docker“本地镜像”中导入唯一的合并镜像 tar，并确认当前 Compose 全部唯一镜像 tag 均存在。
 3. 用户再在 fnOS 应用中心手动上传并更新唯一一个候选 FPK；Codex 不自动上传。
 4. 确认 Project 仍为 `localmediamanager`，没有 `localmediamanager2/3`。
 5. 检查 Server 是否持续 Running、RestartCount 是否稳定、Health 是否 healthy、`/health` 是否 200；确认未因 GHCR 不可访问而触发安装失败。

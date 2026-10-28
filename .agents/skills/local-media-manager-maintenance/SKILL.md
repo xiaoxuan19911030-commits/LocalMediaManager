@@ -81,7 +81,7 @@ Web/fnOS 只保存容器路径，不保存 `C:\`、`D:\`、`/vol*` 等宿主路�
 
 ### 刮削服务 Compose 边界
 
-经用户明确批准，fnOS 的 LMM Compose 包含 `metatube` 与标准 HTTP forward-proxy `scraper-proxy` 两个运行服务；MetaTube 与 Xray 仅加入受限的 `scraper-proxy-net`，`scraper-proxy` 同时加入该网络和 Server 已有的项目 default 私网，使原地升级后未改变网络集合的旧 Server 仍可通过 Docker DNS 使用固定服务名 `scraper-proxy:17890`。加入共享私网不等于全局代理，只有明确指向该服务的刮削请求进入代理链。保持内部服务名和端口（MetaTube 8080、代理 17890）。MetaTube 配置必须使用 `${TRIM_PKGVAR}` 下的应用私有持久目录，禁止写入 `/data`、用户媒体或数据库目录；代理配置不得把 token/cookie 写入源码或日志。FPK 仍不嵌入 Docker 镜像，正式镜像 tar 仅按发布规范交付 LMM Server/Remote Edge，刮削镜像必须由 Compose 的固定来源单独取得并验证协议。若镜像来源、协议或持久目录未能由当前源码/产物证实，必须先暂停发布，不得以随机公开镜像替代。
+经用户明确批准，fnOS 的 LMM Compose 包含 `metatube` 与标准 HTTP forward-proxy `scraper-proxy` 两个运行服务；MetaTube 与 Xray 仅加入受限的 `scraper-proxy-net`，`scraper-proxy` 同时加入该网络和 Server 已有的项目 default 私网，使原地升级后未改变网络集合的旧 Server 仍可通过 Docker DNS 使用固定服务名 `scraper-proxy:17890`。加入共享私网不等于全局代理，只有明确指向该服务的刮削请求进入代理链。保持内部服务名和端口（MetaTube 8080、代理 17890）。MetaTube 配置必须使用 `${TRIM_PKGVAR}` 下的应用私有持久目录，禁止写入 `/data`、用户媒体或数据库目录；代理配置不得把 token/cookie 写入源码或日志。FPK 不嵌入镜像 tar；刮削镜像由 Compose 固定来源单独取得并验证协议，同时必须包含在完整离线 tar 的当前 Compose 镜像集合中。若镜像来源、协议或持久目录未能由当前源码/产物证实，必须先暂停发布，不得以随机公开镜像替代。
 
 刮削外网出口必须由包内固定且无凭据的 `scraper-proxy/upstream.conf` 指向 `xray-egress:18080`；本项目批准的 VLESS+REALITY 适配器为仅加入 Compose 管理 Docker bridge 的 `xray-egress`（Xray-core 26.9.9），真实节点字段和凭据只保存在 `${TRIM_PKGVAR}/scraper/egress/node.yaml`，不进入源码、Git、FPK 或日志。`scraper-proxy` 必须 fail-closed 并强制禁止 DIRECT；缺少/无效上游或 Xray 不可用时明确失败，不得退回 NAS 本地公网。MetaTube 的外部 HTTP/HTTPS 请求与 Server 的 JavBus/外部图片请求使用同一 `scraper-proxy`，Docker 内部服务名通过 `NO_PROXY` 直连。Xray、Squid、MetaTube 不映射宿主机端口；代理链故障不得成为 Server/Gateway 启动依赖。除本项目已批准的 `xray-egress` 外，其他 SOCKS5、VLESS、Trojan 或 Clash 订阅适配器不得自行添加或开放公网代理。
 
@@ -161,12 +161,30 @@ Remote Edge TLS 持久目录及其证书、私钥属于需要保护和安全备�
 
 ### fnOS 手动导入发布基线
 
-- fnOS 正式发布采用“用户手动上传安装”流程：Codex 完成代码、测试、正式 Git 提交、Server/Remote Edge 构建、完整 OCI revision/digest 校验、合并镜像 tar、FPK、预检和 SHA-256 后停止，不自动上传或部署 NAS。
-- 正式发布必须同时交付 `localmediamanager-images-<版本>.tar` 和 `localmediamanager-<版本>.fpk`。镜像 tar 由 `docker save` 将同一 Release 的 Server 与 Remote Edge 合并生成；两者必须使用同一完整 40 位 Git revision。镜像 tar 不进入 Git、FPK、镜像或源码。
-- 用户先在 fnOS Docker 的“本地镜像”中导入镜像 tar，并确认 Server/Remote Edge 两个与 Compose tag 完全一致的本地 Release 镜像都已存在；再在应用中心手动上传 FPK 并执行原地升级。
+- fnOS 正式发布采用“用户手动上传安装”流程：Codex 完成代码、测试、正式 Git 提交、Server/Remote Edge 构建、完整 OCI revision/digest 校验、包含全部 Compose 镜像的合并 tar、FPK、预检和 SHA-256 后停止，不自动上传或部署 NAS。
+- 正式发布必须同时交付 `localmediamanager-images-<版本>.tar` 和 `localmediamanager-<版本>.fpk`。镜像 tar 由 `docker save` 精确收集当前 Compose 全部唯一镜像（当前七个 tag）；Server 与 Remote Edge 两个版本化 Release 镜像必须使用同一完整 40 位 Git revision。镜像 tar 不进入 Git、FPK、镜像或源码。
+- 用户先在 fnOS Docker 的“本地镜像”中导入镜像 tar，并确认当前 Compose 所需七个精确 tag 均存在；再在应用中心手动上传 FPK 并执行原地升级。
 - FPK 不内置镜像，lifecycle 不执行 `docker load`，正式安装不把 GHCR 网络可达作为前置条件；Compose 使用已导入的本地 Release 镜像。GHCR Push 仅作为可选备份和发布记录。
 - Codex 完成产物后只报告完整路径、两个文件 SHA-256、完整 Git revision、Server/Edge Image ID 和发布门禁；仅在用户明确确认 fnOS 已安装完成后，才进行真机版本、容器、Web 和日志验收。
+
+### 固定 FFmpeg 运行层与安装耗时基线
+
+- 后续 Server 正式版本必须复用已经验证的 Debian/glibc FFmpeg 运行层；不得在每个版本的 Server Dockerfile 中重新执行未固定版本的 `apt-get update && apt-get install ffmpeg ...`。运行层必须通过固定镜像 digest 或等效的可追溯锁定方式复用，并保留 `curl`、FFmpeg、字体库及其 glibc 兼容性。
+- 当前实现入口为 `docker/Dockerfile` 的 `runtime` 构建阶段、`docker/runtime.lock.json` 和 `tools/build-lmm-runtime.ps1`；运行层与 Server 应用层由同一个专用 BuildKit 构建，lock 文件记录运行层 image ID/RootFS 层。任何更新运行层都必须重新完成迁移成本和双版本层一致性验证。
+- 下一次实现该规则时，必须在隔离环境连续构建两个不同版本，核对 RootFS layer digest：FFmpeg 运行层必须完全一致，应用层可以变化；同时验证 Server `/health`、SQLite migration 和 `ffmpeg -version`。Alpine/musl 运行层不适用于本项目，禁止作为缩小镜像的替代方案。
+- 第一次从现有运行层迁移到新固定运行层仍可能需要导入一次大层，必须在交付报告中单独标为迁移成本；不能把固定运行层描述为已经实现真正的 NAS 增量安装。
+- 当前 fnOS 离线交付格式是包含当前 Compose 全部镜像的完整 `docker save` tar。固定运行层可以减少后续 Docker 构建和层重新解包；Registry 分层拉取仍属候选流程，在目标环境验收前不得承诺 NAS 安装耗时或将其描述为正式增量发布。
 - 禁止 Chrome/浏览器自动上传、Codex 自动操作 fnOS 文件上传、因上传失败重复构建合格产物，或在用户未确认安装完成前宣称 NAS 已升级。
+
+### Registry 分层更新候选规则
+
+- 当前生产 Compose 中每个运行服务都必须设置 `pull_policy: missing`。已存在的精确 tag 继续复用本地镜像；缺少时才从镜像来源拉取。媒体授权控制器自身的重建命令继续使用 `--pull never`，不承担应用升级或 Registry 登录。
+- `tools/fnos-registry-update-candidate.ps1` 是隔离预检/拉取工具，不由 lifecycle 自动执行。它从选定 Compose 动态收集全部唯一镜像引用；校验每个镜像为可加载 tag、linux/amd64，并只对 Server 与 Remote Edge 校验本轮完整源码 revision。候选工具不能启动 Compose或切换服务。
+- Registry pull 不可用时，离线备用必须是完整合并 `docker save` tar，精确包含当前 Compose 的全部唯一镜像 tag（当前为 7 个服务镜像），不允许缺项、额外镜像或无 tag 镜像。禁止将 `latest` 与 `pull_policy: missing` 搭配：Compose 对 `latest` 有特殊拉取行为，会削弱本地精确 tag 复用；MetaTube 与 Squid 使用已核验的固定 tag `ghcr.io/metatube-community/metatube-server:1.4.0`、`ubuntu/squid:6.6-24.04_beta`。Xray 必须使用可加载的固定 tag `teddysun/xray:26.9.9`，不能只用 digest 引用；构建和导入后核验全部 tag、平台及 Server/Edge revision。
+- fnOS 交付基线仍为同时提供完整镜像 tar 和 FPK，由用户先导入 tar 再手动上传 FPK；FPK 不内置镜像，lifecycle 不执行 `docker load`，也不修改 NAS 全局 Docker 代理。Registry 路径仍是候选能力，未经用户另行授权并完成目标环境真机回归，不得取代该手动导入基线。
+- Registry 探针必须支持 OCI index，并分别记录目标 tag/manifest 可用性、实际 pull 结果与拉取后镜像校验；不得把 Windows 或开发机结果当作 NAS Registry 条件。
+- LMM 的 `scraper-proxy` 仅服务容器内的元数据同步、图片等业务请求；不得假定 Docker daemon/Compose 的镜像拉取会经过该代理或继承 Server 的代理环境变量。验证镜像拉取前先只读核验 NAS 主机的 DNS、路由、Registry TLS/认证挑战与 Docker/Compose 版本；不得为 LMM 修改 NAS 全局 Docker 代理。若目标 Registry 不可达，先保留完整离线 tar 方案，再以官方来源、镜像 digest、平台、认证方式和层复用能力评估替代 Registry 或用户明确配置的局域网 Registry。
+- 正式依赖 Registry 前，必须在目标环境核对 Registry 地址、匿名/授权 pull 条件、缺层补齐、完整 tar 回退、失败时旧容器与数据卷保持，以及原地升级回归。Registry 与完整 tar 都不可用时必须失败并保留当前服务，不得尝试永久删除或重建数据。
 
 ## 已封板能力
 

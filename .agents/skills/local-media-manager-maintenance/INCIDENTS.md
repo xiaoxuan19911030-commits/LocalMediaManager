@@ -266,3 +266,23 @@ Compose 重建时无法恢复 UI 中已有授权。
 **修复：** 1.4.8 将隐藏、零占位、真实 measure-only grid 独立挂载在 WorkspacePage loading/empty 门槛之外；保留 initialLayoutReady=false、真实容量和查询门槛。两分辨率各5次进出、刷新及关联交互本地回归通过，临时日志确认后移除；NAS升级验收待用户进行。
 
 **以后禁止：** 初始化查询依赖布局测量时，不得让测量 subtree 又依赖查询完成、loading=false 或 items 存在；不得用默认ready、固定容量、timeout或删除布局门槛掩盖循环依赖。需保留结构门禁与真实浏览器首次查询顺序回归。
+
+## 2026-10-28 — FNOS-REGISTRY-OFFLINE-TAR-UNTAGGED-XRAY
+
+**现象：** 完整离线镜像归档和严格候选预检无法稳定覆盖 Compose 中的 Xray 服务；digest-only 镜像引用不能作为普通 `docker save`/`docker load` 后可加载的精确 repo tag。
+
+**根因：** 镜像打包流程原先只打包 Server 与 Remote Edge，而当前 Compose 还依赖 Amane、Xray、MetaTube、Squid 和 Gateway proxy。Xray 又只配置 digest 引用，导致离线包无法按 Compose 的确切 tag 恢复完整运行环境。
+
+**修复：** 当前三份生产 Compose 的全部七个服务统一使用 `pull_policy: missing`；Xray 改用同一镜像内容的 `teddysun/xray:26.9.9` tag。打包、预检和候选拉取工具按 Compose 动态收集全部唯一镜像，并在导入/拉取后逐项校验平台、标签及 Server/Edge revision。
+
+**以后禁止：** 不得只打包 Server/Edge 却声称离线包可完整恢复应用；离线 tar 必须精确包含 Compose 所需所有唯一镜像 tag，不得包含未标记镜像或额外镜像。Registry 本地模拟不能代替 fnOS 真机拉取与失败回退验收。
+
+## 2026-10-28 — FNOS-REGISTRY-MISSING-POLICY-LATEST-TAG
+
+**现象：** Compose 采用 `pull_policy: missing`，但 MetaTube 与 Squid 使用 `latest`；这会削弱已有镜像复用目标，使重复启动可能仍尝试 Registry 拉取。
+
+**根因：** Docker Compose 对 `latest` 使用特殊 pull 行为，不能把它等同于普通固定 tag 的 missing 策略。
+
+**修复：** 将三份 Compose 的 MetaTube/Squid 改为固定 tag `1.4.0` 与 `6.6-24.04_beta`。Registry manifest digest 分别与原 `latest` 完全相同；本机 pull 后 Image ID 也保持不变。Candidate 与 release preflight 均拒绝 `latest`。
+
+**以后禁止：** `pull_policy: missing` 的 Compose 不得引用 `latest`；依赖镜像必须固定为经核验的可加载 tag，并纳入完整七镜像离线包。

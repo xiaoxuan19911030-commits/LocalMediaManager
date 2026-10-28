@@ -12,7 +12,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).TrimEnd('\')
+$gitRoot = (git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($gitRoot)) { throw 'Unable to resolve the LMM Git worktree root.' }
+$repoRoot = [System.IO.Path]::GetFullPath($gitRoot).TrimEnd('\')
 $tempRoot = [System.IO.Path]::GetFullPath((Join-Path $repoRoot 'tmp')).TrimEnd('\')
 $stateRoot = Join-Path $tempRoot '.lmm-maintenance'
 $registryPath = Join-Path $stateRoot 'managed-temp.json'
