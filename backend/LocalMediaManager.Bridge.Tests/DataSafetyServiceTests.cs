@@ -69,6 +69,15 @@ public sealed class DataSafetyServiceTests : IAsyncLifetime
         Assert.True(validation.Valid);
         Assert.True(validation.HasDatabase);
         Assert.True(validation.HasConfig);
+
+        using ZipArchive archive = ZipFile.OpenRead(created.BackupPath);
+        using StreamReader reader = new(archive.GetEntry("manifest.json")!.Open());
+        using JsonDocument manifest = JsonDocument.Parse(await reader.ReadToEndAsync());
+        string[] contents = manifest.RootElement.GetProperty("databaseContents").EnumerateArray()
+            .Select(item => item.GetString() ?? string.Empty).ToArray();
+        Assert.Contains(contents, item => item.Contains("tags", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(contents, item => item.Contains("ratings", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(contents, item => item.Contains("favorites", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

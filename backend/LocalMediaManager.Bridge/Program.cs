@@ -34,6 +34,11 @@ string? fnosHostDataPath = Environment.GetEnvironmentVariable("LMM_FNOS_DATA_HOS
 string? fnosMediaHostPaths = Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_MOUNTS")
     ?? Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_HOST_PATH");
 
+// A restore plan is intentionally consumed before any hosted service or
+// SQLite writer opens the live files. This prevents the UI's planned restore
+// from being a no-op and preserves the current database in pre-restore/.
+await DataSafetyService.ApplyPendingRestorePlansAsync(databasePath, configDatabasePath);
+
 using var deleteWorkerOwner = await MediaMutationGuard.AdmissionAsync(databasePath + ".server-owner", true, CancellationToken.None);
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls(listenUrl);

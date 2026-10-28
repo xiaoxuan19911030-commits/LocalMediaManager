@@ -19,6 +19,18 @@ server {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_pass http://localmediamanager-server:47831/api/;
   }
+  # Backup restore uploads are validated and capped by the Bridge at 2 GiB.
+  # nginx must accept the request first; its default 1 MiB limit otherwise
+  # turns valid backups into an opaque 413 response before the API runs.
+  location = /app/localmediamanager/api/settings/data-safety/backup/upload {
+    client_max_body_size 2g;
+    client_body_timeout 30m;
+    proxy_request_buffering off;
+    proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_pass http://localmediamanager-server:47831/api/settings/data-safety/backup/upload;
+  }
   location = /app/localmediamanager {
     return 301 /app/localmediamanager/;
   }

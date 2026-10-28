@@ -455,11 +455,15 @@ class Controller:
                 raise
             server, docker_unavailable = None, True
         own_running = bool(server and server['State']['Running'] and server['Config']['Image'] == self.image)
-        if own_running:
+        # Validate the persistent data mount for every existing Server
+        # container, including a stale container from the previous release.
+        # A version mismatch must never allow Compose to be recreated against
+        # a fresh or alternate data directory.
+        if server:
             data = [m for m in server['Mounts'] if m['Destination'] == '/data']
             if len(data) != 1 or data[0]['Source'] != self.var + '/data' or data[0]['Type'] != 'bind':
                 raise SyncError('persistent-data-mount-mismatch')
-            if not self.matches(server, paths):
+            if own_running and not self.matches(server, paths):
                 self.protect_existing_mounts(server, document)
         stage('COMPOSE_CONFIG')
         atomic(self.app + '/docker/docker-compose.yaml', document)

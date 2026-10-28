@@ -28,6 +28,108 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
     private string CacheRoot => Path.Combine(imageRoot, ".lmm-cache");
     private string LogRoot => Path.Combine(Path.GetDirectoryName(DataRoot) ?? DataRoot, "logs");
 
+    /// <summary>
+    /// Apply one pending restore plan before the Bridge opens the live database.
+    /// Restore plans are created by the UI and deliberately applied only on a
+    /// clean process start, after preserving the current files for rollback.
+    /// </summary>
+    public static async Task ApplyPendingRestorePlansAsync(string databasePath, string configDatabasePath,
+        CancellationToken token = default)
+    {
+        string dataRoot = Path.GetDirectoryName(databasePath) ?? AppContext.BaseDirectory;
+        string backupRoot = Path.Combine(dataRoot, "backups");
+        if (!Directory.Exists(backupRoot)) return;
+        string? planPath = new DirectoryInfo(backupRoot).EnumerateFiles("restore-plan-*.json", SearchOption.TopDirectoryOnly)
+            .Where(file => !file.Name.EndsWith(".applied.json", StringComparison.OrdinalIgnoreCase)
+                && !file.Name.EndsWith(".failed.json", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(file => file.LastWriteTimeUtc).FirstOrDefault()?.FullName;
+        if (planPath is null) return;
+
+        using JsonDocument plan = JsonDocument.Parse(await File.ReadAllTextAsync(planPath, token));
+        JsonElement command = plan.RootElement.TryGetProperty("command", out JsonElement lowerCommand)
+            ? lowerCommand
+            : plan.RootElement.TryGetProperty("Command", out JsonElement upperCommand)
+                ? upperCommand
+                : plan.RootElement;
+        string backupPath = ReadString(command, "BackupPath", "backupPath");
+        string mode = ReadString(command, "Mode", "mode");
+        mode = mode.Trim().ToLowerInvariant() switch { "all" => "all", "settings" or "config" => "settings", _ => "database" };
+        if (!File.Exists(backupPath)) throw new InvalidDataException($"恢复备份不存在：{backupPath}");
+
+        string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
+        string safetyRoot = Path.Combine(backupRoot, "pre-restore", stamp);
+        Directory.CreateDirectory(safetyRoot);
+        if (File.Exists(databasePath)) File.Copy(databasePath, Path.Combine(safetyRoot, "LocalMediaManager.db"), true);
+        if (File.Exists(databasePath + "-wal")) File.Copy(databasePath + "-wal", Path.Combine(safetyRoot, "LocalMediaManager.db-wal"), true);
+        if (File.Exists(databasePath + "-shm")) File.Copy(databasePath + "-shm", Path.Combine(safetyRoot, "LocalMediaManager.db-shm"), true);
+        if (mode is "all" or "settings")
+            if (File.Exists(configDatabasePath)) File.Copy(configDatabasePath, Path.Combine(safetyRoot, "app_configs.sqlite"), true);
+
+        string? databaseTemp = null;
+        string? configTemp = null;
+        try {
+            using ZipArchive archive = ZipFile.OpenRead(backupPath);
+            if (mode is "all" or "database") databaseTemp = await ExtractVerifiedEntryAsync(archive, "database/LocalMediaManager.db", token);
+            if (mode is "all" or "settings") configTemp = await ExtractEntryAsync(archive, "config/app_configs.sqlite", token);
+            if (databaseTemp is not null) ReplaceDatabase(databaseTemp, databasePath);
+            if (configTemp is not null) ReplaceDatabase(configTemp, configDatabasePath);
+            string applied = planPath[..^5] + ".applied.json";
+            File.Move(planPath, applied, true);
+        }
+        catch {
+            if (databaseTemp is not null && File.Exists(databaseTemp)) File.Delete(databaseTemp);
+            if (configTemp is not null && File.Exists(configTemp)) File.Delete(configTemp);
+            throw;
+        }
+    }
+
+    private static string ReadString(JsonElement element, params string[] names)
+    {
+        foreach (string name in names)
+            if (element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String)
+                return value.GetString() ?? string.Empty;
+        return string.Empty;
+    }
+
+    private static async Task<string> ExtractVerifiedEntryAsync(ZipArchive archive, string name, CancellationToken token)
+    {
+        string temp = Path.Combine(Path.GetTempPath(), $"lmm-restore-{Guid.NewGuid():N}.db");
+        ZipArchiveEntry? entry = archive.GetEntry(name);
+        if (entry is null) throw new InvalidDataException($"备份中缺少 {name}。");
+        await using (Stream source = entry.Open())
+        await using (FileStream target = File.Create(temp))
+            await source.CopyToAsync(target, token);
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = temp, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+        await connection.OpenAsync(token);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA integrity_check";
+        if (!string.Equals(Convert.ToString(await command.ExecuteScalarAsync(token)), "ok", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("备份数据库完整性检查失败。");
+        return temp;
+    }
+
+    private static async Task<string?> ExtractEntryAsync(ZipArchive archive, string name, CancellationToken token)
+    {
+        ZipArchiveEntry? entry = archive.GetEntry(name);
+        if (entry is null || entry.Length == 0) return null;
+        string temp = Path.Combine(Path.GetTempPath(), $"lmm-restore-{Guid.NewGuid():N}.sqlite");
+        await using Stream source = entry.Open();
+        await using FileStream target = File.Create(temp);
+        await source.CopyToAsync(target, token);
+        return temp;
+    }
+
+    private static void ReplaceDatabase(string source, string target)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(target) ?? AppContext.BaseDirectory);
+        string old = target + ".before-restore";
+        if (File.Exists(old)) File.Delete(old);
+        if (File.Exists(target)) File.Move(target, old);
+        File.Move(source, target);
+        foreach (string suffix in new[] { "-wal", "-shm" })
+            if (File.Exists(target + suffix)) File.Delete(target + suffix);
+    }
+
     public Task<DataSafetyOverviewDto> OverviewAsync()
     {
         Directory.CreateDirectory(BackupRoot);
@@ -55,7 +157,10 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
                     included.Add("database");
                 }
                 else warnings.Add("数据库文件不存在，未包含数据库。");
-                if (command.IncludeConfig && File.Exists(configDatabasePath)) { await AddFileAsync(archive, configDatabasePath, "config/app_configs.sqlite", token); included.Add("config"); }
+                if (command.IncludeConfig && File.Exists(configDatabasePath) && new FileInfo(configDatabasePath).Length > 0) {
+                    await AddFileAsync(archive, configDatabasePath, "config/app_configs.sqlite", token);
+                    included.Add("config");
+                } else if (command.IncludeConfig) warnings.Add("配置库不存在或为空，未包含配置库；应用设置仍保存在主数据库中。");
                 if (command.IncludeGeneratedCache && Directory.Exists(CacheRoot)) {
                     foreach (string file in Directory.EnumerateFiles(CacheRoot, "*", SearchOption.AllDirectories).Take(5000)) {
                         string rel = Path.GetRelativePath(CacheRoot, file).Replace('\\', '/');
@@ -70,6 +175,13 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
                     createdAt = DateTime.UtcNow,
                     kind,
                     includes = included,
+                    databaseContents = new[] {
+                        "media libraries and authorized folder settings",
+                        "movies and media-file associations",
+                        "actors, directors, studios, series and tags",
+                        "user ratings and rating-based collection state (legacy IsFavorite is preserved for compatibility)",
+                        "image and NFO entity associations"
+                    },
                     excludes = new[] { "original media files", "original images", "cookies", "tokens" },
                 };
                 await AddTextAsync(archive, "manifest.json", JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), token);
@@ -123,7 +235,7 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
                 token.ThrowIfCancellationRequested();
                 entries.Add(entry.FullName);
                 hasDatabase |= entry.FullName.Equals("database/LocalMediaManager.db", StringComparison.OrdinalIgnoreCase);
-                hasConfig |= entry.FullName.Equals("config/app_configs.sqlite", StringComparison.OrdinalIgnoreCase);
+                hasConfig |= entry.FullName.Equals("config/app_configs.sqlite", StringComparison.OrdinalIgnoreCase) && entry.Length > 0;
             }
             if (!hasDatabase) errors.Add("备份中缺少数据库。");
             if (hasDatabase) await ValidateDatabaseEntryAsync(archive, errors, token);
