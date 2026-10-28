@@ -3522,3 +3522,27 @@
 - **构建门禁：** 专用 `lmm-test-builder` 再次在 BuildKit gRPC 握手时报 `x-docker-expose-session-sharedkey` 非可打印字符；固定 FFmpeg 运行层按 lock 命中缓存并完成构建（1.6 秒），Server 应用镜像构建未完成。未改用默认 builder 绕过门禁，未生成 FPK/新版本 tar，未连接或修改 NAS。
 - **遗留：** NAS GHCR 实际连通性、宿主机 Registry 认证/路由与 fnOS Compose 更新行为仍待只读 OAuth 会话；开发机数据不能替代 NAS 实测。
 
+
+## 2026-10-28 — LMM 2.1.1 离线包规范与发布门禁复核
+
+- **授权/范围：** 按用户对本轮安装包、隔离验收及开发规范更新的授权，核验 2.1.1 tar/FPK；不上传、不安装、不部署 NAS，不接触正式数据库或媒体。
+- **安装包规则：** `SKILL.md` 已规定离线 tar 精确包含 Compose 全部七个镜像，FPK 不内嵌镜像、用户先导入 tar 再上传 FPK；本次在 `FNOS_RUNBOOK.md` 补录固定 FFmpeg 运行层实测：首次层构建 638 秒（依赖安装约 614 秒），缓存复用构建约 50 秒，并明确此结果不代表 NAS 增量安装提速。
+- **产物：** 版本 2.1.1，对应源码 release commit `0820dff9f7d12608ca901b8914ae0eebea63b8b7`；tar `artifacts/fnos-release-2.1.1/localmediamanager-images-2.1.1.tar`，SHA-256 `4478DFC0D404DDA634D1A1BCABA63E17E9A3BEA4F845E95FE904646F8076A3FD`；FPK `artifacts/fnos-release-2.1.1/localmediamanager-2.1.1.fpk`，SHA-256 `CFF8946BFFCE6957CAAB254B0D653264FFAA40B5D7547AC5A9A556E5362498CA`。
+- **已通过：** FPK/Web/Compose/tar 标签与版本预检、Controller 49/49、隔离原地升级和失败回退；升级健康启动 6.915/7.229 秒，失败回退 4.478 秒，数据标记保留。真实 NAS 未操作。
+- **发布门禁发现：** 原生媒体授权回归首次在后台轮询用例失败。根因定位为测试夹具只在 fork 子进程设置 `LMM_CONTROL_DIR`，父进程启动轮询 worker 时仍使用默认控制目录；已在回归夹具导入控制器前统一设置隔离目录。修复后的重跑停在测试容器的 Alpine `apk add` 阶段，未到业务断言，因此原生回归仍未取得成功退出码，不能判定 2.1.1 已通过完整发布门禁或建议安装。
+- **数据保护/遗留：** 测试容器与卷不得按失败清理；本次没有删除或改动 Docker 数据卷。待 Docker 测试容器成功装入 Python/Docker CLI 依赖后重跑完整原生媒体授权回归，再更新候选状态。
+
+## 2026-10-28 — LMM-REGISTRY-LIFECYCLE-AUTO-SELECT
+
+- **授权/范围：** 按当前“fnOS 安装与增量升级优化”目标，仅修改本地 lifecycle、隔离测试和开发规范；不连接、上传、安装或修改正式 NAS。
+- **实现：** 新增 `fnos/cmd/image_update_controller.py`。root `main status` 先从已安装 Compose 动态读取全部镜像；本地精确 tag、平台和 pull policy 均有效时直接复用；缺失时逐项 Registry pull；Registry 失败时仅从配置的 `${TRIM_PKGVAR}/updates/localmediamanager-images.tar` 执行完整离线 load；校验全部通过后才继续既有媒体授权/容器重建流程。
+- **安全边界：** 控制器只补齐镜像层，不执行 Compose 重建、不修改 Docker 全局代理、不触碰 `/data`、`/media`、数据库、图片或用户数据。任一来源失败写入 `run/image-update/state.json` 并终止后续状态处理，旧容器和数据卷保持不变。
+- **验证：** 新增四个隔离场景：本地完整跳过、只拉取缺失镜像、Registry 失败转离线 TAR、无离线源终止；4/4 通过。既有 Controller 49/49 通过，Python/脚本语法和 `git diff --check` 通过。
+- **边界：** 本轮还未重新构建 FPK/完整七镜像 tar，也未做 NAS 真机 Registry 连通性验证；目标环境仍需在下一候选包中完成 root lifecycle、完整 tar 回退和数据保全回归。
+
+## 2026-10-29 - LMM Registry lifecycle auto-select and upgrade packaging rule
+
+- **范围：** 仅本机隔离开发与发布规范；未连接、上传或部署 NAS。
+- **实现：** root `cmd/main status` 调用受限 `cmd/image_update_controller.py`。控制器动态读取 Compose 的七个固定 tag，先复用本地完整镜像；缺失时逐层 Registry pull；Registry 失败时仅从配置的完整离线 tar 回退；两个来源都不可用则失败并保留现有服务。状态写入 `image-update/state.json`，并用锁文件防止并发 pull/load。
+- **验证：** 镜像控制器 4/4、fnOS Controller 49/49、Shell 语法及 diff 检查通过。已有 2.1.1 隔离升级与离线回退记录继续有效；下一包需重新构建以包含本控制器。
+- **长期安装规则：** 首次安装或离线回退需要完整镜像 tar；已有安装的普通升级优先复用本地层或拉取缺失层，通常只上传 FPK，不要求每次重新上传完整镜像。完整 tar 仍随版本生成作为离线兜底。

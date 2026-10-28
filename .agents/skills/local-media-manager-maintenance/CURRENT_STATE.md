@@ -581,3 +581,22 @@ fnOS 安装壳的已知稳定恢复产物：
 - 新增并运行 `tools/fnos-registry-full-offline-fallback-simulation.ps1`：临时隔离中模拟全部 7 个 Compose tag 缺失、Registry 不可达，候选器自动选择完整离线 tar 并实际装载。7/7 linux/amd64、Server/Edge revision 验证通过，原镜像 ID、容器集合保持，临时标签和测试目录已清理；load 用时 82.399 秒。独立首次安装 Plan 返回 `FirstInstall=true`、`ExistingRelease=false`，完整本地镜像集选择 `local-complete`。
 - `lmm-docker-test.ps1 -Action build` 复核：固定运行层缓存命中并于 1.6 秒构建完成；专用 `lmm-test-builder` 的 Server 构建仍因 Docker Desktop BuildKit gRPC 头 `x-docker-expose-session-sharedkey` 包含非可打印字符失败。未绕过改用默认 builder；无新 FPK、release tar、NAS 操作。
 - NAS GHCR 连通性、主机侧拉取认证、Docker/Compose 版本及 App Center 升级行为仍未核验；需完成交互式 trim-cli OAuth 后只读检查。LMM `scraper-proxy` 只用于容器业务请求，不能推定为 Docker daemon 镜像拉取代理。
+
+## 2026-10-28 — LMM 2.1.1 包候选状态
+
+- 已生成 2.1.1 完整七镜像离线 tar 与 FPK，源码发布提交 `0820dff9f7d12608ca901b8914ae0eebea63b8b7`；SHA-256 分别见 `CHANGE_LOG.md` 的 `LMM 2.1.1 离线包规范与发布门禁复核`。
+- 隔离升级/回退测试、镜像/FPK 预检、Controller 49/49 通过；首次原生媒体授权回归暴露测试夹具控制目录配置错误，已修正夹具。重跑受 Alpine `apk add` 容器网络/等待阻塞，尚未进入业务断言。
+- 当前状态：仅为候选包，原生授权回归未通过完整重跑；在拿到成功退出码前不标记可安装验收通过。未连接、上传或部署 NAS。
+- 开发规范现已写明固定 FFmpeg 层耗时实测及其不代表 NAS 增量安装，并再次明确离线包必须含 Compose 全部七个镜像。
+
+## 2026-10-28 — Registry 自动选择接入本地 lifecycle
+
+- 已新增 `fnos/cmd/image_update_controller.py`，由 root `main status` 自动选择本地完整、Registry 分层拉取或离线 TAR 回退；只有镜像全部校验通过后才进入现有容器授权重建。
+- 隔离单元场景 4/4、既有 Controller 49/49 通过；未连接或修改 NAS，未重新生成正式包。
+- 当前 2.1.1 FPK/TAR 不含本次 lifecycle 改动，不能作为本次自动增量更新实现的交付包；下一步需按当前源码重新构建并通过完整发布门禁。
+
+## 2026-10-29 - Registry 生命周期与安装规范更新
+
+- 本轮增加了 root lifecycle 镜像自动选择控制器及并发锁，隔离测试 4/4、fnOS Controller 49/49 通过。
+- 规范已固定：首次安装或 Registry 不可用时使用完整七镜像 tar；已有安装升级优先本地层和 Registry 缺层拉取，正常情况下只上传 FPK。完整 tar 继续作为离线回退，不嵌入 FPK。
+- 2.1.1 既有产物不包含本轮控制器；下一合法版本必须重新构建并通过完整发布门禁。当前不连接、不上传、不部署 NAS。

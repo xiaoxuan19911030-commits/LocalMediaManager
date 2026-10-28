@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Resolve and fetch the images required by the installed Compose file.
+
+This runs only from the root lifecycle status path.  It adds missing image
+layers before the existing media controller reconciles containers; it never
+stops or recreates a service and never touches application data volumes.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - the target is Linux; keeps unit imports portable.
+    fcntl = None
+
+
+APP = pathlib.Path(os.environ.get("TRIM_APPDEST", "/var/apps/localmediamanager/target"))
+VAR = pathlib.Path(os.environ.get("TRIM_PKGVAR", "/var/packages/localmediamanager"))
+COMPOSE = APP / "app" / "docker" / "docker-compose.yaml"
+STATE_DIR = VAR / "run" / "image-update"
+STATE = STATE_DIR / "state.json"
+LOCK = STATE_DIR / "update.lock"
+OFFLINE = pathlib.Path(os.environ.get("LMM_OFFLINE_IMAGE_TAR", str(VAR / "updates" / "localmediamanager-images.tar")))
+
+
+class UpdateError(Exception):
+    pass
+
+
+def docker(*args, timeout=120):
+    try:
+        result = subprocess.run(["/usr/bin/docker", *args], text=True,
+                                capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise UpdateError("docker-unavailable") from exc
+    if result.returncode:
+        raise UpdateError("docker-operation-failed")
+    return result.stdout
+
+
+def atomic(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name("." + path.name + ".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def compose_images():
+    if not COMPOSE.is_file():
+        raise UpdateError("compose-missing")
+    env = dict(os.environ)
+    env.setdefault("TRIM_APPDEST", str(APP))
+    env.setdefault("TRIM_PKGVAR", str(VAR))
+    try:
+        result = subprocess.run(["/usr/bin/docker", "compose", "-f", str(COMPOSE),
+                                 "config", "--format", "json"], text=True,
+                                capture_output=True, timeout=30, env=env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise UpdateError("compose-config-unavailable") from exc
+    if result.returncode:
+        raise UpdateError("compose-config-invalid")
+    try:
+        document = json.loads(result.stdout)
+        services = document["services"]
+        images = []
+        for service in services.values():
+            image = service.get("image")
+            policy = service.get("pull_policy")
+            if not image or "@" in image or policy != "missing":
+                raise UpdateError("compose-image-policy-invalid")
+            if image.rsplit(":", 1)[-1] == "latest":
+                raise UpdateError("compose-floating-tag-invalid")
+            if image not in images:
+                images.append(image)
+        if not images:
+            raise UpdateError("compose-image-set-empty")
+        return images
+    except (KeyError, TypeError, ValueError) as exc:
+        raise UpdateError("compose-config-invalid") from exc
+
+
+def image_present(reference):
+    try:
+        payload = json.loads(docker("image", "inspect", reference))
+        item = payload[0]
+        return (item.get("Os") == "linux" and item.get("Architecture") == "amd64"
+                and reference in (item.get("RepoTags") or []))
+    except (UpdateError, ValueError, IndexError, TypeError):
+        return False
+
+
+def write_state(state, **extra):
+    value = {"state": state, "time": int(time.time()), **extra}
+    atomic(STATE, value)
+    return value
+
+
+@contextmanager
+def update_lock():
+    """Serialize root status polls so two callbacks cannot pull/load concurrently."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    handle = LOCK.open("a+", encoding="utf-8")
+    try:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def apply():
+    references = compose_images()
+    missing = [reference for reference in references if not image_present(reference)]
+    if not missing:
+        write_state("local-complete", images=references, missing=[])
+        return 0
+
+    write_state("registry-pulling", images=references, missing=missing)
+    try:
+        for reference in missing:
+            docker("pull", reference, timeout=900)
+        if any(not image_present(reference) for reference in references):
+            raise UpdateError("image-verification-failed")
+        write_state("registry-complete", images=references, missing=[])
+        return 0
+    except UpdateError:
+        if not OFFLINE.is_file():
+            write_state("failed", images=references, missing=missing, reason="registry-unavailable")
+            raise
+
+    write_state("offline-loading", images=references, missing=missing)
+    docker("load", "--input", str(OFFLINE), timeout=1800)
+    if any(not image_present(reference) for reference in references):
+        write_state("failed", images=references, missing=missing, reason="offline-verification-failed")
+        raise UpdateError("offline-verification-failed")
+    write_state("offline-complete", images=references, missing=[])
+    return 0
+
+
+def main():
+    try:
+        with update_lock():
+            return apply()
+    except UpdateError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

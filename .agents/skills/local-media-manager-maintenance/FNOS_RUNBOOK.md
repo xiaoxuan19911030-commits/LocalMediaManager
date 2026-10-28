@@ -110,7 +110,7 @@ Server Dockerfile 的 FFmpeg 及系统依赖必须来自固定、可追溯的 De
 
 ## Registry 分层更新候选流程
 
-当前生产 Compose 的全部运行服务均使用 `pull_policy: missing`。`tools/fnos-registry-update-candidate.ps1` 是独立预检/拉取/严格 tar 回退工具，不由 lifecycle 自动执行；它不启动 Compose，也不读取或修改 `/data`、`/media`、数据库、配置或 Docker 全局代理。
+当前生产 Compose 的全部运行服务均使用 `pull_policy: missing`。开发机使用 `tools/fnos-registry-update-candidate.ps1` 做预检；正式 lifecycle 使用 `fnos/cmd/image_update_controller.py` 在 root `main status` 中自动判断本地完整、Registry 分层和离线 TAR。控制器只补齐镜像，不启动 Compose，不读取或修改 `/data`、`/media`、数据库、配置或 Docker 全局代理。
 
 候选验证顺序固定为：
 
@@ -118,7 +118,9 @@ Server Dockerfile 的 FFmpeg 及系统依赖必须来自固定、可追溯的 De
 2. 任一镜像缺失或无效时，使用支持 OCI index 的 Registry 探针；Registry 可用则逐个 pull 缺失镜像，由 Docker 复用本机已有层，完成后复核 Compose 所需镜像全部有效。
 3. Registry 不可用或实际 pull/校验失败时，严格检查完整离线 `docker save` tar：tag 集必须与当前 Compose 全部唯一镜像引用完全一致，不含漏项、额外或无 tag 镜像；再执行 `docker load` 并重新核验全部镜像。
 4. 当前 Compose 有 7 个唯一镜像；其中 Xray 使用可加载固定 tag `teddysun/xray:26.9.9`，MetaTube/Squid 固定为 `ghcr.io/metatube-community/metatube-server:1.4.0` 和 `ubuntu/squid:6.6-24.04_beta`，禁止 `latest`。Server 与 Remote Edge 额外校验本轮版本和完整源码 revision。
-5. Registry 与完整 tar 都不可用或校验失败时终止，不执行 Compose 或版本切换。
+5. Registry 与完整 tar 都不可用或校验失败时终止，不执行 Compose 或版本切换；当前容器和数据卷保持原状。
+
+6. lifecycle 的镜像更新状态写入 `${TRIM_PKGVAR}/run/image-update/state.json`：`local-complete`、`registry-pulling`、`registry-complete`、`offline-loading`、`offline-complete` 或 `failed`。只有镜像校验完成后，才允许现有媒体控制器进入容器重建。
 
 `tools/fnos-registry-full-offline-fallback-simulation.ps1` 在本机用唯一 loopback tag 隔离验证完整七镜像回退：模拟 Registry 不可达及七个镜像 tag 缺失，检查候选器选择完整 tar、实际 `docker load` 后 7/7 标签和平台有效，并断言原镜像 ID 与容器集合未改变。此模拟不启动 LMM/代理服务，不访问 NAS，不替代目标 fnOS 验收。
 
@@ -213,3 +215,9 @@ docker inspect --format '{{json .State.Health}}' <server-container>
 ## 日志诊断停止条件
 
 一旦已获得能解释故障的真实日志和最小修复点，停止扩展排查。若证据不足，报告缺少的 inspect/log/环境信息，不得同时修改 Compose、Gateway、Server、lifecycle 和数据库。
+
+## 固定 FFmpeg 层与离线包实测规则（2026-10-28）
+
+- 已测首次构建固定 Debian/glibc＋FFmpeg 运行层为 638 秒，其中约 614 秒用于 207 个 Debian/FFmpeg 依赖；复用运行层后的第二次应用构建约 50 秒。后续版本应固定并复用该运行层，按 Runbook 校验 lock、双版本 RootFS digest、`/health`、数据库迁移和 `ffmpeg -version`。
+- 这组数据只证明开发机后续构建更快。七镜像 `docker save` tar 仍是完整离线归档（约 270 MB 的历史对照），不能宣称为 NAS 增量安装，也不能据此承诺 fnOS 更新时间缩短；每次交付都必须另记 tar 导入、FPK 上传、应用启动各阶段的实际耗时。
+- 用户确认离线备用 tar 必须包含当前 Compose 的全部七个服务镜像。正式交付仍同时提供完整七镜像 tar 与 FPK，先手动导入 tar、再手动上传 FPK；除非用户另行授权并完成目标 fnOS 真机验收，不改变此流程。

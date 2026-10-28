@@ -4,6 +4,9 @@ set -eu
 # queries run as the package user; no caller-supplied commands are accepted.
 case "${1:-}" in
   start|stop|status)
+    if [ "${1}" = status ] && [ "$(id -u)" = 0 ]; then
+      /usr/bin/python3 -I "$(dirname "$0")/image_update_controller.py"
+    fi
     exec /usr/bin/python3 -I "$(dirname "$0")/media_auth_controller.py" "$1"
     ;;
   *) exit 1 ;;
