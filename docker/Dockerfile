@@ -1,4 +1,5 @@
-FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+ARG LMM_RUNTIME_IMAGE=lmm-server-runtime:ffmpeg-current
+FROM ${LMM_RUNTIME_IMAGE} AS runtime
 ARG LMM_RUNTIME_LOCK=debian-bookworm-ffmpeg-20261028
 LABEL org.opencontainers.image.title="Local Media Manager Server runtime" \
       org.opencontainers.image.description="Pinned Debian/glibc runtime with curl, FFmpeg and fonts" \
