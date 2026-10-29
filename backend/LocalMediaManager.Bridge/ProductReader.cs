@@ -481,6 +481,9 @@ public static class ProductReader
     {
         await using var connection = await OpenAsync(databasePath);
         string current = (relativePath ?? string.Empty).Trim().Trim('/').Replace('\\', '/');
+        string[] pathSegments = current.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (pathSegments.Any(segment => segment is "." or ".." || segment.Contains('\0')))
+            throw new ArgumentException("目录路径无效。", nameof(relativePath));
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
         string libraryCheck = hasFolderColumn
             ? "l.LibraryType='Local' AND COALESCE(l.IsFolder,0)=1"
@@ -492,18 +495,19 @@ public static class ProductReader
                 throw new InvalidOperationException("目标媒体库不是文件夹媒体库，或当前不可用。");
         }
         string prefix = current.Length == 0 ? string.Empty : current + "/";
+        string escapedPrefix = EscapeLike(prefix);
         var folderCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         await using (var command = connection.CreateCommand()) {
             command.CommandText = """
                 SELECT DISTINCT substr(f.FolderRelativePath, $start, instr(substr(f.FolderRelativePath, $start), '/') - 1)
                   FROM MediaFiles f
                  WHERE f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
-                   AND f.FolderRelativePath IS NOT NULL AND f.FolderRelativePath LIKE $prefix || '%'
+                   AND f.FolderRelativePath IS NOT NULL AND f.FolderRelativePath LIKE $prefix || '%' ESCAPE '\\'
                    AND instr(substr(f.FolderRelativePath, $start), '/') > 0
                  ORDER BY 1 COLLATE NOCASE
                 """;
             command.Parameters.AddWithValue("$library", libraryId);
-            command.Parameters.AddWithValue("$prefix", prefix);
+            command.Parameters.AddWithValue("$prefix", escapedPrefix);
             command.Parameters.AddWithValue("$start", prefix.Length + 1);
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync() && !reader.IsDBNull(0)) {
@@ -514,9 +518,9 @@ public static class ProductReader
         // Count direct projects in each child folder.  The count is derived from
         // relative paths and never affects movie totals or pagination.
         await using (var countCommand = connection.CreateCommand()) {
-            countCommand.CommandText = "SELECT FolderRelativePath FROM MediaFiles WHERE LibraryId=$library AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing' AND FolderRelativePath IS NOT NULL AND FolderRelativePath LIKE $prefix || '%'";
+            countCommand.CommandText = "SELECT FolderRelativePath FROM MediaFiles WHERE LibraryId=$library AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing' AND FolderRelativePath IS NOT NULL AND FolderRelativePath LIKE $prefix || '%' ESCAPE '\\'";
             countCommand.Parameters.AddWithValue("$library", libraryId);
-            countCommand.Parameters.AddWithValue("$prefix", prefix);
+            countCommand.Parameters.AddWithValue("$prefix", escapedPrefix);
             await using var countReader = await countCommand.ExecuteReaderAsync();
             while (await countReader.ReadAsync()) {
                 string path = countReader.GetString(0);
@@ -545,8 +549,8 @@ public static class ProductReader
         // same-named files in separate directories independent.
         string directCondition = current.Length == 0
             ? "f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND instr(COALESCE(f.FolderRelativePath,''), '/')=0"
-            : "f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND f.FolderRelativePath LIKE $relative || '/%' AND instr(substr(f.FolderRelativePath,length($relative)+2),'/')=0";
-        var parameters = new List<(string Name, object Value)> { ("$library", libraryId), ("$relative", current) };
+            : "f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND f.FolderRelativePath LIKE $relativeLike || '/%' ESCAPE '\\' AND instr(substr(f.FolderRelativePath,length($relative)+2),'/')=0";
+        var parameters = new List<(string Name, object Value)> { ("$library", libraryId), ("$relative", current), ("$relativeLike", EscapeLike(current)) };
         MediaPageDto movies = await ReadFilteredCardsAsync(databasePath, bridgeUrl, directCondition, parameters, "m.Title COLLATE NOCASE ASC,m.Id ASC", limit, offset);
         return new(folders, movies, current);
     }

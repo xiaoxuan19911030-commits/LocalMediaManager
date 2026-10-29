@@ -3576,3 +3576,10 @@
 - **处理：** 正式 Compose（主模板、媒体模板、media-auth 模板）统一改为 `pull_policy: never`，将镜像准备顺序交给受限 root lifecycle 控制器；控制器兼容旧 candidate fixture 的 `missing`，并增加文件锁避免并发 pull/load；release preflight 与媒体控制器回归断言同步更新。开发/历史 fixture 保留原策略，不改变其模拟语义。
 - **验证：** `docker compose config --quiet` 三份正式 Compose 通过；镜像控制器 4/4、fnOS Controller 49/49、Shell 语法检查及 `git diff --check` 通过。未触碰正式数据库、媒体、Docker 全局代理或当前 NAS 服务。
 - **未完成/边界：** 本修复需随下一合法版本重新构建并手动安装后才会进入 fnOS；当前正在安装的旧 2.1.2 包仍可能按旧顺序继续等待。尚未生成新 FPK/tar，也没有宣称真实 NAS 已提速。
+
+## 2026-10-29 - LMM-FOLDER-LIBRARY-HIERARCHICAL-VIEW
+
+- **授权/范围：** 用户要求修复文件夹类媒体库展示；仅修改目录导航、页面状态保存和文件夹查询路径边界，不改普通影片墙、数据库结构、原始媒体或用户数据。
+- **处理：** 文件夹媒体库增加可点击的根目录/子目录 Breadcrumbs，进入和返回时保留当前目录状态；目录路径加入页面状态签名，刷新/重新打开页面可恢复浏览位置。后端拒绝 `.`、`..` 和 NUL 路径片段，并对 LIKE 路径参数进行转义，避免目录名造成错误匹配。
+- **验证：** `pnpm build:web` 通过；Bridge 项目无警告构建通过；文件夹迁移回归测试 2/2 通过；`git diff --check` 通过。
+- **未完成/边界：** 尚未制作新的 NAS FPK/tar，也未部署或改动真实媒体库；实际安装版需随下一版本构建后验收。

@@ -5,7 +5,7 @@ import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
-import { Box, Button, Divider, IconButton, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
+import { Box, Button, Breadcrumbs, Divider, IconButton, Link, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { MovieResultContainer, useMovieActions } from '@/components/workspace/MovieResults'
@@ -71,6 +71,7 @@ interface SavedMovieWallState {
   imageStatus?: string
   libraryId?: number
   view?: WorkspaceViewMode
+  folderPath?: string
   defaultsSignature?: string
   scrollY?: number
   restoreScroll?: boolean
@@ -234,7 +235,7 @@ export function MovieWall({
     ?? (canReuseSavedState ? saved.metadataStatus ?? 'all' : 'all'))
   const [imageStatus, setImageStatus] = useState(canReuseSavedState ? saved.imageStatus ?? 'all' : 'all')
   const [libraryId, setLibraryId] = useState(canReuseSavedState ? saved.libraryId ?? 0 : defaults.libraryId ?? 0)
-  const [folderPath, setFolderPath] = useState('')
+  const [folderPath, setFolderPath] = useState(canReuseSavedState ? saved.folderPath ?? '' : '')
   const [folderNames, setFolderNames] = useState<{ name: string; itemCount: number }[]>([])
   const [view, setView] = useState<WorkspaceViewMode>(canReuseSavedState ? saved.view ?? 'grid' : 'grid')
   const [movieWallDisplay, setMovieWallDisplay] = useState<MovieWallDisplaySettings>(defaultMovieWallDisplay)
@@ -264,14 +265,14 @@ export function MovieWall({
   const [fileChoice, setFileChoice] = useState<{ item: MediaItem; movie: MovieDetail }>()
   const movieActions = useMovieActions({ onNotice: setNotice, onChooseFile: (item, movie) => setFileChoice({ item, movie }) })
 
-  const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, view }), [defaultsSignature, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
+  const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view }), [defaultsSignature, folderPath, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
   deleteView.current = { items, signature: stateSignature }
   const [visibleCoverCropScope, setVisibleCoverCropScope] = useState<CoverCropBatchScope>(() => createCoverCropScope())
   const coverCropScopeRef = useRef(visibleCoverCropScope)
   const imageProgressTimerRef = useRef<number | undefined>(undefined)
   const shouldRestoreScroll = useRef(saved.restoreScroll === true && saved.restoreSignature === stateSignature)
   const pendingScrollY = useRef(typeof saved.scrollY === 'number' ? saved.scrollY : 0)
-  const buildSavedState = useCallback((): SavedMovieWallState => ({ page, search, query, sort, rating, metadataStatus, imageStatus, libraryId, view, defaultsSignature }), [defaultsSignature, imageStatus, libraryId, metadataStatus, page, query, rating, search, sort, view])
+  const buildSavedState = useCallback((): SavedMovieWallState => ({ page, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature }), [defaultsSignature, folderPath, imageStatus, libraryId, metadataStatus, page, query, rating, search, sort, view])
   const filterDirty = rating !== 'all' || metadataStatus !== 'all' || imageStatus !== 'all' || libraryId !== (defaults.libraryId ?? 0)
   const activeFilterCount = (query ? 1 : 0) + (sort !== 'newest' ? 1 : 0) + (filterDirty ? 1 : 0)
   const effectivePageSize = view === 'grid' ? adaptivePageSize : pageSize
@@ -793,6 +794,16 @@ export function MovieWall({
       ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
       : undefined}>
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
+    {folderMode && <Breadcrumbs aria-label="媒体库目录" sx={{ mb: 1.5, '& .MuiBreadcrumbs-ol': { flexWrap: 'wrap' } }}>
+      <Link component="button" underline={folderPath ? 'hover' : 'none'} color={folderPath ? 'primary' : 'text.primary'} onClick={() => { if (folderPath) { setFolderPath(''); setPage(1) } }} sx={{ border: 0, bgcolor: 'transparent', cursor: folderPath ? 'pointer' : 'default', font: 'inherit', p: 0 }}>
+        根目录
+      </Link>
+      {folderPath.split('/').filter(Boolean).map((segment, index, segments) => {
+        const target = segments.slice(0, index + 1).join('/')
+        const current = target === folderPath
+        return <Link key={target} component="button" underline={current ? 'none' : 'hover'} color={current ? 'text.primary' : 'primary'} onClick={() => { if (!current) { setFolderPath(target); setPage(1) } }} sx={{ border: 0, bgcolor: 'transparent', cursor: current ? 'default' : 'pointer', font: 'inherit', p: 0 }}>{segment}</Link>
+      })}
+    </Breadcrumbs>}
     {folderMode && (folderPath || folderNames.length > 0) && <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${movieWallMinWidth[movieWallDisplay.posterOrientation][movieWallDisplay.posterSize]}px, 1fr))`, gap: 1.5, mb: 2 }}>
       {folderPath && <Paper variant="outlined" sx={{ minHeight: 210, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
         <Button onClick={() => { setFolderPath(folderPath.split('/').slice(0, -1).join('/')); setPage(1) }} sx={{ height: '100%', width: '100%', flexDirection: 'column', gap: 1 }}>
