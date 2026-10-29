@@ -119,31 +119,60 @@ def update_lock():
 
 
 def apply():
+    started = time.monotonic()
     references = compose_images()
     missing = [reference for reference in references if not image_present(reference)]
     if not missing:
-        write_state("local-complete", images=references, missing=[])
+        write_state("local-complete", images=references, missing=[], elapsedMs=round((time.monotonic() - started) * 1000), prepared=references)
         return 0
 
-    write_state("registry-pulling", images=references, missing=missing)
+    write_state("registry-pulling", images=references, missing=missing,
+                prepared=[reference for reference in references if reference not in missing],
+                elapsedMs=round((time.monotonic() - started) * 1000))
+    failed_reference = None
     try:
         for reference in missing:
+            failed_reference = reference
+            pull_started = time.monotonic()
             docker("pull", reference, timeout=900)
+            write_state("registry-pulling", images=references, missing=[item for item in references if not image_present(item)],
+                        prepared=[item for item in references if image_present(item)],
+                        current=reference, currentElapsedMs=round((time.monotonic() - pull_started) * 1000),
+                        elapsedMs=round((time.monotonic() - started) * 1000))
         if any(not image_present(reference) for reference in references):
             raise UpdateError("image-verification-failed")
-        write_state("registry-complete", images=references, missing=[])
+        write_state("registry-complete", images=references, missing=[], prepared=references,
+                    elapsedMs=round((time.monotonic() - started) * 1000))
         return 0
-    except UpdateError:
+    except UpdateError as exc:
         if not OFFLINE.is_file():
-            write_state("failed", images=references, missing=missing, reason="registry-unavailable")
+            write_state("failed", images=references, missing=missing, prepared=[item for item in references if image_present(item)],
+                        reason="registry-unavailable", failedReference=failed_reference,
+                        error=str(exc), elapsedMs=round((time.monotonic() - started) * 1000))
             raise
 
-    write_state("offline-loading", images=references, missing=missing)
-    docker("load", "--input", str(OFFLINE), timeout=1800)
+    load_started = time.monotonic()
+    write_state("offline-loading", images=references, missing=missing,
+                prepared=[item for item in references if image_present(item)],
+                elapsedMs=round((time.monotonic() - started) * 1000))
+    try:
+        docker("load", "--input", str(OFFLINE), timeout=1800)
+    except UpdateError as exc:
+        write_state("failed", images=references, missing=missing,
+                    reason="offline-load-failed", failedReference=failed_reference,
+                    error=str(exc), loadElapsedMs=round((time.monotonic() - load_started) * 1000),
+                    elapsedMs=round((time.monotonic() - started) * 1000))
+        raise
     if any(not image_present(reference) for reference in references):
-        write_state("failed", images=references, missing=missing, reason="offline-verification-failed")
+        remaining = [reference for reference in references if not image_present(reference)]
+        write_state("failed", images=references, missing=remaining,
+                    reason="offline-verification-failed", failedReference=failed_reference,
+                    loadElapsedMs=round((time.monotonic() - load_started) * 1000),
+                    elapsedMs=round((time.monotonic() - started) * 1000))
         raise UpdateError("offline-verification-failed")
-    write_state("offline-complete", images=references, missing=[])
+    write_state("offline-complete", images=references, missing=[], prepared=references,
+                loadElapsedMs=round((time.monotonic() - load_started) * 1000),
+                elapsedMs=round((time.monotonic() - started) * 1000))
     return 0
 
 

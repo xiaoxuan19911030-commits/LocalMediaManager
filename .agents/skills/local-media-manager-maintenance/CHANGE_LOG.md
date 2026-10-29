@@ -3598,3 +3598,11 @@
 - **根因：** 生命周期控制器把“已有但已停止的当前版本 Server 容器”一律标记为 `staged-awaiting-platform-start`，依赖平台再次启动；旧 Compose 网络已被删除时，平台 `start` 只启动旧容器，不会重建网络，形成永久失败。
 - **处理：** 2.1.4 在 root 受限生命周期路径检测该状态，先保护现有 `/data` bind 挂载，再用固定 Compose、`--force-recreate --no-build --pull never` 重建项目网络和容器，完成 Server 健康检查后才写入同步状态；不删除卷、数据库、WAL/SHM、媒体或 TLS。
 - **验证范围：** 已在真实 fnOS 只读/受控操作中复现原始错误；本地控制器语法和隔离回归待 2.1.4 构建完成后执行。未自动清理或覆盖用户数据。
+# 2026-10-29 - LMM-INCREMENTAL-IMAGE-PREP-2.1.5
+
+- **现象：** fnOS 升级创建 Compose 项目时提示 `No such image: ghcr.io/metatube-community/metatube-server:1.4.0`；2.1.4 的正式 Compose 使用 `pull_policy: never`，本地缺少任一依赖镜像时直接失败。
+- **根因：** 镜像准备阶段与 Compose 切换阶段之间没有对缺失依赖给出可恢复的 Registry/离线路径；完整七镜像 tar 每次上传也会造成不必要的长等待。
+- **处理：** 2.1.5 三份正式 Compose 统一使用 `pull_policy: missing`。生命周期控制器先动态读取七个唯一镜像，复用本地且平台/标签正确的镜像，仅对缺失镜像执行 Registry 拉取，失败后才尝试完整离线 tar；全部镜像核验通过后才进入 Compose reconcile。状态文件现在记录准备、拉取、离线加载、校验及总耗时，并在失败时记录 `failedReference`、原因和剩余镜像后终止，不无反馈等待。
+- **保护：** 不删除或覆盖数据库、WAL/SHM、媒体、图片、配置、TLS 或 Docker 卷；本轮只改镜像准备策略与可观测性。
+- **验证：** 本地 Compose 配置、2.1.5 Server/Remote Edge 构建与版本同步正在执行；目标验收为本地完整镜像时零拉取，缺失单镜像时仅补该镜像，失败状态可读且不会切换应用。
+
