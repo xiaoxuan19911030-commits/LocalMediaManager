@@ -3562,3 +3562,9 @@
 - Server tag `ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.1.2` 远端 digest：`sha256:b9dc849de92b387d8d056b93dc7d61fac59761901d3e97916098ce98be11617f`。
 - Remote Edge tag `ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.1.2` 远端 digest：`sha256:3cf7adde8d760ff458f0481763f07c3cd63a7ca24c6292a3060fcc4c6f7170a9`。
 - 两个 Registry manifest 均包含 linux/amd64；后续已有安装升级可只上传 FPK，lifecycle 会拉取缺失的 2.1.2 层。完整 tar 仍保留作离线回退。
+
+## 2026-10-29 - 后续部署待修正：fnOS 预拉取晚于增量控制器
+
+- **现象：** 2.1.2 升级页面显示 7 个 Compose 服务同时 `Pulling`，80% 阶段持续较久；实际网络和磁盘仍有活动。
+- **根因：** fnOS 应用中心在 FPK lifecycle 的 root `main status` 之前执行了 Compose 预拉取，当前镜像控制器介入过晚，无法阻止平台先拉取全部服务。
+- **下一次部署必须处理：** 将镜像预取/缺层校验前置到 Compose 启动前的受控生命周期，确保已有 tag 完全跳过、只拉缺失层；Registry 不可用时再走完整 tar 回退。完成真实升级回归前，不得再次宣称“只上传 FPK 即可快速升级”。

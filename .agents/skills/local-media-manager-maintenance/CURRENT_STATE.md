@@ -611,3 +611,7 @@ fnOS 安装壳的已知稳定恢复产物：
 
 - 2.1.2 Server/Remote Edge 已按用户授权推送到既有 GHCR；远端 digest 与本地 tar/FPK 门禁记录一致。
 - 之前 fnOS 报 `manifest unknown` 的原因已消除。重试 2.1.2 时已有安装无需再次导入 tar；若 Registry 临时不可用，再使用离线 tar 回退。
+
+## 2026-10-29 - 下一部署整改项
+
+- 记录 fnOS 应用中心预拉取先于镜像增量控制器的问题。下一版本必须将镜像准备前置到 Compose 启动前，并用真实 fnOS 升级确认只拉缺失层。
