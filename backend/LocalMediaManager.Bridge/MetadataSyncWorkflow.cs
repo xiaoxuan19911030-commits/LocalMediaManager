@@ -731,9 +731,9 @@ public sealed partial class MetadataSyncExecutor(
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", ("$id", movieId)) == 0) throw new KeyNotFoundException("影片不存在。");
         if (await ScalarLongAsync(connection, """
             SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId
-             WHERE f.MovieId=$id AND l.LibraryType='Local'
+             WHERE f.MovieId=$id AND (l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)
             """, ("$id", movieId)) > 0)
-            throw new InvalidOperationException("普通媒体库影片不执行番号刮削或 Provider 元数据同步。");
+            throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", ("$id", movieId)) == 0)
             throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
         if ((string.Equals(trigger, "FilteredRepair", StringComparison.OrdinalIgnoreCase)
@@ -777,8 +777,8 @@ public sealed partial class MetadataSyncExecutor(
             try {
                 if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", transaction, ("$id", movieId)) == 0)
                     throw new KeyNotFoundException("影片不存在。");
-                if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=$id AND l.LibraryType='Local'", transaction, ("$id", movieId)) > 0)
-                    throw new InvalidOperationException("普通媒体库影片不执行番号刮削或 Provider 元数据同步。");
+                if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=$id AND (l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)", transaction, ("$id", movieId)) > 0)
+                    throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
                 if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", transaction, ("$id", movieId)) == 0)
                     throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
                 if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id AND NULLIF(TRIM(COALESCE(Code,'')),'') IS NULL", transaction, ("$id", movieId)) > 0) {
@@ -829,8 +829,8 @@ public sealed partial class MetadataSyncExecutor(
         if (libraryId.HasValue) {
             string? type = await ScalarTextAsync(connection, "SELECT LibraryType FROM Libraries WHERE Id=$id", ("$id", libraryId.Value));
             if (type is null) throw new KeyNotFoundException("Library does not exist.");
-            if (MediaLibraryType.Parse(type) == LibraryType.Local)
-                return new(0, "普通媒体库不创建元数据同步任务。");
+            if (MediaLibraryType.Parse(type) != LibraryType.Standard)
+                return new(0, "非标准媒体库不创建元数据同步任务；仅支持截图任务。");
         }
         await using var command = connection.CreateCommand();
         command.CommandText = libraryId.HasValue
@@ -879,12 +879,36 @@ public sealed partial class MetadataSyncExecutor(
             reused, skipped, failed, taskIds.Distinct().ToArray(), issues);
     }
 
-    private Task<IReadOnlyList<long>> ReadFilteredMovieIdsAsync(FilteredMovieSyncCommand command) =>
-        ProductReader.ReadAdvancedSearchMovieIdsAsync(databasePath, command.Query ?? "", command.ActorId, command.TagId,
+    private async Task<IReadOnlyList<long>> ReadFilteredMovieIdsAsync(FilteredMovieSyncCommand command) {
+        IReadOnlyList<long> candidates = await ProductReader.ReadAdvancedSearchMovieIdsAsync(databasePath, command.Query ?? "", command.ActorId, command.TagId,
             command.DirectorId, command.MovieTagId, command.CustomTagId, command.SeriesId, command.Favorite, command.Watched,
             Math.Clamp(command.RatingMin ?? 0, 0, 5), command.RatingFilter ?? "all", command.Metadata ?? "all",
             command.FileStatus ?? "all", command.MetadataStatus ?? "all", command.LibraryId, command.Sort ?? "newest",
             command.GenreId, command.StudioId);
+        return await FilterStandardMovieIdsAsync(candidates);
+    }
+
+    private async Task<IReadOnlyList<long>> FilterStandardMovieIdsAsync(IReadOnlyList<long> candidates) {
+        long[] ids = candidates.Where(id => id > 0).Distinct().ToArray();
+        if (ids.Length == 0) return [];
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private,
+        }.ToString());
+        await connection.OpenAsync();
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT DISTINCT f.MovieId
+              FROM MediaFiles f
+              JOIN Libraries l ON l.Id=f.LibraryId AND l.LibraryType='Standard' AND COALESCE(l.IsFolder,0)=0 AND l.IsEnabled=1
+             WHERE f.MovieId IN (SELECT value FROM json_each($ids))
+               AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
+            """;
+        command.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+        var allowed = new HashSet<long>();
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) allowed.Add(reader.GetInt64(0));
+        return ids.Where(allowed.Contains).ToArray();
+    }
 
     private async Task ExecuteOneAsync(long taskId, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
