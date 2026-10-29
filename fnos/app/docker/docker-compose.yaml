@@ -106,7 +106,7 @@ services:
           - scraper-proxy
 
   localmediamanager-server:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.1.3
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.1.4
     pull_policy: never
     restart: unless-stopped
     logging:
@@ -181,7 +181,7 @@ services:
       start_period: 5s
 
   localmediamanager-remote-edge:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.1.3
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.1.4
     pull_policy: never
     restart: unless-stopped
     logging:

@@ -3591,3 +3591,10 @@
 - **现状核对：** MetadataHealth 统计与 MetadataRepair 原已有 Standard 范围条件，保留不改；本次补齐同步入口的遗漏。
 - **验证：** Bridge 构建通过（0 错误，既有 TagCatalog nullable 警告）；文件夹库元数据范围测试 1/1 通过。组合 MetadataSync 测试在测试宿主初始化阶段无输出后停止，未将其结果作为通过依据。
 - **未完成/边界：** 尚未构建或部署新 NAS/桌面包；未修改真实数据库、媒体文件或图片资源。
+
+## 2026-10-29 - LMM-COMPOSE-STALE-NETWORK-RECOVERY
+
+- **现场证据：** fnOS Docker 的 `localmediamanager` Compose 项目仅剩 1 个已停止 Server 容器；手动启动明确返回 `failed to set up container networking: network localmediamanager_default not found`。应用中心因此报告 Docker Compose 项目异常，镜像列表中的 2.1.3 镜像仍存在。
+- **根因：** 生命周期控制器把“已有但已停止的当前版本 Server 容器”一律标记为 `staged-awaiting-platform-start`，依赖平台再次启动；旧 Compose 网络已被删除时，平台 `start` 只启动旧容器，不会重建网络，形成永久失败。
+- **处理：** 2.1.4 在 root 受限生命周期路径检测该状态，先保护现有 `/data` bind 挂载，再用固定 Compose、`--force-recreate --no-build --pull never` 重建项目网络和容器，完成 Server 健康检查后才写入同步状态；不删除卷、数据库、WAL/SHM、媒体或 TLS。
+- **验证范围：** 已在真实 fnOS 只读/受控操作中复现原始错误；本地控制器语法和隔离回归待 2.1.4 构建完成后执行。未自动清理或覆盖用户数据。

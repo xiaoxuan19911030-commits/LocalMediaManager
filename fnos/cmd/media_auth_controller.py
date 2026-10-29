@@ -455,6 +455,15 @@ class Controller:
                 raise
             server, docker_unavailable = None, True
         own_running = bool(server and server['State']['Running'] and server['Config']['Image'] == self.image)
+        # A failed fnOS upgrade can leave the Server container stopped while
+        # its Compose network has been removed.  In that state the platform's
+        # normal `start` only reports "network ... not found" and never gives
+        # the root lifecycle a chance to recover.  Treat an existing stopped
+        # Server using this release image as a constrained project bootstrap;
+        # Compose recreates the fixed networks/containers without touching
+        # volumes or the host media paths.
+        stale_server = bool(server and not server['State']['Running'] and
+                            server['Config']['Image'] == self.image)
         # Validate the persistent data mount for every existing Server
         # container, including a stale container from the previous release.
         # A version mismatch must never allow Compose to be recreated against
@@ -470,8 +479,33 @@ class Controller:
         # Authorization persistence belongs exclusively to query(). Keeping
         # Compose reconciliation read-only with respect to that state ensures
         # only an explicit successful empty official response can clear it.
-        if not own_running or not allowed():
+        if not own_running and not stale_server or not allowed():
             self.status('staged-docker-unavailable' if docker_unavailable else 'staged-awaiting-platform-start')
+            return
+        if stale_server:
+            if not allowed():
+                return
+            stage('DOCKER_PROJECT_BOOTSTRAP')
+            self.status('synchronizing')
+            self.docker(*self.compose_args(), 'up', '-d', '--force-recreate',
+                        '--no-build', '--pull', 'never', document=document, timeout=180)
+            updated = self.container(SERVER)
+            if not updated or not updated['State']['Running']:
+                raise SyncError('server-bootstrap-failed')
+            ready = False
+            for _ in range(20):
+                if not allowed():
+                    return
+                try:
+                    self.docker('exec', updated['Id'], 'curl', '--max-time', '2',
+                                '--fail', '--silent', 'http://127.0.0.1:47831/health', timeout=4)
+                    ready = True
+                    break
+                except SyncError:
+                    time.sleep(0.5)
+            if not ready:
+                raise SyncError('server-health-failed')
+            self.status('authorization-query-failed' if query_error else 'synchronized')
             return
         if self.matches(server, paths):
             self.status('authorization-query-failed' if query_error else 'synchronized')
