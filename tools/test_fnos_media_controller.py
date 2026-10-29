@@ -132,7 +132,7 @@ class ControllerTests(unittest.TestCase):
                 self.assertEqual(set(image_blocks), expected_services)
                 for service, body in image_blocks.items():
                     with self.subTest(service=service):
-                        self.assertRegex(body, r'(?m)^    pull_policy: missing\s*$')
+                        self.assertRegex(body, r'(?m)^    pull_policy: never\s*$')
                 self.assertRegex(image_blocks['xray-egress'], r'(?m)^    image: teddysun/xray:26\.9\.9\s*$')
                 self.assertNotIn('@sha256:', image_blocks['xray-egress'])
 

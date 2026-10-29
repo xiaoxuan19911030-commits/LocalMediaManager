@@ -3568,3 +3568,11 @@
 - **现象：** 2.1.2 升级页面显示 7 个 Compose 服务同时 `Pulling`，80% 阶段持续较久；实际网络和磁盘仍有活动。
 - **根因：** fnOS 应用中心在 FPK lifecycle 的 root `main status` 之前执行了 Compose 预拉取，当前镜像控制器介入过晚，无法阻止平台先拉取全部服务。
 - **下一次部署必须处理：** 将镜像预取/缺层校验前置到 Compose 启动前的受控生命周期，确保已有 tag 完全跳过、只拉缺失层；Registry 不可用时再走完整 tar 回退。完成真实升级回归前，不得再次宣称“只上传 FPK 即可快速升级”。
+
+## 2026-10-29 - LMM-REGISTRY-PRE_PULL-ORDER-FIX
+
+- **授权/范围：** 用户要求先修复当前升级长期停留 80% 的问题；不打断正在进行的 NAS 升级，不上传、不安装、不部署新包。
+- **问题与根因：** 2.1.2 升级期间 fnOS 应用中心在 root lifecycle 镜像控制器之前对 Compose 的 7 个服务统一执行预拉取，导致本地已有层也进入 `Pulling`，增量控制器无法提前复用本地层；网络和磁盘持续活动与 80% 长等待相符。
+- **处理：** 正式 Compose（主模板、媒体模板、media-auth 模板）统一改为 `pull_policy: never`，将镜像准备顺序交给受限 root lifecycle 控制器；控制器兼容旧 candidate fixture 的 `missing`，并增加文件锁避免并发 pull/load；release preflight 与媒体控制器回归断言同步更新。开发/历史 fixture 保留原策略，不改变其模拟语义。
+- **验证：** `docker compose config --quiet` 三份正式 Compose 通过；镜像控制器 4/4、fnOS Controller 49/49、Shell 语法检查及 `git diff --check` 通过。未触碰正式数据库、媒体、Docker 全局代理或当前 NAS 服务。
+- **未完成/边界：** 本修复需随下一合法版本重新构建并手动安装后才会进入 fnOS；当前正在安装的旧 2.1.2 包仍可能按旧顺序继续等待。尚未生成新 FPK/tar，也没有宣称真实 NAS 已提速。

@@ -110,7 +110,7 @@ Server Dockerfile 的 FFmpeg 及系统依赖必须来自固定、可追溯的 De
 
 ## Registry 分层更新候选流程
 
-当前生产 Compose 的全部运行服务均使用 `pull_policy: missing`。开发机使用 `tools/fnos-registry-update-candidate.ps1` 做预检；正式 lifecycle 使用 `fnos/cmd/image_update_controller.py` 在 root `main status` 中自动判断本地完整、Registry 分层和离线 TAR。控制器只补齐镜像，不启动 Compose，不读取或修改 `/data`、`/media`、数据库、配置或 Docker 全局代理。
+当前生产 Compose 的全部运行服务均使用 `pull_policy: never`，阻止 fnOS 应用中心在受控 root lifecycle 之前统一预拉取。开发机使用 `tools/fnos-registry-update-candidate.ps1` 做预检；正式 lifecycle 使用 `fnos/cmd/image_update_controller.py` 在 root `main status` 中自动判断本地完整、Registry 分层和离线 TAR。控制器只补齐镜像，不启动 Compose，不读取或修改 `/data`、`/media`、数据库、配置或 Docker 全局代理。
 
 候选验证顺序固定为：
 

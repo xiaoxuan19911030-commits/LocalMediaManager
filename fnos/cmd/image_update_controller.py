@@ -71,7 +71,10 @@ def compose_images():
         for service in services.values():
             image = service.get("image")
             policy = service.get("pull_policy")
-            if not image or "@" in image or policy != "missing":
+            # Compose must not pull before this controller runs.  `never` makes
+            # the fnOS app-center lifecycle hand control to this root stage;
+            # `missing` remains accepted for older candidate fixtures.
+            if not image or "@" in image or policy not in {"never", "missing"}:
                 raise UpdateError("compose-image-policy-invalid")
             if image.rsplit(":", 1)[-1] == "latest":
                 raise UpdateError("compose-floating-tag-invalid")

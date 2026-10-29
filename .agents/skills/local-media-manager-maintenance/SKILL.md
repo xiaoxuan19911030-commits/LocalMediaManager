@@ -178,9 +178,9 @@ Remote Edge TLS 持久目录及其证书、私钥属于需要保护和安全备�
 
 ### Registry 分层更新候选规则
 
-- 当前生产 Compose 中每个运行服务都必须设置 `pull_policy: missing`。已存在的精确 tag 继续复用本地镜像；缺少时由受限的 root `main status` 调用 `cmd/image_update_controller.py` 拉取缺失层。媒体授权控制器自身的重建命令继续使用 `--pull never`，不承担镜像拉取。
+- 当前生产 Compose 中每个运行服务都必须设置 `pull_policy: never`，阻止 fnOS 应用中心在 root lifecycle 控制器之前统一预拉取。已存在的精确 tag 继续复用本地镜像；缺少时由受限的 root `main status` 调用 `cmd/image_update_controller.py` 拉取缺失层。媒体授权控制器自身的重建命令继续使用 `--pull never`，不承担镜像拉取。旧候选 fixture 可暂时使用 `missing`，正式 Compose 不得使用。
 - `tools/fnos-registry-update-candidate.ps1` 仍用于开发机隔离预检；正式 lifecycle 使用同等安全边界的原生控制器自动判断本地完整、Registry 分层和离线 TAR。两者都从 Compose 动态收集全部唯一镜像引用，校验可加载 tag、linux/amd64 和必要的版本信息，不启动 Compose 或切换服务。
-- Registry pull 不可用时，离线备用必须是完整合并 `docker save` tar，精确包含当前 Compose 的全部唯一镜像 tag（当前为 7 个服务镜像），不允许缺项、额外镜像或无 tag 镜像。禁止将 `latest` 与 `pull_policy: missing` 搭配：Compose 对 `latest` 有特殊拉取行为，会削弱本地精确 tag 复用；MetaTube 与 Squid 使用已核验的固定 tag `ghcr.io/metatube-community/metatube-server:1.4.0`、`ubuntu/squid:6.6-24.04_beta`。Xray 必须使用可加载的固定 tag `teddysun/xray:26.9.9`，不能只用 digest 引用；构建和导入后核验全部 tag、平台及 Server/Edge revision。
+- Registry pull 不可用时，离线备用必须是完整合并 `docker save` tar，精确包含当前 Compose 的全部唯一镜像 tag（当前为 7 个服务镜像），不允许缺项、额外镜像或无 tag 镜像。正式 Compose 使用 `pull_policy: never`，由控制器显式执行 pull，因此禁止浮动 `latest`、digest-only 引用和缺少固定 tag 的服务；MetaTube 与 Squid 使用已核验的固定 tag `ghcr.io/metatube-community/metatube-server:1.4.0`、`ubuntu/squid:6.6-24.04_beta`。Xray 必须使用可加载的固定 tag `teddysun/xray:26.9.9`；构建和导入后核验全部 tag、平台及 Server/Edge revision。
 - fnOS 交付仍同时生成完整镜像 tar 和 FPK，便于首次安装及离线回退；已有安装升级时 root lifecycle 优先复用本地层并按需拉取缺失层，用户通常只需上传 FPK。只有配置的离线 TAR 回退才执行受控 `docker load`。FPK 不内置镜像，控制器不修改 NAS 全局 Docker 代理。Registry 失败、缺层或校验失败时必须回退完整 tar，两个来源都不可用则保留现有服务并明确失败。
 - Registry 探针必须支持 OCI index，并分别记录目标 tag/manifest 可用性、实际 pull 结果与拉取后镜像校验；不得把 Windows 或开发机结果当作 NAS Registry 条件。
 - LMM 的 `scraper-proxy` 仅服务容器内的元数据同步、图片等业务请求；不得假定 Docker daemon/Compose 的镜像拉取会经过该代理或继承 Server 的代理环境变量。验证镜像拉取前先只读核验 NAS 主机的 DNS、路由、Registry TLS/认证挑战与 Docker/Compose 版本；不得为 LMM 修改 NAS 全局 Docker 代理。若目标 Registry 不可达，先保留完整离线 tar 方案，再以官方来源、镜像 digest、平台、认证方式和层复用能力评估替代 Registry 或用户明确配置的局域网 Registry。

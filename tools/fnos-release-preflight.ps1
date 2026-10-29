@@ -36,7 +36,7 @@ $serviceImages = @(
     $slash = $reference.LastIndexOf('/')
     $colon = $reference.LastIndexOf(':')
     if ($colon -le $slash) { throw "Compose image must have an explicit tag: $($service.Key)=$reference" }
-    if ($reference.Substring($colon + 1) -eq 'latest') { throw "Compose image must not use latest with pull_policy: missing: $($service.Key)=$reference" }
+    if ($reference.Substring($colon + 1) -eq 'latest') { throw "Compose image must not use latest with lifecycle pull control: $($service.Key)=$reference" }
     [pscustomobject]@{ Service = [string]$service.Key; Reference = $reference }
   }
 )
@@ -47,8 +47,8 @@ if ($expectedImageTags -notcontains $ServerImage -or $serverReference -ne $Serve
 if ($expectedImageTags -notcontains $EdgeImage -or $edgeReference -ne $EdgeImage) { throw 'Compose Remote Edge image does not match the release image tag' }
 if ($expectedImageTags.Count -lt 3) { throw "Compose image set is unexpectedly small: $($expectedImageTags.Count)" }
 foreach ($serviceImage in $serviceImages) {
-  if ([string]$cfg['services'][$serviceImage.Service]['pull_policy'] -ne 'missing') {
-    throw "Compose pull policy must reuse local layers and fetch missing images: $($serviceImage.Service)"
+  if ([string]$cfg['services'][$serviceImage.Service]['pull_policy'] -ne 'never') {
+    throw "Compose pull policy must defer image resolution to the root lifecycle controller: $($serviceImage.Service)"
   }
 }
 $volumes = @($cfg['services']['localmediamanager-server']['volumes'] | ForEach-Object { $_ }) + @($cfg['services']['localmediamanager-gateway-proxy']['volumes'] | ForEach-Object { $_ })
@@ -60,7 +60,7 @@ $dataMounts = @($volumes | Where-Object { $_.target -eq '/data' })
 if ($dataMounts.Count -ne 1) { throw '/data mount must be unique' }
 $unauthorizedMediaMounts = @($volumes | Where-Object { $_.target -eq '/media' })
 if ($unauthorizedMediaMounts.Count -ne 0) { throw 'unauthorized baseline must not create a false /media mount' }
-if ($json -match '/var/packages/localmediamanager/target|fnos-test|pull_policy:\s*never') { throw 'forbidden release reference found' }
+if ($json -match '/var/packages/localmediamanager/target|fnos-test') { throw 'forbidden release reference found' }
 if ([string]$cfg['services']['amane']['image'] -ne $AmaneImage) { throw 'Compose Amane image does not match the fixed 0.22.0 image tag' }
 if (-not $cfg['services']['amane']['healthcheck']) { throw 'Compose Amane healthcheck is missing' }
 if (@($cfg['services']['amane']['volumes'] | Where-Object { $_.target -eq '/data' }).Count -ne 1) { throw 'Amane /data persistence mount is missing' }
