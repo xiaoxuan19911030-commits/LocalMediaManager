@@ -606,3 +606,8 @@ fnOS 安装壳的已知稳定恢复产物：
 - 2.1.2 tar/FPK 已生成并完成本地发布门禁、实际 tar load 及 7/7 镜像校验；源码 revision 为 `928386a78309473f6f3088a3aad2cb90f9f0c354`。
 - 以后已有安装的普通升级通常只上传 FPK：root lifecycle 复用本地层并拉取缺失层；首次安装、Registry 不可用或回退才需要完整 tar。当前未在 NAS 部署，需用户手动安装后再记录真实 fnOS 耗时。
 - 运行层重复 apt 安装已从 Dockerfile 移除，后续应用镜像构建复用固定 FFmpeg runtime；本机 host publish 构建因 BuildKit NuGet 恢复长时间无输出而改用已验证本地 .NET 发布目录，需后续在 CI/构建机复核标准 Docker build 网络条件。
+
+## 2026-10-29 - 2.1.2 Registry 发布完成
+
+- 2.1.2 Server/Remote Edge 已按用户授权推送到既有 GHCR；远端 digest 与本地 tar/FPK 门禁记录一致。
+- 之前 fnOS 报 `manifest unknown` 的原因已消除。重试 2.1.2 时已有安装无需再次导入 tar；若 Registry 临时不可用，再使用离线 tar 回退。

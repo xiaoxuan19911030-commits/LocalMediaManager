@@ -3555,3 +3555,10 @@
 - **门禁：** 七镜像 tar 内容/平台检查、FPK 原生权限/Web/Compose 检查、镜像实际 `docker load` 后 7/7 tag 验证通过；镜像控制器 4/4、fnOS Controller 49/49、原生媒体授权回归 PASS（平台事件未测试）。
 - **构建修正：** Dockerfile 现在真正使用锁定的 `lmm-server-runtime:ffmpeg-current`，不再在每个版本重复执行 207 个 Debian/FFmpeg 包安装；本地 host publish 构建用于本轮因 BuildKit NuGet 恢复阻塞，产物内容已做同等镜像/FPK 门禁。
 - **边界：** 未连接、上传或部署 NAS；2.1.2 需要手动安装验证。
+
+## 2026-10-29 - LMM 2.1.2 镜像已发布 Registry
+
+- 用户明确授权后，已将 2.1.2 Server 与 Remote Edge 推送到既有 GHCR 仓库。
+- Server tag `ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.1.2` 远端 digest：`sha256:b9dc849de92b387d8d056b93dc7d61fac59761901d3e97916098ce98be11617f`。
+- Remote Edge tag `ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.1.2` 远端 digest：`sha256:3cf7adde8d760ff458f0481763f07c3cd63a7ca24c6292a3060fcc4c6f7170a9`。
+- 两个 Registry manifest 均包含 linux/amd64；后续已有安装升级可只上传 FPK，lifecycle 会拉取缺失的 2.1.2 层。完整 tar 仍保留作离线回退。
