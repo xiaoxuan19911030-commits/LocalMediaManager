@@ -1,3 +1,8 @@
 #!/bin/bash
 set -eu
-exec /usr/bin/python3 -I "$(dirname "$0")/media_auth_controller.py" refresh
+script_dir="$(dirname "$0")"
+# Prepare the exact Compose image set before fnOS starts/reconciles the
+# project.  This makes local images reusable and turns a missing registry tag
+# into an immediate, diagnosable install failure instead of a long 80% wait.
+/usr/bin/python3 -I "$script_dir/image_update_controller.py"
+exec /usr/bin/python3 -I "$script_dir/media_auth_controller.py" refresh

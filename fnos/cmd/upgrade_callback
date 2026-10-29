@@ -3,8 +3,16 @@ set -eu
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 python=/usr/bin/python3
 controller="$(dirname "$0")/media_auth_controller.py"
+image_controller="$(dirname "$0")/image_update_controller.py"
 echo "LMM-UPGRADE-START time=$started action=upgrade/refresh python=$python controller=$controller" >&2
 set +e
+"$python" -I "$image_controller"
+image_rc=$?
+if [ "$image_rc" -ne 0 ]; then
+  log="${TRIM_PKGVAR:-/var/packages/localmediamanager}/run/fnos-upgrade-diagnostic.log"
+  echo "LMM-UPGRADE-FAILED stage=IMAGE_PREPARE rc=$image_rc log=$log" >&2
+  exit "$image_rc"
+fi
 "$python" -I "$controller" refresh
 rc=$?
 set -e
