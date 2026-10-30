@@ -23,9 +23,9 @@ EXPECTED_IMAGES = [
     "teddysun/xray:26.9.9",
     "ghcr.io/metatube-community/metatube-server:1.4.0",
     "ubuntu/squid:6.6-24.04_beta",
-    "ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.1.8",
+    "ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.1.9",
     "nginx:1.27-alpine",
-    "ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.1.8",
+    "ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.1.9",
 ]
 
 def compose_path():
