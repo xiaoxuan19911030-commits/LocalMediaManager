@@ -421,7 +421,7 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("source: '/one'", (self.root / 'app/docker/docker-compose.yaml').read_text())
         self.assertEqual(self.c.operations, [])
 
-    def test_privileged_status_consumes_staged_reconcile_once(self):
+    def test_privileged_status_is_read_only(self):
         self.c.paths = ['/one']
         with patch.object(self.c, 'container', side_effect=PermissionError('docker denied')):
             self.c.reconcile()
@@ -430,18 +430,12 @@ class ControllerTests(unittest.TestCase):
               patch.object(m, 'Controller', return_value=self.c),
               patch.object(m, 'trusted_file', return_value=TEMPLATE),
               patch.object(m.os, 'geteuid', return_value=0),
-              patch.object(m.os, 'lstat', return_value=type('Info', (), {'st_mode': 0o040700, 'st_uid': 0})())):
+              patch.object(m.os, 'lstat', return_value=type('Info', (), {'st_mode': 0o040700, 'st_uid': 0})()),
+              patch.object(self.c, 'consume_staged') as consume,
+              patch.object(self.c, 'container', return_value={'State': {'Running': True}})):
             self.assertEqual(m.run('status'), 0)
-        self.assertTrue(self.c.matches(self.c.server, ['/one']))
-        self.assertEqual(self.c.sync_state(), 'synchronized')
-        first_count = len(self.c.operations)
-        with (patch.object(m, 'CONTROL', str(self.root)),
-              patch.object(m, 'Controller', return_value=self.c),
-              patch.object(m, 'trusted_file', return_value=TEMPLATE),
-              patch.object(m.os, 'geteuid', return_value=0),
-              patch.object(m.os, 'lstat', return_value=type('Info', (), {'st_mode': 0o040700, 'st_uid': 0})())):
-            self.assertEqual(m.run('status'), 0)
-        self.assertEqual(len(self.c.operations), first_count)
+        consume.assert_not_called()
+        self.assertEqual(self.c.sync_state(), 'staged-docker-unavailable')
 
     def test_privileged_docker_unavailable_remains_retryable(self):
         self.c.status('staged-docker-unavailable')

@@ -593,16 +593,13 @@ def run(mode):
         diagnostic('identity=euid=%s control=%s' % (os.geteuid(), CONTROL))
     controller = Controller()
     if mode == 'status':
-        # fnOS has been observed to poll status as root after a non-root
-        # upgrade callback.  Keep ordinary status read-only; the exact staged
-        # states are a one-shot handoff to the already constrained reconciler.
-        # The package user cannot query Docker on fnOS.  Its status poll must
-        # use the lifecycle marker created by start, otherwise a healthy
-        # Compose project is reported as stopped and App Center hides the UI.
+        # fnOS status polling must stay read-only.  A status request must not
+        # consume staged authorization or run the media API query: either can
+        # fail transiently and make App Center hide an otherwise healthy app.
+        # The package user cannot query Docker, so its status poll uses the
+        # lifecycle marker created by start.
         if os.geteuid() != 0:
             return 0 if generation() and not os.path.exists(CONTROL + '/stopped') else 3
-        if os.geteuid() == 0:
-            controller.consume_staged()
         server = controller.container(SERVER)
         return 0 if server and server['State']['Running'] else 3
     if mode == 'daemon':
