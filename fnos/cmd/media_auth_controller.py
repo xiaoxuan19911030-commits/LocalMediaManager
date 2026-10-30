@@ -600,9 +600,11 @@ def run(mode):
         # use different protected runtime directories.  A package-user status
         # poll therefore cannot observe the root marker reliably; treating a
         # missing marker as stopped makes fnOS hide an otherwise healthy app.
-        # Root status remains the authoritative Docker-backed check.
+        # Root status remains the authoritative Docker-backed check and the
+        # only caller allowed to consume a staged authorization handoff.
         if os.geteuid() != 0:
             return 0
+        controller.consume_staged()
         server = controller.container(SERVER)
         return 0 if server and server['State']['Running'] else 3
     if mode == 'daemon':

@@ -421,7 +421,7 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("source: '/one'", (self.root / 'app/docker/docker-compose.yaml').read_text())
         self.assertEqual(self.c.operations, [])
 
-    def test_privileged_status_is_read_only(self):
+    def test_privileged_status_consumes_staged_before_reading_container(self):
         self.c.paths = ['/one']
         with patch.object(self.c, 'container', side_effect=PermissionError('docker denied')):
             self.c.reconcile()
@@ -434,7 +434,7 @@ class ControllerTests(unittest.TestCase):
               patch.object(self.c, 'consume_staged') as consume,
               patch.object(self.c, 'container', return_value={'State': {'Running': True}})):
             self.assertEqual(m.run('status'), 0)
-        consume.assert_not_called()
+        consume.assert_called_once()
         self.assertEqual(self.c.sync_state(), 'staged-docker-unavailable')
 
     def test_privileged_docker_unavailable_remains_retryable(self):
