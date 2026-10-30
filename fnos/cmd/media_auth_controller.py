@@ -596,6 +596,11 @@ def run(mode):
         # fnOS has been observed to poll status as root after a non-root
         # upgrade callback.  Keep ordinary status read-only; the exact staged
         # states are a one-shot handoff to the already constrained reconciler.
+        # The package user cannot query Docker on fnOS.  Its status poll must
+        # use the lifecycle marker created by start, otherwise a healthy
+        # Compose project is reported as stopped and App Center hides the UI.
+        if os.geteuid() != 0:
+            return 0 if generation() and not os.path.exists(CONTROL + '/stopped') else 3
         if os.geteuid() == 0:
             controller.consume_staged()
         server = controller.container(SERVER)

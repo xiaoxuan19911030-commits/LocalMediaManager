@@ -3734,3 +3734,9 @@
 - **证据：** 2.1.7 release preflight 的 fnOS media authorization regression 为 49 项中 1 项失败，失败项是 `test_stopped_or_disabled_never_starts_server`，实际控制器已按已确认的 stale release Server 恢复逻辑执行项目 bootstrap。
 - **处理：** 将旧测试拆分为“非当前 Release 镜像的 stopped Server 不启动”和“当前 Release 镜像的 stale Server 可恢复”，新增断言确保 `/data` 挂载保持不变、最终状态为 `synchronized`；没有放宽数据挂载保护。
 - **验证：** fnOS media authorization regression 50/50 PASS；shell 行尾检查 PASS。2.1.7 产物需以新的完整 revision 重新构建。
+
+## 2026-10-30 — FNOS-STATUS-NONROOT-UI-2.1.8
+
+- **证据：** 2.1.7 安装后 Server、Remote Edge 和其余 Compose 容器持续 healthy，但 fnOS App Center 在启用后把应用状态变为 `start` 并隐藏入口；普通包用户执行 `cmd/main status` 时无法访问 Docker，旧逻辑将容器查询失败当作退出。
+- **处理：** 非 root `status` 改为读取同一生命周期 `enabled/stopped` 标记并保持只读；root `status` 继续执行 Docker 核验和 staged 消费。这样包用户轮询不会误报退出，root 仍负责真实容器状态。
+- **验证：** 目标逻辑已静态核对；2.1.8 需完成 Linux 容器专项回归、FPK/tar 门禁及 fnOS 真机复验。
