@@ -71,3 +71,9 @@
 - 在不触发 App Center 的前提下，已将 r5 上传到 `/vol1/1000/1/localmediamanager-2.1.6.fpk`；NAS 文件大小 `444637` 字节与本地产物一致。正式升级仍未执行。
 - r5 远程 FPK dry-run 通过并确认 `2.1.1 → 2.1.6` 可升级、卷 1 可用；随后 CLI 的 `install-fpk` 正式入口被 fnOS 正确拒绝为“应用已存在”（事件 `99441`），因为该命令固定调用 install/task，不能代替手动 FPK 的 update/task。没有执行生命周期脚本、没有替换包文件，也没有改变 Compose、镜像或数据；因此未把这次拒绝计入新的升级盲试。
 
+
+## 2026-10-30 — FNOS-RELEASE-GATE-STALE-SERVER-TEST
+
+- **证据：** 2.1.7 release preflight 的 fnOS media authorization regression 为 49 项中 1 项失败，失败项是 `test_stopped_or_disabled_never_starts_server`，实际控制器已按已确认的 stale release Server 恢复逻辑执行项目 bootstrap。
+- **处理：** 将旧测试拆分为“非当前 Release 镜像的 stopped Server 不启动”和“当前 Release 镜像的 stale Server 可恢复”，新增断言确保 `/data` 挂载保持不变、最终状态为 `synchronized`；没有放宽数据挂载保护。
+- **验证：** fnOS media authorization regression 50/50 PASS；shell 行尾检查 PASS。2.1.7 产物需以新的完整 revision 重新构建。

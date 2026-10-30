@@ -63,6 +63,7 @@ class FakeController(m.Controller):
             self.gateway['Id'] = 'gateway-updated'
         elif args[0] == 'compose':
             self.server['Id'] = 'server-updated'
+            self.server['State']['Running'] = True
             self.server['Mounts'] = [v for v in self.server['Mounts'] if not v['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')]
             roots = []
             mapping = {}
@@ -186,13 +187,20 @@ class ControllerTests(unittest.TestCase):
         self.c.reconcile()
         self.assertEqual(self.c.operations, [])
 
-    def test_stopped_or_disabled_never_starts_server(self):
+    def test_stopped_non_release_server_never_starts_server(self):
+        self.c.paths = ['/one']
+        self.c.server['State']['Running'] = False
+        self.c.server['Config']['Image'] = 'unrelated:latest'
+        self.c.reconcile()
+        self.assertEqual(self.c.operations, [])
+
+    def test_stale_release_server_bootstraps_without_changing_data_mount(self):
         self.c.paths = ['/one']
         self.c.server['State']['Running'] = False
         self.c.reconcile()
-        self.c.server['State']['Running'] = True
-        self.c.reconcile(lambda: False)
-        self.assertEqual(self.c.operations, [])
+        self.assertTrue(self.c.server['State']['Running'])
+        self.assertEqual(self.c.server['Mounts'][0]['Destination'], '/data')
+        self.assertEqual(self.c.states[-1], 'synchronized')
 
     def test_data_mismatch_fails_before_docker_update(self):
         self.c.server['Mounts'][0]['Source'] = '/other-data'

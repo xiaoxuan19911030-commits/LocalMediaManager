@@ -3728,3 +3728,9 @@
 - **证据：** 最新 `${TRIM_PKGVAR}/run/lifecycle-timing.json` 仅有失败运行；`${TRIM_PKGVAR}/run/image-update/state.json` 不存在，只有 `image-update/update.lock`。这与 `upgrade_init` 在非 root 身份被安全门拒绝一致，证明当前真机的 Compose 前置权限链仍未打通。
 - **恢复：** LMM 创建的 stopped/created 容器 `localmediamanager-localmediamanager-server-1` 已按容器 ID 单独移除；没有删除镜像、网络、数据库、媒体、配置或持久化卷。当前应用仍为 2.1.1，LMM 无运行容器，Hermes 容器保持运行。
 - **后续候选：** 已重新构建包含可见权限诊断的 2.1.7 FPK：`artifacts/fnos-release-2.1.7-precomposefix/localmediamanager-2.1.7.fpk`，443,248 bytes，SHA-256 `8108FF07E664564A3B5622763B93BFDD15B985FC71EA19840D32FAF068118871`。在确认 fnOS 为前置钩子提供 root Docker 能力或提供官方 root 预检入口前，不部署此包。
+
+## 2026-10-30 — FNOS-RELEASE-GATE-STALE-SERVER-TEST
+
+- **证据：** 2.1.7 release preflight 的 fnOS media authorization regression 为 49 项中 1 项失败，失败项是 `test_stopped_or_disabled_never_starts_server`，实际控制器已按已确认的 stale release Server 恢复逻辑执行项目 bootstrap。
+- **处理：** 将旧测试拆分为“非当前 Release 镜像的 stopped Server 不启动”和“当前 Release 镜像的 stale Server 可恢复”，新增断言确保 `/data` 挂载保持不变、最终状态为 `synchronized`；没有放宽数据挂载保护。
+- **验证：** fnOS media authorization regression 50/50 PASS；shell 行尾检查 PASS。2.1.7 产物需以新的完整 revision 重新构建。
