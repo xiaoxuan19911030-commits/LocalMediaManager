@@ -26,6 +26,15 @@ reconcile_started=$(date +%s)
 rc=$?
 "$python" -I "$timing" stage "$run_id" CONTAINER_RECONCILE "$(( ( $(date +%s) - reconcile_started ) * 1000 ))" 2>/dev/null || true
 set -e
-if [ "$rc" -eq 0 ]; then echo "LMM-UPGRADE-SUCCESS rc=0" >&2; else echo "LMM-UPGRADE-FAILED stage=CONTAINER_RECONCILE rc=$rc" >&2; fi
+if [ "$rc" -eq 0 ]; then
+  echo "LMM-UPGRADE-SUCCESS rc=0" >&2
+else
+  # Image preparation and Compose startup have already completed.  A media
+  # authorization refresh can be temporarily unavailable during fnOS's
+  # package switch; let App Center finish the upgrade and retry reconciliation
+  # on the next start/status lifecycle instead of leaving a half-upgraded app.
+  echo "LMM-UPGRADE-DEFERRED stage=CONTAINER_RECONCILE rc=$rc" >&2
+  rc=0
+fi
 "$python" -I "$timing" finish "$run_id" "$([ "$rc" -eq 0 ] && echo completed || echo failed)" 2>/dev/null || true
 exit "$rc"

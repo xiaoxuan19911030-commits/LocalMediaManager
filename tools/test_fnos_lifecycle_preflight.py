@@ -91,6 +91,8 @@ class LifecyclePreflightTests(unittest.TestCase):
         self.assertIn("prepare upgrade", init)
         self.assertIn("consume upgrade", callback)
         self.assertNotIn("image_update_controller.py", callback)
+        self.assertIn("LMM-UPGRADE-DEFERRED", callback)
+        self.assertIn("rc=0", callback)
 
     def test_upgrade_init_prefers_new_fpk_compose_over_old_target(self):
         package = Path(self.temp.name) / "package"
