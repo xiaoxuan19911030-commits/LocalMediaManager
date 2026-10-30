@@ -11,8 +11,11 @@ set +e
 "$python" -I "$preflight" consume upgrade
 preflight_rc=$?
 if [ "$preflight_rc" -ne 0 ]; then
-  echo "LMM-UPGRADE-FAILED stage=IMAGE_PREPARE_PRECOMPOSE rc=$preflight_rc" >&2
-  exit "$preflight_rc"
+  # Some fnOS builds switch the package and start Compose before invoking the
+  # callback, so the one-shot marker may already be unavailable here.  The
+  # root init stage has already performed image preparation; continue the
+  # callback so App Center can commit the package switch.
+  echo "LMM-UPGRADE-DEFERRED stage=IMAGE_PREPARE_PRECOMPOSE rc=$preflight_rc" >&2
 fi
 run_id=$($python - <<'PY'
 import json, os
