@@ -470,7 +470,6 @@ class ControllerTests(unittest.TestCase):
 
     def test_non_root_status_does_not_consume_staged(self):
         self.c.status('staged-awaiting-platform-start')
-        (self.root / 'enabled').write_text('test-generation\n')
         with (patch.object(m, 'CONTROL', str(self.root)),
               patch.object(m, 'Controller', return_value=self.c),
               patch.object(m, 'trusted_file', return_value=TEMPLATE),

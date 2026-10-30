@@ -596,10 +596,13 @@ def run(mode):
         # fnOS status polling must stay read-only.  A status request must not
         # consume staged authorization or run the media API query: either can
         # fail transiently and make App Center hide an otherwise healthy app.
-        # The package user cannot query Docker, so its status poll uses the
-        # lifecycle marker created by start.
+        # The package-user lifecycle and the root status consumer intentionally
+        # use different protected runtime directories.  A package-user status
+        # poll therefore cannot observe the root marker reliably; treating a
+        # missing marker as stopped makes fnOS hide an otherwise healthy app.
+        # Root status remains the authoritative Docker-backed check.
         if os.geteuid() != 0:
-            return 0 if generation() and not os.path.exists(CONTROL + '/stopped') else 3
+            return 0
         server = controller.container(SERVER)
         return 0 if server and server['State']['Running'] else 3
     if mode == 'daemon':
