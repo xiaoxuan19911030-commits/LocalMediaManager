@@ -53,6 +53,15 @@ internal static class DatabaseUpgradeRunner
         if (!confirm) return new(database, null, [], "Preview", "Use --confirm to apply pending migrations.");
 
         string migrationDirectory = Path.Combine(AppContext.BaseDirectory, "migrations");
+        string stamp = DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss_fff");
+        string backupDirectory = Path.Combine(dataRoot, "data", "backups", "database", $"upgrade_{stamp}");
+        Directory.CreateDirectory(backupDirectory);
+        string backup = Path.Combine(backupDirectory, "LocalMediaManager.db");
+        // A confirmed upgrade always gets a verified snapshot, including the
+        // no-pending-migration case. This keeps the rollback point explicit
+        // without ever overwriting an existing backup.
+        await SqliteDatabaseMaintenance.CreateVerifiedBackupAsync(database, backup);
+
         await using (var inspection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = database,
             Mode = SqliteOpenMode.ReadWrite,
@@ -62,14 +71,8 @@ internal static class DatabaseUpgradeRunner
             await inspection.OpenAsync();
             IReadOnlyList<int> pending = await ReadPendingVersionsAsync(inspection, migrationDirectory);
             if (pending.Count == 0)
-                return new(database, null, [], "Completed", "No pending migrations.");
+                return new(database, backup, [], "Completed", "No pending migrations; verified pre-upgrade backup created.");
         }
-
-        string stamp = DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss_fff");
-        string backupDirectory = Path.Combine(dataRoot, "data", "backups", "database", $"upgrade_{stamp}");
-        Directory.CreateDirectory(backupDirectory);
-        string backup = Path.Combine(backupDirectory, "LocalMediaManager.db");
-        await SqliteDatabaseMaintenance.CreateVerifiedBackupAsync(database, backup);
 
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = database,

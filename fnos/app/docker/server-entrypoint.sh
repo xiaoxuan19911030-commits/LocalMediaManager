@@ -11,7 +11,8 @@ mkdir -p "$TOKEN_DIR"
 # migration cannot silently create a new empty library and discard the user's
 # MovieId based ratings, favorites and tags.
 DATABASE_PATH="${LMM_DATABASE_PATH:-/data/data/LocalMediaManager.db}"
-if [ ! -f "$DATABASE_PATH" ] && find "$(dirname "$DATABASE_PATH")/backups" -maxdepth 1 -type f -name 'lmm-backup-*.zip' -print -quit 2>/dev/null | grep -q .; then
+BACKUP_ROOT="$(dirname "$DATABASE_PATH")/backups"
+if [ ! -f "$DATABASE_PATH" ] && find "$BACKUP_ROOT" -type f \( -name 'lmm-backup-*.zip' -o -name 'LocalMediaManager.db' \) -print -quit 2>/dev/null | grep -q .; then
   echo "Persistent database is missing while backups exist; refusing startup for data-safety recovery" >&2
   exit 78
 fi

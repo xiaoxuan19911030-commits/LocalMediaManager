@@ -12,7 +12,7 @@ find /work/package -type d -exec chmod 755 {} +
 find /work/package -type f -exec chmod 644 {} +
 find /work/package/cmd -type f ! -name '*.yaml' -exec chmod 755 {} +
 cmp /work/package/cmd/media-auth.compose.yaml /work/package/app/docker/docker-compose.media-template.yaml
-for item in cmd cmd/main cmd/media_auth_controller.py cmd/image_update_controller.py cmd/media-auth.compose.yaml; do
+for item in cmd cmd/main cmd/media_auth_controller.py cmd/image_update_controller.py cmd/lifecycle_timing.py cmd/lifecycle_preflight.py cmd/media-auth.compose.yaml; do
     case "$item" in *.yaml) expected=644 ;; *) expected=755 ;; esac
     test "$(stat -c '%u:%g:%a' "/work/package/$item")" = "0:0:$expected"
 done
@@ -27,11 +27,11 @@ cd /work
 test -s /work/localmediamanager.fpk
 mkdir /work/audit
 tar -xzf /work/localmediamanager.fpk -C /work/audit
-for item in cmd cmd/main cmd/media_auth_controller.py cmd/media-auth.compose.yaml; do
+for item in cmd cmd/main cmd/media_auth_controller.py cmd/lifecycle_timing.py cmd/lifecycle_preflight.py cmd/media-auth.compose.yaml; do
     case "$item" in *.yaml) expected=644 ;; *) expected=755 ;; esac
     test "$(stat -c '%u:%g:%a' "/work/audit/$item")" = "0:0:$expected"
 done
-for item in main media_auth_controller.py image_update_controller.py media-auth.compose.yaml install_callback upgrade_callback config_callback; do
+for item in main media_auth_controller.py image_update_controller.py lifecycle_timing.py lifecycle_preflight.py media-auth.compose.yaml install_callback upgrade_callback config_callback install_init upgrade_init; do
     cmp "/work/package/cmd/$item" "/work/audit/cmd/$item"
 done
 mkdir /work/audit/app

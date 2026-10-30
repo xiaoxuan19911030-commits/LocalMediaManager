@@ -21,12 +21,31 @@ if [ "${LMM_MEDIA_AUTHORIZED:-1}" = "1" ]; then
 fi
 touch "$LMM_CONFIG_DATABASE_PATH"
 
+TIMING_DIR="$LMM_DATA_ROOT/data/reports"
+TIMING_LOG="$TIMING_DIR/lifecycle-timing.log"
+mkdir -p "$TIMING_DIR" 2>/dev/null || true
+timing_started=$(date +%s)
+printf '%s stage=DATABASE_MIGRATION_START\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$TIMING_LOG" 2>/dev/null || true
+
 if [ ! -s "$LMM_DATABASE_PATH" ]; then
   echo "Initializing database at $LMM_DATABASE_PATH"
+  set +e
   dotnet /migration/LocalMediaManager.Migration.dll init
+  migration_rc=$?
+  set -e
 else
   echo "Applying pending database migrations at $LMM_DATABASE_PATH"
+  set +e
   dotnet /migration/LocalMediaManager.Migration.dll upgrade --confirm
+  migration_rc=$?
+  set -e
+fi
+
+timing_elapsed=$(( ( $(date +%s) - timing_started ) * 1000 ))
+printf '%s stage=DATABASE_MIGRATION_END elapsedMs=%s rc=%s database=%s\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$timing_elapsed" "$migration_rc" "$LMM_DATABASE_PATH" >> "$TIMING_LOG" 2>/dev/null || true
+if [ "$migration_rc" -ne 0 ]; then
+  exit "$migration_rc"
 fi
 
 exec dotnet /app/LocalMediaManager.Bridge.dll

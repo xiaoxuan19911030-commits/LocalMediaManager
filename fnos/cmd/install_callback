@@ -1,8 +1,25 @@
 #!/bin/bash
 set -eu
 script_dir="$(dirname "$0")"
-# Prepare the exact Compose image set before fnOS starts/reconciles the
-# project.  This makes local images reusable and turns a missing registry tag
-# into an immediate, diagnosable install failure instead of a long 80% wait.
-/usr/bin/python3 -I "$script_dir/image_update_controller.py"
-exec /usr/bin/python3 -I "$script_dir/media_auth_controller.py" refresh
+timing="$script_dir/lifecycle_timing.py"
+preflight="$script_dir/lifecycle_preflight.py"
+set +e
+/usr/bin/python3 -I "$preflight" consume install
+preflight_rc=$?
+if [ "$preflight_rc" -ne 0 ]; then exit "$preflight_rc"; fi
+run_id=$(/usr/bin/python3 - <<'PY'
+import json, os
+p=os.path.join(os.environ.get('TRIM_PKGVAR','/var/packages/localmediamanager'),'run','lifecycle-timing.json')
+try: print(json.load(open(p,encoding='utf-8'))['runs'][-1]['runId'])
+except Exception: print('')
+PY
+)
+set -e
+started_s=$(date +%s)
+set +e
+/usr/bin/python3 -I "$script_dir/media_auth_controller.py" refresh
+media_rc=$?
+set -e
+/usr/bin/python3 -I "$timing" stage "$run_id" CONTAINER_RECONCILE "$(( ( $(date +%s) - started_s ) * 1000 ))" 2>/dev/null || true
+/usr/bin/python3 -I "$timing" finish "$run_id" "$([ "$media_rc" -eq 0 ] && echo completed || echo failed)" 2>/dev/null || true
+exit "$media_rc"

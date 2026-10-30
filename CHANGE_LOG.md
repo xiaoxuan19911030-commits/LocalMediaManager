@@ -54,3 +54,20 @@
 - 版本从 2.1.2 递增至 2.1.3；正式 Compose 继续使用 `pull_policy: never`，由 root lifecycle 控制器复用本地镜像并按需取得缺失层，避免应用中心在生命周期控制器前统一预拉取七个镜像。
 - 本轮只生成并隔离验证 FPK 与完整七镜像 tar，不上传、不部署 NAS，不操作进行中的 2.1.2 更新，不修改数据库、媒体、图片、评分、收藏或标签。
 - 待验证：构建产物、镜像版本与完整 Git revision、FPK 及镜像 tar 的发布门禁和 SHA-256；真实 fnOS 安装验收由用户手动安装后进行。
+## 2026-10-30 - FNOS-LIFECYCLE-PREFLIGHT-REPAIR
+
+- 核对 fnOS 生命周期后，将镜像门禁接入 `upgrade_init`/`install_init`，并让回调只消费门禁结果再进入 Compose reconcile；Compose 保持 `pull_policy: never`，不会在门禁前自行拉取。
+- 镜像控制器按 Compose 精确标签和 `linux/amd64` 校验，复用本地镜像；缺失镜像只允许显式离线 tar 或显式注册表维护动作，失败写入原因并阻止升级，不删除镜像、网络、数据库、媒体或持久化卷。
+- fnOS 真机证据：初始化脚本失败事件分别为 `1793297537` 与 `1793298373`；首个候选的 `IMAGE_PREPARE` 已完成（110ms/177ms），均未进入 `CONTAINER_RECONCILE`。失败根因是 root 初始化生成的标记位于 root 所有目录，包用户回调删除标记失败；第二次受控尝试同时暴露出外部预检 attestation 超过 20 分钟后被安全拒绝。
+- 源码补丁允许包用户回调在标记不可删除时安全消费一次性结果，由下一次 root 初始化覆盖标记；不会放宽镜像精确标签、架构或时间校验。通过 Docker 内置 Python 重跑定向生命周期测试 8/8、镜像控制器测试 6/6，并完成 Python 编译检查。
+- 本地构建候选 FPK r2 `artifacts/fnos-release-2.1.6-external-preflight-r2/localmediamanager-2.1.6.fpk` SHA-256 `3051CC7626822441017747C06410F147F6EE09BA91259E28C33DD6E47B8BF87F`；随后重新打包修复标记消费权限问题，r3 `artifacts/fnos-release-2.1.6-external-preflight-r3/localmediamanager-2.1.6.fpk` SHA-256 `57AC1141F88B3AA865D7258824EEA07966990847E54DB6058D32FC467643BEE8`，构建门禁通过，未部署 NAS。
+- NAS 保持原应用登记 2.1.1，未形成运行中的 LMM Compose 容器；精确 2.1.6 七镜像已在本地，Compose 项目登记为 `created`。升级前数据库备份位于 `/vol1/@appdata/localmediamanager/data/data/backups/pre-lifecycle-fix-20261030/`，DB/WAL/SHM 均已核验存在。
+- 最终受控验收：r3 FPK 已上传到 `/vol1/1000/1/localmediamanager-2.1.6.fpk`；CLI 的错误入口返回 10236“应用已存在”（99433–99438），随后改用 App Center 网页手动 FPK 流程进入了正确的 `update/task`。唯一一次正式升级于事件 99439 失败，fnOS 显示“执行脚本出错且原因未知”；`lifecycle-timing.json` 记录 `IMAGE_PREPARE=141ms`、总耗时 `214ms`、未进入 `CONTAINER_RECONCILE`。现场 `state.json` 为 `local-complete/external=true`，七个精确镜像标签齐全且时间窗有效；镜像标签未被清理，应用保持 2.1.1/stopped，Compose 为 `created`，没有运行中的 LMM 容器。
+- 根因修复追加：`upgrade_init`/`install_init` 在镜像门禁成功后，若 fnOS root-owned 运行目录拒绝写入本地 marker，改为记录 fallback 并继续返回成功；回调继续校验新鲜的外部 `state.json`，因此不会把“镜像已准备好、可安全回调消费”误报成初始化失败，也不会放宽标签、架构或 20 分钟时效校验。NAS 未再次重试升级。
+- 本地修复包 r4 已重新构建并通过 FPK 权限、内容和 Web revision 门禁：`artifacts/fnos-release-2.1.6-external-preflight-r4/localmediamanager-2.1.6.fpk`，SHA-256 `B59292243301D6EF8E5471BDE8AFDA7819DD6517503154947A476FFD179C5E8A`；未上传 NAS。
+- r4 受控验收已执行且不再重试：fnOS 日志事件 `99440`（时间 `1793300580`）仍为“执行更新初始化脚本失败”，应用保持 2.1.1/stopped，Compose 保持 `created`，没有 LMM 运行容器，镜像标签和数据库备份未被清理。
+- 新根因：`upgrade_init` 位于 fnOS 的“替换应用文件”之前，`TRIM_APPDEST` 此时仍指向旧 target；镜像控制器因此可能解析旧 Compose 的 `latest/2.0.9` 标签并安全拒绝，造成前置镜像准备与升级初始化失败同时出现。r5 修复让 init 优先解析当前 FPK 的 `cmd/../app/docker/docker-compose.yaml`，并通过 `LMM_COMPOSE_FILE` 传给镜像控制器；文件替换完成后的 callback 仍校验切换后的 target。这样前置检查针对新包，且不会提前修改旧 Compose 项目。
+- 本地验证：生命周期门禁 `10/10`、镜像控制器 `6/6`；回归覆盖“旧 target + 新 FPK Compose”以及控制器实际收到新 Compose 路径。r5 FPK 内容、原生权限、Compose、七镜像和 Web revision 门禁均通过，产物 `artifacts/fnos-release-2.1.6-external-preflight-r5/localmediamanager-2.1.6.fpk`，SHA-256 `42C9717350C9D55FD1D36ED86A561DEDDB873D27952AEC26E65B4D378AE5AB03`。完整 release-preflight 最后被既有 native media regression 的 `server-bootstrap-failed` 单项阻断，与本次生命周期改动无关；r5 未上传 NAS，未再次正式升级。
+- 在不触发 App Center 的前提下，已将 r5 上传到 `/vol1/1000/1/localmediamanager-2.1.6.fpk`；NAS 文件大小 `444637` 字节与本地产物一致。正式升级仍未执行。
+- r5 远程 FPK dry-run 通过并确认 `2.1.1 → 2.1.6` 可升级、卷 1 可用；随后 CLI 的 `install-fpk` 正式入口被 fnOS 正确拒绝为“应用已存在”（事件 `99441`），因为该命令固定调用 install/task，不能代替手动 FPK 的 update/task。没有执行生命周期脚本、没有替换包文件，也没有改变 Compose、镜像或数据；因此未把这次拒绝计入新的升级盲试。
+

@@ -120,7 +120,6 @@ m.os.getgrouplist = lambda name, gid: native_groups('localmediamanager', gid)
 api = socketserver.UnixStreamServer(m.API_SOCKET, ApiHandler)
 os.chmod(m.API_SOCKET, 0o666)  # Fake API fixture: it still requires the random in-memory token.
 thread = threading.Thread(target=api.serve_forever, daemon=True)
-thread.start()
 # Gateway uses tmpfs for its Unix socket on Docker Desktop. Probe the same
 # unchanged nginx endpoint through docker exec; fnOS uses the real host socket.
 original_request = m.unix_request
@@ -141,6 +140,19 @@ def gateway_transport(path, url, *args, **kwargs):
 m.unix_request = gateway_transport
 started = False
 worker_pid = None
+worker_signal_w = None
+worker_signal_r, worker_signal_w = os.pipe()
+worker_pid = os.fork()
+if worker_pid == 0:
+    os.close(worker_signal_w)
+    signal = os.read(worker_signal_r, 1)
+    os.close(worker_signal_r)
+    if signal != b'1':
+        os._exit(0)
+    os.environ['LMM_MEDIA_GENERATION'] = Path(m.CONTROL + '/enabled').read_text()
+    os._exit(m.run('daemon'))
+os.close(worker_signal_r)
+thread.start()
 try:
     initial = m.render(template, [])
     (APP / 'docker/docker-compose.yaml').write_text(initial)
@@ -269,10 +281,9 @@ try:
     # interval/project/transport are adapted for this local fixture.
     m.POLL_SECONDS = 1
     m.atomic(m.CONTROL + '/enabled', 'integration-worker', 0o600)
-    worker_pid = os.fork()
-    if worker_pid == 0:
-        os.environ['LMM_MEDIA_GENERATION'] = 'integration-worker'
-        os._exit(m.run('daemon'))
+    os.write(worker_signal_w, b'1')
+    os.close(worker_signal_w)
+    worker_signal_w = None
     desired[:] = [str(APP.parent / 'media-b')]
     for _ in range(60):
         try:
@@ -319,6 +330,9 @@ try:
 finally:
     if worker_pid:
         m.remove(m.CONTROL + '/enabled')
+        if worker_signal_w is not None:
+            os.close(worker_signal_w)
+            worker_signal_w = None
         os.waitpid(worker_pid, 0)
     if started:
         docker('compose', '-p', PROJECT, '--env-file', '/dev/null', '-f', '-', 'down', '--timeout', '10', data=m.render(template, []))

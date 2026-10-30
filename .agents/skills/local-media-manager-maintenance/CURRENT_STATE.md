@@ -615,3 +615,24 @@ fnOS 安装壳的已知稳定恢复产物：
 ## 2026-10-29 - 下一部署整改项
 
 - 记录 fnOS 应用中心预拉取先于镜像增量控制器的问题。下一版本必须将镜像准备前置到 Compose 启动前，并用真实 fnOS 升级确认只拉缺失层。
+## 2026-10-29 — fnOS OAuth 恢复后的现场核验
+
+- fnOS `system info` 返回模型 `[10,152,128]`；应用中心显示 `localmediamanager` 版本 `2.1.1`、状态 `start`。
+- Docker Compose 项目 `localmediamanager` 存在，配置位于 `/vol1/@appcenter/localmediamanager/docker/docker-compose.yaml`，但 `docker container ls --all` 未发现该项目的任何容器；当前只看到独立的 `hermes` 运行容器和已退出的 WAL 维护容器。
+- 本地镜像清单包含 Remote Edge `2.1.5`，但未看到匹配的 Server `2.1.5`；同时存在历史 Server 1.8.0、1.8.3、2.0.0-authfix 镜像。Compose 当前运行态尚未具备可安全升级的完整镜像集合。
+- 本轮未启动、重建、拉取或删除任何容器/镜像；未读取到正式数据库路径或关键数据数量。由于应用处于无 LMM 容器状态，后续升级必须先完成正式 `/data` 挂载与数据库只读核验，禁止直接启动可能指向空目录的 Compose。
+# 2026-10-29 当前轮次
+
+- 用户负责 NAS 手动上传；本轮临时上传的 tar、FPK 和离线副本已删除，NAS 只保留原有数据库、备份和应用状态。
+- Windows 本地产物已就绪：`artifacts/fnos-release-2.1.6/localmediamanager-images-2.1.6.tar`、`artifacts/fnos-release-2.1.6/localmediamanager-2.1.6.fpk`。待用户导入七镜像后，再进行 NAS 标签/架构复核和 FPK 安装验收。
+
+# 2026-10-29 NAS 镜像导入复核
+
+- 用户已手动导入七镜像；NAS 逐项核对通过，均为 `linux/amd64` 且标签准确：Amane 0.22.0、nginx 1.27-alpine、Remote Edge 2.1.6、Server 2.1.6、MetaTube 1.4.0、Squid 6.6-24.04_beta、Xray 26.9.9。
+- 当前尚未发现 `localmediamanager-2.1.6.fpk`，因此未执行升级；正式数据库和历史备份未修改。
+
+# 2026-10-29 升级前门禁
+
+- 七镜像已在 NAS 导入并核验通过。升级前 DB/WAL/SHM 快照位于 `/vol1/@appdata/localmediamanager/data/data/backups/pre-2.1.6-20261029-2350`。
+- FPK 位于用户上传目录 `/vol1/1000/1/localmediamanager-2.1.6.fpk`。fnOS CLI install/task 返回 `10236`，未安装；应用仍为 2.1.1，已清理 0 字节临时 tpk。下一步必须使用 App Center 原地更新入口。
+

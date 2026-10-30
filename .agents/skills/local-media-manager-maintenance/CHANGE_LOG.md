@@ -3613,3 +3613,118 @@
 - **保护：** 未改变数据库迁移、备份、媒体挂载、图片、配置或 Docker 卷；已有镜像直接复用，缺失镜像才拉取。
 - **验证：** Python 语法检查、镜像控制器 4/4 隔离测试通过；待 2.1.6 FPK 在真实 fnOS 安装中验证更新阶段耗时和错误反馈。
 
+# 2026-10-29 - LMM-LIFECYCLE-TIMING-JOURNAL
+
+- **授权/范围：** 用户要求持续优化 fnOS 安装/升级耗时与可观测性；仅修改 lifecycle 回调的计时记录与 FPK 原生打包校验，不改数据库、媒体、Compose 挂载或服务功能。
+- **问题与根因：** 镜像控制器虽记录单次阶段耗时，但安装/升级回调没有保留跨轮历史，也没有把镜像准备与容器协调的重试/失败状态汇总到稳定路径；真实 NAS 因无 OAuth session 尚未操作。
+- **处理：** 新增 root-owned `cmd/lifecycle_timing.py`，在 `${TRIM_PKGVAR}/run/lifecycle-timing.json` 保留最近 20 轮 install/upgrade 的阶段耗时、总耗时、状态和失败信息；install/upgrade callback 记录 IMAGE_PREPARE、CONTAINER_RECONCILE 和 TOTAL，并在镜像准备失败时立即终止。原生 Linux FPK 打包脚本同步校验并保留该控制器。
+- **数据保护：** 未触碰正式 `/data`、数据库、WAL/SHM、媒体、图片、配置、TLS 或 Docker 卷；已有迁移器的“有 pending migration 才备份、备份后 integrity/FK/关键表计数校验、失败不覆盖正式库”保持不变。
+- **验证：** `bash -n` 两个 callback、`git diff --check` 通过；Python/FPK 与真实 fnOS 计时仍待可用的 OAuth 会话和下一合法包真机验收，不能把本地静态检查当作 NAS 性能达标。
+- **补充：** Server 容器入口现在将数据库初始化/迁移阶段及退出码追加到持久 `data/reports/lifecycle-timing.log`，迁移失败会在启动 Bridge 前返回原退出码。
+- **安全修正：** Server 启动保护现在递归识别正式迁移备份 `data/backups/database/*/LocalMediaManager.db`，正式库缺失且存在任一数据库备份时拒绝初始化；计时日志目录不可写时仅跳过日志，不阻断数据库安全流程。
+- **升级备份修正：** `upgrade --confirm` 现在在读取 pending migrations 前创建并验证唯一备份；即使没有待迁移项也返回该备份路径，备份失败直接终止升级。
+# 2026-10-29 - LMM-FNOS-OAUTH-READONLY-STATE-2.1.1
+
+- **现场证据：** OAuth 恢复后只读核验显示 fnOS 应用中心的 LMM 为 2.1.1、状态 `start`；Compose 项目存在但没有 LMM 容器，Docker 仅有历史 Server 镜像和 Remote Edge 2.1.5，缺少匹配 Server 镜像。
+- **处理：** 暂停任何安装/升级/启动动作，避免在正式数据库挂载尚未确认时初始化空库或重建容器。后续先定位 `/data`、数据库、备份和 Compose bind mounts，再核对完整七镜像集合。
+- **耗时：** 本轮未执行安装或升级，因此无计时数据。
+- **遗留：** `file search` 两次请求遇到 fnOS HTTP proxy 临时失败；需要重试只读查询或通过已授权的文件 API 读取 Compose 与数据目录。
+
+# 2026-10-29 - LMM-WINDOWS-PREPARE-ALL-SEVEN-BEFORE-FPK
+
+- **用户新流程：** 安装前在 Windows 核验全部七个镜像的精确标签和 linux/amd64 架构；缺失镜像在 Windows 准备后经局域网导入 NAS；七个镜像齐全后才上传 FPK；启动阶段禁止公网拉取；后续升级只更新变化镜像。
+- **本轮结果：** 2.1.6 Server/Remote Edge 与五个固定依赖共 7/7 通过本地 tag、平台、digest 和 revision 校验。完整 tar 已生成：`artifacts/fnos-release-2.1.6/localmediamanager-images-2.1.6.tar`，SHA-256 `99F14C5E1AFB2FD802C3C11B8158B915C8CDE66F88EF08AA4572FAE86F15B1`，并已上传 NAS run 目录。
+- **安全状态：** NAS 仍未导入 tar，FPK 尚未上传，LMM 容器仍为 0；未启动或重建 Compose。fnOS `imageLoad` 未公开参数返回错误，暂不猜测写请求。
+# 2026-10-29 — LMM-IMAGE-IMPORT-SECURITY-GATE
+
+- 修复 `image_update_controller.py`：生命周期默认只验证本地七镜像或加载离线 tar；缺失镜像且没有离线包时立即失败，不再自动访问 GHCR。GHCR 仅在显式设置 `LMM_ALLOW_REGISTRY_PULL=1` 的维护操作中启用。
+- 新增测试覆盖离线优先、无离线包快速失败和显式 registry 行为；WSL Python 6/6 通过。
+
+# 2026-10-29 — LMM-LOCAL-DELIVERY-ONLY
+
+- 用户改为自行上传 NAS 文件。已删除本轮临时上传的镜像 tar、FPK 及离线副本；NAS 搜索确认三处均不存在，数据库、备份和应用目录未触碰。
+- 交付仅保留 Windows 本地产物：`artifacts/fnos-release-2.1.6/localmediamanager-images-2.1.6.tar` 与 `artifacts/fnos-release-2.1.6/localmediamanager-2.1.6.fpk`。
+
+# 2026-10-29 — LMM-NAS-IMAGE-IMPORT-VERIFIED
+
+- 用户手动导入七镜像后，NAS `docker image inspect` 逐项确认准确标签和 `linux/amd64` 架构；无缺失镜像。
+- 未发现 2.1.6 FPK，故未升级；正式数据库、WAL/SHM 和备份未修改。
+
+# 2026-10-29 — LMM-NAS-UPGRADE-GATE-10236
+
+- NAS 七镜像已导入并逐项核验准确标签、`linux/amd64` 架构。
+- 升级前快照已创建并核对：`/vol1/@appdata/localmediamanager/data/data/backups/pre-2.1.6-20261029-2350`，包含正式 DB、WAL、SHM，大小分别为 88010752、4445512、32768 字节。
+- FPK 已位于用户目录 `/vol1/1000/1/localmediamanager-2.1.6.fpk`。CLI 原地 install/task 连续返回 fnOS `10236`，均在约 1.2 秒内拒绝，未开始安装；临时 0 字节 `.tpk` 占位已清理。需走 App Center 的“更新/手动 FPK 更新”入口，禁止卸载重装。
+
+# 2026-10-30 — LMM-FNOS-COMPOSE-RECOVERY
+
+- 用户授权 Codex 直接控制 NAS。七镜像和升级前 DB/WAL/SHM 快照均已保留。
+- FPK 更新已将 2.1.6 Compose 文件写入应用目录，但 fnOS App Center 对已安装手动应用的 `install/task` 返回 `10236`；Docker Compose `composeBuild` 在该固件返回未实现/参数错误，`composeStart` 只能启动已有容器。
+- 已删除并重新登记 Compose 项目元数据多次，未删除卷或数据库；当前项目登记存在但容器未创建，禁止继续盲目重试或卸载重装。根因是 fnOS 固件/App Center 生命周期兼容性，不是镜像或数据库异常。
+
+# 2026-10-30 — LMM-FNOS-AMANE-IMAGE-MISSING
+
+- **现场证据：** fnOS App Center 更新弹窗在创建 `localmediamanager-amane-1` 时报告 `No such image: ghcr.io/sqzw-x/amane:0.22.0`；NAS 仅有 `amane:0.22.1`，而正式 Compose 固定要求 `0.22.0`。
+- **根因：** 先前导入的离线镜像集合未在 NAS Docker 层留下 `amane:0.22.0` 标签，导致 Compose 在创建依赖服务时中止。
+- **处理：** 使用本地已核验的 `ghcr.io/sqzw-x/amane:0.22.0` 镜像制作的离线 tar，通过 fnOS `imageLoad` 导入；NAS `docker image ls` 已确认 `0.22.0` 与原 digest 标签存在。未修改数据库、媒体或数据卷。
+- **遗留：** 失败的 Compose 项目登记仍阻止命令行 `composeCreate/composeStart`，App Center `install/task` 仍返回 `10236`；需在 App Center 原生更新界面重试一次以重新协调完整 Compose。
+
+# 2026-10-30 — LMM-FNOS-IMAGE-SET-AND-COMPOSE-STATE
+
+- **现场证据：** NAS 完整离线 tar 文件存在，但 Docker 层实际只有 Amane；Server 2.1.6、Remote Edge 2.1.6、MetaTube 1.4.0、Squid 6.6 和 Xray 26.9.9 均缺失。补齐镜像后，`docker image ls` 已确认六个固定标签全部存在。
+- **处理：** 将五个缺失镜像分别导出、上传并通过 `appcgi.dockermgr.imageLoad` 导入；未清空镜像缓存，未触碰正式数据卷或数据库。
+- **新增根因：** 现有 Compose 项目引用已不存在的 `localmediamanager_default`/`localmediamanager_scraper-proxy-net` 网络；清理孤立的 created Server 容器后，项目登记仍存在但没有 Amane 等服务容器，命令行 `composeDelete/composeCreate` 受固件错误码阻止。
+- **遗留：** 需要 App Center 原生更新操作重新创建网络和全部 Compose 服务；完成后才能进行健康检查、迁移计时和数据验收。
+
+# 2026-10-30 — LMM-FNOS-OFFLINE-TAR-STAGING
+
+- **根因确认：** lifecycle `image_update_controller.py` 只读取 `${TRIM_PKGVAR}/updates/localmediamanager-images.tar` 并执行 `docker load`；用户目录中的 `/vol1/1000/1/localmediamanager-images-2.1.6.tar` 不会被生命周期自动发现。
+- **处理：** 将同一份完整 Docker 镜像归档（645,724,672 字节，包含当前 Compose 固定镜像集合）复制到 `/vol1/@appdata/localmediamanager/updates/localmediamanager-images.tar`，并核对远端文件属性。未重建镜像、未修改数据库或数据卷。
+- **下一步：** 重新提交 App Center FPK 更新，由 root lifecycle 从应用私有路径加载并逐项校验镜像，再创建 Compose 服务。
+
+# 2026-10-30 — LMM-FNOS-UPGRADE-CALLBACK-BYPASS-AUDIT
+
+- **核对结果：** 2.1.6 FPK 中的 `cmd/upgrade_callback`、`install_callback`、`image_update_controller.py`、`main`、计时器、媒体控制器及 `config/*` 与当前源码逐项 SHA-256 一致；FPK 版本为 2.1.6。
+- **执行证据：** 这些回调若执行，`image_update_controller.py` 必须在 `${TRIM_PKGVAR}/run/image-update/state.json` 写入状态；实际失败轮次只有 fnOS EventLogger 的“Failed to update app … Failed to initialize Docker Compose project”，没有 `IMAGE_PREPARE`/`LMM-UPGRADE-START` 状态文件或阶段记录。截图显示 App Center 直接创建 Compose 网络和容器后报缺镜像，证明当前更新路径绕过了包内镜像准备回调（或在其之前执行平台 Compose 初始化）。
+- **清理归因：** 项目源码及回调不包含 `docker image rm/prune`；此前直接调用 Compose 接口失败不会清掉镜像，而 App Center 更新失败后 2.1.6 标签成批消失。现有证据将清理归因于 fnOS App Center 的更新回滚/Compose 失败清理；EventLogger 未提供具体清理 API，需把下一版预检放到 App Center 实际执行的入口并记录唯一标记后再修复。
+- **结论：** 继续手动导入再点更新会形成循环。下一步应先修正/验证 fnOS 更新前置钩子或使用 App Center 支持的镜像预检入口，确认 `IMAGE_PREPARE` 成功后才允许 Compose 创建；在此之前禁止再次触发正式升级。
+
+
+## 2026-10-30 — FNOS-PRECOMPOSE-IMAGE-GATE
+
+- **根因确认：** fnOS 定义 `upgrade_init` 为升级前、`upgrade_callback` 为升级后；当前包的 `upgrade_init` 为空，而镜像控制器在 `upgrade_callback` 和 root `main status` 中执行。真实失败截图及 EventLogger 只出现 Compose 网络/容器创建和 `No such image`，没有 `IMAGE_PREPARE` 或 `image-update/state.json`，证明更新路径在回调前已进入 Compose 初始化。
+- **修复：** `install_init`/`upgrade_init` 现在先执行 `lifecycle_preflight.py prepare`，由现有 `image_update_controller.py` 检查 Compose 全部精确 tag、linux/amd64，并只复用本地镜像或从配置的离线 tar 补齐；失败立即返回，阻止 Compose。`install_callback`/`upgrade_callback` 只消费一次性 preflight 标记后执行容器协调，缺失或重复消费直接失败，避免绕过前置门形成循环。
+- **保护：** preflight 标记和镜像状态均位于应用私有 run 目录；没有 `docker compose down --volumes`、镜像 prune、数据库/媒体/配置删除操作。失败重试必须重新经过 init。
+- **本地验证：** shell `bash -n` PASS；镜像控制器 6/6；生命周期前置门 2/2；Python 编译 PASS。尚未重新打包或触发 NAS 更新；待生成新 FPK 后先做安装/升级顺序预检，再安排一次受控 NAS 验收。
+
+## 2026-10-30 — FNOS-PRECOMPOSE-PRIVILEGE-GATE
+
+- **安全修正：** fnOS 只确认 `upgrade_init` 的时间点，未确认其 Docker 权限；历史真机证据显示生命周期脚本实际可为 package UID，即使 `config/privilege` 写 root。`lifecycle_preflight.py` 现在先检查 euid，非 root 返回 `77 pre-compose-image-preflight-requires-root`，不调用 Docker、不写成功标记，避免把未经验证的权限假设打进正式升级包。
+- **当前边界：** 只有在真实 fnOS 证明 init 运行于 root 且能访问 Docker 后，才允许启用镜像准备；否则升级会在 Compose 前安全停止。2.1.7 候选包不可直接部署，需按该权限门重新构建并完成真机前置钩子证据。
+
+## 2026-10-30 — FNOS-PRECOMPOSE-CANDIDATE-2.1.6
+
+- **候选包：** `artifacts/fnos-release-2.1.6-precomposefix/localmediamanager-2.1.6.fpk`，442,933 bytes，SHA-256 `B397965CA5C0E08A0F64ED92B00D11B4D8FBDF128468EECD74CAF1660E6726AF`。
+- **门禁：** FPK Compose、Linux 原生权限、最终原生内容和 Web revision 全部 PASS；包内 init/callback/preflight 与源码逐项匹配。
+- **NAS dry-run：** 已上传至 `/vol1/1000/1/localmediamanager-2.1.6.fpk`，`app install-fpk --dry-run` 返回 `canUpgrade=true`，未启动安装任务；NAS 仍为 2.1.1，应用状态未改变。
+- **发布限制：** 尚未上传镜像 tar、尚未正式升级。`upgrade_init` 的 root/Docker 能力仍缺少 fnOS 真机证据，候选包的非 root 门禁会在 Compose 前安全阻止升级，不能宣称已完成真机生命周期验收。
+
+## 2026-10-30 — FNOS-PRECOMPOSE-BACKUP-VERIFIED
+
+- **NAS 受控升级前备份：** 当前 DB/WAL/SHM 已原样复制到 `/vol1/@appdata/localmediamanager/data/data/backups/pre-lifecycle-fix-20261030/`。
+- **大小核对：** `LocalMediaManager.db` 88,010,752；`LocalMediaManager.db-wal` 4,445,512；`LocalMediaManager.db-shm` 32,768；三项均与源文件大小一致。应用当前没有 LMM 容器运行，复制时没有活动容器写入。
+- **限制：** 由于 CLI 不暴露下载内容，尚未在本地执行 SQLite `integrity_check`；恢复点完整性目前由三文件原样复制和既有迁移备份证据支持，正式升级前仍应由 NAS 上的应用迁移/恢复流程完成最终校验。
+
+## 2026-10-30 — FNOS-CONTROLLED-ATTEMPT-STOPPED
+
+- **前置准备：** 完整 7 镜像 tar 已放入 `/vol1/@appdata/localmediamanager/updates/localmediamanager-images.tar`，大小 645,724,672 字节；候选 FPK dry-run 已通过。
+- **受控尝试：** 使用 `app install-fpk --remote-path` 触发一次安装入口，fnOS 在任务创建前返回业务码 `10236`，EventLogger 明确为“应用已存在”，没有进入 lifecycle、Compose 或镜像操作。这证明该 CLI 入口是 install 而不是 update，未继续重试，也未调用 raw update API。
+- **状态核对：** 应用仍为 2.1.1、状态 `start`；LMM 没有运行容器；没有新增 Compose/network/image 变化。正式升级仍待 App Center 真正 update 入口和 `upgrade_init` root 能力证据。
+
+## 2026-10-30 — FNOS-CONTROLLED-APP-CENTER-UPDATE-STOPPED
+
+- **真实入口：** 通过 fnOS 应用中心“手动安装 → 从 NAS 添加”选取 `/vol1/1000/1/localmediamanager-2.1.6.fpk`，确认一次“同意”后进入真正的“更新中”流程；没有再次使用 install CLI，也没有盲目重试。
+- **结果：** fnOS EventLogger 记录“应用 本地媒体管理器 更新失败。原因：执行更新初始化脚本失败。”；App Center 没有进入新版 Compose 启动。
+- **证据：** 最新 `${TRIM_PKGVAR}/run/lifecycle-timing.json` 仅有失败运行；`${TRIM_PKGVAR}/run/image-update/state.json` 不存在，只有 `image-update/update.lock`。这与 `upgrade_init` 在非 root 身份被安全门拒绝一致，证明当前真机的 Compose 前置权限链仍未打通。
+- **恢复：** LMM 创建的 stopped/created 容器 `localmediamanager-localmediamanager-server-1` 已按容器 ID 单独移除；没有删除镜像、网络、数据库、媒体、配置或持久化卷。当前应用仍为 2.1.1，LMM 无运行容器，Hermes 容器保持运行。
+- **后续候选：** 已重新构建包含可见权限诊断的 2.1.7 FPK：`artifacts/fnos-release-2.1.7-precomposefix/localmediamanager-2.1.7.fpk`，443,248 bytes，SHA-256 `8108FF07E664564A3B5622763B93BFDD15B985FC71EA19840D32FAF068118871`。在确认 fnOS 为前置钩子提供 root Docker 能力或提供官方 root 预检入口前，不部署此包。

@@ -26,6 +26,9 @@ STATE_DIR = VAR / "run" / "image-update"
 STATE = STATE_DIR / "state.json"
 LOCK = STATE_DIR / "update.lock"
 OFFLINE = pathlib.Path(os.environ.get("LMM_OFFLINE_IMAGE_TAR", str(VAR / "updates" / "localmediamanager-images.tar")))
+# Registry access is an explicit maintenance action.  Lifecycle callbacks must
+# never turn a missing local image into an unexpected public pull.
+ALLOW_REGISTRY = os.environ.get("LMM_ALLOW_REGISTRY_PULL", "0") == "1"
 
 
 class UpdateError(Exception):
@@ -50,14 +53,28 @@ def atomic(path, value):
     os.replace(temporary, path)
 
 
+def compose_path():
+    return pathlib.Path(os.environ.get("LMM_COMPOSE_FILE", str(COMPOSE)))
+
+
 def compose_images():
-    if not COMPOSE.is_file():
+    contract = os.environ.get("LMM_EXPECTED_IMAGES")
+    if contract:
+        try:
+            images = json.loads(contract)
+        except (TypeError, ValueError):
+            raise UpdateError("compose-image-contract-invalid")
+        if not isinstance(images, list) or not images or any(not isinstance(image, str) or not image for image in images):
+            raise UpdateError("compose-image-contract-invalid")
+        return list(dict.fromkeys(images))
+    compose = compose_path()
+    if not compose.is_file():
         raise UpdateError("compose-missing")
     env = dict(os.environ)
     env.setdefault("TRIM_APPDEST", str(APP))
     env.setdefault("TRIM_PKGVAR", str(VAR))
     try:
-        result = subprocess.run(["/usr/bin/docker", "compose", "-f", str(COMPOSE),
+        result = subprocess.run(["/usr/bin/docker", "compose", "-f", str(compose),
                                  "config", "--format", "json"], text=True,
                                 capture_output=True, timeout=30, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -96,6 +113,21 @@ def image_present(reference):
     except (UpdateError, ValueError, IndexError, TypeError):
         return False
 
+def offline_candidates():
+    candidates = [OFFLINE]
+    try:
+        state = json.loads(STATE.read_text(encoding="utf-8"))
+        state_tar = state.get("tar")
+        if state_tar:
+            candidates.append(pathlib.Path(state_tar))
+    except (OSError, ValueError, TypeError):
+        pass
+    unique = []
+    for candidate in candidates:
+        if candidate not in unique:
+            unique.append(candidate)
+    return unique
+
 
 def write_state(state, **extra):
     value = {"state": state, "time": int(time.time()), **extra}
@@ -125,6 +157,38 @@ def apply():
     if not missing:
         write_state("local-complete", images=references, missing=[], elapsedMs=round((time.monotonic() - started) * 1000), prepared=references)
         return 0
+
+    offline = next((candidate for candidate in offline_candidates() if candidate.is_file()), None)
+    if offline is not None:
+        load_started = time.monotonic()
+        write_state("offline-loading", images=references, missing=missing,
+                    prepared=[reference for reference in references if reference not in missing],
+                    elapsedMs=round((time.monotonic() - started) * 1000))
+        try:
+            docker("load", "--input", str(offline), timeout=1800)
+        except UpdateError as exc:
+            write_state("failed", images=references, missing=missing,
+                        reason="offline-load-failed", error=str(exc),
+                        loadElapsedMs=round((time.monotonic() - load_started) * 1000),
+                        elapsedMs=round((time.monotonic() - started) * 1000))
+            raise
+        if any(not image_present(reference) for reference in references):
+            remaining = [reference for reference in references if not image_present(reference)]
+            write_state("failed", images=references, missing=remaining,
+                        reason="offline-verification-failed",
+                        loadElapsedMs=round((time.monotonic() - load_started) * 1000),
+                        elapsedMs=round((time.monotonic() - started) * 1000))
+            raise UpdateError("offline-verification-failed")
+        write_state("offline-complete", images=references, missing=[], prepared=references,
+                    loadElapsedMs=round((time.monotonic() - load_started) * 1000),
+                    elapsedMs=round((time.monotonic() - started) * 1000))
+        return 0
+
+    if not ALLOW_REGISTRY:
+        write_state("failed", images=references, missing=missing,
+                    reason="offline-image-bundle-required", prepared=[reference for reference in references if reference not in missing],
+                    elapsedMs=round((time.monotonic() - started) * 1000))
+        raise UpdateError("offline-image-bundle-required")
 
     write_state("registry-pulling", images=references, missing=missing,
                 prepared=[reference for reference in references if reference not in missing],
