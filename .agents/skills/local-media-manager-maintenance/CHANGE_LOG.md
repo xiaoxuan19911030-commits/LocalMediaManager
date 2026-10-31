@@ -3746,3 +3746,9 @@
 - **证据：** 真机 2.1.9 的七个 Compose 容器均为 running/healthy，但 fnOS 连续记录“启用成功”后“异常退出”；包用户 status 与 root status 使用不同受保护运行目录，无法读取 root 启用标记，返回码 3 被 fnOS 判定为退出。
 - **处理：** 包用户 status 保持只读并直接返回成功；root status 继续执行 Docker-backed 容器核验，并消费受限 staged 授权交接。未修改数据库、媒体挂载、容器配置或生命周期重建逻辑。
 - **验证：** 需以 2.2.1 完整 Server/Remote Edge 镜像、FPK、镜像 tar 和 fnOS 真机回归确认。
+
+## 2026-10-31 — FNOS-FAST-UPGRADE-PATH-2.2.2
+
+- **处理：** 恢复 install_init/upgrade_init 的轻量成功返回；镜像由用户导入 Docker，升级回到原有 callback refresh 路径，避免前置镜像门禁在 fnOS 初始化阶段阻断更新。
+- **范围：** 保留 2.2.x 状态误报修复和 staged root 消费；不修改数据库、媒体挂载或容器数据。
+- **验证：** 需完成 2.2.2 FPK/tar 门禁和真机原地升级确认。

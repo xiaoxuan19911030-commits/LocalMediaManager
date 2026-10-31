@@ -1,3 +1,4 @@
 #!/bin/bash
-set -eu
-exec /usr/bin/python3 -I "$(dirname "$0")/lifecycle_preflight.py" prepare upgrade
+
+### Keep fnOS upgrades on the original fast lifecycle path.
+exit 0
