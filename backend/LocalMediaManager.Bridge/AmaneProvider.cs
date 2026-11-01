@@ -30,7 +30,7 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null) : IMetadat
 
         int budgetSeconds = Math.Min(Math.Max(settings.Amane.TimeoutSeconds, 1), MaximumSyncWaitSeconds);
         TimeSpan budget = TimeSpan.FromSeconds(budgetSeconds);
-        using HttpClient client = clients?.CreateClient("Amane") ?? new HttpClient();
+        using HttpClient client = CreateClient(settings);
         client.Timeout = budget;
         AmaneApiClient api = new(client, settings.Amane.BaseUrl, settings.Amane.ApiToken);
         Stopwatch total = Stopwatch.StartNew();
@@ -158,7 +158,7 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null) : IMetadat
         Stopwatch timer = Stopwatch.StartNew();
         if (!settings.Amane.Enabled) return new(false, Name, "Amane 未启用。", timer.ElapsedMilliseconds);
         try {
-            using HttpClient client = clients?.CreateClient("Amane") ?? new HttpClient();
+            using HttpClient client = CreateClient(settings);
             client.Timeout = TimeSpan.FromSeconds(Math.Min(settings.Amane.TimeoutSeconds, 30));
             AmaneConnection connection = await new AmaneApiClient(client, settings.Amane.BaseUrl, settings.Amane.ApiToken).InspectAsync(cancellationToken);
             return new(true, Name, $"Amane API 已连接，版本 {connection.Version}。", timer.ElapsedMilliseconds);
@@ -169,6 +169,15 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null) : IMetadat
 
     private static Task LogAsync(MetadataProviderContext settings, string message, CancellationToken token) =>
         settings.ProviderLog?.Invoke("Amane", message, token) ?? Task.CompletedTask;
+
+    private HttpClient CreateClient(MetadataProviderContext settings)
+    {
+        // Tests may inject a fake factory. Production uses the same persisted
+        // provider network settings as MetaTube/JavBus so Amane follows the
+        // configured Xray HTTP entry instead of bypassing it.
+        return clients?.CreateClient("Amane")
+            ?? ProviderHttpClients.Create(settings.Amane.TimeoutSeconds, settings.NetworkSettings);
+    }
 
     private static string DescribeError(Exception error, string token = "") => error is HttpRequestException http && http.StatusCode is HttpStatusCode status
         ? $"HTTP {(int)status}"

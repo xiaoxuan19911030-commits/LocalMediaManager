@@ -1,3 +1,10 @@
+## 2026-11-02 - 独立刮削服务代理链路审查
+
+- **调查结论：** MetaTube 已通过现有 `metadata.metatube.baseUrl` 调用；Xray 代理入口由 `metadata.network.proxyMode/proxyUrl` 和 `ProviderHttpClients` 控制，LMM Compose 未重新包含 MetaTube、Amane 或 Xray。当前环境没有可用 `trim-cli`，NAS 上三个服务的实际地址、端口、Token 与代理出口未能只读核验。
+- **确认缺陷：** 生产 `AmaneProvider` 使用默认 `IHttpClientFactory` 时没有读取统一 Provider Network 设置，Amane 主任务/状态请求可能绕过已配置的 HTTP 代理。
+- **处理：** 保留测试注入的 HttpClient 工厂；生产回退改用 `ProviderHttpClients.Create(..., settings.NetworkSettings)`，使 Amane 与 MetaTube/JavBus 共用现有代理配置。未修改 Compose、独立服务、数据库、媒体或安装升级脚本。
+- **验证：** Bridge 定向 Amane/Amane API/ProviderHttpClients 测试 33/33 通过；仅有既有 TagCatalog nullable warnings 和测试分析器提示。NAS 真机连接、实际 Amane 任务、MetaTube 刮削及 Xray 出口仍待具备 fnOS 只读管理通道后验证。
+
 ## 2026-11-02 - WebView 启动诊断与目录选择恢复
 
 - **根因：** fnOS 启动阶段的临时 HTTP 502 连续达到阈值后调用 `show(true)`，把诊断状态永久标记为 fatal；后续 API 恢复 200 时未清除该状态，`SENTINEL_HIDE_RESULT` 因 `fatal=true` 保留遮罩，遮挡设置页的备份目录和媒体资源目录按钮。
