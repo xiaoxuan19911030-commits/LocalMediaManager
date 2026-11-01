@@ -1,3 +1,17 @@
+## 2026-11-02 - NAS 独立刮削服务现场核验
+
+- **现场证据：** fnOS Docker 只读检查确认 `metatube-official` 发布 `5801 -> 8080`，`amane-official` 发布 `5800 -> 8000`；两者健康接口分别返回 MetaTube `v1.4.0-c0e053f` 和 Amane `0.24.1`。`nas-public-xray` 运行于 `nas-public-proxy-net`，健康检查通过但没有宿主端口；MetaTube/Amane 通过同一共享网络使用 `nas-public-xray:17890/17891`。
+- **现有配置：** LMM 原设置为 MetaTube `127.0.0.1:8080`、Amane `amane:8000`，均不适合当前独立部署。已在 fnOS LMM 设置中保存 MetaTube `192.168.3.17:5801` 和 Amane `192.168.3.17:5800`，保留原 Amane Token；未启用 Amane、未修改 Xray 凭据或独立 Compose。
+- **阻塞根因：** LMM Server 仅连接 `localmediamanager_default`（`172.19.0.0/16`），独立服务连接 `nas-public-proxy-net`（`172.24.0.0/16`）；LMM 现场检测仍返回 MetaTube 不可用。需要明确授权后才能连接现有外部网络或为独立 Xray 增加宿主端口，当前未执行任何网络结构变更。
+- **未完成：** LMM 内实际 MetaTube 搜索/刮削、Amane 认证任务和 Xray 代理出口尚未通过；核心服务、独立服务均未停止、重建、升级或删除。
+
+## 2026-11-02 - 独立服务网络持久化与 Amane 0.24 兼容
+
+- **源代码修复：** `AmaneApiClient` 在旧的 `/openapi.json` 返回 404 时回退到 Amane 0.24.x 使用的 `/api/openapi.json`；已有健康、认证和任务契约校验保持不变。
+- **fnOS Compose：** Server 服务声明现有外部网络 `nas-public-proxy-net`，并同步到 `fnos/cmd/media-auth.compose.yaml`；Gateway、Remote Edge 及独立 MetaTube、Amane、Xray 服务均未加入 LMM 项目。
+- **现场验证：** 只读检查确认 Server 同时位于 `localmediamanager_default` 与 `nas-public-proxy-net` 且保持 healthy；MetaTube 检测显示“已连接”，手动代理地址保存为 `http://nas-public-xray:17890`。当前部署的 2.3.8 尚未包含上述源码兼容补丁和 Compose 持久化声明，需随后续正式包验证 App Center 重建/升级行为。
+- **测试：** AmaneApiClient、AmaneProvider、ProviderHttpClients 定向测试 34/34 通过。
+
 ## 2026-11-02 - 独立刮削服务代理链路审查
 
 - **调查结论：** MetaTube 已通过现有 `metadata.metatube.baseUrl` 调用；Xray 代理入口由 `metadata.network.proxyMode/proxyUrl` 和 `ProviderHttpClients` 控制，LMM Compose 未重新包含 MetaTube、Amane 或 Xray。当前环境没有可用 `trim-cli`，NAS 上三个服务的实际地址、端口、Token 与代理出口未能只读核验。

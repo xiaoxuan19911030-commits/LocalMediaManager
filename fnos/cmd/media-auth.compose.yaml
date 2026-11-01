@@ -59,6 +59,9 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
+    networks:
+      - default
+      - nas-public-proxy-net
 
   localmediamanager-gateway-proxy:
     image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:2.3.9
@@ -117,3 +120,9 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
+
+networks:
+  # Existing fnOS-managed independent MetaTube/Amane/Xray project network.
+  # App Center keeps this attachment when it recreates the LMM project.
+  nas-public-proxy-net:
+    external: true

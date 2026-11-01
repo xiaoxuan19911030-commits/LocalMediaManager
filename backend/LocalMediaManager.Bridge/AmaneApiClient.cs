@@ -40,7 +40,14 @@ public sealed class AmaneApiClient
     public async Task<AmaneConnection> InspectAsync(CancellationToken cancellationToken)
     {
         JsonElement health = await SendAsync(HttpMethod.Get, "api/health", null, cancellationToken);
-        JsonElement api = await SendAsync(HttpMethod.Get, "openapi.json", null, cancellationToken);
+        JsonElement api;
+        try {
+            api = await SendAsync(HttpMethod.Get, "openapi.json", null, cancellationToken);
+        }
+        catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound) {
+            // Amane 0.24.x serves the document below /api while older releases used the root path.
+            api = await SendAsync(HttpMethod.Get, "api/openapi.json", null, cancellationToken);
+        }
         if (Text(health, "status") != "ok" || !api.TryGetProperty("info", out JsonElement info)
             || Text(info, "title") != "Amane API")
             throw new InvalidOperationException("目标服务未通过 Amane API 身份核对，不能沿用 MDC-NG 地址。");
