@@ -224,3 +224,9 @@
 ## 2026-11-02 - FNOS-GATEWAY-IMAGE-INCOMPLETE-INDEX (2.3.7 source)
 
 - 离线镜像包里的 nginx 是缺少 14 个平台数据的多平台清单，fnOS 导入时静默跳过，导致网关镜像缺失、安装失败。网关改为本项目构建的单平台版本化镜像 `localmediamanager-gateway:<VERSION>`，镜像包生成与发布预检新增完整性校验。未构建、未部署。
+## 2026-11-02 - fnOS 目录选择保存修复
+
+- **根因：** fnOS 共享目录选择器返回已校验的 `/media-roots/...` 服务器路径后，设置页 Web 保存逻辑无条件覆盖为 `/data/MediaStorage`，导致媒体资源目录和备份目录选择看起来没有反应。
+- **处理：** Web 保存保留选择器返回的受控服务器路径，同时继续清除仅用于桌面端的 fallback 标记；未改变 fnOS 安装、升级、挂载控制器或数据迁移逻辑。
+- **验证：** `pnpm exec tsc --noEmit`、`git diff --check` 通过。
+

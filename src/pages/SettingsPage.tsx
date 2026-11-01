@@ -382,8 +382,14 @@ export default function SettingsPage() {
     const generatedCoverAtStart = generatedCoverDraft ? clone(generatedCoverDraft) : undefined
     setBusy(true); setError(''); setSaveState('saving')
     try {
+      // fnOS returns a validated container path (for example
+      // `/media-roots/<stable-id>/Movies`) after the shared-folder picker.
+      // Preserve that path when saving from Web; replacing it with the
+      // runtime default made both media and backup directory selection look
+      // like no-ops and prevented the lifecycle controller from remounting
+      // the selected host directory.
       const preparedDraft = clientCapabilities().isWeb
-        ? { ...draft, mediaStorage: { ...draft.mediaStorage, rootPath: SERVER_MEDIA_STORAGE_ROOT, usingFallbackDefault: false } }
+        ? { ...draft, mediaStorage: { ...draft.mediaStorage, usingFallbackDefault: false } }
         : draft
       const result = await bridge.saveAllSettings(preparedDraft, createMissingMediaStorageRoot)
       if (generatedCoverDraft && (!generatedCoverOriginal || stable(generatedCoverDraft) !== stable(generatedCoverOriginal))) await bridge.saveGeneratedCoverSettings(generatedCoverDraft)
