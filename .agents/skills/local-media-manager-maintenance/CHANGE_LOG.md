@@ -3876,3 +3876,10 @@
 - **处理方式：** `upgrade` 现在只读取随 FPK 更新的 `cmd/media-auth.compose.yaml`（或显式 `LMM_EXPECTED_IMAGES` 契约），不读取 live `app/docker` 或 `LMM_COMPOSE_FILE`；`install` 保留显式 Compose 测试/契约路径。缺少目标 tag 仍返回 79 并保持旧服务不受触碰。
 - **回归验证：** `wsl python3 -m unittest tools/test_fnos_image_preflight.py` 4/4 PASS；`wsl bash -n` 生命周期脚本 PASS；`git diff --check` PASS。
 - **未完成与边界：** 尚未重新构建 FPK、导入镜像或在 fnOS 真机执行升级；需要后续按手动发布流程生成新包并在设备上确认目标 tag 检查结果。
+
+## 2026-11-01 — FNOS-IMAGE-PREFLIGHT-2.3.6-PACKAGE
+
+- **授权与范围：** 用户要求生成可供 fnOS 手动试装的 2.3.6 安装包；仅包含核心 Server、Gateway nginx 与 Remote Edge，未上传、未连接 NAS、未操作正式数据。
+- **处理方式：** VERSION 按项目规则从 2.3.5 递增到 2.3.6，统一同步 FPK manifest、Compose、Web、Server/Remote Edge 与桌面版本字段；升级前置检查随包读取 `cmd/media-auth.compose.yaml`，不读取旧 live Compose。
+- **构建与验证：** Server/Remote Edge 使用最终提交完整 revision、linux/amd64 与锁定 FFmpeg 运行层；合并 tar 精确包含 3 个 Compose 镜像；FPK 使用官方 Linux fnpack 从干净 staging 构建。最终 release preflight、FPK payload、Compose、镜像 tar 内容、原生权限及真实 Docker 媒体授权回归全部通过；fnOS 平台真机事件仍未验证。
+- **产物：** `artifacts/fnos-release-2.3.6/localmediamanager-images-2.3.6.tar` 与 `artifacts/fnos-release-2.3.6/localmediamanager-2.3.6.fpk` 的最终 SHA-256、Image ID 和完整 revision 以本条目对应的最终提交和预检日志为准。
