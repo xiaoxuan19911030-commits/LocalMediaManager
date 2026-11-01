@@ -655,3 +655,10 @@ fnOS 安装壳的已知稳定恢复产物：
 - 七镜像已在 NAS 导入并核验通过。升级前 DB/WAL/SHM 快照位于 `/vol1/@appdata/localmediamanager/data/data/backups/pre-2.1.6-20261029-2350`。
 - FPK 位于用户上传目录 `/vol1/1000/1/localmediamanager-2.1.6.fpk`。fnOS CLI install/task 返回 `10236`，未安装；应用仍为 2.1.1，已清理 0 字节临时 tpk。下一步必须使用 App Center 原地更新入口。
 
+
+## 2026-11-02 — 2.3.9：升级后 LMM 镜像保留清理（已构建、未部署）
+
+- 源码 revision：`c9a716878caf9937f9937a24756331f8beeb9e14`；新增受限 `image_retention.py`，只处理固定 LMM 三仓库的版本 tag，保留当前及最近两个版本，容器引用或 Docker 查询失败时安全跳过。
+- 产物：`artifacts/fnos-release-2.3.9/localmediamanager-images-2.3.9.tar` 与 `artifacts/fnos-release-2.3.9/localmediamanager-2.3.9.fpk`。
+- 本地验证：镜像 tar/FPK 发布预检退出码 0；安装预检、镜像保留、媒体控制器专项共 67/67；三镜像 linux/amd64、同一 revision、固定 tag 与 `pull_policy: never`。
+- NAS：未连接、未上传、未安装、未升级；真实 App Center 清理时序与平台事件仍待真机确认。

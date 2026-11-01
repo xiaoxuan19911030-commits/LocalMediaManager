@@ -3908,3 +3908,12 @@
 - **产物：** `artifacts/fnos-release-2.3.8/localmediamanager-images-2.3.8.tar` 与 `artifacts/fnos-release-2.3.8/localmediamanager-2.3.8.fpk`；合并 tar 只包含 Server、Gateway、Remote Edge 三个精确版本 tag，FPK 不内置镜像。
 - **验证：** Server/Edge/Gateway 构建均为 linux/amd64；`IMAGE_TAR_COMPLETE=PASS`；发布预检退出码 0，Compose/FPK 核心服务、固定 tag、`pull_policy: never`、FPK 不含镜像、媒体授权隔离回归全部通过；媒体授权回归报告 `FNOS_PLATFORM_EVENTS=NOT_TESTED`。
 - **限制：** GHCR 未推送，NAS 真机安装/升级、App Center 原生旧镜像保留策略及真实平台事件仍待用户手动确认。
+
+## 2026-11-02 — FNOS-INSTALL-UPGRADE-IMAGE-RETENTION-2.3.9-RELEASE
+
+- **授权与范围：** 按本任务补充实现升级成功后的 LMM 专属镜像保留清理并重新构建正式手动导入产物；未上传或安装 NAS，未迁移、删除或覆盖用户数据。
+- **处理：** 新增 `cmd/image_retention.py`，仅匹配固定 LMM 三个仓库的单数字三段版本 tag。升级 callback 在媒体授权阶段成功完成后 best-effort 调用；保留当前版本及最新两个发现版本，运行中/已停止容器引用的镜像、当前 Compose 镜像和非 LMM/共享镜像均跳过；任一 Docker 查询或删除失败均跳过且不改变升级结果，升级失败不会调用清理。
+- **版本与提交：** VERSION 按规则从 2.3.8 递增到 2.3.9；源码发布 revision `c9a716878caf9937f9937a24756331f8beeb9e14`；实现提交 `4c717ff`，版本提交 `c9a7168`。
+- **产物：** `artifacts/fnos-release-2.3.9/localmediamanager-images-2.3.9.tar` 与 `artifacts/fnos-release-2.3.9/localmediamanager-2.3.9.fpk`；FPK 不内置镜像，Compose 仍仅包含 Server、Gateway、Remote Edge。
+- **验证：** 镜像 tar 完整性、FPK/Compose 发布预检退出码 0；镜像保留专项 4/4，安装预检/媒体控制器专项共 67/67，生命周期 Shell 语法通过；媒体授权回归 `PASS`，`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- **限制：** GHCR 未推送，NAS 真机安装/升级、App Center 原生事件和真实平台清理结果仍待用户手动确认。
