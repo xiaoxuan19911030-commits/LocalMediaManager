@@ -3863,3 +3863,8 @@
 - **验证：** Linux Python `tools.test_fnos_media_controller` 57/57、`tools.test_fnos_data_source_guard` 8/8（含 server-entrypoint 真实脚本身份场景）、`tools.test_fnos_shell_line_endings` PASS；`bash -n`/`sh -n` 通过；渲染后的 Compose YAML 可解析。PowerShell 脚本未执行（沙箱无 pwsh），Docker 原生回归、镜像/FPK 构建与 fnOS 真机均未执行。
 - **防复发：** 规范 SKILL/FNOS_RUNBOOK/BASELINE_LOCKS/INCIDENTS/CURRENT_STATE 已同步；发布门禁无绕过开关。
 - **未完成：** 见 CURRENT_STATE 同日条目与交付报告中的 Codex 事项；外部图片代理是否改为跟随 `metadata.network` 设置待用户决定。
+# 2026-11-01 — FNOS-IMAGE-PREFLIGHT-BEFORE-COMPOSE-2.3.4
+
+- **问题与证据：** 用户确认三镜像在升级前已导入，但 App Center 创建 Gateway 时报告 `No such image: nginx:1.27-alpine`。源码及生命周期脚本无 `docker image rm/prune`；现有 init 只做 `/data` 守卫，镜像失败发生在 Compose 部分创建之后。
+- **修复范围：** 新增只读 `image_preflight.py`，由 install/upgrade init 在 App Center 停止旧项目前核验可信 Compose 的全部精确 tag、linux/amd64 和 RepoTags；成功写 0600 一次性 marker，callback 必须消费；缺失返回 79，禁止任何 pull/load/tag/remove、容器创建或全项目接管。
+- **验证与边界：** 镜像门禁专项、Controller、数据守卫、Shell 行尾及语法检查通过；发布门禁已校验新 FPK native 文件。仍需真机确认 fnOS 固件确实执行 init hook 并在其之后创建 Compose，不能把本地门禁当作平台行为证明。

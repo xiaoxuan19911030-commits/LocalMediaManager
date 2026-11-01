@@ -186,3 +186,9 @@
 - **证据：** 原生 Docker 回归在撤销全部媒体授权后报告 `actual-media-mount-mismatch`。
 - **根因：** 新版渲染器在空授权时把 `LMM_FNOS_MEDIA_MOUNTS` 写成 `{}`，而运行态匹配契约要求空字符串，导致空授权状态被误判为不一致。
 - **处理与验证：** 空授权继续保留 `LMM_MEDIA_AUTHORIZED=0`，并将映射环境变量写为空字符串；重新运行原生回归和发布预检。
+# 2026-11-01 — FNOS-IMAGE-PREFLIGHT-BEFORE-COMPOSE-2.3.4
+
+- **授权与范围：** 用户确认 2.3.3 升级期间已导入的三镜像在 App Center 创建 Gateway 时出现 `No such image: nginx:1.27-alpine`，授权仅修复 FPK 安装/升级的镜像安全门禁；不接管整个 Docker 项目、不修改数据库、媒体或持久卷。
+- **根因：** 当前源码没有任何镜像删除逻辑，但 `install_init/upgrade_init` 只检查数据目录；App Center 在包内 callback 前拥有 Compose 项目并可能停止旧服务、清理/重建项目，缺失镜像直到 Gateway 创建阶段才暴露，导致部分容器已创建。Compose 的 `pull_policy: never` 使该失败不可自愈。
+- **处理：** 新增 root 生命周期只读 `fnos/cmd/image_preflight.py`。init 阶段从可信 Compose 解析全部精确镜像 tag，校验 `linux/amd64` 与 RepoTag；缺失或不可访问立即返回 79 并写用户可见错误。通过后仅写 0600 一次性标记，callback 必须消费该标记；脚本不执行 pull/load/tag/rm/prune/create/start/stop，未恢复全项目接管。
+- **验证：** 新增镜像门禁隔离测试；Python 专项与既有 fnOS Controller、数据守卫、Shell 行尾回归通过，脚本语法与 diff 检查通过。FPK 门禁已加入新 native 文件。真机 App Center 仍待安装 2.3.4 后验证其确实在停止旧项目前执行 init hook；若平台绕过 init，需保留现场日志，不能由本地测试替代平台结论。

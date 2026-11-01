@@ -1,7 +1,9 @@
 #!/bin/bash
 set -eu
 # fnOS App Center owns image availability and the Docker Compose project.
-# This hook only runs a read-only guard that refuses to let an install switch
-# an existing Server to a different /data directory. It never pulls, loads,
-# creates or starts anything; when Docker is not reachable it is a no-op.
-exec /usr/bin/python3 -I "$(dirname "$0")/data_source_guard.py" install
+# These hooks run before App Center stops/recreates the project. Both checks
+# are read-only: they never pull, load, create, start, stop or remove images
+# or containers. Missing images stop the lifecycle before partial Compose work.
+script_dir="$(dirname "$0")"
+/usr/bin/python3 -I "$script_dir/image_preflight.py" prepare install
+exec /usr/bin/python3 -I "$script_dir/data_source_guard.py" install

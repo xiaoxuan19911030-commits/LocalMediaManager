@@ -1,5 +1,7 @@
 #!/bin/bash
 set -eu
-# Runs before App Center replaces the package and recreates the project.
-# Read-only /data source guard only; see data_source_guard.py.
-exec /usr/bin/python3 -I "$(dirname "$0")/data_source_guard.py" upgrade
+# Runs before App Center stops the old project and replaces the package.
+# Image and /data checks are read-only and must pass before Compose can run.
+script_dir="$(dirname "$0")"
+/usr/bin/python3 -I "$script_dir/image_preflight.py" prepare upgrade
+exec /usr/bin/python3 -I "$script_dir/data_source_guard.py" upgrade
