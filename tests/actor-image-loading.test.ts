@@ -36,9 +36,11 @@ test('stage1 classifies cancelled fetches without opening the fatal panel', () =
   assert.match(source, /const isCancellation = \(error, input, init\)/)
   assert.match(source, /status: cancelled \? 'CANCELLED' : 'FETCH_ERROR'/)
   assert.match(source, /recordCancellation\(\{ type: 'fetch', path, message: safeError\(error\) \}\)/)
-  assert.match(source, /if \(cancelled\) recordCancellation[\s\S]*?else \{ state\.errors\.push/)
+  assert.match(source, /if \(cancelled\) recordCancellation\(\{ type: 'fetch'/)
+  assert.match(source, /else \{ transientServerFailures\+\+; state\.errors\.push/)
   assert.match(source, /if \(isCancellation\(event\.reason\)\) \{ recordCancellation\(item\); return; \}/)
-  assert.match(source, /if \(response\.status >= 400 && !isImagePath\(path\)\) show\(true\)/)
+  assert.match(source, /if \(response\.status >= 500 && !isImagePath\(path\)\) \{ transientServerFailures\+\+; if \(transientServerFailures >= 3\) show\(false\); \}/)
+  assert.match(source, /const recoverFromTransientServerFailure = \(\) =>/)
 })
 
 test('loading cleanup covers success, error, and cancellation paths', () => {
