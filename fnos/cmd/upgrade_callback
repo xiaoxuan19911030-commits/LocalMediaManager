@@ -26,4 +26,7 @@ if [ "$rc" -ne 0 ]; then
   echo "LMM-UPGRADE-DEFERRED stage=MEDIA_AUTH_REFRESH rc=$rc" >&2
 fi
 /usr/bin/python3 -I "$timing" finish "$run_id" completed 2>/dev/null || true
+# Best-effort post-success housekeeping. It only removes unused, versioned
+# LMM tags outside the current release and never changes Compose or data.
+/usr/bin/python3 -I "$script_dir/image_retention.py" >/dev/null 2>&1 || true
 exit 0

@@ -152,6 +152,7 @@ $required = @(
   'app\docker\docker-compose.yaml'
   'cmd\media_auth_controller.py'
   'cmd\image_preflight.py'
+  'cmd\image_retention.py'
   'cmd\media-auth.compose.yaml'
   'cmd\data_source_guard.py'
   'config\privilege'
