@@ -1,25 +1,27 @@
 #!/bin/bash
 set -eu
+# App Center has already installed the package and created the project.
+# Apply the persisted fnOS media authorization to the Server only.
+# Exit codes from media_auth_controller.py refresh:
+#   0  synchronized or staged for a later privileged retry
+#   65 data-safety refusal (wrong /data source or non-media mount change)
+#   other  transient/optional failure -> deferred, does not fail the install
 script_dir="$(dirname "$0")"
 timing="$script_dir/lifecycle_timing.py"
-preflight="$script_dir/lifecycle_preflight.py"
-set +e
-/usr/bin/python3 -I "$preflight" consume install
-preflight_rc=$?
-if [ "$preflight_rc" -ne 0 ]; then exit "$preflight_rc"; fi
-run_id=$(/usr/bin/python3 - <<'PY'
-import json, os
-p=os.path.join(os.environ.get('TRIM_PKGVAR','/var/packages/localmediamanager'),'run','lifecycle-timing.json')
-try: print(json.load(open(p,encoding='utf-8'))['runs'][-1]['runId'])
-except Exception: print('')
-PY
-)
-set -e
-started_s=$(date +%s)
+run_id=$(/usr/bin/python3 -I "$timing" begin install 2>/dev/null || true)
+started=$(date +%s)
 set +e
 /usr/bin/python3 -I "$script_dir/media_auth_controller.py" refresh
-media_rc=$?
+rc=$?
 set -e
-/usr/bin/python3 -I "$timing" stage "$run_id" CONTAINER_RECONCILE "$(( ( $(date +%s) - started_s ) * 1000 ))" 2>/dev/null || true
-/usr/bin/python3 -I "$timing" finish "$run_id" "$([ "$media_rc" -eq 0 ] && echo completed || echo failed)" 2>/dev/null || true
-exit "$media_rc"
+/usr/bin/python3 -I "$timing" stage "$run_id" MEDIA_AUTH_REFRESH "$(( ( $(date +%s) - started ) * 1000 ))" 2>/dev/null || true
+if [ "$rc" -eq 65 ]; then
+  echo "LMM-INSTALL-FAILED stage=MEDIA_AUTH_REFRESH reason=data-safety rc=$rc" >&2
+  /usr/bin/python3 -I "$timing" finish "$run_id" failed data-safety 2>/dev/null || true
+  exit "$rc"
+fi
+if [ "$rc" -ne 0 ]; then
+  echo "LMM-INSTALL-DEFERRED stage=MEDIA_AUTH_REFRESH rc=$rc" >&2
+fi
+/usr/bin/python3 -I "$timing" finish "$run_id" completed 2>/dev/null || true
+exit 0

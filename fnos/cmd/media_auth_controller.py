@@ -30,6 +30,11 @@ CONTROL = os.environ.get('LMM_CONTROL_DIR', DEFAULT_CONTROL)
 API_SOCKET = '/var/run/trim_open_gateway_apiscope.socket'
 POLL_SECONDS = 15
 DOCKER = '/usr/bin/docker'
+# Exit code for refusals that protect user data (wrong /data source, changed
+# non-media mounts). Lifecycle callbacks fail only on this code; every other
+# controller failure is transient and deferred to the worker/status retry.
+DATA_SAFETY_EXIT = 65
+DATA_SAFETY_ERRORS = {'persistent-data-mount-mismatch', 'non-media-mount-change-refused'}
 SCRIPT = pathlib.Path(__file__).resolve()
 
 
@@ -312,6 +317,10 @@ class Controller:
         self.var = os.path.realpath(os.environ['TRIM_PKGVAR'])
         if self.app == '/' or self.var == '/' or self.app == self.var or SCRIPT.is_relative_to(self.app):
             raise SyncError('unsafe-package-layout')
+        # Persistent data always lives below the fnOS-provided TRIM_PKGVAR,
+        # exactly as rendered by the packaged Compose (${TRIM_PKGVAR:?}/data).
+        # There is no alternate/override root: a second source of truth for
+        # /data is what previously moved Servers to an unrelated directory.
         self.template = trusted_file(SCRIPT.with_name('media-auth.compose.yaml'))
         images = re.findall(r'^    image: (ghcr\.io/xiaoxuan19911030-commits/localmediamanager-server:[0-9]\.[0-9]\.[0-9])$', self.template, re.M)
         if len(images) != 1:
@@ -324,6 +333,18 @@ class Controller:
                     'TRIM_SERVICE_PORT': os.environ.get('TRIM_SERVICE_PORT', '47831')}
         if not self.env['TRIM_SERVICE_PORT'].isdigit():
             raise SyncError('invalid-service-port')
+
+    def data_mount_allowed(self, source):
+        """Accept only the physical ``${TRIM_PKGVAR}/data`` directory.
+
+        fnOS may expose the package directory through an alias (for example a
+        /var/apps or /var/packages symlink) that Docker reports verbatim.
+        Compare canonical host paths so an alias is accepted while every other
+        physical directory is refused.  Never switch /data automatically.
+        """
+        if not isinstance(source, str) or not source:
+            return False
+        return os.path.realpath(source) == os.path.realpath(self.var + '/data')
 
     def docker(self, *args, document=None, timeout=10):
         result = subprocess.run([DOCKER, *args], input=document, text=True, capture_output=True, timeout=timeout,
@@ -404,6 +425,20 @@ class Controller:
                 staged_states = {'staged-docker-unavailable', 'staged-awaiting-platform-start'}
                 if self.sync_state() not in staged_states:
                     return False
+                # A package callback can stage a new authorization document
+                # after its Server container has disappeared.  The privileged
+                # status poll must leave that handoff staged until fnOS has
+                # started or recreated the Server; bootstrapping a project
+                # from a read-only status poll races the platform lifecycle
+                # and makes the staged state impossible to observe.
+                try:
+                    server = self.container(SERVER)
+                except (OSError, subprocess.TimeoutExpired, PermissionError):
+                    self.status('staged-docker-unavailable')
+                    return False
+                if not server or not server.get('State', {}).get('Running'):
+                    self.status('staged-awaiting-platform-start')
+                    return False
                 diagnostic('privileged-reconcile=consume-staged')
                 stage('PRIVILEGED_RECONCILE')
                 self.status('privileged-reconciling')
@@ -427,11 +462,16 @@ class Controller:
 
     def protect_existing_mounts(self, server, document):
         config = json.loads(self.docker(*self.compose_args(), 'config', '--format', 'json', document=document))
-        expected = {v['target']: (v['type'], v['source'], bool(v.get('read_only', False)))
+        # Bind sources are compared by physical path: fnOS may hand Compose an
+        # alias of TRIM_PKGVAR/TRIM_APPDEST while this controller renders the
+        # canonical path.  Any real change of a non-media mount is refused.
+        def canonical(kind, source):
+            return os.path.realpath(source) if kind == 'bind' and source else source
+        expected = {v['target']: (v['type'], canonical(v['type'], v.get('source')), bool(v.get('read_only', False)))
                     for v in config['services'][SERVER].get('volumes', []) if not v['target'].startswith(MEDIA_CONTAINER_ROOT + '/')}
-        actual = {v['Destination']: (v['Type'], v['Source'], not v['RW'])
+        actual = {v['Destination']: (v['Type'], canonical(v['Type'], v.get('Source')), not v['RW'])
                   for v in server['Mounts'] if not v['Destination'].startswith(MEDIA_CONTAINER_ROOT + '/') and v['Type'] != 'tmpfs'}
-        if actual != expected:
+        if expected != actual:
             raise SyncError('non-media-mount-change-refused')
 
     def reconcile(self, allowed=lambda: True):
@@ -445,6 +485,11 @@ class Controller:
         stage('RESOLVE_PATHS')
         document = render(self.template, paths)
         stage('PREPARE_COMPOSE')
+        # fnOS App Center owns the project: it creates, starts and recreates
+        # every service from the packaged Compose. This controller only keeps
+        # the Server's media mounts in line with the persisted authorization.
+        # It never bootstraps the project, never recreates other services and
+        # never adopts or removes containers it did not create.
         docker_unavailable = False
         try:
             server = self.container(SERVER)
@@ -455,57 +500,26 @@ class Controller:
                 raise
             server, docker_unavailable = None, True
         own_running = bool(server and server['State']['Running'] and server['Config']['Image'] == self.image)
-        # A failed fnOS upgrade can leave the Server container stopped while
-        # its Compose network has been removed.  In that state the platform's
-        # normal `start` only reports "network ... not found" and never gives
-        # the root lifecycle a chance to recover.  Treat an existing stopped
-        # Server using this release image as a constrained project bootstrap;
-        # Compose recreates the fixed networks/containers without touching
-        # volumes or the host media paths.
-        stale_server = bool(server and not server['State']['Running'] and
-                            server['Config']['Image'] == self.image)
-        # Validate the persistent data mount for every existing Server
-        # container, including a stale container from the previous release.
-        # A version mismatch must never allow Compose to be recreated against
-        # a fresh or alternate data directory.
+        # Validate the persistent data mount of any existing Server container
+        # (current or previous release). /data is never switched here.
         if server:
             data = [m for m in server['Mounts'] if m['Destination'] == '/data']
-            if len(data) != 1 or data[0]['Source'] != self.var + '/data' or data[0]['Type'] != 'bind':
+            if len(data) != 1 or not self.data_mount_allowed(data[0]['Source']) or data[0]['Type'] != 'bind':
                 raise SyncError('persistent-data-mount-mismatch')
             if own_running and not self.matches(server, paths):
                 self.protect_existing_mounts(server, document)
         stage('COMPOSE_CONFIG')
+        # Publish the rendered document where App Center reads the project
+        # (resource path "docker"), so its own next start keeps the mounts.
         atomic(self.app + '/docker/docker-compose.yaml', document)
         # Authorization persistence belongs exclusively to query(). Keeping
         # Compose reconciliation read-only with respect to that state ensures
         # only an explicit successful empty official response can clear it.
-        if not own_running and not stale_server or not allowed():
+        if not own_running or not allowed():
+            # The platform has not (re)started the current Server yet, or
+            # Docker is not reachable from this identity. Leave a staged
+            # handoff for the running worker / privileged status poll.
             self.status('staged-docker-unavailable' if docker_unavailable else 'staged-awaiting-platform-start')
-            return
-        if stale_server:
-            if not allowed():
-                return
-            stage('DOCKER_PROJECT_BOOTSTRAP')
-            self.status('synchronizing')
-            self.docker(*self.compose_args(), 'up', '-d', '--force-recreate',
-                        '--no-build', '--pull', 'never', document=document, timeout=180)
-            updated = self.container(SERVER)
-            if not updated or not updated['State']['Running']:
-                raise SyncError('server-bootstrap-failed')
-            ready = False
-            for _ in range(20):
-                if not allowed():
-                    return
-                try:
-                    self.docker('exec', updated['Id'], 'curl', '--max-time', '2',
-                                '--fail', '--silent', 'http://127.0.0.1:47831/health', timeout=4)
-                    ready = True
-                    break
-                except SyncError:
-                    time.sleep(0.5)
-            if not ready:
-                raise SyncError('server-health-failed')
-            self.status('authorization-query-failed' if query_error else 'synchronized')
             return
         if self.matches(server, paths):
             self.status('authorization-query-failed' if query_error else 'synchronized')
@@ -565,6 +579,14 @@ class Controller:
         self.status('authorization-query-failed' if query_error else 'synchronized')
 
 
+def server_running(controller):
+    """Read-only: is any current-project Server container running?"""
+    ids = controller.docker('ps', '-q', '--filter', 'label=com.docker.compose.project=' + PROJECT,
+                            '--filter', 'label=com.docker.compose.service=' + SERVER,
+                            '--filter', 'status=running').split()
+    return bool(ids)
+
+
 def generation():
     try:
         return pathlib.Path(CONTROL + '/enabled').read_text()
@@ -604,9 +626,17 @@ def run(mode):
         # only caller allowed to consume a staged authorization handoff.
         if os.geteuid() != 0:
             return 0
-        controller.consume_staged()
-        server = controller.container(SERVER)
-        return 0 if server and server['State']['Running'] else 3
+        # Locked baseline exception: a root status poll is the only reliable
+        # consumer of an exact staged media-authorization handoff (the
+        # callback may run before App Center starts the new Server). That
+        # consumer only recreates the Server/Gateway for media mounts (never
+        # the project, never images). Its outcome must never change what
+        # status reports, so any failure is recorded and ignored here.
+        try:
+            controller.consume_staged()
+        except Exception:
+            diagnostic('status-staged-consume-failed stage=%s traceback=\n%s' % (STAGE, traceback.format_exc()))
+        return 0 if server_running(controller) else 3
     if mode == 'daemon':
         current = os.environ.pop('LMM_MEDIA_GENERATION')
         with lock('worker.lock'):
@@ -655,4 +685,6 @@ if __name__ == '__main__':
         # Codes only: exception details may include API tokens or personal paths.
         diagnostic('LMM-UPGRADE-FAILED stage=%s rc=1 exception=%s\n%s' % (STAGE, str(exc), traceback.format_exc()))
         print(str(exc) if isinstance(exc, SyncError) else 'media-synchronization-failed', file=sys.stderr)
-        sys.exit(3 if len(sys.argv) == 2 and sys.argv[1] == 'status' else 1)
+        if len(sys.argv) == 2 and sys.argv[1] == 'status':
+            sys.exit(3)
+        sys.exit(DATA_SAFETY_EXIT if str(exc) in DATA_SAFETY_ERRORS else 1)

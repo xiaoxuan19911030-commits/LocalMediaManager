@@ -1,5 +1,7 @@
 #!/bin/bash
-
-### Keep fnOS install initialization lightweight; image import is handled by
-### the user's Docker import step and Compose uses the already local tags.
-exit 0
+set -eu
+# fnOS App Center owns image availability and the Docker Compose project.
+# This hook only runs a read-only guard that refuses to let an install switch
+# an existing Server to a different /data directory. It never pulls, loads,
+# creates or starts anything; when Docker is not reachable it is a no-op.
+exec /usr/bin/python3 -I "$(dirname "$0")/data_source_guard.py" install

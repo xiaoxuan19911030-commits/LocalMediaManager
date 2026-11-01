@@ -83,3 +83,67 @@
 - **证据：** 2.1.7 安装后 Server、Remote Edge 和其余 Compose 容器持续 healthy，但 fnOS App Center 在启用后把应用状态变为 `start` 并隐藏入口；普通包用户执行 `cmd/main status` 时无法访问 Docker，旧逻辑将容器查询失败当作退出。
 - **处理：** 非 root `status` 改为读取同一生命周期 `enabled/stopped` 标记并保持只读；root `status` 继续执行 Docker 核验和 staged 消费。这样包用户轮询不会误报退出，root 仍负责真实容器状态。
 - **验证：** 目标逻辑已静态核对；2.1.8 需完成 Linux 容器专项回归、FPK/tar 门禁及 fnOS 真机复验。
+- 2.2.2 fnOS 安装回调修复：首次安装时 Docker Compose 可能仍在创建容器，`install_callback` 不再因一次暂时性的刷新失败返回非零并触发 App Center 回滚；改为记录 deferred 并由后续 start/status 生命周期重试。保持原有轻量安装流程、数据目录与镜像导入方式不变。
+- 2.2.2 fnOS 配置回调同样容忍 Docker 启动窗口内的暂时性刷新失败，记录 deferred 并交给后续生命周期重试，避免 App Center 把安装标记为回调异常。
+- 2.2.2 fnOS 启动容错：scraper-proxy 不再硬依赖可选的 xray-egress 健康检查；缺少私有节点配置时主服务、网关和远程边缘仍可启动，代理功能待配置后自动恢复。
+- 2.2.2 fnOS 网关增加固定备用访问端口 47832，应用中心入口异常时仍可通过 NAS 地址直接打开界面。
+
+## 2026-10-31 - FNOS-COMPOSE-MANUAL-SERVER-TAKEOVER
+
+- **当前证据：** fnOS 现场存在名为 `localmediamanager-server` 的手工 Server 容器，但没有 Compose project/service 标签；App Center 依赖图因此报告缺少 `localmediamanager-server`，入口出现 Not Found。
+- **根因与处理：** media authorization reconcile 仅按 Compose 标签查找服务，无法接管该短名容器。新增受限接管路径：只识别精确短名，核对当前 Release 镜像、`/data` 到应用私有 data 的 bind，以及所有非媒体挂载与可信 Compose 一致；核对通过后 stop/rm 该容器（不使用 `-v`/volumes），再仅通过 Compose 重建 Server 服务，使 fnOS 能重新登记服务。任何镜像、持久数据或其他挂载不一致均拒绝操作。
+- **验证状态：** 已完成源码静态审阅与受控单元测试用例编写；尚未构建 FPK 或操作 NAS。部署前需完成 Linux Python 测试、FPK 原生权限/内容门禁及真机入口与数据验收。
+
+## 2026-11-01 - NAS XRAY-SHADOWSOCKS-RUNTIME-FIX
+
+- NAS 私有节点为 Shadowsocks，而旧 xray 入口只支持 VLESS Reality，导致 xray-egress 退出码 23。入口脚本增加受控 Shadowsocks 生成路径，凭据仍只读取 NAS 私有 node.yaml；保留旧入口副本后完成现场替换。
+- 现场重启后 Xray healthy、scraper-proxy running，Compose 七个服务均运行；Server/Gateway/Remote Edge/Amane/MetaTube 保持健康。未修改数据库、WAL/SHM、媒体、收藏、评分或标签。
+- 10 月 27 日数据库备份在 NAS 当前可见路径中未找到；当前主库 749568 字节，UI/API 仍为 0 影片/媒体库/收藏/播放，等待用户自行恢复数据库后再做前后核对。
+
+## 2026-11-01 - DESKTOP-BACKUP-READONLY-VERIFICATION
+
+- 在桌面发现 `lmm-backup-20261027-100024.zip`，只读解包核验；备份版本 2.0.6，数据库 87,453,696 字节、SchemaVersion 32，包含 2513 部影片、1 个媒体库、2 个目录、396 个收藏、604 个评分状态、155 个播放状态、35 个标签和 1178 条影片标签关联。
+- 未将该备份上传、覆盖或恢复到 NAS；当前主库仍保持 749568 字节，等待用户自行执行受控恢复后做前后核对。
+
+## 2026-11-01 - NAS-RESTORED-DATABASE-RESTART-VERIFICATION
+
+- 用户已将桌面备份恢复到 NAS；原 749568 字节主库保留为 `LocalMediaManager.db.before-restore`，当前实际主库 87,453,696 字节，Server 仍绑定 `/vol1/@appdata/localmediamanager/data:/data`。
+- 真机网页核对：服务 2.2.2 已连接，影片墙 2512 部，收藏 537 部，播放记录 155 部；影片详情和播放入口可见，任务中心与设置页可打开。
+- 受控应用重启后七个 Compose 容器均运行，Server/Gateway/Remote Edge/Amane 健康，Xray healthy 且重启次数 0；三个授权目录仍可在选择器中列出。未执行同步、截图生成、扫描或媒体库修改。
+- 当前备份中的媒体库定义显示为离线，待用户后续更换存储文件夹时再重新指向目录；不在本轮自动修复。
+
+## 2026-11-01 — 媒体库旧根修复核对与取消扫描事件
+
+- 将媒体库 1 的两个目录更新为当前 fnOS 授权挂载：`/media-roots/3ed0fb153c36/data` 与 `/media-roots/089f6619d387/电影`；API 返回保存成功，库当前状态为 Online。
+- 发现历史 `MediaFiles` 中仍有旧根 `/media-roots/5da85c9b25dd/ca-ES/data`。旧根对应宿主 `/vol1/1000/bcbcbcbc`，新根对应 `/vol1/1000/bcbcbcbc/ca-ES`；不能仅凭库 Online 判断全部路径已修复。
+- 曾误启动一次 `POST /api/libraries/1/scan`（task 19216，`autoSync=false`），随后立即取消。任务已处理 2388 项并记录为 Relink；未执行元数据同步。当前再次核对：仪表盘影片 2512、收藏 537、播放记录 155、标签 35，媒体库缺失文件 0；仍需后续受控处理残留旧根，不得再启动扫描。
+- 已创建并验证数据库备份：`/data/data/backups/lmm-backup-20261031-181114.zip`，20,056,046 bytes，包含 `database/LocalMediaManager.db`，验证 valid=true。未删除旧数据库或媒体文件。
+
+## 2026-11-01 — 2.3.0 发行预检暂停
+
+- 按版本规则将源码版本统一为 2.3.0，构建了 FPK 和七镜像离线 tar；Server/Remote Edge 使用完整 revision `1574ed7b45bca8b118f9cc9d66d1b167362603e7`，FPK 与镜像 tar 均未上传 NAS。
+- FPK 构建、镜像 tar 内容校验、Compose 镜像/挂载预检及本地 53 项媒体控制器回归通过；完整发行预检在 `fnos_native_media_integration.py` 的 `PRIVILEGED_STATUS_DEFERRED_WITHOUT_SERVER` 检查失败，测试 fixture 已保留，未绕过门禁。
+- 因新包尚未完成全部发行门禁，未安装 2.3.0，也未开始独立数据目录复制或挂载切换。现有 NAS 仍保持 2.2.2 和已验证数据状态。
+
+## 2026-11-01 — 增量路径 Relink 完成但保留 6 条旧主媒体
+
+- 在已验证数据库备份后执行 `POST /api/libraries/1/scan`，参数 `fullScan=false`、`autoSync=false`；任务 19217 于 03:25:41–03:26:41 完成 2657/2657，日志显示新增/恢复 24、跳过 2633、失败 0，未执行元数据同步。
+- 真机核对：仪表盘影片 2513、收藏 537、播放记录 155、标签 35、媒体库缺失文件 0；媒体文件总数 2538。6 部影片仍保留旧根媒体记录且旧记录仍是主媒体，直接播放返回无可播放主文件；当前不满足新版安装门槛。
+- Server 已重新启动并健康，临时修复容器已移除；未移动原始影片、未删除数据库或旧媒体记录。
+
+
+### 2026-11-01 03:52 — Final old-primary playback repair
+- After the controlled scan, six movies still had old primary media rows. Five were switched to existing readable duplicates; movie 25 had a stale duplicate under the third mount, so its primary row was transactionally updated to the verified existing path under `/media-roots/3ed0fb153c36/data/已命名电影/...`.
+- SQLite integrity check passed. Counts remain 2513 movies, 537 rated/favorite records, 155 played records, and 35 tags. All six movie-level play-source endpoints and stream HEAD checks returned 200 OK.
+- Runtime remains 2.2.2. The independent persistence copy is staged at `/vol1/1000/LocalMediaManagerData/data/` and has not replaced the live mount. Version 2.3.0 remains blocked by native preflight failure `PRIVILEGED_STATUS_DEFERRED_WITHOUT_SERVER`; no upgrade was attempted.
+
+## 2026-11-01 - FNOS-INSTALL-UPGRADE-SOURCE-FIX (2.3.1 source)
+
+- fnOS 安装包精简为 Server、Gateway、Remote Edge 三个核心服务；Amane、MetaTube、公共代理独立部署。生命周期不再拉取/加载/扫描镜像、不再重建整个项目或接管容器；新增只读 /data 来源守卫与 Server 数据身份保护；发布门禁要求干净工作树、未用过的版本号、单一 Compose 来源与锁定 FFmpeg 运行层。详见维护规范 CHANGE_LOG 同名条目。未构建、未部署。
+
+## 2026-11-01 - 2.3.1 发布前回归修复
+
+- 授权范围：本次 2.3.1 发布前验收；不升级 NAS、不清理 NAS 容器、不登记已发布版本。
+- 证据：旧版迁移测试库没有 `Libraries.IsFolder` 时，手动同步入口仍直接引用该列；备份清单未明确列出 favorites；迁移 runner 已定义“确认升级即创建可验证回滚快照”，对应测试仍期待无备份。
+- 处理：同步入口和批量入口在查询前检测 `IsFolder`，旧库按 `LibraryType` 兼容；备份清单明确包含 favorites；迁移测试改为验证无待迁移时仍生成并存在已验证备份。
+- 验证：新增 fnOS 数据来源/身份/控制器测试在隔离 Python 容器中 65/65 通过；Bridge 定向回归待重新运行。NAS 数据和容器未改动。

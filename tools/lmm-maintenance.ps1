@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory = $true)]
   [ValidateSet('PrepareBuild', 'RegisterTemp', 'CompleteTemp', 'FailTemp', 'CreateWorktree', 'CompleteWorktree', 'RegisterBuilder', 'AssertBuilderOwned', 'DockerBeforeTest', 'DockerAfterTest', 'PruneBackups', 'PreviewBackups', 'Preview')]
   [string]$Action,

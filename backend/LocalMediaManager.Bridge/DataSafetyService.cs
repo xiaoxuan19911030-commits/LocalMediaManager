@@ -179,7 +179,7 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
                         "media libraries and authorized folder settings",
                         "movies and media-file associations",
                         "actors, directors, studios, series and tags",
-                        "user ratings and rating-based collection state (legacy IsFavorite is preserved for compatibility)",
+                        "user ratings, favorites and rating-based collection state (legacy IsFavorite is preserved for compatibility)",
                         "image and NFO entity associations"
                     },
                     excludes = new[] { "original media files", "original images", "cookies", "tokens" },

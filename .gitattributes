@@ -5,3 +5,6 @@ fnos/app/docker/xray-egress/entrypoint.sh text eol=lf
 fnos/cmd/main text eol=lf
 fnos/cmd/*_callback text eol=lf
 fnos/cmd/*_init text eol=lf
+fnos/app/docker/docker-compose.yaml text eol=lf
+fnos/cmd/*.yaml text eol=lf
+fnos/cmd/*.py text eol=lf

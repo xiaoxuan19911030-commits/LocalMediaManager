@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$Version = "",
   [string]$OutputDirectory = "artifacts\fnos-release",
   [string]$ComposeFile = "fnos\app\docker\docker-compose.yaml",
@@ -21,10 +21,33 @@ if (-not (Test-Path -LiteralPath $ComposeFile -PathType Leaf)) { throw "Compose 
 $maintenance = Join-Path (Get-Location) 'tools\lmm-maintenance.ps1'
 if (-not (Test-Path -LiteralPath $maintenance -PathType Leaf)) { throw "LMM maintenance module missing: $maintenance" }
 & $maintenance -Action PrepareBuild
+. (Join-Path $PSScriptRoot 'fnos-release-guard.ps1')
+if ($Version -ne (Get-Content -Raw 'VERSION').Trim()) { throw "Image tar version must equal VERSION: $Version" }
+Assert-LmmSourceRevisionIsHead $SourceRevision
+Assert-LmmReleaseTreeClean
+Assert-LmmVersionUnused $Version
+Set-LmmComposeValidationEnvironment
+Assert-LmmComposeSingleSource (Resolve-Path $ComposeFile).Path (Join-Path (Get-Location) 'fnos\cmd\media-auth.compose.yaml')
 
 $composeJson = docker compose -f $ComposeFile config --format json
 if ($LASTEXITCODE -ne 0) { throw 'fnOS Compose config failed' }
-$compose = $composeJson | ConvertFrom-Json -AsHashtable
+function ConvertTo-LmmHashtable($value) {
+  if ($null -eq $value) { return $null }
+  if ($value -is [System.Collections.IDictionary]) {
+    $h=@{}; foreach($k in $value.Keys){ $h[[string]$k]=ConvertTo-LmmHashtable $value[$k] }; return $h
+  }
+  if ($value -is [System.Collections.IEnumerable] -and $value -isnot [string]) {
+    return @($value | ForEach-Object { ConvertTo-LmmHashtable $_ })
+  }
+  if ($value -is [pscustomobject]) {
+    $h=@{}; foreach($p in $value.PSObject.Properties){ $h[$p.Name]=ConvertTo-LmmHashtable $p.Value }; return $h
+  }
+  return $value
+}
+$compose = ConvertTo-LmmHashtable ($composeJson | ConvertFrom-Json)
+# Offline bundle = core LMM images only (Server, Gateway nginx, Remote Edge).
+# Independently deployed services are never bundled or loaded by this package.
+Assert-LmmCoreComposeConfig $compose $Version
 $services = $compose['services']
 $serviceImages = @(
   foreach ($service in $services.GetEnumerator()) {
@@ -42,7 +65,7 @@ $serverReference = [string]$services['localmediamanager-server']['image']
 $edgeReference = [string]$services['localmediamanager-remote-edge']['image']
 if ($serverReference -ne $ServerImage) { throw "Compose Server image mismatch: expected=$ServerImage actual=$serverReference" }
 if ($edgeReference -ne $EdgeImage) { throw "Compose Remote Edge image mismatch: expected=$EdgeImage actual=$edgeReference" }
-if ($references.Count -lt 3) { throw "Compose image set is unexpectedly small: $($references.Count)" }
+if ($references.Count -ne 3) { throw "Compose image set must be exactly the 3 core images: $($references.Count)" }
 
 function Get-ComposeImage([string]$Reference, [switch]$ReleaseImage) {
   $json = docker image inspect $Reference
@@ -66,6 +89,8 @@ $imageInfos = @{}
 foreach ($reference in $references) {
   $imageInfos[$reference] = Get-ComposeImage $reference -ReleaseImage:($reference -in @($ServerImage, $EdgeImage))
 }
+Assert-LmmServerUsesLockedRuntime $imageInfos[$ServerImage]
+Write-Output 'SERVER_LOCKED_FFMPEG_RUNTIME=PASS'
 
 $outputRoot = Join-Path (Get-Location) $OutputDirectory
 $output = Join-Path $outputRoot ("localmediamanager-images-{0}.tar" -f $Version)

@@ -1,10 +1,9 @@
-param(
+﻿param(
   [string]$ComposeFile = "fnos\app\docker\docker-compose.yaml",
   [string]$FpkFile = "",
   [string]$ImageTar = "",
   [string]$ServerImage = "",
   [string]$EdgeImage = "",
-  [string]$AmaneImage = "ghcr.io/sqzw-x/amane:0.22.0",
   [string]$SourceRevision = "",
   [switch]$VerifyRegistryBackup
 )
@@ -24,10 +23,27 @@ if ([string]::IsNullOrWhiteSpace($SourceRevision)) {
 }
 if ($SourceRevision -notmatch '^[0-9a-f]{40}$') { throw "Invalid full source revision: $SourceRevision" }
 if (-not (Test-Path $ComposeFile)) { throw "Compose not found: $ComposeFile" }
+. (Join-Path $PSScriptRoot 'fnos-release-guard.ps1')
+Assert-LmmSourceRevisionIsHead $SourceRevision
+Assert-LmmReleaseTreeClean
+Assert-LmmVersionUnused $version
+function ConvertTo-LmmHashtable($value) {
+  if ($null -eq $value) { return $null }
+  if ($value -is [System.Collections.IDictionary]) { $h=@{}; foreach($k in $value.Keys){ $h[[string]$k]=ConvertTo-LmmHashtable $value[$k] }; return $h }
+  if ($value -is [System.Collections.IEnumerable] -and $value -isnot [string]) { return @($value | ForEach-Object { ConvertTo-LmmHashtable $_ }) }
+  if ($value -is [pscustomobject]) { $h=@{}; foreach($p in $value.PSObject.Properties){ $h[$p.Name]=ConvertTo-LmmHashtable $p.Value }; return $h }
+  return $value
+}Set-LmmComposeValidationEnvironment
+Assert-LmmComposeSingleSource (Resolve-Path $ComposeFile).Path (Join-Path (Get-Location) 'fnos\cmd\media-auth.compose.yaml')
+Write-Output 'RELEASE_TREE_CLEAN=PASS'
+Write-Output 'RELEASE_VERSION_UNUSED=PASS'
+Write-Output 'COMPOSE_SINGLE_SOURCE=PASS'
 $env:TRIM_DATA_ACCESSIBLE_PATHS = '/vol1/1000/A'
 $json = docker compose -f $ComposeFile config --format json
 if ($LASTEXITCODE -ne 0) { throw 'docker compose config failed' }
-$cfg = $json | ConvertFrom-Json -AsHashtable
+$cfg = ConvertTo-LmmHashtable ($json | ConvertFrom-Json)
+Assert-LmmCoreComposeConfig $cfg $version
+Write-Output 'COMPOSE_CORE_SERVICES_ONLY=PASS'
 $serviceImages = @(
   foreach ($service in $cfg['services'].GetEnumerator()) {
     $reference = [string]$service.Value['image']
@@ -48,7 +64,7 @@ if ($expectedImageTags -notcontains $EdgeImage -or $edgeReference -ne $EdgeImage
 if ($expectedImageTags.Count -lt 3) { throw "Compose image set is unexpectedly small: $($expectedImageTags.Count)" }
 foreach ($serviceImage in $serviceImages) {
   if ([string]$cfg['services'][$serviceImage.Service]['pull_policy'] -ne 'never') {
-    throw "Compose pull policy must defer image resolution to the root lifecycle controller: $($serviceImage.Service)"
+    throw "Compose pull policy must be never (images are imported before the FPK): $($serviceImage.Service)"
   }
 }
 $volumes = @($cfg['services']['localmediamanager-server']['volumes'] | ForEach-Object { $_ }) + @($cfg['services']['localmediamanager-gateway-proxy']['volumes'] | ForEach-Object { $_ })
@@ -61,9 +77,6 @@ if ($dataMounts.Count -ne 1) { throw '/data mount must be unique' }
 $unauthorizedMediaMounts = @($volumes | Where-Object { $_.target -eq '/media' })
 if ($unauthorizedMediaMounts.Count -ne 0) { throw 'unauthorized baseline must not create a false /media mount' }
 if ($json -match '/var/packages/localmediamanager/target|fnos-test') { throw 'forbidden release reference found' }
-if ([string]$cfg['services']['amane']['image'] -ne $AmaneImage) { throw 'Compose Amane image does not match the fixed 0.22.0 image tag' }
-if (-not $cfg['services']['amane']['healthcheck']) { throw 'Compose Amane healthcheck is missing' }
-if (@($cfg['services']['amane']['volumes'] | Where-Object { $_.target -eq '/data' }).Count -ne 1) { throw 'Amane /data persistence mount is missing' }
 
 function Get-ComposeImageInfo([string]$Reference, [switch]$ReleaseImage) {
   $inspectJson = docker image inspect $Reference
@@ -84,11 +97,6 @@ function Get-ComposeImageInfo([string]$Reference, [switch]$ReleaseImage) {
 $composeImageInfos = @{}
 foreach ($reference in $expectedImageTags) {
   $item = Get-ComposeImageInfo $reference -ReleaseImage:($reference -in @($ServerImage, $EdgeImage))
-  if ($reference -eq $AmaneImage -and
-      ([string]$item.Config.Labels.'org.opencontainers.image.version' -ne '0.22.0' -or
-       [string]$item.Config.Labels.'org.opencontainers.image.revision' -ne 'fd627d318839011c58e59b738d6822f505792390')) {
-    throw 'Amane image version/revision mismatch'
-  }
   $composeImageInfos[$reference] = $item
   Write-Output "IMAGE=$reference"
   Write-Output "IMAGE_ID=$($item.Id)"
@@ -125,11 +133,6 @@ if ($ImageTar) {
           $savedVersion = [string]$savedConfig.config.Labels.'org.opencontainers.image.version'
           if ($savedRevision -ne $SourceRevision) { throw "image tar release revision mismatch: $tag" }
           if ($savedVersion -ne $version) { throw "image tar release version mismatch: $tag" }
-        }
-        if ($tag -eq $AmaneImage -and
-            ([string]$savedConfig.config.Labels.'org.opencontainers.image.version' -ne '0.22.0' -or
-             [string]$savedConfig.config.Labels.'org.opencontainers.image.revision' -ne 'fd627d318839011c58e59b738d6822f505792390')) {
-          throw 'image tar Amane version/revision mismatch'
         }
       }
     }
@@ -177,7 +180,7 @@ if ($FpkFile) {
     if (-not (Test-Path -LiteralPath $appArchive -PathType Leaf)) { throw 'final FPK is missing app.tgz' }
     tar -xzf $appArchive -C $payload
     if ($LASTEXITCODE -ne 0) { throw 'final FPK app payload extraction failed' }
-    foreach ($nativeFile in @('cmd/media_auth_controller.py', 'cmd/image_update_controller.py', 'cmd/lifecycle_timing.py', 'cmd/lifecycle_preflight.py', 'cmd/media-auth.compose.yaml', 'cmd/main', 'cmd/install_init', 'cmd/install_callback', 'cmd/upgrade_init', 'cmd/upgrade_callback', 'cmd/config_callback', 'config/privilege')) {
+    foreach ($nativeFile in @('cmd/media_auth_controller.py', 'cmd/data_source_guard.py', 'cmd/lifecycle_timing.py', 'cmd/media-auth.compose.yaml', 'cmd/main', 'cmd/install_init', 'cmd/install_callback', 'cmd/upgrade_init', 'cmd/upgrade_callback', 'cmd/config_callback', 'config/privilege')) {
       $nativePath = Join-Path $fpkAudit $nativeFile
       if (-not (Test-Path -LiteralPath $nativePath -PathType Leaf) -or (Get-Item -LiteralPath $nativePath).Length -eq 0) {
         throw "FINAL_FPK_MISSING_NATIVE_FILE: $nativeFile"
@@ -190,7 +193,7 @@ if ($FpkFile) {
       throw 'FINAL_FPK_NATIVE_ROOT_DECLARATION_MISSING'
     }
     if ((Get-Content -Raw -Encoding utf8 (Join-Path $fpkAudit 'cmd/media-auth.compose.yaml')) -cne
-        (Get-Content -Raw -Encoding utf8 (Join-Path $payload 'docker/docker-compose.media-template.yaml'))) {
+        (Get-Content -Raw -Encoding utf8 (Join-Path $payload 'docker/docker-compose.yaml'))) {
       throw 'FINAL_FPK_NATIVE_TEMPLATE_MISMATCH'
     }
     Write-Output 'FINAL_FPK_NATIVE_CONTROLLER_CONTENT=PASS'
@@ -201,43 +204,19 @@ if ($FpkFile) {
     $composeInfo = Get-Item -LiteralPath $finalCompose
     if ($composeInfo.Length -eq 0) { throw 'FINAL_FPK_APP_DOCKER_COMPOSE_EMPTY' }
     $composeText = Get-Content -Raw -Encoding utf8 $finalCompose
-    foreach ($requiredScraperService in @('amane:', 'metatube:', 'scraper-proxy:', 'xray-egress:', 'scraper-proxy-net:')) {
-      if ($composeText -notmatch [regex]::Escape($requiredScraperService)) {
-        throw "FINAL_FPK_MISSING_SCRAPER_SERVICE: $requiredScraperService"
-      }
+    foreach ($retired in @('cmd/image_update_controller.py', 'cmd/lifecycle_preflight.py')) {
+      if (Test-Path -LiteralPath (Join-Path $fpkAudit $retired)) { throw "FINAL_FPK_RETIRED_NATIVE_FILE: $retired" }
     }
-    foreach ($requiredScraperFile in @('squid.conf', 'entrypoint.sh', 'upstream.conf')) {
-      if (-not (Test-Path -LiteralPath (Join-Path $payload "docker\scraper-proxy\$requiredScraperFile") -PathType Leaf)) {
-        throw "FINAL_FPK_MISSING_SCRAPER_PROXY_FILE: $requiredScraperFile"
-      }
+    foreach ($retired in @('docker\docker-compose.media-template.yaml', 'docker\scraper-proxy', 'docker\xray-egress')) {
+      if (Test-Path -LiteralPath (Join-Path $payload $retired)) { throw "FINAL_FPK_RETIRED_PAYLOAD: $retired" }
     }
-    $upstreamBytes = [IO.File]::ReadAllBytes((Join-Path $payload 'docker\scraper-proxy\upstream.conf'))
-    if (@($upstreamBytes | Where-Object { $_ -eq 13 }).Count -ne 0) {
-      throw 'FINAL_FPK_SCRAPER_UPSTREAM_CRLF'
-    }
-    foreach ($requiredScraperSetting in @(
-        'HTTP_PROXY: http://scraper-proxy:17890',
-        'LMM_XRAY_EGRESS_NODE: Japan-Tokyo',
-        'NO_PROXY: localhost,127.0.0.1,::1,metatube,scraper-proxy',
-        '/scraper/egress:/etc/lmm-xray-egress:ro',
-        'scraper-proxy/upstream.conf:/etc/lmm-scraper-proxy/upstream.conf:ro'
-      )) {
-      if ($composeText -notmatch [regex]::Escape($requiredScraperSetting)) {
-        throw "FINAL_FPK_MISSING_SCRAPER_PROXY_SETTING: $requiredScraperSetting"
-      }
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $payload 'docker\xray-egress\entrypoint.sh') -PathType Leaf)) {
-      throw 'FINAL_FPK_MISSING_SCRAPER_EGRESS_ENTRYPOINT'
-    }
-    foreach ($requiredMediaFilenub in @('docker-compose.media-template.yaml')) {
-      if (-not (Test-Path -LiteralPath (Join-Path $payload "docker\$requiredMediaFilenub") -PathType Leaf)) {
-        throw "FINAL_FPK_MISSING_MEDIA_AUTHORIZATION_FILE: $requiredMediaFilenub"
-      }
+    foreach ($forbiddenService in @('amane:', 'metatube:', 'scraper-proxy:', 'xray-egress:')) {
+      if ($composeText -match [regex]::Escape($forbiddenService)) { throw "FINAL_FPK_NON_CORE_SERVICE: $forbiddenService" }
     }
     $finalWeb = Join-Path $payload 'docker\web'
     $finalUiConfigPath = Join-Path $payload 'ui\config'
     if (-not (Test-Path -LiteralPath $finalUiConfigPath -PathType Leaf)) { throw 'FINAL_FPK_UI_CONFIG_MISSING' }
-    $finalUiConfig = Get-Content -Raw -Encoding utf8 $finalUiConfigPath | ConvertFrom-Json -AsHashtable
+    $finalUiConfig = ConvertTo-LmmHashtable (Get-Content -Raw -Encoding utf8 $finalUiConfigPath | ConvertFrom-Json)
     $finalMainUi = $finalUiConfig['.url']['localmediamanager.main']
     if ($finalMainUi['gatewayPrefix'] -ne '/app/localmediamanager' -or $finalMainUi['url'] -ne "/app/localmediamanager/?lmm=$version") {
       throw "FINAL_FPK_UI_ENTRY_NOT_VERSIONED: expected=/app/localmediamanager/?lmm=$version actual=$($finalMainUi['url'])"
@@ -289,7 +268,7 @@ if ($FpkFile) {
     Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_CONFIG=PASS'
     Write-Output 'FINAL_FPK_EXCLUDES_DOCKER_IMAGES=PASS'
     Write-Output 'FINAL_FPK_MEDIA_AUTHORIZATION_FILES=PASS'
-    Write-Output 'FINAL_FPK_SCRAPER_SERVICES=PASS'
+    Write-Output 'FINAL_FPK_CORE_SERVICES_ONLY=PASS'
     Write-Output "FINAL_FPK_APP_DOCKER_COMPOSE_SIZE=$($composeInfo.Length)"
     Write-Output "FINAL_FPK_APP_DOCKER_COMPOSE_SHA256=$composeHash"
     Write-Output 'FINAL_FPK_APP_DOCKER_COMPOSE_HEAD_BEGIN'

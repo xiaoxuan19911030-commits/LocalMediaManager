@@ -729,10 +729,11 @@ public sealed partial class MetadataSyncExecutor(
     public async Task<MetadataSyncLaunchResult> EnqueueAsync(long movieId, string trigger, bool overwrite = false, string? source = null, IReadOnlyList<string>? targetFields = null) {
         await using var connection = await OpenAsync();
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", ("$id", movieId)) == 0) throw new KeyNotFoundException("影片不存在。");
-        if (await ScalarLongAsync(connection, """
-            SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId
-             WHERE f.MovieId=$id AND (l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)
-            """, ("$id", movieId)) > 0)
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
+        string nonStandardLibraryCondition = hasFolderColumn
+            ? "(l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)"
+            : "l.LibraryType<>'Standard'";
+        if (await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=$id AND {nonStandardLibraryCondition}", ("$id", movieId)) > 0)
             throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", ("$id", movieId)) == 0)
             throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
@@ -772,12 +773,16 @@ public sealed partial class MetadataSyncExecutor(
         var issues = new List<SyncBatchItemIssue>();
         await using SqliteConnection connection = await OpenAsync();
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder", transaction);
+        string nonStandardLibraryCondition = hasFolderColumn
+            ? "(l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)"
+            : "l.LibraryType<>'Standard'";
         foreach (long movieId in ids) {
             token.ThrowIfCancellationRequested();
             try {
                 if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", transaction, ("$id", movieId)) == 0)
                     throw new KeyNotFoundException("影片不存在。");
-                if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=$id AND (l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)", transaction, ("$id", movieId)) > 0)
+                if (await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=$id AND {nonStandardLibraryCondition}", transaction, ("$id", movieId)) > 0)
                     throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
                 if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", transaction, ("$id", movieId)) == 0)
                     throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
@@ -895,11 +900,13 @@ public sealed partial class MetadataSyncExecutor(
             DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync();
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
+        string folderCondition = hasFolderColumn ? " AND COALESCE(l.IsFolder,0)=0" : string.Empty;
         await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = """
+        command.CommandText = $"""
             SELECT DISTINCT f.MovieId
               FROM MediaFiles f
-              JOIN Libraries l ON l.Id=f.LibraryId AND l.LibraryType='Standard' AND COALESCE(l.IsFolder,0)=0 AND l.IsEnabled=1
+              JOIN Libraries l ON l.Id=f.LibraryId AND l.LibraryType='Standard'{folderCondition} AND l.IsEnabled=1
              WHERE f.MovieId IN (SELECT value FROM json_each($ids))
                AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
             """;
@@ -1364,6 +1371,15 @@ public sealed partial class MetadataSyncExecutor(
     private static async Task<long> InsertIdAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,params (string,object?)[] p){await using var x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync());}
     private static Task<long> ScalarLongAsync(SqliteConnection c,string sql,params (string,object?)[] p)=>ScalarLongAsync(c,sql,null,p);
     private static async Task<long> ScalarLongAsync(SqliteConnection c,string sql,System.Data.Common.DbTransaction? tx,params (string,object?)[] p){await using var x=c.CreateCommand();x.Transaction=(SqliteTransaction?)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync()??0L);}
+    private static async Task<bool> HasColumnAsync(SqliteConnection c, string table, string column, System.Data.Common.DbTransaction? tx = null)
+    {
+        await using var command = c.CreateCommand();
+        command.Transaction = (SqliteTransaction?)tx;
+        command.CommandText = "SELECT 1 FROM pragma_table_info($table) WHERE name=$column LIMIT 1";
+        command.Parameters.AddWithValue("$table", table);
+        command.Parameters.AddWithValue("$column", column);
+        return await command.ExecuteScalarAsync() is not null;
+    }
     private static async Task<string?> ScalarTextAsync(SqliteConnection c,string sql,params (string,object?)[] p){await using var x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return(await x.ExecuteScalarAsync())?.ToString();}
 }
 

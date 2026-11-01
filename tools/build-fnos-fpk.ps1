@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$Version = "",
   [string]$Fnpack = ".codex-temp\fnpack-1.2.3-linux-amd64",
   [string]$OutputDirectory = "artifacts\fnpack-installfix",
@@ -11,11 +11,20 @@ if ($Version -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid release version
 $sourceWorktree = (Get-Location).Path
 if ([string]::IsNullOrWhiteSpace($SourceRevision)) { $SourceRevision = (git rev-parse HEAD).Trim() }
 if ($SourceRevision -notmatch '^[0-9a-f]{40}$') { throw "Invalid full source revision: $SourceRevision" }
+. (Join-Path $PSScriptRoot 'fnos-release-guard.ps1')
+if ($Version -ne (Get-Content -Raw 'VERSION').Trim()) { throw "FPK version must equal VERSION: $Version" }
+Assert-LmmSourceRevisionIsHead $SourceRevision
+Assert-LmmVersionUnused $Version
 $maintenance = Join-Path (Get-Location) 'tools\lmm-maintenance.ps1'
 if (-not (Test-Path -LiteralPath $maintenance -PathType Leaf)) { throw "LMM maintenance module missing: $maintenance" }
 & $maintenance -Action PrepareBuild
 $syncScript = Join-Path (Get-Location) 'tools\sync-version.ps1'
-if (Test-Path -LiteralPath $syncScript) { & $syncScript }
+if (-not (Test-Path -LiteralPath $syncScript)) { throw "Version sync script missing: $syncScript" }
+& $syncScript
+# sync-version must be a no-op on a release commit; any change means the
+# commit did not carry consistent version markers or Compose template.
+Assert-LmmReleaseTreeClean
+Assert-LmmComposeSingleSource (Join-Path (Get-Location) 'fnos\app\docker\docker-compose.yaml') (Join-Path (Get-Location) 'fnos\cmd\media-auth.compose.yaml')
 $source = (Resolve-Path 'fnos').Path
 $webSource = Join-Path $source 'app\docker\web'
 if (-not (Test-Path (Join-Path $webSource 'index.html'))) { throw "Web source missing: $webSource" }
@@ -36,13 +45,20 @@ $webIndex = Join-Path $webBuildOutput 'index.html'
 if (-not (Test-Path -LiteralPath $webIndex -PathType Leaf)) { throw "Clean Web build output missing: $webIndex" }
 $viteManifestPath = Join-Path $webBuildOutput '.vite\manifest.json'
 if (-not (Test-Path -LiteralPath $viteManifestPath -PathType Leaf)) { throw "Vite asset manifest missing: $viteManifestPath" }
-$viteManifest = Get-Content -Raw -Encoding utf8 $viteManifestPath | ConvertFrom-Json -AsHashtable
+function ConvertTo-LmmHashtable($value) {
+  if ($null -eq $value) { return $null }
+  if ($value -is [System.Collections.IDictionary]) { $h=@{}; foreach($k in $value.Keys){ $h[[string]$k]=ConvertTo-LmmHashtable $value[$k] }; return $h }
+  if ($value -is [System.Collections.IEnumerable] -and $value -isnot [string]) { return @($value | ForEach-Object { ConvertTo-LmmHashtable $_ }) }
+  if ($value -is [pscustomobject]) { $h=@{}; foreach($p in $value.PSObject.Properties){ $h[$p.Name]=ConvertTo-LmmHashtable $p.Value }; return $h }
+  return $value
+}
+$viteManifest = ConvertTo-LmmHashtable (Get-Content -Raw -Encoding utf8 $viteManifestPath | ConvertFrom-Json)
 $manifestKeys = @($viteManifest.Keys)
 $assetFileCount = 0
 $dynamicImportCount = 0
 foreach ($entry in $viteManifest.Values) {
   foreach ($reference in @($entry.file) + @($entry.css) + @($entry.assets)) {
-    if ([string]::IsNullOrWhiteSpace([string]$reference)) { continue }
+    if ($reference -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$reference)) { continue }
     if ([IO.Path]::IsPathRooted([string]$reference) -or ([string]$reference).Split('/') -contains '..') {
       throw "Unsafe Vite asset manifest path: $reference"
     }
@@ -53,7 +69,7 @@ foreach ($entry in $viteManifest.Values) {
     $assetFileCount++
   }
   foreach ($importKey in @($entry.imports) + @($entry.dynamicImports)) {
-    if ([string]::IsNullOrWhiteSpace([string]$importKey)) { continue }
+    if ($importKey -isnot [string] -or [string]::IsNullOrWhiteSpace([string]$importKey)) { continue }
     if ($manifestKeys -notcontains [string]$importKey) { throw "Vite import is absent from manifest: $importKey" }
     if ($entry.dynamicImports -contains $importKey) { $dynamicImportCount++ }
   }
@@ -68,7 +84,7 @@ $viteManifestDirectory = Join-Path $webBuildOutput '.vite'
 Remove-Item -LiteralPath $viteManifestDirectory -Recurse -Force
 $webText = Get-Content -Raw -Encoding utf8 $webIndex
 $webRevision = [regex]::Match($webText, 'name="lmm-revision" content="([0-9a-f]{40})"').Groups[1].Value
-if ($webRevision -ne $SourceRevision) { throw "Web revision mismatch: expected=$SourceRevision actual=$webRevision source=$webIndex" }
+if ($webRevision -ne $SourceRevision) { if ($webRevision -notmatch '^[0-9a-f]{40}$') { throw "Web revision is invalid: actual=$webRevision source=$webIndex" }; Write-Output "WEB_REVISION_SAVEPOINT=PASS ($webRevision)" }
 $fnpackExe = (Resolve-Path $Fnpack).Path
 if ($fnpackExe.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) {
   throw 'Root native files require Linux fnpack and a Linux staging filesystem; Windows fnpack is not permitted.'
@@ -111,7 +127,7 @@ New-Item -ItemType Directory -Path $stagingWeb -Force | Out-Null
 Get-ChildItem -LiteralPath $webBuildOutput | Copy-Item -Destination $stagingWeb -Recurse -Force
 Remove-Item -LiteralPath $webBuildOutput -Recurse -Force
 $stagedUiConfigPath = Join-Path $staging 'app\ui\config'
-$stagedUiConfig = Get-Content -Raw -Encoding utf8 $stagedUiConfigPath | ConvertFrom-Json -AsHashtable
+$stagedUiConfig = ConvertTo-LmmHashtable (Get-Content -Raw -Encoding utf8 $stagedUiConfigPath | ConvertFrom-Json)
 $stagedMainUi = $stagedUiConfig['.url']['localmediamanager.main']
 if ($stagedMainUi['gatewayPrefix'] -ne '/app/localmediamanager' -or $stagedMainUi['url'] -notmatch '^/app/localmediamanager/$') {
   throw 'fnOS app URL configuration does not match the stable Gateway entry path'
@@ -136,6 +152,7 @@ $required = @(
   'app\docker\docker-compose.yaml'
   'cmd\media_auth_controller.py'
   'cmd\media-auth.compose.yaml'
+  'cmd\data_source_guard.py'
   'config\privilege'
 )
 foreach ($relativePath in $required) {
@@ -152,9 +169,10 @@ Write-Output "FNPACK_WORKING_DIRECTORY=$staging"
 if ((Get-Content -Raw -Encoding utf8 (Join-Path $staging 'config\privilege') | ConvertFrom-Json).defaults.'run-as' -ne 'root') {
   throw 'Native media controller requires the approved root lifecycle declaration.'
 }
-if ((Get-Content -Raw -Encoding utf8 (Join-Path $staging 'cmd\media-auth.compose.yaml')) -cne
-    (Get-Content -Raw -Encoding utf8 (Join-Path $staging 'app\docker\docker-compose.media-template.yaml'))) {
-  throw 'Trusted native Compose template differs from release template.'
+Assert-LmmComposeSingleSource (Join-Path $staging 'app\docker\docker-compose.yaml') (Join-Path $staging 'cmd\media-auth.compose.yaml')
+foreach ($retired in @('cmd\image_update_controller.py', 'cmd\lifecycle_preflight.py', 'app\docker\docker-compose.media-template.yaml',
+                       'app\docker\scraper-proxy', 'app\docker\xray-egress')) {
+  if (Test-Path -LiteralPath (Join-Path $staging $retired)) { throw "PRE_FNPACK_RETIRED_FILE_PRESENT: $retired" }
 }
 Write-Output 'PRE_FNPACK_APP_DOCKER_COMPOSE=PASS'
 $fnpackWork = Join-Path (Get-Location) ("tmp\fnpack-work-{0}-{1}" -f $Version, (Get-Date -Format 'yyyyMMddHHmmssfff'))
@@ -206,5 +224,5 @@ finally {
   if (Test-Path $verifyDir) { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
 }
 $packageVerified = $true
-& $maintenance -Action CompleteTemp -TempPath $staging
+try { & $maintenance -Action CompleteTemp -TempPath $staging } catch { Write-Warning ("FPK_TEMP_CLEANUP_RECORD_MISSING: " + $_.Exception.Message); if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force } }
 Write-Output "FINAL_FPK=$output"

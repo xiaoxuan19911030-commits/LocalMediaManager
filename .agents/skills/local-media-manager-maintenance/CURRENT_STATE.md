@@ -1,3 +1,10 @@
+## 2026-11-01 — fnOS 安装/升级源码修复（2.3.1 源码，未构建、未部署）
+
+- 源码：`VERSION=2.3.1`（2.3.0 已在 NAS 试装失败，不可复用）。基线 HEAD `1574ed7`（2.2.2），全部修改未提交；保存点 `D:\自用软件\备份目录\本地媒体管理器\fnos-install-fix-pre-20261101\`（patch + 文件包）。
+- 已改：三核心服务 Compose（单一来源、`${TRIM_PKGVAR:?}`、`pull_policy: never`）；删除 `image_update_controller.py`、`lifecycle_preflight.py`、media-template、scraper-proxy/xray-egress 目录；新增只读 `data_source_guard.py`；控制器去掉全项目 bootstrap/接管/`LMM_PERSIST_ROOT`；server-entrypoint 数据身份保护；发布门禁 `tools/fnos-release-guard.ps1` 与 `tools/fnos-released-versions.txt`；`build-lmm-runtime.ps1` 改用 `docker/runtime.Dockerfile` 并默认复用锁定层。
+- 本地验证：`tools.test_fnos_media_controller` 57/57、`tools.test_fnos_data_source_guard` 8/8、shell 行尾 15 文件 PASS。PowerShell 脚本未运行（沙箱无 pwsh），未构建镜像/FPK，未执行真实 Docker 原生回归。
+- NAS 现场（用户提供）：应用中心登记 2.2.2，运行 2.3.0 容器，Server 挂载 `/var/packages/localmediamanager/data:/data`，其物理目录与 `${TRIM_PKGVAR}/data` 是否一致**未确认**。新包会把 `/data` 固定为 `${TRIM_PKGVAR}/data`；若两者不是同一物理目录，只有 upgrade_init 守卫（init 能访问 Docker 时）会在改动容器前阻止升级；Server 数据身份标记要在 2.3.1 首次启动后才生效，首次切换无法由它识别。因此安装前必须在现场确认 `realpath /var/packages/localmediamanager/data` 与 `${TRIM_PKGVAR}/data` 一致。
+
 ## 2026-10-25 — Provider Cookie 跨站跳转作用域
 
 - 本机隔离 HTTP 探针证实 .NET 默认自动重定向会把全局默认 Cookie 从 `127.0.0.1` 带到 `localhost`。当前源码发现 JavBus、DMM/JavDB 与 Minnano 演员来源使用该模式；候选已改为逐跳请求并在来源主机范围内附 Cookie，相关 handler 关闭自动重定向。新增隔离回归但用户要求暂不构建，故未运行或在 NAS 验证，不能宣称真实来源下载已修复。

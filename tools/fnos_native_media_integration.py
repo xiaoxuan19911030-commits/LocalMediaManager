@@ -315,17 +315,20 @@ try:
     # CLI with a deliberately invalid trusted fixture. This must be terminal,
     # unlike a valid Compose whose platform-managed Server is not present yet.
     (CMD / 'media-auth.compose.yaml').write_text(template + '\ninvalid-compose: [\n')
-    try:
-        m.run('status')
-    except m.SyncError as exc:
-        check(str(exc) == 'docker-operation-failed', 'REAL_DOCKER_COMPOSE_ERROR_REPORTED')
-    else:
-        raise AssertionError('real Docker recreate failure was not reported')
+    before_failed_status = inspect_service('localmediamanager-server')['Id']
+    # Root status polls deliberately absorb reconcile exceptions so fnOS does not
+    # turn a lifecycle failure into a status failure or an automatic retry loop.
+    # The durable state is the observable failure contract.
+    m.run('status')
     check(json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state'] ==
           'synchronization-failed-privileged-reconcile', 'REAL_DOCKER_ERROR_IS_TERMINAL')
+    check(inspect_service('localmediamanager-server')['Id'] == before_failed_status,
+          'REAL_DOCKER_ERROR_DOES_NOT_RECREATE')
     m.run('status')
     check(json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state'] ==
           'synchronization-failed-privileged-reconcile', 'FAILED_STATUS_IS_NOT_RETRIED')
+    check(inspect_service('localmediamanager-server')['Id'] == before_failed_status,
+          'FAILED_STATUS_REMAINS_NOOP')
     print('NATIVE_CONTROLLER_DOCKER_INTEGRATION=PASS; FNOS_PLATFORM_EVENTS=NOT_TESTED', flush=True)
 finally:
     if worker_pid:

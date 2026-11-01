@@ -1,12 +1,12 @@
 #!/bin/bash
 set -eu
-# Only the root-owned native controller accesses Docker. Official authorization
-# queries run as the package user; no caller-supplied commands are accepted.
+# fnOS App Center owns the Docker Compose project (config/resource). This
+# script never runs Compose for the whole project, never pulls or loads images
+# and never adopts foreign containers. status is read-only with respect to the
+# reported state; see media_auth_controller.py for the single, Server-only
+# media authorization exception.
 case "${1:-}" in
   start|stop|status)
-    if [ "${1}" = status ] && [ "$(id -u)" = 0 ]; then
-      /usr/bin/python3 -I "$(dirname "$0")/image_update_controller.py"
-    fi
     exec /usr/bin/python3 -I "$(dirname "$0")/media_auth_controller.py" "$1"
     ;;
   *) exit 1 ;;

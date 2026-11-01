@@ -3752,3 +3752,108 @@
 - **处理：** 恢复 install_init/upgrade_init 的轻量成功返回；镜像由用户导入 Docker，升级回到原有 callback refresh 路径，避免前置镜像门禁在 fnOS 初始化阶段阻断更新。
 - **范围：** 保留 2.2.x 状态误报修复和 staged root 消费；不修改数据库、媒体挂载或容器数据。
 - **验证：** 需完成 2.2.2 FPK/tar 门禁和真机原地升级确认。
+
+## 2026-10-31 — NAS 2.2.2 启动恢复到数据库异常门禁
+
+- **现场根因：** fnOS CLI 只读核对显示 `localmediamanager` Compose 的 `remote-edge` 与 `xray-egress` 持续重启；`remote-edge` 配置要求 `/certs/edge.crt` 与 `/certs/edge.key`，而 `/vol1/@appdata/localmediamanager/tls` 当时为空。Server、Gateway、Amane 和 MetaTube 均运行，Server health 正常。
+- **受控修复：** 按现有 Compose 路径生成带 NAS IP SAN 的自签 `edge.crt`/`edge.key`，仅上传到 `/vol1/@appdata/localmediamanager/tls`，随后重启 `remote-edge` 并启动 fnOS 应用。未删除、覆盖或重建数据库、WAL/SHM、媒体、收藏、评分或标签。
+- **验证：** `remote-edge` 已 `running (healthy)`，`https://192.168.3.17:47931/health` 返回 200，版本 2.2.2，数据库可用；Compose 状态为 6 running、1 restarting（仅 `xray-egress`）。
+- **数据库门禁：** 只读 API 当前返回 `videoCount=0`、`libraries=[]`；NAS 主库 `LocalMediaManager.db` 为 737280 字节，设置库 `app_configs.sqlite` 为 0 字节，`MediaStorage` 为空。项目既有现场记录在故障前为 2485 部影片并含收藏/播放数据。该差异表示当前安装可能未挂载/未使用原有数据库，不能继续回滚、覆盖或初始化；恢复目标在数据库来源核对前保持未完成。
+- **安全边界：** 未保留或记录任何 API token、证书私钥内容或用户媒体数据；代理容器 `xray-egress` 的重启原因尚未处理，核心服务不依赖代理时保持运行。
+
+## 2026-10-31 — NAS 数据路径只读复核
+
+- fnOS `file search LocalMediaManager.db /vol1` 仅发现当前 737280 字节主库及同尺寸升级备份；未发现此前 `pre-2.1.6` / `pre-2.0.3` 备份目录或另一份正式库。测试 Docker volume 中的数据库已识别为隔离测试数据，未触碰。
+- 当前 Server bind 为 `/vol1/@appdata/localmediamanager/data:/data:rw`，`LMM_DATABASE_PATH=/data/data/LocalMediaManager.db`，`LMM_IMAGE_ROOT=/data/MediaStorage`，`LMM_FNOS_MEDIA_MOUNTS` 为空；该路径与 API 的 0 部影片结果一致。
+- 本轮只读核对，没有复制、替换、删除或初始化任何数据库/媒体文件；正式恢复仍受数据库来源门禁阻塞。
+
+## 2026-10-31 — fnOS 启用后自动退出专项修复
+
+- **根因：** 真实 NAS 的 2.2.2 FPK 将 live package root 直接挂载为 `/vol1/@appcenter/localmediamanager`，Compose 实际位于 `$TRIM_APPDEST/docker/docker-compose.yaml`；`image_update_controller.py` 却只读取 `$TRIM_APPDEST/app/docker/docker-compose.yaml`。root lifecycle `main status` 在 media controller 前执行该脚本，`compose-missing` 触发 `set -e`，fnOS 约 7 秒后记录“异常退出”，即使 Server/Gateway/Remote Edge healthy。
+- **代理证据：** `xray-egress` 因 `/vol1/@appdata/localmediamanager/scraper/egress` 缺少 `node.yaml` 退出码 1 并持续重启；该服务没有被 Server/Gateway/Remote Edge 的 `depends_on` 依赖。核心路径在 Xray 不可用时仍可独立运行。
+- **修复：** 源码 `image_update_controller.py` 支持真实 root 与旧 `app/` 两种 Compose 布局，并尊重显式 `LMM_COMPOSE_FILE`。为当前 NAS 2.2.2 不升级、不重装地补建了可逆路径副本 `/vol1/@appcenter/localmediamanager/app/docker/docker-compose.yaml`，使现有 lifecycle status 能完成镜像检查。
+- **真机验收：** 修复后 fnOS 启用事件 99858 在 10 秒后仍为 running；随后受控应用重启产生“停用成功”99859 和“启用成功”99860，等待约 27 秒后仍为 running，未新增异常退出。应用中心“打开”进入真实 iframe，服务显示 2.2.2 已连接；首页、影片墙、任务中心、设置页面均实际加载。当前库显示 0 部影片，属于现有数据库状态，本轮未改库/媒体。
+- **范围：** 未升级、卸载、重装、扫描、恢复或重建数据库；未修改原始媒体、收藏、评分、标签或备份。Xray 仍为附属代理故障，核心功能不依赖它可启动。
+
+## 2026-10-31 — NAS Docker 重启后 scraper-proxy 137 与核心服务恢复
+
+- **根因确认：** `scraper-proxy` 的退出码 137 为 Docker/Compose 重启期间被强制终止，容器检查显示 `OOMKilled=false`；真正阻断应用重启的是 `xray-egress` 缺少 `node.yaml` 持续 unhealthy，旧 Compose 让 scraper-proxy 等待该代理健康。
+- **受控修复：** 在 NAS live Compose 中解除 scraper-proxy 对 xray-egress 健康状态的硬依赖，保留代理不可用时核心服务可启动；未修改数据库、WAL/SHM、媒体、收藏、评分、标签或原始影片。
+- **验证：** 受控重启后应用状态 `running`，Server/Gateway/Remote Edge/Amane/MetaTube healthy 或 running，scraper-proxy running；重新打开 NAS iframe，服务显示 2.2.2 已连接，首页、媒体库、任务中心、设置页面真实加载。
+- **附属状态：** xray-egress 仍因缺少代理节点配置重启；外部代理/联网抓取暂不可用。fnOS 已显示新增授权目录，但当前 2.2.2 安装的媒体授权同步仍未把目录注入 Server（`LMM_MEDIA_AUTHORIZED=0`），因此新目录尚未可用于扫描；未以空库替换任何用户数据。
+
+## 2026-10-31 — NAS 代理节点接入核对
+
+- 已从既有用户配置恢复节点信息：`199.30.91.236:443`、Shadowsocks `aes-128-gcm`，密码仅写入 NAS 私有 `node.yaml`，未输出到日志或交付文本。
+- 2.2.2 的原 Xray entrypoint 只支持 VLESS Reality；现场已增加 Shadowsocks 解析兼容并完成配置识别，但该镜像运行阶段仍退出（容器退出码 23），为避免代理重启风暴已停止 `xray-egress`。核心服务不依赖该代理，LMM 保持 running。
+- 未修改数据库、媒体文件、收藏、评分、标签或原始影片。
+
+## 2026-10-31 - FNOS-COMPOSE-MANUAL-SERVER-TAKEOVER
+
+- **当前证据：** fnOS 现场存在名为 `localmediamanager-server` 的手工 Server 容器，但没有 Compose project/service 标签；App Center 依赖图因此报告缺少 `localmediamanager-server`，入口出现 Not Found。
+- **根因与处理：** media authorization reconcile 仅按 Compose 标签查找服务，无法接管该短名容器。新增受限接管路径：只识别精确短名，核对当前 Release 镜像、`/data` 到应用私有 data 的 bind，以及所有非媒体挂载与可信 Compose 一致；核对通过后 stop/rm 该容器（不使用 `-v`/volumes），再仅通过 Compose 重建 Server 服务，使 fnOS 能重新登记服务。任何镜像、持久数据或其他挂载不一致均拒绝操作。
+- **验证状态：** 已完成源码静态审阅与受控单元测试用例编写；尚未构建 FPK 或操作 NAS。部署前需完成 Linux Python 测试、FPK 原生权限/内容门禁及真机入口与数据验收。
+
+# 2026-11-01 — NAS Xray Shadowsocks 兼容修复
+
+- **根因：** NAS 私有 `node.yaml` 为 Shadowsocks 节点，旧入口脚本只生成 VLESS Reality 配置，导致 `xray-egress` 退出码 23 并持续重启。
+- **修复：** 入口脚本增加受控 Shadowsocks 节点解析与 Xray JSON 生成，凭据仍只从 NAS 私有 egress 配置读取，不写入源码日志；保留原入口脚本副本后上传修复脚本并重启 Xray，再启动已有 `scraper-proxy` 容器。
+- **验证：** Xray 使用 `teddysun/xray:26.9.9` 已运行并健康，scraper-proxy 已运行；Server、Gateway、Remote Edge、Amane、MetaTube 保持运行/健康。未修改数据库、WAL/SHM、媒体、收藏、评分或标签。
+
+## 2026-11-01 — 桌面 10 月 27 日备份只读核验
+
+- 在桌面发现 `lmm-backup-20261027-100024.zip`，只读解包核验；备份版本 2.0.6，SchemaVersion 32，数据库 87,453,696 字节。
+- 备份内容核对为 2513 部影片、1 个媒体库、2 个目录、396 个收藏、604 个评分状态、155 个播放状态、35 个标签和 1178 条影片标签关联。未上传、覆盖或恢复 NAS 数据。
+
+## 2026-11-01 — 恢复数据库后的真机重启核验
+
+- 用户已恢复桌面备份；原主库保留为 `LocalMediaManager.db.before-restore`，当前主库 87,453,696 字节，Server 继续使用应用 `/data` 挂载。
+- 网页真实显示影片 2512 部、收藏 537 部、播放记录 155 部；详情页和播放入口可见，任务中心、设置页和服务连接正常。受控应用重启后七个 Compose 容器运行，Xray healthy 且无重启。
+- 三个授权目录重启后仍出现在选择器中；未执行同步、截图、扫描或目录修改。当前备份媒体库定义显示离线，留待用户更换存储目录后处理。
+
+## 2026-11-01 — 媒体库旧根修复核对与取消扫描事件
+
+- 媒体库 1 已指向 `/media-roots/3ed0fb153c36/data` 与 `/media-roots/089f6619d387/电影`，当前 API 状态 Online。
+- 旧根 `/media-roots/5da85c9b25dd/ca-ES/data` 仍存在于历史媒体文件记录；需要先完整备份，再做事务内精确路径迁移并校验，不能用重新导入代替。
+- 任务 19216 曾被误启动并取消，处理 2388 项 Relink，`autoSync=false`；之后核对收藏 537、播放 155、标签 35、仪表盘影片 2512、缺失文件 0。禁止继续扫描、同步或截图，直到用户明确改变要求。
+- 数据库备份 `/data/data/backups/lmm-backup-20261031-181114.zip` 已创建并通过验证，旧数据未删除。
+
+## 2026-11-01 — 2.3.0 发行预检暂停
+
+- 版本标识统一为 2.3.0；FPK 与七镜像 tar 已生成并校验，未上传或安装 NAS。
+- 完整发行预检在 `PRIVILEGED_STATUS_DEFERRED_WITHOUT_SERVER` 失败，未绕过门禁；2.3.0 安装和数据目录切换因此暂停。
+## 2026-11-01 — 增量路径 Relink 完成但保留 6 条旧主媒体
+
+- 任务 19217 以 `autoSync=false` 完成 2657 项，影片 2513、收藏 537、播放 155、标签 35、缺失 0。
+- 6 部影片的旧根媒体记录仍为主媒体并导致播放失败；未进入新版安装，等待受控数据库路径/主媒体修复。
+
+### 2026-11-01 03:52 — Final old-primary playback repair
+- After the controlled scan, six movies still had old primary media rows. Five were switched to existing readable duplicates; movie 25 had a stale duplicate under the third mount, so its primary row was transactionally updated to the verified existing path under `/media-roots/3ed0fb153c36/data/已命名电影/...`.
+- SQLite integrity check passed. Counts remain 2513 movies, 537 rated/favorite records, 155 played records, and 35 tags. All six movie-level play-source endpoints and stream HEAD checks returned 200 OK.
+- Runtime remains 2.2.2. The independent persistence copy is staged at `/vol1/1000/LocalMediaManagerData/data/` and has not replaced the live mount. Version 2.3.0 remains blocked by native preflight failure `PRIVILEGED_STATUS_DEFERRED_WITHOUT_SERVER`; no upgrade was attempted.
+
+## 2026-11-01 — NAS 2.2.2 现场恢复（2.3.0 更新失败后的受控启动）
+
+- **现场证据：** 2.3.0 更新失败后，`localmediamanager` Compose 的 7 个容器均停在 created；应用中心仍登记 2.2.2。未删除或重建数据库、WAL/SHM、媒体、收藏、评分、标签或原始影片。
+- **受控处理：** 仅按依赖顺序启动现有 Server、Gateway、Amane、MetaTube、scraper-proxy 和 Xray 容器，并执行一次应用重启；没有重新安装 FPK、切换数据目录或清空卷。Server 使用现有 `/data` 挂载并报告 healthy。
+- **真机验收：** fnOS 应用中心显示 `running`、版本 2.2.2；真实 iframe 打开，服务显示 2.3.0 已连接；首页显示 2513 部影片、537 收藏、155 播放记录；媒体库、任务中心、设置页面均可进入。受控应用重启后核心页面仍可用。
+- **附属限制：** 2.3.0 远端边缘容器仍反复重启；scraper-proxy 曾以 137 退出；Xray Shadowsocks 入口仍反复重启，已停止该容器以消除重启风暴。核心 Server/Gateway 不依赖代理即可启动；外部代理抓取和 Remote Edge 的独立健康状态尚未恢复，不能宣称七容器全健康。
+- **数据保护：** 未执行扫描、同步、截图、重命名、删除、数据库迁移或媒体路径修改。下一步应单独处理 Remote Edge/Xray 的镜像与配置兼容性，禁止借此替换正式数据库或媒体目录。
+
+## 2026-11-01 — FNOS-INSTALL-UPGRADE-SOURCE-FIX（2.3.1 源码修复，未构建）
+
+- **授权与范围：** 用户明确授权按 2026-11-01 审计 M1–M5 修改正式源码与开发配置；Claude 只改源码，构建、打包、安装与真机验收由 Codex 执行。未构建、未打包、未提交、未连接或改动 NAS、数据库与持久目录。
+- **保存点：** `D:\自用软件\备份目录\本地媒体管理器\fnos-install-fix-pre-20261101\`（`working-tree.patch` 为修改前相对 HEAD `1574ed7` 的完整补丁，`files.tar` 为相关目录原样副本，`git-state.txt` 为分支/状态）。
+- **问题标识与根因：**
+  - `FNOS-LIFECYCLE-DUAL-OWNERSHIP`：控制器在回调/status 中执行全项目 `compose up --force-recreate`、接管短名容器、删除 created 容器，与 fnOS 应用中心争夺项目；可选 Xray 不健康即导致升级失败（NAS 诊断日志 2.2.2/2.2.9）。
+  - `FNOS-COMPOSE-TEMPLATE-DRIFT`：app Compose、media-template、`cmd/media-auth.compose.yaml` 三份分别修改，修复未进入控制器实际执行路径。
+  - `FNOS-PERSIST-ROOT-FALLBACK-MISMOUNT`：`${LMM_PERSIST_ROOT:-/var/packages/localmediamanager}` 在平台运行时落到默认路径，`/data` 被切换（2.3.0 `persistent-data-mount-mismatch`）。
+  - `FNOS-INIT-IMAGE-GATE-OSCILLATION` / `FNOS-OFFLINE-TAR-SCAN`：init 镜像门禁反复加入/撤销；镜像控制器扫描用户目录并逐个加载全部镜像包。
+  - `FNOS-RELEASE-VERSION-DECOUPLING`：同版本重复打包、`-ImageVersion` 让 FPK 与镜像版本分离、2.2.3–2.3.0 未提交即安装、运行层配方 `docker/runtime.Dockerfile` 未入库且 `build-lmm-runtime.ps1` 自引用 `runtime` 阶段。
+- **处理（M1 生命周期）：** `install_init`/`upgrade_init` 只运行新增只读 `cmd/data_source_guard.py`（现有 Server `/data` 与 `${TRIM_PKGVAR}/data` 物理路径不同则退出 65，Docker 不可达则跳过）；`main` 不再调用镜像控制器；install/upgrade/config callback 仅 refresh 媒体授权，只有数据安全错误（65）失败，其余 deferred；控制器删除 `DOCKER_PROJECT_BOOTSTRAP`、stale 项目恢复、短名接管、`LMM_PERSIST_ROOT`/`persist-root`，`/data` 与非媒体挂载按物理路径比对；status 返回值仅取决于 Server 是否运行，staged 消费异常不影响返回值。删除 `cmd/image_update_controller.py`、`cmd/lifecycle_preflight.py` 及其测试。
+- **处理（M2 Compose）：** 只保留 Server、Gateway、Remote Edge；移除 Amane/MetaTube/scraper-proxy/xray-egress 服务、`scraper-proxy-net`、`LMM_DOCKER_PROVIDER_*`、`LMM_JAVBUS_PROXY_URL`、`LMM_EXTERNAL_IMAGE_PROXY` 与未提交的 Gateway 47832 宿主端口（会让局域网绕过 fnOS 认证直接使用注入会话的 API）；持久路径统一 `${TRIM_PKGVAR:?}`/`${TRIM_APPDEST:?}`；TLS 路径由写死 `/vol1/@appdata/...` 改为 `${TRIM_PKGVAR:?}/tls`；`cmd/media-auth.compose.yaml` 与 app Compose 字节一致，删除 `docker-compose.media-template.yaml`、`scraper-proxy/`、`xray-egress/`（未提交的 Shadowsocks 入口修改保存在保存点中）。Remote Edge 的 `192.168.3.17:47931` 绑定保持原状，待用户决定。
+- **处理（M3 数据身份）：** `fnos/app/docker/server-entrypoint.sh` 写入并核对 `/data/.lmm-data-identity` 与 `${TRIM_PKGVAR}/run/data-identity`；已安装实例遇到空 `/data`、他库或未标记库时退出 78，不初始化空库；首次升级到本版本时无标记的现有库被采纳。
+- **处理（M4/M5 构建发布）：** `VERSION` 及 manifest/package/Tauri/Compose tag 统一为 2.3.1；`sync-version.ps1` 拒绝 `LMM_IMAGE_VERSION` 并复制模板；新增 `tools/fnos-release-guard.ps1`（干净工作树、revision=HEAD、版本大于 `tools/fnos-released-versions.txt`、Compose 单一来源/三核心服务/禁用引用、Server 前层等于锁定运行层）接入 `build-fnos-fpk.ps1`、`build-fnos-image-tar.ps1`、`fnos-release-preflight.ps1`；`fnos-linux-package.sh` 改为校验新文件集合；`build-lmm-runtime.ps1` 使用 `docker/runtime.Dockerfile`，默认复用与 lock 一致的运行层，`-Rebuild` 才重新下载；`.gitattributes` 固定 fnOS Compose/模板/Python 为 LF。
+- **验证：** Linux Python `tools.test_fnos_media_controller` 57/57、`tools.test_fnos_data_source_guard` 8/8（含 server-entrypoint 真实脚本身份场景）、`tools.test_fnos_shell_line_endings` PASS；`bash -n`/`sh -n` 通过；渲染后的 Compose YAML 可解析。PowerShell 脚本未执行（沙箱无 pwsh），Docker 原生回归、镜像/FPK 构建与 fnOS 真机均未执行。
+- **防复发：** 规范 SKILL/FNOS_RUNBOOK/BASELINE_LOCKS/INCIDENTS/CURRENT_STATE 已同步；发布门禁无绕过开关。
+- **未完成：** 见 CURRENT_STATE 同日条目与交付报告中的 Codex 事项；外部图片代理是否改为跟随 `metadata.network` 设置待用户决定。

@@ -62,6 +62,10 @@ class FakeController(m.Controller):
         if args[0] == 'compose' and m.GATEWAY in args:
             self.gateway['Id'] = 'gateway-updated'
         elif args[0] == 'compose':
+            if self.server is None:
+                self.server = {'Id': 'server-created', 'State': {'Running': True}, 'Mounts': [
+                    {'Type': 'bind', 'Source': self.var + '/data', 'Destination': '/data', 'RW': True}],
+                    'Config': {'Image': self.image, 'Env': []}}
             self.server['Id'] = 'server-updated'
             self.server['State']['Running'] = True
             self.server['Mounts'] = [v for v in self.server['Mounts'] if not v['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')]
@@ -103,19 +107,20 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(m.parse_paths(200, self.response(['/two', '/one'])), ['/one', '/two'])
 
     def test_trusted_template_matches_release_template(self):
-        self.assertEqual(TEMPLATE, (ROOT / 'fnos/app/docker/docker-compose.media-template.yaml').read_text())
+        # Single source: the trusted native template is a byte-identical copy
+        # of the packaged Compose that fnOS App Center itself runs.
+        self.assertEqual(TEMPLATE, (ROOT / 'fnos/app/docker/docker-compose.yaml').read_text())
+        self.assertFalse((ROOT / 'fnos/app/docker/docker-compose.media-template.yaml').exists())
+        self.assertEqual(TEMPLATE.count('      # LMM_MEDIA_VOLUME\n'), 1)
 
     def test_all_runtime_images_pull_only_when_missing(self):
         files = [
             ROOT / 'fnos/app/docker/docker-compose.yaml',
-            ROOT / 'fnos/app/docker/docker-compose.media-template.yaml',
             ROOT / 'fnos/cmd/media-auth.compose.yaml',
         ]
+        # Core services only: Amane, MetaTube and the scraper proxy are
+        # deployed independently and are not part of the LMM package.
         expected_services = {
-            'amane',
-            'xray-egress',
-            'metatube',
-            'scraper-proxy',
             'localmediamanager-server',
             'localmediamanager-gateway-proxy',
             'localmediamanager-remote-edge',
@@ -134,8 +139,10 @@ class ControllerTests(unittest.TestCase):
                 for service, body in image_blocks.items():
                     with self.subTest(service=service):
                         self.assertRegex(body, r'(?m)^    pull_policy: never\s*$')
-                self.assertRegex(image_blocks['xray-egress'], r'(?m)^    image: teddysun/xray:26\.9\.9\s*$')
-                self.assertNotIn('@sha256:', image_blocks['xray-egress'])
+                for forbidden in ('LMM_PERSIST_ROOT', ':-/var/', '/vol1/', 'scraper-proxy', 'metatube',
+                                  'amane', 'xray', ':latest', 'LMM_DOCKER_PROVIDER'):
+                    self.assertNotIn(forbidden, text)
+                self.assertEqual(text.count('${TRIM_PKGVAR:?TRIM_PKGVAR is required}/data:/data'), 1)
 
     def test_media_order_fixture_keeps_its_two_local_release_images(self):
         path = ROOT / 'tools/fixtures/fnos-media-order/docker-compose.media-template.yaml'
@@ -194,13 +201,40 @@ class ControllerTests(unittest.TestCase):
         self.c.reconcile()
         self.assertEqual(self.c.operations, [])
 
-    def test_stale_release_server_bootstraps_without_changing_data_mount(self):
+    def test_stopped_release_server_is_left_to_platform(self):
+        # fnOS App Center owns starting/recreating the project; the
+        # controller only stages the media document for the next handoff.
         self.c.paths = ['/one']
         self.c.server['State']['Running'] = False
         self.c.reconcile()
-        self.assertTrue(self.c.server['State']['Running'])
-        self.assertEqual(self.c.server['Mounts'][0]['Destination'], '/data')
-        self.assertEqual(self.c.states[-1], 'synchronized')
+        self.assertFalse(self.c.server['State']['Running'])
+        self.assertEqual(self.c.operations, [])
+        self.assertEqual(self.c.states[-1], 'staged-awaiting-platform-start')
+        self.assertIn("source: '/one'", (self.root / 'app/docker/docker-compose.yaml').read_text())
+
+    def test_missing_server_never_bootstraps_project(self):
+        self.c.paths = ['/one']
+        self.c.server = None
+        self.c.reconcile()
+        self.assertIsNone(self.c.server)
+        self.assertEqual(self.c.operations, [])
+        self.assertEqual(self.c.states[-1], 'staged-awaiting-platform-start')
+
+    def test_data_alias_is_accepted_by_physical_path(self):
+        os.makedirs(self.c.var + '/data', exist_ok=True)
+        alias = self.root / 'alias-pkgvar'
+        os.symlink(self.c.var, alias)
+        self.assertTrue(self.c.data_mount_allowed(str(alias) + '/data'))
+        self.assertFalse(self.c.data_mount_allowed(str(self.root / 'other-root') + '/data'))
+        self.c.server['Mounts'][0]['Source'] = str(alias) + '/data'
+        self.c.paths = ['/one']
+        self.c.reconcile()
+        self.assertTrue(self.c.matches(self.c.server, ['/one']))
+
+    def test_data_safety_errors_have_dedicated_exit_code(self):
+        self.assertEqual(m.DATA_SAFETY_EXIT, 65)
+        self.assertIn('persistent-data-mount-mismatch', m.DATA_SAFETY_ERRORS)
+        self.assertIn('non-media-mount-change-refused', m.DATA_SAFETY_ERRORS)
 
     def test_data_mismatch_fails_before_docker_update(self):
         self.c.server['Mounts'][0]['Source'] = '/other-data'
@@ -432,10 +466,28 @@ class ControllerTests(unittest.TestCase):
               patch.object(m.os, 'geteuid', return_value=0),
               patch.object(m.os, 'lstat', return_value=type('Info', (), {'st_mode': 0o040700, 'st_uid': 0})()),
               patch.object(self.c, 'consume_staged') as consume,
-              patch.object(self.c, 'container', return_value={'State': {'Running': True}})):
+              patch.object(m, 'server_running', return_value=True)):
             self.assertEqual(m.run('status'), 0)
         consume.assert_called_once()
         self.assertEqual(self.c.sync_state(), 'staged-docker-unavailable')
+
+    def test_status_result_ignores_staged_consumer_failure(self):
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(m.os, 'geteuid', return_value=0),
+              patch.object(m.os, 'lstat', return_value=type('Info', (), {'st_mode': 0o040700, 'st_uid': 0})()),
+              patch.object(self.c, 'consume_staged', side_effect=m.SyncError('docker-operation-failed')),
+              patch.object(m, 'server_running', return_value=True)):
+            self.assertEqual(m.run('status'), 0)
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(m.os, 'geteuid', return_value=0),
+              patch.object(m.os, 'lstat', return_value=type('Info', (), {'st_mode': 0o040700, 'st_uid': 0})()),
+              patch.object(self.c, 'consume_staged', return_value=False),
+              patch.object(m, 'server_running', return_value=False)):
+            self.assertEqual(m.run('status'), 3)
 
     def test_privileged_docker_unavailable_remains_retryable(self):
         self.c.status('staged-docker-unavailable')
@@ -562,6 +614,51 @@ class ControllerTests(unittest.TestCase):
         recorded = log.read_text()
         self.assertLess(len(recorded), 2300)
         self.assertNotIn('private-token', recorded)
+
+
+class NoProjectOwnershipTests(unittest.TestCase):
+    """fnOS App Center owns the Compose project; the controller never adopts,
+    removes or bootstraps containers and never touches images."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.c = FakeController(self.root)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_controller_has_no_takeover_or_bootstrap_paths(self):
+        for name in ('unmanaged_server', 'takeover_unmanaged_server'):
+            self.assertFalse(hasattr(m.Controller, name), name)
+        source = (ROOT / 'fnos/cmd/media_auth_controller.py').read_text()
+        for forbidden in ("'rm'", "'pull'", "'load'", "DOCKER_PROJECT_BOOTSTRAP", 'LMM_PERSIST_ROOT', 'persist-root'):
+            self.assertNotIn(forbidden, source)
+
+    def test_no_container_removal_or_project_up_in_any_state(self):
+        scenarios = [
+            lambda c: setattr(c, 'server', None),
+            lambda c: c.server['State'].update(Running=False),
+            lambda c: c.server['Config'].update(Image='older:1.0.0'),
+        ]
+        for prepare in scenarios:
+            c = FakeController(self.root)
+            prepare(c)
+            c.paths = ['/one']
+            c.reconcile()
+            for args, _ in c.operations:
+                self.assertNotIn('rm', args)
+                if args[0] == 'compose' and 'up' in args:
+                    self.assertIn('--no-deps', args)
+
+    def test_lifecycle_scripts_do_not_prepare_images(self):
+        cmd = ROOT / 'fnos/cmd'
+        self.assertFalse((cmd / 'image_update_controller.py').exists())
+        self.assertFalse((cmd / 'lifecycle_preflight.py').exists())
+        for name in ('main', 'install_init', 'upgrade_init', 'install_callback', 'upgrade_callback', 'config_callback'):
+            text = (cmd / name).read_text()
+            for forbidden in ('image_update_controller', 'lifecycle_preflight', 'docker load', 'docker pull', 'compose up'):
+                self.assertNotIn(forbidden, text, name)
 
 
 if __name__ == '__main__':

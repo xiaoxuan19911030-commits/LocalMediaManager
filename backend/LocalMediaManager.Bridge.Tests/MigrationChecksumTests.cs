@@ -154,9 +154,10 @@ public sealed class MigrationChecksumTests
             DatabaseUpgradeReport report = await DatabaseUpgradeRunner.UpgradeAsync(root, confirm: true);
 
             Assert.Equal("Completed", report.Status);
-            Assert.Null(report.Backup);
+            Assert.NotNull(report.Backup);
+            Assert.True(File.Exists(report.Backup));
             Assert.Empty(report.AppliedVersions);
-            Assert.Equal("No pending migrations.", report.Validation);
+            Assert.Equal("No pending migrations; verified pre-upgrade backup created.", report.Validation);
         } finally {
             SqliteConnection.ClearAllPools();
             Directory.Delete(root, recursive: true);
@@ -188,7 +189,8 @@ public sealed class MigrationChecksumTests
             for (int attempt = 0; attempt < 3; attempt++) {
                 DatabaseUpgradeReport report = await DatabaseUpgradeRunner.UpgradeAsync(testRoot, confirm: true);
                 Assert.Equal("Completed", report.Status);
-                Assert.Null(report.Backup);
+                Assert.NotNull(report.Backup);
+                Assert.True(File.Exists(report.Backup));
                 Assert.Empty(report.AppliedVersions);
             }
 

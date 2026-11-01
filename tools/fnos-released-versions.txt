@@ -1,0 +1,15 @@
+# fnOS package versions that have already been built and/or installed on a NAS.
+# A new FPK/image build must use a VERSION strictly greater than every entry.
+# Append the new version here in the release record commit after delivery.
+# 2.2.3-2.2.9 were built and tried on the NAS without Git commits (see
+# CHANGE_LOG FNOS-RELEASE-VERSION-DECOUPLING); 2.3.0 was installed with an
+# uncommitted tree and failed. None of these numbers may be reused.
+2.2.2
+2.2.3
+2.2.4
+2.2.5
+2.2.6
+2.2.7
+2.2.8
+2.2.9
+2.3.0

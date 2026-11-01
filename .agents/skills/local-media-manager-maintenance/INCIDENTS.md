@@ -1,5 +1,15 @@
 # fnOS 事故记录
 
+## 11. 媒体库旧根与误启动增量扫描
+
+**现象：** 仅更新 LibraryFolders 后库可显示 Online，但历史 MediaFiles 仍含旧 RootId 路径；一次增量扫描任务 19216 被启动后取消，已处理 2388 项。
+
+**根因：** 旧 RootId 来自宿主目录变化，应用没有运行时别名映射；扫描任务的 Relink 会修改媒体记录，取消也不会回滚已提交单项导入。
+
+**修复：** 立即取消任务并只读核对；收藏 537、播放记录 155、标签 35、仪表盘影片 2512、缺失文件 0 均保持。创建并验证数据库备份后暂停继续扫描，等待受控路径迁移方案。
+
+**以后禁止：** 用户要求暂停同步、截图或等待更换目录时，不得启动扫描；库 Online 不得代替逐条路径校验；任何路径迁移必须先备份、复制/事务校验并保留旧数据，取消任务不得被描述为已回滚。
+
 本文件记录已发生的安装/运行回归及永久禁令。处理 fnOS 任务前必须阅读；新事故按“现象、根因、修复、以后禁止”追加，不把一次性猜测写成事实。
 
 ## 1. `fnos-test` 旧镜像事故
@@ -286,3 +296,13 @@ Compose 重建时无法恢复 UI 中已有授权。
 **修复：** 将三份 Compose 的 MetaTube/Squid 改为固定 tag `1.4.0` 与 `6.6-24.04_beta`。Registry manifest digest 分别与原 `latest` 完全相同；本机 pull 后 Image ID 也保持不变。Candidate 与 release preflight 均拒绝 `latest`。
 
 **以后禁止：** `pull_policy: missing` 的 Compose 不得引用 `latest`；依赖镜像必须固定为经核验的可加载 tag，并纳入完整七镜像离线包。
+
+## 2026-11-01 — FNOS-LIFECYCLE-DUAL-OWNERSHIP（2.1.4–2.3.0 连续安装/升级失败）
+
+**现象：** 2.1.7 “执行更新初始化脚本失败”；2.2.2/2.2.9 升级日志 `dependency failed to start: container localmediamanager-xray-egress-1 is unhealthy` 后 `LMM-UPGRADE-FAILED stage=DOCKER_PROJECT_BOOTSTRAP`；2.3.0 `persistent-data-mount-mismatch`，应用中心回滚登记为 2.2.2，而 2.3.0 容器被手工启动，形成“登记 2.2.2、运行 2.3.0”的混合状态。
+
+**根因（真实诊断日志与 Git 对比确认）：** 为“提速安装”加入的生命周期改造与 fnOS 应用中心争夺 Compose 所有权：回调执行全项目 `compose up --force-recreate`（`dc65092`），使可选 Xray 健康成为升级门槛；去掉 Xray 依赖的修复只改了 app Compose，未改控制器实际使用的 `cmd/media-auth.compose.yaml`；init 镜像门禁反复加入/撤销；离线 tar 扫描会逐个加载用户目录下所有镜像包；2.3.0 引入 `${LMM_PERSIST_ROOT:-/var/packages/localmediamanager}`，平台创建的 Server 挂到另一 `/data`；同版本反复打包、FPK 与镜像版本分离、2.2.3–2.3.0 未提交即安装。FFmpeg 固定运行层只影响开发机构建，不是原因。
+
+**修复：** 见 CHANGE_LOG「FNOS-INSTALL-UPGRADE-SOURCE-FIX」：只保留三核心服务、单一 Compose 来源、`${TRIM_PKGVAR:?}`、只读 init 数据源守卫、Server 数据身份校验、控制器只同步 Server 媒体挂载、发布门禁（干净树、版本未用过、revision=HEAD、锁定运行层）。
+
+**以后禁止：** 生命周期中 pull/load/扫描镜像或全项目 `compose up`；接管或删除非自己创建的容器；Compose 中出现带默认值的持久路径或第二个持久化根变量；Compose 与控制器模板不一致；同版本号重复打包或 FPK/镜像版本分离；用未提交代码或门禁失败的产物安装 NAS；手工修改 NAS live Compose/脚本后不回写源码并重新发布。

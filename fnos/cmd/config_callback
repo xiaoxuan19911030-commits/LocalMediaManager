@@ -1,3 +1,17 @@
 #!/bin/bash
 set -eu
-exec /usr/bin/python3 -I "$(dirname "$0")/media_auth_controller.py" refresh
+# Media authorization changed in fnOS settings: re-apply it to the Server only.
+# Data-safety refusals (65) are reported; transient failures are deferred to
+# the running worker / next privileged status poll.
+set +e
+/usr/bin/python3 -I "$(dirname "$0")/media_auth_controller.py" refresh
+rc=$?
+set -e
+if [ "$rc" -eq 65 ]; then
+  echo "LMM-CONFIG-FAILED stage=MEDIA_AUTH_REFRESH reason=data-safety rc=$rc" >&2
+  exit "$rc"
+fi
+if [ "$rc" -ne 0 ]; then
+  echo "LMM-CONFIG-DEFERRED stage=MEDIA_AUTH_REFRESH rc=$rc" >&2
+fi
+exit 0

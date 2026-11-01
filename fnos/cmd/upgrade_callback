@@ -1,43 +1,27 @@
 #!/bin/bash
 set -eu
-started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-python=/usr/bin/python3
+# App Center has already switched the package and recreated the project.
+# Apply the persisted fnOS media authorization to the Server only.
+# Exit codes from media_auth_controller.py refresh:
+#   0  synchronized or staged for a later privileged retry
+#   65 data-safety refusal (wrong /data source or non-media mount change)
+#   other  transient/optional failure -> deferred, does not fail the upgrade
 script_dir="$(dirname "$0")"
-controller="$script_dir/media_auth_controller.py"
 timing="$script_dir/lifecycle_timing.py"
-preflight="$script_dir/lifecycle_preflight.py"
-echo "LMM-UPGRADE-START time=$started action=upgrade/refresh python=$python controller=$controller" >&2
+run_id=$(/usr/bin/python3 -I "$timing" begin upgrade 2>/dev/null || true)
+started=$(date +%s)
 set +e
-"$python" -I "$preflight" consume upgrade
-preflight_rc=$?
-if [ "$preflight_rc" -ne 0 ]; then
-  # Some fnOS builds switch the package and start Compose before invoking the
-  # callback, so the one-shot marker may already be unavailable here.  The
-  # root init stage has already performed image preparation; continue the
-  # callback so App Center can commit the package switch.
-  echo "LMM-UPGRADE-DEFERRED stage=IMAGE_PREPARE_PRECOMPOSE rc=$preflight_rc" >&2
-fi
-run_id=$($python - <<'PY'
-import json, os
-p=os.path.join(os.environ.get('TRIM_PKGVAR','/var/packages/localmediamanager'),'run','lifecycle-timing.json')
-try: print(json.load(open(p,encoding='utf-8'))['runs'][-1]['runId'])
-except Exception: print('')
-PY
-)
-reconcile_started=$(date +%s)
-"$python" -I "$controller" refresh
+/usr/bin/python3 -I "$script_dir/media_auth_controller.py" refresh
 rc=$?
-"$python" -I "$timing" stage "$run_id" CONTAINER_RECONCILE "$(( ( $(date +%s) - reconcile_started ) * 1000 ))" 2>/dev/null || true
 set -e
-if [ "$rc" -eq 0 ]; then
-  echo "LMM-UPGRADE-SUCCESS rc=0" >&2
-else
-  # Image preparation and Compose startup have already completed.  A media
-  # authorization refresh can be temporarily unavailable during fnOS's
-  # package switch; let App Center finish the upgrade and retry reconciliation
-  # on the next start/status lifecycle instead of leaving a half-upgraded app.
-  echo "LMM-UPGRADE-DEFERRED stage=CONTAINER_RECONCILE rc=$rc" >&2
-  rc=0
+/usr/bin/python3 -I "$timing" stage "$run_id" MEDIA_AUTH_REFRESH "$(( ( $(date +%s) - started ) * 1000 ))" 2>/dev/null || true
+if [ "$rc" -eq 65 ]; then
+  echo "LMM-UPGRADE-FAILED stage=MEDIA_AUTH_REFRESH reason=data-safety rc=$rc" >&2
+  /usr/bin/python3 -I "$timing" finish "$run_id" failed data-safety 2>/dev/null || true
+  exit "$rc"
 fi
-"$python" -I "$timing" finish "$run_id" "$([ "$rc" -eq 0 ] && echo completed || echo failed)" 2>/dev/null || true
-exit "$rc"
+if [ "$rc" -ne 0 ]; then
+  echo "LMM-UPGRADE-DEFERRED stage=MEDIA_AUTH_REFRESH rc=$rc" >&2
+fi
+/usr/bin/python3 -I "$timing" finish "$run_id" completed 2>/dev/null || true
+exit 0

@@ -19,6 +19,8 @@
 
 ## fnOS 授权媒体目录映射
 
+- **2026-11-01 范围收窄（用户授权）：** 控制器不再执行全项目 bootstrap、短名容器接管或删除 created 容器；root status 的 staged 消费保留，但其失败不改变 status 返回值。授权解析、`/media-roots` 可写挂载与 Server/Gateway 受控重建规则不变。
+
 - 状态：已实现并通过隔离专项回归；真机结果须在用户手动安装后单独验收。
 - 保护范围：fnOS 实际授权媒体目录必须映射为 `/media`（ReadOnly=false），以支持用户明确确认的文件操作；扫描、同步、截图及其他后台自动任务不得修改原始影片。未授权允许应用启动但必须明确未授权，不得创建应用自身 media 目录的假回退挂载。
 - 允许修改条件：涉及 `TRIM_DATA_ACCESSIBLE_PATHS`、`/media`、fnOS 授权及 Compose media volume 必须明确授权；保留用户数据与其他受保护模块。
@@ -42,6 +44,8 @@
 - 关联记录：CHANGE_LOG.md「FNOS-MEDIA-PICKER-ROUTING」。
 
 ## fnOS 刮削服务网络与发布结构
+
+- **2026-11-01 用户重新授权变更：** 刮削服务（MetaTube、scraper-proxy、xray-egress）及 Amane 已改为独立部署并移出 LMM 安装包；本条下列包内网络与服务结构不再适用于 LMM FPK，仅作为历史记录。LMM 通过设置项地址调用外部服务，外部服务异常不得影响核心启动。关联：CHANGE_LOG「FNOS-INSTALL-UPGRADE-SOURCE-FIX」。
 
 - 状态：源码集成与 fnOS 隔离链路已验收；正式 Compose 部署仍待后续用户授权
 - 保护范围：Server 使用内部 DNS `metatube:8080`；JavBus/外部图片使用标准 HTTP forward-proxy `scraper-proxy:17890`。MetaTube/Xray 仅加入 `scraper-proxy-net`；scraper-proxy 同时加入该网络与 Server 已有的项目 default 私网，以兼容原地升级保留旧 Server 网络集合的运行态。共享私网不改变按请求启用代理的语义；不得写死容器 IP，不得改变 `/media` 挂载或主数据目录。
@@ -100,6 +104,8 @@
 - 关联记录：CHANGE_LOG.md「Remote 未认证阻断 Windows 设置恢复入口」
 
 ## fnOS 手动镜像导入与 FPK 升级流程
+
+- **2026-11-01 用户重新授权变更：** 合并镜像 tar 改为精确包含三个核心镜像（Server、nginx Gateway、Remote Edge）；Compose 使用 `pull_policy: never`；生命周期中不存在 Registry 拉取或离线加载。下文“七个 tag”“pull_policy: missing”为历史表述。
 
 - 状态：用户确认，长期保护
 - 保护范围：fnOS 正式发布同时交付完整合并镜像 tar 与 FPK；tar 精确覆盖当前 Compose 所需全部唯一镜像（目前七个 tag），Server/Remote Edge 使用同一 Release 的完整 Git revision。Codex 只负责构建、校验和交付产物，不自动操作 fnOS 上传。用户先手动导入镜像 tar，再手动上传 FPK 原地升级；FPK 不内置镜像，lifecycle 不执行 `docker load`，GHCR 不是离线安装前置条件。
