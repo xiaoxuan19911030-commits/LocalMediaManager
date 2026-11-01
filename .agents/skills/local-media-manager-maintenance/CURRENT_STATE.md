@@ -1,4 +1,10 @@
-## 2026-11-02 — 2.3.7：网关镜像导入丢失修复（已构建、未部署）
+## 2026-11-02 — 2.3.8：fnOS 安装/升级机制重建（已构建、未部署）
+
+- 源码提交：安装预检修复 `29d84be`，版本同步提交 `e66ec81`；正式产物绑定完整 OCI revision `e66ec81463897a8753644505a3966d2892c657d3`。发布记录提交为 `2cba0d7`，仅追加版本/产物记录。
+- 组件：FPK/Compose 仅包含 Server、Gateway、Remote Edge；固定 2.3.8 tag，`pull_policy: never`；MetaTube、Amane、Xray、Squid、scraper-proxy 不在包内。
+- 产物：`artifacts/fnos-release-2.3.8/localmediamanager-images-2.3.8.tar` SHA-256 `E4CC6097F5C3703DDB7EC63CC5BE850E2C669DE77D4245011DA7F656A47E5493`；`artifacts/fnos-release-2.3.8/localmediamanager-2.3.8.fpk` SHA-256 `D6DB45F3B1F10450440C6B0F4DEDDD9B480F8CFDF31CA271C838D79499E36626`。
+- 本地证据：三镜像 linux/amd64、同一 revision；镜像 tar 完整性、FPK/Compose 核验、63 项安装预检/媒体控制器专项回归及发布预检退出码 0。媒体授权回归标记 `FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- NAS：未连接、未上传、未安装、未升级，未迁移或修改数据。真实 App Center 旧镜像保留策略、平台事件和三容器启动仍待真机确认。## 2026-11-02 — 2.3.7：网关镜像导入丢失修复（已构建、未部署）
 
 - NAS：用户确认 2.3.x 镜像包导入后只出现 Server/Edge，nginx 缺失，2.3.6 未能安装；数据未被改动（镜像预检在动旧服务前停止）。
 - 根因已确认为离线包中 nginx 的多平台 index 缺 14 个 blob（见 CHANGE_LOG「FNOS-GATEWAY-IMAGE-INCOMPLETE-INDEX」）。源码已改用自建单平台 `localmediamanager-gateway:2.3.7` 并加完整性门禁；本机已构建、预检并实测 `docker load` 三个标签均出现，待用户在 fnOS 试装。
