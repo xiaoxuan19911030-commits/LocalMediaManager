@@ -167,3 +167,9 @@
 - **发布依据：** 按正式发布规则将当前 2.3.1 递增为 2.3.2；同步 VERSION、Server/Remote Edge Compose 标签、FPK manifest、Web/Desktop 版本标记。
 - **范围：** 仅生成正式 Server、Remote Edge、Gateway 离线镜像包和 fnOS FPK；不上传 GHCR、不修改 NAS、不执行升级或数据迁移。
 - **门禁：** 构建前必须提交完整源码改动、保持工作树干净，并通过发布预检、固定 FFmpeg 运行层、镜像 revision/平台校验、Compose/FPK payload 检查。
+
+## 2026-11-01 — FNOS-REGRESSION-FIXTURE-STORAGE-MARKER
+
+- **证据：** 2.3.2 发布预检的原生 Docker 回归夹具仍使用旧的单媒体标记模板；生产控制器现在要求媒体与存储两个受控标记，夹具初始化因此以 `invalid-trusted-template` 失败。
+- **处理：** 仅同步隔离回归夹具的两个环境变量和 `LMM_STORAGE_VOLUMES` 标记；不改变生产 Compose、运行时逻辑或数据路径。
+- **防复发与验证：** 夹具继续由发布预检调用，修正后重新执行完整预检；版本提交和正式产物以该门禁结果为准。

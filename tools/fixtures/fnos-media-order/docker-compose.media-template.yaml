@@ -9,12 +9,15 @@ services:
       LMM_DATA_ROOT: /data
       LMM_DATABASE_PATH: /data/data/LocalMediaManager.db
       LMM_CONFIG_DATABASE_PATH: /data/config/app_configs.sqlite
+      LMM_IMAGE_ROOT: /data/MediaStorage
+      LMM_BACKUP_ROOT: /data/data/backups
       LMM_LIBRARY_ROOTS: ""
       LMM_MODEL_ROOT: /models
       LMM_FNOS_MEDIA_MOUNTS: ""
       LMM_MEDIA_AUTHORIZED: "0"
     volumes:
       # LMM_MEDIA_VOLUME
+      # LMM_STORAGE_VOLUMES
       - ${LMM_ORDER_STATE_ROOT:?}/data:/data
       - ${LMM_ORDER_STATE_ROOT:?}/run:/run/localmediamanager
       - ${LMM_ORDER_APP_ROOT:?}:/app/target:ro
