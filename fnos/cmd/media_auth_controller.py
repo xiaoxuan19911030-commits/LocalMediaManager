@@ -334,7 +334,7 @@ def render(template, paths, storage=None):
         escaped = _compose_source(path)
         volumes.append("      - type: bind\n        source: '" + escaped + "'\n        target: " + target + "\n        read_only: false\n        bind:\n          create_host_path: false")
         roots.append(target)
-    mounts = json.dumps(dict(zip(paths, roots)), separators=(',', ':')).replace("'", "''")
+    mounts = json.dumps(dict(zip(paths, roots)), separators=(',', ':')).replace("'", "''") if paths else ''
     storage = storage or {}
     storage_volumes = []
     if storage.get('media_source'):
