@@ -39,7 +39,7 @@ class ImagePreflightTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_prepare_and_consume_require_exact_linux_amd64_tags(self):
-        refs = g.image_refs()
+        refs = g.image_refs("install")
         self.assertEqual(refs, [
             "ghcr.io/example/server:2.3.4",
             "nginx:1.27-alpine",
@@ -50,19 +50,29 @@ class ImagePreflightTests(unittest.TestCase):
             return reference in refs
 
         with patch.object(g, "docker_inspect", side_effect=inspect):
-            self.assertEqual(g.prepare("upgrade"), 0)
+            self.assertEqual(g.prepare("install"), 0)
         marker = self.root / "var/run/lifecycle-image-preflight.json"
         self.assertTrue(marker.exists())
         self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(g.consume("upgrade"), 0)
+        self.assertEqual(g.consume("install"), 0)
         self.assertFalse(marker.exists())
 
     def test_missing_image_refuses_before_any_project_change(self):
         calls = []
         with patch.object(g, "docker_inspect", side_effect=lambda reference: calls.append(reference) or reference != "nginx:1.27-alpine"):
-            self.assertEqual(g.prepare("upgrade"), g.REFUSAL)
+            self.assertEqual(g.prepare("install"), g.REFUSAL)
         self.assertIn("nginx:1.27-alpine", calls)
         self.assertFalse((self.root / "var/run/lifecycle-image-preflight.json").exists())
+
+    def test_upgrade_ignores_installed_live_compose_and_uses_packaged_target(self):
+        old_compose = self.root / "installed-docker-compose.yaml"
+        old_compose.write_text("image: ghcr.io/example/server:2.3.2\nimage: ghcr.io/example/edge:2.3.2\n", encoding="utf-8")
+        with patch.dict(os.environ, {"LMM_COMPOSE_FILE": str(old_compose)}, clear=False):
+            refs = g.image_refs("upgrade")
+        packaged = (ROOT / "fnos/cmd/media-auth.compose.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("ghcr.io/example/server:2.3.2", refs)
+        self.assertIn("ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:", packaged)
+        self.assertTrue(any(ref.startswith("ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:") for ref in refs))
 
     def test_source_has_no_image_mutation_commands(self):
         source = (ROOT / "fnos/cmd/image_preflight.py").read_text(encoding="utf-8")

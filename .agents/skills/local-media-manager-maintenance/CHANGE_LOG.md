@@ -3868,3 +3868,11 @@
 - **问题与证据：** 用户确认三镜像在升级前已导入，但 App Center 创建 Gateway 时报告 `No such image: nginx:1.27-alpine`。源码及生命周期脚本无 `docker image rm/prune`；现有 init 只做 `/data` 守卫，镜像失败发生在 Compose 部分创建之后。
 - **修复范围：** 新增只读 `image_preflight.py`，由 install/upgrade init 在 App Center 停止旧项目前核验可信 Compose 的全部精确 tag、linux/amd64 和 RepoTags；成功写 0600 一次性 marker，callback 必须消费；缺失返回 79，禁止任何 pull/load/tag/remove、容器创建或全项目接管。
 - **验证与边界：** 镜像门禁专项、Controller、数据守卫、Shell 行尾及语法检查通过；发布门禁已校验新 FPK native 文件。仍需真机确认 fnOS 固件确实执行 init hook 并在其之后创建 Compose，不能把本地门禁当作平台行为证明。
+
+## 2026-11-01 — FNOS-IMAGE-PREFLIGHT-TARGET-COMPOSE-2.3.4-FOLLOWUP
+
+- **授权与范围：** 用户明确同意修正 2.3.4 升级前置检查；仅修改 `image_preflight.py` 的升级目标镜像来源及其专项测试，不修改数据库、媒体、Compose 服务运行逻辑或 NAS 部署。
+- **证据与根因：** 现场升级提示缺少 `localmediamanager-server:2.3.2` 与 `localmediamanager-remote-edge:2.3.2`。上一版修复仍把 `app/docker/docker-compose.yaml` 作为隐式来源；升级初始化阶段该文件仍可能是已安装版本的 live Compose。
+- **处理方式：** `upgrade` 现在只读取随 FPK 更新的 `cmd/media-auth.compose.yaml`（或显式 `LMM_EXPECTED_IMAGES` 契约），不读取 live `app/docker` 或 `LMM_COMPOSE_FILE`；`install` 保留显式 Compose 测试/契约路径。缺少目标 tag 仍返回 79 并保持旧服务不受触碰。
+- **回归验证：** `wsl python3 -m unittest tools/test_fnos_image_preflight.py` 4/4 PASS；`wsl bash -n` 生命周期脚本 PASS；`git diff --check` PASS。
+- **未完成与边界：** 尚未重新构建 FPK、导入镜像或在 fnOS 真机执行升级；需要后续按手动发布流程生成新包并在设备上确认目标 tag 检查结果。

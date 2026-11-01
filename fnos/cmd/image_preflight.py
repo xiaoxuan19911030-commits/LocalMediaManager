@@ -40,18 +40,20 @@ def marker_path():
     return pathlib.Path(pkgvar) / "run" / MARKER_NAME
 
 
-def compose_candidates():
+def compose_candidates(action):
+    script_dir = pathlib.Path(__file__).resolve().parent
+    # During upgrade the live app target still contains the installed Compose.
+    # The package-local trusted template is already present with the new FPK,
+    # so it is the only implicit source for the target image contract.
+    if action == "upgrade":
+        return [script_dir / "media-auth.compose.yaml"]
     explicit = os.environ.get("LMM_COMPOSE_FILE", "").strip()
     candidates = [pathlib.Path(explicit)] if explicit else []
-    script_dir = pathlib.Path(__file__).resolve().parent
-    # During upgrade TRIM_APPDEST still points at the old live Compose file.
-    # Never use that file as the target-image contract: it can contain the
-    # currently installed tag (for example 2.3.2), not the FPK being applied.
-    candidates.append(script_dir.parent / "app" / "docker" / "docker-compose.yaml")
+    candidates.append(script_dir / "media-auth.compose.yaml")
     return [path for path in candidates if str(path) and path.is_file()]
 
 
-def image_refs():
+def image_refs(action):
     contract = os.environ.get("LMM_EXPECTED_IMAGES", "").strip()
     if contract:
         try:
@@ -61,7 +63,7 @@ def image_refs():
         if not isinstance(values, list) or not values or any(not isinstance(item, str) or not item for item in values):
             raise RuntimeError("image-contract-invalid")
         return list(dict.fromkeys(values))
-    for compose in compose_candidates():
+    for compose in compose_candidates(action):
         refs = []
         for line in compose.read_text(encoding="utf-8").splitlines():
             match = REF_RE.match(line.strip())
@@ -99,7 +101,7 @@ def write_marker(action, refs):
 
 
 def prepare(action):
-    refs = image_refs()
+    refs = image_refs(action)
     missing = [ref for ref in refs if not docker_inspect(ref)]
     if missing:
         message = "LMM-IMAGE-PREFLIGHT refused action=%s missing=%s; old service was not touched" % (action, ",".join(missing))
