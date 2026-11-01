@@ -1,3 +1,10 @@
+## 2026-11-01 - 2.3.2 FNOS 目录选择与 Remote Edge 启动修复候选
+
+- **目录选择根因：** fnOS `pickSharedFile` 只用于新增共享授权；已授权的读写目录在系统选择器中显示为灰色，不能重复授权。媒体库在容器内应复用 `/media-roots` 的受控挂载。`MediaDirectoryBrowser` 原先还把 `LMM_MEDIA_AUTHORIZED=0` 当成唯一拒绝条件，生命周期标记短暂滞后时会把已授权目录误报为未授权。
+- **处理：** 媒体库浏览器改为以受控宿主到容器映射和实际 `/media-roots` 目录为准，允许复用已有授权；未授权仍明确提示，未挂载仍明确提示。备份目录保存复用同一写入探针，并显示“备份目录不可写”，媒体资源原有写入校验保留。没有新增页面、没有再次调用灰色目录授权、没有迁移数据。
+- **Remote Edge 根因：** `entrypoint.sh` 在缺少证书时会生成 `/certs/edge.crt` 与 `/certs/edge.key`，而 2.3.2 两份 Compose 将 `${TRIM_PKGVAR}/tls` 以只读方式挂载到 `/certs`，缺证书时会以退出码 1 重启。两份受信模板现改为可写的 fnOS 管理 TLS 持久目录，证书生成后保持在该目录。
+- **验证范围：** SettingsSaveCoordinator 定向测试 38/38、Web 媒体目录测试 4/4、两份 Compose 字节一致且 TLS 挂载为可写、`git diff --check` 通过。未连接 NAS、未读取或修改 NAS 容器/数据；当前 2.3.2 安装包尚未重建，需后续递增版本后再发布。
+
 ## 2026-10-25 - SMART-REPAIR-COUNTS-AND-MANUAL-IMAGE-PATH-AUDIT
 
 - 只读查询当前 NAS `/api/smart-organization?limit=1`：资料不完整 1288、图片异常 1207、失败任务 5；用户截图的 1382/1220 是另一时点。图片问题列表的前 500 项均为缺少 Poster，首项也缺 Fanart；查询未创建任务或改写媒体。

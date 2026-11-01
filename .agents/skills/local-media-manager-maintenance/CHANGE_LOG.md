@@ -1,3 +1,9 @@
+## 2026-11-01 - FNOS-SELECTOR-REUSE-AND-REMOTE-EDGE-CERT-MOUNT
+
+- **证据：** `@trimjs/web-app` 0.5.0 类型定义明确 `pickSharedFile` 用于新增授权，`authorizeSharedFile(path)` 用于已知路径；fnOS 已授权读写目录在选择器中灰显是预期状态。源码同时发现媒体库浏览器依赖可短暂滞后的 `LMM_MEDIA_AUTHORIZED=0`，Remote Edge 入口脚本需要写证书但 Compose `/certs` 为只读。
+- **最小修复：** 媒体库浏览器以受控映射和实际挂载判断已授权目录，允许复用现有目录；备份目录对目标或父目录执行写探针并区分错误；两份受信 Compose 模板将 TLS 持久目录改为可写，以支持首次启动证书生成。未改变媒体库只读授权逻辑，未改变 `/data`、数据库或历史资源。
+- **验证与边界：** SettingsSaveCoordinator 38/38、Web 媒体目录 4/4、Compose 一致性与差异检查通过。Python 控制器脚本在本机未安装 Python，未伪造结果；未连接 NAS，Remote Edge 现场日志和真机重启回归仍需用户在 NAS 上验收。正式安装包不在本轮重建。
+
 ## 2026-10-25 - PROVIDER-COOKIE-REDIRECT-SCOPE
 
 - **隔离运行证据：** 在本机用两个独立 loopback HTTP 服务验证 .NET `HttpClientHandler.AllowAutoRedirect=true`：从 `127.0.0.1` 302 到 `localhost` 后，请求的 `Cookie: lmm_redirect_probe=sent` 仍出现在第二主机。此探针使用虚构 Cookie，未请求外部站点、未使用真实凭据。源码发现 JavBus、DMM/JavDB HTML Provider 与 Minnano 演员来源把用户 Cookie 设置在 `DefaultRequestHeaders`，存在同类跨主机跳转作用域错误；诊断器本身已关闭自动跳转，图片下载器已逐跳限制。

@@ -32,7 +32,13 @@ public sealed class MediaDirectoryBrowser
         string? path = Normalize(requestedPath);
         if (path is null)
             throw new ArgumentException("媒体目录必须位于 /media-roots 下。", nameof(requestedPath));
-        if (string.Equals(Environment.GetEnvironmentVariable("LMM_MEDIA_AUTHORIZED"), "0", StringComparison.Ordinal))
+        // The environment flag is a runtime hint written into Compose. It can
+        // briefly lag behind the fnOS managed authorization mount after an
+        // install, restart, or lifecycle reconcile. The authoritative local
+        // state for this browser is the validated host-to-container mapping
+        // plus the actual directory mount. Do not hide an already authorized
+        // folder merely because the stale flag still says "0".
+        if (rootLabels.Count == 0)
             return new(false, path, path == Root ? "媒体文件" : Path.GetFileName(path), Array.Empty<MediaDirectoryItem>(), "当前媒体目录未授权，请先在 fnOS 应用设置中授权媒体目录。");
         if (!Directory.Exists(path))
             return new(false, path, path == Root ? "媒体文件" : Path.GetFileName(path), Array.Empty<MediaDirectoryItem>(), "当前媒体存储尚未挂载，请先在 fnOS 应用设置中配置媒体目录。");

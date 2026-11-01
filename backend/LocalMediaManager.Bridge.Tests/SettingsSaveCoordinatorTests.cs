@@ -268,6 +268,23 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
         Assert.Equal("{MovieCode}-{MovieTitle}", saved.MediaStorage.FileNameTemplate);
     }
 
+    [Fact]
+    public async Task BackupDirectoryCanPersistAndMustBeWritable()
+    {
+        string backupRoot = Path.Combine(root, "custom-backups");
+        Directory.CreateDirectory(backupRoot);
+        UnifiedSettingsDto current = await coordinator.ReadAsync();
+        UnifiedSettingsDto draft = current with
+        {
+            DataBackup = current.DataBackup with { BackupDirectory = backupRoot },
+        };
+
+        await coordinator.SaveAsync(draft);
+        UnifiedSettingsDto saved = await coordinator.ReadAsync();
+
+        Assert.Equal(Path.GetFullPath(backupRoot), saved.DataBackup.BackupDirectory);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

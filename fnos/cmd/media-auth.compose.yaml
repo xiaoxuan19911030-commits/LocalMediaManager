@@ -110,7 +110,7 @@ services:
       LMM_EDGE_CERTIFICATE_KEY_PATH: /certs/edge.key
       LMM_EDGE_LAN_ONLY: "1"
     volumes:
-      - ${TRIM_PKGVAR:?TRIM_PKGVAR is required}/tls:/certs:ro
+      - ${TRIM_PKGVAR:?TRIM_PKGVAR is required}/tls:/certs
     healthcheck:
       test: ["CMD", "curl", "--insecure", "--fail", "--silent", "--show-error", "https://127.0.0.1:47931/health"]
       interval: 15s

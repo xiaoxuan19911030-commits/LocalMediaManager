@@ -466,6 +466,7 @@ public sealed class SettingsSaveCoordinator(
         string? parent = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
         if (string.IsNullOrWhiteSpace(parent) || !Directory.Exists(parent))
             throw new ArgumentException("备份目录或其上级目录不存在。", nameof(value));
+        VerifyWritable(parent, "备份目录");
         return path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
@@ -491,7 +492,7 @@ public sealed class SettingsSaveCoordinator(
             if (!createMissingRoot) throw new ArgumentException("媒体存储根目录不存在，需要确认创建。", nameof(value));
             Directory.CreateDirectory(root);
         }
-        VerifyWritable(root);
+        VerifyWritable(root, "媒体存储根目录");
         return root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
@@ -523,7 +524,7 @@ public sealed class SettingsSaveCoordinator(
         return clean;
     }
 
-    private static void VerifyWritable(string root)
+    private static void VerifyWritable(string root, string label)
     {
         string probe = Path.Combine(root, $".lmm-write-test-{Guid.NewGuid():N}.tmp");
         try
@@ -532,7 +533,7 @@ public sealed class SettingsSaveCoordinator(
         }
         catch (Exception error) when (error is UnauthorizedAccessException or IOException)
         {
-            throw new ArgumentException("媒体存储根目录不可写，设置没有保存。", nameof(root));
+            throw new ArgumentException($"{label}不可写，设置没有保存。", nameof(root));
         }
         finally
         {
