@@ -59,6 +59,7 @@ function Assert-LmmComposeSingleSource([string]$ComposePath, [string]$TemplatePa
   $text = [Text.Encoding]::UTF8.GetString($composeBytes)
   if ($text.Contains("`r")) { throw 'COMPOSE_CRLF: fnOS Compose and its trusted template must use LF line endings.' }
   if (([regex]::Matches($text, '(?m)^      # LMM_MEDIA_VOLUME$')).Count -ne 1) { throw 'COMPOSE_MEDIA_MARKER: exactly one LMM_MEDIA_VOLUME marker is required.' }
+  if (([regex]::Matches($text, '(?m)^      # LMM_STORAGE_VOLUMES$')).Count -ne 1) { throw 'COMPOSE_STORAGE_MARKER: exactly one LMM_STORAGE_VOLUMES marker is required.' }
   foreach ($forbidden in @('LMM_PERSIST_ROOT', ':-/var/', '/vol1/', '/vol2/', '/vol3/', ':latest', 'fnos-test',
                            'scraper-proxy', 'metatube', 'amane', 'xray', 'LMM_DOCKER_PROVIDER', 'LMM_EXTERNAL_IMAGE_PROXY',
                            'LMM_JAVBUS_PROXY_URL', 'build:')) {

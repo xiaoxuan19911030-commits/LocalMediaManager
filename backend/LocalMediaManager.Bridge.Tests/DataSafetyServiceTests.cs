@@ -96,6 +96,26 @@ public sealed class DataSafetyServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task PersistedBackupDirectoryIsUsedWithoutMovingExistingBackups()
+    {
+        BackupResultDto original = await Service.CreateBackupAsync(new(true, false));
+        string selected = Path.Combine(root, "selected-backups");
+        Directory.CreateDirectory(selected);
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES('dataBackup.backupDirectory',$path,'string',CURRENT_TIMESTAMP)";
+            command.Parameters.AddWithValue("$path", JsonSerializer.Serialize(selected));
+            await command.ExecuteNonQueryAsync();
+        }
+
+        BackupResultDto moved = await Service.CreateBackupAsync(new(true, false));
+
+        Assert.StartsWith(selected, moved.BackupPath);
+        Assert.True(File.Exists(original.BackupPath));
+    }
+
+    [Fact]
     public async Task BrowserBackupUploadRejectsNonZipFile()
     {
         await using var input = new MemoryStream("not-a-backup"u8.ToArray());

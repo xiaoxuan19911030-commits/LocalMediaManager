@@ -71,7 +71,7 @@ export interface MovieWallDisplaySettings {
 export interface GeneratedCoverSettings { enabled: boolean; checkOnStartup: boolean; backgroundGeneration: boolean; scope: 'All' | 'Recent'; maxConcurrentJobs: number }
 export interface ScanSettings { minFileSizeMb: number }
 export interface SearchSettings { defaultSort: string; defaultFilter: 'all' }
-export interface DataBackupSettings { enabled: boolean; frequencyDays: 1 | 3 | 7; retentionCount: 5 | 10 | 20 }
+export interface DataBackupSettings { enabled: boolean; frequencyDays: 1 | 3 | 7; retentionCount: 5 | 10 | 20; backupDirectory: string }
 export interface SystemSettings {
   language: 'system' | 'zh-CN'
   closeBehavior: 'exit' | 'minimizeToTray'

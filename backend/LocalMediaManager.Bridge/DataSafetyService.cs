@@ -24,7 +24,6 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
 {
     public const long MaximumUploadedBackupBytes = 2L * 1024 * 1024 * 1024;
     private string DataRoot => Path.GetDirectoryName(databasePath) ?? AppContext.BaseDirectory;
-    private string BackupRoot => Path.Combine(DataRoot, "backups");
     private string CacheRoot => Path.Combine(imageRoot, ".lmm-cache");
     private string LogRoot => Path.Combine(Path.GetDirectoryName(DataRoot) ?? DataRoot, "logs");
 
@@ -36,8 +35,7 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
     public static async Task ApplyPendingRestorePlansAsync(string databasePath, string configDatabasePath,
         CancellationToken token = default)
     {
-        string dataRoot = Path.GetDirectoryName(databasePath) ?? AppContext.BaseDirectory;
-        string backupRoot = Path.Combine(dataRoot, "backups");
+        string backupRoot = await ResolveBackupRootAsync(databasePath, token);
         if (!Directory.Exists(backupRoot)) return;
         string? planPath = new DirectoryInfo(backupRoot).EnumerateFiles("restore-plan-*.json", SearchOption.TopDirectoryOnly)
             .Where(file => !file.Name.EndsWith(".applied.json", StringComparison.OrdinalIgnoreCase)
@@ -130,21 +128,23 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
             if (File.Exists(target + suffix)) File.Delete(target + suffix);
     }
 
-    public Task<DataSafetyOverviewDto> OverviewAsync()
+    public async Task<DataSafetyOverviewDto> OverviewAsync(CancellationToken token = default)
     {
-        Directory.CreateDirectory(BackupRoot);
-        FileInfo[] backups = new DirectoryInfo(BackupRoot).EnumerateFiles("*.zip", SearchOption.TopDirectoryOnly).ToArray();
+        string backupRoot = await ResolveBackupRootAsync(token);
+        Directory.CreateDirectory(backupRoot);
+        FileInfo[] backups = new DirectoryInfo(backupRoot).EnumerateFiles("*.zip", SearchOption.TopDirectoryOnly).ToArray();
         string? last = backups.Length == 0 ? null : backups.MaxBy(file => file.LastWriteTimeUtc)!.LastWriteTimeUtc.ToString("O");
-        return Task.FromResult(new DataSafetyOverviewDto(databasePath, Size(databasePath), configDatabasePath, BackupRoot, CacheRoot, LogRoot, last, backups.Length));
+        return new DataSafetyOverviewDto(databasePath, Size(databasePath), configDatabasePath, backupRoot, CacheRoot, LogRoot, last, backups.Length);
     }
 
     public async Task<BackupResultDto> CreateBackupAsync(BackupCreateCommand command, CancellationToken token = default)
     {
-        Directory.CreateDirectory(BackupRoot);
+        string backupRoot = await ResolveBackupRootAsync(token);
+        Directory.CreateDirectory(backupRoot);
         string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
-        string temp = Path.Combine(BackupRoot, $".lmm-backup-{stamp}.tmp");
-        string databaseSnapshot = Path.Combine(BackupRoot, $".lmm-database-{stamp}.sqlite");
-        string final = Path.Combine(BackupRoot, $"lmm-backup-{stamp}.zip");
+        string temp = Path.Combine(backupRoot, $".lmm-backup-{stamp}.tmp");
+        string databaseSnapshot = Path.Combine(backupRoot, $".lmm-database-{stamp}.sqlite");
+        string final = Path.Combine(backupRoot, $"lmm-backup-{stamp}.zip");
         var included = new List<string>();
         var warnings = new List<string>();
         if (File.Exists(temp)) File.Delete(temp);
@@ -187,7 +187,7 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
                 await AddTextAsync(archive, "manifest.json", JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), token);
             }
             File.Move(temp, final, true);
-            await PruneBackupsAsync(string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase) ? 14 : await ReadRetentionCountAsync(token), token, string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase));
+            await PruneBackupsAsync(backupRoot, string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase) ? 14 : await ReadRetentionCountAsync(token), token, string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase));
             return new(final, Size(final), DateTime.UtcNow.ToString("O"), included, warnings);
         } catch {
             if (File.Exists(temp)) File.Delete(temp);
@@ -253,7 +253,7 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
         if (!Path.GetExtension(originalFileName).Equals(".zip", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("只允许上传 Local Media Manager 的 ZIP 备份文件。");
 
-        string uploadRoot = Path.Combine(BackupRoot, "uploads");
+        string uploadRoot = Path.Combine(await ResolveBackupRootAsync(token), "uploads");
         Directory.CreateDirectory(uploadRoot);
         string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
         string target = Path.Combine(uploadRoot, $"uploaded-backup-{stamp}-{Guid.NewGuid():N}.zip");
@@ -281,8 +281,9 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
         var validation = await ValidateBackupAsync(command.BackupPath, token);
         if (!validation.Valid) throw new InvalidOperationException("备份校验未通过，不能创建恢复计划。");
         string mode = NormalizeRestoreMode(command.Mode);
-        string planPath = Path.Combine(BackupRoot, $"restore-plan-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
-        Directory.CreateDirectory(BackupRoot);
+        string backupRoot = await ResolveBackupRootAsync(token);
+        string planPath = Path.Combine(backupRoot, $"restore-plan-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
+        Directory.CreateDirectory(backupRoot);
         var steps = new[] { "重启应用", "启动时创建当前状态安全备份", "校验备份包", $"按 {mode} 模式替换目标文件", "执行 SQLite 完整性检查" };
         var warnings = new[] { "数据库会被替换。", "当前未保存操作可能丢失。", "应用可能需要重启后完成恢复。" };
         await File.WriteAllTextAsync(planPath, JsonSerializer.Serialize(new { command.BackupPath, mode, createdAt = DateTime.UtcNow, steps, warnings }, new JsonSerializerOptions { WriteIndented = true }), token);
@@ -404,10 +405,10 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
             return 10;
         }
     }
-    private Task PruneBackupsAsync(int retentionCount, CancellationToken token, bool automaticOnly = false)
+    private Task PruneBackupsAsync(string backupRoot, int retentionCount, CancellationToken token, bool automaticOnly = false)
     {
-        Directory.CreateDirectory(BackupRoot);
-        IEnumerable<FileInfo> candidates = new DirectoryInfo(BackupRoot)
+        Directory.CreateDirectory(backupRoot);
+        IEnumerable<FileInfo> candidates = new DirectoryInfo(backupRoot)
             .EnumerateFiles("lmm-backup-*.zip", SearchOption.TopDirectoryOnly)
             .Where(file => !automaticOnly || IsAutomaticBackup(file.FullName))
             .OrderByDescending(file => file.LastWriteTimeUtc);
@@ -428,6 +429,39 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
             return json.RootElement.TryGetProperty("kind", out var kind) && kind.GetString()?.Equals("automatic", StringComparison.OrdinalIgnoreCase) == true;
         } catch { return false; }
     }
+
+    private Task<string> ResolveBackupRootAsync(CancellationToken token) => ResolveBackupRootAsync(databasePath, token);
+
+    private static async Task<string> ResolveBackupRootAsync(string databasePath, CancellationToken token)
+    {
+        string defaultRoot = Path.Combine(Path.GetDirectoryName(databasePath) ?? AppContext.BaseDirectory, "backups");
+        string? runtimeRoot = Environment.GetEnvironmentVariable("LMM_BACKUP_ROOT");
+        if (!string.IsNullOrWhiteSpace(runtimeRoot))
+            return Path.GetFullPath(runtimeRoot.Trim());
+        if (!File.Exists(databasePath)) return defaultRoot;
+        try
+        {
+            await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false,
+            }.ToString());
+            await connection.OpenAsync(token);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key='dataBackup.backupDirectory'";
+            string? raw = Convert.ToString(await command.ExecuteScalarAsync(token));
+            string configured = JsonSerializer.Deserialize<string>(raw ?? "\"\"") ?? "";
+            if (string.IsNullOrWhiteSpace(configured)) return defaultRoot;
+            string path = Path.GetFullPath(configured.Trim());
+            if (File.Exists(path)) throw new InvalidDataException("已保存的备份目录指向文件，请先修正设置。");
+            return path;
+        }
+        catch (InvalidDataException) { throw; }
+        catch (Exception error) when (error is JsonException or SqliteException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return defaultRoot;
+        }
+    }
+
     private static DiagnosticCheckDto Check(string key, string label, bool ok, string detail) => new(key, label, ok ? "success" : "error", detail);
     private static bool CanWriteDirectory(string path)
     {

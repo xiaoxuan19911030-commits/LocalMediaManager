@@ -10,7 +10,8 @@ public sealed record MovieWallDisplaySettingsDto(string PosterOrientation, strin
     string WallImageSource = "poster", string DetailImageSource = "fanart", string DefaultViewMode = "grid", string CoverCropMode = "AutoFace");
 public sealed record ScanSettingsDto(double MinFileSizeMb);
 public sealed record SearchSettingsDto(string DefaultSort, string DefaultFilter);
-public sealed record DataBackupSettingsDto(bool Enabled, int FrequencyDays, int RetentionCount);
+public sealed record DataBackupSettingsDto(bool Enabled, int FrequencyDays, int RetentionCount,
+    string BackupDirectory = "");
 public sealed record SystemSettingsDto(string Language, string CloseBehavior, bool StartMinimizedToTray, int LogRetentionDays,
     bool GlobalShortcutsEnabled, bool AutoCheckUpdates, string? LastUpdateCheckAt = null);
 
@@ -161,6 +162,7 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "dataBackup.enabled", clean.DataBackup.Enabled, "boolean", token);
         await StoreAsync(connection, transaction, "dataBackup.frequencyDays", clean.DataBackup.FrequencyDays, "integer", token);
         await StoreAsync(connection, transaction, "dataBackup.retentionCount", clean.DataBackup.RetentionCount, "integer", token);
+        await StoreAsync(connection, transaction, "dataBackup.backupDirectory", clean.DataBackup.BackupDirectory, "string", token);
         await StoreAsync(connection, transaction, "scan.minFileSizeMb", clean.Scan.MinFileSizeMb, "number", token);
         await StoreAsync(connection, transaction, "system.language", clean.System.Language, "string", token);
         await StoreAsync(connection, transaction, "system.closeBehavior", clean.System.CloseBehavior, "string", token);
@@ -334,9 +336,11 @@ public sealed class SettingsSaveCoordinator(
         bool enabled = defaults.Enabled;
         int frequencyDays = defaults.FrequencyDays;
         int retentionCount = defaults.RetentionCount;
+        string backupDirectory = defaults.BackupDirectory;
         string? rawEnabled = await ScalarTextAsync(connection, "SELECT ValueJson FROM AppSettings WHERE Key='dataBackup.enabled'", token);
         string? rawFrequency = await ScalarTextAsync(connection, "SELECT ValueJson FROM AppSettings WHERE Key='dataBackup.frequencyDays'", token);
         string? rawRetention = await ScalarTextAsync(connection, "SELECT ValueJson FROM AppSettings WHERE Key='dataBackup.retentionCount'", token);
+        string? rawDirectory = await ScalarTextAsync(connection, "SELECT ValueJson FROM AppSettings WHERE Key='dataBackup.backupDirectory'", token);
         if (!string.IsNullOrWhiteSpace(rawEnabled))
         {
             try { enabled = JsonSerializer.Deserialize<bool>(rawEnabled); }
@@ -352,7 +356,12 @@ public sealed class SettingsSaveCoordinator(
             try { retentionCount = JsonSerializer.Deserialize<int>(rawRetention); }
             catch (JsonException) { }
         }
-        return NormalizeDataBackup(new(enabled, frequencyDays, retentionCount));
+        if (!string.IsNullOrWhiteSpace(rawDirectory))
+        {
+            try { backupDirectory = JsonSerializer.Deserialize<string>(rawDirectory) ?? backupDirectory; }
+            catch (JsonException) { }
+        }
+        return NormalizeDataBackup(new(enabled, frequencyDays, retentionCount, backupDirectory));
     }
 
     private async Task<ScanSettingsDto> ReadScanAsync(CancellationToken token)
@@ -441,7 +450,23 @@ public sealed class SettingsSaveCoordinator(
         input ??= SettingsDefaults.Unified.DataBackup;
         int frequency = input.FrequencyDays is 1 or 7 ? input.FrequencyDays : 3;
         int retention = input.RetentionCount is 5 or 20 ? input.RetentionCount : 10;
-        return new(input.Enabled, frequency, retention);
+        string backupDirectory = NormalizeBackupDirectory(input.BackupDirectory);
+        return new(input.Enabled, frequency, retention, backupDirectory);
+    }
+
+    private static string NormalizeBackupDirectory(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        string path;
+        try { path = Path.GetFullPath(value.Trim()); }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        { throw new ArgumentException("备份目录必须是合法绝对路径。", nameof(value)); }
+        if (!Path.IsPathRooted(path) || File.Exists(path))
+            throw new ArgumentException("备份目录必须是现有文件夹。", nameof(value));
+        string? parent = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+        if (string.IsNullOrWhiteSpace(parent) || !Directory.Exists(parent))
+            throw new ArgumentException("备份目录或其上级目录不存在。", nameof(value));
+        return path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
     private static string NormalizeImageSource(string? value, string fallback) => value?.ToLowerInvariant() switch {

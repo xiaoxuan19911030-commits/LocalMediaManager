@@ -147,3 +147,23 @@
 - 证据：旧版迁移测试库没有 `Libraries.IsFolder` 时，手动同步入口仍直接引用该列；备份清单未明确列出 favorites；迁移 runner 已定义“确认升级即创建可验证回滚快照”，对应测试仍期待无备份。
 - 处理：同步入口和批量入口在查询前检测 `IsFolder`，旧库按 `LibraryType` 兼容；备份清单明确包含 favorites；迁移测试改为验证无待迁移时仍生成并存在已验证备份。
 - 验证：新增 fnOS 数据来源/身份/控制器测试在隔离 Python 容器中 65/65 通过；Bridge 定向回归待重新运行。NAS 数据和容器未改动。
+## 2026-11-01 — STORAGE-DIRECTORY-BACKUP-SETTING
+
+- **授权与范围：** 用户明确要求只完善现有媒体资源存储目录显示/选择、备份目录选择与持久化，以及本地 fnOS 媒体授权回归；不执行数据库、图片或历史备份迁移，不修改 NAS 生产数据或现有容器。
+- **变更：** `dataBackup.backupDirectory` 纳入 Unified Settings 单事务保存；空值继续使用原数据目录下的 `backups`，自定义目录仅影响后续新建/上传/恢复计划文件，既有备份原位置保留。Web/fnOS 媒体资源设置显示 Server 实际容器路径，不伪造宿主 NAS 路径或 Docker 挂载切换；桌面继续复用现有文件夹选择器。
+- **验证：** Web 构建通过；Bridge 全量测试 961/961；SettingsSaveCoordinator 37/37；DataSafetyService 12/12；Web 媒体目录测试 4/4；本地 Docker fnOS media authorization regression 通过（57 项控制器 + 原生 Docker 挂载/授权场景），未执行 fnOS 真机验收。
+- **未完成：** 数据目录迁移/切换仍需后续根据真实部署数据源人工制定一次性迁移方案；本次不自动切换。
+
+## 2026-11-01 — FNOS-STORAGE-MOUNTS
+
+- **范围：** 按用户选择 B 释放 fnOS 受控挂载基线；保留 `${TRIM_PKGVAR}/data:/data`、数据库来源和旧资源原位置，不执行任何数据迁移，不接触 NAS 生产数据或现有容器。
+- **媒体目录：** Web 继续复用 fnOS 文件夹选择器；保存的 `/media-roots/<授权目录>/<子目录>` 由原生控制器校验授权、真实目录边界和可用性，再渲染为 `/media-storage` 读写挂载并设置 `LMM_IMAGE_ROOT`。默认值仍为 `/data/MediaStorage`。
+- **备份目录：** 复用同一选择器和设置保存；控制器将授权目录渲染为 `/backup-storage`，Bridge 通过 `LMM_BACKUP_ROOT` 让新建备份、上传和恢复计划使用实际挂载。默认值仍为 `/data/data/backups`，既有备份不搬迁。
+- **持久化与安全：** 两个 Compose 模板保持字节一致；受控挂载仅由 fnOS App Center 生命周期接管，控制器不启动完整项目。授权查询失败、目录不存在、路径越界或设置损坏时不写入新配置；`/data` 物理来源仍强校验。
+- **验证：** 原生控制器隔离回归 58/58；Web 目录测试 4/4；Bridge 全量测试 962/962（含 DataSafetyService 12/12）；`pnpm build:web` 通过；两份 Compose 字节一致且 `git diff --check` 通过。NAS 真机挂载/授权仍待验收。
+
+## 2026-11-01 — RELEASE-2.3.2
+
+- **发布依据：** 按正式发布规则将当前 2.3.1 递增为 2.3.2；同步 VERSION、Server/Remote Edge Compose 标签、FPK manifest、Web/Desktop 版本标记。
+- **范围：** 仅生成正式 Server、Remote Edge、Gateway 离线镜像包和 fnOS FPK；不上传 GHCR、不修改 NAS、不执行升级或数据迁移。
+- **门禁：** 构建前必须提交完整源码改动、保持工作树干净，并通过发布预检、固定 FFmpeg 运行层、镜像 revision/平台校验、Compose/FPK payload 检查。

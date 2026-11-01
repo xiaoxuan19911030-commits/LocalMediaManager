@@ -1048,7 +1048,7 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
   const capabilities = clientCapabilities()
   const chooseRoot = async () => {
     try {
-      const selected = await selectFolder({ purpose: 'local-directory', title: '选择媒体资源存储文件夹' })
+      const selected = await selectFolder({ purpose: capabilities.isWeb ? 'storage-directory' : 'local-directory', title: capabilities.isWeb ? '选择 NAS 媒体资源目录' : '选择媒体资源存储文件夹' })
       if (selected) setMediaStorage({ ...mediaStorage, rootPath: selected.path })
     } catch (reason) {
       setNotice((reason as Error).message)
@@ -1077,15 +1077,13 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     {capabilities.isDesktop && mediaStorage.usingFallbackDefault && <Alert severity="info">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Alert>}
     <SurfaceSection title={capabilities.isWeb ? '媒体资源存储目录' : '媒体资源根目录'} description={capabilities.isWeb ? '由 Docker 持久卷提供，用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。' : '用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。修改后不会自动移动现有文件。'}>
       <Stack spacing={1.5}>
-        <SettingRow label="当前存储位置" description={capabilities.isWeb ? '海报、缩略图、背景图、截图、GIF、GeneratedCover 与 NFO 跟随 fnOS 应用数据保存。' : '使用“更换文件夹”选择位置，不需要手工填写路径。'} control={<TextField size="small" fullWidth label="当前存储位置" value={capabilities.isWeb ? '默认位置（跟随应用）' : (mediaStorage.rootPath.split(/[\\/]/).filter(Boolean).at(-1) || '默认位置')} slotProps={{ input: { readOnly: true } }}/>}/>
-        {capabilities.isWeb && <>
-          <Alert severity="info">该位置包含数据库与正式资源，不能在运行中只切换一个文件夹。请通过 fnOS 的应用存储/迁移能力安全移动；本页不会显示一个无法改变 Docker 挂载的假选择框。</Alert>
-        </>}
-        {capabilities.isDesktop && <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          <Button variant="outlined" onClick={chooseRoot}>更换文件夹</Button>
-          <Button variant="outlined" onClick={openRoot}>打开文件夹</Button>
-          <Button variant="text" onClick={() => update('rootPath', defaults.rootPath)}>使用默认路径</Button>
-        </Stack>}
+        <SettingRow label="当前存储位置" description={capabilities.isWeb ? '显示 Server 实际生效的容器路径；宿主 NAS 路径由 fnOS 挂载管理。' : '使用“更换文件夹”选择位置，不需要手工填写路径。'} control={<TextField size="small" fullWidth label="当前存储位置" value={capabilities.isWeb ? (runtimeStorage?.mediaStorageContainerPath || SERVER_MEDIA_STORAGE_ROOT) : (mediaStorage.rootPath || '默认位置')} slotProps={{ input: { readOnly: true } }}/>}/>
+        {capabilities.isWeb && <Alert severity="info">选择 NAS 目录后保存，fnOS 会由应用中心更新 `/media-storage` 挂载；已有图片资源不会自动搬迁，保存失败时保留当前生效目录。</Alert>}
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Button variant="outlined" onClick={chooseRoot}>{capabilities.isWeb ? '选择 NAS 目录' : '更换文件夹'}</Button>
+          {capabilities.isDesktop && <Button variant="outlined" onClick={openRoot}>打开文件夹</Button>}
+          <Button variant="text" onClick={() => update('rootPath', capabilities.isWeb ? SERVER_MEDIA_STORAGE_ROOT : defaults.rootPath)}>使用默认路径</Button>
+        </Stack>
         {capabilities.isDesktop && mediaStorage.rootPath && <Box component="details"><Typography component="summary" variant="caption" color="text.secondary" sx={{ cursor: 'pointer' }}>高级信息</Typography><Typography variant="caption" color="text.secondary">本机路径：{mediaStorage.rootPath}</Typography></Box>}
       </Stack>
     </SurfaceSection>
@@ -1311,6 +1309,15 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
       setNotice((reason as Error).message)
     }
   }
+  const chooseBackupDirectory = async () => {
+    try {
+      const selected = await selectFolder({ purpose: 'storage-directory', title: clientCapabilities().isWeb ? '选择 NAS 备份目录' : '选择备份目录' })
+      if (selected) setDataBackup({ ...dataBackup, backupDirectory: selected.path })
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    }
+  }
+  const backupDirectory = dataBackup.backupDirectory || overview.backupDirectory
   return <Stack spacing={2}>
     <SurfaceSection title="自动备份" description="退出时备份和定时备份共用同一套安全备份能力，彼此独立保存。">
       <Stack spacing={1.5}>
@@ -1318,6 +1325,7 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
         {backupSchedule && <SettingRow label="定时自动备份" description="每天按设定时间执行，自动备份最多保留最近 14 份有效备份。" control={<Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><SettingSwitch checked={backupPlanEnabled && backupSchedule.isEnabled} disabled={backupScheduleBusy} onChange={(_, value) => void toggleScheduledBackup(value)}/><Button size="small" onClick={() => { setBackupRunAt(backupSchedule.runAt || '10:00'); setBackupScheduleOpen(true) }}>配置</Button></Stack>}/>}
         <SettingRow label="备份频率" description="自动备份数据库和配置的间隔。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.frequencyDays)} options={[{ value: '1', label: '每天' }, { value: '3', label: '每 3 天' }, { value: '7', label: '每 7 天' }]} onChange={next => setDataBackup({ ...dataBackup, frequencyDays: Number(next) as DataBackupSettings['frequencyDays'] })}/></Box>}/>
         <SettingRow label="保留数量" description="自动备份最多保留的份数。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.retentionCount)} options={[5, 10, 20].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setDataBackup({ ...dataBackup, retentionCount: Number(next) as DataBackupSettings['retentionCount'] })}/></Box>}/>
+        <SettingRow label="备份目录" description={clientCapabilities().isDesktop ? '新创建的备份保存到此目录；已有备份保持原位置不移动。' : '选择后保存，fnOS 会由应用中心更新 `/backup-storage` 挂载；已有备份不会自动搬迁。'} control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={backupDirectory || '未返回'} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}/>
         <Typography variant="body2" color="text.secondary">已有备份文件：{overview.backupCount ?? 0} 个　最近备份：{overview.lastBackupAt ? new Date(overview.lastBackupAt).toLocaleString() : '暂无'}</Typography>
       </Stack>
     </SurfaceSection>

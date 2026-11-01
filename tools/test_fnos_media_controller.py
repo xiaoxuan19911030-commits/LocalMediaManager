@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3
 from pathlib import Path
 import tempfile
 import unittest
@@ -44,7 +45,7 @@ class FakeController(m.Controller):
         self.paths, self.operations, self.states = [], [], []
         self.server = {'Id': 'server-old', 'State': {'Running': True}, 'Mounts': [
             {'Type': 'bind', 'Source': self.var + '/data', 'Destination': '/data', 'RW': True}],
-            'Config': {'Image': self.image, 'Env': ['LMM_MEDIA_AUTHORIZED=0', 'LMM_LIBRARY_ROOTS=', 'LMM_FNOS_MEDIA_MOUNTS=']}}
+            'Config': {'Image': self.image, 'Env': ['LMM_MEDIA_AUTHORIZED=0', 'LMM_LIBRARY_ROOTS=', 'LMM_FNOS_MEDIA_MOUNTS=', 'LMM_IMAGE_ROOT=/data/MediaStorage', 'LMM_BACKUP_ROOT=/data/data/backups']}}
         self.gateway = {'Id': 'gateway-fixed', 'State': {'Running': True}, 'Config': {'Image': 'nginx:1.27-alpine'}}
 
     def current_paths(self):
@@ -65,7 +66,7 @@ class FakeController(m.Controller):
             if self.server is None:
                 self.server = {'Id': 'server-created', 'State': {'Running': True}, 'Mounts': [
                     {'Type': 'bind', 'Source': self.var + '/data', 'Destination': '/data', 'RW': True}],
-                    'Config': {'Image': self.image, 'Env': []}}
+                    'Config': {'Image': self.image, 'Env': ['LMM_IMAGE_ROOT=/data/MediaStorage', 'LMM_BACKUP_ROOT=/data/data/backups']}}
             self.server['Id'] = 'server-updated'
             self.server['State']['Running'] = True
             self.server['Mounts'] = [v for v in self.server['Mounts'] if not v['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')]
@@ -78,7 +79,9 @@ class FakeController(m.Controller):
                 self.server['Mounts'].append({'Type': 'bind', 'Source': path, 'Destination': target, 'RW': True})
             self.server['Config']['Env'] = ['LMM_MEDIA_AUTHORIZED=' + ('1' if self.paths else '0'),
                                             'LMM_LIBRARY_ROOTS=' + ','.join(roots),
-                                            'LMM_FNOS_MEDIA_MOUNTS=' + (json.dumps(mapping, separators=(',', ':')) if mapping else '')]
+                                            'LMM_FNOS_MEDIA_MOUNTS=' + (json.dumps(mapping, separators=(',', ':')) if mapping else ''),
+                                            'LMM_IMAGE_ROOT=/data/MediaStorage',
+                                            'LMM_BACKUP_ROOT=/data/data/backups']
         return ''
 
     def status(self, state):
@@ -112,6 +115,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(TEMPLATE, (ROOT / 'fnos/app/docker/docker-compose.yaml').read_text())
         self.assertFalse((ROOT / 'fnos/app/docker/docker-compose.media-template.yaml').exists())
         self.assertEqual(TEMPLATE.count('      # LMM_MEDIA_VOLUME\n'), 1)
+        self.assertEqual(TEMPLATE.count('      # LMM_STORAGE_VOLUMES\n'), 1)
 
     def test_all_runtime_images_pull_only_when_missing(self):
         files = [
@@ -163,8 +167,38 @@ class ControllerTests(unittest.TestCase):
         text = m.render(TEMPLATE, ["/media/'${HOME}"])
         self.assertIn("source: '/media/''$${HOME}'", text)
         self.assertIn('target: /media-roots/', text)
-        self.assertIn('read_only: false', text)
-        self.assertIn('create_host_path: false', text)
+
+    def test_custom_storage_mounts_are_resolved_from_persisted_container_paths(self):
+        authorized = Path(self.root / 'authorized')
+        media = authorized / 'resources'
+        backup = authorized / 'backups'
+        media.mkdir(parents=True)
+        backup.mkdir()
+        host = str(authorized)
+        stable = m.hashlib.sha256(host.encode('utf-8')).hexdigest()[:12]
+        database = Path(self.c.var) / 'data' / 'data' / 'LocalMediaManager.db'
+        database.parent.mkdir(parents=True)
+        connection = sqlite3.connect(database)
+        try:
+            connection.execute('CREATE TABLE AppSettings(Key TEXT PRIMARY KEY, ValueJson TEXT NOT NULL)')
+            connection.executemany('INSERT INTO AppSettings(Key,ValueJson) VALUES(?,?)', [
+                ('mediaStorage.rootPath', json.dumps('/media-roots/' + stable + '/resources')),
+                ('dataBackup.backupDirectory', json.dumps('/media-roots/' + stable + '/backups')),
+            ])
+            connection.commit()
+        finally:
+            connection.close()
+
+        storage = self.c.storage_mounts([host])
+        self.assertEqual(storage['media_source'], str(media.resolve()))
+        self.assertEqual(storage['backup_source'], str(backup.resolve()))
+        rendered = m.render(TEMPLATE, [host], storage)
+        self.assertIn('target: /media-storage', rendered)
+        self.assertIn('target: /backup-storage', rendered)
+        self.assertIn('LMM_IMAGE_ROOT: /media-storage', rendered)
+        self.assertIn('LMM_BACKUP_ROOT: /backup-storage', rendered)
+        self.assertIn('read_only: false', rendered)
+        self.assertIn('create_host_path: false', rendered)
 
     def test_first_authorization_recreates_server_then_gateway(self):
         self.c.paths = ['/authorized']

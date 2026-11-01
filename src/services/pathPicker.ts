@@ -3,7 +3,7 @@ import { bridge, currentClientRuntime } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { selectLocalFile, selectLocalFolder, selectLocalSaveLocation, type DesktopFileKind } from '@/services/desktopFileDialogs'
 
-export type FolderPurpose = 'media-library' | 'local-directory'
+export type FolderPurpose = 'media-library' | 'local-directory' | 'storage-directory'
 
 export interface FolderSelection {
   path: string
@@ -36,13 +36,13 @@ function desktopIsRemote() {
 export async function selectFolder(options: FolderPickerOptions): Promise<FolderSelection | null> {
   const capabilities = clientCapabilities()
   if (capabilities.isDesktop) {
-    if (options.purpose === 'media-library' && desktopIsRemote())
-      throw new Error('远程 Server 的媒体目录必须在 fnOS Web 中选择；Windows Desktop 不能把本机目录当作 NAS 目录。')
+    if ((options.purpose === 'media-library' || options.purpose === 'storage-directory') && desktopIsRemote())
+      throw new Error('远程 Server 的 NAS 目录必须在 fnOS Web 中选择；Windows Desktop 不能把本机目录当作 NAS 目录。')
     const path = await selectLocalFolder()
     return path ? { path, displayName: friendlyWindowsPath(path), platform: 'desktop' } : null
   }
 
-  if (options.purpose !== 'media-library')
+  if (options.purpose !== 'media-library' && options.purpose !== 'storage-directory')
     throw new Error('此目录属于服务器内部位置，浏览器不能把本机文件夹作为服务器目录。')
 
   const trim = sdk()

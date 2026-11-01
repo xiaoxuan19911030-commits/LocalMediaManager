@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 import pathlib
+import sqlite3
 import pwd
 import re
 import socket
@@ -45,6 +46,12 @@ class SyncError(Exception):
 AUTH_CACHE_NAME = 'fnos-authorized-media-paths'
 LEGACY_AUTH_CACHE_NAME = 'fnos-authorized-media-path'
 MEDIA_CONTAINER_ROOT = '/media-roots'
+MEDIA_STORAGE_CONTAINER_ROOT = '/media-storage'
+BACKUP_STORAGE_CONTAINER_ROOT = '/backup-storage'
+STORAGE_SETTING_KEYS = {
+    'media': 'mediaStorage.rootPath',
+    'backup': 'dataBackup.backupDirectory',
+}
 
 STAGE = 'INIT'
 LOG_STAGES = True
@@ -291,24 +298,59 @@ def query():
     return paths
 
 
-def render(template, paths):
-    if template.count('      # LMM_MEDIA_VOLUME') != 1:
+def _compose_source(path):
+    return path.replace('$', '$$').replace("'", "''")
+
+
+def _storage_source(selection, paths):
+    if not selection or not selection.startswith(MEDIA_CONTAINER_ROOT + '/'):
+        return None
+    parts = selection[len(MEDIA_CONTAINER_ROOT) + 1:].split('/')
+    if len(parts) < 2 or not parts[0] or any(part in ('', '.', '..') for part in parts[1:]):
+        raise SyncError('invalid-storage-selection')
+    stable_id = parts[0]
+    for root in paths:
+        if hashlib.sha256(root.encode('utf-8')).hexdigest()[:12] != stable_id:
+            continue
+        source = os.path.join(root, *parts[1:])
+        real_root = os.path.realpath(root)
+        real_source = os.path.realpath(source)
+        if real_source != real_root and not real_source.startswith(real_root + os.sep):
+            raise SyncError('invalid-storage-selection')
+        if not os.path.isdir(real_source):
+            raise SyncError('storage-directory-unavailable')
+        return real_source
+    raise SyncError('storage-path-not-authorized')
+
+
+def render(template, paths, storage=None):
+    if template.count('      # LMM_MEDIA_VOLUME') != 1 or template.count('      # LMM_STORAGE_VOLUMES') != 1:
         raise SyncError('invalid-trusted-template')
-    if not paths:
-        return template.replace('      # LMM_MEDIA_VOLUME\n', '')
     volumes = []
     roots = []
     for path in paths:
         stable_id = hashlib.sha256(path.encode('utf-8')).hexdigest()[:12]
         target = MEDIA_CONTAINER_ROOT + '/' + stable_id
-        escaped = path.replace('$', '$$').replace("'", "''")
+        escaped = _compose_source(path)
         volumes.append("      - type: bind\n        source: '" + escaped + "'\n        target: " + target + "\n        read_only: false\n        bind:\n          create_host_path: false")
         roots.append(target)
     mounts = json.dumps(dict(zip(paths, roots)), separators=(',', ':')).replace("'", "''")
-    return (template.replace('      # LMM_MEDIA_VOLUME', '\n'.join(volumes))
+    storage = storage or {}
+    storage_volumes = []
+    if storage.get('media_source'):
+        storage_volumes.append("      - type: bind\n        source: '" + _compose_source(storage['media_source']) + "'\n        target: " + MEDIA_STORAGE_CONTAINER_ROOT + "\n        read_only: false\n        bind:\n          create_host_path: false")
+    if storage.get('backup_source'):
+        storage_volumes.append("      - type: bind\n        source: '" + _compose_source(storage['backup_source']) + "'\n        target: " + BACKUP_STORAGE_CONTAINER_ROOT + "\n        read_only: false\n        bind:\n          create_host_path: false")
+    image_root = storage.get('image_root', '/data/MediaStorage')
+    backup_root = storage.get('backup_root', '/data/data/backups')
+    rendered = (template.replace('      # LMM_MEDIA_VOLUME', '\n'.join(volumes))
+            .replace('      # LMM_STORAGE_VOLUMES', '\n'.join(storage_volumes))
             .replace('      LMM_LIBRARY_ROOTS: ""', "      LMM_LIBRARY_ROOTS: '" + ','.join(roots) + "'")
             .replace('      LMM_FNOS_MEDIA_MOUNTS: ""', "      LMM_FNOS_MEDIA_MOUNTS: '" + mounts + "'")
-            .replace('LMM_MEDIA_AUTHORIZED: "0"', 'LMM_MEDIA_AUTHORIZED: "1"'))
+            .replace('LMM_MEDIA_AUTHORIZED: "0"', 'LMM_MEDIA_AUTHORIZED: "' + ('1' if paths else '0') + '"')
+            .replace('      LMM_IMAGE_ROOT: /data/MediaStorage', '      LMM_IMAGE_ROOT: ' + image_root)
+            .replace('      LMM_BACKUP_ROOT: /data/data/backups', '      LMM_BACKUP_ROOT: ' + backup_root))
+    return rendered
 
 
 class Controller:
@@ -397,16 +439,65 @@ class Controller:
         # Validate the child result again across the privilege boundary.
         return parse_paths(200, json.dumps({'code': 0, 'data': {'paths': json.loads(result.stdout)}}))
 
-    def matches(self, container, paths):
+    def storage_settings(self):
+        database = self.var + '/data/data/LocalMediaManager.db'
+        if not os.path.isfile(database):
+            return {'media': '', 'backup': ''}
+        values = {'media': '', 'backup': ''}
+        try:
+            connection = sqlite3.connect('file:' + database + '?mode=ro', uri=True, timeout=3)
+            try:
+                rows = connection.execute("SELECT Key, ValueJson FROM AppSettings WHERE Key IN (?, ?)",
+                                          tuple(STORAGE_SETTING_KEYS.values())).fetchall()
+            finally:
+                connection.close()
+            by_key = {key: value for key, value in rows}
+            for name, key in STORAGE_SETTING_KEYS.items():
+                raw = by_key.get(key)
+                if raw:
+                    value = json.loads(raw)
+                    if not isinstance(value, str):
+                        raise SyncError('invalid-storage-setting')
+                    values[name] = value.strip()
+            return values
+        except SyncError:
+            raise
+        except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+            raise SyncError('storage-settings-unavailable') from exc
+
+    def storage_mounts(self, paths):
+        settings = self.storage_settings()
+        media_source = _storage_source(settings['media'], paths)
+        backup_source = _storage_source(settings['backup'], paths)
+        return {
+            'media_source': media_source,
+            'backup_source': backup_source,
+            'image_root': MEDIA_STORAGE_CONTAINER_ROOT if media_source else '/data/MediaStorage',
+            'backup_root': BACKUP_STORAGE_CONTAINER_ROOT if backup_source else '/data/data/backups',
+        }
+
+    def matches(self, container, paths, storage=None):
+        storage = storage or {'media_source': None, 'backup_source': None,
+                              'image_root': '/data/MediaStorage',
+                              'backup_root': '/data/data/backups'}
         mounts = [m for m in container['Mounts'] if m['Destination'].startswith(MEDIA_CONTAINER_ROOT + '/')]
         env = container['Config']['Env']
         expected = {MEDIA_CONTAINER_ROOT + '/' + hashlib.sha256(path.encode('utf-8')).hexdigest()[:12]: path for path in paths}
         actual = {m['Destination']: m['Source'] for m in mounts if m['Type'] == 'bind' and m['RW']}
-        correct = actual == expected
+        custom_mounts = {target: source for target, source in (
+            (MEDIA_STORAGE_CONTAINER_ROOT, storage.get('media_source')),
+            (BACKUP_STORAGE_CONTAINER_ROOT, storage.get('backup_source')),
+        ) if source}
+        actual_custom = {m['Destination']: m['Source'] for m in container['Mounts']
+                         if m['Destination'] in (MEDIA_STORAGE_CONTAINER_ROOT, BACKUP_STORAGE_CONTAINER_ROOT)
+                         and m['Type'] == 'bind' and m['RW']}
+        correct = actual == expected and actual_custom == custom_mounts
         roots = ','.join(expected)
         mapping = json.dumps({path: target for target, path in expected.items()}, separators=(',', ':')) if paths else ''
         return (correct and ('LMM_MEDIA_AUTHORIZED=' + ('1' if paths else '0')) in env
-                and ('LMM_LIBRARY_ROOTS=' + roots) in env and ('LMM_FNOS_MEDIA_MOUNTS=' + mapping) in env)
+                and ('LMM_LIBRARY_ROOTS=' + roots) in env and ('LMM_FNOS_MEDIA_MOUNTS=' + mapping) in env
+                and ('LMM_IMAGE_ROOT=' + storage.get('image_root', '/data/MediaStorage')) in env
+                and ('LMM_BACKUP_ROOT=' + storage.get('backup_root', '/data/data/backups')) in env)
 
     def status(self, state):
         atomic(self.var + '/run/fnos-media-sync-status.json', json.dumps({'state': state, 'time': int(time.time())}) + '\n')
@@ -468,9 +559,14 @@ class Controller:
         def canonical(kind, source):
             return os.path.realpath(source) if kind == 'bind' and source else source
         expected = {v['target']: (v['type'], canonical(v['type'], v.get('source')), bool(v.get('read_only', False)))
-                    for v in config['services'][SERVER].get('volumes', []) if not v['target'].startswith(MEDIA_CONTAINER_ROOT + '/')}
+                    for v in config['services'][SERVER].get('volumes', [])
+                    if not v['target'].startswith(MEDIA_CONTAINER_ROOT + '/')
+                    and v['target'] not in (MEDIA_STORAGE_CONTAINER_ROOT, BACKUP_STORAGE_CONTAINER_ROOT)}
         actual = {v['Destination']: (v['Type'], canonical(v['Type'], v.get('Source')), not v['RW'])
-                  for v in server['Mounts'] if not v['Destination'].startswith(MEDIA_CONTAINER_ROOT + '/') and v['Type'] != 'tmpfs'}
+                  for v in server['Mounts']
+                  if not v['Destination'].startswith(MEDIA_CONTAINER_ROOT + '/')
+                  and v['Destination'] not in (MEDIA_STORAGE_CONTAINER_ROOT, BACKUP_STORAGE_CONTAINER_ROOT)
+                  and v['Type'] != 'tmpfs'}
         if expected != actual:
             raise SyncError('non-media-mount-change-refused')
 
@@ -482,8 +578,11 @@ class Controller:
             paths = self.current_paths()
         except (SyncError, subprocess.TimeoutExpired, ValueError):
             paths, query_error = [], True
+            storage = self.storage_mounts([])
+        else:
+            storage = self.storage_mounts(paths)
         stage('RESOLVE_PATHS')
-        document = render(self.template, paths)
+        document = render(self.template, paths, storage)
         stage('PREPARE_COMPOSE')
         # fnOS App Center owns the project: it creates, starts and recreates
         # every service from the packaged Compose. This controller only keeps
@@ -506,7 +605,7 @@ class Controller:
             data = [m for m in server['Mounts'] if m['Destination'] == '/data']
             if len(data) != 1 or not self.data_mount_allowed(data[0]['Source']) or data[0]['Type'] != 'bind':
                 raise SyncError('persistent-data-mount-mismatch')
-            if own_running and not self.matches(server, paths):
+            if own_running and not self.matches(server, paths, storage):
                 self.protect_existing_mounts(server, document)
         stage('COMPOSE_CONFIG')
         # Publish the rendered document where App Center reads the project
@@ -521,7 +620,7 @@ class Controller:
             # handoff for the running worker / privileged status poll.
             self.status('staged-docker-unavailable' if docker_unavailable else 'staged-awaiting-platform-start')
             return
-        if self.matches(server, paths):
+        if self.matches(server, paths, storage):
             self.status('authorization-query-failed' if query_error else 'synchronized')
             return
         gateway = self.container(GATEWAY)
@@ -540,7 +639,7 @@ class Controller:
             return
         stage('HEALTH_CHECK')
         updated = self.container(SERVER)
-        if not updated or not self.matches(updated, paths):
+        if not updated or not self.matches(updated, paths, storage):
             raise SyncError('actual-media-mount-mismatch')
         ready = False
         for _ in range(20):

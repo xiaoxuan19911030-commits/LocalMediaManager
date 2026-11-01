@@ -632,8 +632,8 @@ app.MapPut("/api/settings/rename", async (RenameSettingsDto command, RenameSetti
     Results.Ok(await settings.SaveAsync(command, token)));
 app.MapGet("/api/plugins/amane/status", async (AmaneProvider provider, MetadataProviderSettingsService settings, CancellationToken token) =>
     Results.Ok(await provider.TestConnectionAsync(new(await settings.ReadMetaTubeAsync(), await settings.ReadJavBusAsync(), Network: await settings.ReadNetworkAsync()) { Amane = await settings.ReadAmaneAsync() }, token)));
-app.MapGet("/api/settings/data-safety/overview", async (DataSafetyService safety) =>
-    Results.Ok(await safety.OverviewAsync()));
+app.MapGet("/api/settings/data-safety/overview", async (DataSafetyService safety, CancellationToken token) =>
+    Results.Ok(await safety.OverviewAsync(token)));
 app.MapPost("/api/settings/data-safety/backup", async (BackupCreateCommand command, DataSafetyService safety, CancellationToken token) =>
     Results.Ok(await safety.CreateBackupAsync(command, token)));
 app.MapPost("/api/settings/data-safety/backup/upload", async (HttpRequest request, DataSafetyService safety, CancellationToken token) => {
