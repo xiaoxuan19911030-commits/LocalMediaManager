@@ -22,7 +22,7 @@
 ## 2026-11-02 - WebView 启动诊断与目录选择恢复
 
 - **根因：** fnOS 启动阶段的临时 HTTP 502 连续达到阈值后调用 `show(true)`，把诊断状态永久标记为 fatal；后续 API 恢复 200 时未清除该状态，`SENTINEL_HIDE_RESULT` 因 `fatal=true` 保留遮罩，遮挡设置页的备份目录和媒体资源目录按钮。
-- **处理：** 临时 5xx 只显示诊断，不升级为 fatal；收到成功响应后重置暂态失败计数，并在 React 根节点已渲染时执行 Sentinel 隐藏。真正的网络异常、脚本错误和未处理异常仍保留 fatal 诊断。
+- **处理：** 临时 5xx 只显示诊断，不升级为 fatal；收到成功响应后重置暂态失败计数，并在 React 根节点已渲染时执行 Sentinel 隐藏。同步修正构建入口 `public/webview-bootstrap.js`，避免正式 Web 资源仍打包旧逻辑。真正的网络异常、脚本错误和未处理异常仍保留 fatal 诊断。
 - **范围：** 仅修改 `fnos/app/docker/web/webview-bootstrap.js`，未修改 fnOS 安装、升级、Compose 或数据目录逻辑。
 - **验证：** `node --check fnos/app/docker/web/webview-bootstrap.js`、`pnpm exec tsc --noEmit`、`pnpm test:web-media-directory` 通过。
 
