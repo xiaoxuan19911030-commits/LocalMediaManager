@@ -7,10 +7,8 @@ set -eu
 #   65 data-safety refusal (wrong /data source or non-media mount change)
 #   other  transient/optional failure -> deferred, does not fail the upgrade
 script_dir="$(dirname "$0")"
-if ! /usr/bin/python3 -I "$script_dir/image_preflight.py" consume upgrade; then
-  echo "LMM-UPGRADE-FAILED stage=IMAGE_PREFLIGHT" >&2
-  exit 79
-fi
+# Image availability is checked once by upgrade_init before App Center stops
+# or recreates the project. Do not add a second marker gate here.
 timing="$script_dir/lifecycle_timing.py"
 run_id=$(/usr/bin/python3 -I "$timing" begin upgrade 2>/dev/null || true)
 started=$(date +%s)

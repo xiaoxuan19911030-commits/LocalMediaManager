@@ -51,11 +51,10 @@ class ImagePreflightTests(unittest.TestCase):
 
         with patch.object(g, "docker_inspect", side_effect=inspect):
             self.assertEqual(g.prepare("install"), 0)
-        marker = self.root / "var/run/lifecycle-image-preflight.json"
-        self.assertTrue(marker.exists())
-        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(g.consume("install"), 0)
-        self.assertFalse(marker.exists())
+        # The gate is deliberately read-only and has no marker hand-off. The
+        # App Center owns the project lifecycle and the callback must not add
+        # a second, failure-prone check.
+        self.assertFalse((self.root / "var/run/lifecycle-image-preflight.json").exists())
 
     def test_missing_image_refuses_before_any_project_change(self):
         calls = []
@@ -76,7 +75,7 @@ class ImagePreflightTests(unittest.TestCase):
 
     def test_source_has_no_image_mutation_commands(self):
         source = (ROOT / "fnos/cmd/image_preflight.py").read_text(encoding="utf-8")
-        for forbidden in ("docker", "pull", "load", "tag", "rm", "prune", "create", "start", "stop"):
+        for forbidden in ("docker", "pull", "load", "tag", "rm", "prune", "create", "start", "stop", "consume"):
             if forbidden == "docker":
                 continue
             self.assertNotIn('"%s"' % forbidden, source)

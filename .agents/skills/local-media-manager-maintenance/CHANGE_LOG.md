@@ -3892,3 +3892,11 @@
 - **处理：** 新增 `docker/gateway.Dockerfile`（`FROM nginx:1.27-alpine@sha256:65645c7b…`，仅加版本/revision 标签）与 `tools/build-lmm-gateway.ps1`，构建单平台、带版本号的 `ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:<VERSION>`；Compose 与可信模板改用该镜像，`sync-version.ps1` 同步其 tag；控制器从模板读取网关镜像名（兼容旧包创建的 `nginx:1.27-alpine` 网关）；`fnos-release-guard.ps1` 新增 `Assert-LmmImageTarComplete`（递归核对 index.json 与 manifest.json 引用的全部 blob），并在 `build-fnos-image-tar.ps1` 生成后、`fnos-release-preflight.ps1` 审核 tar 时强制执行；三个镜像都按 Release 镜像核对 revision/version 标签；Compose 禁止再出现 `image: nginx`。`VERSION`=2.3.7，`tools/fnos-released-versions.txt` 补记 2.3.1–2.3.6。
 - **验证：** Linux Python `test_fnos_media_controller`、`test_fnos_image_preflight` 共 63/63 PASS；PowerShell 解析、Shell 语法和旧 2.3.6 tar 拒绝检查通过。2.3.7 Gateway/Server/Edge 均为 linux/amd64、同一完整 revision；`IMAGE_TAR_COMPLETE=PASS`，FPK 与 release preflight 通过；本机 `docker load` 后三个精确 tag 全部出现。fnOS 平台真机仍待用户试装。
 - **产物：** `artifacts/fnos-release-2.3.7/localmediamanager-images-2.3.7.tar` 和 `artifacts/fnos-release-2.3.7/localmediamanager-2.3.7.fpk`；最终 SHA-256 以对应预检日志为准。
+
+## 2026-11-02 — FNOS-INSTALL-UPGRADE-SOURCE-FIX-2.3.7-FOLLOWUP
+
+- **授权与范围：** 用户授权重建 fnOS 安装/升级机制并修复镜像重复拉取/导入；仅修改生命周期镜像预检与对应专项测试，未修改数据库、媒体授权、Compose 服务定义或 NAS 数据。
+- **历史根因：** 2.1.6–2.2.x 的增量镜像控制器、错误 Compose 来源和一次性 marker 与 fnOS App Center 的原生 Compose 初始化顺序不一致，导致 marker 缺失、旧镜像前置检查和回调重复闸门阻断安装；可靠路径是由 App Center 统一管理 Compose，FPK hooks 只做轻量只读检查。
+- **处理：** `image_preflight.py` 仅读取随包的升级 Compose 契约（install 保留显式契约），检查目标版本精确 tag、linux/amd64 与 RepoTags；移除 marker 写入/消费及 callback 二次检查。缺少目标镜像返回明确 `missing-target-images` 并在旧服务未触及时拒绝；不执行 pull/load/tag/remove 或 Compose 操作。旧 live Compose、历史离线镜像不再作为升级条件。
+- **验证：** `wsl python3 -m unittest tools/test_fnos_image_preflight.py` 4/4 PASS；`wsl python3 -m unittest tools/test_fnos_media_controller.py` 59/59 PASS；生命周期脚本 `bash -n` 与 `git diff --check` PASS；独立审查确认 Compose/FPK 仍仅包含 Server、Gateway、Remote Edge 且均为固定版本 `pull_policy: never`。
+- **边界与待验：** 按项目基线，lifecycle 不得扫描或删除镜像，升级后旧 LMM 镜像保留/清理由 fnOS App Center 原生策略或受控维护流程负责；本次未在 NAS 真机验证该策略，未构建或上传正式 FPK。

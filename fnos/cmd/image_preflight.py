@@ -11,11 +11,8 @@ import pathlib
 import re
 import subprocess
 import sys
-import time
 
 DOCKER = "/usr/bin/docker"
-PROJECT = "localmediamanager"
-MARKER_NAME = "lifecycle-image-preflight.json"
 REF_RE = re.compile(r"^image:\s*([^\s#]+)\s*$")
 VALID_ACTIONS = {"install", "upgrade"}
 REFUSAL = 79
@@ -31,13 +28,6 @@ def report(message, visible=False):
                     handle.write(message + "\n")
             except OSError:
                 pass
-
-
-def marker_path():
-    pkgvar = os.environ.get("TRIM_PKGVAR", "").strip()
-    if not pkgvar or not os.path.isabs(pkgvar):
-        raise RuntimeError("trim-pkgvar-unavailable")
-    return pathlib.Path(pkgvar) / "run" / MARKER_NAME
 
 
 def compose_candidates(action):
@@ -91,51 +81,22 @@ def docker_inspect(reference):
     return item.get("Os") == "linux" and item.get("Architecture") == "amd64" and reference in (item.get("RepoTags") or [])
 
 
-def write_marker(action, refs):
-    target = marker_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name("." + target.name + ".tmp")
-    temporary.write_text(json.dumps({"action": action, "createdAt": time.time(), "images": refs}, separators=(",", ":")) + "\n", encoding="utf-8")
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, target)
-
-
 def prepare(action):
     refs = image_refs(action)
     missing = [ref for ref in refs if not docker_inspect(ref)]
     if missing:
-        message = "LMM-IMAGE-PREFLIGHT refused action=%s missing=%s; old service was not touched" % (action, ",".join(missing))
+        message = "LMM-IMAGE-PREFLIGHT refused action=%s missing-target-images=%s; old service was not touched" % (action, ",".join(missing))
         report(message, visible=True)
         return REFUSAL
-    write_marker(action, refs)
     report("LMM-IMAGE-PREFLIGHT passed action=%s images=%d" % (action, len(refs)))
     return 0
 
 
-def consume(action):
-    target = marker_path()
-    try:
-        value = json.loads(target.read_text(encoding="utf-8"))
-        age = time.time() - float(value["createdAt"])
-    except (OSError, ValueError, TypeError, KeyError):
-        report("LMM-IMAGE-PREFLIGHT refused action=%s marker-missing" % action, visible=True)
-        return REFUSAL
-    if value.get("action") != action or age < 0 or age > 20 * 60:
-        report("LMM-IMAGE-PREFLIGHT refused action=%s marker-invalid" % action, visible=True)
-        return REFUSAL
-    try:
-        target.unlink()
-    except OSError:
-        pass
-    report("LMM-IMAGE-PREFLIGHT consumed action=%s" % action)
-    return 0
-
-
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in {"prepare", "consume"} or sys.argv[2] not in VALID_ACTIONS:
-        raise SystemExit("usage: image_preflight.py prepare|consume install|upgrade")
+    if len(sys.argv) != 3 or sys.argv[1] != "prepare" or sys.argv[2] not in VALID_ACTIONS:
+        raise SystemExit("usage: image_preflight.py prepare install|upgrade")
     try:
-        return prepare(sys.argv[2]) if sys.argv[1] == "prepare" else consume(sys.argv[2])
+        return prepare(sys.argv[2])
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
         report("LMM-IMAGE-PREFLIGHT refused action=%s reason=%s" % (sys.argv[2], type(exc).__name__), visible=True)
         return REFUSAL
