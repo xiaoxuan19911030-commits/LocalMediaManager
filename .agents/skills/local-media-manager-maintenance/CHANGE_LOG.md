@@ -3900,3 +3900,11 @@
 - **处理：** `image_preflight.py` 仅读取随包的升级 Compose 契约（install 保留显式契约），检查目标版本精确 tag、linux/amd64 与 RepoTags；移除 marker 写入/消费及 callback 二次检查。缺少目标镜像返回明确 `missing-target-images` 并在旧服务未触及时拒绝；不执行 pull/load/tag/remove 或 Compose 操作。旧 live Compose、历史离线镜像不再作为升级条件。
 - **验证：** `wsl python3 -m unittest tools/test_fnos_image_preflight.py` 4/4 PASS；`wsl python3 -m unittest tools/test_fnos_media_controller.py` 59/59 PASS；生命周期脚本 `bash -n` 与 `git diff --check` PASS；独立审查确认 Compose/FPK 仍仅包含 Server、Gateway、Remote Edge 且均为固定版本 `pull_policy: never`。
 - **边界与待验：** 按项目基线，lifecycle 不得扫描或删除镜像，升级后旧 LMM 镜像保留/清理由 fnOS App Center 原生策略或受控维护流程负责；本次未在 NAS 真机验证该策略，未构建或上传正式 FPK。
+
+## 2026-11-02 — FNOS-INSTALL-UPGRADE-SOURCE-FIX-2.3.8-RELEASE
+
+- **授权与范围：** 按本任务完成源码整合后生成正式手动导入产物；未上传或安装 NAS，未迁移、删除或覆盖用户数据。
+- **版本与提交：** VERSION 自动按项目规则从 2.3.7 递增到 2.3.8；发布提交 revision 为 `e66ec81463897a8753644505a3966d2892c657d3`，三镜像均使用该完整 revision。
+- **产物：** `artifacts/fnos-release-2.3.8/localmediamanager-images-2.3.8.tar` 与 `artifacts/fnos-release-2.3.8/localmediamanager-2.3.8.fpk`；合并 tar 只包含 Server、Gateway、Remote Edge 三个精确版本 tag，FPK 不内置镜像。
+- **验证：** Server/Edge/Gateway 构建均为 linux/amd64；`IMAGE_TAR_COMPLETE=PASS`；发布预检退出码 0，Compose/FPK 核心服务、固定 tag、`pull_policy: never`、FPK 不含镜像、媒体授权隔离回归全部通过；媒体授权回归报告 `FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- **限制：** GHCR 未推送，NAS 真机安装/升级、App Center 原生旧镜像保留策略及真实平台事件仍待用户手动确认。
