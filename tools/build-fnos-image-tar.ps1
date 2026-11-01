@@ -12,6 +12,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) { $Version = (Get-Content -Raw 'VERS
 if ($Version -notmatch '^[0-9]\.[0-9]\.[0-9]$') { throw "Invalid release version (must be x.y.z with single digits): $Version" }
 if ([string]::IsNullOrWhiteSpace($ServerImage)) { $ServerImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:$Version" }
 if ([string]::IsNullOrWhiteSpace($EdgeImage)) { $EdgeImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:$Version" }
+$GatewayImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:$Version"
 if ([string]::IsNullOrWhiteSpace($SourceRevision)) {
   $SourceRevision = (git rev-parse HEAD).Trim()
   if ($LASTEXITCODE -ne 0) { throw 'git rev-parse HEAD failed' }
@@ -65,6 +66,7 @@ $serverReference = [string]$services['localmediamanager-server']['image']
 $edgeReference = [string]$services['localmediamanager-remote-edge']['image']
 if ($serverReference -ne $ServerImage) { throw "Compose Server image mismatch: expected=$ServerImage actual=$serverReference" }
 if ($edgeReference -ne $EdgeImage) { throw "Compose Remote Edge image mismatch: expected=$EdgeImage actual=$edgeReference" }
+if ([string]$services['localmediamanager-gateway-proxy']['image'] -ne $GatewayImage) { throw "Compose Gateway image mismatch: expected=$GatewayImage" }
 if ($references.Count -ne 3) { throw "Compose image set must be exactly the 3 core images: $($references.Count)" }
 
 function Get-ComposeImage([string]$Reference, [switch]$ReleaseImage) {
@@ -87,7 +89,7 @@ function Get-ComposeImage([string]$Reference, [switch]$ReleaseImage) {
 
 $imageInfos = @{}
 foreach ($reference in $references) {
-  $imageInfos[$reference] = Get-ComposeImage $reference -ReleaseImage:($reference -in @($ServerImage, $EdgeImage))
+  $imageInfos[$reference] = Get-ComposeImage $reference -ReleaseImage:($reference -in @($ServerImage, $EdgeImage, $GatewayImage))
 }
 Assert-LmmServerUsesLockedRuntime $imageInfos[$ServerImage]
 Write-Output 'SERVER_LOCKED_FFMPEG_RUNTIME=PASS'
@@ -99,6 +101,9 @@ if (Test-Path -LiteralPath $output) { throw "Output already exists: $output" }
 
 docker image save --output $output @references
 if ($LASTEXITCODE -ne 0) { throw 'docker image save failed' }
+# Refuse archives whose index references blobs that are not inside them
+# (fnOS silently skips such images on import).
+Assert-LmmImageTarComplete $output
 
 $audit = Join-Path $env:TEMP ('lmm-image-tar-audit-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $audit -Force | Out-Null
@@ -125,7 +130,7 @@ try {
       throw "image tar platform mismatch: $($entryTags -join ',')"
     }
     foreach ($tag in $entryTags) {
-      if ($tag -in @($ServerImage, $EdgeImage)) {
+      if ($tag -in @($ServerImage, $EdgeImage, $GatewayImage)) {
         $savedRevision = [string]$savedConfig.config.Labels.'org.opencontainers.image.revision'
         $savedVersion = [string]$savedConfig.config.Labels.'org.opencontainers.image.version'
         if ($savedRevision -ne $SourceRevision) { throw "image tar release revision mismatch: $tag" }

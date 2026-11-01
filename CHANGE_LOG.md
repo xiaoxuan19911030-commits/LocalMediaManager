@@ -192,3 +192,7 @@
 - **根因：** 当前源码没有任何镜像删除逻辑，但 `install_init/upgrade_init` 只检查数据目录；App Center 在包内 callback 前拥有 Compose 项目并可能停止旧服务、清理/重建项目，缺失镜像直到 Gateway 创建阶段才暴露，导致部分容器已创建。Compose 的 `pull_policy: never` 使该失败不可自愈。
 - **处理：** 新增 root 生命周期只读 `fnos/cmd/image_preflight.py`。init 阶段从可信 Compose 解析全部精确镜像 tag，校验 `linux/amd64` 与 RepoTag；缺失或不可访问立即返回 79 并写用户可见错误。通过后仅写 0600 一次性标记，callback 必须消费该标记；脚本不执行 pull/load/tag/rm/prune/create/start/stop，未恢复全项目接管。
 - **验证：** 新增镜像门禁隔离测试；Python 专项与既有 fnOS Controller、数据守卫、Shell 行尾回归通过，脚本语法与 diff 检查通过。FPK 门禁已加入新 native 文件。真机 App Center 仍待安装 2.3.4 后验证其确实在停止旧项目前执行 init hook；若平台绕过 init，需保留现场日志，不能由本地测试替代平台结论。
+
+## 2026-11-02 - FNOS-GATEWAY-IMAGE-INCOMPLETE-INDEX (2.3.7 source)
+
+- 离线镜像包里的 nginx 是缺少 14 个平台数据的多平台清单，fnOS 导入时静默跳过，导致网关镜像缺失、安装失败。网关改为本项目构建的单平台版本化镜像 `localmediamanager-gateway:<VERSION>`，镜像包生成与发布预检新增完整性校验。未构建、未部署。

@@ -306,3 +306,13 @@ Compose 重建时无法恢复 UI 中已有授权。
 **修复：** 见 CHANGE_LOG「FNOS-INSTALL-UPGRADE-SOURCE-FIX」：只保留三核心服务、单一 Compose 来源、`${TRIM_PKGVAR:?}`、只读 init 数据源守卫、Server 数据身份校验、控制器只同步 Server 媒体挂载、发布门禁（干净树、版本未用过、revision=HEAD、锁定运行层）。
 
 **以后禁止：** 生命周期中 pull/load/扫描镜像或全项目 `compose up`；接管或删除非自己创建的容器；Compose 中出现带默认值的持久路径或第二个持久化根变量；Compose 与控制器模板不一致；同版本号重复打包或 FPK/镜像版本分离；用未提交代码或门禁失败的产物安装 NAS；手工修改 NAS live Compose/脚本后不回写源码并重新发布。
+
+## 2026-11-02 — FNOS-OFFLINE-TAR-INCOMPLETE-MULTIPLATFORM-INDEX
+
+**现象：** 用户导入 2.3.x 三镜像 tar 后 fnOS 只显示 Server、Remote Edge，`nginx:1.27-alpine` 不出现；安装被镜像预检或应用中心 `No such image` 拦截，反复失败。
+
+**根因：** 打包机 Docker Desktop（containerd 存储）`docker save` 官方多平台镜像时写入完整 16 平台 index，却只包含 amd64 的 blob；fnOS 导入遇到不完整 index 静默跳过。包检查只看 manifest.json，未发现。
+
+**修复：** 网关改为本项目构建的单平台版本化镜像 `localmediamanager-gateway:<VERSION>`；镜像包生成与预检强制校验 index/manifest 引用的全部 blob。
+
+**以后禁止：** 直接把上游多平台镜像 tag 打进离线包；只凭标签列表判断离线包完整；交付前不做一次干净环境 `docker load` + `docker image ls` 实测。

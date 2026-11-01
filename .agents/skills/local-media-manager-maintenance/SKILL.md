@@ -165,7 +165,7 @@ Remote Edge TLS 持久目录及其证书、私钥属于需要保护和安全备�
 ### fnOS 手动导入发布基线
 
 - fnOS 正式发布采用“用户手动上传安装”流程：Codex 完成代码、测试、正式 Git 提交、Server/Remote Edge 构建、完整 OCI revision/digest 校验、包含全部 Compose 镜像的合并 tar、FPK、预检和 SHA-256 后停止，不自动上传或部署 NAS。
-- 正式发布必须同时交付 `localmediamanager-images-<版本>.tar` 和 `localmediamanager-<版本>.fpk`。镜像 tar 由 `docker save` 精确收集当前 Compose 全部唯一镜像（当前为 Server、nginx Gateway、Remote Edge 三个核心 tag）；Server 与 Remote Edge 两个版本化 Release 镜像必须使用同一完整 40 位 Git revision。镜像 tar 不进入 Git、FPK、镜像或源码。
+- 正式发布必须同时交付 `localmediamanager-images-<版本>.tar` 和 `localmediamanager-<版本>.fpk`。镜像 tar 由 `docker save` 精确收集当前 Compose 全部唯一镜像（当前为 Server、Gateway（本项目构建的单平台 `localmediamanager-gateway:<VERSION>`）、Remote Edge 三个核心 tag，且包内 index/manifest 引用的 blob 必须全部存在）；Server 与 Remote Edge 两个版本化 Release 镜像必须使用同一完整 40 位 Git revision。镜像 tar 不进入 Git、FPK、镜像或源码。
 - 首次安装和每次升级前，用户先在 fnOS Docker 的“本地镜像”中导入镜像 tar（Docker 自动复用已存在的层，FFmpeg 运行层不重复导入），并确认三个精确 tag 均存在，再上传 FPK。fnOS 应用中心负责创建、启动和重建 Compose 项目；LMM 生命周期脚本不拉取、不加载、不扫描镜像，缺少镜像时由应用中心直接报 `No such image` 并停止。
 - FPK 不内置镜像，lifecycle 不执行 `docker load`，正式安装不把 GHCR 网络可达作为前置条件；Compose 使用已导入的本地 Release 镜像。GHCR Push 仅作为可选备份和发布记录。
 - Codex 完成产物后只报告完整路径、两个文件 SHA-256、完整 Git revision、Server/Edge Image ID 和发布门禁；仅在用户明确确认 fnOS 已安装完成后，才进行真机版本、容器、Web 和日志验收。

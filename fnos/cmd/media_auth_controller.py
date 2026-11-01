@@ -323,6 +323,18 @@ def _storage_source(selection, paths):
     raise SyncError('storage-path-not-authorized')
 
 
+def template_service_image(template, service):
+    """Return the literal image of one top-level Compose service, or ''."""
+    inside = False
+    for line in template.splitlines():
+        if line.startswith('  ') and not line.startswith('   ') and line.rstrip().endswith(':'):
+            inside = line.strip() == service + ':'
+            continue
+        if inside and line.startswith('    image: '):
+            return line[len('    image: '):].strip()
+    return ''
+
+
 def render(template, paths, storage=None):
     if template.count('      # LMM_MEDIA_VOLUME') != 1 or template.count('      # LMM_STORAGE_VOLUMES') != 1:
         raise SyncError('invalid-trusted-template')
@@ -368,6 +380,14 @@ class Controller:
         if len(images) != 1:
             raise SyncError('invalid-release-image')
         self.image = images[0]
+        gateway_image = template_service_image(self.template, GATEWAY)
+        if not gateway_image:
+            raise SyncError('invalid-release-gateway-image')
+        # The Gateway image declared by this package (versioned LMM Gateway in
+        # releases) is expected; the upstream nginx tag is still accepted for a
+        # Gateway created by an older package so a media refresh during the
+        # upgrade window is not refused.
+        self.gateway_images = {gateway_image, 'nginx:1.27-alpine'}
         self.env = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'DOCKER_HOST': 'unix:///var/run/docker.sock',
                     'DOCKER_CONFIG': CONTROL + '/docker-config', 'TRIM_APPDEST': self.app, 'TRIM_PKGVAR': self.var,
                     'LMM_CONTROL_DIR': CONTROL,
@@ -624,7 +644,7 @@ class Controller:
             self.status('authorization-query-failed' if query_error else 'synchronized')
             return
         gateway = self.container(GATEWAY)
-        if gateway and gateway['Config']['Image'] != 'nginx:1.27-alpine':
+        if gateway and gateway['Config']['Image'] not in self.gateway_images:
             raise SyncError('unexpected-gateway-image')
         if not allowed():
             return

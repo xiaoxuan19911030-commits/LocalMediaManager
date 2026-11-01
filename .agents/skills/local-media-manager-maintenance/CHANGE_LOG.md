@@ -3883,3 +3883,12 @@
 - **处理方式：** VERSION 按项目规则从 2.3.5 递增到 2.3.6，统一同步 FPK manifest、Compose、Web、Server/Remote Edge 与桌面版本字段；升级前置检查随包读取 `cmd/media-auth.compose.yaml`，不读取旧 live Compose。
 - **构建与验证：** Server/Remote Edge 使用最终提交完整 revision、linux/amd64 与锁定 FFmpeg 运行层；合并 tar 精确包含 3 个 Compose 镜像；FPK 使用官方 Linux fnpack 从干净 staging 构建。最终 release preflight、FPK payload、Compose、镜像 tar 内容、原生权限及真实 Docker 媒体授权回归全部通过；fnOS 平台真机事件仍未验证。
 - **产物：** `artifacts/fnos-release-2.3.6/localmediamanager-images-2.3.6.tar` 与 `artifacts/fnos-release-2.3.6/localmediamanager-2.3.6.fpk` 的最终 SHA-256、Image ID 和完整 revision 以本条目对应的最终提交和预检日志为准。
+
+## 2026-11-02 — FNOS-GATEWAY-IMAGE-INCOMPLETE-INDEX（2.3.7）
+
+- **授权与范围：** 用户同意按方案修改（“那你改吧，先试试再说”）。只改网关镜像来源、版本同步、控制器对网关镜像名的判断、镜像包完整性门禁、测试与文档；未改数据库、媒体授权逻辑、Server/Edge 程序，未构建、未提交、未碰 NAS。保存点为修改前的提交 `3d036986041aee1cbc0b35003dc4df3b377647f8`（工作树当时干净）。
+- **现场证据：** 用户多次导入 2.3.x 镜像包后，fnOS Docker 本地镜像只显示 Server、Remote Edge 两个，`nginx:1.27-alpine` 从未出现；2.3.6 安装被 `LMM-IMAGE-PREFLIGHT refused action=install missing=nginx:1.27-alpine` 拦截。
+- **已确认根因：** 解包 `artifacts/fnos-release-2.3.6/localmediamanager-images-2.3.6.tar`：Server/Edge 的 OCI index 各 2 个清单且全部在包内；nginx 的 index（`sha256:65645c7b…`）声明 16 个平台/证明清单，包内只有 linux/amd64 及其证明 2 个，其余 14 个 blob 缺失。这是 Docker Desktop containerd 镜像存储对官方多平台镜像 `docker save` 的结果；fnOS 导入时整条跳过且不报错。原包检查只核对 `manifest.json` 的标签和平台，未检查 index 完整性。历史上 Amane/MetaTube/Squid/Xray “导入后缺失” 很可能是同一原因（未逐一复核）。此前“应用中心清理旧版本删除共享 nginx”的推测已被该证据否定。
+- **处理：** 新增 `docker/gateway.Dockerfile`（`FROM nginx:1.27-alpine@sha256:65645c7b…`，仅加版本/revision 标签）与 `tools/build-lmm-gateway.ps1`，构建单平台、带版本号的 `ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:<VERSION>`；Compose 与可信模板改用该镜像，`sync-version.ps1` 同步其 tag；控制器从模板读取网关镜像名（兼容旧包创建的 `nginx:1.27-alpine` 网关）；`fnos-release-guard.ps1` 新增 `Assert-LmmImageTarComplete`（递归核对 index.json 与 manifest.json 引用的全部 blob），并在 `build-fnos-image-tar.ps1` 生成后、`fnos-release-preflight.ps1` 审核 tar 时强制执行；三个镜像都按 Release 镜像核对 revision/version 标签；Compose 禁止再出现 `image: nginx`。`VERSION`=2.3.7，`tools/fnos-released-versions.txt` 补记 2.3.1–2.3.6。
+- **验证：** Linux Python `test_fnos_media_controller`、`test_fnos_image_preflight` 共 63/63 PASS；PowerShell 解析、Shell 语法和旧 2.3.6 tar 拒绝检查通过。2.3.7 Gateway/Server/Edge 均为 linux/amd64、同一完整 revision；`IMAGE_TAR_COMPLETE=PASS`，FPK 与 release preflight 通过；本机 `docker load` 后三个精确 tag 全部出现。fnOS 平台真机仍待用户试装。
+- **产物：** `artifacts/fnos-release-2.3.7/localmediamanager-images-2.3.7.tar` 和 `artifacts/fnos-release-2.3.7/localmediamanager-2.3.7.fpk`；最终 SHA-256 以对应预检日志为准。

@@ -41,6 +41,7 @@ class FakeController(m.Controller):
         self.app, self.var = str(root / 'app'), str(root / 'state')
         self.template = TEMPLATE
         self.image = re.search(r'    image: (ghcr.io/[^\n]+/localmediamanager-server:[0-9.]+)', TEMPLATE).group(1)
+        self.gateway_images = {m.template_service_image(TEMPLATE, m.GATEWAY), 'nginx:1.27-alpine'}
         self.env = {'PATH': '/usr/bin:/bin', 'TRIM_API_TOKEN': 'test-token-never-persist'}
         self.paths, self.operations, self.states = [], [], []
         self.server = {'Id': 'server-old', 'State': {'Running': True}, 'Mounts': [
@@ -282,6 +283,17 @@ class ControllerTests(unittest.TestCase):
         self.c.paths = ['/one']
         self.c.reconcile()
         self.assertEqual(self.c.operations, [])
+
+    def test_versioned_gateway_image_comes_from_template(self):
+        gateway = m.template_service_image(TEMPLATE, m.GATEWAY)
+        self.assertRegex(gateway, r'^ghcr\.io/xiaoxuan19911030-commits/localmediamanager-gateway:[0-9]\.[0-9]\.[0-9]$')
+        self.assertEqual(gateway.rsplit(':', 1)[1], (ROOT / 'VERSION').read_text().strip())
+        self.assertNotIn('image: nginx:', TEMPLATE)
+        self.c.paths = ['/one']
+        self.c.gateway['Config']['Image'] = gateway
+        self.c.reconcile()
+        self.assertTrue(self.c.matches(self.c.server, ['/one']))
+        self.assertEqual(self.c.gateway['Id'], 'gateway-updated')
 
     def test_other_gateway_image_is_not_signalled(self):
         self.c.paths = ['/one']

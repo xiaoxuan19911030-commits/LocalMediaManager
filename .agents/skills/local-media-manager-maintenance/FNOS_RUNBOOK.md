@@ -7,7 +7,7 @@
 > - install/upgrade/config callback 只调用 `media_auth_controller.py refresh` 同步 Server 媒体挂载；仅数据安全拒绝（65）使回调失败，其余失败记为 deferred 并由 worker/root status 的 staged 消费重试。status 返回值只取决于 Server 是否运行。
 > - `cmd/media-auth.compose.yaml` 与 `app/docker/docker-compose.yaml` 字节一致；持久挂载统一 `${TRIM_PKGVAR:?}`，无默认回退。
 > - Server 启动时校验数据身份（`/data/.lmm-data-identity` 与 `${TRIM_PKGVAR}/run/data-identity`），已安装实例遇到空或不同的 `/data` 时以 78 拒绝启动，不建空库。
-> - 发布：`VERSION` 必须大于 `tools/fnos-released-versions.txt` 全部条目，工作树干净，镜像 revision=HEAD，Server 构建在锁定 FFmpeg 运行层上；离线 tar 恰含三个核心镜像。用户先导入 tar，再上传 FPK。
+> - 发布：`VERSION` 必须大于 `tools/fnos-released-versions.txt` 全部条目，工作树干净，镜像 revision=HEAD，Server 构建在锁定 FFmpeg 运行层上；离线 tar 恰含三个核心镜像（网关为自建单平台 `localmediamanager-gateway:<VERSION>`，禁止直接打包上游多平台镜像），并通过 index/manifest 完整性校验；交付前须在干净 Docker 实测 `docker load` 后三个 tag 都出现。用户先导入 tar，再上传 FPK。
 
 本文件定义 fnOS 安装壳的稳定操作方式。执行前同时读取 `CURRENT_STATE.md` 和 `INCIDENTS.md`，并以当前代码和真实设备状态为准。
 

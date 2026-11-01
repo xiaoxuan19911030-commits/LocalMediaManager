@@ -17,6 +17,7 @@ if ([string]::IsNullOrWhiteSpace($EdgeImage)) {
   if (-not $version) { $version = (Get-Content -Raw 'VERSION').Trim() }
   $EdgeImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:$version"
 }
+$GatewayImage = "ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:$version"
 if ([string]::IsNullOrWhiteSpace($SourceRevision)) {
   $SourceRevision = (git rev-parse HEAD).Trim()
   if ($LASTEXITCODE -ne 0) { throw 'git rev-parse HEAD failed' }
@@ -96,17 +97,18 @@ function Get-ComposeImageInfo([string]$Reference, [switch]$ReleaseImage) {
 
 $composeImageInfos = @{}
 foreach ($reference in $expectedImageTags) {
-  $item = Get-ComposeImageInfo $reference -ReleaseImage:($reference -in @($ServerImage, $EdgeImage))
+  $item = Get-ComposeImageInfo $reference -ReleaseImage:($reference -in @($ServerImage, $EdgeImage, $GatewayImage))
   $composeImageInfos[$reference] = $item
   Write-Output "IMAGE=$reference"
   Write-Output "IMAGE_ID=$($item.Id)"
-  if ($reference -in @($ServerImage, $EdgeImage)) {
+  if ($reference -in @($ServerImage, $EdgeImage, $GatewayImage)) {
     Write-Output "IMAGE_REVISION=$($item.Config.Labels.'org.opencontainers.image.revision')"
   }
 }
 Write-Output 'COMPOSE_IMAGES=PASS'
 if ($ImageTar) {
   $resolvedTar = (Resolve-Path $ImageTar).Path
+  Assert-LmmImageTarComplete $resolvedTar
   $tarAudit = Join-Path $env:TEMP ('lmm-release-tar-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $tarAudit -Force | Out-Null
   try {
@@ -128,7 +130,7 @@ if ($ImageTar) {
         throw "image tar platform mismatch: $($entryTags -join ',')"
       }
       foreach ($tag in $entryTags) {
-        if ($tag -in @($ServerImage, $EdgeImage)) {
+        if ($tag -in @($ServerImage, $EdgeImage, $GatewayImage)) {
           $savedRevision = [string]$savedConfig.config.Labels.'org.opencontainers.image.revision'
           $savedVersion = [string]$savedConfig.config.Labels.'org.opencontainers.image.version'
           if ($savedRevision -ne $SourceRevision) { throw "image tar release revision mismatch: $tag" }

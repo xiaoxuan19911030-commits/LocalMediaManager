@@ -1,3 +1,9 @@
+## 2026-11-02 — 2.3.7：网关镜像导入丢失修复（已构建、未部署）
+
+- NAS：用户确认 2.3.x 镜像包导入后只出现 Server/Edge，nginx 缺失，2.3.6 未能安装；数据未被改动（镜像预检在动旧服务前停止）。
+- 根因已确认为离线包中 nginx 的多平台 index 缺 14 个 blob（见 CHANGE_LOG「FNOS-GATEWAY-IMAGE-INCOMPLETE-INDEX」）。源码已改用自建单平台 `localmediamanager-gateway:2.3.7` 并加完整性门禁；本机已构建、预检并实测 `docker load` 三个标签均出现，待用户在 fnOS 试装。
+- 临时办法（NAS 可联网时）：在 fnOS Docker 镜像仓库下载 `nginx:1.27-alpine` 后再更新 2.3.6。
+
 ## 2026-11-01 — fnOS 安装/升级源码修复（2.3.1 源码，未构建、未部署）
 
 - 源码：`VERSION=2.3.1`（2.3.0 已在 NAS 试装失败，不可复用）。基线 HEAD `1574ed7`（2.2.2），全部修改未提交；保存点 `D:\自用软件\备份目录\本地媒体管理器\fnos-install-fix-pre-20261101\`（patch + 文件包）。

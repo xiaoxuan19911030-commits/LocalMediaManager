@@ -20,6 +20,7 @@ Update-Text (Join-Path $PSScriptRoot '..\package.json') '"version"\s*:\s*"[^"]+"
 Update-Text (Join-Path $PSScriptRoot '..\fnos\manifest') '(?m)^version\s*=\s*[^\r\n]+' ('version               = ' + $version)
 Update-Text (Join-Path $PSScriptRoot '..\fnos\app\docker\docker-compose.yaml') '(?m)(image:\s*ghcr\.io/xiaoxuan19911030-commits/localmediamanager-server:)[^\s\r\n]+' ('${1}' + $version)
 Update-Text (Join-Path $PSScriptRoot '..\fnos\app\docker\docker-compose.yaml') '(?m)(image:\s*ghcr\.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:)[^\s\r\n]+' ('${1}' + $version)
+Update-Text (Join-Path $PSScriptRoot '..\fnos\app\docker\docker-compose.yaml') '(?m)(image:\s*ghcr\.io/xiaoxuan19911030-commits/localmediamanager-gateway:)[^\s\r\n]+' ('${1}' + $version)
 # The native controller's trusted template is a byte-identical copy of the
 # packaged Compose (single source of truth). Never edit it separately.
 $composeSource = Join-Path $PSScriptRoot '..\fnos\app\docker\docker-compose.yaml'
