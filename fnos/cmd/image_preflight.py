@@ -44,11 +44,10 @@ def compose_candidates():
     explicit = os.environ.get("LMM_COMPOSE_FILE", "").strip()
     candidates = [pathlib.Path(explicit)] if explicit else []
     script_dir = pathlib.Path(__file__).resolve().parent
-    candidates.extend((
-        script_dir.parent / "app" / "docker" / "docker-compose.yaml",
-        pathlib.Path(os.environ.get("TRIM_APPDEST", "")) / "docker" / "docker-compose.yaml",
-        pathlib.Path(os.environ.get("TRIM_APPDEST", "")) / "app" / "docker" / "docker-compose.yaml",
-    ))
+    # During upgrade TRIM_APPDEST still points at the old live Compose file.
+    # Never use that file as the target-image contract: it can contain the
+    # currently installed tag (for example 2.3.2), not the FPK being applied.
+    candidates.append(script_dir.parent / "app" / "docker" / "docker-compose.yaml")
     return [path for path in candidates if str(path) and path.is_file()]
 
 
