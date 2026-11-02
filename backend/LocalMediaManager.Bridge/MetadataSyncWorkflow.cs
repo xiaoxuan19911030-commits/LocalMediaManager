@@ -121,7 +121,8 @@ public sealed class TaskLogService : IAsyncDisposable
     }
 }
 
-public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataResourceGates? gates = null)
+public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataResourceGates? gates = null,
+    AdaptiveMetadataConcurrency? adaptiveConcurrency = null)
 {
     private const long MaximumDownloadBytes = 64L * 1024 * 1024;
     private const int MaximumTransientRetries = 2;
@@ -131,9 +132,10 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
         ImageDownloadOptions? options = null, ProviderNetworkSettingsDto? network = null)
     {
-        using IDisposable slot = await (gates?.ImageDownload ?? new ResourceGate(1)).EnterAsync(cancellationToken);
+        using IDisposable slot = await EnterImageLaneAsync(cancellationToken);
         ImageDownloadBatchResult result = await DownloadCoreAsync(pathResolver, movie, images, timeoutSeconds,
             overwriteExisting, cancellationToken, options, continueOnError: false, optionsForImage: null, network);
+        ReportImageLane(result);
         return result.Images;
     }
 
@@ -149,9 +151,24 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         ImageDownloadOptions? options, bool continueOnError, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage,
         ProviderNetworkSettingsDto? network)
     {
-        using IDisposable slot = await (gates?.ImageDownload ?? new ResourceGate(1)).EnterAsync(cancellationToken);
-        return await DownloadCoreAsync(pathResolver, movie, images, timeoutSeconds, overwriteExisting, cancellationToken,
+        using IDisposable slot = await EnterImageLaneAsync(cancellationToken);
+        ImageDownloadBatchResult result = await DownloadCoreAsync(pathResolver, movie, images, timeoutSeconds, overwriteExisting, cancellationToken,
             options, continueOnError, optionsForImage, network);
+        ReportImageLane(result);
+        return result;
+    }
+
+    private ValueTask<IDisposable> EnterImageLaneAsync(CancellationToken token) => adaptiveConcurrency is not null
+        ? adaptiveConcurrency.EnterAsync(MetadataConcurrencyLane.ImageDownload, token)
+        : (gates?.ImageDownload ?? new ResourceGate(1)).EnterAsync(token);
+
+    private void ReportImageLane(ImageDownloadBatchResult result)
+    {
+        if (adaptiveConcurrency is null) return;
+        if (result.Failures.Count == 0)
+            adaptiveConcurrency.ReportSuccess(MetadataConcurrencyLane.ImageDownload);
+        else
+            adaptiveConcurrency.ReportFailure(MetadataConcurrencyLane.ImageDownload);
     }
 
     private async Task<ImageDownloadBatchResult> DownloadCoreAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
@@ -675,17 +692,18 @@ public sealed partial class MetadataSyncExecutor(
     AdaptiveMetadataScheduler? scheduler = null,
     ImageWorkflowService? imageWorkflow = null,
     GeneratedCoverSettingsService? generatedCoverSettings = null,
-    IHttpClientFactory? httpClients = null) : BackgroundService
+    IHttpClientFactory? httpClients = null,
+    AdaptiveMetadataConcurrency? adaptiveConcurrency = null) : BackgroundService
 {
     private readonly IHttpClientFactory? httpClientFactory = httpClients;
-    // Keep a bounded worker pool: four concurrent syncs improved throughput in
-    // the isolated scaling test without the latency growth seen at 6+ workers.
-    private const int MaxConcurrentSyncTasks = 4;
+    // The worker pool is only the upper bound for whole movie workflows. Actual
+    // provider, polling, parsing, and image stages are independently gated.
+    private const int MaxConcurrentSyncTasks = 20;
     private int maxConcurrentSyncTasks = MaxConcurrentSyncTasks;
     private readonly MetadataResourceGates gates = resourceGates ?? new();
     private readonly AdaptiveMetadataScheduler adaptiveScheduler = scheduler ?? new();
-    // The adaptive scheduler remains available for the isolated harness; the
-    // production baseline is the fixed, bounded C4 mode until NAS acceptance.
+    // Per-stage adaptive gates are the production control plane; the legacy
+    // scheduler remains available for foreground/database pressure tests.
     private bool adaptiveEnabled;
     private static readonly string[] ActiveStates = ["Preparing", "FetchingMetadata", "DownloadingImages", "WritingMetadata", "WritingNfo", "Running"];
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
@@ -723,8 +741,8 @@ public sealed partial class MetadataSyncExecutor(
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         }
     }
-    // Harness-only diagnostic hook. The production composition never calls this method,
-    // so the default production concurrency remains MaxConcurrentSyncTasks (4).
+    // Harness-only diagnostic hook. Production uses the bounded 20-workflow ceiling
+    // plus independent adaptive stage gates.
     internal void SetTestConcurrencyForHarness(int requestedConcurrency)
     {
         if (requestedConcurrency is < 1 or > 64)
@@ -1055,8 +1073,9 @@ public sealed partial class MetadataSyncExecutor(
                 await logs.WriteAsync(taskId, "Warning", $"已配置来源 {string.Join("、", skippedSources)} 未通过当前健康或路径检查，本次不会把剩余来源查空认定为全部来源无结果。", cancellationToken);
             await StageAsync(taskId, "FetchingMetadata", 22, $"{settings.PreferredSource ?? "自动数据源"} 搜索：{movie.Code}", cancellationToken);
             IReadOnlyList<MetadataSearchResult> results;
-            using (await gates.Provider.EnterAsync(cancellationToken))
-                results = await provider.SearchAsync(movie.Code, settings, cancellationToken);
+            results = provider is CompositeMetadataProvider
+                ? await provider.SearchAsync(movie.Code, settings, cancellationToken)
+                : await RunProviderCallAsync(() => provider.SearchAsync(movie.Code, settings, cancellationToken), cancellationToken);
             await logs.WriteAsync(taskId, "Info", $"数据源搜索完成：找到 {results.Count} 个候选结果。", cancellationToken);
             if (results.Count == 0) {
                 if (skippedSources.Count > 0)
@@ -1071,8 +1090,9 @@ public sealed partial class MetadataSyncExecutor(
                 await logs.WriteAsync(taskId, "Info", $"请求数据源详情：数据源={candidateResult.Provider}；外部编号={candidateResult.ExternalId}", cancellationToken);
                 try {
                     ProviderMetadata? candidate;
-                    using (await gates.Provider.EnterAsync(cancellationToken))
-                        candidate = await provider.GetMetadataAsync(candidateResult, settings, cancellationToken);
+                    candidate = provider is CompositeMetadataProvider
+                        ? await provider.GetMetadataAsync(candidateResult, settings, cancellationToken)
+                        : await RunProviderCallAsync(() => provider.GetMetadataAsync(candidateResult, settings, cancellationToken), cancellationToken);
                     if (candidate is null) {
                         attemptErrors.Add($"{candidateResult.Provider}: empty metadata");
                         await logs.WriteAsync(taskId, "Warning", $"{candidateResult.Provider} 返回结果缺少可用元数据，继续尝试下一个候选。", cancellationToken);
@@ -1201,11 +1221,8 @@ public sealed partial class MetadataSyncExecutor(
             // made while the result was waiting can be treated as stale.
             string? currentUpdatedAt = await ReadUpdatedAtAsync(movie.Id, cancellationToken);
             SyncMovie writeMovie = movie with { BaseUpdatedAt = currentUpdatedAt };
-            string summary = buffer is null
-                ? await writer.ApplyAsync(taskId, writeMovie, metadata, new(savedImages, nfoPath, createdPaths), overwrite, cancellationToken)
-                : await buffer.EnqueueAndWaitAsync(new BufferedMetadataResult(
-                    taskId, writeMovie, metadata, new(savedImages, nfoPath, createdPaths), overwrite,
-                    writeMovie.BaseUpdatedAt ?? string.Empty), cancellationToken);
+            string summary = await ApplyLocalMetadataAsync(taskId, writeMovie, metadata,
+                new(savedImages, nfoPath, createdPaths), overwrite, cancellationToken);
             await logs.WriteAsync(taskId, "Info", $"数据库合并：{summary}", cancellationToken);
             await logs.WriteAsync(taskId, "Info", "数据库合并成功。", cancellationToken);
             health?.Invalidate();
@@ -1243,6 +1260,37 @@ public sealed partial class MetadataSyncExecutor(
             await FailAsync(taskId, error);
             await SelectCoverFallbackAsync(movieId, automatic, CancellationToken.None);
         } finally { deletePermit?.Dispose(); }
+    }
+
+    private async Task<T> RunProviderCallAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken)
+    {
+        using IDisposable lease = await gates.Provider.EnterAsync(cancellationToken);
+        return await operation();
+    }
+
+    private async Task<string> ApplyLocalMetadataAsync(long taskId, SyncMovie movie, ProviderMetadata metadata,
+        PreparedFiles assets, bool overwrite, CancellationToken cancellationToken)
+    {
+        if (adaptiveConcurrency is null)
+            return buffer is null
+                ? await writer.ApplyAsync(taskId, movie, metadata, assets, overwrite, cancellationToken)
+                : await buffer.EnqueueAndWaitAsync(new BufferedMetadataResult(
+                    taskId, movie, metadata, assets, overwrite, movie.BaseUpdatedAt ?? string.Empty), cancellationToken);
+        using IDisposable lease = await adaptiveConcurrency.EnterAsync(MetadataConcurrencyLane.LocalMetadataParse, cancellationToken);
+        try
+        {
+            string result = buffer is null
+                ? await writer.ApplyAsync(taskId, movie, metadata, assets, overwrite, cancellationToken)
+                : await buffer.EnqueueAndWaitAsync(new BufferedMetadataResult(
+                    taskId, movie, metadata, assets, overwrite, movie.BaseUpdatedAt ?? string.Empty), cancellationToken);
+            adaptiveConcurrency.ReportSuccess(MetadataConcurrencyLane.LocalMetadataParse);
+            return result;
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            adaptiveConcurrency.ReportFailure(MetadataConcurrencyLane.LocalMetadataParse);
+            throw;
+        }
     }
 
     private async Task SelectCoverFallbackAsync(long movieId, bool automaticScanImport, CancellationToken token)

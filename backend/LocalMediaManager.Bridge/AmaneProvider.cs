@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace LocalMediaManager.Bridge;
 
 /// <summary>Adapter for the Amane API client. It only returns metadata; LMM's existing importers persist it.</summary>
-public sealed class AmaneProvider(IHttpClientFactory? clients = null) : IMetadataProvider
+public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null) : IMetadataProvider
 {
     // Successful isolated samples completed in 2.0–23.7 s historically and 8.2–32.5 s
     // in the latest network run. Keep enough room for the observed slow success while
@@ -25,6 +25,24 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null) : IMetadat
     }
 
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken cancellationToken)
+    {
+        if (adaptiveConcurrency is null)
+            return await GetMetadataCoreAsync(result, settings, cancellationToken);
+        using IDisposable lease = await adaptiveConcurrency.EnterAsync(MetadataConcurrencyLane.AmanePolling, cancellationToken);
+        try
+        {
+            ProviderMetadata? metadata = await GetMetadataCoreAsync(result, settings, cancellationToken);
+            adaptiveConcurrency.ReportSuccess(MetadataConcurrencyLane.AmanePolling);
+            return metadata;
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            adaptiveConcurrency.ReportFailure(MetadataConcurrencyLane.AmanePolling);
+            throw;
+        }
+    }
+
+    private async Task<ProviderMetadata?> GetMetadataCoreAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
         if (!settings.Amane.Enabled) return null;
 

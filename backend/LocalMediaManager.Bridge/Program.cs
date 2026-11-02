@@ -207,13 +207,15 @@ builder.Services.AddSingleton<ProviderDiagnosticsService>();
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ProviderDiagnosticsService>());
 builder.Services.AddSingleton<MetadataResourceGates>();
 builder.Services.AddSingleton<AdaptiveMetadataScheduler>();
+builder.Services.AddSingleton<AdaptiveMetadataConcurrency>();
 builder.Services.AddSingleton<IMetadataProvider>(serviceProvider => new CompositeMetadataProvider(
     serviceProvider.GetRequiredService<ProviderManager>(),
     serviceProvider.GetRequiredService<MdcNgProvider>(),
     serviceProvider.GetRequiredService<AmaneProvider>(),
     serviceProvider.GetRequiredService<MetaTubeProvider>(),
     serviceProvider.GetRequiredService<JavBusProvider>(),
-    serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
+    serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
+    serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>()));
 builder.Services.AddSingleton<IMetadataCompletionProviderClient, MetadataCompletionProviderClient>();
 builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     databasePath,
@@ -235,7 +237,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     scheduler: serviceProvider.GetRequiredService<AdaptiveMetadataScheduler>(),
     imageWorkflow: serviceProvider.GetRequiredService<ImageWorkflowService>(),
     generatedCoverSettings: serviceProvider.GetRequiredService<GeneratedCoverSettingsService>(),
-    httpClients: serviceProvider.GetRequiredService<IHttpClientFactory>()));
+    httpClients: serviceProvider.GetRequiredService<IHttpClientFactory>(),
+    adaptiveConcurrency: serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataSyncExecutor>());
 builder.Services.AddSingleton<MetadataSyncAutomationHandler>();
 builder.Services.AddSingleton(serviceProvider => new LibraryScanAutomationHandler(

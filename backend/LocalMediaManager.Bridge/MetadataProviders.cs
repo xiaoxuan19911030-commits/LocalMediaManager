@@ -702,15 +702,15 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
 }
 
 public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider amane, MetaTubeProvider metaTube, JavBusProvider javBus,
-    IMovieNumberExtractor? movieNumberExtractor = null) : IMetadataProvider, IImageFallbackProvider
+    IMovieNumberExtractor? movieNumberExtractor = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null) : IMetadataProvider, IImageFallbackProvider
 {
     private readonly ProviderManager providerManager = new(
         new IMetadataProvider[] { mdcNg, amane, metaTube, javBus }, movieNumberExtractor);
     public string Name => "Metadata";
 
     public CompositeMetadataProvider(ProviderManager providerManager, MdcNgProvider mdcNg, AmaneProvider amane, MetaTubeProvider metaTube,
-        JavBusProvider javBus, IMovieNumberExtractor? movieNumberExtractor = null)
-        : this(mdcNg, amane, metaTube, javBus, movieNumberExtractor)
+        JavBusProvider javBus, IMovieNumberExtractor? movieNumberExtractor = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null)
+        : this(mdcNg, amane, metaTube, javBus, movieNumberExtractor, adaptiveConcurrency)
     {
         this.providerManager = providerManager;
     }
@@ -718,7 +718,7 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
     // Compatibility constructor for existing tests and callers that do not need Amane explicitly.
     public CompositeMetadataProvider(MdcNgProvider mdcNg, MetaTubeProvider metaTube, JavBusProvider javBus,
         IMovieNumberExtractor? movieNumberExtractor = null)
-        : this(mdcNg, new AmaneProvider(), metaTube, javBus, movieNumberExtractor) { }
+        : this(mdcNg, new AmaneProvider(), metaTube, javBus, movieNumberExtractor, null) { }
 
     public async Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
@@ -732,7 +732,7 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
         var results = new List<MetadataSearchResult>();
         foreach (IProviderSdk provider in providers) {
             try {
-                IReadOnlyList<MetadataSearchResult> found = await provider.SearchAsync(code, settings, cancellationToken);
+                IReadOnlyList<MetadataSearchResult> found = await SearchSourceAsync(provider, code, settings, cancellationToken);
                 results.AddRange(found);
                 if (found.Count > 0 && !string.IsNullOrWhiteSpace(settings.PreferredSource)) break;
             } catch (Exception error) when (error is not OperationCanceledException && string.IsNullOrWhiteSpace(settings.PreferredSource)) {
@@ -757,7 +757,7 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
         ProviderMetadata? primary = null;
         Exception? primaryError = null;
         try {
-            primary = await metaTube.GetMetadataAsync(result, settings, cancellationToken);
+            primary = await GetDetailSourceAsync(metaTube, result, settings, cancellationToken);
         } catch (Exception error) when (error is not OperationCanceledException) {
             primaryError = error;
         }
@@ -792,10 +792,10 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
             if (!settings.DownloadImages(sourceName)) continue;
             try {
                 MetadataProviderContext scoped = settings with { PreferredSource = sourceName, RequestedFields = needed.ToHashSet(StringComparer.OrdinalIgnoreCase) };
-                IReadOnlyList<MetadataSearchResult> matches = await source.SearchAsync(code, scoped, cancellationToken);
+                IReadOnlyList<MetadataSearchResult> matches = await SearchSourceAsync(source, code, scoped, cancellationToken);
                 foreach (MetadataSearchResult match in matches.Take(2)) {
                     try {
-                        ProviderMetadata? detail = await source.GetDetailAsync(match, scoped, cancellationToken);
+                        ProviderMetadata? detail = await GetDetailSourceAsync(source, match, scoped, cancellationToken);
                         if (detail is null || !(movieNumberExtractor?.AreEquivalent(code, detail.Code, detail.ExternalId)
                             ?? JavBusCode.Normalize(detail.Code).Equals(JavBusCode.Normalize(code), StringComparison.OrdinalIgnoreCase))) continue;
                         foreach (MetadataImage image in detail.Images.Concat(detail.FallbackImages ?? [])) {
@@ -817,6 +817,91 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
 
     public Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken cancellationToken) =>
         metaTube.TestConnectionAsync(settings, cancellationToken);
+
+    private async Task<IReadOnlyList<MetadataSearchResult>> SearchSourceAsync(IProviderSdk source, string code,
+        MetadataProviderContext settings, CancellationToken cancellationToken)
+    {
+        MetadataConcurrencyLane? lane = SupplementLane(source.Descriptor.Name);
+        if (lane is null || adaptiveConcurrency is null)
+            return await source.SearchAsync(code, settings, cancellationToken);
+        using IDisposable lease = await adaptiveConcurrency.EnterAsync(lane.Value, cancellationToken);
+        try
+        {
+            IReadOnlyList<MetadataSearchResult> result = await source.SearchAsync(code, settings, cancellationToken);
+            adaptiveConcurrency.ReportSuccess(lane.Value);
+            return result;
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            adaptiveConcurrency.ReportFailure(lane.Value);
+            throw;
+        }
+    }
+
+    private async Task<IReadOnlyList<MetadataSearchResult>> SearchSourceAsync(IMetadataProvider source, string code,
+        MetadataProviderContext settings, CancellationToken cancellationToken)
+    {
+        MetadataConcurrencyLane? lane = SupplementLane(source.Name);
+        if (lane is null || adaptiveConcurrency is null)
+            return await source.SearchAsync(code, settings, cancellationToken);
+        using IDisposable lease = await adaptiveConcurrency.EnterAsync(lane.Value, cancellationToken);
+        try
+        {
+            IReadOnlyList<MetadataSearchResult> result = await source.SearchAsync(code, settings, cancellationToken);
+            adaptiveConcurrency.ReportSuccess(lane.Value);
+            return result;
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            adaptiveConcurrency.ReportFailure(lane.Value);
+            throw;
+        }
+    }
+
+    private async Task<ProviderMetadata?> GetDetailSourceAsync(IProviderSdk source, MetadataSearchResult result,
+        MetadataProviderContext settings, CancellationToken cancellationToken)
+    {
+        MetadataConcurrencyLane? lane = SupplementLane(source.Descriptor.Name);
+        if (lane is null || adaptiveConcurrency is null)
+            return await source.GetDetailAsync(result, settings, cancellationToken);
+        using IDisposable lease = await adaptiveConcurrency.EnterAsync(lane.Value, cancellationToken);
+        try
+        {
+            ProviderMetadata? metadata = await source.GetDetailAsync(result, settings, cancellationToken);
+            adaptiveConcurrency.ReportSuccess(lane.Value);
+            return metadata;
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            adaptiveConcurrency.ReportFailure(lane.Value);
+            throw;
+        }
+    }
+
+    private async Task<ProviderMetadata?> GetDetailSourceAsync(IMetadataProvider source, MetadataSearchResult result,
+        MetadataProviderContext settings, CancellationToken cancellationToken)
+    {
+        MetadataConcurrencyLane? lane = SupplementLane(source.Name);
+        if (lane is null || adaptiveConcurrency is null)
+            return await source.GetMetadataAsync(result, settings, cancellationToken);
+        using IDisposable lease = await adaptiveConcurrency.EnterAsync(lane.Value, cancellationToken);
+        try
+        {
+            ProviderMetadata? metadata = await source.GetMetadataAsync(result, settings, cancellationToken);
+            adaptiveConcurrency.ReportSuccess(lane.Value);
+            return metadata;
+        }
+        catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            adaptiveConcurrency.ReportFailure(lane.Value);
+            throw;
+        }
+    }
+
+    private static MetadataConcurrencyLane? SupplementLane(string provider) =>
+        provider.Equals("MetaTube", StringComparison.OrdinalIgnoreCase) ? MetadataConcurrencyLane.MetaTubeSupplement
+        : provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? MetadataConcurrencyLane.JavBusSupplement
+        : null;
 
     private IEnumerable<IProviderSdk> Ordered(MetadataProviderContext settings) =>
         providerManager.OrderedProviders(settings);
@@ -840,7 +925,7 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
             await LogAsync(settings, sourceName, "开始", cancellationToken);
             IReadOnlyList<MetadataSearchResult> results;
             try {
-                results = await source.SearchAsync(code, settings, cancellationToken);
+                results = await SearchSourceAsync(source, code, settings, cancellationToken);
                 await LogAsync(settings, sourceName, $"搜索结束：候选 {results.Count} 个", cancellationToken);
             }
             catch (Exception error) when (error is not OperationCanceledException) {
@@ -852,7 +937,7 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
             bool accepted = false;
             foreach (MetadataSearchResult result in results.Take(2)) {
                 try {
-                    ProviderMetadata? candidate = await source.GetDetailAsync(result, settings, cancellationToken);
+                    ProviderMetadata? candidate = await GetDetailSourceAsync(source, result, settings, cancellationToken);
                     if (candidate is null) {
                         await LogAsync(settings, sourceName, "详情为空，继续下一候选", cancellationToken);
                         continue;
@@ -902,8 +987,8 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
     {
         try {
             MetadataProviderContext javBusOnly = settings with { PreferredSource = "JavBus" };
-            MetadataSearchResult? result = (await javBus.SearchAsync(code, javBusOnly, cancellationToken)).FirstOrDefault();
-            return result is null ? null : await javBus.GetMetadataAsync(result, javBusOnly, cancellationToken);
+            MetadataSearchResult? result = (await SearchSourceAsync(javBus, code, javBusOnly, cancellationToken)).FirstOrDefault();
+            return result is null ? null : await GetDetailSourceAsync(javBus, result, javBusOnly, cancellationToken);
         } catch (Exception error) when (error is HttpRequestException or InvalidDataException or InvalidOperationException or TaskCanceledException) {
             if (error is OperationCanceledException && cancellationToken.IsCancellationRequested) throw;
             return null;
