@@ -188,7 +188,29 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "mediaStorage.template.fileName", clean.MediaStorage.FileNameTemplate, "string", token);
         await StoreAsync(connection, transaction, "rename.settings", clean.Rename!, "json", token);
         await transaction.CommitAsync(token);
+        if (changed.Contains("mediaStorage", StringComparer.Ordinal) || changed.Contains("dataBackup", StringComparer.Ordinal))
+            SignalFnOSStorageReconcile();
         return new(clean, changed, "设置已保存。");
+    }
+
+    private static void SignalFnOSStorageReconcile()
+    {
+        // The fnOS lifecycle controller owns Docker and performs the actual
+        // Server/Gateway reconcile. The marker is only a bounded wake-up signal
+        // from the shared /run mount; it contains no paths or commands.
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LMM_FNOS_DATA_HOST_PATH"))) return;
+        const string marker = "/run/localmediamanager/storage-settings-change";
+        try
+        {
+            string? directory = Path.GetDirectoryName(marker);
+            if (string.IsNullOrWhiteSpace(directory)) return;
+            Directory.CreateDirectory(directory);
+            string temporary = marker + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.WriteAllText(temporary, DateTimeOffset.UtcNow.ToString("O"));
+            File.Move(temporary, marker, true);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private UnifiedSettingsDto Normalize(UnifiedSettingsDto input, bool createMissingMediaStorageRoot)

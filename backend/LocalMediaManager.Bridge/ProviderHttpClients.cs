@@ -20,6 +20,29 @@ internal static class ProviderHttpClients
         return new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(timeout) };
     }
 
+    public static ProviderNetworkSettingsDto ForEndpoint(string baseUrl, ProviderNetworkSettingsDto? network)
+    {
+        ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
+        if (!clean.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase)
+            || !Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? uri)
+            || !IsInternalHost(uri.Host))
+            return clean;
+        return ProviderNetworkSettingsDto.Default with { ProxyMode = "Direct" };
+    }
+
+    private static bool IsInternalHost(string host)
+    {
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("metatube", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("amane", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!IPAddress.TryParse(host, out IPAddress? address)) return false;
+        if (IPAddress.IsLoopback(address)) return true;
+        byte[] bytes = address.GetAddressBytes();
+        return address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+            && (bytes[0] == 10 || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
+                || (bytes[0] == 192 && bytes[1] == 168));
+    }
+
     private static HttpMessageHandler CreatePooled(ProviderNetworkSettingsDto network, bool automaticRedirects)
     {
         var handler = new HttpClientHandler {

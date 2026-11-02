@@ -306,13 +306,13 @@ def _storage_source(selection, paths):
     if not selection or not selection.startswith(MEDIA_CONTAINER_ROOT + '/'):
         return None
     parts = selection[len(MEDIA_CONTAINER_ROOT) + 1:].split('/')
-    if len(parts) < 2 or not parts[0] or any(part in ('', '.', '..') for part in parts[1:]):
+    if not parts[0] or any(part in ('', '.', '..') for part in parts[1:]):
         raise SyncError('invalid-storage-selection')
     stable_id = parts[0]
     for root in paths:
         if hashlib.sha256(root.encode('utf-8')).hexdigest()[:12] != stable_id:
             continue
-        source = os.path.join(root, *parts[1:])
+        source = os.path.join(root, *parts[1:]) if len(parts) > 1 else root
         real_root = os.path.realpath(root)
         real_source = os.path.realpath(source)
         if real_source != real_root and not real_source.startswith(real_root + os.sep):
@@ -713,6 +713,21 @@ def generation():
         return ''
 
 
+def promote_storage_change(controller):
+    """Turn the server-side settings marker into the exact staged handoff."""
+    marker = os.path.join(os.environ.get('TRIM_PKGVAR', '/var/packages/localmediamanager'),
+                          'run', 'storage-settings-change')
+    if os.geteuid() != 0 or not os.path.exists(marker):
+        return False
+    try:
+        os.unlink(marker)
+    except FileNotFoundError:
+        return False
+    controller.status('staged-awaiting-platform-start')
+    diagnostic('storage-settings-change=staged')
+    return True
+
+
 def run(mode):
     global LOG_STAGES
     # status and daemon are polled continuously; their normal output must not
@@ -752,6 +767,7 @@ def run(mode):
         # the project, never images). Its outcome must never change what
         # status reports, so any failure is recorded and ignored here.
         try:
+            promote_storage_change(controller)
             controller.consume_staged()
         except Exception:
             diagnostic('status-staged-consume-failed stage=%s traceback=\n%s' % (STAGE, traceback.format_exc()))

@@ -734,6 +734,17 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         Assert.False(MetaTubeProvider.IsHealthyTrace("DNS OK: 172.19.0.2 -> TCP Connected -> HTTP Timeout"));
     }
 
+    [Theory]
+    [InlineData("http://metatube:8080/", "Direct")]
+    [InlineData("http://192.168.3.17:5801/", "Direct")]
+    [InlineData("https://www.javbus.com/", "Manual")]
+    public void ProviderProxyRoutingKeepsInternalServicesDirect(string url, string expectedMode)
+    {
+        ProviderNetworkSettingsDto result = ProviderHttpClients.ForEndpoint(url,
+            new ProviderNetworkSettingsDto("Manual", "http://nas-public-xray:17890"));
+        Assert.Equal(expectedMode, result.ProxyMode);
+    }
+
     [Fact]
     public void JavBusMirrorNormalizationRejectsConcatenatedUrls()
     {

@@ -101,6 +101,45 @@ public static class ProviderNetworkDiagnostics
         return Format(provider, lines, watch);
     }
 
+    public static async Task<string> ProbeHttpAsync(string provider, Uri uri, int timeoutSeconds,
+        Action<HttpRequestMessage>? configure = null, CancellationToken token = default,
+        ProviderNetworkSettingsDto? network = null)
+    {
+        var lines = new List<string>();
+        var watch = Stopwatch.StartNew();
+        ProviderNetworkSettingsDto cleanNetwork = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
+        lines.Add($"Proxy Mode: {cleanNetwork.ProxyMode}");
+        try
+        {
+            using var handler = new HttpClientHandler
+            {
+                AllowAutoRedirect = true,
+                AutomaticDecompression = DecompressionMethods.All,
+                UseCookies = false,
+            };
+            ProviderHttpClients.ApplyProxy(handler, cleanNetwork);
+            using var client = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 3, 10)),
+            };
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            configure?.Invoke(request);
+            using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            lines.Add($"HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
+            string sample = await ReadSampleAsync(response, token);
+            bool cloudflareChallenge = CloudflareChallenge.IsMatch(sample);
+            if (cloudflareChallenge) lines.Add("Cloudflare: detected");
+            if (Blocked.IsMatch(sample)) lines.Add("Blocked Page: login/age/region/captcha signal detected");
+            if (response.IsSuccessStatusCode && !cloudflareChallenge && !Blocked.IsMatch(sample))
+                lines.Add("Parse Input: reachable HTML/API response");
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or IOException)
+        {
+            lines.Add(error is TaskCanceledException ? "HTTP Timeout" : $"HTTP Failed: {error.Message}");
+        }
+        return Format(provider, lines, watch);
+    }
+
     public static void BrowserHeaders(HttpRequestMessage request, string? cookie = null, string? referer = null)
     {
         request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36");

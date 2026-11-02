@@ -587,8 +587,8 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
             // route, which still proves that DNS, TCP and the MetaTube HTTP server are
             // alive; transport failures and 5xx responses remain unavailable.
             Uri uri = HealthEndpoint(settings.BaseUrl);
-            string networkTrace = await ProviderNetworkDiagnostics.ProbeAsync(Name, uri, settings.TimeoutSeconds,
-                ProviderNetworkDiagnostics.JsonHeaders, cancellationToken, context.NetworkSettings);
+            string networkTrace = await ProviderNetworkDiagnostics.ProbeHttpAsync(Name, uri, Math.Min(settings.TimeoutSeconds, 10),
+                ProviderNetworkDiagnostics.JsonHeaders, cancellationToken, ProviderHttpClients.ForEndpoint(uri.AbsoluteUri, context.NetworkSettings));
             string trace = $"Health Endpoint: {uri.AbsolutePath} -> {networkTrace}";
             watch.Stop();
             bool success = IsHealthyTrace(networkTrace);
@@ -606,9 +606,10 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
 
     private HttpClient CreateClient(MetaTubeSettingsDto settings, ProviderNetworkSettingsDto network)
     {
-        HttpClient client = network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
+        ProviderNetworkSettingsDto effectiveNetwork = ProviderHttpClients.ForEndpoint(settings.BaseUrl, network);
+        HttpClient client = effectiveNetwork.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("MetaTube")
-            : ProviderHttpClients.Create(settings.TimeoutSeconds, network);
+            : ProviderHttpClients.Create(settings.TimeoutSeconds, effectiveNetwork);
         client.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
@@ -1134,7 +1135,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         var watch = Stopwatch.StartNew();
         try {
             Uri uri = new(context.JavBus.BaseUrl);
-            string trace = await ProviderNetworkDiagnostics.ProbeAsync(Name, uri, context.JavBus.TimeoutSeconds,
+            string trace = await ProviderNetworkDiagnostics.ProbeHttpAsync(Name, uri, Math.Min(context.JavBus.TimeoutSeconds, 10),
                 request => ProviderNetworkDiagnostics.BrowserHeaders(request, context.JavBus.Cookie, context.JavBus.BaseUrl), cancellationToken, EffectiveNetwork(context.NetworkSettings));
             watch.Stop();
             bool success = trace.Contains("HTTP 200", StringComparison.OrdinalIgnoreCase)

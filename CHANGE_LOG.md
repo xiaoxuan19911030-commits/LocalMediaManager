@@ -230,3 +230,10 @@
 - **处理：** Web 保存保留选择器返回的受控服务器路径，同时继续清除仅用于桌面端的 fallback 标记；未改变 fnOS 安装、升级、挂载控制器或数据迁移逻辑。
 - **验证：** `pnpm exec tsc --noEmit`、`git diff --check` 通过。
 
+## 2026-11-02 - PROVIDER-CHECK-AND-FNOS-STORAGE-2.4.3
+
+- **授权与范围：** 按用户反馈修复 MetaTube/JavBus 检测慢/误报不可用，以及 fnOS 媒体资源和备份目录保存后不触发挂载同步；未修改数据库结构、媒体文件、图片、收藏、评分或独立服务部署。
+- **根因：** Provider 检测在 HTTP 请求前重复执行 DNS/TCP/TLS 探测，并让 MetaTube 内网地址继承外部代理；fnOS 存储控制器拒绝授权根目录本身，且普通设置保存没有向 root 生命周期轮询发送同步信号。
+- **处理：** 增加单次 HTTP 快速检测（上限 10 秒）；MetaTube 对 loopback、Docker 服务名和 RFC1918 地址强制直连；允许 `/media-roots/<stable-id>` 作为资源/备份根目录；设置保存通过共享 `/run` 标记唤醒 root 状态轮询，由既有 Server/Gateway 受控 reconcile 消费。
+- **验证：** Bridge 专项测试 37/37；fnOS media controller 60/60；Python 语法检查和 `git diff --check` 通过。正式 FPK/镜像及 fnOS 真机安装验收待本条版本构建后完成；未上传 GHCR、未操作 NAS。
+

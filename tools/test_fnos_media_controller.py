@@ -201,6 +201,24 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('read_only: false', rendered)
         self.assertIn('create_host_path: false', rendered)
 
+    def test_custom_storage_mounts_allow_authorized_root_itself(self):
+        authorized = Path(self.root / 'authorized-root')
+        authorized.mkdir(parents=True)
+        host = str(authorized)
+        stable = m.hashlib.sha256(host.encode('utf-8')).hexdigest()[:12]
+        database = Path(self.c.var) / 'data' / 'data' / 'LocalMediaManager.db'
+        database.parent.mkdir(parents=True)
+        connection = sqlite3.connect(database)
+        try:
+            connection.execute('CREATE TABLE AppSettings(Key TEXT PRIMARY KEY, ValueJson TEXT NOT NULL)')
+            connection.execute('INSERT INTO AppSettings(Key,ValueJson) VALUES(?,?)',
+                               ('mediaStorage.rootPath', json.dumps('/media-roots/' + stable)))
+            connection.commit()
+        finally:
+            connection.close()
+        storage = self.c.storage_mounts([host])
+        self.assertEqual(storage['media_source'], str(authorized.resolve()))
+
     def test_first_authorization_recreates_server_then_gateway(self):
         self.c.paths = ['/authorized']
         self.c.reconcile()
