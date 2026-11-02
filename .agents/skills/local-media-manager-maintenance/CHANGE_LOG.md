@@ -3925,3 +3925,10 @@
 - **处理：** 在 `/openapi.json` 返回 404 后先尝试 `/api/docs/openapi.json`，再回退 `/api/openapi.json`；保留 `/api/health`、Amane API 标题、任务 schema 和演员 schema 的成功判断。
 - **JavBus 配置核对：** 旧版配置数据库及当前部署数据库均未将 JavBus 设置写入源码；当前部署 `LocalMediaManager.db` 已存在 JavBus 启用状态、主地址、超时、重试、图片下载与 Cookie（仅核对长度，未输出凭据），因此无需把敏感 Cookie 复制进源码或日志。
 - **验证：** `dotnet test backend/LocalMediaManager.Bridge.Tests/LocalMediaManager.Bridge.Tests.csproj --filter FullyQualifiedName~AmaneApiClientTests --no-restore`：28/28 PASS；包含 `/api/docs/openapi.json`、Bearer 头和 schema 校验回归。未连接或修改 NAS。
+
+## 2026-11-02 — AMANE-CONNECTION-DOCS-PATH-2.4.1-RELEASE
+
+- **授权与范围：** 用户要求提交 Amane 修复并按现有规则生成安装包；保持已成功的 fnOS 快速安装与手动导入机制，未上传或安装 NAS，未修改 Docker 网络、外部独立服务或用户数据。
+- **版本与提交：** VERSION 从 2.4.0 按规则递增为 2.4.1；发布提交及三镜像完整 revision 以本条对应的最终 Git 提交为准。
+- **产物：** `artifacts/fnos-release-2.4.1/localmediamanager-images-2.4.1.tar` 与 `artifacts/fnos-release-2.4.1/localmediamanager-2.4.1.fpk`；FPK 不内置镜像，Compose 仍只包含 Server、Gateway、Remote Edge。
+- **验证：** Amane 专项测试 28/28 PASS；镜像 tar 完整性、Compose 单一来源、FPK 内容/权限、fnOS 发布预检与媒体授权回归通过；FNOS_PLATFORM_EVENTS=NOT_TESTED。
