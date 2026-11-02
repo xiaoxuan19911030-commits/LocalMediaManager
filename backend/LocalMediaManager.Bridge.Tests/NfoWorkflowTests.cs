@@ -196,7 +196,7 @@ public sealed class NfoWorkflowTests : IAsyncLifetime
         (string? path, bool created) = await service.WriteAsync(movie, metadata, CancellationToken.None);
 
         Assert.True(created);
-        Assert.Equal(Path.Combine(root, "Local Media Manager Next Data", "MediaStorage", "NFO", "SPECIAL-001", "SPECIAL-001.nfo"), path);
+        Assert.Equal(Path.Combine(root, "Local Media Manager Next Data", "MediaStorage", "SPECIAL-001", "SPECIAL-001.nfo"), path);
         Assert.True(File.Exists(path));
         Assert.False(File.Exists(Path.ChangeExtension(Video, ".nfo")));
     }

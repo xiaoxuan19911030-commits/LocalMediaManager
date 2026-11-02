@@ -44,7 +44,7 @@ import { bridge, currentClientRuntime, initializeClientRuntime, type ClientRunti
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities, clientPlatform, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
 import { flushPerformanceEvents, performanceDiagnosticsEnabled, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
-import { openFnosAppSettings, selectFile, selectFolder } from '@/services/pathPicker'
+import { describeFolder, openFnosAppSettings, selectFile, selectFolder } from '@/services/pathPicker'
 import { NAS_MEDIA_ROOT, normalizeNasMediaPath } from '@/services/mediaLibraryDirectory'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
 import { useColorMode } from '@/themes/ThemeContext'
@@ -1082,7 +1082,17 @@ function ImagesSection({ cachePreview, setCachePreview, onClean, onThumbs }: { c
   return <SurfaceSection title="图片与缓存" description="清理只影响 .lmm-cache 中可重建缩略图，不删除源图。"><Stack spacing={1.5}>{cachePreview && <Alert severity="warning">预计可清理 {cachePreview.entries} 条，{size(cachePreview.bytes)}，缺失记录 {cachePreview.missingEntries} 条。</Alert>}<Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button variant="outlined" onClick={() => bridge.imageCachePreview().then(setCachePreview)}>检查缓存</Button><Button color="error" variant="outlined" disabled={!cachePreview} onClick={onClean}>清理缓存</Button><Button variant="outlined" onClick={onThumbs}>重建 Thumbnail</Button></Stack></Stack></SurfaceSection>
 }
 function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void; mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
+  const [visibleRootPath, setVisibleRootPath] = useState('')
   const capabilities = clientCapabilities()
+  useEffect(() => {
+    if (!capabilities.isWeb || !mediaStorage.rootPath) {
+      setVisibleRootPath('')
+      return
+    }
+    let active = true
+    void describeFolder(mediaStorage.rootPath).then(value => { if (active) setVisibleRootPath(value) }).catch(() => undefined)
+    return () => { active = false }
+  }, [capabilities.isWeb, mediaStorage.rootPath])
   const [pickerOpen, setPickerOpen] = useState(false)
   const chooseRoot = async () => {
     try {
@@ -1117,8 +1127,9 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     {capabilities.isDesktop && mediaStorage.usingFallbackDefault && <Alert severity="info">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Alert>}
     <SurfaceSection title={capabilities.isWeb ? '媒体资源存储目录' : '媒体资源根目录'} description={capabilities.isWeb ? '由 Docker 持久卷提供，用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。' : '用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。修改后不会自动移动现有文件。'}>
       <Stack spacing={1.5}>
-        <SettingRow label="当前存储位置" description={capabilities.isWeb ? '显示 Server 实际生效的容器路径；宿主 NAS 路径由 fnOS 挂载管理。' : '使用“更换文件夹”选择位置，不需要手工填写路径。'} control={<TextField size="small" fullWidth label="当前存储位置" value={capabilities.isWeb ? (runtimeStorage?.mediaStorageContainerPath || SERVER_MEDIA_STORAGE_ROOT) : (mediaStorage.rootPath || '默认位置')} slotProps={{ input: { readOnly: true } }}/>}/>
-        {capabilities.isWeb && <Alert severity="info">选择 NAS 目录后保存，fnOS 会由应用中心更新 `/media-storage` 挂载；已有图片资源不会自动搬迁，保存失败时保留当前生效目录。</Alert>}
+        {capabilities.isWeb && <SettingRow label="已选择 NAS 目录" description="这里显示 fnOS 返回的实际可见目录；后台保存的挂载标识不会展示给用户。" control={<TextField size="small" fullWidth label="已选择 NAS 目录" value={visibleRootPath || (mediaStorage.rootPath ? '正在读取目录名称…' : '未选择')} slotProps={{ input: { readOnly: true } }}/>}/>}
+        <SettingRow label="容器实际路径" description={capabilities.isWeb ? 'Server 在容器内始终使用固定路径；fnOS 会把上面的 NAS 目录挂载到这里。' : '使用“更换文件夹”选择位置，不需要手工填写路径。'} control={<TextField size="small" fullWidth label="容器实际路径" value={capabilities.isWeb ? (runtimeStorage?.mediaStorageContainerPath || SERVER_MEDIA_STORAGE_ROOT) : (mediaStorage.rootPath || '默认位置')} slotProps={{ input: { readOnly: true } }}/>}/>
+        {capabilities.isWeb && <Alert severity="info">保存后会迁移软件生成的图片、NFO 和缓存资源，并保持影片目录结构；电影原始视频文件不会移动。fnOS 会把上面的 NAS 目录挂载到 `/media-storage`。</Alert>}
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button variant="outlined" onClick={chooseRoot}>{capabilities.isWeb ? '选择 NAS 目录' : '更换文件夹'}</Button>
           {capabilities.isDesktop && <Button variant="outlined" onClick={openRoot}>打开文件夹</Button>}

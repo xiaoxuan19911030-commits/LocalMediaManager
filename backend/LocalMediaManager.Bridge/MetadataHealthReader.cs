@@ -391,6 +391,19 @@ public static class MetadataHealthReader
             foreach (string file in EnumerateResourceFiles(root, token))
                 if (TryNormalizePath(file, out string? path)) result[type].Add(path);
         });
+        foreach (string file in EnumerateResourceFiles(storageRoot, token))
+        {
+            string name = Path.GetFileNameWithoutExtension(file);
+            string type = name.EndsWith("-poster", StringComparison.OrdinalIgnoreCase) ? "Poster"
+                : name.EndsWith("-thumb", StringComparison.OrdinalIgnoreCase) ? "Thumbnail"
+                : name.EndsWith("-fanart", StringComparison.OrdinalIgnoreCase) ? "Fanart"
+                : name.EndsWith("-wallcrop", StringComparison.OrdinalIgnoreCase) ? "GeneratedCard"
+                : name.Contains("-preview-", StringComparison.OrdinalIgnoreCase) ? "Preview"
+                : name.Contains("-screenshot-", StringComparison.OrdinalIgnoreCase) ? "Screenshot"
+                : Path.GetExtension(file).Equals(".nfo", StringComparison.OrdinalIgnoreCase) ? "NFO"
+                : Path.GetExtension(file).Equals(".gif", StringComparison.OrdinalIgnoreCase) ? "GIF" : "";
+            if (type.Length > 0 && TryNormalizePath(file, out string? path)) result[type].Add(path);
+        }
         return new(storageRoot, result);
     }
 

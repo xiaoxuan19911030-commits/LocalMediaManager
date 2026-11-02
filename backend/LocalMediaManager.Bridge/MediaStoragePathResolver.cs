@@ -33,15 +33,12 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         if (normalizedType is not ("Poster" or "Screenshot"))
             throw new ArgumentException("Local media resources currently support Poster and Screenshot only.", nameof(resourceType));
         MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
-        string resourceDirectory = ResourceDirectory(settings, normalizedType);
         string stableId = movieId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         string normalizedExtension = NormalizeExtension(extension);
-        bool grouped = normalizedType == "Screenshot";
-        string movieFolder = grouped ? stableId : "";
-        string fileName = grouped ? $"{Math.Max(1, index ?? 1):00}{normalizedExtension}" : stableId + normalizedExtension;
-        string resourceRoot = Path.Combine(settings.RootPath, resourceDirectory);
-        string fullPath = grouped ? Path.Combine(resourceRoot, movieFolder, fileName) : Path.Combine(resourceRoot, fileName);
-        return new(normalizedType, resourceDirectory, movieFolder, fileName, fullPath);
+        string movieFolder = stableId;
+        string fileName = ResourceFileName(normalizedType, stableId, normalizedExtension, index, null);
+        string fullPath = Path.Combine(settings.RootPath, movieFolder, fileName);
+        return new(normalizedType, movieFolder, movieFolder, fileName, fullPath);
     }
 
     public async Task<MediaStorageAvailability> AvailabilityAsync(CancellationToken token = default)
@@ -72,19 +69,12 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
     {
         MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
         string normalizedType = NormalizeResourceType(resourceType);
-        string resourceDirectory = ResourceDirectory(settings, normalizedType);
         string movieNumber = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(movie.Code, movie.Id));
         string normalizedExtension = NormalizeExtension(extension);
-        bool grouped = normalizedType is "Preview" or "Screenshot" or "GIF" or "NFO";
-        string movieFolder = grouped ? movieNumber : "";
-        string fileName = grouped
-            ? GroupedFileName(normalizedType, movieNumber, normalizedExtension, index, uniqueSuffix)
-            : SingletonFileName(movieNumber, normalizedExtension, uniqueSuffix);
-        string resourceRoot = Path.Combine(settings.RootPath, resourceDirectory);
-        string fullPath = grouped
-            ? Path.Combine(resourceRoot, movieFolder, fileName)
-            : Path.Combine(resourceRoot, fileName);
-        return new(normalizedType, resourceDirectory, movieFolder, fileName, fullPath);
+        string movieFolder = movieNumber;
+        string fileName = ResourceFileName(normalizedType, movieNumber, normalizedExtension, index, uniqueSuffix);
+        string fullPath = Path.Combine(settings.RootPath, movieFolder, fileName);
+        return new(normalizedType, movieFolder, movieFolder, fileName, fullPath);
     }
 
     public void EnsureDirectoryForWrite(string resourcePath)
@@ -173,22 +163,27 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         _ => "Poster",
     };
 
-    private static string GroupedFileName(
+    private static string ResourceFileName(
         string resourceType,
         string movieNumber,
         string extension,
         int? index,
         string? uniqueSuffix)
     {
-        if (resourceType == "NFO") return movieNumber + extension;
-        if (index.HasValue) return $"{index.Value:00}{extension}";
-        return string.IsNullOrWhiteSpace(uniqueSuffix)
-            ? $"01{extension}"
-            : SafePathSegment(uniqueSuffix) + extension;
+        string suffix = string.IsNullOrWhiteSpace(uniqueSuffix) ? "" : "-" + SafePathSegment(uniqueSuffix);
+        return resourceType switch
+        {
+            "Poster" => movieNumber + "-poster" + suffix + extension,
+            "Thumbnail" => movieNumber + "-thumb" + suffix + extension,
+            "Fanart" => movieNumber + "-fanart" + suffix + extension,
+            "GeneratedCard" => movieNumber + "-wallcrop" + suffix + extension,
+            "NFO" => movieNumber + ".nfo",
+            "GIF" => movieNumber + ".gif",
+            "Preview" => movieNumber + "-preview-" + Math.Max(1, index ?? 1).ToString("00") + suffix + extension,
+            "Screenshot" => movieNumber + "-screenshot-" + Math.Max(1, index ?? 1).ToString("00") + suffix + extension,
+            _ => movieNumber + suffix + extension,
+        };
     }
-
-    private static string SingletonFileName(string movieNumber, string extension, string? uniqueSuffix) =>
-        movieNumber + (string.IsNullOrWhiteSpace(uniqueSuffix) ? "" : "_" + SafePathSegment(uniqueSuffix)) + extension;
 
     private static string SafePathSegment(string value)
     {

@@ -121,7 +121,7 @@ export default function LibrariesPage() {
             <Tooltip title="删除媒体库定义"><IconButton aria-label="删除媒体库定义" color="error" onClick={() => void previewDelete(library.id)}><DeleteOutlineRoundedIcon/></IconButton></Tooltip>
           </Stack>
         </Box>
-        {!online && <Alert severity="warning" sx={{ mb: 2 }}>远程媒体库当前不可访问，已跳过扫描，现有影片不会删除。</Alert>}
+        {!online && <Alert severity="warning" sx={{ mb: 2 }}>{library.sourceType === 'RemoteMount' ? '远程媒体库当前不可访问' : 'NAS 本地目录当前不可访问'}，已跳过扫描，现有影片不会删除。</Alert>}
         <HealthMeter label="文件可用率" value={health} detail={`${library.missingCount} 个缺失`} tone={health > 95 ? 'success' : health > 80 ? 'warning' : 'error'}/>
       </CardContent></Card>
     })}</Stack> : <EmptyState title="没有媒体库" description="新建媒体库并添加至少一个绝对路径来源文件夹，即可开始扫描。"/>)}

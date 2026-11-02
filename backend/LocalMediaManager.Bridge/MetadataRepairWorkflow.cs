@@ -729,6 +729,20 @@ public sealed class MetadataRepairWorkflow(
             foreach (string file in ReadRoot(directory))
                 if (MatchesExtension(type, file)) values[type].Add(file);
 
+        foreach (string file in EnumerateFilesSafe(settings.RootPath, token, warnings))
+        {
+            string name = Path.GetFileNameWithoutExtension(file);
+            string type = name.EndsWith("-poster", StringComparison.OrdinalIgnoreCase) ? "Poster"
+                : name.EndsWith("-thumb", StringComparison.OrdinalIgnoreCase) ? "Thumbnail"
+                : name.EndsWith("-fanart", StringComparison.OrdinalIgnoreCase) ? "Fanart"
+                : name.EndsWith("-wallcrop", StringComparison.OrdinalIgnoreCase) ? "GeneratedCard"
+                : name.Contains("-preview-", StringComparison.OrdinalIgnoreCase) ? "Preview"
+                : name.Contains("-screenshot-", StringComparison.OrdinalIgnoreCase) ? "Screenshot"
+                : Path.GetExtension(file).Equals(".nfo", StringComparison.OrdinalIgnoreCase) ? "NFO"
+                : Path.GetExtension(file).Equals(".gif", StringComparison.OrdinalIgnoreCase) ? "GIF" : "";
+            if (type.Length > 0 && MatchesExtension(type, file)) values[type].Add(file);
+        }
+
         string storageRoot;
         try { storageRoot = Path.GetFullPath(settings.RootPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
         catch (Exception) { storageRoot = string.Empty; }

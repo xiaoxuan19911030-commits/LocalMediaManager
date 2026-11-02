@@ -147,7 +147,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         IReadOnlyList<SavedImage> second = await service.DownloadAsync(Resolver(), new(1, "TEST-001", "Test Title"), [new("Poster", "https://img.example/poster")], 10, false, CancellationToken.None);
 
         Assert.Single(first); Assert.True(first[0].Created); Assert.Equal(48, first[0].Width); Assert.Equal(72, first[0].Height);
-        Assert.EndsWith(Path.Combine("MediaStorage", "Posters", "TEST-001.png"), first[0].Path, StringComparison.OrdinalIgnoreCase);
+        Assert.EndsWith(Path.Combine("MediaStorage", "TEST-001", "TEST-001-poster.png"), first[0].Path, StringComparison.OrdinalIgnoreCase);
         Assert.Single(second); Assert.False(second[0].Created);
         string mediaRoot = Path.Combine(root, "MediaStorage");
         Assert.Empty(Directory.Exists(Path.Combine(mediaRoot, ".lmm-temp"))
@@ -270,7 +270,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         await using SqliteConnection verify = await Open();
         string? savedPath = await Text(verify, "SELECT FilePath FROM Images WHERE MovieId=3 AND ImageType='GeneratedCard' ORDER BY Id DESC LIMIT 1");
         Assert.NotNull(savedPath);
-        Assert.Contains(Path.Combine("MediaStorage", "WallCrops", "WALL-001"), savedPath!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(Path.Combine("MediaStorage", "WALL-001", "WALL-001-wallcrop"), savedPath!, StringComparison.OrdinalIgnoreCase);
         Assert.True(File.Exists(savedPath));
     }
 
@@ -293,7 +293,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         await using SqliteConnection verify = await Open();
         string? savedPath = await Text(verify, "SELECT FilePath FROM Images WHERE MovieId=4 AND ImageType='GeneratedCard' ORDER BY Id DESC LIMIT 1");
         Assert.NotNull(savedPath);
-        Assert.Contains(Path.Combine("MediaStorage", "WallCrops", "CROP-001"), savedPath!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(Path.Combine("MediaStorage", "CROP-001", "CROP-001-wallcrop"), savedPath!, StringComparison.OrdinalIgnoreCase);
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(savedPath!);
         Assert.True(validation.Valid);
         Assert.Equal(100, validation.Width);

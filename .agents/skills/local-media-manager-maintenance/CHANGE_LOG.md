@@ -1,3 +1,14 @@
+## 2026-11-03 - MEDIA-FORMAT-SWITCH-2.4.5-RELEASE
+
+- **版本：** 按用户要求完成媒体格式、目录显示、旧目录清理、任务清除和图片修复冲突处理，版本递增至 2.4.5。
+- **验证：** Bridge 全量回归 950/950；媒体路径及相关图片/NFO专项通过；Web 构建和 Bridge 编译通过。正式镜像 tar、FPK 和 SHA-256 以发布门禁输出为准。
+- **边界：** 未自动上传或安装 NAS；并发档位仍需用户在 NAS 上实测确认。
+## 2026-11-02 - MEDIA-FORMAT-SWITCH-AND-TASK-CLEAR
+
+- **授权与范围：** 按用户确认开始统一修改媒体资源格式、目录显示、旧资源目录清理和任务中心快速清除；保留中断任务自动恢复，不改变视频文件、数据库身份和普通任务恢复流程。
+- **处理：** 资源统一写入 `MediaStorage/<影片编号>/`，文件名采用 `<编号>-poster/thumb/fanart/wallcrop`、`preview-01`、`screenshot-01`、`.gif`、`.nfo`；保存媒体目录配置后只删除根目录下旧的 `WallCrops/Posters/Thumbnails/Fanart/Previews/Screenshots/GIF/NFO` 目录；fnOS 前台优先显示官方语义路径；任务批量操作改为快速清除执行中、排队和等待任务，历史记录保留。
+- **验证：** 资源路径专项 12/12、相关 NFO/图片/修复专项 16/16、Web `npm run build:web` 通过。NAS 真机、并发档位和正式安装包尚未验证/生成。
+- **防复发：** 旧任务恢复逻辑保持启用；格式切换期间依靠活动任务去重，避免重复排队；旧目录清理限定为白名单目录且不触碰媒体根下其它目录。
 ## 2026-11-02 - FNOS-AUTHORIZED-PICKER-AND-JAVBUS-DETECTION
 
 - **目录选择：** 媒体资源和备份设置在 Web/fnOS 模式改用与媒体库相同的授权目录浏览器，从 `/media-roots` 读取已授权存储空间并返回容器路径；桌面端仍使用本地文件夹选择器。未改 Docker 网络、挂载根目录或 fnOS 安装机制。
@@ -3938,3 +3949,4 @@
 - **版本与提交：** VERSION 从 2.4.0 按规则递增为 2.4.1；发布提交及三镜像完整 revision 以本条对应的最终 Git 提交为准。
 - **产物：** `artifacts/fnos-release-2.4.1/localmediamanager-images-2.4.1.tar` 与 `artifacts/fnos-release-2.4.1/localmediamanager-2.4.1.fpk`；FPK 不内置镜像，Compose 仍只包含 Server、Gateway、Remote Edge。
 - **验证：** Amane 专项测试 28/28 PASS；镜像 tar 完整性、Compose 单一来源、FPK 内容/权限、fnOS 发布预检与媒体授权回归通过；FNOS_PLATFORM_EVENTS=NOT_TESTED。
+

@@ -190,6 +190,8 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "mediaStorage.template.fileName", clean.MediaStorage.FileNameTemplate, "string", token);
         await StoreAsync(connection, transaction, "rename.settings", clean.Rename!, "json", token);
         await transaction.CommitAsync(token);
+        if (changed.Contains("mediaStorage", StringComparer.Ordinal))
+            MediaStorageLegacyCleanupService.DeleteLegacyDirectories(clean.MediaStorage.RootPath);
         if (changed.Contains("mediaStorage", StringComparer.Ordinal) || changed.Contains("dataBackup", StringComparer.Ordinal))
             SignalFnOSStorageReconcile();
         return new(clean with { JavBus = clean.JavBus with { CookieUpdateRequested = false } }, changed, "设置已保存。");
