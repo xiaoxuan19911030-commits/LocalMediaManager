@@ -4071,3 +4071,10 @@
 - **验证状态：** 待运行 Bridge/Web 最小专项验证；未构建安装包、未部署 NAS。
 - **防复发：** Dashboard 加载失败不得通过清空错误状态伪装为加载中；任务状态集合变更需同时更新批量动作、单任务动作和清理范围。
 
+## 2026-11-03 — 2.5.2：任务恢复与首页错误修复安装包
+
+- **源码 revision：** `0f53a3ce6f41a22fa74954d0e8237a250bd9427c`。
+- **产物：** `artifacts/fnos-release-2.5.2/localmediamanager-images-2.5.2.tar`、`artifacts/fnos-release-2.5.2/localmediamanager-2.5.2.fpk`。
+- **校验：** 镜像 tar SHA-256 `62F5827FCD130383F129257EF4B530BBD0180D214B3F0FA77A6A93D6CF2A2A9E`；FPK SHA-256 `60CED379AB15CD643A27448A3F042A870E01774D2E72E6DD71E6188CC5F4F943`；发布预检和 fnOS 媒体授权隔离回归通过。
+- **边界：** 未连接、上传或安装 NAS；用户需先导入镜像 tar，再上传 FPK。
+
