@@ -125,6 +125,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
 {
     private const long MaximumDownloadBytes = 64L * 1024 * 1024;
     private const int MaximumTransientRetries = 2;
+    private const int MaximumImageRequestSeconds = 30;
 
     public async Task<IReadOnlyList<SavedImage>> DownloadAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
@@ -164,7 +165,11 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         using HttpClient client = network is null || network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("MetadataImages")
             : new HttpClient(ExternalImageHttpClient.CreateHandler(network));
-        client.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
+        // Provider metadata timeouts can be several minutes. They must not be
+        // reused for individual images: one stalled image should be recorded as
+        // a partial image failure and never hold the whole sync task hostage.
+        int imageTimeoutSeconds = Math.Clamp(timeoutSeconds, 5, MaximumImageRequestSeconds);
+        client.Timeout = TimeSpan.FromSeconds(imageTimeoutSeconds);
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
         client.DefaultRequestHeaders.Accept.ParseAdd("image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
@@ -205,10 +210,15 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                         } catch (Exception error) when (IsTransientNetworkFailure(error, cancellationToken) && retryCount < MaximumTransientRetries) {
                             retryCount++;
                             await Task.Delay(TimeSpan.FromMilliseconds(250 * retryCount), cancellationToken);
+                        } catch (TaskCanceledException error) when (!cancellationToken.IsCancellationRequested) {
+                            throw new TimeoutException($"图片请求超时（单次上限 {MaximumImageRequestSeconds} 秒）。", error);
                         }
                     }
                     using (response)
                     {
+                    using var imageDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    imageDeadline.CancelAfter(TimeSpan.FromSeconds(imageTimeoutSeconds));
+                    CancellationToken imageToken = imageDeadline.Token;
                     using IDisposable responseLifetime = ImagePipelineValidationDiagnostics.TrackResponse();
                     response.EnsureSuccessStatusCode();
                     string? declaredType = response.Content.Headers.ContentType?.MediaType;
@@ -218,11 +228,11 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                     ImagePipelineValidationMode validationMode = ImagePipelineValidationDiagnostics.Mode;
                     if (ImagePipelineValidationDiagnostics.IsEnabled && validationMode is not ImagePipelineValidationMode.Full and not ImagePipelineValidationMode.FullWithoutFileWrite and not ImagePipelineValidationMode.FullEarlyResponseDispose) {
                         using IDisposable streamLifetime = ImagePipelineValidationDiagnostics.TrackStream();
-                        await using Stream diagnosticSource = await response.Content.ReadAsStreamAsync(cancellationToken);
+                        await using Stream diagnosticSource = await response.Content.ReadAsStreamAsync(imageToken);
                         if (validationMode == ImagePipelineValidationMode.DownloadAndDrainOnly) {
-                            await ImagePipelineValidationDiagnostics.DrainAsync(diagnosticSource, cancellationToken);
+                            await ImagePipelineValidationDiagnostics.DrainAsync(diagnosticSource, imageToken);
                         } else {
-                            byte[] bytes = await ImagePipelineValidationDiagnostics.BufferAsync(diagnosticSource, cancellationToken);
+                            byte[] bytes = await ImagePipelineValidationDiagnostics.BufferAsync(diagnosticSource, imageToken);
                             if (validationMode == ImagePipelineValidationMode.DownloadAndProbeOnly)
                                 ImagePipelineValidationDiagnostics.Probe(bytes);
                             else if (validationMode == ImagePipelineValidationMode.DownloadAndDecodeOnly) {
@@ -237,14 +247,14 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                         continue;
                     }
                     using (IDisposable streamLifetime = ImagePipelineValidationDiagnostics.TrackStream())
-                    await using (Stream source = await response.Content.ReadAsStreamAsync(cancellationToken))
+                    await using (Stream source = await response.Content.ReadAsStreamAsync(imageToken))
                     await using (FileStream destination = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        await CopyWithLimitAsync(source, destination, cancellationToken);
+                        await CopyWithLimitAsync(source, destination, imageToken);
                     if (ImagePipelineValidationDiagnostics.IsEnabled && validationMode == ImagePipelineValidationMode.FullEarlyResponseDispose) {
                         response.Dispose();
                         responseLifetime.Dispose();
                     }
-                    ImageValidationResult validation = await ValidateAsync(temporary, declaredType, cancellationToken);
+                    ImageValidationResult validation = await ValidateAsync(temporary, declaredType, imageToken);
                     if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "图片校验失败。");
                     if (ImagePipelineValidationDiagnostics.IsEnabled) {
                         ImagePipelineValidationDiagnostics.Probed();
@@ -278,6 +288,10 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                     saved.Add(new(normalizedType, target, SourceUrlForStorage(image.Url), validation.FileSize, true, validation.Width,
                         validation.Height, validation.ContentType, validation.Sha256, "Provider", false, image.Provider));
                     }
+                } catch (OperationCanceledException error) when (continueOnError && !cancellationToken.IsCancellationRequested) {
+                    failures.Add(new(normalizedType, image.Provider ?? "Unknown", image.Url,
+                        RefererFor(Uri.TryCreate(image.Url, UriKind.Absolute, out Uri? failedUri) ? failedUri : null, imageOptions) is not null,
+                        new TimeoutException($"图片下载超时（单次上限 {MaximumImageRequestSeconds} 秒）。", error), retryCount));
                 } catch (Exception error) when (continueOnError && error is not OperationCanceledException) {
                     failures.Add(new(normalizedType, image.Provider ?? "Unknown", image.Url,
                         RefererFor(Uri.TryCreate(image.Url, UriKind.Absolute, out Uri? failedUri) ? failedUri : null, imageOptions) is not null, error, retryCount));
