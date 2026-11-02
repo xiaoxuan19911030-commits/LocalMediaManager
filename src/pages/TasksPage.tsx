@@ -74,7 +74,7 @@ const statusOptions = [
 ] as const
 
 type StatusFilter = typeof statusOptions[number]['value']
-type CleanupStatus = StatusFilter | 'terminal' | 'all-tasks'
+type CleanupStatus = StatusFilter | 'terminal' | 'pending' | 'all-tasks'
 interface TaskTypeOption { value: string; label: string; types: string[] }
 
 const activeStates = ['Pending', 'Preparing', 'FetchingMetadata', 'DownloadingImages', 'WritingMetadata', 'WritingNfo', 'Retrying', 'Running', 'Paused']
@@ -215,7 +215,9 @@ export default function TasksPage() {
   const completed = countStatus(['Completed'])
   const warning = countStatus(['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'])
   const failed = countStatus(['Failed'])
-  const activeCount = matchingCount(activeStates), terminalCount = matchingCount(terminalStates)
+  const activeCount = matchingCount(activeStates), terminalCount = countStatus(terminalStates)
+  const pendingCount = countStatus(['Pending', 'Retrying', 'PreviewReady'])
+  const queuedCount = countStatus(['Pending', 'Retrying'])
   const previewCount = counts.filter(item => item.status === 'PreviewReady' && disposablePreviewTypes.includes(item.type)
     && (!selectedTypes || selectedTypes.split(',').includes(item.type))).reduce((sum, item) => sum + item.count, 0)
   useEffect(() => {
@@ -292,10 +294,19 @@ export default function TasksPage() {
     if (!cleanupTarget) return
     setBusy(-2); setError(''); setNotice('')
     try {
-      const result = await bridge.cleanupTasks(cleanupTarget, selectedTypes)
+      const result = await bridge.cleanupTasks(cleanupTarget, cleanupTarget === 'preview' ? selectedTypes : undefined)
       setNotice(result.message)
       setCleanupTarget(undefined)
       setBulkAction(undefined)
+      await load()
+    } catch (reason) { setError((reason as Error).message) }
+    finally { setBusy(undefined) }
+  }
+  const pauseQueued = async () => {
+    setBusy(-3); setError(''); setNotice('')
+    try {
+      const result = await bridge.pauseQueuedTasks()
+      setNotice(result.message)
       await load()
     } catch (reason) { setError((reason as Error).message) }
     finally { setBusy(undefined) }
@@ -323,12 +334,11 @@ export default function TasksPage() {
     catch (reason) { setError((reason as Error).message); setLogs(undefined) }
   }
 
-  const cleanupStatus = cleanupStatusFor(statusFilter)
   const mainButtonIsCancel = statusFilter === 'active'
   const mainButtonDisabled = busy !== undefined || (mainButtonIsCancel ? activeCount === 0 : statusFilter === 'preview' ? previewCount === 0 : terminalCount === 0)
   const mainButton = mainButtonIsCancel
     ? <Button variant="contained" color="error" startIcon={<CancelRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => setBulkAction('cancel')} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除执行中的任务</Button>
-    : <Button variant="contained" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(cleanupStatus); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{statusFilter === 'preview' ? '丢弃预演' : '清除任务'}</Button>
+    : <Button variant="contained" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(statusFilter === 'preview' ? 'preview' : 'terminal'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{statusFilter === 'preview' ? '丢弃预演' : '清除终态任务'}</Button>
 
   const stats = tasks && <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 1.5 }}>
     <StatCard label="任务总数" value={counts.reduce((sum, item) => sum + item.count, 0)} icon={<HourglassTopRoundedIcon/>}/>
@@ -345,6 +355,9 @@ export default function TasksPage() {
       {typeOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
     </TextField>
     <Box sx={{ flex: 1, minWidth: { xs: '100%', sm: 16 } }}/>
+    <Button variant="outlined" color="warning" startIcon={<PauseRoundedIcon/>} disabled={busy !== undefined || queuedCount === 0} onClick={() => void pauseQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>暂停排队任务</Button>
+    <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || pendingCount === 0} onClick={() => { setCleanupTarget('pending'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除未开始任务</Button>
+    <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || !counts.length} onClick={() => { setCleanupTarget('all-tasks'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除所有任务</Button>
     {mainButton}
   </Stack>
 
@@ -354,7 +367,7 @@ export default function TasksPage() {
     {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => setPage(page + 1)}>下一页</Button></Stack>}
     <Dialog open={Boolean(cancelTarget)} onClose={busy ? undefined : () => setCancelTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止“{cancelTarget?.name}”。已经完成并提交的单项不会回滚，未处理项目将停止；历史记录会保留。</Alert></DialogContent><DialogActions><Button onClick={() => setCancelTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancel()} disabled={busy !== undefined}>清除任务</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cancel'} onClose={busy ? undefined : () => setBulkAction(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止当前筛选结果中的 {activeCount} 个执行中任务，包括等待中和排队中的任务。历史记录会保留，首页孤立资源请单独处理。</Alert></DialogContent><DialogActions><Button onClick={() => setBulkAction(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancelVisible()} disabled={busy !== undefined || activeCount === 0}>确认清除</Button></DialogActions></Dialog>
-    <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>{cleanupTarget === 'preview' ? '丢弃预演计划' : '清除任务'}</DialogTitle><DialogContent dividers><Alert severity="warning">{cleanupTarget === 'preview' ? `将丢弃 ${previewCount} 个尚未执行的预演计划，每次最多处理 250 个；有资源保护或恢复记录的计划保留。不会修改影片和元数据。` : `将清除当前筛选结果中的 ${terminalCount} 个终态任务记录和对应日志。执行中和仍有恢复或快照依赖的任务会保留，媒体文件和业务数据不受影响。`}</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || (cleanupTarget === 'preview' ? previewCount === 0 : terminalCount === 0)}>{cleanupTarget === 'preview' ? '确认丢弃' : '确认清除'}</Button></DialogActions></Dialog>
+    <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>{cleanupTarget === 'preview' ? '丢弃预演计划' : cleanupTarget === 'pending' ? '清除未开始任务' : cleanupTarget === 'all-tasks' ? '清除所有任务' : '清除终态任务'}</DialogTitle><DialogContent dividers><Alert severity="warning">{cleanupTarget === 'preview' ? `将丢弃 ${previewCount} 个尚未执行的预演计划，每次最多处理 250 个；有资源保护或恢复记录的计划保留。不会修改影片和元数据。` : cleanupTarget === 'pending' ? `将清除 ${pendingCount} 个等待中、排队中或尚未开始的任务。正在执行的任务不会被直接删除。` : cleanupTarget === 'all-tasks' ? '将清除所有已结束任务和未开始任务，包括已完成、错误、已取消、排队和等待中的记录；正在执行或仍有恢复依赖的任务会保留。' : `将清除所有终态任务记录和对应日志；执行中和仍有恢复或快照依赖的任务会保留。`}</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || (cleanupTarget === 'preview' ? previewCount === 0 : cleanupTarget === 'pending' ? pendingCount === 0 : cleanupTarget === 'all-tasks' ? !counts.length : terminalCount === 0)}>{cleanupTarget === 'preview' ? '确认丢弃' : '确认清除'}</Button></DialogActions></Dialog>
   <Dialog open={Boolean(deleteTarget)} onClose={busy ? undefined : () => setDeleteTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>{isDisposablePreview(deleteTarget) ? '丢弃预检计划？' : '删除任务记录'}</DialogTitle><DialogContent dividers><Alert severity="warning">{isDisposablePreview(deleteTarget) ? '将丢弃这次未执行的预检计划，不会修改影片、图片、NFO、媒体文件或用户数据。' : '将“'+deleteTarget?.name+'”从任务中心移除。若记录仍被资源保护、孤立资源快照或文件恢复流程引用，系统会保留底层恢复数据和日志，仅隐藏任务历史。活动任务不会被删除，媒体文件和数据库业务数据不受影响。'}</Alert></DialogContent><DialogActions><Button onClick={() => setDeleteTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void deleteTask()} disabled={busy !== undefined}>{isDisposablePreview(deleteTarget) ? '丢弃预检' : '删除记录'}</Button></DialogActions></Dialog>
     <Dialog open={Boolean(logs)} onClose={() => setLogs(undefined)} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs?.task.name}</DialogTitle><DialogContent dividers>{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button disabled={!logs?.items?.length} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])] } : current) } catch (reason) { setError((reason as Error).message) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
   </WorkspacePage>

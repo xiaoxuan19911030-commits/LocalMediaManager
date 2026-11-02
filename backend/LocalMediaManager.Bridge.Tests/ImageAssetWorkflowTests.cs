@@ -178,6 +178,28 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task BatchDownloadRetriesTransientConnectionFailures()
+    {
+        int attempts = 0;
+        var service = new ImageDownloadService(new FakeHttpClientFactory(_ => {
+            attempts++;
+            if (attempts < 3) throw new HttpRequestException("temporary connection failure");
+            return new(HttpStatusCode.OK) {
+                Content = new ByteArrayContent(CreatePng(48, 72, SKColors.CornflowerBlue)) { Headers = { ContentType = new("image/png") } }
+            };
+        }));
+        await using (SqliteConnection connection = await Open())
+            await InsertMovie(connection, 12, "TEST-012", "Retry image");
+
+        ImageDownloadBatchResult result = await service.DownloadBatchAsync(Resolver(), new(12, "TEST-012", "Retry image"),
+            [new("Poster", "https://img.example/retry")], 10, false, CancellationToken.None);
+
+        Assert.Single(result.Images);
+        Assert.Empty(result.Failures);
+        Assert.Equal(3, attempts);
+    }
+
+    [Fact]
     public async Task FailedDownloadCleansOnlyTaskTemporaryFiles()
     {
         string protectedFile = Path.Combine(ImageRoot, "BigPic", "KEEP.jpg");

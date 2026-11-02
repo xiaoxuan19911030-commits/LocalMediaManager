@@ -521,7 +521,7 @@ export interface SafeDeletePreview {
   warnings: string[]
   items: SafeDeleteMoviePreview[]
 }
-export interface SafeDeletePreviewCommand { movieIds: number[]; mode: 'metadata' | 'media' | 'permanent'; deleteDatabaseInfo?: boolean }
+export interface SafeDeletePreviewCommand { movieIds: number[]; mode: 'metadata' | 'media' | 'permanent'; deleteDatabaseInfo?: boolean; preserveMovies?: boolean; mediaFileIds?: number[] }
 export interface SafeDeleteLaunchResult { taskIds?: number[]; taskId: number; status: string; totalItems: number; message: string }
 export interface DuplicateDeleteGroupCommand { groupKey: string; keepMovieId: number; candidateMovieIds: number[] }
 export interface DuplicateMergePreview {

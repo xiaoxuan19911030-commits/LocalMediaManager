@@ -507,7 +507,7 @@ public static class ProductReader
                 SELECT DISTINCT substr(f.FolderRelativePath, $start, instr(substr(f.FolderRelativePath, $start), '/') - 1)
                   FROM MediaFiles f
                  WHERE f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
-                   AND f.FolderRelativePath IS NOT NULL AND f.FolderRelativePath LIKE $prefix || '%' ESCAPE '\\'
+                   AND f.FolderRelativePath IS NOT NULL AND f.FolderRelativePath LIKE $prefix || '%' ESCAPE '\'
                    AND instr(substr(f.FolderRelativePath, $start), '/') > 0
                  ORDER BY 1 COLLATE NOCASE
                 """;
@@ -1336,7 +1336,7 @@ public static class ProductReader
             string resolutionSelect = hasResolution ? ",COALESCE(ResolutionWidth,0),COALESCE(ResolutionHeight,0)" : ",0,0";
             string partOrder = hasPartIndex ? "COALESCE(PartIndex,2147483647)" : "CASE WHEN 1=1 THEN 2147483647 END";
             command.CommandText=$"SELECT Id,FilePath,FileName,Extension,FileSize{resolutionSelect},SourceType,ExistsState,IsPrimary{identitySelect}{partSelect}{editionSelect}{relativeSelect} FROM MediaFiles WHERE MovieId=$id ORDER BY IsPrimary DESC,{partOrder},Id"; command.Parameters.AddWithValue("$id",movieId);
-            await using var reader=await command.ExecuteReaderAsync(); while(await reader.ReadAsync()) files.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),Text(reader,3),reader.GetInt64(4),reader.GetString(7),reader.GetString(8),reader.GetInt64(9)==1,Text(reader,10),reader.GetInt64(11)==1,Text(reader,12),Text(reader,13),reader.IsDBNull(14) ? null : Convert.ToInt32(reader.GetInt64(14)),Text(reader,15),Text(reader,16),reader.GetInt32(17),reader.GetInt32(18)));
+            await using var reader=await command.ExecuteReaderAsync(); while(await reader.ReadAsync()) files.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),Text(reader,3),reader.GetInt64(4),reader.GetString(7),reader.GetString(8),reader.GetInt64(9)==1,Text(reader,10),reader.GetInt64(11)==1,Text(reader,12),Text(reader,13),reader.IsDBNull(14) ? null : Convert.ToInt32(reader.GetInt64(14)),Text(reader,15),Text(reader,16),reader.GetInt32(5),reader.GetInt32(6)));
         }
         bool standardLibrary = true;
         if (await ColumnExistsAsync(connection, "Libraries", "LibraryType")) await using (var command = connection.CreateCommand()) {

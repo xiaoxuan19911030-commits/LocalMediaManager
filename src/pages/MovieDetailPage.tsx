@@ -246,6 +246,7 @@ export default function MovieDetailPage() {
   const [imageTab, setImageTab] = useState<'stills' | 'screenshots'>('stills')
   const [heroOverrideUrl, setHeroOverrideUrl] = useState<string>()
   const [screenshotContext, setScreenshotContext] = useState<{ asset: ImageAsset; x: number; y: number }>()
+  const [mediaFileContext, setMediaFileContext] = useState<{ file: PlaybackFile; x: number; y: number }>()
   const [displayConfirmation, setDisplayConfirmation] = useState<ImageAsset>()
   const [numberDialog, setNumberDialog] = useState(false)
   const [manualNumber, setManualNumber] = useState('')
@@ -544,6 +545,11 @@ export default function MovieDetailPage() {
     const command = { movieIds: [movie.id], mode: 'permanent', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
   }
+  const previewDeleteMediaFile = (file: PlaybackFile) => {
+    if (!movie) return
+    setMediaFileContext(undefined)
+    setDeleteCommand({ movieIds: [movie.id], mode: 'media', deleteDatabaseInfo: true, preserveMovies: true, mediaFileIds: [file.id] })
+  }
   const closeDeleteDialog = () => {
     setDeleteCommand(undefined)
   }
@@ -713,6 +719,7 @@ export default function MovieDetailPage() {
                 <Button
                   variant={file.primary ? 'contained' : 'outlined'}
                   onClick={() => playSelectedFile(file.id)}
+                  onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setMediaFileContext({ file, x: event.clientX, y: event.clientY }) }}
                   sx={{ minWidth: 0, minHeight: 58, px: .5, py: .5, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textTransform: 'none', overflow: 'hidden', lineHeight: 1.2 }}
                 >
                   <Typography component="span" variant="caption" sx={{ fontWeight: 800, lineHeight: 1.25, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>{playbackFileLabel(file)}</Typography>
@@ -829,6 +836,15 @@ export default function MovieDetailPage() {
       anchorPosition={screenshotContext ? { top: screenshotContext.y, left: screenshotContext.x } : undefined}
     >
       <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset)}>设为影片墙和详情页展示图</MenuItem>
+    </Menu>
+
+    <Menu
+      open={Boolean(mediaFileContext)}
+      onClose={() => setMediaFileContext(undefined)}
+      anchorReference="anchorPosition"
+      anchorPosition={mediaFileContext ? { top: mediaFileContext.y, left: mediaFileContext.x } : undefined}
+    >
+      <MenuItem onClick={() => mediaFileContext && previewDeleteMediaFile(mediaFileContext.file)}>删除此文件</MenuItem>
     </Menu>
 
     <Dialog open={Boolean(displayConfirmation)} onClose={() => !busy && setDisplayConfirmation(undefined)} maxWidth="sm" fullWidth>

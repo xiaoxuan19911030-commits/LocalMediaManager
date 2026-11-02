@@ -186,6 +186,21 @@ public sealed class LegacyCompletionPart2Tests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CleanupAllTasksAlsoDeletesWaitingAndCancelledTasks()
+    {
+        await using var connection = await Open();
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await Execute(connection, "INSERT INTO Tasks(Id,TaskType,Status,Progress,TotalItems,CompletedItems,CreatedAt,UpdatedAt) VALUES(1,'Sync','Completed',100,1,1,$at,$at),(2,'Sync','Pending',0,1,0,$at,$at),(3,'Sync','Cancelled',0,1,0,$at,$at),(4,'Scan','Running',50,1,0,$at,$at)", ("$at", at));
+        var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, CreateActorProfileCompleteTaskService());
+
+        TaskCleanupResult result = await service.CleanupAsync("all-tasks");
+
+        Assert.Equal(3, result.Count);
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=4"));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id IN (1,2,3)"));
+    }
+
+    [Fact]
     public async Task TaskListReturnsAllTasksAndPrioritizesActiveWork()
     {
         await using var connection = await Open();

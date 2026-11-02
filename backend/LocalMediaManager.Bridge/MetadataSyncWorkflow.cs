@@ -33,7 +33,8 @@ public sealed record ImageDownloadFailure(
     string Provider,
     string Url,
     bool RefererApplied,
-    Exception Error);
+    Exception Error,
+    int RetryCount = 0);
 public sealed record ImageDownloadBatchResult(IReadOnlyList<SavedImage> Images, IReadOnlyList<ImageDownloadFailure> Failures);
 public sealed record PreparedFiles(IReadOnlyList<SavedImage> Images, string? NfoPath, IReadOnlyList<string> CreatedPaths);
 
@@ -123,6 +124,7 @@ public sealed class TaskLogService : IAsyncDisposable
 public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataResourceGates? gates = null)
 {
     private const long MaximumDownloadBytes = 64L * 1024 * 1024;
+    private const int MaximumTransientRetries = 2;
 
     public async Task<IReadOnlyList<SavedImage>> DownloadAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
@@ -173,6 +175,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                 cancellationToken.ThrowIfCancellationRequested();
                 string normalizedType = MediaStoragePathResolver.NormalizeResourceType(image.Type);
                 ImageDownloadOptions? imageOptions = optionsForImage?.Invoke(image) ?? options;
+                int retryCount = 0;
                 try {
                     if (normalizedType == "Preview") previewIndex++;
                     int? index = normalizedType == "Preview" ? previewIndex : null;
@@ -194,7 +197,18 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                     string temporary = Path.Combine(temporaryRoot, Guid.NewGuid().ToString("N") + ".part");
                     using IDisposable requestLifetime = ImagePipelineValidationDiagnostics.TrackRequest();
                     string requestUrl = ImagePipelineValidationDiagnostics.RequestUrl(image.Url);
-                    using HttpResponseMessage response = await SendWithRedirectsAsync(client, requestUrl, imageOptions, cancellationToken);
+                    HttpResponseMessage response;
+                    while (true) {
+                        try {
+                            response = await SendWithRedirectsAsync(client, requestUrl, imageOptions, cancellationToken);
+                            break;
+                        } catch (Exception error) when (IsTransientNetworkFailure(error, cancellationToken) && retryCount < MaximumTransientRetries) {
+                            retryCount++;
+                            await Task.Delay(TimeSpan.FromMilliseconds(250 * retryCount), cancellationToken);
+                        }
+                    }
+                    using (response)
+                    {
                     using IDisposable responseLifetime = ImagePipelineValidationDiagnostics.TrackResponse();
                     response.EnsureSuccessStatusCode();
                     string? declaredType = response.Content.Headers.ContentType?.MediaType;
@@ -263,9 +277,10 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                     ImagePipelineValidationDiagnostics.Written();
                     saved.Add(new(normalizedType, target, SourceUrlForStorage(image.Url), validation.FileSize, true, validation.Width,
                         validation.Height, validation.ContentType, validation.Sha256, "Provider", false, image.Provider));
+                    }
                 } catch (Exception error) when (continueOnError && error is not OperationCanceledException) {
                     failures.Add(new(normalizedType, image.Provider ?? "Unknown", image.Url,
-                        RefererFor(Uri.TryCreate(image.Url, UriKind.Absolute, out Uri? failedUri) ? failedUri : null, imageOptions) is not null, error));
+                        RefererFor(Uri.TryCreate(image.Url, UriKind.Absolute, out Uri? failedUri) ? failedUri : null, imageOptions) is not null, error, retryCount));
                 }
             }
         } finally {
@@ -292,6 +307,13 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         InvalidDataException => "InvalidImage",
         _ => error.GetType().Name,
     };
+
+    private static bool IsTransientNetworkFailure(Exception error, CancellationToken cancellationToken) =>
+        !cancellationToken.IsCancellationRequested && error switch {
+            HttpRequestException http => http.StatusCode is null,
+            TaskCanceledException => true,
+            _ => false,
+        };
 
     private static void ApplyOptions(HttpRequestMessage request, ImageDownloadOptions? options) {
         if (options is null) return;
@@ -371,7 +393,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
             : "Unavailable";
         return $"[Image Resource] Type={failure.Type}; Provider={failure.Provider}; Host={host}; HTTP={status}; "
             + $"ContentType=Unavailable; ContentLength=Unavailable; Referer={(failure.RefererApplied ? "Applied" : "NotApplied")}; "
-            + $"UserAgent=LocalMediaManager/{ProductVersion.Current}; Retry=0; Result=Failed; "
+            + $"UserAgent=LocalMediaManager/{ProductVersion.Current}; Retry={failure.RetryCount}; Result=Failed; "
             + $"Error={failure.Error.GetType().Name}; Network={(failure.Error is HttpRequestException network ? network.HttpRequestError.ToString() : "Unavailable")}";
     }
 }
@@ -1473,8 +1495,11 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     {
         if (string.Equals(status?.Trim(), "preview", StringComparison.OrdinalIgnoreCase))
             return await DiscardPreviewsAsync(types);
+        string[] pendingStatuses = ["Pending", "Retrying", "PreviewReady"];
         string[] statuses = (status ?? "terminal").Trim().ToLowerInvariant() switch {
-            "terminal" or "all-tasks" or "all" => TerminalStatuses.ToArray(),
+            "terminal" => TerminalStatuses.ToArray(),
+            "pending" or "waiting" => pendingStatuses,
+            "all-tasks" or "all" => TerminalStatuses.Concat(pendingStatuses).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             "completed" => ["Completed"], "failed" => ["Failed"],
             "cancelled" or "canceled" => ["Cancelled"],
             "warning" => ["CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked"],
@@ -1515,6 +1540,18 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         await transaction.CommitAsync();
         long retained = matched - count;
         return new(count, $"已清理 {count} 个任务。" + (retained > 0 ? $"{retained} 个仍在结束执行或有恢复、快照依赖的任务已保留。" : ""));
+    }
+
+    public async Task<TaskCleanupResult> PauseQueuedAsync()
+    {
+        await using var connection = await OpenWriteAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        const string types = "('Scan','Sync','Screenshot','GIF','Organizer','DeleteMetadata','DeleteMedia','OrphanResourceScan','DeleteResources','ImageCacheRebuild','ActorProfileComplete','Poster','Preview')";
+        long count = await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM Tasks WHERE Status IN ('Pending','Retrying') AND TaskType IN {types}", transaction);
+        if (count > 0)
+            await ExecuteAsync(connection, $"UPDATE Tasks SET Status='Paused',Stage='Paused',UpdatedAt=$at WHERE Status IN ('Pending','Retrying') AND TaskType IN {types}", transaction, ("$at", DateTimeOffset.UtcNow.ToString("O")));
+        await transaction.CommitAsync();
+        return new(count, count == 0 ? "当前没有可暂停的排队任务。" : $"已暂停 {count} 个排队任务；正在执行的任务未中断。");
     }
 
     private async Task<TaskCleanupResult> DiscardPreviewsAsync(string? types)

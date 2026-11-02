@@ -9,10 +9,10 @@ using Microsoft.VisualBasic.FileIO;
 
 namespace LocalMediaManager.Bridge;
 
-public sealed record SafeDeletePreviewCommand(IReadOnlyList<long> MovieIds, string Mode, bool DeleteDatabaseInfo = true, bool PreserveMovies = false);
+public sealed record SafeDeletePreviewCommand(IReadOnlyList<long> MovieIds, string Mode, bool DeleteDatabaseInfo = true, bool PreserveMovies = false, IReadOnlyList<long>? MediaFileIds = null);
 public sealed record SafeDeleteExecuteCommand(string ConfirmationToken, bool ConfirmOriginalMedia = false, int? ConfirmCount = null, bool AllowPermanentDelete = false);
 public sealed record SafeDeleteExecuteRequest(IReadOnlyList<long> MovieIds, string Mode, bool DeleteDatabaseInfo,
-    string ConfirmationToken, bool ConfirmOriginalMedia = false, int? ConfirmCount = null, bool AllowPermanentDelete = false, bool PreserveMovies = false);
+    string ConfirmationToken, bool ConfirmOriginalMedia = false, int? ConfirmCount = null, bool AllowPermanentDelete = false, bool PreserveMovies = false, IReadOnlyList<long>? MediaFileIds = null);
 public sealed record SafeDeleteLaunchResult(long TaskId, string Status, int TotalItems, string Message) { public IReadOnlyList<long> TaskIds { get; init; } = []; }
 public sealed record SafeDeletePreview(string Mode, bool DeleteDatabaseInfo, int MovieCount, long EstimatedBytes,
     bool DeletesOriginalMedia, bool RequiresStrongConfirmation, string ConfirmationToken,
@@ -25,7 +25,7 @@ public sealed record SafeDeletePathPreview(string Kind, string Path, bool Exists
 public sealed record SafeDeleteTaskPayload(string Mode, bool DeleteDatabaseInfo, IReadOnlyList<long> MovieIds,
     IReadOnlyList<SafeDeleteMoviePreview> Items, bool PreserveMovies = false, long PreviewMs = 0,
     long FileCheckMs = 0, long MovieQueryMs = 0, long MediaFileQueryMs = 0, string? TaskCreatedAt = null, bool PermanentConfirmed = false,
-    IReadOnlyList<DuplicateMergeItemPlan>? DuplicateMerges = null);
+    IReadOnlyList<DuplicateMergeItemPlan>? DuplicateMerges = null, IReadOnlyList<long>? MediaFileIds = null);
 public sealed record DuplicateMergeItemPlan(string GroupKey, long KeepMovieId, long SourceMovieId);
 public sealed record SafeDeleteMovieResult(long MovieId, string Code, string Status, string Message,
     IReadOnlyList<SafeDeleteFileResult> Files, long? AuditId);
@@ -56,12 +56,20 @@ public sealed partial class SafeDeleteWorkflowService(
         long[] ids = command.MovieIds.Distinct().Where(id => id > 0).Take(500).ToArray();
         if (ids.Length == 0) throw new ArgumentException("请选择至少 1 部影片。");
         if (command.MovieIds.Count > 500) throw new ArgumentException("单次最多处理 500 部影片。");
+        long[]? mediaFileIds = command.MediaFileIds?.Distinct().Where(id => id > 0).ToArray();
+        if (mediaFileIds is { Length: 0 } || (mediaFileIds is not null && mode != "media")) throw new ArgumentException("单文件删除只能使用媒体删除模式。");
 
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
         var items = new List<SafeDeleteMoviePreview>();
         var metrics = new PreviewMetrics();
         foreach (long id in ids)
-            items.Add(await BuildMoviePreviewAsync(connection, id, mode, command.DeleteDatabaseInfo, token, metrics));
+            items.Add(await BuildMoviePreviewAsync(connection, id, mode, command.DeleteDatabaseInfo, token, metrics, mediaFileIds));
+        if (mediaFileIds is not null && items.SelectMany(item => item.Files).Count(file => file.Kind == "Video") != mediaFileIds.Length)
+            throw new KeyNotFoundException("所选媒体文件不存在，或不属于当前影片。");
+        if (mediaFileIds is not null)
+            foreach (long id in ids)
+                if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video'", token, ("$movie", id)) <= 1)
+                    throw new InvalidOperationException("影片只剩一个视频文件，请使用影片删除功能。");
 
         if (mode == "permanent") {
             if (command.PreserveMovies || !command.DeleteDatabaseInfo) throw new ArgumentException("永久删除必须清理所选影片，不支持隐式重复合并模式。");
@@ -134,7 +142,7 @@ public sealed partial class SafeDeleteWorkflowService(
         string taskCreatedAt = Now();
         string payload = JsonSerializer.Serialize(new SafeDeleteTaskPayload(preview.Mode, preview.DeleteDatabaseInfo,
             preview.Items.Select(item => item.MovieId).ToArray(), preview.Items, preview.PreserveMovies, previewMs,
-            preview.FileCheckMs, preview.MovieQueryMs, preview.MediaFileQueryMs, taskCreatedAt, preview.Mode == "permanent", duplicateMerges));
+            preview.FileCheckMs, preview.MovieQueryMs, preview.MediaFileQueryMs, taskCreatedAt, preview.Mode == "permanent", duplicateMerges, previewCommand.MediaFileIds));
         var taskCreateTimer = Stopwatch.StartNew();
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await using SqliteTransaction? acceptance = duplicateMerges is null ? null : connection.BeginTransaction(deferred: false);
@@ -189,7 +197,7 @@ public sealed partial class SafeDeleteWorkflowService(
     }
 
     public Task<SafeDeleteLaunchResult> ExecuteAsync(SafeDeleteExecuteRequest request, CancellationToken token = default) =>
-        ExecuteAsync(new SafeDeletePreviewCommand(request.MovieIds, request.Mode, request.DeleteDatabaseInfo, request.PreserveMovies),
+        ExecuteAsync(new SafeDeletePreviewCommand(request.MovieIds, request.Mode, request.DeleteDatabaseInfo, request.PreserveMovies, request.MediaFileIds),
             new SafeDeleteExecuteCommand(request.ConfirmationToken, request.ConfirmOriginalMedia, request.ConfirmCount, request.AllowPermanentDelete), token);
 
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "删除任务已暂停。", false);
@@ -709,7 +717,7 @@ public sealed partial class SafeDeleteWorkflowService(
     }
 
     private async Task<SafeDeleteMoviePreview> BuildMoviePreviewAsync(SqliteConnection connection, long movieId,
-        string mode, bool deleteDatabaseInfo, CancellationToken token, PreviewMetrics metrics, SqliteTransaction? tx = null)
+        string mode, bool deleteDatabaseInfo, CancellationToken token, PreviewMetrics metrics, IReadOnlyList<long>? mediaFileIds = null, SqliteTransaction? tx = null)
     {
         var movieTimer = Stopwatch.StartNew();
         await using SqliteCommand movie = connection.CreateCommand();
@@ -728,8 +736,9 @@ public sealed partial class SafeDeleteWorkflowService(
         var mediaTimer = Stopwatch.StartNew();
         await using (SqliteCommand media = connection.CreateCommand()) {
             media.Transaction = tx;
-            media.CommandText = "SELECT FilePath,COALESCE(FileSize,0),MediaType,IsPrimary FROM MediaFiles WHERE MovieId=$id ORDER BY IsPrimary DESC,Id";
+            media.CommandText = "SELECT FilePath,COALESCE(FileSize,0),MediaType,IsPrimary FROM MediaFiles WHERE MovieId=$id" + (mediaFileIds is null ? "" : " AND Id IN (" + string.Join(',', mediaFileIds.Select((_, index) => "$file" + index)) + ")") + " ORDER BY IsPrimary DESC,Id";
             media.Parameters.AddWithValue("$id", movieId);
+            if (mediaFileIds is not null) for (int index = 0; index < mediaFileIds.Count; index++) media.Parameters.AddWithValue("$file" + index, mediaFileIds[index]);
             await using SqliteDataReader rows = await media.ExecuteReaderAsync(token);
             while (await rows.ReadAsync(token)) {
                 string path = rows.GetString(0);
@@ -743,7 +752,7 @@ public sealed partial class SafeDeleteWorkflowService(
             }
         }
         metrics.MediaFileQueryMs += mediaTimer.ElapsedMilliseconds;
-        await using (SqliteCommand images = connection.CreateCommand()) {
+        if (mediaFileIds is null) await using (SqliteCommand images = connection.CreateCommand()) {
             images.Transaction = tx;
             images.CommandText = "SELECT ImageType,FilePath,COALESCE(FileSize,0) FROM Images WHERE MovieId=$id AND FilePath IS NOT NULL ORDER BY ImageType,Id";
             images.Parameters.AddWithValue("$id", movieId);

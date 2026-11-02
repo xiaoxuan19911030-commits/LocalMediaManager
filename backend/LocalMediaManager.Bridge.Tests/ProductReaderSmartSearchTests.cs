@@ -766,6 +766,21 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FolderPageUsesSingleCharacterSqliteLikeEscape()
+    {
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(3,'视频合集',1,2,$at,$at,'Local',1)", ("$at", At));
+            await Execute(connection, "UPDATE MediaFiles SET LibraryId=3,FolderRelativePath='分类/SONE-104.mp4' WHERE Id=1");
+        }
+
+        FolderPageDto page = await ProductReader.ReadFolderPageAsync(Database, "http://localhost", 3, "分类", "name", 24, 0);
+
+        Assert.Empty(page.Folders);
+        Assert.Equal([1], page.Movies.Items.Select(item => item.DataId).ToArray());
+    }
+
+    [Fact]
     public async Task EntityListsReturnDistinctMovieCounts()
     {
         EntityPageDto directors = await ProductReader.ReadEntitiesPageAsync(Database, "http://localhost", "directors", "", "count", 24, 0);
