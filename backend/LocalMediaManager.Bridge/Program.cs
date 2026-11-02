@@ -232,7 +232,9 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     serviceProvider.GetRequiredService<ImageGenerationTaskService>(),
     buffer: serviceProvider.GetRequiredService<MetadataBackgroundBufferService>(),
     resourceGates: serviceProvider.GetRequiredService<MetadataResourceGates>(),
-    scheduler: serviceProvider.GetRequiredService<AdaptiveMetadataScheduler>()));
+    scheduler: serviceProvider.GetRequiredService<AdaptiveMetadataScheduler>(),
+    imageWorkflow: serviceProvider.GetRequiredService<ImageWorkflowService>(),
+    generatedCoverSettings: serviceProvider.GetRequiredService<GeneratedCoverSettingsService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataSyncExecutor>());
 builder.Services.AddSingleton<MetadataSyncAutomationHandler>();
 builder.Services.AddSingleton(serviceProvider => new LibraryScanAutomationHandler(
@@ -617,9 +619,8 @@ app.MapGet("/api/plugins/ffmpeg/settings", async (FfmpegPluginSettingsService se
     Results.Ok(await settings.ReadAsync(token)));
 app.MapGet("/api/movie-wall/generated-cover/settings", async (GeneratedCoverSettingsService settings, CancellationToken token) =>
     Results.Ok(await settings.ReadAsync(token)));
-app.MapPut("/api/movie-wall/generated-cover/settings", async (GeneratedCoverSettingsDto command, GeneratedCoverSettingsService settings, GeneratedCoverTaskService tasks, CancellationToken token) => {
+app.MapPut("/api/movie-wall/generated-cover/settings", async (GeneratedCoverSettingsDto command, GeneratedCoverSettingsService settings, CancellationToken token) => {
     GeneratedCoverSettingsDto saved = await settings.SaveAsync(command, token);
-    if (saved.Enabled && saved.BackgroundGeneration) await tasks.EnqueueEligibleAsync(saved, token);
     return Results.Ok(saved);
 });
 app.MapPut("/api/plugins/ffmpeg/settings", async (FfmpegPluginSettingsDto command, FfmpegPluginSettingsService settings, CancellationToken token) =>

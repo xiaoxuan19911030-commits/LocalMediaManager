@@ -1001,6 +1001,40 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ExistingScreenshotSelectionSkipsMissingFilesAndDoesNotCreateTask()
+    {
+        string source = Path.Combine(root, "existing-screenshot.png");
+        await File.WriteAllBytesAsync(source, CreatePng(320, 180, SKColors.Orange));
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 81, "LOCAL-081", "Local");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,IsDerived,ValidationStatus,CreatedAt,UpdatedAt) VALUES(810,81,'Screenshot',$missing,1,'FFmpeg','Generated',0,1,'Valid',$at,$at),(811,81,'Screenshot',$path,0,'FFmpeg','Generated',0,1,'Valid',$at,$at)", ("$missing", Path.Combine(root, "missing.png")), ("$path", source), ("$at", at));
+        }
+
+        ImageWorkflowService service = new(Database, ImageRoot, Resolver());
+        ImageDisplaySelectionResult? result = await service.SelectExistingScreenshotAsDisplayAsync(81);
+
+        Assert.NotNull(result);
+        Assert.True(result!.Changed);
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE CurrentMovieId=81 AND TaskType IN ('Screenshot','GeneratedCover')"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=81 AND ImageType='GeneratedCard' AND SourceProvider='ManualDisplay'"));
+    }
+
+    [Fact]
+    public async Task ExistingScreenshotSelectionReturnsNullWhenNoFileExists()
+    {
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 82, "LOCAL-082", "Local");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,IsDerived,ValidationStatus,CreatedAt,UpdatedAt) VALUES(820,82,'Screenshot',$missing,1,'FFmpeg','Generated',0,1,'Valid',$at,$at)", ("$missing", Path.Combine(root, "missing-only.png")), ("$at", at));
+        }
+
+        ImageWorkflowService service = new(Database, ImageRoot, Resolver());
+        Assert.Null(await service.SelectExistingScreenshotAsDisplayAsync(82));
+    }
+
+    [Fact]
     public async Task ProviderBackedStandardMovieRequiresConfirmationBeforeDisplayOverride()
     {
         string source = Path.Combine(root, "provider-screenshot.png");

@@ -658,7 +658,9 @@ public sealed partial class MetadataSyncExecutor(
     ImageGenerationTaskService? imageTasks = null,
     MetadataBackgroundBufferService? buffer = null,
     MetadataResourceGates? resourceGates = null,
-    AdaptiveMetadataScheduler? scheduler = null) : BackgroundService
+    AdaptiveMetadataScheduler? scheduler = null,
+    ImageWorkflowService? imageWorkflow = null,
+    GeneratedCoverSettingsService? generatedCoverSettings = null) : BackgroundService
 {
     // Keep a bounded worker pool: four concurrent syncs improved throughput in
     // the isolated scaling test without the latency growth seen at 6+ workers.
@@ -1172,7 +1174,7 @@ public sealed partial class MetadataSyncExecutor(
                     await logs.WriteAsync(taskId, "Info", $"演员头像已下载：{actorImages.ActorImagesDownloaded} 张。", cancellationToken);
             }
             await CompleteAsync(taskId, summary, partialFailures, cancellationToken);
-            await QueueCoverFallbackAsync(movie.Id, automatic, cancellationToken);
+            await SelectCoverFallbackAsync(movie.Id, automatic, cancellationToken);
             if (automatic && autoSyncFailures is not null)
                 await autoSyncFailures.RecordSuccessfulAutomaticSyncAsync(movie.Id, cancellationToken);
         } catch (OperationCanceledException) {
@@ -1181,38 +1183,44 @@ public sealed partial class MetadataSyncExecutor(
         } catch (MetadataProviderBlockedException error) {
             await SafeDeleteAsync(createdPaths);
             await FinishWithoutWriteAsync(taskId, "Blocked", "同步被 Provider 可用性检查阻断", error.Message);
-            await QueueCoverFallbackAsync(movieId, automatic, CancellationToken.None);
+            await SelectCoverFallbackAsync(movieId, automatic, CancellationToken.None);
             if (automatic && movieId > 0 && autoSyncFailures is not null && IsInvalidNumberFailure(error))
                 await autoSyncFailures.RecordResourceFailureAsync(movieId, "InvalidNumber", error.Message, cancellationToken);
         } catch (MetadataNoResultException error) {
             await SafeDeleteAsync(createdPaths);
             await FinishWithoutWriteAsync(taskId, "NoResult", "Provider 没有返回匹配结果", error.Message);
-            await QueueCoverFallbackAsync(movieId, automatic, CancellationToken.None);
+            await SelectCoverFallbackAsync(movieId, automatic, CancellationToken.None);
             if (automatic && movieId > 0 && autoSyncFailures is not null && error.StableResourceFailure)
                 await autoSyncFailures.RecordResourceFailureAsync(movieId, "ProviderNoResult", error.Message, cancellationToken);
         } catch (Exception error) {
             await SafeDeleteAsync(createdPaths);
             await FailAsync(taskId, error);
-            await QueueCoverFallbackAsync(movieId, automatic, CancellationToken.None);
+            await SelectCoverFallbackAsync(movieId, automatic, CancellationToken.None);
         } finally { deletePermit?.Dispose(); }
     }
 
-    private async Task QueueCoverFallbackAsync(long movieId, bool automaticScanImport, CancellationToken token)
+    private async Task SelectCoverFallbackAsync(long movieId, bool automaticScanImport, CancellationToken token)
     {
-        if (imageTasks is null || movieId <= 0)
+        if (imageWorkflow is null || movieId <= 0)
             return;
         try
         {
+            if (generatedCoverSettings is not null && !(await generatedCoverSettings.ReadAsync(token)).Enabled) return;
             CoverResolver covers = new(databasePath);
             bool hasFormalPoster = await covers.HasFormalPosterAsync(movieId, token);
             if (!CoverFallbackPolicy.ShouldQueue(automaticScanImport, syncTerminal: true, hasFormalPoster)) return;
-            ImageTaskLaunchResult result = await imageTasks.EnqueueAsync(movieId, "Screenshot", token);
-            await logs.WriteAsync(result.TaskId, "Info", $"同步任务已结束且没有可用正式封面，已创建截图兜底任务：MovieId={movieId}。", token);
+            ImageDisplaySelectionResult? result = await imageWorkflow.SelectExistingScreenshotAsDisplayAsync(movieId, token);
+            if (result is null)
+            {
+                Console.WriteLine($"同步任务已结束且没有正式封面，未找到可用截图，已跳过封面兜底：MovieId={movieId}。");
+                return;
+            }
+            Console.WriteLine($"同步任务已结束且没有正式封面，已从已有截图选择展示图：MovieId={movieId}。");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error)
         {
-            Console.Error.WriteLine($"Could not queue screenshot fallback for MovieId={movieId}: {error}");
+            Console.Error.WriteLine($"Could not select screenshot fallback for MovieId={movieId}: {error}");
         }
     }
 

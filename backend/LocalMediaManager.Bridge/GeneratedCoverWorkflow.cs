@@ -51,48 +51,10 @@ public sealed class GeneratedCoverTaskService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        try {
-            await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
-            while (!stoppingToken.IsCancellationRequested) {
-                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
-                if (!await TryBusyOperationAsync("恢复备用封面任务", RequeueInterruptedTasksAsync, stoppingToken)) {
-                    await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
-                    continue;
-                }
-                GeneratedCoverSettingsDto? initial = await TryReadSettingsAsync(stoppingToken);
-                if (initial is null) {
-                    await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
-                    continue;
-                }
-                if (initial.Enabled && initial.CheckOnStartup && initial.BackgroundGeneration &&
-                    !await TryBusyOperationAsync("启动备用封面入队", token => EnqueueEligibleAsync(initial, token), stoppingToken)) {
-                    await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
-                    continue;
-                }
-                break;
-            }
-            var workers = new List<Task>();
-            while (!stoppingToken.IsCancellationRequested) {
-                await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
-                workers.RemoveAll(worker => worker.IsCompleted);
-                GeneratedCoverSettingsDto? current = await TryReadSettingsAsync(stoppingToken);
-                if (current is null) {
-                    await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken);
-                    continue;
-                }
-                if (current.Enabled && current.BackgroundGeneration) {
-                    int maxWorkers = SqlitePriority.ForegroundActive ? 1 : current.MaxConcurrentJobs;
-                    while (workers.Count < maxWorkers) {
-                        long? task = null;
-                        if (!await TryBusyOperationAsync("领取备用封面任务", async token => task = await ClaimAsync(token), stoppingToken)) break;
-                        if (task is null) break;
-                        workers.Add(RunWorkerAsync(task.Value, stoppingToken));
-                    }
-                }
-                if (workers.Count == 0) await Task.Delay(TimeSpan.FromSeconds(current.Enabled && current.BackgroundGeneration ? 2 : 5), stoppingToken);
-                else await Task.WhenAny(workers.Append(Task.Delay(TimeSpan.FromSeconds(2), stoppingToken)));
-            }
-        } catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
+        // 备用封面不再由后台自动入队或领取执行。同步结束时只会复用已有截图，
+        // 手动历史接口保留用于兼容旧数据，但不会在服务启动后恢复旧任务。
+        try { await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken); }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
     }
 
     internal static async Task<bool> TryBusyOperationAsync(string operation, Func<CancellationToken, Task> action,

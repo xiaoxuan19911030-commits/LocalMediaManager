@@ -166,6 +166,37 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         }
     }
 
+    public async Task<ImageDisplaySelectionResult?> SelectExistingScreenshotAsDisplayAsync(long movieId,
+        CancellationToken cancellationToken = default)
+    {
+        long? selectedImageId = null;
+        {
+            await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT Id,FilePath
+                  FROM Images
+                 WHERE MovieId=$movie AND ImageType='Screenshot'
+                   AND FilePath IS NOT NULL AND trim(FilePath)<>''
+                 ORDER BY IsPrimary DESC,Id DESC
+                """;
+            command.Parameters.AddWithValue("$movie", movieId);
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                long imageId = reader.GetInt64(0);
+                string path = reader.GetString(1);
+                if (!File.Exists(path)) continue;
+                selectedImageId = imageId;
+                break;
+            }
+        }
+        return selectedImageId.HasValue
+            ? await SetDisplayFromScreenshotAsync(movieId, selectedImageId.Value,
+                new ImageDisplaySelectionCommand(Confirmed: true), cancellationToken)
+            : null;
+    }
+
     public async Task<ImageDeletePreview> PreviewDeleteAsync(long imageId, CancellationToken cancellationToken = default)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);

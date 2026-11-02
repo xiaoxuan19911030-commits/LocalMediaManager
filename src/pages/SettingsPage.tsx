@@ -563,13 +563,13 @@ export default function SettingsPage() {
         </Paper>
         {category === 'general' && <GeneralSection snapshot={snapshot} system={draft.system} setSystem={(value) => updateDraft('system', value)} search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
         {category === 'dataServer' && <DataServerSection onRuntimeReady={() => void load()}/>}
-        {category === 'plugins' && <PluginsSection snapshot={snapshot} amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3 }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} setNotice={setNotice} onSave={() => saveAll()}/>}
+        {category === 'plugins' && <PluginsSection snapshot={snapshot} amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3 }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} generatedCover={generatedCoverDraft} setGeneratedCover={(value) => { setGeneratedCoverDraft(value); setSaveState('idle') }} setNotice={setNotice} onSave={() => saveAll()}/>}
         {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
         {category === 'mediaStorage' && <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>}
         {category === 'shortcuts' && <ShortcutSection system={draft.system} setSystem={(value) => updateDraft('system', value)}/>}
         {category === 'appearance' && <Stack spacing={2}>
           <AppearanceSection mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })}/>
-          <MovieWallSection value={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setValue={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))} generatedCover={generatedCoverDraft} setGeneratedCover={(value) => { setGeneratedCoverDraft(value); setSaveState('idle') }}/>
+          <MovieWallSection value={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setValue={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>
         </Stack>}
         {category === 'playback' && <PlaybackSection playback={draft.playback} setPlayback={(value) => updateDraft('playback', value)}/>}
         {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} ratingRetention={draft.ratingRetention} setRatingRetention={(value) => updateDraft('ratingRetention', value)} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
@@ -694,7 +694,7 @@ function MetadataSection({ metaTube, setMetaTube }: { metaTube: MetaTubeSettings
   </Stack>
 }
 
-function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, dmm, setDmm, javDb, setJavDb, minnano, setMinnano, wikipediaJp, setWikipediaJp, setNotice, onSave }: {
+function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, dmm, setDmm, javDb, setJavDb, minnano, setMinnano, wikipediaJp, setWikipediaJp, generatedCover, setGeneratedCover, setNotice, onSave }: {
   snapshot: SettingsSnapshot
   amane: AmaneSettings
   setAmane: (value: AmaneSettings) => void
@@ -712,6 +712,8 @@ function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, prov
   setMinnano: (value: WebMetadataSettings) => void
   wikipediaJp: WebMetadataSettings
   setWikipediaJp: (value: WebMetadataSettings) => void
+  generatedCover?: GeneratedCoverSettings
+  setGeneratedCover: Dispatch<SetStateAction<GeneratedCoverSettings | undefined>>
   setNotice: (value: string) => void
   onSave: () => Promise<boolean>
 }) {
@@ -930,6 +932,7 @@ function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, prov
         </Stack>
       </Stack>
     </SurfaceSection>
+    <GeneratedCoverSettingsSection value={generatedCover} setValue={setGeneratedCover}/>
     <SurfaceSection title="兼容 Provider" description="旧配置中可识别的元数据服务；仅作为兼容状态展示。">
       {groups.length ? <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', gap: 1 }}>
         {groups.map(group => <Card key={group.id} variant="outlined"><CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}>
@@ -1163,7 +1166,7 @@ function PlaybackSection({ playback, setPlayback }: { playback: PlaybackSettings
     {pickerError && <Alert severity="warning">{pickerError}</Alert>}
   </Stack></SurfaceSection>
 }
-function MovieWallSection({ value, setValue, generatedCover, setGeneratedCover }: { value: MovieWallDisplaySettings; setValue: (value: MovieWallDisplaySettings) => void; generatedCover?: GeneratedCoverSettings; setGeneratedCover: Dispatch<SetStateAction<GeneratedCoverSettings | undefined>> }) {
+function MovieWallSection({ value, setValue }: { value: MovieWallDisplaySettings; setValue: (value: MovieWallDisplaySettings) => void }) {
   const sizes: { key: MovieWallDisplaySettings['posterSize']; label: string; width: number; height: number }[] = [
     { key: 'small', label: '小', width: 46, height: 64 },
     { key: 'medium', label: '中', width: 58, height: 72 },
@@ -1192,7 +1195,6 @@ function MovieWallSection({ value, setValue, generatedCover, setGeneratedCover }
         <VisualChoiceRow label="默认视图" description="影片墙默认显示方式。" options={[{ key: 'grid', label: '卡片' }, { key: 'list', label: '列表' }]} value={value.defaultViewMode} onChange={defaultViewMode => setValue({ ...value, defaultViewMode })}/>
         <VisualChoiceRow label="封面裁切" description="控制封面图片的裁切位置。" options={[{ key: 'AutoFace', label: '智能' }, { key: 'Left', label: '居左' }, { key: 'Center', label: '居中' }, { key: 'Right', label: '居右' }]} value={value.coverCropMode} onChange={coverCropMode => setValue({ ...value, coverCropMode })}/>
       </Stack>
-      <GeneratedCoverSettingsSection value={generatedCover} setValue={setGeneratedCover}/>
       <Typography variant="body2" color="text.secondary">默认值：展示墙海报、详情页背景图、卡片视图。</Typography>
     </Stack>
   </SurfaceSection>
@@ -1516,13 +1518,9 @@ function GeneratedCoverSettingsSection({ value, setValue }: { value?: GeneratedC
   if (!value) return null
   return <Box sx={{ mt: 1, pt: 1.5, borderTop: 1, borderColor: 'divider' }}>
     <Typography variant="h6" sx={{ fontWeight: 850 }}>AI / 封面生成</Typography>
-    <Typography variant="body2" color="text.secondary" sx={{ mt: .5 }}>仅在没有正式 Poster 时从本地视频生成智能截图池。同步得到 Poster 后会自动优先显示正式海报；不会修改视频、Poster、NFO 或上传图片。</Typography>
+    <Typography variant="body2" color="text.secondary" sx={{ mt: .5 }}>同步完成后如果没有正式海报，只从已有截图中选择一张作为展示图；没有截图就跳过，不会自动创建截图或封面生成任务。</Typography>
     <Stack spacing={.75} sx={{ mt: 1 }}>
-      <SettingRow label="自动生成备用封面" description="没有正式海报时生成本地备用封面。" control={<SettingSwitch checked={value.enabled} onChange={event => setValue({ ...value, enabled: event.target.checked })}/>}/>
-      <SettingRow label="启动时检查无海报影片" control={<SettingSwitch disabled={!value.enabled} checked={value.checkOnStartup} onChange={event => setValue({ ...value, checkOnStartup: event.target.checked })}/>}/>
-      <SettingRow label="后台自动生成" control={<SettingSwitch disabled={!value.enabled} checked={value.backgroundGeneration} onChange={event => setValue({ ...value, backgroundGeneration: event.target.checked })}/>}/>
-      <SettingRow label="检查范围" description="后台生成备用封面的影片范围。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={value.scope} disabled={!value.enabled} options={[{ value: 'Recent', label: '最近新增影片' }, { value: 'All', label: '全部影片' }]} onChange={scope => setValue({ ...value, scope })}/></Box>}/>
-      <SettingRow label="后台并发数" description="允许范围 1-4。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(value.maxConcurrentJobs)} disabled={!value.enabled || !value.backgroundGeneration} options={[1, 2, 3, 4].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setValue({ ...value, maxConcurrentJobs: Number(next) })}/></Box>}/>
+      <SettingRow label="同步后复用已有截图" description="没有正式海报时，从当前影片已有截图中选择展示图。" control={<SettingSwitch checked={value.enabled} onChange={event => setValue({ ...value, enabled: event.target.checked })}/>}/>
     </Stack>
   </Box>
 }
