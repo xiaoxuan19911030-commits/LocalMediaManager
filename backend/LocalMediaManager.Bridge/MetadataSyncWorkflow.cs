@@ -126,37 +126,42 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
 
     public async Task<IReadOnlyList<SavedImage>> DownloadAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
-        ImageDownloadOptions? options = null)
+        ImageDownloadOptions? options = null, ProviderNetworkSettingsDto? network = null)
     {
         using IDisposable slot = await (gates?.ImageDownload ?? new ResourceGate(1)).EnterAsync(cancellationToken);
         ImageDownloadBatchResult result = await DownloadCoreAsync(pathResolver, movie, images, timeoutSeconds,
-            overwriteExisting, cancellationToken, options, continueOnError: false, optionsForImage: null);
+            overwriteExisting, cancellationToken, options, continueOnError: false, optionsForImage: null, network);
         return result.Images;
     }
 
     public Task<ImageDownloadBatchResult> DownloadBatchAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
-        ImageDownloadOptions? options = null, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage = null) =>
+        ImageDownloadOptions? options = null, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage = null,
+        ProviderNetworkSettingsDto? network = null) =>
         DownloadBatchCoreAsync(pathResolver, movie, images, timeoutSeconds, overwriteExisting, cancellationToken, options,
-            continueOnError: true, optionsForImage: optionsForImage);
+            continueOnError: true, optionsForImage: optionsForImage, network);
 
     private async Task<ImageDownloadBatchResult> DownloadBatchCoreAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
-        ImageDownloadOptions? options, bool continueOnError, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage)
+        ImageDownloadOptions? options, bool continueOnError, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage,
+        ProviderNetworkSettingsDto? network)
     {
         using IDisposable slot = await (gates?.ImageDownload ?? new ResourceGate(1)).EnterAsync(cancellationToken);
         return await DownloadCoreAsync(pathResolver, movie, images, timeoutSeconds, overwriteExisting, cancellationToken,
-            options, continueOnError, optionsForImage);
+            options, continueOnError, optionsForImage, network);
     }
 
     private async Task<ImageDownloadBatchResult> DownloadCoreAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
-        ImageDownloadOptions? options, bool continueOnError, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage)
+        ImageDownloadOptions? options, bool continueOnError, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage,
+        ProviderNetworkSettingsDto? network)
     {
         var saved = new List<SavedImage>();
         var failures = new List<ImageDownloadFailure>();
         if (images.Count == 0) return new(saved, failures);
-        using HttpClient client = clients.CreateClient("MetadataImages");
+        using HttpClient client = network is null || network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
+            ? clients.CreateClient("MetadataImages")
+            : new HttpClient(ExternalImageHttpClient.CreateHandler(network));
         client.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
@@ -1048,7 +1053,8 @@ public sealed partial class MetadataSyncExecutor(
                 try {
                     ImageDownloadBatchResult download = await images.DownloadBatchAsync(pathResolver, new(movie.Id, movie.Code, movie.Title),
                         enabledImages, settings.TimeoutSeconds(metadata.Provider), overwrite, cancellationToken,
-                        optionsForImage: image => ImageOptionsForSource(settings, ImageSourceName(image, metadata.Provider)));
+                        optionsForImage: image => ImageOptionsForSource(settings, ImageSourceName(image, metadata.Provider)),
+                        network: settings.NetworkSettings);
                     var allSaved = download.Images.ToList();
                     var missingAddresses = new List<ImageDownloadFailure>();
                     string[] addresslessTypes = new[] { "Poster", "Fanart" }.Where(type =>
@@ -1136,7 +1142,8 @@ public sealed partial class MetadataSyncExecutor(
             if (actorImageImporter is not null && settings.DownloadImages(metadata.Provider) && metadata.ActorImages?.Count > 0 && (targets is null || targets.Contains("Actors"))) {
                 await StageAsync(taskId, "DownloadingImages", 92, $"下载演员头像（{metadata.ActorImages.Count} 项）", cancellationToken);
                 MovieImageImportResult actorImages = await actorImageImporter.ImportActorImagesAsync(
-                    metadata.ActorImages, metadata.Provider, settings.TimeoutSeconds(metadata.Provider), overwrite, cancellationToken);
+                    metadata.ActorImages, metadata.Provider, settings.TimeoutSeconds(metadata.Provider), overwrite, cancellationToken,
+                    network: settings.NetworkSettings);
                 foreach (string warning in actorImages.Warnings)
                     await logs.WriteAsync(taskId, "Warning", warning, cancellationToken);
                 if (actorImages.ActorImagesDownloaded > 0)

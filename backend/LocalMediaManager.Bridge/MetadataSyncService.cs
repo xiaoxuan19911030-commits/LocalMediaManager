@@ -52,12 +52,14 @@ public sealed class MetadataSyncService(
                 using var deletePermit = await MediaMutationGuard.EnterAsync(importer.DatabasePath, movie.Id, [movie.PrimaryFile, movie.NfoPath], cancellationToken);
                 if (imageImporter is not null) {
                     MdcNgSettingsDto imageSettings = await settings.ReadMdcNgAsync();
-                    images = await imageImporter.PrepareAsync(movie, scrape.Metadata, imageSettings.TimeoutSeconds, request.Overwrite, cancellationToken);
+                    images = await imageImporter.PrepareAsync(movie, scrape.Metadata, imageSettings.TimeoutSeconds, request.Overwrite, cancellationToken,
+                        await settings.ReadNetworkAsync());
                 }
                 import = await importer.ImportAsync(request.MovieId.Value, scrape.Metadata, request.Overwrite, images?.PreparedFiles, cancellationToken);
                 if (imageImporter is not null) {
                     MdcNgSettingsDto imageSettings = await settings.ReadMdcNgAsync();
-                    MovieImageImportResult actorImages = await imageImporter.ImportActorImagesAsync(scrape.Metadata, imageSettings.TimeoutSeconds, request.Overwrite, cancellationToken);
+                    MovieImageImportResult actorImages = await imageImporter.ImportActorImagesAsync(scrape.Metadata, imageSettings.TimeoutSeconds, request.Overwrite, cancellationToken,
+                        await settings.ReadNetworkAsync());
                     images = images is null
                         ? actorImages
                         : images with {

@@ -49,11 +49,12 @@ public sealed class AiModelRegistry
         // read-only mount for the external SSD model. If that mount does not
         // contain the bundled resource, use the packaged copy instead.
         if (string.Equals(new DirectoryInfo(ModelRoot).Name, "models", StringComparison.OrdinalIgnoreCase)
-            && !File.Exists(configuredPath)
-            && relativePath.StartsWith("AppResources" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            && !File.Exists(configuredPath))
         {
             string bundledPath = Path.Combine(AppContext.BaseDirectory, relativePath);
             if (File.Exists(bundledPath)) return bundledPath;
+            string bundledModelsPath = Path.Combine(AppContext.BaseDirectory, "models", Path.GetFileName(relativePath));
+            if (File.Exists(bundledModelsPath)) return bundledModelsPath;
         }
         return configuredPath;
     }

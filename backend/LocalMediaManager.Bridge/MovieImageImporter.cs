@@ -15,7 +15,7 @@ public sealed class MovieImageImporter(
     IHttpClientFactory clients)
 {
     public async Task<MovieImageImportResult> PrepareAsync(SyncMovie movie, MovieMetadata metadata,
-        int timeoutSeconds, bool overwrite, CancellationToken cancellationToken)
+        int timeoutSeconds, bool overwrite, CancellationToken cancellationToken, ProviderNetworkSettingsDto? network = null)
     {
         var savedImages = new List<SavedImage>();
         var createdPaths = new List<string>();
@@ -24,7 +24,8 @@ public sealed class MovieImageImporter(
         if (images.Count > 0) {
             try {
                 IReadOnlyList<SavedImage> saved = await downloader.DownloadAsync(pathResolver,
-                    new(movie.Id, movie.Code, movie.Title), images, timeoutSeconds, overwrite, cancellationToken);
+                    new(movie.Id, movie.Code, movie.Title), images, timeoutSeconds, overwrite, cancellationToken,
+                    network: network);
                 savedImages.AddRange(saved);
                 createdPaths.AddRange(saved.Where(value => value.Created).Select(value => value.Path));
             } catch (Exception error) when (error is not OperationCanceledException) {
@@ -36,20 +37,20 @@ public sealed class MovieImageImporter(
     }
 
     public async Task<MovieImageImportResult> ImportActorImagesAsync(MovieMetadata metadata,
-        int timeoutSeconds, bool overwrite, CancellationToken cancellationToken)
+        int timeoutSeconds, bool overwrite, CancellationToken cancellationToken, ProviderNetworkSettingsDto? network = null)
     {
-        return await ImportActorImagesAsync(metadata.ActorImages, metadata.Provider, timeoutSeconds, overwrite, cancellationToken);
+        return await ImportActorImagesAsync(metadata.ActorImages, metadata.Provider, timeoutSeconds, overwrite, cancellationToken, network: network);
     }
 
     public async Task<MovieImageImportResult> ImportActorImagesAsync(IReadOnlyList<ActorImageMetadata>? actors, string provider,
         int timeoutSeconds, bool overwrite, CancellationToken cancellationToken, string? bearerToken = null,
-        string? restrictedOrigin = null, string? cookie = null)
+        string? restrictedOrigin = null, string? cookie = null, ProviderNetworkSettingsDto? network = null)
     {
         int actorImages = 0;
         var warnings = new List<string>();
         foreach (ActorImageMetadata actor in actors ?? []) {
             try {
-                if (await ImportActorImageAsync(actor, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie))
+                if (await ImportActorImageAsync(actor, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie, network))
                     actorImages++;
             } catch (Exception error) when (error is not OperationCanceledException) {
                 warnings.Add($"ActorAvatar {actor.Name}: {ImageDownloadService.SafeFailureReason(error)}");
@@ -60,14 +61,14 @@ public sealed class MovieImageImporter(
 
     public async Task<MovieImageImportResult> ImportActorImagesAsync(IReadOnlyList<ActorImageImportTarget>? actors, string provider,
         int timeoutSeconds, bool overwrite, CancellationToken cancellationToken, string? bearerToken = null,
-        string? restrictedOrigin = null, string? cookie = null)
+        string? restrictedOrigin = null, string? cookie = null, ProviderNetworkSettingsDto? network = null)
     {
         int actorImages = 0;
         var warnings = new List<string>();
         foreach (ActorImageImportTarget actor in actors ?? []) {
             try {
                 if (actor.ActorId <= 0) throw new InvalidOperationException("演员 ID 无效，未写入头像。");
-                if (await ImportActorImageAsync(actor.ActorId, actor.Name, actor.ImageUrl, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie))
+                if (await ImportActorImageAsync(actor.ActorId, actor.Name, actor.ImageUrl, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie, network))
                     actorImages++;
             } catch (Exception error) when (error is not OperationCanceledException) {
                 warnings.Add($"ActorAvatar {actor.Name}: {ImageDownloadService.SafeFailureReason(error)}");
@@ -90,20 +91,22 @@ public sealed class MovieImageImporter(
 
     private async Task<bool> ImportActorImageAsync(ActorImageMetadata actor, string provider, int timeoutSeconds,
         bool overwrite, CancellationToken cancellationToken, string? bearerToken = null, string? restrictedOrigin = null,
-        string? cookie = null)
+        string? cookie = null, ProviderNetworkSettingsDto? network = null)
     {
         long actorId = await FindActorIdAsync(actor.Name, cancellationToken);
         if (actorId <= 0) return false;
-        return await ImportActorImageAsync(actorId, actor.Name, actor.ImageUrl, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie);
+        return await ImportActorImageAsync(actorId, actor.Name, actor.ImageUrl, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie, network);
     }
 
     private async Task<bool> ImportActorImageAsync(long actorId, string actorName, string imageUrl, string provider, int timeoutSeconds,
         bool overwrite, CancellationToken cancellationToken, string? bearerToken = null, string? restrictedOrigin = null,
-        string? cookie = null)
+        string? cookie = null, ProviderNetworkSettingsDto? network = null)
     {
         if (!overwrite && await HasActiveActorImageAsync(actorId, cancellationToken)) return false;
 
-        using HttpClient client = clients.CreateClient("MetadataImages");
+        using HttpClient client = network is null || network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
+            ? clients.CreateClient("MetadataImages")
+            : new HttpClient(ExternalImageHttpClient.CreateHandler(network));
         client.Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 10, 180));
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));

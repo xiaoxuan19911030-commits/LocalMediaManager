@@ -119,7 +119,8 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
                             ? await settings.ReadAmaneAsync() : null;
                         MovieImageImportResult avatar = await imageImporter.ImportActorImagesAsync(
                             [new ActorImageImportTarget(actor.Id, actor.Name, avatarCandidate.Profile.AvatarUrl!)], avatarCandidate.Source,
-                            20, overwrite: false, cancellationToken, amaneSettings?.ApiToken, amaneSettings?.BaseUrl);
+                            20, overwrite: false, cancellationToken, amaneSettings?.ApiToken, amaneSettings?.BaseUrl,
+                            network: await settings.ReadNetworkAsync());
                         downloadedAvatars += avatar.ActorImagesDownloaded;
                         warnings.AddRange(avatar.Warnings);
                         if (onActorLog is not null) {
@@ -202,7 +203,8 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
 
                 MovieImageImportResult imported = await imageImporter.ImportActorImagesAsync(
                     [new ActorImageImportTarget(actor.Id, actorInfo.Name, image.ImageUrl)], "JavBus", javBusSettings.TimeoutSeconds, overwrite: false, cancellationToken,
-                    restrictedOrigin: javBusSettings.BaseUrl, cookie: javBusSettings.Cookie);
+                    restrictedOrigin: javBusSettings.BaseUrl, cookie: javBusSettings.Cookie,
+                    network: await settings.ReadNetworkAsync());
                 warnings.AddRange(imported.Warnings);
                 if (onActorLog is not null) {
                     if (imported.ActorImagesDownloaded > 0)

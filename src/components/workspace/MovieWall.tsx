@@ -35,6 +35,13 @@ const controlSx = {
   },
 }
 
+function formatMediaFileSize(bytes: number) {
+  if (!bytes || bytes < 0) return '未知'
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(2)} MB`
+  return `${(bytes / 1024).toFixed(0)} KB`
+}
+
 function FloatingFilterButton({ label, value, onClick, minWidth = 104 }: { label: string; value: string; onClick: (event: MouseEvent<HTMLButtonElement>) => void; minWidth?: number }) {
   return <Box sx={{ position: 'relative', flex: '0 0 auto', pt: .35 }}>
     <Typography component="span" variant="caption" sx={{ position: 'absolute', top: -2, left: 10, zIndex: 1, px: .45, bgcolor: 'background.paper', color: 'text.secondary', lineHeight: 1, fontSize: '.72rem' }}>
@@ -823,7 +830,10 @@ export function MovieWall({
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
     <Dialog open={Boolean(fileChoice)} onClose={() => setFileChoice(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>选择播放文件</DialogTitle>
-      <DialogContent dividers><Stack spacing={1}>{fileChoice?.movie.mediaFiles.filter(file => file.existsState !== 'Missing').map(file => <Button key={file.id} variant="outlined" onClick={() => { void playMovieFile(fileChoice.movie.id, file.id).then(() => setNotice(`正在打开：${file.fileName}`)).catch((reason: Error) => setNotice(reason.message)); setFileChoice(undefined) }}>{file.partIndex ? `第 ${file.partIndex} 段：` : ''}{file.edition ? `${file.edition}：` : ''}{file.fileName}</Button>)}</Stack></DialogContent>
+      <DialogContent dividers><Stack spacing={1}>{fileChoice?.movie.mediaFiles.filter(file => file.existsState !== 'Missing').map(file => <Button key={file.id} variant="outlined" onClick={() => { void playMovieFile(fileChoice.movie.id, file.id).then(() => setNotice(`正在打开：${file.fileName}`)).catch((reason: Error) => setNotice(reason.message)); setFileChoice(undefined) }} sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: .25, textAlign: 'left' }}>
+        <Typography component="span" noWrap sx={{ maxWidth: '100%', fontWeight: 700 }}>{file.partIndex ? `第 ${file.partIndex} 段：` : ''}{file.edition ? `${file.edition}：` : ''}{file.fileName}</Typography>
+        <Typography component="span" variant="caption" color="text.secondary">分辨率：{file.resolutionWidth && file.resolutionHeight ? `${file.resolutionWidth} × ${file.resolutionHeight}` : '未知'}　文件大小：{formatMediaFileSize(file.fileSize)}</Typography>
+      </Button>)}</Stack></DialogContent>
       <DialogActions><Button onClick={() => setFileChoice(undefined)}>取消</Button></DialogActions>
     </Dialog>
   </WorkspacePage>

@@ -29,7 +29,8 @@ public sealed partial class MetadataSyncExecutor
             ImageDownloadOptions? options = ImageOptionsForSource(settings, source);
             try {
                 ImageDownloadBatchResult result = await images.DownloadBatchAsync(pathResolver,
-                    new(movie.Id, movie.Code, movie.Title), [candidate], settings.TimeoutSeconds(source), false, token, options);
+                    new(movie.Id, movie.Code, movie.Title), [candidate], settings.TimeoutSeconds(source), false, token, options,
+                    network: settings.NetworkSettings);
                 saved.AddRange(result.Images);
                 failures.AddRange(result.Failures);
                 if (result.Images.Any(image => image.Type.Equals(type, StringComparison.OrdinalIgnoreCase)))

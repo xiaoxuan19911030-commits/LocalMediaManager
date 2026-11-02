@@ -725,7 +725,8 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                             .ToArray();
                         ImageDownloadBatchResult download = await images.DownloadBatchAsync(pathResolver,
                             new MediaStorageMovie(current.MovieId, current.Code, current.Title), selected,
-                            checkedContext.TimeoutSeconds(provider), false, token, ImageOptions(provider, checkedContext));
+                            checkedContext.TimeoutSeconds(provider), false, token, ImageOptions(provider, checkedContext),
+                            network: checkedContext.NetworkSettings);
                         savedImages.AddRange(download.Images);
                         createdPaths.AddRange(download.Images.Where(value => value.Created).Select(value => value.Path));
                         foreach (string field in imageTargets.Where(field => download.Images.Any(image => image.Type.Equals(field, StringComparison.OrdinalIgnoreCase))))
@@ -754,7 +755,8 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                             try {
                                 ImageDownloadBatchResult retry = await images.DownloadBatchAsync(pathResolver,
                                     new MediaStorageMovie(current.MovieId, current.Code, current.Title), [alternate],
-                                    checkedContext.TimeoutSeconds(provider), false, token, ImageOptions(provider, checkedContext));
+                                    checkedContext.TimeoutSeconds(provider), false, token, ImageOptions(provider, checkedContext),
+                                    network: checkedContext.NetworkSettings);
                                 savedImages.AddRange(retry.Images);
                                 createdPaths.AddRange(retry.Images.Where(value => value.Created).Select(value => value.Path));
                                 if (retry.Images.Any(image => image.Type.Equals(type, StringComparison.OrdinalIgnoreCase))) {

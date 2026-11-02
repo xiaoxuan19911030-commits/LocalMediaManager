@@ -39,7 +39,7 @@ export default function LibrariesPage() {
   useEffect(() => { void load() }, [load])
 
   const totals = useMemo(() => ({
-    movies: libraries?.reduce((sum, item) => sum + item.movieCount, 0) ?? 0,
+    movies: libraries?.[0]?.uniqueMovieCount ?? 0,
     missing: libraries?.reduce((sum, item) => sum + item.missingCount, 0) ?? 0,
     folders: libraries?.reduce((sum, item) => sum + item.folders.length, 0) ?? 0,
   }), [libraries])
@@ -97,7 +97,7 @@ export default function LibrariesPage() {
 
   const stats = libraries && <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(190px,1fr))', gap: 1.5 }}>
     <StatCard label="媒体库" value={libraries.length} icon={<StorageRoundedIcon/>}/>
-    <StatCard label="关联影片" value={totals.movies} icon={<StorageRoundedIcon/>} tone="success.main"/>
+    <StatCard label="去重影片" value={totals.movies} icon={<StorageRoundedIcon/>} tone="success.main"/>
     <StatCard label="文件缺失" value={totals.missing} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/>
   </Box>
 
@@ -110,7 +110,7 @@ export default function LibrariesPage() {
       const online = library.availabilityStatus !== 'Offline'
       return <Card key={library.id}><CardContent>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', gap: 2, mb: 2, flexWrap: 'wrap' }}>
-          <Box sx={{ display: 'flex', gap: 1.5 }}><Box sx={{ width: 46, height: 46, borderRadius: 2.25, bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}><StorageRoundedIcon color="primary"/></Box><Box><Typography variant="h6" sx={{ fontWeight: 800 }}>{library.name}</Typography><Typography variant="body2" color="text.secondary">{library.libraryType === 'Standard' ? '标准影片库' : '普通媒体库'} · {sourceLabel} · {library.description || '媒体库'} · {library.movieCount} 部影片</Typography></Box></Box>
+          <Box sx={{ display: 'flex', gap: 1.5 }}><Box sx={{ width: 46, height: 46, borderRadius: 2.25, bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}><StorageRoundedIcon color="primary"/></Box><Box><Typography variant="h6" sx={{ fontWeight: 800 }}>{library.name}</Typography><Typography variant="body2" color="text.secondary">{library.libraryType === 'Standard' ? '标准影片库' : library.libraryType === 'Folder' ? '文件夹媒体库' : '普通媒体库'} · {sourceLabel} · {library.description || '媒体库'} · {library.movieCount} 部影片</Typography></Box></Box>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <StatusBadge tone={library.enabled ? 'success' : 'neutral'} label={library.enabled ? '已启用' : '已停用'}/>
             <StatusBadge tone={online ? 'success' : 'warning'} label={online ? '在线' : '离线'}/>

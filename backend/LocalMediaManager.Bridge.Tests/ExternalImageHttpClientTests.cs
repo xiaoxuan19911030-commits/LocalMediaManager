@@ -30,4 +30,25 @@ public sealed class ExternalImageHttpClientTests
         Assert.True(proxy.IsBypassed(destination));
         Assert.Equal(destination, proxy.GetProxy(destination));
     }
+
+    [Fact]
+    public void Manual_metadata_network_proxy_is_used_for_public_images()
+    {
+        using HttpClientHandler handler = ExternalImageHttpClient.CreateHandler(
+            new ProviderNetworkSettingsDto("Manual", "http://nas-public-xray:17890"));
+
+        Assert.True(handler.UseProxy);
+        PublicResourceProxy configured = Assert.IsType<PublicResourceProxy>(handler.Proxy);
+        Assert.Equal("http://nas-public-xray:17890/", configured.GetProxy(new Uri("https://cdn.example.com/poster.jpg")).ToString());
+        Assert.Equal(new Uri("http://metatube:8080/image.jpg"), configured.GetProxy(new Uri("http://metatube:8080/image.jpg")));
+    }
+
+    [Fact]
+    public void Direct_metadata_network_disables_image_proxy()
+    {
+        using HttpClientHandler handler = ExternalImageHttpClient.CreateHandler(
+            new ProviderNetworkSettingsDto("Direct", "http://nas-public-xray:17890"));
+
+        Assert.False(handler.UseProxy);
+    }
 }

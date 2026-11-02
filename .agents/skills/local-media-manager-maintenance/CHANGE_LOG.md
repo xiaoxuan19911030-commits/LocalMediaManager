@@ -3971,3 +3971,23 @@
 - **处理：** MetadataSyncWorkflow 生产默认 MaxConcurrentSyncTasks 从 1 调整为 4；保留 Harness 可覆盖测试并发和后续 NAS 验收入口。未修改任务恢复、取消、数据库结构、原始视频或资源文件逻辑。
 - **验证：** Bridge MetadataSync 专项测试 110/110 通过；Performance Harness 构建通过；前一轮 1/2/4/6/8/10/15 路隔离压测全部正确性通过。安装包未生成。
 - **回退：** 如 NAS 小批量验收出现前台延迟、锁等待或错误，可将该常量恢复为 1；当前未触碰正式 NAS 数据。
+
+## 2026-11-03 — LIBRARY-COUNTS-FOLDER-PICKER-PERSON-MODEL
+
+- **授权与范围：** 用户要求修复媒体库统计数字不一致、文件夹媒体库无法选择目录、人物检测模型不存在；未构建、未部署、未操作正式 NAS 或用户媒体数据。
+- **根因：** 媒体库页面把每个库的关联影片数相加，重复归属会放大总数；媒体库列表文案只区分“标准/其他”，把已经保存的 `Folder` 类型误显示为“普通媒体库”；旧版后端只认 `IsFolder=1`，旧数据的 `LibraryType='Folder'` 标记也可能被 folder-page 拒绝；Docker 构建阶段删除了随应用发布的人物检测 ONNX 文件，而运行时 `/models` 挂载为空时没有回退到应用内副本。目录选择按钮本身保持原有授权浏览流程，未改动。
+- **处理：** API 增加启用媒体库范围的去重影片总数，页面改显示“去重影片”；列表明确显示“文件夹媒体库”，folder-page 同时兼容旧 `LibraryType='Folder'`；保留人物模型到 Server 镜像，并在 `/models` 缺失时回退到镜像内 `models/` 副本。按用户反馈撤回目录选择器和禁用筛选项相关改动。
+- **验证：** `FaceDetectionResultTests` 12/12 PASS；`pnpm exec tsc --noEmit` PASS；`git diff --check` PASS。未构建安装包，未进行 fnOS 真机验收。
+- **数据保护：** 未删除、迁移、覆盖数据库、图片、NFO、备份或原始影片；模型回退只读。
+## 2026-11-03 — MEDIA-FILE-DISPLAY-RESOLUTION-SIZE
+
+- **授权与范围：** 用户确认在关联文件列表中加入分辨率和文件大小，便于区分及删除；仅修改详情接口字段和播放文件选择弹窗显示，不改变删除、播放、媒体文件、数据库结构或任务流程。
+- **处理：** 复用 `MediaFiles.ResolutionWidth/ResolutionHeight` 与 `FileSize` 返回值；旧数据库缺少分辨率列时回退为“未知”，文件大小按 KB/MB/GB 紧凑显示。
+- **验证：** Bridge 项目构建通过（0 错误，保留既有 3 个 nullable 警告）；`pnpm exec tsc --noEmit` 通过；`git diff --check` 通过。未构建安装包、未部署 NAS。
+- **数据保护：** 未修改或删除数据库、媒体文件、图片、NFO、设置和任务数据。
+## 2026-11-03 — EXTERNAL-IMAGE-PROXY-FOLLOW-METADATA-NETWORK
+
+- **授权与范围：** 用户选择推荐方案，确认让 LMM 图片下载复用 `metadata.network` 代理；仅修改图片 HTTP 客户端的代理来源和同步/图片修复调用传递，不修改外部服务容器、图片目录、数据库内容或任务调度。
+- **处理：** 图片下载在运行时接收当前 `ProviderNetworkSettingsDto`；Manual 使用同一代理地址和凭据，Direct 关闭代理，System 保留系统代理行为；公网图片走代理，MetaTube/局域网地址继续直连。旧环境变量客户端保留兼容路径，未再作为同步流程的主配置来源。
+- **验证：** Bridge 构建通过（0 错误，保留既有 3 个 nullable 警告）；新增 Manual/Direct 图片代理专项测试；未构建安装包、未部署 NAS。
+- **数据保护：** 未修改或删除数据库、媒体文件、图片、NFO、设置和任务数据。

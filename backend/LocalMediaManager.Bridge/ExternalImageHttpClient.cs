@@ -17,6 +17,28 @@ internal static class ExternalImageHttpClient
         handler.Proxy = new PublicResourceProxy(proxy);
         return handler;
     }
+
+    public static HttpClientHandler CreateHandler(ProviderNetworkSettingsDto network)
+    {
+        var handler = new HttpClientHandler {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All,
+        };
+        ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network);
+        if (clean.ProxyMode.Equals("Direct", StringComparison.OrdinalIgnoreCase)) {
+            handler.UseProxy = false;
+            return handler;
+        }
+        handler.UseProxy = true;
+        if (!clean.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase)
+            || !Uri.TryCreate(clean.ProxyUrl, UriKind.Absolute, out Uri? proxy)
+            || proxy.Scheme is not ("http" or "https")) return handler;
+        var resourceProxy = new PublicResourceProxy(proxy);
+        if (!string.IsNullOrWhiteSpace(clean.Username))
+            resourceProxy.Credentials = new NetworkCredential(clean.Username, clean.Password);
+        handler.Proxy = resourceProxy;
+        return handler;
+    }
 }
 
 internal sealed class PublicResourceProxy(Uri proxy) : IWebProxy

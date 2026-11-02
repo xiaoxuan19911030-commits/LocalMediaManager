@@ -180,7 +180,8 @@ public sealed partial class MetadataSyncExecutor
                                 };
                                 try {
                                     ImageDownloadBatchResult result = await images.DownloadBatchAsync(pathResolver,
-                                        new(movie.Id, movie.Code, movie.Title), [candidate], settings.TimeoutSeconds(source), false, operation, options);
+                                        new(movie.Id, movie.Code, movie.Title), [candidate], settings.TimeoutSeconds(source), false, operation, options,
+                                        network: settings.NetworkSettings);
                                     foreach (SavedImage image in result.Images) {
                                         await EnsureRunnableAsync(taskId, operation);
                                         await assets.AttachRepairImageAsync(movie.Id, image.Type, image.Path, source, operation);

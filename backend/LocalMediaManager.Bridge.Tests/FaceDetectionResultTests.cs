@@ -58,8 +58,22 @@ public sealed class FaceDetectionResultTests
         string root = Path.Combine(Path.GetTempPath(), "lmm-models-test", "models");
         var registry = new AiModelRegistry(root);
 
-        Assert.Equal(Path.Combine(root, "ssd_mobilenet_v1_12-int8.onnx"),
-            registry.GetRequiredPath(AiModelRegistry.PersonDetector.Id));
+        string expected = File.Exists(Path.Combine(AppContext.BaseDirectory, "models", "ssd_mobilenet_v1_12-int8.onnx"))
+            ? Path.Combine(AppContext.BaseDirectory, "models", "ssd_mobilenet_v1_12-int8.onnx")
+            : Path.Combine(root, "ssd_mobilenet_v1_12-int8.onnx");
+        Assert.Equal(expected, registry.GetRequiredPath(AiModelRegistry.PersonDetector.Id));
+    }
+
+    [Fact]
+    public void ModelRootMountedAtModelsFallsBackToBundledPersonDetector()
+    {
+        string packaged = Path.Combine(AppContext.BaseDirectory, "models", "ssd_mobilenet_v1_12-int8.onnx");
+        if (!File.Exists(packaged)) return;
+
+        string root = Path.Combine(Path.GetTempPath(), "lmm-models-person-test", Guid.NewGuid().ToString("N"), "models");
+        var registry = new AiModelRegistry(root);
+
+        Assert.Equal(packaged, registry.GetRequiredPath(AiModelRegistry.PersonDetector.Id));
     }
 
     [Fact]

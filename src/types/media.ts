@@ -176,6 +176,7 @@ export interface MediaLibrary {
   sourceType: LibrarySourceType
   availabilityStatus: LibraryAvailabilityStatus
   lastAvailabilityCheckAt?: string
+  uniqueMovieCount?: number
 }
 
 export type LibraryType = 'Standard' | 'Local' | 'Folder'
@@ -257,6 +258,8 @@ export interface MediaFileItem {
   fileName: string
   extension?: string
   fileSize: number
+  resolutionWidth?: number
+  resolutionHeight?: number
   sourceType: string
   existsState: string
   primary: boolean

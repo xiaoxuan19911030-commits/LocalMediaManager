@@ -41,7 +41,7 @@ public sealed record LibraryFolderDto(long Id, string Path, bool Enabled, bool I
     string? LastScannedAt, IReadOnlyList<string> ExcludePatterns);
 public sealed record LibraryDto(long Id, string Name, string? Description, bool Enabled, long MovieCount,
     long MissingCount, IReadOnlyList<LibraryFolderDto> Folders, string LibraryType, string SourceType,
-    string AvailabilityStatus, string? LastAvailabilityCheckAt);
+    string AvailabilityStatus, string? LastAvailabilityCheckAt, long UniqueMovieCount = 0);
 public sealed record TaskStatusCountDto(string Type, string Status, long Count);
 public sealed record TaskPageDto(IReadOnlyList<TaskDto> Items, long Total, int Limit, int Offset, IReadOnlyList<TaskStatusCountDto> Counts);
 public sealed record TaskDto(long Id, string Type, string Status, string Name, double Progress, long TotalItems,
@@ -52,7 +52,7 @@ public sealed record NamedDto(long Id, string Name);
 public sealed record MediaFileDto(long Id, string Path, string FileName, string? Extension, long FileSize,
     string SourceType, string ExistsState, bool Primary, string? FileHash = null, bool RenamedByLmm = false,
     string? OriginalFileName = null, string? ManagedFileName = null, int? PartIndex = null,
-    string? Edition = null, string? FolderRelativePath = null);
+    string? Edition = null, string? FolderRelativePath = null, int ResolutionWidth = 0, int ResolutionHeight = 0);
 public sealed record MovieDetailDto(long Id, string? Code, string? Title, string? OriginalTitle, string? ReleaseDate,
     long DurationSeconds, string? Description, double ProviderRating, bool Scraped, string ScrapeStatus,
     string? NfoPath, string? ImportedAt, string UpdatedAt, bool Favorite, double UserRating, bool UserRatingSet, long PlayCount,
@@ -442,7 +442,7 @@ public static class ProductReader
         await using (var command = connection.CreateCommand()) {
             string folderProjection = hasFolderColumn ? "COALESCE(l.IsFolder,0)" : "0";
             string missingMovieProjection = hasFolderColumn
-                ? "COUNT(DISTINCT CASE WHEN COALESCE(l.IsFolder,0)=0 AND f.ExistsState='Missing' THEN f.MovieId END)"
+                ? "COUNT(DISTINCT CASE WHEN COALESCE(l.IsFolder,0)=0 AND l.LibraryType<>'Folder' AND f.ExistsState='Missing' THEN f.MovieId END)"
                 : "COUNT(DISTINCT CASE WHEN f.ExistsState='Missing' THEN f.MovieId END)";
             command.CommandText = $"""
                 SELECT l.Id,l.Name,l.Description,l.IsEnabled,
@@ -456,6 +456,11 @@ public static class ProductReader
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync()) libraries.Add((reader.GetInt64(0),reader.GetString(1),Text(reader,2),reader.GetInt64(3)==1,
                 reader.GetInt64(4),reader.GetInt64(5),reader.GetString(6),reader.GetInt64(7)==1,reader.GetString(8),reader.GetString(9),Text(reader,10)));
+        }
+        long uniqueMovieCount;
+        await using (var unique = connection.CreateCommand()) {
+            unique.CommandText = "SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE l.IsEnabled=1";
+            uniqueMovieCount = Convert.ToInt64(await unique.ExecuteScalarAsync() ?? 0);
         }
         var result = new List<LibraryDto>();
         foreach (var library in libraries) {
@@ -472,7 +477,7 @@ public static class ProductReader
                     reader.GetInt64(3)==1,reader.GetString(4),Text(reader,5),excludePatterns));
             }
             result.Add(new(library.Id,library.Name,library.Description,library.Enabled,library.Movies,library.Missing,folders,
-                library.IsFolder ? "Folder" : library.Type,library.SourceType,library.AvailabilityStatus,library.LastAvailabilityCheckAt));
+                library.IsFolder || string.Equals(library.Type, "Folder", StringComparison.OrdinalIgnoreCase) ? "Folder" : library.Type,library.SourceType,library.AvailabilityStatus,library.LastAvailabilityCheckAt,uniqueMovieCount));
         }
         return result;
     }
@@ -486,7 +491,7 @@ public static class ProductReader
             throw new ArgumentException("目录路径无效。", nameof(relativePath));
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
         string libraryCheck = hasFolderColumn
-            ? "l.LibraryType='Local' AND COALESCE(l.IsFolder,0)=1"
+            ? "(l.LibraryType='Folder' OR (l.LibraryType='Local' AND COALESCE(l.IsFolder,0)=1))"
             : "1=0";
         await using (var check = connection.CreateCommand()) {
             check.CommandText = $"SELECT COUNT(*) FROM Libraries l WHERE l.Id=$library AND l.IsEnabled=1 AND {libraryCheck}";
@@ -1322,13 +1327,16 @@ public static class ProductReader
             bool hasPartIndex = await HasColumnAsync(connection, "MediaFiles", "PartIndex");
             bool hasEdition = await HasColumnAsync(connection, "MediaFiles", "Edition");
             bool hasFolderRelativePath = await HasColumnAsync(connection, "MediaFiles", "FolderRelativePath");
+            bool hasResolution = await HasColumnAsync(connection, "MediaFiles", "ResolutionWidth")
+                && await HasColumnAsync(connection, "MediaFiles", "ResolutionHeight");
             string identitySelect = hasIdentityColumns ? ",FileHash,COALESCE(RenamedByLmm,0),OriginalFileName,ManagedFileName" : ",FileHash,0,NULL,NULL";
             string partSelect = hasPartIndex ? ",PartIndex" : ",NULL";
             string editionSelect = hasEdition ? ",Edition" : ",NULL";
             string relativeSelect = hasFolderRelativePath ? ",FolderRelativePath" : ",NULL";
+            string resolutionSelect = hasResolution ? ",COALESCE(ResolutionWidth,0),COALESCE(ResolutionHeight,0)" : ",0,0";
             string partOrder = hasPartIndex ? "COALESCE(PartIndex,2147483647)" : "CASE WHEN 1=1 THEN 2147483647 END";
-            command.CommandText=$"SELECT Id,FilePath,FileName,Extension,FileSize,SourceType,ExistsState,IsPrimary{identitySelect}{partSelect}{editionSelect}{relativeSelect} FROM MediaFiles WHERE MovieId=$id ORDER BY IsPrimary DESC,{partOrder},Id"; command.Parameters.AddWithValue("$id",movieId);
-            await using var reader=await command.ExecuteReaderAsync(); while(await reader.ReadAsync()) files.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),Text(reader,3),reader.GetInt64(4),reader.GetString(5),reader.GetString(6),reader.GetInt64(7)==1,Text(reader,8),reader.GetInt64(9)==1,Text(reader,10),Text(reader,11),reader.IsDBNull(12) ? null : Convert.ToInt32(reader.GetInt64(12)),Text(reader,13),Text(reader,14)));
+            command.CommandText=$"SELECT Id,FilePath,FileName,Extension,FileSize{resolutionSelect},SourceType,ExistsState,IsPrimary{identitySelect}{partSelect}{editionSelect}{relativeSelect} FROM MediaFiles WHERE MovieId=$id ORDER BY IsPrimary DESC,{partOrder},Id"; command.Parameters.AddWithValue("$id",movieId);
+            await using var reader=await command.ExecuteReaderAsync(); while(await reader.ReadAsync()) files.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),Text(reader,3),reader.GetInt64(4),reader.GetString(7),reader.GetString(8),reader.GetInt64(9)==1,Text(reader,10),reader.GetInt64(11)==1,Text(reader,12),Text(reader,13),reader.IsDBNull(14) ? null : Convert.ToInt32(reader.GetInt64(14)),Text(reader,15),Text(reader,16),reader.GetInt32(17),reader.GetInt32(18)));
         }
         bool standardLibrary = true;
         if (await ColumnExistsAsync(connection, "Libraries", "LibraryType")) await using (var command = connection.CreateCommand()) {
