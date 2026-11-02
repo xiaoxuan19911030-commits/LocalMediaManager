@@ -252,3 +252,11 @@
 - **处理：** 迁移服务按 `Id` 读取/更新 `Movies.NfoPath`、`Images.FilePath`、`NfoDocuments.FilePath`、`ImageCacheEntries` 两个资源路径及 `GeneratedCoverInfo.GeneratedCoverPath`，复制后逐文件大小/SHA-256 校验，缺失或冲突则整批失败并清理本批新文件；自动计划改为只排队未完成刮削影片，手动库同步保持原行为。
 - **验证：** Bridge 项目构建通过（0 错误，保留既有 3 个 nullable 警告）；专项测试正在运行。未连接或修改 NAS，未移动正式媒体。
 - **最终验证补充：** `dotnet test ... --filter "FullyQualifiedName~SettingsSaveCoordinatorTests|FullyQualifiedName~MetadataSyncAutomationHandlerTests|FullyQualifiedName~MetadataSyncWorkflowTests"`：140/140 通过；`pnpm exec tsc --noEmit` 通过；`git diff --check` 通过。未连接或修改 NAS。
+
+## 2026-11-02 — MEDIA-STORAGE-AUTOSYNC-FIX-2.4.4-RELEASE
+
+- **授权与范围：** 按用户要求生成可手动导入 fnOS 的测试安装包；包含媒体资源目录迁移、自动同步重复排队修复及此前 Cookie 修复。未上传 GHCR、未安装 NAS、未迁移或覆盖用户正式数据。
+- **版本与提交：** VERSION 从 2.4.3 递增到 2.4.4；发布提交 revision 为 `5cc3eda615b62a47ba4ede8d9a216724f7141305`。
+- **产物：** `artifacts/fnos-release-2.4.4/localmediamanager-images-2.4.4.tar` 与 `artifacts/fnos-release-2.4.4/localmediamanager-2.4.4.fpk`；FPK 不内置镜像，Compose 仅包含 Server、Gateway、Remote Edge 三个核心服务。
+- **校验：** 镜像 tar `IMAGE_TAR_COMPLETE=PASS`，发布预检通过，媒体授权回归通过；FPK SHA-256=`350DCC39A436F3591C32EF7FEBE6BDE2ECF440F117D9A1947B64A0B2D1AAAB1D`，镜像 tar SHA-256=`10F4AE8B14FA5E15F5589413D170262415957AEB84995CC0F40D5CF317ABFF6B`。
+- **限制：** `FNOS_PLATFORM_EVENTS=NOT_TESTED`；NAS 真机安装和升级后页面/挂载验收仍待用户手动完成。
