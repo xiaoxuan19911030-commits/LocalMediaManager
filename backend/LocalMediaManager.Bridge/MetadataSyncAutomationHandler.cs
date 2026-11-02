@@ -21,7 +21,7 @@ public sealed class MetadataSyncAutomationHandler
     private readonly Func<CancellationToken, Task<BatchTaskMutationResult>> enqueue;
 
     public MetadataSyncAutomationHandler(MetadataSyncExecutor executor)
-        : this(token => executor.EnqueueLibraryAsync(null).WaitAsync(token)) { }
+        : this(token => executor.EnqueueLibraryAsync(null, onlyUnscraped: true).WaitAsync(token)) { }
 
     internal MetadataSyncAutomationHandler(Func<CancellationToken, Task<BatchTaskMutationResult>> enqueue)
     {

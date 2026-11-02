@@ -116,13 +116,15 @@ public sealed class SettingsSaveCoordinator(
         // Secret fields are not always returned to a web client after an
         // older deployment redacts them. An empty incoming Cookie therefore
         // means "leave the saved credential unchanged" during a unified save.
-        if (string.IsNullOrWhiteSpace(clean.JavBus.Cookie) && !string.IsNullOrWhiteSpace(before.JavBus.Cookie))
+        if (!clean.JavBus.CookieUpdateRequested && string.IsNullOrWhiteSpace(clean.JavBus.Cookie) && !string.IsNullOrWhiteSpace(before.JavBus.Cookie))
             clean = clean with { JavBus = clean.JavBus with { Cookie = before.JavBus.Cookie } };
         IReadOnlyList<string> changed = ChangedFields(before, clean);
         if (changed.Count == 0) return new(clean, [], "设置没有变化。");
 
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
+        if (!string.Equals(before.MediaStorage.RootPath, clean.MediaStorage.RootPath, StringComparison.OrdinalIgnoreCase))
+            await new MediaStorageMigrationService().MigrateAsync(connection, transaction, before.MediaStorage.RootPath, clean.MediaStorage.RootPath, token);
         await StoreAsync(connection, transaction, "metadata.metatube.enabled", clean.MetaTube.Enabled, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.baseUrl", clean.MetaTube.BaseUrl, "string", token);
         await StoreAsync(connection, transaction, "metadata.metatube.timeoutSeconds", clean.MetaTube.TimeoutSeconds, "integer", token);
@@ -190,7 +192,7 @@ public sealed class SettingsSaveCoordinator(
         await transaction.CommitAsync(token);
         if (changed.Contains("mediaStorage", StringComparer.Ordinal) || changed.Contains("dataBackup", StringComparer.Ordinal))
             SignalFnOSStorageReconcile();
-        return new(clean, changed, "设置已保存。");
+        return new(clean with { JavBus = clean.JavBus with { CookieUpdateRequested = false } }, changed, "设置已保存。");
     }
 
     private static void SignalFnOSStorageReconcile()

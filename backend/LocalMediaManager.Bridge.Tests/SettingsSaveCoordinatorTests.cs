@@ -285,6 +285,30 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
         Assert.Equal(Path.GetFullPath(backupRoot), saved.DataBackup.BackupDirectory);
     }
 
+    [Fact]
+    public async Task JavBusCookieCanBeExplicitlyReplacedOrCleared()
+    {
+        UnifiedSettingsDto current = await coordinator.ReadAsync();
+        await coordinator.SaveAsync(current with
+        {
+            JavBus = current.JavBus with { Cookie = "old-cookie", CookieUpdateRequested = true },
+        });
+        Assert.Equal("old-cookie", (await coordinator.ReadAsync()).JavBus.Cookie);
+
+        UnifiedSettingsSaveResult result = await coordinator.SaveAsync((await coordinator.ReadAsync()) with
+        {
+            JavBus = current.JavBus with { Cookie = "new-cookie", CookieUpdateRequested = true },
+        });
+        Assert.False(result.Settings.JavBus.CookieUpdateRequested);
+        Assert.Equal("new-cookie", (await coordinator.ReadAsync()).JavBus.Cookie);
+
+        await coordinator.SaveAsync((await coordinator.ReadAsync()) with
+        {
+            JavBus = current.JavBus with { Cookie = "", CookieUpdateRequested = true },
+        });
+        Assert.Equal("", (await coordinator.ReadAsync()).JavBus.Cookie);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

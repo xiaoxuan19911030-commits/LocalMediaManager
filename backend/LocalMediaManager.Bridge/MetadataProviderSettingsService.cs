@@ -41,7 +41,8 @@ public sealed record JavBusSettingsDto(
     string Cookie,
     bool DownloadImages,
     bool FillMissingOnly,
-    IReadOnlyList<string>? MirrorUrls = null);
+    IReadOnlyList<string>? MirrorUrls = null,
+    bool CookieUpdateRequested = false);
 
 public sealed record WebMetadataSettingsDto(
     bool Enabled, int Priority, string BaseUrl, int TimeoutSeconds, int RetryCount,

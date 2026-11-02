@@ -829,7 +829,7 @@ public sealed partial class MetadataSyncExecutor(
         return new(ids.Length, active, succeeded, failed);
     }
 
-    public async Task<BatchTaskMutationResult> EnqueueLibraryAsync(long? libraryId = null) {
+    public async Task<BatchTaskMutationResult> EnqueueLibraryAsync(long? libraryId = null, bool onlyUnscraped = false) {
         await using var connection = await OpenAsync();
         if (libraryId.HasValue) {
             string? type = await ScalarTextAsync(connection, "SELECT LibraryType FROM Libraries WHERE Id=$id", ("$id", libraryId.Value));
@@ -843,7 +843,7 @@ public sealed partial class MetadataSyncExecutor(
               SELECT DISTINCT m.Id
               FROM Movies m
               JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
-              WHERE f.LibraryId=$library AND COALESCE(f.ExistsState,'')<>'Missing'
+              WHERE f.LibraryId=$library AND COALESCE(f.ExistsState,'')<>'Missing' AND ($onlyUnscraped = 0 OR COALESCE(m.IsScraped,0)=0)
               ORDER BY m.Id
               """
             : """
@@ -851,10 +851,11 @@ public sealed partial class MetadataSyncExecutor(
               FROM Movies m
               JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
               JOIN Libraries l ON l.Id=f.LibraryId AND l.LibraryType='Standard'
-              WHERE COALESCE(f.ExistsState,'')<>'Missing'
+              WHERE COALESCE(f.ExistsState,'')<>'Missing' AND ($onlyUnscraped = 0 OR COALESCE(m.IsScraped,0)=0)
               ORDER BY m.Id
               """;
         if (libraryId.HasValue) command.Parameters.AddWithValue("$library", libraryId.Value);
+        command.Parameters.AddWithValue("$onlyUnscraped", onlyUnscraped ? 1 : 0);
         var ids = new List<long>();
         await using (SqliteDataReader reader = await command.ExecuteReaderAsync()) {
             while (await reader.ReadAsync()) ids.Add(reader.GetInt64(0));

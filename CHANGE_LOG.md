@@ -237,3 +237,18 @@
 - **处理：** 增加单次 HTTP 快速检测（上限 10 秒）；MetaTube 对 loopback、Docker 服务名和 RFC1918 地址强制直连；允许 `/media-roots/<stable-id>` 作为资源/备份根目录；设置保存通过共享 `/run` 标记唤醒 root 状态轮询，由既有 Server/Gateway 受控 reconcile 消费。
 - **验证：** Bridge 专项测试 37/37；fnOS media controller 60/60；Python 语法检查和 `git diff --check` 通过。正式 FPK/镜像及 fnOS 真机安装验收待本条版本构建后完成；未上传 GHCR、未操作 NAS。
 
+# 2026-11-02 — JAVBUS-COOKIE-REPLACE-CLEAR
+
+- **授权与范围：** 按用户反馈修复 JavBus Cookie 无法替换/清空及检测继续使用旧值的问题；仅调整 JavBus 设置 DTO、统一保存语义、设置页操作和专项测试，未修改媒体、数据库结构、扫描或独立服务部署。
+- **根因：** 统一保存为兼容旧客户端而在收到空 Cookie 时无条件恢复数据库旧值，导致用户清空后仍保留旧 Cookie。
+- **处理：** 增加仅用于请求语义的 `cookieUpdateRequested` 标记；未编辑且空值时保留旧密钥，用户编辑、替换或点击清除时明确写入新值/空值。设置页增加清除按钮和提示，保存成功后清除该临时标记。
+- **验证：** `SettingsSaveCoordinatorTests.JavBusCookieCanBeExplicitlyReplacedOrCleared` 通过；`pnpm exec tsc --noEmit` 与 `git diff --check` 通过。未连接或修改 NAS。
+
+
+# 2026-11-02 — MEDIA-STORAGE-MIGRATION-AND-AUTOSYNC-LOOP
+
+- **授权与范围：** 按用户继续任务及补充的同步任务日志，修复媒体资源根目录变更迁移和自动同步重复执行；只处理 LMM 生成的图片、NFO、缓存和 GeneratedCover 路径，不移动或改写 `MediaFiles.FilePath` 电影原文件。
+- **证据与根因：** 旧迁移尝试存在 C# 语法错误，且使用 `rowid`/缺失源文件静默跳过会造成数据库路径与文件状态不一致。同步日志显示同一影片每约两分钟重复完整同步；自动计划调用全库同步查询，未排除已标记 `Movies.IsScraped=1` 的影片，导致图片网络超时后仍被下一轮重新排队。
+- **处理：** 迁移服务按 `Id` 读取/更新 `Movies.NfoPath`、`Images.FilePath`、`NfoDocuments.FilePath`、`ImageCacheEntries` 两个资源路径及 `GeneratedCoverInfo.GeneratedCoverPath`，复制后逐文件大小/SHA-256 校验，缺失或冲突则整批失败并清理本批新文件；自动计划改为只排队未完成刮削影片，手动库同步保持原行为。
+- **验证：** Bridge 项目构建通过（0 错误，保留既有 3 个 nullable 警告）；专项测试正在运行。未连接或修改 NAS，未移动正式媒体。
+- **最终验证补充：** `dotnet test ... --filter "FullyQualifiedName~SettingsSaveCoordinatorTests|FullyQualifiedName~MetadataSyncAutomationHandlerTests|FullyQualifiedName~MetadataSyncWorkflowTests"`：140/140 通过；`pnpm exec tsc --noEmit` 通过；`git diff --check` 通过。未连接或修改 NAS。

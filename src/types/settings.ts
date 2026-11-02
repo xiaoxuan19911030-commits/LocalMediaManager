@@ -36,6 +36,7 @@ export interface AmaneSettings { enabled: boolean; baseUrl: string; apiToken: st
 export interface JavBusSettings {
   enabled: boolean; priority: number; baseUrl: string; timeoutSeconds: number; retryCount: number
   cookie: string; downloadImages: boolean; fillMissingOnly: boolean; mirrorUrls?: string[]
+  cookieUpdateRequested?: boolean
 }
 export interface WebMetadataSettings {
   enabled: boolean; priority: number; baseUrl: string; timeoutSeconds: number; retryCount: number
