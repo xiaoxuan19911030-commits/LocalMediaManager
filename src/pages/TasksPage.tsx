@@ -216,8 +216,9 @@ export default function TasksPage() {
   const warning = countStatus(['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'])
   const failed = countStatus(['Failed'])
   const activeCount = matchingCount(activeStates), terminalCount = countStatus(terminalStates)
-  const pendingCount = countStatus(['Pending', 'Retrying', 'PreviewReady'])
+  const pendingCount = countStatus(['Pending', 'Retrying', 'Paused', 'PreviewReady'])
   const queuedCount = countStatus(['Pending', 'Retrying'])
+  const resumableCount = countStatus(['Paused', 'Retrying'])
   const previewCount = counts.filter(item => item.status === 'PreviewReady' && disposablePreviewTypes.includes(item.type)
     && (!selectedTypes || selectedTypes.split(',').includes(item.type))).reduce((sum, item) => sum + item.count, 0)
   useEffect(() => {
@@ -311,6 +312,18 @@ export default function TasksPage() {
     } catch (reason) { setError((reason as Error).message) }
     finally { setBusy(undefined) }
   }
+  const resumeQueued = async () => {
+    if (resumableCount === 0) return
+    setBusy(-4); setError(''); setNotice('')
+    try {
+      const ids = (await allMatching()).filter(item => ['Paused', 'Retrying'].includes(item.status)).map(item => item.id)
+      let count = 0
+      for (let offset = 0; offset < ids.length; offset += 500) count += (await bridge.resumeTasks(ids.slice(offset, offset + 500))).count
+      setNotice(`已恢复 ${count} 个暂停或中断任务，重新进入队列。`)
+      await load()
+    } catch (reason) { setError((reason as Error).message) }
+    finally { setBusy(undefined) }
+  }
   const deleteTask = async () => {
     if (!deleteTarget) return
     setBusy(deleteTarget.id); setError('')
@@ -356,6 +369,7 @@ export default function TasksPage() {
     </TextField>
     <Box sx={{ flex: 1, minWidth: { xs: '100%', sm: 16 } }}/>
     <Button variant="outlined" color="warning" startIcon={<PauseRoundedIcon/>} disabled={busy !== undefined || queuedCount === 0} onClick={() => void pauseQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>暂停排队任务</Button>
+    <Button variant="outlined" color="primary" startIcon={<PlayArrowRoundedIcon/>} disabled={busy !== undefined || resumableCount === 0} onClick={() => void resumeQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>继续暂停/中断任务</Button>
     <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || pendingCount === 0} onClick={() => { setCleanupTarget('pending'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除未开始任务</Button>
     <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || !counts.length} onClick={() => { setCleanupTarget('all-tasks'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除所有任务</Button>
     {mainButton}
@@ -382,7 +396,7 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs }: { task: 
   const completedItems = terminalCompletion ? Math.max(task.completedItems, task.totalItems) : task.completedItems
   const Icon = complete ? CheckCircleRoundedIcon : completedWithErrors || failedTask ? ErrorRoundedIcon : HourglassTopRoundedIcon
   const canPause = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && activeStates.includes(task.status) && task.status !== 'Paused'
-  const canResume = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && task.status === 'Paused'
+  const canResume = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && ['Paused', 'Retrying'].includes(task.status)
   const canCancel = activeStates.includes(task.status)
   const canRetry = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && ['Failed', 'Cancelled', 'CompletedWithErrors', 'NoResult', 'Blocked'].includes(task.status)
   const canDelete = terminalStates.includes(task.status)

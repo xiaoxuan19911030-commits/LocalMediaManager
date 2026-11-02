@@ -405,6 +405,7 @@ export const bridge = {
   resumeTask: (taskId: number, localUpdate = false) => request<TaskMutationResult>(`/api/tasks/${taskId}/resume`, { method: 'POST' }, true, bridgeRequestTimeoutMs, undefined, !localUpdate),
   cancelTask: (taskId: number, localUpdate = false) => request<TaskMutationResult>(`/api/tasks/${taskId}/cancel`, { method: 'POST' }, true, bridgeRequestTimeoutMs, undefined, !localUpdate),
   cancelTasks: (taskIds: number[]) => request<{ count: number; message: string }>('/api/tasks/batch/cancel', { method: 'POST', body: JSON.stringify(taskIds) }),
+  resumeTasks: (taskIds: number[]) => request<{ count: number; message: string }>('/api/tasks/batch/resume', { method: 'POST', body: JSON.stringify(taskIds) }),
   cancelSyncTasks: (taskIds: number[]) => request<{ count: number; message: string }>('/api/tasks/batch/cancel-sync', { method: 'POST', body: JSON.stringify(taskIds) }),
   retryTask: (taskId: number, localUpdate = false) => request<ScanLaunchResult>(`/api/tasks/${taskId}/retry`, { method: 'POST' }, true, bridgeRequestTimeoutMs, undefined, !localUpdate),
   deleteTask: (taskId: number) => request<TaskCleanupResult>(`/api/tasks/${taskId}`, { method: 'DELETE' }),

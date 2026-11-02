@@ -1597,7 +1597,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     {
         if (string.Equals(status?.Trim(), "preview", StringComparison.OrdinalIgnoreCase))
             return await DiscardPreviewsAsync(types);
-        string[] pendingStatuses = ["Pending", "Retrying", "PreviewReady"];
+        string[] pendingStatuses = ["Pending", "Retrying", "Paused", "PreviewReady"];
         string[] statuses = (status ?? "terminal").Trim().ToLowerInvariant() switch {
             "terminal" => TerminalStatuses.ToArray(),
             "pending" or "waiting" => pendingStatuses,
@@ -1654,6 +1654,17 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
             await ExecuteAsync(connection, $"UPDATE Tasks SET Status='Paused',Stage='Paused',UpdatedAt=$at WHERE Status IN ('Pending','Retrying') AND TaskType IN {types}", transaction, ("$at", DateTimeOffset.UtcNow.ToString("O")));
         await transaction.CommitAsync();
         return new(count, count == 0 ? "当前没有可暂停的排队任务。" : $"已暂停 {count} 个排队任务；正在执行的任务未中断。");
+    }
+
+    public async Task<(int Count, string Message)> ResumeManyAsync(IReadOnlyList<long> taskIds)
+    {
+        int count = 0;
+        foreach (long taskId in taskIds.Distinct().Where(id => id > 0))
+        {
+            try { await ResumeAsync(taskId); count++; }
+            catch (KeyNotFoundException) { }
+        }
+        return (count, count == 0 ? "没有可继续的暂停或中断任务。" : $"已恢复 {count} 个任务，重新进入队列。 ");
     }
 
     private async Task<TaskCleanupResult> DiscardPreviewsAsync(string? types)

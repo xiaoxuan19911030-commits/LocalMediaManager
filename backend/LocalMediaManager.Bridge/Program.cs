@@ -777,6 +777,7 @@ app.MapDelete("/api/tasks/{taskId:long}", async (long taskId, TaskCommandService
 app.MapPost("/api/tasks/cleanup", async (TaskCleanupCommand command, TaskCommandService service) => Results.Ok(await service.CleanupAsync(command.Status, command.Types)));
 app.MapPost("/api/tasks/pause-queued", async (TaskCommandService service) => Results.Ok(await service.PauseQueuedAsync()));
 app.MapPost("/api/tasks/batch/cancel", async (IReadOnlyList<long> taskIds, TaskCommandService service) => Results.Ok(await service.CancelBatchAsync(taskIds)));
+app.MapPost("/api/tasks/batch/resume", async (IReadOnlyList<long> taskIds, TaskCommandService service) => Results.Ok(await service.ResumeManyAsync(taskIds)));
 app.MapPost("/api/tasks/batch/cancel-sync", async (IReadOnlyList<long> taskIds, TaskCommandService service) => Results.Ok(await service.CancelSyncBatchAsync(taskIds)));
 app.MapPost("/api/videos/{movieId:long}/sync", async (long movieId, string? source, MetadataSyncExecutor service) =>
     Results.Ok(await service.EnqueueAsync(movieId, "Manual", overwrite: false, source)));

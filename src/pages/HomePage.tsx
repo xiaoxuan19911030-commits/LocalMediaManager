@@ -99,7 +99,6 @@ export default function HomePage() {
     if (!forceRefresh && Date.now() < cooldownUntil.current) return
     if (showLoading) setDashboard(undefined)
     setRefreshing(true)
-    setError('')
     const controller = new AbortController()
     abortController.current = controller
     const run = (async () => {
@@ -219,8 +218,10 @@ export default function HomePage() {
     </Box>)}</MediaCardGrid>
     : <EmptyState title="暂无可能喜欢" description="收藏、正向评分或播放记录出现后，会按已有影片资料生成本地推荐。"/>
 
+  const retryDashboard = () => { void load(false, true, false, true) }
+
   return <Box>
-    {error && <Alert severity="error">Dashboard 读取失败：{error}</Alert>}
+    {error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retryDashboard} disabled={refreshing}>{refreshing ? '重试中…' : '重新加载'}</Button>}>Dashboard 读取失败：{error}</Alert>}
     {!dashboardView && !error ? <WorkspaceLoading/> : dashboardView && <Stack spacing={2.5}>
       <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.75 }, borderRadius: 3 }}>
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ alignItems: { xs: 'stretch', md: 'center' }, justifyContent: 'space-between' }}>
