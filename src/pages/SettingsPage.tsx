@@ -1110,17 +1110,6 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     }
     desktopPlatform.openDirectory(mediaStorage.rootPath).then(setNotice).catch((reason: Error) => setNotice(reason.message))
   }
-  const update = <K extends keyof MediaStorageSettings>(key: K, value: MediaStorageSettings[K]) => setMediaStorage({ ...mediaStorage, [key]: value })
-  const rows: [keyof MediaStorageSettings, string][] = [
-    ['wallCropsDirectory', '影片墙裁切目录'],
-    ['postersDirectory', '海报目录'],
-    ['thumbnailsDirectory', '缩略图目录'],
-    ['fanartDirectory', '背景图目录'],
-    ['previewsDirectory', '预览图目录'],
-    ['screenshotsDirectory', '截图目录'],
-    ['gifDirectory', 'GIF 目录'],
-    ['nfoDirectory', 'NFO 目录'],
-  ]
   return <Stack spacing={2}>
     <AuthorizedDirectoryPicker open={pickerOpen} title="选择媒体文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setMediaStorage({ ...mediaStorage, rootPath: path })}/>
     <MetadataSection metaTube={metaTube} setMetaTube={setMetaTube}/>
@@ -1133,15 +1122,19 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button variant="outlined" onClick={chooseRoot}>{capabilities.isWeb ? '选择 NAS 目录' : '更换文件夹'}</Button>
           {capabilities.isDesktop && <Button variant="outlined" onClick={openRoot}>打开文件夹</Button>}
-          <Button variant="text" onClick={() => update('rootPath', capabilities.isWeb ? SERVER_MEDIA_STORAGE_ROOT : defaults.rootPath)}>使用默认路径</Button>
+          <Button variant="text" onClick={() => setMediaStorage({ ...mediaStorage, rootPath: capabilities.isWeb ? SERVER_MEDIA_STORAGE_ROOT : defaults.rootPath })}>使用默认路径</Button>
         </Stack>
         {capabilities.isDesktop && mediaStorage.rootPath && <Box component="details"><Typography component="summary" variant="caption" color="text.secondary" sx={{ cursor: 'pointer' }}>高级信息</Typography><Typography variant="caption" color="text.secondary">本机路径：{mediaStorage.rootPath}</Typography></Box>}
       </Stack>
     </SurfaceSection>
-    <SurfaceSection title="资源目录结构" description="编辑相对目录名；不支持绝对路径、盘符、.. 或 Windows 保留设备名。">
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2,minmax(0,1fr))', lg: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
-        {rows.map(([key, label]) => <TextField key={key} size="small" label={label} value={mediaStorage[key]} onChange={event => update(key, event.target.value)} />)}
-      </Box>
+    <SurfaceSection title="资源目录结构" description="所有软件生成的资源统一放在同一部影片的目录中，目录规则固定，避免维护两套结构。">
+      <Stack spacing={1}>
+        <Typography variant="body2" color="text.secondary">{mediaStorage.rootPath || 'MediaStorage'}/&lt;影片编号&gt;/</Typography>
+        <Box component="ul" sx={{ m: 0, pl: 3, color: 'text.secondary' }}>
+          {['&lt;影片编号&gt;-poster.jpg（海报）', '&lt;影片编号&gt;-thumb.jpg（缩略图）', '&lt;影片编号&gt;-fanart.jpg（背景图）', '&lt;影片编号&gt;-wallcrop.jpg（影片墙裁切图）', '&lt;影片编号&gt;-preview-01.jpg（预览图）', '&lt;影片编号&gt;-screenshot-01.jpg（截图）', '&lt;影片编号&gt;.gif（GIF）', '&lt;影片编号&gt;.nfo（NFO 元数据）'].map(item => <Typography component="li" variant="body2" key={item} dangerouslySetInnerHTML={{ __html: item }} />)}
+        </Box>
+        <Typography variant="caption" color="text.secondary">保存时仍兼容旧配置字段；新写入和迁移统一使用以上结构。</Typography>
+      </Stack>
     </SurfaceSection>
   </Stack>
 }
@@ -1315,6 +1308,7 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
   onRestore: () => void
 }) {
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [visibleBackupDirectory, setVisibleBackupDirectory] = useState('')
   const [backupSchedule, setBackupSchedule] = useState<Awaited<ReturnType<typeof bridge.automationPlans>>[number]['schedules'][number]>()
   const [backupPlanEnabled, setBackupPlanEnabled] = useState(false)
   const [backupScheduleOpen, setBackupScheduleOpen] = useState(false)
@@ -1371,6 +1365,20 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
     }
   }
   const backupDirectory = dataBackup.backupDirectory || overview.backupDirectory
+  useEffect(() => {
+    if (!backupDirectory) { setVisibleBackupDirectory(''); return }
+    if (!clientCapabilities().isWeb) { setVisibleBackupDirectory(backupDirectory); return }
+    if (backupDirectory.startsWith('/media-roots/')) {
+      let active = true
+      void describeFolder(backupDirectory).then(value => { if (active) setVisibleBackupDirectory(value) }).catch(() => { if (active) setVisibleBackupDirectory('') })
+      return () => { active = false }
+    }
+    if (backupDirectory.startsWith('/backup-storage')) {
+      setVisibleBackupDirectory('应用备份目录' + backupDirectory.slice('/backup-storage'.length))
+      return
+    }
+    setVisibleBackupDirectory(backupDirectory.replace(/\/media-roots\/[^/]+/i, '当前已授权媒体目录'))
+  }, [backupDirectory])
   return <Stack spacing={2}>
     <AuthorizedDirectoryPicker open={pickerOpen} title="选择备份文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setDataBackup({ ...dataBackup, backupDirectory: path })}/>
     <SurfaceSection title="自动备份" description="退出时备份和定时备份共用同一套安全备份能力，彼此独立保存。">
@@ -1379,7 +1387,7 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
         {backupSchedule && <SettingRow label="定时自动备份" description="每天按设定时间执行，自动备份最多保留最近 14 份有效备份。" control={<Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><SettingSwitch checked={backupPlanEnabled && backupSchedule.isEnabled} disabled={backupScheduleBusy} onChange={(_, value) => void toggleScheduledBackup(value)}/><Button size="small" onClick={() => { setBackupRunAt(backupSchedule.runAt || '10:00'); setBackupScheduleOpen(true) }}>配置</Button></Stack>}/>}
         <SettingRow label="备份频率" description="自动备份数据库和配置的间隔。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.frequencyDays)} options={[{ value: '1', label: '每天' }, { value: '3', label: '每 3 天' }, { value: '7', label: '每 7 天' }]} onChange={next => setDataBackup({ ...dataBackup, frequencyDays: Number(next) as DataBackupSettings['frequencyDays'] })}/></Box>}/>
         <SettingRow label="保留数量" description="自动备份最多保留的份数。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.retentionCount)} options={[5, 10, 20].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setDataBackup({ ...dataBackup, retentionCount: Number(next) as DataBackupSettings['retentionCount'] })}/></Box>}/>
-        <SettingRow label="备份目录" description={clientCapabilities().isDesktop ? '新创建的备份保存到此目录；已有备份保持原位置不移动。' : '选择后保存，fnOS 会由应用中心更新 `/backup-storage` 挂载；已有备份不会自动搬迁。'} control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={backupDirectory || '未返回'} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}/>
+        <SettingRow label="备份目录" description={clientCapabilities().isDesktop ? '新创建的备份保存到此目录；已有备份保持原位置不移动。' : '选择后保存，fnOS 会由应用中心更新 `/backup-storage` 挂载；已有备份不会自动搬迁。'} control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={visibleBackupDirectory || (backupDirectory ? '正在读取目录名称…' : '未返回')} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}/>
         <Typography variant="body2" color="text.secondary">已有备份文件：{overview.backupCount ?? 0} 个　最近备份：{overview.lastBackupAt ? new Date(overview.lastBackupAt).toLocaleString() : '暂无'}</Typography>
       </Stack>
     </SurfaceSection>

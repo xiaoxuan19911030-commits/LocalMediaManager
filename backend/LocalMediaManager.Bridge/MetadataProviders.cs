@@ -1133,19 +1133,27 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
     public async Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext context, CancellationToken cancellationToken)
     {
         var watch = Stopwatch.StartNew();
-        try {
-            Uri uri = new(context.JavBus.BaseUrl);
-            string trace = await ProviderNetworkDiagnostics.ProbeHttpAsync(Name, uri, Math.Min(context.JavBus.TimeoutSeconds, 10),
-                request => ProviderNetworkDiagnostics.BrowserHeaders(request, context.JavBus.Cookie, context.JavBus.BaseUrl), cancellationToken, EffectiveNetwork(context.NetworkSettings));
-            watch.Stop();
-            bool success = trace.Contains("HTTP 200", StringComparison.OrdinalIgnoreCase)
-                && !trace.Contains("Cloudflare: detected", StringComparison.OrdinalIgnoreCase)
-                && !trace.Contains("Blocked Page:", StringComparison.OrdinalIgnoreCase);
-            return new(success, Name, trace, watch.ElapsedMilliseconds);
-        } catch (Exception error) when (error is HttpRequestException or TaskCanceledException) {
-            watch.Stop();
-            return new(false, Name, error is TaskCanceledException ? "JavBus 请求超时，请检查网络或代理。" : $"JavBus 网络错误：{error.Message}", watch.ElapsedMilliseconds);
+        string lastTrace = "JavBus 未返回有效响应。";
+        foreach (JavBusSettingsDto candidate in Candidates(context.JavBus)) {
+            try {
+                Uri uri = new(candidate.BaseUrl);
+                // 连接检测使用用户配置的完整超时；此前固定最多 10 秒会把慢速 NAS/代理误报为超时。
+                string trace = await ProviderNetworkDiagnostics.ProbeHttpAsync(Name, uri, candidate.TimeoutSeconds,
+                    request => ProviderNetworkDiagnostics.BrowserHeaders(request, candidate.Cookie, candidate.BaseUrl), cancellationToken, EffectiveNetwork(context.NetworkSettings));
+                lastTrace = trace;
+                bool success = trace.Contains("HTTP 200", StringComparison.OrdinalIgnoreCase)
+                    && !trace.Contains("Cloudflare: detected", StringComparison.OrdinalIgnoreCase)
+                    && !trace.Contains("Blocked Page:", StringComparison.OrdinalIgnoreCase);
+                if (success) {
+                    watch.Stop();
+                    return new(true, Name, trace, watch.ElapsedMilliseconds);
+                }
+            } catch (Exception error) when (error is HttpRequestException or TaskCanceledException) {
+                lastTrace = error is TaskCanceledException ? "JavBus 请求超时，请检查网络或代理。" : $"JavBus 网络错误：{error.Message}";
+            }
         }
+        watch.Stop();
+        return new(false, Name, lastTrace, watch.ElapsedMilliseconds);
     }
 
     private HttpClient CreateClient(JavBusSettingsDto settings, ProviderNetworkSettingsDto network)

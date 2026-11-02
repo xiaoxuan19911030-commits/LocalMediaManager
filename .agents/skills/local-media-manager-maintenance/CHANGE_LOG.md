@@ -3950,3 +3950,24 @@
 - **产物：** `artifacts/fnos-release-2.4.1/localmediamanager-images-2.4.1.tar` 与 `artifacts/fnos-release-2.4.1/localmediamanager-2.4.1.fpk`；FPK 不内置镜像，Compose 仍只包含 Server、Gateway、Remote Edge。
 - **验证：** Amane 专项测试 28/28 PASS；镜像 tar 完整性、Compose 单一来源、FPK 内容/权限、fnOS 发布预检与媒体授权回归通过；FNOS_PLATFORM_EVENTS=NOT_TESTED。
 
+## 2026-11-03 — JAVBUS-TIMEOUT-MEDIA-STRUCTURE-BACKUP-PATH
+
+- **授权与范围：** 用户要求先修复 JavBus 连接超时、资源目录结构页面和备份目录乱码；明确本轮不构建、不部署、不触碰正式数据库、媒体和备份文件。
+- **证据与根因：** JavBus 连接检测将探测超时硬限制为最多 10 秒，慢速 NAS/代理会在用户配置的超时尚未耗尽时误报失败；检测只尝试主地址。资源目录页面仍暴露旧的八个可编辑目录字段，与当前统一的 MediaStorage/<影片编号>/ 结构不一致。备份目录字段直接显示 /media-roots/<stable-id> 或 /backup-storage 内部容器路径。
+- **处理：** JavBus 检测改用设置中的完整超时并按主地址及镜像地址顺序尝试，成功即返回；资源目录页改为统一结构的只读说明，后端旧字段保留兼容；Web/fnOS 备份目录显示复用用户可见目录描述，应用备份挂载显示为“应用备份目录”语义路径，不再展示稳定挂载标识。
+- **验证：** pnpm exec tsc --noEmit 通过；JavBus 专项 Bridge 测试 74/74 通过；git diff --check 通过。未构建安装包、未上传或安装 NAS。
+- **防复发：** 连接检测不得再使用低于用户配置的固定短超时；前台不得直接展示稳定挂载哈希或容器实现路径；资源目录 UI 与实际写入格式保持单一来源。
+## 2026-11-03 — SYNC-PARALLEL-SCALING-CONTROLLED-BENCHMARK
+
+- **授权与范围：** 用户授权由助手控制并行档位测试；使用隔离 Performance Harness，不访问正式媒体库、NAS、数据库或网络 Provider，不构建安装包。
+- **测试协议：** 1、2 路各 3 次；4、6、8、10、15 路各 1 次；每次 256 部 synthetic fixture、独立进程、独立数据库与资源目录，启用正确性、错误、SQLite Busy/Locked、超时和取消门禁。
+- **结果：** C1 吞吐约 375.5–376.9 部/分钟、影片 p95 约 169 ms；C2 约 668.7–700.2 部/分钟、p95 199–211 ms；C4 1016.95 部/分钟、p95 320 ms；C6 1149.14 部/分钟、p95 582 ms；C8 1085.32 部/分钟、p95 941 ms；C10 1124.13 部/分钟、p95 1050 ms；C15 1048.65 部/分钟、p95 1267 ms。全部完成 256/256，错误、Busy、Locked、Timeout、Cancelled 均为 0，正确性门禁通过。
+- **处理与结论：** 当前开发机 synthetic 结果显示 C6 吞吐峰值，但 C4 的延迟/吞吐平衡更稳；C8 以上延迟明显放大且收益平台化。生产同步默认仍保持现有 C1，建议下一步 NAS 小批量验收优先测试 C4，必要时再验证 C6；本轮不直接提高生产默认并发。
+- **测试辅助：** Performance Harness 的 ProviderDiagnostics 构造调用已按当前 Bridge API 对齐，仅用于恢复隔离测试编译，不改变产品运行时并发。
+- **限制：** 本机 synthetic 结果不能替代 NAS 实测，未生成安装包。
+## 2026-11-03 — SYNC-DEFAULT-CONCURRENCY-C4
+
+- **授权与范围：** 用户确认采用测试结论，由助手将同步默认并发调整为 4 路；不构建安装包、不部署 NAS。
+- **处理：** MetadataSyncWorkflow 生产默认 MaxConcurrentSyncTasks 从 1 调整为 4；保留 Harness 可覆盖测试并发和后续 NAS 验收入口。未修改任务恢复、取消、数据库结构、原始视频或资源文件逻辑。
+- **验证：** Bridge MetadataSync 专项测试 110/110 通过；Performance Harness 构建通过；前一轮 1/2/4/6/8/10/15 路隔离压测全部正确性通过。安装包未生成。
+- **回退：** 如 NAS 小批量验收出现前台延迟、锁等待或错误，可将该常量恢复为 1；当前未触碰正式 NAS 数据。

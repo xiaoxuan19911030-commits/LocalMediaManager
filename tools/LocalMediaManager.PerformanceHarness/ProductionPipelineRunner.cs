@@ -193,7 +193,7 @@ public sealed class ProductionPipelineRunner
             MetadataWriteService writer = new(fixture.DatabaseFile);
             MainWriter mainWriter = writerCoordinator is null ? new MainWriter() : new MainWriter(writerCoordinator);
             buffer = new MetadataBackgroundBufferService(fixture.DatabaseFile, writer, mainWriter);
-            ProviderDiagnosticsService providerDiagnostics = new(settings, new MdcNgProvider(factory), new MetaTubeProvider(factory), new JavBusProvider(factory), enableNetworkFiltering: false);
+            ProviderDiagnosticsService providerDiagnostics = new(settings, new MetaTubeProvider(factory), new JavBusProvider(factory), enableNetworkFiltering: false);
             if (string.Equals(options.WriterArm, "B1_PRODUCTION_BATCH", StringComparison.Ordinal))
             {
                 TaskLogBatchWriterOptions profile = options.WriterProfile.ToUpperInvariant() switch
@@ -418,7 +418,7 @@ public sealed class ProductionPipelineRunner
         var factory = new FixtureHttpClientFactory(fixture.ImagePayloads);
         MetadataProviderSettingsService settings = new(fixture.DatabaseFile); await settings.SaveMetaTubeAsync(new(true, "http://lmm-fixture.invalid/", 30, false, false, false, true));
         MediaStoragePathResolver resolver = new(fixture.DatabaseFile, fixture.WorkDirectory, fixture.StorageDirectory); MetadataWriteService writer = new(fixture.DatabaseFile); MainWriter main = new();
-        MetadataBackgroundBufferService first = new(fixture.DatabaseFile, writer, main); ProviderDiagnosticsService diagnostics = new(settings, new MdcNgProvider(factory), new MetaTubeProvider(factory), new JavBusProvider(factory), amaneActors: null, enableNetworkFiltering: false);
+        MetadataBackgroundBufferService first = new(fixture.DatabaseFile, writer, main); ProviderDiagnosticsService diagnostics = new(settings, new MetaTubeProvider(factory), new JavBusProvider(factory), enableNetworkFiltering: false);
         MetadataSyncExecutor executor = new(fixture.DatabaseFile, resolver, settings, diagnostics, new ProductionFakeProvider(0), writer, new ImageDownloadService(factory), new NfoService(fixture.DatabaseFile, resolver), new TaskLogService(fixture.DatabaseFile), actorImageImporter: null);
         MetadataSyncLaunchResult launch = await executor.EnqueueAsync(1, "Recovery", true, "metatube");
         SyncMovie movie = new(1, "ABP-001", "Synthetic Movie 001", null, null, 0, Path.Combine(fixture.MediaDirectory, "ABP-001.mp4"), null);

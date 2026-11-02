@@ -633,15 +633,14 @@ public sealed partial class MetadataSyncExecutor(
     MetadataResourceGates? resourceGates = null,
     AdaptiveMetadataScheduler? scheduler = null) : BackgroundService
 {
-    // Automatic metadata writes are deliberately serialized so foreground
-    // reads/saves are not starved by several concurrent SQLite writers.
-    private const int MaxConcurrentSyncTasks = 1;
+    // Keep a bounded worker pool: four concurrent syncs improved throughput in
+    // the isolated scaling test without the latency growth seen at 6+ workers.
+    private const int MaxConcurrentSyncTasks = 4;
     private int maxConcurrentSyncTasks = MaxConcurrentSyncTasks;
     private readonly MetadataResourceGates gates = resourceGates ?? new();
     private readonly AdaptiveMetadataScheduler adaptiveScheduler = scheduler ?? new();
-    // The adaptive scheduler remains available for the isolated harness, but
-    // production stays at the validated FIXED_1 mode until foreground NAS
-    // latency has a real end-to-end acceptance result.
+    // The adaptive scheduler remains available for the isolated harness; the
+    // production baseline is the fixed, bounded C4 mode until NAS acceptance.
     private bool adaptiveEnabled;
     private static readonly string[] ActiveStates = ["Preparing", "FetchingMetadata", "DownloadingImages", "WritingMetadata", "WritingNfo", "Running"];
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
@@ -680,7 +679,7 @@ public sealed partial class MetadataSyncExecutor(
         }
     }
     // Harness-only diagnostic hook. The production composition never calls this method,
-    // so the default production concurrency remains MaxConcurrentSyncTasks (1).
+    // so the default production concurrency remains MaxConcurrentSyncTasks (4).
     internal void SetTestConcurrencyForHarness(int requestedConcurrency)
     {
         if (requestedConcurrency is < 1 or > 64)
