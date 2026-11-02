@@ -5,7 +5,9 @@ namespace LocalMediaManager.Bridge;
 public sealed class MetadataResourceGates
 {
     public ResourceGate Provider { get; private set; } = new(8);
-    public ResourceGate ImageDownload { get; private set; } = new(8);
+    // Image downloads are network-bound; keep a larger local gate than the
+    // provider gate while still bounding NAS writes and connection pressure.
+    public ResourceGate ImageDownload { get; private set; } = new(12);
     public ResourceGate ImageCpu { get; private set; } = new(4);
     public void ConfigureForHarness(int provider, int imageDownload, int imageCpu)
     {

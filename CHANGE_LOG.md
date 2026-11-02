@@ -260,3 +260,9 @@
 - **产物：** `artifacts/fnos-release-2.4.4/localmediamanager-images-2.4.4.tar` 与 `artifacts/fnos-release-2.4.4/localmediamanager-2.4.4.fpk`；FPK 不内置镜像，Compose 仅包含 Server、Gateway、Remote Edge 三个核心服务。
 - **校验：** 镜像 tar `IMAGE_TAR_COMPLETE=PASS`，发布预检通过，媒体授权回归通过；FPK SHA-256=`350DCC39A436F3591C32EF7FEBE6BDE2ECF440F117D9A1947B64A0B2D1AAAB1D`，镜像 tar SHA-256=`10F4AE8B14FA5E15F5589413D170262415957AEB84995CC0F40D5CF317ABFF6B`。
 - **限制：** `FNOS_PLATFORM_EVENTS=NOT_TESTED`；NAS 真机安装和升级后页面/挂载验收仍待用户手动完成。
+## 2026-11-03 — AMANE-BATCH-SUBMISSION-METATUBE-IMAGE-ROUTE-2.5.0
+
+- **授权与范围：** 用户确认按 Amane/MetaTube 官方方案优化同步并构建安装包；Amane 批量提交、MetaTube 图片接口优先、图片下载并发上调；JavBus 调用流程保持不变。未连接、上传或部署 NAS，未删除或迁移数据库、媒体、图片、NFO。
+- **处理：** 新增 Amane `/api/tasks/batch/submit` 批量提交客户端，批量同步任务创建后按最多 1000 部一批预提交并把返回的 TaskId 写入对应本地任务；批量预提交失败时保留原有逐部提交回退路径。MetaTube 现有 Provider 已优先生成 `/v1/images/primary/{provider}/{id}` 图片接口地址；图片下载资源门从 8 路提高到 12 路。
+- **验证：** Amane API 专项测试 29/29 通过；Bridge 构建通过（保留既有 nullable/未读参数警告）。待完成 Web/Server/Edge 正式构建、镜像 tar、FPK 和发布预检。
+- **数据保护：** 批量预提交只写入同步任务 Payload 的远端 TaskId；失败时不清理或覆盖任何用户数据；已有 TaskId 仍按原逻辑恢复查询，避免重复 POST。

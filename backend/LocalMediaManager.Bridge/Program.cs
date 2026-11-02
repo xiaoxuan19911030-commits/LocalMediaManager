@@ -234,7 +234,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     resourceGates: serviceProvider.GetRequiredService<MetadataResourceGates>(),
     scheduler: serviceProvider.GetRequiredService<AdaptiveMetadataScheduler>(),
     imageWorkflow: serviceProvider.GetRequiredService<ImageWorkflowService>(),
-    generatedCoverSettings: serviceProvider.GetRequiredService<GeneratedCoverSettingsService>()));
+    generatedCoverSettings: serviceProvider.GetRequiredService<GeneratedCoverSettingsService>(),
+    httpClients: serviceProvider.GetRequiredService<IHttpClientFactory>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataSyncExecutor>());
 builder.Services.AddSingleton<MetadataSyncAutomationHandler>();
 builder.Services.AddSingleton(serviceProvider => new LibraryScanAutomationHandler(

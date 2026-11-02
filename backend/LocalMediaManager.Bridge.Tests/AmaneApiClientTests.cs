@@ -51,6 +51,24 @@ public sealed class AmaneApiClientTests
     }
 
     [Fact]
+    public async Task BatchSubmissionPreservesOrderAndUsesBatchEndpoint()
+    {
+        using var http = Client(async request => {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/api/tasks/batch/submit", request.RequestUri!.AbsolutePath);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            JsonElement submissions = body.RootElement.GetProperty("submissions");
+            Assert.Equal(2, submissions.GetArrayLength());
+            Assert.Equal("IPX-991", submissions[0].GetProperty("number").GetString());
+            Assert.Equal("SSIS-001", submissions[1].GetProperty("number").GetString());
+            return Json("{\"submitted\":2,\"task_ids\":[41,42],\"missing\":0,\"skipped\":0}");
+        });
+        var result = await new AmaneApiClient(http, "http://amane.test").SubmitScrapeBatchAsync(
+            [("ipx_991", false), ("SSIS-001", true)], default);
+        Assert.Equal(new[] { new AmaneBatchSubmission(41, "IPX-991"), new AmaneBatchSubmission(42, "SSIS-001") }, result);
+    }
+
+    [Fact]
     public async Task HealthAloneDoesNotCountAsAuthenticatedConnection()
     {
         using var http = Client(request => Task.FromResult(request.RequestUri!.AbsolutePath switch {

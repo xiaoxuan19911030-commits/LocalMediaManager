@@ -15,6 +15,7 @@ public sealed record AmaneResult(long TaskId, string Status, JsonElement? Metada
     JsonElement? Detail = null, string? LastKnownTaskStatus = null, long ElapsedMilliseconds = 0,
     long MetadataReadMilliseconds = 0, string? RemoteCreatedAt = null, string? RemoteStartedAt = null,
     string? RemoteFinishedAt = null, string? TimedOutStage = null);
+public sealed record AmaneBatchSubmission(long TaskId, string Number);
 
 /// <summary>
 /// Public API transport for Amane 0.22. This does not register a provider, save LMM data,
@@ -158,6 +159,37 @@ public sealed class AmaneApiClient
             use_cache = forceRefresh ? Array.Empty<string>() : new[] { "metadata", "trans" },
         }, cancellationToken);
         return ParseTask(response, normalized);
+    }
+
+    /// <summary>Submit several scrape tasks in one Amane transaction.</summary>
+    public async Task<IReadOnlyList<AmaneBatchSubmission>> SubmitScrapeBatchAsync(
+        IReadOnlyList<(string Number, bool ForceRefresh)> entries, CancellationToken cancellationToken)
+    {
+        if (entries.Count is 0 or > 1000)
+            throw new ArgumentOutOfRangeException(nameof(entries), "Amane 批量刮削一次最多提交 1000 部影片。");
+
+        var normalized = entries.Select(entry => (Number: NormalizeNumber(entry.Number), entry.ForceRefresh)).ToArray();
+        JsonElement response = await SendAsync(HttpMethod.Post, "api/tasks/batch/submit", new
+        {
+            submissions = normalized.Select(entry => new
+            {
+                type = "scrape",
+                number = entry.Number,
+                use_cache = entry.ForceRefresh ? Array.Empty<string>() : new[] { "metadata", "trans" },
+            }).ToArray(),
+        }, cancellationToken);
+        if (!response.TryGetProperty("task_ids", out JsonElement ids) || ids.ValueKind != JsonValueKind.Array
+            || ids.GetArrayLength() != normalized.Length)
+            throw new InvalidOperationException("Amane 批量提交未返回与影片数量一致的 Task ID 列表。");
+
+        var result = new List<AmaneBatchSubmission>(normalized.Length);
+        for (int index = 0; index < normalized.Length; index++)
+        {
+            if (!ids[index].TryGetInt64(out long taskId) || taskId <= 0)
+                throw new InvalidOperationException("Amane 批量提交返回了无效的 Task ID。");
+            result.Add(new(taskId, normalized[index].Number));
+        }
+        return result;
     }
 
     public async Task<AmaneTask> ReadTaskAsync(long taskId, string expectedNumber, CancellationToken cancellationToken)

@@ -674,8 +674,10 @@ public sealed partial class MetadataSyncExecutor(
     MetadataResourceGates? resourceGates = null,
     AdaptiveMetadataScheduler? scheduler = null,
     ImageWorkflowService? imageWorkflow = null,
-    GeneratedCoverSettingsService? generatedCoverSettings = null) : BackgroundService
+    GeneratedCoverSettingsService? generatedCoverSettings = null,
+    IHttpClientFactory? httpClients = null) : BackgroundService
 {
+    private readonly IHttpClientFactory? httpClientFactory = httpClients;
     // Keep a bounded worker pool: four concurrent syncs improved throughput in
     // the isolated scaling test without the latency growth seen at 6+ workers.
     private const int MaxConcurrentSyncTasks = 4;
@@ -812,6 +814,7 @@ public sealed partial class MetadataSyncExecutor(
     {
         int created = 0, reused = 0, skipped = 0;
         var taskIds = new List<long>(ids.Count);
+        var batchCandidates = new List<(long LocalTaskId, long MovieId, string Code)>();
         var issues = new List<SyncBatchItemIssue>();
         await using SqliteConnection connection = await OpenAsync();
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
@@ -834,15 +837,44 @@ public sealed partial class MetadataSyncExecutor(
                 }
                 long existing = await ScalarLongAsync(connection, "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=$movie AND Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')", transaction, ("$movie", movieId));
                 if (existing > 0) { reused++; taskIds.Add(existing); continue; }
+                string code = (await ScalarTextAsync(connection, "SELECT Code FROM Movies WHERE Id=$id", ("$id", movieId)))?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(code)) throw new InvalidOperationException("影片番号为空，未创建同步任务。");
                 long taskId = await InsertIdAsync(connection, transaction, "INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId) VALUES('Sync','Pending','Pending',$provider,0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();", ("$provider", "Auto"), ("$payload", JsonSerializer.Serialize(new { MovieId=movieId, Trigger=trigger, Overwrite=false, Source=(string?)null, TargetFields=targetFields })), ("$at", Now()), ("$movie", movieId));
-                created++; taskIds.Add(taskId);
+                created++; taskIds.Add(taskId); batchCandidates.Add((taskId, movieId, code));
             } catch (Exception error) when (error is KeyNotFoundException or InvalidOperationException or ArgumentException) {
                 issues.Add(new(movieId, error.Message));
             }
         }
         await transaction.CommitAsync(token);
         foreach (long taskId in taskIds) await logs.EnqueueDetachedAsync(taskId, "Info", $"同步任务已创建（{trigger}，批量）。", token);
+        await TryPrefetchAmaneBatchAsync(batchCandidates, token);
         return (created, reused, skipped, taskIds, issues);
+    }
+
+    private async Task TryPrefetchAmaneBatchAsync(IReadOnlyList<(long LocalTaskId, long MovieId, string Code)> candidates, CancellationToken token)
+    {
+        if (httpClientFactory is null || candidates.Count == 0) return;
+        try
+        {
+            MetadataProviderContext settings = await ReadProviderContextAsync(token);
+            if (!settings.Amane.Enabled || string.IsNullOrWhiteSpace(settings.Amane.BaseUrl)) return;
+            using HttpClient client = httpClientFactory.CreateClient("Amane");
+            var api = new AmaneApiClient(client, settings.Amane.BaseUrl, settings.Amane.ApiToken);
+            foreach (var chunk in candidates.Chunk(1000))
+            {
+                IReadOnlyList<AmaneBatchSubmission> submitted = await api.SubmitScrapeBatchAsync(
+                    chunk.Select(item => (item.Code, false)).ToArray(), token);
+                for (int index = 0; index < submitted.Count; index++)
+                    await SaveAmaneRemoteTaskIdAsync(chunk[index].LocalTaskId, submitted[index].Number, submitted[index].TaskId, token);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+            // The local tasks remain valid and fall back to the existing per-movie submission path.
+            foreach (var item in candidates)
+                await logs.EnqueueDetachedAsync(item.LocalTaskId, "Warning", $"Amane 批量预提交未完成，将按单部任务继续：{error.Message}", CancellationToken.None);
+        }
     }
 
     public async Task<SyncBatchProgress> ReadBatchProgressAsync(IReadOnlyList<long> taskIds, CancellationToken token) {
