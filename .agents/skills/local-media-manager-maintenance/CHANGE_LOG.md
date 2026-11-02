@@ -1,3 +1,9 @@
+## 2026-11-02 - FNOS-AUTHORIZED-PICKER-AND-JAVBUS-DETECTION
+
+- **目录选择：** 媒体资源和备份设置在 Web/fnOS 模式改用与媒体库相同的授权目录浏览器，从 `/media-roots` 读取已授权存储空间并返回容器路径；桌面端仍使用本地文件夹选择器。未改 Docker 网络、挂载根目录或 fnOS 安装机制。
+- **JavBus：** 保留当前部署数据库和桌面中的既有 Cookie；收窄通用检测器的 blocked 页面匹配，避免正常页面导航中的宽泛词导致误报。统一保存收到空 Cookie 时保留数据库已有 Cookie，避免保存其它设置时清空凭据。
+- **验证：** `pnpm exec tsc --noEmit`、JavBus 设置持久化/挑战页 2 项测试通过；`git diff --check` 通过。未部署 NAS、未重新部署 Amane、未重建正式安装包。
+
 ## 2026-11-01 - FNOS-SELECTOR-REUSE-AND-REMOTE-EDGE-CERT-MOUNT
 
 - **证据：** `@trimjs/web-app` 0.5.0 类型定义明确 `pickSharedFile` 用于新增授权，`authorizeSharedFile(path)` 用于已知路径；fnOS 已授权读写目录在选择器中灰显是预期状态。源码同时发现媒体库浏览器依赖可短暂滞后的 `LMM_MEDIA_AUTHORIZED=0`，Remote Edge 入口脚本需要写证书但 Compose `/certs` 为只读。

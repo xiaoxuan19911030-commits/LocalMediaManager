@@ -17,7 +17,9 @@ public sealed class ProviderNetworkException(string provider, Uri uri, string me
 public static class ProviderNetworkDiagnostics
 {
     private static readonly Regex CloudflareChallenge = new("cf-chl|driver-verify|checking your browser|turnstile", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex Blocked = new("captcha|age.?check|sign.?in|login|not-available-in-your-region|region", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // Match explicit challenge/login markers only. Generic words such as
+    // "region" and "sign in" also occur in normal navigation and ad markup.
+    private static readonly Regex Blocked = new("captcha|age.?check|age.?verification|(?:sign.?in|login)\\s+(?:page|required)|not-available-in-your-region|region\\s+(?:blocked|restricted)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public static async Task<string> ProbeAsync(string provider, Uri uri, int timeoutSeconds, Action<HttpRequestMessage>? configure = null,
         CancellationToken token = default, ProviderNetworkSettingsDto? network = null)

@@ -1,4 +1,5 @@
 import BackupRoundedIcon from '@mui/icons-material/BackupRounded'
+import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import CloudDownloadRoundedIcon from '@mui/icons-material/CloudDownloadRounded'
 import CloudOffRoundedIcon from '@mui/icons-material/CloudOffRounded'
 import DarkModeRoundedIcon from '@mui/icons-material/DarkModeRounded'
@@ -8,7 +9,7 @@ import LightModeRoundedIcon from '@mui/icons-material/LightModeRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
 import VerifiedRoundedIcon from '@mui/icons-material/VerifiedRounded'
-import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography, type SwitchProps } from '@mui/material'
+import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography, type SwitchProps } from '@mui/material'
 import { FormEvent, useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { useBlocker, useNavigate, useSearchParams } from 'react-router'
 import { BrandMark } from '@/components/BrandMark'
@@ -44,6 +45,7 @@ import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities, clientPlatform, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
 import { flushPerformanceEvents, performanceDiagnosticsEnabled, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
 import { openFnosAppSettings, selectFile, selectFolder } from '@/services/pathPicker'
+import { NAS_MEDIA_ROOT, normalizeNasMediaPath } from '@/services/mediaLibraryDirectory'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
 import { useColorMode } from '@/themes/ThemeContext'
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
@@ -81,6 +83,34 @@ function SettingRow({ label, description, control }: { label: string; descriptio
     <Box sx={{ minWidth: 0 }}><Typography variant="body2" sx={{ fontWeight: 700 }}>{label}</Typography>{description && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{description}</Typography>}</Box>
     <Box sx={{ justifySelf: { xs: 'stretch', md: 'end' }, width: '100%', display: 'flex', justifyContent: { xs: 'stretch', md: 'flex-end' }, '& > .MuiSwitch-root, & > .MuiFormControlLabel-root': { ml: 'auto' } }}>{control}</Box>
   </Box>
+}
+
+function AuthorizedDirectoryPicker({ open, title, onClose, onSelect }: { open: boolean; title: string; onClose: () => void; onSelect: (path: string) => void }) {
+  const [state, setState] = useState<{ path: string; name: string; directories: { name: string; path: string }[]; loading: boolean; error?: string }>()
+  const browse = async (path: string) => {
+    setState(current => current ? { ...current, loading: true, error: undefined } : current)
+    try {
+      const listing = await bridge.mediaDirectories(normalizeNasMediaPath(path))
+      setState({ path: listing.path, name: listing.name, directories: listing.directories, loading: false })
+    } catch (reason) {
+      setState(current => current ? { ...current, loading: false, error: (reason as Error).message } : current)
+    }
+  }
+  useEffect(() => { if (open) void browse(NAS_MEDIA_ROOT); else setState(undefined) }, [open])
+  const parent = state && (state.path === NAS_MEDIA_ROOT ? NAS_MEDIA_ROOT : state.path.split('/').slice(0, -1).join('/') || NAS_MEDIA_ROOT)
+  return <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
+    <DialogTitle>{title}</DialogTitle>
+    {state && <DialogContent dividers><Stack spacing={1.5}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        <Button size="small" startIcon={<ArrowBackRoundedIcon/>} disabled={state.path === NAS_MEDIA_ROOT || state.loading} onClick={() => void browse(parent!)}>返回</Button>
+        <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>{state.name}</Typography>{state.loading && <CircularProgress size={18}/>}
+      </Stack>
+      {state.error && <Alert severity="error">{state.error}</Alert>}
+      {!state.loading && !state.error && state.directories.length === 0 && <Alert severity="info">此文件夹下没有子目录，但仍可以选择当前文件夹。</Alert>}
+      <List disablePadding>{state.directories.map(directory => <ListItemButton key={directory.path} onClick={() => void browse(directory.path)}><ListItemIcon><FolderRoundedIcon color="primary"/></ListItemIcon><ListItemText primary={directory.name}/></ListItemButton>)}</List>
+    </Stack></DialogContent>}
+    <DialogActions><Button onClick={onClose}>取消</Button><Button variant="contained" disabled={!state || state.loading || Boolean(state.error)} onClick={() => { if (state) { onSelect(state.path); onClose() } }}>选择此文件夹</Button></DialogActions>
+  </Dialog>
 }
 const mediaStorageFallbackNoticeKey = 'lmm.mediaStorageFallbackNotice.v1'
 const pluginDisplayName = (id: string) => ({ private: 'Private', bus: 'BUS', javbus: 'JavBus' }[id.toLowerCase()] || id || '兼容服务')
@@ -1052,9 +1082,11 @@ function ImagesSection({ cachePreview, setCachePreview, onClean, onThumbs }: { c
 }
 function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void; mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
   const capabilities = clientCapabilities()
+  const [pickerOpen, setPickerOpen] = useState(false)
   const chooseRoot = async () => {
     try {
-      const selected = await selectFolder({ purpose: capabilities.isWeb ? 'storage-directory' : 'local-directory', title: capabilities.isWeb ? '选择 NAS 媒体资源目录' : '选择媒体资源存储文件夹' })
+      if (capabilities.isWeb) { setPickerOpen(true); return }
+      const selected = await selectFolder({ purpose: 'local-directory', title: '选择媒体资源存储文件夹' })
       if (selected) setMediaStorage({ ...mediaStorage, rootPath: selected.path })
     } catch (reason) {
       setNotice((reason as Error).message)
@@ -1079,6 +1111,7 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     ['nfoDirectory', 'NFO 目录'],
   ]
   return <Stack spacing={2}>
+    <AuthorizedDirectoryPicker open={pickerOpen} title="选择媒体文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setMediaStorage({ ...mediaStorage, rootPath: path })}/>
     <MetadataSection metaTube={metaTube} setMetaTube={setMetaTube}/>
     {capabilities.isDesktop && mediaStorage.usingFallbackDefault && <Alert severity="info">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Alert>}
     <SurfaceSection title={capabilities.isWeb ? '媒体资源存储目录' : '媒体资源根目录'} description={capabilities.isWeb ? '由 Docker 持久卷提供，用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。' : '用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。修改后不会自动移动现有文件。'}>
@@ -1269,6 +1302,7 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
   onBackup: () => void
   onRestore: () => void
 }) {
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [backupSchedule, setBackupSchedule] = useState<Awaited<ReturnType<typeof bridge.automationPlans>>[number]['schedules'][number]>()
   const [backupPlanEnabled, setBackupPlanEnabled] = useState(false)
   const [backupScheduleOpen, setBackupScheduleOpen] = useState(false)
@@ -1317,7 +1351,8 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
   }
   const chooseBackupDirectory = async () => {
     try {
-      const selected = await selectFolder({ purpose: 'storage-directory', title: clientCapabilities().isWeb ? '选择 NAS 备份目录' : '选择备份目录' })
+      if (clientCapabilities().isWeb) { setPickerOpen(true); return }
+      const selected = await selectFolder({ purpose: 'local-directory', title: '选择备份目录' })
       if (selected) setDataBackup({ ...dataBackup, backupDirectory: selected.path })
     } catch (reason) {
       setNotice((reason as Error).message)
@@ -1325,6 +1360,7 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
   }
   const backupDirectory = dataBackup.backupDirectory || overview.backupDirectory
   return <Stack spacing={2}>
+    <AuthorizedDirectoryPicker open={pickerOpen} title="选择备份文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setDataBackup({ ...dataBackup, backupDirectory: path })}/>
     <SurfaceSection title="自动备份" description="退出时备份和定时备份共用同一套安全备份能力，彼此独立保存。">
       <Stack spacing={1.5}>
         <SettingRow label="退出时自动备份" description="软件退出时按保留周期创建数据库与配置备份。" control={<SettingSwitch checked={dataBackup.enabled} onChange={event => setDataBackup({ ...dataBackup, enabled: event.target.checked })}/>}/>

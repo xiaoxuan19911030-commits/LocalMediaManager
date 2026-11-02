@@ -111,8 +111,13 @@ public sealed class SettingsSaveCoordinator(
 
     public async Task<UnifiedSettingsSaveResult> SaveAsync(UnifiedSettingsDto input, bool createMissingMediaStorageRoot = false, CancellationToken token = default)
     {
-        UnifiedSettingsDto clean = Normalize(input, createMissingMediaStorageRoot);
         UnifiedSettingsDto before = await ReadAsync(token);
+        UnifiedSettingsDto clean = Normalize(input, createMissingMediaStorageRoot);
+        // Secret fields are not always returned to a web client after an
+        // older deployment redacts them. An empty incoming Cookie therefore
+        // means "leave the saved credential unchanged" during a unified save.
+        if (string.IsNullOrWhiteSpace(clean.JavBus.Cookie) && !string.IsNullOrWhiteSpace(before.JavBus.Cookie))
+            clean = clean with { JavBus = clean.JavBus with { Cookie = before.JavBus.Cookie } };
         IReadOnlyList<string> changed = ChangedFields(before, clean);
         if (changed.Count == 0) return new(clean, [], "设置没有变化。");
 
