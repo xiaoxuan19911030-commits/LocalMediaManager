@@ -4056,3 +4056,10 @@
 - **处理：** 整部流程上限提升为 20；Amane 轮询、MetaTube 缺失字段补全、JavBus 缺失字段补全、图片下载使用独立自适应 lane，来源调用完成即释放各自 lane；Composite 不再用全局 gate 包住整段多来源流程，MetaTube/JavBus 各自按 6/4 起步并独立升降至 20，失败或限流降档；Amane 轮询接入独立 lane；取消等待者可安全退出队列。
 - **验证状态：** `git diff --check` 通过；按用户要求未构建，未运行全量测试，未连接或修改 NAS。需后续编译和隔离并发回归确认。
 - **防复发：** 不再用单一全局 Provider 并发数代表所有来源；补全来源的失败只影响对应 lane，不阻塞已有 Amane/MetaTube 结果。
+## 2026-11-03 — 2.5.1：智能分来源并发安装包
+
+- **源码 revision：** `2a75dc04c56cfd6b4b8f4c00a59a6eeba27a177d`。
+- **产物：** `artifacts/fnos-release-2.5.1/localmediamanager-images-2.5.1.tar`、`artifacts/fnos-release-2.5.1/localmediamanager-2.5.1.fpk`。
+- **验证：** Bridge 编译通过；MetadataSync 专项 110/110；调度器专项 3/3；镜像 tar、FPK、Compose、三核心镜像和最终 FPK payload 发布预检通过。全量 Bridge 测试曾因旧测试进程未正常回收而中止，不能记为全量通过。
+- **边界：** 未连接、上传或安装 NAS；用户需先导入镜像 tar，再上传 FPK。
+
