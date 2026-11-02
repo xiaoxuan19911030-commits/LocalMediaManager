@@ -3917,3 +3917,11 @@
 - **产物：** `artifacts/fnos-release-2.3.9/localmediamanager-images-2.3.9.tar` 与 `artifacts/fnos-release-2.3.9/localmediamanager-2.3.9.fpk`；FPK 不内置镜像，Compose 仍仅包含 Server、Gateway、Remote Edge。
 - **验证：** 镜像 tar 完整性、FPK/Compose 发布预检退出码 0；镜像保留专项 4/4，安装预检/媒体控制器专项共 67/67，生命周期 Shell 语法通过；媒体授权回归 `PASS`，`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
 - **限制：** GHCR 未推送，NAS 真机安装/升级、App Center 原生事件和真实平台清理结果仍待用户手动确认。
+
+## 2026-11-02 — AMANE-CONNECTION-DOCS-PATH-2.4.0
+
+- **授权与范围：** 按用户报告的 NAS Amane 0.24.x 连接失败问题，仅修复连接检测的 OpenAPI 文档路径兼容，并补充专项回归；未修改 Docker 网络、Amane 部署、fnOS 安装机制、MetaTube 或核心数据。
+- **证据与根因：** 当前源码 HEAD `976e0ef`（VERSION `2.4.0`）已包含此前 0.24.x `/api/openapi.json` 兼容提交，但检测仍先访问 `/openapi.json`，再访问 `/api/openapi.json`；用户实测有效 Bearer Token 下成功路径为 `/api/docs/openapi.json`，因此身份核对在文档阶段失败。`AmaneApiClient.SendAsync` 对所有检测请求统一发送 `Authorization: Bearer <token>`，健康检查、文档、schema 均要求成功 HTTP 状态并校验 JSON 契约。
+- **处理：** 在 `/openapi.json` 返回 404 后先尝试 `/api/docs/openapi.json`，再回退 `/api/openapi.json`；保留 `/api/health`、Amane API 标题、任务 schema 和演员 schema 的成功判断。
+- **JavBus 配置核对：** 旧版配置数据库及当前部署数据库均未将 JavBus 设置写入源码；当前部署 `LocalMediaManager.db` 已存在 JavBus 启用状态、主地址、超时、重试、图片下载与 Cookie（仅核对长度，未输出凭据），因此无需把敏感 Cookie 复制进源码或日志。
+- **验证：** `dotnet test backend/LocalMediaManager.Bridge.Tests/LocalMediaManager.Bridge.Tests.csproj --filter FullyQualifiedName~AmaneApiClientTests --no-restore`：28/28 PASS；包含 `/api/docs/openapi.json`、Bearer 头和 schema 校验回归。未连接或修改 NAS。

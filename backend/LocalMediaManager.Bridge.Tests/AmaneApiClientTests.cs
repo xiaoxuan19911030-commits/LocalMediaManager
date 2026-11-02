@@ -79,6 +79,25 @@ public sealed class AmaneApiClientTests
     }
 
     [Fact]
+    public async Task AcceptsDocsOpenApiDocumentUsedByCurrentAmane024Deployments()
+    {
+        using var http = Client(request => {
+            Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
+            Assert.Equal("test-token", request.Headers.Authorization?.Parameter);
+            return Task.FromResult(request.RequestUri!.AbsolutePath switch {
+                "/api/health" => Json("{\"status\":\"ok\",\"version\":\"0.24.2\"}"),
+                "/openapi.json" or "/api/openapi.json" => new HttpResponseMessage(HttpStatusCode.NotFound),
+                "/api/docs/openapi.json" => Json("{\"info\":{\"title\":\"Amane API\"}}"),
+                "/api/tasks/schema" => Json("{\"$defs\":{\"ScrapeSubmission\":{\"properties\":{\"number\":{},\"use_cache\":{}}},\"ActorScrapeSubmission\":{\"properties\":{\"actor_id\":{}}}}}"),
+                _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+            });
+        });
+
+        AmaneConnection result = await new AmaneApiClient(http, "http://amane.test", "test-token").InspectAsync(default);
+        Assert.Equal("0.24.2", result.Version);
+    }
+
+    [Fact]
     public async Task RejectsOldServiceEvenWhenHealthIsOk()
     {
         using var http = Client(request => Task.FromResult(Json(request.RequestUri!.AbsolutePath == "/api/health"

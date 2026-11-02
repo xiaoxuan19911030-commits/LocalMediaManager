@@ -45,8 +45,14 @@ public sealed class AmaneApiClient
             api = await SendAsync(HttpMethod.Get, "openapi.json", null, cancellationToken);
         }
         catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound) {
-            // Amane 0.24.x serves the document below /api while older releases used the root path.
-            api = await SendAsync(HttpMethod.Get, "api/openapi.json", null, cancellationToken);
+            // Amane 0.24.x deployments may expose the document under /api/docs;
+            // retain both the older /api and root locations for compatibility.
+            try {
+                api = await SendAsync(HttpMethod.Get, "api/docs/openapi.json", null, cancellationToken);
+            }
+            catch (HttpRequestException nested) when (nested.StatusCode == System.Net.HttpStatusCode.NotFound) {
+                api = await SendAsync(HttpMethod.Get, "api/openapi.json", null, cancellationToken);
+            }
         }
         if (Text(health, "status") != "ok" || !api.TryGetProperty("info", out JsonElement info)
             || Text(info, "title") != "Amane API")
