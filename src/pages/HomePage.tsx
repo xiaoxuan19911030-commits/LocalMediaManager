@@ -267,8 +267,8 @@ export default function HomePage() {
       <Stack spacing={2.5}>
       <SurfaceSection title="需要处理" description="只读检查结果；问题数按类别累加，同一影片可能涉及多个类别。">
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))', lg: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
-          <Box onClick={() => navigate('/data-center?tab=problems')} sx={{ cursor: 'pointer' }}><StatCard label="问题" value={problemCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
-          <Box onClick={() => navigate('/data-center?tab=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => navigate('/smart-organization')} sx={{ cursor: 'pointer' }}><StatCard label="问题" value={problemCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => navigate('/smart-organization?category=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
           <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
           <Box onClick={() => navigate('/orphan-resources')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
         </Box>

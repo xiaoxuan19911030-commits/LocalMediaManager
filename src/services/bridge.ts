@@ -7,7 +7,7 @@ import type { ActorDetail, ActorProfileCandidate, ActorProfileCompleteLaunchResu
 import type { SyncBatchLaunchResult, SyncBatchProgress } from '@/types/media'
 import type { JavBusSettings } from '@/types/settings'
 import type { MediaStorageAvailability, MetadataHealthAnalysisState, MetadataHealthSummary } from '@/types/media'
-import type { AmaneSettings, AmaneToolStatus, AutomationCleanupItem, AutomationPlan, AutomationPlanRun, AutomationScheduleUpdate, BackupCreateCommand, BackupResult, BackupValidation, CustomAutomationPlan, CustomAutomationPlanRequest, DataSafetyOverview, DiagnosticScanStatus, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, LogCleanupPreview, LogCleanupResult, MetaTubeSettings, MediaDirectoryListing, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
+import type { AmaneSettings, AmaneToolStatus, AutomationCleanupItem, AutomationPlan, AutomationPlanRun, AutomationScheduleUpdate, BackupCreateCommand, BackupResult, BackupValidation, CustomAutomationPlan, CustomAutomationPlanRequest, DataSafetyOverview, DiagnosticScanStatus, FfmpegPluginSettings, FfmpegToolStatus, FnosMediaPathSelection, GeneratedCoverSettings, HealthCheckSnapshot, LogCleanupPreview, LogCleanupResult, MetaTubeSettings, MediaDirectoryListing, PerformanceDiagnosticsStart, PerformanceDiagnosticsStatus, PersonDetectionStatus, ProviderConnectionResult, ProviderDiagnosticResult, RenameSettings, RestorePlan, RuntimeStorageInfo, SettingsExport, SettingsImportPreview, SettingsSnapshot, SystemDiagnostic, UnifiedSettings, UnifiedSettingsSaveResult, UpdateCheckResult } from '@/types/settings'
 import type { ProviderDashboardItem, ProviderPlaygroundResult } from '@/types/providerEngine'
 
 export const DEFAULT_SERVER_ORIGIN = 'http://127.0.0.1:47831'
@@ -280,6 +280,8 @@ export const bridge = {
   automationSchedule: (id: number, value: AutomationScheduleUpdate) => request<AutomationPlan[]>('/api/automation/schedules/' + id, { method: 'PUT', body: JSON.stringify(value) }),
   automationRuns: (planId: number, scheduleId?: number) => request<AutomationPlanRun[]>(`/api/automation/plans/${planId}/runs${scheduleId ? `?scheduleId=${scheduleId}` : ''}`),
   automationAllRuns: (limit = 200) => request<AutomationPlanRun[]>(`/api/automation/runs?limit=${limit}`),
+  healthCheckLatest: () => request<HealthCheckSnapshot | null>('/api/health-check/latest'),
+  runHealthCheck: (full = true) => request<HealthCheckSnapshot>('/api/health-check/run', { method: 'POST', body: JSON.stringify({ full }) }, true, 10 * 60_000),
   customAutomationPlans: () => request<CustomAutomationPlan[]>('/api/automation/custom-plans'),
   createCustomAutomationPlan: (value: CustomAutomationPlanRequest) => request<CustomAutomationPlan>('/api/automation/custom-plans', { method: 'POST', body: JSON.stringify(value) }),
   updateCustomAutomationPlan: (id: number, value: CustomAutomationPlanRequest) => request<CustomAutomationPlan>(`/api/automation/custom-plans/${id}`, { method: 'PUT', body: JSON.stringify(value) }),

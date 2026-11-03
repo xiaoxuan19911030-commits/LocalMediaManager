@@ -107,6 +107,7 @@ builder.Services.AddSingleton(new TaskLogService(databasePath));
 builder.Services.AddSingleton(new AutomationPlanStore(databasePath));
 builder.Services.AddSingleton(new AutomationCleanupStatusStore(nextDataRoot));
 builder.Services.AddSingleton(new CustomAutomationPlanService(databasePath));
+builder.Services.AddSingleton(new HealthCheckService(databasePath));
 builder.Services.AddSingleton(serviceProvider => new AutomationMaintenanceHandler(
     serviceProvider.GetRequiredService<DataSafetyService>(), databasePath,
     serviceProvider.GetRequiredService<AutomationCleanupStatusStore>(), Path.Combine(nextDataRoot, "reports")));
@@ -313,6 +314,7 @@ var app = builder.Build();
     scheduler.RegisterHandler("DatabaseBackup", maintenance.BackupAsync);
     scheduler.RegisterHandler("Cleanup", maintenance.CleanupAsync);
     scheduler.RegisterHandler("CustomCheck", app.Services.GetRequiredService<CustomAutomationPlanService>().ExecuteScheduledCheckAsync);
+    scheduler.RegisterHandler("HealthCheck", app.Services.GetRequiredService<HealthCheckService>().ExecuteScheduledAsync);
 }
 PerformanceDiagnosticsRuntime.Service = app.Services.GetRequiredService<PerformanceDiagnosticsService>();
 app.UseCors();
@@ -758,6 +760,9 @@ app.MapPost("/api/automation/checks/{check}", async (string check, AutomationChe
     TimeSpan? threshold = request?.LongRunningAfterMinutes is int minutes && minutes > 0 ? TimeSpan.FromMinutes(minutes) : null;
     return Results.Ok(await service.RunCheckAsync(kind, threshold, request?.Limit ?? 200, token));
 });
+app.MapGet("/api/health-check/latest", async (HealthCheckService service, CancellationToken token) => Results.Ok(await service.ReadLatestAsync(token)));
+app.MapPost("/api/health-check/run", async (HealthCheckRunCommand? command, HealthCheckService service, CancellationToken token) =>
+    Results.Ok(await service.RunAsync(command?.Full ?? true, token)));
 app.MapPost("/api/smart-organization/images/repair", async (ImageRepairCommand command, MetadataSyncExecutor service, CancellationToken token) =>
     Results.Ok(await service.EnqueueImageRepairAsync(command, token)));
 app.MapPost("/api/smart-organization/images/repair-state", async (long[] taskIds, MetadataSyncExecutor service, CancellationToken token) =>

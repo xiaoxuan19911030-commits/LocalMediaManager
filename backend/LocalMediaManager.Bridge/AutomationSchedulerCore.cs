@@ -25,6 +25,7 @@ public static class AutomationSchedulerCore
     public const string MetadataSyncPlanKey = "metadata_sync";
     public const string DatabaseBackupPlanKey = "database_backup";
     public const string CleanupPlanKey = "cleanup";
+    public const string HealthCheckPlanKey = "health_check";
 
     public static IReadOnlyList<AutomationPlanDefinition> BuiltInPlans { get; } =
     [
@@ -32,6 +33,7 @@ public static class AutomationSchedulerCore
         new(MetadataSyncPlanKey, "元数据自动同步", "每天同步需要更新的影片元数据。", "MetadataSync", true, false),
         new(DatabaseBackupPlanKey, "数据库自动备份", "每天创建并校验数据库备份。", "DatabaseBackup", true, false),
         new(CleanupPlanKey, "自动清理", "每天清理已达到保留期限且未被保护的临时资源。", "Cleanup", true, false),
+        new(HealthCheckPlanKey, "媒体库健康检查", "按顺序检查媒体、资料、图片、路径和任务状态，只记录问题。", "HealthCheck", true, false),
     ];
 
     public static IReadOnlyList<AutomationScheduleDefinition> BuiltInSchedules { get; } =
@@ -41,6 +43,8 @@ public static class AutomationSchedulerCore
         new(MetadataSyncPlanKey, "default", "元数据同步", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(4, 0), 127),
         new(DatabaseBackupPlanKey, "default", "数据库备份", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(10, 0), 127),
         new(CleanupPlanKey, "default", "自动清理", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(11, 0), 127),
+        new(HealthCheckPlanKey, "incremental", "增量健康检查", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(1, 30), 127),
+        new(HealthCheckPlanKey, "full", "全量健康检查", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(1, 30), 64),
     ];
 
     public static AutomationPlanDefinition? FindBuiltIn(string key) => BuiltInPlans.FirstOrDefault(p => string.Equals(p.PlanKey, key, StringComparison.OrdinalIgnoreCase));

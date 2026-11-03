@@ -35,6 +35,8 @@ export default function SmartOrganizationPage() {
   const [selected, setSelected] = useState<number[]>([])
   const [repairs, setRepairs] = useState<SmartImageRepairTask[]>([])
   const [submitting, setSubmitting] = useState(false)
+  const [health, setHealth] = useState<Awaited<ReturnType<typeof bridge.healthCheckLatest>>>(null)
+  const [healthRunning, setHealthRunning] = useState(false)
   const applied = useRef(new Set<number>())
   const applyRepairResults = useCallback((states: SmartImageRepairTask[]) => {
     const fresh = states.filter(item => item.status === 'Completed' && !applied.current.has(item.taskId))
@@ -103,6 +105,13 @@ export default function SmartOrganizationPage() {
     void load()
     return () => abortController.current?.abort()
   }, [load])
+  useEffect(() => { void bridge.healthCheckLatest().then(setHealth).catch(() => undefined) }, [])
+  const runHealthCheck = async () => {
+    setHealthRunning(true); setError('')
+    try { const result = await bridge.runHealthCheck(true); setHealth(result); await load(true) }
+    catch (reason) { setError((reason as Error).message) }
+    finally { setHealthRunning(false) }
+  }
 
   const select = (next?: SmartOrganizationCategoryKey) => {
     const value = new URLSearchParams(params)
@@ -113,7 +122,7 @@ export default function SmartOrganizationPage() {
   const imageIds = data?.issues.filter(item => item.category === 'images' && item.movieId).map(item => item.movieId!) ?? []
   const completed = repairs.filter(item => repairTerminal.has(item.status)).length
   const repairing = repairs.some(item => !repairTerminal.has(item.status))
-  return <WorkspacePage title="数据问题处理" description="集中查看和处理缺失文件、资料、图片、重复影片、孤立资源与失败任务。" primaryActions={[refreshAction(() => load(true), '刷新')]}
+  return <WorkspacePage title="数据问题处理" description="集中查看和处理缺失文件、资料、图片、重复影片、孤立资源与失败任务。" primaryActions={[{ key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'contained', disabled: healthRunning, onClick: () => void runHealthCheck() }, { key: 'orphan', label: '孤立资源', onClick: () => navigate('/orphan-resources') }, refreshAction(() => load(true), '刷新')]}
     error={error} loading={!data}>
     {data && <Stack spacing={2}>
       <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
@@ -122,6 +131,7 @@ export default function SmartOrganizationPage() {
       {category && <Alert severity="info" action={<Button color="inherit" size="small" startIcon={<RefreshRoundedIcon/>} onClick={() => select()}>查看全部</Button>}>
         正在查看：{data.categories.find(item => item.key === category)?.label}。{category === 'images' ? '先恢复已有图片，仍缺失时才使用已配置的数据源；未保存番号的影片会被此入口跳过，可在详情核对番号或上传图片。' : '仅展示检测结果，不执行修复。'}
       </Alert>}
+      {health && <Alert severity={health.status === 'Failed' ? 'error' : 'info'}>最近健康检查：{health.status === 'Running' ? `正在检查 ${health.currentCheck || '准备中'}（${health.completedChecks}/${health.totalChecks}）` : `${health.finishedAtUtc ? new Date(health.finishedAtUtc).toLocaleString() : '未完成'}，${health.results.length} 项检查已保存`}。扫描只记录问题，不自动修复。</Alert>}
       <Alert severity="info">“资料不完整”按缺少核心资料的影片计数；“图片异常”按缺少可访问 Poster 或 Fanart 的影片计数，同一影片可同时出现在两类。只补齐其中一张图片时，该影片仍计入图片异常。有番号也不保证来源有结果或图片可下载。离线元数据修复只关联磁盘上已有的资源，不能凭空补图；定向元数据补全每次最多处理 20 部。每类最多显示前 500 项。</Alert>
       {category === 'images' && <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
         <Button disabled={!imageIds.length || submitting} onClick={() => setSelected(selected.length ? [] : imageIds)}>{selected.length ? '取消全选' : '全选当前列表'}</Button>

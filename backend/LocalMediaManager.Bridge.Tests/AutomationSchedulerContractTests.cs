@@ -6,12 +6,12 @@ namespace LocalMediaManager.Bridge.Tests;
 public sealed class AutomationSchedulerContractTests
 {
     [Fact]
-    public async Task FreshSchemaHasFourPlansAndTwoLibraryScanSchedules()
+    public async Task FreshSchemaHasFivePlansAndTwoLibraryScanSchedules()
     {
         await WithFreshDatabaseAsync(async c =>
         {
-            Assert.Equal(4, await ScalarLong(c, "SELECT COUNT(*) FROM AutomationPlans WHERE IsBuiltIn=1"));
-            Assert.Equal(4, await ScalarLong(c, "SELECT COUNT(*) FROM AutomationPlans WHERE IsBuiltIn=1 AND IsEnabled=0"));
+            Assert.Equal(5, await ScalarLong(c, "SELECT COUNT(*) FROM AutomationPlans WHERE IsBuiltIn=1"));
+            Assert.Equal(5, await ScalarLong(c, "SELECT COUNT(*) FROM AutomationPlans WHERE IsBuiltIn=1 AND IsEnabled=0"));
             Assert.Equal(2, await ScalarLong(c, "SELECT COUNT(*) FROM AutomationPlanSchedules WHERE PlanId=(SELECT Id FROM AutomationPlans WHERE PlanKey='library_scan')"));
             Assert.Equal("daily", await ScalarText(c, "SELECT ScheduleKind FROM AutomationPlanSchedules WHERE ScheduleKey='incremental'"));
             Assert.Equal("01:30", await ScalarText(c, "SELECT RunAt FROM AutomationPlanSchedules WHERE ScheduleKey='incremental'"));
@@ -177,7 +177,7 @@ public sealed class AutomationSchedulerContractTests
     [Fact]
     public void CoreUsesChildOccurrenceKeysAndFullScanIsASeparateSchedule()
     {
-        AutomationScheduleDefinition full = AutomationSchedulerCore.BuiltInSchedules.Single(s => s.ScheduleKey == "full");
+        AutomationScheduleDefinition full = AutomationSchedulerCore.BuiltInSchedules.Single(s => s.PlanKey == AutomationSchedulerCore.LibraryScanPlanKey && s.ScheduleKey == "full");
         DateTimeOffset now = new(2026, 10, 21, 4, 0, 0, TimeSpan.Zero);
         AutomationTriggerDecision decision = AutomationSchedulerCore.Evaluate(full, new(AutomationSchedulerCore.LibraryScanPlanKey, "full", true, null, null), now, TimeZoneInfo.Utc);
         Assert.True(decision.ShouldTrigger); Assert.Contains(":full:", decision.OccurrenceKey);
