@@ -19,7 +19,7 @@ public enum MetadataConcurrencyLane
 /// </summary>
 public sealed class AdaptiveMetadataConcurrency
 {
-    private static readonly int[] Tiers = [1, 2, 4, 6, 8, 10, 15, 20];
+    private static readonly int[] Tiers = [1, 2, 4, 6, 8, 10, 12, 15, 20, 25];
     private readonly ConcurrentDictionary<MetadataConcurrencyLane, LaneState> lanes = new();
     private readonly TimeSpan stableWindow;
 
@@ -28,7 +28,7 @@ public sealed class AdaptiveMetadataConcurrency
         this.stableWindow = stableWindow ?? TimeSpan.FromSeconds(20);
         lanes[MetadataConcurrencyLane.AmanePolling] = new(4, 20);
         lanes[MetadataConcurrencyLane.LocalMetadataParse] = new(4, 20);
-        lanes[MetadataConcurrencyLane.ImageDownload] = new(8, 20);
+        lanes[MetadataConcurrencyLane.ImageDownload] = new(12, 25);
         lanes[MetadataConcurrencyLane.MetaTubeSupplement] = new(6, 20);
         lanes[MetadataConcurrencyLane.JavBusSupplement] = new(4, 20);
     }
