@@ -94,7 +94,7 @@ public sealed class MovieImageImporter(
         string? cookie = null, ProviderNetworkSettingsDto? network = null)
     {
         long actorId = await FindActorIdAsync(actor.Name, cancellationToken);
-        if (actorId <= 0) return false;
+        if (actorId <= 0) throw new InvalidOperationException($"演员头像未匹配到数据库演员：{actor.Name}");
         return await ImportActorImageAsync(actorId, actor.Name, actor.ImageUrl, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie, network);
     }
 
@@ -148,11 +148,18 @@ public sealed class MovieImageImporter(
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);
         await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "SELECT Id FROM Actors WHERE NormalizedName=$name ORDER BY Id LIMIT 2";
-        command.Parameters.AddWithValue("$name", Normalize(name));
+        command.CommandText = "SELECT Id,Name,Alias FROM Actors WHERE Id>0";
         var ids = new List<long>();
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken)) ids.Add(reader.GetInt64(0));
+        string wanted = Normalize(name);
+        while (await reader.ReadAsync(cancellationToken)) {
+            string actorName = reader.GetString(1);
+            string alias = reader.IsDBNull(2) ? string.Empty : reader.GetString(2);
+            IEnumerable<string> candidates = new[] { actorName }
+                .Concat(alias.Split([',', '，', '/', '／', ';', '；'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+            if (candidates.Any(value => Normalize(value) == wanted)) ids.Add(reader.GetInt64(0));
+            if (ids.Count > 1) break;
+        }
         if (ids.Count > 1) throw new InvalidOperationException("规范化姓名对应多个演员，未写入头像。");
         return ids.Count == 1 ? ids[0] : 0;
     }
