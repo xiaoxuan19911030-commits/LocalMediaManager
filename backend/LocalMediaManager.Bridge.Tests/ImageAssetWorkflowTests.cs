@@ -224,6 +224,29 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task BatchDownloadReportsCompletedImagesAsTheyFinish()
+    {
+        byte[] png = CreatePng(48, 72, SKColors.CornflowerBlue);
+        var service = new ImageDownloadService(new FakeHttpClientFactory(_ => new(HttpStatusCode.OK) {
+            Content = new ByteArrayContent(png) { Headers = { ContentType = new("image/png") } }
+        }));
+        await using (SqliteConnection connection = await Open())
+            await InsertMovie(connection, 14, "TEST-014", "Progress image");
+
+        var progress = new List<(int Completed, int Total)>();
+        ImageDownloadBatchResult result = await service.DownloadBatchAsync(Resolver(), new(14, "TEST-014", "Progress image"),
+            [new("Poster", "https://img.example/poster"), new("Fanart", "https://img.example/fanart")],
+            10, false, CancellationToken.None, progress: (completed, total) => {
+                progress.Add((completed, total));
+                return Task.CompletedTask;
+            });
+
+        Assert.Equal(2, result.Images.Count);
+        Assert.Empty(result.Failures);
+        Assert.Equal([(1, 2), (2, 2)], progress);
+    }
+
+    [Fact]
     public async Task FailedDownloadCleansOnlyTaskTemporaryFiles()
     {
         string protectedFile = Path.Combine(ImageRoot, "BigPic", "KEEP.jpg");

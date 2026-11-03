@@ -143,18 +143,18 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
     public Task<ImageDownloadBatchResult> DownloadBatchAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
         ImageDownloadOptions? options = null, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage = null,
-        ProviderNetworkSettingsDto? network = null) =>
+        ProviderNetworkSettingsDto? network = null, Func<int, int, Task>? progress = null) =>
         DownloadBatchCoreAsync(pathResolver, movie, images, timeoutSeconds, overwriteExisting, cancellationToken, options,
-            continueOnError: true, optionsForImage: optionsForImage, network);
+            continueOnError: true, optionsForImage: optionsForImage, network, progress);
 
     private async Task<ImageDownloadBatchResult> DownloadBatchCoreAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
         ImageDownloadOptions? options, bool continueOnError, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage,
-        ProviderNetworkSettingsDto? network)
+        ProviderNetworkSettingsDto? network, Func<int, int, Task>? progress = null)
     {
         using IDisposable slot = await EnterImageLaneAsync(cancellationToken);
         ImageDownloadBatchResult result = await DownloadCoreAsync(pathResolver, movie, images, timeoutSeconds, overwriteExisting, cancellationToken,
-            options, continueOnError, optionsForImage, network);
+            options, continueOnError, optionsForImage, network, progress);
         ReportImageLane(result);
         return result;
     }
@@ -175,7 +175,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
     private async Task<ImageDownloadBatchResult> DownloadCoreAsync(MediaStoragePathResolver pathResolver, MediaStorageMovie movie,
         IReadOnlyList<MetadataImage> images, int timeoutSeconds, bool overwriteExisting, CancellationToken cancellationToken,
         ImageDownloadOptions? options, bool continueOnError, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage,
-        ProviderNetworkSettingsDto? network)
+        ProviderNetworkSettingsDto? network, Func<int, int, Task>? progress = null)
     {
         var saved = new List<SavedImage>();
         var failures = new List<ImageDownloadFailure>();
@@ -192,6 +192,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
         client.DefaultRequestHeaders.Accept.ParseAdd("image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
         int previewIndex = 0;
+        int completed = 0;
         string temporaryRoot = await pathResolver.TemporaryRootAsync(cancellationToken);
         try {
             foreach (MetadataImage image in images) {
@@ -218,15 +219,15 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                     }
 
                     string temporary = Path.Combine(temporaryRoot, Guid.NewGuid().ToString("N") + ".part");
-                    using IDisposable requestLifetime = ImagePipelineValidationDiagnostics.TrackRequest();
-                    (HttpResponseMessage response, string requestUrl) = await SendImageWithAmaneCacheFallbackAsync(
-                        client, image, imageOptions, cancellationToken, () => retryCount++, () => retryCount);
-                    requestUrl = ImagePipelineValidationDiagnostics.RequestUrl(requestUrl);
-                    using (response)
-                    {
                     using var imageDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     imageDeadline.CancelAfter(TimeSpan.FromSeconds(imageTimeoutSeconds));
                     CancellationToken imageToken = imageDeadline.Token;
+                    using IDisposable requestLifetime = ImagePipelineValidationDiagnostics.TrackRequest();
+                    (HttpResponseMessage response, string requestUrl) = await SendImageWithAmaneCacheFallbackAsync(
+                        client, image, imageOptions, imageToken, () => retryCount++, () => retryCount);
+                    requestUrl = ImagePipelineValidationDiagnostics.RequestUrl(requestUrl);
+                    using (response)
+                    {
                     using IDisposable responseLifetime = ImagePipelineValidationDiagnostics.TrackResponse();
                     response.EnsureSuccessStatusCode();
                     string? declaredType = response.Content.Headers.ContentType?.MediaType;
@@ -303,6 +304,9 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                 } catch (Exception error) when (continueOnError && error is not OperationCanceledException) {
                     failures.Add(new(normalizedType, image.Provider ?? "Unknown", image.Url,
                         RefererFor(Uri.TryCreate(image.Url, UriKind.Absolute, out Uri? failedUri) ? failedUri : null, imageOptions) is not null, error, retryCount));
+                } finally {
+                    completed++;
+                    if (progress is not null) await progress(completed, images.Count);
                 }
             }
         } finally {
@@ -1185,7 +1189,12 @@ public sealed partial class MetadataSyncExecutor(
                     ImageDownloadBatchResult download = await images.DownloadBatchAsync(pathResolver, new(movie.Id, movie.Code, movie.Title),
                         enabledImages, settings.TimeoutSeconds(metadata.Provider), overwrite, cancellationToken,
                         optionsForImage: image => ImageOptionsForSource(settings, ImageSourceName(image, metadata.Provider)),
-                        network: settings.NetworkSettings);
+                        network: settings.NetworkSettings,
+                        progress: async (completed, total) => {
+                            if (completed == total || completed == 1 || completed % 2 == 0)
+                                await StageAsync(taskId, "DownloadingImages", 48 + (20d * completed / Math.Max(1, total)),
+                                    $"下载图片（{completed}/{total}）", cancellationToken);
+                        });
                     var allSaved = download.Images.ToList();
                     var missingAddresses = new List<ImageDownloadFailure>();
                     string[] addresslessTypes = new[] { "Poster", "Fanart" }.Where(type =>

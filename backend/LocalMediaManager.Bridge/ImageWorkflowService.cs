@@ -731,44 +731,59 @@ public sealed class ImageGenerationTaskService(
         var retained = new List<ScreenshotCandidate>();
         var candidates = new List<ScreenshotCandidate>();
         bool detectorWarningLogged = false;
-        int actualAttempts = 0;
+        int actualAttempts = attempts;
+        int parallelism = Math.Clamp(settings.ThreadCount, 1, Math.Min(8, attempts));
         await logs.WriteAsync(taskId, "Info",
-            $"截图取样范围：影片时长={TimeSpan.FromSeconds(totalSeconds):hh\\:mm\\:ss}；开始位置={TimeSpan.FromSeconds(start):hh\\:mm\\:ss}；结束位置={TimeSpan.FromSeconds(end):hh\\:mm\\:ss}；计算依据={interval.Reason}", token);
-        for (int attempt = 0; attempt < attempts; attempt++)
+            $"截图取样范围：影片时长={TimeSpan.FromSeconds(totalSeconds):hh\\:mm\\:ss}；开始位置={TimeSpan.FromSeconds(start):hh\\:mm\\:ss}；结束位置={TimeSpan.FromSeconds(end):hh\\:mm\\:ss}；计算依据={interval.Reason}；并行度={parallelism}", token);
+        using var limiter = new SemaphoreSlim(parallelism, parallelism);
+        var candidateTasks = Enumerable.Range(0, attempts).Select(async attempt =>
         {
-            actualAttempts++;
-            token.ThrowIfCancellationRequested();
-            bool isRetry = false;
-            double fraction = (attempt + 1d) / (attempts + 1d);
-            double captureAt = start + ((end - start) * fraction);
-            string target = await TargetPathAsync(movieId, "Screenshot", attempt + 1, token);
-            pathResolver.EnsureDirectoryForWrite(target);
+            await limiter.WaitAsync(token);
             try
             {
-                await CaptureFrameAsync(ffmpeg, videoPath, target, captureAt, settings.ThreadCount, token);
-                ScreenshotQuality quality = ScreenshotQualityAnalyzer.Analyze(target);
-                PersonDetectionResult person = await personDetection.DetectAsync(target, TimeSpan.FromSeconds(5), token);
-                if (!person.Available && !detectorWarningLogged)
+                token.ThrowIfCancellationRequested();
+                double fraction = (attempt + 1d) / (attempts + 1d);
+                double captureAt = start + ((end - start) * fraction);
+                string target = await TargetPathAsync(movieId, "Screenshot", attempt + 1, token);
+                pathResolver.EnsureDirectoryForWrite(target);
+                try
                 {
-                    detectorWarningLogged = true;
-                    await logs.WriteAsync(taskId, "Warning", person.UnavailableReason ?? "人物检测不可用，已降级为基础画质过滤。", token);
+                    await CaptureFrameAsync(ffmpeg, videoPath, target, captureAt, settings.ThreadCount, token);
+                    ScreenshotQuality quality = ScreenshotQualityAnalyzer.Analyze(target);
+                    PersonDetectionResult person = await personDetection.DetectAsync(target, TimeSpan.FromSeconds(5), token);
+                    return new ScreenshotCandidateResult(new ScreenshotCandidate(attempt + 1, target, captureAt, quality, person,
+                        Score(quality, person), false, null, false, 64), null);
                 }
-                string? rejected = RejectReason(quality, person, retained, settings);
-                double score = Score(quality, person);
-                bool keep = rejected is null;
-                int duplicateDistance = retained.Count == 0 ? 64 : retained.Min(item => ScreenshotQualityAnalyzer.HashDistance(item.Quality.PerceptualHash, quality.PerceptualHash));
-                var candidate = new ScreenshotCandidate(attempt + 1, target, captureAt, quality, person, score,
-                    rejected is not null, rejected, isRetry, duplicateDistance);
-                candidates.Add(candidate);
-                if (keep) retained.Add(candidate);
-                else TryDelete(target);
+                catch (OperationCanceledException) { throw; }
+                catch (Exception error)
+                {
+                    TryDelete(target);
+                    return new ScreenshotCandidateResult(null, $"截图候选生成失败：序号={attempt + 1}；时间点={TimeSpan.FromSeconds(captureAt):hh\\:mm\\:ss\\.fff}；影片时长={TimeSpan.FromSeconds(totalSeconds):hh\\:mm\\:ss\\.fff}；原因={error.Message}");
+                }
             }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception error)
+            finally { limiter.Release(); }
+        }).ToArray();
+        foreach (ScreenshotCandidateResult result in await Task.WhenAll(candidateTasks))
+        {
+            token.ThrowIfCancellationRequested();
+            if (result.Candidate is not null) candidates.Add(result.Candidate);
+            if (result.Error is not null) await logs.WriteAsync(taskId, "Warning", result.Error, token);
+        }
+        candidates.Sort((left, right) => left.Index.CompareTo(right.Index));
+        for (int candidateIndex = 0; candidateIndex < candidates.Count; candidateIndex++)
+        {
+            ScreenshotCandidate candidate = candidates[candidateIndex];
+            if (!candidate.Person.Available && !detectorWarningLogged)
             {
-                TryDelete(target);
-                await logs.WriteAsync(taskId, "Warning", $"截图候选生成失败：序号={attempt + 1}；时间点={TimeSpan.FromSeconds(captureAt):hh\\:mm\\:ss\\.fff}；影片时长={TimeSpan.FromSeconds(totalSeconds):hh\\:mm\\:ss\\.fff}；是否重试={isRetry}；原因={error.Message}", token);
+                detectorWarningLogged = true;
+                await logs.WriteAsync(taskId, "Warning", candidate.Person.UnavailableReason ?? "人物检测不可用，已降级为基础画质过滤。", token);
             }
+            string? rejected = RejectReason(candidate.Quality, candidate.Person, retained, settings);
+            candidate = candidate with { Filtered = rejected is not null, FilterReason = rejected,
+                DuplicateDistance = retained.Count == 0 ? 64 : retained.Min(item => ScreenshotQualityAnalyzer.HashDistance(item.Quality.PerceptualHash, candidate.Quality.PerceptualHash)) };
+            if (rejected is null) retained.Add(candidate);
+            else TryDelete(candidate.Path);
+            candidates[candidateIndex] = candidate;
         }
         if (retained.Count == 0) throw new InvalidOperationException("所有候选截图均生成失败或被质量过滤。请调整 FFmpeg 插件截图设置。");
         IReadOnlyList<ScreenshotCandidate> selected = retained.OrderByDescending(item => item.Score).Take(desired).ToArray();
@@ -1017,6 +1032,7 @@ public sealed class ImageGenerationTaskService(
 
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
     private sealed record TaskInput(long MovieId, string Type);
+    private sealed record ScreenshotCandidateResult(ScreenshotCandidate? Candidate, string? Error);
     private sealed record ScreenshotCandidate(int Index, string Path, double Seconds, ScreenshotQuality Quality,
         PersonDetectionResult Person, double Score, bool Filtered, string? FilterReason, bool IsRetry, int DuplicateDistance);
     private sealed record SafeIntervalResult(double Start, double End, string Reason);

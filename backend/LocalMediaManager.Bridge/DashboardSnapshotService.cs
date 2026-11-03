@@ -50,13 +50,17 @@ public sealed class DashboardSnapshotService
     public async Task<DashboardDto?> GetSnapshotAsync(bool force, CancellationToken token = default)
     {
         Task? pending;
+        bool waitForCurrentDatabase;
         lock (gate) {
-            DashboardDto? current = GetSnapshotAndRefresh(force);
-            if (!force) return current;
+            waitForCurrentDatabase = snapshot is not null && revision is not null &&
+                !string.Equals(revision, DatabaseRevision(databasePath), StringComparison.Ordinal);
+            DashboardDto? current = GetSnapshotAndRefresh(force || waitForCurrentDatabase);
+            if (!force && !waitForCurrentDatabase) return current;
             pending = refreshTask;
         }
-        // A requested refresh must not return the old snapshot as a completed response.
-        // Concurrent refresh requests share the same build rather than repeat the query.
+        // A requested refresh, or a snapshot from a previous database revision, must not
+        // return the old counters as a completed response. Concurrent requests share the
+        // same build rather than repeat the query.
         if (pending is not null) await pending.WaitAsync(token);
         lock (gate) return snapshot;
     }
