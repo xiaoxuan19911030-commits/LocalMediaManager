@@ -685,3 +685,12 @@ fnOS 安装壳的已知稳定恢复产物：
 - 验证：截图/同步专项 146/146；Web 生产构建；镜像 tar 完整性和 FPK 内容核验通过。`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
 - NAS：未连接、未上传、未安装、未升级，未迁移或修改数据。
 
+## 2026-11-04 — 2.5.8：简化截图设置（已构建、未部署）
+
+- 源码提交：`05e280d1abf4367539ac97ee5c37a5bc3cc99b1e`；正式产物绑定该完整 OCI revision。
+- 变更：移除用户可见的 FFmpeg 线程数设置；截图任务并行数量默认 1，可设置 1–5；FFmpeg 线程由内部自动管理；旧设置字段兼容读取。
+- 产物：`artifacts/fnos-release/localmediamanager-images-2.5.8.tar` SHA-256 `A9C1EEA490F331BC004762E65388F2213D9C4B85353AAE87254D83238F1E918B`；`artifacts/fnos-release/localmediamanager-2.5.8.fpk` SHA-256 `6ACD821C7F1942C2FE5297E96BE5DA100418ABF4D27548C4244C07F74DEC7C0D`。
+- 镜像：Gateway `sha256:2912844fe29854d1204389eba7c0b5cf908c37db40bca4d0b84f6aa209a29969`；Server `sha256:4e38543dbe0d5a78f94b85640b5ebfba793ec885842e5463ffc9297e9d552f9e`；Remote Edge `sha256:e3669c96707c967f83d42652ecd13a647936214fe7fc85df5a589ac14f53136a`。
+- 验证：截图设置专项 48/48；Web、镜像 tar 和 FPK 内容核验通过；`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- NAS：未连接、未上传、未安装、未升级，未迁移或修改数据。
+
