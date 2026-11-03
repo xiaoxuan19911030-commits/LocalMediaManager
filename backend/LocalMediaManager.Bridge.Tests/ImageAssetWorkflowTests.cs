@@ -1005,10 +1005,11 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         FfmpegPluginSettingsDto defaults = await settings.ReadAsync();
         Assert.Equal(30, defaults.CandidateCount);
         Assert.Equal(12, defaults.RetainedCount);
+        Assert.Equal(1, defaults.ParallelCount);
 
         await using (SqliteConnection connection = await Open()) {
             string legacy = System.Text.Json.JsonSerializer.Serialize(new {
-                ExecutablePath = "", ThreadCount = 1, AutoScreenshotAfterLocalImport = false, SkipWhenScreenshotsExist = true,
+                ExecutablePath = "", ThreadCount = 1, ParallelCount = 0, AutoScreenshotAfterLocalImport = false, SkipWhenScreenshotsExist = true,
                 CandidateCount = 12, RetainedCount = 8, MaximumAttempts = 30, SkipStartValue = 5, SkipStartUnit = "Percent",
                 SkipEndValue = 10, SkipEndUnit = "Percent", FilterNoPerson = true, FilterBlackFrames = true,
                 FilterDarkFrames = true, FilterBlurredFrames = true, FilterDuplicateFrames = true,
@@ -1018,9 +1019,13 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         FfmpegPluginSettingsDto migrated = await settings.ReadAsync();
         Assert.Equal(30, migrated.CandidateCount);
         Assert.Equal(12, migrated.RetainedCount);
+        Assert.Equal(1, migrated.ParallelCount);
         FfmpegPluginSettingsDto custom = await settings.SaveAsync(migrated with { CandidateCount = 20, RetainedCount = 6 });
         Assert.Equal(20, custom.CandidateCount);
         Assert.Equal(6, custom.RetainedCount);
+        Assert.Equal(1, custom.ParallelCount);
+        Assert.Equal(2, FfmpegPluginSettingsService.Normalize(custom with { ParallelCount = 99 }).ParallelCount);
+        Assert.Equal(1, FfmpegPluginSettingsService.Normalize(custom with { ParallelCount = 0 }).ParallelCount);
     }
 
     [Fact]

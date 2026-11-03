@@ -513,10 +513,11 @@ public sealed class ImageGenerationTaskService(
     FfmpegPluginSettingsService pluginSettings,
     IPersonDetectionService personDetection) : BackgroundService
 {
-    private const int MaxConcurrentTasks = 10;
+    private const int MaxConcurrentTasks = 2;
     private static readonly HashSet<string> Types = new(StringComparer.OrdinalIgnoreCase) { "Poster", "Preview", "Screenshot", "GIF" };
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     private readonly SemaphoreSlim claimGate = new(1, 1);
+    private int activeTasks;
     internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
     internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
 
@@ -635,7 +636,7 @@ public sealed class ImageGenerationTaskService(
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
                 try { await RunAsync(taskId.Value, linked.Token); }
-                finally { cancellations.TryRemove(taskId.Value, out _); }
+                finally { cancellations.TryRemove(taskId.Value, out _); Interlocked.Decrement(ref activeTasks); }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "image generation worker", worker: "ImageGenerationTaskService"); Console.Error.WriteLine($"Image generation runner: {error}"); await Task.Delay(1000, stoppingToken); }
@@ -645,7 +646,13 @@ public sealed class ImageGenerationTaskService(
     private async Task<long?> ClaimExclusiveAsync(CancellationToken token)
     {
         await claimGate.WaitAsync(token);
-        try { return await ClaimAsync(token); }
+        try {
+            FfmpegPluginSettingsDto settings = await pluginSettings.ReadAsync(token);
+            if (Volatile.Read(ref activeTasks) >= settings.ParallelCount) return null;
+            long? taskId = await ClaimAsync(token);
+            if (taskId is not null) Interlocked.Increment(ref activeTasks);
+            return taskId;
+        }
         finally { claimGate.Release(); }
     }
 
@@ -747,7 +754,9 @@ public sealed class ImageGenerationTaskService(
         var candidates = new List<ScreenshotCandidate>();
         bool detectorWarningLogged = false;
         int actualAttempts = attempts;
-        int parallelism = Math.Clamp(settings.ThreadCount, 1, Math.Min(8, attempts));
+        // FFmpeg already owns the thread pool for each capture. Starting several
+        // FFmpeg processes per task multiplies CPU and memory usage on NAS.
+        int parallelism = 1;
         await logs.WriteAsync(taskId, "Info",
             $"截图取样范围：影片时长={TimeSpan.FromSeconds(totalSeconds):hh\\:mm\\:ss}；开始位置={TimeSpan.FromSeconds(start):hh\\:mm\\:ss}；结束位置={TimeSpan.FromSeconds(end):hh\\:mm\\:ss}；计算依据={interval.Reason}；并行度={parallelism}", token);
         using var limiter = new SemaphoreSlim(parallelism, parallelism);
