@@ -36,8 +36,8 @@ public static class AutomationSchedulerCore
 
     public static IReadOnlyList<AutomationScheduleDefinition> BuiltInSchedules { get; } =
     [
-        new(LibraryScanPlanKey, IncrementalScanScheduleKey, "增量扫描", AutomationScheduleKind.Interval, TimeSpan.FromHours(1), null, 127),
-        new(LibraryScanPlanKey, FullScanScheduleKey, "全库扫描", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(3, 0), 127),
+        new(LibraryScanPlanKey, IncrementalScanScheduleKey, "增量扫描", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(1, 30), 127),
+        new(LibraryScanPlanKey, FullScanScheduleKey, "全库扫描", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(1, 30), 64),
         new(MetadataSyncPlanKey, "default", "元数据同步", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(4, 0), 127),
         new(DatabaseBackupPlanKey, "default", "数据库备份", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(10, 0), 127),
         new(CleanupPlanKey, "default", "自动清理", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(11, 0), 127),

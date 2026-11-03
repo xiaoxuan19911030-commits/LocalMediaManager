@@ -13,8 +13,11 @@ public sealed class AutomationSchedulerContractTests
             Assert.Equal(4, await ScalarLong(c, "SELECT COUNT(*) FROM AutomationPlans WHERE IsBuiltIn=1"));
             Assert.Equal(4, await ScalarLong(c, "SELECT COUNT(*) FROM AutomationPlans WHERE IsBuiltIn=1 AND IsEnabled=0"));
             Assert.Equal(2, await ScalarLong(c, "SELECT COUNT(*) FROM AutomationPlanSchedules WHERE PlanId=(SELECT Id FROM AutomationPlans WHERE PlanKey='library_scan')"));
-            Assert.Equal(60, await ScalarLong(c, "SELECT IntervalMinutes FROM AutomationPlanSchedules WHERE ScheduleKey='incremental'"));
-            Assert.Equal("03:00", await ScalarText(c, "SELECT RunAt FROM AutomationPlanSchedules WHERE ScheduleKey='full'"));
+            Assert.Equal("daily", await ScalarText(c, "SELECT ScheduleKind FROM AutomationPlanSchedules WHERE ScheduleKey='incremental'"));
+            Assert.Equal("01:30", await ScalarText(c, "SELECT RunAt FROM AutomationPlanSchedules WHERE ScheduleKey='incremental'"));
+            Assert.Equal("weekly", await ScalarText(c, "SELECT ScheduleKind FROM AutomationPlanSchedules WHERE ScheduleKey='full'"));
+            Assert.Equal("01:30", await ScalarText(c, "SELECT RunAt FROM AutomationPlanSchedules WHERE ScheduleKey='full'"));
+            Assert.Equal(64, await ScalarLong(c, "SELECT DaysOfWeekMask FROM AutomationPlanSchedules WHERE ScheduleKey='full'"));
             Assert.Equal(0, await ScalarLong(c, "SELECT COUNT(*) FROM AutomationPlans WHERE PlanKey IN ('incremental_scan','full_scan')"));
             Assert.Equal(0, await ScalarLong(c, "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%Retry%'"));
         });
