@@ -4183,3 +4183,4 @@
 - **产物：** Server、Gateway、Remote Edge 三个核心镜像；离线镜像 tar；fnOS FPK。所有镜像与 FPK Web 使用完整 revision `c49bc1fba92349091ff33c88b7ffeb5feb654200`。
 - **验证：** Web 生产构建通过；Bridge 构建通过；自动化调度专项 7/7；发布预检通过；fnOS 媒体授权回归通过（本机 Docker 模拟，非真实 fnOS 平台验收）。
 - **数据保护：** 未上传、未部署、未连接 NAS；安装包不包含用户数据库、媒体、令牌或凭据。
+- **补充验证：** 完整 Bridge 回归首次发现迁移断言仍固定到旧 Schema 32；已将断言更新到当前 0034，未发现产品逻辑失败。
