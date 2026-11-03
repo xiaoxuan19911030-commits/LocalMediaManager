@@ -487,10 +487,25 @@ public static class ProductReader
                 folders.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetInt64(2)==1,
                     reader.GetInt64(3)==1,reader.GetString(4),Text(reader,5),excludePatterns));
             }
+            string currentAvailability = await ProbeLibraryAvailabilityAsync(folders, library.AvailabilityStatus);
             result.Add(new(library.Id,library.Name,library.Description,library.Enabled,library.Movies,library.Missing,folders,
-                library.IsFolder || string.Equals(library.Type, "Folder", StringComparison.OrdinalIgnoreCase) ? "Folder" : library.Type,library.SourceType,library.AvailabilityStatus,library.LastAvailabilityCheckAt,uniqueMovieCount));
+                library.IsFolder || string.Equals(library.Type, "Folder", StringComparison.OrdinalIgnoreCase) ? "Folder" : library.Type,library.SourceType,currentAvailability,library.LastAvailabilityCheckAt,uniqueMovieCount));
         }
         return result;
+    }
+
+    private static async Task<string> ProbeLibraryAvailabilityAsync(IReadOnlyList<LibraryFolderDto> folders, string storedStatus)
+    {
+        IReadOnlyList<LibraryFolderDto> enabled = folders.Where(folder => folder.Enabled && !string.IsNullOrWhiteSpace(folder.Path)).ToArray();
+        if (enabled.Count == 0) return storedStatus;
+        try {
+            bool[] results = await Task.WhenAll(enabled.Select(folder => Task.Run(() => Directory.Exists(folder.Path)).WaitAsync(TimeSpan.FromSeconds(2))));
+            return results.All(value => value) ? nameof(LibraryAvailabilityStatus.Online) : nameof(LibraryAvailabilityStatus.Offline);
+        } catch (TimeoutException) {
+            return storedStatus;
+        } catch (Exception) {
+            return nameof(LibraryAvailabilityStatus.Offline);
+        }
     }
 
     public static async Task<FolderPageDto> ReadFolderPageAsync(string databasePath, string bridgeUrl, long libraryId, string? relativePath, string? sort, int limit, int offset)
@@ -1887,10 +1902,18 @@ public static class ProductReader
         string standard = MetadataHealthDefinition.StandardMovie("m");
         string completeCondition = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
         string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
-        long complete = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND ({sourceEvidence}) AND ({completeCondition})");
-        long pending = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND ({sourceEvidence}) AND NOT ({completeCondition})");
-        long unscraped = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({sourceEvidence})");
-        return (complete, pending, unscraped);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT
+                COALESCE(SUM(CASE WHEN ({sourceEvidence}) AND ({completeCondition}) THEN 1 ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN ({sourceEvidence}) AND NOT ({completeCondition}) THEN 1 ELSE 0 END),0),
+                COALESCE(SUM(CASE WHEN NOT ({sourceEvidence}) THEN 1 ELSE 0 END),0)
+              FROM Movies m
+             WHERE {standard}
+            """;
+        await using var reader = await command.ExecuteReaderAsync();
+        if (!await reader.ReadAsync()) return (0, 0, 0);
+        return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
     }
 
     private static string EscapeLike(string value)=>value.Replace("\\","\\\\").Replace("%","\\%").Replace("_","\\_");
