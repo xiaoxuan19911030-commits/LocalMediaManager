@@ -262,7 +262,7 @@ export default function HomePage() {
       <SurfaceSection title="资料状态" description={`覆盖率分母：Standard ${dashboardView.standardMovieCount} 部`}>
           <Stack spacing={2}>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(3,minmax(0,1fr))' }, gap: 1 }}>
-              <Box onClick={() => navigate('/media?health=complete')} sx={{ cursor: 'pointer' }}><StatCard label="已同步" value={dashboardView.metadataHealth.completeMovies} icon={<TaskAltRoundedIcon/>} tone="success.main"/></Box>
+              <Box onClick={() => navigate('/media?health=complete')} sx={{ cursor: 'pointer' }}><StatCard label="已同步" value={dashboardView.completeMetadataCount} icon={<TaskAltRoundedIcon/>} tone="success.main"/></Box>
               <Box onClick={() => navigate('/media?health=incomplete')} sx={{ cursor: 'pointer' }}><StatCard label="缺少信息" value={dashboardView.pendingMetadataCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
               <Box onClick={() => navigate('/media?health=unscraped')} sx={{ cursor: 'pointer' }}><StatCard label="未同步" value={dashboardView.unscrapedCount} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
             </Box>

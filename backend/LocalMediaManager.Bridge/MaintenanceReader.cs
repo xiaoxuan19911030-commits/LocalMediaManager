@@ -25,6 +25,7 @@ public static class MaintenanceReader
         await using var connection = await OpenAsync(databasePath);
         bool hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
         bool excludeFolders = hasFolderColumn;
+        bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
         var issues = new List<MaintenanceIssueDto>();
         var fileSystemBudget = Stopwatch.StartNew();
         long total = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)}");
@@ -36,8 +37,12 @@ public static class MaintenanceReader
             issues.Add(new("图片缓存失效", "warning", "图片缓存失效", "缓存记录对应的文件不存在或超出缓存目录。", null, cache));
         DuplicateResultsDto duplicates = await ProductReader.ReadDuplicateResultsAsync(databasePath, "all", 100);
         long duplicateMovies = duplicates.Groups.SelectMany(group => group.Items.Select(item => item.MovieId)).Distinct().LongCount();
-        long missingImages = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)} AND NOT EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND {ActiveImageSql("i")})");
-        long missingNfo = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)} AND trim(COALESCE(NfoPath,''))=''");
+        string activeMovie = ActiveMovieSql("m", excludeFolders);
+        string poster = MetadataHealthDefinition.ImagePhysical("m", "Poster");
+        string fanart = MetadataHealthDefinition.ImagePhysical("m", "Fanart");
+        string nfo = MetadataHealthDefinition.NfoPhysical("m", hasNfoDocuments);
+        long missingImages = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {activeMovie} AND (NOT ({poster}) OR NOT ({fanart}))");
+        long missingNfo = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {activeMovie} AND NOT ({nfo})");
         long missingMetadata = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)} AND (COALESCE(IsScraped,0)=0 OR trim(COALESCE(Description,''))='')");
         HashSet<long> activeMovieIds = await ReadLongSetAsync(connection, $"SELECT Id FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)}");
         long problemMovies = issues.Where(item => item.MovieId.HasValue && activeMovieIds.Contains(item.MovieId.Value)).Select(item => item.MovieId!.Value).Distinct().LongCount();
@@ -314,6 +319,7 @@ public static class MaintenanceReader
     private static async Task<SqliteConnection> OpenAsync(string path)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared }.ToString());
+        MetadataHealthDefinition.RegisterFileFunctions(connection);
         await connection.OpenAsync();
         return connection;
     }

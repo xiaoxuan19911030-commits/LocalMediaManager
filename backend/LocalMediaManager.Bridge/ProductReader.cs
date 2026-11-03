@@ -189,9 +189,16 @@ public static class ProductReader
         await using var connection = await OpenAsync(databasePath);
         var scope = await ReadDashboardScopeAsync(connection, token);
         var (favorites, played) = await ReadDashboardUserStateCountsAsync(connection, token);
+        (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection);
         return snapshot with { MovieCount = scope.AllMovies, StandardMovieCount = scope.StandardMovies,
             LocalMovieCount = scope.LocalMovies, UnassignedMovieCount = scope.UnassignedMovies,
-            FavoriteCount = favorites, PlayedCount = played };
+            FavoriteCount = favorites, PlayedCount = played,
+            CompleteMetadataCount = complete, PendingMetadataCount = pending, UnscrapedCount = unscraped,
+            Maintenance = snapshot.Maintenance with {
+                HealthyMovies = complete,
+                PendingMovies = pending,
+                UnscrapedMovies = unscraped
+            }};
     }
 
     private static async Task<MetadataHealthScope> ReadDashboardScopeAsync(SqliteConnection connection, CancellationToken token)
@@ -1875,7 +1882,6 @@ public static class ProductReader
     }
     private static async Task<(long Complete, long Pending, long Unscraped)> ReadMetadataCountsAsync(SqliteConnection connection)
     {
-        bool hasDirectors = await HasDirectorsAsync(connection);
         bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
         string standard = MetadataHealthDefinition.StandardMovie("m");
         string completeCondition = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
