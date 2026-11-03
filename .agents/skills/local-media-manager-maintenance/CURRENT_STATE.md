@@ -1,4 +1,11 @@
-## 2026-11-02 — 2.3.8：fnOS 安装/升级机制重建（已构建、未部署）
+## 2026-11-03 — 2.5.5：同步截图提速与首页统计修复（已构建、未部署）
+
+- 源码提交：功能修复 `4c7a197`，版本同步 `2e1603c`；正式产物绑定完整 OCI revision `2e1603c460ca2a7805b8eafb9bd70fbc561dad7b`；发布记录提交 `e4dd9f7`。
+- 组件：FPK/Compose 仅包含 Server、Gateway、Remote Edge 三个核心服务；版本标记统一为 2.5.5，`pull_policy: never`；Amane、MetaTube、公共代理不在包内。
+- 产物：`artifacts/fnos-release/localmediamanager-images-2.5.5.tar` SHA-256 `86A663E0A13CCAEE23CF532BC5A62F1504D79A054DD0915E237B1E3056AA37E1`；`artifacts/fnos-release/localmediamanager-2.5.5.fpk` SHA-256 `B42E0685CEA9DAD1E7FE22C6C6587D33628EFE0C676FDFDF6E13A630351B1412`。
+- 镜像：Gateway `sha256:b0b7630856bf08080bf28e97413a1df1eb0fcd898d0424acf77eca2d38526c36`；Server `sha256:c98b2eac42eef122e894858da3d09d634234e0aecb800881cb464a9f96c6c03c`；Remote Edge `sha256:5c7d5738f297ddbe8ffef91af70709512d422df9f8ef34d3b6bde5dbd9d862fb`。
+- 本地证据：Bridge/同步/图片专项 235/235；Web TypeScript 与生产构建通过；镜像 tar 完整性、FPK/Compose 核验、PowerShell 7 发布预检及 fnOS 媒体授权回归通过。回归结果标记 `FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- NAS：未连接、未上传、未安装、未升级，未迁移或修改数据。用户需先导入合并镜像 tar，再手动上传 FPK；真实 fnOS 安装验收待用户确认完成安装后进行。## 2026-11-02 — 2.3.8：fnOS 安装/升级机制重建（已构建、未部署）
 
 - 源码提交：安装预检修复 `29d84be`，版本同步提交 `e66ec81`；正式产物绑定完整 OCI revision `e66ec81463897a8753644505a3966d2892c657d3`。发布记录提交为 `2cba0d7`，仅追加版本/产物记录。
 - 组件：FPK/Compose 仅包含 Server、Gateway、Remote Edge；固定 2.3.8 tag，`pull_policy: never`；MetaTube、Amane、Xray、Squid、scraper-proxy 不在包内。
