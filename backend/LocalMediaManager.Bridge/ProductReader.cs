@@ -127,7 +127,12 @@ public static class ProductReader
         // Keep the dashboard's "active" count aligned with the task center.
         // PreviewReady dry runs await a decision; they are not executing tasks.
         long tasks = await ScalarAsync(connection, "SELECT COUNT(*) FROM Tasks WHERE Status IN ('Pending','Preparing','FetchingMetadata','DownloadingImages','WritingMetadata','WritingNfo','Retrying','Running','Paused') AND NOT EXISTS (SELECT 1 FROM TaskHistoryDismissals h WHERE h.TaskId=Tasks.Id)");
-        (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection);
+        // Use the same health snapshot that drives the Home page. The previous
+        // compatibility query forced local-only file checks, which made every
+        // complete movie on a NAS/network path look incomplete and showed 0.
+        long complete = health.CompleteMovies;
+        long unscraped = await ReadUnscrapedCountAsync(connection);
+        long pending = Math.Max(0, scope.StandardMovies - complete - unscraped);
         long actors = await ScalarAsync(connection, "SELECT COUNT(*) FROM Actors");
         long directors = hasDirectors ? await ScalarAsync(connection, "SELECT COUNT(*) FROM Directors") : 0;
         long tags = await ScalarAsync(connection, "SELECT COUNT(*) FROM Tags");
@@ -1883,6 +1888,14 @@ public static class ProductReader
         long pending = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND ({sourceEvidence}) AND NOT ({completeCondition})");
         long unscraped = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({sourceEvidence})");
         return (complete, pending, unscraped);
+    }
+
+    private static async Task<long> ReadUnscrapedCountAsync(SqliteConnection connection)
+    {
+        bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
+        string standard = MetadataHealthDefinition.StandardMovie("m");
+        string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
+        return await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({sourceEvidence})");
     }
     private static string EscapeLike(string value)=>value.Replace("\\","\\\\").Replace("%","\\%").Replace("_","\\_");
     private static long? NullableLong(SqliteDataReader reader, int index) =>
