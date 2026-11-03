@@ -566,7 +566,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
             NullableString(movie, "series"), runtimeMinutes is > 0 ? runtimeMinutes * 60 : null, releaseDate,
             NullableString(movie, "homepage") ?? detailUrl.ToString(), Strings(movie, "genres"), ActorNames(movie),
             images.DistinctBy(image => $"{image.Type}\u0000{image.Url}", StringComparer.OrdinalIgnoreCase).ToArray(),
-            ActorImages: ActorImages(movie), FallbackImages: fallbackImages);
+            ActorImages: ActorImages(movie, settings.BaseUrl), FallbackImages: fallbackImages);
         metadata = ProviderMetadataEvidence.Attach(metadata, evidenceSource, movie.GetRawText(),
             Comparable(code) == Comparable(result.Code) ? 0.98 : 0.85);
         return HasUsefulMetadata(metadata) ? metadata : null;
@@ -667,27 +667,36 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         }).Where(value => !string.IsNullOrWhiteSpace(value)).Cast<string>().Select(value => value.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
-    private static IReadOnlyList<ActorImageMetadata> ActorImages(JsonElement source) {
+    private static IReadOnlyList<ActorImageMetadata> ActorImages(JsonElement source, string baseUrl) {
         var result = new List<ActorImageMetadata>();
         if (source.TryGetProperty("actors", out JsonElement actors) && actors.ValueKind == JsonValueKind.Array) {
             foreach (JsonElement actor in actors.EnumerateArray()) {
                 if (actor.ValueKind != JsonValueKind.Object) continue;
-                AddActorImage(result, actor, "name", "jp_name", "ja_name", "display_name", "title");
+                AddActorImage(result, actor, baseUrl, "name", "jp_name", "ja_name", "display_name", "title");
             }
         }
         foreach (string groupName in new[] { "actor_images", "actorImages", "actor_avatars", "actorAvatars" }) {
             if (!source.TryGetProperty(groupName, out JsonElement values) || values.ValueKind != JsonValueKind.Array) continue;
             foreach (JsonElement item in values.EnumerateArray()) {
-                if (item.ValueKind == JsonValueKind.Object) AddActorImage(result, item, "name", "actor", "actress", "jp_name", "ja_name", "display_name", "title");
+                if (item.ValueKind == JsonValueKind.Object) AddActorImage(result, item, baseUrl, "name", "actor", "actress", "jp_name", "ja_name", "display_name", "title");
             }
         }
         return result.DistinctBy(value => $"{value.Name}\u0000{value.ImageUrl}", StringComparer.OrdinalIgnoreCase).ToArray();
     }
-    private static void AddActorImage(List<ActorImageMetadata> result, JsonElement source, params string[] nameKeys) {
+    private static void AddActorImage(List<ActorImageMetadata> result, JsonElement source, string baseUrl, params string[] nameKeys) {
         string? name = FirstString(source, nameKeys);
-        string? image = FirstUrl(source, "image_url", "avatar_url", "photo_url", "portrait_url", "thumbnail_url", "thumb_url", "url", "image", "avatar", "photo", "portrait", "thumbnail");
+        string? image = FirstImageUrl(source, baseUrl, "image_url", "avatar_url", "photo_url", "portrait_url", "thumbnail_url", "thumb_url", "url", "image", "avatar", "photo", "portrait", "thumbnail");
         if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(image))
             result.Add(new(name.Trim(), StripFragment(image)));
+    }
+    private static string? FirstImageUrl(JsonElement source, string baseUrl, params string[] names) {
+        foreach (string name in names) {
+            string? value = NullableString(source, name);
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            if (IsHttpUrl(value)) return value;
+            if (Uri.TryCreate(new Uri(baseUrl), value, out Uri? relative) && relative.Scheme is "http" or "https") return relative.ToString();
+        }
+        return null;
     }
     private static string? FirstString(JsonElement source, params string[] names) =>
         names.Select(name => NullableString(source, name)).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
