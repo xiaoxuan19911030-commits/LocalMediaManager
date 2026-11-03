@@ -218,6 +218,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
     private readonly IMetadataCompletionProviderClient providerClient;
     private readonly MetadataWriteService writer;
     private readonly ImageDownloadService images;
+    private readonly MovieImageImporter? actorImageImporter;
     private readonly NfoService nfo;
     private readonly MetadataHealthAnalysisService health;
     private readonly IMovieNumberExtractor movieNumberExtractor;
@@ -241,7 +242,8 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         IMovieNumberExtractor movieNumberExtractor,
         TaskLogService logs,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
-        ProviderDiagnosticsService? diagnostics = null)
+        ProviderDiagnosticsService? diagnostics = null,
+        MovieImageImporter? actorImageImporter = null)
     {
         this.databasePath = databasePath;
         this.pathResolver = pathResolver;
@@ -249,6 +251,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         this.providerClient = providerClient;
         this.writer = writer;
         this.images = images;
+        this.actorImageImporter = actorImageImporter;
         this.nfo = nfo;
         this.health = health;
         this.movieNumberExtractor = movieNumberExtractor;
@@ -678,6 +681,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             ProviderMetadata? aggregate = null;
             ProviderMetadata? nfoSource = null;
             var savedImages = new List<SavedImage>();
+            int downloadedActorImages = 0;
             string? nfoPath = null;
             var createdPaths = new List<string>();
             string? lastProvider = null;
@@ -791,6 +795,21 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                             timer.ElapsedMilliseconds, null, Classify(error));
                     }
                 }
+                if (options.Actors && actorImageImporter is not null && checkedContext.DownloadImages(provider)
+                    && metadata.ActorImages is { Count: > 0 }) {
+                    AddItemLog(itemLogs, provider, "ActorImages", "Info",
+                        $"开始补充演员头像（{metadata.ActorImages.Count} 项）。", attempts, timer.ElapsedMilliseconds);
+                    MovieImageImportResult actorImages = await actorImageImporter.ImportActorImagesAsync(
+                        metadata.ActorImages, provider, checkedContext.TimeoutSeconds(provider), overwrite: false, token,
+                        network: checkedContext.NetworkSettings);
+                    downloadedActorImages += actorImages.ActorImagesDownloaded;
+                    foreach (string warning in actorImages.Warnings) {
+                        errors.Add($"{provider}:ActorAvatar:{Classify(new InvalidOperationException(warning))}");
+                        AddItemLog(itemLogs, provider, "ActorImages", "Warning", warning, attempts, timer.ElapsedMilliseconds);
+                    }
+                    AddItemLog(itemLogs, provider, "ActorImages", "Info",
+                        $"演员头像补充完成：下载 {actorImages.ActorImagesDownloaded} 张。", attempts, timer.ElapsedMilliseconds);
+                }
                 if (providerFields.Contains("NFO", StringComparer.OrdinalIgnoreCase)) provided.Add("NFO");
 
                 ProviderMetadata restricted = Restrict(metadata, providerFields);
@@ -824,7 +843,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
 
             bool hasDatabaseContribution = contributions.Values.SelectMany(value => value)
                 .Any(field => !field.Equals("NFO", StringComparison.OrdinalIgnoreCase));
-            bool hasPhysicalContribution = savedImages.Count > 0
+            bool hasPhysicalContribution = savedImages.Count > 0 || downloadedActorImages > 0
                 || (!string.IsNullOrWhiteSpace(nfoPath) && File.Exists(nfoPath));
             if (!hasDatabaseContribution && !hasPhysicalContribution) {
                 string? failedSource = errors.Select(error => error.Split(':').LastOrDefault())

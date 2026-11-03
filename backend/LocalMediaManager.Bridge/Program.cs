@@ -278,7 +278,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataCompletionWorkflow(
     serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
     serviceProvider.GetRequiredService<TaskLogService>(),
-    diagnostics: serviceProvider.GetRequiredService<ProviderDiagnosticsService>()));
+    diagnostics: serviceProvider.GetRequiredService<ProviderDiagnosticsService>(),
+    actorImageImporter: serviceProvider.GetRequiredService<MovieImageImporter>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataCompletionWorkflow>());
 builder.Services.AddSingleton(serviceProvider => new SafeDeleteWorkflowService(
     databasePath,
