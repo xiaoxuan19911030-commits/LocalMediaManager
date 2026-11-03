@@ -27,7 +27,6 @@ const icons: Record<SmartOrganizationCategoryKey, ReactNode> = {
 export default function SmartOrganizationPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
-  const problemsOnly = params.get('scope') === 'problems'
   const [data, setData] = useState<SmartOrganizationReport>()
   const routeCategory = params.get('category')
   const category: SmartOrganizationCategoryKey | undefined = routeCategory === 'missing-media' || routeCategory === 'metadata' || routeCategory === 'images' || routeCategory === 'duplicates' || routeCategory === 'tasks' ? routeCategory : undefined
@@ -93,17 +92,13 @@ export default function SmartOrganizationPage() {
     const controller = new AbortController()
     abortController.current = controller
     setError('')
-    const request = problemsOnly && !category
-      ? (refresh ? bridge.smartOrganization(undefined, 1, controller.signal, true) : Promise.resolve()).then(() =>
-          Promise.all((['missing-media', 'metadata', 'images'] as const).map(key => bridge.smartOrganization(key, 500, controller.signal))))
-        .then(reports => ({ categories: reports[0].categories, issues: reports.flatMap(report => report.issues), imageRepairBreakdown: reports[0].imageRepairBreakdown }))
-      : bridge.smartOrganization(category, 500, controller.signal, refresh)
+    const request = bridge.smartOrganization(category, 500, controller.signal, refresh)
     request.then(result => {
       if (!controller.signal.aborted) setData(result)
     }).catch((reason: Error) => {
       if (!controller.signal.aborted) setError(reason.message)
     })
-  }, [category, problemsOnly])
+  }, [category])
   useEffect(() => {
     void load()
     return () => abortController.current?.abort()
@@ -118,11 +113,11 @@ export default function SmartOrganizationPage() {
   const imageIds = data?.issues.filter(item => item.category === 'images' && item.movieId).map(item => item.movieId!) ?? []
   const completed = repairs.filter(item => repairTerminal.has(item.status)).length
   const repairing = repairs.some(item => !repairTerminal.has(item.status))
-  return <WorkspacePage title="智能整理" description="查看需要关注的项目；图片异常可按需修复，不自动改动其他资料。" primaryActions={[refreshAction(() => load(true), '刷新')]}
+  return <WorkspacePage title="数据问题处理" description="集中查看和处理缺失文件、资料、图片、重复影片、孤立资源与失败任务。" primaryActions={[refreshAction(() => load(true), '刷新')]}
     error={error} loading={!data}>
     {data && <Stack spacing={2}>
       <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
-        {data.categories.filter(item => !problemsOnly || ['missing-media', 'metadata', 'images'].includes(item.key)).map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)} imageBreakdown={item.key === 'images' ? data.imageRepairBreakdown : undefined}/>) }
+        {data.categories.map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)} imageBreakdown={item.key === 'images' ? data.imageRepairBreakdown : undefined}/>) }
       </Box>
       {category && <Alert severity="info" action={<Button color="inherit" size="small" startIcon={<RefreshRoundedIcon/>} onClick={() => select()}>查看全部</Button>}>
         正在查看：{data.categories.find(item => item.key === category)?.label}。{category === 'images' ? '先恢复已有图片，仍缺失时才使用已配置的数据源；未保存番号的影片会被此入口跳过，可在详情核对番号或上传图片。' : '仅展示检测结果，不执行修复。'}
