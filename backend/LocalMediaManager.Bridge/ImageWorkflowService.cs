@@ -513,8 +513,10 @@ public sealed class ImageGenerationTaskService(
     FfmpegPluginSettingsService pluginSettings,
     IPersonDetectionService personDetection) : BackgroundService
 {
+    private const int MaxConcurrentTasks = 10;
     private static readonly HashSet<string> Types = new(StringComparer.OrdinalIgnoreCase) { "Poster", "Preview", "Screenshot", "GIF" };
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
+    private readonly SemaphoreSlim claimGate = new(1, 1);
     internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
     internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
 
@@ -619,10 +621,16 @@ public sealed class ImageGenerationTaskService(
         try { await RecoverInterruptedAsync(stoppingToken); }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
         catch (Exception error) { Console.Error.WriteLine($"Image generation recovery skipped: {error}"); }
+        Task[] workers = Enumerable.Range(0, MaxConcurrentTasks).Select(_ => RunWorkerAsync(stoppingToken)).ToArray();
+        await Task.WhenAll(workers);
+    }
+
+    private async Task RunWorkerAsync(CancellationToken stoppingToken)
+    {
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
-                long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
+                long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimExclusiveAsync, stoppingToken);
                 if (taskId is null) { await Task.Delay(750, stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
@@ -632,6 +640,13 @@ public sealed class ImageGenerationTaskService(
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "image generation worker", worker: "ImageGenerationTaskService"); Console.Error.WriteLine($"Image generation runner: {error}"); await Task.Delay(1000, stoppingToken); }
         }
+    }
+
+    private async Task<long?> ClaimExclusiveAsync(CancellationToken token)
+    {
+        await claimGate.WaitAsync(token);
+        try { return await ClaimAsync(token); }
+        finally { claimGate.Release(); }
     }
 
     private async Task RunAsync(long taskId, CancellationToken token)
