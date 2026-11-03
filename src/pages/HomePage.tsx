@@ -240,7 +240,8 @@ export default function HomePage() {
           </Stack>
         </Stack>
       </Paper>
-
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0,3fr) minmax(320px,2fr)' }, gap: 2.5, alignItems: 'start' }}>
+      <Stack spacing={2.5}>
       <SurfaceSection title="核心总览" description="媒体库与个人使用情况">
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
         <Box onClick={() => navigate('/media')} sx={{ cursor: 'pointer' }}><StatCard label="全部影片" value={dashboardView.movieCount} icon={<MovieRoundedIcon/>}/></Box>
@@ -249,16 +250,6 @@ export default function HomePage() {
         <Box onClick={() => navigate('/tasks')} sx={{ cursor: 'pointer' }}><StatCard label="活动任务" value={dashboardView.activeTaskCount} icon={<SyncRoundedIcon/>} tone="warning.main"/></Box>
       </Box>
       </SurfaceSection>
-
-      <SurfaceSection title="需要处理" description="只读检查结果；问题数按类别累加，同一影片可能涉及多个类别。">
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))', lg: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
-          <Box onClick={() => navigate('/smart-organization?scope=problems')} sx={{ cursor: 'pointer' }}><StatCard label="问题" value={problemCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
-          <Box onClick={() => navigate('/data-center?tab=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
-          <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
-          <Box onClick={() => navigate('/orphan-resources')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
-        </Box>
-      </SurfaceSection>
-
       <SurfaceSection title="资料状态" description={`覆盖率分母：Standard ${dashboardView.standardMovieCount} 部`}>
           <Stack spacing={2}>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(3,minmax(0,1fr))' }, gap: 1 }}>
@@ -269,11 +260,21 @@ export default function HomePage() {
             <Typography variant="caption" color="text.secondary">完整规则：{dashboardView.metadataHealth.completeRule.join('、')}</Typography>
           </Stack>
       </SurfaceSection>
-
       <SurfaceSection title="可能喜欢" description="基于收藏、评分、播放记录和影片资料的本地规则推荐" action={<Button size="small" onClick={() => navigate('/media')}>浏览影片墙</Button>}>
         {recommendationWall}
       </SurfaceSection>
-
+      </Stack>
+      <Stack spacing={2.5}>
+      <SurfaceSection title="需要处理" description="只读检查结果；问题数按类别累加，同一影片可能涉及多个类别。">
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))', lg: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
+          <Box onClick={() => navigate('/smart-organization?scope=problems')} sx={{ cursor: 'pointer' }}><StatCard label="问题" value={problemCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => navigate('/data-center?tab=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
+          <Box onClick={() => navigate('/orphan-resources')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
+        </Box>
+      </SurfaceSection>
+      </Stack>
+      </Box>
     </Stack>}
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </Box>
