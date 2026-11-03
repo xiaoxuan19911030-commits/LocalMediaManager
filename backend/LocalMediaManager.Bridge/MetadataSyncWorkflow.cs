@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -45,7 +46,7 @@ internal static class CoverFallbackPolicy
 }
 public sealed record ImageDownloadOptions(string? Cookie = null, string? Referer = null, string? RestrictedHost = null,
     string? UniqueSuffix = null, string? BearerToken = null, string? CookieRestrictedHost = null,
-    bool UseKnownSourceReferer = false);
+    bool UseKnownSourceReferer = false, string? AmaneCacheBaseUrl = null);
 
 public sealed class TaskLogService : IAsyncDisposable
 {
@@ -218,19 +219,9 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
 
                     string temporary = Path.Combine(temporaryRoot, Guid.NewGuid().ToString("N") + ".part");
                     using IDisposable requestLifetime = ImagePipelineValidationDiagnostics.TrackRequest();
-                    string requestUrl = ImagePipelineValidationDiagnostics.RequestUrl(image.Url);
-                    HttpResponseMessage response;
-                    while (true) {
-                        try {
-                            response = await SendWithRedirectsAsync(client, requestUrl, imageOptions, cancellationToken);
-                            break;
-                        } catch (Exception error) when (IsTransientNetworkFailure(error, cancellationToken) && retryCount < MaximumTransientRetries) {
-                            retryCount++;
-                            await Task.Delay(TimeSpan.FromMilliseconds(250 * retryCount), cancellationToken);
-                        } catch (TaskCanceledException error) when (!cancellationToken.IsCancellationRequested) {
-                            throw new TimeoutException($"图片请求超时（单次上限 {MaximumImageRequestSeconds} 秒）。", error);
-                        }
-                    }
+                    (HttpResponseMessage response, string requestUrl) = await SendImageWithAmaneCacheFallbackAsync(
+                        client, image, imageOptions, cancellationToken, () => retryCount++, () => retryCount);
+                    requestUrl = ImagePipelineValidationDiagnostics.RequestUrl(requestUrl);
                     using (response)
                     {
                     using var imageDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -324,6 +315,56 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
     {
         using IDisposable slot = await (gates?.ImageCpu ?? new ResourceGate(1)).EnterAsync(token);
         return await ImageFileValidator.ValidateAsync(path, declaredType, token);
+    }
+
+    private static async Task<(HttpResponseMessage Response, string Url)> SendImageWithAmaneCacheFallbackAsync(
+        HttpClient client, MetadataImage image, ImageDownloadOptions? options, CancellationToken cancellationToken,
+        Action incrementRetry, Func<int> retryCount)
+    {
+        string[] candidates = AmaneImageCandidates(image, options);
+        Exception? last = null;
+        foreach (string candidate in candidates)
+        {
+            while (true)
+            {
+                try
+                {
+                    HttpResponseMessage response = await SendWithRedirectsAsync(client, candidate, options, cancellationToken);
+                    if (response.IsSuccessStatusCode || candidate == candidates[^1]) return (response, candidate);
+                    response.Dispose();
+                    break;
+                }
+                catch (Exception error) when (IsTransientNetworkFailure(error, cancellationToken) && retryCount() < MaximumTransientRetries)
+                {
+                    incrementRetry();
+                    await Task.Delay(TimeSpan.FromMilliseconds(250 * retryCount()), cancellationToken);
+                }
+                catch (TaskCanceledException error) when (!cancellationToken.IsCancellationRequested)
+                {
+                    last = new TimeoutException($"图片请求超时（单次上限 {MaximumImageRequestSeconds} 秒）。", error);
+                    break;
+                }
+                catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+                {
+                    last = error;
+                    break;
+                }
+            }
+        }
+        throw last ?? new HttpRequestException("图片请求失败。");
+    }
+
+    private static string[] AmaneImageCandidates(MetadataImage image, ImageDownloadOptions? options)
+    {
+        if (!string.Equals(image.Provider, "Amane", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(options?.AmaneCacheBaseUrl)
+            || !Uri.TryCreate(image.Url, UriKind.Absolute, out Uri? source)
+            || source.Scheme is not ("http" or "https"))
+            return [image.Url];
+
+        string hash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(image.Url))).ToLowerInvariant()[..16];
+        string cacheUrl = $"{options.AmaneCacheBaseUrl.TrimEnd('/')}/api/resources/{hash}";
+        return [cacheUrl, image.Url];
     }
 
     internal static string SourceUrlForStorage(string url) {
@@ -1462,7 +1503,7 @@ public sealed partial class MetadataSyncExecutor(
         if (source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
             && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? amaneUri))
             return new(RestrictedHost: amaneUri.Host, BearerToken: settings.Amane.ApiToken,
-                UseKnownSourceReferer: true);
+                UseKnownSourceReferer: true, AmaneCacheBaseUrl: settings.Amane.BaseUrl);
         return source.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? JavBusImageOptions(settings.JavBus) : null;
     }
     private static string? NormalizeSyncCode(string value) {

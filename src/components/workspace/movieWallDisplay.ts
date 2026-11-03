@@ -29,13 +29,13 @@ export const movieWallAspectRatio: Record<MovieWallPosterOrientation, string> = 
 export const movieWallMinWidth: Record<MovieWallPosterOrientation, Record<MovieWallPosterSize, number>> = {
   portrait: {
     small: 150,
-    medium: 178,
-    large: 220,
+    medium: 190,
+    large: 240,
   },
   landscape: {
     small: 220,
-    medium: 280,
-    large: 340,
+    medium: 300,
+    large: 380,
   },
 }
 

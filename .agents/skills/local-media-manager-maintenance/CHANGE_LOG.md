@@ -4084,3 +4084,20 @@
 - **处理：** 图片下载 lane 使用 12/15/20/25 档位，并保留失败、超时和资源压力自动降档机制。
 - **验证状态：** 待编译和并发专项验证；未构建安装包、未部署 NAS。
 
+
+## 2026-11-03 — AMANE-RESOURCE-CACHE-REUSE
+
+- **用户授权与范围：** 用户要求复用 Amane 已缓存图片；本轮只改图片下载请求路径，不读取 NAS 宿主目录、不访问 Amane 数据库、不修改媒体库数据、数据库结构、资源格式或 Amane 配置。
+- **根因：** Amane 的刮削流程会把图片保存到自己的 ResourceStore，但普通 `poster_urls`/`thumb_urls` 通常仍返回外部 URL；LMM 之前直接再次请求外部地址，未利用 `/api/resources/{hash}`。
+- **处理：** Amane 图片下载先按 Amane ResourceStore 的 SHA-256 前 16 位规则请求 `/api/resources/{hash}`，携带已有 Amane Bearer Token；缓存未命中、失败或未配置时自动回退原始外部 URL；落盘来源仍记录原始图片 URL。
+- **验证：** Bridge 编译通过；新增 Amane 缓存命中专项测试通过；`git diff --check` 通过。ImageAssetWorkflowTests 全组在本地运行超过 30 秒未完成，未将其记为通过；未构建安装包、未连接或修改 NAS。
+- **防复发：** Amane 缓存复用必须保留原始 URL 回退路径，不能直接依赖共享宿主目录或 Amane 私有数据库。
+
+## 2026-11-03 — 2.5.3：Amane 缓存复用与影片墙卡片尺寸修复
+
+- **用户授权与范围：** 用户确认修复影片墙卡片大小并构建安装包；同时包含此前已授权的 Amane 图片缓存复用。未连接、上传或部署 NAS。
+- **处理：** 统一影片墙卡片尺寸来源，调整小/中/大档位差异，并在设置保存后通知已打开的影片墙立即重新加载显示设置。Amane 图片优先读取本地资源 API，失败回退原始 URL。
+- **验证：** Web TypeScript 检查与生产构建通过；Bridge/测试项目编译通过；Amane 缓存命中专项测试通过；`git diff --check` 通过。
+- **未完成项：** 尚未进行真实 NAS 安装验收。
+- **产物：** `artifacts/fnos-release/localmediamanager-images-2.5.3.tar`、`artifacts/fnos-release/localmediamanager-2.5.3.fpk`。
+- **校验：** 镜像 tar SHA-256 `23E5B55B194B7ABF1AF907FAE376C905EE3F5FB92EC430409F1231EDF4A17F4F`；FPK SHA-256 待最终 revision 重建后记录；发布预检通过，fnOS 媒体授权隔离回归通过。

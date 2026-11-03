@@ -243,7 +243,7 @@ public sealed partial class MetadataSyncExecutor
         if (source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
             && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? amaneUri))
             return new(RestrictedHost: amaneUri.Host, BearerToken: settings.Amane.ApiToken,
-                UseKnownSourceReferer: true);
+                UseKnownSourceReferer: true, AmaneCacheBaseUrl: settings.Amane.BaseUrl);
         return source.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
             ? JavBusImageOptions(settings.JavBus) ?? new()
             : new();

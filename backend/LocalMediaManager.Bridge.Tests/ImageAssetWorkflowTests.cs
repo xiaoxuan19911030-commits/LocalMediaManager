@@ -200,6 +200,30 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AmaneImageUsesLocalResourceCacheBeforeExternalUrl()
+    {
+        string sourceUrl = "https://images.example/amane/poster.jpg?size=large";
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sourceUrl)))
+            .ToLowerInvariant()[..16];
+        var requests = new List<string>();
+        var service = new ImageDownloadService(new FakeHttpClientFactory(request => {
+            requests.Add(request.RequestUri!.ToString());
+            return new(HttpStatusCode.OK) {
+                Content = new ByteArrayContent(CreatePng(48, 72, SKColors.CornflowerBlue)) { Headers = { ContentType = new("image/png") } }
+            };
+        }));
+        await using (SqliteConnection connection = await Open())
+            await InsertMovie(connection, 13, "TEST-013", "Amane cache");
+
+        ImageDownloadBatchResult result = await service.DownloadBatchAsync(Resolver(), new(13, "TEST-013", "Amane cache"),
+            [new("Poster", sourceUrl, "Amane")], 10, false, CancellationToken.None,
+            optionsForImage: _ => new(RestrictedHost: "amane.local", BearerToken: "token", AmaneCacheBaseUrl: "http://amane.local"));
+
+        Assert.Single(result.Images);
+        Assert.Equal($"http://amane.local/api/resources/{hash}", requests.Single());
+    }
+
+    [Fact]
     public async Task FailedDownloadCleansOnlyTaskTemporaryFiles()
     {
         string protectedFile = Path.Combine(ImageRoot, "BigPic", "KEEP.jpg");

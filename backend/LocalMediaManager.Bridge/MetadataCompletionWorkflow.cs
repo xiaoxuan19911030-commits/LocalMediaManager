@@ -1266,7 +1266,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         if (provider.Equals("Amane", StringComparison.OrdinalIgnoreCase)
             && Uri.TryCreate(settings.Amane.BaseUrl, UriKind.Absolute, out Uri? uri))
             return new(RestrictedHost: uri.Host, BearerToken: settings.Amane.ApiToken,
-                UseKnownSourceReferer: true);
+                UseKnownSourceReferer: true, AmaneCacheBaseUrl: settings.Amane.BaseUrl);
         return JavBusImageOptions(provider, settings.JavBus);
     }
 

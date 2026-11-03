@@ -593,12 +593,24 @@ export function MovieWall({
   useEffect(() => { if (view !== 'grid') setInitialLayoutReady(true) }, [view])
   useEffect(() => {
     movieWallDiagnostic('MOVIEWALL_SETTINGS_START')
-    bridge.allSettings().then(settings => {
+    const applySettings = (settings: Awaited<ReturnType<typeof bridge.allSettings>>) => {
       movieWallDiagnostic('MOVIEWALL_SETTINGS_SUCCESS')
       const display = normalizeMovieWallDisplay(settings.movieWallDisplay)
       setMovieWallDisplay(display)
       setShortcutsEnabled(settings.system?.globalShortcutsEnabled ?? true)
-    }).catch(reason => { movieWallDiagnostic('MOVIEWALL_SETTINGS_FAIL', movieWallDiagnosticError(reason)); return undefined }).finally(() => { movieWallDiagnostic('MOVIEWALL_SETTINGS_FINALLY'); setDisplaySettingsReady(true) })
+      setInitialLayoutReady(false)
+      setDisplaySettingsReady(true)
+      movieWallDiagnostic('MOVIEWALL_SETTINGS_FINALLY')
+    }
+    const loadSettings = () => bridge.allSettings().then(applySettings).catch(reason => { movieWallDiagnostic('MOVIEWALL_SETTINGS_FAIL', movieWallDiagnosticError(reason)); return undefined })
+    const onDisplayUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<Awaited<ReturnType<typeof bridge.allSettings>>['movieWallDisplay']>).detail
+      if (detail) applySettings({ movieWallDisplay: detail } as Awaited<ReturnType<typeof bridge.allSettings>>)
+      else void loadSettings()
+    }
+    void loadSettings()
+    window.addEventListener('lmm:movie-wall-display-updated', onDisplayUpdated)
+    return () => window.removeEventListener('lmm:movie-wall-display-updated', onDisplayUpdated)
   }, [])
   useEffect(() => {
     if (!deleteAdjustedPage.current && !loading && total > 0 && page > totalPages) setPage(totalPages)

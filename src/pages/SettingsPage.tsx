@@ -425,6 +425,7 @@ export default function SettingsPage() {
       if (generatedCoverDraft && (!generatedCoverOriginal || stable(generatedCoverDraft) !== stable(generatedCoverOriginal))) await bridge.saveGeneratedCoverSettings(generatedCoverDraft)
       setOriginal(clone(result.settings))
       window.dispatchEvent(new CustomEvent('lmm:playback-settings-updated', { detail: result.settings.playback }))
+      window.dispatchEvent(new CustomEvent('lmm:movie-wall-display-updated', { detail: result.settings.movieWallDisplay }))
       if (stable(draftRef.current) === stable(draftAtStart)) {
         setDraft(clone(result.settings))
         setMode(result.settings.appearance.themeMode)
