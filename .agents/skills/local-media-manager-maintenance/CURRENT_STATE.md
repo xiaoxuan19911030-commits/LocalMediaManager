@@ -676,3 +676,12 @@ fnOS 安装壳的已知稳定恢复产物：
 - 产物：`artifacts/fnos-release-2.3.9/localmediamanager-images-2.3.9.tar` 与 `artifacts/fnos-release-2.3.9/localmediamanager-2.3.9.fpk`。
 - 本地验证：镜像 tar/FPK 发布预检退出码 0；安装预检、镜像保留、媒体控制器专项共 67/67；三镜像 linux/amd64、同一 revision、固定 tag 与 `pull_policy: never`。
 - NAS：未连接、未上传、未安装、未升级；真实 App Center 清理时序与平台事件仍待真机确认。
+## 2026-11-04 — 2.5.7：收敛截图资源占用（已构建、未部署）
+
+- 源码提交：`8a187802a967fe06182cbc03a330057ca2e59d33`；正式产物绑定该完整 OCI revision。
+- 变更：截图候选生成改为每个任务串行；截图任务池上限 2；默认截图任务并行数 1，范围 1–2；FFmpeg 自身线程参数保留。
+- 产物：`artifacts/fnos-release/localmediamanager-images-2.5.7.tar` SHA-256 `3EDFE7B49B3C0FFE578F93495B21B51D800322EEFFE70D2BBBB99B98E193E962`；`artifacts/fnos-release/localmediamanager-2.5.7.fpk` SHA-256 `330593639107DAE89AC746F08FBAF10CBE32CC94FFBF499CBF87746EEC98392F`。
+- 镜像：Gateway `sha256:d6cc8c0d327662cb925e5b70cbdcf022d60a66ac253ba78bafe68bf1f36dc2d0`；Server `sha256:b583e8621b9630fb2ac439a39d5d8ea6188417cc527304cb076d0ff185593896`；Remote Edge `sha256:f5ca3936f290c0b89ff43e692e0c3e3095e7e4f8ff736235632d44852e8d1ff3`。
+- 验证：截图/同步专项 146/146；Web 生产构建；镜像 tar 完整性和 FPK 内容核验通过。`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- NAS：未连接、未上传、未安装、未升级，未迁移或修改数据。
+
