@@ -1024,7 +1024,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Assert.Equal(20, custom.CandidateCount);
         Assert.Equal(6, custom.RetainedCount);
         Assert.Equal(1, custom.ParallelCount);
-        Assert.Equal(2, FfmpegPluginSettingsService.Normalize(custom with { ParallelCount = 99 }).ParallelCount);
+        Assert.Equal(5, FfmpegPluginSettingsService.Normalize(custom with { ParallelCount = 99 }).ParallelCount);
         Assert.Equal(1, FfmpegPluginSettingsService.Normalize(custom with { ParallelCount = 0 }).ParallelCount);
     }
 

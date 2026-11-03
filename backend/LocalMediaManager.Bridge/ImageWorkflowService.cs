@@ -513,7 +513,7 @@ public sealed class ImageGenerationTaskService(
     FfmpegPluginSettingsService pluginSettings,
     IPersonDetectionService personDetection) : BackgroundService
 {
-    private const int MaxConcurrentTasks = 2;
+    private const int MaxConcurrentTasks = 5;
     private static readonly HashSet<string> Types = new(StringComparer.OrdinalIgnoreCase) { "Poster", "Preview", "Screenshot", "GIF" };
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     private readonly SemaphoreSlim claimGate = new(1, 1);

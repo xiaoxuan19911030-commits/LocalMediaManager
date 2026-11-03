@@ -1614,9 +1614,8 @@ function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSav
         {capabilities.isWeb
           ? <Alert severity="info">FFmpeg 由 Server 容器自动检测和管理，Web 页面不暴露 Docker 内部路径。</Alert>
           : <Stack spacing={1}><TextField label="FFmpeg" value={value.executablePath.split(/[\\/]/).filter(Boolean).at(-1) || '自动检测'} slotProps={{ input: { readOnly: true } }} helperText="默认自动检测；只有需要覆盖时才指定 FFmpeg.exe。"/><Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => void chooseExecutable()}>选择 FFmpeg.exe</Button><Button variant="text" onClick={() => set('executablePath', '')}>恢复自动检测</Button></Stack></Stack>}
-        <TextField type="number" label="线程数" value={value.threadCount} onChange={event => set('threadCount', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 64 } }}/>
         <Divider/><Typography variant="subtitle2">截图</Typography>
-        <TextField type="number" label="截图任务并行数量" value={value.parallelCount} onChange={event => set('parallelCount', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 2, step: 1 } }} helperText="默认 1，范围 1–2；每个任务由 FFmpeg 自己使用线程。"/>
+        <TextField type="number" label="截图任务并行数量" value={value.parallelCount} onChange={event => set('parallelCount', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 5, step: 1 } }} helperText="默认 1，范围 1–5；FFmpeg 自动管理单个任务的线程。"/>
         <FormControlLabel control={<SettingSwitch checked={value.autoScreenshotAfterLocalImport} onChange={event => set('autoScreenshotAfterLocalImport', event.target.checked)}/>} label="导入普通媒体后自动生成截图"/>
         <FormControlLabel control={<SettingSwitch checked={value.skipWhenScreenshotsExist} onChange={event => set('skipWhenScreenshotsExist', event.target.checked)}/>} label="已有截图时跳过"/>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))' }, gap: 1.5 }}>

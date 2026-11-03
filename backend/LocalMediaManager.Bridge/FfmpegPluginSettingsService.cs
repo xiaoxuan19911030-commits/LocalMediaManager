@@ -1,11 +1,11 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 
 namespace LocalMediaManager.Bridge;
 
 public sealed record FfmpegPluginSettingsDto(
     string ExecutablePath,
-    int ThreadCount,
     int ParallelCount,
     bool AutoScreenshotAfterLocalImport,
     bool SkipWhenScreenshotsExist,
@@ -24,7 +24,10 @@ public sealed record FfmpegPluginSettingsDto(
     bool Enabled = true,
     int SettingsVersion = 0)
 {
-    public static FfmpegPluginSettingsDto Default => new("", Math.Max(1, Environment.ProcessorCount / 2), 1, false, true,
+    [JsonIgnore]
+    public int ThreadCount => Math.Max(1, Environment.ProcessorCount / 2);
+
+    public static FfmpegPluginSettingsDto Default => new("", 1, false, true,
         30, 12, 30, 5, "Percent", 10, "Percent", true, true, true, true, true, true, 3);
 }
 
@@ -70,8 +73,7 @@ public sealed class FfmpegPluginSettingsService(string databasePath)
         bool migrateLegacyDefaults = input.SettingsVersion < 2 && input.CandidateCount == 12 && input.RetainedCount == 8;
         return input with {
             ExecutablePath = path,
-            ThreadCount = Math.Clamp(input.ThreadCount, 1, 64),
-            ParallelCount = input.ParallelCount <= 0 ? 1 : Math.Clamp(input.ParallelCount, 1, 2),
+            ParallelCount = input.ParallelCount <= 0 ? 1 : Math.Clamp(input.ParallelCount, 1, 5),
             CandidateCount = migrateLegacyDefaults ? 30 : Math.Clamp(input.CandidateCount, 10, 100),
             RetainedCount = migrateLegacyDefaults ? 12 : Math.Clamp(input.RetainedCount, 1, 30),
             MaximumAttempts = Math.Clamp(input.MaximumAttempts, 10, 100),

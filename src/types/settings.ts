@@ -192,7 +192,6 @@ export interface FfmpegToolStatus {
 export interface FfmpegPluginSettings {
   enabled: boolean
   executablePath: string
-  threadCount: number
   parallelCount: number
   autoScreenshotAfterLocalImport: boolean
   skipWhenScreenshotsExist: boolean
