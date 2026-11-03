@@ -1,4 +1,11 @@
-## 2026-11-03 — 2.5.5：同步截图提速与首页统计修复（已构建、未部署）
+## 2026-11-03 — 2.5.6：修复 NAS 媒体路径首页统计与截图任务并发（已构建、未部署）
+
+- 源码提交：`804741c6daf05e4718711b0b52745b6aec2566cc`；正式产物绑定该完整 OCI revision。
+- 变更：截图任务最多 10 路并行；首页已同步数使用健康分析快照，修复 NAS/网络媒体路径显示 0。
+- 产物：`artifacts/fnos-release/localmediamanager-images-2.5.6.tar` SHA-256 `B1C843343A60D36F4D7757FF481EB663130B3853CE79E0A8766B72B3D450EF92`；`artifacts/fnos-release/localmediamanager-2.5.6.fpk` SHA-256 `FF59A1352729CC804ACEB68E9F4E134318530BEDF4573F8358E4C0E44172C086`。
+- 镜像：Gateway `sha256:a53e5cc2df9eb7f07f6177a4bbd86be3a5543b739d9d9a4702eb979796b237c1`；Server `sha256:be13ecaa88583ab1b6ff0e0991a98b4f9dc9237f30f36ec3b687174c31e211c7`；Remote Edge `sha256:187362c6531946b353ec4ecc7bfcf7030310411ded9dc67fbebf4495417ea83f`。
+- 验证：Bridge 编译通过；首页、健康统计、图片和同步专项 190/190；Web 构建、FPK/Compose、镜像 tar 完整性及 PowerShell 7 发布预检通过；fnOS 媒体授权回归通过，`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- NAS：未连接、未上传、未安装、未升级，未迁移或修改数据。## 2026-11-03 — 2.5.5：同步截图提速与首页统计修复（已构建、未部署）
 
 - 源码提交：功能修复 `4c7a197`，版本同步 `2e1603c`；正式产物绑定完整 OCI revision `2e1603c460ca2a7805b8eafb9bd70fbc561dad7b`；发布记录提交 `e4dd9f7`。
 - 组件：FPK/Compose 仅包含 Server、Gateway、Remote Edge 三个核心服务；版本标记统一为 2.5.5，`pull_policy: never`；Amane、MetaTube、公共代理不在包内。
