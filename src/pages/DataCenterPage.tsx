@@ -116,7 +116,7 @@ export default function DataCenterPage() {
     { key: 'orphans', label: '孤立资源', icon: <DeleteSweepRoundedIcon fontSize="small"/>, value: orphanSummary ? (orphanSummary.status === 'Never' ? '待扫描' : orphanSummary.stale ? `${orphanSummary.confirmed.toLocaleString()} · 待更新` : orphanSummary.confirmed.toLocaleString()) : (orphanError ? '—' : '…'), onClick: () => navigate('/orphan-resources') },
   ] as const
 
-  return <WorkspacePage title="数据中心" description="统一查看完整性、诊断资源问题、处理重复影片和维护数据任务。"
+  return <WorkspacePage title="数据问题处理" description="统一查看完整性、诊断资源问题、处理重复影片和维护数据任务。"
     primaryActions={[
       { key: 'metadata-repair', label: '关联已有图片/NFO', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/metadata-repair') },
       { key: 'metadata-completion', label: '定向元数据补全', icon: <PublishedWithChangesRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/metadata-completion') },
