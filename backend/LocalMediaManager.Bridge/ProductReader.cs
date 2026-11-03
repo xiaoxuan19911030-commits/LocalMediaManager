@@ -451,12 +451,13 @@ public static class ProductReader
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
         await using (var command = connection.CreateCommand()) {
             string folderProjection = hasFolderColumn ? "COALESCE(l.IsFolder,0)" : "0";
+            string movieProjection = "COUNT(DISTINCT CASE WHEN f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' THEN f.MovieId END)";
             string missingMovieProjection = hasFolderColumn
-                ? "COUNT(DISTINCT CASE WHEN COALESCE(l.IsFolder,0)=0 AND l.LibraryType<>'Folder' AND f.ExistsState='Missing' THEN f.MovieId END)"
-                : "COUNT(DISTINCT CASE WHEN f.ExistsState='Missing' THEN f.MovieId END)";
+                ? "COUNT(DISTINCT CASE WHEN COALESCE(l.IsFolder,0)=0 AND l.LibraryType<>'Folder' AND f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' THEN f.MovieId END)"
+                : "COUNT(DISTINCT CASE WHEN f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' THEN f.MovieId END)";
             command.CommandText = $"""
                 SELECT l.Id,l.Name,l.Description,l.IsEnabled,
-                       COUNT(DISTINCT f.MovieId),
+                       {movieProjection},
                        {missingMovieProjection},l.LibraryType,
                        {folderProjection},
                        l.SourceType,l.AvailabilityStatus,l.LastAvailabilityCheckAt
@@ -469,7 +470,7 @@ public static class ProductReader
         }
         long uniqueMovieCount;
         await using (var unique = connection.CreateCommand()) {
-            unique.CommandText = "SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE l.IsEnabled=1";
+            unique.CommandText = "SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE l.IsEnabled=1 AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'";
             uniqueMovieCount = Convert.ToInt64(await unique.ExecuteScalarAsync() ?? 0);
         }
         var result = new List<LibraryDto>();
