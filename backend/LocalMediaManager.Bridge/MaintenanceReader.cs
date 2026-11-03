@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using System.Diagnostics;
+using System.Collections.Concurrent;
 
 namespace LocalMediaManager.Bridge;
 
@@ -320,6 +321,12 @@ public static class MaintenanceReader
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared }.ToString());
         MetadataHealthDefinition.RegisterFileFunctions(connection);
+        var fileExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var nfoExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        connection.CreateFunction("lmm_file_exists", (string? value) =>
+            fileExistsMemo.GetOrAdd(value ?? string.Empty, static value => MetadataHealthDefinition.FileExists(value)) ? 1L : 0L);
+        connection.CreateFunction("lmm_nfo_exists", (string? value) =>
+            nfoExistsMemo.GetOrAdd(value ?? string.Empty, static value => MetadataHealthDefinition.ValidNfoPath(value) && MetadataHealthDefinition.FileExists(value)) ? 1L : 0L);
         await connection.OpenAsync();
         return connection;
     }
