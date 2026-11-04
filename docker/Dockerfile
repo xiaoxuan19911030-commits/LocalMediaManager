@@ -9,7 +9,7 @@ FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
 COPY Directory.Build.props VERSION ./
 COPY backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj backend/LocalMediaManager.Bridge/
-RUN dotnet restore backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj
+RUN dotnet restore backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj --disable-parallel
 COPY backend/LocalMediaManager.Bridge/ backend/LocalMediaManager.Bridge/
 RUN dotnet publish backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj -c Release -r linux-x64 --self-contained false -o /out \
     && rm -rf /out/AppResources/AI/Models \

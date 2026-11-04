@@ -4185,3 +4185,11 @@
 - **数据保护：** 未上传、未部署、未连接 NAS；安装包不包含用户数据库、媒体、令牌或凭据。
 - **补充验证：** 完整 Bridge 回归首次发现迁移断言仍固定到旧 Schema 32；已将断言更新到当前 0034，未发现产品逻辑失败。
 - **迁移回归修复：** 0034 负责健康检查表但不改旧 SchemaVersion；新增 0035 只更新 SchemaVersion 到 35，避免修改已发布迁移，迁移专项 11/11 通过。
+
+## 2026-11-04 — DOCKER-NUGET-RESTORE-STABILITY-261
+
+- **用户授权与范围：** 用户要求继续完成 2.6.2 NAS 镜像 tar；仅调整 Server 镜像构建阶段的 NuGet restore 稳定性，不改变业务代码、运行时依赖、数据库或 NAS 数据。
+- **根因：** Docker 构建中的并行 NuGet 下载在 `SQLitePCLRaw.lib.e_sqlite3 2.1.6` 等包上出现连接 EOF，导致 Server 镜像无法完成。
+- **处理：** Server `docker/Dockerfile` 的 restore 增加 `--disable-parallel`，并使用已缓存的官方 SDK 依赖完成正式 Dockerfile 构建；未修改包版本或运行时镜像。
+- **验证状态：** 2.6.2 Server 镜像构建通过；Remote Edge 镜像构建通过；Gateway 和合并 tar 待完成。
+- **数据保护/回退：** 仅影响构建命令；回退该 Dockerfile 单行参数即可，不触碰数据库、媒体、NFO、图片或 NAS。
