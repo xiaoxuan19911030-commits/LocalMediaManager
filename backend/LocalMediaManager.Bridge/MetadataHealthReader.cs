@@ -218,21 +218,27 @@ public static class MetadataHealthReader
         Dictionary<long, MovieHealthState> statesById = states.ToDictionary(state => state.Id);
         Dictionary<string, long> missingImageRecords;
         Dictionary<string, long> unregistered;
+        bool storageInventoryUnavailable = false;
         if (includeStorageInventory) {
             MetadataStorageInventory storageFiles = storageInventory ?? await Task.Run(
                 () => EnumerateStorageFiles(storage, cancellationToken), cancellationToken);
+            storageInventoryUnavailable = storageFiles.Unavailable;
             Report("扫描媒体存储");
             foreach (ImageRecord image in imageRecords) {
-                if (statesById.TryGetValue(image.MovieId, out MovieHealthState? state)) state.AddImage(image.Type, storageFiles.Exists(image.Path));
+                if (statesById.TryGetValue(image.MovieId, out MovieHealthState? state))
+                    state.AddImage(image.Type, storageFiles.Unavailable || storageFiles.Exists(image.Path));
             }
-            missingImageRecords = imageRecords
-                .Where(item => !storageFiles.Exists(item.Path))
-                .GroupBy(item => item.Type, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => group.LongCount(), StringComparer.OrdinalIgnoreCase);
-            unregistered = storageFiles.Files.ToDictionary(
-                item => item.Key,
-                item => item.Value.LongCount(path => !registered.TryGetValue(item.Key, out HashSet<string>? paths) || !paths.Contains(path)),
-                StringComparer.OrdinalIgnoreCase);
+            missingImageRecords = storageFiles.Unavailable
+                ? new(StringComparer.OrdinalIgnoreCase)
+                : imageRecords.Where(item => !storageFiles.Exists(item.Path))
+                    .GroupBy(item => item.Type, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(group => group.Key, group => group.LongCount(), StringComparer.OrdinalIgnoreCase);
+            unregistered = storageFiles.Unavailable
+                ? ResourceDictionary().ToDictionary(item => item.Key, _ => 0L, StringComparer.OrdinalIgnoreCase)
+                : storageFiles.Files.ToDictionary(
+                    item => item.Key,
+                    item => item.Value.LongCount(path => !registered.TryGetValue(item.Key, out HashSet<string>? paths) || !paths.Contains(path)),
+                    StringComparer.OrdinalIgnoreCase);
         } else {
             Report("跳过网络盘完整盘点");
             Parallel.ForEach(imageRecords.GroupBy(item => (item.MovieId, item.Type)),
@@ -261,13 +267,13 @@ public static class MetadataHealthReader
         long actorMovies = Count(state => state.Actors);
         long providerTagMovies = Count(state => state.ProviderTags);
         long userTagMovies = Count(state => state.UserTags);
-        var coverage = new MetadataHealthCoverage(
+            var coverage = new MetadataHealthCoverage(
             Count(state => state.Number), Count(state => state.Title), Count(state => state.ReleaseDate), Count(state => state.Studios),
             actorMovies, providerTagMovies, userTagMovies, poster, fanart, preview, screenshot, nfo,
             Count(state => !state.PosterPhysical || !state.FanartPhysical),
             missingImageRecords.Values.Sum() + missingNfoRecords,
             unregistered.Values.Sum(),
-            includeStorageInventory);
+            includeStorageInventory && !storageInventoryUnavailable);
         var fields = new List<MetadataHealthField> {
             new("code", standard - coverage.StandardNumberMovies, true),
             new("title", standard - coverage.TitleMovies, true),
@@ -383,11 +389,13 @@ public static class MetadataHealthReader
             ("Poster", storage.PostersDirectory), ("Fanart", storage.FanartDirectory), ("Preview", storage.PreviewsDirectory),
             ("Screenshot", storage.ScreenshotsDirectory), ("NFO", storage.NfoDirectory),
         };
+        int unavailableFlag = MetadataHealthDefinition.RequiresNetworkAccess(storageRoot) && !CanReadDirectory(storageRoot) ? 1 : 0;
         Parallel.ForEach(resources, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = resources.Length }, resource => {
             (string type, string directory) = resource;
             string root;
             try { root = Path.GetFullPath(Path.Combine(storage.RootPath, directory)); }
             catch (Exception) { return; }
+            if (MetadataHealthDefinition.RequiresNetworkAccess(root) && !CanReadDirectory(root)) Interlocked.Exchange(ref unavailableFlag, 1);
             foreach (string file in EnumerateResourceFiles(root, token))
                 if (TryNormalizePath(file, out string? path)) result[type].Add(path);
         });
@@ -404,7 +412,17 @@ public static class MetadataHealthReader
                 : Path.GetExtension(file).Equals(".gif", StringComparison.OrdinalIgnoreCase) ? "GIF" : "";
             if (type.Length > 0 && TryNormalizePath(file, out string? path)) result[type].Add(path);
         }
-        return new(storageRoot, result);
+        return new(storageRoot, result) { Unavailable = unavailableFlag != 0 };
+    }
+
+    private static bool CanReadDirectory(string path)
+    {
+        try {
+            if (!Directory.Exists(path)) return false;
+            _ = Directory.EnumerateFileSystemEntries(path).Take(1).ToArray();
+            return true;
+        } catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     private static IReadOnlyList<string> EnumerateResourceFiles(string root, CancellationToken token)
@@ -523,6 +541,7 @@ public static class MetadataHealthReader
 
 internal sealed record MetadataStorageInventory(string RootPath, IReadOnlyDictionary<string, HashSet<string>> Files)
 {
+    public bool Unavailable { get; init; }
     private HashSet<string> AllFiles { get; } = Files.Values.SelectMany(paths => paths).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     public bool Exists(string? value)
@@ -546,7 +565,7 @@ public sealed record MetadataHealthAnalysisState(
     bool Running, bool Invalidated, string Stage, int CompletedSteps, int TotalSteps,
     double Percent, long ElapsedMilliseconds, MetadataHealthSummary? Result, string? Error);
 
-public sealed class MetadataHealthAnalysisService
+public sealed class MetadataHealthAnalysisService : IAsyncDisposable
 {
     private static readonly TimeSpan MaxCacheAge = TimeSpan.FromMinutes(15);
     private const int AnalysisSteps = 7;
@@ -565,6 +584,7 @@ public sealed class MetadataHealthAnalysisService
     private long snapshotGeneration;
     private readonly object snapshotTaskGate = new();
     private readonly List<Task> snapshotTasks = [];
+    private Task? analysisTask;
     private bool persistedSnapshotPendingRefresh;
     private readonly string databasePath;
     private readonly MediaStoragePathResolver pathResolver;
@@ -623,7 +643,7 @@ public sealed class MetadataHealthAnalysisService
         }
         PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_START", 0,
             "Started", null, new Dictionary<string, object?> { ["singleFlight"] = true });
-        _ = Task.Run(() => RunAsync(source));
+        analysisTask = Task.Run(() => RunAsync(source));
         return GetState();
     }
 
@@ -684,6 +704,13 @@ public sealed class MetadataHealthAnalysisService
                     lock (gate) { stage = value.Stage; completedSteps = value.Completed; totalSteps = value.Total; }
                 });
                 MetadataHealthSummary next = await AnalyzeAsync(progress, source.Token, true);
+                if (!next.Coverage.ResourceInventoryComplete) {
+                    lock (gate) {
+                        stage = "存储不可访问，保留上次结果";
+                        error = null;
+                    }
+                    return;
+                }
                 lock (gate) StoreResultLocked(next);
             } finally { analysisLock.Release(); }
         } catch (OperationCanceledException) {
@@ -752,6 +779,21 @@ public sealed class MetadataHealthAnalysisService
         Task[] tasks;
         lock (snapshotTaskGate) tasks = snapshotTasks.ToArray();
         if (tasks.Length > 0) await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Task? running;
+        lock (gate) {
+            cancellation?.Cancel();
+            running = analysisTask;
+        }
+        if (running is not null) {
+            try { await running.ConfigureAwait(false); } catch (OperationCanceledException) { }
+        }
+        await DrainSnapshotWritesAsync().ConfigureAwait(false);
+        analysisLock.Dispose();
+        snapshotSaveLock.Dispose();
     }
 
     private void LoadSnapshot()
