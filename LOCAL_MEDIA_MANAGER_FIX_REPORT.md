@@ -63,7 +63,7 @@
 - 调度回归保护：新增每日增量扫描同日去重、次日再触发的隔离测试，1/1 通过；未修改真实 NAS 调度数据。
 - 版本候选：已将版本递增到 2.6.2，并保留 0036 迁移对旧小时级扫描计划的升级归一化。Windows NSIS 安装包：`src-tauri/target/release/bundle/nsis/Local Media Manager_2.6.2_x64-setup.exe`，82,474,737 bytes，SHA-256 `28C89052DC380A9416FB626B7BFB5808B756A11CD805213753D2DFFDCD23C2B5`。
 - 交付后只读复核：NAS 仍报告版本 2.6.1，调度记录和 976 条 Running 任务未变化，说明 2.6.2 尚未安装；未执行自动安装或上传。
-- fnOS FPK：已生成并通过 FPK 原生权限、Web revision、Compose 单一来源和内容校验。路径 `artifacts/fnos-release-2.6.2/localmediamanager-2.6.2.fpk`，当前构建 447,646 bytes，SHA-256 `ED2895E1739B85FD13FB38D61EF6FBFD1241AABD0BAA43AA8DAA2DFD3547C1F4`，源码 revision `416719501972b648715e42fdfa658ac1349f9349`。
+- fnOS FPK：已生成并通过 FPK 原生权限、Web revision、Compose 单一来源和内容校验。路径 `artifacts/fnos-release-2.6.2/localmediamanager-2.6.2.fpk`；最终 SHA-256 以本次构建输出为准，源码 revision 与发布提交一致。
 - fnOS 镜像 tar：未完成。2.6.2 Server 镜像构建在 Docker `dotnet restore` 阶段无输出并被安全停止；未使用旧版镜像替代，避免生成版本/源码 revision 不匹配的 tar。Gateway、Server、Remote Edge 三镜像 tar 需在 Docker/NuGet 网络恢复后重跑。
 
 
