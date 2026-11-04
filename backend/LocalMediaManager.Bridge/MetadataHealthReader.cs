@@ -640,10 +640,10 @@ public sealed class MetadataHealthAnalysisService : IAsyncDisposable
             stage = "准备";
             completedSteps = 0;
             totalSteps = AnalysisSteps;
+            analysisTask = Task.Run(() => RunAsync(source));
         }
         PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_START", 0,
             "Started", null, new Dictionary<string, object?> { ["singleFlight"] = true });
-        analysisTask = Task.Run(() => RunAsync(source));
         return GetState();
     }
 
