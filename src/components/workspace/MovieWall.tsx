@@ -593,6 +593,7 @@ export function MovieWall({
   useEffect(() => { if (view !== 'grid') setInitialLayoutReady(true) }, [view])
   useEffect(() => {
     movieWallDiagnostic('MOVIEWALL_SETTINGS_START')
+    let fallbackTimer: number | undefined
     const applySettings = (settings: Awaited<ReturnType<typeof bridge.allSettings>>) => {
       movieWallDiagnostic('MOVIEWALL_SETTINGS_SUCCESS')
       const display = normalizeMovieWallDisplay(settings.movieWallDisplay)
@@ -600,17 +601,30 @@ export function MovieWall({
       setShortcutsEnabled(settings.system?.globalShortcutsEnabled ?? true)
       setInitialLayoutReady(false)
       setDisplaySettingsReady(true)
+      if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer)
       movieWallDiagnostic('MOVIEWALL_SETTINGS_FINALLY')
     }
-    const loadSettings = () => bridge.allSettings().then(applySettings).catch(reason => { movieWallDiagnostic('MOVIEWALL_SETTINGS_FAIL', movieWallDiagnosticError(reason)); return undefined })
+    const loadSettings = () => bridge.allSettings().then(applySettings).catch(reason => { movieWallDiagnostic('MOVIEWALL_SETTINGS_FAIL', movieWallDiagnosticError(reason));
+      // Settings are optional for querying the wall. Keep the default display and
+      // release the initial query when the settings endpoint is unavailable.
+      setDisplaySettingsReady(true)
+      setInitialLayoutReady(true)
+      if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer)
+      return undefined
+    })
     const onDisplayUpdated = (event: Event) => {
       const detail = (event as CustomEvent<Awaited<ReturnType<typeof bridge.allSettings>>['movieWallDisplay']>).detail
       if (detail) applySettings({ movieWallDisplay: detail } as Awaited<ReturnType<typeof bridge.allSettings>>)
       else void loadSettings()
     }
     void loadSettings()
+    fallbackTimer = window.setTimeout(() => {
+      movieWallDiagnostic('MOVIEWALL_SETTINGS_TIMEOUT_FALLBACK', { timeoutMs: 3500 })
+      setDisplaySettingsReady(true)
+      setInitialLayoutReady(true)
+    }, 3500)
     window.addEventListener('lmm:movie-wall-display-updated', onDisplayUpdated)
-    return () => window.removeEventListener('lmm:movie-wall-display-updated', onDisplayUpdated)
+    return () => { window.clearTimeout(fallbackTimer); window.removeEventListener('lmm:movie-wall-display-updated', onDisplayUpdated) }
   }, [])
   useEffect(() => {
     if (!deleteAdjustedPage.current && !loading && total > 0 && page > totalPages) setPage(totalPages)
