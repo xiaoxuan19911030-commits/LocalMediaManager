@@ -644,10 +644,8 @@ public sealed class MetadataHealthAnalysisService : IAsyncDisposable
         }
         PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_START", 0,
             "Started", null, new Dictionary<string, object?> { ["singleFlight"] = true });
-<<<<<<< HEAD
-=======
         analysisTask = Task.Run(() => RunAsync(source));
->>>>>>> 8cdba87 (fix health inventory unavailable storage state)
+
         return GetState();
     }
 
