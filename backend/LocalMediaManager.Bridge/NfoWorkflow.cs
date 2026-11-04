@@ -73,7 +73,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     public async Task<(string? Path, bool Created)> WriteFromDatabaseAsync(long movieId, CancellationToken cancellationToken)
     {
         (NfoData data, string path) = await ReadDatabaseDataAsync(movieId, cancellationToken);
-        NfoSettingsDto exportSettings = await ReadSettingsAsync(cancellationToken);
+        NfoSettingsDto settings = await ReadSettingsAsync(cancellationToken);
         if (!string.IsNullOrWhiteSpace(settings.OutputDirectory)) path = Path.Combine(settings.OutputDirectory, Path.GetFileName(path));
         return await WriteSafeAsync(movieId, path, data, "LocalMediaManager", cancellationToken, settings.IncludeImages);
     }
@@ -118,7 +118,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     {
         NfoPreview preview = await PreviewExportAsync(movieId, cancellationToken);
         Verify(preview.ConfirmationToken, confirmationToken);
-        NfoSettingsDto settings = await ReadSettingsAsync(cancellationToken);
+        NfoSettingsDto exportSettings = await ReadSettingsAsync(cancellationToken);
         string path = preview.Path;
         if (!preview.CanApply) {
             if (!separateWhenLocked && exportSettings.ExportPolicy != "SeparateFile") return new(false, path, preview.Ownership, preview.Locked, "现有用户 NFO 已锁定，未覆盖。");
