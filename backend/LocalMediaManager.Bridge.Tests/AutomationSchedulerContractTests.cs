@@ -202,6 +202,30 @@ public sealed class AutomationSchedulerContractTests
         Assert.False(duplicate.ShouldTrigger); Assert.Equal("DUPLICATE_OCCURRENCE", duplicate.Reason);
     }
 
+    [Fact]
+    public void DailyIncrementalScanDoesNotBecomeHourlyAfterItRuns()
+    {
+        AutomationScheduleDefinition incremental = AutomationSchedulerCore.BuiltInSchedules.Single(s =>
+            s.PlanKey == AutomationSchedulerCore.LibraryScanPlanKey && s.ScheduleKey == AutomationSchedulerCore.IncrementalScanScheduleKey);
+        DateTimeOffset firstNow = new(2026, 11, 4, 3, 0, 0, TimeSpan.Zero);
+        AutomationTriggerDecision first = AutomationSchedulerCore.Evaluate(incremental,
+            new(AutomationSchedulerCore.LibraryScanPlanKey, incremental.ScheduleKey, true, null, null), firstNow, TimeZoneInfo.Utc);
+
+        Assert.True(first.ShouldTrigger);
+        Assert.Equal(new DateTimeOffset(2026, 11, 4, 1, 30, 0, TimeSpan.Zero), first.ScheduledForUtc);
+
+        DateTimeOffset? next = AutomationSchedulerCore.GetNextOccurrence(
+            incremental, firstNow, first.ScheduledForUtc, TimeZoneInfo.Utc);
+        Assert.True(next.HasValue);
+        Assert.Equal(new DateTimeOffset(2026, 11, 5, 1, 30, 0, TimeSpan.Zero), next.Value);
+
+        AutomationTriggerDecision sameDay = AutomationSchedulerCore.Evaluate(incremental,
+            new(AutomationSchedulerCore.LibraryScanPlanKey, incremental.ScheduleKey, true, first.OccurrenceKey, first.ScheduledForUtc),
+            firstNow.AddHours(1), TimeZoneInfo.Utc);
+        Assert.False(sameDay.ShouldTrigger);
+        Assert.Equal("DUPLICATE_OCCURRENCE", sameDay.Reason);
+    }
+
     private static async Task WithFreshDatabaseAsync(Func<SqliteConnection, Task> action)
     {
         string root = Path.Combine(Path.GetTempPath(), "lmm-automation-contract-tests", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);

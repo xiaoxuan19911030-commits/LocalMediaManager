@@ -377,3 +377,24 @@
 
 - `cargo check --manifest-path src-tauri/Cargo.toml` 通过，Tauri 壳版本为 2.6.1；本次没有修改 Rust 业务逻辑。
 - 补充：`src-tauri/Cargo.lock` 的本地包版本与 `VERSION`/Cargo manifest 对齐到 2.6.1，未改变依赖版本。
+
+## 2026-11-04 — FINAL-INTEGRATION-REPORT-UPDATE
+
+- 用户授权与范围：补充 16 项审计问题的最终验收记录；不连接正式 NAS、不部署安装包、不修改数据库或媒体文件。
+- 处理：在验收报告中记录 fnOS Python 回归因本机缺少 `pytest` 未运行，并明确不安装新依赖、不以未运行结果替代真实 NAS 验收；补充未完成项、后续措施和发布边界。
+- 验证：保持既有 Bridge 962/962、Web 17/17、Release Bridge、Web build、Cargo check、租约专项和静态发布门禁结果；工作树仅保留用户提供的审计报告未跟踪文件。
+- 交付：完成 Tauri Windows Release/NSIS 候选包构建；安装包留在本地 `src-tauri/target/release/bundle/nsis`，未上传、未部署正式环境。SHA-256：`1FF827BD0B924654FDF15138DFC3C48F139D4C61E7C820E95BECD7F9B146177F`。
+- 环境证据：本机未发现 `trim-cli`，部署目录核对到的安装项均为历史产物；未执行 NAS 登录、上传或部署。
+- 运行时证据：隔离 Vite 预览下首页、影片墙、数据中心和任务路由均返回 HTTP 200；预览进程检查后已停止。
+- 真实 NAS 只读验收：192.168.3.17:47931 的 2.6.1 `/health` 返回 200；Dashboard、影片墙、任务页和媒体库列表可读，影片墙首个冷请求 3.0 秒、后续约 0.65 秒，三库状态 Online；自动扫描增量/全量计划有运行记录。仅发起一次 `full=false` 健康检查以复核现场失败状态，未操作媒体、图片、NFO、删除或恢复；该检查仍停在 `orphan-resources`，现场健康检查暂不能判定通过。
+- 现场调度差异：NAS 当前有 976 条 Running 任务（180 Pending），健康检查受高负载影响；扫描配置显示 daily/weekly，但旧安装版运行记录按小时产生 incremental occurrence。源码 `AutomationSchedulerCore` 与迁移已改为 daily/weekly，需在候选安装版复核后再判断是否为旧部署二进制或真实回归；本轮未修改 NAS 计划或任务。
+- 回归保护：新增 `DailyIncrementalScanDoesNotBecomeHourlyAfterItRuns`，锁定每日增量扫描同日只产生一个 occurrence、下一次触发为次日计划时间；专项测试 1/1 通过。
+- 全量复核：Bridge.Tests 全量由 962 项增至 963 项，963/963 通过；新增测试仅保护调度语义，不改变业务数据。
+
+## 2026-11-05 — 2.6.2 候选安装包
+
+- 用户授权与范围：继续完成最终集成验收，并按现场“一小时一次”证据准备新的 Windows 候选安装包；不部署 NAS、不覆盖生产数据。
+- 处理：版本由 2.6.1 递增为 2.6.2；保留 0036 迁移对历史小时级媒体库扫描计划的归一化，新增每日增量 occurrence 去重回归。
+- 验证：版本同步、Cargo.lock 对齐；Bridge.Tests 963/963；后续执行 Web/Bridge/Tauri Release 构建并记录安装包校验值。
+- 交付：Tauri Web/NSIS Release 构建成功；安装包 `src-tauri/target/release/bundle/nsis/Local Media Manager_2.6.2_x64-setup.exe`，82,474,737 bytes，SHA-256 `28C89052DC380A9416FB626B7BFB5808B756A11CD805213753D2DFFDCD23C2B5`。仅生成本地候选包，未上传或部署 NAS。
+- 交付后核验：NAS `/health` 仍为 2.6.1，小时级运行记录、976 条 Running 任务和卡住的健康检查均未变化；未自动上传或安装 2.6.2。
