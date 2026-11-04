@@ -372,3 +372,7 @@
 
 - 验证：Bridge.Tests 全量 962/962；Web 行为测试 17/17；Release Bridge 与 Web 生产构建通过；租约续期专项 1/1。
 - 运行边界：未启动正式安装版，未连接正式 NAS；UI 视觉和真实挂载/回收站行为仍需 Human 在隔离安装或 NAS 测试库执行。
+
+## 2026-11-04 — FINAL-INTEGRATION-TAURI-CHECK
+
+- `cargo check --manifest-path src-tauri/Cargo.toml` 通过，Tauri 壳版本为 2.6.1；本次没有修改 Rust 业务逻辑。
