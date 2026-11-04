@@ -73,7 +73,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     public async Task<(string? Path, bool Created)> WriteFromDatabaseAsync(long movieId, CancellationToken cancellationToken)
     {
         (NfoData data, string path) = await ReadDatabaseDataAsync(movieId, cancellationToken);
-        NfoSettingsDto settings = await ReadSettingsAsync(cancellationToken);
+        NfoSettingsDto exportSettings = await ReadSettingsAsync(cancellationToken);
         if (!string.IsNullOrWhiteSpace(settings.OutputDirectory)) path = Path.Combine(settings.OutputDirectory, Path.GetFileName(path));
         return await WriteSafeAsync(movieId, path, data, "LocalMediaManager", cancellationToken, settings.IncludeImages);
     }
@@ -121,13 +121,12 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         NfoSettingsDto settings = await ReadSettingsAsync(cancellationToken);
         string path = preview.Path;
         if (!preview.CanApply) {
-            NfoSettingsDto settings = await ReadSettingsAsync(cancellationToken);
-            if (!separateWhenLocked && settings.ExportPolicy != "SeparateFile") return new(false, path, preview.Ownership, preview.Locked, "现有用户 NFO 已锁定，未覆盖。");
+            if (!separateWhenLocked && exportSettings.ExportPolicy != "SeparateFile") return new(false, path, preview.Ownership, preview.Locked, "现有用户 NFO 已锁定，未覆盖。");
             path = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path) + ".lmm.nfo");
         }
-        if (preview.CanApply && !string.IsNullOrWhiteSpace(settings.OutputDirectory))
-            path = Path.Combine(settings.OutputDirectory, Path.GetFileName(path));
-        (string? written, _) = await WriteSafeAsync(movieId, path, preview.Data, "LocalMediaManager", cancellationToken, settings.IncludeImages);
+        if (preview.CanApply && !string.IsNullOrWhiteSpace(exportSettings.OutputDirectory))
+            path = Path.Combine(exportSettings.OutputDirectory, Path.GetFileName(path));
+        (string? written, _) = await WriteSafeAsync(movieId, path, preview.Data, "LocalMediaManager", cancellationToken, exportSettings.IncludeImages);
         return new(true, written ?? path, "LMM", false, "NFO 已安全写入。");
     }
 
