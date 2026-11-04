@@ -181,7 +181,8 @@ public sealed class DataSafetyServiceTests : IAsyncLifetime
     [Fact]
     public async Task InvalidBackupIsRejected()
     {
-        string invalid = Path.Combine(root, "bad.zip");
+        BackupResultDto created = await Service.CreateBackupAsync(new(true, false));
+        string invalid = Path.Combine(Path.GetDirectoryName(created.BackupPath)!, "bad.zip");
         using (ZipFile.Open(invalid, ZipArchiveMode.Create)) { }
 
         BackupValidationDto validation = await Service.ValidateBackupAsync(invalid);

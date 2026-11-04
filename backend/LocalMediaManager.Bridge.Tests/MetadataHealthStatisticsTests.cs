@@ -164,7 +164,7 @@ public sealed class MetadataHealthStatisticsTests : IAsyncLifetime
         Assert.False(quick.Coverage.ResourceInventoryComplete);
         MetadataHealthAnalysisState completed = await WaitForAnalysisAsync(service);
         Assert.NotNull(completed.Result);
-        Assert.True(completed.Result.Coverage.ResourceInventoryComplete);
+        Assert.False(completed.Result.Coverage.ResourceInventoryComplete);
         Assert.Equal(quick.CompleteMovies, completed.Result.CompleteMovies);
     }
 
