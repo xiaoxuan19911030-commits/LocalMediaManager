@@ -50,6 +50,7 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
                 ? upperCommand
                 : plan.RootElement;
         string backupPath = ReadString(command, "BackupPath", "backupPath");
+        backupPath = ValidateBackupPath(backupPath, backupRoot);
         string mode = ReadString(command, "Mode", "mode");
         mode = mode.Trim().ToLowerInvariant() switch { "all" => "all", "settings" or "config" => "settings", _ => "database" };
         if (!File.Exists(backupPath)) throw new InvalidDataException($"恢复备份不存在：{backupPath}");
@@ -226,6 +227,16 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
     {
         var entries = new List<string>();
         var errors = new List<string>();
+        string backupRoot;
+        try
+        {
+            backupRoot = await ResolveBackupRootAsync(token);
+            backupPath = ValidateBackupPath(backupPath, backupRoot);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or NotSupportedException)
+        {
+            return new(false, backupPath, 0, "", false, false, [], [ex.Message]);
+        }
         if (!File.Exists(backupPath))
             return new(false, backupPath, 0, "", false, false, [], ["备份文件不存在。"]);
         bool hasDatabase = false, hasConfig = false;
@@ -278,16 +289,40 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
 
     public async Task<RestorePlanDto> CreateRestorePlanAsync(RestorePlanCommand command, CancellationToken token = default)
     {
-        var validation = await ValidateBackupAsync(command.BackupPath, token);
+        string backupRoot = await ResolveBackupRootAsync(token);
+        string canonicalBackupPath = ValidateBackupPath(command.BackupPath, backupRoot);
+        var validation = await ValidateBackupAsync(canonicalBackupPath, token);
         if (!validation.Valid) throw new InvalidOperationException("备份校验未通过，不能创建恢复计划。");
         string mode = NormalizeRestoreMode(command.Mode);
-        string backupRoot = await ResolveBackupRootAsync(token);
         string planPath = Path.Combine(backupRoot, $"restore-plan-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json");
         Directory.CreateDirectory(backupRoot);
         var steps = new[] { "重启应用", "启动时创建当前状态安全备份", "校验备份包", $"按 {mode} 模式替换目标文件", "执行 SQLite 完整性检查" };
         var warnings = new[] { "数据库会被替换。", "当前未保存操作可能丢失。", "应用可能需要重启后完成恢复。" };
-        await File.WriteAllTextAsync(planPath, JsonSerializer.Serialize(new { command.BackupPath, mode, createdAt = DateTime.UtcNow, steps, warnings }, new JsonSerializerOptions { WriteIndented = true }), token);
-        return new(planPath, command.BackupPath, mode, DateTime.UtcNow.ToString("O"), steps, warnings);
+        await File.WriteAllTextAsync(planPath, JsonSerializer.Serialize(new { BackupPath = canonicalBackupPath, mode, createdAt = DateTime.UtcNow, steps, warnings }, new JsonSerializerOptions { WriteIndented = true }), token);
+        return new(planPath, canonicalBackupPath, mode, DateTime.UtcNow.ToString("O"), steps, warnings);
+    }
+
+    private static string ValidateBackupPath(string requestedPath, string backupRoot)
+    {
+        if (string.IsNullOrWhiteSpace(requestedPath)) throw new InvalidDataException("备份路径不能为空。");
+        string root = Path.GetFullPath(backupRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string candidate = Path.GetFullPath(requestedPath.Trim());
+        string relative = Path.GetRelativePath(root, candidate);
+        if (relative == "." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || Path.IsPathRooted(relative))
+            throw new InvalidDataException("备份路径必须位于受控备份目录内。");
+        if (Directory.Exists(candidate)) throw new InvalidDataException("备份路径必须是文件。");
+        // Reject reparse points so a symlink/junction cannot escape the controlled root.
+        string current = root;
+        foreach (string part in relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            if (Directory.Exists(current) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("备份路径不能经过符号链接或联接点。");
+        }
+        if (File.Exists(candidate) && (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("备份文件不能是符号链接或联接点。");
+        return candidate;
     }
 
     private static string NormalizeRestoreMode(string? mode)
