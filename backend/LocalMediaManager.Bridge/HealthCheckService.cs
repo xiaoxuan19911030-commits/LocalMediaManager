@@ -11,6 +11,7 @@ public sealed record HealthCheckRunCommand(bool Full = true);
 public sealed class HealthCheckService
 {
     private static readonly string[] Keys = ["missing-files", "orphan-resources", "duplicate-movies", "metadata", "images", "image-nfo-links", "movie-files", "nfo-content", "database-links", "file-paths", "preview-resources", "technical-info", "tasks"];
+    private static readonly HashSet<string> IncrementalKeys = ["database-links", "file-paths", "tasks"];
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private readonly string databasePath;
     public HealthCheckService(string databasePath) => this.databasePath = databasePath;
@@ -40,17 +41,30 @@ public sealed class HealthCheckService
                 {
                     string key = Keys[index];
                     await UpdateProgressAsync(id, key, index, results, token);
+                    if (!full && !IncrementalKeys.Contains(key))
+                    {
+                        results.Add(new(key, LabelFor(key), "Skipped", 0, 0, DateTimeOffset.UtcNow,
+                            "增量模式只执行数据库关联、路径和任务状态检查；该项目需要全量扫描才能安全判断。"));
+                    }
+                    else
+                    {
                     if (key is "missing-files" or "duplicate-movies" or "metadata" or "images" or "tasks")
                         organization ??= await SmartOrganizationReader.ReadAsync(databasePath, null, 500, token, true);
                     HealthCheckResultDto result = await RunOneAsync(key, full, token, organization);
                     results.Add(result);
+                    }
                     await UpdateProgressAsync(id, index + 1 == Keys.Length ? null : Keys[index + 1], index + 1, results, token);
                 }
                 await FinishAsync(id, "Completed", DateTimeOffset.UtcNow, results, null, token);
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                await FinishAsync(id, "Cancelled", DateTimeOffset.UtcNow, results, "健康检查已取消。", CancellationToken.None);
+                throw;
+            }
             catch (Exception error)
             {
-                await FinishAsync(id, "Failed", DateTimeOffset.UtcNow, results, error.Message, token);
+                await FinishAsync(id, "Failed", DateTimeOffset.UtcNow, results, error.Message, CancellationToken.None);
                 throw;
             }
             return (await ReadByIdAsync(id, token))!;
@@ -76,7 +90,7 @@ public sealed class HealthCheckService
             SmartOrganizationReportDto report = organization ?? await SmartOrganizationReader.ReadAsync(databasePath, null, 500, token, true);
             string category = key switch { "missing-files" => "missing-media", "duplicate-movies" => "duplicates", _ => key };
             SmartOrganizationCategoryDto item = report.Categories.First(x => x.Key == category);
-            return new(key, item.Label, "Completed", report.Issues.Count(x => x.Category == category), item.Count, now);
+            return new(key, item.Label, "Completed", item.Count, item.Count, now);
         }
         if (key == "orphan-resources")
         {
@@ -95,7 +109,7 @@ public sealed class HealthCheckService
         string affectedSql = key switch
         {
             "image-nfo-links" => "SELECT COUNT(*) FROM Images i LEFT JOIN Movies m ON m.Id=i.MovieId WHERE m.Id IS NULL OR NULLIF(TRIM(COALESCE(i.FilePath,'')),'') IS NULL",
-            "movie-files" => "SELECT COUNT(*) FROM MediaFiles f LEFT JOIN Movies m ON m.Id=f.MovieId WHERE m.Id IS NULL OR NULLIF(TRIM(COALESCE(f.Path,'')),'') IS NULL OR f.ExistsState='Error'",
+            "movie-files" => "SELECT COUNT(*) FROM MediaFiles f LEFT JOIN Movies m ON m.Id=f.MovieId WHERE m.Id IS NULL OR NULLIF(TRIM(COALESCE(f.FilePath,'')),'') IS NULL OR f.ExistsState='Error'",
             "nfo-content" => "SELECT COUNT(*) FROM Movies WHERE NULLIF(TRIM(COALESCE(NfoPath,'')),'') IS NOT NULL AND COALESCE(IsScraped,0)=0",
             "database-links" => "SELECT COUNT(*) FROM MediaFiles f LEFT JOIN Movies m ON m.Id=f.MovieId WHERE m.Id IS NULL",
             "file-paths" => "SELECT COUNT(*) FROM MediaFiles WHERE NULLIF(TRIM(COALESCE(FilePath,'')),'') IS NULL OR NULLIF(TRIM(COALESCE(NormalizedPath,'')),'') IS NULL",
@@ -118,7 +132,10 @@ public sealed class HealthCheckService
     private async Task UpdateProgressAsync(long id, string? current, int completed, IReadOnlyList<HealthCheckResultDto> results, CancellationToken token)
     { await using SqliteConnection c=await OpenAsync(token); await using SqliteCommand q=c.CreateCommand(); q.CommandText="UPDATE HealthCheckSnapshots SET CurrentCheck=$current,CompletedChecks=$completed,ResultsJson=$results WHERE Id=$id"; q.Parameters.AddWithValue("$current",(object?)current??DBNull.Value); q.Parameters.AddWithValue("$completed",completed); q.Parameters.AddWithValue("$results",JsonSerializer.Serialize(results)); q.Parameters.AddWithValue("$id",id); await q.ExecuteNonQueryAsync(token); }
     private async Task FinishAsync(long id,string status,DateTimeOffset finished,IReadOnlyList<HealthCheckResultDto> results,string? error,CancellationToken token)
-    { await using SqliteConnection c=await OpenAsync(token); await using SqliteCommand q=c.CreateCommand(); q.CommandText="UPDATE HealthCheckSnapshots SET FinishedAt=$finished,Status=$status,CurrentCheck=NULL,CompletedChecks=$completed,ResultsJson=$results,ErrorMessage=$error WHERE Id=$id"; q.Parameters.AddWithValue("$finished",finished.ToString("O")); q.Parameters.AddWithValue("$status",status); q.Parameters.AddWithValue("$completed",results.Count); q.Parameters.AddWithValue("$results",JsonSerializer.Serialize(results)); q.Parameters.AddWithValue("$error",(object?)error??DBNull.Value); q.Parameters.AddWithValue("$id",id); await q.ExecuteNonQueryAsync(token); }
+    { await using SqliteConnection c=await OpenAsync(token); await using SqliteCommand q=c.CreateCommand(); q.CommandText="UPDATE HealthCheckSnapshots SET FinishedAt=$finished,Status=$status,CurrentCheck=NULL,CompletedChecks=$completed,ResultsJson=$results,ErrorMessage=$error WHERE Id=$id"; q.Parameters.AddWithValue("$finished",finished.ToString("O")); q.Parameters.AddWithValue("$status",status); q.Parameters.AddWithValue("$completed",results.Count); q.Parameters.AddWithValue("$results",JsonSerializer.Serialize(results)); q.Parameters.AddWithValue("$error",(object?)error??DBNull.Value); q.Parameters.AddWithValue("$id",id); await q.ExecuteNonQueryAsync(token); try { await PruneSnapshotsAsync(CancellationToken.None); } catch { /* 历史清理失败不覆盖已持久化的运行结果。 */ } }
+    private async Task PruneSnapshotsAsync(CancellationToken token)
+    { await using SqliteConnection c=await OpenAsync(token); await using SqliteCommand q=c.CreateCommand(); q.CommandText="DELETE FROM HealthCheckSnapshots WHERE Status='Completed' AND Id NOT IN (SELECT Id FROM HealthCheckSnapshots ORDER BY Id DESC LIMIT 100)"; await q.ExecuteNonQueryAsync(token); }
+    private static string LabelFor(string key) => key switch { "image-nfo-links" => "图片与 NFO 关联", "movie-files" => "影片文件异常", "nfo-content" => "NFO 内容异常", "database-links" => "数据库关联异常", "file-paths" => "文件路径异常", "preview-resources" => "预览资源异常", "technical-info" => "媒体技术信息异常", "missing-files" => "缺失文件", "orphan-resources" => "孤立资源", "duplicate-movies" => "重复影片", "metadata" => "资料不完整", "images" => "图片异常", "tasks" => "失败任务", _ => "检查" };
     private async Task<HealthCheckSnapshotDto?> ReadByIdAsync(long id,CancellationToken token){await using var c=await OpenAsync(token);await using var q=c.CreateCommand();q.CommandText="SELECT Id,StartedAt,FinishedAt,IsFull,Status,CurrentCheck,CompletedChecks,TotalChecks,ResultsJson,ErrorMessage FROM HealthCheckSnapshots WHERE Id=$id";q.Parameters.AddWithValue("$id",id);await using var r=await q.ExecuteReaderAsync(token);return await r.ReadAsync(token)?Read(r):null;}
     private static HealthCheckSnapshotDto Read(SqliteDataReader r){var results=JsonSerializer.Deserialize<List<HealthCheckResultDto>>(r.GetString(8))??[];return new(r.GetInt64(0),DateTimeOffset.Parse(r.GetString(1)),r.IsDBNull(2)?null:DateTimeOffset.Parse(r.GetString(2)),r.GetInt64(3)!=0,r.GetString(4),r.IsDBNull(5)?null:r.GetString(5),r.GetInt32(6),r.GetInt32(7),results,r.IsDBNull(9)?null:r.GetString(9));}
     private static async Task<long> ScalarAsync(SqliteConnection c,string sql,CancellationToken token){await using var q=c.CreateCommand();q.CommandText=sql;return Convert.ToInt64(await q.ExecuteScalarAsync(token));}
