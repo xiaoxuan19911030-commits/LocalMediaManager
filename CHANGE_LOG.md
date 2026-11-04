@@ -398,5 +398,5 @@
 - 验证：版本同步、Cargo.lock 对齐；Bridge.Tests 963/963；后续执行 Web/Bridge/Tauri Release 构建并记录安装包校验值。
 - 交付：Tauri Web/NSIS Release 构建成功；安装包 `src-tauri/target/release/bundle/nsis/Local Media Manager_2.6.2_x64-setup.exe`，82,474,737 bytes，SHA-256 `28C89052DC380A9416FB626B7BFB5808B756A11CD805213753D2DFFDCD23C2B5`。仅生成本地候选包，未上传或部署 NAS。
 - 交付后核验：NAS `/health` 仍为 2.6.1，小时级运行记录、976 条 Running 任务和卡住的健康检查均未变化；未自动上传或安装 2.6.2。
-- FPK 交付：`artifacts/fnos-release-2.6.2/localmediamanager-2.6.2.fpk` 已通过 FPK 原生内容、Web revision 和 Compose 校验；447,592 bytes，SHA-256 `2BD97148A01F09B3229702179F8AF5585C23904F7BDA85F60CD84B7C25B570A4`。
+- FPK 交付：`artifacts/fnos-release-2.6.2/localmediamanager-2.6.2.fpk` 已通过 FPK 原生内容、Web revision 和 Compose 校验；当前构建 447,617 bytes，SHA-256 `C7A2F85A4D0ED4BC0626E9C3B4BED716E2348F62DA78884755D64E0736984A36`，绑定 revision `9aea0fa729811e464093288021b20e97c3c94705`。
 - 镜像 tar 阻塞：Server 2.6.2 的 Docker `dotnet restore` 在本机网络环境长时间无输出，重试后仍停止；没有用旧镜像冒充新 revision，镜像 tar 待网络恢复后生成。
