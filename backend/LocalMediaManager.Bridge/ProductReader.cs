@@ -102,7 +102,7 @@ public static class ProductReader
     {
         return await new TagCatalogService(databasePath).ReadSuggestionsAsync(movieId);
     }
-    public static async Task<DashboardDto> ReadDashboardAsync(string databasePath, string bridgeUrl, MetadataHealthSummary health,
+    public static async Task<DashboardDto> ReadDashboardAsync(string databasePath, string bridgeUrl, MetadataHealthSummary? health,
         CancellationToken token = default, bool deferCacheFileCheck = false)
     {
         await using var connection = await OpenAsync(databasePath);
@@ -138,8 +138,12 @@ public static class ProductReader
         long studios = await ScalarAsync(connection, "SELECT COUNT(*) FROM Studios");
         RecordPhase("COUNTS", phaseStarted);
         phaseStarted = Stopwatch.GetTimestamp();
-        long missingImages = health.Coverage.MissingCoreImageMovies;
-        long missingNfo = Math.Max(0, health.TotalMovies - health.Coverage.Nfo.PhysicalMovies);
+        // Health analysis can take a long time on a cold start. Keep the dashboard
+        // usable while it runs; the coverage fields remain explicitly incomplete
+        // until the background analysis publishes its first snapshot.
+        MetadataHealthSummary healthValue = health ?? PendingHealthSummary(scope, complete, pending, unscraped);
+        long missingImages = health?.Coverage.MissingCoreImageMovies ?? 0;
+        long missingNfo = health is null ? 0 : Math.Max(0, health.TotalMovies - health.Coverage.Nfo.PhysicalMovies);
         DashboardMetadataCompletionDto metadataCompletion = await ReadMetadataCompletionDashboardAsync(connection);
         var recentActivity = await ReadDashboardActivityAsync(connection);
         var libraryStats = await ReadDashboardLibrariesAsync(connection);
@@ -167,13 +171,24 @@ public static class ProductReader
             missingImages,
             missingNfo,
             invalidCacheRows,
-            health.Coverage.InvalidResourceRecords,
-            health.Coverage.UnregisteredResources);
+            health?.Coverage.InvalidResourceRecords ?? 0,
+            health?.Coverage.UnregisteredResources ?? 0);
         return new(scope.AllMovies, scope.StandardMovies, scope.LocalMovies, scope.UnassignedMovies,
             favorites, played, missing, libraries, tasks, complete, pending, unscraped,
-            actors, directors, tags, series, studios, maintenance, health, metadataCompletion, recentActivity, libraryStats,
+            actors, directors, tags, series, studios, maintenance, healthValue, metadataCompletion, recentActivity, libraryStats,
             topTags, topActors, topDirectors, topStudios, topSeries, recommendations, recentImports, recentPlays);
     }
+
+    private static MetadataHealthSummary PendingHealthSummary(MetadataHealthScope scope, long complete, long pending, long unscraped) =>
+        new(scope.AllMovies, complete, pending + unscraped, scope.AllMovies == 0 ? 0 : (double)complete / scope.AllMovies,
+            [], 0, "pending", scope,
+            new MetadataHealthCoverage(0, 0, 0, 0, 0, 0, 0,
+                new MetadataResourceCoverage(0, 0, 0, 0),
+                new MetadataResourceCoverage(0, 0, 0, 0),
+                new MetadataResourceCoverage(0, 0, 0, 0),
+                new MetadataResourceCoverage(0, 0, 0, 0),
+                new MetadataNfoCoverage(0, 0, 0, 0, 0), 0, 0, 0, false),
+            MetadataHealthDefinition.CompleteRule);
 
     public static async Task<DashboardDto> RefreshDashboardUserStateAsync(
         string databasePath, DashboardDto snapshot, CancellationToken token = default)
@@ -856,13 +871,13 @@ public static class ProductReader
 
     public static async Task<MediaPageDto> AdvancedSearchAsync(string databasePath, string bridgeUrl,
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
-        string fileStatus, string metadataStatus, long? libraryId, string sort, int limit, int offset, long? genreId = null, long? studioId = null)
+        string fileStatus, string metadataStatus, long? libraryId, string sort, int limit, int offset, long? genreId = null, long? studioId = null, CancellationToken token = default)
     {
         using IDisposable totalDiagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "DATABASE_TOTAL", limit,
             new Dictionary<string, object?> { ["limit"] = limit, ["offset"] = offset, ["pagination"] = "offset", ["countQuery"] = true });
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
             ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId);
-        return await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, limit, offset, plan.FilePresenceFirst);
+        return await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, limit, offset, plan.FilePresenceFirst, token);
     }
 
     public static async Task<long> ReadDeleteWallCountAsync(string databasePath, FilteredMovieSyncCommand filters, IReadOnlyList<long> excluded, CancellationToken token)
@@ -1490,7 +1505,7 @@ public static class ProductReader
         var items=new List<MediaCardDto>(); await using var reader=await command.ExecuteReaderAsync(token); while(await reader.ReadAsync(token)) items.Add(Card(reader,bridgeUrl,"poster")); return items;
     }
     private static async Task<MediaPageDto> ReadFilteredCardsAsync(string databasePath, string bridgeUrl,
-        string condition, IReadOnlyList<(string Name,object Value)> parameters, string orderBy, int limit, int offset, bool filePresenceFirst = true)
+        string condition, IReadOnlyList<(string Name,object Value)> parameters, string orderBy, int limit, int offset, bool filePresenceFirst = true, CancellationToken token = default)
     {
         await using var connection = await OpenAsync(databasePath);
         string cardImageSource = await ReadImageSourceSettingAsync(connection, "movieWall.wallImageSource", "poster");
@@ -1506,7 +1521,7 @@ public static class ProductReader
         foreach (var parameter in parameters) count.Parameters.AddWithValue(parameter.Name, parameter.Value);
         long total;
         using (PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "COUNT_QUERY"))
-            total = Convert.ToInt64(await count.ExecuteScalarAsync() ?? 0L);
+            total = Convert.ToInt64(await count.ExecuteScalarAsync(token) ?? 0L);
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT m.Id,COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(m.Title,''),COALESCE(f.FilePath,''),
@@ -1531,8 +1546,8 @@ public static class ProductReader
             new Dictionary<string, object?> { ["totalMovies"] = total, ["limit"] = limit, ["offset"] = offset }))
         {
             long sqlStarted = measurePhases ? Stopwatch.GetTimestamp() : 0;
-            await using var reader = await command.ExecuteReaderAsync();
-            firstRowReturned = await reader.ReadAsync();
+            await using var reader = await command.ExecuteReaderAsync(token);
+            firstRowReturned = await reader.ReadAsync(token);
             if (measurePhases) firstRowElapsedMs = Stopwatch.GetElapsedTime(sqlStarted).TotalMilliseconds;
             bool hasRow = firstRowReturned;
             while (hasRow) {
@@ -1540,7 +1555,7 @@ public static class ProductReader
                 items.Add(Card(reader, bridgeUrl, cardImageSource, 9 + 14));
                 if (measurePhases) cardMappingElapsedMs += Stopwatch.GetElapsedTime(mapStarted).TotalMilliseconds;
                 if (measurePhases) sqlStarted = Stopwatch.GetTimestamp();
-                hasRow = await reader.ReadAsync();
+                hasRow = await reader.ReadAsync(token);
                 if (measurePhases) {
                     rowReadElapsedMs += Stopwatch.GetElapsedTime(sqlStarted).TotalMilliseconds;
                     subsequentReadCount++;

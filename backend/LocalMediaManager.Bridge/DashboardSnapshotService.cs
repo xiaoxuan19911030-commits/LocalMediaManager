@@ -55,7 +55,9 @@ public sealed class DashboardSnapshotService
             waitForCurrentDatabase = snapshot is not null && revision is not null &&
                 !string.Equals(revision, DatabaseRevision(databasePath), StringComparison.Ordinal);
             DashboardDto? current = GetSnapshotAndRefresh(force || waitForCurrentDatabase);
-            if (!force && !waitForCurrentDatabase) return current;
+            // A cold start must wait for the lightweight fallback build so the
+            // API does not keep returning 202 while the health inventory runs.
+            if (!force && !waitForCurrentDatabase && current is not null) return current;
             pending = refreshTask;
         }
         // A requested refresh, or a snapshot from a previous database revision, must not
@@ -92,14 +94,20 @@ public sealed class DashboardSnapshotService
             MetadataHealthSummary? health = healthService.TryGetSnapshot();
             if (health is null) {
                 healthService.Start();
+                // Do not leave a cold start permanently in HTTP 202. Build a
+                // lightweight dashboard from current SQL counts while health
+                // analysis continues in the background.
                 DashboardDto? cached;
                 lock (gate) cached = snapshot;
                 if (cached is not null) {
-                    // Resource analysis may still be starting; basic database counts must be current.
                     DashboardDto updated = await ProductReader.RefreshDashboardCountsAsync(databasePath, cached);
-                    lock (gate) snapshot = updated;
+                    lock (gate) {
+                        snapshot = updated;
+                        revision = currentRevision;
+                        completedAt = DateTimeOffset.UtcNow;
+                    }
+                    return;
                 }
-                return;
             }
             stage = "DASHBOARD_QUERY_TOTAL";
             DashboardDto value;
