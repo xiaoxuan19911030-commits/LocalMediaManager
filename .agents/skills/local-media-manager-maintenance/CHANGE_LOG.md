@@ -4191,5 +4191,11 @@
 - **用户授权与范围：** 用户要求继续完成 2.6.2 NAS 镜像 tar；仅调整 Server 镜像构建阶段的 NuGet restore 稳定性，不改变业务代码、运行时依赖、数据库或 NAS 数据。
 - **根因：** Docker 构建中的并行 NuGet 下载在 `SQLitePCLRaw.lib.e_sqlite3 2.1.6` 等包上出现连接 EOF，导致 Server 镜像无法完成。
 - **处理：** Server `docker/Dockerfile` 的 restore 增加 `--disable-parallel`，并使用已缓存的官方 SDK 依赖完成正式 Dockerfile 构建；未修改包版本或运行时镜像。
-- **验证状态：** 2.6.2 Server 镜像构建通过；Remote Edge 镜像构建通过；Gateway 和合并 tar 待完成。
+- **验证状态：** 2.6.2 Server、Remote Edge、Gateway 均构建通过；合并 tar 和 FPK 均通过发布门禁，未部署 NAS。
 - **数据保护/回退：** 仅影响构建命令；回退该 Dockerfile 单行参数即可，不触碰数据库、媒体、NFO、图片或 NAS。
+
+## 2026-11-05 — RELEASE-ARTIFACTS-262
+
+- **交付：** 2.6.2 Server、Remote Edge、Gateway 三张 linux/amd64 镜像、合并镜像 tar 与 fnOS FPK 已按完整源码 revision 生成并通过发布门禁；未自动部署 NAS。
+- **校验：** 镜像 tar SHA-256 3959867836290145640568D6F34C815A73FE8EF3C463F0A34BD74DC1396907B4；FPK SHA-256 F9B1AE728ACBB6A40011C2E91BDA05E27E69B146BF7619A2E8EBC2A709BC8DB0；revision f70efcc3c8060f1c9acfbf74b4c23e23e23c91e4。
+- **待验收：** 真实 NAS 安装、首页/影片墙性能、断线恢复与跨文件系统回收站场景仍需用户手动导入后验收。

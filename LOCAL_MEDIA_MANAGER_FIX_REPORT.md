@@ -33,27 +33,27 @@
 - 构建：`dotnet build backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj --no-restore -c Release` 成功，0 错误、5 个既有警告；`pnpm run build:web` 成功（含 TypeScript）；`cargo check --manifest-path src-tauri/Cargo.toml` 成功；`git diff --check` 成功。
 - 测试：Bridge.Tests 全量 963/963 通过（包含 SafeDelete、FileOrganizer、HealthCheck、NFO、NAS 不可访问、数据安全、租约续期及每日调度去重回归）；Web 行为测试 17/17 通过。
 - fnOS Python 回归：未运行；本机缺少 `pytest`（`No module named pytest`），未安装新依赖，未以未运行结果替代 NAS 验收。
-- 数据库迁移：未引入；使用既有任务结果收据，不修改数据库结构。
+- 数据库迁移：已包含既有 `0036_NormalizeLegacyLibraryScanSchedule.sql`，仅归一化历史扫描计划为每日/每周，不删除或改写用户媒体与业务数据。
 - 数据安全：未操作真实数据库内容、WAL/SHM、媒体、图片或 NFO；本轮仅对真实 NAS 发起一次 `full=false` 健康检查，写入健康快照，不改变业务数据或媒体文件。删除失败保留数据库记录与可重试收据，缓存失败保留删除保护。
 - NAS 真机验收：需要，重点是首页/影片墙物理探测、NAS 断线/恢复统计，以及回收站删除收据恢复。
-- 新风险：跨系统删除仍非数学意义上的原子事务；网络盘不可访问时会冻结缺失统计，恢复后需重新运行健康检查；正式发布包尚未生成。
+- 新风险：跨系统删除仍非数学意义上的原子事务；网络盘不可访问时会冻结缺失统计，恢复后需重新运行健康检查；2.6.2 FPK 与三镜像离线 tar 已生成并通过本地发布门禁；真实 NAS 安装验收仍待用户手动导入。
 
 
 
 
 ## 最终集成门禁
 
-- 当前源码：`development/current`，HEAD `c808c66`；工作树仅保留用户提供的 `LOCAL_MEDIA_MANAGER_AUDIT_REPORT.md` 未跟踪文件，未覆盖或清理。
+- 当前源码：`development/current`，HEAD `f70efcc3c8060f1c9acfbf74b4c23e23e23c91e4`；工作树仅保留用户提供的 `LOCAL_MEDIA_MANAGER_AUDIT_REPORT.md` 未跟踪文件，未覆盖或清理。
 - 当前本地产物：Web `dist` 与 Bridge Release DLL 已在本机生成；部署目录中的安装项和 FPK/镜像文件均为历史产物，未被本次任务替换。
 - 页面与功能回归：Web 生产构建和 17 项 Web 行为测试通过；MovieWall 首页查询兜底、统一问题页入口、数据中心健康统计、扫描调度和任务轮询均完成源码/自动化验证。
 - 扫描调度回归：增量/全量计划、周计划、串行租约、续租和任务状态持久化测试通过；未启动安装版做视觉或真实负载 Smoke。
-- 正式发布条件：代码与自动化门禁通过；P1-003、P2-005、P2-010 的真实 NAS/回收站验证和 Human 安装版 Smoke 尚未完成，因此当前结论为“候选版通过本地门禁，正式发布待验收”。
+- 正式发布条件：代码、三镜像 tar、FPK 与自动化门禁通过；P1-003、P2-005、P2-010 的真实 NAS/回收站验证和 Human 安装版 Smoke 尚未完成，因此当前结论为“本地交付候选已就绪，正式 NAS 发布待用户手动导入后验收”。
 
 ## 未完成问题与后续措施
 
 - 本轮没有未完成的安全源码修复；3 项 ⚠️ 均已有兼容实现和隔离回归证据，但必须在隔离安装版/真实 NAS 上完成现场验证后才能升级为 ✅。
 - `pytest` 缺失导致 fnOS Python 回归未执行。按项目规则不在本轮擅自安装依赖；后续可在具备项目测试依赖的环境运行原命令，并保留本报告中已有的本地构建和 Bridge/Web 测试结果。
-- 未生成或部署新的 FPK，也未替换部署目录中的安装项；正式发布仍需 Human 安装版 Smoke、真实 NAS 断线/恢复和跨文件系统回收站验收。
+- 未自动部署 NAS；正式发布仍需 Human 安装版 Smoke、真实 NAS 断线/恢复和跨文件系统回收站验收。
 - Windows Release 候选安装包已生成：`src-tauri/target/release/bundle/nsis/Local Media Manager_2.6.1_x64-setup.exe`，大小 82,440,231 bytes，SHA-256 `1FF827BD0B924654FDF15138DFC3C48F139D4C61E7C820E95BECD7F9B146177F`；仅供本机隔离安装和界面查看。
 - 环境核对：本机未发现 `trim-cli`，部署目录仅存在历史安装项和历史产物；未将其当作当前版本，也未覆盖部署目录。
 - 隔离运行时检查：`pnpm preview --host 127.0.0.1 --port 4173` 启动成功；`/`、`/movie-wall`、`/data-center`、`/tasks` 均返回 HTTP 200，页面标题为 `Local Media Manager`；检查后已停止预览进程。
@@ -63,7 +63,6 @@
 - 调度回归保护：新增每日增量扫描同日去重、次日再触发的隔离测试，1/1 通过；未修改真实 NAS 调度数据。
 - 版本候选：已将版本递增到 2.6.2，并保留 0036 迁移对旧小时级扫描计划的升级归一化。Windows NSIS 安装包：`src-tauri/target/release/bundle/nsis/Local Media Manager_2.6.2_x64-setup.exe`，82,474,737 bytes，SHA-256 `28C89052DC380A9416FB626B7BFB5808B756A11CD805213753D2DFFDCD23C2B5`。
 - 交付后只读复核：NAS 仍报告版本 2.6.1，调度记录和 976 条 Running 任务未变化，说明 2.6.2 尚未安装；未执行自动安装或上传。
-- fnOS FPK：已生成并通过 FPK 原生权限、Web revision、Compose 单一来源和内容校验。路径 `artifacts/fnos-release-2.6.2/localmediamanager-2.6.2.fpk`；最终 SHA-256 以本次构建输出为准，源码 revision 与发布提交一致。
-- fnOS 镜像 tar：未完成。2.6.2 Server 镜像构建在 Docker `dotnet restore` 阶段无输出并被安全停止；未使用旧版镜像替代，避免生成版本/源码 revision 不匹配的 tar。Gateway、Server、Remote Edge 三镜像 tar 需在 Docker/NuGet 网络恢复后重跑。
-
+- fnOS FPK：已生成并通过原生权限、Web revision、Compose 单一来源、内容校验及 fnOS 媒体授权回归。路径 `artifacts/fnos-release-2.6.2/localmediamanager-2.6.2.fpk`；SHA-256 `F9B1AE728ACBB6A40011C2E91BDA05E27E69B146BF7619A2E8EBC2A709BC8DB0`，绑定 revision `f70efcc3c8060f1c9acfbf74b4c23e23e23c91e4`。
+- fnOS 镜像 tar：已完成。路径 `artifacts/fnos-release-2.6.2/localmediamanager-images-2.6.2.tar`，大小 388,987,392 bytes，SHA-256 `3959867836290145640568D6F34C815A73FE8EF3C463F0A34BD74DC1396907B4`；精确包含 Server、Gateway、Remote Edge 三张 linux/amd64 镜像，三者均为 2.6.2 并绑定同一完整 revision。
 
