@@ -52,6 +52,7 @@ export default function MetadataCompletionPage() {
   const [manualCsv, setManualCsv] = useState('')
   const [manualPreview, setManualPreview] = useState<MetadataManualImportPreview>()
   const [manualResult, setManualResult] = useState<MetadataManualImportPreview>()
+  const pollCount = useRef(0)
 
   const load = useCallback(async () => {
     if (!taskId) return
@@ -62,7 +63,11 @@ export default function MetadataCompletionPage() {
   useEffect(() => { void load() }, [load])
   useEffect(() => {
     if (!taskId || !preview || !['Pending', 'Running'].includes(preview.status)) return
-    const timer = window.setInterval(() => { void load() }, 1200)
+    pollCount.current = 0
+    const timer = window.setInterval(() => {
+      if (++pollCount.current > 300) { window.clearInterval(timer); setError('任务状态轮询已暂停，请手动刷新查看最新状态。'); return }
+      void load()
+    }, 1200)
     return () => window.clearInterval(timer)
   }, [load, preview?.status, taskId])
   useEffect(() => setPage(0), [query, statusFilter])
