@@ -376,3 +376,4 @@
 ## 2026-11-04 — FINAL-INTEGRATION-TAURI-CHECK
 
 - `cargo check --manifest-path src-tauri/Cargo.toml` 通过，Tauri 壳版本为 2.6.1；本次没有修改 Rust 业务逻辑。
+- 补充：`src-tauri/Cargo.lock` 的本地包版本与 `VERSION`/Cargo manifest 对齐到 2.6.1，未改变依赖版本。
