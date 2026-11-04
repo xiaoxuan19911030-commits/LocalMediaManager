@@ -30,10 +30,11 @@
 - 未完成：0 项。
 - 主要文件：`HealthCheckService.cs`、`MetadataHealthReader.cs`、`DashboardSnapshotService.cs`、`ImageAssetWorkflow.cs`、`NfoWorkflow.cs`、`SafeDeleteWorkflow.cs`、`UnifiedAutomationScheduler.cs`、`AutomationPlanStore.cs`、`DataSafetyService.cs`、`Program.cs`、`MovieWall.tsx`、`MetadataCompletionPage.tsx`。
 - 智能体完成情况：health_checks、performance_nas、data_safety、nas_unavailable、delete_atomic、nfo_snapshot 均已提交并整合；主分支完成统一审查和冲突检查。
-- 构建：`dotnet build backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj --no-restore -c Release` 成功，0 错误、5 个既有警告；`pnpm exec tsc --noEmit` 成功；`git diff --check` 成功。
+- 构建：`dotnet build backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj --no-restore -c Release` 成功，0 错误、5 个既有警告；`pnpm run build:web` 成功（含 TypeScript）；`git diff --check` 成功。
 - 测试：Bridge.Tests 全量 961/961 通过（包含 SafeDelete、FileOrganizer、HealthCheck、NFO、NAS 不可访问和数据安全回归）。
 - 数据库迁移：未引入；使用既有任务结果收据，不修改数据库结构。
 - 数据安全：未操作真实数据库、WAL/SHM、媒体、图片或 NFO；删除失败保留数据库记录与可重试收据，缓存失败保留删除保护。
 - NAS 真机验收：需要，重点是首页/影片墙物理探测、NAS 断线/恢复统计，以及回收站删除收据恢复。
 - 新风险：跨系统删除仍非数学意义上的原子事务；网络盘不可访问时会冻结缺失统计，恢复后需重新运行健康检查；正式发布包尚未生成。
+
 
