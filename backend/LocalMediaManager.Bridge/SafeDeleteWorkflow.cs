@@ -640,6 +640,9 @@ public sealed partial class SafeDeleteWorkflowService(
         SafeDeleteMovieResult? previousReceipt, DeletePerformanceMetrics metrics, CancellationToken token)
     {
         await ratingHistory.RememberAsync(item.MovieId, token);
+        if (deleteDatabaseInfo && !preserveMovie && previousReceipt?.Status == "FilesDeletedPendingDatabase"
+            && !await MovieExistsAsync(item.MovieId, token))
+            return new(item.MovieId, item.Code, "Success", "已根据持久化收据确认文件与数据库阶段均已完成。", previousReceipt.Files, previousReceipt.AuditId);
         var fileResults = new List<SafeDeleteFileResult>();
         IEnumerable<SafeDeletePathPreview> filesToDelete;
         if (preserveMovie)
@@ -731,6 +734,12 @@ public sealed partial class SafeDeleteWorkflowService(
             message = "影片文件已移入回收站，数据库记录已删除。";
         }
         return new(item.MovieId, item.Code, "Success", message, fileResults, auditId);
+    }
+
+    private async Task<bool> MovieExistsAsync(long movieId, CancellationToken token)
+    {
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        return await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", token, ("$id", movieId)) > 0;
     }
 
     private async Task<SafeDeleteMoviePreview> BuildMoviePreviewAsync(SqliteConnection connection, long movieId,
