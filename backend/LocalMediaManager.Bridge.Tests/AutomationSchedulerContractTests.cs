@@ -175,6 +175,23 @@ public sealed class AutomationSchedulerContractTests
     }
 
     [Fact]
+    public async Task LeaseRenewalExtendsOwnershipAndBlocksSecondOwner()
+    {
+        await WithFreshDatabaseAsync(async c =>
+        {
+            long planId = await ScalarLong(c, "SELECT Id FROM AutomationPlans WHERE PlanKey='cleanup'");
+            long scheduleId = await ScalarLong(c, "SELECT Id FROM AutomationPlanSchedules WHERE PlanId=$plan LIMIT 1", ("$plan", planId));
+            var store = new AutomationPlanStore(c.DataSource);
+            Assert.True(await store.TryAcquireLeaseAsync(planId, scheduleId, "owner-a", TimeSpan.FromMilliseconds(20)));
+            await Task.Delay(40);
+            Assert.True(await store.RenewLeaseAsync(scheduleId, "owner-a", TimeSpan.FromMinutes(2)));
+            string expires = await ScalarText(c, "SELECT ExpiresAt FROM AutomationPlanLeases WHERE ScheduleId=$id", ("$id", scheduleId)) ?? "";
+            Assert.True(DateTimeOffset.Parse(expires) > DateTimeOffset.UtcNow.AddMinutes(1));
+            Assert.False(await store.TryAcquireLeaseAsync(planId, scheduleId, "owner-b", TimeSpan.FromMinutes(2)));
+        });
+    }
+
+    [Fact]
     public void CoreUsesChildOccurrenceKeysAndFullScanIsASeparateSchedule()
     {
         AutomationScheduleDefinition full = AutomationSchedulerCore.BuiltInSchedules.Single(s => s.PlanKey == AutomationSchedulerCore.LibraryScanPlanKey && s.ScheduleKey == "full");
@@ -193,8 +210,8 @@ public sealed class AutomationSchedulerContractTests
     }
     private static async Task Execute(SqliteConnection c, string sql)
     { await using var q = c.CreateCommand(); q.CommandText = sql; await q.ExecuteNonQueryAsync(); }
-    private static async Task<long> ScalarLong(SqliteConnection c, string sql)
-    { await using var q = c.CreateCommand(); q.CommandText = sql; return Convert.ToInt64(await q.ExecuteScalarAsync()); }
-    private static async Task<string?> ScalarText(SqliteConnection c, string sql)
-    { await using var q = c.CreateCommand(); q.CommandText = sql; return Convert.ToString(await q.ExecuteScalarAsync()); }
+    private static async Task<long> ScalarLong(SqliteConnection c, string sql, params (string Name, object Value)[] parameters)
+    { await using var q = c.CreateCommand(); q.CommandText = sql; foreach ((string name, object value) in parameters) q.Parameters.AddWithValue(name, value); return Convert.ToInt64(await q.ExecuteScalarAsync()); }
+    private static async Task<string?> ScalarText(SqliteConnection c, string sql, params (string Name, object Value)[] parameters)
+    { await using var q = c.CreateCommand(); q.CommandText = sql; foreach ((string name, object value) in parameters) q.Parameters.AddWithValue(name, value); return Convert.ToString(await q.ExecuteScalarAsync()); }
 }
