@@ -36,7 +36,8 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) values[reader.GetString(0)] = reader.GetString(1);
         return new(TextSetting(values, "nfo.export.policy", defaults.ExportPolicy),
-            TextSetting(values, "nfo.export.outputDirectory", defaults.OutputDirectory), true,
+            TextSetting(values, "nfo.export.outputDirectory", defaults.OutputDirectory),
+            BoolSetting(values, "nfo.import.fillEmptyOnly", defaults.FillEmptyOnly),
             BoolSetting(values, "nfo.export.includeImages", defaults.IncludeImages));
     }
 
@@ -44,12 +45,12 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     {
         string policy = input.ExportPolicy is "SkipExisting" or "SeparateFile" ? input.ExportPolicy : "SkipExisting";
         string output = string.IsNullOrWhiteSpace(input.OutputDirectory) ? "" : Path.GetFullPath(input.OutputDirectory.Trim());
-        var clean = new NfoSettingsDto(policy, output, true, input.IncludeImages);
+        var clean = new NfoSettingsDto(policy, output, input.FillEmptyOnly, input.IncludeImages);
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await StoreSettingAsync(connection, transaction, "nfo.export.policy", clean.ExportPolicy, "string");
         await StoreSettingAsync(connection, transaction, "nfo.export.outputDirectory", clean.OutputDirectory, "string");
-        await StoreSettingAsync(connection, transaction, "nfo.import.fillEmptyOnly", true, "boolean");
+        await StoreSettingAsync(connection, transaction, "nfo.import.fillEmptyOnly", clean.FillEmptyOnly, "boolean");
         await StoreSettingAsync(connection, transaction, "nfo.export.includeImages", clean.IncludeImages, "boolean");
         await transaction.CommitAsync(cancellationToken);
         return clean;
@@ -72,7 +73,9 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     public async Task<(string? Path, bool Created)> WriteFromDatabaseAsync(long movieId, CancellationToken cancellationToken)
     {
         (NfoData data, string path) = await ReadDatabaseDataAsync(movieId, cancellationToken);
-        return await WriteSafeAsync(movieId, path, data, "LocalMediaManager", cancellationToken);
+        NfoSettingsDto settings = await ReadSettingsAsync(cancellationToken);
+        if (!string.IsNullOrWhiteSpace(settings.OutputDirectory)) path = Path.Combine(settings.OutputDirectory, Path.GetFileName(path));
+        return await WriteSafeAsync(movieId, path, data, "LocalMediaManager", cancellationToken, settings.IncludeImages);
     }
 
     public async Task<(string? Path, bool Created)> WriteFromDatabaseToStorageAsync(long movieId, CancellationToken cancellationToken)
@@ -211,7 +214,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     }
 
     private async Task<(string? Path, bool Created)> WriteSafeAsync(long movieId, string path, NfoData data,
-        string provider, CancellationToken cancellationToken)
+        string provider, CancellationToken cancellationToken, bool includeImages = true)
     {
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [path], cancellationToken);
 
@@ -226,7 +229,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         string? backup = existed ? path + $".{Guid.NewGuid():N}.lmm-backup" : null;
         bool installed = false;
         try {
-            XDocument document = BuildDocument(data);
+            XDocument document = BuildDocument(data, includeImages);
             var writerSettings = new XmlWriterSettings { Async = true, Encoding = new UTF8Encoding(false), Indent = true, NewLineChars = Environment.NewLine };
             await using (FileStream output = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
                 await using XmlWriter writer = XmlWriter.Create(output, writerSettings);
@@ -254,7 +257,7 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         }
     }
 
-    private static XDocument BuildDocument(NfoData data)
+    private static XDocument BuildDocument(NfoData data, bool includeImages = true)
     {
         var root = new XElement("movie",
             Element("title", data.Title), Element("originaltitle", data.OriginalTitle), Element("id", data.Code), Element("num", data.Code),
@@ -371,3 +374,4 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     private static string Now()=>DateTimeOffset.UtcNow.ToString("O");
     private sealed record DatabaseMovie(string? Code,string? Title,string? OriginalTitle,string? Description,string? ReleaseDate,int DurationSeconds,double? ProviderRating);
 }
+

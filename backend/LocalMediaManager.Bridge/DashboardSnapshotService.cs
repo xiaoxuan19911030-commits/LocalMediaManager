@@ -23,6 +23,7 @@ public sealed class DashboardSnapshotService
     private int refreshCount;
     private long generation;
     private readonly SemaphoreSlim saveLock = new(1, 1);
+    private readonly List<Task> pendingSaves = [];
 
     public DashboardSnapshotService(string databasePath, string bridgeUrl, MetadataHealthAnalysisService healthService, string dataRoot)
     {
@@ -126,7 +127,7 @@ public sealed class DashboardSnapshotService
                 completedAt = DateTimeOffset.UtcNow;
                 nextGeneration = ++generation;
             }
-            _ = Task.Run(() => SaveAsync(value, currentRevision, nextGeneration));
+            QueueSave(value, currentRevision, nextGeneration);
             StartCacheFileCheck();
         } catch (Exception error) {
             SqliteLockDiagnostics.ObserveException(error, "dashboard snapshot refresh", worker: "DashboardSnapshotService");
@@ -173,7 +174,7 @@ public sealed class DashboardSnapshotService
                 nextGeneration = ++generation;
             }
             if (currentRevision is not null)
-                _ = Task.Run(() => SaveAsync(updated, currentRevision, nextGeneration));
+                QueueSave(updated, currentRevision, nextGeneration);
         } catch (Exception error) {
             PerformanceDiagnosticsRuntime.Service?.Record("Dashboard", "CacheValidation", "DASHBOARD_ERROR",
                 Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Error", null,
@@ -181,6 +182,21 @@ public sealed class DashboardSnapshotService
         } finally {
             lock (gate) cacheFileCheckTask = null;
         }
+    }
+
+    private void QueueSave(DashboardDto value, string revisionValue, long generationValue)
+    {
+        Task task = Task.Run(() => SaveAsync(value, revisionValue, generationValue));
+        lock (gate) { pendingSaves.Add(task); }
+        _ = task.ContinueWith(completed => { lock (gate) pendingSaves.Remove(completed); }, CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    internal async Task DrainAsync()
+    {
+        Task[] tasks;
+        lock (gate) tasks = pendingSaves.ToArray();
+        if (tasks.Length > 0) await Task.WhenAll(tasks).ConfigureAwait(false);
     }
 
     private void LoadOnce()

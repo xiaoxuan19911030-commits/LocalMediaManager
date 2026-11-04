@@ -87,6 +87,16 @@ public sealed class AutomationPlanStore
         q.CommandText = "DELETE FROM AutomationPlanLeases WHERE ScheduleId=$schedule AND LeaseOwner=$owner"; q.Parameters.AddWithValue("$schedule", scheduleId); q.Parameters.AddWithValue("$owner", owner); await q.ExecuteNonQueryAsync(token);
     }
 
+    public async Task<bool> RenewLeaseAsync(long scheduleId, string owner, TimeSpan duration, CancellationToken token = default)
+    {
+        DateTimeOffset expires = DateTimeOffset.UtcNow.Add(duration);
+        await using SqliteConnection c = await OpenAsync(token);
+        await using SqliteCommand q = c.CreateCommand();
+        q.CommandText = "UPDATE AutomationPlanLeases SET ExpiresAt=$expires WHERE ScheduleId=$schedule AND LeaseOwner=$owner";
+        q.Parameters.AddWithValue("$expires", expires.ToString("O")); q.Parameters.AddWithValue("$schedule", scheduleId); q.Parameters.AddWithValue("$owner", owner);
+        return await q.ExecuteNonQueryAsync(token) == 1;
+    }
+
     public async Task<long> StartRunAsync(long planId, long scheduleId, string scheduleKey, string occurrenceKey, CancellationToken token = default)
     {
         DateTimeOffset now = DateTimeOffset.UtcNow; await using SqliteConnection c = await OpenAsync(token); await using SqliteCommand q = c.CreateCommand();

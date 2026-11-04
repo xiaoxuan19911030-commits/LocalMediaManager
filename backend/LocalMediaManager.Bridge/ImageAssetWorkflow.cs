@@ -138,6 +138,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         FullMode = BoundedChannelFullMode.Wait, SingleReader = true, SingleWriter = false,
     });
     private readonly ConcurrentDictionary<string, byte> pendingCacheRecords = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, int> cacheRecordAttempts = new(StringComparer.OrdinalIgnoreCase);
     private readonly object cacheWriterGate = new();
     private Task? cacheRecordWorker;
     private long cacheRecordTransactions;
@@ -840,9 +841,25 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                     new Dictionary<string, object?> { ["batchSize"] = batch.Count, ["queueDepth"] = cacheRecordQueue.Reader.Count });
             } catch {
                 Interlocked.Increment(ref cacheRecordErrors);
-                Interlocked.Add(ref cacheRecordLost, batch.Count);
+                foreach (CacheRecord item in batch) {
+                    int attempt = cacheRecordAttempts.AddOrUpdate(item.Target, 1, (_, value) => value + 1);
+                    if (attempt <= 5 && cacheRecordQueue.Writer.TryWrite(item)) continue;
+                    cacheRecordAttempts.TryRemove(item.Target, out _);
+                    Interlocked.Increment(ref cacheRecordLost);
+                    pendingCacheRecords.TryRemove(item.Target, out _);
+                    item.DeletePermit.Dispose();
+                }
+                continue;
             }
-            finally { foreach (CacheRecord item in batch) { pendingCacheRecords.TryRemove(item.Target, out _); item.DeletePermit.Dispose(); } }
+            finally {
+                // Successful records release their mutation permit; failed records
+                // are retained above for bounded retry and remain protected.
+                if (!cacheRecordQueue.Reader.Completion.IsCompleted)
+                    foreach (CacheRecord item in batch) {
+                        if (cacheRecordAttempts.TryRemove(item.Target, out _)) continue;
+                        pendingCacheRecords.TryRemove(item.Target, out _); item.DeletePermit.Dispose();
+                    }
+            }
         }
     }
 

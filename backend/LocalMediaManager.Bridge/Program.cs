@@ -591,19 +591,19 @@ app.MapPut("/api/settings/all", async (UnifiedSettingsDto input, bool? createMis
     Results.Ok(await coordinator.SaveAsync(input, createMissingMediaStorageRoot == true, token)));
 app.MapPut("/api/settings/providers/metatube", async (MetaTubeSettingsDto input, MetadataProviderSettingsService settings) =>
     Results.Ok(await settings.SaveMetaTubeAsync(input)));
-app.MapPost("/api/settings/providers/amane/test", async (AmaneSettingsDto input, AmaneProvider provider, MetadataProviderSettingsService settingsService) =>
-    Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { Amane = MetadataProviderSettingsService.NormalizeAmane(input) }, CancellationToken.None)));
-app.MapPost("/api/settings/providers/metatube/test", async (MetaTubeSettingsDto input, MetaTubeProvider provider, MetadataProviderSettingsService settingsService) =>
-    Results.Ok(await provider.TestConnectionAsync(new(input with { BaseUrl = input.BaseUrl.Trim().TrimEnd('/') + "/" }, await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { MdcNg = await settingsService.ReadMdcNgAsync() }, CancellationToken.None)));
-app.MapPost("/api/settings/providers/javbus/test", async (JavBusSettingsDto input, JavBusProvider provider, MetadataProviderSettingsService settingsService) =>
-    Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), MetadataProviderSettingsService.NormalizeJavBus(input), Network: await settingsService.ReadNetworkAsync()) { MdcNg = await settingsService.ReadMdcNgAsync() }, CancellationToken.None)));
+app.MapPost("/api/settings/providers/amane/test", async (AmaneSettingsDto input, AmaneProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
+    Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { Amane = MetadataProviderSettingsService.NormalizeAmane(input) }, token)));
+app.MapPost("/api/settings/providers/metatube/test", async (MetaTubeSettingsDto input, MetaTubeProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
+    Results.Ok(await provider.TestConnectionAsync(new(input with { BaseUrl = input.BaseUrl.Trim().TrimEnd('/') + "/" }, await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { MdcNg = await settingsService.ReadMdcNgAsync() }, token)));
+app.MapPost("/api/settings/providers/javbus/test", async (JavBusSettingsDto input, JavBusProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
+    Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), MetadataProviderSettingsService.NormalizeJavBus(input), Network: await settingsService.ReadNetworkAsync()) { MdcNg = await settingsService.ReadMdcNgAsync() }, token)));
 app.MapGet("/api/search/remote", async (string q, string? kind, JavDbProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
     Results.Ok(await provider.SearchKeywordAsync(q, kind ?? "code",
         new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), null, await settingsService.ReadDmmAsync(), await settingsService.ReadJavDbAsync(), await settingsService.ReadNetworkAsync()), token)));
-app.MapPost("/api/settings/providers/minnano/test", async (WebMetadataSettingsDto input, MinnanoActorProfileProvider provider) =>
-    Results.Ok(await provider.TestConnectionAsync(MetadataProviderSettingsService.NormalizeWeb(input, "Minnano"), CancellationToken.None)));
-app.MapPost("/api/settings/providers/wikipedia-jp/test", async (WebMetadataSettingsDto input, WikipediaJpActorProfileProvider provider) =>
-    Results.Ok(await provider.TestConnectionAsync(MetadataProviderSettingsService.NormalizeWeb(input, "Wikipedia JP"), CancellationToken.None)));
+app.MapPost("/api/settings/providers/minnano/test", async (WebMetadataSettingsDto input, MinnanoActorProfileProvider provider, CancellationToken token) =>
+    Results.Ok(await provider.TestConnectionAsync(MetadataProviderSettingsService.NormalizeWeb(input, "Minnano"), token)));
+app.MapPost("/api/settings/providers/wikipedia-jp/test", async (WebMetadataSettingsDto input, WikipediaJpActorProfileProvider provider, CancellationToken token) =>
+    Results.Ok(await provider.TestConnectionAsync(MetadataProviderSettingsService.NormalizeWeb(input, "Wikipedia JP"), token)));
 app.MapPost("/api/settings/providers/diagnostics", async (ProviderDiagnosticsService service, CancellationToken token) =>
     Results.Ok(await service.ProbeAsync(token)));
 app.MapGet("/api/developer/providers", async (ProviderPlaygroundService service, CancellationToken token) =>

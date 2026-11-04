@@ -48,7 +48,11 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
                 try
                 {
                     runId = await store.StartRunAsync(plan.Id, schedule.Id, schedule.ScheduleKey, decision.OccurrenceKey, token);
-                    long? taskId = await handler(plan, schedule, token);
+                    using CancellationTokenSource heartbeatStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    Task heartbeat = LeaseHeartbeatAsync(schedule.Id, heartbeatStop.Token);
+                    long? taskId;
+                    try { taskId = await handler(plan, schedule, token); }
+                    finally { heartbeatStop.Cancel(); try { await heartbeat; } catch (OperationCanceledException) { } }
                     DateTimeOffset? next = AutomationSchedulerCore.GetNextOccurrence(definition, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
                     await store.FinishRunAsync(runId, "Completed", taskId, token: token);
                     await store.MarkScheduleDueAsync(schedule.Id, decision.OccurrenceKey, next, "Completed", taskId, token);
@@ -63,6 +67,16 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
                 if (plan.PlanKey.Equals(AutomationSchedulerCore.LibraryScanPlanKey, StringComparison.OrdinalIgnoreCase) && schedule.ScheduleKey.Equals(AutomationSchedulerCore.FullScanScheduleKey, StringComparison.OrdinalIgnoreCase)) break;
             }
         }
+    }
+
+    private async Task LeaseHeartbeatAsync(long scheduleId, CancellationToken token)
+    {
+        using PeriodicTimer timer = new(TimeSpan.FromSeconds(30));
+        try {
+            while (await timer.WaitForNextTickAsync(token))
+                if (!await store.RenewLeaseAsync(scheduleId, owner, TimeSpan.FromMinutes(2), token)) return;
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) { Console.Error.WriteLine($"AUTOMATION_LEASE_RENEW_FAILED: {error.Message}"); }
     }
 
     private static AutomationScheduleDefinition ToDefinition(AutomationPlan plan, AutomationSchedule schedule)

@@ -563,6 +563,8 @@ public sealed class MetadataHealthAnalysisService
     private string? error;
     private long analyzedDatabaseStamp;
     private long snapshotGeneration;
+    private readonly object snapshotTaskGate = new();
+    private readonly List<Task> snapshotTasks = [];
     private bool persistedSnapshotPendingRefresh;
     private readonly string databasePath;
     private readonly MediaStoragePathResolver pathResolver;
@@ -739,7 +741,17 @@ public sealed class MetadataHealthAnalysisService
         error = null;
         persistedSnapshotPendingRefresh = false;
         long generation = Interlocked.Increment(ref snapshotGeneration);
-        _ = Task.Run(() => PersistSnapshotAsync(next, analyzedDatabaseStamp, generation));
+        Task task = Task.Run(() => PersistSnapshotAsync(next, analyzedDatabaseStamp, generation));
+        lock (snapshotTaskGate) snapshotTasks.Add(task);
+        _ = task.ContinueWith(completed => { lock (snapshotTaskGate) snapshotTasks.Remove(completed); },
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    internal async Task DrainSnapshotWritesAsync()
+    {
+        Task[] tasks;
+        lock (snapshotTaskGate) tasks = snapshotTasks.ToArray();
+        if (tasks.Length > 0) await Task.WhenAll(tasks).ConfigureAwait(false);
     }
 
     private void LoadSnapshot()
