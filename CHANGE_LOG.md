@@ -367,3 +367,8 @@
 - 处理：补充自动化租约续期隔离回归，验证短租约续期后仍由原 owner 持有且第二 owner 无法抢占；复核首页 fail-open、NAS Unavailable、删除收据恢复和快照停止 drain 的现有实现。
 - 验证：租约专项 1/1；Bridge 全量 961/961；Release Bridge、Web 生产构建通过。P1-003/P2-005/P2-010 仍需真实 NAS/回收站环境验收，不能由本机隔离结果替代。
 - 数据保护：未部署、未上传、未生成或替换正式 FPK，未修改生产数据。
+
+## 2026-11-04 — FINAL-INTEGRATION-VERIFICATION-2
+
+- 验证：Bridge.Tests 全量 962/962；Web 行为测试 17/17；Release Bridge 与 Web 生产构建通过；租约续期专项 1/1。
+- 运行边界：未启动正式安装版，未连接正式 NAS；UI 视觉和真实挂载/回收站行为仍需 Human 在隔离安装或 NAS 测试库执行。
