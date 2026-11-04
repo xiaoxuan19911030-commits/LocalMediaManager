@@ -275,7 +275,8 @@ public sealed partial class SafeDeleteWorkflowService(
                     ? await DeletePermanentAsync(taskId, item, payload.PermanentConfirmed,
                         payload.DuplicateMerges?.FirstOrDefault(plan => plan.SourceMovieId == item.MovieId), payload.DuplicateMerges, token)
                     : payload.Mode == "media"
-                    ? await DeleteMediaItemAsync(item, payload.DeleteDatabaseInfo, payload.PreserveMovies, metrics, token)
+                    ? await DeleteMediaItemAsync(taskId, item, payload.DeleteDatabaseInfo, payload.PreserveMovies,
+                        previous?.Items.FirstOrDefault(result => result.MovieId == item.MovieId), metrics, token)
                     : await DeleteMetadataItemAsync(item, metrics, token);
                 results.Add(result);
                 completed++;
@@ -635,8 +636,8 @@ public sealed partial class SafeDeleteWorkflowService(
         if (ownedTransaction is not null) await ownedTransaction.CommitAsync(token);
     }
 
-    private async Task<SafeDeleteMovieResult> DeleteMediaItemAsync(SafeDeleteMoviePreview item, bool deleteDatabaseInfo, bool preserveMovie,
-        DeletePerformanceMetrics metrics, CancellationToken token)
+    private async Task<SafeDeleteMovieResult> DeleteMediaItemAsync(long taskId, SafeDeleteMoviePreview item, bool deleteDatabaseInfo, bool preserveMovie,
+        SafeDeleteMovieResult? previousReceipt, DeletePerformanceMetrics metrics, CancellationToken token)
     {
         await ratingHistory.RememberAsync(item.MovieId, token);
         var fileResults = new List<SafeDeleteFileResult>();
@@ -655,7 +656,15 @@ public sealed partial class SafeDeleteWorkflowService(
             bool fileExists = File.Exists(file.Path);
             metrics.FileCheckMs += fileCheckTimer.ElapsedMilliseconds;
             if (!fileExists) {
-                fileResults.Add(new(file.Path, file.Kind, file.Kind == "Video" ? "FileMissing" : "Skipped", "文件不存在。"));
+                // A prior durable receipt means the physical operation completed
+                // before the process stopped. Treat that path as already deleted
+                // so retry can finish the database step without deleting again.
+                SafeDeleteFileResult? priorFile = previousReceipt?.Files.FirstOrDefault(value =>
+                    string.Equals(Path.GetFullPath(value.Path), Path.GetFullPath(file.Path), StringComparison.OrdinalIgnoreCase));
+                if (priorFile?.Status == "Success")
+                    fileResults.Add(new(file.Path, file.Kind, "Success", "已根据持久化收据确认此前已移入回收站。"));
+                else
+                    fileResults.Add(new(file.Path, file.Kind, file.Kind == "Video" ? "FileMissing" : "Skipped", "文件不存在。"));
                 continue;
             }
             try {
@@ -680,6 +689,14 @@ public sealed partial class SafeDeleteWorkflowService(
         if (originalFailed || anyFailed)
             return new(item.MovieId, item.Code, originalFailed ? "DeleteFailed" : "CompletedWithErrors",
                 "部分文件未删除，数据库记录已保留。", fileResults, null);
+
+        // Persist the physical result before touching database rows. If the
+        // process stops between these two systems, recovery can safely replay
+        // only the database phase from this receipt.
+        if (deleteDatabaseInfo && fileResults.Any(result => result.Kind == "Video" && result.Status == "Success"))
+            await SaveMovieReceiptAsync(taskId,
+                new(item.MovieId, item.Code, "FilesDeletedPendingDatabase", "文件已移入回收站，等待数据库更新。", fileResults, null),
+                CancellationToken.None);
 
         long? auditId = null;
         string message = "影片文件已移入回收站。";
