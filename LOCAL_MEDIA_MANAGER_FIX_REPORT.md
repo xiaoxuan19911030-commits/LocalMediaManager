@@ -28,7 +28,7 @@
 - 实际完成并验证：13 项。
 - 已修改、仍需真实环境验证：3 项（P1-003、P2-005、P2-010）。
 - 未完成：0 项。
-- 主要文件：`HealthCheckService.cs`、`MetadataHealthReader.cs`、`DashboardSnapshotService.cs`、`ImageAssetWorkflow.cs`、`NfoWorkflow.cs`、`SafeDeleteWorkflow.cs`、`UnifiedAutomationScheduler.cs`、`AutomationPlanStore.cs`、`DataSafetyService.cs`、`Program.cs`、`MovieWall.tsx`、`MetadataCompletionPage.tsx`。
+- 主要文件：`HealthCheckService.cs`、`MetadataHealthReader.cs`、`DashboardSnapshotService.cs`、`ImageAssetWorkflow.cs`、`NfoWorkflow.cs`、`SafeDeleteWorkflow.cs`、`UnifiedAutomationScheduler.cs`、`AutomationPlanStore.cs`、`DataSafetyService.cs`、`Program.cs`、`MovieWall.tsx`、`MetadataCompletionPage.tsx`、`src-tauri/Cargo.lock`。
 - 智能体完成情况：health_checks、performance_nas、data_safety、nas_unavailable、delete_atomic、nfo_snapshot 均已提交并整合；主分支完成统一审查和冲突检查。
 - 构建：`dotnet build backend/LocalMediaManager.Bridge/LocalMediaManager.Bridge.csproj --no-restore -c Release` 成功，0 错误、5 个既有警告；`pnpm run build:web` 成功（含 TypeScript）；`cargo check --manifest-path src-tauri/Cargo.toml` 成功；`git diff --check` 成功。
 - 测试：Bridge.Tests 全量 962/962 通过（包含 SafeDelete、FileOrganizer、HealthCheck、NFO、NAS 不可访问、数据安全和租约续期回归）；Web 行为测试 17/17 通过。
@@ -47,4 +47,5 @@
 - 页面与功能回归：Web 生产构建和 17 项 Web 行为测试通过；MovieWall 首页查询兜底、统一问题页入口、数据中心健康统计、扫描调度和任务轮询均完成源码/自动化验证。
 - 扫描调度回归：增量/全量计划、周计划、串行租约、续租和任务状态持久化测试通过；未启动安装版做视觉或真实负载 Smoke。
 - 正式发布条件：代码与自动化门禁通过；P1-003、P2-005、P2-010 的真实 NAS/回收站验证和 Human 安装版 Smoke 尚未完成，因此当前结论为“候选版通过本地门禁，正式发布待验收”。
+
 
