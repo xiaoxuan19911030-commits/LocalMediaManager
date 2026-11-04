@@ -160,19 +160,27 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     {
         NfoPreview preview = await PreviewImportAsync(movieId, cancellationToken);
         Verify(preview.ConfirmationToken, confirmationToken);
+        NfoSettingsDto settings = await ReadSettingsAsync(cancellationToken);
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         using var diagnostics = SqliteLockDiagnostics.Begin("Nfo", nameof(ImportAsync), null, movieId, transaction);
         string before = JsonSerializer.Serialize(await ReadMovieAsync(connection, movieId, cancellationToken));
-        await ExecuteAsync(connection, transaction, """
+        string codeAssignment = settings.FillEmptyOnly ? "Code=CASE WHEN trim(ifnull(Code,''))='' THEN $code ELSE Code END" : "Code=COALESCE($code,Code)";
+        string titleAssignment = settings.FillEmptyOnly ? "Title=CASE WHEN trim(ifnull(Title,''))='' OR Title=Code THEN COALESCE($title,Title) ELSE Title END" : "Title=COALESCE($title,Title)";
+        string originalTitleAssignment = settings.FillEmptyOnly ? "OriginalTitle=CASE WHEN trim(ifnull(OriginalTitle,''))='' THEN $original ELSE OriginalTitle END" : "OriginalTitle=COALESCE($original,OriginalTitle)";
+        string plotAssignment = settings.FillEmptyOnly ? "Description=CASE WHEN trim(ifnull(Description,''))='' THEN $plot ELSE Description END" : "Description=COALESCE($plot,Description)";
+        string releaseAssignment = settings.FillEmptyOnly ? "ReleaseDate=CASE WHEN trim(ifnull(ReleaseDate,''))='' THEN $release ELSE ReleaseDate END" : "ReleaseDate=COALESCE($release,ReleaseDate)";
+        string runtimeAssignment = settings.FillEmptyOnly ? "DurationSeconds=CASE WHEN DurationSeconds=0 THEN COALESCE($runtime,0) ELSE DurationSeconds END" : "DurationSeconds=COALESCE($runtime,DurationSeconds)";
+        string ratingAssignment = settings.FillEmptyOnly ? "ProviderRating=CASE WHEN ProviderRating IS NULL OR ProviderRating=0 THEN $rating ELSE ProviderRating END" : "ProviderRating=COALESCE($rating,ProviderRating)";
+        await ExecuteAsync(connection, transaction, $"""
             UPDATE Movies SET
-              Code=CASE WHEN trim(ifnull(Code,''))='' THEN $code ELSE Code END,
-              Title=CASE WHEN trim(ifnull(Title,''))='' OR Title=Code THEN COALESCE($title,Title) ELSE Title END,
-              OriginalTitle=CASE WHEN trim(ifnull(OriginalTitle,''))='' THEN $original ELSE OriginalTitle END,
-              Description=CASE WHEN trim(ifnull(Description,''))='' THEN $plot ELSE Description END,
-              ReleaseDate=CASE WHEN trim(ifnull(ReleaseDate,''))='' THEN $release ELSE ReleaseDate END,
-              DurationSeconds=CASE WHEN DurationSeconds=0 THEN COALESCE($runtime,0) ELSE DurationSeconds END,
-              ProviderRating=CASE WHEN ProviderRating IS NULL OR ProviderRating=0 THEN $rating ELSE ProviderRating END,
+              {codeAssignment},
+              {titleAssignment},
+              {originalTitleAssignment},
+              {plotAssignment},
+              {releaseAssignment},
+              {runtimeAssignment},
+              {ratingAssignment},
               NfoPath=$path,UpdatedAt=$at WHERE Id=$id
             """, ("$code", Empty(preview.Data.Code)), ("$title", Empty(preview.Data.Title)),
             ("$original", Empty(preview.Data.OriginalTitle)), ("$plot", Empty(preview.Data.Plot)),

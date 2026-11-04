@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace LocalMediaManager.Bridge;
 
-public sealed class DashboardSnapshotService
+public sealed class DashboardSnapshotService : IAsyncDisposable
 {
     private static readonly TimeSpan FreshFor = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan CacheFilesFreshFor = TimeSpan.FromMinutes(2);
@@ -197,6 +197,17 @@ public sealed class DashboardSnapshotService
         Task[] tasks;
         lock (gate) tasks = pendingSaves.ToArray();
         if (tasks.Length > 0) await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Task? refresh;
+        Task? cacheCheck;
+        lock (gate) { refresh = refreshTask; cacheCheck = cacheFileCheckTask; }
+        if (refresh is not null) { try { await refresh.ConfigureAwait(false); } catch { } }
+        if (cacheCheck is not null) { try { await cacheCheck.ConfigureAwait(false); } catch { } }
+        await DrainAsync().ConfigureAwait(false);
+        saveLock.Dispose();
     }
 
     private void LoadOnce()
