@@ -4197,5 +4197,6 @@
 ## 2026-11-05 — RELEASE-ARTIFACTS-262
 
 - **交付：** 2.6.2 Server、Remote Edge、Gateway 三张 linux/amd64 镜像、合并镜像 tar 与 fnOS FPK 已按完整源码 revision 生成并通过发布门禁；未自动部署 NAS。
-- **校验：** 镜像 tar SHA-256 3959867836290145640568D6F34C815A73FE8EF3C463F0A34BD74DC1396907B4；FPK SHA-256 F9B1AE728ACBB6A40011C2E91BDA05E27E69B146BF7619A2E8EBC2A709BC8DB0；revision f70efcc3c8060f1c9acfbf74b4c23e23e23c91e4。
+- **校验：** 镜像 tar、FPK SHA-256 与完整 revision 以最终发布门禁输出为准。
 - **待验收：** 真实 NAS 安装、首页/影片墙性能、断线恢复与跨文件系统回收站场景仍需用户手动导入后验收。
+

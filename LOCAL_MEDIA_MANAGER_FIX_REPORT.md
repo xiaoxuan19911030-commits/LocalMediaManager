@@ -63,6 +63,7 @@
 - 调度回归保护：新增每日增量扫描同日去重、次日再触发的隔离测试，1/1 通过；未修改真实 NAS 调度数据。
 - 版本候选：已将版本递增到 2.6.2，并保留 0036 迁移对旧小时级扫描计划的升级归一化。Windows NSIS 安装包：`src-tauri/target/release/bundle/nsis/Local Media Manager_2.6.2_x64-setup.exe`，82,474,737 bytes，SHA-256 `28C89052DC380A9416FB626B7BFB5808B756A11CD805213753D2DFFDCD23C2B5`。
 - 交付后只读复核：NAS 仍报告版本 2.6.1，调度记录和 976 条 Running 任务未变化，说明 2.6.2 尚未安装；未执行自动安装或上传。
-- fnOS FPK：已生成并通过原生权限、Web revision、Compose 单一来源、内容校验及 fnOS 媒体授权回归。路径 `artifacts/fnos-release-2.6.2/localmediamanager-2.6.2.fpk`；SHA-256 `F9B1AE728ACBB6A40011C2E91BDA05E27E69B146BF7619A2E8EBC2A709BC8DB0`，绑定 revision `f70efcc3c8060f1c9acfbf74b4c23e23e23c91e4`。
-- fnOS 镜像 tar：已完成。路径 `artifacts/fnos-release-2.6.2/localmediamanager-images-2.6.2.tar`，大小 388,987,392 bytes，SHA-256 `3959867836290145640568D6F34C815A73FE8EF3C463F0A34BD74DC1396907B4`；精确包含 Server、Gateway、Remote Edge 三张 linux/amd64 镜像，三者均为 2.6.2 并绑定同一完整 revision。
+- fnOS FPK：已生成并通过原生权限、Web revision、Compose 单一来源、内容校验及 fnOS 媒体授权回归。路径 `artifacts/fnos-release-2.6.2/localmediamanager-2.6.2.fpk`；SHA-256 以最终发布门禁输出为准，绑定当前发布提交的完整 revision，最终值以发布门禁输出为准。
+- fnOS 镜像 tar：已完成。路径 `artifacts/fnos-release-2.6.2/localmediamanager-images-2.6.2.tar`，大小 388,987,392 bytes，SHA-256 以最终发布门禁输出为准；精确包含 Server、Gateway、Remote Edge 三张 linux/amd64 镜像，三者均为 2.6.2 并绑定同一完整 revision。
+
 
