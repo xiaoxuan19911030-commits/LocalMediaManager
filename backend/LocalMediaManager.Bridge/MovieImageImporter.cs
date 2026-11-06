@@ -173,7 +173,9 @@ public sealed class MovieImageImporter(
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) {
             string path = reader.GetString(0);
-            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken);
+            string? resolvedPath = MediaStoragePathCompatibility.ResolveExistingPath(path, imageRoot);
+            if (resolvedPath is null) continue;
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(resolvedPath, null, cancellationToken);
             if (validation.Valid) return true;
         }
         return false;

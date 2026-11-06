@@ -232,7 +232,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 string type = reader.GetString(1);
                 string? path = reader.IsDBNull(2) ? null : reader.GetString(2);
                 string validation = reader.GetString(3);
-                bool exists = !string.IsNullOrWhiteSpace(path) && File.Exists(path);
+                bool exists = MediaStoragePathCompatibility.Exists(path, imageRoot);
                 string status = !exists ? "Missing" : validation is "Corrupt" or "Unsupported" ? "Failed" : "Normal";
                 assets.Add(new(id, type, status, "Unknown", $"{bridgeUrl}/api/image-assets/{id}/content",
                     status == "Normal" ? null : exists ? validation : "图片文件缺失"));
@@ -268,8 +268,10 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             ResolvedCover? resolved = await coverResolver.ResolveAsync(movieId, cancellationToken, validationMemo,
                 includeThumbnailCache: normalized == "thumbnail");
             if (resolved is not null) {
-                if (normalized == "original" || resolved.ImageId is null) return new(resolved.Path, resolved.ContentType!);
-                ImageValidationResult resolvedValidation = await ImageFileValidator.ValidateAsync(resolved.Path, resolved.ContentType, cancellationToken, validationMemo);
+                string? resolvedPath = MediaStoragePathCompatibility.ResolveExistingPath(resolved.Path, imageRoot);
+                if (resolvedPath is null) return null;
+                if (normalized == "original" || resolved.ImageId is null) return new(resolvedPath, resolved.ContentType!);
+                ImageValidationResult resolvedValidation = await ImageFileValidator.ValidateAsync(resolvedPath, resolved.ContentType, cancellationToken, validationMemo);
                 if (!resolvedValidation.Valid) return null;
                 string sourceFingerprint = resolved.SourceFingerprint ?? resolvedValidation.Sha256 ?? string.Empty;
                 ImageAssetContent? cached;
@@ -277,21 +279,23 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception error) when (error is not OutOfMemoryException) {
                     RecordThumbnailIssue(movieId, error.GetType().Name, "source-fallback", "cache-lookup");
-                    return await ResolveCurrentSourceFallbackAsync(resolved.Path, cancellationToken);
+                    return await ResolveCurrentSourceFallbackAsync(resolvedPath, cancellationToken);
                 }
                 if (cached is not null) return cached;
-                return await CreateThumbnailOrFallbackAsync(movieId, resolved.Path, sourceFingerprint, cancellationToken);
+                return await CreateThumbnailOrFallbackAsync(movieId, resolvedPath, sourceFingerprint, cancellationToken);
             }
         }
         (long Id, string Path, string? ContentType)? image;
         await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken))
             image = await ReadBestSourceAsync(connection, movieId, normalized, normalizedSource, cancellationToken);
         if (image is null) return null;
-        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(image.Value.Path, null, cancellationToken, validationMemo);
+        string? imagePath = MediaStoragePathCompatibility.ResolveExistingPath(image.Value.Path, imageRoot);
+        if (imagePath is null) return null;
+        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(imagePath, null, cancellationToken, validationMemo);
         QueueValidationWrite(image.Value.Id, validation);
         if (!validation.Valid) return null;
-        if (normalized == "original") return new(image.Value.Path, validation.ContentType!);
-        return await CreateThumbnailOrFallbackAsync(movieId, image.Value.Path,
+        if (normalized == "original") return new(imagePath, validation.ContentType!);
+        return await CreateThumbnailOrFallbackAsync(movieId, imagePath,
             validation.Sha256 ?? string.Empty, cancellationToken);
     }
 
@@ -304,6 +308,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             command.Parameters.AddWithValue("$id", imageId);
             path = (await command.ExecuteScalarAsync(cancellationToken))?.ToString();
         }
+        path = MediaStoragePathCompatibility.ResolveExistingPath(path, imageRoot);
         if (string.IsNullOrWhiteSpace(path)) return null;
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
         QueueValidationWrite(imageId, validation);
@@ -335,6 +340,8 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         }, cancellationToken);
         if (row is null) return null;
         (long imageId, string path) = row.Value;
+        path = MediaStoragePathCompatibility.ResolveExistingPath(path, imageRoot) ?? string.Empty;
+        if (path.Length == 0) return null;
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
         QueueValidationWrite(imageId, validation);
         return validation.Valid ? new(path, validation.ContentType!) : null;

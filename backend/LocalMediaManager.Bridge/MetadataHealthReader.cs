@@ -121,13 +121,11 @@ public static class MetadataHealthDefinition
 
     public static bool FileExists(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path)) return false;
-        try { return File.Exists(Path.GetFullPath(path)); }
-        catch (Exception) { return false; }
+        return MediaStoragePathCompatibility.Exists(path);
     }
 
     public static bool FileExistsWithoutNetworkAccess(string? path) =>
-        !RequiresNetworkAccess(path) && FileExists(path);
+        MediaStoragePathCompatibility.ExistsWithoutNetworkAccess(path);
 
     public static bool RequiresNetworkAccess(string? path)
     {

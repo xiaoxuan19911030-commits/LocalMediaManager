@@ -173,7 +173,7 @@ public static class MaintenanceReader
     private static async Task<IReadOnlyList<MaintenanceIssueDto>> ActorProfileIssuesAsync(SqliteConnection connection)
     {
         var result = new List<MaintenanceIssueDto>();
-        connection.CreateFunction("lmm_file_exists", (string? path) => !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? 1L : 0L);
+        connection.CreateFunction("lmm_file_exists", (string? path) => MediaStoragePathCompatibility.Exists(path) ? 1L : 0L);
         await using var command = connection.CreateCommand();
         command.CommandText = $"SELECT a.Id,a.Name FROM Actors a WHERE {ActorProfileProviderService.MissingActorPredicate} ORDER BY a.Name";
         command.Parameters.AddWithValue("$search", "");

@@ -250,7 +250,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         string search = command.AllActors ? "" : command.Search?.Trim() ?? "";
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
         await connection.OpenAsync(cancellationToken);
-        connection.CreateFunction("lmm_file_exists", (string? path) => !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? 1L : 0L);
+        connection.CreateFunction("lmm_file_exists", (string? path) => MediaStoragePathCompatibility.Exists(path) ? 1L : 0L);
         await using var count = connection.CreateCommand();
         count.CommandText = $"SELECT COUNT(*) FROM Actors a WHERE {MissingActorPredicate}";
         count.Parameters.AddWithValue("$search", search);
@@ -272,7 +272,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
     {
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
         await connection.OpenAsync(cancellationToken);
-        connection.CreateFunction("lmm_file_exists", (string? path) => !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? 1L : 0L);
+        connection.CreateFunction("lmm_file_exists", (string? path) => MediaStoragePathCompatibility.Exists(path) ? 1L : 0L);
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT a.Id,a.Name
