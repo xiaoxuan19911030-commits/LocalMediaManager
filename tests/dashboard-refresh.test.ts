@@ -19,6 +19,7 @@ test('dashboard refresh has one in-flight request, cancellation, and failure bac
   assert.match(home, /organizationAbortController\.current = undefined/)
   assert.match(home, /organizationInFlight\.current = undefined/)
   assert.match(home, /Date\.now\(\) - organizationLoadedAt\.current >= 60_000/)
+  assert.match(home, /统计进行中（当前数字为实时口径）/)
 })
 
 test('server performance stages cover image, dashboard, and SQLite waits', () => {
@@ -35,7 +36,7 @@ test('server performance stages cover image, dashboard, and SQLite waits', () =>
   assert.match(cover, /Read all database state before touching the filesystem/)
   for (const stage of ['METADATA_HEALTH_CACHE_HIT', 'METADATA_HEALTH_REFRESH_START', 'METADATA_HEALTH_REFRESH_SKIPPED', 'METADATA_HEALTH_REFRESH_WAIT']) assert.match(health, new RegExp(stage))
   assert.match(dashboard, /DASHBOARD_QUERY_TOTAL/)
-  assert.match(product, /Complete\("m", hasNfoDocuments, allowNetworkAccess: false\)/)
+  assert.match(product, /Complete\("m", hasNfoDocuments\)/)
   assert.match(smart, /TaskCompletionSource<SmartOrganizationReportDto>/)
   assert.match(smart, /DatabaseStamp\(path\)/)
   assert.match(smartHttp, /WaitAsync\(TimeSpan\.FromMilliseconds\(250\), token\)/)

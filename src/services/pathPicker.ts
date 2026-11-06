@@ -24,9 +24,24 @@ export interface FolderPickerOptions {
 }
 
 let fnosSdk: TrimApp | undefined
+const HOST_BRIDGE_TIMEOUT_MS = 8_000
 
 function sdk() {
   return fnosSdk ??= new TrimApp()
+}
+
+async function withHostBridgeTimeout<T>(operation: Promise<T>, label: string): Promise<T> {
+  let timer: number | undefined
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<T>((_, reject) => {
+        timer = window.setTimeout(() => reject(new Error(`${label}超时，页面仍可正常使用，请稍后重试。`)), HOST_BRIDGE_TIMEOUT_MS)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer)
+  }
 }
 
 function desktopIsRemote() {
@@ -46,15 +61,15 @@ export async function selectFolder(options: FolderPickerOptions): Promise<Folder
     throw new Error('此目录属于服务器内部位置，浏览器不能把本机文件夹作为服务器目录。')
 
   const trim = sdk()
-  await trim.ready()
+  await withHostBridgeTimeout(trim.ready(), 'fnOS 目录服务连接')
   if (trim.isStandaloneWeb)
     throw new Error('请从 fnOS 桌面打开本应用后选择媒体文件夹；普通浏览器不能直接授权 NAS 目录。')
 
-  const result = await trim.pickSharedFile({
+  const result = await withHostBridgeTimeout(trim.pickSharedFile({
     title: options.title ?? '选择媒体文件夹',
     okText: '授权并选择',
     sidebarGroup: ['myFiles', 'otherShare', 'favorites'],
-  })
+  }), 'fnOS 目录选择')
   if (!result) return null
   if (result.code !== 0) throw new Error(result.msg || 'fnOS 未完成目录授权。')
   const selectedHostPath = result.data?.at(-1)
@@ -94,9 +109,9 @@ export async function selectSaveLocation(suggestedName: string): Promise<string 
 export async function openFnosAppSettings(): Promise<void> {
   if (clientCapabilities().isDesktop) return
   const trim = sdk()
-  await trim.ready()
+  await withHostBridgeTimeout(trim.ready(), 'fnOS 应用设置连接')
   if (trim.isStandaloneWeb) throw new Error('请从 fnOS 桌面打开应用设置。')
-  await trim.openAppSetting()
+  await withHostBridgeTimeout(trim.openAppSetting(), 'fnOS 应用设置打开')
 }
 
 function selectBrowserFile(accept?: string): Promise<File | null> {

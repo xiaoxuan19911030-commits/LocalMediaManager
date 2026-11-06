@@ -1,0 +1,1 @@
+import{_ as e,w as t}from"./bridge-hOJoK75g.js";function n(){if(!e().isDesktop)throw Error(`当前操作仅适用于 Windows Desktop。`)}var r={openDirectory:async e=>(n(),t(`open_directory_local`,{path:e})),revealFile:async e=>(n(),t(`reveal_file_local`,{path:e})),openUrl:async e=>(n(),t(`open_url_local`,{url:e}))};export{r as t};

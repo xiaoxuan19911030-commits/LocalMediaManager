@@ -1,0 +1,1 @@
+function e(e,t){let n=!1,r,i=async()=>{try{await e()}catch{}n||(r=setTimeout(i,t))};return r=setTimeout(i,t),()=>{n=!0,clearTimeout(r)}}export{e as t};

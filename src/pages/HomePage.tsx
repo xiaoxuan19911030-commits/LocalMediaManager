@@ -19,6 +19,7 @@ import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaIt
 
 function formatDateTime(value?: string) {
   if (!value) return '暂无记录'
+  if (value === 'pending') return '统计进行中（当前数字为实时口径）'
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
