@@ -1,6 +1,7 @@
 import BlockRoundedIcon from '@mui/icons-material/BlockRounded'
 import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
+import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
@@ -9,9 +10,14 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
+import OrphanResourcePanel from '@/components/workspace/OrphanResourcePanel'
+import { DuplicateOrganizerView } from '@/pages/OrganizerPage'
 import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
-import type { SmartImageRepairBreakdown, SmartImageRepairTask, SmartOrganizationCategory, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
+import type { OrphanResourceSummary, SmartImageRepairBreakdown, SmartImageRepairTask, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
+
+type OrganizationViewCategoryKey = SmartOrganizationCategoryKey | 'orphans'
+type OrganizationViewCategory = { key: OrganizationViewCategoryKey; label: string; count: number }
 
 const repairTerminal = new Set(['Completed', 'CompletedWithErrors', 'CompletedWithWarnings', 'Failed', 'Blocked', 'NoResult', 'Cancelled', 'Skipped'])
 const repairLabel = (status: string) => status === 'Completed' ? '修复成功' : status === 'Pending' || status === 'Retrying' ? '等待修复' : status === 'Paused' ? '已暂停' : status === 'CompletedWithErrors' ? '部分修复' : status === 'Skipped' ? '已跳过' : repairTerminal.has(status) ? '修复失败' : '修复中'
@@ -23,13 +29,16 @@ const icons: Record<SmartOrganizationCategoryKey, ReactNode> = {
   images: <BrokenImageRoundedIcon/>,
   tasks: <BlockRoundedIcon/>,
 }
+const orphanIcon = <DeleteSweepRoundedIcon/>
 
 export default function SmartOrganizationPage() {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const [data, setData] = useState<SmartOrganizationReport>()
+  const [orphanSummary, setOrphanSummary] = useState<OrphanResourceSummary>()
   const routeCategory = params.get('category')
-  const category: SmartOrganizationCategoryKey | undefined = routeCategory === 'missing-media' || routeCategory === 'metadata' || routeCategory === 'images' || routeCategory === 'duplicates' || routeCategory === 'tasks' ? routeCategory : undefined
+  const category: OrganizationViewCategoryKey | undefined = routeCategory === 'orphans' ? 'orphans' : routeCategory === 'missing-media' || routeCategory === 'metadata' || routeCategory === 'images' || routeCategory === 'duplicates' ? routeCategory : undefined
+  const backendCategory: SmartOrganizationCategoryKey | undefined = category === 'orphans' ? undefined : category
   const [error, setError] = useState('')
   const [repairNotice, setRepairNotice] = useState('')
   const [selected, setSelected] = useState<number[]>([])
@@ -94,18 +103,19 @@ export default function SmartOrganizationPage() {
     const controller = new AbortController()
     abortController.current = controller
     setError('')
-    const request = bridge.smartOrganization(category, 500, controller.signal, refresh)
+    const request = bridge.smartOrganization(backendCategory, 500, controller.signal, refresh)
     request.then(result => {
       if (!controller.signal.aborted) setData(result)
     }).catch((reason: Error) => {
       if (!controller.signal.aborted) setError(reason.message)
     })
-  }, [category])
+  }, [backendCategory])
   useEffect(() => {
     void load()
     return () => abortController.current?.abort()
   }, [load])
   useEffect(() => { void bridge.healthCheckLatest().then(setHealth).catch(() => undefined) }, [])
+  useEffect(() => { void bridge.orphanSummary().then(setOrphanSummary).catch(() => undefined) }, [data])
   const runHealthCheck = async () => {
     setHealthRunning(true); setError('')
     try { const result = await bridge.runHealthCheck(true); setHealth(result); await load(true) }
@@ -113,24 +123,27 @@ export default function SmartOrganizationPage() {
     finally { setHealthRunning(false) }
   }
 
-  const select = (next?: SmartOrganizationCategoryKey) => {
+  const select = (next?: OrganizationViewCategoryKey) => {
     const value = new URLSearchParams(params)
-    if (!next || category === next) value.delete('category')
+    if (!next) value.delete('category')
     else value.set('category', next)
     setParams(value)
   }
   const imageIds = data?.issues.filter(item => item.category === 'images' && item.movieId).map(item => item.movieId!) ?? []
+  const visibleCategories: OrganizationViewCategory[] = data ? [...data.categories.filter(item => item.key !== 'tasks'), { key: 'orphans', label: `孤立资源${orphanSummary?.stale && orphanSummary.status !== 'Never' ? ' · 待更新' : ''}`, count: orphanSummary?.status === 'Never' ? 0 : orphanSummary?.confirmed ?? 0 }] : []
+  const visibleIssues = data?.issues.filter(item => item.category !== 'tasks') ?? []
   const completed = repairs.filter(item => repairTerminal.has(item.status)).length
   const repairing = repairs.some(item => !repairTerminal.has(item.status))
-  return <WorkspacePage title="数据问题处理" description="集中查看和处理缺失文件、资料、图片、重复影片、孤立资源与失败任务。" primaryActions={[{ key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'contained', disabled: healthRunning, onClick: () => void runHealthCheck() }, { key: 'orphan', label: '孤立资源', onClick: () => navigate('/orphan-resources') }, refreshAction(() => load(true), '刷新')]}
+  return <WorkspacePage title="数据问题处理" description="集中查看和处理缺失文件、资料、图片、重复影片与孤立资源。" primaryActions={[{ key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'contained', disabled: healthRunning, onClick: () => void runHealthCheck() }, refreshAction(() => load(true), '刷新')]}
     error={error} loading={!data}>
     {data && <Stack spacing={2}>
       <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
-        {data.categories.map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)} imageBreakdown={item.key === 'images' ? data.imageRepairBreakdown : undefined}/>) }
+        {visibleCategories.map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)} imageBreakdown={item.key === 'images' ? data.imageRepairBreakdown : undefined}/>) }
       </Box>
-      {category && <Alert severity="info" action={<Button color="inherit" size="small" startIcon={<RefreshRoundedIcon/>} onClick={() => select()}>查看全部</Button>}>
+      {category && category !== 'orphans' && <Alert severity="info" action={<Button color="inherit" size="small" startIcon={<RefreshRoundedIcon/>} onClick={() => select()}>查看全部</Button>}>
         正在查看：{data.categories.find(item => item.key === category)?.label}。{category === 'images' ? '先恢复已有图片，仍缺失时才使用已配置的数据源；未保存番号的影片会被此入口跳过，可在详情核对番号或上传图片。' : '仅展示检测结果，不执行修复。'}
       </Alert>}
+      {category && category !== 'orphans' && <CategoryRepairActions category={category} navigate={navigate}/>}
       {health && <Alert severity={health.status === 'Failed' ? 'error' : 'info'}>最近健康检查：{health.status === 'Running' ? `正在检查 ${health.currentCheck || '准备中'}（${health.completedChecks}/${health.totalChecks}）` : `${health.finishedAtUtc ? new Date(health.finishedAtUtc).toLocaleString() : '未完成'}，${health.results.length} 项检查已保存`}。扫描只记录问题，不自动修复。</Alert>}
       <Alert severity="info">“资料不完整”按缺少核心资料的影片计数；“图片异常”按缺少可访问 Poster 或 Fanart 的影片计数，同一影片可同时出现在两类。只补齐其中一张图片时，该影片仍计入图片异常。有番号也不保证来源有结果或图片可下载。离线元数据修复只关联磁盘上已有的资源，不能凭空补图；定向元数据补全每次最多处理 20 部。每类最多显示前 500 项。</Alert>
       {category === 'images' && <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
@@ -149,24 +162,35 @@ export default function SmartOrganizationPage() {
         </Stack>
         <Button onClick={() => navigate('/tasks')}>任务中心：查看详情、暂停、取消或重试</Button>
       </Stack>}
-      <IssueList issues={data.issues} onMovie={(id) => navigate(`/movies/${id}`)} onTask={() => navigate('/tasks')}
+      {category === 'orphans' ? <OrphanResourcePanel /> : category === 'duplicates' ? <DuplicateOrganizerView embedded /> : <IssueList issues={visibleIssues} onMovie={(id) => navigate(`/movies/${id}`)} onTask={() => navigate('/tasks')}
         selected={selected} onSelect={id => setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])}
-        repairs={repairs} onRepair={id => void repair([id])} busy={submitting || repairing}/>
+        repairs={repairs} onRepair={id => void repair([id])} busy={submitting || repairing}/>}
     </Stack>}
   </WorkspacePage>
 }
 
-function CategoryCard({ item, active, onClick, imageBreakdown }: { item: SmartOrganizationCategory; active: boolean; onClick: () => void; imageBreakdown?: SmartImageRepairBreakdown }) {
+function CategoryCard({ item, active, onClick, imageBreakdown }: { item: OrganizationViewCategory; active: boolean; onClick: () => void; imageBreakdown?: SmartImageRepairBreakdown }) {
   return <Card variant="outlined" sx={{ borderColor: active ? 'primary.main' : 'divider', bgcolor: active ? 'action.selected' : undefined }}>
     <CardActionArea onClick={onClick} sx={{ minHeight: 112 }}>
       <CardContent sx={{ '&:last-child': { pb: 2 } }}>
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', color: item.count ? 'warning.main' : 'success.main' }}>{icons[item.key]}<Typography sx={{ fontWeight: 800 }}>{item.label}</Typography></Stack>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', color: item.count ? 'warning.main' : 'success.main' }}>{item.key === 'orphans' ? orphanIcon : icons[item.key]}<Typography sx={{ fontWeight: 800 }}>{item.label}</Typography></Stack>
         <Typography variant="h4" sx={{ mt: 1, fontWeight: 850 }}>{item.count}</Typography>
         {imageBreakdown && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>缺 Poster {imageBreakdown.missingPoster} · 缺 Fanart {imageBreakdown.missingFanart}</Typography>}
         {imageBreakdown && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>有番号 {imageBreakdown.withNumber} · 无番号 {imageBreakdown.noNumber}</Typography>}
       </CardContent>
     </CardActionArea>
   </Card>
+}
+
+function CategoryRepairActions({ category, navigate }: { category: OrganizationViewCategoryKey; navigate: ReturnType<typeof useNavigate> }) {
+  if (category === 'missing-media') return <RepairActionBar description="影片墙支持查看缺失原始媒体并继续使用现有的影片操作和安全删除流程。"><Button variant="contained" onClick={() => navigate('/media?health=missing-media')}>打开影片墙处理</Button><Button variant="outlined" onClick={() => navigate('/libraries')}>打开媒体库清理</Button></RepairActionBar>
+  if (category === 'metadata') return <RepairActionBar description="复用现有定向补全、影片墙批量同步和 Provider 路由，不在问题页另建修复逻辑。"><Button variant="contained" onClick={() => navigate('/metadata-completion')}>定向元数据补全</Button><Button variant="outlined" onClick={() => navigate('/media?health=incomplete')}>打开影片墙同步</Button></RepairActionBar>
+  if (category === 'images') return <RepairActionBar description="当前页面支持逐项或批量修复；需要关联磁盘上已有图片或 NFO 时可复用维护流程。"><Button variant="outlined" onClick={() => navigate('/metadata-repair')}>关联已有图片/NFO</Button></RepairActionBar>
+  return null
+}
+
+function RepairActionBar({ description, children }: { description: string; children: ReactNode }) {
+  return <Alert severity="info" action={<Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>{children}</Stack>}>{description}</Alert>
 }
 
 function IssueList({ issues, onMovie, onTask, selected, onSelect, repairs, onRepair, busy }: { issues: SmartOrganizationIssue[]; onMovie: (id: number) => void; onTask: () => void; selected: number[]; onSelect: (id: number) => void; repairs: SmartImageRepairTask[]; onRepair: (id: number) => void; busy: boolean }) {

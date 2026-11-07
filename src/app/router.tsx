@@ -18,8 +18,38 @@ const AiProvidersPage = deferred(() => import('@/pages/AiProvidersPage'))
 const MetadataRepairPage = deferred(() => import('@/pages/MetadataRepairPage'))
 const MetadataCompletionPage = deferred(() => import('@/pages/MetadataCompletionPage'))
 const SmartOrganizationPage = deferred(() => import('@/pages/SmartOrganizationPage'))
-const OrphanResourcesPage = deferred(() => import('@/pages/OrphanResourcesPage'))
 const OrganizerPage = deferred(() => import('@/pages/OrganizerPage'))
+
+// Keep route chunks lazy for startup, but warm the next page while a user
+// hovers or focuses navigation. React.lazy reuses the same module promise.
+const routePreloaders: Record<string, () => Promise<unknown>> = {
+  '/media': () => import('@/pages/MediaPage'),
+  '/settings': () => import('@/pages/SettingsPage'),
+  '/libraries': () => import('@/pages/LibrariesPage'),
+  '/movies': () => import('@/pages/MovieDetailPage'),
+  '/search': () => import('@/pages/SearchPage'),
+  '/tasks': () => import('@/pages/TasksPage'),
+  '/actors': () => import('@/pages/EntityPage'),
+  '/tags': () => import('@/pages/TagCategoriesPage'),
+  '/favorites': () => import('@/pages/CollectionPage'),
+  '/history': () => import('@/pages/CollectionPage'),
+  '/data-center': () => import('@/pages/DataCenterPage'),
+  '/smart-organization': () => import('@/pages/SmartOrganizationPage'),
+  '/orphan-resources': () => import('@/pages/SmartOrganizationPage'),
+  '/metadata-repair': () => import('@/pages/MetadataRepairPage'),
+  '/metadata-completion': () => import('@/pages/MetadataCompletionPage'),
+  '/organizer': () => import('@/pages/OrganizerPage'),
+  '/ai-providers': () => import('@/pages/AiProvidersPage'),
+}
+
+const preloadedRoutes = new Set<string>()
+export function preloadRoute(path: string) {
+  const route = `/${path.split('?')[0].split('/').filter(Boolean)[0] || ''}`
+  const loader = routePreloaders[route]
+  if (!loader || preloadedRoutes.has(route)) return
+  preloadedRoutes.add(route)
+  void loader().catch(() => { preloadedRoutes.delete(route) })
+}
 
 function deferred<P extends object>(load: () => Promise<{ default: ComponentType<P> }>) {
   const Page = lazy(load)
@@ -44,7 +74,7 @@ export const router = createHashRouter([{ path: '/', Component: AppShell, childr
   { path: 'favorites', element: <CollectionPage kind="favorites" /> },
   { path: 'history', element: <CollectionPage kind="history" /> },
   { path: 'data-center', Component: DataCenterPage },
-  { path: 'orphan-resources', Component: OrphanResourcesPage },
+  { path: 'orphan-resources', element: <Navigate to="/smart-organization?category=orphans" replace /> },
   { path: 'smart-organization', Component: SmartOrganizationPage },
   { path: 'metadata-repair', Component: MetadataRepairPage },
   { path: 'metadata-completion', Component: MetadataCompletionPage },

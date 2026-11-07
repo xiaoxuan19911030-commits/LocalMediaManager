@@ -113,7 +113,7 @@ export default function DataCenterPage() {
     { key: 'missing-media', label: '缺失文件', icon: <FolderOffRoundedIcon fontSize="small"/>, value: quickCount('missing-media'), onClick: () => navigate('/smart-organization?scope=problems&category=missing-media') },
     { key: 'metadata', label: '资料不完整', icon: <DescriptionRoundedIcon fontSize="small"/>, value: quickCount('metadata'), onClick: () => navigate('/smart-organization?scope=problems&category=metadata') },
     { key: 'images', label: '图片异常', icon: <BrokenImageRoundedIcon fontSize="small"/>, value: quickCount('images'), onClick: () => navigate('/smart-organization?scope=problems&category=images') },
-    { key: 'orphans', label: '孤立资源', icon: <DeleteSweepRoundedIcon fontSize="small"/>, value: orphanSummary ? (orphanSummary.status === 'Never' ? '待扫描' : orphanSummary.stale ? `${orphanSummary.confirmed.toLocaleString()} · 待更新` : orphanSummary.confirmed.toLocaleString()) : (orphanError ? '—' : '…'), onClick: () => navigate('/orphan-resources') },
+    { key: 'orphans', label: '孤立资源', icon: <DeleteSweepRoundedIcon fontSize="small"/>, value: orphanSummary ? (orphanSummary.status === 'Never' ? '待扫描' : orphanSummary.stale ? `${orphanSummary.confirmed.toLocaleString()} · 待更新` : orphanSummary.confirmed.toLocaleString()) : (orphanError ? '—' : '…'), onClick: () => navigate('/smart-organization?category=orphans') },
   ] as const
 
   return <WorkspacePage title="数据问题处理" description="统一查看完整性、诊断资源问题、处理重复影片和维护数据任务。"

@@ -618,11 +618,14 @@ export function MovieWall({
       else void loadSettings()
     }
     void loadSettings()
+    // Display preferences are optional for querying. Do not leave the whole
+    // wall in a spinner when a remote settings call is slow; the measured
+    // default layout is safe and the response can still apply preferences.
     fallbackTimer = window.setTimeout(() => {
-      movieWallDiagnostic('MOVIEWALL_SETTINGS_TIMEOUT_FALLBACK', { timeoutMs: 3500 })
+      movieWallDiagnostic('MOVIEWALL_SETTINGS_TIMEOUT_FALLBACK', { timeoutMs: 1200 })
       setDisplaySettingsReady(true)
       setInitialLayoutReady(true)
-    }, 3500)
+    }, 1200)
     window.addEventListener('lmm:movie-wall-display-updated', onDisplayUpdated)
     return () => { window.clearTimeout(fallbackTimer); window.removeEventListener('lmm:movie-wall-display-updated', onDisplayUpdated) }
   }, [])

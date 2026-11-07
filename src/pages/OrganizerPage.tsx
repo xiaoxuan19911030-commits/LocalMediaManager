@@ -11,7 +11,7 @@ import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Radio, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
-import { EmptyState, StatCard } from '@/components/ProductComponents'
+import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
 import { SmartImage } from '@/components/SmartImage'
 import { MovieWall, type MovieWallRenderContext } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
@@ -65,7 +65,7 @@ function OrganizerShell({ mode, onModeChange, children }: { mode: OrganizerMode;
   </Box>
 }
 
-function DuplicateOrganizerView({ search }: { search: string }) {
+export function DuplicateOrganizerView({ search = '', embedded = false }: { search?: string; embedded?: boolean }) {
   const navigate = useNavigate()
   const [rule, setRule] = useState<DuplicateRule>('all')
   const [data, setData] = useState<DuplicateResults>()
@@ -152,26 +152,32 @@ function DuplicateOrganizerView({ search }: { search: string }) {
     {selectedGroups.length > 0 && <StatusBadge tone="info" label={`已纳入 ${selectedGroups.length} 组`}/>}
   </Stack>
 
+  const duplicateBody = !data && !error ? <Typography color="text.secondary">正在读取重复影片…</Typography> : error ? <Alert severity="error">{error}</Alert> : data && (data.groups.length === 0 ? <EmptyState title="未发现重复影片" description="当前规则下没有重复编号、重复文件路径或重复 Hash。"/> :
+    visibleGroups.length === 0 ? <EmptyState title="没有匹配的重复影片" description="当前搜索条件下没有匹配的番号、标题或路径。"/> :
+    <Stack spacing={1.5}>{visibleGroups.map(group => {
+      const key = groupKey(group)
+      return <DuplicateGroupCard key={key} group={group} expanded={expanded[key] ?? true} keepId={keepByGroup[key] ?? 0} selectedForProcessing={selectedGroups.includes(key)}
+        onProcessingChange={(checked) => setSelectedGroups((current) => checked ? uniqueStrings([...current, key]) : current.filter((item) => item !== key))}
+        onKeepChange={(movieId) => setKeepByGroup((current) => ({ ...current, [key]: movieId }))}
+        onExpandedChange={(open) => setExpanded((current) => ({ ...current, [key]: open }))}
+        onOpen={(id) => navigate(`/movies/${id}`)}/>
+    })}</Stack>)
+  const duplicateActions = <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+    <Button size="small" variant="contained" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={!data?.groups.length || Boolean(busy)} onClick={previewAllUnkept}>删除所有未保留影片</Button>
+    <Button size="small" variant="outlined" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={selectedGroups.length === 0 || Boolean(busy)} onClick={() => previewDuplicateDelete()}>预览所选</Button>
+    <Button size="small" variant="outlined" disabled={Boolean(busy)} onClick={load}>重新扫描</Button>
+  </Stack>
   return <>
-    <WorkspacePage title="重复影片" description="按真实规则处理重复候选。每组先选择一个保留版本，其余候选进入 Safe Delete 预览；不会自动删除。"
+    {embedded ? <SurfaceSection title="重复整理" description="按真实规则选择保留版本，其他候选进入 Safe Delete 预览；不会自动删除。" action={duplicateActions}>
+      <Stack spacing={1.5}>{stats}{filters}{duplicateBody}</Stack>
+    </SurfaceSection> : <WorkspacePage title="重复影片" description="按真实规则处理重复候选。每组先选择一个保留版本，其余候选进入 Safe Delete 预览；不会自动删除。"
       stats={stats} filters={filters} activeFilterCount={rule === 'all' ? 0 : 1} onClearFilters={() => setRule('all')}
       loading={!data && !error} error={error}
       primaryActions={[
         { key: 'delete-all-unkept', label: '删除所有未保留影片', icon: <DeleteOutlineRoundedIcon/>, variant: 'contained', color: 'error', disabled: !data?.groups.length || Boolean(busy), onClick: previewAllUnkept },
         { key: 'preview-delete', label: '预览所选', icon: <DeleteOutlineRoundedIcon/>, variant: 'outlined', color: 'error', disabled: selectedGroups.length === 0 || Boolean(busy), onClick: () => previewDuplicateDelete() },
         refreshAction(load, '重新扫描')
-      ]}>
-      {data && (data.groups.length === 0 ? <EmptyState title="未发现重复影片" description="当前规则下没有重复编号、重复文件路径或重复 Hash。"/> :
-        visibleGroups.length === 0 ? <EmptyState title="没有匹配的重复影片" description="当前搜索条件下没有匹配的番号、标题或路径。"/> :
-        <Stack spacing={1.5}>{visibleGroups.map(group => {
-          const key = groupKey(group)
-          return <DuplicateGroupCard key={key} group={group} expanded={expanded[key] ?? true} keepId={keepByGroup[key] ?? 0} selectedForProcessing={selectedGroups.includes(key)}
-            onProcessingChange={(checked) => setSelectedGroups((current) => checked ? uniqueStrings([...current, key]) : current.filter((item) => item !== key))}
-            onKeepChange={(movieId) => setKeepByGroup((current) => ({ ...current, [key]: movieId }))}
-            onExpandedChange={(open) => setExpanded((current) => ({ ...current, [key]: open }))}
-            onOpen={(id) => navigate(`/movies/${id}`)}/>
-        })}</Stack>)}
-    </WorkspacePage>
+      ]}>{duplicateBody}</WorkspacePage>}
     <DuplicateDeleteDialog preview={deletePreview} busy={Boolean(busy)} confirmOriginal={confirmOriginal} onConfirmOriginal={setConfirmOriginal} onClose={() => setDeletePreview(undefined)} onExecute={executeDuplicateDelete}/>
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </>

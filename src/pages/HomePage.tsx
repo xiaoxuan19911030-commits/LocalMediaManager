@@ -1,5 +1,8 @@
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
+import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
+import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
 import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
+import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import MovieRoundedIcon from '@mui/icons-material/MovieRounded'
 import PlayCircleRoundedIcon from '@mui/icons-material/PlayCircleRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
@@ -10,7 +13,7 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import { Alert, Box, Button, CircularProgress, IconButton, Paper, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
-import { MediaCard, MediaCardGrid } from '@/components/MediaCard'
+import { MediaCard } from '@/components/MediaCard'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
 import { WorkspaceLoading } from '@/components/workspace/Workspace'
 import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
@@ -81,12 +84,16 @@ export default function HomePage() {
   const abortController = useRef<AbortController | undefined>(undefined)
   const organizationInFlight = useRef<Promise<void> | undefined>(undefined)
   const organizationAbortController = useRef<AbortController | undefined>(undefined)
+  const recommendationViewport = useRef<HTMLDivElement>(null)
   const organizationLoadedAt = useRef(0)
+  const [recommendationLimit, setRecommendationLimit] = useState(1)
   const disposed = useRef(false)
   const queuedForceRefresh = useRef(false)
   const queuedUserStateOnly = useRef(true)
   const consecutiveFailures = useRef(0)
   const cooldownUntil = useRef(0)
+  const dashboardView = dashboard ? normalizeDashboard(dashboard) : undefined
+  const recommendations = dashboardView?.recommendations ?? []
 
   const load = useCallback(async (showLoading = false, forceRefresh = false, userStateOnly = false, refreshOrganization = false) => {
     if (disposed.current) return
@@ -207,16 +214,28 @@ export default function HomePage() {
     return () => { active = false; window.removeEventListener(LMM_DELETION_CHANGED_EVENT, deletion) }
   }, [load])
 
+  useEffect(() => {
+    const viewport = recommendationViewport.current
+    if (!viewport) return
+    const updateLimit = () => {
+      const gap = window.innerWidth >= 900 ? 12 : 10
+      const minCardWidth = 170
+      const limit = Math.max(1, Math.floor((viewport.clientWidth + gap) / (minCardWidth + gap)))
+      setRecommendationLimit(current => current === limit ? current : limit)
+    }
+    const observer = new ResizeObserver(updateLimit)
+    observer.observe(viewport)
+    updateLimit()
+    return () => observer.disconnect()
+  }, [recommendations.length])
+
   const play = (item: MediaItem) => playMovie(item.dataId).then(() => setNotice(`正在打开：${item.code}`)).catch((reason: Error) => setNotice(reason.message))
-  const dashboardView = dashboard ? normalizeDashboard(dashboard) : undefined
   const organizationCount = (key: 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks') => organization?.categories.find(item => item.key === key)?.count ?? 0
-  const problemCount = organizationCount('missing-media') + organizationCount('metadata') + organizationCount('images')
-  const recommendations = dashboardView?.recommendations ?? []
   const recommendationWall = recommendations.length
-    ? <MediaCardGrid>{recommendations.map((recommendation) => <Box key={recommendation.item.dataId} sx={{ minWidth: 0 }}>
+    ? <Box ref={recommendationViewport} sx={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(recommendations.length, recommendationLimit)}, minmax(0, 1fr))`, gap: { xs: 1.25, md: 1.5 }, overflow: 'hidden', pb: .5, '& > *': { minWidth: 0 } }}>{recommendations.slice(0, recommendationLimit).map((recommendation) => <Box key={recommendation.item.dataId}>
       <MediaCard item={recommendation.item} onPlay={play} onOpen={() => navigate(`/movies/${recommendation.item.dataId}`)}/>
       <Tooltip title={recommendation.reasons.join('；')}><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', mt: .5, px: .25 }}>{recommendation.reasons.slice(1).join(' · ')}</Typography></Tooltip>
-    </Box>)}</MediaCardGrid>
+    </Box>)}</Box>
     : <EmptyState title="暂无可能喜欢" description="收藏、正向评分或播放记录出现后，会按已有影片资料生成本地推荐。"/>
 
   const retryDashboard = () => { void load(false, true, false, true) }
@@ -241,17 +260,16 @@ export default function HomePage() {
           </Stack>
         </Stack>
       </Paper>
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0,3fr) minmax(320px,2fr)' }, gap: 2.5, alignItems: 'start' }}>
-      <Stack spacing={2.5}>
-      <SurfaceSection title="核心总览" description="媒体库与个人使用情况">
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'repeat(2,minmax(0,1fr))' }, gridTemplateAreas: { xs: '"core" "need" "materials" "data"', lg: '"core need" "materials data"' }, gap: 2.5, alignItems: 'stretch' }}>
+      <Box sx={{ gridArea: 'core', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="核心总览" description="媒体库与个人使用情况">
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
         <Box onClick={() => navigate('/media')} sx={{ cursor: 'pointer' }}><StatCard label="全部影片" value={dashboardView.movieCount} icon={<MovieRoundedIcon/>}/></Box>
         <Box onClick={() => navigate('/favorites')} sx={{ cursor: 'pointer' }}><StatCard label="收藏" value={dashboardView.favoriteCount} icon={<FavoriteRoundedIcon/>} tone="error.main"/></Box>
         <Box onClick={() => navigate('/history')} sx={{ cursor: 'pointer' }}><StatCard label="播放过" value={dashboardView.playedCount} icon={<PlayCircleRoundedIcon/>} tone="success.main"/></Box>
         <Box onClick={() => navigate('/tasks')} sx={{ cursor: 'pointer' }}><StatCard label="活动任务" value={dashboardView.activeTaskCount} icon={<SyncRoundedIcon/>} tone="warning.main"/></Box>
       </Box>
-      </SurfaceSection>
-      <SurfaceSection title="资料状态" description={`覆盖率分母：Standard ${dashboardView.standardMovieCount} 部`}>
+      </SurfaceSection></Box>
+      <Box sx={{ gridArea: 'materials', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="资料状态" description={`覆盖率分母：Standard ${dashboardView.standardMovieCount} 部`}>
           <Stack spacing={2}>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(3,minmax(0,1fr))' }, gap: 1 }}>
               <Box onClick={() => navigate('/media?health=complete')} sx={{ cursor: 'pointer' }}><StatCard label="已同步" value={dashboardView.completeMetadataCount} icon={<TaskAltRoundedIcon/>} tone="success.main"/></Box>
@@ -260,22 +278,25 @@ export default function HomePage() {
             </Box>
             <Typography variant="caption" color="text.secondary">完整规则：{dashboardView.metadataHealth.completeRule.join('、')}</Typography>
           </Stack>
-      </SurfaceSection>
+      </SurfaceSection></Box>
+      <Box sx={{ gridArea: 'need', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="需要处理" description="只读检查结果；问题数按类别累加，同一影片可能涉及多个类别。">
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))', lg: 'repeat(3,minmax(0,1fr))' }, gap: 1.25 }}>
+          <Box onClick={() => navigate('/smart-organization?category=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
+          <Box onClick={() => navigate('/smart-organization?category=orphans')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
+        </Box>
+      </SurfaceSection></Box>
+      <Box sx={{ gridArea: 'data', height: '100%', '& > .MuiPaper-root': { height: '100%' } }}><SurfaceSection title="数据问题处理" description="与数据问题处理页保持一致，点击卡片可直接查看对应问题。">
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2,minmax(0,1fr))', sm: 'repeat(3,minmax(0,1fr))' }, gap: 1.25 }}>
+          <Box onClick={() => navigate('/smart-organization?category=missing-media')} sx={{ cursor: 'pointer' }}><StatCard label="缺失文件" value={organizationCount('missing-media')} icon={<FolderOffRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => navigate('/smart-organization?category=metadata')} sx={{ cursor: 'pointer' }}><StatCard label="资料不完整" value={organizationCount('metadata')} icon={<DescriptionRoundedIcon/>} tone="warning.main"/></Box>
+          <Box onClick={() => navigate('/smart-organization?category=images')} sx={{ cursor: 'pointer' }}><StatCard label="图片异常" value={organizationCount('images')} icon={<BrokenImageRoundedIcon/>} tone="warning.main"/></Box>
+        </Box>
+      </SurfaceSection></Box>
+      </Box>
       <SurfaceSection title="可能喜欢" description="基于收藏、评分、播放记录和影片资料的本地规则推荐" action={<Button size="small" onClick={() => navigate('/media')}>浏览影片墙</Button>}>
         {recommendationWall}
       </SurfaceSection>
-      </Stack>
-      <Stack spacing={2.5}>
-      <SurfaceSection title="需要处理" description="只读检查结果；问题数按类别累加，同一影片可能涉及多个类别。">
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))', lg: 'repeat(4,minmax(0,1fr))' }, gap: 1.25 }}>
-          <Box onClick={() => navigate('/smart-organization')} sx={{ cursor: 'pointer' }}><StatCard label="问题" value={problemCount} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
-          <Box onClick={() => navigate('/smart-organization?category=duplicates')} sx={{ cursor: 'pointer' }}><StatCard label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon/>} tone="warning.main"/></Box>
-          <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon/>} tone="error.main"/></Box>
-          <Box onClick={() => navigate('/orphan-resources')} sx={{ cursor: 'pointer' }}><StatCard label={`孤立资源${orphans?.stale && orphans.status !== 'Never' ? ' · 需更新' : ''}`} value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/></Box>
-        </Box>
-      </SurfaceSection>
-      </Stack>
-      </Box>
     </Stack>}
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </Box>
