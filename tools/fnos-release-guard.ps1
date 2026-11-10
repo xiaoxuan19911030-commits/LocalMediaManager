@@ -60,6 +60,10 @@ function Assert-LmmComposeSingleSource([string]$ComposePath, [string]$TemplatePa
   if ($text.Contains("`r")) { throw 'COMPOSE_CRLF: fnOS Compose and its trusted template must use LF line endings.' }
   if (([regex]::Matches($text, '(?m)^      # LMM_MEDIA_VOLUME$')).Count -ne 1) { throw 'COMPOSE_MEDIA_MARKER: exactly one LMM_MEDIA_VOLUME marker is required.' }
   if (([regex]::Matches($text, '(?m)^      # LMM_STORAGE_VOLUMES$')).Count -ne 1) { throw 'COMPOSE_STORAGE_MARKER: exactly one LMM_STORAGE_VOLUMES marker is required.' }
+  if ($text -notmatch '(?m)^      - "0\.0\.0\.0:47931:47931"$') { throw 'COMPOSE_EDGE_BINDING: Remote Edge must publish 0.0.0.0:47931:47931 so DHCP changes do not require a new package.' }
+  if ($text -match '(?m)^      - "(?!0\.0\.0\.0:)(?:\d{1,3}\.){3}\d{1,3}:47931:47931"$') { throw 'COMPOSE_EDGE_BINDING: Remote Edge must not bind a fixed host IP.' }
+  if ($text -notmatch '(?m)^      LMM_EDGE_URL:\s+https://0\.0\.0\.0:47931$') { throw 'COMPOSE_EDGE_HTTPS: Remote Edge must listen with HTTPS.' }
+  if ($text -notmatch '(?m)^      LMM_EDGE_LAN_ONLY:\s+"1"$') { throw 'COMPOSE_EDGE_LAN_ONLY: Remote Edge must retain the LAN-only gate.' }
   foreach ($forbidden in @('LMM_PERSIST_ROOT', ':-/var/', '/vol1/', '/vol2/', '/vol3/', ':latest', 'fnos-test',
                            'scraper-proxy', 'metatube', 'amane', 'xray', 'LMM_DOCKER_PROVIDER', 'LMM_EXTERNAL_IMAGE_PROXY',
                            'LMM_JAVBUS_PROXY_URL', 'build:', 'image: nginx')) {

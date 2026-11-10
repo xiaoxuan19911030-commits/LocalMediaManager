@@ -17,7 +17,7 @@ name: localmediamanager
 
 services:
   localmediamanager-server:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.6.6
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.6.7
     pull_policy: never
     restart: unless-stopped
     logging:
@@ -64,7 +64,7 @@ services:
       - nas-public-proxy-net
 
   localmediamanager-gateway-proxy:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:2.6.6
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:2.6.7
     pull_policy: never
     restart: unless-stopped
     logging:
@@ -91,7 +91,7 @@ services:
       start_period: 5s
 
   localmediamanager-remote-edge:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.6.6
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.6.7
     pull_policy: never
     restart: unless-stopped
     logging:
@@ -104,11 +104,17 @@ services:
         condition: service_healthy
     expose:
       - "47931"
+    # Publish on every local IPv4 interface so DHCP/router changes do not
+    # invalidate the service. Remote Edge still enforces HTTPS and LAN_ONLY
+    # before forwarding any request to the internal Server service.
     ports:
-      - "192.168.3.17:47931:47931"
+      - "0.0.0.0:47931:47931"
     environment:
       LMM_EDGE_SERVER_ORIGIN: http://localmediamanager-server:47831
       LMM_EDGE_URL: https://0.0.0.0:47931
+      # Optional comma-separated stable DNS names/IPs for a newly generated certificate.
+      # Existing persistent certificates are never replaced automatically.
+      LMM_EDGE_CERTIFICATE_HOSTNAMES: ${LMM_EDGE_CERTIFICATE_HOSTNAMES:-localmediamanager-remote-edge}
       LMM_EDGE_CERTIFICATE_PATH: /certs/edge.crt
       LMM_EDGE_CERTIFICATE_KEY_PATH: /certs/edge.key
       LMM_EDGE_LAN_ONLY: "1"

@@ -400,3 +400,11 @@
 - 交付后核验：NAS `/health` 仍为 2.6.1，小时级运行记录、976 条 Running 任务和卡住的健康检查均未变化；未自动上传或安装 2.6.2。
 - FPK 交付：`artifacts/fnos-release-2.6.2/localmediamanager-2.6.2.fpk` 已通过 FPK 原生内容、Web revision 和 Compose 校验；具体 SHA-256 以最终构建输出记录为准，绑定发布提交 revision。
 - 镜像 tar 阻塞：Server 2.6.2 的 Docker `dotnet restore` 在本机网络环境长时间无输出，重试后仍停止；没有用旧镜像冒充新 revision，镜像 tar 待网络恢复后生成。
+
+## 2026-11-09 - FNOS-REMOTE-EDGE-DYNAMIC-HOST-BINDING
+
+- **用户授权与范围：** 用户要求修复 NAS 更换局域网 IP 后无需改源码、重新打包或重装即可继续提供服务；本轮只修改 Remote Edge Compose、证书首次生成配置、桌面端地址提示和发布门禁，不部署 NAS，不修改数据库、媒体文件、Token、历史记录或用户配置。
+- **根因：** 两份受信 Compose 曾将 Remote Edge 宿主端口固定绑定到 `192.168.3.17:47931`，路由器换网段后端口发布失效；桌面端虽已支持任意合法主机名，但界面没有提示稳定主机名用法。
+- **处理：** 两份 Compose 改为 `0.0.0.0:47931:47931`，保留 HTTPS、`LMM_EDGE_LAN_ONLY=1` 和容器服务名上游；发布门禁拒绝固定宿主 IPv4 绑定。Remote Edge 首次生成证书支持 `LMM_EDGE_CERTIFICATE_HOSTNAMES` 的逗号分隔 DNS/IP（含 IPv6）SAN，已有持久证书不会被自动覆盖；桌面端设置页提示优先使用稳定主机名并可直接修改地址后测试重连。
+- **验证：** 两份 Compose 解析为宿主端口 `47931`、目标端口 `47931`、HTTPS `https://0.0.0.0:47931`、LAN-only `1` 和内部上游 `localmediamanager-server:47831`；模板字节一致；Remote Edge 16/16；Web TypeScript/Vite 构建、Shell 语法、发布门禁动态绑定检查和隔离证书 SAN（DNS、IPv4、IPv6）均通过。只读检查发现当前 NAS `192.168.10.21:47931` 尚未可连接，说明源码尚未部署到现场；真实 NAS 重建、fnOS 防火墙/WAN 入口及现有旧证书 SAN 仍需按正式部署流程验收。
+- **安全边界：** `0.0.0.0` 仅扩大 Docker 监听接口，代码仍通过 HTTPS、LAN-only RFC1918/ULA 过滤和认证边界；不得配置路由器端口转发。现有证书若只包含旧 IP，必须按受信证书轮换流程处理，不能由启动脚本静默替换。

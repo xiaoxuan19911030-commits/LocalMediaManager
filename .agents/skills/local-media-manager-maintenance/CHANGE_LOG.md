@@ -4307,3 +4307,8 @@
 - **产物：** `src-tauri/target/release/bundle/nsis/Local Media Manager_2.6.6_x64-setup.exe`；SHA-256 `A9095D946BE0964CF103515AC347A91CD48EC9864D5AFF0CC34E7A9C3390B8F6`；文件版本与产品版本均为 2.6.6。
 - **验证：** `pnpm tauri:build` 完成，包含 Web TypeScript、Vite、Rust Release 和 NSIS 构建；未部署 NAS，未修改数据库、媒体文件或用户设置。
 
+## 2026-11-09 — FNOS-REMOTE-EDGE-DYNAMIC-HOST-BINDING
+
+- **用户授权与范围：** 用户授权修复 NAS 局域网 IP 变化适配；本轮只改 Remote Edge Compose、首次证书生成选项、桌面端地址提示和发布门禁，不部署 NAS，不修改数据库、媒体文件、Token、历史记录或用户配置。
+- **根因与处理：** 两份受信 Compose 的 `192.168.3.17:47931` 固定宿主绑定改为 `0.0.0.0:47931:47931`，继续使用 HTTPS、`LMM_EDGE_LAN_ONLY=1` 和 Docker 服务名上游；门禁禁止固定宿主 IPv4。首次缺证书时，`LMM_EDGE_CERTIFICATE_HOSTNAMES` 可提供逗号分隔的 DNS/IP SAN（含 IPv6），已有持久证书不自动覆盖；设置页提示优先使用稳定主机名并支持地址变更后的测试重连。
+- **验证与未完成：** 两份 Compose 解析、模板字节一致性、Remote Edge 16/16、Web TypeScript/Vite 构建、Shell 语法、发布门禁动态绑定检查和隔离证书 SAN（DNS、IPv4、IPv6）均通过；只读检查发现当前 NAS `192.168.10.21:47931` 尚未可连接，源码尚未部署到现场；真实 NAS 重建、fnOS 防火墙/WAN 入口及旧证书 SAN 仍需正式部署流程验收，不能用本地验证替代。
