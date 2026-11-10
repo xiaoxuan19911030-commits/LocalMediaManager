@@ -7,7 +7,8 @@ public sealed class MetadataSyncService(
     MetadataProviderSettingsService settings,
     MdcNgProvider mdcNg,
     MovieMetadataImporter? importer = null,
-    MovieImageImporter? imageImporter = null)
+    MovieImageImporter? imageImporter = null,
+    CoverCropService? coverCrops = null)
 {
     public const string MdcNgProviderId = "mdc-ng";
 
@@ -56,6 +57,11 @@ public sealed class MetadataSyncService(
                         await settings.ReadNetworkAsync());
                 }
                 import = await importer.ImportAsync(request.MovieId.Value, scrape.Metadata, request.Overwrite, images?.PreparedFiles, cancellationToken);
+                if (coverCrops is not null) {
+                    try { await coverCrops.ResolveAsync(request.MovieId.Value, cancellationToken); }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                    catch (Exception error) { images = images is null ? null : images with { Warnings = images.Warnings.Append($"CoverCrop: {error.Message}").ToArray() }; }
+                }
                 if (imageImporter is not null) {
                     MdcNgSettingsDto imageSettings = await settings.ReadMdcNgAsync();
                     MovieImageImportResult actorImages = await imageImporter.ImportActorImagesAsync(scrape.Metadata, imageSettings.TimeoutSeconds, request.Overwrite, cancellationToken,

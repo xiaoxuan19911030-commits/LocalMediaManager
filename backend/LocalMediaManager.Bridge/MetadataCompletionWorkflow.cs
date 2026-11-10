@@ -224,6 +224,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
     private readonly IMovieNumberExtractor movieNumberExtractor;
     private readonly TaskLogService logs;
     private readonly ProviderDiagnosticsService? diagnostics;
+    private readonly CoverCropService? coverCrops;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
@@ -243,7 +244,8 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         TaskLogService logs,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
         ProviderDiagnosticsService? diagnostics = null,
-        MovieImageImporter? actorImageImporter = null)
+        MovieImageImporter? actorImageImporter = null,
+        CoverCropService? coverCrops = null)
     {
         this.databasePath = databasePath;
         this.pathResolver = pathResolver;
@@ -258,6 +260,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         this.logs = logs;
         this.delay = delay ?? Task.Delay;
         this.diagnostics = diagnostics;
+        this.coverCrops = coverCrops;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -869,6 +872,11 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                 SyncMovie movie = new(current.MovieId, current.Code, current.Title, current.Description,
                     current.ReleaseDate, current.DurationSeconds, current.VideoPath, current.NfoPath);
                 await writer.ApplyAsync(taskId, movie, aggregate, new(savedImages, nfoPath, createdPaths), false, token);
+                if (coverCrops is not null && savedImages.Count > 0) {
+                    try { await coverCrops.ResolveAsync(item.MovieId, token); }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception error) { await logs.WriteAsync(taskId, "Warning", $"封面焦点预计算失败，影片墙将后台补算：{error.Message}", token); }
+                }
                 after = await CaptureSnapshotAsync(item.MovieId, token);
                 afterValues = SnapshotValues(after);
                 try { await WriteAuditAsync(taskId, rollbackToken, before, after, token); }

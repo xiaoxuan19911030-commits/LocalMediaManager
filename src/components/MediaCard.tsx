@@ -61,13 +61,15 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
 
 export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu, coverCropScope }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; coverCropScope?: CoverCropBatchScope }) {
   const [coverFailed, setCoverFailed] = useState(false)
-  const [coverPosition, setCoverPosition] = useState('50% 50%')
+  const [coverPosition, setCoverPosition] = useState(() => item.coverCrop ? `${(item.coverCrop.focusX * 100).toFixed(2)}% ${(item.coverCrop.focusY * 100).toFixed(2)}%` : '50% 50%')
   const coverVisible = useRef(false)
   const coverScopeRef = useRef<CoverCropBatchScope | undefined>(coverCropScope)
   if (import.meta.env.DEV) console.debug('[MediaCard] Render Start', { id: item.dataId, code: item.code })
   const clickTimer = useRef<number | undefined>(undefined)
   useEffect(() => setCoverFailed(false), [item.coverUrl])
-  useEffect(() => setCoverPosition('50% 50%'), [item.coverUrl])
+  useEffect(() => {
+    setCoverPosition(item.coverCrop ? `${(item.coverCrop.focusX * 100).toFixed(2)}% ${(item.coverCrop.focusY * 100).toFixed(2)}%` : '50% 50%')
+  }, [item.coverCrop, item.coverUrl])
   const resolveCoverFocus = useCallback(() => coverCropForMovie(item.dataId, coverCropScope)
     .then(crop => setCoverPosition(`${(crop.focusX * 100).toFixed(2)}% ${(crop.focusY * 100).toFixed(2)}%`))
     .catch(() => undefined), [coverCropScope, item.dataId])
@@ -76,10 +78,10 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
       coverScopeRef.current = coverCropScope
       coverVisible.current = false
     }
-    if (coverVisible.current) return
+    if (coverVisible.current || item.coverCrop) return
     coverVisible.current = true
     void resolveCoverFocus()
-  }, [resolveCoverFocus])
+  }, [item.coverCrop, resolveCoverFocus])
   useEffect(() => { coverVisible.current = false }, [item.coverUrl, item.dataId])
   useEffect(() => {
     const refreshCoverFocus = (event: Event) => {

@@ -70,6 +70,13 @@ fn data_root(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().resource_dir().map(|path| path.join("数据")).map_err(|error| format!("无法确定本地数据目录：{error}"))
 }
 
+fn ensure_data_root(root: &Path) -> Result<(), String> {
+    for child in ["data", "config", "logs"] {
+        fs::create_dir_all(root.join(child)).map_err(|error| format!("无法创建本地数据目录 {}：{error}", root.join(child).display()))?;
+    }
+    Ok(())
+}
+
 fn log_root() -> PathBuf {
     std::env::var_os("LMM_LOG_ROOT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"D:\自用软件\部署安装目录\本地媒体管理器\数据\logs"))
 }
@@ -133,6 +140,7 @@ fn save_client_runtime(app: AppHandle, settings: ClientRuntimeSettings, process:
     let mut started_here = false;
     if value.server_mode == "Local" && current.server_mode.eq_ignore_ascii_case("Remote") {
         let root = data_root(&app)?;
+        ensure_data_root(&root)?;
         let managed_running = if let Ok(mut guard) = process.0.lock() {
             if let Some(child) = guard.as_mut() {
                 match child.try_wait() { Ok(None) => true, Ok(Some(_)) | Err(_) => { *guard = None; false } }
@@ -632,6 +640,7 @@ pub fn run() {
             let process = app.state::<BridgeProcess>();
             let token_state = app.state::<BridgeSessionToken>();
             let data_root = match data_root(&app.handle()) { Ok(root) => root, Err(error) => return Err(error.into()) };
+            if let Err(error) = ensure_data_root(&data_root) { return Err(error.into()); }
             if let Err(error) = run_local_migration(&app.handle(), &data_root) { return Err(error.into()); }
             let (child, token) = match spawn_local_bridge(&app.handle(), &data_root) { Ok(value) => value, Err(error) => return Err(error.into()) };
             *process.0.lock().map_err(|_| "无法保存本地 Bridge 状态。")? = Some(child);

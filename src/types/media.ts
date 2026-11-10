@@ -29,6 +29,7 @@ export interface MediaItem {
   metadataStatus: MetadataStatus
   fileCount?: number
   segmentCount?: number
+  coverCrop?: CoverCrop
 }
 
 export interface MediaPageResult {

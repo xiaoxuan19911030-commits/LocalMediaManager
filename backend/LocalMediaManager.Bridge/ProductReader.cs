@@ -13,6 +13,7 @@ public sealed record MediaCardDto(long DataId, string Code, string Title, string
     // These values are projected with the movie-wall query so cards do not need per-card database reads.
     public long FileCount { get; init; } = 1;
     public long SegmentCount { get; init; }
+    public CoverCropDto? CoverCrop { get; init; }
 }
 public sealed record DashboardActivityDto(string Type, string Title, string Detail, string? CreatedAt, long? MovieId);
 public sealed record DashboardEntityDto(long Id, string Name, long MovieCount);
@@ -1509,6 +1510,7 @@ public static class ProductReader
     {
         await using var connection = await OpenAsync(databasePath);
         string cardImageSource = await ReadImageSourceSettingAsync(connection, "movieWall.wallImageSource", "poster");
+        bool hasCoverCropSettings = await TableExistsAsync(connection, "MovieCoverCropSettings");
         string displayCover = await TableExistsAsync(connection, "GeneratedCoverInfo")
             ? "(EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND g.GeneratedCoverPath IS NOT NULL))"
             : "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL)";
@@ -1528,7 +1530,10 @@ public static class ProductReader
                    COALESCE(s.UserRating,0),CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),{displayCover},
                    {metadataColumns},
                    (SELECT COUNT(*) FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' AND mf.ExistsState<>'Missing'),
-                   (SELECT COUNT(*) FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' AND mf.ExistsState<>'Missing' AND lower(COALESCE(mf.FileName,'')) GLOB '*-part[0-9]*.*')
+                   (SELECT COUNT(*) FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.MediaType='Video' AND mf.ExistsState<>'Missing' AND lower(COALESCE(mf.FileName,'')) GLOB '*-part[0-9]*.*'),
+                   {(hasCoverCropSettings ? "(SELECT CoverCropMode FROM MovieCoverCropSettings cc WHERE cc.MovieId=m.Id LIMIT 1)" : "NULL")},
+                   {(hasCoverCropSettings ? "(SELECT CoverFocusX FROM MovieCoverCropSettings cc WHERE cc.MovieId=m.Id LIMIT 1)" : "NULL")},
+                   {(hasCoverCropSettings ? "(SELECT CoverFocusY FROM MovieCoverCropSettings cc WHERE cc.MovieId=m.Id LIMIT 1)" : "NULL")}
               FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id
               WHERE {condition} GROUP BY m.Id ORDER BY {FilePresenceOrderSql(filePresenceFirst)},{orderBy} LIMIT $limit OFFSET $offset
             """;
@@ -1587,7 +1592,18 @@ public static class ProductReader
     private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource, int aggregateStart = -1)
     {
         MediaCardDto card = new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{reader.GetInt64(0)}/primary?variant=thumbnail&source={imageSource}&v=wall-thumbnail-v4":null,MetadataStatusFromReader(reader,9));
-        return aggregateStart >= 0 ? card with { FileCount = reader.GetInt64(aggregateStart), SegmentCount = reader.GetInt64(aggregateStart + 1) } : card;
+        if (aggregateStart >= 0) {
+            CoverCropDto? crop = null;
+            int modeIndex = aggregateStart + 2;
+            if (!reader.IsDBNull(modeIndex)) {
+                string mode = reader.GetString(modeIndex);
+                double x = reader.IsDBNull(modeIndex + 1) ? .5 : reader.GetDouble(modeIndex + 1);
+                double y = reader.IsDBNull(modeIndex + 2) ? .5 : reader.GetDouble(modeIndex + 2);
+                crop = new(mode, x, y, mode is "Left" or "Center" or "Right");
+            }
+            return card with { FileCount = reader.GetInt64(aggregateStart), SegmentCount = reader.GetInt64(aggregateStart + 1), CoverCrop = crop };
+        }
+        return card;
     }
     private static async Task<IReadOnlyList<SearchEntityDto>> ReadEntitiesAsync(SqliteConnection connection,string table,string relation,string key,string like,int limit){
         await using var command=connection.CreateCommand();command.CommandText=$"SELECT e.Id,e.Name,COUNT(r.MovieId) FROM {table} e LEFT JOIN {relation} r ON r.{key}=e.Id WHERE e.Name LIKE $like ESCAPE '\\' GROUP BY e.Id ORDER BY COUNT(r.MovieId) DESC,e.Name LIMIT $limit";command.Parameters.AddWithValue("$like",like);command.Parameters.AddWithValue("$limit",limit);
