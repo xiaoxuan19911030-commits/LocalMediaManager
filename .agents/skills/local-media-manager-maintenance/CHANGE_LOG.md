@@ -4358,3 +4358,10 @@
 - **根因：** Desktop Bridge 原先把数据目录放在 Tauri resource 目录，并把日志默认写到开发机固定路径；安装目录或资源目录缺失/不可写时，Bridge 在创建数据库保护文件前崩溃，日志出现 `DirectoryNotFoundException`。
 - **处理：** 默认改用 Tauri 用户可写的 `app_local_data_dir()/数据` 与 `app_local_data_dir()/logs`；保留 `LMM_DATA_ROOT`、`LMM_LOG_ROOT` 环境变量覆盖能力，测试和已有受控运行方式兼容。版本统一递增至 2.7.0。
 - **验证：** 待执行 Desktop TypeScript、Rust Release、NSIS 构建及安装包内容核验；未连接或修改 NAS，未迁移、删除或覆盖正式数据库和媒体文件。
+
+## 2026-11-11 - DESKTOP-REMOTE-ADDRESS-PERSISTENCE-2.7.1
+
+- **用户授权与范围：** 用户反馈修改 NAS 地址后测试仍显示 `Failed to fetch` 且桌面端继续使用旧地址；仅修正 Remote 地址保存时机，不修改 NAS、数据库、媒体文件或认证语义。
+- **根因：** 设置页在 `/health` 请求成功后才调用 `saveClientRuntime`；NAS 不可达时新地址未保存，下一次启动继续读取旧 IP。
+- **处理：** 测试连接前先持久化规范化的 Remote 地址；连接失败时保留该地址供后续重试，连接成功后继续执行健康检查和 Server 信息读取。
+- **验证：** 待执行 Desktop TypeScript、Rust Release、NSIS 构建；未连接或修改 NAS。

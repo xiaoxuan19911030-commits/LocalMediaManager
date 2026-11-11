@@ -653,10 +653,13 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
     const normalized = url.trim().replace(/\/$/, '')
     if (!/^https?:\/\/[^\s]+$/i.test(normalized)) { setMessage('请输入有效的 http/https Server 地址。'); return }
     try {
-      const health = await fetch(`${normalized}/health`).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<BridgeHealth> })
-      if (health.product !== 'Local Media Manager') throw new Error('Server 类型不兼容。')
+      // Persist the candidate first so an unreachable NAS address remains
+      // available for the next retry instead of silently reverting to the
+      // previous (often stale) address after a failed fetch.
       const saved = await bridge.saveClientRuntime({ serverMode: 'Remote', serverUrl: normalized })
       setRuntime(saved)
+      const health = await fetch(`${normalized}/health`).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<BridgeHealth> })
+      if (health.product !== 'Local Media Manager') throw new Error('Server 类型不兼容。')
       const server = await bridge.serverInfo()
       setInfo({ ...health, ...server }); setMessage('地址可达。局域网 API 已连接，无需设备配对。'); onRuntimeReady?.()
     } catch (error) { setMessage(`连接失败：${error instanceof Error ? error.message : String(error)}`) }
