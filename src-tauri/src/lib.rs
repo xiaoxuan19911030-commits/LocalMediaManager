@@ -67,7 +67,13 @@ fn normalized_runtime(settings: ClientRuntimeSettings) -> Result<ClientRuntimeSe
 }
 
 fn data_root(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().resource_dir().map(|path| path.join("数据")).map_err(|error| format!("无法确定本地数据目录：{error}"))
+    if let Some(value) = std::env::var_os("LMM_DATA_ROOT") {
+        let value = PathBuf::from(value);
+        if !value.as_os_str().is_empty() { return Ok(value); }
+    }
+    app.path().app_local_data_dir()
+        .map(|path| path.join("数据"))
+        .map_err(|error| format!("无法确定本地数据目录：{error}"))
 }
 
 fn ensure_data_root(root: &Path) -> Result<(), String> {
@@ -77,8 +83,10 @@ fn ensure_data_root(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn log_root() -> PathBuf {
-    std::env::var_os("LMM_LOG_ROOT").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"D:\自用软件\部署安装目录\本地媒体管理器\数据\logs"))
+fn log_root(app: &AppHandle) -> PathBuf {
+    std::env::var_os("LMM_LOG_ROOT").map(PathBuf::from).unwrap_or_else(|| {
+        app.path().app_local_data_dir().map(|path| path.join("logs")).unwrap_or_else(|_| PathBuf::from("logs"))
+    })
 }
 
 fn run_local_migration(app: &AppHandle, root: &Path) -> Result<(), String> {
@@ -88,7 +96,7 @@ fn run_local_migration(app: &AppHandle, root: &Path) -> Result<(), String> {
     command.args(["upgrade", "--confirm"]);
     command.env("LMM_NEXT_DATA_ROOT", root);
     command.env("LMM_LEGACY_ROOT", root);
-    configure_release_process(&mut command, &log_root().join("migration.log")).map_err(|error| format!("数据库升级日志初始化失败：{error}"))?;
+    configure_release_process(&mut command, &log_root(app).join("migration.log")).map_err(|error| format!("数据库升级日志初始化失败：{error}"))?;
     let status = command.status().map_err(|error| format!("数据库升级启动失败：{error}"))?;
     if !status.success() { return Err(format!("数据库升级失败：{status}")); }
     Ok(())
@@ -101,7 +109,7 @@ fn spawn_local_bridge(app: &AppHandle, root: &Path) -> Result<(Child, String), S
     command.env("LMM_BRIDGE_TOKEN", &token);
     command.env("LMM_DATA_ROOT", root);
     command.env("LMM_LEGACY_ROOT", root);
-    configure_release_process(&mut command, &log_root().join("bridge.log")).map_err(|error| format!("Bridge 日志初始化失败：{error}"))?;
+    configure_release_process(&mut command, &log_root(app).join("bridge.log")).map_err(|error| format!("Bridge 日志初始化失败：{error}"))?;
     let child = command.spawn().map_err(|error| format!("Bridge 启动失败：{error}"))?;
     Ok((child, token))
 }

@@ -4351,3 +4351,10 @@
 - **处理：** 缩略图加载失败时，复用同一影片资源地址改请求 `variant=original&source=poster`；原始海报也失败后才显示“暂无海报”。ticket 仍由现有短期凭证流程签发，不绕过鉴权。
 - **验证：** 待执行 Web 类型检查、构建及影片墙请求模型测试；未部署 NAS，未执行媒体扫描或缓存重建。
 - **防复发：** 每张卡片最多执行一次缩略图到原图回退，避免失败重试循环。
+
+## 2026-11-11 - DESKTOP-DATA-ROOT-AND-LOG-PATH-2.7.0
+
+- **用户授权与范围：** 用户确认直接修复桌面端不可用问题并重新打包；仅调整 Windows Desktop 本地数据与日志目录定位，不修改数据库结构、媒体文件、NAS 配置或用户数据内容。
+- **根因：** Desktop Bridge 原先把数据目录放在 Tauri resource 目录，并把日志默认写到开发机固定路径；安装目录或资源目录缺失/不可写时，Bridge 在创建数据库保护文件前崩溃，日志出现 `DirectoryNotFoundException`。
+- **处理：** 默认改用 Tauri 用户可写的 `app_local_data_dir()/数据` 与 `app_local_data_dir()/logs`；保留 `LMM_DATA_ROOT`、`LMM_LOG_ROOT` 环境变量覆盖能力，测试和已有受控运行方式兼容。版本统一递增至 2.7.0。
+- **验证：** 待执行 Desktop TypeScript、Rust Release、NSIS 构建及安装包内容核验；未连接或修改 NAS，未迁移、删除或覆盖正式数据库和媒体文件。
