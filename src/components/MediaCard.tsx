@@ -18,6 +18,18 @@ const isRecent = (value: string) => {
   return Number.isFinite(time) && Date.now() - time < 30 * 24 * 60 * 60 * 1000
 }
 
+function originalPosterUrl(url: string) {
+  try {
+    const parsed = new URL(url, typeof window === 'undefined' ? 'http://localhost' : window.location.href)
+    parsed.searchParams.set('variant', 'original')
+    parsed.searchParams.set('source', 'poster')
+    parsed.searchParams.delete('ticket')
+    return parsed.toString()
+  } catch {
+    return url
+  }
+}
+
 export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onPageCapacityChange, measureOnly = false, diagnostic = movieWallDiagnostic }: { children?: ReactNode; display?: MovieWallDisplaySettings; onPageCapacityChange?: (capacity: number) => void; measureOnly?: boolean; diagnostic?: typeof movieWallDiagnostic }) {
   const gridRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -61,12 +73,18 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
 
 export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu, coverCropScope }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; coverCropScope?: CoverCropBatchScope }) {
   const [coverFailed, setCoverFailed] = useState(false)
+  const [coverUrl, setCoverUrl] = useState(item.coverUrl)
+  const [coverFallback, setCoverFallback] = useState(false)
   const [coverPosition, setCoverPosition] = useState(() => item.coverCrop ? `${(item.coverCrop.focusX * 100).toFixed(2)}% ${(item.coverCrop.focusY * 100).toFixed(2)}%` : '50% 50%')
   const coverVisible = useRef(false)
   const coverScopeRef = useRef<CoverCropBatchScope | undefined>(coverCropScope)
   if (import.meta.env.DEV) console.debug('[MediaCard] Render Start', { id: item.dataId, code: item.code })
   const clickTimer = useRef<number | undefined>(undefined)
-  useEffect(() => setCoverFailed(false), [item.coverUrl])
+  useEffect(() => {
+    setCoverFailed(false)
+    setCoverFallback(false)
+    setCoverUrl(item.coverUrl)
+  }, [item.coverUrl])
   useEffect(() => {
     setCoverPosition(item.coverCrop ? `${(item.coverCrop.focusX * 100).toFixed(2)}% ${(item.coverCrop.focusY * 100).toFixed(2)}%` : '50% 50%')
   }, [item.coverCrop, item.coverUrl])
@@ -82,7 +100,7 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
     coverVisible.current = true
     void resolveCoverFocus()
   }, [item.coverCrop, resolveCoverFocus])
-  useEffect(() => { coverVisible.current = false }, [item.coverUrl, item.dataId])
+  useEffect(() => { coverVisible.current = false }, [coverUrl, item.dataId])
   useEffect(() => {
     const refreshCoverFocus = (event: Event) => {
       if ((event as CustomEvent<number>).detail === item.dataId && coverVisible.current) {
@@ -109,9 +127,19 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
         '&:hover .media-play': { opacity: 1, transform: 'translate(-50%,-50%) scale(1)' }, '&:hover .media-image': { transform: 'scale(1.025)' },
         '@media (prefers-reduced-motion: reduce)': { transition: 'none', '& .media-image, & .media-play': { transition: 'none' } } }}>
       <Box sx={{ position: 'relative', aspectRatio: movieWallAspectRatio[display.posterOrientation], bgcolor: 'action.hover', overflow: 'hidden' }}>
-        {item.coverUrl && !coverFailed ? (
+        {coverUrl && !coverFailed ? (
           <Box className="media-image" sx={{ position: 'absolute', inset: 0, transition: 'transform .35s cubic-bezier(.2,.8,.2,1)' }}>
-            <SmartImage src={item.coverUrl} alt={primaryText} position={coverPosition} onVisible={handleCoverVisible} onError={() => setCoverFailed(true)}/>
+            <SmartImage src={coverUrl} alt={primaryText} position={coverPosition} onVisible={handleCoverVisible} onError={() => {
+              if (!coverFallback && item.coverUrl) {
+                const fallback = originalPosterUrl(item.coverUrl)
+                if (fallback !== coverUrl) {
+                  setCoverFallback(true)
+                  setCoverUrl(fallback)
+                  return
+                }
+              }
+              setCoverFailed(true)
+            }}/>
           </Box>
         ) : (
           <Box sx={{ height: '100%', display: 'grid', placeItems: 'center', color: 'text.disabled', px: 1.5, textAlign: 'center', bgcolor: 'action.hover' }}>暂无海报</Box>

@@ -24,6 +24,9 @@ test('movie wall batches cover-crop requests and keeps lazy image loading', () =
   assert.match(resources, /inflight = new Map/)
   assert.match(resources, /inflight\.set\(key, request\)/)
   assert.match(card, /<SmartImage[^>]+onVisible=/)
+  assert.match(card, /variant.*original/)
+  assert.match(card, /source.*poster/)
+  assert.match(card, /coverFallback/)
 })
 
 function movieWallSource() { return readFileSync(resolve(root, 'src/components/workspace/MovieWall.tsx'), 'utf8') }

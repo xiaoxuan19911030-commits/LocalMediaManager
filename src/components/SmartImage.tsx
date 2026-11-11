@@ -7,6 +7,10 @@ import { normalizeWebAssetUrl } from '@/services/clientPlatform'
 
 const memoryCache = new Map<string, string>()
 
+function rememberImage(url: string) {
+  memoryCache.set(url, url)
+}
+
 export function clearImageMemoryCache(url?: string) {
   if (url) memoryCache.delete(url)
   else memoryCache.clear()
@@ -67,6 +71,14 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
       try {
         const url = resource ? await resolveImageResource(resource, force) : normalizedSrc
         if (!active) return
+        const cachedResolved = memoryCache.get(url)
+        if (cachedResolved) {
+          setLoaded(cachedResolved)
+          completed = true
+          recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_TOTAL', durationMs: performance.now() - startedAt, result: 'Success', extra: { cache: 'memory-resolved-url', source: normalizedSrc.split('?')[0] } })
+          callbacks.current.onLoad?.()
+          return
+        }
         recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_TICKET_READY', durationMs: performance.now() - ticketStartedAt, result: 'Success', extra: { attempt, ticketSource: resource ? 'ExistingResolver-cache-or-shared-request' : 'NotApplicable', ticketRequestRelationship: 'Unknown' } })
         recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_NETWORK_DISPATCH', durationMs: performance.now() - startedAt, result: 'Started', extra: { source: normalizedSrc.split('?')[0], clientStartedUtcMs: performance.timeOrigin + startedAt, dispatchUtcMs: Date.now(), gatewayNetworkVisibility: 'Unknown' } })
         // Keep the ticket URL stable so browser and Bridge caches can reuse
@@ -83,6 +95,7 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
     image.onload = () => {
       if (active) {
         completed = true
+        rememberImage(image.src)
         if (!resource) memoryCache.set(normalizedSrc, image.src)
         const decodeStartedAt = performance.now()
         const decode = typeof image.decode === 'function' ? image.decode().catch(() => undefined) : Promise.resolve()

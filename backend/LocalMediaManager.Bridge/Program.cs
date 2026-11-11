@@ -1447,7 +1447,11 @@ static IResult CachedImageResult(HttpContext context, ImageAssetContent content)
     PerformanceDiagnosticsRuntime.Service?.Record("Image", "Response", "IMAGE_FILE_OPEN", 0, "Success", null,
         new Dictionary<string, object?> { ["pathKey"] = pathKey, ["sourceBytes"] = file.Length, ["mime"] = content.ContentType, ["requestId"] = requestId, ["responsePreparation"] = "file-metadata" });
     string etag = $"\"lmm-{file.Length:x}-{file.LastWriteTimeUtc.Ticks:x}\"";
-    context.Response.Headers.CacheControl = "public, max-age=0, must-revalidate";
+    // Image URLs already carry a short-lived access ticket.  Revalidating every
+    // render made the NAS gateway reopen the same thumbnail on every remount,
+    // even when the ticket URL and file were unchanged.  Keep the cache private
+    // to the authenticated browser and bounded by the ticket lifetime.
+    context.Response.Headers.CacheControl = "private, max-age=60";
     context.Response.Headers.ETag = etag;
     context.Response.Headers.LastModified = file.LastWriteTimeUtc.ToUniversalTime().ToString("R", System.Globalization.CultureInfo.InvariantCulture);
     if (string.Equals(context.Request.Headers.IfNoneMatch.ToString(), etag, StringComparison.Ordinal))

@@ -4336,3 +4336,18 @@
 - **根因：** `AdaptiveMetadataScheduler` 已注册并有测试入口，但生产 `MetadataSyncExecutor` 的 `adaptiveEnabled` 默认关闭，实际仍可能按固定 20 个整任务工作流运行；阶段限流虽存在，未把 Provider 近期失败、后台结果缓冲和内存压力反馈给整任务调度器。
 - **处理：** 正式执行器默认启用调度器；前台 SQLite 活跃、Provider 近期失败、BackgroundBuffer 堆积和 GC 内存压力会触发降档，稳定后按 1→2→4 逐级恢复；内存或缓冲达到严重阈值时进入单任务保护。修正了启动时误把“尚未发生失败”判为 Provider 压力的问题。
 - **验证：** Bridge 全量测试 965/965 通过（此前完整回归）；本轮调度专项 3/3 通过；Bridge 构建 0 errors；既有编译警告保持不变。未部署 NAS，未修改数据库或媒体数据。
+
+## 2026-11-11 - MOVIEWALL-IMAGE-CACHE-REVALIDATION
+
+- **用户授权与范围：** 用户授权修复 NAS 影片墙加载性能；仅调整图片响应缓存策略与前端已解析图片的会话内复用，不修改数据库、媒体文件、图片源文件、Token 生命周期或页面业务语义。
+- **根因：** 图片响应原先固定返回 `public, max-age=0, must-revalidate`，导致 NAS 网关在同一短期 ticket URL 下重复重新打开和校验缩略图；SmartImage 对带 ticket 的已解析 URL 也未建立会话内复用。
+- **处理：** 图片响应改为 `private, max-age=60`，不允许共享代理缓存；SmartImage 对已解析 ticket URL 建立内存复用，减少组件重挂载时的重复图片请求。
+- **验证：** 待执行 Web TypeScript/Vite 构建与 Bridge 专项测试；未部署 NAS，未执行数据库、媒体库或缓存重建。
+- **防复发：** 保持 ticket 短期有效，图片缓存时间不超过 ticket 安全窗口；性能诊断继续区分 ticket、网络、文件打开和解码阶段。
+
+## 2026-11-11 - MOVIEWALL-THUMBNAIL-ORIGINAL-FALLBACK
+
+- **用户授权与范围：** 用户明确授权补充影片墙缩略图 404 回退原始海报；仅调整卡片图片显示回退，不修改数据库、媒体文件、图片缓存或用户数据。
+- **处理：** 缩略图加载失败时，复用同一影片资源地址改请求 `variant=original&source=poster`；原始海报也失败后才显示“暂无海报”。ticket 仍由现有短期凭证流程签发，不绕过鉴权。
+- **验证：** 待执行 Web 类型检查、构建及影片墙请求模型测试；未部署 NAS，未执行媒体扫描或缓存重建。
+- **防复发：** 每张卡片最多执行一次缩略图到原图回退，避免失败重试循环。
