@@ -4330,3 +4330,9 @@
 - **处理：** 执行记录现在根据计划和子调度显示“媒体库自动扫描 · 增量扫描”“元数据自动同步”等可读名称，并复用 `automationStatusLabel` 显示中文状态；未知历史键保留兼容回退。
 - **验证：** `pnpm exec tsc --noEmit` 与 `pnpm run build:web` 通过；未修改数据库、任务历史或调度配置。
 
+## 2026-11-11 - ADAPTIVE-SYNC-CONTROL-PRODUCTION-WIRING
+
+- **用户授权与范围：** 用户要求检查并接入同步智能并发控制；本轮只调整同步执行器的并发调度接线，不改变任务语义、数据库结构、媒体文件或元数据内容。
+- **根因：** `AdaptiveMetadataScheduler` 已注册并有测试入口，但生产 `MetadataSyncExecutor` 的 `adaptiveEnabled` 默认关闭，实际仍可能按固定 20 个整任务工作流运行；阶段限流虽存在，未把 Provider 近期失败、后台结果缓冲和内存压力反馈给整任务调度器。
+- **处理：** 正式执行器默认启用调度器；前台 SQLite 活跃、Provider 近期失败、BackgroundBuffer 堆积和 GC 内存压力会触发降档，稳定后按 1→2→4 逐级恢复；内存或缓冲达到严重阈值时进入单任务保护。修正了启动时误把“尚未发生失败”判为 Provider 压力的问题。
+- **验证：** Bridge 全量测试 965/965 通过（此前完整回归）；本轮调度专项 3/3 通过；Bridge 构建 0 errors；既有编译警告保持不变。未部署 NAS，未修改数据库或媒体数据。

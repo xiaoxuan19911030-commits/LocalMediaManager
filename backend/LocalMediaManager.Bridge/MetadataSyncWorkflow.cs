@@ -749,7 +749,10 @@ public sealed partial class MetadataSyncExecutor(
     private readonly AdaptiveMetadataScheduler adaptiveScheduler = scheduler ?? new();
     // Per-stage adaptive gates are the production control plane; the legacy
     // scheduler remains available for foreground/database pressure tests.
-    private bool adaptiveEnabled;
+    // Adaptive scheduling is part of the production control plane. The test
+    // hook remains available for deterministic harness scenarios, but normal
+    // workers must never fall back to the old fixed 20-workflow ceiling.
+    private bool adaptiveEnabled = true;
     private static readonly string[] ActiveStates = ["Preparing", "FetchingMetadata", "DownloadingImages", "WritingMetadata", "WritingNfo", "Running"];
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
@@ -764,7 +767,18 @@ public sealed partial class MetadataSyncExecutor(
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
-                if (adaptiveEnabled) maxConcurrentSyncTasks = adaptiveScheduler.Evaluate(SqlitePriority.ForegroundActive);
+                if (adaptiveEnabled)
+                {
+                    bool bufferPressure = buffer is not null && buffer.PendingCount >= 48;
+                    bool memoryPressure = IsMemoryPressure();
+                    bool providerPressure = adaptiveConcurrency?.HasRecentPressure == true;
+                    maxConcurrentSyncTasks = adaptiveScheduler.Evaluate(
+                        SqlitePriority.ForegroundActive,
+                        backgroundBufferPressure: bufferPressure,
+                        providerPressure: providerPressure,
+                        memoryPressure: memoryPressure,
+                        severe: memoryPressure || (buffer is not null && buffer.PendingCount >= 64));
+                }
                 foreach (Task completed in running.Where(task => task.IsCompleted).ToArray()) {
                     running.Remove(completed);
                     if (completed.IsFaulted) await completed;
@@ -800,6 +814,11 @@ public sealed partial class MetadataSyncExecutor(
     internal SchedulerSnapshot SchedulerSnapshot => adaptiveScheduler.Snapshot;
     internal void ConfigureAdaptiveForHarness(bool enabled) { adaptiveEnabled = enabled; if (!enabled) maxConcurrentSyncTasks = 1; }
     internal int EvaluateAdaptiveForHarness(bool foreground, bool dbPressure = false, bool severe = false) => adaptiveScheduler.Evaluate(foreground, dbPressure, severe: severe);
+    private static bool IsMemoryPressure()
+    {
+        GCMemoryInfo info = GC.GetGCMemoryInfo();
+        return info.HighMemoryLoadThresholdBytes > 0 && info.MemoryLoadBytes >= info.HighMemoryLoadThresholdBytes;
+    }
     private async Task RunClaimedAsync(long taskId, MetadataProviderContext settings, CancellationToken stoppingToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);

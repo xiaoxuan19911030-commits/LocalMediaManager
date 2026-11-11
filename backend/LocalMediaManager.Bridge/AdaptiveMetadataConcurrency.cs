@@ -35,6 +35,14 @@ public sealed class AdaptiveMetadataConcurrency
 
     public int Capacity(MetadataConcurrencyLane lane) => lanes[lane].Gate.Capacity;
 
+    /// <summary>
+    /// True for a short hysteresis window after a lane reports a timeout,
+    /// throttling response or other resource failure. The workflow scheduler
+    /// uses this signal to reduce whole-movie concurrency as well as the
+    /// individual stage gate.
+    /// </summary>
+    public bool HasRecentPressure => lanes.Values.Any(state => state.HasRecentFailure(stableWindow));
+
     public async ValueTask<IDisposable> EnterAsync(MetadataConcurrencyLane lane, CancellationToken token)
     {
         LaneState state = lanes[lane];
@@ -75,7 +83,7 @@ public sealed class AdaptiveMetadataConcurrency
         public int Maximum { get; } = maximum;
         private long started;
         private long failures;
-        private long lastFailureTicks = Stopwatch.GetTimestamp();
+        private long lastFailureTicks;
         private long lastScaleUpTicks = Stopwatch.GetTimestamp();
 
         public void MarkStarted() => Interlocked.Increment(ref started);
@@ -91,6 +99,11 @@ public sealed class AdaptiveMetadataConcurrency
         }
 
         public void MarkScaledUp() => Interlocked.Exchange(ref lastScaleUpTicks, Stopwatch.GetTimestamp());
+        public bool HasRecentFailure(TimeSpan window)
+        {
+            long failure = Volatile.Read(ref lastFailureTicks);
+            return failure != 0 && Stopwatch.GetElapsedTime(failure) < window;
+        }
     }
 
     private sealed class Lease(LaneState state, IDisposable inner) : IDisposable
