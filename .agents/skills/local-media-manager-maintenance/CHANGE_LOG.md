@@ -4324,3 +4324,9 @@
 - **处理：** Tauri 启动本地 Bridge 前以及从 Remote 切回 Local 前，先原子准备 `data`、`config`、`logs` 目录，避免首次安装或目录缺失时 `DirectoryNotFoundException`。版本按项目规则递增至 2.6.8，并同步 Web、Server、Remote Edge、Gateway、FPK 和桌面版本标记。
 - **验证：** 桌面 NSIS 构建通过；安装包 SHA-256 为 `01BBEBB1A04D5EE540D6073DD0CCABF06B676455412D31557C13387D96612C27`。Server、Remote Edge、Gateway 三镜像使用同一完整 revision `9506cbdb5991a130fdfd83619d59ae430f06eefc`；镜像 tar SHA-256 为 `02E682D779C2583CB685EED38B7F803CEFB54600EC88FBEC659E53CD9FA5EAAF`；FPK 构建及 `fnos-release-preflight.ps1` 通过，FPK SHA-256 为 `CDF99882E6B8BDEEA7DD076AB4B2CF71AEECB4DB1D4566132BDEEAD9C40D929B`。源码未部署 NAS，未修改正式数据；真机安装与验收仍待用户手动导入后进行。
 
+## 2026-11-11 - AUTOMATION-RUN-DESCRIPTIVE-LABELS
+
+- **用户授权与范围：** 用户要求自动化执行记录使用与自动化任务设置区域一致的中文描述；仅调整设置页显示层，不改变计划、状态、调度或历史数据。
+- **处理：** 执行记录现在根据计划和子调度显示“媒体库自动扫描 · 增量扫描”“元数据自动同步”等可读名称，并复用 `automationStatusLabel` 显示中文状态；未知历史键保留兼容回退。
+- **验证：** `pnpm exec tsc --noEmit` 与 `pnpm run build:web` 通过；未修改数据库、任务历史或调度配置。
+
