@@ -17,7 +17,7 @@ name: localmediamanager
 
 services:
   localmediamanager-server:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.7.1
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.7.2
     pull_policy: never
     restart: unless-stopped
     logging:
@@ -64,7 +64,7 @@ services:
       - nas-public-proxy-net
 
   localmediamanager-gateway-proxy:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:2.7.1
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:2.7.2
     pull_policy: never
     restart: unless-stopped
     logging:
@@ -91,7 +91,7 @@ services:
       start_period: 5s
 
   localmediamanager-remote-edge:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.7.1
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.7.2
     pull_policy: never
     restart: unless-stopped
     logging:
@@ -112,11 +112,12 @@ services:
     environment:
       LMM_EDGE_SERVER_ORIGIN: http://localmediamanager-server:47831
       LMM_EDGE_URL: https://0.0.0.0:47931
-      # Optional comma-separated stable DNS names/IPs for a newly generated certificate.
-      # Existing persistent certificates are never replaced automatically.
-      LMM_EDGE_CERTIFICATE_HOSTNAMES: ${LMM_EDGE_CERTIFICATE_HOSTNAMES:-localmediamanager-remote-edge}
-      LMM_EDGE_CERTIFICATE_PATH: /certs/edge.crt
-      LMM_EDGE_CERTIFICATE_KEY_PATH: /certs/edge.key
+      # Keep both the previous and current NAS addresses in newly generated
+      # certificates. A new filename forces a safe parallel certificate when
+      # the persistent volume still contains the old certificate.
+      LMM_EDGE_CERTIFICATE_HOSTNAMES: ${LMM_EDGE_CERTIFICATE_HOSTNAMES:-localmediamanager-remote-edge,WN-sol.local,192.168.10.21,192.168.3.17}
+      LMM_EDGE_CERTIFICATE_PATH: ${LMM_EDGE_CERTIFICATE_PATH:-/certs/edge-2.crt}
+      LMM_EDGE_CERTIFICATE_KEY_PATH: ${LMM_EDGE_CERTIFICATE_KEY_PATH:-/certs/edge-2.key}
       LMM_EDGE_LAN_ONLY: "1"
     volumes:
       - ${TRIM_PKGVAR:?TRIM_PKGVAR is required}/tls:/certs

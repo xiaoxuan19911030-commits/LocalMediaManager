@@ -4365,3 +4365,9 @@
 - **根因：** 设置页在 `/health` 请求成功后才调用 `saveClientRuntime`；NAS 不可达时新地址未保存，下一次启动继续读取旧 IP。
 - **处理：** 测试连接前先持久化规范化的 Remote 地址；连接失败时保留该地址供后续重试，连接成功后继续执行健康检查和 Server 信息读取。
 - **验证：** 待执行 Desktop TypeScript、Rust Release、NSIS 构建；未连接或修改 NAS。
+
+## 2026-11-12 - REMOTE-EDGE-CERTIFICATE-SAN-COMPATIBILITY-2.7.2
+
+- **用户授权与范围：** 用户要求新版 NAS 安装包内置证书变量，并保留旧 IP 兼容；仅调整 Remote Edge Compose 的证书环境变量，不删除旧证书、不修改数据库、媒体文件或其他容器配置。
+- **处理：** 默认新证书同时包含 `WN-sol.local`、`192.168.10.21` 与旧地址 `192.168.3.17`，并使用 `/certs/edge-2.crt`、`/certs/edge-2.key`，避免持久卷中的旧证书阻止新证书生成；环境变量仍可由部署现场覆盖。
+- **验证：** 2.7.2 三镜像、合并镜像 tar 与 FPK 已生成；镜像 tar 完整性、FPK payload、Compose、PowerShell 7 发布预检及 fnOS 媒体授权隔离回归通过；未部署 NAS。
