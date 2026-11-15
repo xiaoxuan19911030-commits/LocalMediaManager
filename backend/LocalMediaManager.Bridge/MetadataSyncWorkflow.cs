@@ -1745,7 +1745,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         await ExecuteAsync(connection, $"""
             CREATE TEMP TABLE DiscardPreviewIds AS
             SELECT Id FROM Tasks WHERE {filter} AND NOT lmm_task_executing(Id) {references}
-            ORDER BY Id LIMIT 250
+            ORDER BY Id
             """, transaction, ("$types", JsonSerializer.Serialize(targets)));
         long count = await ScalarLongAsync(connection, "SELECT COUNT(*) FROM DiscardPreviewIds", transaction);
         if (count > 0) {
@@ -1755,7 +1755,7 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         }
         await ExecuteAsync(connection, "DROP TABLE DiscardPreviewIds", transaction);
         await transaction.CommitAsync();
-        return new(count, $"已丢弃 {count} 个未执行的预演计划。" + (matched > count ? $"其余 {matched - count} 个因保护依赖或本轮 250 项上限保留。" : ""));
+        return new(count, $"已丢弃 {count} 个未执行的预演计划。" + (matched > count ? $"其余 {matched - count} 个因保护依赖或仍在执行而保留。" : ""));
     }
 
     private bool IsExecuting(long id) => libraries?.IsExecuting(id) == true || sync?.IsExecuting(id) == true

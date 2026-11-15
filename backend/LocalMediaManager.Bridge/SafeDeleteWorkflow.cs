@@ -53,9 +53,8 @@ public sealed partial class SafeDeleteWorkflowService(
     {
         string mode = NormalizeMode(command.Mode);
         EnsureMediaDeleteSupported(mode);
-        long[] ids = command.MovieIds.Distinct().Where(id => id > 0).Take(500).ToArray();
+        long[] ids = command.MovieIds.Distinct().Where(id => id > 0).ToArray();
         if (ids.Length == 0) throw new ArgumentException("请选择至少 1 部影片。");
-        if (command.MovieIds.Count > 500) throw new ArgumentException("单次最多处理 500 部影片。");
         long[]? mediaFileIds = command.MediaFileIds?.Distinct().Where(id => id > 0).ToArray();
         if (mediaFileIds is { Length: 0 } || (mediaFileIds is not null && mode != "media")) throw new ArgumentException("单文件删除只能使用媒体删除模式。");
 
@@ -138,6 +137,8 @@ public sealed partial class SafeDeleteWorkflowService(
             || duplicateMerges.Any(plan => plan.KeepMovieId <= 0 || plan.KeepMovieId == plan.SourceMovieId
                 || preview.Items.Any(item => item.MovieId == plan.KeepMovieId))))
             throw new ArgumentException("重复删除计划与确认的视频范围不一致。");
+        if (preview.Mode == "permanent")
+            await ReleaseTerminalProtectionsAsync(preview.Items.Select(item => item.MovieId).ToArray(), token);
         string taskType = preview.Mode != "metadata" ? "DeleteMedia" : "DeleteMetadata";
         string taskCreatedAt = Now();
         string payload = JsonSerializer.Serialize(new SafeDeleteTaskPayload(preview.Mode, preview.DeleteDatabaseInfo,
@@ -145,7 +146,7 @@ public sealed partial class SafeDeleteWorkflowService(
             preview.FileCheckMs, preview.MovieQueryMs, preview.MediaFileQueryMs, taskCreatedAt, preview.Mode == "permanent", duplicateMerges, previewCommand.MediaFileIds));
         var taskCreateTimer = Stopwatch.StartNew();
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-        await using SqliteTransaction? acceptance = duplicateMerges is null ? null : connection.BeginTransaction(deferred: false);
+        await using SqliteTransaction? acceptance = duplicateMerges is null ? null : connection.BeginTransaction(deferred: true);
         await using SqliteCommand command = connection.CreateCommand();
         command.Transaction = acceptance;
         command.CommandText = """
@@ -199,6 +200,39 @@ public sealed partial class SafeDeleteWorkflowService(
     public Task<SafeDeleteLaunchResult> ExecuteAsync(SafeDeleteExecuteRequest request, CancellationToken token = default) =>
         ExecuteAsync(new SafeDeletePreviewCommand(request.MovieIds, request.Mode, request.DeleteDatabaseInfo, request.PreserveMovies, request.MediaFileIds),
             new SafeDeleteExecuteCommand(request.ConfirmationToken, request.ConfirmOriginalMedia, request.ConfirmCount, request.AllowPermanentDelete), token);
+
+    public async Task ReleaseTerminalProtectionsAsync(IReadOnlyList<long> movieIds, CancellationToken token = default)
+    {
+        long[] ids = movieIds.Distinct().Where(id => id > 0).ToArray();
+        if (ids.Length == 0) return;
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        string idsJson = JsonSerializer.Serialize(ids);
+        await using (SqliteCommand active = connection.CreateCommand()) {
+            active.Transaction = (SqliteTransaction)transaction;
+            active.CommandText = """
+                SELECT p.MovieId,p.TaskId,COALESCE(t.Status,'Unknown')
+                  FROM DeleteProtections p LEFT JOIN Tasks t ON t.Id=p.TaskId
+                 WHERE p.MovieId IN (SELECT value FROM json_each($ids))
+                   AND COALESCE(t.Status,'Unknown') NOT IN ('Failed','Cancelled','Completed','CompletedWithErrors')
+                 ORDER BY p.MovieId,p.TaskId
+                """;
+            active.Parameters.AddWithValue("$ids", idsJson);
+            await using SqliteDataReader reader = await active.ExecuteReaderAsync(token);
+            if (await reader.ReadAsync(token))
+                throw new InvalidOperationException($"影片 ID {reader.GetInt64(0)} 仍由任务 #{reader.GetInt64(1)}（{reader.GetString(2)}）执行中，未提交新的删除计划。");
+        }
+        await using SqliteCommand release = connection.CreateCommand();
+        release.Transaction = (SqliteTransaction)transaction;
+        release.CommandText = """
+            DELETE FROM DeleteProtectedPaths
+             WHERE ProtectionKey IN (SELECT ProtectionKey FROM DeleteProtections WHERE MovieId IN (SELECT value FROM json_each($ids)));
+            DELETE FROM DeleteProtections WHERE MovieId IN (SELECT value FROM json_each($ids));
+            """;
+        release.Parameters.AddWithValue("$ids", idsJson);
+        await release.ExecuteNonQueryAsync(token);
+        await transaction.CommitAsync(token);
+    }
 
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "删除任务已暂停。", false);
     public Task<TaskMutationResult> ResumeAsync(long id) => UpdateCommandAsync(id, "Pending", "Pending", "删除任务已继续。", false);
