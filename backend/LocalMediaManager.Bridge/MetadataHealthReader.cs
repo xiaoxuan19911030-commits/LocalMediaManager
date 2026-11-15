@@ -45,7 +45,7 @@ public static class MetadataHealthDefinition
     private static readonly ConcurrentDictionary<string, bool> NetworkRoots = new(StringComparer.OrdinalIgnoreCase);
 
     public static readonly IReadOnlyList<string> CompleteRule = [
-        "标准化番号", "标题", "发行日期", "片商", "演员", "Provider 标签", "Poster 实体", "Fanart 实体", "NFO 实体",
+        "标准化番号", "标题", "发行日期", "片商", "演员", "Provider 标签", "Poster 实体", "完整封面或背景图", "NFO 实体",
     ];
 
     public static string ActiveMovie(string movieAlias) => ActiveMovie(movieAlias, false);
@@ -104,10 +104,13 @@ public static class MetadataHealthDefinition
     public static string ImagePhysical(string movieAlias, string type, bool allowNetworkAccess = true) =>
         $"EXISTS(SELECT 1 FROM Images hi WHERE hi.MovieId={movieAlias}.Id AND {ImageTypePredicate("hi", type)} AND {(allowNetworkAccess ? "lmm_file_exists" : "lmm_file_exists_local")}(hi.FilePath)=1)";
 
+    public static string CoverBackgroundPhysical(string movieAlias, bool allowNetworkAccess = true) =>
+        $"({ImagePhysical(movieAlias, "Fanart", allowNetworkAccess)} OR {ImagePhysical(movieAlias, "Thumbnail", allowNetworkAccess)})";
+
     public static string Complete(string movieAlias, bool hasNfoDocuments = false, bool allowNetworkAccess = true) => string.Join(" AND ", [
         $"({Number(movieAlias)})", $"({Title(movieAlias)})", $"({ReleaseDate(movieAlias)})", $"({Studios(movieAlias)})",
         $"({Actors(movieAlias)})", $"({ProviderTags(movieAlias)})", $"({ImagePhysical(movieAlias, "Poster", allowNetworkAccess)})",
-        $"({ImagePhysical(movieAlias, "Fanart", allowNetworkAccess)})", $"({NfoPhysical(movieAlias, hasNfoDocuments, allowNetworkAccess)})",
+        $"({CoverBackgroundPhysical(movieAlias, allowNetworkAccess)})", $"({NfoPhysical(movieAlias, hasNfoDocuments, allowNetworkAccess)})",
     ]);
 
     public static void RegisterFileFunctions(SqliteConnection connection)

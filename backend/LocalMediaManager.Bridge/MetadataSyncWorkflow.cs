@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -581,6 +582,7 @@ public sealed class MetadataWriteService(string databasePath)
             long id = await EnsureActorAsync(connection, transaction, actor, metadata.Provider);
             await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$id,'',999)", ("$movie", movie.Id), ("$id", id));
         }
+        await ApplyFilenameSuffixTagsAsync(connection, transaction, movie.Id, movie.PrimaryFile);
         }
         using (WriterDiagnostics.BeginStage("MW_DIRECTORS", taskId.ToString(), "Directors"))
         {
@@ -688,6 +690,30 @@ public sealed class MetadataWriteService(string databasePath)
         string columns = table is "Genres" or "Directors" ? "Name,NormalizedName" : table == "Studios" ? "Name,NormalizedName,Description" : "Name,NormalizedName,Description,ExternalId";
         string values = table is "Genres" or "Directors" ? "$name,$normalized" : table == "Studios" ? "$name,$normalized,NULL" : "$name,$normalized,NULL,NULL";
         return await InsertIdAsync(c, tx, $"INSERT INTO {table}({columns}) VALUES({values}); SELECT last_insert_rowid();", ("$name", name), ("$normalized", normalized));
+    }
+
+    private static async Task ApplyFilenameSuffixTagsAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, long movieId, string? primaryFile)
+    {
+        string fileName = Path.GetFileNameWithoutExtension(primaryFile ?? string.Empty);
+        if (fileName.Length == 0) return;
+        (string Tag, string Category, string Pattern)[] rules = [
+            ("字幕", "其他", @"(?i)(?:^|[-_. ])(?:C|CH|SUB|CHS|CHT|中字|中文字幕)(?=$|[-_. ])"),
+            ("无码", "骑兵/步兵", @"(?i)(?:^|[-_. ])(?:U|UC|UNCENSORED|UNCUT|LEAK|LEAKED|无码|流出)(?=$|[-_. ])"),
+            ("AI-破解", "骑兵/步兵", @"(?i)(?:^|[-_. ])(?:CRACKED|LTX|UMR|破解)(?=$|[-_. ])"),
+        ];
+        foreach ((string tagName, string categoryName, string pattern) in rules)
+        {
+            if (!Regex.IsMatch(fileName, pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100))) continue;
+            string normalizedCategory = Normalize(categoryName);
+            long categoryId = await ScalarLongAsync(c, tx, "SELECT COALESCE(MAX(Id),0) FROM TagCategories WHERE NormalizedName=$name", ("$name", normalizedCategory));
+            if (categoryId == 0)
+                categoryId = await InsertIdAsync(c, tx, "INSERT INTO TagCategories(Name,NormalizedName,SortOrder,IsSystem,CreatedAt,UpdatedAt) VALUES($name,$normalized,COALESCE((SELECT MAX(SortOrder)+1 FROM TagCategories),0),0,$at,$at); SELECT last_insert_rowid();", ("$name", categoryName), ("$normalized", normalizedCategory), ("$at", Now()));
+            string normalizedTag = Normalize(tagName);
+            long tagId = await ScalarLongAsync(c, tx, "SELECT COALESCE(MAX(Id),0) FROM Tags WHERE NormalizedName=$name", ("$name", normalizedTag));
+            if (tagId == 0)
+                tagId = await InsertIdAsync(c, tx, "INSERT INTO Tags(Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($name,$normalized,'User',$category,$at,$at); SELECT last_insert_rowid();", ("$name", tagName), ("$normalized", normalizedTag), ("$category", categoryId), ("$at", Now()));
+            await ExecuteAsync(c, tx, "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)", ("$movie", movieId), ("$tag", tagId), ("$at", Now()));
+        }
     }
     private static async Task<long> EnsureActorAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string value, string source) {
         string name = value.Trim(); string normalized = Normalize(name);

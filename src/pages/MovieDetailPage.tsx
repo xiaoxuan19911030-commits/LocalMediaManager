@@ -428,10 +428,13 @@ export default function MovieDetailPage() {
   const saveRating = (value: number | null) => {
     if (!movie) return
     const sequence = ++ratingSaveSequence.current
-    setMovie(current => current ? { ...current, userRating: value ?? 0, userRatingSet: value !== null, favorite: value !== null } : current)
+    setMovie(current => current ? { ...current, userRating: value ?? 0, userRatingSet: value !== null } : current)
     ratingSaveChain.current = ratingSaveChain.current.catch(() => undefined).then(() => bridge.setUserState(movie.id, value === null ? { clearRating: true } : { rating: value }))
     void ratingSaveChain.current.then(() => {
-      if (ratingSaveSequence.current === sequence) setNotice(value === null ? '已清除评分' : '已保存评分')
+      if (ratingSaveSequence.current === sequence) {
+        window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: movie.id, rating: value ?? 0 } }))
+        setNotice(value === null ? '已清除评分' : '已保存评分')
+      }
     }).catch((reason: Error) => {
       if (ratingSaveSequence.current !== sequence) return
       setNotice(reason.message)

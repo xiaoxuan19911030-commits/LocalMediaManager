@@ -158,7 +158,10 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         List<string> genres = Strings(metadata, "genres", "tags");
         var images = new List<MetadataImage>();
         AddImages(images, metadata, "poster_urls", "Poster", settings.Amane.BaseUrl);
-        AddImages(images, metadata, "thumb_urls", "Thumb", settings.Amane.BaseUrl);
+        AddImages(images, metadata, "thumb_urls", "Fanart", settings.Amane.BaseUrl);
+        AddImages(images, metadata, "fanart_urls", "Fanart", settings.Amane.BaseUrl);
+        AddImages(images, metadata, "preview_urls", "Preview", settings.Amane.BaseUrl);
+        AddImages(images, metadata, "extrafanart", "Preview", settings.Amane.BaseUrl);
         string? release = Text(metadata, "release") ?? Text(metadata, "release_date");
         ProviderMetadata mapped = new(Name, result.ExternalId, result.Code,
             Text(metadata, "title"), Text(metadata, "plot") ?? Text(metadata, "description"),
@@ -248,7 +251,9 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         foreach (JsonElement item in values.EnumerateArray()) {
             string? value = item.GetString(); if (string.IsNullOrWhiteSpace(value)) continue;
             if (value.StartsWith('/')) value = baseUrl.TrimEnd('/') + value;
-            images.Add(new(type, value, "Amane"));
+            if (!images.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase)
+                && existing.Url.Equals(value, StringComparison.OrdinalIgnoreCase)))
+                images.Add(new(type, value, "Amane"));
         }
     }
     private static List<string> Strings(JsonElement source, params string[] keys)

@@ -154,9 +154,9 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
           {((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1) && (
             <Chip size="small" color="info" label={(item.segmentCount ?? 0) > 1 ? `${item.segmentCount} 个分段` : `${item.fileCount ?? 0} 个文件`} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white' }}/>
           )}
-          <Tooltip title={metadataStatusTooltip}>
-            <Chip size="small" variant="outlined" color={metadataStatus.state === 'complete' ? 'success' : metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white', borderColor: 'rgba(255,255,255,.42)' }}/>
-          </Tooltip>
+          {metadataStatus.state !== 'complete' && <Tooltip title={metadataStatusTooltip}>
+            <Chip size="small" variant="outlined" color={metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white', borderColor: 'rgba(255,255,255,.42)' }}/>
+          </Tooltip>}
         </Box>
         <Tooltip title="播放">
           <IconButton className="media-play" onClick={(event) => { event.stopPropagation(); onPlay(item) }} color="primary"
@@ -174,7 +174,7 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
           {item.importedAt?.slice(0, 10) || '日期未知'}
         </Typography>
         <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} sx={{ display: 'flex', justifyContent: 'center' }}>
-          <Rating size="small" value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .5, display: 'flex' }} />
+          <Rating size="medium" value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .5, display: 'flex', '& .MuiRating-icon': { mx: .08 } }} />
         </Box>
       </CardContent>
     </Card>

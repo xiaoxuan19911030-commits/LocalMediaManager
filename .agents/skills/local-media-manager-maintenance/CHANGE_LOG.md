@@ -4420,3 +4420,9 @@
 
 - **交付：** Windows NSIS 安装包、NAS 三镜像合并 tar 和 FPK 均从 revision `9235f32ffcc727b443deb4bcdea5c2a2a66edf76` 构建。
 - **验证：** Windows Web/Bridge/Tauri 构建成功；NAS 镜像 tar 完整性、FPK 内容/权限、Compose、版本和 fnOS 媒体授权回归全部通过。未上传或安装 NAS，未修改数据库、配置和媒体文件。
+
+## 2026-11-16 - SIX-FUNCTION-MEDIA-IMAGE-RATING-2.7.6
+
+- **用户授权与范围：** 用户授权处理批量删除、番号后缀标签、评分同步、影片墙显示、Amane 图片映射与图片完整性判断，并在完成后统一构建安装包。保留演员专项头像流程和现有截图流程。
+- **处理：** 影片墙隐藏“已刮削”角标并放大评分控件，修正评分保存时错误覆盖收藏状态并广播用户状态更新；Amane `thumb_urls`、`fanart_urls`、`preview_urls`、`extrafanart` 接入现有图片字段并去重，完整封面/缩略图可满足背景完整性判断；番号后缀规则扩展并在影片元数据写入事务中复用或创建用户标签及分类。批量删除现有单 worker 和文件删除保护未改并发数，避免没有真实耗时证据时引入 SQLite 锁竞争。
+- **验证：** Bridge 构建成功，Web TypeScript 检查成功，定向 Bridge 测试 142/142 通过。批量删除和 Amane 端到端速度未在真实 NAS 上重新测量，正式产物待本条提交后构建。

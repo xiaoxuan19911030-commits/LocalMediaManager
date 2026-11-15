@@ -1842,7 +1842,7 @@ public static class ProductReader
         ? "CASE WHEN COALESCE(f.ExistsState,'')<>'Missing' THEN 0 ELSE 1 END"
         : "CASE WHEN 1=1 THEN 0 END";
     private static string MissingCoverSql() => $"NOT ({MetadataHealthDefinition.ImagePhysical("m", "Poster")})";
-    private static string MissingFanartSql() => $"NOT ({MetadataHealthDefinition.ImagePhysical("m", "Fanart")})";
+    private static string MissingFanartSql() => $"NOT ({MetadataHealthDefinition.CoverBackgroundPhysical("m")})";
     private static string MissingPreviewSql() => $"NOT ({MetadataHealthDefinition.ImagePhysical("m", "Preview")})";
     private static string MissingDirectorSql(bool hasDirectors) => $"NOT ({MetadataHealthDefinition.Directors("m", hasDirectors)})";
     private static string MetadataSourceEvidenceSql(string movieAlias, bool hasNfoDocuments) => hasNfoDocuments

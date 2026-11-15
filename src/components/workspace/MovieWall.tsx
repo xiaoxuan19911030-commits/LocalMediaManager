@@ -734,12 +734,15 @@ export function MovieWall({
   const saveRating = (item: MediaItem, value: number | null) => {
     const sequence = (ratingSaveSequence.current.get(item.dataId) ?? 0) + 1
     ratingSaveSequence.current.set(item.dataId, sequence)
-    setItems((current) => current.map((movie) => movie.dataId === item.dataId ? { ...movie, grade: value ?? 0, favorite: value !== null } : movie))
+    setItems((current) => current.map((movie) => movie.dataId === item.dataId ? { ...movie, grade: value ?? 0 } : movie))
     const previous = ratingSaveChains.current.get(item.dataId) ?? Promise.resolve()
     const saving = previous.catch(() => undefined).then(() => bridge.setUserState(item.dataId, value === null ? { clearRating: true } : { rating: value }))
     ratingSaveChains.current.set(item.dataId, saving)
     void saving.then(() => {
-      if (ratingSaveSequence.current.get(item.dataId) === sequence) setNotice(value === null ? '已清除评分' : '已保存评分')
+      if (ratingSaveSequence.current.get(item.dataId) === sequence) {
+        window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: item.dataId, rating: value ?? 0 } }))
+        setNotice(value === null ? '已清除评分' : '已保存评分')
+      }
     }).catch((reason: Error) => {
       if (ratingSaveSequence.current.get(item.dataId) !== sequence) return
       setNotice(reason.message)
