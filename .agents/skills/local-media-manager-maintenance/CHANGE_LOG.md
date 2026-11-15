@@ -4379,3 +4379,11 @@
 - **处理：** `ReadVideosPageAsync` 仅对 `newest` 先按原文件存在优先规则和 `m.Id` 顺序取得当前页 MovieId，再按原条件查询完整卡片字段，并按 MovieId 顺序重排；其他排序和 AdvancedSearch 路径保持原查询。无 MovieId 时直接返回空页并保留总数。
 - **验证：** Bridge Release 构建 0 errors（保留既有 5 warnings）；`ProductReaderMovieDataTests` 与 `ProductReaderSmartSearchTests` 定向回归 89/89 通过；`git diff --check` 无内容错误。已完成 2.7.3 正式 FPK/三镜像构建与发布预检；未部署 NAS，未修改数据库或媒体数据，因此 9,646 部影片的优化后实测、EXPLAIN 对照和真机前后耗时仍待用户安装后验证。
 - **防复发：** 保持原 `FilePresenceOrderSql`、筛选、搜索、offset、总数和卡片字段；两阶段逻辑不扩展到 `title/code/size/release` 等其他排序。
+
+## 2026-11-15 - FNOS-COMPOSE-DEPENDENCY-STARTUP-2.7.4
+
+- **用户反馈与范围：** 用户安装 2.7.3 后发现 Gateway 与 Remote Edge 未自动启动；仅调整 Compose 启动依赖和版本标记，不修改数据库、媒体文件、认证、TLS 或 Server 健康检查。
+- **证据：** WebView 诊断显示首页资源正常，但 `/health`、`/api/dashboard` 等请求连续返回 HTTP 502；fnOS Docker 只读核对显示 2.7.3 三个容器随后均可运行，手动启动依赖容器后首页恢复连接。
+- **根因：** Gateway/Remote Edge 使用 `depends_on: service_healthy`，Server 首次启动/数据恢复较慢时，fnOS 应用中心创建依赖容器但未及时启动；Gateway 自身已有 Bridge Token 等待，Server 就绪后可恢复代理。
+- **处理：** 移除 Gateway 和 Remote Edge 对 Server 健康状态的启动阻塞，保留 Server healthcheck、各服务 `restart: unless-stopped`、Gateway Token 等待和 Remote Edge TLS/LAN_ONLY；版本递增至 2.7.4。
+- **验证：** 待完成 2.7.4 三镜像、FPK、Compose/发布门禁和隔离启动回归；未修改 NAS 数据。用户安装后需验证重启/升级时三个核心容器自动运行及首页连接。
