@@ -867,7 +867,8 @@ public static class ProductReader
         string condition = "$search='' OR m.Code LIKE $like ESCAPE '\\' OR m.Title LIKE $like ESCAPE '\\'";
         var parameters = new List<(string, object)> { ("$search", query), ("$like", $"%{EscapeLike(query)}%") };
         string order = MovieSortOrderSql(sort, newestById: true);
-        return await ReadFilteredCardsAsync(databasePath, bridgeUrl, condition, parameters, order, limit, offset, !IsFileSizeSort(sort));
+        bool splitNewestPage = string.Equals((sort ?? "newest").Split(':', 2)[0], "newest", StringComparison.OrdinalIgnoreCase);
+        return await ReadFilteredCardsAsync(databasePath, bridgeUrl, condition, parameters, order, limit, offset, !IsFileSizeSort(sort), splitNewestPage);
     }
 
     public static async Task<MediaPageDto> AdvancedSearchAsync(string databasePath, string bridgeUrl,
@@ -878,7 +879,7 @@ public static class ProductReader
             new Dictionary<string, object?> { ["limit"] = limit, ["offset"] = offset, ["pagination"] = "offset", ["countQuery"] = true });
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
             ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId);
-        return await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, limit, offset, plan.FilePresenceFirst, token);
+        return await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, limit, offset, plan.FilePresenceFirst, false, token);
     }
 
     public static async Task<long> ReadDeleteWallCountAsync(string databasePath, FilteredMovieSyncCommand filters, IReadOnlyList<long> excluded, CancellationToken token)
@@ -1506,7 +1507,8 @@ public static class ProductReader
         var items=new List<MediaCardDto>(); await using var reader=await command.ExecuteReaderAsync(token); while(await reader.ReadAsync(token)) items.Add(Card(reader,bridgeUrl,"poster")); return items;
     }
     private static async Task<MediaPageDto> ReadFilteredCardsAsync(string databasePath, string bridgeUrl,
-        string condition, IReadOnlyList<(string Name,object Value)> parameters, string orderBy, int limit, int offset, bool filePresenceFirst = true, CancellationToken token = default)
+        string condition, IReadOnlyList<(string Name,object Value)> parameters, string orderBy, int limit, int offset,
+        bool filePresenceFirst = true, bool splitPageQuery = false, CancellationToken token = default)
     {
         await using var connection = await OpenAsync(databasePath);
         string cardImageSource = await ReadImageSourceSettingAsync(connection, "movieWall.wallImageSource", "poster");
@@ -1524,7 +1526,29 @@ public static class ProductReader
         long total;
         using (PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "COUNT_QUERY"))
             total = Convert.ToInt64(await count.ExecuteScalarAsync(token) ?? 0L);
+
+        long[]? pageIds = null;
+        if (splitPageQuery) {
+            await using var idCommand = connection.CreateCommand();
+            idCommand.CommandText = $"""
+                SELECT m.Id
+                  FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                 WHERE {condition}
+                 GROUP BY m.Id ORDER BY {FilePresenceOrderSql(filePresenceFirst)},{orderBy} LIMIT $limit OFFSET $offset
+                """;
+            foreach (var parameter in parameters) idCommand.Parameters.AddWithValue(parameter.Name, parameter.Value);
+            idCommand.Parameters.AddWithValue("$limit", limit); idCommand.Parameters.AddWithValue("$offset", offset);
+            var ids = new List<long>(Math.Max(0, limit));
+            await using var idReader = await idCommand.ExecuteReaderAsync(token);
+            while (await idReader.ReadAsync(token)) ids.Add(idReader.GetInt64(0));
+            pageIds = ids.ToArray();
+            if (pageIds.Length == 0) return new([], total, limit, offset);
+        }
+
         await using var command = connection.CreateCommand();
+        string pageCondition = splitPageQuery
+            ? $"({condition}) AND m.Id IN (SELECT value FROM json_each($pageMovieIds))"
+            : condition;
         command.CommandText = $"""
             SELECT m.Id,COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(m.Title,''),COALESCE(f.FilePath,''),
                    COALESCE(s.UserRating,0),CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),{displayCover},
@@ -1535,10 +1559,11 @@ public static class ProductReader
                    {(hasCoverCropSettings ? "(SELECT CoverFocusX FROM MovieCoverCropSettings cc WHERE cc.MovieId=m.Id LIMIT 1)" : "NULL")},
                    {(hasCoverCropSettings ? "(SELECT CoverFocusY FROM MovieCoverCropSettings cc WHERE cc.MovieId=m.Id LIMIT 1)" : "NULL")}
               FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id
-              WHERE {condition} GROUP BY m.Id ORDER BY {FilePresenceOrderSql(filePresenceFirst)},{orderBy} LIMIT $limit OFFSET $offset
+              WHERE {pageCondition} GROUP BY m.Id ORDER BY {FilePresenceOrderSql(filePresenceFirst)},{orderBy}{(splitPageQuery ? "" : " LIMIT $limit OFFSET $offset")}
             """;
         foreach (var parameter in parameters) command.Parameters.AddWithValue(parameter.Name, parameter.Value);
-        command.Parameters.AddWithValue("$limit", limit); command.Parameters.AddWithValue("$offset", offset);
+        if (splitPageQuery) command.Parameters.AddWithValue("$pageMovieIds", System.Text.Json.JsonSerializer.Serialize(pageIds));
+        else { command.Parameters.AddWithValue("$limit", limit); command.Parameters.AddWithValue("$offset", offset); }
         var items = new List<MediaCardDto>();
         PerformanceDiagnosticsService? diagnostics = PerformanceDiagnosticsRuntime.Service;
         bool measurePhases = diagnostics?.Enabled == true;
@@ -1578,6 +1603,10 @@ public static class ProductReader
                 diagnostics.Record("Database", "MovieWall.AdvancedSearch", "PAGE_CARD_MAPPING",
                     cardMappingElapsedMs, "Success", items.Count, phaseContext);
             }
+        }
+        if (pageIds is not null) {
+            var orderIndex = pageIds.Select((id, index) => (id, index)).ToDictionary(item => item.id, item => item.index);
+            items.Sort((left, right) => orderIndex[left.DataId].CompareTo(orderIndex[right.DataId]));
         }
         return new(items, total, limit, offset);
     }
