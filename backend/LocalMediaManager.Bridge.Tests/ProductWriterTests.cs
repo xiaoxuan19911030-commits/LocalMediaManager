@@ -229,7 +229,7 @@ public sealed class ProductWriterTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task MovieDeleteRequiresPreviewBacksUpAndRemembersOnlyFilenameAndRating()
+    public async Task MovieDeleteRequiresPreviewDoesNotForceBackupAndRemembersOnlyFilenameAndRating()
     {
         await writer.SetUserStateAsync(1, new(null, 4));
         var preview = await writer.PreviewDeleteMovieAsync(1);
@@ -239,7 +239,8 @@ public sealed class ProductWriterTests : IAsyncLifetime
         Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
         Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM DeletedRatingMemory WHERE NormalizedFileName='test-001.mp4' AND Rating=4"));
         Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM DeletedRatingMemory WHERE FileName LIKE '%media%'"));
-        Assert.True(Directory.GetFiles(Path.Combine(root, "backups", "operations"), "movie-delete-*.db", SearchOption.AllDirectories).Length == 1);
+        string operations = Path.Combine(root, "backups", "operations");
+        Assert.False(Directory.Exists(operations) && Directory.GetFiles(operations, "movie-delete-*.db", SearchOption.AllDirectories).Length > 0);
     }
 
     [Fact]

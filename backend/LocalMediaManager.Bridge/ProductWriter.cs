@@ -69,7 +69,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         return new(movieId, code, fileName, remember, token, [
             "只从 Local Media Manager 数据库移除记录，不删除媒体文件。",
             remember ? "当前评分会按文件名写入删除评分记忆。" : "当前没有可记忆的评分。",
-            "执行前会创建完整数据库备份。"
+            "确认后立即移除影片记录；媒体文件不会删除。"
         ]);
     }
 
@@ -81,17 +81,9 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
     {
         Consume(input.ConfirmationToken, "MovieDelete", movieId);
         if (deletionConnection is null && ratingHistory is not null) await ratingHistory.RememberAsync(movieId);
-        if (existingBackupPath is null && backupObserver is not null)
-        {
-            var backupTimer = System.Diagnostics.Stopwatch.StartNew();
-            string generatedBackupPath = await CreateMovieDeleteBackupAsync();
-            try { backupObserver(backupTimer.ElapsedMilliseconds, new FileInfo(generatedBackupPath).Length); } catch { }
-            existingBackupPath = generatedBackupPath;
-        }
         // Borrowed transactions belong to the durable DeleteMedia workflow:
         // never copy a database (or perform other file IO) inside its write lock.
         string? backupPath = existingBackupPath;
-        if (deletionTransaction is null) backupPath ??= await CreateMovieDeleteBackupAsync();
         await using var ownedConnection = deletionConnection is null ? await OpenAsync() : null;
         var connection = deletionConnection ?? ownedConnection!;
         await using var ownedTransaction = deletionTransaction is null ? await connection.BeginTransactionAsync() : null;
@@ -219,10 +211,9 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         if (!IsManagedUserTag(tag.Source, tag.Name)) throw new InvalidOperationException("系统标签不能删除。");
         long relationCount = await ScalarAsync(connection, "SELECT COUNT(*) FROM MovieTags WHERE TagId=$id", ("$id", tagId));
         if (relationCount > 0) throw new InvalidOperationException($"标签仍关联 {relationCount} 部影片，请先移除关系或使用合并；不会强制删除。");
-        string backupPath = await BackupDatabaseAsync("tag-delete");
         await using var transaction = await connection.BeginTransactionAsync();
         await ExecuteAsync(connection, transaction, "DELETE FROM Tags WHERE Id=$id", ("$id", tagId));
-        long audit = await AuditAsync(connection, transaction, "TagDelete", "Tag", tagId, new { Tag = tag, MovieIds = Array.Empty<long>() }, new { BackupPath = backupPath });
+        long audit = await AuditAsync(connection, transaction, "TagDelete", "Tag", tagId, new { Tag = tag, MovieIds = Array.Empty<long>() }, new { });
         await transaction.CommitAsync();
         return new(true, audit, "标签已删除；审计记录可用于恢复。");
     }

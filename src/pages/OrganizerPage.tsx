@@ -77,7 +77,6 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   const [keepByGroup, setKeepByGroup] = useState<Record<string, number>>({})
   const [deletePreview, setDeletePreview] = useState<DuplicateDeletePreview>()
   const [deletePlan, setDeletePlan] = useState<DuplicateDeleteGroupCommand[]>([])
-  const [confirmOriginal, setConfirmOriginal] = useState(false)
 
   const load = useCallback(() => {
     setData(undefined)
@@ -115,7 +114,6 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     bridge.previewDuplicateDelete(plan, 'permanent', true).then((preview) => {
       setDeletePlan(plan)
       setDeletePreview(preview)
-      setConfirmOriginal(false)
     }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
   }
   const previewAllUnkept = () => {
@@ -126,7 +124,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   const executeDuplicateDelete = () => {
     if (!deletePreview || busy) return
     setBusy('duplicate-execute')
-    bridge.executeDuplicateDelete(deletePlan, 'permanent', true, deletePreview.confirmationToken, confirmOriginal, deletePreview.safeDelete.movieCount)
+    bridge.executeDuplicateDelete(deletePlan, 'permanent', true, deletePreview.confirmationToken, true, deletePreview.safeDelete.movieCount)
       .then((result) => {
         setNotice(result.message)
         setDeletePreview(undefined)
@@ -164,21 +162,21 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     })}</Stack>)
   const duplicateActions = <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
     <Button size="small" variant="contained" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={!data?.groups.length || Boolean(busy)} onClick={previewAllUnkept}>删除所有未保留影片</Button>
-    <Button size="small" variant="outlined" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={selectedGroups.length === 0 || Boolean(busy)} onClick={() => previewDuplicateDelete()}>预览所选</Button>
+    <Button size="small" variant="outlined" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={selectedGroups.length === 0 || Boolean(busy)} onClick={() => previewDuplicateDelete()}>删除所选未保留</Button>
     <Button size="small" variant="outlined" disabled={Boolean(busy)} onClick={load}>重新扫描</Button>
   </Stack>
   return <>
-    {embedded ? <SurfaceSection title="重复整理" description="按真实规则选择保留版本，其他候选进入 Safe Delete 预览；不会自动删除。" action={duplicateActions}>
+    {embedded ? <SurfaceSection title="重复整理" description="按真实规则选择保留版本，确认后一次性删除其余候选。" action={duplicateActions}>
       <Stack spacing={1.5}>{stats}{filters}{duplicateBody}</Stack>
-    </SurfaceSection> : <WorkspacePage title="重复影片" description="按真实规则处理重复候选。每组先选择一个保留版本，其余候选进入 Safe Delete 预览；不会自动删除。"
+    </SurfaceSection> : <WorkspacePage title="重复影片" description="按真实规则选择每组保留版本，确认后一次性删除其余候选。"
       stats={stats} filters={filters} activeFilterCount={rule === 'all' ? 0 : 1} onClearFilters={() => setRule('all')}
       loading={!data && !error} error={error}
       primaryActions={[
         { key: 'delete-all-unkept', label: '删除所有未保留影片', icon: <DeleteOutlineRoundedIcon/>, variant: 'contained', color: 'error', disabled: !data?.groups.length || Boolean(busy), onClick: previewAllUnkept },
-        { key: 'preview-delete', label: '预览所选', icon: <DeleteOutlineRoundedIcon/>, variant: 'outlined', color: 'error', disabled: selectedGroups.length === 0 || Boolean(busy), onClick: () => previewDuplicateDelete() },
+        { key: 'preview-delete', label: '删除所选未保留', icon: <DeleteOutlineRoundedIcon/>, variant: 'outlined', color: 'error', disabled: selectedGroups.length === 0 || Boolean(busy), onClick: () => previewDuplicateDelete() },
         refreshAction(load, '重新扫描')
       ]}>{duplicateBody}</WorkspacePage>}
-    <DuplicateDeleteDialog preview={deletePreview} busy={Boolean(busy)} confirmOriginal={confirmOriginal} onConfirmOriginal={setConfirmOriginal} onClose={() => setDeletePreview(undefined)} onExecute={executeDuplicateDelete}/>
+    <DuplicateDeleteDialog preview={deletePreview} busy={Boolean(busy)} onClose={() => setDeletePreview(undefined)} onExecute={executeDuplicateDelete}/>
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </>
 }
@@ -248,50 +246,24 @@ function DuplicateMovieRow({ item, rule, keep, onKeep, onOpen }: { item: Duplica
   </Paper>
 }
 
-function DuplicateDeleteDialog({ preview, busy, confirmOriginal, onConfirmOriginal, onClose, onExecute }: {
+function DuplicateDeleteDialog({ preview, busy, onClose, onExecute }: {
   preview?: DuplicateDeletePreview
   busy: boolean
-  confirmOriginal: boolean
-  onConfirmOriginal: (value: boolean) => void
   onClose: () => void
   onExecute: () => void
 }) {
   const safe = preview?.safeDelete
-  const canExecute = Boolean(preview?.canExecute && safe && (!safe.deletesOriginalMedia || confirmOriginal))
+  const canExecute = Boolean(preview?.canExecute && safe)
   return <Dialog open={Boolean(preview)} onClose={busy ? undefined : onClose} maxWidth="md" fullWidth>
-    <DialogTitle>重复影片 Safe Delete 预览</DialogTitle>
+    <DialogTitle>确认删除重复影片</DialogTitle>
     <DialogContent dividers>
       {preview && safe && <Stack spacing={1.5}>
-        <Alert severity={preview.canExecute ? 'warning' : 'error'}>确认后永久删除待处理影片的已登记视频和对应资料库记录。保留项不会删除；成功项目的用户数据会在同一事务内合并。此操作不可恢复。</Alert>
+        <Alert severity={preview.canExecute ? 'warning' : 'error'}>将一次性删除 {safe.movieCount} 部未保留影片及其视频文件。每组保留项不会删除，收藏、评分、标签和播放记录会按现有规则合并。此操作不可恢复。</Alert>
         {preview.blockers.map((blocker) => <Alert key={blocker} severity="error">{blocker}</Alert>)}
-        {preview.warnings.map((warning) => <Alert key={warning} severity="info">{warning}</Alert>)}
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3,minmax(0,1fr))' }, gap: 1.25 }}>
-          <Summary label="删除影片" value={`${safe.movieCount} 部`}/>
-          <Summary label="保留数量" value={`${preview.merges.length}`}/>
-          <Summary label="现存视频" value={`${new Set(safe.items.flatMap(item => item.files.filter(file => file.willDelete && file.exists && file.kind === 'Video').map(file => file.path))).size} 个`}/>
-        </Box>
-        <Typography sx={{ fontWeight: 900 }}>用户数据合并</Typography>
-        {preview.merges.map((merge) => <Paper key={merge.groupKey} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-          <Typography sx={{ fontWeight: 850 }}>{merge.groupKey} → 保留 ID {merge.keepMovieId}</Typography>
-          <Typography variant="body2">待删除：{merge.deleteMovieIds.join(', ')}</Typography>
-          <Typography variant="body2">收藏：{merge.favoriteWillMerge ? '将合并为已收藏' : '无需变化'}</Typography>
-          <Typography variant="body2">评分：{merge.ratingConflict ? merge.ratingConflictDetail : merge.ratingToApply !== undefined ? `应用 ${merge.ratingToApply}` : '无需变化'}</Typography>
-          <Typography variant="body2">标签：{merge.tagsToMerge.length ? merge.tagsToMerge.join('、') : '无'}</Typography>
-          <Typography variant="body2">播放次数：{merge.playCountToApply}</Typography>
-          <Typography variant="body2">最后播放：{merge.lastPlayedAtToApply || '无'}</Typography>
-          {merge.notesConflict && <Alert severity="error" sx={{ mt: 1 }}>{merge.notesConflictDetail}</Alert>}
-        </Paper>)}
-        <Typography sx={{ fontWeight: 900 }}>Safe Delete 文件预览</Typography>
-        {safe.items.map((item) => <Paper key={item.movieId} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-          <Typography sx={{ fontWeight: 850 }}>{item.code} {item.title}</Typography>
-          {item.files.filter((file) => file.willDelete).map((file) => <Typography key={`${item.movieId}-${file.kind}-${file.path}`} variant="caption" sx={{ display: 'block', overflowWrap: 'anywhere' }}>{file.kind} · {file.exists ? formatFileSize(file.size) : '不存在'} · {file.path}</Typography>)}
-        </Paper>)}
-        {safe.deletesOriginalMedia && <Stack spacing={1}>
-          <FormControlLabel control={<Checkbox checked={confirmOriginal} onChange={(_, checked) => onConfirmOriginal(checked)}/>} label={`我确认永久删除上述 ${safe.movieCount} 部影片的视频文件；此操作不可恢复`}/>
-        </Stack>}
+        <Typography variant="body2" color="text.secondary">已检查 {preview.merges.length} 个重复组。点击确认后会在任务中心一次性执行，不需要分批操作。</Typography>
       </Stack>}
     </DialogContent>
-    <DialogActions><Button onClick={onClose} disabled={busy}>取消</Button><Button color="error" variant="contained" disabled={!canExecute || busy} onClick={onExecute}>确认永久删除</Button></DialogActions>
+    <DialogActions><Button onClick={onClose} disabled={busy}>取消</Button><Button color="error" variant="contained" disabled={!canExecute || busy} onClick={onExecute}>确认删除全部未保留影片</Button></DialogActions>
   </Dialog>
 }
 

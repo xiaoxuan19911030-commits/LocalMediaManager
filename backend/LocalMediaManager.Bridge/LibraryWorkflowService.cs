@@ -150,20 +150,19 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         return new(libraryId, name, folders, files, token, [
             "只删除媒体库定义和来源文件夹，不删除影片记录或媒体文件。",
             files > 0 ? $"{files} 个媒体文件将解除媒体库关联，影片仍保留在数据库中。" : "当前没有关联媒体文件。",
-            "执行前会创建完整数据库备份。"
+            "确认后立即处理媒体库定义。"
         ]);
     }
 
     public async Task<LibraryMutationResult> DeleteLibraryAsync(long libraryId, ConfirmCommand input)
     {
         Consume(input.ConfirmationToken, "LibraryDelete", libraryId);
-        string backupPath = await BackupDatabaseAsync("library-delete");
         await using var connection = await OpenAsync();
         object before = await ReadLibrarySnapshotAsync(connection, libraryId)
             ?? throw new KeyNotFoundException("媒体库不存在。");
         await using var transaction = await connection.BeginTransactionAsync();
         await ExecuteAsync(connection, transaction, "DELETE FROM Libraries WHERE Id=$id", ("$id", libraryId));
-        long auditId = await AuditAsync(connection, transaction, "LibraryDelete", "Library", libraryId, before, new { BackupPath = backupPath });
+        long auditId = await AuditAsync(connection, transaction, "LibraryDelete", "Library", libraryId, before, new { });
         await transaction.CommitAsync();
         return new(libraryId, true, auditId, "媒体库定义已删除；影片记录和媒体文件未删除。");
     }
@@ -181,14 +180,13 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         return new(libraryId, name, missingFiles, affectedMovies, token, [
             $"将从数据库移除 {missingFiles} 条已确认缺失的文件关联，涉及 {affectedMovies} 部影片。",
             "不会删除磁盘上的任何文件，也不会删除影片元数据、评分、收藏或标签。",
-            "执行前会创建完整数据库备份。重新出现的文件可通过扫描再次关联。"
+            "确认后立即清理关联；重新出现的文件可通过扫描再次关联。"
         ]);
     }
 
     public async Task<LibraryMissingCleanupResult> CleanupMissingAsync(long libraryId, ConfirmCommand input)
     {
         Consume(input.ConfirmationToken, "LibraryMissingCleanup", libraryId);
-        string backupPath = await BackupDatabaseAsync("library-missing-cleanup");
         await using var connection = await OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         long affectedMovies = await ScalarLongAsync(connection, transaction,
@@ -198,7 +196,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         await ExecuteAsync(connection, transaction,
             "DELETE FROM MediaFiles WHERE LibraryId=$id AND ExistsState='Missing'", ("$id", libraryId));
         long auditId = await AuditAsync(connection, transaction, "LibraryMissingCleanup", "Library", libraryId,
-            new { MissingFiles = missingFiles, AffectedMovies = affectedMovies }, new { RemovedFiles = missingFiles, BackupPath = backupPath });
+            new { MissingFiles = missingFiles, AffectedMovies = affectedMovies }, new { RemovedFiles = missingFiles });
         await transaction.CommitAsync();
         return new(libraryId, missingFiles, affectedMovies, auditId, $"已清理 {missingFiles} 条缺失文件记录，涉及 {affectedMovies} 部影片。");
     }

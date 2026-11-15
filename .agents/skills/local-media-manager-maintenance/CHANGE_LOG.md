@@ -4387,3 +4387,11 @@
 - **根因：** Gateway/Remote Edge 使用 `depends_on: service_healthy`，Server 首次启动/数据恢复较慢时，fnOS 应用中心创建依赖容器但未及时启动；Gateway 自身已有 Bridge Token 等待，Server 就绪后可恢复代理。
 - **处理：** 移除 Gateway 和 Remote Edge 对 Server 健康状态的启动阻塞，保留 Server healthcheck、各服务 `restart: unless-stopped`、Gateway Token 等待和 Remote Edge TLS/LAN_ONLY；版本递增至 2.7.4。
 - **验证：** 待完成 2.7.4 三镜像、FPK、Compose/发布门禁和隔离启动回归；未修改 NAS 数据。用户安装后需验证重启/升级时三个核心容器自动运行及首页连接。
+
+## 2026-11-15 - DELETE-CLEANUP-SIMPLIFICATION-2.7.4
+
+- **用户授权与范围：** 用户授权统一简化删除与清理流程；修改共用 Bridge、媒体库清理、重复整理和相关删除入口，不修改数据库结构、媒体文件、评分、收藏、标签或定期自动备份机制。
+- **根因：** 缺失文件清理、媒体库定义删除、标签删除及直接影片记录删除在用户确认后仍复制完整数据库；重复整理前端把必要的后端确认预检展开成 Safe Delete 技术预览并要求额外勾选，造成等待和重复确认。
+- **处理：** 缺失记录继续在单次 SQLite 事务中批量删除 MediaFiles 缺失关联；移除这些交互操作的强制完整数据库备份。重复整理保留后端范围校验、保留项保护、用户资料合并和任务队列，前端改为简洁一次确认并自动提交全部未保留影片；孤立资源清理改用既有保护行和逐项收据续作，不等待完整数据库复制。
+- **验证：** Bridge Debug 构建成功（0 错误，保留既有 5 警告）；Web TypeScript 与 Vite 构建成功；`git diff --check` 通过。未连接或修改真实 NAS，未执行真实删除、清理或数据库迁移。
+- **未完成：** 需在隔离数据库验证缺失记录仅删除 MediaFiles 关联、重复组绝不删除 KeepMovieId 且用户状态合并保持；需在用户安装最终包后验证 NAS 30 条缺失记录清理耗时和重复任务实际执行速度。

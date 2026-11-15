@@ -58,7 +58,9 @@ public sealed partial class SafeDeleteWorkflowService
                     }
                 }
                 if(!resume) {
-                    backup??=await writer.CreateMovieDeleteBackupAsync();
+                    // Durable protection rows and per-item receipts make cleanup resumable;
+                    // a confirmed cleanup must not wait for a full database copy.
+                    backup ??= "";
                     using var admission=await MediaMutationGuard.AdmissionAsync(databasePath,true,token);
                     await using var db=await OpenAsync(SqliteOpenMode.ReadWrite,token);
                     var pending=await PendingResourceMoviesAsync(db,taskId,token);

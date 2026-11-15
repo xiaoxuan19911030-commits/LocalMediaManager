@@ -567,7 +567,8 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Libraries"));
         Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Movies"));
         Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId IS NULL"));
-        Assert.Single(Directory.GetFiles(Path.Combine(root, "backups", "operations"), "library-delete-*.db", SearchOption.AllDirectories));
+        string operations = Path.Combine(root, "backups", "operations");
+        Assert.False(Directory.Exists(operations) && Directory.GetFiles(operations, "library-delete-*.db", SearchOption.AllDirectories).Length > 0);
     }
 
     [Fact]
@@ -588,7 +589,8 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         await using var verify = await Open();
         Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE ExistsState='Missing'"));
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Code='MISS-001'"));
-        Assert.Single(Directory.GetFiles(Path.Combine(root, "backups", "operations"), "library-missing-cleanup-*.db", SearchOption.AllDirectories));
+        string operations = Path.Combine(root, "backups", "operations");
+        Assert.False(Directory.Exists(operations) && Directory.GetFiles(operations, "library-missing-cleanup-*.db", SearchOption.AllDirectories).Length > 0);
     }
 
     [Fact]
