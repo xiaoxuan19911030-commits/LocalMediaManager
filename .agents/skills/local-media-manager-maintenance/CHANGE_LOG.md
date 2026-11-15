@@ -4377,5 +4377,5 @@
 - **用户授权与范围：** 用户授权优化 NAS `/api/videos` 默认 `newest` 排序的后端 SQL；仅调整影片墙分页查询，不修改前端、数据库结构、媒体文件、图片读取链路或业务筛选规则。
 - **根因：** NAS 9,646 部影片的 `newest` PAGE SQL 在排序前同时计算完整卡片字段、聚合和相关子查询，实测 PAGE SQL 约 576–983 ms；COUNT、连接、行读取和卡片映射不是主要瓶颈。`title` 对照约 46 ms。
 - **处理：** `ReadVideosPageAsync` 仅对 `newest` 先按原文件存在优先规则和 `m.Id` 顺序取得当前页 MovieId，再按原条件查询完整卡片字段，并按 MovieId 顺序重排；其他排序和 AdvancedSearch 路径保持原查询。无 MovieId 时直接返回空页并保留总数。
-- **验证：** Bridge Release 构建 0 errors（保留既有 5 warnings）；`ProductReaderMovieDataTests` 与 `ProductReaderSmartSearchTests` 定向回归 89/89 通过；`git diff --check` 无内容错误。未部署 NAS，未修改数据库或媒体数据，因此 9,646 部影片的优化后实测、EXPLAIN 对照和真机前后耗时仍待安装新版后验证。
+- **验证：** Bridge Release 构建 0 errors（保留既有 5 warnings）；`ProductReaderMovieDataTests` 与 `ProductReaderSmartSearchTests` 定向回归 89/89 通过；`git diff --check` 无内容错误。已完成 2.7.3 正式 FPK/三镜像构建与发布预检；未部署 NAS，未修改数据库或媒体数据，因此 9,646 部影片的优化后实测、EXPLAIN 对照和真机前后耗时仍待用户安装后验证。
 - **防复发：** 保持原 `FilePresenceOrderSql`、筛选、搜索、offset、总数和卡片字段；两阶段逻辑不扩展到 `title/code/size/release` 等其他排序。
