@@ -694,3 +694,11 @@ fnOS 安装壳的已知稳定恢复产物：
 - 验证：截图设置专项 48/48；Web、镜像 tar 和 FPK 内容核验通过；`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
 - NAS：未连接、未上传、未安装、未升级，未迁移或修改数据。
 
+
+## 2026-11-15 — 2.7.3：NAS newest 分页 SQL 优化（已构建、待用户安装）
+
+- 源码提交：`99ebe53edbd35cb56f873f4cfcf21385819cf6a6`；Server、Gateway、Remote Edge 产物均绑定该完整 revision。
+- 变更：`/api/videos` 默认 `newest` 使用两阶段分页查询，先取得当前页 MovieId，再计算完整卡片字段；其他排序路径保持不变。
+- 产物：`artifacts/fnos-release/localmediamanager-images-2.7.3.tar` SHA-256 `234759E9534A5D2710FC56F4264346880380EFCEB9DDF33ACFB952A2B6075AB5`；`artifacts/fnpack-installfix/localmediamanager-2.7.3.fpk` SHA-256 `030CA3464ECD56CC2487E5E924E85484EB5DA1830385A2EFD6180719C19DA912`。
+- 镜像：Server `sha256:bc9af275805a2f7fd1aa987ffa78c000ade9ff062553ccd4eb52645bcefbab0a`；Gateway `sha256:1c4c4cd619bbc5d7420262caf866ddd4d1ca9ceb360d23b492edbae2d8ff264a`；Remote Edge `sha256:622e5790901647a54bff06328e9ccea94c94295424181424bcb45c108d41ff05`。
+- 验证：镜像 tar 完整性、FPK 内容、Compose/版本门禁、Web 构建、fnOS 媒体授权回归通过；未连接、未上传、未安装 NAS，未修改数据库或媒体数据。真机性能前后对比待用户安装后执行。
