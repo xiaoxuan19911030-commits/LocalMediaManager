@@ -46,6 +46,8 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
                 string message = $"{merge.GroupKey}: 用户备注冲突，系统不会静默合并不同备注。";
                 blockers.Add(message);
             }
+            foreach (var protection in await ExistingProtectionsAsync(connection, group.CandidateMovieIds, token))
+                blockers.Add($"{group.GroupKey}: 影片 ID {protection.MovieId} 已受删除任务 #{protection.TaskId} 保护（{protection.Status}），请在任务中心继续原任务。新删除计划未提交。");
         }
 
         var warnings = new List<string> {
@@ -169,6 +171,24 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
     {
         long count = await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM Movies WHERE Id IN ({Placeholders(movieIds, "m")})", token, AddIdsToParams(movieIds, "m"));
         if (count != movieIds.Length) throw new KeyNotFoundException("重复组包含已不存在的影片，请重新扫描重复结果。");
+    }
+
+    private static async Task<IReadOnlyList<(long MovieId, long TaskId, string Status)>> ExistingProtectionsAsync(
+        SqliteConnection connection, IReadOnlyList<long> movieIds, CancellationToken token)
+    {
+        if (movieIds.Count == 0) return [];
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT p.MovieId,p.TaskId,COALESCE(t.Status,'Unknown')
+              FROM DeleteProtections p LEFT JOIN Tasks t ON t.Id=p.TaskId
+             WHERE p.MovieId IN ({string.Join(',', movieIds.Select((_, index) => "$p" + index))})
+             ORDER BY p.MovieId,p.TaskId
+            """;
+        for (int index = 0; index < movieIds.Count; index++) command.Parameters.AddWithValue("$p" + index, movieIds[index]);
+        var result = new List<(long MovieId, long TaskId, string Status)>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) result.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2)));
+        return result;
     }
 
     private static string Token(IReadOnlyList<DuplicateDeleteGroupCommand> groups, SafeDeletePreview safeDelete, IReadOnlyList<DuplicateMergePreview> merges)

@@ -727,7 +727,6 @@ public sealed partial class MetadataSyncExecutor(
     ImageDownloadService images,
     NfoService nfo,
     TaskLogService logs,
-    MovieImageImporter? actorImageImporter = null,
     MetadataHealthAnalysisService? health = null,
     IMovieNumberExtractor? movieNumberExtractor = null,
     MetadataAutoSyncFailureService? autoSyncFailures = null,
@@ -1295,16 +1294,6 @@ public sealed partial class MetadataSyncExecutor(
             await logs.WriteAsync(taskId, "Info", $"数据库合并：{summary}", cancellationToken);
             await logs.WriteAsync(taskId, "Info", "数据库合并成功。", cancellationToken);
             health?.Invalidate();
-            if (actorImageImporter is not null && settings.DownloadImages(metadata.Provider) && metadata.ActorImages?.Count > 0 && (targets is null || targets.Contains("Actors"))) {
-                await StageAsync(taskId, "DownloadingImages", 92, $"下载演员头像（{metadata.ActorImages.Count} 项）", cancellationToken);
-                MovieImageImportResult actorImages = await actorImageImporter.ImportActorImagesAsync(
-                    metadata.ActorImages, metadata.Provider, settings.TimeoutSeconds(metadata.Provider), overwrite, cancellationToken,
-                    network: settings.NetworkSettings);
-                foreach (string warning in actorImages.Warnings)
-                    await logs.WriteAsync(taskId, "Warning", warning, cancellationToken);
-                if (actorImages.ActorImagesDownloaded > 0)
-                    await logs.WriteAsync(taskId, "Info", $"演员头像已下载：{actorImages.ActorImagesDownloaded} 张。", cancellationToken);
-            }
             await CompleteAsync(taskId, summary, partialFailures, cancellationToken);
             await SelectCoverFallbackAsync(movie.Id, automatic, cancellationToken);
             if (automatic && autoSyncFailures is not null)

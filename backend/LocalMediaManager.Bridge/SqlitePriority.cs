@@ -56,7 +56,9 @@ internal static class SqlitePriority
         // Keep the read-only value below 1000 ms. The bundled Linux e_sqlite3
         // busy handler sleeps in whole seconds, so any value >= 1000 turns a
         // millisecond WAL collision into a fixed one-second stall.
-        command.CommandText = $"PRAGMA foreign_keys=ON; PRAGMA busy_timeout={(mode == SqliteOpenMode.ReadOnly ? ReadOnlyBusyTimeoutMilliseconds : 250)};";
+        command.CommandText = mode == SqliteOpenMode.ReadOnly
+            ? $"PRAGMA busy_timeout={ReadOnlyBusyTimeoutMilliseconds};"
+            : "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=250;";
         long started = Stopwatch.GetTimestamp();
         if (diagnostics is not null)
             PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_START", 0, "Started", null, diagnostics);

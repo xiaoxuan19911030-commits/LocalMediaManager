@@ -228,7 +228,6 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     serviceProvider.GetRequiredService<ImageDownloadService>(),
     serviceProvider.GetRequiredService<NfoService>(),
     serviceProvider.GetRequiredService<TaskLogService>(),
-    serviceProvider.GetRequiredService<MovieImageImporter>(),
     serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
     serviceProvider.GetRequiredService<MetadataAutoSyncFailureService>(),
@@ -502,7 +501,10 @@ app.Use(async (context, next) => {
             });
         Console.Error.WriteLine(error);
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
-        await context.Response.WriteAsJsonAsync(new { code = "INTERNAL_ERROR", message = "操作失败，数据库未提交更改。" });
+        string clientMessage = error is SqliteException
+            ? $"数据库操作失败：{message}"
+            : $"操作失败：{message}";
+        await context.Response.WriteAsJsonAsync(new { code = "INTERNAL_ERROR", message = clientMessage });
     }
 });
 
