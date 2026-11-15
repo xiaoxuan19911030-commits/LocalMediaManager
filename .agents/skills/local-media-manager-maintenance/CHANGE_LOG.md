@@ -4395,3 +4395,10 @@
 - **处理：** 缺失记录继续在单次 SQLite 事务中批量删除 MediaFiles 缺失关联；移除这些交互操作的强制完整数据库备份。重复整理保留后端范围校验、保留项保护、用户资料合并和任务队列，前端改为简洁一次确认并自动提交全部未保留影片；孤立资源清理改用既有保护行和逐项收据续作，不等待完整数据库复制。
 - **验证：** Bridge Debug 构建成功（0 错误，保留既有 5 警告）；Web TypeScript 与 Vite 构建成功；`git diff --check` 通过。未连接或修改真实 NAS，未执行真实删除、清理或数据库迁移。
 - **未完成：** 需在隔离数据库验证缺失记录仅删除 MediaFiles 关联、重复组绝不删除 KeepMovieId 且用户状态合并保持；需在用户安装最终包后验证 NAS 30 条缺失记录清理耗时和重复任务实际执行速度。
+
+## 2026-11-16 - AMANE-IMAGE-UPDATE-TAG
+
+- **用户授权与范围：** 用户确认将独立 Amane 部署改为官方可更新标签，以便 fnOS/Docker 识别新镜像；仅调整 `deploy/amane-fnos-test/docker-compose.yml`，不修改 LMM 核心 Compose、数据库、媒体文件或 Amane 数据卷。
+- **根因：** 独立测试 Compose 固定了 `ghcr.io/sqzw-x/amane` 的旧 digest `0.22.0`，Docker 无法通过浮动标签发现官方新镜像。官方仓库当前存在 `latest` 多架构清单。
+- **处理：** 镜像引用改为 `ghcr.io/sqzw-x/amane:latest`，保留现有独立 `/data` 持久目录和端口配置。
+- **验证：** `docker manifest inspect ghcr.io/sqzw-x/amane:latest` 成功，确认 amd64/arm64 清单存在；未拉取、重建或升级用户 NAS 容器。

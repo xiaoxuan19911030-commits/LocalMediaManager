@@ -2,7 +2,7 @@ name: amane-isolated-test
 
 services:
   amane:
-    image: ghcr.io/sqzw-x/amane@sha256:be072a60d979d656f68555e3034cf4c1a75571e5ab1aeeba8dfc25feb4c6b7f3
+    image: ghcr.io/sqzw-x/amane:latest
     restart: unless-stopped
     environment:
       AMANE_DATA_DIR: /data
