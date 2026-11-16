@@ -318,7 +318,7 @@ public sealed partial class SafeDeleteWorkflowService(
                 await PersistProgressAsync(taskId, payload.Items.Count, completed, results, CancellationToken.None);
                 metrics.TaskProgressWriteMs += progressTimer.ElapsedMilliseconds;
                 logTimer = Stopwatch.StartNew();
-                await logs.WriteAsync(taskId, result.Status == "Success" ? "Info" : "Error",
+                await logs.EnqueueDetachedAsync(taskId, result.Status == "Success" ? "Info" : "Error",
                     $"{item.Code}: {result.Message}", token);
                 metrics.TaskLogWriteMs += logTimer.ElapsedMilliseconds;
             }
