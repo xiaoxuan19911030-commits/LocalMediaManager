@@ -153,7 +153,7 @@ public static class MetadataHealthDefinition
 
     private static string ImageTypePredicate(string alias, string type) => type switch
     {
-        "Fanart" => $"{alias}.ImageType IN ('Fanart','BigPic')",
+        "Fanart" => $"{alias}.ImageType IN ('Fanart','BigPic','Thumbnail')",
         "Preview" => $"{alias}.ImageType IN ('Preview','ExtraPic')",
         "Screenshot" => $"{alias}.ImageType='Screenshot'",
         _ => $"{alias}.ImageType='Poster'",
@@ -531,6 +531,7 @@ public static class MetadataHealthReader
             switch (type) {
                 case "Poster": PosterDatabase = true; PosterPhysical |= physical; break;
                 case "Fanart": FanartDatabase = true; FanartPhysical |= physical; break;
+                case "Thumbnail": FanartDatabase = true; FanartPhysical |= physical; break;
                 case "Preview": PreviewDatabase = true; PreviewPhysical |= physical; break;
                 case "Screenshot": ScreenshotDatabase = true; ScreenshotPhysical |= physical; break;
             }

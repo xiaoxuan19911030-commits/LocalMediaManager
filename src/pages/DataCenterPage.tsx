@@ -22,6 +22,7 @@ import { SmartImage } from '@/components/SmartImage'
 import { StatusBadge, type StatusTone } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
 import OrganizerPage from '@/pages/OrganizerPage'
+import MetadataCompletionPage from '@/pages/MetadataCompletionPage'
 import { bridge, serverOrigin } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -73,6 +74,7 @@ export default function DataCenterPage() {
   const [orphanSummary, setOrphanSummary] = useState<OrphanResourceSummary>()
   const [quickHealthError, setQuickHealthError] = useState(false)
   const [orphanError, setOrphanError] = useState(false)
+  const [metadataCompletionOpen, setMetadataCompletionOpen] = useState(false)
   const setTab = (next: DataCenterTab) => {
     const value = new URLSearchParams(params)
     value.set('tab', next)
@@ -119,8 +121,9 @@ export default function DataCenterPage() {
   return <WorkspacePage title="数据问题处理" description="统一查看完整性、诊断资源问题、处理重复影片和维护数据任务。"
     primaryActions={[
       { key: 'metadata-repair', label: '关联已有图片/NFO', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/metadata-repair') },
-      { key: 'metadata-completion', label: '定向元数据补全', icon: <PublishedWithChangesRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/metadata-completion') },
+      { key: 'metadata-completion', label: metadataCompletionOpen ? '收起定向补全' : '定向元数据补全', icon: <PublishedWithChangesRoundedIcon/>, variant: 'outlined', onClick: () => setMetadataCompletionOpen(value => !value) },
     ]}>
+    {metadataCompletionOpen && <Paper variant="outlined" sx={{ borderRadius: 2.5, mb: 1.5, p: { xs: 1, md: 1.5 } }}><MetadataCompletionPage embedded/></Paper>}
     <Paper variant="outlined" sx={{ borderRadius: 2.5, mb: 1.5, overflow: 'hidden' }}>
       <Box sx={{ p: 1.25, display: 'flex', gap: 1.25, alignItems: 'center', flexWrap: 'wrap' }}>
         <Tabs value={tab} onChange={(_, value) => setTab(value)} variant="scrollable" scrollButtons="auto" sx={{ minHeight: 40, flex: '0 1 auto', maxWidth: '100%' }}>

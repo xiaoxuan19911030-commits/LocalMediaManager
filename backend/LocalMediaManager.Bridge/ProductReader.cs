@@ -123,7 +123,7 @@ public static class ProductReader
         string missingFolderFilter = hasFolderColumn
             ? " AND NOT EXISTS (SELECT 1 FROM Libraries lf WHERE lf.Id=MediaFiles.LibraryId AND COALESCE(lf.IsFolder,0)=1)"
             : string.Empty;
-        long missing = await ScalarAsync(connection, $"SELECT COUNT(DISTINCT MovieId) FROM MediaFiles WHERE ExistsState='Missing'{missingFolderFilter}");
+        long missing = await ScalarAsync(connection, $"SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'{missingFolderFilter.Replace("MediaFiles.", "f.", StringComparison.Ordinal)}");
         long libraries = await ScalarAsync(connection, "SELECT COUNT(*) FROM Libraries WHERE IsEnabled=1");
         // Keep the dashboard's "active" count aligned with the task center.
         // PreviewReady dry runs await a decision; they are not executing tasks.
@@ -1179,7 +1179,7 @@ public static class ProductReader
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.ProviderTags("m")})"),
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.Description("m")})"),
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.NfoPhysical("m", hasNfoDocuments)})"),
-            await ScalarAsync(connection, "SELECT COUNT(DISTINCT MovieId) FROM MediaFiles WHERE ExistsState='Missing'"),
+            await ScalarAsync(connection, "SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'"),
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.ImagePhysical("m", "Screenshot")})"),
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.ImageType='GIF' AND lmm_file_exists(i.FilePath)=1)"),
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.Directors("m", hasDirectors)})"),
@@ -1195,7 +1195,7 @@ public static class ProductReader
         string integrity = Convert.ToString(await integrityCommand.ExecuteScalarAsync()) ?? "unknown";
         long foreignKeys = await CountRowsAsync(connection, "PRAGMA foreign_key_check");
         var items = new List<DiagnosticItemDto> {
-            new("error","MISSING_FILE","缺失媒体文件","数据库记录存在，但对应文件当前不可用。",await ScalarAsync(connection,"SELECT COUNT(*) FROM MediaFiles WHERE ExistsState='Missing'")),
+            new("error","MISSING_FILE","缺失媒体文件","数据库记录存在，但对应文件当前不可用。",await ScalarAsync(connection,"SELECT COUNT(*) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'")),
             new("warning","DUPLICATE_CODE","重复番号","多个影片使用相同的非空番号。",await ScalarAsync(connection,"SELECT COUNT(*) FROM (SELECT upper(trim(Code)) c FROM Movies WHERE trim(COALESCE(Code,''))<>'' GROUP BY c HAVING COUNT(*)>1)")),
             new("warning","CORRUPT_TEXT","损坏文本","标题、演员或标签包含 Unicode 替换字符。",await ScalarAsync(connection,"SELECT (SELECT COUNT(*) FROM Movies WHERE instr(COALESCE(Title,''),'�')>0)+(SELECT COUNT(*) FROM Actors WHERE instr(Name,'�')>0)+(SELECT COUNT(*) FROM Tags WHERE instr(Name,'�')>0)")),
             new("warning","MIGRATION_WARNING","迁移警告","旧数据迁移时保留的兼容性警告。",await ScalarAsync(connection,"SELECT COUNT(*) FROM MigrationWarnings")),

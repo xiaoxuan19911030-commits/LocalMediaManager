@@ -64,7 +64,6 @@ public sealed class CoverResolver(string databasePath)
                     SELECT Id,FilePath,ContentType,Ownership,SourceProvider
                       FROM Images
                      WHERE MovieId=$movie AND ImageType='Poster' AND FilePath IS NOT NULL
-                       AND COALESCE(SourceProvider,'')<>'LegacyFile'
                      ORDER BY CASE WHEN IsLocked=1 OR Ownership='User' THEN 0
                                    WHEN upper(COALESCE(SourceProvider,''))='NFO' THEN 2 ELSE 1 END,
                               IsLocked DESC,IsPrimary DESC,Id DESC

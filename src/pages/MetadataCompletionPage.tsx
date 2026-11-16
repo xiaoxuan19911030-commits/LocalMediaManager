@@ -14,7 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SurfaceSection } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
-import { WorkspacePage } from '@/components/workspace/Workspace'
+import { WorkspacePage, type WorkspaceAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -33,7 +33,7 @@ const defaultOptions: MetadataCompletionScanCommand = {
   series: true, director: true, studio: true, releaseDate: true, concurrency: 4, maxMovies: 20,
 }
 
-export default function MetadataCompletionPage() {
+export default function MetadataCompletionPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [options, setOptions] = useState(defaultOptions)
   const [taskId, setTaskId] = useState(() => Number(window.localStorage.getItem(taskStorageKey)) || 0)
   const [preview, setPreview] = useState<MetadataCompletionPreview>()
@@ -156,13 +156,13 @@ export default function MetadataCompletionPage() {
   }), [preview?.items, query, statusFilter])
   const visible = filtered.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage)
 
-  return <WorkspacePage title="定向元数据补全" description="先分析缺失字段并生成 Dry Run，再按 Provider 能力精准补全；默认保护所有已有数据。"
-    primaryActions={[
+  const pageActions: WorkspaceAction[] = [
       { key: 'dry-run', label: '生成 Dry Run', icon: <SearchRoundedIcon/>, onClick: () => void start(), disabled: busy },
       { key: 'catalog', label: '导出全库缺项', icon: <DownloadRoundedIcon/>, variant: 'outlined', onClick: () => void run(async () => { await bridge.downloadMetadataManualCatalog(); return { message: '全库缺项 CSV 已下载。' } }), disabled: busy },
       { key: 'catalog-import', label: '预检全库回填', icon: <FactCheckRoundedIcon/>, variant: 'outlined', onClick: () => catalogFile.current?.click(), disabled: busy },
       { key: 'refresh', label: '刷新', icon: <RefreshRoundedIcon/>, variant: 'outlined', onClick: () => void load(), disabled: busy || !taskId },
-    ]}>
+    ]
+  const content = <>
     <Stack spacing={1.5}>
       {error && <Alert severity="error">{error}</Alert>}
       <input ref={catalogFile} hidden type="file" accept=".csv,text/csv" onChange={event => void previewManualFile(event.target.files?.[0], 0)}/>
@@ -327,7 +327,8 @@ export default function MetadataCompletionPage() {
       <DialogActions><Button onClick={() => setSelectedItem(undefined)}>关闭</Button></DialogActions>
     </Dialog>
     <Snackbar open={Boolean(notice)} autoHideDuration={5000} onClose={() => setNotice('')} message={notice}/>
-  </WorkspacePage>
+  </>
+  return embedded ? content : <WorkspacePage title="定向元数据补全" description="先分析缺失字段并生成 Dry Run，再按 Provider 能力精准补全；默认保护所有已有数据。" primaryActions={pageActions}>{content}</WorkspacePage>
 }
 
 function CompletionRow({ item, onDetails }: { item: MetadataCompletionItem; onDetails: () => void }) {

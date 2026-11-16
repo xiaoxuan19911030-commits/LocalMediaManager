@@ -183,6 +183,9 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     private const string CardThumbnailCacheKind = "CardThumbnailV4";
     private const int CardThumbnailWidth = 720;
     private const string ActiveImagePredicate = "COALESCE(SourceProvider,'')<>'LegacyFile' AND NOT (COALESCE(FilePath,'') LIKE '%JVDIO%' OR COALESCE(FilePath,'') LIKE '%Jvedio%' OR COALESCE(FilePath,'') LIKE '%BigPic%' OR COALESCE(FilePath,'') LIKE '%SmallPic%' OR COALESCE(FilePath,'') LIKE '%ExtraPic%')";
+    // Historical image rows remain valid display sources when their files are
+    // present. The active predicate is reserved for health/cleanup statistics.
+    private const string DisplayImagePredicate = "FilePath IS NOT NULL AND trim(FilePath)<>''";
     private const string ActiveActorImagePredicate = "NOT (COALESCE(FilePath,'') LIKE '%JVDIO%' OR COALESCE(FilePath,'') LIKE '%Jvedio%' OR COALESCE(FilePath,'') LIKE '%BigPic%' OR COALESCE(FilePath,'') LIKE '%SmallPic%' OR COALESCE(FilePath,'') LIKE '%ExtraPic%')";
     private const string ActiveCachePredicate = "NOT (COALESCE(SourceImagePath,'') LIKE '%JVDIO%' OR COALESCE(SourceImagePath,'') LIKE '%Jvedio%' OR COALESCE(SourceImagePath,'') LIKE '%BigPic%' OR COALESCE(SourceImagePath,'') LIKE '%SmallPic%' OR COALESCE(SourceImagePath,'') LIKE '%ExtraPic%')";
 
@@ -196,7 +199,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                    COALESCE(Width,0),COALESCE(Height,0),COALESCE(FileSize,0),SourceProvider,DownloadedAt
                    ,FilePath
               FROM Images
-             WHERE MovieId=$movie AND {ActiveImagePredicate}
+             WHERE MovieId=$movie AND {DisplayImagePredicate}
              ORDER BY IsLocked DESC,IsPrimary DESC,Id
             """;
         command.Parameters.AddWithValue("$movie", movieId);
@@ -204,13 +207,17 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) {
             long id = reader.GetInt64(0);
+            string? filePath = reader.IsDBNull(12) ? null : reader.GetString(12);
+            string? provider = reader.IsDBNull(10) ? null : reader.GetString(10);
             items.Add(new(id, reader.GetString(1), $"{bridgeUrl}/api/image-assets/{id}/content",
                 reader.GetString(2), reader.GetInt64(3) == 1, reader.GetInt64(4) == 1, reader.GetInt64(5) == 1,
                 reader.GetString(6), reader.GetInt32(7), reader.GetInt32(8), reader.GetInt64(9),
-                reader.IsDBNull(10) ? null : reader.GetString(10), reader.IsDBNull(11) ? null : reader.GetString(11),
-                reader.IsDBNull(12) ? null : Path.GetDirectoryName(reader.GetString(12))));
+                provider, reader.IsDBNull(11) ? null : reader.GetString(11),
+                filePath is null ? null : Path.GetDirectoryName(filePath)));
         }
-        return items;
+        return items.Where(item => !string.Equals(item.Provider, "LegacyFile", StringComparison.OrdinalIgnoreCase)
+            || !items.Any(other => other.Type.Equals(item.Type, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(other.Provider, "LegacyFile", StringComparison.OrdinalIgnoreCase))).ToArray();
     }
 
     public async Task<ImageCenterStatusDto> ReadMovieStatusAsync(long movieId, string bridgeUrl,
@@ -304,7 +311,16 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         string? path;
         await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken))
         await using (SqliteCommand command = connection.CreateCommand()) {
-            command.CommandText = $"SELECT FilePath FROM Images WHERE Id=$id AND {ActiveImagePredicate}";
+            command.CommandText = $"""
+                SELECT i.FilePath
+                  FROM Images i
+                 WHERE i.Id=$id AND {DisplayImagePredicate}
+                   AND (COALESCE(i.SourceProvider,'')<>'LegacyFile' OR NOT EXISTS(
+                        SELECT 1 FROM Images current
+                         WHERE current.MovieId=i.MovieId AND current.ImageType=i.ImageType
+                           AND COALESCE(current.SourceProvider,'')<>'LegacyFile'
+                           AND {DisplayImagePredicate.Replace("FilePath", "current.FilePath", StringComparison.Ordinal)}))
+                """;
             command.Parameters.AddWithValue("$id", imageId);
             path = (await command.ExecuteScalarAsync(cancellationToken))?.ToString();
         }

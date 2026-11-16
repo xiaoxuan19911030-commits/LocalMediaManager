@@ -112,7 +112,7 @@ public static class SmartOrganizationReader
             Add(groups, new("duplicates", "warning", "发现重复影片", "符合重复影片处理页的番号、路径或 hash 规则。", movie.Key, null));
     }
     private static Task AddMissingMediaAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups) =>
-        AddMoviesAsync(connection, groups, "missing-media", "error", "媒体文件不存在", "数据库有视频文件记录，但扫描状态为 Missing。", "SELECT DISTINCT m.Id FROM Movies m JOIN MediaFiles f ON f.MovieId=m.Id WHERE f.MediaType='Video' AND f.ExistsState='Missing'");
+        AddMoviesAsync(connection, groups, "missing-media", "error", "媒体文件不存在", "数据库有视频文件记录，但扫描状态为 Missing。", "SELECT DISTINCT m.Id FROM Movies m JOIN MediaFiles f ON f.MovieId=m.Id LEFT JOIN Libraries l ON l.Id=f.LibraryId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' AND COALESCE(l.LibraryType,'Standard')<>'Folder'");
 
     private static async Task AddMetadataAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups)
     {
