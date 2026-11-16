@@ -1403,6 +1403,17 @@ app.MapPost("/api/videos/{dataId:long}/play", async (long dataId, ProductWriter 
 
 Console.WriteLine($"Local Media Manager Bridge: {listenUrl} (public origin: {bridgeUrl})");
 Console.WriteLine($"Database (read/write via authenticated commands): {databasePath}");
+// Warm the first-read search path in the background. Container and desktop
+// restarts otherwise make the first user search pay JIT, schema and cold page
+// cache costs (~1.2 s observed on the NAS). This reads only.
+_ = Task.Run(async () => {
+    try {
+        await Task.Delay(750);
+        await ProductReader.SearchAsync(databasePath, bridgeUrl, "lmm-startup-warmup", 1);
+    } catch (Exception error) {
+        Console.Error.WriteLine($"Search warmup skipped: {error.GetType().Name}");
+    }
+});
 await app.RunAsync();
 
 static string ResolveInstallRoot(string baseDirectory)
