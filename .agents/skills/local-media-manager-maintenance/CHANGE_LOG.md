@@ -4449,3 +4449,11 @@
 - **处理：** 数据问题页的 embedded MetadataCompletionPage 恢复 Dry Run/导出/预检/刷新操作条；统一 `NonFolderLibrary` 谓词并用于 Dashboard、MetadataOverview、Diagnostics、SmartOrganization 与库清理守卫；Legacy 图片仅在当前 Provider 无可用文件时回退，CoverResolver 将 Legacy 排到当前 Provider 之后；删除健康分析重复 `Task.Run`；Dashboard 先返回旧快照并后台刷新；智能整理对 WAL 高频写入增加 60 秒重建下限但主库时间戳变化仍立即失效；缓存正向 schema 探测；高级搜索/收藏/历史启用两阶段分页；新增单任务查询 API 供任务结果轮询使用；生产 MovieWall 诊断日志受性能开关控制；`serialPoll` 在页面隐藏时跳过网络轮询；Gateway 增加 upstream keepalive 与代理 gzip。
 - **验证：** Web TypeScript 通过；`pnpm run build:web` 通过；Bridge Release 构建 0 errors；图片专项 50/50 通过；相关定向测试 200/200 通过；全量 Bridge 968/970 通过，剩余 2 项为既有 `MovieNumberExtractor` 中 `EditionSuffix` 与 `SubtitleSuffix` 对裸 `C` 的规则期望冲突，本轮未改动该规则。NAS `https://192.168.10.21:47931/health` 只读返回 2.7.7、数据库可用。
 - **未完成/边界：** 未生成 2.7.8 安装包，未部署 NAS；未在真实 fnOS 容器验证 nginx keepalive/gzip；未做真实 NAS 前后耗时和 119/8111 数字复核；工作区按当前分支已本地提交，未 push。
+
+## 2026-11-16 - 2.7.8-RELEASE
+
+- **用户授权与范围：** 用户要求完成剩余审计整改并交付 Windows/NAS 安装产物；本轮完成随机查询、只读超时、单任务查询和版本发布，不修改 Schema，不部署 NAS，不 push。
+- **发布源码 revision：** `d7984e6894f88859130d3b74523a32b978dd45db`。
+- **产物：** Windows `src-tauri/target/release/bundle/nsis/Local Media Manager_2.7.8_x64-setup.exe` SHA-256 `7090A3086DCC990E6649E44E210CACB4D624C7F0F13AF7FFD476B8957F806ABE`；镜像 tar `artifacts/fnos-release/localmediamanager-images-2.7.8.tar` SHA-256 `14FDCAC3287063AA38A83FA27A707FBBD9C7DE00583FD42AB418AD5F7506A24F`；FPK `artifacts/fnos-release/localmediamanager-2.7.8.fpk` SHA-256 `64301C47B1EAF6F933C69EE6E8264472ED6B2DAACF87222309F4F250D75777C1`。
+- **验证：** TypeScript、Web build、Bridge Release 构建通过；Bridge 全量 970/970 通过；fnOS release preflight PASS；fnOS media authorization regression PASS；三镜像 linux/amd64、同一 revision、版本 2.7.8；本地 nginx 容器 gzip 代理实测 PASS。
+- **边界：** 未连接、上传、安装或升级 NAS；真实 fnOS Smoke、119/8111 数字和删除耗时待用户验收；详情邻接、COUNT 缓存、FTS、虚拟化和完整按钮流程简化仍未完成。

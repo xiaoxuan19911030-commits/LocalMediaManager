@@ -702,3 +702,10 @@ fnOS 安装壳的已知稳定恢复产物：
 - 产物：`artifacts/fnos-release/localmediamanager-images-2.7.3.tar` SHA-256 `234759E9534A5D2710FC56F4264346880380EFCEB9DDF33ACFB952A2B6075AB5`；`artifacts/fnpack-installfix/localmediamanager-2.7.3.fpk` SHA-256 `030CA3464ECD56CC2487E5E924E85484EB5DA1830385A2EFD6180719C19DA912`。
 - 镜像：Server `sha256:bc9af275805a2f7fd1aa987ffa78c000ade9ff062553ccd4eb52645bcefbab0a`；Gateway `sha256:1c4c4cd619bbc5d7420262caf866ddd4d1ca9ceb360d23b492edbae2d8ff264a`；Remote Edge `sha256:622e5790901647a54bff06328e9ccea94c94295424181424bcb45c108d41ff05`。
 - 验证：镜像 tar 完整性、FPK 内容、Compose/版本门禁、Web 构建、fnOS 媒体授权回归通过；未连接、未上传、未安装 NAS，未修改数据库或媒体数据。真机性能前后对比待用户安装后执行。
+
+## 2026-11-16 — 2.7.8 本地发布（未部署 NAS）
+
+- 源码 revision `d7984e6894f88859130d3b74523a32b978dd45db`；Windows 安装包、三镜像合并 tar 和 FPK 已生成并通过发布预检与 fnOS 媒体授权回归。
+- 产物：`artifacts/fnos-release/localmediamanager-images-2.7.8.tar`（SHA-256 `14FDCAC3287063AA38A83FA27A707FBBD9C7DE00583FD42AB418AD5F7506A24F`）；`artifacts/fnos-release/localmediamanager-2.7.8.fpk`（SHA-256 `64301C47B1EAF6F933C69EE6E8264472ED6B2DAACF87222309F4F250D75777C1`）；Windows NSIS（SHA-256 `7090A3086DCC990E6649E44E210CACB4D624C7F0F13AF7FFD476B8957F806ABE`）。
+- 验证：Bridge 970/970、Web/TypeScript、Release 构建、FPK/tar 预检和 `FNOS_MEDIA_AUTHORIZATION_REGRESSION=PASS`；未连接、上传、安装或升级真实 NAS，未 push。
+- 真机待办：按手动 tar → FPK 顺序安装，复核首页/影片墙性能、119 条缺失文件、8111 条图片异常、Legacy 图片回退、内嵌定向补全和删除耗时。
