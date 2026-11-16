@@ -204,20 +204,41 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             """;
         command.Parameters.AddWithValue("$movie", movieId);
         var items = new List<ImageAssetDto>();
-        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken)) {
-            long id = reader.GetInt64(0);
-            string? filePath = reader.IsDBNull(12) ? null : reader.GetString(12);
-            string? provider = reader.IsDBNull(10) ? null : reader.GetString(10);
-            items.Add(new(id, reader.GetString(1), $"{bridgeUrl}/api/image-assets/{id}/content",
-                reader.GetString(2), reader.GetInt64(3) == 1, reader.GetInt64(4) == 1, reader.GetInt64(5) == 1,
-                reader.GetString(6), reader.GetInt32(7), reader.GetInt32(8), reader.GetInt64(9),
-                provider, reader.IsDBNull(11) ? null : reader.GetString(11),
-                filePath is null ? null : Path.GetDirectoryName(filePath)));
+        var assetFiles = new List<(string Type, string? FilePath, string? Provider)>();
+        await using (SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken)) {
+            while (await reader.ReadAsync(cancellationToken)) {
+                long id = reader.GetInt64(0);
+                string type = reader.GetString(1);
+                string? filePath = reader.IsDBNull(12) ? null : reader.GetString(12);
+                string? provider = reader.IsDBNull(10) ? null : reader.GetString(10);
+                assetFiles.Add((type, filePath, provider));
+                items.Add(new(id, type, $"{bridgeUrl}/api/image-assets/{id}/content",
+                    reader.GetString(2), reader.GetInt64(3) == 1, reader.GetInt64(4) == 1, reader.GetInt64(5) == 1,
+                    reader.GetString(6), reader.GetInt32(7), reader.GetInt32(8), reader.GetInt64(9),
+                    provider, reader.IsDBNull(11) ? null : reader.GetString(11),
+                    filePath is null ? null : Path.GetDirectoryName(filePath)));
+            }
         }
-        return items.Where(item => !string.Equals(item.Provider, "LegacyFile", StringComparison.OrdinalIgnoreCase)
-            || !items.Any(other => other.Type.Equals(item.Type, StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(other.Provider, "LegacyFile", StringComparison.OrdinalIgnoreCase))).ToArray();
+        // Validate current files only after closing the reader: a NAS/bind
+        // mount probe must not hold a SQLite read snapshot across file IO.
+        var usableCurrentTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach ((string type, string? filePath, string? provider) in assetFiles)
+            if (filePath is not null
+                && !string.Equals(provider, "LegacyFile", StringComparison.OrdinalIgnoreCase)
+                && MediaStoragePathCompatibility.Exists(filePath, imageRoot))
+                usableCurrentTypes.Add(type);
+        var legacyTypes = items
+            .Where(item => string.Equals(item.Provider, "LegacyFile", StringComparison.OrdinalIgnoreCase))
+            .Select(item => item.Type)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return items.Where(item => {
+            bool legacy = string.Equals(item.Provider, "LegacyFile", StringComparison.OrdinalIgnoreCase);
+            if (legacy) return !usableCurrentTypes.Contains(item.Type);
+            // A broken current-provider row must not shadow a usable historical
+            // file in the display list. If there is no legacy fallback, keep it
+            // visible so the user can still inspect or replace it.
+            return usableCurrentTypes.Contains(item.Type) || !legacyTypes.Contains(item.Type);
+        }).ToArray();
     }
 
     public async Task<ImageCenterStatusDto> ReadMovieStatusAsync(long movieId, string bridgeUrl,
@@ -308,22 +329,38 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
 
     public async Task<ImageAssetContent?> ResolveAssetAsync(long imageId, CancellationToken cancellationToken = default)
     {
-        string? path;
+        string? path = null;
+        string? provider = null;
+        string? currentPaths = null;
+        string currentPredicate = DisplayImagePredicate.Replace("FilePath", "current.FilePath", StringComparison.Ordinal);
         await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken))
         await using (SqliteCommand command = connection.CreateCommand()) {
             command.CommandText = $"""
-                SELECT i.FilePath
-                  FROM Images i
-                 WHERE i.Id=$id AND {DisplayImagePredicate}
-                   AND (COALESCE(i.SourceProvider,'')<>'LegacyFile' OR NOT EXISTS(
-                        SELECT 1 FROM Images current
+                SELECT i.FilePath, COALESCE(i.SourceProvider,''),
+                       (SELECT group_concat(current.FilePath, char(31))
+                          FROM Images current
                          WHERE current.MovieId=i.MovieId AND current.ImageType=i.ImageType
                            AND COALESCE(current.SourceProvider,'')<>'LegacyFile'
-                           AND {DisplayImagePredicate.Replace("FilePath", "current.FilePath", StringComparison.Ordinal)}))
+                           AND {currentPredicate}) AS CurrentPaths
+                  FROM Images i
+                 WHERE i.Id=$id AND {DisplayImagePredicate}
                 """;
             command.Parameters.AddWithValue("$id", imageId);
-            path = (await command.ExecuteScalarAsync(cancellationToken))?.ToString();
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken)) {
+                path = reader.IsDBNull(0) ? null : reader.GetString(0);
+                provider = reader.IsDBNull(1) ? null : reader.GetString(1);
+                currentPaths = reader.IsDBNull(2) ? null : reader.GetString(2);
+            }
         }
+        // A historical row is only a display fallback when no current-provider
+        // row has a usable file. The row alone is not enough: the current file
+        // may have been deleted while the legacy file is still readable.
+        if (string.Equals(provider, "LegacyFile", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(currentPaths)
+            && currentPaths.Split((char)31, StringSplitOptions.RemoveEmptyEntries)
+                .Any(current => MediaStoragePathCompatibility.ResolveExistingPath(current, imageRoot) is not null))
+            return null;
         path = MediaStoragePathCompatibility.ResolveExistingPath(path, imageRoot);
         if (string.IsNullOrWhiteSpace(path)) return null;
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);

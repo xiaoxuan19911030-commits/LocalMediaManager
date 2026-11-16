@@ -12,9 +12,8 @@ export function useTaskResult(onCompleted: () => void, onError: (message: string
     const controller = new AbortController()
     const deadline = Date.now() + 10 * 60_000
     const check = async () => {
-      const tasks = await bridge.tasks(500, controller.signal)
+      const task = await bridge.task(taskId, controller.signal)
       if (controller.signal.aborted) return
-      const task = tasks.find(item => item.id === taskId)
       if (!task || ['Pending', 'Running', 'Paused'].includes(task.status)) {
         if (Date.now() >= deadline) {
           setTaskId(undefined)

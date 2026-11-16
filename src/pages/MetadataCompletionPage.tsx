@@ -14,7 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SurfaceSection } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
-import { WorkspacePage, type WorkspaceAction } from '@/components/workspace/Workspace'
+import { WorkspacePage, WorkspaceToolbar, type WorkspaceAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -163,6 +163,7 @@ export default function MetadataCompletionPage({ embedded = false }: { embedded?
       { key: 'refresh', label: '刷新', icon: <RefreshRoundedIcon/>, variant: 'outlined', onClick: () => void load(), disabled: busy || !taskId },
     ]
   const content = <>
+    {embedded && <Box sx={{ mb: 1.5 }}><WorkspaceToolbar primaryActions={pageActions}/></Box>}
     <Stack spacing={1.5}>
       {error && <Alert severity="error">{error}</Alert>}
       <input ref={catalogFile} hidden type="file" accept=".csv,text/csv" onChange={event => void previewManualFile(event.target.files?.[0], 0)}/>

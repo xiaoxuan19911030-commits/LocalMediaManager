@@ -51,19 +51,19 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
     public async Task<DashboardDto?> GetSnapshotAsync(bool force, CancellationToken token = default)
     {
         Task? pending;
-        bool waitForCurrentDatabase;
         lock (gate) {
-            waitForCurrentDatabase = snapshot is not null && revision is not null &&
+            bool databaseChanged = snapshot is not null && revision is not null &&
                 !string.Equals(revision, DatabaseRevision(databasePath), StringComparison.Ordinal);
-            DashboardDto? current = GetSnapshotAndRefresh(force || waitForCurrentDatabase);
-            // A cold start must wait for the lightweight fallback build so the
-            // API does not keep returning 202 while the health inventory runs.
-            if (!force && !waitForCurrentDatabase && current is not null) return current;
+            DashboardDto? current = GetSnapshotAndRefresh(force || databaseChanged);
+            // A stale snapshot is still a valid first paint. Start a single
+            // background refresh and return it immediately; only an explicit
+            // refresh or a cold start waits for the rebuilt response.
+            if (!force && current is not null) return current;
             pending = refreshTask;
         }
-        // A requested refresh, or a snapshot from a previous database revision, must not
-        // return the old counters as a completed response. Concurrent requests share the
-        // same build rather than repeat the query.
+        // A requested refresh or cold start must not return the old counters as
+        // a completed response. Concurrent requests share the same build rather
+        // than repeat the query.
         if (pending is not null) await pending.WaitAsync(token);
         lock (gate) return snapshot;
     }

@@ -1,12 +1,21 @@
+upstream lmm_server {
+  server localmediamanager-server:47831;
+  keepalive 32;
+}
+
 server {
   listen unix:/app/target/app.sock;
   gzip on;
+  gzip_proxied any;
+  gzip_vary on;
   gzip_types text/plain text/css application/json application/javascript text/javascript image/svg+xml;
   gzip_min_length 1024;
   location = /app/localmediamanager/health {
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_pass http://localmediamanager-server:47831/health;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass http://lmm_server/health;
   }
   location = /app/localmediamanager/authorization-diagnostics.json {
     alias /run/localmediamanager/authorization-diagnostics.json;
@@ -17,7 +26,9 @@ server {
     proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_pass http://localmediamanager-server:47831/api/;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass http://lmm_server/api/;
   }
   # Backup restore uploads are validated and capped by the Bridge at 2 GiB.
   # nginx must accept the request first; its default 1 MiB limit otherwise
@@ -29,7 +40,9 @@ server {
     proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_pass http://localmediamanager-server:47831/api/settings/data-safety/backup/upload;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass http://lmm_server/api/settings/data-safety/backup/upload;
   }
   location = /app/localmediamanager {
     return 301 /app/localmediamanager/;

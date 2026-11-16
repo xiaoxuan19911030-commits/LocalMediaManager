@@ -66,6 +66,7 @@ public sealed class CoverResolver(string databasePath)
                      WHERE MovieId=$movie AND ImageType='Poster' AND FilePath IS NOT NULL
                      ORDER BY CASE WHEN IsLocked=1 OR Ownership='User' THEN 0
                                    WHEN upper(COALESCE(SourceProvider,''))='NFO' THEN 2 ELSE 1 END,
+                              CASE WHEN COALESCE(SourceProvider,'')='LegacyFile' THEN 1 ELSE 0 END,
                               IsLocked DESC,IsPrimary DESC,Id DESC
                     """;
                 posters.Parameters.AddWithValue("$movie", movieId);

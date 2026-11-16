@@ -167,9 +167,19 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         return new(libraryId, true, auditId, "媒体库定义已删除；影片记录和媒体文件未删除。");
     }
 
+    private async Task EnsureNotFolderLibraryAsync(SqliteConnection connection, long libraryId)
+    {
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
+        string folderPredicate = MetadataHealthDefinition.NonFolderLibrary("Libraries", hasFolderColumn);
+        long folder = await ScalarLongAsync(connection, null,
+            $"SELECT COUNT(*) FROM Libraries WHERE Id=$id AND NOT ({folderPredicate})", ("$id", libraryId));
+        if (folder > 0) throw new InvalidOperationException("文件夹媒体库不参与缺失文件统计和清理。");
+    }
+
     public async Task<LibraryMissingCleanupPreview> PreviewMissingCleanupAsync(long libraryId)
     {
         await using var connection = await OpenAsync();
+        await EnsureNotFolderLibraryAsync(connection, libraryId);
         string? name = await ScalarTextAsync(connection, null, "SELECT Name FROM Libraries WHERE Id=$id", ("$id", libraryId));
         if (name is null) throw new KeyNotFoundException("媒体库不存在。");
         long missingFiles = await ScalarLongAsync(connection, null,
@@ -188,6 +198,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     {
         Consume(input.ConfirmationToken, "LibraryMissingCleanup", libraryId);
         await using var connection = await OpenAsync();
+        await EnsureNotFolderLibraryAsync(connection, libraryId);
         await using var transaction = await connection.BeginTransactionAsync();
         long affectedMovies = await ScalarLongAsync(connection, transaction,
             "SELECT COUNT(DISTINCT MovieId) FROM MediaFiles WHERE LibraryId=$id AND IsPrimary=1 AND MediaType='Video' AND ExistsState='Missing'", ("$id", libraryId));

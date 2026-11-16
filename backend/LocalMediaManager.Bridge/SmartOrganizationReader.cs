@@ -15,28 +15,42 @@ public static class SmartOrganizationReader
     {
         internal readonly object Gate = new();
         internal long Stamp;
+        internal long MainStamp;
+        internal DateTimeOffset BuiltAt;
         internal SmartOrganizationReportDto? Report;
         internal Task<SmartOrganizationReportDto>? InFlight;
         internal int BuildCount;
     }
 
     private static readonly ConcurrentDictionary<string, CacheEntry> Cache = new(StringComparer.OrdinalIgnoreCase);
+    // Background sync/scan writes touch the WAL continuously. The report is an
+    // overview, not a transactional read model, so cap rebuild frequency rather
+    // than rebuilding for every WAL revision while the user is browsing.
+    private static readonly TimeSpan MinimumRebuildInterval = TimeSpan.FromSeconds(60);
 
     public static Task<SmartOrganizationReportDto> ReadAsync(string databasePath, string? category, int limit,
         CancellationToken cancellationToken = default, bool forceRefresh = false)
     {
         string path = Path.GetFullPath(databasePath);
         long stamp = DatabaseStamp(path);
+        long mainStamp = DatabaseMainStamp(path);
         CacheEntry entry = Cache.GetOrAdd(path, static _ => new CacheEntry());
         Task<SmartOrganizationReportDto> inFlight;
         lock (entry.Gate) {
-            if (!forceRefresh && entry.Report is not null && entry.Stamp == stamp)
-                return Task.FromResult(Project(entry.Report, category, limit));
+            if (!forceRefresh && entry.Report is not null) {
+                if (entry.Stamp == stamp) return Task.FromResult(Project(entry.Report, category, limit));
+                // WAL-only writes during scanning/sync are high-frequency. Keep
+                // the overview stable for a bounded interval; a main-database
+                // change (migration/checkpoint) still invalidates immediately.
+                if (entry.MainStamp == mainStamp && DateTimeOffset.UtcNow - entry.BuiltAt < MinimumRebuildInterval)
+                    return Task.FromResult(Project(entry.Report, category, limit));
+            }
 
             if (entry.InFlight is null) {
                 var completion = new TaskCompletionSource<SmartOrganizationReportDto>(TaskCreationOptions.RunContinuationsAsynchronously);
                 entry.InFlight = completion.Task;
                 entry.Stamp = stamp;
+                entry.MainStamp = mainStamp;
                 entry.BuildCount++;
                 inFlight = completion.Task;
                 _ = PopulateAsync(path, entry, stamp, completion);
@@ -61,7 +75,10 @@ public static class SmartOrganizationReader
         try {
             SmartOrganizationReportDto report = await BuildAsync(databasePath);
             lock (entry.Gate) {
-                if (entry.Stamp == stamp) entry.Report = report;
+                if (entry.Stamp == stamp) {
+                    entry.Report = report;
+                    entry.BuiltAt = DateTimeOffset.UtcNow;
+                }
                 if (ReferenceEquals(entry.InFlight, completion.Task)) entry.InFlight = null;
             }
             completion.TrySetResult(report);
@@ -111,8 +128,13 @@ public static class SmartOrganizationReader
         foreach (var movie in report.Groups.SelectMany(group => group.Items).GroupBy(item => item.MovieId))
             Add(groups, new("duplicates", "warning", "发现重复影片", "符合重复影片处理页的番号、路径或 hash 规则。", movie.Key, null));
     }
-    private static Task AddMissingMediaAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups) =>
-        AddMoviesAsync(connection, groups, "missing-media", "error", "媒体文件不存在", "数据库有视频文件记录，但扫描状态为 Missing。", "SELECT DISTINCT m.Id FROM Movies m JOIN MediaFiles f ON f.MovieId=m.Id LEFT JOIN Libraries l ON l.Id=f.LibraryId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' AND COALESCE(l.LibraryType,'Standard')<>'Folder'");
+    private static async Task AddMissingMediaAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups)
+    {
+        bool hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
+        string folderFilter = MetadataHealthDefinition.NonFolderLibrary("l", hasFolderColumn);
+        await AddMoviesAsync(connection, groups, "missing-media", "error", "媒体文件不存在", "数据库有视频文件记录，但扫描状态为 Missing。",
+            $"SELECT DISTINCT m.Id FROM Movies m JOIN MediaFiles f ON f.MovieId=m.Id LEFT JOIN Libraries l ON l.Id=f.LibraryId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' AND {folderFilter}");
+    }
 
     private static async Task AddMetadataAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups)
     {
@@ -217,6 +239,20 @@ public static class SmartOrganizationReader
 
     private static string NormalizeCategory(string? category) => category?.Trim().ToLowerInvariant() switch { "duplicates" or "missing-media" or "metadata" or "images" or "tasks" => category.Trim().ToLowerInvariant(), _ => "all" };
     private static async Task<bool> TableExistsAsync(SqliteConnection connection, string table) { await using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$table"; command.Parameters.AddWithValue("$table", table); return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L) > 0; }
+    private static async Task<bool> ColumnExistsAsync(SqliteConnection connection, string table, string column)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"PRAGMA table_info([{table.Replace("]", "]]", StringComparison.Ordinal)}])";
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+    private static long DatabaseMainStamp(string path)
+    {
+        try { return File.GetLastWriteTimeUtc(path).Ticks; }
+        catch { return 0; }
+    }
     private static long DatabaseStamp(string path) => new[] { path, path + "-wal", path + "-shm" }
         .Where(File.Exists)
         .Select(File.GetLastWriteTimeUtc)

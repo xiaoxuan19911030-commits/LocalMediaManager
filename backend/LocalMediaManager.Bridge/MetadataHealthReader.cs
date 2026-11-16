@@ -52,6 +52,14 @@ public static class MetadataHealthDefinition
     public static string ActiveMovie(string movieAlias, bool excludeFolderLibraries) =>
         $"EXISTS(SELECT 1 FROM MediaFiles hf {(excludeFolderLibraries ? "LEFT JOIN Libraries hfl ON hfl.Id=hf.LibraryId" : "")} WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing'{(excludeFolderLibraries ? " AND (hf.LibraryId IS NULL OR COALESCE(hfl.IsFolder,0)=0)" : "")})";
 
+    // Folder libraries are stored as LibraryType='Local' with IsFolder=1 on
+    // current databases. Legacy rows may still use LibraryType='Folder'.
+    // Keep the predicate in one place so counts and cleanup cannot diverge.
+    public static string NonFolderLibrary(string libraryAlias, bool hasFolderColumn = true) =>
+        hasFolderColumn
+            ? $"COALESCE({libraryAlias}.IsFolder,0)=0 AND COALESCE({libraryAlias}.LibraryType,'Standard')<>'Folder'"
+            : $"COALESCE({libraryAlias}.LibraryType,'Standard')<>'Folder'";
+
     public static string StandardMovie(string movieAlias) => StandardMovie(movieAlias, false);
     public static string StandardMovie(string movieAlias, bool excludeFolderLibraries) =>
         $"EXISTS(SELECT 1 FROM MediaFiles hf JOIN Libraries hl ON hl.Id=hf.LibraryId AND hl.IsEnabled=1 AND hl.LibraryType='Standard'{(excludeFolderLibraries ? " AND COALESCE(hl.IsFolder,0)=0" : "")} WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
@@ -646,7 +654,6 @@ public sealed class MetadataHealthAnalysisService : IAsyncDisposable
         }
         PerformanceDiagnosticsRuntime.Service?.Record("Database", "MetadataHealth", "METADATA_HEALTH_REFRESH_START", 0,
             "Started", null, new Dictionary<string, object?> { ["singleFlight"] = true });
-        analysisTask = Task.Run(() => RunAsync(source));
 
         return GetState();
     }

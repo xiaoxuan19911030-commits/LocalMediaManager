@@ -513,6 +513,25 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DashboardReturnsExistingSnapshotWhileRevisionRefreshRuns()
+    {
+        MetadataHealthAnalysisService health = new(Database, new MediaStoragePathResolver(Database, root));
+        await health.GetAsync();
+        DashboardSnapshotService service = new(Database, "http://localhost", health, root);
+        Assert.Equal(3, (await service.GetSnapshotAsync(true))!.FavoriteCount);
+
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "UPDATE UserMovieState SET HasUserRating=0,UserRating=0 WHERE MovieId=1");
+        }
+
+        DashboardDto? stale = await service.GetSnapshotAsync(false).WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.NotNull(stale);
+        Assert.Equal(3, stale!.FavoriteCount);
+        Assert.Equal(2, (await service.GetSnapshotAsync(true))!.FavoriteCount);
+    }
+
+    [Fact]
     public async Task DashboardCacheFileInventoryCompletesOutsideTheResponseAndUpdatesTheSnapshot()
     {
         string missingCache = Path.Combine(root, "missing-card-cache.jpg");
@@ -1114,6 +1133,26 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         SmartOrganizationReportDto cached = await SmartOrganizationReader.ReadAsync(Database, "tasks", 200);
         Assert.Equal(1, SmartOrganizationReader.BuildCountForTests(Database));
         Assert.All(cached.Issues, item => Assert.Equal("tasks", item.Category));
+    }
+
+    [Fact]
+    public async Task TaskByIdReturnsOnlyTheRequestedTask()
+    {
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, """
+                INSERT INTO Tasks(Id,TaskType,Status,Progress,TotalItems,CompletedItems,CreatedAt,CurrentMovieId)
+                VALUES(9001,'Sync','Completed',100,1,1,$at,1),(9002,'Sync','Failed',0,1,0,$at,1)
+                """, ("$at", At));
+        }
+
+        TaskDto? task = await ProductReader.ReadTaskAsync(Database, 9001);
+        TaskDto? missing = await ProductReader.ReadTaskAsync(Database, 9999);
+
+        Assert.NotNull(task);
+        Assert.Equal(9001, task!.Id);
+        Assert.Equal("Completed", task.Status);
+        Assert.Null(missing);
     }
 
     [Fact]

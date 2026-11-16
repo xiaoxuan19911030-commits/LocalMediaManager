@@ -99,6 +99,10 @@ public sealed record DuplicateResultsDto(long TotalGroups, long TotalMovies, lon
 
 public static class ProductReader
 {
+    // Schema is created by migrations before request handling. Cache only
+    // positive table hits: a table added later still gets discovered, while the
+    // stable production schema stops paying a separate SQLite open per probe.
+    private static readonly ConcurrentDictionary<string, bool> KnownTables = new(StringComparer.OrdinalIgnoreCase);
     public static async Task<IReadOnlyList<TagSuggestionDto>> ReadTagSuggestionsAsync(string databasePath, long movieId)
     {
         return await new TagCatalogService(databasePath).ReadSuggestionsAsync(movieId);
@@ -121,8 +125,8 @@ public static class ProductReader
         var (favorites, played) = await ReadDashboardUserStateCountsAsync(connection, token);
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
         string missingFolderFilter = hasFolderColumn
-            ? " AND NOT EXISTS (SELECT 1 FROM Libraries lf WHERE lf.Id=MediaFiles.LibraryId AND COALESCE(lf.IsFolder,0)=1)"
-            : string.Empty;
+            ? " AND NOT EXISTS (SELECT 1 FROM Libraries lf WHERE lf.Id=MediaFiles.LibraryId AND (COALESCE(lf.IsFolder,0)=1 OR COALESCE(lf.LibraryType,'Standard')='Folder'))"
+            : " AND NOT EXISTS (SELECT 1 FROM Libraries lf WHERE lf.Id=MediaFiles.LibraryId AND COALESCE(lf.LibraryType,'Standard')='Folder')";
         long missing = await ScalarAsync(connection, $"SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'{missingFolderFilter.Replace("MediaFiles.", "f.", StringComparison.Ordinal)}");
         long libraries = await ScalarAsync(connection, "SELECT COUNT(*) FROM Libraries WHERE IsEnabled=1");
         // Keep the dashboard's "active" count aligned with the task center.
@@ -608,6 +612,13 @@ public static class ProductReader
         return await ReadTaskRowsAsync(connection, limit, 0, "all", null, cancellationToken);
     }
 
+    public static async Task<TaskDto?> ReadTaskAsync(string databasePath, long taskId, CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenTaskConnectionAsync(databasePath, cancellationToken);
+        IReadOnlyList<TaskDto> rows = await ReadTaskRowsAsync(connection, 1, 0, "all", null, cancellationToken, taskId);
+        return rows.FirstOrDefault();
+    }
+
     public static async Task<TaskPageDto> ReadTasksPageAsync(string databasePath, int limit, int offset,
         string? status = null, string? types = null, CancellationToken cancellationToken = default)
     {
@@ -666,7 +677,7 @@ public static class ProductReader
     }
 
     private static async Task<IReadOnlyList<TaskDto>> ReadTaskRowsAsync(SqliteConnection connection, int? limit, int offset,
-        string? status, string? types, CancellationToken cancellationToken)
+        string? status, string? types, CancellationToken cancellationToken, long? taskId = null)
     {
         const string normalized = "lmm_task_status(TaskType,Status,ResultSummary,TotalItems)";
         string filter = $"""
@@ -676,6 +687,7 @@ public static class ProductReader
             WHEN 'attention' THEN {normalized} IN ('Failed','Blocked','NoResult') WHEN 'failed' THEN {normalized}='Failed' WHEN 'cancelled' THEN {normalized}='Cancelled' ELSE 1 END)
             AND (json_array_length($types)=0 OR TaskType IN (SELECT value FROM json_each($types)))
             """;
+        if (taskId.HasValue) filter += " AND Id=$taskId";
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT Id,TaskType,Status,
@@ -690,6 +702,7 @@ public static class ProductReader
                      Id DESC
             """;
         AddTaskFilters(command, status, types);
+        if (taskId.HasValue) command.Parameters.AddWithValue("$taskId", taskId.Value);
         if (limit is > 0) {
             command.CommandText += " LIMIT $limit OFFSET $offset";
             command.Parameters.AddWithValue("$offset", offset);
@@ -858,7 +871,7 @@ public static class ProductReader
     {
         string condition = kind.Equals("favorites", StringComparison.OrdinalIgnoreCase) ? "CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END=1" : "COALESCE(s.PlayCount,0)>0";
         string order = kind.Equals("favorites", StringComparison.OrdinalIgnoreCase) ? "s.UpdatedAt DESC,m.Id DESC" : "s.LastPlayedAt DESC,m.Id DESC";
-        return await ReadFilteredCardsAsync(databasePath, bridgeUrl, condition, [], order, limit, offset);
+        return await ReadFilteredCardsAsync(databasePath, bridgeUrl, condition, [], order, limit, offset, splitPageQuery: true);
     }
 
     public static async Task<MediaPageDto> ReadVideosPageAsync(string databasePath, string bridgeUrl, string search, string sort, int limit, int offset)
@@ -879,7 +892,7 @@ public static class ProductReader
             new Dictionary<string, object?> { ["limit"] = limit, ["offset"] = offset, ["pagination"] = "offset", ["countQuery"] = true });
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
             ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId);
-        return await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, limit, offset, plan.FilePresenceFirst, false, token);
+        return await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, limit, offset, plan.FilePresenceFirst, true, token);
     }
 
     public static async Task<long> ReadDeleteWallCountAsync(string databasePath, FilteredMovieSyncCommand filters, IReadOnlyList<long> excluded, CancellationToken token)
@@ -977,8 +990,8 @@ public static class ProductReader
         var parsed = SearchQueryParser.Parse(query);
         favorite ??= parsed.Favorite;
         watched ??= parsed.Watched;
-        bool hasDirectors = await TableExistsAsync(databasePath, "Directors") && await TableExistsAsync(databasePath, "MovieDirectors");
-        bool hasNfoDocuments = await TableExistsAsync(databasePath, "NfoDocuments");
+        bool hasDirectors = await TableExistsCachedAsync(databasePath, "Directors") && await TableExistsCachedAsync(databasePath, "MovieDirectors");
+        bool hasNfoDocuments = await TableExistsCachedAsync(databasePath, "NfoDocuments");
         int index = 0;
         foreach (string keyword in parsed.Keywords)
             AddKeywordCondition(conditions, parameters, keyword, hasDirectors, hasNfoDocuments, ref index);
@@ -1164,6 +1177,8 @@ public static class ProductReader
         (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection);
         bool hasDirectors = await HasDirectorsAsync(connection);
         bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
+        bool hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
+        string missingFolderFilter = $" AND (f.LibraryId IS NULL OR {MetadataHealthDefinition.NonFolderLibrary("l", hasFolderColumn)})";
         string standard = MetadataHealthDefinition.StandardMovie("m");
         return new(
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard}"),
@@ -1179,7 +1194,7 @@ public static class ProductReader
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.ProviderTags("m")})"),
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.Description("m")})"),
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.NfoPhysical("m", hasNfoDocuments)})"),
-            await ScalarAsync(connection, "SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'"),
+            await ScalarAsync(connection, $"SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries l ON l.Id=f.LibraryId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'{missingFolderFilter}"),
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.ImagePhysical("m", "Screenshot")})"),
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.ImageType='GIF' AND lmm_file_exists(i.FilePath)=1)"),
             await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.Directors("m", hasDirectors)})"),
@@ -1191,11 +1206,13 @@ public static class ProductReader
     public static async Task<DiagnosticsDto> ReadDiagnosticsAsync(string databasePath)
     {
         await using var connection = await OpenAsync(databasePath);
+        bool hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
+        string missingFolderFilter = $" AND (f.LibraryId IS NULL OR {MetadataHealthDefinition.NonFolderLibrary("l", hasFolderColumn)})";
         await using var integrityCommand = connection.CreateCommand(); integrityCommand.CommandText = "PRAGMA integrity_check";
         string integrity = Convert.ToString(await integrityCommand.ExecuteScalarAsync()) ?? "unknown";
         long foreignKeys = await CountRowsAsync(connection, "PRAGMA foreign_key_check");
         var items = new List<DiagnosticItemDto> {
-            new("error","MISSING_FILE","缺失媒体文件","数据库记录存在，但对应文件当前不可用。",await ScalarAsync(connection,"SELECT COUNT(*) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'")),
+            new("error","MISSING_FILE","缺失媒体文件","数据库记录存在，但对应文件当前不可用。",await ScalarAsync(connection,$"SELECT COUNT(*) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries l ON l.Id=f.LibraryId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'{missingFolderFilter}")),
             new("warning","DUPLICATE_CODE","重复番号","多个影片使用相同的非空番号。",await ScalarAsync(connection,"SELECT COUNT(*) FROM (SELECT upper(trim(Code)) c FROM Movies WHERE trim(COALESCE(Code,''))<>'' GROUP BY c HAVING COUNT(*)>1)")),
             new("warning","CORRUPT_TEXT","损坏文本","标题、演员或标签包含 Unicode 替换字符。",await ScalarAsync(connection,"SELECT (SELECT COUNT(*) FROM Movies WHERE instr(COALESCE(Title,''),'�')>0)+(SELECT COUNT(*) FROM Actors WHERE instr(Name,'�')>0)+(SELECT COUNT(*) FROM Tags WHERE instr(Name,'�')>0)")),
             new("warning","MIGRATION_WARNING","迁移警告","旧数据迁移时保留的兼容性警告。",await ScalarAsync(connection,"SELECT COUNT(*) FROM MigrationWarnings")),
@@ -1533,6 +1550,7 @@ public static class ProductReader
             idCommand.CommandText = $"""
                 SELECT m.Id
                   FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                  LEFT JOIN UserMovieState s ON s.MovieId=m.Id
                  WHERE {condition}
                  GROUP BY m.Id ORDER BY {FilePresenceOrderSql(filePresenceFirst)},{orderBy} LIMIT $limit OFFSET $offset
                 """;
@@ -1834,6 +1852,14 @@ public static class ProductReader
     {
         await using var connection = await OpenAsync(databasePath);
         return await TableExistsAsync(connection, table);
+    }
+    private static async Task<bool> TableExistsCachedAsync(string databasePath, string table)
+    {
+        string key = Path.GetFullPath(databasePath) + "\0" + table;
+        if (KnownTables.ContainsKey(key)) return true;
+        bool exists = await TableExistsAsync(databasePath, table);
+        if (exists) KnownTables.TryAdd(key, true);
+        return exists;
     }
     private static string ActiveImageSql(string alias) => $"COALESCE({alias}.SourceProvider,'')<>'LegacyFile' AND NOT (COALESCE({alias}.FilePath,'') LIKE '%JVDIO%' OR COALESCE({alias}.FilePath,'') LIKE '%Jvedio%' OR COALESCE({alias}.FilePath,'') LIKE '%BigPic%' OR COALESCE({alias}.FilePath,'') LIKE '%SmallPic%' OR COALESCE({alias}.FilePath,'') LIKE '%ExtraPic%')";
     private static string ActiveMovieSql(string alias) => MetadataHealthDefinition.ActiveMovie(alias);

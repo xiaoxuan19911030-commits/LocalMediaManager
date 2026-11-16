@@ -841,6 +841,53 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task LegacyImageIsUsedWhenCurrentProviderFileIsMissing()
+    {
+        string legacy = Path.Combine(ImageRoot, "BigPic", "OLD-002.png");
+        string missingCurrent = Path.Combine(root, "MediaStorage", "Covers", "OLD-002", "OLD-002.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(legacy)!);
+        await File.WriteAllBytesAsync(legacy, CreatePng(80, 120, SKColors.Gray));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 21, "OLD-002", "Old fallback");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,SourceProvider,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(211,21,'Poster',$path,1,'LegacyFile',$at,$at,'Legacy',0,0,'Unknown')", ("$path", legacy), ("$at", at));
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,SourceProvider,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(212,21,'Poster',$path,1,'MetaTube',$at,$at,'Provider',0,0,'Unknown')", ("$path", missingCurrent), ("$at", at));
+        }
+
+        var service = new ImageAssetService(Database, ImageRoot);
+        IReadOnlyList<ImageAssetDto> assets = await service.ReadMovieAssetsAsync(21, "http://localhost");
+        ImageAssetContent? oldAsset = await service.ResolveAssetAsync(211);
+        ResolvedCover? cover = await new CoverResolver(Database).ResolveAsync(21);
+
+        Assert.Contains(assets, item => item.Id == 211);
+        Assert.DoesNotContain(assets, item => item.Id == 212);
+        Assert.NotNull(oldAsset);
+        Assert.Equal(legacy, oldAsset!.Path);
+        Assert.Equal(legacy, cover?.Path);
+    }
+
+    [Fact]
+    public async Task CurrentProviderWinsWhenLegacyPosterIsPrimary()
+    {
+        string legacy = Path.Combine(ImageRoot, "BigPic", "OLD-003.png");
+        string current = Path.Combine(root, "MediaStorage", "Covers", "OLD-003", "OLD-003.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(legacy)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(current)!);
+        await File.WriteAllBytesAsync(legacy, CreatePng(80, 120, SKColors.Gray));
+        await File.WriteAllBytesAsync(current, CreatePng(80, 120, SKColors.Goldenrod));
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 22, "OLD-003", "Old priority");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,SourceProvider,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(221,22,'Poster',$path,1,'LegacyFile',$at,$at,'Legacy',0,0,'Unknown')", ("$path", legacy), ("$at", at));
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,SourceProvider,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(222,22,'Poster',$path,0,'MetaTube',$at,$at,'Provider',0,0,'Unknown')", ("$path", current), ("$at", at));
+        }
+
+        ResolvedCover? cover = await new CoverResolver(Database).ResolveAsync(22);
+
+        Assert.Equal(current, cover?.Path);
+    }
+
+    [Fact]
     public async Task LocalReplaceLocksImageAndDeleteUsesPreviewToken()
     {
         string source = Path.Combine(root, "local.png");

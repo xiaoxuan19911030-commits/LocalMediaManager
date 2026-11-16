@@ -89,6 +89,27 @@ public sealed class ProductReaderMovieDataTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MissingFileCountsExcludeFolderLibraries()
+    {
+        await using var db = new SqliteConnection($"Data Source={Database}");
+        await db.OpenAsync();
+        await Execute(db, """
+            INSERT INTO Libraries(Id,Name,CreatedAt,UpdatedAt,LibraryType,IsFolder)
+            VALUES(2,'folder','2026-01-01','2026-01-01','Local',1);
+            INSERT INTO Movies(Id,Code,Title,CreatedAt,UpdatedAt)
+            VALUES(7,'FOLDER-001','Folder movie','2026-01-01','2026-01-01');
+            INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+            VALUES(7,2,'/media/folder/missing.mp4','/MEDIA/FOLDER/MISSING.MP4','missing.mp4',1,'Video','Test',1,'Missing',0,'2026-01-01','2026-01-01');
+            """);
+
+        MetadataOverviewDto overview = await ProductReader.ReadMetadataOverviewAsync(Database);
+        DiagnosticsDto diagnostics = await ProductReader.ReadDiagnosticsAsync(Database);
+
+        Assert.Equal(0, overview.MissingFiles);
+        Assert.Equal(0, diagnostics.Items.Single(item => item.Code == "MISSING_FILE").Count);
+    }
+
+    [Fact]
     public async Task SizeSortRetainsSearchAndLibraryFilters()
     {
         var result = await ProductReader.AdvancedSearchAsync(Database, "http://localhost",

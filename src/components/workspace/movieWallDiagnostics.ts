@@ -1,4 +1,7 @@
+import { performanceDiagnosticsEnabled } from '@/services/performanceDiagnostics'
+
 export function movieWallDiagnostic(event: string, fields: Record<string, unknown> = {}) {
+  if (!performanceDiagnosticsEnabled()) return
   console.info('[MovieWallDiagnostic]', {
     timestamp: new Date().toISOString(),
     event,
