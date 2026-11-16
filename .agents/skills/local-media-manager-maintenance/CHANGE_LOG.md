@@ -4457,3 +4457,12 @@
 - **产物：** Windows `src-tauri/target/release/bundle/nsis/Local Media Manager_2.7.8_x64-setup.exe` SHA-256 `7090A3086DCC990E6649E44E210CACB4D624C7F0F13AF7FFD476B8957F806ABE`；镜像 tar `artifacts/fnos-release/localmediamanager-images-2.7.8.tar` SHA-256 `14FDCAC3287063AA38A83FA27A707FBBD9C7DE00583FD42AB418AD5F7506A24F`；FPK `artifacts/fnos-release/localmediamanager-2.7.8.fpk` SHA-256 `64301C47B1EAF6F933C69EE6E8264472ED6B2DAACF87222309F4F250D75777C1`。
 - **验证：** TypeScript、Web build、Bridge Release 构建通过；Bridge 全量 970/970 通过；fnOS release preflight PASS；fnOS media authorization regression PASS；三镜像 linux/amd64、同一 revision、版本 2.7.8；本地 nginx 容器 gzip 代理实测 PASS。
 - **边界：** 未连接、上传、安装或升级 NAS；真实 fnOS Smoke、119/8111 数字和删除耗时待用户验收；详情邻接、COUNT 缓存、FTS、虚拟化和完整按钮流程简化仍未完成。
+
+## 2026-11-16 - 2.7.9-IMAGEPIPE-RELEASE
+
+- **用户授权与范围：** 用户要求继续完成审计整改并交付安装产物；本轮基于 2.7.8 真机 performance diagnostics，只优化影片墙图片链路、批量凭证和卡图尺寸，不修改数据库结构，不部署 NAS，不 push。
+- **真机证据：** 9,441 部影片会话 53.9 秒；Image.Load.IMAGE_TOTAL P50/P95 532.4/1284.0ms，IMAGE_TICKET_READY P50 72.7ms，图片请求 698、缓存命中 234；SQLite SLOW_OPERATION 主要是后台 TASK_QUEUE_WAIT，影片墙 API 本身 P50 44.4ms。
+- **处理：** 卡图宽 720→400，缓存 `CardThumbnailV4`→`CardThumbnailV5`，前端卡图 URL 升 v5；新增批量 `/api/resources/movie/image-tickets`（最多 96 个）和前端 `prefetchMovieImageTickets`，每页一次批量凭证，失败回退单图凭证；保留 2.7.8 全部修复。
+- **产物：** Windows `Local Media Manager_2.7.9_x64-setup.exe` SHA-256 `7BFD9F1C77DA5E73EE3B94798CC067441F889AD72C7BEF2358C6EFC39DA44EDB`；镜像 tar `localmediamanager-images-2.7.9.tar` SHA-256 `63C4193F332AA9635B5BB0A4C28B80396C042E73102742B5112613193E6A8EBB`；FPK `localmediamanager-2.7.9.fpk` SHA-256 `B5EC91EA31AF11F6F8D43DD07DC9121D8B11B86DA3ABCF285E67397933385871`。
+- **验证：** TypeScript、Web build、Bridge Release 构建通过；Bridge 全量 970/970；fnOS release preflight PASS；fnOS media authorization regression PASS；三镜像 linux/amd64、同一 revision、版本 2.7.9。
+- **边界：** 未连接、上传、安装或升级 NAS；需要安装后重新采集性能诊断对比图片加载；详情邻接、COUNT 缓存、FTS、虚拟化和完整按钮流程简化仍未完成。

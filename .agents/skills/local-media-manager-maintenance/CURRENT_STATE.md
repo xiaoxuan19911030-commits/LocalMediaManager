@@ -709,3 +709,11 @@ fnOS 安装壳的已知稳定恢复产物：
 - 产物：`artifacts/fnos-release/localmediamanager-images-2.7.8.tar`（SHA-256 `14FDCAC3287063AA38A83FA27A707FBBD9C7DE00583FD42AB418AD5F7506A24F`）；`artifacts/fnos-release/localmediamanager-2.7.8.fpk`（SHA-256 `64301C47B1EAF6F933C69EE6E8264472ED6B2DAACF87222309F4F250D75777C1`）；Windows NSIS（SHA-256 `7090A3086DCC990E6649E44E210CACB4D624C7F0F13AF7FFD476B8957F806ABE`）。
 - 验证：Bridge 970/970、Web/TypeScript、Release 构建、FPK/tar 预检和 `FNOS_MEDIA_AUTHORIZATION_REGRESSION=PASS`；未连接、上传、安装或升级真实 NAS，未 push。
 - 真机待办：按手动 tar → FPK 顺序安装，复核首页/影片墙性能、119 条缺失文件、8111 条图片异常、Legacy 图片回退、内嵌定向补全和删除耗时。
+
+## 2026-11-16 — 2.7.9 图片链路本地发布（未部署 NAS）
+
+- 源码 revision `3319498eb97a1a90e22e73457e047ea89ea79354`；Windows 安装包、三镜像合并 tar 和 FPK 已生成并通过发布预检与 fnOS 媒体授权回归。
+- 产物：`artifacts/fnos-release/localmediamanager-images-2.7.9.tar`（SHA-256 `63C4193F332AA9635B5BB0A4C28B80396C042E73102742B5112613193E6A8EBB`）；`artifacts/fnos-release/localmediamanager-2.7.9.fpk`（SHA-256 `B5EC91EA31AF11F6F8D43DD07DC9121D8B11B86DA3ABCF285E67397933385871`）；Windows NSIS（SHA-256 `7BFD9F1C77DA5E73EE3B94798CC067441F889AD72C7BEF2358C6EFC39DA44EDB`）。
+- 变更：卡图 720→400、缓存 V5、批量图片 ticket + 页面预取；其余继承 2.7.8。
+- 验证：Bridge 970/970、Web/TypeScript、Release 构建、FPK/tar 预检和 `FNOS_MEDIA_AUTHORIZATION_REGRESSION=PASS`；未连接、上传、安装或升级真实 NAS，未 push。
+- 真机待办：安装 2.7.9 后重新采集性能诊断，对比 IMAGE_TOTAL/IMAGE_TICKET_READY、影片墙翻页和 119/8111 数字。
