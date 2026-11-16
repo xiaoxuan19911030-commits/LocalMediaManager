@@ -4442,3 +4442,10 @@
 - **处理：** 展示链路允许有效历史图片作为回退，但同类型存在当前 Provider 图片时继续隐藏重复 LegacyFile；健康统计把 Thumbnail 作为横版背景覆盖并保留独立 Fanart 缺失判断兼容；缺失文件与清理口径限定为主视频记录并排除 Folder 库；MetadataCompletionPage 增加 embedded 模式，在数据问题页内复用原 API、Dry Run、字段、并发、导出和执行流程。
 - **验证：** Web TypeScript 通过；Bridge 构建 0 errors；图片、健康统计、影片墙、删除和重复整理定向测试 165/165 通过；未在真实 NAS 上执行删除或核对 119/8111 等现场数字，需安装后验收。
 - **防复发：** 展示资源过滤与健康统计过滤保持分离；图片统计必须通过统一 `ImageTypePredicate`；缺失媒体统计只使用主视频关联，页面入口优先复用现有功能组件。
+
+## 2026-11-16 - AUDIT-FOLLOWUP-INLINE-COMPLETION-READ-STALLS
+
+- **用户授权与范围：** 用户要求继续 2.7.7 审计整改并允许本地 commit；本轮修复内嵌定向补全入口、Folder/缺失文件统计、Legacy 图片回退，以及健康分析双跑、Dashboard 阻塞刷新、智能整理缓存、schema 探测、影片墙两阶段分页、单任务查询、生产诊断日志和轮询可见性。未改数据库 Schema，未连接或部署 NAS，未修改真实数据。
+- **处理：** 数据问题页的 embedded MetadataCompletionPage 恢复 Dry Run/导出/预检/刷新操作条；统一 `NonFolderLibrary` 谓词并用于 Dashboard、MetadataOverview、Diagnostics、SmartOrganization 与库清理守卫；Legacy 图片仅在当前 Provider 无可用文件时回退，CoverResolver 将 Legacy 排到当前 Provider 之后；删除健康分析重复 `Task.Run`；Dashboard 先返回旧快照并后台刷新；智能整理对 WAL 高频写入增加 60 秒重建下限但主库时间戳变化仍立即失效；缓存正向 schema 探测；高级搜索/收藏/历史启用两阶段分页；新增单任务查询 API 供任务结果轮询使用；生产 MovieWall 诊断日志受性能开关控制；`serialPoll` 在页面隐藏时跳过网络轮询；Gateway 增加 upstream keepalive 与代理 gzip。
+- **验证：** Web TypeScript 通过；`pnpm run build:web` 通过；Bridge Release 构建 0 errors；图片专项 50/50 通过；相关定向测试 200/200 通过；全量 Bridge 968/970 通过，剩余 2 项为既有 `MovieNumberExtractor` 中 `EditionSuffix` 与 `SubtitleSuffix` 对裸 `C` 的规则期望冲突，本轮未改动该规则。NAS `https://192.168.10.21:47931/health` 只读返回 2.7.7、数据库可用。
+- **未完成/边界：** 未生成 2.7.8 安装包，未部署 NAS；未在真实 fnOS 容器验证 nginx keepalive/gzip；未做真实 NAS 前后耗时和 119/8111 数字复核；工作区按当前分支已本地提交，未 push。
