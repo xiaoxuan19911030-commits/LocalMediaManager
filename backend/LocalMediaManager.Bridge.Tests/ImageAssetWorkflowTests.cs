@@ -372,9 +372,9 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Assert.NotNull(await assets.ResolveMovieAsync(4, "thumbnail"));
         await WaitUntilAsync(async () => {
             await using SqliteConnection verify = await Open();
-            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=4 AND CacheKind='CardThumbnailV4'") == 1;
+            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=4 AND CacheKind='CardThumbnailV5'") == 1;
         });
-        Assert.Contains(savedPath!, await Text(verify, "SELECT SourceImagePath FROM ImageCacheEntries WHERE MovieId=4 AND CacheKind='CardThumbnailV4' ORDER BY Id DESC LIMIT 1"));
+        Assert.Contains(savedPath!, await Text(verify, "SELECT SourceImagePath FROM ImageCacheEntries WHERE MovieId=4 AND CacheKind='CardThumbnailV5' ORDER BY Id DESC LIMIT 1"));
     }
 
     [Fact]
@@ -394,7 +394,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         ImageAssetContent? thumbnail = await service.ResolveMovieAsync(1, "thumbnail");
         await WaitUntilAsync(async () => {
             await using SqliteConnection verify = await Open();
-            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=1 AND CacheKind='CardThumbnailV4'") == 1;
+            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=1 AND CacheKind='CardThumbnailV5'") == 1;
         });
         ImageCachePreview preview = await service.PreviewCacheCleanupAsync();
         ImageCacheCleanupResult cleanup = await service.CleanupCacheAsync(preview.ConfirmationToken);
@@ -428,7 +428,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
 
         Assert.NotNull(thumbnail);
         Assert.False(string.Equals(oldTarget, thumbnail!.Path, StringComparison.OrdinalIgnoreCase));
-        Assert.Contains("-card-v4-w720.jpg", thumbnail.Path, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("-card-v5-w400.jpg", thumbnail.Path, StringComparison.OrdinalIgnoreCase);
         Assert.True(File.Exists(oldTarget));
     }
 
@@ -439,14 +439,14 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Directory.CreateDirectory(Path.GetDirectoryName(source)!);
         await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.CornflowerBlue));
         ImageValidationResult sourceValidation = await ImageFileValidator.ValidateAsync(source);
-        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"1-{sourceValidation.Sha256![..16]}-card-v4-w720.jpg");
+        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"1-{sourceValidation.Sha256![..16]}-card-v5-w400.jpg");
         Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
         await File.WriteAllBytesAsync(cache, CreatePng(72, 96, SKColors.DarkSlateBlue));
         await using (SqliteConnection connection = await Open()) {
             await InsertMovie(connection, 1, "CONCURRENT-001", "Concurrent");
             string at = DateTimeOffset.UtcNow.ToString("O");
             await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(1,1,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
-            await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV4',72,96,$size,$hash,$at,$at)",
+            await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV5',72,96,$size,$hash,$at,$at)",
                 ("$source", source), ("$cache", cache), ("$size", new FileInfo(cache).Length), ("$hash", sourceValidation.Sha256 ?? ""), ("$at", at));
         }
 
@@ -477,7 +477,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
             await InsertMovie(setup, 1, "LOCK-RACE", "Lock race");
             string at = DateTimeOffset.UtcNow.ToString("O");
             await Execute(setup, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(1,1,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
-            await Execute(setup, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV4',72,96,$size,'hash',$at,$at)",
+            await Execute(setup, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV5',72,96,$size,'hash',$at,$at)",
                 ("$source", source), ("$cache", cache), ("$size", new FileInfo(cache).Length), ("$at", at));
         }
 
@@ -511,7 +511,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Directory.CreateDirectory(Path.GetDirectoryName(source)!);
         await File.WriteAllBytesAsync(source, CreatePng(80, 120, SKColors.CornflowerBlue));
         ImageValidationResult sourceValidation = await ImageFileValidator.ValidateAsync(source);
-        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"1-{sourceValidation.Sha256![..16]}-card-v4-w720.jpg");
+        string cache = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"1-{sourceValidation.Sha256![..16]}-card-v5-w400.jpg");
         Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
         await File.WriteAllBytesAsync(cache, CreatePng(72, 96, SKColors.DarkSlateBlue));
         await using (SqliteConnection connection = await Open()) {
@@ -519,7 +519,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
             await InsertMovie(connection, 1, "LOCK-001", "Lock");
             string at = DateTimeOffset.UtcNow.ToString("O");
             await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(1,1,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
-            await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV4',72,96,$size,$hash,$at,$at)",
+            await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(1,$source,$cache,'CardThumbnailV5',72,96,$size,$hash,$at,$at)",
                 ("$source", source), ("$cache", cache), ("$size", new FileInfo(cache).Length), ("$hash", sourceValidation.Sha256 ?? ""), ("$at", at));
         }
 
@@ -567,11 +567,11 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Assert.True(timer.Elapsed < TimeSpan.FromSeconds(2));
         await Task.Delay(TimeSpan.FromSeconds(10));
         await using (SqliteConnection stillBlocked = await Open())
-            Assert.Equal(0, await Scalar(stillBlocked, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=41 AND CacheKind='CardThumbnailV4'"));
+            Assert.Equal(0, await Scalar(stillBlocked, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=41 AND CacheKind='CardThumbnailV5'"));
         await transaction.RollbackAsync();
         await WaitUntilAsync(async () => {
             await using SqliteConnection verify = await Open();
-            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=41 AND CacheKind='CardThumbnailV4'") == 1;
+            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=41 AND CacheKind='CardThumbnailV5'") == 1;
         });
     }
 
@@ -622,7 +622,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         DateTime firstWrite = File.GetLastWriteTimeUtc(first!.Path);
         await Task.Delay(1200);
         await using (SqliteConnection verify = await Open())
-            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=42 AND CacheKind='CardThumbnailV4'"));
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=42 AND CacheKind='CardThumbnailV5'"));
 
         ImageAssetContent? second = await service.ResolveMovieAsync(42, "thumbnail").WaitAsync(TimeSpan.FromSeconds(2));
         Assert.NotNull(second);
@@ -650,10 +650,10 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Assert.Single(results.Select(result => result!.Path).Distinct(StringComparer.OrdinalIgnoreCase));
         await WaitUntilAsync(async () => {
             await using SqliteConnection verify = await Open();
-            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=2 AND CacheKind='CardThumbnailV4'") == 1;
+            return await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=2 AND CacheKind='CardThumbnailV5'") == 1;
         });
         await using SqliteConnection verify = await Open();
-        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=2 AND CacheKind='CardThumbnailV4'"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=2 AND CacheKind='CardThumbnailV5'"));
     }
 
     [Fact]
@@ -670,7 +670,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
 
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(source);
         string hash = validation.Sha256!;
-        string target = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"3-{hash[..16]}-card-v4-w720.jpg");
+        string target = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"3-{hash[..16]}-card-v5-w400.jpg");
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         await File.WriteAllBytesAsync(target, [1, 2, 3, 4, 5]);
         var service = new ImageAssetService(Database, ImageRoot);
@@ -682,7 +682,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Assert.True(File.Exists(result.Path));
         await WaitUntilAsync(async () => {
             await using SqliteConnection verify = await Open();
-            return await Text(verify, "SELECT CachePath FROM ImageCacheEntries WHERE MovieId=3 AND CacheKind='CardThumbnailV4' ORDER BY Id DESC LIMIT 1") == result.Path;
+            return await Text(verify, "SELECT CachePath FROM ImageCacheEntries WHERE MovieId=3 AND CacheKind='CardThumbnailV5' ORDER BY Id DESC LIMIT 1") == result.Path;
         });
         ImageAssetContent? reused = await service.ResolveMovieAsync(3, "thumbnail");
         Assert.Equal(result.Path, reused?.Path);
@@ -695,14 +695,14 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Directory.CreateDirectory(Path.GetDirectoryName(source)!);
         await File.WriteAllBytesAsync(source, CreatePng(160, 240, SKColors.SteelBlue));
         ImageValidationResult oldSource = await ImageFileValidator.ValidateAsync(source);
-        string oldTarget = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"44-{oldSource.Sha256![..16]}-card-v4-w720.jpg");
+        string oldTarget = Path.Combine(ImageRoot, ".lmm-cache", "thumbnails", $"44-{oldSource.Sha256![..16]}-card-v5-w400.jpg");
         Directory.CreateDirectory(Path.GetDirectoryName(oldTarget)!);
         await File.WriteAllBytesAsync(oldTarget, CreatePng(72, 108, SKColors.Black));
         await using (SqliteConnection connection = await Open()) {
             await InsertMovie(connection, 44, "SOURCE-UPDATE", "Source update");
             string at = DateTimeOffset.UtcNow.ToString("O");
             await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,ContentType,IsPrimary,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ValidationStatus) VALUES(44,44,'Poster',$path,'image/png',1,$at,$at,'Provider',0,0,'Valid')", ("$path", source), ("$at", at));
-            await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(44,$source,$cache,'CardThumbnailV4',72,108,$size,$hash,$at,$at)",
+            await Execute(connection, "INSERT INTO ImageCacheEntries(MovieId,SourceImagePath,CachePath,CacheKind,Width,Height,FileSize,FileHash,CreatedAt,LastAccessedAt) VALUES(44,$source,$cache,'CardThumbnailV5',72,108,$size,$hash,$at,$at)",
                 ("$source", source), ("$cache", oldTarget), ("$size", new FileInfo(oldTarget).Length), ("$hash", (await ImageFileValidator.ValidateAsync(oldTarget)).Sha256 ?? ""), ("$at", at));
         }
         await File.WriteAllBytesAsync(source, CreatePng(160, 240, SKColors.Goldenrod));
@@ -712,11 +712,11 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
 
         Assert.NotNull(result);
         Assert.NotEqual(oldTarget, result!.Path);
-        Assert.Contains($"44-{newSource.Sha256![..16]}-card-v4-w720", result.Path, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains($"44-{newSource.Sha256![..16]}-card-v5-w400", result.Path, StringComparison.OrdinalIgnoreCase);
         Assert.True(File.Exists(oldTarget));
         await WaitUntilAsync(async () => {
             await using SqliteConnection verify = await Open();
-            return await Text(verify, "SELECT CachePath FROM ImageCacheEntries WHERE MovieId=44 AND CacheKind='CardThumbnailV4' ORDER BY Id DESC LIMIT 1") == result.Path;
+            return await Text(verify, "SELECT CachePath FROM ImageCacheEntries WHERE MovieId=44 AND CacheKind='CardThumbnailV5' ORDER BY Id DESC LIMIT 1") == result.Path;
         });
     }
 
@@ -806,7 +806,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         await using SqliteConnection verify = await Open();
         long actorCount = await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE ActorId=1 AND ImageType='ActorAvatar'");
         Assert.True(actorCount == 1, $"ActorAvatar count={actorCount}; summary={await Text(verify, $"SELECT ResultSummary FROM Tasks WHERE Id={launch.TaskId}")}; validation={(await ImageFileValidator.ValidateAsync(portrait)).Status}");
-        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=1 AND CacheKind='CardThumbnailV4'"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM ImageCacheEntries WHERE MovieId=1 AND CacheKind='CardThumbnailV5'"));
         Assert.True(await Scalar(verify, $"SELECT COUNT(*) FROM TaskLogs WHERE TaskId={launch.TaskId}") >= 2);
         Assert.True(File.Exists(source));
         Assert.True(File.Exists(portrait));

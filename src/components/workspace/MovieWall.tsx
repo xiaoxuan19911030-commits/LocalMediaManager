@@ -14,6 +14,7 @@ import { defaultMovieWallDisplay, movieWallMinWidth, normalizeMovieWallDisplay, 
 import { bridge, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { cancelPendingCoverCrops, createCoverCropScope } from '@/services/coverCropBatch'
+import { prefetchMovieImageTickets } from '@/services/imageResources'
 import type { CoverCropBatchScope } from '@/services/coverCropBatch'
 import { beginPerformanceOperation, performanceDiagnosticsEnabled, recordPerformanceEvent } from '@/services/performanceDiagnostics'
 import { movieWallDiagnostic, movieWallDiagnosticError } from '@/components/workspace/movieWallDiagnostics'
@@ -229,6 +230,12 @@ export function MovieWall({
 
   const [items, setItems] = useState<MediaItem[]>([])
   const [total, setTotal] = useState(0)
+  useEffect(() => {
+    if (items.length === 0) return
+    // One batch ticket request covers the whole page instead of one request per
+    // card; individual resolution still falls back if the batch fails.
+    void prefetchMovieImageTickets(items.map(item => item.dataId))
+  }, [items])
   const successfulDeleteIds = useRef(new Set<number>())
   const deleteAdjustedPage = useRef(false)
   const deleteOverlays = useRef(new Map<number, { ids: Set<number>; resolved: Set<number>; lastState?: string; snapshots: Map<number, { item: MediaItem; index: number; signature: string; following: number[]; preceding: number[] }> }>())

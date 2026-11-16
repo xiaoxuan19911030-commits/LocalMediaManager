@@ -1330,6 +1330,15 @@ app.MapGet("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/stream-tick
 app.MapPost("/api/videos/stream-ticket-state", (StreamTicketStateCommand command, ResourceAccessTicketService tickets) =>
     Results.Ok(new { requested = tickets.WasStreamRequested(command.Token, command.ResourceId) }));
 app.MapGet("/api/resources/{resourceType}/{resourceId:long}/image-ticket", ImageTicketHttp.IssueAsync);
+app.MapPost("/api/resources/movie/image-tickets", (ImageTicketBatchCommand command, ResourceAccessTicketService tickets) => {
+    long[] ids = (command.Ids ?? []).Where(id => id > 0).Distinct().Take(96).ToArray();
+    var result = new Dictionary<long, object>(ids.Length);
+    foreach (long id in ids) {
+        ResourceAccessTicket ticket = tickets.Issue(id, "image", resourceType: "movie");
+        result[id] = new { token = ticket.Token, expiresAt = ticket.ExpiresAt };
+    }
+    return Results.Ok(result);
+});
 
 app.MapPost("/api/videos/{dataId:long}/playback-record", async (long dataId, PlaybackRecordCommand command, ProductWriter writer) => {
     await writer.RecordPlaybackAsync(dataId, command.MediaFileId, command.PlayerName, command.StartedAt, command.EndedAt);
@@ -1483,4 +1492,5 @@ public sealed record PlaybackPositionCommand(long PositionSeconds);
 public sealed record RemotePairingCreateCommand(string? DeviceName);
 public sealed record RemotePairingCompleteCommand(string? DeviceCode);
 public sealed record RemoteRefreshCommand(string? RefreshToken);
+public sealed record ImageTicketBatchCommand(long[] Ids);
 public sealed record ServerInfoDto(string Product, string Version, string ApiVersion, string Platform, int DatabaseSchemaVersion, IReadOnlyDictionary<string, bool> Capabilities);

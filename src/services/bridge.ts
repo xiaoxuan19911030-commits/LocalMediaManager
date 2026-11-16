@@ -334,6 +334,7 @@ export const bridge = {
   movieImages: (id: number) => request<ImageAsset[]>(`/api/videos/${id}/images`),
   movieImageStatus: (id: number) => request<ImageCenterStatus>(`/api/videos/${id}/images/status`),
   imageTicket: (resourceType: 'movie' | 'asset' | 'actor', resourceId: number) => request<{ token?: string; expiresAt?: string; hasImage?: boolean }>(`/api/resources/${resourceType}/${resourceId}/image-ticket`),
+  movieImageTickets: (ids: number[]) => request<Record<string, { token?: string; expiresAt?: string }>>('/api/resources/movie/image-tickets', { method: 'POST', body: JSON.stringify({ ids }) }, true, bridgeRequestTimeoutMs, undefined, false),
   setImageLock: (imageId: number, locked: boolean) => request<ImageMutationResult>(`/api/image-assets/${imageId}/lock`, { method: 'PUT', body: JSON.stringify({ locked }) }),
   replaceMovieImage: (movieId: number, type: string, path: string) => request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/replace`, { method: 'POST', body: JSON.stringify({ path }) }),
   uploadMovieImage: (movieId: number, type: string, file: Blob, fileName: string) => { const form = new FormData(); form.append('file', file, fileName); return request<ImageMutationResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/upload`, { method: 'POST', body: form }, true, 120_000) },

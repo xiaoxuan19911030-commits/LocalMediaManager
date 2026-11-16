@@ -1615,7 +1615,7 @@ public static class ProductReader
     }
     private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource, int aggregateStart = -1)
     {
-        MediaCardDto card = new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{reader.GetInt64(0)}/primary?variant=thumbnail&source={imageSource}&v=wall-thumbnail-v4":null,MetadataStatusFromReader(reader,9));
+        MediaCardDto card = new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{reader.GetInt64(0)}/primary?variant=thumbnail&source={imageSource}&v=wall-thumbnail-v5":null,MetadataStatusFromReader(reader,9));
         if (aggregateStart >= 0) {
             CoverCropDto? crop = null;
             int modeIndex = aggregateStart + 2;

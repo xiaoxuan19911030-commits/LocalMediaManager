@@ -180,8 +180,8 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     }
     private sealed class ImageSourceVersionChangedException : IOException { }
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
-    private const string CardThumbnailCacheKind = "CardThumbnailV4";
-    private const int CardThumbnailWidth = 720;
+    private const string CardThumbnailCacheKind = "CardThumbnailV5";
+    private const int CardThumbnailWidth = 400;
     private const string ActiveImagePredicate = "COALESCE(SourceProvider,'')<>'LegacyFile' AND NOT (COALESCE(FilePath,'') LIKE '%JVDIO%' OR COALESCE(FilePath,'') LIKE '%Jvedio%' OR COALESCE(FilePath,'') LIKE '%BigPic%' OR COALESCE(FilePath,'') LIKE '%SmallPic%' OR COALESCE(FilePath,'') LIKE '%ExtraPic%')";
     // Historical image rows remain valid display sources when their files are
     // present. The active predicate is reserved for health/cleanup statistics.
@@ -715,7 +715,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     }
 
     private string ThumbnailPath(long movieId, string sourceFingerprint) =>
-        Path.Combine(CacheRoot, $"{movieId}-{sourceFingerprint[..Math.Min(sourceFingerprint.Length, 16)]}-card-v4-w{CardThumbnailWidth}.jpg");
+        Path.Combine(CacheRoot, $"{movieId}-{sourceFingerprint[..Math.Min(sourceFingerprint.Length, 16)]}-card-v5-w{CardThumbnailWidth}.jpg");
 
     private string ThumbnailRepairPath(long movieId, string sourceFingerprint) =>
         Path.Combine(CacheRoot, $"{Path.GetFileNameWithoutExtension(ThumbnailPath(movieId, sourceFingerprint))}-repair-{Guid.NewGuid():N}.jpg");
