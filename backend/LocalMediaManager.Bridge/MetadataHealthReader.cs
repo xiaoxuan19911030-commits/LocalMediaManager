@@ -197,9 +197,16 @@ public static class MetadataHealthReader
         MetadataStorageInventory? storageInventory)
     {
         Stopwatch timer = Stopwatch.StartNew();
-        await using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
+        await using var db = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Cache = SqliteCacheMode.Private,
+            Pooling = false,
+            DefaultTimeout = 1,
+        }.ToString());
         MetadataHealthDefinition.RegisterFileFunctions(db);
         await db.OpenAsync(cancellationToken);
+        await SqlitePriority.ConfigureConnectionAsync(db, SqliteOpenMode.ReadOnly, cancellationToken);
         int completedSteps = 0;
         void Report(string stage) => progress?.Report((stage, ++completedSteps, AnalysisSteps));
         bool hasFolderColumn = await ColumnExistsAsync(db, "Libraries", "IsFolder", cancellationToken);

@@ -260,5 +260,17 @@ public static class SmartOrganizationReader
         .DefaultIfEmpty(0)
         .Max();
 
-    private static async Task<SqliteConnection> OpenAsync(string path) { var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared }.ToString()); MetadataHealthDefinition.RegisterFileFunctions(connection); await connection.OpenAsync(); return connection; }
+    private static async Task<SqliteConnection> OpenAsync(string path) {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadOnly,
+            Cache = SqliteCacheMode.Private,
+            Pooling = false,
+            DefaultTimeout = 1,
+        }.ToString());
+        MetadataHealthDefinition.RegisterFileFunctions(connection);
+        await connection.OpenAsync();
+        await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly);
+        return connection;
+    }
 }

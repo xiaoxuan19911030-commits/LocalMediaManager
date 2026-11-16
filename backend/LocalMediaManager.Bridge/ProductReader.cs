@@ -951,35 +951,10 @@ public static class ProductReader
         int safeLimit = Math.Clamp(limit, 1, 96);
         if (total <= 0) return new(null, Array.Empty<MediaCardDto>(), 0, safeLimit);
 
-        int searchableTotal = checked((int)Math.Min(total, int.MaxValue));
-        int take = Math.Min(safeLimit, searchableTotal);
-        var offsets = new List<int>(take);
-        if (searchableTotal <= take) {
-            offsets.AddRange(Enumerable.Range(0, searchableTotal));
-        } else {
-            var seen = new HashSet<int>();
-            while (offsets.Count < take) {
-                int offset = Random.Shared.Next(searchableTotal);
-                if (seen.Add(offset)) offsets.Add(offset);
-            }
-        }
-        Shuffle(offsets);
-
-        var items = new List<MediaCardDto>(take);
-        foreach (int offset in offsets) {
-            MediaPageDto page = await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, 1, offset, plan.FilePresenceFirst);
-            MediaCardDto? item = page.Items.FirstOrDefault();
-            if (item is not null) items.Add(item);
-        }
-        return new(items.FirstOrDefault(), items, total, safeLimit);
-    }
-
-    private static void Shuffle<T>(IList<T> values)
-    {
-        for (int i = values.Count - 1; i > 0; i--) {
-            int j = Random.Shared.Next(i + 1);
-            (values[i], values[j]) = (values[j], values[i]);
-        }
+        int take = Math.Min(safeLimit, checked((int)Math.Min(total, int.MaxValue)));
+        MediaPageDto page = await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters,
+            "RANDOM()", take, 0, plan.FilePresenceFirst, knownTotal: total);
+        return new(page.Items.FirstOrDefault(), page.Items, total, safeLimit);
     }
 
     private static async Task<AdvancedSearchPlan> BuildAdvancedSearchPlanAsync(string databasePath,
@@ -1525,7 +1500,7 @@ public static class ProductReader
     }
     private static async Task<MediaPageDto> ReadFilteredCardsAsync(string databasePath, string bridgeUrl,
         string condition, IReadOnlyList<(string Name,object Value)> parameters, string orderBy, int limit, int offset,
-        bool filePresenceFirst = true, bool splitPageQuery = false, CancellationToken token = default)
+        bool filePresenceFirst = true, bool splitPageQuery = false, CancellationToken token = default, long? knownTotal = null)
     {
         await using var connection = await OpenAsync(databasePath);
         string cardImageSource = await ReadImageSourceSettingAsync(connection, "movieWall.wallImageSource", "poster");
@@ -1537,12 +1512,14 @@ public static class ProductReader
             await HasDirectorsAsync(connection),
             await TableExistsAsync(connection, "NfoDocuments"),
             allowNetworkAccess: false);
-        await using var count = connection.CreateCommand();
-        count.CommandText = $"SELECT COUNT(DISTINCT m.Id) FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id WHERE {condition}";
-        foreach (var parameter in parameters) count.Parameters.AddWithValue(parameter.Name, parameter.Value);
-        long total;
-        using (PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "COUNT_QUERY"))
-            total = Convert.ToInt64(await count.ExecuteScalarAsync(token) ?? 0L);
+        long total = knownTotal ?? 0L;
+        if (knownTotal is null) {
+            await using var count = connection.CreateCommand();
+            count.CommandText = $"SELECT COUNT(DISTINCT m.Id) FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id WHERE {condition}";
+            foreach (var parameter in parameters) count.Parameters.AddWithValue(parameter.Name, parameter.Value);
+            using (PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "COUNT_QUERY"))
+                total = Convert.ToInt64(await count.ExecuteScalarAsync(token) ?? 0L);
+        }
 
         long[]? pageIds = null;
         if (splitPageQuery) {
@@ -1790,7 +1767,12 @@ public static class ProductReader
     private static async Task<long> CountRowsAsync(SqliteConnection connection,string sql){await using var command=connection.CreateCommand();command.CommandText=sql;await using var reader=await command.ExecuteReaderAsync();long count=0;while(await reader.ReadAsync())count++;return count;}
     private static async Task<SqliteConnection> OpenAsync(string path)
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Shared }.ToString());
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadOnly,
+            Cache = SqliteCacheMode.Shared,
+            DefaultTimeout = 1,
+        }.ToString());
         MetadataHealthDefinition.RegisterFileFunctions(connection);
         // A wall projection can evaluate the same image/NFO path in several
         // correlated metadata checks before LIMIT is applied. Memoize only for
