@@ -4552,3 +4552,8 @@
 - **产物：** 镜像 tar `artifacts/fnos-release/localmediamanager-images-2.8.4.tar` SHA-256 `4C86CBB82226F0D7923CB34C1F84BC32CDDB4F18CDAA61D32EE580472D2BCB36`；FPK `localmediamanager-2.8.4.fpk` SHA-256 `2C8C372A4DE4290A6BD60571C12B620EBC72883C41F55619C5E4DDC7C1DA18DB`。
 - **验证：** Bridge 970/970；TypeScript PASS；三镜像 linux/amd64 同 revision；完整 fnOS release preflight PASS；原生 media authorization regression PASS（首次后台轮询一次时序失败，单独复跑与第二次完整预检 PASS）。
 - **边界：** 未上传、未安装 NAS、未 push；当前正式环境仍 2.8.3，2.8.4 的删除耗时、媒体根挂载、MetadataRepair 预演待安装后验收。
+## 2026-11-18 - MEDIA-RESOURCE-CLASSIFIER-CONSOLIDATION
+
+- **根因：** Health 与 MetadataRepair 各自维护文件名->资源类型映射，导致 `Thumbnail/GIF/GeneratedCard` 两处漂移并连续触发字典崩溃。
+- **处理：** 新增 `MediaResourceTypes` 单一分类器（Repair 五类、Health 八类、ClassifyFile）；`MetadataHealthReader` 和 `MetadataRepairWorkflow` 共用该分类器，不再各自维护字符串链。
+- **验证：** Bridge 构建 0 errors；MetadataRepair/Health/SafeDelete 定向 135/135 PASS。该变更未进入已构建的 2.8.4 产物，后续版本再打包。

@@ -97,7 +97,7 @@ public sealed class MetadataRepairWorkflow(
 {
     private const string TaskType = "MetadataRepair";
     private static readonly string[] ImageExtensions = [".jpg", ".jpeg", ".png", ".webp"];
-    private static readonly string[] ResourceTypes = ["Poster", "Fanart", "Preview", "Screenshot", "NFO"];
+    private static readonly string[] ResourceTypes = MediaResourceTypes.Repair;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
@@ -702,7 +702,7 @@ public sealed class MetadataRepairWorkflow(
         var values = ResourceTypes.ToDictionary(type => type, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
         // The health inventory has more types than the repair planner. Keep its
         // key set complete so a thumbnail/GIF/wall crop cannot crash the plan.
-        var healthValues = new[] { "Poster", "Fanart", "Thumbnail", "GeneratedCard", "Preview", "Screenshot", "GIF", "NFO" }
+        var healthValues = MediaResourceTypes.Health
             .ToDictionary(type => type, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
         var configured = new List<(string Type, string Directory)> {
             ("Poster", settings.PostersDirectory), ("Fanart", settings.FanartDirectory),
@@ -734,16 +734,8 @@ public sealed class MetadataRepairWorkflow(
 
         foreach (string file in EnumerateFilesSafe(settings.RootPath, token, warnings))
         {
-            string name = Path.GetFileNameWithoutExtension(file);
-            string type = name.EndsWith("-poster", StringComparison.OrdinalIgnoreCase) ? "Poster"
-                : name.EndsWith("-thumb", StringComparison.OrdinalIgnoreCase) ? "Thumbnail"
-                : name.EndsWith("-fanart", StringComparison.OrdinalIgnoreCase) ? "Fanart"
-                : name.EndsWith("-wallcrop", StringComparison.OrdinalIgnoreCase) ? "GeneratedCard"
-                : name.Contains("-preview-", StringComparison.OrdinalIgnoreCase) ? "Preview"
-                : name.Contains("-screenshot-", StringComparison.OrdinalIgnoreCase) ? "Screenshot"
-                : Path.GetExtension(file).Equals(".nfo", StringComparison.OrdinalIgnoreCase) ? "NFO"
-                : Path.GetExtension(file).Equals(".gif", StringComparison.OrdinalIgnoreCase) ? "GIF" : "";
-            if (type.Length == 0 || !MatchesExtension(type, file)) continue;
+            string? type = MediaResourceTypes.ClassifyFile(file);
+            if (type is null || !MatchesExtension(type, file)) continue;
             healthValues[type].Add(file);
             if (values.TryGetValue(type, out HashSet<string>? repairValues)) repairValues.Add(file);
         }

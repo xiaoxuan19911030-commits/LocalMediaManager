@@ -417,16 +417,8 @@ public static class MetadataHealthReader
         });
         foreach (string file in EnumerateResourceFiles(storageRoot, token))
         {
-            string name = Path.GetFileNameWithoutExtension(file);
-            string type = name.EndsWith("-poster", StringComparison.OrdinalIgnoreCase) ? "Poster"
-                : name.EndsWith("-thumb", StringComparison.OrdinalIgnoreCase) ? "Thumbnail"
-                : name.EndsWith("-fanart", StringComparison.OrdinalIgnoreCase) ? "Fanart"
-                : name.EndsWith("-wallcrop", StringComparison.OrdinalIgnoreCase) ? "GeneratedCard"
-                : name.Contains("-preview-", StringComparison.OrdinalIgnoreCase) ? "Preview"
-                : name.Contains("-screenshot-", StringComparison.OrdinalIgnoreCase) ? "Screenshot"
-                : Path.GetExtension(file).Equals(".nfo", StringComparison.OrdinalIgnoreCase) ? "NFO"
-                : Path.GetExtension(file).Equals(".gif", StringComparison.OrdinalIgnoreCase) ? "GIF" : "";
-            if (type.Length > 0 && TryNormalizePath(file, out string? path)) result[type].Add(path);
+            string? type = MediaResourceTypes.ClassifyFile(file);
+            if (type is not null && TryNormalizePath(file, out string? path)) result[type].Add(path);
         }
         return new(storageRoot, result) { Unavailable = unavailableFlag != 0 };
     }
@@ -472,12 +464,8 @@ public static class MetadataHealthReader
         }
     }
 
-    private static Dictionary<string, HashSet<string>> ResourceDictionary() => new(StringComparer.OrdinalIgnoreCase) {
-        ["Poster"] = new(StringComparer.OrdinalIgnoreCase), ["Fanart"] = new(StringComparer.OrdinalIgnoreCase),
-        ["Thumbnail"] = new(StringComparer.OrdinalIgnoreCase), ["GeneratedCard"] = new(StringComparer.OrdinalIgnoreCase),
-        ["Preview"] = new(StringComparer.OrdinalIgnoreCase), ["Screenshot"] = new(StringComparer.OrdinalIgnoreCase),
-        ["GIF"] = new(StringComparer.OrdinalIgnoreCase), ["NFO"] = new(StringComparer.OrdinalIgnoreCase),
-    };
+    private static Dictionary<string, HashSet<string>> ResourceDictionary() =>
+        MediaResourceTypes.Health.ToDictionary(type => type, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
 
     private static bool TryNormalizePath(string? value, out string path)
     {
