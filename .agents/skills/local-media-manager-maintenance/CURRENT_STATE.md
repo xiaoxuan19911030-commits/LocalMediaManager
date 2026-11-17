@@ -735,3 +735,10 @@ fnOS 安装壳的已知稳定恢复产物：
 - 2.8.4 WIP 已完成：删除预检复用、同步批量校验单查询、截图批量任务查询与日志批量化、数据问题页内嵌定向补全、媒体根授权状态 UI。
 - 验证：Bridge 970/970、TypeScript PASS；未生成 2.8.4 产物、未安装、未 push。
 - 剩余：冷搜索首请求、Dashboard 后台快照；正式安装后需验证根目录、`/截图`、媒体库、健康分析和图片。
+## 2026-11-18 — 2.8.4 产物完成，待安装
+
+- 源码 revision `b66af339a60da4d0a13c10b898e0f61d79614006`；镜像 tar SHA-256 `4C86CBB82226F0D7923CB34C1F84BC32CDDB4F18CDAA61D32EE580472D2BCB36`；FPK SHA-256 `2C8C372A4DE4290A6BD60571C12B620EBC72883C41F55619C5E4DDC7C1DA18DB`。
+- Bridge 970/970、TypeScript、三镜像同 revision、完整 fnOS release preflight PASS；原生授权回归 PASS。
+- 包含：删除 fsync 等待移除、删除预检复用/metadata 预检瘦身、同步批量校验单查询、截图批量任务查询/日志批量化/坏帧跳过人物检测、MetadataRepair Thumbnail 修复、媒体根授权状态 UI、页内定向补全。
+- 当前 NAS 仍 2.8.3，4 库 Online，9,445 部；未上传/安装/ push。安装 2.8.4 后需验证媒体根（/vol1/1000、/vol3/1000）、/截图、MetadataRepair 预演、删除耗时。
+- 2.8.4 首次预检出现一次原生后台授权轮询时序失败；单独复跑与第二次完整预检 PASS，记录为已知非确定性，安装后仍需观察。

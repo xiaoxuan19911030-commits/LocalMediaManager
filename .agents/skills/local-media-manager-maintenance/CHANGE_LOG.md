@@ -4546,3 +4546,9 @@
 - **根因：** `SafeLocalDelete.Delete` 对每个文件执行隔离 rename、收据落盘并多次强制 `fsync`（父目录、staging、收据）；NAS 磁盘同步写入串行放大了删除耗时。
 - **处理：** 保留路径身份校验、隔离 rename、数据库删除保护与恢复收据；去掉用户可见删除路径上的强制 `fsync`/`Flush(true)`，收据仍写入但不再等待磁盘同步。删除仍串行，不以整影片 SQLite 事务并发换取速度。
 - **验证：** 删除专项 86/86 PASS；全量 Bridge 待本轮后台回归确认；真机删除耗时待 2.8.4 安装后复测。
+## 2026-11-18 - LMM-2.8.4-RELEASE
+
+- **发布源码 revision：** `b66af339a60da4d0a13c10b898e0f61d79614006`。
+- **产物：** 镜像 tar `artifacts/fnos-release/localmediamanager-images-2.8.4.tar` SHA-256 `4C86CBB82226F0D7923CB34C1F84BC32CDDB4F18CDAA61D32EE580472D2BCB36`；FPK `localmediamanager-2.8.4.fpk` SHA-256 `2C8C372A4DE4290A6BD60571C12B620EBC72883C41F55619C5E4DDC7C1DA18DB`。
+- **验证：** Bridge 970/970；TypeScript PASS；三镜像 linux/amd64 同 revision；完整 fnOS release preflight PASS；原生 media authorization regression PASS（首次后台轮询一次时序失败，单独复跑与第二次完整预检 PASS）。
+- **边界：** 未上传、未安装 NAS、未 push；当前正式环境仍 2.8.3，2.8.4 的删除耗时、媒体根挂载、MetadataRepair 预演待安装后验收。
