@@ -11,7 +11,6 @@ export function SafeDeleteDialog({ command, onClose, onLaunched }: {
   const [preview, setPreview] = useState<SafeDeletePreview>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const previewStartedAt = useRef(0)
   const executeStartedAt = useRef(0)
   const userVisibleStartedAt = useRef(0)
 
@@ -22,11 +21,9 @@ export function SafeDeleteDialog({ command, onClose, onLaunched }: {
     if (!command) return
     let active = true
     setBusy(true); setError('')
-    previewStartedAt.current = performance.now()
     void bridge.previewSafeDelete(command)
       .then((result) => {
         if (!active) return
-        console.debug('[Delete UI Performance]', { PreviewRequestMs: Math.round(performance.now() - previewStartedAt.current), ExecuteRequestMs: 0, AdvancedSearchMs: 0, UiUpdateMs: 0, UserVisibleTotalMs: 0 })
         setPreview(result)
       })
       .catch((reason: Error) => { if (active) setError(reason.message) })
@@ -44,7 +41,6 @@ export function SafeDeleteDialog({ command, onClose, onLaunched }: {
       const executeRequestMs = Math.round(performance.now() - executeStartedAt.current)
       window.dispatchEvent(new CustomEvent('lmm:delete-submitted', { detail: { taskId: result.taskId, movieIds: command.movieIds, startedAt: userVisibleStartedAt.current, executeRequestMs } }))
       onLaunched(result)
-      console.debug('[Delete UI Performance]', { PreviewRequestMs: 0, ExecuteRequestMs: executeRequestMs, AdvancedSearchMs: 0, UiUpdateMs: Math.round(performance.now() - executeStartedAt.current), UserVisibleTotalMs: Math.round(performance.now() - userVisibleStartedAt.current) })
     } catch (reason) {
       setError((reason as Error).message)
     } finally {

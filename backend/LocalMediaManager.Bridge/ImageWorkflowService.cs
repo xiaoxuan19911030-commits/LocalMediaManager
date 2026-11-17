@@ -570,14 +570,22 @@ public sealed class ImageGenerationTaskService(
         var taskIds = new List<long>(ids.Count);
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        var existingByMovie = new Dictionary<long, long>(ids.Count);
+        await using (SqliteCommand existing = connection.CreateCommand()) {
+            existing.Transaction = transaction;
+            existing.CommandText = """
+                SELECT CurrentMovieId, MAX(Id) FROM Tasks
+                 WHERE TaskType='Screenshot' AND CurrentMovieId IN (SELECT value FROM json_each($ids))
+                   AND Status NOT IN ('Completed','Failed','Cancelled')
+                 GROUP BY CurrentMovieId
+                """;
+            existing.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+            await using SqliteDataReader reader = await existing.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) existingByMovie[reader.GetInt64(0)] = reader.GetInt64(1);
+        }
         foreach (long id in ids) {
             cancellationToken.ThrowIfCancellationRequested();
-            await using var exists = connection.CreateCommand();
-            exists.Transaction = transaction;
-            exists.CommandText = "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='Screenshot' AND CurrentMovieId=$movie AND Status NOT IN ('Completed','Failed','Cancelled')";
-            exists.Parameters.AddWithValue("$movie", id);
-            long existing = Convert.ToInt64(await exists.ExecuteScalarAsync(cancellationToken) ?? 0L);
-            if (existing > 0) { reused++; taskIds.Add(existing); continue; }
+            if (existingByMovie.TryGetValue(id, out long existing)) { reused++; taskIds.Add(existing); continue; }
             await using var insert = connection.CreateCommand();
             insert.Transaction = transaction;
             insert.CommandText = "INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId) VALUES('Screenshot','Pending','Pending',0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();";
@@ -774,7 +782,12 @@ public sealed class ImageGenerationTaskService(
                 {
                     await CaptureFrameAsync(ffmpeg, videoPath, target, captureAt, settings.ThreadCount, token);
                     ScreenshotQuality quality = ScreenshotQualityAnalyzer.Analyze(target);
-                    PersonDetectionResult person = await personDetection.DetectAsync(target, TimeSpan.FromSeconds(5), token);
+                    // Black/dark/blurred candidates are rejected regardless of
+                    // person content. Skip the much more expensive detector for
+                    // those frames and only score candidates that can survive.
+                    PersonDetectionResult person = QualityOnlyRejectReason(quality, settings) is not null
+                        ? new(false, false, 0, 0, 0, 1, "quality-prefilter")
+                        : await personDetection.DetectAsync(target, TimeSpan.FromSeconds(5), token);
                     return new ScreenshotCandidateResult(new ScreenshotCandidate(attempt + 1, target, captureAt, quality, person,
                         Score(quality, person), false, null, false, 64), null);
                 }
@@ -791,18 +804,18 @@ public sealed class ImageGenerationTaskService(
         {
             token.ThrowIfCancellationRequested();
             if (result.Candidate is not null) candidates.Add(result.Candidate);
-            if (result.Error is not null) await logs.WriteAsync(taskId, "Warning", result.Error, token);
+            if (result.Error is not null) await logs.EnqueueDetachedAsync(taskId, "Warning", result.Error, token);
         }
         candidates.Sort((left, right) => left.Index.CompareTo(right.Index));
         for (int candidateIndex = 0; candidateIndex < candidates.Count; candidateIndex++)
         {
             ScreenshotCandidate candidate = candidates[candidateIndex];
-            if (!candidate.Person.Available && !detectorWarningLogged)
+            string? rejected = RejectReason(candidate.Quality, candidate.Person, retained, settings);
+            if (rejected is null && !candidate.Person.Available && !detectorWarningLogged)
             {
                 detectorWarningLogged = true;
                 await logs.WriteAsync(taskId, "Warning", candidate.Person.UnavailableReason ?? "人物检测不可用，已降级为基础画质过滤。", token);
             }
-            string? rejected = RejectReason(candidate.Quality, candidate.Person, retained, settings);
             candidate = candidate with { Filtered = rejected is not null, FilterReason = rejected,
                 DuplicateDistance = retained.Count == 0 ? 64 : retained.Min(item => ScreenshotQualityAnalyzer.HashDistance(item.Quality.PerceptualHash, candidate.Quality.PerceptualHash)) };
             if (rejected is null) retained.Add(candidate);
@@ -816,13 +829,13 @@ public sealed class ImageGenerationTaskService(
         foreach (ScreenshotCandidate candidate in candidates)
         {
             bool isRetained = selected.Contains(candidate);
-            await logs.WriteAsync(taskId, "Info",
+            await logs.EnqueueDetachedAsync(taskId, "Info",
                 $"截图候选：序号={candidate.Index}；时间点={TimeSpan.FromSeconds(candidate.Seconds):hh\\:mm\\:ss\\.fff}；影片时长={TimeSpan.FromSeconds(totalSeconds):hh\\:mm\\:ss\\.fff}；检测到人物={(candidate.Person.Available ? candidate.Person.HasPerson.ToString() : "不可用")}；人物数量={(candidate.Person.Available ? candidate.Person.PersonCount.ToString() : "不可用")}；最大人物面积占比={(candidate.Person.Available ? candidate.Person.LargestPersonAreaRatio.ToString("0.000") : "不可用")}；置信度={(candidate.Person.Available ? candidate.Person.Confidence.ToString("0.000") : "不可用")}；亮度评分={BrightnessScore(candidate.Quality):0.0}；清晰度评分={BlurScore(candidate.Quality):0.0}；重复度评分={candidate.DuplicateDistance}/64；最终评分={candidate.Score:0.0}；已过滤={candidate.Filtered}；过滤原因={candidate.FilterReason ?? "无"}；已保留={isRetained}；推荐={candidate == recommended}；是否重试={candidate.IsRetry}", token);
         }
         foreach (ScreenshotCandidate candidate in selected)
         {
             await images.RegisterGeneratedAsync(movieId, "Screenshot", candidate.Path, token);
-            await logs.WriteAsync(taskId, "Info",
+            await logs.EnqueueDetachedAsync(taskId, "Info",
                 $"截图结果：时间点={TimeSpan.FromSeconds(candidate.Seconds):hh\\:mm\\:ss}；评分={candidate.Score:0.0}；推荐={candidate == recommended}；文件路径={candidate.Path}", token);
         }
         await ApplyRecommendedCoverAsync(movieId, recommended.Path, token);
@@ -859,12 +872,18 @@ public sealed class ImageGenerationTaskService(
         return new(start, end, reason);
     }
 
-    private static string? RejectReason(ScreenshotQuality quality, PersonDetectionResult person,
-        IReadOnlyList<ScreenshotCandidate> retained, FfmpegPluginSettingsDto settings)
+    private static string? QualityOnlyRejectReason(ScreenshotQuality quality, FfmpegPluginSettingsDto settings)
     {
         if (settings.FilterBlackFrames && quality.BlackRatio > 0.85) return "Black";
         if (settings.FilterDarkFrames && quality.Brightness < 0.10) return "Dark";
         if (settings.FilterBlurredFrames && quality.Sharpness < 0.018) return "Blurred";
+        return null;
+    }
+
+    private static string? RejectReason(ScreenshotQuality quality, PersonDetectionResult person,
+        IReadOnlyList<ScreenshotCandidate> retained, FfmpegPluginSettingsDto settings)
+    {
+        if (QualityOnlyRejectReason(quality, settings) is { } qualityReason) return qualityReason;
         if (settings.FilterDuplicateFrames && retained.Any(item => ScreenshotQualityAnalyzer.HashDistance(item.Quality.PerceptualHash, quality.PerceptualHash) <= 5)) return "Duplicate";
         if (settings.FilterNoPerson && person.Available && !person.HasPerson) return "NoPerson";
         return null;

@@ -23,19 +23,31 @@ public sealed partial class SafeDeleteWorkflowService
             var resources = new List<(string Path,string Kind,string? Hash,long Bytes)>();
             await using (var rows = await read.ExecuteReaderAsync(token))
                 while(await rows.ReadAsync(token)) resources.Add((rows.GetString(0), rows.GetString(1), rows.IsDBNull(2) ? null : rows.GetString(2), rows.GetInt64(3)));
+            if (resources.Count == 0) continue;
+            // Reuse one prepared statement per source table instead of creating
+            // a command for every retained image/cache row.
+            await using var save = db.CreateCommand(); save.Transaction = tx;
+            save.CommandText = """
+                INSERT INTO RetainedResources(OriginalMovieId,SourceTaskId,Kind,Path,PathKey,ExpectedHash,Size,UpdatedAt)
+                VALUES($movie,$task,$kind,$path,$key,$hash,$size,$at)
+                ON CONFLICT(PathKey) DO UPDATE SET OriginalMovieId=excluded.OriginalMovieId,SourceTaskId=excluded.SourceTaskId,
+                  ExpectedHash=COALESCE(NULLIF(excluded.ExpectedHash,''),RetainedResources.ExpectedHash),
+                  Classification='PendingScan',ScanTaskId=NULL,UpdatedAt=excluded.UpdatedAt
+                """;
+            var pMovie = save.Parameters.Add("$movie", SqliteType.Integer);
+            var pTask = save.Parameters.Add("$task", SqliteType.Integer);
+            var pKind = save.Parameters.Add("$kind", SqliteType.Text);
+            var pPath = save.Parameters.Add("$path", SqliteType.Text);
+            var pKey = save.Parameters.Add("$key", SqliteType.Text);
+            var pHash = save.Parameters.Add("$hash", SqliteType.Text);
+            var pSize = save.Parameters.Add("$size", SqliteType.Integer);
+            var pAt = save.Parameters.Add("$at", SqliteType.Text);
+            pMovie.Value = item.MovieId; pTask.Value = taskId; pAt.Value = Now();
             foreach (var resource in resources) {
-                await using var save = db.CreateCommand(); save.Transaction = tx;
-                save.CommandText = """
-                    INSERT INTO RetainedResources(OriginalMovieId,SourceTaskId,Kind,Path,PathKey,ExpectedHash,Size,UpdatedAt)
-                    VALUES($movie,$task,$kind,$path,$key,$hash,$size,$at)
-                    ON CONFLICT(PathKey) DO UPDATE SET OriginalMovieId=excluded.OriginalMovieId,SourceTaskId=excluded.SourceTaskId,
-                      ExpectedHash=COALESCE(NULLIF(excluded.ExpectedHash,''),RetainedResources.ExpectedHash),
-                      Classification='PendingScan',ScanTaskId=NULL,UpdatedAt=excluded.UpdatedAt
-                    """;
-                save.Parameters.AddWithValue("$movie",item.MovieId); save.Parameters.AddWithValue("$task",taskId);
-                save.Parameters.AddWithValue("$kind",resource.Kind); save.Parameters.AddWithValue("$path",resource.Path);
-                save.Parameters.AddWithValue("$key",ReferenceKey(resource.Path)); save.Parameters.AddWithValue("$hash",(object?)resource.Hash ?? DBNull.Value);
-                save.Parameters.AddWithValue("$size",resource.Bytes); save.Parameters.AddWithValue("$at",Now());
+                pKind.Value = resource.Kind; pPath.Value = resource.Path;
+                pKey.Value = ReferenceKey(resource.Path);
+                pHash.Value = (object?)resource.Hash ?? DBNull.Value;
+                pSize.Value = resource.Bytes;
                 await save.ExecuteNonQueryAsync(token);
             }
         }

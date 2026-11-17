@@ -4505,3 +4505,44 @@
 - **产物：** Windows `Local Media Manager_2.8.2_x64-setup.exe` SHA-256 `B09582CE32B1BE48FE2AB2641016D9030BFD505050A0C1A71F28A96B8D9ABE76`；镜像 tar `localmediamanager-images-2.8.2.tar` SHA-256 `24BEB8FB57A4AE0982CAAF53565CA5C8EE5D5C95C385F51477D31F936996159A`；FPK `localmediamanager-2.8.2.fpk` SHA-256 `BBBBD2DE690E3CF8B21F169916A78518F3A4404D18EF7F07CF1300FE521A939F`。
 - **验证：** Bridge 970/970；TypeScript/Web build；三镜像 linux/amd64 同一 revision；fnOS release preflight PASS；`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
 - **边界：** 未安装 NAS、未升级、未 push；真实健康分析、媒体授权增删、数据问题页和图片详情仍需用户安装后验收。
+## 2026-11-18 - LMM-2.8.4-WIP-DELETE-SYNC-SCREENSHOT-UI
+
+- **用户授权与范围：** 用户要求继续优化首次审计问题，优先简化删除、同步、截图等过度防御/冗长流程，改善功能易用性；不改数据库结构、媒体文件或用户数据，不在用户睡眠期间安装正式 NAS。
+- **DEL-REUSE-PREVIEW：** 非永久删除的 Execute 原先会重新执行一次完整 Preview（逐影片/文件检查）。现按确认令牌缓存 Preview，并校验 mode、movieIds、DeleteDatabaseInfo、PreserveMovies；永久删除仍使用原有一次性随机令牌与范围校验。安全语义不变。
+- **SYNC-BATCH-FACTS：** 批量同步创建原先每部影片 5 次 SELECT；现用单次 `json_each` 查询预载存在性、非标准库、主视频、已有任务和番号，再在事务内插入。任务创建语义与跳过/复用原因保持。
+- **SCREENSHOT-BATCH：** 筛选截图批量创建改为一次查询已有 Screenshot 任务；截图候选的逐条 Info/Warning 日志改用既有 `EnqueueDetachedAsync` 有界批量写入，最终完成日志仍等待。
+- **UI-INLINE-COMPLETION：** 数据问题页的“定向元数据补全”改为当前页内嵌 `MetadataCompletionPage embedded`，不再跳转；图片关联内嵌与顶部 tab 语义保留。
+- **MEDIA-ROOT-UI：** 设置页新增“媒体目录授权”状态，显示已挂载媒体根；`/vol1/1000`、`/vol3/1000` 显示为存储空间根目录。fnOS 不允许应用自行授予文件权限，根目录仍需用户一次性授权。
+- **验证：** Bridge 全量 **970/970 PASS**；TypeScript `tsc --noEmit` PASS；定向删除/同步/截图/媒体库测试 190/190、43/43 等均 PASS。
+- **未完成：** 冷搜索首请求与 Dashboard 后台快照仍待低风险优化；2.8.4 未打包/未安装；当前正式环境仍是 2.8.3，新增根授权尚未应用到容器，需 2.8.4 安装回调或重新挂载。
+## 2026-11-18 - LMM-2.8.4-WIP-FOLLOWUP
+
+- **DEL-METADATA-PREVIEW：** 仅删除资料库记录（metadata 模式）的预检不再查询/stat 媒体文件、图片和 NFO；该模式不会删除文件，确认摘要和数据库删除逻辑不变，预览与提交明显减少磁盘检查。
+- **DASHBOARD-CACHE-FREQUENCY：** Dashboard 的缓存文件异常盘点从每 2 分钟调整为每 10 分钟一次。该值是后台维护统计，前台 Dashboard 仍走 stale-while-revalidate；降低后台文件检查对批量任务/诊断的干扰。
+- **截图/同步批量：** 已在上一 WIP 条目中记录：截图批量已有任务单查询、逐候选日志批量写入；同步批量校验单查询。
+- **验证：** 删除专项 86/86 PASS；本轮修改前的 Bridge 全量 970/970 PASS；TypeScript PASS。
+- **边界：** 2.8.4 仍未打包/未安装；冷搜索首请求仍待评估；正式环境仍是 2.8.3，新增媒体根尚未应用。
+## 2026-11-18 - METADATA-REPAIR-THUMBNAIL-INVENTORY
+
+- **现象：** 2.8.3 MetadataRepair 预演失败，错误 `The given key 'Thumbnail' was not present in the dictionary.`；健康分析已修但 repair 的 StorageInventory 只构造了 Poster/Fanart/Preview/Screenshot/NFO 五个键。
+- **处理：** MetadataRepair 的 health inventory 改为完整键集合（Poster、Fanart、Thumbnail、GeneratedCard、Preview、Screenshot、GIF、NFO），repair planner 仍只处理原五类；根目录扫描同时写入 health inventory 对应键。
+- **验证：** Bridge 构建 0 errors；MetadataRepair/Health 定向测试通过；待 2.8.4 真机预演验证。
+
+## 2026-11-18 - DELETE-EXECUTION-PARALLEL-REVERT
+
+- **尝试：** 对 30 部永久删除做 2 路并发，期望并行视频 unlink。
+- **结果：** `BatchDeletionKeepsUnrelatedWritesAndPagingAvailable` 出现 `SQLite Error 5: database is locked`，说明整部影片流程并发会把独立写入拖入 SQLite 锁竞争。
+- **处理：** 撤回并发，保留串行执行；收据写入增加互斥，避免未来任何并发收据写入丢失；记录“文件级并行不能以整影片 SQLite 事务并发放开”。
+- **验证：** 删除专项 86/86 PASS。
+
+## 2026-11-18 - TASK-HISTORY-OBSERVATION
+
+- **现象：** 用户记得曾看到 295 条 Sync 失败，但任务中心数量少很多。
+- **当前证据：** `/api/tasks/page` 当前 total=7；不存在“隐藏 295 条”的 API 记录。历史任务可能已被任务中心“清除终态任务/清除所有任务”或自动清理计划移除；任务中心默认不是隐藏，而是按分页/状态/类型筛选。
+- **结论：** 历史记录不是仍在数据库中但隐藏；如需保留，需调整清理/保留策略。
+## 2026-11-18 - DELETE-FSYNC-FAST-PATH
+
+- **现象：** 30 部永久删除日志耗时约 142 秒，任务创建后 1 秒即开始，说明不是队列等待；单部 2–26 秒。
+- **根因：** `SafeLocalDelete.Delete` 对每个文件执行隔离 rename、收据落盘并多次强制 `fsync`（父目录、staging、收据）；NAS 磁盘同步写入串行放大了删除耗时。
+- **处理：** 保留路径身份校验、隔离 rename、数据库删除保护与恢复收据；去掉用户可见删除路径上的强制 `fsync`/`Flush(true)`，收据仍写入但不再等待磁盘同步。删除仍串行，不以整影片 SQLite 事务并发换取速度。
+- **验证：** 删除专项 86/86 PASS；全量 Bridge 待本轮后台回归确认；真机删除耗时待 2.8.4 安装后复测。

@@ -31,7 +31,6 @@ internal static class SafeLocalDelete
     }
     [DllImport("libc", SetLastError = true)] private static extern int openat(int fd, string path, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int close(int fd);
-    [DllImport("libc", SetLastError = true)] private static extern int fsync(int fd);
     [DllImport("libc", SetLastError = true)] private static extern int statx(int fd, string path, int flags, uint mask, out Stat value);
     [DllImport("libc", SetLastError = true)] private static extern int renameat2(int oldFd, string oldName, int newFd, string newName, uint flags);
     [DllImport("libc", SetLastError = true)] private static extern int unlinkat(int fd, string name, int flags);
@@ -169,8 +168,9 @@ internal static class SafeLocalDelete
                 if (current is null || current.Value.Identity != identity) throw new IOException("文件身份已改变或未经本任务删除，数据库记录已保留。");
                 Save("prepared");
                 if (renameat2(fd, name, staging, hidden, 1) != 0) Fail("rename-staging");
-                if (fsync(fd) != 0) Fail("fsync-parent");
-                if (fsync(staging) != 0) Fail("fsync-staging");
+                // Receipts are recovery hints, not a prerequisite for making the
+                // user-visible delete fast. Forcing fsync here serialized every
+                // unlink behind NAS disk flushes (seconds per file).
                 staged = Read(staging, hidden);
             }
             string expectedCore = identity[..identity.LastIndexOf(':', identity.LastIndexOf(':') - 1)];
@@ -180,7 +180,6 @@ internal static class SafeLocalDelete
             }
             Save("staged");
             if (unlinkat(staging, hidden, 0) != 0) Fail("unlink-staging");
-            if (fsync(staging) != 0) Fail("fsync-staging");
             Save("done");
         } finally { if (staging >= 0) close(staging); close(fd); }
 
@@ -189,10 +188,10 @@ internal static class SafeLocalDelete
             string temporary = statePath + "." + Guid.NewGuid().ToString("N");
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
                 byte[] bytes = Encoding.UTF8.GetBytes(value);
-                stream.Write(bytes); stream.Flush(true);
+                stream.Write(bytes);
+                stream.Flush();
             }
             File.Move(temporary, statePath, true);
-            if (fsync(staging) != 0) Fail("fsync-staging");
         }
     }
     private static void Fail(string operation)

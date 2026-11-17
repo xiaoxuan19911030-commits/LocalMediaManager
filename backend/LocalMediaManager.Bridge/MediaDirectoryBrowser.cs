@@ -68,7 +68,9 @@ public sealed class MediaDirectoryBrowser
         string leaf = parts.LastOrDefault() ?? "媒体目录";
         if (parts.FirstOrDefault() is string volume && volume.StartsWith("vol", StringComparison.OrdinalIgnoreCase)
             && volume.Length > 3 && volume[3..].All(char.IsDigit))
-            return $"存储空间 {volume[3..]} · {leaf}";
+            return parts.Length == 2
+                ? $"存储空间 {volume[3..]} 根目录"
+                : $"存储空间 {volume[3..]} · {leaf}";
         return leaf;
     }
 }

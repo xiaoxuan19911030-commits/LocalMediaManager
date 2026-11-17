@@ -52,6 +52,7 @@ import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
 import type { BridgeHealth } from '@/types/media'
 import type { AmaneSettings, AmaneToolStatus, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
+import type { MediaDirectoryListing } from '@/types/settings'
 
 const categories = [
   ['general', '常规'], ['dataServer', '数据服务器'], ['appearance', '外观'], ['playback', '播放器设置'],
@@ -1099,7 +1100,14 @@ function ImagesSection({ cachePreview, setCachePreview, onClean, onThumbs }: { c
 }
 function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void; mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
   const [visibleRootPath, setVisibleRootPath] = useState('')
+  const [authorizedRoots, setAuthorizedRoots] = useState<MediaDirectoryListing>()
   const capabilities = clientCapabilities()
+  useEffect(() => {
+    if (!capabilities.isWeb) return
+    let active = true
+    void bridge.mediaDirectories('/media-roots').then(value => { if (active) setAuthorizedRoots(value) }).catch(() => { if (active) setAuthorizedRoots(undefined) })
+    return () => { active = false }
+  }, [capabilities.isWeb])
   useEffect(() => {
     if (!capabilities.isWeb || !mediaStorage.rootPath) {
       setVisibleRootPath('')
@@ -1128,6 +1136,14 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
   }
   return <Stack spacing={2}>
     <AuthorizedDirectoryPicker open={pickerOpen} title="选择媒体文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setMediaStorage({ ...mediaStorage, rootPath: path })}/>
+    {capabilities.isWeb && <SurfaceSection title="媒体目录授权" description="fnOS 已授权的存储根目录会显示在这里；根目录挂载后，其下新增子目录无需再次授权或重建。">
+      <Stack spacing={1.25}>
+        {authorizedRoots?.available
+          ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{authorizedRoots.directories.map(item => <Chip key={item.path} label={item.name}/>)}</Stack>
+          : <Alert severity="info">{authorizedRoots?.message || '尚未读取到已授权的媒体根目录。请先在 fnOS 应用设置 → 访问权限中授权存储空间根目录（例如存储空间 1、存储空间 3）。'}</Alert>}
+        <Alert severity="info">媒体访问权限只能由 fnOS 用户在应用设置中授予，LMM 不会自行提升文件权限。建议授权存储空间根目录，而不是逐个添加子文件夹。</Alert>
+      </Stack>
+    </SurfaceSection>}
     <MetadataSection metaTube={metaTube} setMetaTube={setMetaTube}/>
     {capabilities.isDesktop && mediaStorage.usingFallbackDefault && <Alert severity="info">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Alert>}
     <SurfaceSection title={capabilities.isWeb ? '媒体资源存储目录' : '媒体资源根目录'} description={capabilities.isWeb ? '由 Docker 持久卷提供，用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。' : '用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。修改后不会自动移动现有文件。'}>

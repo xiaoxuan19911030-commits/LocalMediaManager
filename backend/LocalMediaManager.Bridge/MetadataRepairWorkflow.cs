@@ -700,7 +700,10 @@ public sealed class MetadataRepairWorkflow(
     private static DirectoryIndex BuildStorageIndex(MediaStorageSettingsDto settings, ConcurrentBag<string> warnings, CancellationToken token)
     {
         var values = ResourceTypes.ToDictionary(type => type, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
-        var healthValues = ResourceTypes.ToDictionary(type => type, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+        // The health inventory has more types than the repair planner. Keep its
+        // key set complete so a thumbnail/GIF/wall crop cannot crash the plan.
+        var healthValues = new[] { "Poster", "Fanart", "Thumbnail", "GeneratedCard", "Preview", "Screenshot", "GIF", "NFO" }
+            .ToDictionary(type => type, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
         var configured = new List<(string Type, string Directory)> {
             ("Poster", settings.PostersDirectory), ("Fanart", settings.FanartDirectory),
             ("Preview", settings.PreviewsDirectory), ("Screenshot", settings.ScreenshotsDirectory), ("NFO", settings.NfoDirectory),
@@ -740,7 +743,9 @@ public sealed class MetadataRepairWorkflow(
                 : name.Contains("-screenshot-", StringComparison.OrdinalIgnoreCase) ? "Screenshot"
                 : Path.GetExtension(file).Equals(".nfo", StringComparison.OrdinalIgnoreCase) ? "NFO"
                 : Path.GetExtension(file).Equals(".gif", StringComparison.OrdinalIgnoreCase) ? "GIF" : "";
-            if (type.Length > 0 && MatchesExtension(type, file)) values[type].Add(file);
+            if (type.Length == 0 || !MatchesExtension(type, file)) continue;
+            healthValues[type].Add(file);
+            if (values.TryGetValue(type, out HashSet<string>? repairValues)) repairValues.Add(file);
         }
 
         string storageRoot;

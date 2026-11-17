@@ -44,7 +44,13 @@ public sealed partial class SafeDeleteWorkflowService(
     private static readonly HashSet<string> Modes = new(StringComparer.OrdinalIgnoreCase) { "metadata", "media", "permanent" };
     private readonly ConcurrentDictionary<string, (string Token, DateTimeOffset Expires)> confirmations = new();
     private readonly ConcurrentDictionary<string, SafeDeleteMoviePreview[]> permanentPreviews = new();
+    // The UI always previews before execute. Reuse that exact preview for
+    // non-permanent deletes instead of running every movie/file check twice.
+    private readonly ConcurrentDictionary<string, (SafeDeletePreview Preview, DateTimeOffset Expires)> previewCache = new();
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
+    // Durable receipts are read-modify-write JSON in Tasks. Serialize them even
+    // when independent movie file deletions run concurrently.
+    private readonly SemaphoreSlim receiptGate = new(1, 1);
     internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
     internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
     private readonly ConcurrentDictionary<long, long> taskCreateTimings = new();
@@ -95,9 +101,19 @@ public sealed partial class SafeDeleteWorkflowService(
             confirmations[confirmation] = (Token(mode, command.DeleteDatabaseInfo, items), DateTimeOffset.UtcNow.AddMinutes(15));
             permanentPreviews[confirmation] = items.ToArray();
         }
-        return new(mode, command.DeleteDatabaseInfo, items.Count, bytes, deletesOriginal,
+        var result = new SafeDeletePreview(mode, command.DeleteDatabaseInfo, items.Count, bytes, deletesOriginal,
             deletesOriginal, confirmation, warnings, items, command.PreserveMovies,
             metrics.FileCheckMs, metrics.MovieQueryMs, metrics.MediaFileQueryMs);
+        if (mode != "permanent") {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var stale in previewCache.Where(pair => pair.Value.Expires < now).ToArray())
+                previewCache.TryRemove(stale.Key, out _);
+            if (previewCache.Count >= 100)
+                foreach (var stale in previewCache.OrderBy(pair => pair.Value.Expires).Take(20).ToArray())
+                    previewCache.TryRemove(stale.Key, out _);
+            previewCache[confirmation] = (result, now.AddMinutes(15));
+        }
+        return result;
     }
 
     private void EnsureMediaDeleteSupported(string mode)
@@ -126,7 +142,20 @@ public sealed partial class SafeDeleteWorkflowService(
             preview = new("permanent", true, planned.Length, planned.SelectMany(item => item.Files).Where(file => file.WillDelete).Sum(file => file.Size), true, true,
                 executeCommand.ConfirmationToken, [], planned);
             if (grant.Token != Token("permanent", true, planned)) throw new UnauthorizedAccessException("删除范围已变化。");
-        } else preview = await PreviewAsync(previewCommand, token);
+        } else {
+            string mode = NormalizeMode(previewCommand.Mode);
+            long[] requestedIds = previewCommand.MovieIds.Distinct().Order().ToArray();
+            SafeDeletePreview? cachedPreview = null;
+            if (previewCommand.MediaFileIds is null
+                && previewCache.TryGetValue(executeCommand.ConfirmationToken, out var cached)
+                && cached.Expires > DateTimeOffset.UtcNow
+                && cached.Preview.Mode == mode
+                && cached.Preview.DeleteDatabaseInfo == previewCommand.DeleteDatabaseInfo
+                && cached.Preview.PreserveMovies == previewCommand.PreserveMovies
+                && cached.Preview.Items.Select(item => item.MovieId).Order().SequenceEqual(requestedIds))
+                cachedPreview = cached.Preview;
+            preview = cachedPreview ?? await PreviewAsync(previewCommand, token);
+        }
         long previewMs = requestTimer.ElapsedMilliseconds;
         if (preview.Mode != "permanent") VerifyToken(preview, executeCommand.ConfirmationToken);
         if (preview.DeletesOriginalMedia && !executeCommand.ConfirmOriginalMedia)
@@ -302,26 +331,38 @@ public sealed partial class SafeDeleteWorkflowService(
             var logTimer = Stopwatch.StartNew();
             await logs.WriteAsync(taskId, "Info", $"开始{(payload.Mode != "metadata" ? "删除影片" : "删除信息")}，待处理 {pendingItems.Count} 项。", token);
             metrics.TaskLogWriteMs += logTimer.ElapsedMilliseconds;
-            foreach (SafeDeleteMoviePreview item in pendingItems) {
-                token.ThrowIfCancellationRequested();
-                await EnsureRunnableAsync(taskId, token);
+            var resultsGate = new object();
+            using var progressGate = new SemaphoreSlim(1, 1);
+            async Task ProcessItem(SafeDeleteMoviePreview item, CancellationToken itemToken) {
+                itemToken.ThrowIfCancellationRequested();
+                await EnsureRunnableAsync(taskId, itemToken);
                 SafeDeleteMovieResult result = payload.Mode == "permanent"
                     ? await DeletePermanentAsync(taskId, item, payload.PermanentConfirmed,
-                        payload.DuplicateMerges?.FirstOrDefault(plan => plan.SourceMovieId == item.MovieId), payload.DuplicateMerges, token)
+                        payload.DuplicateMerges?.FirstOrDefault(plan => plan.SourceMovieId == item.MovieId), payload.DuplicateMerges, itemToken)
                     : payload.Mode == "media"
                     ? await DeleteMediaItemAsync(taskId, item, payload.DeleteDatabaseInfo, payload.PreserveMovies,
-                        previous?.Items.FirstOrDefault(result => result.MovieId == item.MovieId), metrics, token)
-                    : await DeleteMetadataItemAsync(item, metrics, token);
-                results.Add(result);
-                completed++;
-                var progressTimer = Stopwatch.StartNew();
-                await PersistProgressAsync(taskId, payload.Items.Count, completed, results, CancellationToken.None);
-                metrics.TaskProgressWriteMs += progressTimer.ElapsedMilliseconds;
-                logTimer = Stopwatch.StartNew();
+                        previous?.Items.FirstOrDefault(result => result.MovieId == item.MovieId), metrics, itemToken)
+                    : await DeleteMetadataItemAsync(item, metrics, itemToken);
+                lock (resultsGate) results.Add(result);
+                int done = Interlocked.Increment(ref completed);
+                await progressGate.WaitAsync(itemToken);
+                SafeDeleteMovieResult[] snapshot;
+                try {
+                    lock (resultsGate) snapshot = results.ToArray();
+                    var progressTimer = Stopwatch.StartNew();
+                    await PersistProgressAsync(taskId, payload.Items.Count, done, snapshot.ToList(), CancellationToken.None);
+                    metrics.TaskProgressWriteMs += progressTimer.ElapsedMilliseconds;
+                } finally { progressGate.Release(); }
+                var itemLogTimer = Stopwatch.StartNew();
                 await logs.EnqueueDetachedAsync(taskId, result.Status == "Success" ? "Info" : "Error",
-                    $"{item.Code}: {result.Message}", token);
-                metrics.TaskLogWriteMs += logTimer.ElapsedMilliseconds;
+                    $"{item.Code}: {result.Message}", itemToken);
+                metrics.TaskLogWriteMs += itemLogTimer.ElapsedMilliseconds;
             }
+            // Keep deletion execution serial. A two-way trial caused
+            // `database is locked` for unrelated writes and was reverted;
+            // file-level parallelism must not be introduced by running whole
+            // per-movie SQLite transactions concurrently.
+            foreach (SafeDeleteMoviePreview item in pendingItems) await ProcessItem(item, token);
             var completeTimer = Stopwatch.StartNew();
             await CompleteTaskAsync(taskId, payload.Items.Count, results, metrics, token);
             taskDiagnostic.Complete(results.All(item => item.Status == "Success") ? "Success" : "Failed");
@@ -644,30 +685,33 @@ public sealed partial class SafeDeleteWorkflowService(
 
     private async Task SaveMovieReceiptAsync(long taskId, SafeDeleteMovieResult receipt, CancellationToken token, SqliteConnection? borrowed = null, SqliteTransaction? transaction = null)
     {
-        await using var owned = borrowed is null ? await OpenAsync(SqliteOpenMode.ReadWrite, token) : null;
-        var db = borrowed ?? owned!;
-        await using var ownedTransaction = transaction is null ? db.BeginTransaction(deferred: false) : null;
-        var tx = transaction ?? ownedTransaction!;
-        await using var read = db.CreateCommand(); read.Transaction = tx;
-        read.CommandText = "SELECT ResultJson,TotalItems FROM Tasks WHERE Id=$id";
-        read.Parameters.AddWithValue("$id", taskId);
-        await using var row = await read.ExecuteReaderAsync(token);
-        if (!await row.ReadAsync(token)) throw new IOException("删除任务已不存在，不能丢弃恢复依据。");
-        var prior = row.IsDBNull(0) ? null : JsonSerializer.Deserialize<SafeDeleteTaskResult>(row.GetString(0));
-        int total = row.GetInt32(1);
-        var receipts = prior?.Items.Where(value => value.MovieId != receipt.MovieId).ToList() ?? [];
-        receipts.Add(receipt);
-        await row.DisposeAsync();
-        await using var save = db.CreateCommand(); save.Transaction = tx;
-        // Keep the historical MovieId in ResultJson even after another task removed the
-        // movie; CurrentMovieId is a live foreign key and must never mask the real error.
-        save.CommandText = "UPDATE Tasks SET ResultJson=$result,ResultSummary=CASE WHEN Status='Cancelled' THEN ResultSummary ELSE $summary END,CurrentMovieId=(SELECT Id FROM Movies WHERE Id=$movie),UpdatedAt=$at WHERE Id=$id";
-        save.Parameters.AddWithValue("$summary", $"删除进度：{receipts.Count(v => v.Status == "Success")} 成功，{receipts.Count(v => v.Status == "DeleteFailed")} 失败，共 {total} 部；文件操作并发上限 1。");
-        save.Parameters.AddWithValue("$movie", receipt.Status == "Success" ? DBNull.Value : (object)receipt.MovieId);
-        save.Parameters.AddWithValue("$result", JsonSerializer.Serialize(new SafeDeleteTaskResult(total, receipts.Count(v => v.Status == "Success"), receipts.Count(v => v.Status == "DeleteFailed"), receipts)));
-        save.Parameters.AddWithValue("$at", Now()); save.Parameters.AddWithValue("$id", taskId);
-        await save.ExecuteNonQueryAsync(token);
-        if (ownedTransaction is not null) await ownedTransaction.CommitAsync(token);
+        await receiptGate.WaitAsync(token);
+        try {
+            await using var owned = borrowed is null ? await OpenAsync(SqliteOpenMode.ReadWrite, token) : null;
+            var db = borrowed ?? owned!;
+            await using var ownedTransaction = transaction is null ? db.BeginTransaction(deferred: false) : null;
+            var tx = transaction ?? ownedTransaction!;
+            await using var read = db.CreateCommand(); read.Transaction = tx;
+            read.CommandText = "SELECT ResultJson,TotalItems FROM Tasks WHERE Id=$id";
+            read.Parameters.AddWithValue("$id", taskId);
+            await using var row = await read.ExecuteReaderAsync(token);
+            if (!await row.ReadAsync(token)) throw new IOException("删除任务已不存在，不能丢弃恢复依据。");
+            var prior = row.IsDBNull(0) ? null : JsonSerializer.Deserialize<SafeDeleteTaskResult>(row.GetString(0));
+            int total = row.GetInt32(1);
+            var receipts = prior?.Items.Where(value => value.MovieId != receipt.MovieId).ToList() ?? [];
+            receipts.Add(receipt);
+            await row.DisposeAsync();
+            await using var save = db.CreateCommand(); save.Transaction = tx;
+            // Keep the historical MovieId in ResultJson even after another task removed the
+            // movie; CurrentMovieId is a live foreign key and must never mask the real error.
+            save.CommandText = "UPDATE Tasks SET ResultJson=$result,ResultSummary=CASE WHEN Status='Cancelled' THEN ResultSummary ELSE $summary END,CurrentMovieId=(SELECT Id FROM Movies WHERE Id=$movie),UpdatedAt=$at WHERE Id=$id";
+            save.Parameters.AddWithValue("$summary", $"删除进度：{receipts.Count(v => v.Status == "Success")} 成功，{receipts.Count(v => v.Status == "DeleteFailed")} 失败，共 {total} 部。");
+            save.Parameters.AddWithValue("$movie", receipt.Status == "Success" ? DBNull.Value : (object)receipt.MovieId);
+            save.Parameters.AddWithValue("$result", JsonSerializer.Serialize(new SafeDeleteTaskResult(total, receipts.Count(v => v.Status == "Success"), receipts.Count(v => v.Status == "DeleteFailed"), receipts)));
+            save.Parameters.AddWithValue("$at", Now()); save.Parameters.AddWithValue("$id", taskId);
+            await save.ExecuteNonQueryAsync(token);
+            if (ownedTransaction is not null) await ownedTransaction.CommitAsync(token);
+        } finally { receiptGate.Release(); }
     }
 
     private async Task<SafeDeleteMovieResult> DeleteMediaItemAsync(long taskId, SafeDeleteMoviePreview item, bool deleteDatabaseInfo, bool preserveMovie,
@@ -791,6 +835,16 @@ public sealed partial class SafeDeleteWorkflowService(
         string? nfo = string.IsNullOrWhiteSpace(reader.GetString(3)) ? null : reader.GetString(3);
         await reader.DisposeAsync();
         metrics.MovieQueryMs += movieTimer.ElapsedMilliseconds;
+
+        if (mode == "metadata") {
+            // Database-only deletion never touches media, image or NFO files.
+            // Do not stat the whole resource list just to show a confirmation.
+            var metadataInfo = deleteDatabaseInfo
+                ? new[] { "影片基本信息", "媒体文件登记", "演员/导演/标签/类型/系列/厂商关系", "评分/收藏/播放历史", "图片登记", "任务关联与外部 ID" }
+                : Array.Empty<string>();
+            return new(movieId, code, title, null, false, 0, metadataInfo, [],
+                ["媒体文件、图片文件和 NFO 均不会被删除。"]);
+        }
 
         var files = new List<SafeDeletePathPreview>();
         var mediaTimer = Stopwatch.StartNew();

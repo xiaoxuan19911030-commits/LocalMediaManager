@@ -8,7 +8,7 @@ namespace LocalMediaManager.Bridge;
 public sealed class DashboardSnapshotService : IAsyncDisposable
 {
     private static readonly TimeSpan FreshFor = TimeSpan.FromMinutes(2);
-    private static readonly TimeSpan CacheFilesFreshFor = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan CacheFilesFreshFor = TimeSpan.FromMinutes(10);
     private readonly object gate = new();
     private readonly string databasePath;
     private readonly string bridgeUrl;

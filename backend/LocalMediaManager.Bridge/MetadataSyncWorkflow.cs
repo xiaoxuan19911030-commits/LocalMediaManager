@@ -929,25 +929,40 @@ public sealed partial class MetadataSyncExecutor(
         string nonStandardLibraryCondition = hasFolderColumn
             ? "(l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)"
             : "l.LibraryType<>'Standard'";
+        // Load all validation facts in one query. The previous loop issued up to
+        // five SELECTs per movie while holding the write transaction.
+        var preloaded = new Dictionary<long, (string Code, bool NonStandard, bool HasPrimaryVideo, long ExistingTaskId)>(ids.Count);
+        await using (SqliteCommand facts = connection.CreateCommand()) {
+            facts.Transaction = transaction;
+            facts.CommandText = $"""
+                SELECT m.Id, COALESCE(m.Code, ''),
+                       EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=m.Id AND {nonStandardLibraryCondition}),
+                       EXISTS(SELECT 1 FROM MediaFiles WHERE MovieId=m.Id AND IsPrimary=1 AND MediaType='Video'),
+                       COALESCE((SELECT MAX(Id) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=m.Id
+                           AND Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')), 0)
+                  FROM Movies m WHERE m.Id IN (SELECT value FROM json_each($ids))
+                """;
+            facts.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+            await using SqliteDataReader reader = await facts.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+                preloaded[reader.GetInt64(0)] = (reader.GetString(1).Trim(), reader.GetInt64(2) > 0, reader.GetInt64(3) > 0, reader.GetInt64(4));
+        }
         foreach (long movieId in ids) {
             token.ThrowIfCancellationRequested();
             try {
-                if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", transaction, ("$id", movieId)) == 0)
+                if (!preloaded.TryGetValue(movieId, out var facts))
                     throw new KeyNotFoundException("影片不存在。");
-                if (await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=$id AND {nonStandardLibraryCondition}", transaction, ("$id", movieId)) > 0)
+                if (facts.NonStandard)
                     throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
-                if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", transaction, ("$id", movieId)) == 0)
+                if (!facts.HasPrimaryVideo)
                     throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
-                if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id AND NULLIF(TRIM(COALESCE(Code,'')),'') IS NULL", transaction, ("$id", movieId)) > 0) {
+                if (string.IsNullOrWhiteSpace(facts.Code)) {
                     skipped++; issues.Add(new(movieId, "该影片没有番号，未创建无法执行的同步任务。"));
                     continue;
                 }
-                long existing = await ScalarLongAsync(connection, "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=$movie AND Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')", transaction, ("$movie", movieId));
-                if (existing > 0) { reused++; taskIds.Add(existing); continue; }
-                string code = (await ScalarTextAsync(connection, "SELECT Code FROM Movies WHERE Id=$id", ("$id", movieId)))?.Trim() ?? string.Empty;
-                if (string.IsNullOrWhiteSpace(code)) throw new InvalidOperationException("影片番号为空，未创建同步任务。");
+                if (facts.ExistingTaskId > 0) { reused++; taskIds.Add(facts.ExistingTaskId); continue; }
                 long taskId = await InsertIdAsync(connection, transaction, "INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId) VALUES('Sync','Pending','Pending',$provider,0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();", ("$provider", "Auto"), ("$payload", JsonSerializer.Serialize(new { MovieId=movieId, Trigger=trigger, Overwrite=false, Source=(string?)null, TargetFields=targetFields })), ("$at", Now()), ("$movie", movieId));
-                created++; taskIds.Add(taskId); batchCandidates.Add((taskId, movieId, code));
+                created++; taskIds.Add(taskId); batchCandidates.Add((taskId, movieId, facts.Code));
             } catch (Exception error) when (error is KeyNotFoundException or InvalidOperationException or ArgumentException) {
                 issues.Add(new(movieId, error.Message));
             }
