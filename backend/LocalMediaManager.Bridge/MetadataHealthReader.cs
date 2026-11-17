@@ -476,7 +476,7 @@ public static class MetadataHealthReader
         ["Poster"] = new(StringComparer.OrdinalIgnoreCase), ["Fanart"] = new(StringComparer.OrdinalIgnoreCase),
         ["Thumbnail"] = new(StringComparer.OrdinalIgnoreCase), ["GeneratedCard"] = new(StringComparer.OrdinalIgnoreCase),
         ["Preview"] = new(StringComparer.OrdinalIgnoreCase), ["Screenshot"] = new(StringComparer.OrdinalIgnoreCase),
-        ["NFO"] = new(StringComparer.OrdinalIgnoreCase),
+        ["GIF"] = new(StringComparer.OrdinalIgnoreCase), ["NFO"] = new(StringComparer.OrdinalIgnoreCase),
     };
 
     private static bool TryNormalizePath(string? value, out string path)
