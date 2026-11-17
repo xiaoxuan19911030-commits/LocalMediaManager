@@ -14,7 +14,7 @@ import OrphanResourcePanel from '@/components/workspace/OrphanResourcePanel'
 import { DuplicateOrganizerView } from '@/pages/OrganizerPage'
 import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
-import type { OrphanResourceSummary, SmartImageRepairBreakdown, SmartImageRepairTask, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
+import type { MetadataRepairPreview, MetadataRepairScanCommand, OrphanResourceSummary, SmartImageRepairBreakdown, SmartImageRepairTask, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
 
 type OrganizationViewCategoryKey = SmartOrganizationCategoryKey | 'orphans'
 type OrganizationViewCategory = { key: OrganizationViewCategoryKey; label: string; count: number }
@@ -40,7 +40,9 @@ export default function SmartOrganizationPage() {
   const category: OrganizationViewCategoryKey | undefined = routeCategory === 'orphans' ? 'orphans' : routeCategory === 'missing-media' || routeCategory === 'metadata' || routeCategory === 'images' || routeCategory === 'duplicates' ? routeCategory : undefined
   const backendCategory: SmartOrganizationCategoryKey | undefined = category === 'orphans' ? undefined : category
   const [error, setError] = useState('')
+  useEffect(() => { setInlineRepairOpen(false) }, [category])
   const [repairNotice, setRepairNotice] = useState('')
+  const [inlineRepairOpen, setInlineRepairOpen] = useState(false)
   const [selected, setSelected] = useState<number[]>([])
   const [repairs, setRepairs] = useState<SmartImageRepairTask[]>([])
   const [submitting, setSubmitting] = useState(false)
@@ -137,13 +139,14 @@ export default function SmartOrganizationPage() {
   return <WorkspacePage title="数据问题处理" description="集中查看和处理缺失文件、资料、图片、重复影片与孤立资源。" primaryActions={[{ key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'contained', disabled: healthRunning, onClick: () => void runHealthCheck() }, refreshAction(() => load(true), '刷新')]}
     error={error} loading={!data}>
     {data && <Stack spacing={2}>
-      <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
+      <Box role="tablist" aria-label="数据问题分类" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
         {visibleCategories.map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)} imageBreakdown={item.key === 'images' ? data.imageRepairBreakdown : undefined}/>) }
       </Box>
       {category && category !== 'orphans' && <Alert severity="info" action={<Button color="inherit" size="small" startIcon={<RefreshRoundedIcon/>} onClick={() => select()}>查看全部</Button>}>
         正在查看：{data.categories.find(item => item.key === category)?.label}。{category === 'images' ? '先恢复已有图片，仍缺失时才使用已配置的数据源；未保存番号的影片会被此入口跳过，可在详情核对番号或上传图片。' : '仅展示检测结果，不执行修复。'}
       </Alert>}
-      {category && category !== 'orphans' && <CategoryRepairActions category={category} navigate={navigate}/>}
+      {category && category !== 'orphans' && <CategoryRepairActions category={category} navigate={navigate} inlineRepairOpen={inlineRepairOpen} onToggleInlineRepair={() => setInlineRepairOpen(current => !current)}/>}
+      {inlineRepairOpen && category === 'images' && <InlineMetadataRepairPanel onClose={() => setInlineRepairOpen(false)}/>}
       {health && <Alert severity={health.status === 'Failed' ? 'error' : 'info'}>最近健康检查：{health.status === 'Running' ? `正在检查 ${health.currentCheck || '准备中'}（${health.completedChecks}/${health.totalChecks}）` : `${health.finishedAtUtc ? new Date(health.finishedAtUtc).toLocaleString() : '未完成'}，${health.results.length} 项检查已保存`}。扫描只记录问题，不自动修复。</Alert>}
       <Alert severity="info">“资料不完整”按缺少核心资料的影片计数；“图片异常”按缺少可访问 Poster 或 Fanart 的影片计数，同一影片可同时出现在两类。只补齐其中一张图片时，该影片仍计入图片异常。有番号也不保证来源有结果或图片可下载。离线元数据修复只关联磁盘上已有的资源，不能凭空补图；定向元数据补全每次最多处理 20 部。每类最多显示前 500 项。</Alert>
       {category === 'images' && <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
@@ -169,10 +172,76 @@ export default function SmartOrganizationPage() {
   </WorkspacePage>
 }
 
+const inlineRepairOptions: MetadataRepairScanCommand = {
+  poster: true, fanart: true, preview: true, screenshot: true, nfo: true,
+  repairInvalidPaths: true, registerUnregistered: true,
+}
+
+function InlineMetadataRepairPanel({ onClose }: { onClose: () => void }) {
+  const [taskId, setTaskId] = useState(0)
+  const [preview, setPreview] = useState<MetadataRepairPreview>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const load = useCallback(async () => {
+    if (!taskId) return
+    try { setPreview(await bridge.metadataRepair(taskId)); setError('') }
+    catch (reason) { setError((reason as Error).message) }
+  }, [taskId])
+  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    if (!taskId || !preview || !['Pending', 'Running'].includes(preview.status)) return
+    const timer = window.setInterval(() => { void load() }, 1200)
+    return () => window.clearInterval(timer)
+  }, [load, preview, taskId])
+  const start = async () => {
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await bridge.startMetadataRepairDryRun(inlineRepairOptions)
+      setTaskId(result.taskId)
+      setNotice(`已创建预检任务 #${result.taskId}，只读取磁盘已有资源，不联网。`)
+    } catch (reason) { setError((reason as Error).message) }
+    finally { setBusy(false) }
+  }
+  const execute = async () => {
+    if (!preview?.confirmationToken) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await bridge.executeMetadataRepair(preview.taskId, preview.confirmationToken)
+      setNotice(result.message || '安全修复任务已创建。')
+      await load()
+    } catch (reason) { setError((reason as Error).message) }
+    finally { setBusy(false) }
+  }
+  const running = Boolean(preview && ['Pending', 'Running'].includes(preview.status))
+  return <Card variant="outlined" sx={{ borderColor: 'primary.main' }}>
+    <CardContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+        <Box><Typography sx={{ fontWeight: 850 }}>关联已有图片/NFO</Typography><Typography variant="caption" color="text.secondary">当前页处理，不跳转；只关联磁盘已有资源。</Typography></Box>
+        <Button size="small" onClick={onClose}>收起</Button>
+      </Stack>
+      {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
+      {notice && <Alert severity="info" onClose={() => setNotice('')}>{notice}</Alert>}
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+        <Button variant="contained" disabled={busy || running} onClick={() => void start()}>{running ? '预检中…' : '开始扫描'}</Button>
+        <Button variant="outlined" disabled={busy || !taskId} onClick={() => void load()}>刷新结果</Button>
+        <Button variant="contained" color="success" disabled={busy || !preview?.canExecute || running} onClick={() => void execute()}>执行安全修复</Button>
+      </Stack>
+      {preview && <>
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+          <Chip size="small" label={`任务 #${preview.taskId} · ${preview.status}`} color={preview.status === 'Failed' ? 'error' : 'default'}/>
+          <Typography variant="body2" color="text.secondary">扫描 {preview.counts.scannedStandardMovies} · 可安全修复 {preview.counts.safeRepairs} · 冲突 {preview.counts.conflicts}</Typography>
+        </Stack>
+        <LinearProgress variant="determinate" value={Math.max(0, Math.min(100, preview.progress))}/>
+      </>}
+    </CardContent>
+  </Card>
+}
+
 function CategoryCard({ item, active, onClick, imageBreakdown }: { item: OrganizationViewCategory; active: boolean; onClick: () => void; imageBreakdown?: SmartImageRepairBreakdown }) {
   const surface = active ? 'action.selected' : 'background.paper'
   return <Card variant="outlined" sx={{ borderColor: active ? 'primary.main' : 'divider', bgcolor: surface, overflow: 'hidden' }}>
-    <CardActionArea onClick={onClick} sx={{ minHeight: 112, height: '100%', bgcolor: surface, '&:hover, &:focus-visible': { bgcolor: active ? surface : 'action.hover' }, '& .MuiCardActionArea-focusHighlight': { display: 'none' } }}>
+    <CardActionArea role="tab" aria-selected={active} onClick={onClick} sx={{ minHeight: 112, height: '100%', bgcolor: surface, '&:hover, &:focus-visible': { bgcolor: active ? surface : 'action.hover' }, '& .MuiCardActionArea-focusHighlight': { display: 'none' } }}>
       <CardContent sx={{ bgcolor: 'transparent', '&:last-child': { pb: 2 } }}>
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', color: item.count ? 'warning.main' : 'success.main' }}>{item.key === 'orphans' ? orphanIcon : icons[item.key]}<Typography sx={{ fontWeight: 800 }}>{item.label}</Typography></Stack>
         <Typography variant="h4" sx={{ mt: 1, fontWeight: 850 }}>{item.count}</Typography>
@@ -183,10 +252,10 @@ function CategoryCard({ item, active, onClick, imageBreakdown }: { item: Organiz
   </Card>
 }
 
-function CategoryRepairActions({ category, navigate }: { category: OrganizationViewCategoryKey; navigate: ReturnType<typeof useNavigate> }) {
+function CategoryRepairActions({ category, navigate, inlineRepairOpen, onToggleInlineRepair }: { category: OrganizationViewCategoryKey; navigate: ReturnType<typeof useNavigate>; inlineRepairOpen: boolean; onToggleInlineRepair: () => void }) {
   if (category === 'missing-media') return <RepairActionBar description="影片墙支持查看缺失原始媒体并继续使用现有的影片操作和安全删除流程。"><Button variant="contained" onClick={() => navigate('/media?health=missing-media')}>打开影片墙处理</Button><Button variant="outlined" onClick={() => navigate('/libraries')}>打开媒体库清理</Button></RepairActionBar>
   if (category === 'metadata') return <RepairActionBar description="复用现有定向补全、影片墙批量同步和 Provider 路由，不在问题页另建修复逻辑。"><Button variant="contained" onClick={() => navigate('/metadata-completion')}>定向元数据补全</Button><Button variant="outlined" onClick={() => navigate('/media?health=incomplete')}>打开影片墙同步</Button></RepairActionBar>
-  if (category === 'images') return <RepairActionBar description="当前页面支持逐项或批量修复；需要关联磁盘上已有图片或 NFO 时可复用维护流程。"><Button variant="outlined" onClick={() => navigate('/metadata-repair')}>关联已有图片/NFO</Button></RepairActionBar>
+  if (category === 'images') return <RepairActionBar description="当前页面支持逐项或批量修复；关联磁盘上已有图片或 NFO 直接在本页下方完成。"><Button variant={inlineRepairOpen ? 'contained' : 'outlined'} onClick={onToggleInlineRepair}>{inlineRepairOpen ? '收起关联修复' : '关联已有图片/NFO'}</Button></RepairActionBar>
   return null
 }
 

@@ -14,4 +14,6 @@ fi
 if [ "$rc" -ne 0 ]; then
   echo "LMM-CONFIG-DEFERRED stage=MEDIA_AUTH_REFRESH rc=$rc" >&2
 fi
+# Ensure the periodic reconciler is alive for subsequent access-path changes.
+/usr/bin/python3 -I "$(dirname "$0")/media_auth_controller.py" start >/dev/null 2>&1 || true
 exit 0

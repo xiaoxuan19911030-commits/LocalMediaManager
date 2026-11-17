@@ -25,5 +25,8 @@ fi
 if [ "$rc" -ne 0 ]; then
   echo "LMM-INSTALL-DEFERRED stage=MEDIA_AUTH_REFRESH rc=$rc" >&2
 fi
+# Keep a long-lived reconciler running so later fnOS access-path changes are
+# applied automatically (or staged for the privileged status consumer).
+/usr/bin/python3 -I "$script_dir/media_auth_controller.py" start >/dev/null 2>&1 || true
 /usr/bin/python3 -I "$timing" finish "$run_id" completed 2>/dev/null || true
 exit 0
