@@ -4466,3 +4466,42 @@
 - **产物：** Windows `Local Media Manager_2.7.9_x64-setup.exe` SHA-256 `7BFD9F1C77DA5E73EE3B94798CC067441F889AD72C7BEF2358C6EFC39DA44EDB`；镜像 tar `localmediamanager-images-2.7.9.tar` SHA-256 `63C4193F332AA9635B5BB0A4C28B80396C042E73102742B5112613193E6A8EBB`；FPK `localmediamanager-2.7.9.fpk` SHA-256 `B5EC91EA31AF11F6F8D43DD07DC9121D8B11B86DA3ABCF285E67397933385871`。
 - **验证：** TypeScript、Web build、Bridge Release 构建通过；Bridge 全量 970/970；fnOS release preflight PASS；fnOS media authorization regression PASS；三镜像 linux/amd64、同一 revision、版本 2.7.9。
 - **边界：** 未连接、上传、安装或升级 NAS；需要安装后重新采集性能诊断对比图片加载；详情邻接、COUNT 缓存、FTS、虚拟化和完整按钮流程简化仍未完成。
+
+## 2026-11-17 - METADATA-HEALTH-THUMBNAIL-KEY
+
+- **用户授权与范围：** 用户授权继续 2.8.2 修复数据问题页与媒体目录问题；只修健康分析资源字典和页面入口，不改数据库结构、媒体文件或用户资料。
+- **证据/根因：** 2.8.1 真机健康分析在“读取资源登记”阶段返回 `The given key 'Thumbnail' was not present in the dictionary.`；`MetadataHealthReader.ResourceDictionary()` 没有存储清单中可能出现的 `Thumbnail`/`GeneratedCard` 键，导致分析失败，首页完整度/已同步数字停在旧快照。
+- **处理：** 补齐 `Thumbnail` 与 `GeneratedCard` 资源键，保持既有健康统计口径不变。
+- **验证：** Bridge 构建 0 errors；全量 Bridge 970/970 PASS；TypeScript/Web 构建 PASS；真机健康分析待 2.8.2 安装后验证。
+- **防复发：** 资源清单类型必须与资源字典键集合同步；新增存储资源类型时补回归。
+
+## 2026-11-17 - DATA-PROBLEM-INLINE-IMAGE-REPAIR
+
+- **用户授权与范围：** 用户要求数据问题处理页顶部卡片作为页内导航，关联图片/NFO 在下方显示，不跳转；统一 tab 语义和现有 MUI 组件。
+- **处理：** 图片分类的“关联已有图片/NFO”改为页内展开面板，复用既有 Metadata Repair API；顶部分类网格增加 `tablist`/`tab` 语义。未改 Bridge API、数据库、媒体文件或原有独立页面。
+- **验证：** TypeScript `tsc --noEmit` PASS；Web 构建 PASS；正式安装版 Smoke 待用户安装 2.8.2 后验收。
+- **边界：** 预检/执行真实磁盘资源仍受媒体挂载和健康统计修复影响；安装后需复核。
+
+## 2026-11-17 - FNOS-MEDIA-AUTH-LIVE-RECONCILE
+
+- **用户授权与范围：** 用户报告 2.8.1 安装后 fnOS 访问权限路径仍在，但容器无媒体挂载，重新添加不生效；要求以后新增/删除目录自动生效，不卸载重装、不依赖人工。
+- **现场证据：** 2.8.1 Server 环境为 `LMM_MEDIA_AUTHORIZED=0`、媒体挂载为空；媒体库 Offline；手工按原映射恢复 Server 后 4 个库 Online、图片接口恢复 200。真实根因尚未由 fnOS 平台事件日志确认。
+- **处理：** 在 `install_callback`/`config_callback` 的 refresh 后启动既有原生查询 worker，交由既有 15 秒 worker/root status 对账路径应用授权；未新增第二套 resolver，未改 Compose 媒体语义。
+- **验证：** 发布预检的 native controller 60/60 与 `FNOS_MEDIA_AUTHORIZATION_REGRESSION=PASS`（模拟官方 API + 真实 Docker）；`FNOS_PLATFORM_EVENTS=NOT_TESTED`。**2.8.2 真机目录增删自动生效尚未验收。**
+- **风险：** 当前现场曾使用手工 Server 恢复；2.8.2 由应用中心接管后必须复核容器、数据与 Gateway 状态。
+
+## 2026-11-17 - LMM-2.8.1-PERF-READ-STALL
+
+- **用户授权与范围：** 用户授权针对 2.8.0 真实批量任务下的前台 5.88 秒阻塞做最小修复；不改媒体、数据库 schema 或业务数据。
+- **证据/根因：** 2.8.0 诊断显示 `/api/videos` 单请求 5.88s，其中 `DB_CONNECTION_OPEN` 463ms、`DB_CONNECTION_PRAGMA` 5295.8ms，实际 SQL 17ms；判断为批量同步/截图并发下的连接/线程竞争。2.8.1 真机 198～1089 个 active 任务下 `/api/videos` 最大 101.5ms、search 最大 176ms、dashboard 17.3ms、libraries 74.3ms。
+- **处理：** Bridge 启动设置 ThreadPool worker/IO 最小线程；`ProductReader` 只读连接 `Cache=Shared` 改为 `Private`；批量同步 Amane 远端预提交改为后台执行。
+- **验证：** 2.8.1 真机压力复测通过；Bridge 970/970；TypeScript/Web/NSIS/FPK 预检 PASS。
+- **待评审：** `ProductReader` 只读连接改 `Private` 与维护规则“只读连接保持 Shared”存在冲突；该例外已记录，后续不得在未复审情况下扩大改动。
+
+## 2026-11-17 - LMM-2.8.2-RELEASE
+
+- **用户授权与范围：** 用户要求继续修复健康分析、媒体授权实时生效、数据问题页内联操作，并按统一 UI 规范优化；不自动部署 NAS。
+- **发布源码 revision：** `5682113797ab1bf3bcd8975e6dd25aebbcde7632`。
+- **产物：** Windows `Local Media Manager_2.8.2_x64-setup.exe` SHA-256 `B09582CE32B1BE48FE2AB2641016D9030BFD505050A0C1A71F28A96B8D9ABE76`；镜像 tar `localmediamanager-images-2.8.2.tar` SHA-256 `24BEB8FB57A4AE0982CAAF53565CA5C8EE5D5C95C385F51477D31F936996159A`；FPK `localmediamanager-2.8.2.fpk` SHA-256 `BBBBD2DE690E3CF8B21F169916A78518F3A4404D18EF7F07CF1300FE521A939F`。
+- **验证：** Bridge 970/970；TypeScript/Web build；三镜像 linux/amd64 同一 revision；fnOS release preflight PASS；`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- **边界：** 未安装 NAS、未升级、未 push；真实健康分析、媒体授权增删、数据问题页和图片详情仍需用户安装后验收。

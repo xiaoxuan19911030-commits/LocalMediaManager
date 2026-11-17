@@ -717,3 +717,13 @@ fnOS 安装壳的已知稳定恢复产物：
 - 变更：卡图 720→400、缓存 V5、批量图片 ticket + 页面预取；其余继承 2.7.8。
 - 验证：Bridge 970/970、Web/TypeScript、Release 构建、FPK/tar 预检和 `FNOS_MEDIA_AUTHORIZATION_REGRESSION=PASS`；未连接、上传、安装或升级真实 NAS，未 push。
 - 真机待办：安装 2.7.9 后重新采集性能诊断，对比 IMAGE_TOTAL/IMAGE_TICKET_READY、影片墙翻页和 119/8111 数字。
+
+## 2026-11-17 — 2.8.2 构建完成，待用户安装
+
+- 当前真机可访问版本仍为 2.8.1（健康接口可访问）；用户已安装 2.8.1，2.8.2 尚未安装。
+- 2.8.2 源码 revision `5682113797ab1bf3bcd8975e6dd25aebbcde7632`；Windows/镜像 tar/FPK 已生成，Bridge 970/970、TypeScript/Web、三镜像同 revision、fnOS release preflight 均 PASS；`FNOS_PLATFORM_EVENTS=NOT_TESTED`。
+- 2.8.2 内容：健康分析补齐 `Thumbnail`/`GeneratedCard` 字典键；数据问题页图片关联改为页内预检/执行；原生 install/config callback 启动既有授权 worker。真实效果未验收。
+- 2.8.1 现场曾出现媒体库 Offline、容器 `LMM_MEDIA_AUTHORIZED=0`、无媒体挂载；已按原映射手工恢复 Server，当前 4 库 Online、影片 9,445、图片接口恢复，但这是人工恢复，不是 2.8.2 自动授权验收。
+- 当前“资料完整/已同步”仍可能停留在旧快照；2.8.2 安装后需运行健康分析并核对影片/图片/NFO 数量。
+- 详情页图片“损坏”仍需具体番号；不得在缺口径/挂载证据下归因。
+- 回滚点：保留 2.8.1 现场数据库备份与 2.8.1 安装包；2.8.2 安装前须备份 `/vol1/@appdata/localmediamanager/data`，不得卸载清理数据。
