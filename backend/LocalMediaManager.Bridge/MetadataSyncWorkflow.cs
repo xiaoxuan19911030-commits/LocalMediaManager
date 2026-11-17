@@ -954,7 +954,10 @@ public sealed partial class MetadataSyncExecutor(
         }
         await transaction.CommitAsync(token);
         foreach (long taskId in taskIds) await logs.EnqueueDetachedAsync(taskId, "Info", $"同步任务已创建（{trigger}，批量）。", token);
-        await TryPrefetchAmaneBatchAsync(batchCandidates, token);
+        // Amane batch prefetch is a remote network operation. Do not hold the
+        // foreground request open for it; the per-movie submission path remains
+        // the fallback and the helper already reports failures to task logs.
+        _ = TryPrefetchAmaneBatchAsync(batchCandidates, CancellationToken.None);
         return (created, reused, skipped, taskIds, issues);
     }
 

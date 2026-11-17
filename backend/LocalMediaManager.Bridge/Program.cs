@@ -40,6 +40,13 @@ string? fnosMediaHostPaths = Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_
 await DataSafetyService.ApplyPendingRestorePlansAsync(databasePath, configDatabasePath);
 
 using var deleteWorkerOwner = await MediaMutationGuard.AdmissionAsync(databasePath + ".server-owner", true, CancellationToken.None);
+// Background metadata/image workers can block synchronous file IO. Keep a
+// floor of pool threads so foreground requests do not wait seconds for a
+// continuation while dozens of bulk tasks are active.
+ThreadPool.GetMinThreads(out int minWorkerThreads, out int minIoThreads);
+int targetWorkerThreads = Math.Max(minWorkerThreads, Math.Clamp(Environment.ProcessorCount * 4, 32, 96));
+int targetIoThreads = Math.Max(minIoThreads, Math.Clamp(Environment.ProcessorCount * 4, 32, 96));
+ThreadPool.SetMinThreads(targetWorkerThreads, targetIoThreads);
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls(listenUrl);
 // Hosting.Diagnostics logs the raw query string before application middleware can

@@ -1770,7 +1770,10 @@ public static class ProductReader
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = path,
             Mode = SqliteOpenMode.ReadOnly,
-            Cache = SqliteCacheMode.Shared,
+            // Private cache avoids shared-cache table locks when bulk tasks
+            // hold a writer open; under load a read PRAGMA could otherwise
+            // wait seconds before this request even reached its SELECT.
+            Cache = SqliteCacheMode.Private,
             DefaultTimeout = 1,
         }.ToString());
         MetadataHealthDefinition.RegisterFileFunctions(connection);
