@@ -4595,3 +4595,8 @@
 - **处理：** `ImageDownloadService.DownloadCoreAsync` 改为同部影片图片最多 4 路并行；Preview 序号预计算、进度/结果并发安全、临时文件与目标路径不变。诊断模式仍强制串行，避免全局诊断状态竞争。
 - **验证：** 图片/同步定向 159/159 PASS；全量 972/972 PASS。
 - **发布：** 2.8.7 待构建/预检/安装；2.8.6 当前仍串行，安装 2.8.7 后才生效。
+## 2026-11-18 - LMM-2.8.7-RELEASE
+
+- 产物：镜像 tar SHA-256 `A61845CB0D323261EB54B5B26181993FB09A8F1812D5B230CF8519D49619292E`；FPK SHA-256 `754DEF1DB238FA9BC88EC2A07A4A02AC3FB104B973B259C6D146C1BFD3874A05`。
+- revision `76f2bb87996b764ee3c8a6b74d10e34e5ad1e5ad`；完整 preflight PASS。
+- 图片下载并行 4 路；未安装、未 push。
