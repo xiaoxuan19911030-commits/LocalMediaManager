@@ -4576,3 +4576,8 @@
 - **备份：** `ReadRetentionCountAsync` 原误读 config 库，设置值从未生效；改为主库 AppSettings。自动备份原硬编码 14，改为统一按设置裁剪总份数。新增测试。
 - **验证：** 路径/ImageAsset 53/53；备份保留 PASS；全量 972 中 970 PASS，2 个已知时序失败单跑 PASS。
 - **发布：** 2.8.6 待构建/预检；未执行清空图片记录。
+## 2026-11-18 - LMM-2.8.6-RELEASE
+
+- 镜像 tar SHA-256 `DCB8E6F1C43E56DE2200BF3BEB9C1D583482E4C9248E85763E8EE48382412A0D`；FPK SHA-256 `74A542B4372D773386802F276643E8DD68AE6514695D3D133DF1A113D13C6693`。
+- revision `ab08a732e74925afe428135b0282ccc434fda5a5`；完整 preflight PASS。
+- 未安装 2.8.6、未 push；未清空图片数据。
