@@ -233,7 +233,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         await using (SqliteConnection connection = await Open())
             await InsertMovie(connection, 14, "TEST-014", "Progress image");
 
-        var progress = new List<(int Completed, int Total)>();
+        var progress = new System.Collections.Concurrent.ConcurrentBag<(int Completed, int Total)>();
         ImageDownloadBatchResult result = await service.DownloadBatchAsync(Resolver(), new(14, "TEST-014", "Progress image"),
             [new("Poster", "https://img.example/poster"), new("Fanart", "https://img.example/fanart")],
             10, false, CancellationToken.None, progress: (completed, total) => {
@@ -243,7 +243,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
 
         Assert.Equal(2, result.Images.Count);
         Assert.Empty(result.Failures);
-        Assert.Equal([(1, 2), (2, 2)], progress);
+        Assert.Equal([(1, 2), (2, 2)], progress.OrderBy(item => item.Completed).ToArray());
     }
 
     [Fact]
@@ -295,7 +295,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     public async Task MixedProviderBatchAppliesHeadersPerImageWithoutLeakingCookie()
     {
         byte[] png = CreatePng(48, 72, SKColors.CornflowerBlue);
-        var headers = new Dictionary<string, (string? Referer, string? Cookie)>(StringComparer.OrdinalIgnoreCase);
+        var headers = new System.Collections.Concurrent.ConcurrentDictionary<string, (string? Referer, string? Cookie)>(StringComparer.OrdinalIgnoreCase);
         var service = new ImageDownloadService(new FakeHttpClientFactory(request => {
             headers[request.RequestUri!.Host] = (request.Headers.Referrer?.ToString(),
                 request.Headers.TryGetValues("Cookie", out var cookies) ? string.Join("; ", cookies) : null);

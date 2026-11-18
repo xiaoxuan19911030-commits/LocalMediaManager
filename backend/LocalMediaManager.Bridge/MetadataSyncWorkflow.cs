@@ -178,9 +178,9 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         ImageDownloadOptions? options, bool continueOnError, Func<MetadataImage, ImageDownloadOptions?>? optionsForImage,
         ProviderNetworkSettingsDto? network, Func<int, int, Task>? progress = null)
     {
-        var saved = new List<SavedImage>();
-        var failures = new List<ImageDownloadFailure>();
-        if (images.Count == 0) return new(saved, failures);
+        var saved = new System.Collections.Concurrent.ConcurrentBag<SavedImage>();
+        var failures = new System.Collections.Concurrent.ConcurrentBag<ImageDownloadFailure>();
+        if (images.Count == 0) return new(saved.ToList(), failures.ToList());
         using HttpClient client = network is null || network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("MetadataImages")
             : new HttpClient(ExternalImageHttpClient.CreateHandler(network));
@@ -192,18 +192,26 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
         client.DefaultRequestHeaders.Accept.ParseAdd("image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
+        var entries = new List<(MetadataImage Image, int? Index)>(images.Count);
         int previewIndex = 0;
+        foreach (MetadataImage entryImage in images) {
+            string entryType = MediaStoragePathResolver.NormalizeResourceType(entryImage.Type);
+            int? entryIndex = null;
+            if (entryType == "Preview") entryIndex = ++previewIndex;
+            entries.Add((entryImage, entryIndex));
+        }
+        int imageParallelism = ImagePipelineValidationDiagnostics.IsEnabled ? 1 : Math.Min(4, Math.Max(1, images.Count));
         int completed = 0;
         string temporaryRoot = await pathResolver.TemporaryRootAsync(cancellationToken);
         try {
-            foreach (MetadataImage image in images) {
+            await Parallel.ForEachAsync(entries, new ParallelOptions { MaxDegreeOfParallelism = imageParallelism, CancellationToken = cancellationToken }, async (entry, itemToken) => {
+                MetadataImage image = entry.Image;
+                int? index = entry.Index;
                 cancellationToken.ThrowIfCancellationRequested();
                 string normalizedType = MediaStoragePathResolver.NormalizeResourceType(image.Type);
                 ImageDownloadOptions? imageOptions = optionsForImage?.Invoke(image) ?? options;
                 int retryCount = 0;
                 try {
-                    if (normalizedType == "Preview") previewIndex++;
-                    int? index = normalizedType == "Preview" ? previewIndex : null;
                     MediaStorageResourcePath targetPath = await pathResolver.ResolveForMovieAsync(movie, normalizedType, ".jpg", index, imageOptions?.UniqueSuffix, cancellationToken);
                     string targetDirectory = Path.GetDirectoryName(targetPath.FullPath)!;
                     string baseName = Path.GetFileNameWithoutExtension(targetPath.FullPath);
@@ -214,7 +222,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                         if (current.Valid) {
                             saved.Add(new(normalizedType, existing, SourceUrlForStorage(image.Url), current.FileSize, false, current.Width,
                                 current.Height, current.ContentType, current.Sha256, "Legacy", false, image.Provider));
-                            continue;
+                            return;
                         }
                         throw new InvalidDataException($"已有图片损坏但受到保护，未覆盖：{existing}");
                     }
@@ -254,7 +262,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                                 ImagePipelineValidationDiagnostics.Hash(bytes);
                             }
                         }
-                        continue;
+                        return;
                     }
                     using (IDisposable streamLifetime = ImagePipelineValidationDiagnostics.TrackStream())
                     await using (Stream source = await response.Content.ReadAsStreamAsync(imageToken))
@@ -272,7 +280,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                     }
                     if (ImagePipelineValidationDiagnostics.IsEnabled && validationMode == ImagePipelineValidationMode.FullWithoutFileWrite) {
                         File.Delete(temporary);
-                        continue;
+                        return;
                     }
                     string target = (await pathResolver.ResolveForMovieAsync(movie, normalizedType, Extension(validation.ContentType), index, imageOptions?.UniqueSuffix, cancellationToken)).FullPath;
                     pathResolver.EnsureDirectoryForWrite(target);
@@ -284,14 +292,14 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                             ImagePipelineValidationDiagnostics.Written();
                             saved.Add(new(normalizedType, target, SourceUrlForStorage(image.Url), validation.FileSize, true, validation.Width,
                                 validation.Height, validation.ContentType, validation.Sha256, "Provider", false, image.Provider));
-                            continue;
+                            return;
                         }
                         File.Delete(temporary);
                         ImageValidationResult concurrent = await ValidateAsync(target, null, cancellationToken);
                         if (!concurrent.Valid) throw new InvalidDataException($"目标图片冲突且无效，未覆盖：{target}");
                         saved.Add(new(normalizedType, target, SourceUrlForStorage(image.Url), concurrent.FileSize, false, concurrent.Width,
                             concurrent.Height, concurrent.ContentType, concurrent.Sha256, "Legacy", false, image.Provider));
-                        continue;
+                        return;
                     }
                     File.Move(temporary, target, false);
                     ImagePipelineValidationDiagnostics.Written();
@@ -306,16 +314,15 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                     failures.Add(new(normalizedType, image.Provider ?? "Unknown", image.Url,
                         RefererFor(Uri.TryCreate(image.Url, UriKind.Absolute, out Uri? failedUri) ? failedUri : null, imageOptions) is not null, error, retryCount));
                 } finally {
-                    completed++;
-                    if (progress is not null) await progress(completed, images.Count);
+                    int finished = Interlocked.Increment(ref completed);
+                    if (progress is not null) await progress(finished, images.Count);
                 }
-            }
+            });
         } finally {
             try { if (Directory.Exists(temporaryRoot)) Directory.Delete(temporaryRoot, true); } catch { }
         }
-        return new(saved, failures);
+        return new(saved.ToList(), failures.ToList());
     }
-
     private async Task<ImageValidationResult> ValidateAsync(string path, string? declaredType, CancellationToken token)
     {
         using IDisposable slot = await (gates?.ImageCpu ?? new ResourceGate(1)).EnterAsync(token);

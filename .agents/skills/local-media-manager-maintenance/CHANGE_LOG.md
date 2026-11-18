@@ -4581,3 +4581,17 @@
 - 镜像 tar SHA-256 `DCB8E6F1C43E56DE2200BF3BEB9C1D583482E4C9248E85763E8EE48382412A0D`；FPK SHA-256 `74A542B4372D773386802F276643E8DD68AE6514695D3D133DF1A113D13C6693`。
 - revision `ab08a732e74925afe428135b0282ccc434fda5a5`；完整 preflight PASS。
 - 未安装 2.8.6、未 push；未清空图片数据。
+## 2026-11-18 - PRODUCTION-IMAGE-LEGACY-CLEANUP
+
+- **授权：** 用户明确要求“清数据库旧登记”“图片自己删除”。
+- **备份：** `/vol1/@appdata/localmediamanager/data/data/backups/LocalMediaManager-before-image-cleanup-20261118-124628.db`（239,996,928 bytes）。
+- **执行：** 停止 Server 容器 → 一次性工具只删除 `Images` 中 `FilePath LIKE '/data/MediaStorage/%'` 的旧登记，以及对应 `ImageCacheEntries`；不删/new `/media-storage` 记录、不删实际图片文件、不改 schema。
+- **结果：** images_total=125,318 → deleted_images=53,289，deleted_cache_rows=1,423，images_after=72,029；`PRAGMA integrity_check=ok`；Server 已恢复 healthy，2.8.6，9,411 部影片。
+- **现场：** START-567 当前图片登记 19（Poster 1/Fanart 1/Preview 17），均为 `/media-storage/START-567`；实际图片文件已由用户删除，需重新同步/下载。
+- **清理：** 临时 helper 容器与 `/vol1/1000/lmm-cleanup`、上传 FPK 已删除；保留数据库备份。
+## 2026-11-18 - SYNC-IMAGE-DOWNLOAD-PARALLEL
+
+- **现象：** 同步单部影片 16 张图耗时约 2 分 41 秒；任务日志显示图片逐张串行下载，单张 2–25 秒；1421 部 Pending 预估要数小时。
+- **处理：** `ImageDownloadService.DownloadCoreAsync` 改为同部影片图片最多 4 路并行；Preview 序号预计算、进度/结果并发安全、临时文件与目标路径不变。诊断模式仍强制串行，避免全局诊断状态竞争。
+- **验证：** 图片/同步定向 159/159 PASS；全量 972/972 PASS。
+- **发布：** 2.8.7 待构建/预检/安装；2.8.6 当前仍串行，安装 2.8.7 后才生效。
