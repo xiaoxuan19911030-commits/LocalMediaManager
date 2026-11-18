@@ -4564,3 +4564,9 @@
 - **验证：** 143 项定向 PASS；全量 970/971，唯一失败为已知时序型 SmartOrganizationHttpTests，单独复跑 PASS。
 - **2.8.4 实机：** 9 部删除约 19 秒（旧 30 部 142 秒）；媒体根和 `/截图` 可见；MetadataRepair dry-run 不再报 Thumbnail。
 - **发布：** 版本 2.8.5；待构建/预检/安装。
+## 2026-11-18 - LMM-2.8.5-RELEASE
+
+- 产物：镜像 tar SHA-256 `3AEC6C18CE4794ACFA2F059B015EC9A25720AC21FF5AC5B5BE02518B7173A4C9`；FPK SHA-256 `B1681B04E674DEC33B00DC8B5BDAD15E6AA67F7A67D007EBCD1DC9FE1A7D9C0D`。
+- 三镜像 revision `d004d2ed60c6fbb0093b0cd4c4341ea577ce981b`；完整 fnOS release preflight PASS。
+- 修复旧图片路径按番号分目录解析；2.8.4 已验证媒体根/截图可见、MetadataRepair dry-run 无 Thumbnail、9 部永久删除约 19 秒。
+- 未安装 2.8.5、未上传、未 push；待安装后验证详情页图片。
