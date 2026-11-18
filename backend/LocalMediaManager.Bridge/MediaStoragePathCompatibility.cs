@@ -15,44 +15,116 @@ public static class MediaStoragePathCompatibility
     public static string? ResolveExistingPath(string? path, string? currentRoot = null)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
-        if (File.Exists(path)) return path;
 
         string root = currentRoot ?? Environment.GetEnvironmentVariable("LMM_IMAGE_ROOT") ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(root)) return null;
+        if (string.IsNullOrWhiteSpace(root)) return File.Exists(path) ? path : null;
+        string fullRoot = Path.GetFullPath(root);
+        bool exists = File.Exists(path);
+        if (exists && IsUnderRoot(path, fullRoot)) return path;
+
         string normalized = path.Replace('\\', '/');
         int marker = normalized.IndexOf(LegacyDirectory, StringComparison.OrdinalIgnoreCase);
-        if (marker < 0) return null;
+        // Existing external paths that are not legacy MediaStorage rows stay
+        // readable (older installations can point at another mounted root).
+        if (marker < 0) return exists ? path : null;
         string relative = normalized[(marker + LegacyDirectory.Length)..];
         if (string.IsNullOrWhiteSpace(relative) || relative.Split('/', StringSplitOptions.RemoveEmptyEntries)
             .Any(segment => segment is "." or "..")) return null;
         try
         {
-            string fullRoot = Path.GetFullPath(root);
+            // A legacy row may still have a file at its old location, but the
+            // canonical file now lives in the per-movie layout. Prefer the new
+            // layout; keep the old path as a last-resort fallback when it
+            // genuinely exists (external/legacy roots).
             string candidate = Path.Combine(fullRoot, relative.Replace('/', Path.DirectorySeparatorChar));
             if (File.Exists(candidate)) return candidate;
-            return ResolvePerMovieLayout(fullRoot, normalized);
+            return ResolvePerMovieLayout(fullRoot, normalized) ?? (exists ? path : null);
         }
-        catch (Exception) { return null; }
+        catch (Exception) { return exists ? path : null; }
     }
 
     // New storage writes /<root>/<movie-code>/<filename>. Old rows may still
     // point at /data/MediaStorage/Posters/<filename> or
     // /data/MediaStorage/Previews/<code>/<filename>. Derive the movie code from
-    // the well-known LMM filename suffixes and look in the per-code folder.
+    // the old path shape and find the renamed per-code file.
     private static string? ResolvePerMovieLayout(string root, string legacyPath)
     {
-        string file = Path.GetFileName(legacyPath);
+        int marker = legacyPath.IndexOf(LegacyDirectory, StringComparison.OrdinalIgnoreCase);
+        if (marker < 0) return null;
+        string[] segments = legacyPath[(marker + LegacyDirectory.Length)..]
+            .Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0) return null;
+        string file = segments[^1];
         if (string.IsNullOrWhiteSpace(file) || file is "." or "..") return null;
+
+        string? type = TypeForDirectory(segments[0]);
         string stem = Path.GetFileNameWithoutExtension(file);
-        string? code = null;
-        System.Text.RegularExpressions.Match match = PerMovieFile.Match(stem);
-        if (match.Success) code = match.Groups["code"].Value;
-        else if (Path.GetExtension(file).Equals(".nfo", StringComparison.OrdinalIgnoreCase)) code = stem;
+        string? code = segments.Length >= 3 && type is not null
+            ? segments[1]
+            : null;
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            System.Text.RegularExpressions.Match match = PerMovieFile.Match(stem);
+            code = match.Success ? match.Groups["code"].Value : stem;
+        }
         if (string.IsNullOrWhiteSpace(code)
             || code.IndexOfAny(['/', '\\']) >= 0
             || code is "." or "..") return null;
-        string candidate = Path.Combine(root, code, file);
-        return File.Exists(candidate) ? candidate : null;
+
+        string directory = Path.Combine(root, code);
+        if (!Directory.Exists(directory)) return null;
+        string exact = Path.Combine(directory, file);
+        if (File.Exists(exact)) return exact;
+
+        string extension = Path.GetExtension(file);
+        string[] patterns = type switch
+        {
+            "Preview" when IsDigits(stem) => [$"*-preview-{stem}{extension}", $"*-preview-{stem}.*"],
+            "Screenshot" when IsDigits(stem) => [$"*-screenshot-{stem}{extension}", $"*-screenshot-{stem}.*"],
+            "Poster" => [$"*-poster{extension}", "*-poster.*"],
+            "Fanart" => [$"*-fanart{extension}", "*-fanart.*"],
+            "Thumbnail" => [$"*-thumb{extension}", "*-thumb.*"],
+            "GeneratedCard" => [$"*-wallcrop{extension}", "*-wallcrop.*"],
+            _ => [$"*{stem}*{extension}"]
+        };
+        foreach (string pattern in patterns)
+        {
+            try
+            {
+                string? match = Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly)
+                    .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
+                    .FirstOrDefault();
+                if (match is not null) return match;
+            }
+            catch (Exception) { return null; }
+        }
+        return null;
+    }
+
+    private static bool IsDigits(string value) => value.Length > 0 && value.All(char.IsAsciiDigit);
+
+    private static string? TypeForDirectory(string directory) => directory.ToLowerInvariant() switch
+    {
+        "posters" or "poster" => "Poster",
+        "fanart" or "fanarts" or "bigpic" => "Fanart",
+        "previews" or "preview" or "extrapic" => "Preview",
+        "screenshots" or "screenshot" => "Screenshot",
+        "nfo" => "NFO",
+        "thumbnails" or "thumbnail" or "thumbs" => "Thumbnail",
+        "generatedcards" or "generatedcard" => "GeneratedCard",
+        _ => null
+    };
+
+    private static bool IsUnderRoot(string path, string root)
+    {
+        try
+        {
+            string full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string normalizedRoot = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return full.StartsWith(normalizedRoot + Path.DirectorySeparatorChar,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+        catch (Exception) { return false; }
     }
 
     public static bool Exists(string? path, string? currentRoot = null) => ResolveExistingPath(path, currentRoot) is not null;

@@ -34,8 +34,13 @@ public sealed class MediaStoragePathCompatibilityTests
         {
             Assert.Equal(current, MediaStoragePathCompatibility.ResolveExistingPath(
                 "/data/MediaStorage/Previews/START-567/START-567-preview-01.jpg", root));
+            // Real 2.8.4 rows use a numeric filename; the new layout renames it.
+            Assert.Equal(current, MediaStoragePathCompatibility.ResolveExistingPath(
+                "/data/MediaStorage/Previews/START-567/01.jpg", root));
             Assert.Equal(poster, MediaStoragePathCompatibility.ResolveExistingPath(
                 "/data/MediaStorage/Posters/START-567-poster.jpg", root));
+            Assert.Equal(poster, MediaStoragePathCompatibility.ResolveExistingPath(
+                "/data/MediaStorage/Posters/START-567.jpg", root));
         }
         finally { Directory.Delete(root, recursive: true); }
     }

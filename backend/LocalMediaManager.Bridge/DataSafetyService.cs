@@ -188,7 +188,10 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
                 await AddTextAsync(archive, "manifest.json", JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), token);
             }
             File.Move(temp, final, true);
-            await PruneBackupsAsync(backupRoot, string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase) ? 14 : await ReadRetentionCountAsync(token), token, string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase));
+            // The retention setting is a total cap, not a manual-only cap. The
+            // old automatic branch hardcoded 14 and ignored the UI value, so a
+            // 10-backup setting could leave 17 files on disk.
+            await PruneBackupsAsync(backupRoot, await ReadRetentionCountAsync(token), token);
             return new(final, Size(final), DateTime.UtcNow.ToString("O"), included, warnings);
         } catch {
             if (File.Exists(temp)) File.Delete(temp);
@@ -427,9 +430,9 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
     private static long Size(string path) => File.Exists(path) ? new FileInfo(path).Length : 0;
     private async Task<int> ReadRetentionCountAsync(CancellationToken token)
     {
-        if (!File.Exists(configDatabasePath)) return 10;
+        if (!File.Exists(databasePath)) return 10;
         try {
-            await using var connection = new SqliteConnection($"Data Source={configDatabasePath}");
+            await using var connection = new SqliteConnection($"Data Source={databasePath}");
             await connection.OpenAsync(token);
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key='dataBackup.retentionCount'";

@@ -96,6 +96,28 @@ public sealed class DataSafetyServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task BackupRetentionSettingCapsAutomaticBackups()
+    {
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM AppSettings WHERE Key='dataBackup.retentionCount'; INSERT INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES('dataBackup.retentionCount','5','integer',CURRENT_TIMESTAMP)";
+            await command.ExecuteNonQueryAsync();
+        }
+
+        BackupResultDto last = null!;
+        for (int index = 0; index < 7; index++)
+        {
+            // Backup file names use a second-resolution timestamp.
+            if (index > 0) await Task.Delay(1_050);
+            last = await Service.CreateBackupAsync(new(true, false, "automatic"));
+        }
+
+        string backupDirectory = Path.GetDirectoryName(last.BackupPath)!;
+        Assert.Equal(5, Directory.EnumerateFiles(backupDirectory, "lmm-backup-*.zip", SearchOption.TopDirectoryOnly).Count());
+    }
+
+    [Fact]
     public async Task PersistedBackupDirectoryIsUsedWithoutMovingExistingBackups()
     {
         BackupResultDto original = await Service.CreateBackupAsync(new(true, false));

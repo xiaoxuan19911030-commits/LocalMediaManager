@@ -4570,3 +4570,9 @@
 - 三镜像 revision `d004d2ed60c6fbb0093b0cd4c4341ea577ce981b`；完整 fnOS release preflight PASS。
 - 修复旧图片路径按番号分目录解析；2.8.4 已验证媒体根/截图可见、MetadataRepair dry-run 无 Thumbnail、9 部永久删除约 19 秒。
 - 未安装 2.8.5、未上传、未 push；待安装后验证详情页图片。
+## 2026-11-18 - LMM-2.8.6-IMAGE-NUMERIC-AND-BACKUP-RETENTION
+
+- **图片：** 真实旧路径是 `/data/MediaStorage/Previews/START-567/01.jpg`，新版为 `/media-storage/START-567/START-567-preview-01.jpg`；解析器支持从旧目录取番号并按 preview/screenshot/poster 规则匹配新文件名，旧的可用外路径仍作为最后兜底。只读，不删文件/不改 DB。
+- **备份：** `ReadRetentionCountAsync` 原误读 config 库，设置值从未生效；改为主库 AppSettings。自动备份原硬编码 14，改为统一按设置裁剪总份数。新增测试。
+- **验证：** 路径/ImageAsset 53/53；备份保留 PASS；全量 972 中 970 PASS，2 个已知时序失败单跑 PASS。
+- **发布：** 2.8.6 待构建/预检；未执行清空图片记录。
