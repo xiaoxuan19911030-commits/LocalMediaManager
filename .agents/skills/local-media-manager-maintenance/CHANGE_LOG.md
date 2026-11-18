@@ -4557,3 +4557,10 @@
 - **根因：** Health 与 MetadataRepair 各自维护文件名->资源类型映射，导致 `Thumbnail/GIF/GeneratedCard` 两处漂移并连续触发字典崩溃。
 - **处理：** 新增 `MediaResourceTypes` 单一分类器（Repair 五类、Health 八类、ClassifyFile）；`MetadataHealthReader` 和 `MetadataRepairWorkflow` 共用该分类器，不再各自维护字符串链。
 - **验证：** Bridge 构建 0 errors；MetadataRepair/Health/SafeDelete 定向 135/135 PASS。该变更未进入已构建的 2.8.4 产物，后续版本再打包。
+## 2026-11-18 - LMM-2.8.5-IMAGE-COMPAT
+
+- **问题：** 2.8.4 详情页大量图片显示“图片损坏或不可用”。现场文件/`/media-storage/<番号>/<file>`，旧 DB 路径指向 `/data/MediaStorage/Posters|Previews/...`；现有兼容层只按旧目录后缀拼接，找不到按番号分目录的新布局。
+- **处理：** `MediaStoragePathCompatibility` 新增只读 per-movie layout 兜底：从 `-poster/-fanart/-thumb/-wallcrop/-preview-N/-screenshot-N/.nfo` 文件名推导番号，再查 `<root>/<code>/<file>`；不写 DB、不移动文件。新增单测。
+- **验证：** 143 项定向 PASS；全量 970/971，唯一失败为已知时序型 SmartOrganizationHttpTests，单独复跑 PASS。
+- **2.8.4 实机：** 9 部删除约 19 秒（旧 30 部 142 秒）；媒体根和 `/截图` 可见；MetadataRepair dry-run 不再报 Thumbnail。
+- **发布：** 版本 2.8.5；待构建/预检/安装。
