@@ -374,9 +374,15 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
             || source.Scheme is not ("http" or "https"))
             return [image.Url];
 
-        string hash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(image.Url))).ToLowerInvariant()[..16];
-        string cacheUrl = $"{options.AmaneCacheBaseUrl.TrimEnd('/')}/api/resources/{hash}";
-        return [cacheUrl, image.Url];
+        string baseUrl = options.AmaneCacheBaseUrl.TrimEnd('/');
+        // Amane already exposes cached resources by URL hash. External image
+        // URLs should go through its proxy/cache first; this is the path that
+        // makes Amane sync fast instead of fetching every cover/still from the
+        // upstream site.
+        if (source.AbsolutePath.StartsWith("/api/resources/", StringComparison.OrdinalIgnoreCase))
+            return [image.Url];
+        string proxyUrl = $"{baseUrl}/api/resources/proxy?url={Uri.EscapeDataString(image.Url)}";
+        return [proxyUrl, image.Url];
     }
 
     internal static string SourceUrlForStorage(string url) {

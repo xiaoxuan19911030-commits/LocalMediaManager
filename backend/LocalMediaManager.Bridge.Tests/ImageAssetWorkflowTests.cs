@@ -200,11 +200,9 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AmaneImageUsesLocalResourceCacheBeforeExternalUrl()
+    public async Task AmaneImageUsesLocalResourceProxyBeforeExternalUrl()
     {
         string sourceUrl = "https://images.example/amane/poster.jpg?size=large";
-        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(sourceUrl)))
-            .ToLowerInvariant()[..16];
         var requests = new List<string>();
         var service = new ImageDownloadService(new FakeHttpClientFactory(request => {
             requests.Add(request.RequestUri!.ToString());
@@ -220,7 +218,7 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
             optionsForImage: _ => new(RestrictedHost: "amane.local", BearerToken: "token", AmaneCacheBaseUrl: "http://amane.local"));
 
         Assert.Single(result.Images);
-        Assert.Equal($"http://amane.local/api/resources/{hash}", requests.Single());
+        Assert.Equal($"http://amane.local/api/resources/proxy?url={Uri.EscapeDataString(sourceUrl)}", requests.Single());
     }
 
     [Fact]

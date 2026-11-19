@@ -4600,3 +4600,9 @@
 - 产物：镜像 tar SHA-256 `A61845CB0D323261EB54B5B26181993FB09A8F1812D5B230CF8519D49619292E`；FPK SHA-256 `754DEF1DB238FA9BC88EC2A07A4A02AC3FB104B973B259C6D146C1BFD3874A05`。
 - revision `76f2bb87996b764ee3c8a6b74d10e34e5ad1e5ad`；完整 preflight PASS。
 - 图片下载并行 4 路；未安装、未 push。
+## 2026-11-19 - AMANE-IMAGE-PROXY-CACHE
+
+- **实测：** 同一张 DMM 封面，Amane `/api/resources/proxy?url=...` 返回 0.04 秒；直连上游 1.59 秒，约 39 倍差异。
+- **处理：** `AmaneImageCandidates` 对非 `/api/resources/` 的外部图片 URL 优先走 Amane proxy/cache，失败再回退原 URL；Amane 自身缓存的 `/api/resources/{hash}` 直接使用。Authorization 仍只发给 Amane 主机。
+- **验证：** 图片相关 50/50 PASS；全量 972/972 PASS。
+- **发布：** 2.8.8 待构建/预检；2.8.7 未包含代理优先。
