@@ -4606,3 +4606,8 @@
 - **处理：** `AmaneImageCandidates` 对非 `/api/resources/` 的外部图片 URL 优先走 Amane proxy/cache，失败再回退原 URL；Amane 自身缓存的 `/api/resources/{hash}` 直接使用。Authorization 仍只发给 Amane 主机。
 - **验证：** 图片相关 50/50 PASS；全量 972/972 PASS。
 - **发布：** 2.8.8 待构建/预检；2.8.7 未包含代理优先。
+## 2026-11-19 - LMM-2.8.8-RELEASE
+
+- 产物：镜像 tar SHA-256 `CFA8866AF7E126D865CE50DA6AD04F44F59426D22C2A494CCA1CC494719B64BF`；FPK SHA-256 `A47F1F43589C456DD1F38FB56DF2C277BF6625F4067B951B6A6EF2CD7B8316B1`。
+- revision `871818b3097828b18c5393f2602592195ccbfdc5`；完整 preflight PASS。
+- Amane 图片代理缓存优先；实测单图 0.04s vs 直连 1.59s；未安装、未 push。
