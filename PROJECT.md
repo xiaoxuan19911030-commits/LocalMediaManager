@@ -202,10 +202,10 @@ LMM Next 与旧 WPF 版**完全隔离**：
 
 | 路径 | 用途 |
 |------|------|
-| `D:\LocalMediaManager` | 源码根目录 |
-| `D:\Local Media Manager Next` | 独立安装目录（不覆盖旧 WPF） |
-| `D:\Local Media Manager Next Data` | 运行时数据根（数据库、MediaStorage、备份、报告） |
-| `D:\Local Media Manager Next Backups` | 部署备份根 |
+| `D:\自用软件\源代码目录\本地媒体管理器` | 源码根目录 |
+| `D:\自用软件\部署安装目录\本地媒体管理器` | 独立安装目录（不覆盖旧 WPF） |
+| `D:\自用软件\部署安装目录\本地媒体管理器\数据` | 运行时数据根（数据库、MediaStorage、备份、报告） |
+| `D:\自用软件\备份目录\本地媒体管理器` | 部署备份根 |
 
 旧 WPF 稳定版、旧数据库和用户媒体**永远不被 Next 构建覆盖**。
 
@@ -453,7 +453,7 @@ Impact Preview → User Confirmation → Backup/Audit → Execute → Verify →
 - 生成并提供 Bridge Session Token（`bridge_session_token` 命令）
 - 系统级对话框（如 `choose_directory` 文件夹选择器）
 - 随包资源管理（Bridge/Migration 可执行文件在 `src-tauri/resources/`）
-- NSIS 安装包生成（Release 部署到 `D:\Local Media Manager Next`）
+- NSIS 安装包生成（Release 部署到 `D:\自用软件\部署安装目录\本地媒体管理器`）
 
 **不做：**
 
@@ -537,9 +537,9 @@ Impact Preview → User Confirmation → Backup/Audit → Execute → Verify →
 | 变量 | 默认值 |
 |------|--------|
 | `LMM_BRIDGE_URL` | `http://127.0.0.1:47831` |
-| `LMM_DATABASE_PATH` | `D:\Local Media Manager Next Data\data\LocalMediaManager.db` |
-| `LMM_LEGACY_ROOT` | `D:\Local Media Manager Next Data` unless explicitly set for one-time legacy migration |
-| `LMM_CONFIG_DATABASE_PATH` | `D:\Local Media Manager Next Data\config\app_configs.sqlite` |
+| `LMM_DATABASE_PATH` | `D:\自用软件\部署安装目录\本地媒体管理器\数据\data\LocalMediaManager.db` |
+| `LMM_LEGACY_ROOT` | `D:\自用软件\部署安装目录\本地媒体管理器\数据` unless explicitly set for one-time legacy migration |
+| `LMM_CONFIG_DATABASE_PATH` | `D:\自用软件\部署安装目录\本地媒体管理器\数据\config\app_configs.sqlite` |
 | `LMM_IMAGE_ROOT` | `{legacyRoot}\data\{UserName}\pic`（或探测到的替代路径） |
 
 ### 4.6 数据库层
@@ -577,7 +577,7 @@ MediaStorage 统一管理所有媒体资源文件的存储路径和写入。
 
 **RootPath 默认策略：**
 
-- 首选：`{InstallRoot} Data\MediaStorage`（如 `D:\Local Media Manager Next Data\MediaStorage`）
+- 首选：`{InstallRoot} Data\MediaStorage`（如 `D:\自用软件\部署安装目录\本地媒体管理器\数据\MediaStorage`）
 - 回退：`{Documents}\Local Media Manager\MediaStorage`（当 InstallRoot 不可写时）
 
 **Legacy 图片根（兼容/封面查找）：**
@@ -1168,7 +1168,7 @@ MediaStorage 统一管理以下资源类型的**路径解析、目录创建和�
 {RootPath}/{ResourceDirectory}/{MovieFolder}/{FileName}
 
 示例：
-D:\Local Media Manager Next Data\MediaStorage\Posters\ABC-123\ABC-123_user-20260718143052123.jpg
+D:\自用软件\部署安装目录\本地媒体管理器\数据\MediaStorage\Posters\ABC-123\ABC-123_user-20260718143052123.jpg
 ```
 
 **模板渲染：**
@@ -1301,7 +1301,7 @@ Legacy（旧 WPF / Jvedio）是 LMM 的**行为权威、数据兼容源、回归
 | 业务库 | `app_datas.sqlite` | `LocalMediaManager.db` |
 | 配置库 | `app_configs.sqlite` | `AppSettings` + Coordinator |
 | 图片 | `{legacy}\data\{User}\pic` | MediaStorage（写）+ Legacy pic（读） |
-| 安装 | 旧 WPF 稳定目录 | `D:\Local Media Manager Next` |
+| 安装 | 旧 WPF 稳定目录 | `D:\自用软件\部署安装目录\本地媒体管理器` |
 | 写入 | **Next 禁止写入** | 唯一可写运行时库 |
 
 **原则：** 旧安装、旧库、用户正式媒体**永远不被 Next 构建覆盖**。
@@ -2008,9 +2008,9 @@ Web → Bridge publish → Migration publish → Tauri NSIS
 
 | 路径 | 用途 |
 |------|------|
-| `D:\Local Media Manager Next` | 安装（不覆盖旧 WPF） |
-| `D:\Local Media Manager Next Data` | DB · MediaStorage · 备份 |
-| `D:\Local Media Manager Next Backups` | 部署备份 |
+| `D:\自用软件\部署安装目录\本地媒体管理器` | 安装（不覆盖旧 WPF） |
+| `D:\自用软件\部署安装目录\本地媒体管理器\数据` | DB · MediaStorage · 备份 |
+| `D:\自用软件\备份目录\本地媒体管理器` | 部署备份 |
 
 ```powershell
 .\scripts\deploy-local-release.ps1   # -SkipBuild -Launch

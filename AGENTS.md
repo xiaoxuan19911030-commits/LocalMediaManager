@@ -9,6 +9,17 @@
 > **Knowledge System v1.0（维护期）** · 入口 [`INDEX.md`](INDEX.md)
 > **适用对象：** Cursor、Codex、Claude Code、任何修改本仓库的 AI 或自动化 Agent
 
+## Skill 入口（跨端统一，勿删）
+
+本仓库的维护规则唯一真源：`D:\开发文件\本地媒体管理器\规则\`（仓库内不再保留规则副本）。
+
+任何 AI 在分析、修改、测试、构建、发布或 fnOS 验收之前，必须先定位规则真源：
+优先用全局技能 `dev-router` 按 cwd 自动路由，或直接用 `local-media-manager-rules` 适配器。
+任务结束后按真源 `SKILL.md` 的写入纪律写回。
+
+- DSH / Codex / Antigravity：全局 `dev-router` 技能（三端各一份，内容一致）
+- Antigravity：另由项目 `.agents/rules/local-media-manager.md`（always_on）强制注入
+
 ---
 
 ## 文档结构
@@ -425,7 +436,7 @@ pnpm tauri:build
 
 ### Smoke Test（默认 Human）
 
-- 独立安装目录 `D:\Local Media Manager Next`
+- 独立安装目录 `D:\自用软件\部署安装目录\本地媒体管理器`
 - 真实/样本数据库
 - 关键用户路径（见 TEST_PLAN TP-*）
 
@@ -443,10 +454,15 @@ pnpm tauri:build
 
 | 路径 | 用途 |
 |------|------|
-| `D:\LocalMediaManager` | 源码 |
-| `D:\Local Media Manager Next` | 安装目录 |
-| `D:\Local Media Manager Next Data` | 数据根 |
+| `D:\自用软件\源代码目录\本地媒体管理器` | 源码 |
+| `D:\自用软件\部署安装目录\本地媒体管理器` | 安装目录 |
+| `D:\自用软件\部署安装目录\本地媒体管理器\数据` | 数据根 |
+| `D:\自用软件\备份目录\本地媒体管理器` | 部署备份根 |
+| `D:\自用软件\测试目录\本地媒体管理器` | 测试与冒烟数据 |
+| `D:\自用软件\临时目录\本地媒体管理器` | 临时产物 |
 | `src-tauri/target/release/bundle/nsis/` | NSIS 输出 |
+
+> 路径口径的唯一依据：`docs/DEVELOPMENT_DIRECTORY_STANDARD.md`（DEC-029）。禁止再写 `D:\LocalMediaManager` / `D:\Local Media Manager Next` 等历史路径。
 
 ### 脚本
 

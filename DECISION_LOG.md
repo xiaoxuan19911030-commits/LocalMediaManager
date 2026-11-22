@@ -56,6 +56,7 @@ docs/               → 证据、Release 验收、字段映射、矩阵
 | [DEC-024](#dec-024-targeted-metadata-completion) | 按字段定向元数据补全 | Metadata Completion / Providers | 0.7.4-C | `feat(metadata)` |
 | [DEC-025](#dec-025-production-metadata-completion-gates) | 生产补全分阶段门禁与部分错误状态 | Metadata Completion / Tasks | 0.7.5-P1 | `feat(metadata)` |
 | [DEC-028](#dec-028-fnos-storage-ownership-and-remote-library-offline-safety) | fnOS 存储归属与远程媒体库离线保护 | fnOS / Libraries / Data Safety | 0.9.x | `feat(fnos)` |
+| [DEC-029](#dec-029-directory-standard-uniqueness) | 目录标准唯一化 | Docs / Paths / Deploy | 维护期 | `docs` |
 
 ---
 
@@ -1728,3 +1729,39 @@ Libraries explicitly distinguish local storage from remote mounts. Before a remo
 - Do not treat an unreachable remote library root as an empty directory.
 - Do not run bulk missing/deletion evaluation after a remote-root preflight fails.
 - Do not move `/media`, `/models`, or cache data as a side effect of changing `/data` storage.
+
+---
+
+### DEC-029: Directory Standard Uniqueness
+
+| Field | Value |
+|------|-----|
+| **Decision ID** | DEC-029 |
+| **Module** | Docs / Paths / Deploy |
+| **Sprint** | 维护期 |
+| **Date** | 2026-11-22 |
+| **Status** | Accepted |
+
+#### Decision
+
+本机自用软件统一使用 `docs/DEVELOPMENT_DIRECTORY_STANDARD.md` 的五根标准，且每条路径只有一种写法：
+
+| 用途 | 唯一路径 |
+|---|---|
+| 源码 | `D:\自用软件\源代码目录\本地媒体管理器` |
+| 安装 | `D:\自用软件\部署安装目录\本地媒体管理器` |
+| 数据 | `D:\自用软件\部署安装目录\本地媒体管理器\数据` |
+| 备份 | `D:\自用软件\备份目录\本地媒体管理器` |
+| 测试 / 临时 | `D:\自用软件\测试目录\本地媒体管理器`、`D:\自用软件\临时目录\本地媒体管理器` |
+
+#### Context
+
+- `AGENTS.md §09` 曾写源码 `D:\LocalMediaManager`、安装与数据 `D:\Local Media Manager Next`(`Data`)；实测 `D:\LocalMediaManager` 不存在，`Next` 是 2026-11-16 的遗留安装。
+- `scripts\deploy-local-release.ps1` 的默认参数（`-InstallDir` / `-DataDir` / `-BackupRoot`）本就符合五根标准，说明脚本一直按标准运行，只有文档没跟上。
+- 2026-11-22 已将 `D:\Local Media Manager Next` 改名为 `D:\Local Media Manager Next.retired-20261122`，并从卸载注册表移除，观察期后删除。
+
+#### Prohibited
+
+- 在文档、脚本或配置中写入 `D:\LocalMediaManager`、`D:\Local Media Manager Next`、`D:\Local Media Manager Next Data`、`D:\Local Media Manager Next Backups` 等历史路径。
+- 在 `D:\` 根下新建正式项目根，或 `源码-copy` / `源码-new` / `源码-final` 之类的副本树。
+- 未经本 DEC 修改 `PROJECT.md` 中的路径「当前真相」。

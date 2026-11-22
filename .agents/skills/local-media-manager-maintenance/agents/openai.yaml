@@ -1,4 +1,0 @@
-interface:
-  display_name: "本地媒体管理器维护助手"
-  short_description: "恢复 LMM 的开发、Docker、fnOS 与发布维护上下文"
-  default_prompt: "使用 $local-media-manager-maintenance，先核对当前源码和部署状态，再执行维护任务。"
