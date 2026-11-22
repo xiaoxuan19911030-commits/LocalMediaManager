@@ -204,7 +204,7 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         {
             DataSource = databasePath,
             Mode = mode,
-            Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared,
+            Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync(token);
         await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);

@@ -6,9 +6,16 @@ import { createOperationId, performanceDiagnosticsEnabled, recordPerformanceEven
 import { normalizeWebAssetUrl } from '@/services/clientPlatform'
 
 const memoryCache = new Map<string, string>()
+const MAX_MEMORY_CACHE = 1000
 
 function rememberImage(url: string) {
+  memoryCache.delete(url)
   memoryCache.set(url, url)
+  while (memoryCache.size > MAX_MEMORY_CACHE) {
+    const oldest = memoryCache.keys().next().value
+    if (oldest === undefined) break
+    memoryCache.delete(oldest)
+  }
 }
 
 export function clearImageMemoryCache(url?: string) {
@@ -96,29 +103,34 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
       if (active) {
         completed = true
         rememberImage(image.src)
-        if (!resource) memoryCache.set(normalizedSrc, image.src)
-        const decodeStartedAt = performance.now()
-        const decode = typeof image.decode === 'function' ? image.decode().catch(() => undefined) : Promise.resolve()
-        void decode.then(() => {
-          if (!active) return
-          recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_DECODE', durationMs: performance.now() - decodeStartedAt, result: 'Success', extra: { source: image.src.split('?')[0], decodeAvailable: typeof image.decode === 'function' } })
-        })
+        if (!resource) {
+          memoryCache.delete(normalizedSrc)
+          memoryCache.set(normalizedSrc, image.src)
+        }
         setLoaded(image.src)
-        const timing = performance.getEntriesByName(image.src, 'resource').at(-1) as PerformanceResourceTiming | undefined
-        const rect = ref.current?.getBoundingClientRect()
-        recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_TOTAL', durationMs: performance.now() - startedAt, result: 'Success', extra: {
-          fetchStartUtcMs: timing ? performance.timeOrigin + timing.fetchStart : undefined,
-          requestStartUtcMs: timing?.requestStart ? performance.timeOrigin + timing.requestStart : undefined,
-          responseStartUtcMs: timing?.responseStart ? performance.timeOrigin + timing.responseStart : undefined,
-          responseEndUtcMs: timing ? performance.timeOrigin + timing.responseEnd : undefined,
-          timingVisibility: timing?.requestStart ? 'BrowserResourceTiming' : 'Unavailable', gatewayNetworkVisibility: 'Unknown', clockAlignment: 'NotVerified',
-          source: image.src.split('?')[0], cache: timing ? (timing.transferSize === 0 ? 'browser' : 'network') : 'Unavailable',
-          transferBytes: timing ? timing.transferSize : undefined, responseBytes: timing?.decodedBodySize, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight,
-          displayWidth: Math.round(rect?.width ?? 0), displayHeight: Math.round(rect?.height ?? 0), lazy: !eager,
-        } })
-        requestAnimationFrame(() => {
-          if (active) recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_DISPLAY', durationMs: performance.now() - startedAt, result: 'Success', extra: { source: image.src.split('?')[0], displayTiming: 'requestAnimationFrame-after-state' } })
-        })
+        if (performanceDiagnosticsEnabled()) {
+          const decodeStartedAt = performance.now()
+          const decode = typeof image.decode === 'function' ? image.decode().catch(() => undefined) : Promise.resolve()
+          void decode.then(() => {
+            if (!active) return
+            recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_DECODE', durationMs: performance.now() - decodeStartedAt, result: 'Success', extra: { source: image.src.split('?')[0], decodeAvailable: typeof image.decode === 'function' } })
+          })
+          const timing = performance.getEntriesByName(image.src, 'resource').at(-1) as PerformanceResourceTiming | undefined
+          const rect = ref.current?.getBoundingClientRect()
+          recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_TOTAL', durationMs: performance.now() - startedAt, result: 'Success', extra: {
+            fetchStartUtcMs: timing ? performance.timeOrigin + timing.fetchStart : undefined,
+            requestStartUtcMs: timing?.requestStart ? performance.timeOrigin + timing.requestStart : undefined,
+            responseStartUtcMs: timing?.responseStart ? performance.timeOrigin + timing.responseStart : undefined,
+            responseEndUtcMs: timing ? performance.timeOrigin + timing.responseEnd : undefined,
+            timingVisibility: timing?.requestStart ? 'BrowserResourceTiming' : 'Unavailable', gatewayNetworkVisibility: 'Unknown', clockAlignment: 'NotVerified',
+            source: image.src.split('?')[0], cache: timing ? (timing.transferSize === 0 ? 'browser' : 'network') : 'Unavailable',
+            transferBytes: timing ? timing.transferSize : undefined, responseBytes: timing?.decodedBodySize, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight,
+            displayWidth: Math.round(rect?.width ?? 0), displayHeight: Math.round(rect?.height ?? 0), lazy: !eager,
+          } })
+          requestAnimationFrame(() => {
+            if (active) recordPerformanceEvent({ operationId: requestId, category: 'Image', action: 'Load', stage: 'IMAGE_DISPLAY', durationMs: performance.now() - startedAt, result: 'Success', extra: { source: image.src.split('?')[0], displayTiming: 'requestAnimationFrame-after-state' } })
+          })
+        }
         callbacks.current.onLoad?.()
       }
     }

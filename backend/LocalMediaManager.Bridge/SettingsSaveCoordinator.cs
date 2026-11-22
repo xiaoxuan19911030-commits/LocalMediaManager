@@ -783,7 +783,7 @@ public sealed class SettingsSaveCoordinator(
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = legacyConfigDatabasePath,
             Mode = SqliteOpenMode.ReadOnly,
-            Cache = SqliteCacheMode.Shared,
+            Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync(token);
         await using SqliteCommand command = connection.CreateCommand();

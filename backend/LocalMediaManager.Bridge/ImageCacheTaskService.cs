@@ -166,7 +166,7 @@ public sealed class ImageCacheTaskService(
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = databasePath,
             Mode = mode,
-            Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared,
+            Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync(token);
         SqliteLockDiagnostics.AttachConnection(connection, "ImageCacheTask", mode == SqliteOpenMode.ReadOnly ? "read" : "write");

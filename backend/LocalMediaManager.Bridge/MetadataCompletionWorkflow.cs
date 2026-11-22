@@ -1719,7 +1719,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = databasePath, Mode = mode,
-            Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared,
+            Cache = SqliteCacheMode.Private,
         }.ToString());
         if (registerFileFunctions) MetadataHealthDefinition.RegisterFileFunctions(connection);
         await connection.OpenAsync(token);

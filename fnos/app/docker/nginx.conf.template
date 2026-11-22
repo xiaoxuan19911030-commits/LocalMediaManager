@@ -22,7 +22,35 @@ server {
     default_type application/json;
     add_header Cache-Control "no-store";
   }
+  # Disable buffering for video Range streams so seeking stays responsive and
+  # avoids staging large video chunks onto container temporary disk.
+  location ~ ^/app/localmediamanager/api/videos/[0-9]+(?:/media-files/[0-9]+)?/stream$ {
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 12h;
+    proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    rewrite ^/app/localmediamanager(/.*)$ $1 break;
+    proxy_pass http://lmm_server;
+  }
+  # Allow high-resolution poster/fanart uploads up to 65 MiB (Bridge enforces 64 MiB).
+  location ~ ^/app/localmediamanager/api/videos/[0-9]+/images/[^/]+/upload$ {
+    client_max_body_size 65m;
+    proxy_request_buffering off;
+    proxy_read_timeout 180s;
+    proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    rewrite ^/app/localmediamanager(/.*)$ $1 break;
+    proxy_pass http://lmm_server;
+  }
   location /app/localmediamanager/api/ {
+    proxy_read_timeout 180s;
     proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

@@ -9,6 +9,7 @@ public sealed record ResourceAccessTicket(string Token, long ResourceId, DateTim
 public sealed class ResourceAccessTicketService : BackgroundService
 {
     private static readonly TimeSpan ActiveStreamLifetime = TimeSpan.FromHours(12);
+    internal static readonly TimeSpan DefaultImageLifetime = TimeSpan.FromMinutes(15);
     private readonly ConcurrentDictionary<string, ResourceAccessTicket> tickets = new(StringComparer.Ordinal);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

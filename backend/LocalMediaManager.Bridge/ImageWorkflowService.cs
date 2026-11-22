@@ -1041,8 +1041,9 @@ public sealed class ImageGenerationTaskService(
 
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token = default)
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared }.ToString());
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(token);
+        await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
         return connection;
     }
 

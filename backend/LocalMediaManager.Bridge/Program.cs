@@ -324,12 +324,22 @@ var app = builder.Build();
     scheduler.RegisterHandler("HealthCheck", app.Services.GetRequiredService<HealthCheckService>().ExecuteScheduledAsync);
 }
 PerformanceDiagnosticsRuntime.Service = app.Services.GetRequiredService<PerformanceDiagnosticsService>();
+app.Lifetime.ApplicationStarted.Register(() => {
+    // Warm up the dashboard snapshot in the background right after startup so
+    // the first Home navigation after a NAS reboot/upgrade paints immediately.
+    if (File.Exists(databasePath)) {
+        _ = app.Services.GetRequiredService<DashboardSnapshotService>().GetSnapshotAndRefresh(false);
+    }
+});
 app.UseCors();
 app.Use(async (context, next) => {
-    // Every API/navigation request is foreground work. The short quiet window
-    // also prevents a burst of page requests from being interleaved with a
-    // maintenance claim between two requests.
-    if (context.Request.Path.StartsWithSegments("/health")) {
+    // Every interactive API/navigation request is foreground work. Exclude
+    // long-lived video Range streams so watching a movie does not starve
+    // background sync/screenshot/delete workers for the entire playback session.
+    string path = context.Request.Path.Value ?? string.Empty;
+    bool isVideoStream = path.StartsWith("/api/videos/", StringComparison.OrdinalIgnoreCase)
+        && path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase);
+    if (context.Request.Path.StartsWithSegments("/health") || isVideoStream) {
         await next();
         return;
     }
@@ -1272,11 +1282,14 @@ app.MapMethods("/api/videos/{dataId:long}/stream", new[] { "GET", "HEAD" }, asyn
     if (!tickets.Validate(suppliedTicket, dataId, "stream"))
         return Results.Unauthorized();
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
-    await using var connection = await OpenReadOnlyAsync(databasePath);
-    await using var command = connection.CreateCommand();
-    command.CommandText = "SELECT COALESCE(FilePath, '') FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video' LIMIT 1";
-    command.Parameters.AddWithValue("$id", dataId);
-    string? path = (await command.ExecuteScalarAsync(context.RequestAborted))?.ToString();
+    string? path;
+    using (SqlitePriority.EnterForeground()) {
+        await using var connection = await OpenReadOnlyAsync(databasePath);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COALESCE(FilePath, '') FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video' LIMIT 1";
+        command.Parameters.AddWithValue("$id", dataId);
+        path = (await command.ExecuteScalarAsync(context.RequestAborted))?.ToString();
+    }
     if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return Results.NotFound("影片没有可播放的主文件。");
     if (!IsVideoFile(path)) return Results.BadRequest("该记录不是可播放的影片文件。");
     string contentType = Path.GetExtension(path).ToLowerInvariant() switch {
@@ -1297,12 +1310,15 @@ app.MapMethods("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/stream"
     string suppliedTicket = context.Items["LMM.ResourceTicket"] as string ?? string.Empty;
     if (!tickets.Validate(suppliedTicket, mediaFileId, "stream")) return Results.Unauthorized();
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
-    await using var connection = await OpenReadOnlyAsync(databasePath);
-    await using var command = connection.CreateCommand();
-    command.CommandText = "SELECT COALESCE(FilePath, '') FROM MediaFiles WHERE Id=$file AND MovieId=$movie AND MediaType='Video' AND ExistsState<>'Missing' LIMIT 1";
-    command.Parameters.AddWithValue("$file", mediaFileId);
-    command.Parameters.AddWithValue("$movie", dataId);
-    string? path = (await command.ExecuteScalarAsync(context.RequestAborted))?.ToString();
+    string? path;
+    using (SqlitePriority.EnterForeground()) {
+        await using var connection = await OpenReadOnlyAsync(databasePath);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COALESCE(FilePath, '') FROM MediaFiles WHERE Id=$file AND MovieId=$movie AND MediaType='Video' AND ExistsState<>'Missing' LIMIT 1";
+        command.Parameters.AddWithValue("$file", mediaFileId);
+        command.Parameters.AddWithValue("$movie", dataId);
+        path = (await command.ExecuteScalarAsync(context.RequestAborted))?.ToString();
+    }
     if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return Results.NotFound("选中的影片文件不存在。");
     if (!IsVideoFile(path)) return Results.BadRequest("该记录不是可播放的影片文件。");
     string contentType = Path.GetExtension(path).ToLowerInvariant() switch {
@@ -1341,7 +1357,7 @@ app.MapPost("/api/resources/movie/image-tickets", (ImageTicketBatchCommand comma
     long[] ids = (command.Ids ?? []).Where(id => id > 0).Distinct().Take(96).ToArray();
     var result = new Dictionary<long, object>(ids.Length);
     foreach (long id in ids) {
-        ResourceAccessTicket ticket = tickets.Issue(id, "image", resourceType: "movie");
+        ResourceAccessTicket ticket = tickets.Issue(id, "image", ResourceAccessTicketService.DefaultImageLifetime, resourceType: "movie");
         result[id] = new { token = ticket.Token, expiresAt = ticket.ExpiresAt };
     }
     return Results.Ok(result);
@@ -1446,9 +1462,10 @@ static async Task<SqliteConnection> OpenReadOnlyAsync(string databasePath)
     var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
         DataSource = databasePath,
         Mode = SqliteOpenMode.ReadOnly,
-        Cache = SqliteCacheMode.Shared,
+        Cache = SqliteCacheMode.Private,
     }.ToString());
     await connection.OpenAsync();
+    await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly);
     return connection;
 }
 
@@ -1485,7 +1502,7 @@ static IResult CachedImageResult(HttpContext context, ImageAssetContent content)
     // render made the NAS gateway reopen the same thumbnail on every remount,
     // even when the ticket URL and file were unchanged.  Keep the cache private
     // to the authenticated browser and bounded by the ticket lifetime.
-    context.Response.Headers.CacheControl = "private, max-age=60";
+    context.Response.Headers.CacheControl = "private, max-age=600";
     context.Response.Headers.ETag = etag;
     context.Response.Headers.LastModified = file.LastWriteTimeUtc.ToUniversalTime().ToString("R", System.Globalization.CultureInfo.InvariantCulture);
     if (string.Equals(context.Request.Headers.IfNoneMatch.ToString(), etag, StringComparison.Ordinal))

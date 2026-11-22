@@ -342,7 +342,7 @@ internal static class SettingsReader
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadOnly,
-            Cache = SqliteCacheMode.Shared,
+            Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync();
         return connection;

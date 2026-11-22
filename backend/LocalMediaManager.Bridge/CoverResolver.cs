@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
@@ -19,6 +20,8 @@ public sealed class CoverResolver(string databasePath)
     private const string ConnectionMode = "ReadOnly";
     private const string CacheMode = "Private";
     private const bool Pooling = true;
+    private static readonly ConcurrentDictionary<string, bool> GeneratedCoverTableExistsCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly string fullDatabasePath = Path.GetFullPath(databasePath);
     private readonly string databasePathHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(databasePath)))).ToLowerInvariant();
 
     private Dictionary<string, object?> OpenMetadata() => new() {
@@ -49,41 +52,54 @@ public sealed class CoverResolver(string databasePath)
         // open while validating a remote/NAS image can hold a SQLite read snapshot
         // across slow file IO and delay unrelated writers.
         await using (SqliteConnection connection = await OpenAsync(token)) {
-            await using (SqliteCommand manualCrop = connection.CreateCommand()) {
-                manualCrop.CommandText = "SELECT Id,FilePath,ContentType FROM Images WHERE MovieId=$movie AND ImageType='GeneratedCard' AND SourceProvider IN ('ManualCrop','ManualDisplay') AND FilePath IS NOT NULL ORDER BY CASE SourceProvider WHEN 'ManualDisplay' THEN 0 ELSE 1 END,IsPrimary DESC,Id DESC";
-                manualCrop.Parameters.AddWithValue("$movie", movieId);
+            await using (SqliteCommand images = connection.CreateCommand()) {
+                images.CommandText = """
+                    SELECT Id,FilePath,ContentType,COALESCE(Ownership,''),COALESCE(SourceProvider,''),ImageType,COALESCE(IsLocked,0)
+                      FROM Images
+                     WHERE MovieId=$movie AND FilePath IS NOT NULL
+                       AND ((ImageType='GeneratedCard' AND SourceProvider IN ('ManualCrop','ManualDisplay'))
+                            OR ImageType='Poster')
+                     ORDER BY
+                       CASE WHEN ImageType='GeneratedCard' THEN 0 ELSE 1 END,
+                       CASE WHEN ImageType='GeneratedCard' THEN CASE SourceProvider WHEN 'ManualDisplay' THEN 0 ELSE 1 END
+                            WHEN IsLocked=1 OR Ownership='User' THEN 0
+                            WHEN upper(COALESCE(SourceProvider,''))='NFO' THEN 2 ELSE 1 END,
+                       CASE WHEN ImageType='Poster' AND COALESCE(SourceProvider,'')='LegacyFile' THEN 1 ELSE 0 END,
+                       CASE WHEN ImageType='Poster' THEN IsLocked ELSE 0 END DESC,
+                       IsPrimary DESC, Id DESC
+                    """;
+                images.Parameters.AddWithValue("$movie", movieId);
                 PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_FIRST_COMMAND_START", 0,
                     "Started", null, OpenMetadata());
-                using IDisposable sqlStage = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_SQL_QUERY", null, new Dictionary<string, object?> { ["query"] = "manualCrop" });
-                await using SqliteDataReader reader = await manualCrop.ExecuteReaderAsync(token);
-                while (await reader.ReadAsync(token))
-                    candidates.Add((reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), "Manual"));
-            }
-            await using (SqliteCommand posters = connection.CreateCommand()) {
-                posters.CommandText = """
-                    SELECT Id,FilePath,ContentType,Ownership,SourceProvider
-                      FROM Images
-                     WHERE MovieId=$movie AND ImageType='Poster' AND FilePath IS NOT NULL
-                     ORDER BY CASE WHEN IsLocked=1 OR Ownership='User' THEN 0
-                                   WHEN upper(COALESCE(SourceProvider,''))='NFO' THEN 2 ELSE 1 END,
-                              CASE WHEN COALESCE(SourceProvider,'')='LegacyFile' THEN 1 ELSE 0 END,
-                              IsLocked DESC,IsPrimary DESC,Id DESC
-                    """;
-                posters.Parameters.AddWithValue("$movie", movieId);
                 using IDisposable sqlStage = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_SQL_QUERY", null, new Dictionary<string, object?> { ["query"] = "posters" });
-                await using SqliteDataReader reader = await posters.ExecuteReaderAsync(token);
+                await using SqliteDataReader reader = await images.ExecuteReaderAsync(token);
                 while (await reader.ReadAsync(token)) {
-                    string sourceLabel = reader.GetInt64(3) == 1 || string.Equals(reader.GetString(3), "User", StringComparison.OrdinalIgnoreCase)
-                        ? "Manual" : string.Equals(reader.IsDBNull(4) ? "" : reader.GetString(4), "NFO", StringComparison.OrdinalIgnoreCase) ? "NFO" : "Provider";
+                    string imageType = reader.GetString(5);
+                    string sourceLabel;
+                    if (string.Equals(imageType, "GeneratedCard", StringComparison.OrdinalIgnoreCase)) {
+                        sourceLabel = "Manual";
+                    } else {
+                        string ownership = reader.GetString(3);
+                        string provider = reader.GetString(4);
+                        bool isLocked = reader.GetInt64(6) == 1;
+                        sourceLabel = isLocked || string.Equals(ownership, "User", StringComparison.OrdinalIgnoreCase)
+                            ? "Manual"
+                            : string.Equals(provider, "NFO", StringComparison.OrdinalIgnoreCase) ? "NFO" : "Provider";
+                    }
                     candidates.Add((reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2), sourceLabel));
                 }
             }
-            await using SqliteCommand table = connection.CreateCommand();
-            table.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='GeneratedCoverInfo'";
             bool hasGeneratedCoverInfo;
-            using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_SQL_QUERY", null,
-                new Dictionary<string, object?> { ["query"] = "generatedTableExists" }))
-                hasGeneratedCoverInfo = Convert.ToInt64(await table.ExecuteScalarAsync(token) ?? 0L) > 0;
+            if (GeneratedCoverTableExistsCache.TryGetValue(fullDatabasePath, out bool cachedHasTable) && cachedHasTable) {
+                hasGeneratedCoverInfo = true;
+            } else {
+                await using SqliteCommand table = connection.CreateCommand();
+                table.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='GeneratedCoverInfo'";
+                using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_SQL_QUERY", null,
+                    new Dictionary<string, object?> { ["query"] = "generatedTableExists" }))
+                    hasGeneratedCoverInfo = Convert.ToInt64(await table.ExecuteScalarAsync(token) ?? 0L) > 0;
+                if (hasGeneratedCoverInfo) GeneratedCoverTableExistsCache[fullDatabasePath] = true;
+            }
             if (hasGeneratedCoverInfo) {
                 await using SqliteCommand generated = connection.CreateCommand();
                 generated.CommandText = "SELECT SourceVideoPath,SourceVideoSize,SourceVideoModifiedTime,GeneratedCoverPath FROM GeneratedCoverInfo WHERE MovieId=$movie";

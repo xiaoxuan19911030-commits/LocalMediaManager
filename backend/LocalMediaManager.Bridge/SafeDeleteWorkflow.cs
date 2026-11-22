@@ -333,6 +333,7 @@ public sealed partial class SafeDeleteWorkflowService(
             metrics.TaskLogWriteMs += logTimer.ElapsedMilliseconds;
             var resultsGate = new object();
             using var progressGate = new SemaphoreSlim(1, 1);
+            var lastProgressPersist = Stopwatch.StartNew();
             async Task ProcessItem(SafeDeleteMoviePreview item, CancellationToken itemToken) {
                 itemToken.ThrowIfCancellationRequested();
                 await EnsureRunnableAsync(taskId, itemToken);
@@ -345,14 +346,21 @@ public sealed partial class SafeDeleteWorkflowService(
                     : await DeleteMetadataItemAsync(item, metrics, itemToken);
                 lock (resultsGate) results.Add(result);
                 int done = Interlocked.Increment(ref completed);
-                await progressGate.WaitAsync(itemToken);
-                SafeDeleteMovieResult[] snapshot;
-                try {
-                    lock (resultsGate) snapshot = results.ToArray();
-                    var progressTimer = Stopwatch.StartNew();
-                    await PersistProgressAsync(taskId, payload.Items.Count, done, snapshot.ToList(), CancellationToken.None);
-                    metrics.TaskProgressWriteMs += progressTimer.ElapsedMilliseconds;
-                } finally { progressGate.Release(); }
+                bool shouldPersistProgress = done == payload.Items.Count
+                    || result.Status != "Success"
+                    || done % 3 == 0
+                    || lastProgressPersist.ElapsedMilliseconds >= 1000;
+                if (shouldPersistProgress) {
+                    await progressGate.WaitAsync(itemToken);
+                    SafeDeleteMovieResult[] snapshot;
+                    try {
+                        lock (resultsGate) snapshot = results.ToArray();
+                        var progressTimer = Stopwatch.StartNew();
+                        await PersistProgressAsync(taskId, payload.Items.Count, done, snapshot.ToList(), CancellationToken.None);
+                        metrics.TaskProgressWriteMs += progressTimer.ElapsedMilliseconds;
+                        lastProgressPersist.Restart();
+                    } finally { progressGate.Release(); }
+                }
                 var itemLogTimer = Stopwatch.StartNew();
                 await logs.EnqueueDetachedAsync(taskId, result.Status == "Success" ? "Info" : "Error",
                     $"{item.Code}: {result.Message}", itemToken);
@@ -521,8 +529,6 @@ public sealed partial class SafeDeleteWorkflowService(
                 // Explicit maintenance backups remain unchanged; no full DB copy per task.
                 backup = "";
                 DeleteDiagnosticStage.Record("DELETE_BACKUP", taskId, 0, "Skipped", 1, new() { ["reason"] = "QuickDeleteUsesDurableReceipts" });
-                phase = "RatingRetention";
-                await ratingHistory.RememberAsync(item.MovieId, token);
                 // Only drain writers of THIS movie/video, outside SQLite.
                 phase = "Admission";
                 using var admissionDiagnostic = new DeleteDiagnosticStage("DELETE_ADMISSION", taskId, item.MovieId);
@@ -533,6 +539,7 @@ public sealed partial class SafeDeleteWorkflowService(
                 using var prepareDiagnostic = new DeleteDiagnosticStage("DELETE_PREPARE_TRANSACTION", taskId, item.MovieId);
                 await using SqliteTransaction tx = db.BeginTransaction(deferred: false);
                 prepareDiagnostic.Acquired();
+                await ratingHistory.RememberAsync(db, tx, item.MovieId, token);
                 await ValidatePermanentReferencesAsync(db, tx, item, token);
                 if (duplicateMerge is not null)
                     await ValidateDuplicateKeeperAsync(db, tx, taskId, duplicateMerge, token);
@@ -559,6 +566,8 @@ public sealed partial class SafeDeleteWorkflowService(
 
             // No SQLite connection or transaction is held across ANY file IO.
             // Durable fences survive pause/cancel/crash; receipts make replays safe.
+            int filesToDeleteCount = item.Files.Count(file => file.WillDelete);
+            int filesDeletedSoFar = 0;
             foreach (var file in item.Files) {
                 await EnsureRunnableAsync(taskId, token);
                 if (!file.WillDelete) { files.Add(new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", "资源已保留，后续通过孤立资源检查。")); continue; }
@@ -570,12 +579,17 @@ public sealed partial class SafeDeleteWorkflowService(
                         fileDiagnostic.Complete();
                     } catch (Exception error) { fileDiagnostic.Failed(error); throw; }
                     files.Add(new(file.Path, file.Kind, "Success", "已永久删除或确认原本不存在。"));
+                    filesDeletedSoFar++;
                 } catch (Exception error) {
                     files.Add(new(file.Path, file.Kind, "DeleteFailed", error.Message));
                     throw;
                 }
-                phase = "FileReceipt";
-                await SaveMovieReceiptAsync(taskId, new(item.MovieId, item.Code, "InProgress", "文件处理中，影片记录仍保留。", files.ToArray(), null), CancellationToken.None);
+                // For single-file movies, FinalTransaction commits the durable Success receipt
+                // immediately after this loop, so skip the redundant intermediate commit.
+                if (filesToDeleteCount > 1 && filesDeletedSoFar < filesToDeleteCount) {
+                    phase = "FileReceipt";
+                    await SaveMovieReceiptAsync(taskId, new(item.MovieId, item.Code, "InProgress", "文件处理中，影片记录仍保留。", files.ToArray(), null), CancellationToken.None);
+                }
             }
             await EnsureRunnableAsync(taskId, token);
             phase = "FinalTransaction";

@@ -18,7 +18,7 @@ public sealed class ImageValidationMemo
     private readonly int capacity; private readonly long lifetimeMs;
     public ImageValidationMemo(int capacity = 512, TimeSpan? lifetime = null) { this.capacity=Math.Max(1,capacity); lifetimeMs=(long)(lifetime??TimeSpan.FromSeconds(2)).TotalMilliseconds; }
     public bool TryGet(string path,string? declaredContentType,out ImageValidationResult result) { var key=ImageFileValidator.Identity(path,declaredContentType); lock(gate) { if(values.TryGetValue(key,out var item)&&item.Expires>Environment.TickCount64){result=item.Value;return true;} values.Remove(key); result=null!; return false; } }
-    public void Set(string path,string? declaredContentType,ImageValidationResult result) { if(!result.Valid)return; var key=ImageFileValidator.Identity(path,declaredContentType); lock(gate){if(!values.ContainsKey(key)&&values.Count>=capacity)values.Remove(values.MinBy(x=>x.Value.Expires).Key);values[key]=(result,Environment.TickCount64+lifetimeMs);} }
+    public void Set(string path,string? declaredContentType,ImageValidationResult result) { if(!result.Valid)return; var key=ImageFileValidator.Identity(path,declaredContentType); lock(gate){long now=Environment.TickCount64;if(!values.ContainsKey(key)&&values.Count>=capacity){foreach(var expired in values.Where(x=>x.Value.Expires<=now).Select(x=>x.Key).ToArray())values.Remove(expired);if(values.Count>=capacity)values.Remove(values.MinBy(x=>x.Value.Expires).Key);}values[key]=(result,now+lifetimeMs);} }
 }
 
 public sealed record ImageAssetDto(long Id, string Type, string? Url, string Ownership, bool Locked, bool Derived,
@@ -120,7 +120,7 @@ public static class ImageFileValidator
 public sealed class ImageAssetService(string databasePath, string imageRoot, CoverResolver? coverResolver = null, MainWriter? mainWriter = null) : IAsyncDisposable
 {
     private const int ReadOnlyOpenTimeoutSeconds = 2;
-    private readonly ImageValidationMemo readValidationMemo = new();
+    private readonly ImageValidationMemo readValidationMemo = new(capacity: 4096, lifetime: TimeSpan.FromMinutes(5));
 
     private readonly CoverResolver coverResolver = coverResolver ?? new CoverResolver(databasePath);
     private readonly MainWriter mainWriter = mainWriter ?? new MainWriter();
@@ -569,7 +569,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 return null;
             }
             ImageValidationResult validation;
-            try { validation = await ImageFileValidator.ValidateAsync(path, null, token); }
+            try { validation = await ImageFileValidator.ValidateAsync(path, null, token, readValidationMemo); }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception error) when (error is not OutOfMemoryException) {
                 await RemoveCacheReferenceAsync(id, path, movieId, error.GetType().Name, token);
@@ -636,8 +636,8 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         Directory.CreateDirectory(CacheRoot);
         string target = ThumbnailPath(movieId, sourceFingerprint);
         if (File.Exists(target)) {
-            ImageValidationResult existing = await ImageFileValidator.ValidateAsync(target, "image/jpeg", token);
-            if (existing.Valid) return await RecordThumbnailAsync(movieId, sourcePath, target, sourceFingerprint, token);
+            ImageValidationResult existing = await ImageFileValidator.ValidateAsync(target, "image/jpeg", token, readValidationMemo);
+            if (existing.Valid) return await RecordThumbnailAsync(movieId, sourcePath, target, sourceFingerprint, token, existing);
             // A damaged cache is never overwritten in place: readers may still
             // hold it and its database reference may belong to another request.
             target = ThumbnailRepairPath(movieId, sourceFingerprint);
@@ -791,7 +791,8 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Thumbnail", "IMAGE_THUMBNAIL_GENERATE", null,
             new Dictionary<string, object?> { ["pathKey"] = ImageFileValidator.DiagnosticPathKey(target) });
         try {
-            ImageValidationResult before = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token);
+            string sourceIdentityBefore = ImageFileValidator.Identity(sourcePath, null);
+            ImageValidationResult before = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token, memo: readValidationMemo);
             if (!before.Valid) throw new InvalidDataException(before.Error ?? "源图不可用。");
             if (!string.Equals(before.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
                 throw new ImageSourceVersionChangedException();
@@ -811,19 +812,27 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 data.SaveTo(output);
                 await output.FlushAsync(token);
             }
-            ImageValidationResult currentSource = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token);
-            if (!currentSource.Valid || !string.Equals(currentSource.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
-                throw new ImageSourceVersionChangedException();
+            if (!string.Equals(ImageFileValidator.Identity(sourcePath, null), sourceIdentityBefore, StringComparison.Ordinal)) {
+                ImageValidationResult currentSource = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token);
+                if (!currentSource.Valid || !string.Equals(currentSource.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
+                    throw new ImageSourceVersionChangedException();
+            }
             ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, "image/jpeg", token);
             if (!validation.Valid) throw new InvalidDataException(validation.Error);
+            bool movedOwnTarget = true;
             try {
                 File.Move(temporary, target, false);
             } catch (IOException) when (File.Exists(target)) {
                 // Another process may have completed the same cache key while
                 // this worker was encoding. Its result is safe to reuse.
+                movedOwnTarget = false;
                 try { File.Delete(temporary); } catch { }
             }
-            return await RecordThumbnailAsync(movieId, sourcePath, target, sourceFingerprint, token);
+            if (movedOwnTarget) {
+                readValidationMemo.Set(target, null, validation);
+                readValidationMemo.Set(target, "image/jpeg", validation);
+            }
+            return await RecordThumbnailAsync(movieId, sourcePath, target, sourceFingerprint, token, movedOwnTarget ? validation : null, sourceIdentityBefore);
         } catch {
             try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
             throw;
@@ -831,14 +840,17 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     }
 
     private async Task<ImageAssetContent> RecordThumbnailAsync(long movieId, string sourcePath, string target,
-        string sourceFingerprint, CancellationToken token)
+        string sourceFingerprint, CancellationToken token, ImageValidationResult? validatedTarget = null, string? verifiedSourceIdentity = null)
     {
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [sourcePath, target], token);
-        ImageValidationResult currentSource = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token);
-        if (!currentSource.Valid || !string.Equals(currentSource.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
-            throw new ImageSourceVersionChangedException();
-        ImageValidationResult result = await ImageFileValidator.ValidateAsync(target, "image/jpeg", token);
-        if (!result.Valid) throw new InvalidDataException(result.Error);
+        if (verifiedSourceIdentity is null || !string.Equals(ImageFileValidator.Identity(sourcePath, null), verifiedSourceIdentity, StringComparison.Ordinal)) {
+            ImageValidationResult currentSource = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token, memo: readValidationMemo);
+            if (!currentSource.Valid || !string.Equals(currentSource.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
+                throw new ImageSourceVersionChangedException();
+        }
+        ImageValidationResult result = validatedTarget ?? await ImageFileValidator.ValidateAsync(target, "image/jpeg", token, readValidationMemo);
+        if (!result.Valid || !File.Exists(target)) throw new InvalidDataException(result.Error ?? "缩略图不可用。");
+        readValidationMemo.Set(target, null, result);
         await QueueCacheRecordWriteAsync(movieId, sourcePath, target, result, token);
         return new(target, "image/jpeg");
     }

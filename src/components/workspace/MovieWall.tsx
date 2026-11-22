@@ -349,6 +349,9 @@ export function MovieWall({
         })
         if (seq === loadSeq.current) {
           if (import.meta.env.DEV) console.debug('[MovieWall] Search Response Count', { count: result.items.length, total: result.total, seq })
+          // Kick off batch ticket prefetch before React renders child SmartImages so
+          // all cards await the single shared batch request instead of firing N+1 calls.
+          if (result.items.length > 0) void prefetchMovieImageTickets(result.items.map(item => item.dataId))
           setVisibleCoverCropScope(requestCoverCropScope)
           setItems(result.items); setTotal(result.total)
           window.requestAnimationFrame(() => {
@@ -391,19 +394,30 @@ export function MovieWall({
     movieWallDiagnostic('MOVIEWALL_MOUNT', { view, itemsLength: items.length })
     return () => { cancelPendingCoverCrops(coverCropScopeRef.current); if (imageProgressTimerRef.current !== undefined) window.clearInterval(imageProgressTimerRef.current); imageProgressTimerRef.current = undefined; movieWallDiagnostic('MOVIEWALL_UNMOUNT') }
   }, [])
+  const readScrollTop = () => {
+    const main = document.querySelector<HTMLElement>('main')
+    return main ? main.scrollTop : window.scrollY
+  }
+  const writeScrollTop = (top: number) => {
+    const main = document.querySelector<HTMLElement>('main')
+    if (main) main.scrollTo(0, top)
+    else window.scrollTo(0, top)
+  }
+
   useEffect(() => {
     if (!performanceDiagnosticsEnabled()) return
-    let lastY = window.scrollY
+    const target: EventTarget = document.querySelector<HTMLElement>('main') ?? window
+    let lastY = readScrollTop()
     let timer: number | undefined
     const report = () => {
       timer = undefined
-      const y = window.scrollY
+      const y = readScrollTop()
       recordPerformanceEvent({ category: 'MovieWall', action: 'Scroll', stage: 'SCROLL_EVENT', durationMs: 0, result: 'Success', extra: { scrollY: y, deltaY: y - lastY, viewportHeight: window.innerHeight, route: window.location.hash } })
       lastY = y
     }
     const onScroll = () => { if (timer === undefined) timer = window.setTimeout(report, 100) }
-    window.addEventListener('scroll', onScroll, { passive: true })
-    return () => { window.removeEventListener('scroll', onScroll); if (timer !== undefined) window.clearTimeout(timer) }
+    target.addEventListener('scroll', onScroll, { passive: true })
+    return () => { target.removeEventListener('scroll', onScroll); if (timer !== undefined) window.clearTimeout(timer) }
   }, [view])
   useLayoutEffect(() => {
     cancelPendingCoverCrops(coverCropScopeRef.current)
@@ -447,7 +461,7 @@ export function MovieWall({
       const next = current.items.filter(item => !ids.has(item.dataId))
       deleteView.current = { ...current, items: next }
       deleteAdjustedPage.current = true
-      if (pendingDeleteScrollY.current === undefined) pendingDeleteScrollY.current = window.scrollY
+      if (pendingDeleteScrollY.current === undefined) pendingDeleteScrollY.current = readScrollTop()
       window.clearTimeout(capacityTimer.current)
       capacityUpdateSuppressedUntil.current = performance.now() + 500
       setItems(next)
@@ -549,7 +563,7 @@ export function MovieWall({
     const scrollY = pendingDeleteScrollY.current
     if (scrollY === undefined) return
     pendingDeleteScrollY.current = undefined
-    window.scrollTo(0, scrollY)
+    writeScrollTop(scrollY)
   }, [items])
 
   useEffect(() => {
@@ -570,6 +584,8 @@ export function MovieWall({
   }, [items])
   useEffect(() => () => { loadSeq.current += 1; loadAbortController.current?.abort() }, [])
   useEffect(() => {
+    if (!performanceDiagnosticsEnabled()) return
+    const target: EventTarget = document.querySelector<HTMLElement>('main') ?? window
     let startedAt = 0
     let lastAt = 0
     let frames = 0
@@ -589,8 +605,8 @@ export function MovieWall({
       if (!startedAt) { startedAt = now; raf = window.requestAnimationFrame(frame) }
       window.clearTimeout(finishTimer); finishTimer = window.setTimeout(finish, 250)
     }
-    window.addEventListener('scroll', onScroll, { passive: true })
-    return () => { window.removeEventListener('scroll', onScroll); window.clearTimeout(finishTimer); window.cancelAnimationFrame(raf) }
+    target.addEventListener('scroll', onScroll, { passive: true })
+    return () => { target.removeEventListener('scroll', onScroll); window.clearTimeout(finishTimer); window.cancelAnimationFrame(raf) }
   }, [items.length, total])
   useEffect(() => {
     movieWallDiagnostic('MOVIEWALL_LIBRARIES_START')

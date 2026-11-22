@@ -608,7 +608,7 @@ public sealed class ActorProfileCompleteTaskService(
             Mode = mode,
             // A read-only shared-cache connection can otherwise make this process's
             // subsequent write connection fail with SQLITE_READONLY.
-            Cache = mode == SqliteOpenMode.ReadWrite ? SqliteCacheMode.Private : SqliteCacheMode.Shared,
+            Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync(token);
         if (mode != SqliteOpenMode.ReadOnly) {

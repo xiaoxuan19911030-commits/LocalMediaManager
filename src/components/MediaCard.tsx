@@ -2,7 +2,7 @@ import NewReleasesRoundedIcon from '@mui/icons-material/NewReleasesRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import { Box, Card, CardContent, Checkbox, Chip, IconButton, Rating, Tooltip, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { Children, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { SmartImage } from '@/components/SmartImage'
 import { movieWallGridTemplate } from '@/components/workspace/movieWallGrid'
 import { movieWallPageCapacity } from '@/components/workspace/movieWallPageCapacity'
@@ -32,9 +32,10 @@ function originalPosterUrl(url: string) {
 
 export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onPageCapacityChange, measureOnly = false, diagnostic = movieWallDiagnostic }: { children?: ReactNode; display?: MovieWallDisplaySettings; onPageCapacityChange?: (capacity: number) => void; measureOnly?: boolean; diagnostic?: typeof movieWallDiagnostic }) {
   const gridRef = useRef<HTMLDivElement>(null)
+  const hasItems = measureOnly || Children.count(children) > 0
   useLayoutEffect(() => {
     const grid = gridRef.current
-    if (!grid || !onPageCapacityChange) return
+    if (!grid || !onPageCapacityChange || !hasItems) return
     const updateCapacity = () => {
       const card = grid.firstElementChild as HTMLElement | null
       diagnostic('MOVIEWALL_RESIZE_OBSERVER_CALLBACK', { target: 'grid', width: grid.clientWidth, height: grid.clientHeight })
@@ -60,7 +61,7 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
     window.addEventListener('resize', updateCapacity)
     updateCapacity()
     return () => { observer.disconnect(); diagnostic('MOVIEWALL_RESIZE_OBSERVER_DISCONNECT'); window.removeEventListener('resize', updateCapacity) }
-  }, [children, display.posterOrientation, display.posterSize, onPageCapacityChange, measureOnly])
+  }, [hasItems, display.posterOrientation, display.posterSize, onPageCapacityChange, measureOnly])
 
   return <Box ref={gridRef} sx={{
     display: 'grid',
@@ -71,7 +72,7 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
   }}>{measureOnly ? <Box aria-hidden sx={{ width: '100%', '&::before': { content: '""', display: 'block', aspectRatio: movieWallAspectRatio[display.posterOrientation] }, '&::after': { content: '""', display: 'block', height: 114 } }} /> : children}</Box>
 }
 
-export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu, coverCropScope }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; coverCropScope?: CoverCropBatchScope }) {
+export const MediaCard = memo(function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu, coverCropScope }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; coverCropScope?: CoverCropBatchScope }) {
   const [coverFailed, setCoverFailed] = useState(false)
   const [coverUrl, setCoverUrl] = useState(item.coverUrl)
   const [coverFallback, setCoverFallback] = useState(false)
@@ -179,4 +180,4 @@ export function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onO
       </CardContent>
     </Card>
   )
-}
+})

@@ -21,8 +21,20 @@ public sealed class RatingHistoryService(string databasePath)
     public async Task RememberAsync(long movieId, CancellationToken token = default)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-        if (!await EnabledAsync(connection, token)) return;
+        await RememberCoreAsync(connection, null, movieId, token);
+    }
+
+    public Task RememberAsync(SqliteConnection connection, SqliteTransaction transaction, long movieId, CancellationToken token = default) =>
+        RememberCoreAsync(connection, transaction, movieId, token);
+
+    private static async Task RememberCoreAsync(SqliteConnection connection, SqliteTransaction? transaction, long movieId, CancellationToken token)
+    {
+        bool enabled = transaction is null
+            ? await EnabledAsync(connection, token)
+            : await EnabledAsync(connection, transaction);
+        if (!enabled) return;
         await using SqliteCommand command = connection.CreateCommand();
+        if (transaction is not null) command.Transaction = transaction;
         command.CommandText = """
             SELECT COALESCE(m.Code,''), COALESCE(s.UserRating,0), COALESCE(s.HasUserRating,0)
             FROM Movies m JOIN UserMovieState s ON s.MovieId=m.Id
@@ -36,7 +48,12 @@ public sealed class RatingHistoryService(string databasePath)
         bool hasRating = reader.GetInt64(2) == 1 && rating > 0;
         await reader.DisposeAsync();
         if (!hasRating || normalized is null) return;
-        await StoreAsync(connection, normalized, rating, token);
+        if (transaction is null) await StoreAsync(connection, normalized, rating, token);
+        else await ExecuteAsync(connection, transaction, """
+            INSERT INTO DeletedMovieRatings(NormalizedMovieCode,Rating,UpdatedAt)
+            VALUES($code,$rating,$at)
+            ON CONFLICT(NormalizedMovieCode) DO UPDATE SET Rating=excluded.Rating,UpdatedAt=excluded.UpdatedAt
+            """, ("$code", normalized), ("$rating", rating), ("$at", DateTimeOffset.UtcNow.ToString("O")));
     }
 
     public async Task RememberExplicitRatingAsync(long movieId, double rating, CancellationToken token = default)
@@ -93,6 +110,7 @@ public sealed class RatingHistoryService(string databasePath)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(token);
+        await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
         return connection;
     }
 

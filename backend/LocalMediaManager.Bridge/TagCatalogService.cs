@@ -26,7 +26,7 @@ public sealed class TagCatalogService(string databasePath)
         {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadOnly,
-            Cache = SqliteCacheMode.Shared
+            Cache = SqliteCacheMode.Private
         }.ToString());
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();

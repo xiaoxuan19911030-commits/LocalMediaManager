@@ -130,6 +130,23 @@ public static class MetadataHealthDefinition
         connection.CreateFunction("lmm_nfo_exists_local", (string? path) => ValidNfoPath(path) && FileExistsWithoutNetworkAccess(path) ? 1L : 0L);
     }
 
+    public static void RegisterMemoizedFileFunctions(SqliteConnection connection)
+    {
+        var fileExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var localFileExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var nfoExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var localNfoExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        connection.CreateFunction("lmm_nfo_path_valid", (string? path) => ValidNfoPath(path) ? 1L : 0L);
+        connection.CreateFunction("lmm_file_exists", (string? value) =>
+            fileExistsMemo.GetOrAdd(value ?? string.Empty, static path => FileExists(path)) ? 1L : 0L);
+        connection.CreateFunction("lmm_file_exists_local", (string? value) =>
+            localFileExistsMemo.GetOrAdd(value ?? string.Empty, static path => FileExistsWithoutNetworkAccess(path)) ? 1L : 0L);
+        connection.CreateFunction("lmm_nfo_exists", (string? value) =>
+            nfoExistsMemo.GetOrAdd(value ?? string.Empty, static path => ValidNfoPath(path) && FileExists(path)) ? 1L : 0L);
+        connection.CreateFunction("lmm_nfo_exists_local", (string? value) =>
+            localNfoExistsMemo.GetOrAdd(value ?? string.Empty, static path => ValidNfoPath(path) && FileExistsWithoutNetworkAccess(path)) ? 1L : 0L);
+    }
+
     public static bool FileExists(string? path)
     {
         return MediaStoragePathCompatibility.Exists(path);

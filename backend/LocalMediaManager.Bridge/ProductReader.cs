@@ -433,7 +433,8 @@ public static class ProductReader
         string trimmedQuery = query.Trim();
         string like = $"%{EscapeLike(trimmedQuery)}%";
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, trimmedQuery,
-            null, null, null, null, null, null, null, null, 0, "all", "all", "include-missing", "all", null, "newest");
+            null, null, null, null, null, null, null, null, 0, "all", "all", "include-missing", "all", null, "newest",
+            existingConnection: connection);
         var movies = new List<MediaCardDto>();
         await using (var command = connection.CreateCommand()) {
             command.CommandText = $"""
@@ -959,7 +960,8 @@ public static class ProductReader
 
     private static async Task<AdvancedSearchPlan> BuildAdvancedSearchPlanAsync(string databasePath,
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
-        string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null)
+        string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null,
+        SqliteConnection? existingConnection = null)
     {
         var conditions = new List<string>(); var parameters = new List<(string,object)>();
         var parsed = SearchQueryParser.Parse(query);
@@ -968,8 +970,16 @@ public static class ProductReader
         bool hasDirectors = await TableExistsCachedAsync(databasePath, "Directors") && await TableExistsCachedAsync(databasePath, "MovieDirectors");
         bool hasNfoDocuments = await TableExistsCachedAsync(databasePath, "NfoDocuments");
         int index = 0;
-        foreach (string keyword in parsed.Keywords)
-            AddKeywordCondition(conditions, parameters, keyword, hasDirectors, hasNfoDocuments, ref index);
+        if (parsed.Keywords.Count > 0) {
+            SqliteConnection? owned = existingConnection is null ? await OpenAsync(databasePath) : null;
+            try {
+                SqliteConnection lookupConnection = existingConnection ?? owned!;
+                foreach (string keyword in parsed.Keywords)
+                    index = await AddKeywordConditionAsync(lookupConnection, conditions, parameters, keyword, hasDirectors, hasNfoDocuments, index);
+            } finally {
+                if (owned is not null) await owned.DisposeAsync();
+            }
+        }
         foreach (TextSearchCondition group in parsed.Codes)
             AddCodeGroupCondition(conditions, parameters, group, ref index);
         foreach (TextSearchCondition group in parsed.Titles)
@@ -994,14 +1004,14 @@ public static class ProductReader
         foreach (TextSearchCondition group in parsed.Libraries)
             AddLibraryNameGroupCondition(conditions, parameters, group, ref index);
         if (actorId.HasValue) { conditions.Add("m.Id IN (SELECT MovieId FROM MovieActors WHERE ActorId=$actor)"); parameters.Add(("$actor", actorId.Value)); }
-        if (hasDirectors && directorId.HasValue) { conditions.Add("EXISTS(SELECT 1 FROM MovieDirectors md WHERE md.MovieId=m.Id AND md.DirectorId=$director)"); parameters.Add(("$director", directorId.Value)); }
+        if (hasDirectors && directorId.HasValue) { conditions.Add("m.Id IN (SELECT MovieId FROM MovieDirectors WHERE DirectorId=$director)"); parameters.Add(("$director", directorId.Value)); }
         else if (!hasDirectors && directorId.HasValue) conditions.Add("0=1");
         if (tagId.HasValue) customTagId ??= tagId;
         if (customTagId.HasValue) { conditions.Add($"EXISTS(SELECT 1 FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=m.Id AND mt.TagId=$customTag AND {NotStatusBadgeTagCondition("t")})"); parameters.Add(("$customTag", customTagId.Value)); }
         if (movieTagId.HasValue) { conditions.Add($"EXISTS(SELECT 1 FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=m.Id AND mt.TagId=$movieTag AND {NotStatusBadgeTagCondition("t")})"); parameters.Add(("$movieTag", movieTagId.Value)); }
         if (genreId.HasValue) { conditions.Add("m.Id IN (SELECT MovieId FROM MovieGenres WHERE GenreId=$genre)"); parameters.Add(("$genre", genreId.Value)); }
-        if (seriesId.HasValue) { conditions.Add("EXISTS(SELECT 1 FROM MovieSeries mse WHERE mse.MovieId=m.Id AND mse.SeriesId=$series)"); parameters.Add(("$series", seriesId.Value)); }
-        if (studioId.HasValue) { conditions.Add("EXISTS(SELECT 1 FROM MovieStudios ms WHERE ms.MovieId=m.Id AND ms.StudioId=$studio)"); parameters.Add(("$studio", studioId.Value)); }
+        if (seriesId.HasValue) { conditions.Add("m.Id IN (SELECT MovieId FROM MovieSeries WHERE SeriesId=$series)"); parameters.Add(("$series", seriesId.Value)); }
+        if (studioId.HasValue) { conditions.Add("m.Id IN (SELECT MovieId FROM MovieStudios WHERE StudioId=$studio)"); parameters.Add(("$studio", studioId.Value)); }
         if (favorite.HasValue) { conditions.Add("CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END=$favorite"); parameters.Add(("$favorite", favorite.Value ? 1 : 0)); }
         if (watched.HasValue) conditions.Add(watched.Value ? "COALESCE(s.PlayCount,0)>0" : "COALESCE(s.PlayCount,0)=0");
         AddRatingCondition(conditions, parameters, parsed.Rating, parsed.Unrated, ratingFilter, ratingMin);
@@ -1035,15 +1045,50 @@ public static class ProductReader
         };
     }
 
-    private static void AddKeywordCondition(List<string> conditions, List<(string, object)> parameters, string keyword, bool hasDirectors, bool hasNfoDocuments, ref int index)
+    private static async Task<int> AddKeywordConditionAsync(SqliteConnection connection, List<string> conditions, List<(string, object)> parameters, string keyword, bool hasDirectors, bool hasNfoDocuments, int index)
     {
         string likeName = NextName("like", ref index);
         string codeName = NextName("code", ref index);
-        string directorCondition = hasDirectors ? $""" OR EXISTS(SELECT 1 FROM MovieDirectors md JOIN Directors d ON d.Id=md.DirectorId WHERE md.MovieId=m.Id AND d.Name LIKE {likeName} ESCAPE '\')""" : "";
-        string nfoCondition = hasNfoDocuments ? $""" OR EXISTS(SELECT 1 FROM NfoDocuments nd WHERE nd.MovieId=m.Id AND nd.FilePath LIKE {likeName} ESCAPE '\')""" : "";
-        conditions.Add($"""(m.Code LIKE {likeName} ESCAPE '\' OR {NormalizedCodeSql("m.Code")} LIKE {codeName} ESCAPE '\' OR m.Title LIKE {likeName} ESCAPE '\' OR m.OriginalTitle LIKE {likeName} ESCAPE '\' OR m.Description LIKE {likeName} ESCAPE '\' OR m.NfoPath LIKE {likeName} ESCAPE '\'{nfoCondition} OR f.FilePath LIKE {likeName} ESCAPE '\' OR f.FileName LIKE {likeName} ESCAPE '\' OR EXISTS(SELECT 1 FROM MovieActors ma JOIN Actors a ON a.Id=ma.ActorId WHERE ma.MovieId=m.Id AND a.Name LIKE {likeName} ESCAPE '\'){directorCondition} OR EXISTS(SELECT 1 FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=m.Id AND t.Name LIKE {likeName} ESCAPE '\') OR EXISTS(SELECT 1 FROM MovieGenres mg JOIN Genres g ON g.Id=mg.GenreId WHERE mg.MovieId=m.Id AND g.Name LIKE {likeName} ESCAPE '\') OR EXISTS(SELECT 1 FROM MovieStudios ms JOIN Studios st ON st.Id=ms.StudioId WHERE ms.MovieId=m.Id AND st.Name LIKE {likeName} ESCAPE '\') OR EXISTS(SELECT 1 FROM MovieSeries mse JOIN Series se ON se.Id=mse.SeriesId WHERE mse.MovieId=m.Id AND se.Name LIKE {likeName} ESCAPE '\') OR EXISTS(SELECT 1 FROM MediaFiles lf JOIN Libraries l ON l.Id=lf.LibraryId WHERE lf.MovieId=m.Id AND l.Name LIKE {likeName} ESCAPE '\'))""");
-        parameters.Add((likeName, $"%{EscapeLike(keyword)}%"));
+        string likePattern = $"%{EscapeLike(keyword)}%";
+        // Pre-resolve matching MovieIds from small dimension tables via reverse
+        // indexes instead of evaluating 7-8 correlated EXISTS subqueries per movie.
+        HashSet<long> matchedMovieIds = await ResolveKeywordDimensionMoviesAsync(connection, likePattern, hasDirectors, hasNfoDocuments);
+        string entityClause = "";
+        if (matchedMovieIds.Count > 0) {
+            string entityParam = NextName("kwEntities", ref index);
+            entityClause = $" OR m.Id IN (SELECT value FROM json_each({entityParam}))";
+            parameters.Add((entityParam, System.Text.Json.JsonSerializer.Serialize(matchedMovieIds)));
+        }
+        conditions.Add($"""(m.Code LIKE {likeName} ESCAPE '\' OR {NormalizedCodeSql("m.Code")} LIKE {codeName} ESCAPE '\' OR m.Title LIKE {likeName} ESCAPE '\' OR m.OriginalTitle LIKE {likeName} ESCAPE '\' OR m.Description LIKE {likeName} ESCAPE '\' OR m.NfoPath LIKE {likeName} ESCAPE '\' OR f.FilePath LIKE {likeName} ESCAPE '\' OR f.FileName LIKE {likeName} ESCAPE '\'{entityClause})""");
+        parameters.Add((likeName, likePattern));
         parameters.Add((codeName, $"%{EscapeLike(NormalizeCode(keyword))}%"));
+        return index;
+    }
+
+    private static async Task<HashSet<long>> ResolveKeywordDimensionMoviesAsync(SqliteConnection connection, string likePattern, bool hasDirectors, bool hasNfoDocuments)
+    {
+        var movieIds = new HashSet<long>();
+        var parts = new List<string> {
+            """SELECT ma.MovieId FROM Actors a JOIN MovieActors ma ON ma.ActorId=a.Id WHERE a.Name LIKE $like ESCAPE '\'""",
+            """SELECT mt.MovieId FROM Tags t JOIN MovieTags mt ON mt.TagId=t.Id WHERE t.Name LIKE $like ESCAPE '\'""",
+            """SELECT mg.MovieId FROM Genres g JOIN MovieGenres mg ON mg.GenreId=g.Id WHERE g.Name LIKE $like ESCAPE '\'""",
+            """SELECT ms.MovieId FROM Studios st JOIN MovieStudios ms ON ms.StudioId=st.Id WHERE st.Name LIKE $like ESCAPE '\'""",
+            """SELECT mse.MovieId FROM Series se JOIN MovieSeries mse ON mse.SeriesId=se.Id WHERE se.Name LIKE $like ESCAPE '\'""",
+            """SELECT lf.MovieId FROM Libraries l JOIN MediaFiles lf ON lf.LibraryId=l.Id WHERE l.Name LIKE $like ESCAPE '\'""",
+        };
+        if (hasDirectors)
+            parts.Add("""SELECT md.MovieId FROM Directors d JOIN MovieDirectors md ON md.DirectorId=d.Id WHERE d.Name LIKE $like ESCAPE '\'""");
+        if (hasNfoDocuments)
+            parts.Add("""SELECT nd.MovieId FROM NfoDocuments nd WHERE nd.FilePath LIKE $like ESCAPE '\'""");
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = string.Join(" UNION ", parts);
+        command.Parameters.AddWithValue("$like", likePattern);
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) {
+            if (!reader.IsDBNull(0)) movieIds.Add(reader.GetInt64(0));
+        }
+        return movieIds;
     }
 
     private static void AddCodeGroupCondition(List<string> conditions, List<(string, object)> parameters, TextSearchCondition group, ref int index)
@@ -1149,33 +1194,76 @@ public static class ProductReader
     public static async Task<MetadataOverviewDto> ReadMetadataOverviewAsync(string databasePath)
     {
         await using var connection = await OpenAsync(databasePath);
-        (long complete, long pending, long unscraped) = await ReadMetadataCountsAsync(connection);
         bool hasDirectors = await HasDirectorsAsync(connection);
         bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
         bool hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
         string missingFolderFilter = $" AND (f.LibraryId IS NULL OR {MetadataHealthDefinition.NonFolderLibrary("l", hasFolderColumn)})";
         string standard = MetadataHealthDefinition.StandardMovie("m");
+        string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
+        string completeCondition = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
+
+        long total = 0, scraped = 0, complete = 0, pending = 0, unscraped = 0;
+        long missingTitle = 0, missingCover = 0, missingFanart = 0, missingPreview = 0;
+        long missingActors = 0, missingProviderTags = 0, missingDescription = 0, missingNfo = 0;
+        long missingScreenshot = 0, missingGif = 0, missingDirectors = 0, missingSeries = 0;
+        long missingStudios = 0, missingUserTags = 0;
+
+        await using (var command = connection.CreateCommand()) {
+            command.CommandText = $"""
+                SELECT
+                    COUNT(*),
+                    COALESCE(SUM(CASE WHEN ({sourceEvidence}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN ({sourceEvidence}) AND ({completeCondition}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN ({sourceEvidence}) AND NOT ({completeCondition}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({sourceEvidence}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.Title("m")}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN {MissingCoverSql()} THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN {MissingFanartSql()} THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN {MissingPreviewSql()} THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.Actors("m")}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.ProviderTags("m")}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.Description("m")}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.NfoPhysical("m", hasNfoDocuments)}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.ImagePhysical("m", "Screenshot")}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.ImageType='GIF' AND lmm_file_exists(i.FilePath)=1) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.Directors("m", hasDirectors)}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.Series("m")}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.Studios("m")}) THEN 1 ELSE 0 END),0),
+                    COALESCE(SUM(CASE WHEN NOT ({MetadataHealthDefinition.UserTags("m")}) THEN 1 ELSE 0 END),0)
+                  FROM Movies m
+                 WHERE {standard}
+                """;
+            await using var reader = await command.ExecuteReaderAsync();
+            if (await reader.ReadAsync()) {
+                total = reader.GetInt64(0);
+                scraped = reader.GetInt64(1);
+                complete = reader.GetInt64(2);
+                pending = reader.GetInt64(3);
+                unscraped = reader.GetInt64(4);
+                missingTitle = reader.GetInt64(5);
+                missingCover = reader.GetInt64(6);
+                missingFanart = reader.GetInt64(7);
+                missingPreview = reader.GetInt64(8);
+                missingActors = reader.GetInt64(9);
+                missingProviderTags = reader.GetInt64(10);
+                missingDescription = reader.GetInt64(11);
+                missingNfo = reader.GetInt64(12);
+                missingScreenshot = reader.GetInt64(13);
+                missingGif = reader.GetInt64(14);
+                missingDirectors = reader.GetInt64(15);
+                missingSeries = reader.GetInt64(16);
+                missingStudios = reader.GetInt64(17);
+                missingUserTags = reader.GetInt64(18);
+            }
+        }
+
+        long missingVideo = await ScalarAsync(connection, $"SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries l ON l.Id=f.LibraryId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'{missingFolderFilter}");
         return new(
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard}"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND ({MetadataSourceEvidenceSql("m", hasNfoDocuments)})"),
-            complete,
-            pending,
-            unscraped,
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.Title("m")})"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND " + MissingCoverSql()),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND " + MissingFanartSql()),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND " + MissingPreviewSql()),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.Actors("m")})"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.ProviderTags("m")})"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.Description("m")})"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.NfoPhysical("m", hasNfoDocuments)})"),
-            await ScalarAsync(connection, $"SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries l ON l.Id=f.LibraryId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'{missingFolderFilter}"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.ImagePhysical("m", "Screenshot")})"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.ImageType='GIF' AND lmm_file_exists(i.FilePath)=1)"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.Directors("m", hasDirectors)})"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.Series("m")})"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.Studios("m")})"),
-            await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standard} AND NOT ({MetadataHealthDefinition.UserTags("m")})"));
+            total, scraped, complete, pending, unscraped,
+            missingTitle, missingCover, missingFanart, missingPreview,
+            missingActors, missingProviderTags, missingDescription, missingNfo,
+            missingVideo, missingScreenshot, missingGif, missingDirectors,
+            missingSeries, missingStudios, missingUserTags);
     }
 
     public static async Task<DiagnosticsDto> ReadDiagnosticsAsync(string databasePath)
@@ -1454,9 +1542,12 @@ public static class ProductReader
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
         string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null)
     {
-        AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
-            ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId);
         await using var connection = await OpenAsync(databasePath);
+        AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
+            ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, existingConnection: connection);
+        if (TryBuildNeighborKeyset(sort, out string keyExpr, out bool nocase, out bool ascending)) {
+            return await ReadNeighborsKeysetAsync(connection, movieId, plan, keyExpr, nocase, ascending);
+        }
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             WITH ordered AS (
@@ -1476,6 +1567,84 @@ public static class ProductReader
         await using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync()) return new(null, null);
         return new(reader.IsDBNull(0) ? null : reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1));
+    }
+
+    private static bool TryBuildNeighborKeyset(string? sort, out string keyExpr, out bool nocase, out bool ascending)
+    {
+        string rawSort = (sort ?? "newest").ToLowerInvariant();
+        string sortKey = rawSort.Split(':', 2)[0];
+        ascending = rawSort.EndsWith(":asc", StringComparison.Ordinal)
+            || (!rawSort.EndsWith(":desc", StringComparison.Ordinal) && sortKey is "code" or "title");
+        switch (sortKey) {
+            case "code": keyExpr = "m.Code"; nocase = true; return true;
+            case "title": keyExpr = "m.Title"; nocase = true; return true;
+            case "release": keyExpr = "m.ReleaseDate"; nocase = false; return true;
+            case "newest":
+            case "": keyExpr = "m.ImportedAt"; nocase = false; return true;
+            default: keyExpr = ""; nocase = false; return false;
+        }
+    }
+
+    private static async Task<NeighborsDto> ReadNeighborsKeysetAsync(SqliteConnection connection, long movieId,
+        AdvancedSearchPlan plan, string keyExpr, bool nocase, bool ascending)
+    {
+        string presenceExpr = FilePresenceOrderSql(plan.FilePresenceFirst);
+        const string fromJoin = """
+            FROM Movies m
+            LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+            LEFT JOIN UserMovieState s ON s.MovieId=m.Id
+            """;
+
+        long curPresence;
+        long curNotNull;
+        string curVal;
+        await using (var currentCmd = connection.CreateCommand()) {
+            currentCmd.CommandText = $"SELECT {presenceExpr}, CASE WHEN {keyExpr} IS NULL THEN 0 ELSE 1 END, COALESCE({keyExpr}, '') {fromJoin} WHERE m.Id=$id AND ({plan.Condition}) GROUP BY m.Id LIMIT 1";
+            currentCmd.Parameters.AddWithValue("$id", movieId);
+            foreach ((string name, object value) in plan.Parameters) currentCmd.Parameters.AddWithValue(name, value);
+            await using var reader = await currentCmd.ExecuteReaderAsync();
+            if (!await reader.ReadAsync()) return new(null, null);
+            curPresence = reader.GetInt64(0);
+            curNotNull = reader.GetInt64(1);
+            curVal = reader.GetString(2);
+        }
+
+        string cmpExpr = nocase ? $"COALESCE({keyExpr}, '') COLLATE NOCASE" : $"COALESCE({keyExpr}, '')";
+        string notNullExpr = $"CASE WHEN {keyExpr} IS NULL THEN 0 ELSE 1 END";
+        // For "before" in overall order: presence is ALWAYS ascending (0 before 1),
+        // while (notNull, val, id) follows ascending/descending.
+        string keyBefore = ascending
+            ? $"(({notNullExpr} < $curNotNull) OR ({notNullExpr} = $curNotNull AND {cmpExpr} < $curVal) OR ({notNullExpr} = $curNotNull AND {cmpExpr} = $curVal AND m.Id < $id))"
+            : $"(({notNullExpr} > $curNotNull) OR ({notNullExpr} = $curNotNull AND {cmpExpr} > $curVal) OR ({notNullExpr} = $curNotNull AND {cmpExpr} = $curVal AND m.Id > $id))";
+        string keyAfter = ascending
+            ? $"(({notNullExpr} > $curNotNull) OR ({notNullExpr} = $curNotNull AND {cmpExpr} > $curVal) OR ({notNullExpr} = $curNotNull AND {cmpExpr} = $curVal AND m.Id > $id))"
+            : $"(({notNullExpr} < $curNotNull) OR ({notNullExpr} = $curNotNull AND {cmpExpr} < $curVal) OR ({notNullExpr} = $curNotNull AND {cmpExpr} = $curVal AND m.Id < $id))";
+
+        string beforeCond = plan.FilePresenceFirst
+            ? $"(({presenceExpr} < $curPresence) OR ({presenceExpr} = $curPresence AND {keyBefore}))"
+            : keyBefore;
+        string afterCond = plan.FilePresenceFirst
+            ? $"(({presenceExpr} > $curPresence) OR ({presenceExpr} = $curPresence AND {keyAfter}))"
+            : keyAfter;
+
+        string prevOrder = $"{(plan.FilePresenceFirst ? $"{presenceExpr} DESC," : "")}{notNullExpr} {(ascending ? "DESC" : "ASC")},{cmpExpr} {(ascending ? "DESC" : "ASC")},m.Id {(ascending ? "DESC" : "ASC")}";
+        string nextOrder = $"{(plan.FilePresenceFirst ? $"{presenceExpr} ASC," : "")}{notNullExpr} {(ascending ? "ASC" : "DESC")},{cmpExpr} {(ascending ? "ASC" : "DESC")},m.Id {(ascending ? "ASC" : "DESC")}";
+
+        async Task<long?> FetchOneAsync(string boundCondition, string orderBy) {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = $"SELECT m.Id {fromJoin} WHERE ({plan.Condition}) AND m.Id<>$id AND {boundCondition} ORDER BY {orderBy} LIMIT 1";
+            cmd.Parameters.AddWithValue("$id", movieId);
+            cmd.Parameters.AddWithValue("$curPresence", curPresence);
+            cmd.Parameters.AddWithValue("$curNotNull", curNotNull);
+            cmd.Parameters.AddWithValue("$curVal", curVal);
+            foreach ((string name, object value) in plan.Parameters) cmd.Parameters.AddWithValue(name, value);
+            object? scalar = await cmd.ExecuteScalarAsync();
+            return scalar is null or DBNull ? null : Convert.ToInt64(scalar);
+        }
+
+        long? prevId = await FetchOneAsync(beforeCond, prevOrder);
+        long? nextId = await FetchOneAsync(afterCond, nextOrder);
+        return new(prevId, nextId);
     }
 
     private static async Task<List<MediaCardDto>> ReadCardsAsync(SqliteConnection connection, string bridgeUrl, string orderBy, int limit,

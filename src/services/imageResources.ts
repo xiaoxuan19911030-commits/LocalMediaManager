@@ -6,11 +6,23 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 export type ImageResourceType = 'movie' | 'asset' | 'actor'
 export interface ImageResource { type: ImageResourceType; id: number; path: string }
 
-const cache = new ImageTicketUrlCache(15_000)
+const cache = new ImageTicketUrlCache(15_000, 1000)
 const inflight = new Map<string, Promise<string>>()
+const inflightPrefetch = new Map<string, Promise<void>>()
 const prefetchedTickets = new Map<string, { token: string; expiresAt: number }>()
 const noImageActors = new Map<string, number>()
 const missingActorRetryMs = 30_000
+const maxPrefetchedTickets = 1000
+
+function setPrefetchedTicket(key: string, value: { token: string; expiresAt: number }) {
+  prefetchedTickets.delete(key)
+  prefetchedTickets.set(key, value)
+  while (prefetchedTickets.size > maxPrefetchedTickets) {
+    const oldest = prefetchedTickets.keys().next().value
+    if (oldest === undefined) break
+    prefetchedTickets.delete(oldest)
+  }
+}
 
 function ticketlessPath(path: string) {
   return path.replace(/([?&])ticket=[^&]*&?/i, '$1').replace(/[?&]$/, '')
@@ -27,17 +39,33 @@ function ticketUrl(resource: ImageResource, token: string) {
 }
 
 export async function prefetchMovieImageTickets(ids: number[]) {
+  const now = Date.now()
   const unique = [...new Set(ids.filter(id => Number.isInteger(id) && id > 0))].slice(0, 96)
-  if (unique.length === 0) return
-  try {
-    const values = await bridge.movieImageTickets(unique)
-    for (const id of unique) {
-      const ticket = values[String(id)]
-      if (!ticket?.token || !ticket.expiresAt) continue
-      prefetchedTickets.set(`movie:${id}`, { token: ticket.token, expiresAt: Date.parse(ticket.expiresAt) })
+  const missing = unique.filter(id => {
+    const key = `movie:${id}`
+    const existing = prefetchedTickets.get(key)
+    if (existing && existing.expiresAt > now + 15_000) return false
+    if (existing) prefetchedTickets.delete(key)
+    return !inflightPrefetch.has(key)
+  })
+  if (missing.length === 0) return
+  const batchPromise = (async () => {
+    try {
+      const values = await bridge.movieImageTickets(missing)
+      for (const id of missing) {
+        const ticket = values[String(id)]
+        if (!ticket?.token || !ticket.expiresAt) continue
+        setPrefetchedTicket(`movie:${id}`, { token: ticket.token, expiresAt: Date.parse(ticket.expiresAt) })
+      }
+    } catch {
+      // Individual resolution remains the fallback when the batch prefetch fails.
     }
-  } catch {
-    // Individual resolution remains the fallback when the batch prefetch fails.
+  })()
+  for (const id of missing) inflightPrefetch.set(`movie:${id}`, batchPromise)
+  try { await batchPromise } finally {
+    for (const id of missing) {
+      if (inflightPrefetch.get(`movie:${id}`) === batchPromise) inflightPrefetch.delete(`movie:${id}`)
+    }
   }
 }
 
@@ -69,18 +97,33 @@ export async function resolveImageResource(resource: ImageResource, force = fals
   }
   const cached = cache.get(key)
   if (!force && cached) return cached
-  const prefetched = prefetchedTickets.get(`${resource.type}:${resource.id}`)
-  if (!force && prefetched) {
+  const prefetchKey = `${resource.type}:${resource.id}`
+  const consumePrefetched = () => {
+    const prefetched = prefetchedTickets.get(prefetchKey)
+    if (!prefetched) return undefined
     if (prefetched.expiresAt > Date.now() + 5_000) {
       const url = ticketUrl(resource, prefetched.token)
       cache.set(key, { url, expiresAt: prefetched.expiresAt })
       return url
     }
-    prefetchedTickets.delete(`${resource.type}:${resource.id}`)
+    prefetchedTickets.delete(prefetchKey)
+    return undefined
+  }
+  if (!force) {
+    const ready = consumePrefetched()
+    if (ready) return ready
   }
   const active = !force ? inflight.get(key) : undefined
   if (active) return active
   const request = (async () => {
+    if (!force) {
+      const pendingBatch = inflightPrefetch.get(prefetchKey)
+      if (pendingBatch) {
+        await pendingBatch
+        const batchReady = consumePrefetched()
+        if (batchReady) return batchReady
+      }
+    }
     const ticket = await bridge.imageTicket(resource.type, resource.id)
     if (resource.type === 'actor' && ticket.hasImage === false) {
       noImageActors.set(key, Date.now() + missingActorRetryMs)

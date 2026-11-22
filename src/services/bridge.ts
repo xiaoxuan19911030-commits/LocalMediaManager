@@ -150,7 +150,7 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
       category: 'Frontend', action: 'ApiRequest', stage: 'API_RESPONSE', durationMs: performance.now() - startedAt,
       result: 'Success', extra: { route: path.split('?')[0], method, statusCode: response.status, responseBytes: Number(response.headers.get('content-length') || 0) },
     })
-    if (notifyGlobal && method !== 'GET' && !path.startsWith('/api/delete/') && !path.startsWith('/api/orphan-resources') && !path.startsWith('/api/metadata/health/analysis') && !path.startsWith('/api/developer/providers')) {
+    if (notifyGlobal && method !== 'GET' && !path.startsWith('/api/performance-diagnostics/') && !path.startsWith('/api/delete/') && !path.startsWith('/api/orphan-resources') && !path.startsWith('/api/metadata/health/analysis') && !path.startsWith('/api/developer/providers')) {
       window.dispatchEvent(new CustomEvent(LMM_DATA_CHANGED_EVENT, { detail: { path, method } }))
     }
     return result
@@ -511,7 +511,7 @@ export const bridge = {
 
 configurePerformanceEventSink((events: PerformanceEvent[]) => request<PerformanceDiagnosticsStatus>('/api/performance-diagnostics/events', {
   method: 'POST', body: JSON.stringify(events),
-}))
+}, true, 30000, undefined, false))
 
 // Counts and delete-specific views subscribe separately; never reload MovieWall.
 export const LMM_DELETION_CHANGED_EVENT = 'lmm:deletion-changed'

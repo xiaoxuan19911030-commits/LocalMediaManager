@@ -265,10 +265,10 @@ public static class SmartOrganizationReader
             DataSource = path,
             Mode = SqliteOpenMode.ReadOnly,
             Cache = SqliteCacheMode.Private,
-            Pooling = false,
+            Pooling = true,
             DefaultTimeout = 1,
         }.ToString());
-        MetadataHealthDefinition.RegisterFileFunctions(connection);
+        MetadataHealthDefinition.RegisterMemoizedFileFunctions(connection);
         await connection.OpenAsync();
         await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly);
         return connection;

@@ -52,17 +52,20 @@ internal static class SqlitePriority
         // an interactive request wait for seconds. Worker-level retry handles
         // SQLITE_BUSY; reads get a small grace period and are retried by the
         // caller where the operation is naturally repeatable.
-        await using SqliteCommand command = connection.CreateCommand();
-        // Keep the read-only value below 1000 ms. The bundled Linux e_sqlite3
-        // busy handler sleeps in whole seconds, so any value >= 1000 turns a
-        // millisecond WAL collision into a fixed one-second stall.
-        command.CommandText = mode == SqliteOpenMode.ReadOnly
-            ? $"PRAGMA busy_timeout={ReadOnlyBusyTimeoutMilliseconds};"
-            : "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=250;";
         long started = Stopwatch.GetTimestamp();
         if (diagnostics is not null)
             PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_START", 0, "Started", null, diagnostics);
         try {
+            // Apply page-cache sizing with zero lock wait first so an exclusive lock
+            // never adds an extra busy-timeout cycle before the real query begins.
+            TryApplyPageCacheSize(connection);
+            await using SqliteCommand command = connection.CreateCommand();
+            // Keep the read-only value below 1000 ms. The bundled Linux e_sqlite3
+            // busy handler sleeps in whole seconds, so any value >= 1000 turns a
+            // millisecond WAL collision into a fixed one-second stall.
+            command.CommandText = mode == SqliteOpenMode.ReadOnly
+                ? $"PRAGMA busy_timeout={ReadOnlyBusyTimeoutMilliseconds}; PRAGMA temp_store=MEMORY;"
+                : "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=250; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;";
             await command.ExecuteNonQueryAsync(token);
             if (diagnostics is not null)
                 PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_END",
@@ -78,9 +81,23 @@ internal static class SqlitePriority
     internal static async Task ConfigureForegroundConnectionAsync(SqliteConnection connection,
         SqliteOpenMode mode, CancellationToken token = default)
     {
+        TryApplyPageCacheSize(connection);
         await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=750;";
+        command.CommandText = mode == SqliteOpenMode.ReadOnly
+            ? "PRAGMA busy_timeout=750; PRAGMA temp_store=MEMORY;"
+            : "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=750; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;";
         await command.ExecuteNonQueryAsync(token);
+    }
+
+    private static void TryApplyPageCacheSize(SqliteConnection connection)
+    {
+        // Execute via SQLitePCL.raw with busy_timeout=0 so Microsoft.Data.Sqlite's
+        // managed retry loop never stalls if another connection holds BEGIN EXCLUSIVE.
+        // Under normal WAL operation this completes in microseconds and persists
+        // for the lifetime of the pooled connection.
+        if (connection.Handle is null) return;
+        _ = SQLitePCL.raw.sqlite3_busy_timeout(connection.Handle, 0);
+        _ = SQLitePCL.raw.sqlite3_exec(connection.Handle, "PRAGMA cache_size=-32768;");
     }
 
     private sealed class ForegroundLease(bool previous) : IDisposable

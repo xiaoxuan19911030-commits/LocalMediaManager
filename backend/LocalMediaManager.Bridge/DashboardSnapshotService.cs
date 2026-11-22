@@ -249,7 +249,7 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
 
     private string DatabaseHash() => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(databasePath))));
     private static bool CompatibleVersion(string stored) => Version.TryParse(stored, out Version? previous) &&
-        Version.TryParse(ProductVersion.Current, out Version? current) && previous.Major == current.Major && previous.Minor == current.Minor;
+        Version.TryParse(ProductVersion.Current, out Version? current) && previous.Major == current.Major;
     private sealed record Persisted(int Schema, string Version, string DatabaseHash, string Revision, DashboardDto Value);
 
     internal static string DatabaseRevision(string path) => string.Join('|', new[] { path, path + "-wal", path + "-shm" }.Select(file => {
