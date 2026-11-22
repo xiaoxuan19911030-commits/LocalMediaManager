@@ -43,7 +43,8 @@ builder.Services.AddHttpClient("upstream", client =>
 {
     UseCookies = false,
     AllowAutoRedirect = false,
-    PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    ConnectTimeout = TimeSpan.FromSeconds(10),
+    PooledConnectionLifetime = TimeSpan.FromMinutes(2),
 });
 
 var app = builder.Build();

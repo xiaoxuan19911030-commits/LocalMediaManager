@@ -80,7 +80,7 @@ def edge_health(edge_id):
     for _ in range(12):
         try:
             code = docker('exec', edge_id, 'curl', '--noproxy', '*', '--silent', '--max-time', '2',
-                          '--cacert', '/certs/edge.crt', '--resolve', 'localmediamanager-remote-edge:47931:127.0.0.1',
+                          '--cacert', '/certs/lmm-local-ca.crt', '--resolve', 'localmediamanager-remote-edge:47931:127.0.0.1',
                           '-o', '/dev/null', '-w', '%{http_code}', 'https://localmediamanager-remote-edge:47931/health')
             if code == '200':
                 return round(time.monotonic() - started_at, 3)
@@ -332,7 +332,10 @@ try:
     print('NATIVE_CONTROLLER_DOCKER_INTEGRATION=PASS; FNOS_PLATFORM_EVENTS=NOT_TESTED', flush=True)
 finally:
     if worker_pid:
-        m.remove(m.CONTROL + '/enabled')
+        try:
+            m.remove(m.CONTROL + '/enabled')
+        except FileNotFoundError:
+            pass
         if worker_signal_w is not None:
             os.close(worker_signal_w)
             worker_signal_w = None
