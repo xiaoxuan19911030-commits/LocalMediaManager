@@ -17,7 +17,7 @@ name: localmediamanager
 
 services:
   localmediamanager-server:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.8.8
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.8.9
     pull_policy: never
     restart: unless-stopped
     logging:
@@ -64,7 +64,7 @@ services:
       - nas-public-proxy-net
 
   localmediamanager-gateway-proxy:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:2.8.8
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:2.8.9
     pull_policy: never
     restart: unless-stopped
     logging:
@@ -88,7 +88,7 @@ services:
       start_period: 5s
 
   localmediamanager-remote-edge:
-    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.8.8
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.8.9
     pull_policy: never
     restart: unless-stopped
     logging:
@@ -106,12 +106,14 @@ services:
     environment:
       LMM_EDGE_SERVER_ORIGIN: http://localmediamanager-server:47831
       LMM_EDGE_URL: https://0.0.0.0:47931
-      # Keep both the previous and current NAS addresses in newly generated
-      # certificates. A new filename forces a safe parallel certificate when
-      # the persistent volume still contains the old certificate.
+      # 20-year local private CA signs the auto-renewing leaf certificate so
+      # Windows clients trust the CA once and never need manual reinstall on
+      # renewal or LAN IP changes. Legacy edge-2 files remain untouched in /certs.
       LMM_EDGE_CERTIFICATE_HOSTNAMES: ${LMM_EDGE_CERTIFICATE_HOSTNAMES:-localmediamanager-remote-edge,WN-sol.local,192.168.10.21,192.168.3.17}
-      LMM_EDGE_CERTIFICATE_PATH: ${LMM_EDGE_CERTIFICATE_PATH:-/certs/edge-2.crt}
-      LMM_EDGE_CERTIFICATE_KEY_PATH: ${LMM_EDGE_CERTIFICATE_KEY_PATH:-/certs/edge-2.key}
+      LMM_EDGE_CA_CERTIFICATE_PATH: ${LMM_EDGE_CA_CERTIFICATE_PATH:-/certs/lmm-local-ca.crt}
+      LMM_EDGE_CA_CERTIFICATE_KEY_PATH: ${LMM_EDGE_CA_CERTIFICATE_KEY_PATH:-/certs/lmm-local-ca.key}
+      LMM_EDGE_CERTIFICATE_PATH: ${LMM_EDGE_CERTIFICATE_PATH:-/certs/edge-ca.crt}
+      LMM_EDGE_CERTIFICATE_KEY_PATH: ${LMM_EDGE_CERTIFICATE_KEY_PATH:-/certs/edge-ca.key}
       LMM_EDGE_LAN_ONLY: "1"
     volumes:
       - ${TRIM_PKGVAR:?TRIM_PKGVAR is required}/tls:/certs
