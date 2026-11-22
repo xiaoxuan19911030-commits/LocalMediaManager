@@ -45,13 +45,35 @@ internal static class ProviderHttpClients
 
     private static HttpMessageHandler CreatePooled(ProviderNetworkSettingsDto network, bool automaticRedirects)
     {
-        var handler = new HttpClientHandler {
+        var handler = new SocketsHttpHandler {
             AllowAutoRedirect = automaticRedirects,
             AutomaticDecompression = DecompressionMethods.All,
             UseCookies = false,
+            // Long-lived shared handlers must recycle connections so DNS/IP changes
+            // of providers (and NAS-side proxies) are picked up without a restart.
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(90),
+            ConnectTimeout = TimeSpan.FromSeconds(15),
         };
         ApplyProxy(handler, network);
         return handler;
+    }
+
+    public static void ApplyProxy(SocketsHttpHandler handler, ProviderNetworkSettingsDto? network)
+    {
+        ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
+        if (clean.ProxyMode.Equals("Direct", StringComparison.OrdinalIgnoreCase)) {
+            handler.UseProxy = false;
+            return;
+        }
+        handler.UseProxy = true;
+        if (!clean.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(clean.ProxyUrl))
+            return;
+
+        var proxy = new WebProxy(clean.ProxyUrl);
+        if (!string.IsNullOrWhiteSpace(clean.Username))
+            proxy.Credentials = new NetworkCredential(clean.Username, clean.Password);
+        handler.Proxy = proxy;
     }
 
     public static void ApplyProxy(HttpClientHandler handler, ProviderNetworkSettingsDto? network)

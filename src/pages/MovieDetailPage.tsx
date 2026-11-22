@@ -42,16 +42,18 @@ import type { ReactNode, WheelEvent, MouseEvent as ReactMouseEvent } from 'react
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
-import { SmartImage, clearImageMemoryCache } from '@/components/SmartImage'
+import { SmartImage, clearImageMemoryCacheForMovie, prefetchSmartImage } from '@/components/SmartImage'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
-import { bridge, serverOrigin } from '@/services/bridge'
+import { LMM_DATA_CHANGED_EVENT, bridge, serverOrigin } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { playMovie, playMovieFile } from '@/services/desktopPlayback'
-import { useResolvedImageResource } from '@/services/imageResources'
+import { invalidateCoverCrop } from '@/services/coverCropBatch'
+import { invalidateMovieImages, prefetchActorImageTickets, prefetchAssetImageTickets, useResolvedImageResource } from '@/services/imageResources'
 import { chooseAndReplaceMovieImage } from '@/services/imageReplacement'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { selectFolder } from '@/services/pathPicker'
-import type { AdvancedSearchFilters, ImageAsset, ImageCenterStatus, MovieDetail, NamedItem, NfoPreview, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion } from '@/types/media'
+import type { AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, NfoPreview, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem } from '@/types/media'
+import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 
 const date = (value?: string) => value?.slice(0, 10) || '未知'
 const formatSize = (bytes: number) => bytes ? `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB` : '未知'
@@ -60,6 +62,62 @@ const formatDuration = (seconds: number) => {
   const hours = Math.floor(seconds / 3600)
   const minutes = Math.round((seconds % 3600) / 60)
   return hours ? `${hours} 小时 ${minutes} 分钟` : `${minutes} 分钟`
+}
+
+function resolveHeroImageUrl(movie: MovieDetail | undefined, imageAssets: ImageAsset[], detailImageSource: MovieWallDisplaySettings['detailImageSource'] = 'fanart') {
+  const manual = imageAssets.find(asset => asset.type === 'Preview' && asset.provider === 'ManualDisplay' && asset.url)?.url
+  if (manual) return manual
+  const fanart = imageAssets.find(asset => asset.type === 'Fanart' && asset.primary && asset.url)?.url
+    ?? imageAssets.find(asset => asset.type === 'Fanart' && asset.url)?.url
+  const poster = imageAssets.find(asset => asset.type === 'Poster' && asset.primary && asset.url)?.url
+    ?? imageAssets.find(asset => asset.type === 'Poster' && asset.url)?.url
+  const thumbnail = imageAssets.find(asset => asset.type === 'Thumbnail' && asset.primary && asset.url)?.url
+    ?? imageAssets.find(asset => asset.type === 'Thumbnail' && asset.url)?.url
+    ?? imageAssets.find(asset => asset.type === 'Poster' && asset.thumbnailUrl)?.thumbnailUrl
+  const landscape = imageAssets.find(asset => ['Landscape', 'Banner'].includes(asset.type) && asset.url)?.url
+  const preview = imageAssets.find(asset => asset.type === 'Preview' && asset.url)?.url
+  if (detailImageSource === 'poster') return poster ?? fanart ?? landscape ?? preview ?? movie?.coverUrl
+  if (detailImageSource === 'thumbnail') return thumbnail ?? poster ?? fanart ?? landscape ?? preview ?? movie?.coverUrl
+  return fanart ?? landscape ?? preview ?? poster ?? movie?.coverUrl
+}
+
+type MovieDetailCacheEntry = { movie: MovieDetail; imageAssets: ImageAsset[]; expiresAt: number }
+const MOVIE_DETAIL_CACHE_TTL_MS = 30_000
+const MOVIE_DETAIL_CACHE_MAX = 16
+const movieDetailCache = new Map<number, MovieDetailCacheEntry>()
+
+function readMovieDetailCache(movieId: number): MovieDetailCacheEntry | undefined {
+  const entry = movieDetailCache.get(movieId)
+  if (!entry) return undefined
+  if (entry.expiresAt <= Date.now()) {
+    movieDetailCache.delete(movieId)
+    return undefined
+  }
+  movieDetailCache.delete(movieId)
+  movieDetailCache.set(movieId, entry)
+  return entry
+}
+
+function writeMovieDetailCache(movieId: number, movie: MovieDetail, imageAssets: ImageAsset[]) {
+  movieDetailCache.delete(movieId)
+  movieDetailCache.set(movieId, { movie, imageAssets, expiresAt: Date.now() + MOVIE_DETAIL_CACHE_TTL_MS })
+  while (movieDetailCache.size > MOVIE_DETAIL_CACHE_MAX) {
+    const oldest = movieDetailCache.keys().next().value
+    if (oldest === undefined) break
+    movieDetailCache.delete(oldest)
+  }
+}
+
+function invalidateMovieDetailCache(movieId?: number) {
+  if (movieId === undefined) movieDetailCache.clear()
+  else movieDetailCache.delete(movieId)
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  const clearDetailCache = () => invalidateMovieDetailCache()
+  window.addEventListener(LMM_DATA_CHANGED_EVENT, clearDetailCache)
+  window.addEventListener('lmm:deletion-changed', clearDetailCache)
+  window.addEventListener('lmm:cover-display-updated', clearDetailCache)
 }
 
 type PlaybackFile = {
@@ -93,7 +151,6 @@ function horizontalWheel(event: WheelEvent<HTMLElement>) {
   event.stopPropagation()
   if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
   event.currentTarget.scrollLeft += event.deltaY
-  event.preventDefault()
 }
 
 const horizontalScrollSx = {
@@ -105,21 +162,22 @@ const horizontalScrollSx = {
 }
 
 function DetailActorRail({ actors, onOpen }: { actors: NamedItem[]; onOpen: (actorId: number) => void }) {
-  return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 2, overflowX: 'auto', pb: .25, scrollBehavior: 'smooth', ...horizontalScrollSx }}>
+  return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 2, overflowX: 'auto', pb: .25, ...horizontalScrollSx }}>
     {actors.length ? actors.map(actor => <Box key={actor.id} onClick={() => onOpen(actor.id)} sx={{ flex: '0 0 84px', textAlign: 'center', cursor: 'pointer', color: 'primary.main', '&:hover': { color: 'primary.light' } }}>
-      <ResourceAvatar src={`${serverOrigin()}/api/actors/${actor.id}/image`} alt={actor.name} sx={{ width: 64, height: 64, mx: 'auto', mb: .75, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
+      <ResourceAvatar src={`${serverOrigin()}/api/actors/${actor.id}/image?variant=thumbnail`} alt={actor.name} sx={{ width: 64, height: 64, mx: 'auto', mb: .75, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
       <Typography variant="body2" noWrap sx={{ fontWeight: 750 }}>{actor.name}</Typography>
     </Box>) : <Typography variant="body2" color="text.secondary">暂无演员信息</Typography>}
   </Box>
 }
 
-function DetailImageRail({ imageTab, displayedImages, heroImageUrl, heroOverrideUrl, onImageTabChange, onSelect, onScreenshotContextMenu }: {
+function DetailImageRail({ imageTab, displayedImages, heroOverrideUrl, onImageTabChange, onSelect, onOpenViewer, onScreenshotContextMenu }: {
   imageTab: 'stills' | 'screenshots'
   displayedImages: ImageAsset[]
   heroImageUrl?: string
   heroOverrideUrl?: string
   onImageTabChange: (_: unknown, value: 'stills' | 'screenshots' | null) => void
   onSelect: (asset: ImageAsset) => void
+  onOpenViewer: (index: number) => void
   onScreenshotContextMenu?: (event: ReactMouseEvent<HTMLElement>, asset: ImageAsset) => void
 }) {
   return <Box>
@@ -129,9 +187,9 @@ function DetailImageRail({ imageTab, displayedImages, heroImageUrl, heroOverride
         <ToggleButton value="screenshots">截图</ToggleButton>
       </ToggleButtonGroup>
     </Stack>
-    <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 1.25, overflowX: 'auto', pb: .5, minHeight: 185, scrollBehavior: 'smooth', ...horizontalScrollSx }}>
-      {displayedImages.length ? displayedImages.map(asset => <Box key={`${asset.type}-${asset.id}`} onClick={() => onSelect(asset)} onContextMenu={(event) => { if (asset.type === 'Screenshot') onScreenshotContextMenu?.(event, asset) }} sx={{ flex: '0 0 189px', height: 180, bgcolor: 'background.default', border: 1, borderColor: heroOverrideUrl === asset.url ? 'primary.main' : 'divider', borderRadius: 1, overflow: 'hidden', cursor: 'pointer' }}>
-        <SmartImage src={asset.url} alt={asset.type}/>
+    <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 1.25, overflowX: 'auto', pb: .5, minHeight: 185, ...horizontalScrollSx }}>
+      {displayedImages.length ? displayedImages.map((asset, index) => <Box key={`${asset.type}-${asset.id}`} onClick={() => onSelect(asset)} onDoubleClick={() => onOpenViewer(index)} onContextMenu={(event) => { if (asset.type === 'Screenshot') onScreenshotContextMenu?.(event, asset) }} sx={{ flex: '0 0 189px', height: 180, bgcolor: 'background.default', border: 1, borderColor: heroOverrideUrl === asset.url ? 'primary.main' : 'divider', borderRadius: 1, overflow: 'hidden', cursor: 'pointer' }}>
+        <SmartImage src={asset.thumbnailUrl || asset.url} alt={asset.type}/>
       </Box>) : <Box sx={{ width: '100%', minHeight: 128, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
         <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : '暂无截图'}</Typography>
       </Box>}
@@ -236,8 +294,12 @@ export default function MovieDetailPage() {
 
   const [movie, setMovie] = useState<MovieDetail>()
   const [imageAssets, setImageAssets] = useState<ImageAsset[]>([])
-  const [imageStatus, setImageStatus] = useState<ImageCenterStatus>()
   const [neighbors, setNeighbors] = useState<{ previousId?: number; nextId?: number }>({})
+  const [shortcutsEnabled, setShortcutsEnabled] = useState(true)
+  const [detailImageSource, setDetailImageSource] = useState<MovieWallDisplaySettings['detailImageSource']>('fanart')
+  const [syncMenuAnchor, setSyncMenuAnchor] = useState<HTMLElement | null>(null)
+  const [syncTask, setSyncTask] = useState<TaskItem>()
+  const syncTargetMovieIdRef = useRef<number | undefined>(undefined)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
@@ -283,16 +345,72 @@ export default function MovieDetailPage() {
   const [viewerIndex, setViewerIndex] = useState(0)
   const [zoom, setZoom] = useState(1)
   const viewerImageRef = useRef<HTMLImageElement | null>(null)
+  const viewerContentRef = useRef<HTMLDivElement | null>(null)
   const heroGridRef = useRef<HTMLDivElement | null>(null)
   const [preservedHeroHeight, setPreservedHeroHeight] = useState<number>()
   const currentViewer = viewerItems[viewerIndex]
   const currentViewerImage = useResolvedImageResource(currentViewer?.url)
 
-  const loadMovie = (movieId: number) => Promise.all([
-    bridge.movie(movieId).then(setMovie),
-    bridge.movieImages(movieId).then(setImageAssets),
-    bridge.movieImageStatus(movieId).then(setImageStatus),
-  ])
+  const loadSeq = useRef(0)
+  const lastTabMovieId = useRef<number>(0)
+  const [switching, setSwitching] = useState(false)
+  const movieRef = useRef<MovieDetail | undefined>(movie)
+  movieRef.current = movie
+  const playRef = useRef<() => void>(() => undefined)
+  const saveRatingRef = useRef<(value: number | null) => void>(() => undefined)
+
+  useEffect(() => {
+    let active = true
+    void bridge.allSettings()
+      .then((settings) => {
+        if (!active) return
+        setShortcutsEnabled(settings.system?.globalShortcutsEnabled ?? true)
+        if (settings.movieWallDisplay?.detailImageSource) setDetailImageSource(settings.movieWallDisplay.detailImageSource)
+      })
+      .catch(() => undefined)
+    const onDisplayUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<MovieWallDisplaySettings>).detail
+      if (detail?.detailImageSource) setDetailImageSource(detail.detailImageSource)
+    }
+    const onSettingsUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ system?: { globalShortcutsEnabled?: boolean }; movieWallDisplay?: MovieWallDisplaySettings }>).detail
+      if (detail?.system !== undefined) setShortcutsEnabled(detail.system.globalShortcutsEnabled ?? true)
+      if (detail?.movieWallDisplay?.detailImageSource) setDetailImageSource(detail.movieWallDisplay.detailImageSource)
+    }
+    window.addEventListener('lmm:movie-wall-display-updated', onDisplayUpdated)
+    window.addEventListener('lmm:settings-updated', onSettingsUpdated)
+    return () => {
+      active = false
+      window.removeEventListener('lmm:movie-wall-display-updated', onDisplayUpdated)
+      window.removeEventListener('lmm:settings-updated', onSettingsUpdated)
+    }
+  }, [])
+
+  const applyMovieData = (value: MovieDetail, assets: ImageAsset[]) => {
+    if (value.actors?.length) void prefetchActorImageTickets(value.actors.map(a => a.id))
+    const assetIds = assets.filter(a => a.id > 0).map(a => a.id)
+    if (assetIds.length > 0) void prefetchAssetImageTickets(assetIds)
+    setMovie(value)
+    setImageAssets(assets)
+  }
+
+  const loadMovie = async (movieId: number, seq = ++loadSeq.current, options?: { signal?: AbortSignal; bypassCache?: boolean }) => {
+    const bypassCache = options?.bypassCache ?? true
+    if (!bypassCache) {
+      const cached = readMovieDetailCache(movieId)
+      if (cached) {
+        if (seq === loadSeq.current) applyMovieData(cached.movie, cached.imageAssets)
+        return
+      }
+    }
+    const [value, assets] = await Promise.all([
+      bridge.movie(movieId, options?.signal),
+      bridge.movieImages(movieId, options?.signal),
+    ])
+    if (options?.signal?.aborted || seq !== loadSeq.current) return
+    writeMovieDetailCache(movieId, value, assets)
+    applyMovieData(value, assets)
+  }
 
   useEffect(() => {
     const movieId = Number(id)
@@ -300,16 +418,92 @@ export default function MovieDetailPage() {
       setError('无效影片编号')
       return
     }
-    setMovie(undefined)
-    setImageAssets([])
+    const seq = ++loadSeq.current
+    const controller = new AbortController()
+    const cached = readMovieDetailCache(movieId)
     setPosterFailed(false)
     setHeroOverrideUrl(undefined)
     setDescriptionExpanded(false)
     setError('')
-    loadMovie(movieId).catch((reason: Error) => setError(reason.message))
+    if (cached) {
+      setSwitching(false)
+      applyMovieData(cached.movie, cached.imageAssets)
+    } else {
+      setSwitching(true)
+      loadMovie(movieId, seq, { signal: controller.signal, bypassCache: false })
+        .catch((reason: Error) => { if (!controller.signal.aborted && seq === loadSeq.current) setError(reason.message) })
+        .finally(() => { if (!controller.signal.aborted && seq === loadSeq.current) setSwitching(false) })
+    }
     const filters = context?.filters ?? { query: context?.search ?? '', sort: context?.sort ?? 'newest' }
-    bridge.neighbors(movieId, filters).then(setNeighbors).catch(() => setNeighbors({}))
+    bridge.neighbors(movieId, filters, controller.signal)
+      .then(value => { if (!controller.signal.aborted && seq === loadSeq.current) setNeighbors(value) })
+      .catch(() => { if (!controller.signal.aborted && seq === loadSeq.current) setNeighbors({}) })
+    return () => controller.abort()
   }, [id])
+
+  useEffect(() => {
+    const targets = [neighbors.nextId, neighbors.previousId].filter((value): value is number => typeof value === 'number' && value > 0)
+    if (!targets.length) return
+    const controller = new AbortController()
+    let idleId: number | undefined
+    let timeoutId: number | undefined
+    const run = async () => {
+      for (const targetId of targets) {
+        if (controller.signal.aborted) return
+        const existing = readMovieDetailCache(targetId)
+        if (existing) {
+          void prefetchSmartImage(resolveHeroImageUrl(existing.movie, existing.imageAssets, detailImageSource))
+          continue
+        }
+        try {
+          const [nextMovie, nextAssets] = await Promise.all([
+            bridge.movie(targetId, controller.signal),
+            bridge.movieImages(targetId, controller.signal),
+          ])
+          if (controller.signal.aborted) return
+          writeMovieDetailCache(targetId, nextMovie, nextAssets)
+          if (nextMovie.actors?.length) void prefetchActorImageTickets(nextMovie.actors.map(a => a.id))
+          const assetIds = nextAssets.filter(a => a.id > 0).map(a => a.id)
+          if (assetIds.length > 0) void prefetchAssetImageTickets(assetIds)
+          void prefetchSmartImage(resolveHeroImageUrl(nextMovie, nextAssets, detailImageSource))
+        } catch {
+          if (controller.signal.aborted) return
+        }
+      }
+    }
+    const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void }
+    if (typeof win.requestIdleCallback === 'function') {
+      idleId = win.requestIdleCallback(() => { void run() }, { timeout: 400 })
+    } else {
+      timeoutId = window.setTimeout(() => { void run() }, 180)
+    }
+    return () => {
+      controller.abort()
+      if (idleId !== undefined && typeof win.cancelIdleCallback === 'function') win.cancelIdleCallback(idleId)
+      if (timeoutId !== undefined) window.clearTimeout(timeoutId)
+    }
+  }, [neighbors.nextId, neighbors.previousId])
+
+  useEffect(() => {
+    setZoom(1)
+  }, [viewerIndex])
+
+  useEffect(() => {
+    const container = viewerContentRef.current
+    if (!currentViewer || !container) return
+    const onWheel = (event: globalThis.WheelEvent) => {
+      event.preventDefault()
+      setZoom(value => Math.max(.4, Math.min(4, value + (event.deltaY < 0 ? .15 : -.15))))
+    }
+    container.addEventListener('wheel', onWheel, { passive: false })
+    return () => container.removeEventListener('wheel', onWheel)
+  }, [currentViewer])
+
+  useEffect(() => {
+    if (!currentViewer) return
+    void prefetchSmartImage(viewerItems[viewerIndex + 1]?.url)
+    void prefetchSmartImage(viewerItems[viewerIndex - 1]?.url)
+  }, [currentViewer, viewerIndex, viewerItems])
 
   useEffect(() => {
     if (!actorDialog) return
@@ -337,21 +531,52 @@ export default function MovieDetailPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [currentViewer, viewerItems.length])
 
+  useEffect(() => {
+    if (currentViewer || tagDialog || actorDialog || numberDialog || organizerOpen || Boolean(deleteCommand) || Boolean(nfoPreview) || Boolean(displayConfirmation)) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return
+      const target = event.target
+      if (target instanceof HTMLElement && (target.isContentEditable || /^(input|textarea|select)$/.test(target.tagName.toLowerCase()))) return
+      if (event.key === 'ArrowLeft' && neighbors.previousId) {
+        event.preventDefault()
+        navigate(`/movies/${neighbors.previousId}`, { state: { context }, replace: true })
+      } else if (event.key === 'ArrowRight' && neighbors.nextId) {
+        event.preventDefault()
+        navigate(`/movies/${neighbors.nextId}`, { state: { context }, replace: true })
+      } else if (event.key === 'Escape') {
+        event.preventDefault()
+        navigate(-1)
+      } else if (shortcutsEnabled && !event.repeat && movieRef.current) {
+        if (/^[1-5]$/.test(event.key)) {
+          event.preventDefault()
+          const star = Number(event.key)
+          const current = movieRef.current
+          saveRatingRef.current(current.userRatingSet && current.userRating === star ? null : star)
+        } else if (event.key === '0') {
+          event.preventDefault()
+          saveRatingRef.current(null)
+        } else if (event.key === 'p' || event.key === 'P') {
+          event.preventDefault()
+          playRef.current()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [actorDialog, context, currentViewer, deleteCommand, displayConfirmation, navigate, neighbors.nextId, neighbors.previousId, nfoPreview, numberDialog, organizerOpen, shortcutsEnabled, tagDialog])
+
   const stills = useMemo(() => imageAssets.filter(asset => asset.type === 'Preview' && asset.url), [imageAssets])
   const screenshots = useMemo(() => imageAssets.filter(asset => asset.type === 'Screenshot' && asset.url), [imageAssets])
 
   useEffect(() => {
-    setImageTab(stills.length ? 'stills' : screenshots.length ? 'screenshots' : 'stills')
-  }, [screenshots.length, stills.length])
+    const currentId = movie?.id ?? 0
+    if (!currentId || lastTabMovieId.current === currentId) return
+    if (stills.length === 0 && screenshots.length === 0) return
+    lastTabMovieId.current = currentId
+    setImageTab(stills.length ? 'stills' : 'screenshots')
+  }, [movie?.id, screenshots.length, stills.length])
 
-  const heroImageUrl = imageAssets.find(asset => asset.type === 'Preview' && asset.provider === 'ManualDisplay' && asset.url)?.url
-    ?? imageAssets.find(asset => asset.type === 'Fanart' && asset.primary && asset.url)?.url
-    ?? imageAssets.find(asset => asset.type === 'Fanart' && asset.url)?.url
-    ?? imageAssets.find(asset => ['Landscape', 'Banner'].includes(asset.type) && asset.url)?.url
-    ?? imageAssets.find(asset => asset.type === 'Preview' && asset.url)?.url
-    ?? imageAssets.find(asset => asset.type === 'Poster' && asset.primary && asset.url)?.url
-    ?? imageAssets.find(asset => asset.type === 'Poster' && asset.url)?.url
-    ?? movie?.coverUrl
+  const heroImageUrl = resolveHeroImageUrl(movie, imageAssets, detailImageSource)
   const displayedHeroImageUrl = heroOverrideUrl ?? heroImageUrl
   useEffect(() => { setPosterFailed(false) }, [displayedHeroImageUrl])
 
@@ -382,7 +607,7 @@ export default function MovieDetailPage() {
   }, [displayedImages, heroOverrideUrl])
   const primaryFile = movie?.mediaFiles.find(file => file.primary) ?? movie?.mediaFiles[0]
   const playableFiles = useMemo(() => (movie?.mediaFiles ?? [])
-    .filter(file => file.extension && file.existsState !== 'Missing' && /\.(mp4|m4v|mkv|webm|mov|avi|ts)$/i.test(file.fileName || file.extension || ''))
+    .filter(file => file.extension && file.existsState !== 'Missing' && /\.(mp4|m4v|mkv|webm|mov|avi|wmv|ts|m2ts|flv|vob|mpg|mpeg)$/i.test(file.fileName || file.extension || ''))
     .slice()
     .sort((left, right) => {
       const editionLeft = left.edition?.trim() || (left.primary ? '原版' : '其他版本')
@@ -413,36 +638,87 @@ export default function MovieDetailPage() {
   const playSelectedFile = (mediaFileId?: number) => {
     if (!movie) return
     const filters = context?.filters ?? { query: context?.search ?? '', sort: context?.sort ?? 'newest' }
-    const action = mediaFileId ? playMovieFile(movie.id, mediaFileId, filters) : playMovie(movie.id, filters)
+    const movieMeta = { code: movie.code, title: movie.title, lastPositionSeconds: movie.lastPositionSeconds ?? 0 }
+    const action = mediaFileId ? playMovieFile(movie.id, mediaFileId, filters, movieMeta) : playMovie(movie.id, filters, undefined, movieMeta)
     action.then(() => setNotice(`正在打开：${movie.code || movie.title}`)).catch((reason: Error) => setNotice(reason.message))
   }
   const play = () => {
     if (!movie) return
     playSelectedFile(playableFiles[0]?.id)
   }
-  const mutate = (action: Promise<unknown>) => {
+  playRef.current = play
+  const mutate = (action: Promise<unknown>, movieOnly = false) => {
     if (!movie) return
     setBusy(true)
-    action.then(() => loadMovie(movie.id)).then(() => setNotice('已保存')).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
+    const targetMovieId = movie.id
+    const reload = movieOnly ? async () => {
+      invalidateMovieDetailCache(targetMovieId)
+      const fresh = await bridge.movie(targetMovieId)
+      setMovie(fresh)
+    } : async () => {
+      invalidateMovieDetailCache(targetMovieId)
+      await loadMovie(targetMovieId)
+    }
+    action.then(reload).then(() => setNotice('已保存')).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
   }
   const saveRating = (value: number | null) => {
     if (!movie) return
+    const targetMovieId = movie.id
     const sequence = ++ratingSaveSequence.current
+    const updatedMovie = { ...movie, userRating: value ?? 0, userRatingSet: value !== null }
     setMovie(current => current ? { ...current, userRating: value ?? 0, userRatingSet: value !== null } : current)
-    ratingSaveChain.current = ratingSaveChain.current.catch(() => undefined).then(() => bridge.setUserState(movie.id, value === null ? { clearRating: true } : { rating: value }))
+    const cached = readMovieDetailCache(targetMovieId)
+    if (cached) writeMovieDetailCache(targetMovieId, updatedMovie, cached.imageAssets)
+    ratingSaveChain.current = ratingSaveChain.current.catch(() => undefined).then(() => bridge.setUserState(targetMovieId, value === null ? { clearRating: true } : { rating: value }))
     void ratingSaveChain.current.then(() => {
       if (ratingSaveSequence.current === sequence) {
-        window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: movie.id, rating: value ?? 0 } }))
+        window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: targetMovieId, rating: value ?? 0 } }))
         setNotice(value === null ? '已清除评分' : '已保存评分')
       }
     }).catch((reason: Error) => {
       if (ratingSaveSequence.current !== sequence) return
+      invalidateMovieDetailCache(targetMovieId)
       setNotice(reason.message)
-      void loadMovie(movie.id)
+      void loadMovie(targetMovieId)
     })
   }
-  const observeSync = useTaskResult(() => { if (movie) void loadMovie(movie.id); setNotice('同步任务已完成，资料状态已刷新。') }, setNotice)
-  const syncMetadata = () => movie && bridge.syncMovie(movie.id).then(result => { observeSync(result.taskId); setNotice(`${result.message} 可在任务中心查看进度。`) }).catch((reason: Error) => setNotice(reason.message))
+  saveRatingRef.current = saveRating
+  const observeSync = useTaskResult(
+    () => {
+      const targetId = syncTargetMovieIdRef.current
+      syncTargetMovieIdRef.current = undefined
+      setSyncTask(undefined)
+      if (targetId) {
+        invalidateCoverCrop(targetId)
+        invalidateMovieImages(targetId)
+        clearImageMemoryCacheForMovie(targetId)
+        invalidateMovieDetailCache(targetId)
+        if (movieRef.current?.id === targetId) void loadMovie(targetId)
+      }
+      setNotice('同步任务已完成，资料与图片已刷新。')
+    },
+    (message) => {
+      syncTargetMovieIdRef.current = undefined
+      setSyncTask(undefined)
+      setNotice(message)
+    },
+    (task) => setSyncTask(task),
+  )
+  const syncMetadata = (source?: 'Amane' | 'MetaTube' | 'JavBus' | 'MDC-NG') => {
+    setSyncMenuAnchor(null)
+    if (!movie) return
+    const targetId = movie.id
+    syncTargetMovieIdRef.current = targetId
+    bridge.syncMovie(targetId, source).then(result => { observeSync(result.taskId); setNotice(`${result.message} 可在任务中心查看进度。`) }).catch((reason: Error) => { syncTargetMovieIdRef.current = undefined; setNotice(reason.message) })
+  }
+  const rescrapeMetadata = () => {
+    setSyncMenuAnchor(null)
+    if (!movie) return
+    if (!window.confirm('强制覆盖重刮会重新拉取元数据并覆盖现有同步资料（个人评分与自定义标签仍受保护）。继续？')) return
+    const targetId = movie.id
+    syncTargetMovieIdRef.current = targetId
+    bridge.rescrapeMovie(targetId).then(result => { observeSync(result.taskId); setNotice(`${result.message} 可在任务中心查看进度。`) }).catch((reason: Error) => { syncTargetMovieIdRef.current = undefined; setNotice(reason.message) })
+  }
   const reidentifyNumber = () => movie && mutate(bridge.reidentifyMovieNumber(movie.id))
   const saveManualNumber = () => {
     if (!movie || !manualNumber.trim()) return
@@ -455,10 +731,15 @@ export default function MovieDetailPage() {
   }
   const refreshStatus = () => movie && loadMovie(movie.id).then(() => setNotice('状态已刷新')).catch((reason: Error) => setNotice(reason.message))
   const refreshImages = () => {
-    clearImageMemoryCache()
-    if (movie) loadMovie(movie.id).then(() => setNotice('图片状态已刷新')).catch((reason: Error) => setNotice(reason.message))
+    if (!movie) return
+    invalidateMovieImages(movie.id)
+    clearImageMemoryCacheForMovie(movie.id)
+    loadMovie(movie.id).then(() => setNotice('图片状态已刷新')).catch((reason: Error) => setNotice(reason.message))
   }
-  const rebuildCache = () => bridge.rebuildImageCache().then(result => setNotice(`${result.message}，${result.totalItems} 部影片`)).catch((reason: Error) => setNotice(reason.message))
+  const rebuildCache = () => {
+    if (!window.confirm('重新生成缓存会为整个媒体库重建缩略图缓存（可能需要数分钟）。确定继续？')) return
+    bridge.rebuildImageCache().then(result => setNotice(`${result.message}，${result.totalItems} 部影片`)).catch((reason: Error) => setNotice(reason.message))
+  }
   const setScreenshotAsDisplay = async (asset: ImageAsset, confirmed = false) => {
     if (!movie) return
     setScreenshotContext(undefined)
@@ -469,7 +750,8 @@ export default function MovieDetailPage() {
         setDisplayConfirmation(asset)
         return
       }
-      clearImageMemoryCache()
+      invalidateMovieImages(movie.id)
+      clearImageMemoryCacheForMovie(movie.id)
       setHeroOverrideUrl(undefined)
       await loadMovie(movie.id)
       window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: movie.id }))
@@ -482,8 +764,19 @@ export default function MovieDetailPage() {
   }
   const replacePoster = () => {
     if (!movie) return
+    const targetId = movie.id
     setBusy(true)
-    chooseAndReplaceMovieImage(movie.id, 'Poster').then(result => result && loadMovie(movie.id).then(() => setNotice(result.message))).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
+    chooseAndReplaceMovieImage(targetId, 'Poster').then(result => {
+      if (!result) return
+      invalidateCoverCrop(targetId)
+      invalidateMovieImages(targetId)
+      clearImageMemoryCacheForMovie(targetId)
+      invalidateMovieDetailCache(targetId)
+      return loadMovie(targetId).then(() => {
+        window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: targetId }))
+        setNotice(result.message)
+      })
+    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
   }
   const openMovieFolder = () => {
     if (!capabilities.canRevealLocalFile) {
@@ -522,7 +815,7 @@ export default function MovieDetailPage() {
     if (!movie) return
     const current = new Set((movie.tags ?? []).map((item) => item.id))
     const selected = new Set(selectedTags.map((item) => item.id))
-    mutate(bridge.updateMovieTags(movie.id, [...selected].filter((tag) => !current.has(tag)), [...current].filter((tag) => !selected.has(tag))))
+    mutate(bridge.updateMovieTags(movie.id, [...selected].filter((tag) => !current.has(tag)), [...current].filter((tag) => !selected.has(tag))), true)
     setTagDialog(false)
   }
   const toggleSelectedTag = (tag: NamedItem) => {
@@ -540,7 +833,7 @@ export default function MovieDetailPage() {
   }
   const saveActors = () => {
     if (!movie) return
-    mutate(bridge.setMovieActors(movie.id, selectedActors.map((item) => item.id)))
+    mutate(bridge.setMovieActors(movie.id, selectedActors.map((item) => item.id)), true)
     setActorDialog(false)
   }
   const previewDelete = () => {
@@ -624,31 +917,51 @@ export default function MovieDetailPage() {
       const height = Math.max(280, Math.min(rect.height - 132, window.innerHeight - top - 8))
       setTagDialogLayout({ top, left, width, height })
     }
+    const onScroll = (event: Event) => {
+      if (event.target instanceof HTMLElement && event.target.closest('.MuiDialog-root')) return
+      place()
+    }
     place()
     window.addEventListener('resize', place)
-    window.addEventListener('scroll', place, true)
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true) }
+    window.addEventListener('scroll', onScroll, true)
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', onScroll, true) }
   }, [tagDialog])
   useEffect(() => {
     const element = heroGridRef.current
     if (!element) return
-    const updateHeight = () => setPreservedHeroHeight(Math.round(Math.max(360, (element.clientWidth - 332) * 9 / 16)))
+    const updateHeight = () => setPreservedHeroHeight(Math.round(Math.max(320, (element.clientWidth - 652) * 9 / 16)))
     updateHeight()
     const observer = new ResizeObserver(updateHeight)
     observer.observe(element)
     return () => observer.disconnect()
   }, [movie?.id])
   const heroColumns = { xs: '1fr', xl: 'minmax(0, 1fr) 640px' }
+  const syncButtonLabel = syncTask && syncTargetMovieIdRef.current === movie?.id
+    ? (syncTask.stage || (syncTask.progress > 0 ? `同步中 ${Math.round(syncTask.progress)}%` : '同步中…'))
+    : '重新同步'
 
   return <Box sx={{ '@keyframes detailIn': { from: { opacity: 0, transform: 'translateY(10px)' }, to: { opacity: 1, transform: 'translateY(0)' } } }}>
-    {error && <Alert severity="error">{error}</Alert>}
-    {!movie && !error ? <Box sx={{ minHeight: 420, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : movie && <Stack spacing={1.75} sx={{ minWidth: 0, animation: 'detailIn .32s ease both', '@media (prefers-reduced-motion: reduce)': { animation: 'none' } }}>
+    {error && <Alert severity="error" sx={{ mb: 1.5 }} action={<Stack direction="row" spacing={.75}>
+      <Button color="inherit" size="small" onClick={() => { const movieId = Number(id); if (Number.isFinite(movieId)) { setError(''); void loadMovie(movieId).catch((reason: Error) => setError(reason.message)) } }}>重试</Button>
+      <Button color="inherit" size="small" onClick={() => navigate(-1)}>返回</Button>
+    </Stack>}>{error}</Alert>}
+    {!movie && !error ? <Box sx={{ minHeight: 420, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : movie && <Stack spacing={1.75} sx={{ minWidth: 0, opacity: switching ? .65 : 1, transition: 'opacity .15s ease', animation: 'detailIn .24s ease both', '@media (prefers-reduced-motion: reduce)': { animation: 'none', transition: 'none' } }}>
       <Box ref={heroGridRef} sx={{ display: 'grid', gridTemplateColumns: heroColumns, gap: 1.5, minWidth: 0, alignItems: 'start' }}>
         <Stack spacing={1.75} sx={{ minWidth: 0 }}>
-          <Box sx={{ aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 250, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1 }}>
-          {displayedHeroImageUrl && !posterFailed ? <SmartImage src={displayedHeroImageUrl} alt={movie.code || movie.title || ''} fit="contain" eager bgcolor="background.default" onError={() => setPosterFailed(true)}/> : <Typography color="text.disabled">{posterFailed ? '图片损坏或不可用' : '暂无图片'}</Typography>}
-          </Box>
-          <DetailImageRail imageTab={imageTab} displayedImages={displayedImages} heroImageUrl={heroImageUrl} heroOverrideUrl={heroOverrideUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }}/>
+          <Tooltip title={displayedHeroImageUrl && !posterFailed ? '点击查看大图' : ''} placement="bottom">
+            <Box
+              onClick={() => {
+                if (!displayedHeroImageUrl || posterFailed) return
+                const list = displayedImages.length ? displayedImages : (defaultHeroAsset ? [defaultHeroAsset] : [])
+                const index = Math.max(0, list.findIndex((asset) => asset.url === displayedHeroImageUrl))
+                if (list.length) openViewer(list, index)
+              }}
+              sx={{ aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 250, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default' }}
+            >
+              {displayedHeroImageUrl && !posterFailed ? <SmartImage src={displayedHeroImageUrl} alt={movie.code || movie.title || ''} fit="contain" eager fetchPriority="high" bgcolor="background.default" onError={() => setPosterFailed(true)}/> : <Typography color="text.disabled">{posterFailed ? '图片损坏或不可用' : '暂无图片'}</Typography>}
+            </Box>
+          </Tooltip>
+          <DetailImageRail imageTab={imageTab} displayedImages={displayedImages} heroImageUrl={heroImageUrl} heroOverrideUrl={heroOverrideUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }}/>
         </Stack>
         <Stack ref={detailInfoRef} spacing={.75} sx={{ minWidth: 0, p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', borderRadius: 1 }}>
           <Box sx={{ minWidth: 0 }}>
@@ -698,6 +1011,7 @@ export default function MovieDetailPage() {
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
               <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={1} size="large" onChange={(_, value) => saveRating(value)} sx={{ '& .MuiRating-icon': { p: .25 } }}/>
               <Button size="small" disabled={!movie.userRatingSet} onClick={() => saveRating(null)}>清除评分</Button>
+              {shortcutsEnabled && <Typography variant="caption" color="text.secondary">快捷键 1–5 评分/收藏，0 清除</Typography>}
             </Stack>
           </DetailField>
           <DetailField label="我的标签">
@@ -708,11 +1022,21 @@ export default function MovieDetailPage() {
           </DetailField>
           <Box sx={{ position: 'sticky', bottom: 0, zIndex: 1, mt: 'auto', pt: 1, pb: .5, bgcolor: 'background.paper', borderTop: 1, borderColor: 'divider' }}>
             <Stack direction="row" spacing={1.25} useFlexGap sx={{ flexWrap: 'wrap' }}>
-              <Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button>
-              <Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play}>播放影片</Button>
-              <Button variant="outlined" startIcon={<SyncRoundedIcon/>} onClick={syncMetadata}>重新同步</Button>
-              <Button variant="outlined" startIcon={<NavigateBeforeRoundedIcon/>} disabled={!neighbors.previousId} onClick={() => go(neighbors.previousId)}>上一步</Button>
-              <Button variant="outlined" endIcon={<NavigateNextRoundedIcon/>} disabled={!neighbors.nextId} onClick={() => go(neighbors.nextId)}>下一步</Button>
+              <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button></Tooltip>
+              <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play}>播放影片</Button></Tooltip>
+              <Button variant="outlined" startIcon={<SyncRoundedIcon/>} disabled={Boolean(syncTask && syncTargetMovieIdRef.current === movie.id)} onClick={() => syncMetadata()}>{syncButtonLabel}</Button>
+              <Button variant="outlined" size="small" aria-label="更多同步选项" disabled={Boolean(syncTask && syncTargetMovieIdRef.current === movie.id)} onClick={(event) => setSyncMenuAnchor(event.currentTarget)} sx={{ minWidth: 36, px: 1 }}>▾</Button>
+              <Menu anchorEl={syncMenuAnchor} open={Boolean(syncMenuAnchor)} onClose={() => setSyncMenuAnchor(null)}>
+                <MenuItem onClick={() => syncMetadata()}>自动多源同步（补缺）</MenuItem>
+                <MenuItem onClick={() => syncMetadata('Amane')}>仅使用 Amane 同步</MenuItem>
+                <MenuItem onClick={() => syncMetadata('MetaTube')}>仅使用 MetaTube 同步</MenuItem>
+                <MenuItem onClick={() => syncMetadata('JavBus')}>仅使用 JavBus 同步</MenuItem>
+                <MenuItem onClick={() => syncMetadata('MDC-NG')}>仅使用 MDC-NG 同步</MenuItem>
+                <Divider/>
+                <MenuItem onClick={rescrapeMetadata} sx={{ color: 'warning.main' }}>强制覆盖重刮</MenuItem>
+              </Menu>
+              <Tooltip title={shortcutsEnabled ? '上一部 (←)' : ''}><span><Button variant="outlined" startIcon={<NavigateBeforeRoundedIcon/>} disabled={!neighbors.previousId} onClick={() => go(neighbors.previousId)}>上一部</Button></span></Tooltip>
+              <Tooltip title={shortcutsEnabled ? '下一部 (→)' : ''}><span><Button variant="outlined" endIcon={<NavigateNextRoundedIcon/>} disabled={!neighbors.nextId} onClick={() => go(neighbors.nextId)}>下一部</Button></span></Tooltip>
             </Stack>
           </Box>
           {playableFiles.length > 1 && <Box sx={{ minWidth: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1 }}>
@@ -741,7 +1065,7 @@ export default function MovieDetailPage() {
         <SectionTitle icon={<FolderRoundedIcon/>} title="文件信息"/>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px minmax(0,1fr)' }, gap: 1 }}>
           <Typography color="text.secondary">文件名：</Typography><Typography sx={{ overflowWrap: 'anywhere' }}>{primaryFile?.fileName || '暂无'}</Typography>
-          <Typography color="text.secondary">分辨率：</Typography><Typography>未读取</Typography>
+          <Typography color="text.secondary">分辨率：</Typography><Typography>{primaryFile?.resolutionWidth && primaryFile?.resolutionHeight ? `${primaryFile.resolutionWidth} × ${primaryFile.resolutionHeight}` : '未读取'}</Typography>
           <Typography color="text.secondary">视频编码：</Typography><Typography>未读取</Typography>
           <Typography color="text.secondary">音频编码：</Typography><Typography>未读取</Typography>
           <Typography color="text.secondary">大小：</Typography><Typography>{formatSize(primaryFile?.fileSize ?? 0)}</Typography>
@@ -903,9 +1227,9 @@ export default function MovieDetailPage() {
 
     <Dialog open={Boolean(currentViewer)} onClose={() => setViewerItems([])} maxWidth="lg" fullWidth>
       <DialogTitle>{imageTab === 'stills' ? '剧照' : '截图'} {viewerItems.length ? `${viewerIndex + 1} / ${viewerItems.length}` : ''}</DialogTitle>
-      <DialogContent onWheel={event => { event.preventDefault(); setZoom(value => Math.max(.4, Math.min(4, value + (event.deltaY < 0 ? .15 : -.15)))) }} sx={{ height: '72vh', display: 'grid', placeItems: 'center', overflow: 'auto', bgcolor: 'background.default' }}>
+      <DialogContent ref={viewerContentRef} sx={{ height: '72vh', display: 'grid', placeItems: 'center', overflow: 'auto', bgcolor: 'background.default' }}>
         {currentViewerImage.url && (
-          <Box component="img" ref={viewerImageRef} src={currentViewerImage.url} alt={currentViewer?.type} onError={() => { void currentViewerImage.retryOnce() }} onDoubleClick={enterFullscreen} sx={{ maxWidth: zoom === 1 ? '100%' : 'none', maxHeight: zoom === 1 ? '100%' : 'none', transform: `scale(${zoom})`, transformOrigin: 'center', transition: 'transform .12s ease' }}/>
+          <Box component="img" ref={viewerImageRef} src={currentViewerImage.url} alt={currentViewer?.type} decoding="async" onError={() => { void currentViewerImage.retryOnce() }} onDoubleClick={enterFullscreen} sx={{ maxWidth: zoom === 1 ? '100%' : 'none', maxHeight: zoom === 1 ? '100%' : 'none', transform: `scale(${zoom})`, transformOrigin: 'center', transition: 'transform .12s ease' }}/>
         )}
       </DialogContent>
       <DialogActions>

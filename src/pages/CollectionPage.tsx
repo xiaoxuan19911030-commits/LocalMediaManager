@@ -4,7 +4,8 @@ import CheckRoundedIcon from '@mui/icons-material/CheckRounded'
 import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRightRounded'
 import { Divider, MenuItem, MenuList, Paper, Snackbar } from '@mui/material'
 import type { MouseEvent } from 'react'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { MovieWall } from '@/components/workspace/MovieWall'
 import { bridge } from '@/services/bridge'
@@ -16,6 +17,7 @@ const FAVORITES_DEFAULTS = { favorite: true, fileStatus: 'include-missing' } as 
 const HISTORY_DEFAULTS = { watched: true, fileStatus: 'include-missing' } as const
 
 export default function CollectionPage({ kind }: { kind: 'favorites' | 'history' }) {
+  const navigate = useNavigate()
   const favorite = kind === 'favorites'
   const [notice, setNotice] = useState('')
   const [selected, setSelected] = useState<number[]>([])
@@ -27,8 +29,17 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
   const cropSubmenuRef = useRef<HTMLDivElement>(null)
   const [cropSubmenuOpen, setCropSubmenuOpen] = useState(false)
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
+
+  useEffect(() => {
+    setEditMode(false)
+    setSelected([])
+    setContextMenu(undefined)
+    setCropSubmenuOpen(false)
+    setReloadSignal(0)
+  }, [kind])
+
   const closeContextMenu = () => { setContextMenu(undefined); setCropSubmenuOpen(false) }
-  const openContextMenu = (event: MouseEvent, item: MediaItem) => {
+  const openContextMenu = useCallback((event: MouseEvent, item: MediaItem) => {
     event.preventDefault()
     setCropSubmenuOpen(false)
     setContextMenu({
@@ -38,7 +49,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
       cropMode: 'AutoFace',
     })
     bridge.coverCrop(item.dataId).then(crop => setContextMenu(current => current?.item.dataId === item.dataId ? { ...current, cropMode: crop.mode } : current)).catch(() => undefined)
-  }
+  }, [])
   useEffect(() => {
     if (!contextMenu) return
     const close = () => closeContextMenu()
@@ -65,26 +76,29 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [contextMenu])
-  const refresh = () => setReloadSignal((value) => value + 1)
   const enterEditMode = () => { setEditMode(true); setSelected([]) }
   const exitEditMode = () => { setEditMode(false); setSelected([]); closeContextMenu() }
-  const toggleSelect = (item: MediaItem) => setSelected((current) => current.includes(item.dataId) ? current.filter((id) => id !== item.dataId) : [...current, item.dataId])
   const toggleSelectPage = (items: MediaItem[]) => {
     const pageIds = items.map((item) => item.dataId)
     const allSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id))
     setSelected((current) => allSelected ? current.filter((id) => !pageIds.includes(id)) : Array.from(new Set([...current, ...pageIds])))
   }
   const syncContextMovie = () => { const item = contextMenu?.item; closeContextMenu(); if (item) bridge.syncMovie(item.dataId).then((result) => setNotice(`${result.message} 可在任务中心查看进度。`)).catch((reason: Error) => setNotice(reason.message)) }
-  const setContextCropMode = (mode: 'AutoFace' | 'Left' | 'Center' | 'Right') => { const item = contextMenu?.item; closeContextMenu(); if (item) bridge.setCoverCrop(item.dataId, mode).then(() => { window.dispatchEvent(new CustomEvent('lmm:cover-crop-updated', { detail: item.dataId })); setNotice('封面裁切已更新'); refresh() }).catch((reason: Error) => setNotice(reason.message)) }
+  const setContextCropMode = (mode: 'AutoFace' | 'Left' | 'Center' | 'Right') => { const item = contextMenu?.item; closeContextMenu(); if (item) bridge.setCoverCrop(item.dataId, mode).then(() => { window.dispatchEvent(new CustomEvent('lmm:cover-crop-updated', { detail: item.dataId })); setNotice('封面裁切已更新') }).catch((reason: Error) => setNotice(reason.message)) }
   const generateContextImage = (type: string) => { const item = contextMenu?.item; closeContextMenu(); if (item) bridge.generateMovieImage(item.dataId, type).then((result) => setNotice(`${result.message} 可在任务中心查看进度。`)).catch((reason: Error) => setNotice(reason.message)) }
   const openContextLocation = () => { const item = contextMenu?.item; closeContextMenu(); if (!clientCapabilities().canRevealLocalFile) { setNotice('远程媒体无法直接打开文件位置。'); return } if (item?.path) desktopPlatform.revealFile(item.path).then((message) => setNotice(message)).catch((reason: Error) => setNotice(reason.message)); else setNotice('没有可定位的影片文件') }
+  const openContextRename = () => {
+    const movieIds = editMode && selected.length > 0 ? selected : contextMenu?.item ? [contextMenu.item.dataId] : []
+    closeContextMenu()
+    if (movieIds.length) navigate('/organizer', { state: { lmmOrganizerRequest: { action: 'rename', movieIds } } })
+  }
   const openSafeDelete = (movieIds: number[]) => {
     closeContextMenu()
     const command = { movieIds, mode: 'permanent', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
   }
   const closeDeleteDialog = () => setDeleteCommand(undefined)
-  const handleDeleteLaunched = (result: { message: string }) => { setNotice(`${result.message} 可在任务中心查看结果。`); closeDeleteDialog() }
+  const handleDeleteLaunched = (result: { message: string }) => { setNotice(`${result.message} 可在任务中心查看结果。`); closeDeleteDialog(); setSelected([]) }
   const createFilteredSync = async (filters: AdvancedSearchFilters) => {
     if (syncAllBusy) return
     setSyncAllBusy(true)
@@ -100,20 +114,39 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
   const createBatchSync = () => selected.length && bridge.createBatchSync(selected)
     .then((result) => { setNotice(result.message); setSelected([]) })
     .catch((reason: Error) => setNotice(reason.message))
-  const createBatchImageTasks = (type: string) => selected.length && Promise.all(selected.map((id) => bridge.generateMovieImage(id, type)))
-    .then((results) => { setNotice(`已创建 ${results.length} 个${type === 'GIF' ? ' GIF' : '截图'}任务，可在任务中心查看进度。`); setSelected([]) })
-    .catch((reason: Error) => setNotice(reason.message))
+  const createBatchImageTasks = async (type: string) => {
+    if (!selected.length) return
+    const ids = [...selected]
+    let succeeded = 0
+    let failed = 0
+    for (let i = 0; i < ids.length; i += 4) {
+      const chunk = await Promise.allSettled(ids.slice(i, i + 4).map((id) => bridge.generateMovieImage(id, type, false)))
+      for (const item of chunk) {
+        if (item.status === 'fulfilled') succeeded += 1
+        else failed += 1
+      }
+    }
+    setNotice(`已创建 ${succeeded} 个${type === 'GIF' ? ' GIF' : '截图'}任务${failed ? `（${failed} 个失败）` : ''}，可在任务中心查看进度。`)
+    setSelected([])
+  }
+  const handleSelectMovie = useCallback((item: MediaItem, checked: boolean) => {
+    setSelected((current) => checked ? Array.from(new Set([...current, item.dataId])) : current.filter((id) => id !== item.dataId))
+  }, [])
+  const handleOpenMovie = useCallback((item: MediaItem, openDefault: () => void) => {
+    if (editMode) setSelected((current) => current.includes(item.dataId) ? current.filter((id) => id !== item.dataId) : [...current, item.dataId])
+    else openDefault()
+  }, [editMode])
 
   return <>
-    <MovieWall title={favorite ? '我的收藏' : '最近播放'}
+    <MovieWall key={kind} title={favorite ? '我的收藏' : '最近播放'}
       description={(total) => favorite ? `共 ${total} 部已收藏影片。` : `共 ${total} 部有播放记录的影片。`}
       stateKey={`lmm.movieWall.${kind}`}
       defaults={favorite ? FAVORITES_DEFAULTS : HISTORY_DEFAULTS}
       pageSize={48}
       reloadSignal={reloadSignal}
       selectable={editMode} selectedIds={selected}
-      onSelect={(item, checked) => setSelected((current) => checked ? Array.from(new Set([...current, item.dataId])) : current.filter((id) => id !== item.dataId))}
-      onOpenItem={(item, openDefault) => editMode ? toggleSelect(item) : openDefault()}
+      onSelect={handleSelectMovie}
+      onOpenItem={handleOpenMovie}
       primaryActions={(context) => {
         const { items } = context
         const pageIds = items.map((item) => item.dataId)
@@ -126,6 +159,12 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
           : [
             { key: 'selected-count', label: `已选择 ${selected.length} 部`, variant: 'text', color: 'inherit', disabled: true, onClick: () => undefined },
             { key: 'select-page', label: allSelected ? '取消当前页' : '全选当前页', variant: 'outlined', onClick: () => toggleSelectPage(items) },
+            ...(selected.length > 0 ? [
+              { key: 'batch-sync', label: '批量同步', variant: 'outlined' as const, onClick: () => { void createBatchSync() } },
+              { key: 'batch-screenshot', label: '批量截图', variant: 'outlined' as const, onClick: () => { void createBatchImageTasks('Screenshot') } },
+              { key: 'batch-rename', label: '批量重命名', variant: 'outlined' as const, onClick: openContextRename },
+              { key: 'batch-delete', label: '删除', variant: 'outlined' as const, color: 'error' as const, onClick: () => openSafeDelete(selected) },
+            ] : []),
             { key: 'cancel-edit', label: '取消', variant: 'outlined', color: 'inherit', onClick: () => setSelected([]) },
             { key: 'done', label: '完成', variant: 'contained', onClick: exitEditMode },
           ]
@@ -139,13 +178,12 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
           <MenuItem key="batch-sync" onClick={() => { closeContextMenu(); void createBatchSync() }}>批量同步信息</MenuItem>,
           <MenuItem key="batch-screenshot" onClick={() => { closeContextMenu(); void createBatchImageTasks('Screenshot') }}>批量生成截图</MenuItem>,
           <MenuItem key="batch-gif" onClick={() => { closeContextMenu(); void createBatchImageTasks('GIF') }}>批量生成 GIF</MenuItem>,
-          <MenuItem key="batch-rename" onClick={() => { closeContextMenu(); setNotice('批量重命名请到批量整理流程中执行。') }}>批量重命名</MenuItem>,
+          <MenuItem key="batch-rename" onClick={openContextRename}>批量重命名</MenuItem>,
           <Divider key="batch-divider"/>,
           <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>永久删除原始影片</MenuItem>,
         ] : [
           <MenuItem key="sync" onClick={syncContextMovie}>同步信息</MenuItem>,
           <Divider key="divider-1"/>,
-          <Divider key="crop-divider"/>,
           <MenuItem key="crop" onMouseEnter={() => setCropSubmenuOpen(true)} onClick={() => setCropSubmenuOpen((open) => !open)} aria-haspopup="menu" aria-expanded={cropSubmenuOpen}>裁切封面<KeyboardArrowRightRoundedIcon fontSize="small" sx={{ ml: 'auto' }}/></MenuItem>,
           <MenuItem key="screenshot" onClick={() => generateContextImage('Screenshot')}>生成截图</MenuItem>,
           <MenuItem key="gif" onClick={() => generateContextImage('GIF')}>生成 GIF</MenuItem>,

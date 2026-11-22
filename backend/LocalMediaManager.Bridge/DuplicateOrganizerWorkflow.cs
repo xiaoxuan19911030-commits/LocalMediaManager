@@ -33,11 +33,9 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
         SafeDeletePreview safePreview = await safeDelete.PreviewAsync(new(deleteIds, "permanent", true), token);
 
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
-        var merges = new List<DuplicateMergePreview>();
+        List<DuplicateMergePreview> merges = await BuildMergePreviewsAsync(connection, groups, token);
         var blockers = new List<string>();
-        foreach (DuplicateDeleteGroupCommand group in groups) {
-            DuplicateMergePreview merge = await BuildMergePreviewAsync(connection, group, token);
-            merges.Add(merge);
+        foreach (DuplicateMergePreview merge in merges) {
             if (merge.RatingConflict) {
                 string message = $"{merge.GroupKey}: 评分冲突，系统不会静默覆盖保留项已有评分。";
                 blockers.Add(message);
@@ -69,13 +67,14 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
         if (!confirmations.TryGetValue(request.ConfirmationToken, out var saved) || saved.Expires < DateTimeOffset.UtcNow)
             throw new UnauthorizedAccessException("重复删除确认已失效，请重新预览。");
         DuplicateDeletePreview preview = saved.Preview;
-        VerifyToken(Token(NormalizeGroups(request.Groups), preview.SafeDelete, preview.Merges), request.ConfirmationToken);
+        DuplicateDeleteGroupCommand[] normalizedGroups = NormalizeGroups(request.Groups);
+        VerifyToken(Token(normalizedGroups, preview.SafeDelete, preview.Merges), request.ConfirmationToken);
         if (request.ConfirmCount != preview.SafeDelete.MovieCount || !request.ConfirmOriginalMedia || !request.DeleteDatabaseInfo)
             throw new UnauthorizedAccessException("永久删除必须确认影片数量和原始视频不可恢复删除。");
         await using SqliteConnection check = await OpenAsync(SqliteOpenMode.ReadOnly, token);
-        foreach (DuplicateDeleteGroupCommand group in NormalizeGroups(request.Groups)) {
-            DuplicateMergePreview current = await BuildMergePreviewAsync(check, group, token);
-            DuplicateMergePreview original = preview.Merges.Single(merge => merge.GroupKey == group.GroupKey);
+        List<DuplicateMergePreview> currentMerges = await BuildMergePreviewsAsync(check, normalizedGroups, token);
+        foreach (DuplicateMergePreview current in currentMerges) {
+            DuplicateMergePreview original = preview.Merges.Single(merge => merge.GroupKey == current.GroupKey);
             if (JsonSerializer.Serialize(current) != JsonSerializer.Serialize(original))
                 throw new InvalidOperationException("重复影片用户资料已变化，请重新预览。");
         }
@@ -91,60 +90,100 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
             new(preview.SafeDelete.ConfirmationToken, true, deleteIds.Length, true), token, plans);
     }
 
-    private async Task<DuplicateMergePreview> BuildMergePreviewAsync(SqliteConnection connection, DuplicateDeleteGroupCommand group, CancellationToken token)
+    private async Task<List<DuplicateMergePreview>> BuildMergePreviewsAsync(SqliteConnection connection, IReadOnlyList<DuplicateDeleteGroupCommand> groups, CancellationToken token)
     {
-        long[] movieIds = group.CandidateMovieIds.Append(group.KeepMovieId).Distinct().Order().ToArray();
-        await EnsureMoviesExistAsync(connection, movieIds, token);
-        long[] deleteIds = group.CandidateMovieIds.Where(id => id != group.KeepMovieId).Distinct().Order().ToArray();
-        if (deleteIds.Length == 0) throw new ArgumentException($"{group.GroupKey}: 没有待处理候选。");
+        long[] allMovieIds = groups
+            .SelectMany(group => group.CandidateMovieIds.Append(group.KeepMovieId))
+            .Distinct()
+            .Order()
+            .ToArray();
+        string idsJson = JsonSerializer.Serialize(allMovieIds);
 
-        var states = new List<UserState>();
+        var existingMovies = new HashSet<long>();
+        await using (SqliteCommand existCommand = connection.CreateCommand()) {
+            existCommand.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
+            existCommand.Parameters.AddWithValue("$ids", idsJson);
+            await using SqliteDataReader reader = await existCommand.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) existingMovies.Add(reader.GetInt64(0));
+        }
+
+        var statesByMovie = new Dictionary<long, UserState>();
         await using (SqliteCommand command = connection.CreateCommand()) {
-            command.CommandText = $"""
+            command.CommandText = """
                 SELECT MovieId,COALESCE(IsFavorite,0),COALESCE(UserRating,0),COALESCE(HasUserRating,CASE WHEN COALESCE(UserRating,0)>0 THEN 1 ELSE 0 END),
                        COALESCE(PlayCount,0),LastPlayedAt,Notes
                   FROM UserMovieState
-                 WHERE MovieId IN ({Placeholders(movieIds, "s")})
+                 WHERE MovieId IN (SELECT value FROM json_each($ids))
                 """;
-            AddIds(command, movieIds, "s");
+            command.Parameters.AddWithValue("$ids", idsJson);
             await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
-            while (await reader.ReadAsync(token))
-                states.Add(new(reader.GetInt64(0), reader.GetInt64(1)==1, reader.GetDouble(2), reader.GetInt64(3)==1,
-                    reader.GetInt64(4), Text(reader, 5), Text(reader, 6)));
+            while (await reader.ReadAsync(token)) {
+                long movieId = reader.GetInt64(0);
+                statesByMovie[movieId] = new(movieId, reader.GetInt64(1) == 1, reader.GetDouble(2), reader.GetInt64(3) == 1,
+                    reader.GetInt64(4), Text(reader, 5), Text(reader, 6));
+            }
         }
 
-        UserState keep = states.FirstOrDefault(state => state.MovieId == group.KeepMovieId) ?? new(group.KeepMovieId, false, 0, false, 0, null, null);
-        bool favorite = states.Any(state => state.Favorite);
-        var rated = states.Where(state => state.HasRating).Select(state => state.Rating).Distinct().Order().ToArray();
-        bool ratingConflict = rated.Length > 1;
-        double? rating = rated.Length == 1 ? rated[0] : keep.HasRating ? keep.Rating : null;
-        string? ratingDetail = ratingConflict ? $"候选中存在多个评分：{string.Join(", ", rated.Select(value => value.ToString("0.##")))}；保留项当前评分为 {(keep.HasRating ? keep.Rating.ToString("0.##") : "未评分")}。" : null;
-        long playCount = states.Sum(state => state.PlayCount);
-        string? lastPlayed = states.Select(state => state.LastPlayedAt).Where(value => !string.IsNullOrWhiteSpace(value)).Order(StringComparer.Ordinal).LastOrDefault();
-        var notes = states.Select(state => state.Notes?.Trim()).Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.Ordinal).ToArray();
-        bool notesConflict = notes.Length > 1;
-        string? notesDetail = notesConflict ? "多个候选存在不同用户备注，不能静默合并。" : null;
-
-        var tags = new List<string>();
+        var tagsByMovie = new Dictionary<long, List<string>>();
         await using (SqliteCommand tagsCommand = connection.CreateCommand()) {
-            tagsCommand.CommandText = $"""
-                SELECT DISTINCT t.Name
+            tagsCommand.CommandText = """
+                SELECT mt.MovieId, t.Name
                   FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId
-                 WHERE mt.MovieId IN ({Placeholders(movieIds, "t")})
+                 WHERE mt.MovieId IN (SELECT value FROM json_each($ids))
                  ORDER BY t.Name COLLATE NOCASE
                 """;
-            AddIds(tagsCommand, movieIds, "t");
+            tagsCommand.Parameters.AddWithValue("$ids", idsJson);
             await using SqliteDataReader reader = await tagsCommand.ExecuteReaderAsync(token);
-            while (await reader.ReadAsync(token)) tags.Add(reader.GetString(0));
+            while (await reader.ReadAsync(token)) {
+                long movieId = reader.GetInt64(0);
+                if (!tagsByMovie.TryGetValue(movieId, out List<string>? list))
+                    tagsByMovie[movieId] = list = [];
+                list.Add(reader.GetString(1));
+            }
         }
 
-        var warnings = new List<string>();
-        if (favorite && !keep.Favorite) warnings.Add("任一候选已收藏，保留项将设为收藏。");
-        if (tags.Count > 0) warnings.Add("自定义标签将取并集并绑定到保留项。");
-        if (playCount > keep.PlayCount) warnings.Add("播放次数将合并到保留项。");
-        if (!string.IsNullOrWhiteSpace(lastPlayed) && lastPlayed != keep.LastPlayedAt) warnings.Add("最后播放时间将保留最新值。");
-        return new(group.GroupKey, group.KeepMovieId, deleteIds, favorite && !keep.Favorite, rating, ratingConflict, ratingDetail,
-            tags, playCount, lastPlayed, notesConflict, notesDetail, warnings);
+        var results = new List<DuplicateMergePreview>(groups.Count);
+        foreach (DuplicateDeleteGroupCommand group in groups) {
+            long[] movieIds = group.CandidateMovieIds.Append(group.KeepMovieId).Distinct().Order().ToArray();
+            if (movieIds.Any(id => !existingMovies.Contains(id)))
+                throw new KeyNotFoundException("重复组包含已不存在的影片，请重新扫描重复结果。");
+            long[] deleteIds = group.CandidateMovieIds.Where(id => id != group.KeepMovieId).Distinct().Order().ToArray();
+            if (deleteIds.Length == 0) throw new ArgumentException($"{group.GroupKey}: 没有待处理候选。");
+
+            var states = new List<UserState>(movieIds.Length);
+            foreach (long id in movieIds)
+                if (statesByMovie.TryGetValue(id, out UserState? state)) states.Add(state);
+
+            UserState keep = statesByMovie.TryGetValue(group.KeepMovieId, out UserState? keepState)
+                ? keepState
+                : new(group.KeepMovieId, false, 0, false, 0, null, null);
+            bool favorite = states.Any(state => state.Favorite);
+            var rated = states.Where(state => state.HasRating).Select(state => state.Rating).Distinct().Order().ToArray();
+            bool ratingConflict = rated.Length > 1;
+            double? rating = rated.Length == 1 ? rated[0] : keep.HasRating ? keep.Rating : null;
+            string? ratingDetail = ratingConflict ? $"候选中存在多个评分：{string.Join(", ", rated.Select(value => value.ToString("0.##")))}；保留项当前评分为 {(keep.HasRating ? keep.Rating.ToString("0.##") : "未评分")}。" : null;
+            long playCount = states.Sum(state => state.PlayCount);
+            string? lastPlayed = states.Select(state => state.LastPlayedAt).Where(value => !string.IsNullOrWhiteSpace(value)).Order(StringComparer.Ordinal).LastOrDefault();
+            var notes = states.Select(state => state.Notes?.Trim()).Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.Ordinal).ToArray();
+            bool notesConflict = notes.Length > 1;
+            string? notesDetail = notesConflict ? "多个候选存在不同用户备注，不能静默合并。" : null;
+
+            var tagSet = new HashSet<string>(StringComparer.Ordinal);
+            foreach (long id in movieIds) {
+                if (tagsByMovie.TryGetValue(id, out List<string>? movieTags))
+                    foreach (string tag in movieTags) tagSet.Add(tag);
+            }
+            List<string> tags = tagSet.Order(StringComparer.OrdinalIgnoreCase).ToList();
+
+            var warnings = new List<string>();
+            if (favorite && !keep.Favorite) warnings.Add("任一候选已收藏，保留项将设为收藏。");
+            if (tags.Count > 0) warnings.Add("自定义标签将取并集并绑定到保留项。");
+            if (playCount > keep.PlayCount) warnings.Add("播放次数将合并到保留项。");
+            if (!string.IsNullOrWhiteSpace(lastPlayed) && lastPlayed != keep.LastPlayedAt) warnings.Add("最后播放时间将保留最新值。");
+            results.Add(new(group.GroupKey, group.KeepMovieId, deleteIds, favorite && !keep.Favorite, rating, ratingConflict, ratingDetail,
+                tags, playCount, lastPlayed, notesConflict, notesDetail, warnings));
+        }
+        return results;
     }
 
     private static DuplicateDeleteGroupCommand[] NormalizeGroups(IReadOnlyList<DuplicateDeleteGroupCommand> groups)
@@ -164,13 +203,6 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
             throw new ArgumentException("重复组标识必须唯一。");
         return normalized;
     }
-
-    private static async Task EnsureMoviesExistAsync(SqliteConnection connection, long[] movieIds, CancellationToken token)
-    {
-        long count = await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM Movies WHERE Id IN ({Placeholders(movieIds, "m")})", token, AddIdsToParams(movieIds, "m"));
-        if (count != movieIds.Length) throw new KeyNotFoundException("重复组包含已不存在的影片，请重新扫描重复结果。");
-    }
-
 
     private static string Token(IReadOnlyList<DuplicateDeleteGroupCommand> groups, SafeDeletePreview safeDelete, IReadOnlyList<DuplicateMergePreview> merges)
     {
@@ -192,37 +224,12 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(token);
-        await ExecuteAsync(connection, null, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;", token);
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, mode, token,
+            busyTimeoutOverrideMs: mode == SqliteOpenMode.ReadOnly ? null : 5000);
         return connection;
     }
 
-    private static string Placeholders(IReadOnlyList<long> ids, string prefix) => string.Join(",", ids.Select((_, index) => $"${prefix}{index}"));
-    private static void AddIds(SqliteCommand command, IReadOnlyList<long> ids, string prefix)
-    {
-        for (int index = 0; index < ids.Count; index++) command.Parameters.AddWithValue($"${prefix}{index}", ids[index]);
-    }
-    private static (string, object?)[] AddIdsToParams(IReadOnlyList<long> ids, string prefix, params (string, object?)[] extra) =>
-        extra.Concat(ids.Select((id, index) => ($"${prefix}{index}", (object?)id))).ToArray();
     private static string? Text(SqliteDataReader reader, int index) => reader.IsDBNull(index) ? null : reader.GetString(index);
-
-    private static async Task ExecuteAsync(SqliteConnection connection, SqliteTransaction? transaction, string sql, CancellationToken token,
-        params (string Name, object? Value)[] parameters)
-    {
-        await using SqliteCommand command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = sql;
-        foreach ((string name, object? value) in parameters) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        await command.ExecuteNonQueryAsync(token);
-    }
-
-    private static async Task<long> ScalarLongAsync(SqliteConnection connection, string sql, CancellationToken token,
-        params (string Name, object? Value)[] parameters)
-    {
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = sql;
-        foreach ((string name, object? value) in parameters) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0L);
-    }
 
     private sealed record UserState(long MovieId, bool Favorite, double Rating, bool HasRating, long PlayCount, string? LastPlayedAt, string? Notes);
 }

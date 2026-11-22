@@ -17,7 +17,7 @@ public sealed class MovieGroupingWorkflowService(string databasePath)
 {
     public async Task<IReadOnlyList<MovieGroupDto>> ReadAsync(long? movieId = null)
     {
-        await using SqliteConnection connection = await OpenAsync();
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly);
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT g.Id,g.CanonicalMovieId,m.Id,m.Code,m.Title,gm.SortOrder
@@ -56,6 +56,12 @@ public sealed class MovieGroupingWorkflowService(string databasePath)
             long order = await ScalarAsync(connection, transaction, "SELECT SortOrder FROM MovieGroupMembers WHERE GroupId=$group AND MovieId=$movie", ("$group", groupId), ("$movie", movieId));
             await ExecuteAsync(connection, transaction, "DELETE FROM MovieGroupMembers WHERE GroupId=$group AND MovieId=$movie", ("$group", groupId), ("$movie", movieId));
             await ExecuteAsync(connection, transaction, "UPDATE MovieGroupMembers SET SortOrder=SortOrder-1 WHERE GroupId=$group AND SortOrder>$order", ("$group", groupId), ("$order", order));
+            await ExecuteAsync(connection, transaction, """
+                UPDATE MovieGroups
+                   SET CanonicalMovieId=(SELECT MovieId FROM MovieGroupMembers WHERE GroupId=$group ORDER BY SortOrder,MovieId LIMIT 1),
+                       UpdatedAt=$at
+                 WHERE Id=$group AND CanonicalMovieId=$movie
+                """, ("$group", groupId), ("$movie", movieId), ("$at", Now()));
         }
         long audit = await AuditAsync(connection, transaction, "MovieGroupRemove", groupId, new { groupId, movieId });
         await transaction.CommitAsync();
@@ -117,7 +123,13 @@ public sealed class MovieGroupingWorkflowService(string databasePath)
         }
     }
 
-    private async Task<SqliteConnection> OpenAsync() { var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private }.ToString()); await connection.OpenAsync(); return connection; }
+    private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode = SqliteOpenMode.ReadWrite)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
+        await connection.OpenAsync();
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, mode);
+        return connection;
+    }
     private static string? Text(SqliteDataReader reader, int index) => reader.IsDBNull(index) ? null : reader.GetString(index);
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
     private static async Task<long> ScalarAsync(SqliteConnection c, SqliteTransaction t, string sql, params (string, object?)[] args) { await using var cmd=c.CreateCommand();cmd.Transaction=t;cmd.CommandText=sql;foreach(var (name,value) in args)cmd.Parameters.AddWithValue(name,value??DBNull.Value);return Convert.ToInt64(await cmd.ExecuteScalarAsync()); }

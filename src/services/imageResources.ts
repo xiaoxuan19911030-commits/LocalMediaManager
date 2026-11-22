@@ -38,11 +38,25 @@ function ticketUrl(resource: ImageResource, token: string) {
   return `${path.startsWith('http') ? '' : serverOrigin()}${path}${separator}ticket=${encodeURIComponent(token)}`
 }
 
-export async function prefetchMovieImageTickets(ids: number[]) {
+function ticketPrefetchKey(type: ImageResourceType, id: number) {
+  return `${serverOrigin()}:${type}:${id}`
+}
+
+function actorNoImageKey(id: number) {
+  return `${serverOrigin()}:actor:${id}`
+}
+
+function chunkIds(ids: number[], size = 96): number[][] {
+  const unique = [...new Set(ids.filter(id => Number.isInteger(id) && id > 0))]
+  const chunks: number[][] = []
+  for (let i = 0; i < unique.length; i += size) chunks.push(unique.slice(i, i + size))
+  return chunks
+}
+
+async function prefetchMovieImageTicketsChunk(ids: number[]) {
   const now = Date.now()
-  const unique = [...new Set(ids.filter(id => Number.isInteger(id) && id > 0))].slice(0, 96)
-  const missing = unique.filter(id => {
-    const key = `movie:${id}`
+  const missing = ids.filter(id => {
+    const key = ticketPrefetchKey('movie', id)
     const existing = prefetchedTickets.get(key)
     if (existing && existing.expiresAt > now + 15_000) return false
     if (existing) prefetchedTickets.delete(key)
@@ -55,18 +69,116 @@ export async function prefetchMovieImageTickets(ids: number[]) {
       for (const id of missing) {
         const ticket = values[String(id)]
         if (!ticket?.token || !ticket.expiresAt) continue
-        setPrefetchedTicket(`movie:${id}`, { token: ticket.token, expiresAt: Date.parse(ticket.expiresAt) })
+        setPrefetchedTicket(ticketPrefetchKey('movie', id), { token: ticket.token, expiresAt: Date.parse(ticket.expiresAt) })
       }
     } catch {
       // Individual resolution remains the fallback when the batch prefetch fails.
     }
   })()
-  for (const id of missing) inflightPrefetch.set(`movie:${id}`, batchPromise)
+  for (const id of missing) inflightPrefetch.set(ticketPrefetchKey('movie', id), batchPromise)
   try { await batchPromise } finally {
     for (const id of missing) {
-      if (inflightPrefetch.get(`movie:${id}`) === batchPromise) inflightPrefetch.delete(`movie:${id}`)
+      const key = ticketPrefetchKey('movie', id)
+      if (inflightPrefetch.get(key) === batchPromise) inflightPrefetch.delete(key)
     }
   }
+}
+
+export async function prefetchMovieImageTickets(ids: number[]) {
+  await Promise.all(chunkIds(ids).map(prefetchMovieImageTicketsChunk))
+}
+
+async function prefetchActorImageTicketsChunk(ids: number[]) {
+  const now = Date.now()
+  const missing = ids.filter(id => {
+    const key = ticketPrefetchKey('actor', id)
+    const existing = prefetchedTickets.get(key)
+    if (existing && existing.expiresAt > now + 15_000) return false
+    if (existing) prefetchedTickets.delete(key)
+    const retryAt = noImageActors.get(actorNoImageKey(id))
+    if (retryAt && retryAt > now) return false
+    return !inflightPrefetch.has(key)
+  })
+  if (missing.length === 0) return
+  const batchPromise = (async () => {
+    try {
+      const values = await bridge.actorImageTickets(missing)
+      for (const id of missing) {
+        const ticket = values[String(id)]
+        if (ticket?.hasImage === false) {
+          noImageActors.set(actorNoImageKey(id), Date.now() + missingActorRetryMs)
+          continue
+        }
+        if (!ticket?.token || !ticket.expiresAt) continue
+        setPrefetchedTicket(ticketPrefetchKey('actor', id), { token: ticket.token, expiresAt: Date.parse(ticket.expiresAt) })
+      }
+    } catch {
+      // Fallback to individual resolution.
+    }
+  })()
+  for (const id of missing) inflightPrefetch.set(ticketPrefetchKey('actor', id), batchPromise)
+  try { await batchPromise } finally {
+    for (const id of missing) {
+      const key = ticketPrefetchKey('actor', id)
+      if (inflightPrefetch.get(key) === batchPromise) inflightPrefetch.delete(key)
+    }
+  }
+}
+
+export async function prefetchActorImageTickets(ids: number[]) {
+  await Promise.all(chunkIds(ids).map(prefetchActorImageTicketsChunk))
+}
+
+async function prefetchAssetImageTicketsChunk(ids: number[]) {
+  const now = Date.now()
+  const missing = ids.filter(id => {
+    const key = ticketPrefetchKey('asset', id)
+    const existing = prefetchedTickets.get(key)
+    if (existing && existing.expiresAt > now + 15_000) return false
+    if (existing) prefetchedTickets.delete(key)
+    return !inflightPrefetch.has(key)
+  })
+  if (missing.length === 0) return
+  const batchPromise = (async () => {
+    try {
+      const values = await bridge.assetImageTickets(missing)
+      for (const id of missing) {
+        const ticket = values[String(id)]
+        if (!ticket?.token || !ticket.expiresAt) continue
+        setPrefetchedTicket(ticketPrefetchKey('asset', id), { token: ticket.token, expiresAt: Date.parse(ticket.expiresAt) })
+      }
+    } catch {
+      // Fallback to individual resolution.
+    }
+  })()
+  for (const id of missing) inflightPrefetch.set(ticketPrefetchKey('asset', id), batchPromise)
+  try { await batchPromise } finally {
+    for (const id of missing) {
+      const key = ticketPrefetchKey('asset', id)
+      if (inflightPrefetch.get(key) === batchPromise) inflightPrefetch.delete(key)
+    }
+  }
+}
+
+export async function prefetchAssetImageTickets(ids: number[]) {
+  await Promise.all(chunkIds(ids).map(prefetchAssetImageTicketsChunk))
+}
+
+export function peekResolvedImageResource(src?: string): string | undefined {
+  const normalized = normalizeWebAssetUrl(src)
+  if (!normalized) return undefined
+  const resource = imageResourceFromUrl(normalized)
+  if (!resource) return normalized
+  const key = resourceCacheKey(resource)
+  const cached = cache.get(key)
+  if (cached) return cached
+  const prefetched = prefetchedTickets.get(ticketPrefetchKey(resource.type, resource.id))
+  if (prefetched && prefetched.expiresAt > Date.now() + 5_000) {
+    const url = ticketUrl(resource, prefetched.token)
+    cache.set(key, { url, expiresAt: prefetched.expiresAt })
+    return url
+  }
+  return undefined
 }
 
 export function imageResourceFromUrl(src?: string): ImageResource | undefined {
@@ -91,13 +203,14 @@ export function imageResourceFromUrl(src?: string): ImageResource | undefined {
 export async function resolveImageResource(resource: ImageResource, force = false) {
   const key = resourceCacheKey(resource)
   if (resource.type === 'actor' && !force) {
-    const retryAt = noImageActors.get(key)
+    const noImageKey = actorNoImageKey(resource.id)
+    const retryAt = noImageActors.get(noImageKey)
     if (retryAt && retryAt > Date.now()) throw new Error('演员没有图片。')
-    if (retryAt) noImageActors.delete(key)
+    if (retryAt) noImageActors.delete(noImageKey)
   }
   const cached = cache.get(key)
   if (!force && cached) return cached
-  const prefetchKey = `${resource.type}:${resource.id}`
+  const prefetchKey = ticketPrefetchKey(resource.type, resource.id)
   const consumePrefetched = () => {
     const prefetched = prefetchedTickets.get(prefetchKey)
     if (!prefetched) return undefined
@@ -126,11 +239,13 @@ export async function resolveImageResource(resource: ImageResource, force = fals
     }
     const ticket = await bridge.imageTicket(resource.type, resource.id)
     if (resource.type === 'actor' && ticket.hasImage === false) {
-      noImageActors.set(key, Date.now() + missingActorRetryMs)
+      noImageActors.set(actorNoImageKey(resource.id), Date.now() + missingActorRetryMs)
       throw new Error('演员没有图片。')
     }
     if (!ticket.token || !ticket.expiresAt) throw new Error('图片凭证缺失。')
-    const url = ticketUrl(resource, ticket.token)
+    const path = ticketlessPath(resource.path)
+    const separator = path.includes('?') ? '&' : '?'
+    const url = `${path.startsWith('http') ? '' : serverOrigin()}${path}${separator}ticket=${encodeURIComponent(ticket.token)}`
     cache.set(key, { url, expiresAt: Date.parse(ticket.expiresAt) })
     return url
   })()
@@ -138,18 +253,37 @@ export async function resolveImageResource(resource: ImageResource, force = fals
   try { return await request } finally { if (inflight.get(key) === request) inflight.delete(key) }
 }
 
-export function invalidateImageResource(resource: ImageResource) { const key = resourceCacheKey(resource); cache.delete(key); prefetchedTickets.delete(`${resource.type}:${resource.id}`); if (resource.type === 'actor') noImageActors.delete(key) }
+export function invalidateImageResource(resource: ImageResource) {
+  const key = resourceCacheKey(resource)
+  cache.delete(key)
+  prefetchedTickets.delete(ticketPrefetchKey(resource.type, resource.id))
+  if (resource.type === 'actor') {
+    noImageActors.delete(actorNoImageKey(resource.id))
+    cache.deleteMatching?.(`:actor:${resource.id}:`)
+  }
+}
+export function invalidateMovieImages(movieId: number) {
+  prefetchedTickets.delete(ticketPrefetchKey('movie', movieId))
+  const marker = `:movie:${movieId}:`
+  cache.deleteMatching?.(marker)
+}
 export function clearImageResourceCache() { cache.clear(); prefetchedTickets.clear(); noImageActors.clear() }
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('lmm:runtime-changed', clearImageResourceCache)
+}
 
 export function useResolvedImageResource(src?: string) {
   src = normalizeWebAssetUrl(src)
-  const [url, setUrl] = useState<string | undefined>(() => imageResourceFromUrl(src) ? undefined : src)
+  const [url, setUrl] = useState<string | undefined>(() => peekResolvedImageResource(src))
   const retry = useRef(createOneShotRetry())
   useEffect(() => {
     let active = true
     retry.current = createOneShotRetry()
     const resource = imageResourceFromUrl(src)
     if (!resource) { setUrl(src); return () => { active = false } }
+    const immediate = peekResolvedImageResource(src)
+    if (immediate) { setUrl(immediate); return () => { active = false } }
     resolveImageResource(resource).then(value => { if (active) setUrl(value) }).catch(() => { if (active) setUrl(undefined) })
     return () => { active = false }
   }, [src])

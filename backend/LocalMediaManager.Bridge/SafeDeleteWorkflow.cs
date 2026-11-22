@@ -223,6 +223,7 @@ public sealed partial class SafeDeleteWorkflowService(
         _ = logTimer.ElapsedMilliseconds;
         DeleteDiagnosticStage.Record("DELETE_ACCEPTANCE", taskId, requestTimer.Elapsed.TotalMilliseconds,
             "Accepted", preview.MovieCount, new() { ["taskCreateMs"] = taskCreateMs, ["previewMs"] = previewMs });
+        TaskQueueWakeup.Signal(TaskQueueWakeup.SafeDelete);
         return new(taskId, "Pending", preview.MovieCount, $"{TaskLabel(taskType)}已进入任务中心。");
     }
 
@@ -264,7 +265,12 @@ public sealed partial class SafeDeleteWorkflowService(
     }
 
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "删除任务已暂停。", false);
-    public Task<TaskMutationResult> ResumeAsync(long id) => UpdateCommandAsync(id, "Pending", "Pending", "删除任务已继续。", false);
+    public async Task<TaskMutationResult> ResumeAsync(long id)
+    {
+        TaskMutationResult result = await UpdateCommandAsync(id, "Pending", "Pending", "删除任务已继续。", false);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.SafeDelete);
+        return result;
+    }
 
     public async Task<TaskMutationResult> CancelAsync(long id)
     {
@@ -288,6 +294,7 @@ public sealed partial class SafeDeleteWorkflowService(
             "UPDATE Tasks SET Status='Pending',Stage='Pending',Progress=0,ErrorMessage=NULL,CompletedAt=NULL,CancellationRequested=0,RetryCount=RetryCount+1,UpdatedAt=$at WHERE Id=$id",
             CancellationToken.None, ("$at", Now()), ("$id", id));
         await logs.WriteAsync(id, "Info", "删除任务已重新进入队列；已成功项目不会重复执行。");
+        TaskQueueWakeup.Signal(TaskQueueWakeup.SafeDelete);
         return new(id, "Pending", (int)snapshot.TotalItems,
             await IsDuplicateDeleteTaskAsync(id) ? "重复影片删除已重新进入队列；恢复保护将在未完成项成功后解除。" : "删除任务已重新进入队列。");
     }
@@ -300,8 +307,9 @@ public sealed partial class SafeDeleteWorkflowService(
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long wakeVersion = TaskQueueWakeup.Capture(TaskQueueWakeup.SafeDelete);
                 long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
-                if (taskId is null) { await Task.Delay(750, stoppingToken); continue; }
+                if (taskId is null) { await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.SafeDelete, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
                 try { await RunAsync(taskId.Value, linked.Token); }
@@ -445,30 +453,22 @@ public sealed partial class SafeDeleteWorkflowService(
         return files;
     }
 
+    private static readonly ConcurrentDictionary<string, bool> ExistingTablesCache = new(StringComparer.OrdinalIgnoreCase);
+
     private static async Task<bool> HasTableAsync(SqliteConnection db, string table, CancellationToken token, SqliteTransaction? tx = null)
     {
+        string cacheKey = $"{Path.GetFullPath(db.DataSource)}|{table}";
+        if (ExistingTablesCache.TryGetValue(cacheKey, out bool exists) && exists) return true;
         await using var query = db.CreateCommand();
         query.Transaction = tx;
         query.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$name";
         query.Parameters.AddWithValue("$name", table);
-        return Convert.ToInt64(await query.ExecuteScalarAsync(token)) != 0;
+        bool found = Convert.ToInt64(await query.ExecuteScalarAsync(token)) != 0;
+        if (found) ExistingTablesCache[cacheKey] = true;
+        return found;
     }
 
-    private static string ReferenceKey(string path)
-    {
-        // The same host file may be visible through two overlapping authorized
-        // roots. Compare its host location, not just two different mount IDs.
-        string? mapping = Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_MOUNTS");
-        if (!string.IsNullOrWhiteSpace(mapping)) {
-            using var document = JsonDocument.Parse(mapping);
-            foreach (var pair in document.RootElement.EnumerateObject()) {
-                string target = pair.Value.GetString()!;
-                if (path.StartsWith(target.TrimEnd('/') + "/", StringComparison.Ordinal))
-                    return Path.GetFullPath(pair.Name.TrimEnd('/') + path[target.TrimEnd('/').Length..]);
-            }
-        }
-        return Path.GetFullPath(path);
-    }
+    private static string ReferenceKey(string path) => MediaMutationGuard.ResolveHostPath(path);
 
     private static async Task<HashSet<string>> SharedPathsAsync(SqliteConnection db, long movieId, CancellationToken token, SqliteTransaction? tx = null, IEnumerable<string>? candidates = null)
     {
@@ -623,6 +623,11 @@ public sealed partial class SafeDeleteWorkflowService(
             var success = new SafeDeleteMovieResult(item.MovieId, item.Code, "Success", "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。", files.ToArray(), result.AuditId);
             await SaveMovieReceiptAsync(taskId, success, token, final, commit);
             await commit.CommitAsync(token);
+            LibraryCacheVersion.BumpMetadata(databasePath);
+            foreach (var file in item.Files) {
+                if (file.WillDelete && !string.IsNullOrWhiteSpace(file.IdentityTicket))
+                    await permanentFiles.CleanupCompletedReceiptAsync(file.Path, file.IdentityTicket, taskId, CancellationToken.None);
+            }
             finalDiagnostic.Complete();
             movieDiagnostic.Complete();
             return success;
@@ -815,6 +820,7 @@ public sealed partial class SafeDeleteWorkflowService(
                     metrics.DatabaseWriteMs += writeTimer.ElapsedMilliseconds;
                 }
             }
+            LibraryCacheVersion.BumpMetadata(databasePath);
             message = "重复媒体文件已移入回收站，影片及评分、收藏、标签和元数据已保留。";
         }
         else if (deleteDatabaseInfo) {

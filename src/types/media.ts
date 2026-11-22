@@ -319,12 +319,14 @@ export interface MovieNumberRecognition {
 export interface MovieNumberUpdateResult { changed: boolean; message: string; recognition: MovieNumberRecognition }
 
 export interface EntityCard { id: number; name: string; movieCount: number; imageUrl?: string }
+export interface TypedEntityCard extends EntityCard { entityType: string }
 export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string }
 export interface EntityPageResult { items: EntityCard[]; total: number; limit: number; offset: number }
+export interface AllEntitiesPageResult { items: TypedEntityCard[]; total: number; limit: number; offset: number }
 export interface RandomMovieResult { item?: MediaItem; items: MediaItem[]; total: number; limit: number }
 export interface AdvancedSearchFilters {
   query: string; actorId?: number; tagId?: number; directorId?: number; movieTagId?: number; customTagId?: number; genreId?: number; seriesId?: number; studioId?: number; favorite?: boolean; watched?: boolean; ratingMin?: number; ratingFilter?: string
-  metadata?: string; fileStatus?: string; metadataStatus?: string; libraryId?: number; sort?: string; limit?: number; offset?: number; targetFields?: string[]
+  metadata?: string; fileStatus?: string; metadataStatus?: string; imageStatus?: string; libraryId?: number; sort?: string; limit?: number; offset?: number; targetFields?: string[]
 }
 export interface MetadataOverview {
   totalMovies: number; scrapedMovies: number; completeMovies: number; pendingMovies: number; unscrapedMovies: number
@@ -550,7 +552,7 @@ export interface DuplicateDeletePreview {
 }
 
 export interface ImageAsset {
-  id: number; type: string; url?: string; ownership: string; locked: boolean; derived: boolean
+  id: number; type: string; url?: string; thumbnailUrl?: string; ownership: string; locked: boolean; derived: boolean
   primary: boolean; validationStatus: string; width: number; height: number; fileSize: number
   provider?: string; downloadedAt?: string; directory?: string
 }

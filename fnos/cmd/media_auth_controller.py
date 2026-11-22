@@ -15,6 +15,7 @@ import pathlib
 import sqlite3
 import pwd
 import re
+import signal
 import socket
 import stat
 import subprocess
@@ -29,7 +30,7 @@ GATEWAY = 'localmediamanager-gateway-proxy'
 DEFAULT_CONTROL = '/run/localmediamanager-media-auth'
 CONTROL = os.environ.get('LMM_CONTROL_DIR', DEFAULT_CONTROL)
 API_SOCKET = '/var/run/trim_open_gateway_apiscope.socket'
-POLL_SECONDS = 15
+POLL_SECONDS = 60
 DOCKER = '/usr/bin/docker'
 # Exit code for refusals that protect user data (wrong /data source, changed
 # non-media mounts). Lifecycle callbacks fail only on this code; every other
@@ -188,6 +189,20 @@ def atomic(path, content, mode=0o644):
                 os.unlink(temporary, dir_fd=fd)
             except FileNotFoundError:
                 pass
+
+
+def atomic_if_changed(path, content, mode=0o644):
+    parent, name = os.path.split(path)
+    try:
+        with directory(parent, create=False) as fd:
+            existing_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            with os.fdopen(existing_fd, 'r', encoding='utf-8') as stream:
+                if stream.read() == content:
+                    return False
+    except (FileNotFoundError, OSError, UnicodeDecodeError):
+        pass
+    atomic(path, content, mode)
+    return True
 
 
 def remove(path):
@@ -520,6 +535,8 @@ class Controller:
                 and ('LMM_BACKUP_ROOT=' + storage.get('backup_root', '/data/data/backups')) in env)
 
     def status(self, state):
+        if self.sync_state() == state:
+            return
         atomic(self.var + '/run/fnos-media-sync-status.json', json.dumps({'state': state, 'time': int(time.time())}) + '\n')
 
     def sync_state(self):
@@ -629,8 +646,9 @@ class Controller:
                 self.protect_existing_mounts(server, document)
         stage('COMPOSE_CONFIG')
         # Publish the rendered document where App Center reads the project
-        # (resource path "docker"), so its own next start keeps the mounts.
-        atomic(self.app + '/docker/docker-compose.yaml', document)
+        # (resource path "docker"), skipping disk writes/fsync when unchanged
+        # so idle NAS drives can spin down.
+        atomic_if_changed(self.app + '/docker/docker-compose.yaml', document)
         # Authorization persistence belongs exclusively to query(). Keeping
         # Compose reconciliation read-only with respect to that state ensures
         # only an explicit successful empty official response can clear it.
@@ -662,7 +680,7 @@ class Controller:
         if not updated or not self.matches(updated, paths, storage):
             raise SyncError('actual-media-mount-mismatch')
         ready = False
-        for _ in range(20):
+        for _ in range(90):
             if not allowed():
                 return
             try:
@@ -774,20 +792,31 @@ def run(mode):
         return 0 if server_running(controller) else 3
     if mode == 'daemon':
         current = os.environ.pop('LMM_MEDIA_GENERATION')
+        stop_requested = False
+
+        def _handle_stop(_signum, _frame):
+            nonlocal stop_requested
+            stop_requested = True
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                signal.signal(sig, _handle_stop)
+            except (OSError, ValueError):
+                pass
         with lock('worker.lock'):
-            while generation() == current:
+            while not stop_requested and generation() == current:
                 try:
-                    controller.reconcile(lambda: generation() == current)
+                    controller.reconcile(lambda: not stop_requested and generation() == current)
                 except Exception:
                     diagnostic('stage=%s traceback=\n%s' % (STAGE, traceback.format_exc()))
                     # An update failure is terminal for this worker. No automatic
                     # rollback or retry loop that repeatedly recreates containers.
                     controller.status('synchronization-failed-restart-required')
                     return 1
-                for _ in range(POLL_SECONDS * 5):
-                    if generation() != current:
+                for _ in range(POLL_SECONDS):
+                    if stop_requested or generation() != current:
                         return 0
-                    time.sleep(0.2)
+                    time.sleep(1.0)
         return 0
     with lock('lifecycle.lock'):
         active = bool(generation())

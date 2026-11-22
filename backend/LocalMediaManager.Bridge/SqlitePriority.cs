@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace LocalMediaManager.Bridge;
 
@@ -15,9 +16,25 @@ internal static class SqlitePriority
     private const int BackgroundPollMilliseconds = 100;
     private const int MaximumBackgroundDeferralMilliseconds = 2000;
     internal const int ReadOnlyBusyTimeoutMilliseconds = 750;
+    private const int BackgroundWriteBusyTimeoutMilliseconds = 250;
+    private const int ForegroundWriteBusyTimeoutMilliseconds = 750;
+    private const long JournalSizeLimitBytes = 67_108_864; // 64 MiB
+    private static readonly long MmapSizeBytes = ResolveMmapSizeBytes();
+    private static readonly ConditionalWeakTable<SQLitePCL.sqlite3, HandleState> ConfiguredHandles = new();
     private static readonly AsyncLocal<bool> foregroundRequestContext = new();
     private static int foregroundRequests;
     private static long quietUntil;
+
+    private static long ResolveMmapSizeBytes()
+    {
+        string? raw = Environment.GetEnvironmentVariable("LMM_SQLITE_MMAP_BYTES");
+        if (!string.IsNullOrWhiteSpace(raw) && long.TryParse(raw.Trim(), out long parsed))
+            return Math.Clamp(parsed, 0, 1_073_741_824);
+        // Enable 256 MiB mmap by default on 64-bit Linux (NAS/Docker) where
+        // unlinking mmap'd files works cleanly; keep 0 on Windows unless opted in
+        // so desktop/test temp-file cleanup never hits mapped-file locks.
+        return !OperatingSystem.IsWindows() && Environment.Is64BitProcess ? 268_435_456 : 0;
+    }
 
     internal static IDisposable EnterForeground()
     {
@@ -40,64 +57,109 @@ internal static class SqlitePriority
         while (ForegroundActive && Environment.TickCount64 < deadline)
             await Task.Delay(BackgroundPollMilliseconds, token);
         double elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        if (elapsed >= BackgroundPollMilliseconds)
-            PerformanceDiagnosticsRuntime.Service?.Record("Database", "SQLite", "TASK_QUEUE_WAIT", elapsed,
+        if (elapsed >= BackgroundPollMilliseconds && PerformanceDiagnosticsRuntime.Service?.Enabled == true)
+            PerformanceDiagnosticsRuntime.Service.Record("Database", "SQLite", "TASK_QUEUE_WAIT", elapsed,
                 "Deferred", null, new Dictionary<string, object?> { ["queue"] = "background-sqlite" });
     }
 
-    internal static async Task ConfigureConnectionAsync(SqliteConnection connection, SqliteOpenMode mode,
-        CancellationToken token = default, IReadOnlyDictionary<string, object?>? diagnostics = null)
+    internal static Task ConfigureConnectionAsync(SqliteConnection connection, SqliteOpenMode mode,
+        CancellationToken token = default, IReadOnlyDictionary<string, object?>? diagnostics = null) =>
+        ConfigureCoreAsync(connection, mode,
+            mode == SqliteOpenMode.ReadOnly ? ReadOnlyBusyTimeoutMilliseconds : BackgroundWriteBusyTimeoutMilliseconds,
+            token, diagnostics);
+
+    internal static Task ConfigureForegroundConnectionAsync(SqliteConnection connection,
+        SqliteOpenMode mode, CancellationToken token = default, int? busyTimeoutOverrideMs = null) =>
+        ConfigureCoreAsync(connection, mode,
+            busyTimeoutOverrideMs ?? (mode == SqliteOpenMode.ReadOnly ? ReadOnlyBusyTimeoutMilliseconds : ForegroundWriteBusyTimeoutMilliseconds),
+            token, diagnostics: null);
+
+    private static async Task ConfigureCoreAsync(SqliteConnection connection, SqliteOpenMode mode,
+        int busyTimeoutMs, CancellationToken token, IReadOnlyDictionary<string, object?>? diagnostics)
     {
         // A short bounded timeout prevents a maintenance writer from making
         // an interactive request wait for seconds. Worker-level retry handles
         // SQLITE_BUSY; reads get a small grace period and are retried by the
         // caller where the operation is naturally repeatable.
-        long started = Stopwatch.GetTimestamp();
-        if (diagnostics is not null)
-            PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_START", 0, "Started", null, diagnostics);
+        bool recordDiagnostics = diagnostics is not null && PerformanceDiagnosticsRuntime.Service?.Enabled == true;
+        long started = recordDiagnostics ? Stopwatch.GetTimestamp() : 0;
+        if (recordDiagnostics)
+            PerformanceDiagnosticsRuntime.Service!.Record("Image", "Database", "SQLITE_PRAGMA_START", 0, "Started", null, diagnostics);
         try {
-            // Apply page-cache sizing with zero lock wait first so an exclusive lock
-            // never adds an extra busy-timeout cycle before the real query begins.
-            TryApplyPageCacheSize(connection);
+            if (TryConfigureNativeHandle(connection, mode, busyTimeoutMs)) {
+                if (recordDiagnostics)
+                    PerformanceDiagnosticsRuntime.Service!.Record("Image", "Database", "SQLITE_PRAGMA_END",
+                        Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Success", null, diagnostics);
+                return;
+            }
             await using SqliteCommand command = connection.CreateCommand();
             // Keep the read-only value below 1000 ms. The bundled Linux e_sqlite3
             // busy handler sleeps in whole seconds, so any value >= 1000 turns a
             // millisecond WAL collision into a fixed one-second stall.
             command.CommandText = mode == SqliteOpenMode.ReadOnly
-                ? $"PRAGMA busy_timeout={ReadOnlyBusyTimeoutMilliseconds}; PRAGMA temp_store=MEMORY;"
-                : "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=250; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;";
+                ? $"PRAGMA busy_timeout={busyTimeoutMs}; PRAGMA temp_store=MEMORY;"
+                : $"PRAGMA foreign_keys=ON; PRAGMA busy_timeout={busyTimeoutMs}; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;";
             await command.ExecuteNonQueryAsync(token);
-            if (diagnostics is not null)
-                PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_END",
+            if (recordDiagnostics)
+                PerformanceDiagnosticsRuntime.Service!.Record("Image", "Database", "SQLITE_PRAGMA_END",
                     Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Success", null, diagnostics);
         } catch {
-            if (diagnostics is not null)
-                PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "SQLITE_PRAGMA_END",
+            if (recordDiagnostics)
+                PerformanceDiagnosticsRuntime.Service!.Record("Image", "Database", "SQLITE_PRAGMA_END",
                     Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Error", null, diagnostics);
             throw;
         }
     }
 
-    internal static async Task ConfigureForegroundConnectionAsync(SqliteConnection connection,
-        SqliteOpenMode mode, CancellationToken token = default)
+    private static bool TryConfigureNativeHandle(SqliteConnection connection, SqliteOpenMode mode, int busyTimeoutMs)
     {
-        TryApplyPageCacheSize(connection);
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = mode == SqliteOpenMode.ReadOnly
-            ? "PRAGMA busy_timeout=750; PRAGMA temp_store=MEMORY;"
-            : "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=750; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;";
-        await command.ExecuteNonQueryAsync(token);
+        // Execute persistent per-connection PRAGMAs once per physical pooled handle
+        // using SQLitePCL.raw with busy_timeout=0 so Microsoft.Data.Sqlite's
+        // managed retry loop never stalls if another connection holds BEGIN EXCLUSIVE.
+        SQLitePCL.sqlite3? handle = connection.Handle;
+        if (handle is null) return false;
+        int modeTag = mode == SqliteOpenMode.ReadOnly ? 1 : 2;
+        HandleState state = ConfiguredHandles.GetOrCreateValue(handle);
+        if (Volatile.Read(ref state.ConfiguredMode) != modeTag) {
+            _ = SQLitePCL.raw.sqlite3_busy_timeout(handle, 0);
+            string coreSql = mode == SqliteOpenMode.ReadOnly
+                ? "PRAGMA cache_size=-8192; PRAGMA temp_store=MEMORY;"
+                : "PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;";
+            int rc = SQLitePCL.raw.sqlite3_exec(handle, coreSql);
+            if (rc != SQLitePCL.raw.SQLITE_OK) {
+                _ = SQLitePCL.raw.sqlite3_busy_timeout(handle, busyTimeoutMs);
+                return false;
+            }
+            if (mode != SqliteOpenMode.ReadOnly)
+                _ = SQLitePCL.raw.sqlite3_exec(handle, $"PRAGMA journal_size_limit={JournalSizeLimitBytes};");
+            if (MmapSizeBytes > 0)
+                _ = SQLitePCL.raw.sqlite3_exec(handle, $"PRAGMA mmap_size={MmapSizeBytes};");
+            Volatile.Write(ref state.ConfiguredMode, modeTag);
+        }
+        // Always set busy_timeout (nanosecond in-memory C setter) because pooling
+        // or previous checkout modes may differ in timeout value.
+        _ = SQLitePCL.raw.sqlite3_busy_timeout(handle, busyTimeoutMs);
+        return true;
     }
 
-    private static void TryApplyPageCacheSize(SqliteConnection connection)
+    internal static async Task TryOptimizeAndCheckpointAsync(string databasePath, CancellationToken token = default)
     {
-        // Execute via SQLitePCL.raw with busy_timeout=0 so Microsoft.Data.Sqlite's
-        // managed retry loop never stalls if another connection holds BEGIN EXCLUSIVE.
-        // Under normal WAL operation this completes in microseconds and persists
-        // for the lifetime of the pooled connection.
-        if (connection.Handle is null) return;
-        _ = SQLitePCL.raw.sqlite3_busy_timeout(connection.Handle, 0);
-        _ = SQLitePCL.raw.sqlite3_exec(connection.Handle, "PRAGMA cache_size=-32768;");
+        if (string.IsNullOrWhiteSpace(databasePath) || !File.Exists(databasePath)) return;
+        try {
+            await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+                DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private, Pooling = false, DefaultTimeout = 2
+            }.ToString());
+            await connection.OpenAsync(token);
+            await ConfigureCoreAsync(connection, SqliteOpenMode.ReadWrite, 500, token, diagnostics: null);
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);";
+            await command.ExecuteNonQueryAsync(token);
+        } catch { /* best-effort maintenance; never fail shutdown or idle tasks */ }
+    }
+
+    private sealed class HandleState
+    {
+        public int ConfiguredMode;
     }
 
     private sealed class ForegroundLease(bool previous) : IDisposable

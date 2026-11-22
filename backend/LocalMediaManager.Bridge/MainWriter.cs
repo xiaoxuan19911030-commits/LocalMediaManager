@@ -21,10 +21,11 @@ public sealed class MainWriter
         if (!DiagnosticsEnabled)
         {
             await SqlitePriority.WaitForBackgroundTurnAsync(token);
-            await gate.WaitAsync(token);
+            bool waitedForGate = !gate.Wait(0);
+            if (waitedForGate) await gate.WaitAsync(token);
             try
             {
-                await SqlitePriority.WaitForBackgroundTurnAsync(token);
+                if (waitedForGate) await SqlitePriority.WaitForBackgroundTurnAsync(token);
                 IAsyncDisposable? lease = coordinator is null ? null : await coordinator.EnterAsync(WriterLane.MainWriter, token);
                 try { return await operation(token); }
                 finally { if (lease is not null) await lease.DisposeAsync(); }

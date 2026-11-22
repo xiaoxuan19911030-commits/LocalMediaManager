@@ -1,5 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
-  <PropertyGroup><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><DefaultItemExcludes>$(DefaultItemExcludes);LocalMediaManager.RemoteEdge.Tests/**</DefaultItemExcludes></PropertyGroup>
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <DefaultItemExcludes>$(DefaultItemExcludes);LocalMediaManager.RemoteEdge.Tests/**</DefaultItemExcludes>
+  </PropertyGroup>
   <ItemGroup>
     <Compile Remove="LocalMediaManager.RemoteEdge.Tests\**\*.cs" />
   </ItemGroup>

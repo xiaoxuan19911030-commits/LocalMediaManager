@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 
 namespace LocalMediaManager.Bridge;
@@ -16,20 +17,27 @@ internal static class MediaFileIdentity
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete, sampleSize,
             FileOptions.Asynchronous | FileOptions.RandomAccess);
-        byte[] buffer = new byte[sampleSize];
-        foreach (long offset in offsets.Distinct())
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(sampleSize);
+        try
         {
-            stream.Seek(offset, SeekOrigin.Begin);
-            int read = 0;
-            while (read < buffer.Length)
+            foreach (long offset in offsets.Distinct())
             {
-                int count = await stream.ReadAsync(buffer.AsMemory(read, buffer.Length - read), cancellationToken);
-                if (count == 0) break;
-                read += count;
+                stream.Seek(offset, SeekOrigin.Begin);
+                int read = 0;
+                while (read < sampleSize)
+                {
+                    int count = await stream.ReadAsync(buffer.AsMemory(read, sampleSize - read), cancellationToken);
+                    if (count == 0) break;
+                    read += count;
+                }
+                hash.AppendData(BitConverter.GetBytes(offset));
+                hash.AppendData(buffer, 0, read);
             }
-            hash.AppendData(BitConverter.GetBytes(offset));
-            hash.AppendData(buffer, 0, read);
+            return "sample-v1:" + Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
         }
-        return "sample-v1:" + Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 }

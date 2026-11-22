@@ -1,9 +1,10 @@
 import { Box } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
-import { imageResourceFromUrl, invalidateImageResource, resolveImageResource } from '@/services/imageResources'
+import { imageResourceFromUrl, invalidateImageResource, peekResolvedImageResource, resolveImageResource } from '@/services/imageResources'
 import { createOneShotRetry } from '@/services/imageTicketCache'
 import { createOperationId, performanceDiagnosticsEnabled, recordPerformanceEvent } from '@/services/performanceDiagnostics'
 import { normalizeWebAssetUrl } from '@/services/clientPlatform'
+import { observeNearViewport } from '@/services/sharedIntersectionObserver'
 
 const memoryCache = new Map<string, string>()
 const MAX_MEMORY_CACHE = 1000
@@ -23,49 +24,80 @@ export function clearImageMemoryCache(url?: string) {
   else memoryCache.clear()
 }
 
-export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, onLoad, onVisible, bgcolor = 'action.hover', position = '50% 50%' }: { src?: string; alt: string; fit?: 'cover' | 'contain'; eager?: boolean; onError?: () => void; onLoad?: () => void; onVisible?: () => void; bgcolor?: string; position?: string }) {
+export function clearImageMemoryCacheForMovie(movieId: number) {
+  const fragment = `/api/images/${movieId}/`
+  for (const key of Array.from(memoryCache.keys())) {
+    if (key.includes(fragment)) memoryCache.delete(key)
+  }
+}
+
+function peekLoadedImage(normalizedSrc?: string): string | undefined {
+  if (!normalizedSrc) return undefined
+  const peeked = peekResolvedImageResource(normalizedSrc)
+  return peeked ? memoryCache.get(peeked) : undefined
+}
+
+export async function prefetchSmartImage(src?: string): Promise<void> {
+  const normalizedSrc = normalizeWebAssetUrl(src)
+  if (!normalizedSrc || peekLoadedImage(normalizedSrc)) return
+  try {
+    const resource = imageResourceFromUrl(normalizedSrc)
+    const url = resource ? await resolveImageResource(resource) : normalizedSrc
+    if (memoryCache.has(url)) return
+    await new Promise<void>((resolve) => {
+      const img = new Image()
+      img.decoding = 'async'
+      img.onload = () => {
+        rememberImage(img.src || url)
+        if (!resource) {
+          memoryCache.delete(normalizedSrc)
+          memoryCache.set(normalizedSrc, img.src || url)
+        }
+        resolve()
+      }
+      img.onerror = () => resolve()
+      img.src = url
+    })
+  } catch {
+    // Prefetch is strictly best-effort.
+  }
+}
+
+export function SmartImage({ src, alt, fit = 'cover', eager = false, fetchPriority, onError, onLoad, onVisible, bgcolor = 'action.hover', position = '50% 50%' }: { src?: string; alt: string; fit?: 'cover' | 'contain'; eager?: boolean; fetchPriority?: 'high' | 'low' | 'auto'; onError?: () => void; onLoad?: () => void; onVisible?: () => void; bgcolor?: string; position?: string }) {
   const normalizedSrc = normalizeWebAssetUrl(src)
   const ref = useRef<HTMLDivElement | null>(null)
   const callbacks = useRef({ onError, onLoad })
-  const [visible, setVisible] = useState(eager)
-  const [loaded, setLoaded] = useState(normalizedSrc && !imageResourceFromUrl(normalizedSrc) ? memoryCache.get(normalizedSrc) : undefined)
+  const [visible, setVisible] = useState(() => eager || Boolean(peekLoadedImage(normalizedSrc)))
+  const [loaded, setLoaded] = useState<string | undefined>(() => peekLoadedImage(normalizedSrc))
 
   useEffect(() => { callbacks.current = { onError, onLoad } }, [onError, onLoad])
 
   useEffect(() => {
     if (eager) { setVisible(true); onVisible?.(); return }
     const element = ref.current
-    if (!element || typeof IntersectionObserver === 'undefined') { setVisible(true); onVisible?.(); return }
-    let observer: IntersectionObserver | undefined
-    try {
-      observer = new IntersectionObserver(([entry]) => {
-        if (entry.isIntersecting) {
-          setVisible(true)
-          onVisible?.()
-          observer?.disconnect()
-        }
-      }, { rootMargin: '220px' })
-      observer.observe(element)
-    } catch {
-      // A broken observer implementation should degrade to eager loading.
+    if (!element) { setVisible(true); onVisible?.(); return }
+    return observeNearViewport(element, () => {
       setVisible(true)
       onVisible?.()
-    }
-    return () => observer?.disconnect()
+    })
   }, [eager, onVisible, normalizedSrc])
 
   useEffect(() => {
-    if (!normalizedSrc || !visible) { setLoaded(undefined); return }
+    if (!normalizedSrc) { setLoaded(undefined); return }
+    const immediateCached = peekLoadedImage(normalizedSrc)
+    // Clear stale previous image immediately when source changes (e.g. next/previous movie),
+    // unless the new image is already warm in memoryCache for a seamless 0ms swap.
+    setLoaded(current => current === immediateCached ? current : immediateCached)
+    if (!visible) return
     let active = true
-    const image = new Image()
     const resource = imageResourceFromUrl(normalizedSrc)
-    const cached = resource ? undefined : memoryCache.get(normalizedSrc)
-    if (cached) {
-      setLoaded(cached)
+    if (immediateCached) {
       recordPerformanceEvent({ category: 'Image', action: 'Load', stage: 'IMAGE_TOTAL', durationMs: 0, result: 'Success', extra: { cache: 'memory', source: normalizedSrc.split('?')[0] } })
       callbacks.current.onLoad?.()
       return
     }
+    const image = new Image()
+    image.decoding = 'async'
     const startedAt = performance.now()
     let completed = false
     const requestId = performanceDiagnosticsEnabled() ? createOperationId() : undefined
@@ -149,7 +181,6 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
     void load()
     return () => {
       active = false
-      setLoaded(undefined)
       image.onload = null
       image.onerror = null
       image.removeAttribute('src')
@@ -159,7 +190,7 @@ export function SmartImage({ src, alt, fit = 'cover', eager = false, onError, on
 
   return <Box ref={ref} sx={{ width: '100%', height: '100%', minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'block', bgcolor }}>
     {loaded && (
-      <Box component="img" data-lmm-loaded-image src={loaded} alt={alt} sx={{ width: '100%', height: '100%', objectFit: fit, objectPosition: position, transition: 'object-position .2s ease', display: 'block' }}/>
+      <Box component="img" data-lmm-loaded-image decoding="async" fetchPriority={fetchPriority} src={loaded} alt={alt} sx={{ width: '100%', height: '100%', objectFit: fit, objectPosition: position, transition: 'object-position .2s ease', display: 'block' }}/>
     )}
   </Box>
 }

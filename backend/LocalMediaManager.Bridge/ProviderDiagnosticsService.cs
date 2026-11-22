@@ -17,8 +17,12 @@ public sealed class ProviderDiagnosticsService(
 {
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(10);
     private readonly ConcurrentDictionary<string, ProviderDiagnosticResult> cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ProviderCooldownState> cooldowns = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, TimeoutWindowState> timeoutWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim refreshLock = new(1, 1);
     private DateTimeOffset refreshedAt = DateTimeOffset.MinValue;
+    private sealed record ProviderCooldownState(int ConsecutiveQuarantines, DateTimeOffset QuarantinedUntil);
+    private sealed record TimeoutWindowState(int Count, DateTimeOffset WindowStart);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -45,19 +49,34 @@ public sealed class ProviderDiagnosticsService(
         if (!enableNetworkFiltering)
             return context;
 
-        if (cache.IsEmpty || DateTimeOffset.UtcNow - refreshedAt > CacheTtl)
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (cache.IsEmpty && cooldowns.IsEmpty)
             await RefreshAsync(cancellationToken, force: false);
+        else if (refreshedAt != DateTimeOffset.MinValue && now - refreshedAt > CacheTtl)
+            // Stale-while-revalidate: avoid stalling all active sync workers on refreshLock every 10 minutes.
+            _ = Task.Run(async () => {
+                try { await RefreshAsync(CancellationToken.None, force: false); }
+                catch { }
+            });
 
-        bool allowed(string provider, bool configured) =>
-            configured && (!cache.TryGetValue(provider, out ProviderDiagnosticResult? result) || result.Reachable);
+        bool allowed(string provider, bool configured)
+        {
+            if (!configured) return false;
+            if (!cache.TryGetValue(provider, out ProviderDiagnosticResult? result) || result.Reachable) return true;
+            // Allow half-open retry once per-provider exponential cooldown expires so healthy peers never mask recovery.
+            if (cooldowns.TryGetValue(provider, out ProviderCooldownState? state) && now >= state.QuarantinedUntil)
+                return true;
+            return false;
+        }
 
         if (context.ProviderLog is not null) {
             foreach ((string name, bool configured) in new[] {
                          ("Amane", context.Amane.Enabled),
                          ("MetaTube", context.MetaTube.Enabled), ("JavBus", context.JavBus.Enabled) }) {
-                if (configured && (string.IsNullOrWhiteSpace(context.PreferredSource)
+                if (configured && !allowed(name, true)
+                    && (string.IsNullOrWhiteSpace(context.PreferredSource)
                         || context.PreferredSource.Equals(name, StringComparison.OrdinalIgnoreCase))
-                    && cache.TryGetValue(name, out ProviderDiagnosticResult? result) && !result.Reachable)
+                    && cache.TryGetValue(name, out ProviderDiagnosticResult? result))
                     await context.ProviderLog(name, $"来源健康检查未通过（{result.Status}），本次跳过；其他已启用来源继续查询。", cancellationToken);
             }
         }
@@ -74,20 +93,42 @@ public sealed class ProviderDiagnosticsService(
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!ShouldQuarantineRuntimeFailure(error)) return Task.CompletedTask;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        ProviderFailureCategory category = ProviderFailureClassifier.Classify(error);
+        // Require >= 3 consecutive timeouts within 60s before quarantining a whole provider;
+        // an isolated single slow movie must not block 30-300 healthy movies.
+        if (category == ProviderFailureCategory.Timeout)
+        {
+            TimeoutWindowState nextWindow = timeoutWindows.AddOrUpdate(
+                provider,
+                _ => new(1, now),
+                (_, existing) => now - existing.WindowStart > TimeSpan.FromSeconds(60)
+                    ? new(1, now)
+                    : new(existing.Count + 1, existing.WindowStart));
+            if (nextWindow.Count < 3) return Task.CompletedTask;
+            timeoutWindows.TryRemove(provider, out _);
+        }
         string message = error.Message;
         string status = ReadinessStatus(new(false, provider, message, 0));
         ProviderDiagnosticResult previous = cache.TryGetValue(provider, out ProviderDiagnosticResult? current)
             ? current
-            : new(provider, false, "运行时请求", "当前会话将跳过该来源", message, DateTimeOffset.UtcNow.ToString("O"), 0);
+            : new(provider, false, "运行时请求", "当前会话将跳过该来源", message, now.ToString("O"), 0);
+        int level = cooldowns.TryGetValue(provider, out ProviderCooldownState? existingCooldown)
+            ? Math.Min(existingCooldown.ConsecutiveQuarantines + 1, 4) : 1;
+        TimeSpan backoff = status switch {
+            "AuthenticationRequired" or "ConfigurationError" => TimeSpan.FromMinutes(10),
+            "RateLimited" => TimeSpan.FromSeconds(Math.Min(600, 120 * level)),
+            _ => level switch { 1 => TimeSpan.FromSeconds(60), 2 => TimeSpan.FromSeconds(180), _ => TimeSpan.FromMinutes(10) },
+        };
+        cooldowns[provider] = new(level, now + backoff);
         cache[provider] = previous with {
             Reachable = false,
             Status = status,
-            Recommendation = status == "RateLimited" ? "来源正在限速；稍后手动重新检测" : "运行时请求失败；本次会话后续任务将跳过该来源",
+            Recommendation = status == "RateLimited" ? "来源正在限速；将在冷却后自动重试或手动重新检测" : "运行时请求失败；将在短时冷却后自动恢复探测",
             Message = message,
-            TestedAt = DateTimeOffset.UtcNow.ToString("O"),
+            TestedAt = now.ToString("O"),
         };
         providerManager?.ReportHealth(provider, ToEngineStatus(status));
-        refreshedAt = DateTimeOffset.UtcNow;
         return Task.CompletedTask;
     }
 
@@ -126,9 +167,10 @@ public sealed class ProviderDiagnosticsService(
             TestedAt = now,
             LastSuccessfulAt = now,
         };
+        cooldowns.TryRemove(provider, out _);
+        timeoutWindows.TryRemove(provider, out _);
         providerManager?.ReportHealth(provider, provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase)
             ? ProviderHealthStatus.Partial : ProviderHealthStatus.Available);
-        refreshedAt = DateTimeOffset.UtcNow;
         return Task.CompletedTask;
     }
 
@@ -145,16 +187,17 @@ public sealed class ProviderDiagnosticsService(
             if (!force && !cache.IsEmpty && DateTimeOffset.UtcNow - refreshedAt < TimeSpan.FromSeconds(30))
                 return;
 
-            MetadataProviderContext context = new(await settings.ReadMetaTubeAsync(), await settings.ReadJavBusAsync(), null,
-                await settings.ReadDmmAsync(), await settings.ReadJavDbAsync(), await settings.ReadNetworkAsync()) {
-                MdcNg = await settings.ReadMdcNgAsync(),
-                Amane = await settings.ReadAmaneAsync(),
-            };
+            MetadataProviderContext context = await settings.ReadAllContextAsync(cancellationToken);
 
-            var probes = new List<(string Scope, Func<Task<ProviderConnectionResult>> Run)> {
-                ("影片搜索 / 演员 / 标签 / 图片", () => metaTube.TestConnectionAsync(context, cancellationToken)),
-                ("影片标题 / 演员 / 导演 / 系列 / 标签 / 封面", () => javBus.TestConnectionAsync(context, cancellationToken)),
-            };
+            var probes = new List<(string Scope, Func<Task<ProviderConnectionResult>> Run)>();
+            if (context.MetaTube.Enabled)
+                probes.Add(("影片搜索 / 演员 / 标签 / 图片", () => metaTube.TestConnectionAsync(context, cancellationToken)));
+            else
+                cache.TryRemove("MetaTube", out _);
+            if (context.JavBus.Enabled)
+                probes.Add(("影片标题 / 演员 / 导演 / 系列 / 标签 / 封面", () => javBus.TestConnectionAsync(context, cancellationToken)));
+            else
+                cache.TryRemove("JavBus", out _);
             cache.TryRemove("MDC-NG", out _);
             if (amaneMovie is not null && context.Amane.Enabled) {
                 probes.Add(("Amane 影片资料 / 图片", () => amaneMovie.TestConnectionAsync(context, cancellationToken)));
@@ -175,8 +218,10 @@ public sealed class ProviderDiagnosticsService(
                 return ToDiagnostic(probe.Scope, result);
             }));
 
-            foreach (ProviderDiagnosticResult result in results)
+            foreach (ProviderDiagnosticResult result in results) {
                 cache[result.Provider] = result;
+                if (result.Reachable) cooldowns.TryRemove(result.Provider, out _);
+            }
             refreshedAt = DateTimeOffset.UtcNow;
         } finally {
             refreshLock.Release();

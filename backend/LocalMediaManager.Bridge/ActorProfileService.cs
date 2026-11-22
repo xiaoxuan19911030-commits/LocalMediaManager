@@ -20,6 +20,11 @@ public sealed class ActorProfileService(string databasePath)
     {
         if (actorId <= 0) throw new ArgumentOutOfRangeException(nameof(actorId), "ActorId must be greater than zero.");
         if (candidate.Confidence < 0.85) throw new ArgumentException("Low-confidence actor profiles cannot be merged automatically.");
+        return await SqliteBusyRetry.ExecuteAsync(ct => MergeCoreAsync(actorId, candidate, ct), cancellationToken, maxAttempts: 4);
+    }
+
+    private async Task<ActorProfileMergeResult> MergeCoreAsync(long actorId, ActorProfileCandidate candidate, CancellationToken cancellationToken)
+    {
         await using var connection = await OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         ActorRow actor = await ReadAsync(connection, (SqliteTransaction)transaction, actorId, cancellationToken)
@@ -109,6 +114,7 @@ public sealed class ActorProfileService(string databasePath)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync();
+        await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadWrite);
         return connection;
     }
 

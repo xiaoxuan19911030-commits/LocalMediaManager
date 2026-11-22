@@ -46,20 +46,35 @@ internal static class DatabaseUpgradeRunner
         return applied;
     }
 
-    internal static async Task<DatabaseUpgradeReport> UpgradeAsync(string dataRoot, bool confirm)
+    internal static async Task<DatabaseUpgradeReport> UpgradeAsync(
+        string dataRoot, bool confirm, bool skipBackupWhenUpToDate = false)
     {
         string database = Path.Combine(dataRoot, "data", "LocalMediaManager.db");
         if (!File.Exists(database)) throw new FileNotFoundException("Local Media Manager database was not found.", database);
         if (!confirm) return new(database, null, [], "Preview", "Use --confirm to apply pending migrations.");
 
         string migrationDirectory = Path.Combine(AppContext.BaseDirectory, "migrations");
+        if (skipBackupWhenUpToDate) {
+            await using var preCheck = new SqliteConnection(new SqliteConnectionStringBuilder {
+                DataSource = database,
+                Mode = SqliteOpenMode.ReadOnly,
+                Cache = SqliteCacheMode.Private,
+                Pooling = false,
+            }.ToString());
+            await preCheck.OpenAsync();
+            IReadOnlyList<int> fastPending = await ReadPendingVersionsAsync(preCheck, migrationDirectory);
+            if (fastPending.Count == 0)
+                return new(database, null, [], "Completed", "No pending migrations; startup backup skipped.");
+        }
+
         string stamp = DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss_fff");
-        string backupDirectory = Path.Combine(dataRoot, "data", "backups", "database", $"upgrade_{stamp}");
+        string backupRoot = Path.Combine(dataRoot, "data", "backups", "database");
+        string backupDirectory = Path.Combine(backupRoot, $"upgrade_{stamp}");
         Directory.CreateDirectory(backupDirectory);
         string backup = Path.Combine(backupDirectory, "LocalMediaManager.db");
         // A confirmed upgrade always gets a verified snapshot, including the
-        // no-pending-migration case. This keeps the rollback point explicit
-        // without ever overwriting an existing backup.
+        // no-pending-migration case unless the caller explicitly opts into
+        // fast startup mode (--skip-backup-when-up-to-date).
         await SqliteDatabaseMaintenance.CreateVerifiedBackupAsync(database, backup);
 
         await using (var inspection = new SqliteConnection(new SqliteConnectionStringBuilder {
@@ -70,8 +85,10 @@ internal static class DatabaseUpgradeRunner
         }.ToString())) {
             await inspection.OpenAsync();
             IReadOnlyList<int> pending = await ReadPendingVersionsAsync(inspection, migrationDirectory);
-            if (pending.Count == 0)
+            if (pending.Count == 0) {
+                PruneUpgradeBackups(backupRoot, maxKeep: 10);
                 return new(database, backup, [], "Completed", "No pending migrations; verified pre-upgrade backup created.");
+            }
         }
 
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
@@ -86,7 +103,23 @@ internal static class DatabaseUpgradeRunner
         long foreignKeyErrors = await CountRowsAsync(connection, "PRAGMA foreign_key_check");
         if (!integrity.Equals("ok", StringComparison.OrdinalIgnoreCase) || foreignKeyErrors != 0)
             throw new InvalidDataException($"Database validation failed: integrity={integrity}, foreignKeys={foreignKeyErrors}.");
+        PruneUpgradeBackups(backupRoot, maxKeep: 10);
         return new(database, backup, applied, "Completed", $"integrity={integrity}; foreignKeys={foreignKeyErrors}");
+    }
+
+    private static void PruneUpgradeBackups(string backupRoot, int maxKeep)
+    {
+        try {
+            if (!Directory.Exists(backupRoot)) return;
+            DirectoryInfo[] directories = new DirectoryInfo(backupRoot)
+                .EnumerateDirectories("upgrade_*", SearchOption.TopDirectoryOnly)
+                .OrderByDescending(dir => dir.LastWriteTimeUtc)
+                .ThenByDescending(dir => dir.Name, StringComparer.Ordinal)
+                .ToArray();
+            foreach (DirectoryInfo stale in directories.Skip(Math.Max(1, maxKeep))) {
+                try { stale.Delete(recursive: true); } catch { }
+            }
+        } catch { /* best-effort retention cleanup */ }
     }
 
     private static async Task<IReadOnlyList<int>> ReadPendingVersionsAsync(SqliteConnection connection, string migrationDirectory)

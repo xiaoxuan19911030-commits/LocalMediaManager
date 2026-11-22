@@ -4,26 +4,67 @@ public sealed partial class MetadataSyncExecutor
 {
     private async Task<(IReadOnlyList<SavedImage> Images, IReadOnlyList<ImageDownloadFailure> Failures,
         IReadOnlySet<string> RecoveredTypes)> TryAlternateImagesAsync(long taskId, SyncMovie movie, MetadataProviderContext settings,
-        IReadOnlyList<ImageDownloadFailure> originalFailures, CancellationToken token)
+        IReadOnlyList<ImageDownloadFailure> originalFailures, CancellationToken token,
+        IReadOnlyList<MetadataImage>? preloadedFallbacks = null)
     {
         var saved = new List<SavedImage>();
         var failures = new List<ImageDownloadFailure>();
         var recovered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (provider is not IImageFallbackProvider fallback || !string.IsNullOrWhiteSpace(settings.PreferredSource))
+
+        var attemptedUrls = originalFailures
+            .Select(failure => MediaStoragePathResolver.NormalizeResourceType(failure.Type) + "\0" + failure.Url)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var neededTypes = originalFailures
+            .Select(failure => MediaStoragePathResolver.NormalizeResourceType(failure.Type))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // First try alternate image URLs already returned during multi-provider merge (0 extra provider scrapes).
+        if (preloadedFallbacks is { Count: > 0 }) {
+            foreach (MetadataImage candidate in preloadedFallbacks) {
+                token.ThrowIfCancellationRequested();
+                string type = MediaStoragePathResolver.NormalizeResourceType(candidate.Type);
+                if (!neededTypes.Contains(type) || recovered.Contains(type) || string.IsNullOrWhiteSpace(candidate.Url)) continue;
+                if (!attemptedUrls.Add(type + "\0" + candidate.Url)) continue;
+                string source = candidate.Provider?.Split('/')[0] ?? "MetaTube";
+                if (!settings.DownloadImages(source)) continue;
+                ImageDownloadOptions? options = ImageOptionsForSource(settings, source);
+                try {
+                    ImageDownloadBatchResult result = await images.DownloadBatchAsync(pathResolver,
+                        new(movie.Id, movie.Code, movie.Title), [candidate with { Type = type }], settings.TimeoutSeconds(source), false, token, options,
+                        network: settings.NetworkSettings);
+                    saved.AddRange(result.Images);
+                    failures.AddRange(result.Failures);
+                    if (result.Images.Any(image => image.Type.Equals(type, StringComparison.OrdinalIgnoreCase)))
+                        recovered.Add(type);
+                } catch (Exception error) when (error is not OperationCanceledException) {
+                    failures.Add(new(type, candidate.Provider ?? source, candidate.Url, false, error));
+                }
+            }
+        }
+
+        ImageDownloadFailure[] remainingFailures = originalFailures
+            .Where(failure => {
+                string type = MediaStoragePathResolver.NormalizeResourceType(failure.Type);
+                // Only trigger cross-provider re-scrapes for missing core images (Poster/Fanart);
+                // a single 404 preview still should not force full provider re-scrapes.
+                return (type is "Poster" or "Fanart") && !recovered.Contains(type);
+            })
+            .ToArray();
+        if (remainingFailures.Length == 0 || provider is not IImageFallbackProvider fallback || !string.IsNullOrWhiteSpace(settings.PreferredSource))
             return (saved, failures, recovered);
 
         IReadOnlyList<MetadataImage> candidates;
         try {
             using (await gates.Provider.EnterAsync(token))
-                candidates = await fallback.FindAlternateImagesAsync(movie.Code, settings, originalFailures, token);
+                candidates = await fallback.FindAlternateImagesAsync(movie.Code, settings, remainingFailures, token);
         } catch (Exception error) when (error is not OperationCanceledException) {
-            await logs.WriteAsync(taskId, "Warning", $"图片备用来源查询失败：{error.GetType().Name}；元数据合并继续。", token);
+            await logs.EnqueueDetachedAsync(taskId, "Warning", $"图片备用来源查询失败：{error.GetType().Name}；元数据合并继续。", token);
             return (saved, failures, recovered);
         }
         foreach (MetadataImage candidate in candidates) {
             token.ThrowIfCancellationRequested();
             string type = MediaStoragePathResolver.NormalizeResourceType(candidate.Type);
-            if (recovered.Contains(type)) continue;
+            if (recovered.Contains(type) || !attemptedUrls.Add(type + "\0" + candidate.Url)) continue;
             string source = candidate.Provider?.Split('/')[0] ?? "MetaTube";
             if (!settings.DownloadImages(source)) continue;
             ImageDownloadOptions? options = ImageOptionsForSource(settings, source);

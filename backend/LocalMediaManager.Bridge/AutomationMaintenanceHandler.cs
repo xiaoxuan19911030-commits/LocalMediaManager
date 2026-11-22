@@ -74,8 +74,14 @@ public sealed class AutomationMaintenanceHandler
 
     private async Task<(int Completed, int Failed)> CleanupTaskHistoryAsync(CancellationToken token)
     {
-        await using var connection = new SqliteConnection($"Data Source={databasePath}");
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Cache = SqliteCacheMode.Private,
+        }.ToString());
         await connection.OpenAsync(token);
+        await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadWrite, token);
         await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(token);
         string now = DateTimeOffset.UtcNow.ToString("O");
         // Keep the daily transaction bounded and use the same recovery fences as

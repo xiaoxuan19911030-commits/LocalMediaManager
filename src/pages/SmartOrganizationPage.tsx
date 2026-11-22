@@ -5,17 +5,20 @@ import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, LinearProgress, Stack, Typography } from '@mui/material'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, LinearProgress, Pagination, Stack, Typography } from '@mui/material'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
-import OrphanResourcePanel from '@/components/workspace/OrphanResourcePanel'
-import { DuplicateOrganizerView } from '@/pages/OrganizerPage'
-import MetadataCompletionPage from '@/pages/MetadataCompletionPage'
 import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
+import { scrollMainTo } from '@/utils/mainScroll'
 import type { MetadataRepairPreview, MetadataRepairScanCommand, OrphanResourceSummary, SmartImageRepairBreakdown, SmartImageRepairTask, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
+
+const OrphanResourcePanel = lazy(() => import('@/components/workspace/OrphanResourcePanel'))
+const DuplicateOrganizerView = lazy(() => import('@/pages/OrganizerPage').then(module => ({ default: module.DuplicateOrganizerView })))
+const MetadataCompletionPage = lazy(() => import('@/pages/MetadataCompletionPage'))
+const embeddedFallback = <Box sx={{ display: 'grid', placeItems: 'center', minHeight: 160 }}><CircularProgress size={28}/></Box>
 
 type OrganizationViewCategoryKey = SmartOrganizationCategoryKey | 'orphans'
 type OrganizationViewCategory = { key: OrganizationViewCategoryKey; label: string; count: number }
@@ -101,28 +104,36 @@ export default function SmartOrganizationPage() {
     } catch (reason) { setError((reason as Error).message) }
     finally { setSubmitting(false) }
   }
+  const issueLimit = category === 'orphans' || category === 'duplicates' ? 1 : 500
   const abortController = useRef<AbortController | undefined>(undefined)
   const load = useCallback((refresh = false) => {
     abortController.current?.abort()
     const controller = new AbortController()
     abortController.current = controller
     setError('')
-    const request = bridge.smartOrganization(backendCategory, 500, controller.signal, refresh)
-    request.then(result => {
+    const request = bridge.smartOrganization(backendCategory, issueLimit, controller.signal, refresh)
+    return request.then(result => {
       if (!controller.signal.aborted) setData(result)
     }).catch((reason: Error) => {
       if (!controller.signal.aborted) setError(reason.message)
     })
-  }, [backendCategory])
+  }, [backendCategory, issueLimit])
   useEffect(() => {
     void load()
     return () => abortController.current?.abort()
   }, [load])
+  const loadOrphanSummary = useCallback(() => {
+    void bridge.orphanSummary().then(setOrphanSummary).catch(() => undefined)
+  }, [])
   useEffect(() => { void bridge.healthCheckLatest().then(setHealth).catch(() => undefined) }, [])
-  useEffect(() => { void bridge.orphanSummary().then(setOrphanSummary).catch(() => undefined) }, [data])
+  useEffect(() => {
+    loadOrphanSummary()
+    window.addEventListener('lmm:deletion-changed', loadOrphanSummary)
+    return () => window.removeEventListener('lmm:deletion-changed', loadOrphanSummary)
+  }, [loadOrphanSummary])
   const runHealthCheck = async () => {
     setHealthRunning(true); setError('')
-    try { const result = await bridge.runHealthCheck(true); setHealth(result); await load(true) }
+    try { const result = await bridge.runHealthCheck(true); setHealth(result); await load(false); loadOrphanSummary() }
     catch (reason) { setError((reason as Error).message) }
     finally { setHealthRunning(false) }
   }
@@ -138,7 +149,7 @@ export default function SmartOrganizationPage() {
   const visibleIssues = data?.issues.filter(item => item.category !== 'tasks') ?? []
   const completed = repairs.filter(item => repairTerminal.has(item.status)).length
   const repairing = repairs.some(item => !repairTerminal.has(item.status))
-  return <WorkspacePage title="数据问题处理" description="集中查看和处理缺失文件、资料、图片、重复影片与孤立资源。" primaryActions={[{ key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'contained', disabled: healthRunning, onClick: () => void runHealthCheck() }, refreshAction(() => load(true), '刷新')]}
+  return <WorkspacePage title="数据问题处理" description="集中查看和处理缺失文件、资料、图片、重复影片与孤立资源。" primaryActions={[{ key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'contained', disabled: healthRunning, onClick: () => void runHealthCheck() }, refreshAction(() => { void load(true); loadOrphanSummary() }, '刷新')]}
     error={error} loading={!data}>
     {data && <Stack spacing={2}>
       <Box role="tablist" aria-label="数据问题分类" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
@@ -149,9 +160,12 @@ export default function SmartOrganizationPage() {
       </Alert>}
       {category && category !== 'orphans' && <CategoryRepairActions category={category} navigate={navigate} inlineRepairOpen={inlineRepairOpen} onToggleInlineRepair={() => setInlineRepairOpen(current => !current)} inlineCompletionOpen={inlineCompletionOpen} onToggleInlineCompletion={() => setInlineCompletionOpen(current => !current)}/>}
       {inlineRepairOpen && category === 'images' && <InlineMetadataRepairPanel onClose={() => setInlineRepairOpen(false)}/>}
-      {inlineCompletionOpen && category === 'metadata' && <MetadataCompletionPage embedded/>}
+      {inlineCompletionOpen && category === 'metadata' && <Suspense fallback={embeddedFallback}><MetadataCompletionPage embedded/></Suspense>}
       {health && <Alert severity={health.status === 'Failed' ? 'error' : 'info'}>最近健康检查：{health.status === 'Running' ? `正在检查 ${health.currentCheck || '准备中'}（${health.completedChecks}/${health.totalChecks}）` : `${health.finishedAtUtc ? new Date(health.finishedAtUtc).toLocaleString() : '未完成'}，${health.results.length} 项检查已保存`}。扫描只记录问题，不自动修复。</Alert>}
-      <Alert severity="info">“资料不完整”按缺少核心资料的影片计数；“图片异常”按缺少可访问 Poster 或 Fanart 的影片计数，同一影片可同时出现在两类。只补齐其中一张图片时，该影片仍计入图片异常。有番号也不保证来源有结果或图片可下载。离线元数据修复只关联磁盘上已有的资源，不能凭空补图；定向元数据补全每次最多处理 20 部。每类最多显示前 500 项。</Alert>
+      <Box component="details" sx={{ px: 1.5, py: .75, border: 1, borderColor: 'divider', borderRadius: 2, color: 'text.secondary' }}>
+        <Typography component="summary" variant="caption" sx={{ cursor: 'pointer', fontWeight: 700 }}>统计口径与处理说明（点击展开）</Typography>
+        <Typography variant="caption" sx={{ display: 'block', mt: .5 }}>“资料不完整”按缺少核心资料的影片计数；“图片异常”按缺少可访问 Poster 或 Fanart 的影片计数，同一影片可同时出现在两类。只补齐其中一张图片时，该影片仍计入图片异常。有番号也不保证来源有结果或图片可下载。离线元数据修复只关联磁盘上已有的资源，不能凭空补图；定向元数据补全每次最多处理 20 部。每类最多显示前 500 项。</Typography>
+      </Box>
       {category === 'images' && <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
         <Button disabled={!imageIds.length || submitting} onClick={() => setSelected(selected.length ? [] : imageIds)}>{selected.length ? '取消全选' : '全选当前列表'}</Button>
         <Button variant="contained" disabled={!selected.length || submitting || repairing} onClick={() => void repair(selected)}>修复选中（{selected.length}）</Button>
@@ -168,9 +182,13 @@ export default function SmartOrganizationPage() {
         </Stack>
         <Button onClick={() => navigate('/tasks')}>任务中心：查看详情、暂停、取消或重试</Button>
       </Stack>}
-      {category === 'orphans' ? <OrphanResourcePanel /> : category === 'duplicates' ? <DuplicateOrganizerView embedded /> : <IssueList issues={visibleIssues} onMovie={(id) => navigate(`/movies/${id}`)} onTask={() => navigate('/tasks')}
-        selected={selected} onSelect={id => setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])}
-        repairs={repairs} onRepair={id => void repair([id])} busy={submitting || repairing}/>}
+      {category === 'orphans'
+        ? <Suspense fallback={embeddedFallback}><OrphanResourcePanel /></Suspense>
+        : category === 'duplicates'
+          ? <Suspense fallback={embeddedFallback}><DuplicateOrganizerView embedded /></Suspense>
+          : <IssueList issues={visibleIssues} onMovie={(id) => navigate(`/movies/${id}`)} onTask={() => navigate('/tasks')}
+              selected={selected} onSelect={id => setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])}
+              repairs={repairs} onRepair={id => void repair([id])} busy={submitting || repairing}/>}
     </Stack>}
   </WorkspacePage>
 }
@@ -186,17 +204,25 @@ function InlineMetadataRepairPanel({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     if (!taskId) return
-    try { setPreview(await bridge.metadataRepair(taskId)); setError('') }
-    catch (reason) { setError((reason as Error).message) }
+    try {
+      const result = await bridge.metadataRepair(taskId, signal)
+      if (!signal?.aborted) { setPreview(result); setError('') }
+    }
+    catch (reason) { if (!signal?.aborted) setError((reason as Error).message) }
   }, [taskId])
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load])
   useEffect(() => {
     if (!taskId || !preview || !['Pending', 'Running'].includes(preview.status)) return
-    const timer = window.setInterval(() => { void load() }, 1200)
-    return () => window.clearInterval(timer)
-  }, [load, preview, taskId])
+    const controller = new AbortController()
+    const stop = serialPoll(() => load(controller.signal), 1500)
+    return () => { controller.abort(); stop() }
+  }, [load, preview?.status, taskId])
   const start = async () => {
     setBusy(true); setError(''); setNotice('')
     try {
@@ -267,21 +293,35 @@ function RepairActionBar({ description, children }: { description: string; child
 }
 
 function IssueList({ issues, onMovie, onTask, selected, onSelect, repairs, onRepair, busy }: { issues: SmartOrganizationIssue[]; onMovie: (id: number) => void; onTask: () => void; selected: number[]; onSelect: (id: number) => void; repairs: SmartImageRepairTask[]; onRepair: (id: number) => void; busy: boolean }) {
+  const [page, setPage] = useState(1)
+  const pageSize = 50
+  const repairsByMovieId = useMemo(() => new Map(repairs.map(state => [state.movieId, state])), [repairs])
+  const selectedSet = useMemo(() => new Set(selected), [selected])
+  const totalPages = Math.max(1, Math.ceil(issues.length / pageSize))
+  useEffect(() => { if (page > totalPages) setPage(1) }, [page, totalPages])
   if (!issues.length) return <EmptyState title="未发现需要处理的问题" description="当前检测范围内的媒体、资料、图片和任务都没有异常。"/>
+  const visible = issues.slice((page - 1) * pageSize, page * pageSize)
   return <Stack spacing={1}>
-    {issues.map((item, index) => <Card key={`${item.category}-${item.movieId ?? ''}-${item.taskId ?? ''}-${index}`} variant="outlined">
+    {visible.map((item, index) => {
+      const repairState = item.category === 'images' && item.movieId ? repairsByMovieId.get(item.movieId) : undefined
+      return <Card key={`${item.category}-${item.movieId ?? ''}-${item.taskId ?? ''}-${(page - 1) * pageSize + index}`} variant="outlined">
       <CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}>
         <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-          {item.category === 'images' && item.movieId && <Checkbox checked={selected.includes(item.movieId)} onChange={() => onSelect(item.movieId!)} slotProps={{ input: { 'aria-label': '选择修复图片' } }}/ >}
+          {item.category === 'images' && item.movieId && <Checkbox checked={selectedSet.has(item.movieId)} onChange={() => onSelect(item.movieId!)} slotProps={{ input: { 'aria-label': '选择修复图片' } }}/ >}
           <Chip size="small" color={item.severity === 'error' ? 'error' : 'warning'} label={item.title}/>
           {item.movieId && <Button size="small" onClick={() => onMovie(item.movieId!)}>查看影片</Button>}
           {item.category === 'images' && item.movieId && <Button size="small" disabled={busy} onClick={() => onRepair(item.movieId!)}>修复图片</Button>}
-          {item.category === 'images' && repairs.find(state => state.movieId === item.movieId) && <Chip size="small" label={repairLabel(repairs.find(state => state.movieId === item.movieId)!.status)}/>}
+          {repairState && <Chip size="small" label={repairLabel(repairState.status)}/>}
           {item.taskId && <Button size="small" onClick={onTask}>查看任务 #{item.taskId}</Button>}
         </Stack>
         <Typography variant="body2" color="text.secondary" sx={{ mt: .75 }}>{item.detail}</Typography>
-        {item.category === 'images' && repairs.find(state => state.movieId === item.movieId)?.message && <Typography variant="body2">{repairs.find(state => state.movieId === item.movieId)!.message}</Typography>}
+        {repairState?.message && <Typography variant="body2">{repairState.message}</Typography>}
       </CardContent>
-    </Card>)}
+    </Card>
+    })}
+    {totalPages > 1 && <Stack direction="row" spacing={1.5} sx={{ pt: 1, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+      <Typography variant="caption" color="text.secondary">显示第 {(page - 1) * pageSize + 1} - {Math.min(page * pageSize, issues.length)} 项，共 {issues.length} 项</Typography>
+      <Pagination count={totalPages} page={page} onChange={(_, next) => { setPage(next); scrollMainTo(0, 'smooth') }} size="small"/>
+    </Stack>}
   </Stack>
 }

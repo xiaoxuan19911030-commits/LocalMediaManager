@@ -15,9 +15,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { MediaCard } from '@/components/MediaCard'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
-import { WorkspaceLoading } from '@/components/workspace/Workspace'
 import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { playMovie } from '@/services/desktopPlayback'
+import { prefetchMovieImageTickets } from '@/services/imageResources'
 import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
 
 function formatDateTime(value?: string) {
@@ -86,7 +86,8 @@ export default function HomePage() {
   const organizationAbortController = useRef<AbortController | undefined>(undefined)
   const recommendationViewport = useRef<HTMLDivElement>(null)
   const organizationLoadedAt = useRef(0)
-  const [recommendationLimit, setRecommendationLimit] = useState(1)
+  const lastDashboardLoadedAt = useRef(0)
+  const [recommendationLimit, setRecommendationLimit] = useState(() => Math.max(1, Math.min(8, Math.floor((Math.max(360, window.innerWidth - 280)) / 184))))
   const disposed = useRef(false)
   const queuedForceRefresh = useRef(false)
   const queuedUserStateOnly = useRef(true)
@@ -122,11 +123,13 @@ export default function HomePage() {
             continue
           }
           if (disposed.current) return
+          if (value.recommendations?.length) void prefetchMovieImageTickets(value.recommendations.map(item => item.item.dataId))
+          lastDashboardLoadedAt.current = Date.now()
           setDashboard(value)
           if (!userStateOnly && !organizationInFlight.current && (refreshOrganization || Date.now() - organizationLoadedAt.current >= 60_000)) {
             const organizationController = new AbortController()
             organizationAbortController.current = organizationController
-            const organizationRun = bridge.smartOrganization(undefined, 200, organizationController.signal, refreshOrganization).then(result => {
+            const organizationRun = bridge.smartOrganization(undefined, 1, organizationController.signal, refreshOrganization).then(result => {
               if (!disposed.current) {
                 organizationLoadedAt.current = Date.now()
                 setOrganization(result)
@@ -174,7 +177,7 @@ export default function HomePage() {
     // Reuse the persisted snapshot for first paint; explicit refresh still uses the
     // force-refresh path below and avoids the cold dashboard/cleanup contention.
     void load(false, false)
-    const refreshWhenVisible = () => { if (document.visibilityState === 'visible') void load() }
+    const refreshWhenVisible = () => { if (document.visibilityState === 'visible' && Date.now() - lastDashboardLoadedAt.current >= 15_000) void load() }
     const refreshAfterChange = (event: Event) => {
       const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
       if (path.endsWith('/playback-position')) return
@@ -189,10 +192,9 @@ export default function HomePage() {
       organizationLoadedAt.current = 0
       if (document.visibilityState === 'visible') void load(false, true)
     }
-    const visibility = () => { if (document.visibilityState === 'visible') void load() }
     window.addEventListener('focus', refreshWhenVisible)
     window.addEventListener(LMM_DATA_CHANGED_EVENT, refreshAfterChange)
-    document.addEventListener('visibilitychange', visibility)
+    document.addEventListener('visibilitychange', refreshWhenVisible)
     const poll = window.setInterval(refreshWhenVisible, 30_000)
     return () => {
       disposed.current = true
@@ -200,14 +202,14 @@ export default function HomePage() {
       organizationAbortController.current?.abort()
       window.removeEventListener('focus', refreshWhenVisible)
       window.removeEventListener(LMM_DATA_CHANGED_EVENT, refreshAfterChange)
-      document.removeEventListener('visibilitychange', visibility)
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
       window.clearInterval(poll)
     }
   }, [load])
 
   useEffect(() => {
     let active = true
-    const update = () => { void bridge.orphanSummary().then(value => { if (active) setOrphans(value) }).catch((e: Error) => { if (active) setError(e.message) }) }
+    const update = () => { void bridge.orphanSummary().then(value => { if (active) setOrphans(value) }).catch(() => undefined) }
     const deletion = () => { update(); void load(false, true) }
     update()
     window.addEventListener(LMM_DELETION_CHANGED_EVENT, deletion)
@@ -229,12 +231,36 @@ export default function HomePage() {
     return () => observer.disconnect()
   }, [recommendations.length])
 
-  const play = (item: MediaItem) => playMovie(item.dataId).then(() => setNotice(`正在打开：${item.code}`)).catch((reason: Error) => setNotice(reason.message))
-  const organizationCount = (key: 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks') => organization?.categories.find(item => item.key === key)?.count ?? 0
+  const play = useCallback((item: MediaItem) => {
+    void playMovie(item.dataId, undefined, undefined, { code: item.code, title: item.title })
+      .then(() => setNotice(`正在打开：${item.code}`))
+      .catch((reason: Error) => setNotice(reason.message))
+  }, [])
+  const openRecommendation = useCallback((item: MediaItem) => {
+    navigate(`/movies/${item.dataId}`)
+  }, [navigate])
+  const rateRecommendation = useCallback((item: MediaItem, value: number | null) => {
+    setDashboard(current => current ? {
+      ...current,
+      recommendations: current.recommendations.map(rec => rec.item.dataId === item.dataId
+        ? { ...rec, item: { ...rec.item, grade: value ?? 0, favorite: value !== null && value >= 1 } }
+        : rec),
+    } : current)
+    void bridge.setUserState(item.dataId, value === null ? { clearRating: true } : { rating: value })
+      .then(() => {
+        window.dispatchEvent(new CustomEvent('lmm:user-state-updated', { detail: { movieId: item.dataId, rating: value ?? 0 } }))
+        setNotice(value === null ? '已清除评分' : '已保存评分')
+      })
+      .catch((reason: Error) => {
+        setNotice(reason.message)
+        void load(false, true, true)
+      })
+  }, [load])
+  const organizationCount = (key: 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks') => organization ? (organization.categories.find(item => item.key === key)?.count ?? 0) : '—'
   const recommendationWall = recommendations.length
     ? <Box ref={recommendationViewport} sx={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(recommendations.length, recommendationLimit)}, minmax(0, 1fr))`, gap: { xs: 1.25, md: 1.5 }, overflow: 'hidden', pb: .5, '& > *': { minWidth: 0 } }}>{recommendations.slice(0, recommendationLimit).map((recommendation) => <Box key={recommendation.item.dataId}>
-      <MediaCard item={recommendation.item} onPlay={play} onOpen={() => navigate(`/movies/${recommendation.item.dataId}`)}/>
-      <Tooltip title={recommendation.reasons.join('；')}><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', mt: .5, px: .25 }}>{recommendation.reasons.slice(1).join(' · ')}</Typography></Tooltip>
+      <MediaCard item={recommendation.item} onPlay={play} onOpen={openRecommendation} onRatingClick={rateRecommendation}/>
+      <Tooltip title={recommendation.reasons.join('；')}><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', mt: .5, px: .25 }}>{recommendation.reasons.length > 1 ? recommendation.reasons.slice(1).join(' · ') : recommendation.reasons[0] ?? ''}</Typography></Tooltip>
     </Box>)}</Box>
     : <EmptyState title="暂无可能喜欢" description="收藏、正向评分或播放记录出现后，会按已有影片资料生成本地推荐。"/>
 
@@ -242,7 +268,7 @@ export default function HomePage() {
 
   return <Box>
     {error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retryDashboard} disabled={refreshing}>{refreshing ? '重试中…' : '重新加载'}</Button>}>Dashboard 读取失败：{error}</Alert>}
-    {!dashboardView && !error ? <WorkspaceLoading/> : dashboardView && <Stack spacing={2.5}>
+    {!dashboardView && !error ? <Box sx={{ minHeight: 360, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : dashboardView && <Stack spacing={2.5}>
       <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.75 }, borderRadius: 3 }}>
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ alignItems: { xs: 'stretch', md: 'center' }, justifyContent: 'space-between' }}>
           <Box>

@@ -29,7 +29,9 @@ public sealed partial class MetadataSyncExecutor
         update.Parameters.AddWithValue("$state", status); update.Parameters.AddWithValue("$cancel", status == "Cancelled" ? 1 : 0);
         update.Parameters.AddWithValue("$message", message); update.Parameters.AddWithValue("$at", Now());
         update.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(command.TaskIds)); update.Parameters.AddWithValue("$from", JsonSerializer.Serialize(from));
-        return new(await update.ExecuteNonQueryAsync(token), message);
+        int affected = await update.ExecuteNonQueryAsync(token);
+        if (status == "Pending" && affected > 0) TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
+        return new(affected, message);
     }
 
     public async Task<IReadOnlyList<ImageRepairTask>> EnqueueImageRepairAsync(ImageRepairCommand input, CancellationToken token = default)
@@ -49,8 +51,9 @@ public sealed partial class MetadataSyncExecutor
             AND NOT EXISTS(SELECT 1 FROM Tasks t WHERE t.TaskType='Sync' AND t.CurrentMovieId=m.Id AND t.Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled'))
             """;
         insert.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids)); insert.Parameters.AddWithValue("$at", queuedAt);
-        await insert.ExecuteNonQueryAsync(token);
+        int inserted = await insert.ExecuteNonQueryAsync(token);
         await tx.CommitAsync(token);
+        if (inserted > 0) TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
         // Include an already queued image repair, but never claim an unrelated Sync
         // task as an image repair. Conflicts are explicit per-movie results.
         var results = new List<ImageRepairTask>();
@@ -84,7 +87,7 @@ public sealed partial class MetadataSyncExecutor
     public async Task<IReadOnlyList<ImageRepairTask>> ReadImageRepairStatesAsync(IReadOnlyList<long> ids, CancellationToken token = default)
     {
         if (ids.Count > 10000) throw new ArgumentException("任务数量超限。");
-        await using var db = await OpenAsync();
+        await using var db = await OpenReadOnlyAsync(token);
         await using var read = db.CreateCommand();
         read.CommandText = "SELECT Id,COALESCE(CurrentMovieId,json_extract(PayloadJson,'$.MovieId')),Status,COALESCE(ErrorMessage,ResultSummary) FROM Tasks WHERE Id IN (SELECT value FROM json_each($ids)) AND TaskType='Sync' AND json_extract(PayloadJson,'$.Trigger')='ImageRepair'";
         read.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
@@ -154,11 +157,15 @@ public sealed partial class MetadataSyncExecutor
                         if (selectedSource("JavBus") && configuredSettings.JavBus.Enabled && !settings.JavBus.Enabled) uncheckedSources.Add("JavBus");
                         await StageAsync(taskId, "FetchingMetadata", 30, "仅请求缺失图片", operation);
                         IReadOnlyList<MetadataSearchResult> matches;
-                        using (await gates.Provider.EnterAsync(operation)) matches = await provider.SearchAsync(code, settings, operation);
+                        matches = provider is CompositeMetadataProvider
+                            ? await provider.SearchAsync(code, settings, operation)
+                            : await RunProviderCallAsync(() => provider.SearchAsync(code, settings, operation), operation);
                         foreach (var match in matches.Take(5)) {
                             await EnsureRunnableAsync(taskId, operation);
                             ProviderMetadata? metadata;
-                            using (await gates.Provider.EnterAsync(operation)) metadata = await provider.GetMetadataAsync(match, settings, operation);
+                            metadata = provider is CompositeMetadataProvider
+                                ? await provider.GetMetadataAsync(match, settings, operation)
+                                : await RunProviderCallAsync(() => provider.GetMetadataAsync(match, settings, operation), operation);
                             if (metadata is null || !(movieNumberExtractor?.AreEquivalent(code, metadata.Code, metadata.ExternalId)
                                 ?? Comparable(metadata.Code).Equals(Comparable(code), StringComparison.OrdinalIgnoreCase))) continue;
                             var candidates = (await provider.GetImagesAsync(metadata, operation)).Where(image => requested.Contains(MediaStoragePathResolver.NormalizeResourceType(image.Type))).ToArray();
@@ -200,8 +207,9 @@ public sealed partial class MetadataSyncExecutor
                                     failed.Add(new(type, metadata.Provider, string.Empty, false,
                                         new InvalidOperationException("当前来源没有可用图片地址。")));
                                 IReadOnlyList<MetadataImage> alternatives;
-                                using (await gates.Provider.EnterAsync(operation))
-                                    alternatives = await fallback.FindAlternateImagesAsync(code, settings, failed, operation);
+                                alternatives = provider is CompositeMetadataProvider
+                                    ? await fallback.FindAlternateImagesAsync(code, settings, failed, operation)
+                                    : await RunProviderCallAsync(() => fallback.FindAlternateImagesAsync(code, settings, failed, operation), operation);
                                 foreach (MetadataImage alternative in alternatives) await TryCandidateAsync(alternative);
                             }
                             errors.AddRange(failed.Where(failure => requested.Contains(MediaStoragePathResolver.NormalizeResourceType(failure.Type)))

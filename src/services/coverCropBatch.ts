@@ -1,8 +1,28 @@
 import type { CoverCrop } from '@/types/media'
 import { bridge } from '@/services/bridge'
 
+const MAX_RESOLVED = 1000
 const resolved = new Map<number, CoverCrop>()
 type Waiter = { resolve: (value: CoverCrop) => void; reject: (reason: unknown) => void }
+
+function setResolvedCrop(movieId: number, value: CoverCrop) {
+  resolved.delete(movieId)
+  resolved.set(movieId, value)
+  while (resolved.size > MAX_RESOLVED) {
+    const oldest = resolved.keys().next().value
+    if (oldest === undefined) break
+    resolved.delete(oldest)
+  }
+}
+
+export function clearCoverCropCache() {
+  resolved.clear()
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('lmm:movie-wall-display-updated', clearCoverCropCache)
+  window.addEventListener('lmm:runtime-changed', clearCoverCropCache)
+}
 
 export interface CoverCropBatchScope {
   coverCropForMovie: (movieId: number) => Promise<CoverCrop>
@@ -42,7 +62,7 @@ export function createCoverCropScope(): CoverCropBatchScope {
       if (controller.signal.aborted || runGeneration !== generation) return
       for (const id of ids) {
         const value = values[String(id)] ?? { mode: 'AutoFace', focusX: .5, focusY: .5, manual: false }
-        resolved.set(id, value)
+        setResolvedCrop(id, value)
         for (const waiter of pending.get(id) ?? []) waiter.resolve(value)
         pending.delete(id)
       }
@@ -101,4 +121,36 @@ export function invalidateCoverCrop(movieId: number) { resolved.delete(movieId) 
 
 export function cancelPendingCoverCrops(scope: CoverCropBatchScope = defaultScope) {
   scope.cancelPendingCoverCrops()
+}
+
+export type CoverCropUpdateDetail = number | { movieId: number; crop?: CoverCrop }
+const cropUpdateListeners = new Map<number, Set<(crop?: CoverCrop) => void>>()
+let cropEventAttached = false
+
+function handleCoverCropEvent(event: Event) {
+  const detail = (event as CustomEvent<CoverCropUpdateDetail>).detail
+  const movieId = typeof detail === 'number' ? detail : detail?.movieId
+  const crop = typeof detail === 'number' ? undefined : detail?.crop
+  if (!movieId) return
+  if (crop) setResolvedCrop(movieId, crop)
+  else resolved.delete(movieId)
+  const callbacks = cropUpdateListeners.get(movieId)
+  if (!callbacks) return
+  for (const callback of callbacks) callback(crop)
+}
+
+export function subscribeCoverCropUpdate(movieId: number, callback: (crop?: CoverCrop) => void): () => void {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !cropEventAttached) {
+    window.addEventListener('lmm:cover-crop-updated', handleCoverCropEvent)
+    cropEventAttached = true
+  }
+  let set = cropUpdateListeners.get(movieId)
+  if (!set) { set = new Set(); cropUpdateListeners.set(movieId, set) }
+  set.add(callback)
+  return () => {
+    const current = cropUpdateListeners.get(movieId)
+    if (!current) return
+    current.delete(callback)
+    if (current.size === 0) cropUpdateListeners.delete(movieId)
+  }
 }

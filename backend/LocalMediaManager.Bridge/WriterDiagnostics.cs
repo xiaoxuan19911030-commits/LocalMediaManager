@@ -22,8 +22,8 @@ internal static class WriterDiagnostics
 
     internal static Scope BeginScope(string writerType, string? operationId, string category)
     {
+        if (!Enabled) return Scope.Empty;
         Scope scope = new(Interlocked.Increment(ref nextScopeId), writerType, operationId, category, isStage: false);
-        if (!Enabled) return scope;
         Active[scope.ScopeId] = scope;
         Emit($"SQLITE_WRITE_SCOPE_START scopeId={scope.ScopeId} writerType={Safe(writerType)} operationId={Safe(operationId)} category={Safe(category)} startTicks={scope.StartTicks}");
         return scope;
@@ -31,8 +31,8 @@ internal static class WriterDiagnostics
 
     internal static Scope BeginStage(string stage, string? operationId, string category = "MetadataWrite")
     {
+        if (!Enabled) return Scope.Empty;
         Scope scope = new(Interlocked.Increment(ref nextScopeId), stage, operationId, category, isStage: true);
-        if (!Enabled) return scope;
         Active[scope.ScopeId] = scope;
         Emit($"SQLITE_WRITE_SCOPE_START scopeId={scope.ScopeId} writerType={Safe(stage)} operationId={Safe(operationId)} category={Safe(category)} startTicks={scope.StartTicks}");
         return scope;
@@ -108,10 +108,14 @@ internal static class WriterDiagnostics
 
     internal sealed class Scope : IDisposable
     {
+        internal static readonly Scope Empty = new(0, "", null, "", isStage: false, isEmpty: true);
+        private readonly bool isEmpty;
         private int disposed;
-        internal Scope(long scopeId, string writerType, string? operationId, string category, bool isStage)
+        internal Scope(long scopeId, string writerType, string? operationId, string category, bool isStage, bool isEmpty = false)
         {
-            ScopeId = scopeId; WriterType = writerType; OperationId = operationId; Category = category; IsStage = isStage; StartTicks = Stopwatch.GetTimestamp();
+            ScopeId = scopeId; WriterType = writerType; OperationId = operationId; Category = category; IsStage = isStage;
+            this.isEmpty = isEmpty;
+            StartTicks = isEmpty ? 0 : Stopwatch.GetTimestamp();
         }
         internal long ScopeId { get; }
         internal string WriterType { get; }
@@ -123,7 +127,7 @@ internal static class WriterDiagnostics
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            if (isEmpty || Interlocked.Exchange(ref disposed, 1) != 0) return;
             EndTicks = Stopwatch.GetTimestamp();
             if (!Enabled) return;
             Active.TryRemove(ScopeId, out _);

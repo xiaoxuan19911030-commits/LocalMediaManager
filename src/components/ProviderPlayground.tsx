@@ -26,9 +26,9 @@ export function ProviderPlayground() {
     try {
       const value = await bridge.providerDashboard()
       setProviders(value)
-      if (value.length > 0 && !value.some(item => item.descriptor.name === selected)) setSelected(value[0].descriptor.name)
+      if (value.length > 0) setSelected(current => value.some(item => item.descriptor.name === current) ? current : value[0].descriptor.name)
     } catch (reason) { setError((reason as Error).message) }
-  }, [selected])
+  }, [])
 
   useEffect(() => { void load() }, [load])
 

@@ -20,12 +20,27 @@ let currentParentOperationId: string | undefined
 let queue: PerformanceEvent[] = []
 let flushTimer: number | undefined
 let longTaskObserver: PerformanceObserver | undefined
+let cachedDiagnosticsEnabled: boolean | undefined
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === PERFORMANCE_DIAGNOSTICS_KEY) cachedDiagnosticsEnabled = event.newValue === '1'
+  })
+}
 
 export function performanceDiagnosticsEnabled() {
-  try { return window.localStorage.getItem(PERFORMANCE_DIAGNOSTICS_KEY) === '1' } catch { return false }
+  if (cachedDiagnosticsEnabled !== undefined) return cachedDiagnosticsEnabled
+  try {
+    cachedDiagnosticsEnabled = window.localStorage.getItem(PERFORMANCE_DIAGNOSTICS_KEY) === '1'
+    return cachedDiagnosticsEnabled
+  } catch {
+    cachedDiagnosticsEnabled = false
+    return false
+  }
 }
 
 export function savePerformanceDiagnosticsPreference(enabled: boolean) {
+  cachedDiagnosticsEnabled = enabled
   try { window.localStorage.setItem(PERFORMANCE_DIAGNOSTICS_KEY, enabled ? '1' : '0') } catch { /* local preference is best effort */ }
   if (enabled) startBrowserPerformanceObservers()
   else stopBrowserPerformanceObservers()

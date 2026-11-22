@@ -27,6 +27,7 @@ public sealed class FileOrganizerService(
     string databasePath,
     TaskLogService logs) : BackgroundService
 {
+    private static readonly ConcurrentDictionary<string, bool> IdentityColumnsCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
     internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
@@ -39,8 +40,9 @@ public sealed class FileOrganizerService(
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long wakeVersion = TaskQueueWakeup.Capture(TaskQueueWakeup.FileOrganizer);
                 long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
-                if (taskId is null) { await Task.Delay(750, stoppingToken); continue; }
+                if (taskId is null) { await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.FileOrganizer, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
                 try { await ExecuteTaskAsync(taskId.Value, linked.Token); }
@@ -62,32 +64,44 @@ public sealed class FileOrganizerService(
         string? destination = string.IsNullOrWhiteSpace(input.DestinationDirectory)
             ? null : Path.GetFullPath(input.DestinationDirectory.Trim());
         string now = Now();
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        using var diagnostics = SqliteLockDiagnostics.Begin("FileOrganizer", nameof(DryRunAsync), null, movieIds.Length == 1 ? movieIds[0] : null, transaction);
-        long taskId = await InsertIdAsync(connection, transaction, """
-            INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
-            VALUES('Organizer','PreviewReady','DryRun',0,0,0,$payload,$at,$at); SELECT last_insert_rowid();
-            """, cancellationToken, ("$payload", JsonSerializer.Serialize(new { MovieIds=movieIds, FileNameTemplate=template, DestinationDirectory=destination })), ("$at", now));
-        SqliteLockDiagnostics.MarkRead();
-        IReadOnlyList<OrganizerItem> items = await BuildItemsAsync(connection, transaction, movieIds, template, destination,
-            NormalizeSeparator(input.InformationSeparator), NormalizeSeparator(input.ListSeparator), input.TrimTitle, cancellationToken);
-        foreach (OrganizerItem item in items) {
-            await ExecuteAsync(connection, transaction, """
-                INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,ErrorMessage,CreatedAt,UpdatedAt)
-                VALUES($task,$movie,$file,$source,$destination,$operation,'Planned',$fingerprint,$error,$at,$at)
-                """, ("$task", taskId), ("$movie", item.MovieId), ("$file", item.MediaFileId),
-                ("$source", item.SourcePath), ("$destination", item.DestinationPath), ("$operation", item.Operation),
-                ("$fingerprint", Fingerprint(item.SourcePath)), ("$error", item.Conflict), ("$at", now));
+        // Read movie metadata, media files, and check filesystem paths/fingerprints
+        // outside the write transaction so a large dry-run never holds SQLite's
+        // single write lock across NAS/SMB stat calls.
+        IReadOnlyList<OrganizerItem> items;
+        await using (SqliteConnection readConnection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken)) {
+            items = await BuildItemsAsync(readConnection, movieIds, template, destination,
+                NormalizeSeparator(input.InformationSeparator), NormalizeSeparator(input.ListSeparator), input.TrimTitle, cancellationToken);
         }
+        var journalEntries = new List<(OrganizerItem Item, string Fingerprint)>(items.Count);
+        foreach (OrganizerItem item in items) journalEntries.Add((item, Fingerprint(item.SourcePath)));
         bool actionable = items.Any(item => item.Valid);
-        await ExecuteAsync(connection, transaction,
-            "UPDATE Tasks SET Status=$status,Stage=$stage,Progress=100,CompletedAt=$completed,TotalItems=$total,ResultSummary=$summary WHERE Id=$id",
-            ("$status", actionable ? "PreviewReady" : "NoResult"), ("$stage", actionable ? "DryRun" : "NoResult"),
-            ("$completed", actionable ? DBNull.Value : now), ("$total", items.Count),
-            ("$summary", $"Dry Run：{items.Count(item => item.Valid)} 可执行，{items.Count(item => !item.Valid)} 冲突。"), ("$id", taskId));
-        await transaction.CommitAsync(cancellationToken);
-        diagnostics?.Complete("commit");
+
+        long taskId;
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken)) {
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+            using var diagnostics = SqliteLockDiagnostics.Begin("FileOrganizer", nameof(DryRunAsync), null, movieIds.Length == 1 ? movieIds[0] : null, transaction);
+            taskId = await InsertIdAsync(connection, transaction, """
+                INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,ResultSummary,CompletedAt,CreatedAt,UpdatedAt)
+                VALUES('Organizer',$status,$stage,100,$total,0,$payload,$summary,$completed,$at,$at); SELECT last_insert_rowid();
+                """, cancellationToken,
+                ("$status", actionable ? "PreviewReady" : "NoResult"),
+                ("$stage", actionable ? "DryRun" : "NoResult"),
+                ("$total", items.Count),
+                ("$payload", JsonSerializer.Serialize(new { MovieIds = movieIds, FileNameTemplate = template, DestinationDirectory = destination })),
+                ("$summary", $"Dry Run：{items.Count(item => item.Valid)} 可执行，{items.Count(item => !item.Valid)} 冲突。"),
+                ("$completed", actionable ? DBNull.Value : now),
+                ("$at", now));
+            foreach ((OrganizerItem item, string fingerprint) in journalEntries) {
+                await ExecuteAsync(connection, transaction, """
+                    INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,ErrorMessage,CreatedAt,UpdatedAt)
+                    VALUES($task,$movie,$file,$source,$destination,$operation,'Planned',$fingerprint,$error,$at,$at)
+                    """, ("$task", taskId), ("$movie", item.MovieId), ("$file", item.MediaFileId),
+                    ("$source", item.SourcePath), ("$destination", item.DestinationPath), ("$operation", item.Operation),
+                    ("$fingerprint", fingerprint), ("$error", item.Conflict), ("$at", now));
+            }
+            await transaction.CommitAsync(cancellationToken);
+            diagnostics?.Complete("commit");
+        }
         await logs.WriteAsync(taskId, "Info", "文件整理 Dry Run 已完成；尚未修改任何文件路径。", cancellationToken);
         return await PreviewAsync(taskId, cancellationToken);
     }
@@ -128,13 +142,19 @@ public sealed class FileOrganizerService(
             cancellationToken, ("$at", Now()), ("$id", taskId));
         if (changed == 0) throw new InvalidOperationException("整理任务不在可执行的预览状态。");
         await logs.WriteAsync(taskId, "Info", "用户已确认整理预览，任务进入执行队列。", cancellationToken);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.FileOrganizer);
         return new(taskId, "Pending", preview.ValidItems, "文件整理任务已进入任务中心。");
     }
 
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "文件整理任务已暂停。", false);
-    public Task<TaskMutationResult> ResumeAsync(long id) => UpdateCommandAsync(id, "Pending", "Pending", "文件整理任务已继续。", false);
+    public async Task<TaskMutationResult> ResumeAsync(long id)
+    {
+        TaskMutationResult result = await UpdateCommandAsync(id, "Pending", "Pending", "文件整理任务已继续。", false);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.FileOrganizer);
+        return result;
+    }
     public async Task<TaskMutationResult> CancelAsync(long id) { if(cancellations.TryGetValue(id,out CancellationTokenSource? source))source.Cancel();return await UpdateCommandAsync(id,"Cancelled","Cancelled","文件整理任务已取消；已完成项目保留在日志中。",true); }
-    public async Task<OrganizerLaunchResult> RetryAsync(long id) { await using SqliteConnection c=await OpenAsync(SqliteOpenMode.ReadWrite);string? status=await ScalarTextAsync(c,"SELECT Status FROM Tasks WHERE Id=$id AND TaskType='Organizer'",CancellationToken.None,("$id",id));if(status is null)throw new KeyNotFoundException("整理任务不存在。");if(status is not ("Failed" or "Cancelled"))throw new InvalidOperationException("只有失败或已取消的整理任务可以重试。");await ExecutePlainAsync(c,"UPDATE Tasks SET Status='Pending',Stage='Pending',ErrorMessage=NULL,CompletedAt=NULL,CancellationRequested=0,RetryCount=RetryCount+1,UpdatedAt=$at WHERE Id=$id",CancellationToken.None,("$at",Now()),("$id",id));long total=await ScalarLongAsync(c,"SELECT TotalItems FROM Tasks WHERE Id=$id",CancellationToken.None,("$id",id));return new(id,"Pending",total,"整理任务已重试。"); }
+    public async Task<OrganizerLaunchResult> RetryAsync(long id) { await using SqliteConnection c=await OpenAsync(SqliteOpenMode.ReadWrite);string? status=await ScalarTextAsync(c,"SELECT Status FROM Tasks WHERE Id=$id AND TaskType='Organizer'",CancellationToken.None,("$id",id));if(status is null)throw new KeyNotFoundException("整理任务不存在。");if(status is not ("Failed" or "Cancelled"))throw new InvalidOperationException("只有失败或已取消的整理任务可以重试。");await ExecutePlainAsync(c,"UPDATE Tasks SET Status='Pending',Stage='Pending',ErrorMessage=NULL,CompletedAt=NULL,CancellationRequested=0,RetryCount=RetryCount+1,UpdatedAt=$at WHERE Id=$id",CancellationToken.None,("$at",Now()),("$id",id));long total=await ScalarLongAsync(c,"SELECT TotalItems FROM Tasks WHERE Id=$id",CancellationToken.None,("$id",id));TaskQueueWakeup.Signal(TaskQueueWakeup.FileOrganizer);return new(id,"Pending",total,"整理任务已重试。"); }
 
     private async Task ExecuteTaskAsync(long taskId, CancellationToken token)
     {
@@ -192,24 +212,82 @@ public sealed class FileOrganizerService(
         await ExecutePlainAsync(connection,"UPDATE Tasks SET Status='Failed',Stage='RecoveryReport',ErrorMessage='上次整理异常中断；请查看任务日志和恢复报告。',UpdatedAt=$at WHERE TaskType='Organizer' AND Status IN ('Preparing','Running')",token,("$at",Now()));
     }
 
-    private static async Task<IReadOnlyList<OrganizerItem>> BuildItemsAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,long[] movieIds,string template,string? destination,string informationSeparator,string listSeparator,bool trimTitle,CancellationToken token)
+    private static async Task<IReadOnlyList<OrganizerItem>> BuildItemsAsync(SqliteConnection c, long[] movieIds, string template, string? destination, string informationSeparator, string listSeparator, bool trimTitle, CancellationToken token)
     {
-        var items=new List<OrganizerItem>();
-        foreach(long movieId in movieIds){
-            RenameValues values;
-            await using(SqliteCommand movie=c.CreateCommand()){movie.Transaction=(SqliteTransaction)tx;movie.CommandText="""
-                SELECT COALESCE(m.Code,''),COALESCE(m.Title,''),COALESCE(m.ReleaseDate,''),COALESCE(m.DurationSeconds,0),COALESCE(m.ProviderRating,0),
+        string idsJson = JsonSerializer.Serialize(movieIds);
+        var movieValues = new Dictionary<long, RenameValues>(movieIds.Length);
+        await using (SqliteCommand movie = c.CreateCommand()) {
+            movie.CommandText = """
+                SELECT m.Id,COALESCE(m.Code,''),COALESCE(m.Title,''),COALESCE(m.ReleaseDate,''),COALESCE(m.DurationSeconds,0),COALESCE(m.ProviderRating,0),
                        COALESCE((SELECT group_concat(a.Name,' - ') FROM MovieActors ma JOIN Actors a ON a.Id=ma.ActorId WHERE ma.MovieId=m.Id),''),
                        COALESCE((SELECT group_concat(t.Name,' - ') FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=m.Id),''),
                        COALESCE((SELECT group_concat(d.Name,' - ') FROM MovieDirectors md JOIN Directors d ON d.Id=md.DirectorId WHERE md.MovieId=m.Id),''),
                        COALESCE((SELECT group_concat(se.Name,' - ') FROM MovieSeries ms JOIN Series se ON se.Id=ms.SeriesId WHERE ms.MovieId=m.Id),''),
                        COALESCE((SELECT group_concat(g.Name,' - ') FROM MovieGenres mg JOIN Genres g ON g.Id=mg.GenreId WHERE mg.MovieId=m.Id),''),
                        COALESCE((SELECT group_concat(st.Name,' - ') FROM MovieStudios mst JOIN Studios st ON st.Id=mst.StudioId WHERE mst.MovieId=m.Id),'')
-                  FROM Movies m WHERE m.Id=$id
-                """;movie.Parameters.AddWithValue("$id",movieId);await using SqliteDataReader r=await movie.ExecuteReaderAsync(token);if(!await r.ReadAsync(token))continue;values=new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt64(3),r.GetDouble(4),r.GetString(5),r.GetString(6),r.GetString(7),r.GetString(8),r.GetString(9),r.GetString(10));}
-            var files=new List<(long Id,string Path,long Size)>();await using(SqliteCommand query=c.CreateCommand()){query.Transaction=(SqliteTransaction)tx;query.CommandText="SELECT Id,FilePath,COALESCE(FileSize,0) FROM MediaFiles WHERE MovieId=$id AND MediaType='Video' ORDER BY IsPrimary DESC,Id";query.Parameters.AddWithValue("$id",movieId);await using SqliteDataReader r=await query.ExecuteReaderAsync(token);while(await r.ReadAsync(token))files.Add((r.GetInt64(0),r.GetString(1),r.GetInt64(2)));}
-            string baseName=ApplyTemplate(template,values,informationSeparator,listSeparator,trimTitle);
-            for(int index=0;index<files.Count;index++){var file=files[index];string suffix=files.Count>1?$"-part{index+1}":"";string target=Path.Combine(destination??Path.GetDirectoryName(file.Path)!,baseName+suffix+Path.GetExtension(file.Path));string? conflict=ValidateCurrent(file.Path,target);long duplicate=await ScalarLongAsync(c,"SELECT COUNT(*) FROM MediaFiles WHERE Id<>$id AND NormalizedPath=$path",token,("$id",file.Id),("$path",NormalizePath(target)));if(duplicate>0)conflict="数据库中已有相同目标路径，禁止覆盖。";items.Add(new(movieId,file.Id,file.Path,target,destination is null?"Rename":"MoveAndRename",conflict is null,conflict,file.Size));}
+                  FROM Movies m
+                 WHERE m.Id IN (SELECT value FROM json_each($ids))
+                """;
+            movie.Parameters.AddWithValue("$ids", idsJson);
+            await using SqliteDataReader r = await movie.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token))
+                movieValues[r.GetInt64(0)] = new(r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4), r.GetDouble(5), r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9), r.GetString(10), r.GetString(11));
+        }
+
+        var filesByMovie = new Dictionary<long, List<(long Id, string Path, long Size)>>(movieIds.Length);
+        await using (SqliteCommand query = c.CreateCommand()) {
+            query.CommandText = """
+                SELECT MovieId,Id,FilePath,COALESCE(FileSize,0)
+                  FROM MediaFiles
+                 WHERE MovieId IN (SELECT value FROM json_each($ids)) AND MediaType='Video'
+                 ORDER BY MovieId,IsPrimary DESC,Id
+                """;
+            query.Parameters.AddWithValue("$ids", idsJson);
+            await using SqliteDataReader r = await query.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token)) {
+                long movieId = r.GetInt64(0);
+                if (!filesByMovie.TryGetValue(movieId, out var list)) filesByMovie[movieId] = list = [];
+                list.Add((r.GetInt64(1), r.GetString(2), r.GetInt64(3)));
+            }
+        }
+
+        var drafts = new List<(long MovieId, long FileId, string Source, string Target, string NormalizedTarget, long Size)>();
+        foreach (long movieId in movieIds) {
+            if (!movieValues.TryGetValue(movieId, out RenameValues? values)) continue;
+            if (!filesByMovie.TryGetValue(movieId, out var files) || files.Count == 0) continue;
+            string baseName = ApplyTemplate(template, values, informationSeparator, listSeparator, trimTitle);
+            for (int index = 0; index < files.Count; index++) {
+                var file = files[index];
+                string suffix = files.Count > 1 ? $"-part{index + 1}" : "";
+                string target = Path.Combine(destination ?? Path.GetDirectoryName(file.Path)!, baseName + suffix + Path.GetExtension(file.Path));
+                drafts.Add((movieId, file.Id, file.Path, target, NormalizePath(target), file.Size));
+            }
+        }
+
+        var existingPaths = new Dictionary<string, HashSet<long>>(StringComparer.OrdinalIgnoreCase);
+        if (drafts.Count > 0) {
+            string[] normalizedTargets = drafts.Select(d => d.NormalizedTarget).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            await using SqliteCommand dupCmd = c.CreateCommand();
+            dupCmd.CommandText = "SELECT NormalizedPath,Id FROM MediaFiles WHERE NormalizedPath IN (SELECT value FROM json_each($targets))";
+            dupCmd.Parameters.AddWithValue("$targets", JsonSerializer.Serialize(normalizedTargets));
+            await using SqliteDataReader r = await dupCmd.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token)) {
+                if (r.IsDBNull(0)) continue;
+                string normalized = r.GetString(0);
+                if (!existingPaths.TryGetValue(normalized, out var ids)) existingPaths[normalized] = ids = [];
+                ids.Add(r.GetInt64(1));
+            }
+        }
+
+        var items = new List<OrganizerItem>(drafts.Count);
+        string operation = destination is null ? "Rename" : "MoveAndRename";
+        foreach (var draft in drafts) {
+            string? conflict = ValidateCurrent(draft.Source, draft.Target);
+            if (existingPaths.TryGetValue(draft.NormalizedTarget, out var matchingIds)
+                && matchingIds.Any(id => id != draft.FileId)) {
+                conflict = "数据库中已有相同目标路径，禁止覆盖。";
+            }
+            items.Add(new(draft.MovieId, draft.FileId, draft.Source, draft.Target, operation, conflict is null, conflict, draft.Size));
         }
         return items;
     }
@@ -247,7 +325,17 @@ public sealed class FileOrganizerService(
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode,CancellationToken token=default){var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=databasePath,Mode=mode,Cache=SqliteCacheMode.Private}.ToString());await c.OpenAsync(token);await SqlitePriority.ConfigureConnectionAsync(c,mode,token);return c;}
     private static async Task<int> ExecutePlainAsync(SqliteConnection c,string sql,CancellationToken token,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return await x.ExecuteNonQueryAsync(token);}
     private static async Task ExecuteAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,params(string,object?)[] p){SqliteLockDiagnostics.ObserveSql(tx,sql,"organizer");await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);try{await x.ExecuteNonQueryAsync();}catch(Exception e){SqliteLockDiagnostics.ObserveException(e,"organizer");throw;}}
-    private static async Task<bool> HasIdentityColumnsAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, CancellationToken token){await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText="SELECT COUNT(*) FROM pragma_table_info('MediaFiles') WHERE name='RenamedByLmm'";return Convert.ToInt64(await x.ExecuteScalarAsync(token)??0)>0;}
+    private async Task<bool> HasIdentityColumnsAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, CancellationToken token)
+    {
+        string key = Path.GetFullPath(databasePath);
+        if (IdentityColumnsCache.TryGetValue(key, out bool cached) && cached) return true;
+        await using SqliteCommand x = c.CreateCommand();
+        x.Transaction = (SqliteTransaction)tx;
+        x.CommandText = "SELECT COUNT(*) FROM pragma_table_info('MediaFiles') WHERE name='RenamedByLmm'";
+        bool exists = Convert.ToInt64(await x.ExecuteScalarAsync(token) ?? 0) > 0;
+        if (exists) IdentityColumnsCache[key] = true;
+        return exists;
+    }
     private static async Task<long> InsertIdAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,CancellationToken token,params(string,object?)[] p){SqliteLockDiagnostics.ObserveSql(tx,sql,"organizer");await using SqliteCommand x=c.CreateCommand();x.Transaction=(SqliteTransaction)tx;x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);try{return Convert.ToInt64(await x.ExecuteScalarAsync(token));}catch(Exception e){SqliteLockDiagnostics.ObserveException(e,"organizer");throw;}}
     private static async Task<long> ScalarLongAsync(SqliteConnection c,string sql,CancellationToken token,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return Convert.ToInt64(await x.ExecuteScalarAsync(token)??0L);}
     private static async Task<string?> ScalarTextAsync(SqliteConnection c,string sql,CancellationToken token,params(string,object?)[] p){await using SqliteCommand x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);return(await x.ExecuteScalarAsync(token))?.ToString();}

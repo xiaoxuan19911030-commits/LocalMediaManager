@@ -63,5 +63,8 @@ if (isWebClient()) {
   renderApp()
   void initializeClientRuntime().then(initializePerformanceDiagnostics).catch(error => console.error('WEB_RUNTIME_INIT_ERROR', error))
 } else {
-  void initializeClientRuntime().then(initializePerformanceDiagnostics).catch(() => undefined).finally(renderApp)
+  void initializeClientRuntime().catch(() => undefined).finally(() => {
+    renderApp()
+    void initializePerformanceDiagnostics().catch(() => undefined)
+  })
 }

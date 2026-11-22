@@ -194,6 +194,32 @@ internal static class SafeLocalDelete
             File.Move(temporary, statePath, true);
         }
     }
+
+    internal static void CleanupCompletedReceipt(string root, string path, string identity, long taskId)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        int fd = -1;
+        int staging = -1;
+        try {
+            fd = Parent(root, path);
+            string area = ".lmm-delete-task-" + taskId.ToString(CultureInfo.InvariantCulture);
+            staging = openat(fd, area, 0x10000 | 0x20000);
+            if (staging < 0) return;
+            if (statx(staging, "", 0x1000, 0x17ff, out Stat directory) != 0) return;
+            if (statx(fd, "", 0x1000, 0x17ff, out Stat parent) != 0) return;
+            if (directory.Owner != geteuid() || directory.MountId != parent.MountId) return;
+            string operation = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{taskId}|{path}|{identity}"))).ToLowerInvariant();
+            string hidden = ".lmm-delete-" + operation;
+            // Only remove the receipt when the staged file is already unlinked.
+            if (Read(staging, hidden) is not null) return;
+            _ = unlinkat(staging, hidden + ".state", 0);
+            close(staging);
+            staging = -1;
+            // AT_REMOVEDIR (0x200) succeeds strictly when the directory is empty.
+            _ = unlinkat(fd, area, 0x200);
+        } catch { /* best-effort cleanup after DB commit */ }
+        finally { if (staging >= 0) close(staging); if (fd >= 0) close(fd); }
+    }
     private static void Fail(string operation)
     {
         var error = new Win32Exception(Marshal.GetLastPInvokeError());

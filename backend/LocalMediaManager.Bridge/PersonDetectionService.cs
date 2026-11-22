@@ -25,10 +25,12 @@ public sealed class OnnxPersonDetectionService : IPersonDetectionService, IDispo
     private const int InputSize = 300;
     private const float MinimumConfidence = 0.35f;
     private readonly InferenceSession? session;
+    private readonly AiInferenceQueue? inferenceQueue;
     private readonly string? unavailableReason;
 
-    public OnnxPersonDetectionService(string modelPath)
+    public OnnxPersonDetectionService(string modelPath, AiInferenceQueue? inferenceQueue = null)
     {
+        this.inferenceQueue = inferenceQueue;
         try
         {
             if (!File.Exists(modelPath))
@@ -50,18 +52,30 @@ public sealed class OnnxPersonDetectionService : IPersonDetectionService, IDispo
     public async Task<PersonDetectionResult> DetectAsync(string imagePath, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
         if (session is null) return Unavailable(unavailableReason ?? "人物检测不可用。");
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+        CancellationToken effectiveToken = timeoutCts.Token;
         try
         {
-            Task<PersonDetectionResult> work = Task.Run(() => Detect(imagePath), CancellationToken.None);
-            Task delay = Task.Delay(timeout, cancellationToken);
-            Task completed = await Task.WhenAny(work, delay);
-            if (completed != work)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = work.ContinueWith(task => _ = task.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                return Unavailable("人物检测超时，已降级为基础画质过滤。");
-            }
-            return await work;
+            Task<PersonDetectionResult> work = inferenceQueue is not null
+                ? inferenceQueue.ExecuteAsync(ct => Task.Run(() => {
+                    ct.ThrowIfCancellationRequested();
+                    return Detect(imagePath);
+                }, ct), effectiveToken)
+                : Task.Run(() => {
+                    effectiveToken.ThrowIfCancellationRequested();
+                    return Detect(imagePath);
+                }, effectiveToken);
+            return await work.WaitAsync(timeout, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException)
+        {
+            return Unavailable("人物检测超时，已降级为基础画质过滤。");
+        }
+        catch (TimeoutException)
+        {
+            return Unavailable("人物检测超时，已降级为基础画质过滤。");
         }
         catch (Exception error)
         {
@@ -76,13 +90,20 @@ public sealed class OnnxPersonDetectionService : IPersonDetectionService, IDispo
         using var resized = source.Resize(new SKImageInfo(InputSize, InputSize, SKColorType.Rgb888x, SKAlphaType.Opaque), SKSamplingOptions.Default)
             ?? throw new InvalidDataException("候选截图无法缩放。");
         var tensor = new DenseTensor<byte>(new[] { 1, InputSize, InputSize, 3 });
+        ReadOnlySpan<byte> pixels = resized.GetPixelSpan();
+        int rowBytes = resized.RowBytes;
+        Span<byte> dst = tensor.Buffer.Span;
+        int dstIndex = 0;
         for (int y = 0; y < InputSize; y++)
-        for (int x = 0; x < InputSize; x++)
         {
-            SKColor color = resized.GetPixel(x, y);
-            tensor[0, y, x, 0] = color.Red;
-            tensor[0, y, x, 1] = color.Green;
-            tensor[0, y, x, 2] = color.Blue;
+            int rowStart = y * rowBytes;
+            for (int x = 0; x < InputSize; x++)
+            {
+                int src = rowStart + (x * 4);
+                dst[dstIndex++] = pixels[src];
+                dst[dstIndex++] = pixels[src + 1];
+                dst[dstIndex++] = pixels[src + 2];
+            }
         }
 
         string inputName = session!.InputMetadata.Keys.Single();

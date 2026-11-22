@@ -196,9 +196,11 @@ public sealed class MdcNgProvider(IHttpClientFactory? clients = null) : IMetadat
         string? jobId = null;
         string? taskId = null;
         string status = "created";
+        int pollDelayMs = 250;
         while (DateTimeOffset.UtcNow < deadline) {
             JsonElement jobs = await ReadJsonElementAsync(client, new Uri(apiRoot, "api/manual-jobs?page=1&page_size=20"), cancellationToken);
-            await DebugAsync(diagnosticLog, $"GET {new Uri(apiRoot, "api/manual-jobs?page=1&page_size=20")}; Response={RedactJson(jobs.GetRawText())}", cancellationToken);
+            if (diagnosticLog is not null)
+                await DebugAsync(diagnosticLog, $"GET {new Uri(apiRoot, "api/manual-jobs?page=1&page_size=20")}; Response={RedactJson(jobs.GetRawText())}", cancellationToken);
             JsonElement? job = FindManualJob(jobs, command.MoviePath, beforeMaxJobId);
             if (job is not null) {
                 latest = job.Value;
@@ -207,7 +209,8 @@ public sealed class MdcNgProvider(IHttpClientFactory? clients = null) : IMetadat
             }
 
             JsonElement tasks = await ReadJsonElementAsync(client, new Uri(apiRoot, "api/tasks_full?page=1&page_size=20"), cancellationToken);
-            await DebugAsync(diagnosticLog, $"GET {new Uri(apiRoot, "api/tasks_full?page=1&page_size=20")}; Response={RedactJson(tasks.GetRawText())}", cancellationToken);
+            if (diagnosticLog is not null)
+                await DebugAsync(diagnosticLog, $"GET {new Uri(apiRoot, "api/tasks_full?page=1&page_size=20")}; Response={RedactJson(tasks.GetRawText())}", cancellationToken);
             JsonElement? task = FindTask(tasks, command.MoviePath, command.Code, jobId);
             bool latestIsTask = task is not null;
             if (task is not null) {
@@ -226,7 +229,8 @@ public sealed class MdcNgProvider(IHttpClientFactory? clients = null) : IMetadat
                 return new(Name, true, status, jobId, taskId, metadata, latest.GetRawText(), message);
             }
             if (!latestIsTask && IsSuccessStatus(latest, status) && FirstScalar(latest, "total_count", "totalCount") is not "0") {
-                await Task.Delay(250, cancellationToken);
+                await Task.Delay(pollDelayMs, cancellationToken);
+                pollDelayMs = Math.Min(pollDelayMs * 2, 1000);
                 continue;
             }
             if (IsSuccessStatus(latest, status))
@@ -234,7 +238,8 @@ public sealed class MdcNgProvider(IHttpClientFactory? clients = null) : IMetadat
             if (IsFailureStatus(latest, status)) {
                 return new(Name, false, status, jobId, taskId, null, latest.GetRawText(), "MDC-NG scrape task failed before returning metadata.");
             }
-            await Task.Delay(250, cancellationToken);
+            await Task.Delay(pollDelayMs, cancellationToken);
+            pollDelayMs = Math.Min(pollDelayMs * 2, 1000);
         }
         return new(Name, false, status, jobId, taskId, null, latest.GetRawText(), "MDC-NG scrape task timed out before returning metadata.");
     }
@@ -636,8 +641,10 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
                 if (attempt < 2) await Task.Delay(attempt == 0 ? 500 : 1700, cancellationToken);
             }
         }
-        string trace = await ProviderNetworkDiagnostics.ProbeAsync("MetaTube", uri, (int)Math.Max(15, client.Timeout.TotalSeconds),
-            ProviderNetworkDiagnostics.JsonHeaders, CancellationToken.None);
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        probeCts.CancelAfter(TimeSpan.FromSeconds(5));
+        string trace = await ProviderNetworkDiagnostics.ProbeAsync("MetaTube", uri, 5,
+            ProviderNetworkDiagnostics.JsonHeaders, probeCts.Token);
         throw new ProviderNetworkException("MetaTube", uri, $"MetaTube 连续请求 3 次均失败。最后错误：{lastError?.Message ?? "未知错误"}。{trace}", lastError);
     }
 
@@ -794,11 +801,16 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var attemptedUrls = failures.Select(failure => MediaStoragePathResolver.NormalizeResourceType(failure.Type) + "\0" + failure.Url)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var failedProviders = failures.Select(failure => (failure.Provider ?? "").Split('/')[0])
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var alternatives = new List<MetadataImage>();
         foreach (IProviderSdk source in Ordered(settings)) {
             cancellationToken.ThrowIfCancellationRequested();
             string sourceName = source.Descriptor.Name;
             if (!settings.DownloadImages(sourceName)) continue;
+            // Never submit a brand-new Amane remote task just because Amane's own image failed seconds ago.
+            if (sourceName.Equals("Amane", StringComparison.OrdinalIgnoreCase) && failedProviders.Contains("Amane")) continue;
             try {
                 MetadataProviderContext scoped = settings with { PreferredSource = sourceName, RequestedFields = needed.ToHashSet(StringComparer.OrdinalIgnoreCase) };
                 IReadOnlyList<MetadataSearchResult> matches = await SearchSourceAsync(source, code, scoped, cancellationToken);
@@ -937,7 +949,7 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
                 results = await SearchSourceAsync(source, code, settings, cancellationToken);
                 await LogAsync(settings, sourceName, $"搜索结束：候选 {results.Count} 个", cancellationToken);
             }
-            catch (Exception error) when (error is not OperationCanceledException) {
+            catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
                 providerFailures++;
                 await (settings.ProviderFailure?.Invoke(sourceName, error, cancellationToken) ?? Task.CompletedTask);
                 await LogAsync(settings, sourceName, $"失败：{error.Message}", cancellationToken);
@@ -966,7 +978,7 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
                     await LogAsync(settings, sourceName, $"补全：{added}", cancellationToken);
                     break;
                 }
-                catch (Exception error) when (error is not OperationCanceledException) {
+                catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
                     providerFailures++;
                     await (settings.ProviderFailure?.Invoke(sourceName, error, cancellationToken) ?? Task.CompletedTask);
                     await LogAsync(settings, sourceName, $"详情失败：{error.Message}", cancellationToken);
@@ -975,6 +987,13 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
             await LogAsync(settings, sourceName, accepted ? "结束：已参与合并" : "结束：无可合并结果", cancellationToken);
             if (merged is not null && MetadataProviderCapabilities.Satisfies(merged, settings.RequestedFields)) {
                 await LogAsync(settings, "元数据路由", "目标字段已满足，停止调用后续数据源", cancellationToken);
+                break;
+            }
+            if (merged is not null
+                && (settings.RequestedFields is null || settings.RequestedFields.Count == 0)
+                && sourceName.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+                && HasSufficientAmaneCoreMetadata(merged)) {
+                await LogAsync(settings, "元数据路由", "Amane 已补齐核心资料与封面，跳过后续次级数据源重复刮削", cancellationToken);
                 break;
             }
             if (merged is not null
@@ -1004,18 +1023,23 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
         }
     }
 
+    private static bool HasSufficientAmaneCoreMetadata(ProviderMetadata metadata) =>
+        !string.IsNullOrWhiteSpace(metadata.Title)
+        && !string.IsNullOrWhiteSpace(metadata.ReleaseDate)
+        && (HasImageType(metadata.Images, "Poster") || HasImageType(metadata.Images, "Fanart"))
+        && (metadata.Actors.Count > 0 || metadata.Genres.Count > 0 || !string.IsNullOrWhiteSpace(metadata.Studio));
+
+    // Only hit JavBus during standard sync when core metadata or Poster is missing;
+    // optional fields (Director/Publisher/Series/Preview) are often absent on every site
+    // and belong to targeted MetadataCompletion rather than hammering JavBus on 70% of titles.
     private static bool NeedsJavBusSupplement(ProviderMetadata metadata) =>
         string.IsNullOrWhiteSpace(metadata.Title)
-        || string.IsNullOrWhiteSpace(metadata.Director)
         || string.IsNullOrWhiteSpace(metadata.Studio)
-        || string.IsNullOrWhiteSpace(metadata.Publisher)
         || string.IsNullOrWhiteSpace(metadata.Series)
-        || metadata.DurationSeconds is null or <= 0
         || string.IsNullOrWhiteSpace(metadata.ReleaseDate)
         || metadata.Actors.Count == 0
         || metadata.Genres.Count == 0
-        || !HasImageType(metadata.Images, "Poster")
-        || !HasImageType(metadata.Images, "Preview");
+        || !HasImageType(metadata.Images, "Poster");
 
     private static ProviderMetadata Merge(ProviderMetadata primary, ProviderMetadata fallback) => primary with {
         Title = FirstText(primary.Title, fallback.Title),
@@ -1033,7 +1057,9 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
         Genres = FillMissingValues(primary.Genres, fallback.Genres),
         Actors = FillMissingValues(primary.Actors, fallback.Actors),
         Images = MergeImages(primary.Images, fallback.Images),
-        FallbackImages = (primary.FallbackImages ?? []).Concat(fallback.FallbackImages ?? [])
+        FallbackImages = (primary.FallbackImages ?? [])
+            .Concat(CollectUnusedFallbackImages(primary.Images, fallback.Images))
+            .Concat(fallback.FallbackImages ?? [])
             .DistinctBy(image => $"{image.Type}\u0000{image.Url}", StringComparer.OrdinalIgnoreCase).ToArray(),
         ActorImages = FillMissingActorImages(primary.ActorImages ?? [], fallback.ActorImages ?? []),
         Confidence = Math.Max(primary.Confidence, fallback.Confidence),
@@ -1044,6 +1070,22 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
     private static bool HasImageType(IReadOnlyList<MetadataImage> images, string type) =>
         images.Any(image => image.Type.Equals(type, StringComparison.OrdinalIgnoreCase)
             && !string.IsNullOrWhiteSpace(image.Url));
+
+    private static IEnumerable<MetadataImage> CollectUnusedFallbackImages(IReadOnlyList<MetadataImage> primary,
+        IReadOnlyList<MetadataImage> fallback)
+    {
+        var primaryKeys = primary
+            .Where(image => !string.IsNullOrWhiteSpace(image.Url))
+            .Select(image => $"{MediaStoragePathResolver.NormalizeResourceType(image.Type)}\u0000{image.Url}")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (MetadataImage candidate in fallback)
+        {
+            if (string.IsNullOrWhiteSpace(candidate.Url)) continue;
+            string type = MediaStoragePathResolver.NormalizeResourceType(candidate.Type);
+            if (!primaryKeys.Contains($"{type}\u0000{candidate.Url}") && HasImageType(primary, candidate.Type))
+                yield return candidate;
+        }
+    }
 
     private static IReadOnlyList<MetadataImage> MergeImages(IReadOnlyList<MetadataImage> primary,
         IReadOnlyList<MetadataImage> fallback)
@@ -1161,6 +1203,9 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
     private const int MaximumPageCacheEntries = 64;
     private static readonly TimeSpan PageCacheTtl = TimeSpan.FromMinutes(2);
     private readonly ConcurrentDictionary<string, CachedPage> pageCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim requestPacer = new(2, 2);
+    private long lastNetworkRequestEndTicks;
+    private int lastRequestWasRealNetwork;
     public const string DefaultBaseUrl = "https://www.javbus.com/";
     public string Name => "JavBus";
     internal int PageCacheEntryCount => pageCache.Count;
@@ -1276,37 +1321,62 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
             .Select(url => settings with { BaseUrl = url })
             .ToArray();
 
-    private static async Task<string> GetHtmlAsync(HttpClient client, Uri uri, JavBusSettingsDto settings,
+    private async Task<string> GetHtmlAsync(HttpClient client, Uri uri, JavBusSettingsDto settings,
         ProviderNetworkSettingsDto network, CancellationToken cancellationToken)
     {
-        Exception? lastError = null;
-        int attempts = Math.Max(1, settings.RetryCount + 1);
-        for (int attempt = 0; attempt < attempts; attempt++) {
-            try {
-                using HttpResponseMessage response = await ScopedProviderHttp.GetAsync(client, uri,
-                    new Uri(settings.BaseUrl), settings.Cookie, cancellationToken);
-                if (response.StatusCode == HttpStatusCode.NotFound) {
-                    return "";
+        await requestPacer.WaitAsync(cancellationToken);
+        try {
+            if (Volatile.Read(ref lastRequestWasRealNetwork) == 1) {
+                long prevEnd = Volatile.Read(ref lastNetworkRequestEndTicks);
+                if (prevEnd != 0) {
+                    TimeSpan elapsed = Stopwatch.GetElapsedTime(prevEnd);
+                    TimeSpan minSpacing = TimeSpan.FromMilliseconds(900);
+                    if (elapsed < minSpacing)
+                        await Task.Delay(minSpacing - elapsed, cancellationToken);
                 }
-                if (response.StatusCode is HttpStatusCode.Forbidden or (HttpStatusCode)429)
-                    throw new InvalidOperationException(JavBusErrors.ForStatus(response.StatusCode));
-                if (!response.IsSuccessStatusCode)
-                    throw new HttpRequestException(JavBusErrors.ForStatus(response.StatusCode));
-                string html = await response.Content.ReadAsStringAsync(cancellationToken);
-                if (string.IsNullOrWhiteSpace(html))
-                    throw new InvalidDataException("JavBus 返回空页面。");
-                return html;
-            } catch (Exception error) when (error is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested) {
-                lastError = error;
-                if (attempt < attempts - 1) await Task.Delay(attempt == 0 ? 500 : 1500, cancellationToken);
             }
+            Exception? lastError = null;
+            int attempts = Math.Max(1, settings.RetryCount + 1);
+            for (int attempt = 0; attempt < attempts; attempt++) {
+                long started = Stopwatch.GetTimestamp();
+                try {
+                    using HttpResponseMessage response = await ScopedProviderHttp.GetAsync(client, uri,
+                        new Uri(settings.BaseUrl), settings.Cookie, cancellationToken);
+                    if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(20)) {
+                        Volatile.Write(ref lastRequestWasRealNetwork, 1);
+                        Volatile.Write(ref lastNetworkRequestEndTicks, Stopwatch.GetTimestamp());
+                    }
+                    if (response.StatusCode == HttpStatusCode.NotFound) {
+                        return "";
+                    }
+                    if (response.StatusCode is HttpStatusCode.Forbidden or (HttpStatusCode)429)
+                        throw new InvalidOperationException(JavBusErrors.ForStatus(response.StatusCode));
+                    if (!response.IsSuccessStatusCode)
+                        throw new HttpRequestException(JavBusErrors.ForStatus(response.StatusCode));
+                    string html = await response.Content.ReadAsStringAsync(cancellationToken);
+                    if (string.IsNullOrWhiteSpace(html))
+                        throw new InvalidDataException("JavBus 返回空页面。");
+                    return html;
+                } catch (Exception error) when (error is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested) {
+                    if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(20)) {
+                        Volatile.Write(ref lastRequestWasRealNetwork, 1);
+                        Volatile.Write(ref lastNetworkRequestEndTicks, Stopwatch.GetTimestamp());
+                    }
+                    lastError = error;
+                    if (attempt < attempts - 1) await Task.Delay(attempt == 0 ? 500 : 1500, cancellationToken);
+                }
+            }
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            probeCts.CancelAfter(TimeSpan.FromSeconds(5));
+            string trace = await ProviderNetworkDiagnostics.ProbeAsync("JavBus", uri, Math.Min(settings.TimeoutSeconds, 5),
+                request => ProviderNetworkDiagnostics.BrowserHeaders(request,
+                    ScopedProviderHttp.CredentialHostMatches(uri, new Uri(settings.BaseUrl)) ? settings.Cookie : null,
+                    settings.BaseUrl), probeCts.Token, EffectiveNetwork(network));
+            throw new ProviderNetworkException("JavBus", uri,
+                lastError is TaskCanceledException ? $"JavBus 请求超时，请检查网络或代理。{trace}" : $"JavBus 网络错误：{lastError?.Message ?? "未知错误"}。{trace}", lastError);
+        } finally {
+            requestPacer.Release();
         }
-        string trace = await ProviderNetworkDiagnostics.ProbeAsync("JavBus", uri, settings.TimeoutSeconds,
-            request => ProviderNetworkDiagnostics.BrowserHeaders(request,
-                ScopedProviderHttp.CredentialHostMatches(uri, new Uri(settings.BaseUrl)) ? settings.Cookie : null,
-                settings.BaseUrl), CancellationToken.None, EffectiveNetwork(network));
-        throw new ProviderNetworkException("JavBus", uri,
-            lastError is TaskCanceledException ? $"JavBus 请求超时，请检查网络或代理。{trace}" : $"JavBus 网络错误：{lastError?.Message ?? "未知错误"}。{trace}", lastError);
     }
 
     private static bool HasUsefulMetadata(ProviderMetadata value) => ProviderMetadataEvidence.HasUsefulMetadata(value);

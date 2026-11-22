@@ -1,5 +1,6 @@
 import CancelRoundedIcon from '@mui/icons-material/CancelRounded'
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded'
+import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import ErrorRoundedIcon from '@mui/icons-material/ErrorRounded'
@@ -10,13 +11,14 @@ import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded'
 import { Alert, Box, Button, Card, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState, StatCard } from '@/components/ProductComponents'
 import { TaskStatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import type { TaskItem, TaskLogItem } from '@/types/media'
 import { serialPoll } from '@/services/serialPoll'
 import { bridge } from '@/services/bridge'
+import { scrollMainTo } from '@/utils/mainScroll'
 
 const taskNames: Record<string, string> = {
   Download: '下载任务',
@@ -90,57 +92,62 @@ const numberLogEmptyLabels: Record<string, string> = {
   False: '否',
 }
 
+const movieNumberLogRegex = /^\[Movie Number\] Original=(.*?); Matched=(.*?); Detected=(.*?); Normalized=(.*?); Confidence=(.*?); PartIndex=(.*?)(?:; Warnings=(.*))?$/
+const providerSearchRegex = /^Provider Search Results: (\d+) candidate\(s\)\.$/
+const providerDetailRegex = /^Provider Detail Request: (.+?) externalId=(.*)$/
+const taskLogTokenRegex = /\b(?:None|Unavailable|True|False)\b/g
+const taskLogReplacements: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^\[Screenshot Interval\]\s*/, '截图取样范围：'],
+  [/^\[Screenshot Candidate Failed\]\s*/, '截图候选生成失败：'],
+  [/^\[Screenshot Candidate\]\s*/, '截图候选：'],
+  [/^\[Screenshot Result\]\s*/, '截图结果：'],
+  [/^\[Repair Target\]\s*/, '定向修复字段：'],
+  [/^Parse Success:\s*/, '元数据解析完成：'],
+  [/^\[Image Write\] Partial failure; continuing with valid images:\s*/, '部分图片写入失败，已保留有效图片并继续同步：'],
+  [/^\[Image Write\] Failed; metadata merge will continue:\s*/, '图片写入失败，元数据合并将继续执行：'],
+  [/^\[NFO Write\] Success:\s*/, 'NFO 写入完成：'],
+  [/^\[NFO Write\] Failed; metadata merge will continue:\s*/, 'NFO 写入失败，元数据合并将继续执行：'],
+  [/^\[Database Merge\] Success$/, '数据库合并成功。'],
+  [/^\[Database Merge\]\s*/, '数据库合并：'],
+  [/Duration=/g, '影片时长='],
+  [/Start=/g, '开始位置='],
+  [/End=/g, '结束位置='],
+  [/Reason=/g, '计算依据='],
+  [/CandidateIndex=/g, '序号='],
+  [/Timestamp=/g, '时间点='],
+  [/IsRetry=/g, '是否重试='],
+  [/Error=/g, '原因='],
+  [/HasPerson=/g, '检测到人物='],
+  [/PersonCount=/g, '人物数量='],
+  [/LargestPersonAreaRatio=/g, '最大人物面积占比='],
+  [/Confidence=/g, '置信度='],
+  [/BrightnessScore=/g, '亮度评分='],
+  [/BlurScore=/g, '清晰度评分='],
+  [/DuplicateScore=/g, '重复度评分='],
+  [/FinalScore=/g, '最终评分='],
+  [/Filtered=/g, '已过滤='],
+  [/FilterReason=/g, '过滤原因='],
+  [/Retained=/g, '已保留='],
+  [/Recommended=/g, '推荐='],
+  [/Time=/g, '时间点='],
+  [/Score=/g, '评分='],
+  [/Path=/g, '文件路径='],
+]
+
 function formatTaskLogMessage(message: string) {
-  const numberMatch = /^\[Movie Number\] Original=(.*?); Matched=(.*?); Detected=(.*?); Normalized=(.*?); Confidence=(.*?); PartIndex=(.*?)(?:; Warnings=(.*))?$/.exec(message)
+  const numberMatch = movieNumberLogRegex.exec(message)
   if (numberMatch) {
     const [, original, matched, detected, normalized, confidence, partIndex, warnings] = numberMatch
     const readable = (value: string | undefined) => numberLogEmptyLabels[value ?? ''] ?? value ?? '无'
     return `影片番号识别：原始文件名：${original}；匹配规则：${readable(matched)}；识别结果：${readable(detected)}；标准番号：${readable(normalized)}；置信度：${confidence}；分集：${readable(partIndex)}；提示：${readable(warnings)}`
   }
-  const providerSearch = /^Provider Search Results: (\d+) candidate\(s\)\.$/.exec(message)
+  const providerSearch = providerSearchRegex.exec(message)
   if (providerSearch) return `数据源搜索完成：找到 ${providerSearch[1]} 个候选结果。`
-  const providerDetail = /^Provider Detail Request: (.+?) externalId=(.*)$/.exec(message)
+  const providerDetail = providerDetailRegex.exec(message)
   if (providerDetail) return `请求数据源详情：数据源=${providerDetail[1]}；外部编号=${providerDetail[2]}`
 
-  const replacements: Array<[RegExp, string]> = [
-    [/^\[Screenshot Interval\]\s*/, '截图取样范围：'],
-    [/^\[Screenshot Candidate Failed\]\s*/, '截图候选生成失败：'],
-    [/^\[Screenshot Candidate\]\s*/, '截图候选：'],
-    [/^\[Screenshot Result\]\s*/, '截图结果：'],
-    [/^\[Repair Target\]\s*/, '定向修复字段：'],
-    [/^Parse Success:\s*/, '元数据解析完成：'],
-    [/^\[Image Write\] Partial failure; continuing with valid images:\s*/, '部分图片写入失败，已保留有效图片并继续同步：'],
-    [/^\[Image Write\] Failed; metadata merge will continue:\s*/, '图片写入失败，元数据合并将继续执行：'],
-    [/^\[NFO Write\] Success:\s*/, 'NFO 写入完成：'],
-    [/^\[NFO Write\] Failed; metadata merge will continue:\s*/, 'NFO 写入失败，元数据合并将继续执行：'],
-    [/^\[Database Merge\] Success$/, '数据库合并成功。'],
-    [/^\[Database Merge\]\s*/, '数据库合并：'],
-    [/Duration=/g, '影片时长='],
-    [/Start=/g, '开始位置='],
-    [/End=/g, '结束位置='],
-    [/Reason=/g, '计算依据='],
-    [/CandidateIndex=/g, '序号='],
-    [/Timestamp=/g, '时间点='],
-    [/IsRetry=/g, '是否重试='],
-    [/Error=/g, '原因='],
-    [/HasPerson=/g, '检测到人物='],
-    [/PersonCount=/g, '人物数量='],
-    [/LargestPersonAreaRatio=/g, '最大人物面积占比='],
-    [/Confidence=/g, '置信度='],
-    [/BrightnessScore=/g, '亮度评分='],
-    [/BlurScore=/g, '清晰度评分='],
-    [/DuplicateScore=/g, '重复度评分='],
-    [/FinalScore=/g, '最终评分='],
-    [/Filtered=/g, '已过滤='],
-    [/FilterReason=/g, '过滤原因='],
-    [/Retained=/g, '已保留='],
-    [/Recommended=/g, '推荐='],
-    [/Time=/g, '时间点='],
-    [/Score=/g, '评分='],
-    [/Path=/g, '文件路径='],
-  ]
-  return replacements.reduce((value, [pattern, replacement]) => value.replace(pattern, replacement), message)
-    .replace(/\b(?:None|Unavailable|True|False)\b/g, value => numberLogEmptyLabels[value] ?? value)
+  return taskLogReplacements.reduce((value, [pattern, replacement]) => value.replace(pattern, replacement), message)
+    .replace(taskLogTokenRegex, value => numberLogEmptyLabels[value] ?? value)
 }
 
 const preferredTypeOptions: TaskTypeOption[] = [
@@ -156,6 +163,7 @@ const preferredTypeOptions: TaskTypeOption[] = [
 ]
 
 export default function TasksPage() {
+  const navigate = useNavigate()
   const [params] = useSearchParams()
   const [tasks, setTasks] = useState<TaskItem[]>()
   const [error, setError] = useState('')
@@ -167,7 +175,7 @@ export default function TasksPage() {
   const [cleanupTarget, setCleanupTarget] = useState<CleanupStatus>()
   const [bulkAction, setBulkAction] = useState<'cancel' | 'cleanup'>()
   const [deleteTarget, setDeleteTarget] = useState<TaskItem>()
-  const [logs, setLogs] = useState<{ task: TaskItem; items?: TaskLogItem[] }>()
+  const [logs, setLogs] = useState<{ task: TaskItem; items?: TaskLogItem[]; hasMore?: boolean; error?: string }>()
   const [page, setPage] = useState(0)
   const [total, setTotal] = useState(0)
   const [counts, setCounts] = useState<{ type: string; status: string; count: number }[]>([])
@@ -180,7 +188,6 @@ export default function TasksPage() {
     pollAbortRef.current?.abort()
     const controller = new AbortController()
     pollAbortRef.current = controller
-    if (showLoading) setTasks(undefined)
     setError('')
     try {
       const next = await bridge.tasksPage(50, page * 50, statusFilter, selectedTypes, controller.signal)
@@ -195,7 +202,7 @@ export default function TasksPage() {
     void load(true)
     return () => { pollAbortRef.current?.abort() }
   }, [load])
-  useEffect(() => { setStatusFilter(params.get('status') === 'attention' ? 'attention' : 'all') }, [params])
+  useEffect(() => { setPage(0); setStatusFilter(params.get('status') === 'attention' ? 'attention' : 'all') }, [params])
 
   const typeOptions = useMemo(() => {
     const knownTypes = new Set(preferredTypeOptions.flatMap(item => item.types))
@@ -221,18 +228,36 @@ export default function TasksPage() {
   const resumableCount = countStatus(['Paused', 'Retrying'])
   const previewCount = counts.filter(item => item.status === 'PreviewReady' && disposablePreviewTypes.includes(item.type)
     && (!selectedTypes || selectedTypes.split(',').includes(item.type))).reduce((sum, item) => sum + item.count, 0)
+  const hasActiveTasks = active > 0
   useEffect(() => {
-    if (active === 0) return
+    if (!hasActiveTasks) return
     return serialPoll(() => load(false, true), 3000)
-  }, [active, load])
+  }, [hasActiveTasks, load])
   useEffect(() => {
     const refresh = () => { void load() }
     window.addEventListener('lmm:task-history-changed', refresh)
     return () => window.removeEventListener('lmm:task-history-changed', refresh)
   }, [load])
   const logTaskId = logs?.task.id, logStatus = logs?.task.status
+  const prevLogActiveRef = useRef(false)
   useEffect(() => {
-    if (!logTaskId || !logStatus || !activeStates.includes(logStatus)) return
+    if (!logTaskId || !logStatus) {
+      prevLogActiveRef.current = false
+      return
+    }
+    const isActive = activeStates.includes(logStatus)
+    if (!isActive) {
+      if (prevLogActiveRef.current) {
+        prevLogActiveRef.current = false
+        const controller = new AbortController()
+        logsAbortRef.current = controller
+        void bridge.taskLogs(logTaskId, 200, controller.signal).then(items => {
+          if (!controller.signal.aborted) setLogs(current => current?.task.id === logTaskId ? { ...current, items: [...(current.items ?? []).filter(item => item.id < (items[0]?.id ?? Infinity)), ...items] } : current)
+        }).catch(() => undefined)
+      }
+      return
+    }
+    prevLogActiveRef.current = true
     const controller = new AbortController()
     logsAbortRef.current = controller
     const stop = serialPoll(async () => {
@@ -316,10 +341,32 @@ export default function TasksPage() {
     if (resumableCount === 0) return
     setBusy(-4); setError(''); setNotice('')
     try {
-      const ids = (await allMatching()).filter(item => ['Paused', 'Retrying'].includes(item.status)).map(item => item.id)
+      const result = await bridge.resumePausedTasks()
+      setNotice(result.message || `已恢复 ${result.count} 个暂停或中断任务，重新进入队列。`)
+      await load()
+    } catch (reason) { setError((reason as Error).message) }
+    finally { setBusy(undefined) }
+  }
+  const retryableCount = countStatus(['Failed', 'Blocked', 'NoResult', 'CompletedWithErrors'])
+  const retryFailed = async () => {
+    if (retryableCount === 0) return
+    setBusy(-5); setError(''); setNotice('')
+    try {
+      const retryableIds: number[] = []
+      for (let offset = 0; ; offset += 200) {
+        const next = await bridge.tasksPage(200, offset, 'attention', selectedTypes)
+        retryableIds.push(...next.items.map(item => item.id))
+        if (offset + next.items.length >= next.total || next.items.length === 0) break
+      }
+      if (retryableIds.length === 0) {
+        setNotice('当前筛选条件下没有可重试的失败任务。')
+        return
+      }
       let count = 0
-      for (let offset = 0; offset < ids.length; offset += 500) count += (await bridge.resumeTasks(ids.slice(offset, offset + 500))).count
-      setNotice(`已恢复 ${count} 个暂停或中断任务，重新进入队列。`)
+      for (let offset = 0; offset < retryableIds.length; offset += 500) {
+        count += (await bridge.retryTasks(retryableIds.slice(offset, offset + 500))).count
+      }
+      setNotice(`已重新入队 ${count} 个失败/异常任务。`)
       await load()
     } catch (reason) { setError((reason as Error).message) }
     finally { setBusy(undefined) }
@@ -341,10 +388,9 @@ export default function TasksPage() {
       logsAbortRef.current?.abort()
       const controller = new AbortController(); logsAbortRef.current = controller
       const items = await bridge.taskLogs(task.id, 200, controller.signal)
-      if (!controller.signal.aborted) setLogs(current => current?.task.id === task.id ? { task, items } : current)
-      await load()
+      if (!controller.signal.aborted) setLogs(current => current?.task.id === task.id ? { task, items, hasMore: items.length >= 200 } : current)
     }
-    catch (reason) { setError((reason as Error).message); setLogs(undefined) }
+    catch (reason) { setLogs(current => current?.task.id === task.id ? { ...current, items: current.items ?? [], error: (reason as Error).message } : current) }
   }
 
   const mainButtonIsCancel = statusFilter === 'active'
@@ -370,24 +416,25 @@ export default function TasksPage() {
     <Box sx={{ flex: 1, minWidth: { xs: '100%', sm: 16 } }}/>
     <Button variant="outlined" color="warning" startIcon={<PauseRoundedIcon/>} disabled={busy !== undefined || queuedCount === 0} onClick={() => void pauseQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>暂停排队任务</Button>
     <Button variant="outlined" color="primary" startIcon={<PlayArrowRoundedIcon/>} disabled={busy !== undefined || resumableCount === 0} onClick={() => void resumeQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>继续暂停/中断任务</Button>
+    <Button variant="outlined" color="info" startIcon={<ReplayRoundedIcon/>} disabled={busy !== undefined || retryableCount === 0} onClick={() => void retryFailed()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>重试失败任务</Button>
     <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || pendingCount === 0} onClick={() => { setCleanupTarget('pending'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除未开始任务</Button>
     <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || !counts.length} onClick={() => { setCleanupTarget('all-tasks'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除所有任务</Button>
     {mainButton}
   </Stack>
 
-  return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} activeFilterCount={0} loading={!tasks && !error} error={error} primaryActions={[refreshAction(() => void load(true))]}>
+  return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} activeFilterCount={(statusFilter !== 'all' ? 1 : 0) + (typeFilter !== 'all' ? 1 : 0)} onClearFilters={() => { setPage(0); setStatusFilter('all'); setTypeFilter('all') }} loading={!tasks && !error} error={error} primaryActions={[refreshAction(() => void load(false))]}>
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
-    {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1.25}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onLogs={() => void openLogs(task)}/>)}</Stack>)}
-    {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => setPage(page + 1)}>下一页</Button></Stack>}
+    {tasks && (visible.length === 0 ? <EmptyState title="暂无任务" description="当前筛选条件下没有任务。"/> : <Stack spacing={1.25}>{visible.map(task => <TaskCard key={task.id} task={task} busy={busy} onMutate={mutate} onCancel={() => setCancelTarget(task)} onDelete={() => setDeleteTarget(task)} onLogs={() => void openLogs(task)} onOpenMovie={(movieId) => navigate(`/movies/${movieId}`)}/>)}</Stack>)}
+    {tasks && <Stack direction="row" spacing={2} sx={{ mt: 2, alignItems: 'center' }}><Button disabled={page === 0} onClick={() => { setPage(page - 1); scrollMainTo(0, 'smooth') }}>上一页</Button><Typography variant="body2">第 {page + 1} 页 · 共 {total} 项</Typography><Button disabled={(page + 1) * 50 >= total} onClick={() => { setPage(page + 1); scrollMainTo(0, 'smooth') }}>下一页</Button></Stack>}
     <Dialog open={Boolean(cancelTarget)} onClose={busy ? undefined : () => setCancelTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止“{cancelTarget?.name}”。已经完成并提交的单项不会回滚，未处理项目将停止；历史记录会保留。</Alert></DialogContent><DialogActions><Button onClick={() => setCancelTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancel()} disabled={busy !== undefined}>清除任务</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cancel'} onClose={busy ? undefined : () => setBulkAction(undefined)} fullWidth maxWidth="sm"><DialogTitle>清除执行中的任务</DialogTitle><DialogContent dividers><Alert severity="warning">将快速停止当前筛选结果中的 {activeCount} 个执行中任务，包括等待中和排队中的任务。历史记录会保留，首页孤立资源请单独处理。</Alert></DialogContent><DialogActions><Button onClick={() => setBulkAction(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cancelVisible()} disabled={busy !== undefined || activeCount === 0}>确认清除</Button></DialogActions></Dialog>
     <Dialog open={bulkAction === 'cleanup'} onClose={busy ? undefined : () => { setBulkAction(undefined); setCleanupTarget(undefined) }} fullWidth maxWidth="sm"><DialogTitle>{cleanupTarget === 'preview' ? '丢弃预演计划' : cleanupTarget === 'pending' ? '清除未开始任务' : cleanupTarget === 'all-tasks' ? '清除所有任务' : '清除终态任务'}</DialogTitle><DialogContent dividers><Alert severity="warning">{cleanupTarget === 'preview' ? `将丢弃 ${previewCount} 个尚未执行的预演计划，每次最多处理 250 个；有资源保护或恢复记录的计划保留。不会修改影片和元数据。` : cleanupTarget === 'pending' ? `将清除 ${pendingCount} 个等待中、排队中或尚未开始的任务。正在执行的任务不会被直接删除。` : cleanupTarget === 'all-tasks' ? '将清除所有已结束任务和未开始任务，包括已完成、错误、已取消、排队和等待中的记录；正在执行或仍有恢复依赖的任务会保留。' : `将清除所有终态任务记录和对应日志；执行中和仍有恢复或快照依赖的任务会保留。`}</Alert></DialogContent><DialogActions><Button onClick={() => { setBulkAction(undefined); setCleanupTarget(undefined) }} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void cleanup()} disabled={busy !== undefined || (cleanupTarget === 'preview' ? previewCount === 0 : cleanupTarget === 'pending' ? pendingCount === 0 : cleanupTarget === 'all-tasks' ? !counts.length : terminalCount === 0)}>{cleanupTarget === 'preview' ? '确认丢弃' : '确认清除'}</Button></DialogActions></Dialog>
   <Dialog open={Boolean(deleteTarget)} onClose={busy ? undefined : () => setDeleteTarget(undefined)} fullWidth maxWidth="sm"><DialogTitle>{isDisposablePreview(deleteTarget) ? '丢弃预检计划？' : '删除任务记录'}</DialogTitle><DialogContent dividers><Alert severity="warning">{isDisposablePreview(deleteTarget) ? '将丢弃这次未执行的预检计划，不会修改影片、图片、NFO、媒体文件或用户数据。' : '将“'+deleteTarget?.name+'”从任务中心移除。若记录仍被资源保护、孤立资源快照或文件恢复流程引用，系统会保留底层恢复数据和日志，仅隐藏任务历史。活动任务不会被删除，媒体文件和数据库业务数据不受影响。'}</Alert></DialogContent><DialogActions><Button onClick={() => setDeleteTarget(undefined)} disabled={busy !== undefined}>返回</Button><Button color="error" variant="contained" onClick={() => void deleteTask()} disabled={busy !== undefined}>{isDisposablePreview(deleteTarget) ? '丢弃预检' : '删除记录'}</Button></DialogActions></Dialog>
-    <Dialog open={Boolean(logs)} onClose={() => setLogs(undefined)} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs?.task.name}</DialogTitle><DialogContent dividers>{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button disabled={!logs?.items?.length} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])] } : current) } catch (reason) { setError((reason as Error).message) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
+    <Dialog open={Boolean(logs)} onClose={() => { logsAbortRef.current?.abort(); setLogs(undefined) }} fullWidth maxWidth="md"><DialogTitle>任务日志 · {logs?.task.name}</DialogTitle><DialogContent dividers>{logs?.error && <Alert severity="error" sx={{ mb: 1.5 }}>{logs.error}</Alert>}{!logs?.items ? <Box sx={{ minHeight: 180, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : logs.items.length === 0 ? <EmptyState title="暂无日志" description="该任务没有持久日志记录。"/> : <Stack spacing={1}>{logs.items.map(log => <Box key={log.id} sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 80px minmax(0,1fr)' }, gap: 1.5, py: 1, borderBottom: 1, borderColor: 'divider' }}><Typography variant="caption" color="text.secondary">{formatDate(log.createdAt)}</Typography><TaskStatusBadge status={log.level}/><Typography variant="body2">{formatTaskLogMessage(log.message)}</Typography></Box>)}</Stack>}</DialogContent><DialogActions><Button startIcon={<ContentCopyRoundedIcon/>} disabled={!logs?.items?.length} onClick={() => { if (!logs?.items?.length) return; const text = logs.items.map(log => `[${formatDate(log.createdAt)}] [${log.level}] ${formatTaskLogMessage(log.message)}`).join('\n'); void navigator.clipboard?.writeText(text).then(() => setNotice('已复制任务日志')).catch(() => setError('复制日志失败')) }}>复制全部日志</Button><Button disabled={!logs?.items?.length || logs.hasMore === false} onClick={async () => { if (!logs?.items?.length) return; const id = logs.task.id; try { const older = await bridge.taskLogs(id, 200, undefined, logs.items[0].id); setLogs(current => current?.task.id === id ? { ...current, items: [...older, ...(current.items ?? [])], hasMore: older.length >= 200 } : current) } catch (reason) { setLogs(current => current?.task.id === id ? { ...current, error: (reason as Error).message } : current) } }}>加载更早日志</Button><Button onClick={() => { logsAbortRef.current?.abort(); setLogs(undefined) }}>关闭</Button></DialogActions></Dialog>
   </WorkspacePage>
 }
 
-function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs }: { task: TaskItem; busy?: number; onMutate: (task: TaskItem, action: 'pause' | 'resume' | 'retry') => void; onCancel: () => void; onDelete: () => void; onLogs: () => void }) {
+function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovie }: { task: TaskItem; busy?: number; onMutate: (task: TaskItem, action: 'pause' | 'resume' | 'retry') => void; onCancel: () => void; onDelete: () => void; onLogs: () => void; onOpenMovie: (movieId: number) => void }) {
   const complete = task.status === 'Completed'
   const completedWithErrors = ['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'].includes(task.status)
   const failedTask = task.status === 'Failed'
@@ -395,10 +442,11 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs }: { task: 
   const progress = terminalCompletion || task.status === 'PreviewReady' ? 100 : Math.max(0, Math.min(100, task.progress))
   const completedItems = terminalCompletion ? Math.max(task.completedItems, task.totalItems) : task.completedItems
   const Icon = complete ? CheckCircleRoundedIcon : completedWithErrors || failedTask ? ErrorRoundedIcon : HourglassTopRoundedIcon
-  const canPause = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && activeStates.includes(task.status) && task.status !== 'Paused'
-  const canResume = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && ['Paused', 'Retrying'].includes(task.status)
+  const controllableTypes = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources', 'ActorProfileComplete', 'ImageCacheRebuild']
+  const canPause = controllableTypes.includes(task.type) && activeStates.includes(task.status) && task.status !== 'Paused'
+  const canResume = controllableTypes.includes(task.type) && ['Paused', 'Retrying'].includes(task.status)
   const canCancel = activeStates.includes(task.status)
-  const canRetry = ['Scan', 'Sync', 'Screenshot', 'GIF', 'Organizer', 'DeleteMetadata', 'DeleteMedia', 'OrphanResourceScan', 'DeleteResources'].includes(task.type) && ['Failed', 'Cancelled', 'CompletedWithErrors', 'NoResult', 'Blocked'].includes(task.status)
+  const canRetry = controllableTypes.includes(task.type) && ['Failed', 'Cancelled', 'CompletedWithErrors', 'NoResult', 'Blocked'].includes(task.status)
   const canDelete = terminalStates.includes(task.status)
   const preview = isDisposablePreview(task)
   const noActionableItems = task.status === 'PreviewReady' && task.totalItems === 0
@@ -408,7 +456,7 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs }: { task: 
   return <Card sx={{ p: 2 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 115px minmax(160px,1fr) minmax(170px,1.1fr) 155px auto' }, gap: 2, alignItems: 'center' }}>
     <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}><Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'}/><Typography sx={{ fontWeight: 750 }}>{labelForType(task.type)}</Typography></Box>
     <TaskStatusBadge status={task.status}/>
-    <Box sx={{ minWidth: 0 }}><Typography noWrap title={task.name}>{task.name}</Typography><Typography variant="caption" color="text.secondary">{task.provider || sourceNames[task.type] || '本地任务'}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''}</Typography></Box>
+    <Box sx={{ minWidth: 0 }}>{task.currentMovieId ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={task.name} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block', '&:hover': { textDecoration: 'underline' } }}>{task.name}</Typography> : <Typography noWrap title={task.name}>{task.name}</Typography>}<Typography variant="caption" color="text.secondary">{task.provider || sourceNames[task.type] || '本地任务'}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''}</Typography></Box>
     <Box><LinearProgress variant="determinate" value={progress}/><Typography variant="caption" color="text.secondary">{progressLabel}</Typography></Box>
     <Typography variant="body2" color="text.secondary">{formatDate(task.createdAt)}</Typography>
     <Stack direction="row" spacing={0.25}>

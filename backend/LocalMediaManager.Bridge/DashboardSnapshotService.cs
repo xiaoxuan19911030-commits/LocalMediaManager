@@ -22,6 +22,7 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
     private DateTimeOffset cacheFileCheckStartedAt;
     private int refreshCount;
     private long generation;
+    private long metadataVersion;
     private readonly SemaphoreSlim saveLock = new(1, 1);
     private readonly List<Task> pendingSaves = [];
 
@@ -52,8 +53,11 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
     {
         Task? pending;
         lock (gate) {
+            string currentRevision = DatabaseRevision(databasePath);
+            bool metadataChanged = LibraryCacheVersion.MetadataVersion != metadataVersion;
             bool databaseChanged = snapshot is not null && revision is not null &&
-                !string.Equals(revision, DatabaseRevision(databasePath), StringComparison.Ordinal);
+                !string.Equals(revision, currentRevision, StringComparison.Ordinal) &&
+                (metadataChanged || !LibraryCacheVersion.IsUserStateOnlyDashboardRevision(databasePath, currentRevision));
             DashboardDto? current = GetSnapshotAndRefresh(force || databaseChanged);
             // A stale snapshot is still a valid first paint. Start a single
             // background refresh and return it immediately; only an explicit
@@ -88,6 +92,7 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
         string stage = "DASHBOARD_HEALTH_SNAPSHOT";
         try {
             string currentRevision = DatabaseRevision(databasePath);
+            long currentMetadataVersion = LibraryCacheVersion.MetadataVersion;
             lock (gate) {
                 if (!force && snapshot is not null && revision == currentRevision && DateTimeOffset.UtcNow - completedAt < FreshFor)
                     return;
@@ -105,6 +110,7 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
                     lock (gate) {
                         snapshot = updated;
                         revision = currentRevision;
+                        metadataVersion = currentMetadataVersion;
                         completedAt = DateTimeOffset.UtcNow;
                     }
                     return;
@@ -124,6 +130,7 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
                 } };
                 snapshot = value;
                 revision = currentRevision;
+                metadataVersion = currentMetadataVersion;
                 completedAt = DateTimeOffset.UtcNow;
                 nextGeneration = ++generation;
             }

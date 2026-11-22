@@ -4,13 +4,15 @@ using Microsoft.Extensions.Hosting;
 
 namespace LocalMediaManager.Bridge;
 
-public sealed record ResourceAccessTicket(string Token, long ResourceId, DateTimeOffset ExpiresAt, string Purpose, string ResourceType, bool StreamRequested = false);
+public sealed record ResourceAccessTicket(string Token, long ResourceId, DateTimeOffset ExpiresAt, string Purpose, string ResourceType, bool StreamRequested = false, string? StreamFilePath = null, string? StreamContentType = null);
 
 public sealed class ResourceAccessTicketService : BackgroundService
 {
     private static readonly TimeSpan ActiveStreamLifetime = TimeSpan.FromHours(12);
     internal static readonly TimeSpan DefaultImageLifetime = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan MinimumImageReuseLeadTime = TimeSpan.FromMinutes(5);
     private readonly ConcurrentDictionary<string, ResourceAccessTicket> tickets = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string ResourceType, long ResourceId), string> activeImageTokens = new();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -27,21 +29,46 @@ public sealed class ResourceAccessTicketService : BackgroundService
     {
         int removed = 0;
         foreach (KeyValuePair<string, ResourceAccessTicket> pair in tickets) {
-            if (pair.Value.ExpiresAt <= now && tickets.TryRemove(pair.Key, out _)) removed++;
+            if (pair.Value.ExpiresAt <= now && tickets.TryRemove(pair.Key, out var expired)) {
+                removed++;
+                if (expired.Purpose == "image")
+                    activeImageTokens.TryRemove(new KeyValuePair<(string, long), string>((expired.ResourceType, expired.ResourceId), expired.Token));
+            }
         }
         return removed;
     }
 
     internal int TicketCount => tickets.Count;
 
+    public void InvalidateImage(string resourceType, long resourceId)
+    {
+        if (activeImageTokens.TryRemove((resourceType, resourceId), out string? token))
+            tickets.TryRemove(token, out _);
+    }
+
     public ResourceAccessTicket Issue(long resourceId, string purpose = "stream", TimeSpan? lifetime = null, string resourceType = "video")
     {
         if (resourceId <= 0) throw new ArgumentOutOfRangeException(nameof(resourceId));
         if (purpose is not ("stream" or "image")) throw new ArgumentException("不支持的资源访问用途。", nameof(purpose));
         if (resourceType is not ("video" or "movie" or "asset" or "actor")) throw new ArgumentException("不支持的资源类型。", nameof(resourceType));
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        TimeSpan effectiveLifetime = lifetime ?? TimeSpan.FromMinutes(2);
+        // Reuse an active image ticket for the same resource while enough lifetime
+        // remains so browser disk cache and HTTP 304 stay hot across reloads/tabs.
+        if (purpose == "image" && effectiveLifetime > TimeSpan.Zero) {
+            TimeSpan reuseThreshold = effectiveLifetime >= DefaultImageLifetime
+                ? MinimumImageReuseLeadTime
+                : TimeSpan.FromTicks(effectiveLifetime.Ticks / 3);
+            if (activeImageTokens.TryGetValue((resourceType, resourceId), out string? existingToken)
+                && tickets.TryGetValue(existingToken, out var existing)
+                && existing.ExpiresAt - now >= reuseThreshold)
+                return existing;
+        }
         string token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-        var ticket = new ResourceAccessTicket(token, resourceId, DateTimeOffset.UtcNow.Add(lifetime ?? TimeSpan.FromMinutes(2)), purpose, resourceType);
+        var ticket = new ResourceAccessTicket(token, resourceId, now.Add(effectiveLifetime), purpose, resourceType);
         tickets[token] = ticket;
+        if (purpose == "image" && effectiveLifetime > TimeSpan.Zero)
+            activeImageTokens[(resourceType, resourceId)] = token;
         return ticket;
     }
 
@@ -73,4 +100,29 @@ public sealed class ResourceAccessTicketService : BackgroundService
         Validate(token, resourceId, "stream")
         && tickets.TryGetValue(token, out var ticket)
         && ticket.StreamRequested;
+
+    public bool TryGetStreamFile(string token, long resourceId, out string filePath, out string contentType)
+    {
+        if (Validate(token, resourceId, "stream")
+            && tickets.TryGetValue(token, out var ticket)
+            && !string.IsNullOrWhiteSpace(ticket.StreamFilePath)
+            && !string.IsNullOrWhiteSpace(ticket.StreamContentType)) {
+            filePath = ticket.StreamFilePath!;
+            contentType = ticket.StreamContentType!;
+            return true;
+        }
+        filePath = string.Empty;
+        contentType = string.Empty;
+        return false;
+    }
+
+    public void SetStreamFile(string token, long resourceId, string filePath, string contentType)
+    {
+        while (tickets.TryGetValue(token, out var ticket)) {
+            if (ticket.ExpiresAt <= DateTimeOffset.UtcNow || ticket.ResourceId != resourceId
+                || ticket.Purpose != "stream" || ticket.ResourceType != "video") return;
+            var updated = ticket with { StreamFilePath = filePath, StreamContentType = contentType };
+            if (tickets.TryUpdate(token, updated, ticket)) return;
+        }
+    }
 }

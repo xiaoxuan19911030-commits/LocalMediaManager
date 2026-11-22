@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { bridge, currentClientRuntime } from '@/services/bridge'
-import { clearImageResourceCache } from '@/services/imageResources'
+import { invalidateMovieImages } from '@/services/imageResources'
+import { clearImageMemoryCacheForMovie } from '@/components/SmartImage'
 import { isDesktopClient } from '@/services/clientPlatform'
 import { selectFile } from '@/services/pathPicker'
 
@@ -18,13 +19,15 @@ export async function chooseAndReplaceMovieImage(movieId: number, type: string) 
   const selectedPath = path
   if (isDesktopClient() && currentClientRuntime()?.serverMode === 'Remote') {
     if (!selectedPath) return undefined
-    const bytes = await invoke<number[]>('read_image_file', { path: selectedPath })
+    const raw = await invoke<ArrayBuffer | number[]>('read_image_file', { path: selectedPath })
+    const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw)
     const fileName = selectedPath.split(/[\\/]/).pop() || `image-${Date.now()}.jpg`
-    result = await bridge.uploadMovieImage(movieId, type, new Blob([new Uint8Array(bytes)], { type: mimeFor(selectedPath) }), fileName)
+    result = await bridge.uploadMovieImage(movieId, type, new Blob([bytes], { type: mimeFor(selectedPath) }), fileName)
   } else if (isDesktopClient()) {
     if (!selectedPath) return undefined
     result = await bridge.replaceMovieImage(movieId, type, selectedPath)
   }
-  clearImageResourceCache()
+  invalidateMovieImages(movieId)
+  clearImageMemoryCacheForMovie(movieId)
   return result
 }

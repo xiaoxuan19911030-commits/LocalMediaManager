@@ -106,7 +106,7 @@ public sealed class MovieImageImporter(
 
         using HttpClient client = network is null || network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("MetadataImages")
-            : new HttpClient(ExternalImageHttpClient.CreateHandler(network));
+            : ExternalImageHttpClient.CreateClient(network);
         client.Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 10, 180));
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
@@ -147,11 +147,21 @@ public sealed class MovieImageImporter(
     private async Task<long> FindActorIdAsync(string name, CancellationToken cancellationToken)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);
+        string wanted = Normalize(name);
+        // Fast indexed path: exact NormalizedName lookup before falling back to alias scan.
+        await using (SqliteCommand fast = connection.CreateCommand()) {
+            fast.CommandText = "SELECT Id FROM Actors WHERE Id>0 AND NormalizedName=$wanted LIMIT 2";
+            fast.Parameters.AddWithValue("$wanted", wanted);
+            var fastIds = new List<long>(2);
+            await using SqliteDataReader fastReader = await fast.ExecuteReaderAsync(cancellationToken);
+            while (await fastReader.ReadAsync(cancellationToken)) fastIds.Add(fastReader.GetInt64(0));
+            if (fastIds.Count == 1) return fastIds[0];
+            if (fastIds.Count > 1) throw new InvalidOperationException("规范化姓名对应多个演员，未写入头像。");
+        }
         await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "SELECT Id,Name,Alias FROM Actors WHERE Id>0";
+        command.CommandText = "SELECT Id,Name,Alias FROM Actors WHERE Id>0 AND trim(COALESCE(Alias,''))<>''";
         var ids = new List<long>();
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
-        string wanted = Normalize(name);
         while (await reader.ReadAsync(cancellationToken)) {
             string actorName = reader.GetString(1);
             string alias = reader.IsDBNull(2) ? string.Empty : reader.GetString(2);
@@ -166,15 +176,25 @@ public sealed class MovieImageImporter(
 
     private async Task<bool> HasActiveActorImageAsync(long actorId, CancellationToken cancellationToken)
     {
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "SELECT FilePath FROM Images WHERE ActorId=$actor AND ImageType='ActorAvatar' AND trim(COALESCE(FilePath,''))<>'' ORDER BY IsPrimary DESC,Id";
-        command.Parameters.AddWithValue("$actor", actorId);
-        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken)) {
-            string path = reader.GetString(0);
+        var candidates = new List<(string Path, string? ValidationStatus, long FileSize)>();
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken)) {
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "SELECT FilePath,COALESCE(ValidationStatus,''),COALESCE(FileSize,0) FROM Images WHERE ActorId=$actor AND ImageType='ActorAvatar' AND trim(COALESCE(FilePath,''))<>'' ORDER BY IsPrimary DESC,Id";
+            command.Parameters.AddWithValue("$actor", actorId);
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                candidates.Add((reader.GetString(0), reader.GetString(1), reader.GetInt64(2)));
+        }
+        foreach ((string path, string? validationStatus, long fileSize) in candidates) {
             string? resolvedPath = MediaStoragePathCompatibility.ResolveExistingPath(path, imageRoot);
             if (resolvedPath is null) continue;
+            // Fast path: avoid re-decoding and re-hashing already-validated actor avatars on every movie.
+            if (string.Equals(validationStatus, "Valid", StringComparison.OrdinalIgnoreCase) && fileSize > 0) {
+                try {
+                    var info = new FileInfo(resolvedPath);
+                    if (info.Exists && info.Length == fileSize) return true;
+                } catch { }
+            }
             ImageValidationResult validation = await ImageFileValidator.ValidateAsync(resolvedPath, null, cancellationToken);
             if (validation.Valid) return true;
         }
@@ -190,8 +210,12 @@ public sealed class MovieImageImporter(
         command.CommandText = """
             INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,SourceUrl,Width,Height,FileSize,FileHash,
                 IsPrimary,SourceProvider,DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt)
-            VALUES(NULL,$actor,'ActorAvatar',$path,$url,$width,$height,$size,$hash,1,$provider,$at,$at,$at,
-                'Provider',0,0,$content,'Valid',$at)
+            SELECT NULL,$actor,'ActorAvatar',$path,$url,$width,$height,$size,$hash,1,$provider,$at,$at,$at,
+                'Provider',0,0,$content,'Valid',$at
+            WHERE NOT EXISTS (
+                SELECT 1 FROM Images
+                 WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar'
+                   AND lower(FilePath)=lower($path))
             """;
         command.Parameters.AddWithValue("$actor", actorId);
         command.Parameters.AddWithValue("$path", path);
@@ -208,13 +232,9 @@ public sealed class MovieImageImporter(
 
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken cancellationToken)
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode }.ToString());
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(cancellationToken);
-        if (mode == SqliteOpenMode.ReadWrite) {
-            await using SqliteCommand command = connection.CreateCommand();
-            command.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;";
-            await command.ExecuteNonQueryAsync(cancellationToken);
-        }
+        await SqlitePriority.ConfigureConnectionAsync(connection, mode, cancellationToken);
         return connection;
     }
 

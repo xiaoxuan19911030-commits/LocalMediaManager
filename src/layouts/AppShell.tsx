@@ -10,9 +10,8 @@ import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import TaskRoundedIcon from '@mui/icons-material/TaskRounded'
 import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
-import BuildRoundedIcon from '@mui/icons-material/BuildRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
-import { Alert, Box, Button, Divider, InputAdornment, List, ListItemButton, ListItemIcon, ListItemText, Paper, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Divider, IconButton, InputAdornment, List, ListItemButton, ListItemIcon, ListItemText, OutlinedInput, Paper, Typography } from '@mui/material'
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import { BrandMark } from '@/components/BrandMark'
@@ -21,7 +20,6 @@ import { bridge } from '@/services/bridge'
 import type { BridgeHealth } from '@/types/media'
 import type { PlaybackSettings } from '@/types/settings'
 import { clientCapabilities } from '@/services/clientPlatform'
-import { closeDesktopApp, hideDesktopWindow, onDesktopCloseRequested, onDesktopTrayQuit } from '@/services/desktopWindow'
 import { preloadRoute } from '@/app/router'
 
 const defaultPlaybackSettings: PlaybackSettings = { playerPath: '', useSystemDefault: true, rememberPosition: true, rememberSize: true, defaultMode: 'floating', seekForwardSeconds: 30, seekBackwardSeconds: 5, rememberProgress: true, playbackRate: 1, autoPlayNext: false, rememberVolume: true, defaultMuted: false, volume: 1, windowX: 0, windowY: 0, windowWidth: 960, windowHeight: 600 }
@@ -54,58 +52,121 @@ export default function AppShell(){
     let active=true
     let consecutiveFailures=0
     let timer:number|undefined
+    const isHidden=()=>document.visibilityState==='hidden'
     const check=async()=>{
+      if(isHidden()){
+        return
+      }
       try {
         const value=await bridge.health()
         if(!active)return
         consecutiveFailures=0
-        setHealth(value)
-        setBridgeOnline(true)
+        setHealth(current => current && current.version === value.version && current.status === value.status && current.writeEnabled === value.writeEnabled && current.databaseAvailable === value.databaseAvailable ? current : value)
+        setBridgeOnline(current => current === true ? current : true)
       } catch {
         if(!active)return
         consecutiveFailures+=1
-        if(consecutiveFailures>=3)setBridgeOnline(false)
+        if(consecutiveFailures>=3)setBridgeOnline(current => current === false ? current : false)
       } finally {
-        if(active)timer=window.setTimeout(check,consecutiveFailures>0?1000:5000)
+        if(active && !isHidden())timer=window.setTimeout(check,consecutiveFailures>0?1500:20000)
       }
     }
+    const onVisibility=()=>{
+      if(document.visibilityState==='hidden'){ if(timer!==undefined){window.clearTimeout(timer);timer=undefined}; return }
+      if(timer!==undefined){window.clearTimeout(timer);timer=undefined}
+      void check()
+    }
+    document.addEventListener('visibilitychange',onVisibility)
     void check()
-    return()=>{active=false;if(timer!==undefined)window.clearTimeout(timer)}
+    return()=>{active=false;document.removeEventListener('visibilitychange',onVisibility);if(timer!==undefined)window.clearTimeout(timer)}
   },[])
-  useEffect(()=>{bridge.allSettings().then(settings=>{shortcutsEnabled.current=settings.system?.globalShortcutsEnabled??true;closeBehavior.current=settings.system?.closeBehavior??'exit';if(clientCapabilities().isDesktop&&settings.system?.startMinimizedToTray&&!minimizedAtStartup.current){minimizedAtStartup.current=true;void hideDesktopWindow()}}).catch(()=>undefined)},[])
-  useEffect(()=>{if(!clientCapabilities().isDesktop)return;let unlistenClose:(()=>void)|undefined;let unlistenTray:(()=>void)|undefined;const quit=async()=>{if(await confirmExitIfTasksRunning()){await runAutoBackupIfDue();void closeDesktopApp()}};onDesktopCloseRequested(async event=>{if(pathRef.current.startsWith('/settings'))return;event.preventDefault();if(closeBehavior.current==='minimizeToTray'){void hideDesktopWindow();return}await quit()}).then(value=>{unlistenClose=value}).catch(()=>undefined);onDesktopTrayQuit(()=>{void quit()}).then(value=>{unlistenTray=value}).catch(()=>undefined);return()=>{unlistenClose?.();unlistenTray?.()}},[])
+  useEffect(()=>{
+    let active=true
+    bridge.allSettings().then(settings=>{
+      if(!active)return
+      shortcutsEnabled.current=settings.system?.globalShortcutsEnabled??true
+      closeBehavior.current=settings.system?.closeBehavior??'exit'
+      if(clientCapabilities().isWeb&&settings.playback){
+        playbackSettingsRef.current=settings.playback
+        setPlaybackSettings(settings.playback)
+        setPlaybackSettingsLoaded(true)
+      }
+      if(clientCapabilities().isDesktop&&settings.system?.startMinimizedToTray&&!minimizedAtStartup.current){
+        minimizedAtStartup.current=true
+        void import('@/services/desktopWindow').then(m=>m.hideDesktopWindow()).catch(()=>undefined)
+      }
+    }).catch(()=>{
+      if(active&&clientCapabilities().isWeb)setPlaybackSettingsLoaded(true)
+    })
+    return()=>{active=false}
+  },[])
+  useEffect(()=>{
+    if(!clientCapabilities().isDesktop)return
+    let disposed=false
+    let unlistenClose:(()=>void)|undefined
+    let unlistenTray:(()=>void)|undefined
+    void import('@/services/desktopWindow').then(({ closeDesktopApp, hideDesktopWindow, onDesktopCloseRequested, onDesktopTrayQuit })=>{
+      if(disposed)return
+      const quit=async()=>{if(await confirmExitIfTasksRunning()){await runAutoBackupIfDue();void closeDesktopApp()}}
+      onDesktopCloseRequested(async event=>{if(pathRef.current.startsWith('/settings'))return;event.preventDefault();if(closeBehavior.current==='minimizeToTray'){void hideDesktopWindow();return}await quit()}).then(value=>{if(disposed)value();else unlistenClose=value}).catch(()=>undefined)
+      onDesktopTrayQuit(()=>{void quit()}).then(value=>{if(disposed)value();else unlistenTray=value}).catch(()=>undefined)
+    }).catch(()=>undefined)
+    return()=>{disposed=true;unlistenClose?.();unlistenTray?.()}
+  },[])
+  useEffect(()=>{
+    const onAllSettings=(event:Event)=>{
+      const detail=(event as CustomEvent<{system?:{globalShortcutsEnabled?:boolean;closeBehavior?:'exit'|'minimizeToTray'}}>)?.detail
+      if(detail?.system){
+        shortcutsEnabled.current=detail.system.globalShortcutsEnabled??true
+        closeBehavior.current=detail.system.closeBehavior??'exit'
+      }
+    }
+    window.addEventListener('lmm:settings-updated',onAllSettings)
+    return()=>window.removeEventListener('lmm:settings-updated',onAllSettings)
+  },[])
   useEffect(()=>{
     if(!clientCapabilities().isWeb){setPlaybackSettingsLoaded(true);return}
-    let active=true
     const applySettings=(settings:PlaybackSettings)=>{playbackSettingsRef.current=settings;setPlaybackSettings(settings);setPlaybackSettingsLoaded(true)}
-    void bridge.playbackSettings().then(settings=>{if(active)applySettings(settings)}).catch(()=>{if(active)setPlaybackSettingsLoaded(true)})
     const onSettings=(event:Event)=>applySettings((event as CustomEvent<PlaybackSettings>).detail)
     const onPlayback=(event:Event)=>{
-      const detail=(event as CustomEvent<{movieId:number;mediaFileId:number;url:string;displayName:string}>).detail
-      playbackPosition.current=0;setResumePosition(0);setPlayerError('')
-      void bridge.movie(detail.movieId).then(movie=>{const position=movie.lastPositionSeconds??0;playbackPosition.current=position;setResumePosition(position)}).catch(()=>undefined)
+      const detail=(event as CustomEvent<{movieId:number;mediaFileId:number;url:string;displayName:string;lastPositionSeconds?:number}>).detail
+      const initialPosition = detail.lastPositionSeconds ?? 0
+      playbackPosition.current=initialPosition;lastPositionSave.current=0;setResumePosition(initialPosition);setPlayerError('')
+      if (detail.lastPositionSeconds === undefined) {
+        void bridge.movie(detail.movieId).then(movie=>{const position=movie.lastPositionSeconds??0;playbackPosition.current=position;setResumePosition(position)}).catch(()=>undefined)
+      }
       setWebPlayback(detail);setWebPlaybackRecorded(false)
     }
     window.addEventListener('lmm:playback-settings-updated',onSettings)
     window.addEventListener('lmm:web-playback',onPlayback)
-    return()=>{active=false;window.removeEventListener('lmm:playback-settings-updated',onSettings);window.removeEventListener('lmm:web-playback',onPlayback)}
+    return()=>{window.removeEventListener('lmm:playback-settings-updated',onSettings);window.removeEventListener('lmm:web-playback',onPlayback)}
   },[])
   useEffect(()=>{if(!webPlayback||!playbackSettingsLoaded)return;const settings=playbackSettings;const width=settings.rememberSize?settings.windowWidth:960;const height=settings.rememberSize?settings.windowHeight:600;const savedPosition=settings.rememberPosition&&(settings.windowX!==0||settings.windowY!==0);const x=savedPosition?settings.windowX:Math.max(16,(window.innerWidth-width)/2);const y=savedPosition?settings.windowY:Math.max(16,(window.innerHeight-height)/2);setPlayerRect(clampPlayerRect({x,y,width,height}));if(settings.defaultMode==='fullscreen')window.setTimeout(()=>{void playerRef.current?.requestFullscreen?.().catch(()=>undefined)},0)},[webPlayback?.url,playbackSettingsLoaded])
   useEffect(()=>()=>{if(saveRectTimer.current!==undefined)window.clearTimeout(saveRectTimer.current);if(saveVolumeTimer.current!==undefined)window.clearTimeout(saveVolumeTimer.current)},[])
   useEffect(()=>{if(!webPlayback)return;const resize=()=>{if(document.fullscreenElement)return;setPlayerRect(rect=>clampPlayerRect(rect))};window.addEventListener('resize',resize);return()=>window.removeEventListener('resize',resize)},[webPlayback])
   useEffect(()=>{const video=videoRef.current;if(!webPlayback||!video||!playbackSettings.rememberProgress||resumePosition<=0)return;const restore=()=>{if(video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1))};if(video.readyState>=1)restore();else{video.addEventListener('loadedmetadata',restore,{once:true});return()=>video.removeEventListener('loadedmetadata',restore)}},[webPlayback?.url,resumePosition,playbackSettings.rememberProgress])
-  const persistPlayerRect=(rect:{x:number;y:number;width:number;height:number})=>{setPlayerRect(rect);if(saveRectTimer.current!==undefined)window.clearTimeout(saveRectTimer.current);saveRectTimer.current=window.setTimeout(()=>{const next={...playbackSettingsRef.current,windowX:rect.x,windowY:rect.y,windowWidth:rect.width,windowHeight:rect.height};playbackSettingsRef.current=next;setPlaybackSettings(next);void bridge.savePlaybackSettings(next).then(saved=>{playbackSettingsRef.current=saved;setPlaybackSettings(saved)}).catch(()=>undefined)},450)}
-  const recordWebPlayback=()=>{if(!webPlayback||webPlaybackRecorded)return;setWebPlaybackRecorded(true);void bridge.recordPlayback(webPlayback.movieId,{mediaFileId:webPlayback.mediaFileId,startedAt:new Date().toISOString(),endedAt:new Date().toISOString(),playerName:'html5-web-video'});const video=videoRef.current;if(video&&playbackSettings.rememberProgress&&playbackPosition.current>0)video.currentTime=playbackPosition.current}
-  const saveCurrentPosition=()=>{const video=videoRef.current;if(!webPlayback||!video||!playbackSettings.rememberProgress||!Number.isFinite(video.currentTime))return;playbackPosition.current=Math.floor(video.currentTime);void bridge.savePlaybackPosition(webPlayback.movieId,playbackPosition.current).catch(()=>undefined)}
-  const closePlayback=()=>{saveCurrentPosition();if(videoRef.current){videoRef.current.pause();videoRef.current.removeAttribute('src');videoRef.current.load()}if(document.fullscreenElement)void document.exitFullscreen().catch(()=>undefined);setWebPlayback(undefined)}
+  const persistPlayerRect=(rect:{x:number;y:number;width:number;height:number})=>{
+    const prev = playbackSettingsRef.current
+    const changed = Math.round(prev.windowX) !== Math.round(rect.x) || Math.round(prev.windowY) !== Math.round(rect.y) || Math.round(prev.windowWidth) !== Math.round(rect.width) || Math.round(prev.windowHeight) !== Math.round(rect.height)
+    setPlayerRect(current => Math.round(current.x) === Math.round(rect.x) && Math.round(current.y) === Math.round(rect.y) && Math.round(current.width) === Math.round(rect.width) && Math.round(current.height) === Math.round(rect.height) ? current : rect)
+    if (!changed) return
+    if(saveRectTimer.current!==undefined)window.clearTimeout(saveRectTimer.current)
+    saveRectTimer.current=window.setTimeout(()=>{const next={...playbackSettingsRef.current,windowX:Math.round(rect.x),windowY:Math.round(rect.y),windowWidth:Math.round(rect.width),windowHeight:Math.round(rect.height)};playbackSettingsRef.current=next;setPlaybackSettings(next);void bridge.savePlaybackSettings(next).then(saved=>{playbackSettingsRef.current=saved;setPlaybackSettings(saved)}).catch(()=>undefined)},450)
+  }
+  const recordWebPlayback=()=>{if(!webPlayback||webPlaybackRecorded)return;setWebPlaybackRecorded(true);void bridge.recordPlayback(webPlayback.movieId,{mediaFileId:webPlayback.mediaFileId,startedAt:new Date().toISOString(),endedAt:new Date().toISOString(),playerName:'html5-web-video'})}
+  const saveCurrentPosition=()=>{const video=videoRef.current;if(!webPlayback||!video||!playbackSettingsRef.current.rememberProgress||!Number.isFinite(video.currentTime))return;playbackPosition.current=Math.floor(video.currentTime);void bridge.savePlaybackPosition(webPlayback.movieId,playbackPosition.current).catch(()=>undefined)}
+  const closePlayback=(ended=false)=>{if(ended){if(webPlayback&&playbackSettingsRef.current.rememberProgress){playbackPosition.current=0;void bridge.savePlaybackPosition(webPlayback.movieId,0).catch(()=>undefined)}}else{saveCurrentPosition()}if(videoRef.current){videoRef.current.pause();videoRef.current.removeAttribute('src');videoRef.current.load()}if(document.fullscreenElement)void document.exitFullscreen().catch(()=>undefined);setWebPlayback(undefined)}
+  useEffect(()=>{if(!webPlayback)return;const onPageHide=()=>saveCurrentPosition();window.addEventListener('pagehide',onPageHide);return()=>window.removeEventListener('pagehide',onPageHide)},[webPlayback])
   useEffect(()=>{if(webPlayback&&!playerPinned&&routeKey!==pathRef.current)closePlayback();pathRef.current=routeKey},[routeKey,playerPinned,webPlayback])
   const savePlaybackPreference=(next: PlaybackSettings)=>{playbackSettingsRef.current=next;setPlaybackSettings(next);void bridge.savePlaybackSettings(next).catch((reason: Error)=>setPlayerError(`播放器设置保存失败：${reason.message}`))}
+  const cyclePlaybackRate=()=>{const rates=[0.75,1,1.25,1.5,2];const current=playbackSettingsRef.current.playbackRate||1;const idx=rates.findIndex(r=>Math.abs(r-current)<0.01);const nextRate=rates[(idx+1)%rates.length];if(videoRef.current)videoRef.current.playbackRate=nextRate;savePlaybackPreference({...playbackSettingsRef.current,playbackRate:nextRate})}
   const onVideoVolumeChange=()=>{const video=videoRef.current;if(!video||!playbackSettingsRef.current.rememberVolume)return;const volume=video.volume;if(saveVolumeTimer.current!==undefined)window.clearTimeout(saveVolumeTimer.current);saveVolumeTimer.current=window.setTimeout(()=>{const next={...playbackSettingsRef.current,volume};if(next.volume!==playbackSettingsRef.current.volume)savePlaybackPreference(next)},350)}
   useEffect(()=>{if(videoRef.current)videoRef.current.playbackRate=playbackSettings.playbackRate},[playbackSettings.playbackRate])
   useEffect(()=>{
     if(!webPlayback)return
     const onKey=(event:KeyboardEvent)=>{
       if(event.defaultPrevented||event.altKey||event.ctrlKey||event.metaKey)return
+      if(document.querySelector('.MuiModal-root, .MuiPopover-root'))return
       const target=event.target
       if(target instanceof HTMLElement&&(target.isContentEditable||/^(input|textarea|select)$/.test(target.tagName.toLowerCase())))return
       const direction=event.key.startsWith('Arrow')
@@ -130,22 +191,40 @@ export default function AppShell(){
     window.addEventListener('keydown',onKey,true)
     return()=>window.removeEventListener('keydown',onKey,true)
   },[webPlayback])
-  useEffect(()=>{const handle=(event:KeyboardEvent)=>{if(!shortcutsEnabled.current||event.defaultPrevented||!event.ctrlKey||event.key.toLowerCase()!=='f')return;if(isShortcutBlocked(event))return;event.preventDefault();searchRef.current?.focus();searchRef.current?.select()};window.addEventListener('keydown',handle);return()=>window.removeEventListener('keydown',handle)},[])
+  useEffect(()=>{const handle=(event:KeyboardEvent)=>{
+    if(!shortcutsEnabled.current||event.defaultPrevented)return
+    if(event.key==='/'&&!event.ctrlKey&&!event.altKey&&!event.metaKey&&!event.shiftKey){
+      if(isShortcutBlocked(event))return
+      event.preventDefault();searchRef.current?.focus();searchRef.current?.select()
+      return
+    }
+    if(!event.ctrlKey)return
+    const key=event.key.toLowerCase()
+    if(key!=='k'&&!(key==='f'&&!pathRef.current.startsWith('/settings')&&!pathRef.current.startsWith('/tasks')&&!pathRef.current.startsWith('/data-center')&&!pathRef.current.startsWith('/smart-organization')))return
+    if(isShortcutBlocked(event))return
+    event.preventDefault();searchRef.current?.focus();searchRef.current?.select()
+  };window.addEventListener('keydown',handle);return()=>window.removeEventListener('keydown',handle)},[])
   const submit=(event:FormEvent)=>{event.preventDefault();const value=search.trim();if(value)navigate(`/search?q=${encodeURIComponent(value)}`)}
 const nav=(items:NavItem[])=>items.map(([label,path,icon])=>{const targetPath=path.split('?')[0];return <ListItemButton key={path} selected={targetPath==='/'?pathname===targetPath:pathname.startsWith(targetPath)} onMouseEnter={()=>preloadRoute(path)} onFocus={()=>preloadRoute(path)} onClick={()=>navigate(path)} sx={{borderRadius:1.75,mb:.4}}><ListItemIcon sx={{minWidth:38}}>{icon}</ListItemIcon><ListItemText primary={label}/></ListItemButton>})
-  return <Box onContextMenu={(event) => event.preventDefault()} sx={{height:'100%',minHeight:'100vh',display:'grid',gridTemplateColumns:'220px minmax(0,1fr)',overflow:'hidden'}}>
+  return <Box onContextMenu={(event) => {
+    const target = event.target
+    if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, [contenteditable="true"]'))) return
+    if (window.getSelection()?.toString()) return
+    event.preventDefault()
+  }} sx={{height:'100%',minHeight:'100vh',display:'grid',gridTemplateColumns:'220px minmax(0,1fr)',overflow:'hidden'}}>
     <Paper square elevation={0} sx={{borderRight:1,borderColor:'divider',display:'flex',flexDirection:'column',minHeight:'100vh',height:'100%'}}>
       <Box sx={{px:2,py:2}}><BrandMark/></Box><Divider/>
-      <Box component="form" onSubmit={submit} sx={{px:1.25,pt:1.25}}><TextField inputRef={searchRef} size="small" fullWidth value={search} onChange={(event)=>setSearch(event.target.value)} placeholder="全局搜索"
-        slotProps={{input:{startAdornment:<InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment>}}}/></Box>
+      <Box component="form" onSubmit={submit} sx={{px:1.25,pt:1.25}}><OutlinedInput inputRef={searchRef} size="small" fullWidth value={search} onChange={(event)=>setSearch(event.target.value)} onKeyDown={(event)=>{if(event.key==='Escape'){event.preventDefault();if(search)setSearch('');else searchRef.current?.blur()}}} placeholder="全局搜索 ( / )" inputProps={{'aria-label':'全局搜索'}}
+        startAdornment={<InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment>}
+        endAdornment={search ? <InputAdornment position="end"><IconButton size="small" edge="end" aria-label="清空搜索" onClick={()=>{setSearch('');searchRef.current?.focus()}}><CloseRoundedIcon sx={{fontSize:16}}/></IconButton></InputAdornment> : undefined}/></Box>
       <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}><List sx={{px:1,py:1}}>{nav(primary)}</List><Divider sx={{mx:1}}/><List sx={{px:1,py:1}}>{nav(visibleUtility)}</List></Box>
       <Box><Divider/><Box sx={{px:2,py:1.25}}><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'} title={buildInfo.revision} sx={{display:'block',overflowWrap:'anywhere'}}>LMM {buildInfo.version}</Typography><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'}>{bridgeOnline===false?'服务暂时无响应':`服务 ${health?.version ?? 'unknown'} 已连接`}</Typography></Box></Box>
     </Paper>
     <Box component="main" sx={{overflowY:'auto',p:{xs:2,md:3},minWidth:0,bgcolor:pathname.startsWith('/settings')?'background.paper':undefined}}>{bridgeOnline===false&&<Alert severity="error" sx={{mb:2}}>服务已停止响应。请稍后重试；未完成的持久任务会在下次连接后恢复为可重试状态。</Alert>}<Outlet/></Box>
     {webPlayback&&playbackSettingsLoaded&&<Box ref={playerRef} onPointerUp={()=>{if(playerRef.current){const r=playerRef.current.getBoundingClientRect();persistPlayerRect(clampPlayerRect({x:r.left,y:r.top,width:r.width,height:r.height}))}}} sx={{position:'fixed',left:playerRect.x,top:playerRect.y,width:playerRect.width,height:playerRect.height,minWidth:Math.min(480,window.innerWidth-16),minHeight:Math.min(320,window.innerHeight-16),maxWidth:'calc(100vw - 16px)',maxHeight:'calc(100vh - 16px)',zIndex:playerPinned?1600:10,resize:'both',overflow:'hidden',display:'flex',flexDirection:'column',bgcolor:'#101319',color:'white',border:'1px solid rgba(255,255,255,.18)',borderRadius:1.5,boxShadow:'0 20px 70px rgba(0,0,0,.55)'}}>
-      <Box onPointerDown={event=>{if((event.target as HTMLElement).closest('button'))return;dragRef.current={x:event.clientX,y:event.clientY,left:playerRect.x,top:playerRect.y};event.currentTarget.setPointerCapture(event.pointerId)}} onPointerMove={event=>{const drag=dragRef.current;if(!drag)return;persistPlayerRect(clampPlayerRect({...playerRect,x:drag.left+event.clientX-drag.x,y:drag.top+event.clientY-drag.y}))}} onPointerUp={()=>{dragRef.current=undefined}} sx={{height:42,flex:'0 0 42px',display:'flex',alignItems:'center',justifyContent:'center',position:'relative',px:1.25,cursor:'move',userSelect:'none',borderBottom:'1px solid rgba(255,255,255,.12)'}}><Typography variant="body1" noWrap sx={{ maxWidth: 'calc(100% - 100px)', fontWeight: 700, fontSize: '1.05rem', textAlign: 'center' }}>{webPlayback.displayName}</Typography><Box sx={{display:'flex',gap:.5,position:'absolute',right:8}}><Button size="small" color={playerPinned?'primary':'inherit'} title={playerPinned?'取消置顶':'置顶播放器'} aria-label={playerPinned?'取消置顶':'置顶播放器'} aria-pressed={playerPinned} onClick={()=>setPlayerPinned(value=>!value)}><PushPinRoundedIcon fontSize="small" sx={{ opacity: playerPinned ? 1 : .55, transform: playerPinned ? 'none' : 'rotate(45deg)' }}/></Button><Button size="small" color="inherit" title="播放器设置" aria-label="播放器设置" onClick={()=>{closePlayback();navigate('/settings?section=playback')}}><SettingsRoundedIcon fontSize="small"/></Button><Button size="small" color="inherit" aria-label="关闭播放器" onClick={closePlayback}><CloseRoundedIcon fontSize="small"/></Button></Box></Box>
-      {playerError&&<Alert severity="warning" onClose={()=>setPlayerError('')}>{playerError}</Alert>}
-      <video ref={videoRef} key={webPlayback.url} src={webPlayback.url} controls autoPlay onPlay={recordWebPlayback} onPause={saveCurrentPosition} onVolumeChange={onVideoVolumeChange} onError={()=>setPlayerError('视频播放中断。请重新打开播放器；若反复出现，请检查网络或文件格式。')} onEnded={()=>closePlayback()} onTimeUpdate={()=>{const video=videoRef.current;if(!video)return;playbackPosition.current=Math.floor(video.currentTime);if(Date.now()-lastPositionSave.current>10000){lastPositionSave.current=Date.now();saveCurrentPosition()}}} onLoadedMetadata={event=>{const video=event.currentTarget;video.playbackRate=playbackSettings.playbackRate;video.volume=playbackSettings.rememberVolume?playbackSettings.volume:1;video.muted=playbackSettings.defaultMuted;if(playbackSettings.rememberProgress&&resumePosition>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1))}} style={{width:'100%',minHeight:0,flex:1,background:'#000',objectFit:'contain'}}/>
+      <Box onPointerDown={event=>{if((event.target as HTMLElement).closest('button'))return;dragRef.current={x:event.clientX,y:event.clientY,left:playerRect.x,top:playerRect.y};event.currentTarget.setPointerCapture(event.pointerId)}} onPointerMove={event=>{const drag=dragRef.current;if(!drag)return;persistPlayerRect(clampPlayerRect({...playerRect,x:drag.left+event.clientX-drag.x,y:drag.top+event.clientY-drag.y}))}} onPointerUp={()=>{dragRef.current=undefined}} onPointerCancel={()=>{dragRef.current=undefined}} sx={{height:42,flex:'0 0 42px',display:'flex',alignItems:'center',justifyContent:'center',position:'relative',px:1.25,cursor:'move',userSelect:'none',borderBottom:'1px solid rgba(255,255,255,.12)'}}><Typography variant="body1" noWrap sx={{ maxWidth: 'calc(100% - 170px)', fontWeight: 700, fontSize: '1.05rem', textAlign: 'center' }}>{webPlayback.displayName}</Typography><Box sx={{display:'flex',gap:.25,position:'absolute',right:8,alignItems:'center'}}><Button size="small" color="inherit" title="切换播放倍速" aria-label="切换播放倍速" onClick={cyclePlaybackRate} sx={{minWidth:42,px:.75,fontWeight:700}}>{`${playbackSettings.playbackRate || 1}x`}</Button><Button size="small" color={playerPinned?'primary':'inherit'} title={playerPinned?'取消置顶':'置顶播放器'} aria-label={playerPinned?'取消置顶':'置顶播放器'} aria-pressed={playerPinned} onClick={()=>setPlayerPinned(value=>!value)}><PushPinRoundedIcon fontSize="small" sx={{ opacity: playerPinned ? 1 : .55, transform: playerPinned ? 'none' : 'rotate(45deg)' }}/></Button><Button size="small" color="inherit" title="播放器设置" aria-label="播放器设置" onClick={()=>{closePlayback();navigate('/settings?section=playback')}}><SettingsRoundedIcon fontSize="small"/></Button><Button size="small" color="inherit" aria-label="关闭播放器" onClick={()=>closePlayback()}><CloseRoundedIcon fontSize="small"/></Button></Box></Box>
+      {playerError&&<Alert severity="warning" action={<Button color="inherit" size="small" onClick={()=>{setPlayerError('');if(videoRef.current){videoRef.current.load();void videoRef.current.play().catch(()=>undefined)}}}>重试</Button>} onClose={()=>setPlayerError('')}>{playerError}</Alert>}
+      <video ref={videoRef} key={webPlayback.url} src={webPlayback.url} controls autoPlay onPlay={recordWebPlayback} onPause={saveCurrentPosition} onVolumeChange={onVideoVolumeChange} onError={()=>setPlayerError('视频播放中断。请点击重试或重新打开播放器；若反复出现，请检查网络或文件格式。')} onEnded={()=>closePlayback(true)} onTimeUpdate={()=>{const video=videoRef.current;if(!video)return;playbackPosition.current=Math.floor(video.currentTime);if(Date.now()-lastPositionSave.current>10000){lastPositionSave.current=Date.now();saveCurrentPosition()}}} onLoadedMetadata={event=>{const video=event.currentTarget;video.playbackRate=playbackSettings.playbackRate;video.volume=playbackSettings.rememberVolume?playbackSettings.volume:1;video.muted=playbackSettings.defaultMuted;if(playbackSettings.rememberProgress&&resumePosition>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1))}} style={{width:'100%',minHeight:0,flex:1,background:'#000',objectFit:'contain'}}/>
     </Box>}
   </Box>
 }

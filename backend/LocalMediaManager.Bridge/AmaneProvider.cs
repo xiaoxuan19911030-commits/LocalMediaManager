@@ -77,8 +77,8 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
             using CancellationTokenSource submitDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             submitDeadline.CancelAfter(budget);
             try {
-                await LogAsync(settings, $"提交单部刮削任务：番号={result.Code}；等待上限={budgetSeconds}s。", cancellationToken);
-                task = await api.SubmitScrapeAsync(result.Code, settings.RequestedFields is null, submitDeadline.Token);
+                await LogAsync(settings, $"提交单部刮削任务：番号={result.Code}；等待上限={budgetSeconds}s；缓存={(settings.ForceRefresh ? "强制重刮" : "优先命中")}。", cancellationToken);
+                task = await api.SubmitScrapeAsync(result.Code, settings.ForceRefresh, submitDeadline.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
                 submit.Stop(); total.Stop();
@@ -157,17 +157,19 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         List<string> actors = Strings(metadata, "actors");
         List<string> genres = Strings(metadata, "genres", "tags");
         var images = new List<MetadataImage>();
-        AddImages(images, metadata, "poster_urls", "Poster", settings.Amane.BaseUrl);
-        AddImages(images, metadata, "thumb_urls", "Fanart", settings.Amane.BaseUrl);
-        AddImages(images, metadata, "fanart_urls", "Fanart", settings.Amane.BaseUrl);
-        AddImages(images, metadata, "preview_urls", "Preview", settings.Amane.BaseUrl);
-        AddImages(images, metadata, "extrafanart", "Preview", settings.Amane.BaseUrl);
+        var fallbackImages = new List<MetadataImage>();
+        AddPrimaryAndFallbacks(images, fallbackImages, metadata, "poster_urls", "Poster", settings.Amane.BaseUrl);
+        AddPrimaryAndFallbacks(images, fallbackImages, metadata, "thumb_urls", "Fanart", settings.Amane.BaseUrl);
+        AddPrimaryAndFallbacks(images, fallbackImages, metadata, "fanart_urls", "Fanart", settings.Amane.BaseUrl);
+        AddImages(images, metadata, "preview_urls", "Preview", settings.Amane.BaseUrl, maxCount: 30);
+        AddImages(images, metadata, "extrafanart", "Preview", settings.Amane.BaseUrl, maxCount: 30);
         string? release = Text(metadata, "release") ?? Text(metadata, "release_date");
         ProviderMetadata mapped = new(Name, result.ExternalId, result.Code,
             Text(metadata, "title"), Text(metadata, "plot") ?? Text(metadata, "description"),
             Text(metadata, "director"), Text(metadata, "studio"), Text(metadata, "publisher"), Text(metadata, "series"),
             Int(metadata, "duration"), release, Text(metadata, "url"), genres, actors, images,
-            Decimal(metadata, "rating"), Text(metadata, "original_title"), Text(metadata, "country"));
+            Decimal(metadata, "rating"), Text(metadata, "original_title"), Text(metadata, "country"),
+            FallbackImages: fallbackImages);
         if (settings.ResponseCapture is not null) await settings.ResponseCapture(Name, "json", raw, cancellationToken);
         return ProviderMetadataEvidence.Attach(mapped, Name, raw, 0.9);
     }
@@ -193,11 +195,11 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
 
     private HttpClient CreateClient(MetadataProviderContext settings)
     {
-        // Tests may inject a fake factory. Production uses the same persisted
-        // provider network settings as MetaTube/JavBus so Amane follows the
-        // configured Xray HTTP entry instead of bypassing it.
-        return clients?.CreateClient("Amane")
-            ?? ProviderHttpClients.Create(settings.Amane.TimeoutSeconds, settings.NetworkSettings);
+        // Tests may inject a fake factory with default System network settings.
+        // Production honors Manual/Direct proxy settings instead of bypassing them.
+        if (clients is not null && settings.NetworkSettings.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase))
+            return clients.CreateClient("Amane");
+        return ProviderHttpClients.Create(settings.Amane.TimeoutSeconds, settings.NetworkSettings);
     }
 
     private static string DescribeError(Exception error, string token = "") => error is HttpRequestException http && http.StatusCode is HttpStatusCode status
@@ -245,15 +247,36 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         return count;
     }
 
-    private static void AddImages(List<MetadataImage> images, JsonElement source, string key, string type, string baseUrl)
+    private static void AddPrimaryAndFallbacks(List<MetadataImage> images, List<MetadataImage> fallbackImages,
+        JsonElement source, string key, string type, string baseUrl)
     {
         if (!source.TryGetProperty(key, out JsonElement values) || values.ValueKind != JsonValueKind.Array) return;
         foreach (JsonElement item in values.EnumerateArray()) {
             string? value = item.GetString(); if (string.IsNullOrWhiteSpace(value)) continue;
             if (value.StartsWith('/')) value = baseUrl.TrimEnd('/') + value;
-            if (!images.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase)
-                && existing.Url.Equals(value, StringComparison.OrdinalIgnoreCase)))
+            bool hasPrimary = images.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase));
+            if (!hasPrimary) {
                 images.Add(new(type, value, "Amane"));
+            } else if (!images.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase) && existing.Url.Equals(value, StringComparison.OrdinalIgnoreCase))
+                && !fallbackImages.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase) && existing.Url.Equals(value, StringComparison.OrdinalIgnoreCase))) {
+                fallbackImages.Add(new(type, value, "Amane"));
+            }
+        }
+    }
+
+    private static void AddImages(List<MetadataImage> images, JsonElement source, string key, string type, string baseUrl, int maxCount = int.MaxValue)
+    {
+        if (!source.TryGetProperty(key, out JsonElement values) || values.ValueKind != JsonValueKind.Array) return;
+        int currentCount = images.Count(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase));
+        foreach (JsonElement item in values.EnumerateArray()) {
+            if (currentCount >= maxCount) break;
+            string? value = item.GetString(); if (string.IsNullOrWhiteSpace(value)) continue;
+            if (value.StartsWith('/')) value = baseUrl.TrimEnd('/') + value;
+            if (!images.Any(existing => existing.Type.Equals(type, StringComparison.OrdinalIgnoreCase)
+                && existing.Url.Equals(value, StringComparison.OrdinalIgnoreCase))) {
+                images.Add(new(type, value, "Amane"));
+                currentCount++;
+            }
         }
     }
     private static List<string> Strings(JsonElement source, params string[] keys)

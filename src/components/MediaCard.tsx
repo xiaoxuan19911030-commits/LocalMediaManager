@@ -9,7 +9,7 @@ import { movieWallPageCapacity } from '@/components/workspace/movieWallPageCapac
 import { defaultMovieWallDisplay, movieWallAspectRatio, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import type { MediaItem } from '@/types/media'
 import { bridge } from '@/services/bridge'
-import { coverCropForMovie, invalidateCoverCrop, type CoverCropBatchScope } from '@/services/coverCropBatch'
+import { coverCropForMovie, invalidateCoverCrop, subscribeCoverCropUpdate, type CoverCropBatchScope } from '@/services/coverCropBatch'
 import { movieWallDiagnostic } from '@/components/workspace/movieWallDiagnostics'
 
 const isRecent = (value: string) => {
@@ -80,7 +80,6 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
   const coverVisible = useRef(false)
   const coverScopeRef = useRef<CoverCropBatchScope | undefined>(coverCropScope)
   if (import.meta.env.DEV) console.debug('[MediaCard] Render Start', { id: item.dataId, code: item.code })
-  const clickTimer = useRef<number | undefined>(undefined)
   useEffect(() => {
     setCoverFailed(false)
     setCoverFallback(false)
@@ -97,32 +96,46 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
       coverScopeRef.current = coverCropScope
       coverVisible.current = false
     }
-    if (coverVisible.current || item.coverCrop) return
+    if (coverVisible.current) return
     coverVisible.current = true
+    if (item.coverCrop) return
     void resolveCoverFocus()
-  }, [item.coverCrop, resolveCoverFocus])
+  }, [coverCropScope, item.coverCrop, resolveCoverFocus])
   useEffect(() => { coverVisible.current = false }, [coverUrl, item.dataId])
   useEffect(() => {
-    const refreshCoverFocus = (event: Event) => {
-      if ((event as CustomEvent<number>).detail === item.dataId && coverVisible.current) {
+    return subscribeCoverCropUpdate(item.dataId, (crop) => {
+      if (crop) {
+        setCoverPosition(`${(crop.focusX * 100).toFixed(2)}% ${(crop.focusY * 100).toFixed(2)}%`)
+        return
+      }
+      if (coverVisible.current) {
         invalidateCoverCrop(item.dataId)
-        resolveCoverFocus()
+        void resolveCoverFocus()
+      }
+    })
+  }, [coverCropScope, item.dataId, resolveCoverFocus])
+  const handleCoverError = useCallback(() => {
+    if (!coverFallback && item.coverUrl) {
+      const fallback = originalPosterUrl(item.coverUrl)
+      if (fallback !== coverUrl) {
+        setCoverFallback(true)
+        setCoverUrl(fallback)
+        return
       }
     }
-    window.addEventListener('lmm:cover-crop-updated', refreshCoverFocus)
-    return () => window.removeEventListener('lmm:cover-crop-updated', refreshCoverFocus)
-  }, [coverCropScope, item.dataId, resolveCoverFocus])
-  useEffect(() => () => { if (clickTimer.current) window.clearTimeout(clickTimer.current) }, [])
+    setCoverFailed(true)
+  }, [coverFallback, coverUrl, item.coverUrl])
   const recent = isRecent(item.importedAt)
   const displayTitle = item.title && !item.title.includes('\uFFFD') ? item.title : ''
   const primaryText = item.code || displayTitle || `影片 ${item.dataId}`
+  const secondaryTitle = displayTitle && displayTitle !== item.code ? displayTitle : ''
   const metadataStatus = item.metadataStatus
   const metadataStatusTooltip = metadataStatus.state === 'partial' && metadataStatus.missingItems.length > 0
     ? `${metadataStatus.label}：${metadataStatus.missingItems.join('、')}`
     : metadataStatus.label
   return (
-    <Card data-lmm-movie-card role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onContextMenu={(event) => onContextMenu?.(event, item)} onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation(); if (clickTimer.current) window.clearTimeout(clickTimer.current); onPlay(item) }} onKeyDown={(event) => { if (onOpen && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(item) } }}
-      onClick={() => { if (!onOpen) return; if (clickTimer.current) window.clearTimeout(clickTimer.current); clickTimer.current = window.setTimeout(() => onOpen(item), 180) }} sx={{ overflow: 'hidden', minWidth: 0, cursor: onOpen ? 'pointer' : 'default', position: 'relative', borderColor: selected ? 'primary.main' : undefined,
+    <Card data-lmm-movie-card role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onContextMenu={(event) => onContextMenu?.(event, item)} onKeyDown={(event) => { if (event.target !== event.currentTarget) return; if (onOpen && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(item) } }}
+      onClick={() => { if (onOpen) onOpen(item) }} sx={{ overflow: 'hidden', minWidth: 0, cursor: onOpen ? 'pointer' : 'default', position: 'relative', borderColor: selected ? 'primary.main' : undefined,
         transition: 'transform .22s cubic-bezier(.2,.8,.2,1), border-color .22s ease, box-shadow .22s ease',
         '&:hover': onOpen ? { transform: 'translateY(-5px)', borderColor: 'primary.main', boxShadow: (theme) => `0 14px 32px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .32 : .14)}` } : undefined,
         '&:hover .media-play': { opacity: 1, transform: 'translate(-50%,-50%) scale(1)' }, '&:hover .media-image': { transform: 'scale(1.025)' },
@@ -130,22 +143,12 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
       <Box sx={{ position: 'relative', aspectRatio: movieWallAspectRatio[display.posterOrientation], bgcolor: 'action.hover', overflow: 'hidden' }}>
         {coverUrl && !coverFailed ? (
           <Box className="media-image" sx={{ position: 'absolute', inset: 0, transition: 'transform .35s cubic-bezier(.2,.8,.2,1)' }}>
-            <SmartImage src={coverUrl} alt={primaryText} position={coverPosition} onVisible={handleCoverVisible} onError={() => {
-              if (!coverFallback && item.coverUrl) {
-                const fallback = originalPosterUrl(item.coverUrl)
-                if (fallback !== coverUrl) {
-                  setCoverFallback(true)
-                  setCoverUrl(fallback)
-                  return
-                }
-              }
-              setCoverFailed(true)
-            }}/>
+            <SmartImage src={coverUrl} alt={primaryText} position={coverPosition} onVisible={handleCoverVisible} onError={handleCoverError}/>
           </Box>
         ) : (
           <Box sx={{ height: '100%', display: 'grid', placeItems: 'center', color: 'text.disabled', px: 1.5, textAlign: 'center', bgcolor: 'action.hover' }}>暂无海报</Box>
         )}
-        <Box sx={{ position: 'absolute', top: 8, left: 8, right: 8, display: 'flex', gap: .75, alignItems: 'start', flexWrap: 'wrap' }}>
+        <Box sx={{ position: 'absolute', top: 8, left: 8, right: 8, display: 'flex', gap: .5, alignItems: 'start', flexWrap: 'wrap' }}>
           {onSelect && (
             <Checkbox checked={Boolean(selected)} onClick={(event) => event.stopPropagation()} onChange={(_, checked) => onSelect(item, checked)} slotProps={{ input: { 'aria-label': `选择 ${primaryText}` } }} sx={{ p: .5, bgcolor: 'rgba(10,13,20,.72)', borderRadius: 1.5, color: 'common.white', '&.Mui-checked': { color: 'primary.light' } }}/>
           )}
@@ -160,9 +163,9 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
           </Tooltip>}
         </Box>
         <Tooltip title="播放">
-          <IconButton className="media-play" onClick={(event) => { event.stopPropagation(); onPlay(item) }} color="primary"
+          <IconButton className="media-play" onClick={(event) => { event.stopPropagation(); onPlay(item) }} onDoubleClick={(event) => event.stopPropagation()} color="primary"
             sx={{ position: 'absolute', left: '50%', top: '50%', opacity: { xs: 1, md: 0 }, transform: { xs: 'translate(-50%,-50%) scale(1)', md: 'translate(-50%,-50%) scale(.82)' },
-              transition: 'opacity .2s ease, transform .2s ease', bgcolor: 'rgba(10,13,20,.86)', backdropFilter: 'blur(8px)', width: 46, height: 46,
+              transition: 'opacity .2s ease, transform .2s ease', bgcolor: 'rgba(10,13,20,.88)', width: 46, height: 46,
               '&:hover': { bgcolor: 'primary.main', color: 'primary.contrastText' } }}>
             <PlayArrowRoundedIcon />
           </IconButton>
@@ -170,12 +173,12 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
       </Box>
       <CardContent sx={{ p: 1.1, '&:last-child': { pb: 1.1 } }}>
         <Typography noWrap align="center" sx={{ fontWeight: 800 }}>{item.code || `#${item.dataId}`}</Typography>
-        <Tooltip title={displayTitle || primaryText} placement="top"><Typography variant="caption" color="text.secondary" noWrap align="center" sx={{ display: 'block', mt: .15 }}>{displayTitle || primaryText}</Typography></Tooltip>
-        <Typography variant="body2" color="text.secondary" noWrap align="center" sx={{ mt: .6 }}>
-          {item.importedAt?.slice(0, 10) || '日期未知'}
+        <Tooltip title={secondaryTitle || primaryText} placement="top"><Typography variant="caption" color="text.secondary" noWrap align="center" sx={{ display: 'block', mt: .15, minHeight: 18 }}>{secondaryTitle || '\u00A0'}</Typography></Tooltip>
+        <Typography variant="body2" color="text.secondary" noWrap align="center" sx={{ mt: .45 }}>
+          {item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知'}
         </Typography>
         <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} sx={{ display: 'flex', justifyContent: 'center' }}>
-          <Rating size="medium" value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .5, display: 'flex', '& .MuiRating-icon': { mx: .08 } }} />
+          <Rating size="medium" readOnly={!onRatingClick} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .5, display: 'flex', '& .MuiRating-icon': { mx: .08 } }} />
         </Box>
       </CardContent>
     </Card>

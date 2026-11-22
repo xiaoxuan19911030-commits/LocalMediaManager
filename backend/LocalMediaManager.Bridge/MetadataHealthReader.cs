@@ -136,15 +136,50 @@ public static class MetadataHealthDefinition
         var localFileExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var nfoExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var localNfoExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        // Adaptive per-connection directory entry index: on the 2nd lookup in the same
+        // directory, snapshot its file names with one readdir so scanning thousands of
+        // flat NAS image/NFO paths becomes O(1) in memory with zero cross-request staleness.
+        var dirHits = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var dirEntries = new ConcurrentDictionary<string, HashSet<string>?>(StringComparer.OrdinalIgnoreCase);
+        bool CheckWithDirectoryCache(string path, bool localOnly)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            if (localOnly && RequiresNetworkAccess(path)) return false;
+            string? dir = null;
+            string? fileName = null;
+            try {
+                dir = Path.GetDirectoryName(path);
+                fileName = Path.GetFileName(path);
+            } catch { /* fall through */ }
+            if (!string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(fileName) && (!localOnly || !RequiresNetworkAccess(dir))) {
+                if (dirEntries.TryGetValue(dir, out HashSet<string>? cached)) {
+                    if (cached is not null && cached.Contains(fileName)) return true;
+                    // Missing from snapshot: still check compatibility fallback (e.g. legacy /MediaStorage/ remap)
+                    return localOnly ? FileExistsWithoutNetworkAccess(path) : FileExists(path);
+                }
+                if (dirHits.AddOrUpdate(dir, 1, static (_, c) => c + 1) >= 2) {
+                    HashSet<string>? listing = dirEntries.GetOrAdd(dir, static d => {
+                        try {
+                            if (!Directory.Exists(d)) return null;
+                            var set = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                            foreach (string entry in Directory.EnumerateFiles(d)) set.Add(Path.GetFileName(entry));
+                            return set;
+                        } catch { return null; }
+                    });
+                    if (listing is not null && listing.Contains(fileName)) return true;
+                }
+            }
+            return localOnly ? FileExistsWithoutNetworkAccess(path) : FileExists(path);
+        }
         connection.CreateFunction("lmm_nfo_path_valid", (string? path) => ValidNfoPath(path) ? 1L : 0L);
         connection.CreateFunction("lmm_file_exists", (string? value) =>
-            fileExistsMemo.GetOrAdd(value ?? string.Empty, static path => FileExists(path)) ? 1L : 0L);
+            fileExistsMemo.GetOrAdd(value ?? string.Empty, path => CheckWithDirectoryCache(path, localOnly: false)) ? 1L : 0L);
         connection.CreateFunction("lmm_file_exists_local", (string? value) =>
-            localFileExistsMemo.GetOrAdd(value ?? string.Empty, static path => FileExistsWithoutNetworkAccess(path)) ? 1L : 0L);
+            localFileExistsMemo.GetOrAdd(value ?? string.Empty, path => CheckWithDirectoryCache(path, localOnly: true)) ? 1L : 0L);
         connection.CreateFunction("lmm_nfo_exists", (string? value) =>
-            nfoExistsMemo.GetOrAdd(value ?? string.Empty, static path => ValidNfoPath(path) && FileExists(path)) ? 1L : 0L);
+            nfoExistsMemo.GetOrAdd(value ?? string.Empty, path => ValidNfoPath(path) && CheckWithDirectoryCache(path, localOnly: false)) ? 1L : 0L);
         connection.CreateFunction("lmm_nfo_exists_local", (string? value) =>
-            localNfoExistsMemo.GetOrAdd(value ?? string.Empty, static path => ValidNfoPath(path) && FileExistsWithoutNetworkAccess(path)) ? 1L : 0L);
+            localNfoExistsMemo.GetOrAdd(value ?? string.Empty, path => ValidNfoPath(path) && CheckWithDirectoryCache(path, localOnly: true)) ? 1L : 0L);
     }
 
     public static bool FileExists(string? path)
@@ -214,42 +249,50 @@ public static class MetadataHealthReader
         MetadataStorageInventory? storageInventory)
     {
         Stopwatch timer = Stopwatch.StartNew();
-        await using var db = new SqliteConnection(new SqliteConnectionStringBuilder {
+        int completedSteps = 0;
+        void Report(string stage) => progress?.Report((stage, ++completedSteps, AnalysisSteps));
+
+        long all, standard, local, unassigned;
+        List<MovieHealthState> states;
+        List<NfoRecord> nfoRecords;
+        List<ImageRecord> imageRecords;
+        Dictionary<string, HashSet<string>> registered;
+        await using (var db = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = databasePath,
             Mode = SqliteOpenMode.ReadOnly,
             Cache = SqliteCacheMode.Private,
             Pooling = false,
             DefaultTimeout = 1,
-        }.ToString());
-        MetadataHealthDefinition.RegisterFileFunctions(db);
-        await db.OpenAsync(cancellationToken);
-        await SqlitePriority.ConfigureConnectionAsync(db, SqliteOpenMode.ReadOnly, cancellationToken);
-        int completedSteps = 0;
-        void Report(string stage) => progress?.Report((stage, ++completedSteps, AnalysisSteps));
-        bool hasFolderColumn = await ColumnExistsAsync(db, "Libraries", "IsFolder", cancellationToken);
+        }.ToString())) {
+            MetadataHealthDefinition.RegisterFileFunctions(db);
+            await db.OpenAsync(cancellationToken);
+            await SqlitePriority.ConfigureConnectionAsync(db, SqliteOpenMode.ReadOnly, cancellationToken);
+            bool hasFolderColumn = await ColumnExistsAsync(db, "Libraries", "IsFolder", cancellationToken);
 
-        long all = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.ActiveMovie("m", hasFolderColumn)}", cancellationToken);
-        long standard = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)}", cancellationToken);
-        long local = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.LocalMovie("m", hasFolderColumn)}", cancellationToken);
-        long unassigned = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.UnassignedMovie("m")}", cancellationToken);
-        Report("读取统计范围");
+            all = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.ActiveMovie("m", hasFolderColumn)}", cancellationToken);
+            standard = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)}", cancellationToken);
+            local = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.LocalMovie("m", hasFolderColumn)}", cancellationToken);
+            unassigned = await ScalarAsync(db, $"SELECT COUNT(*) FROM Movies m WHERE {MetadataHealthDefinition.UnassignedMovie("m")}", cancellationToken);
+            Report("读取统计范围");
 
-        bool hasDirectors = await TableExistsAsync(db, "Directors", cancellationToken)
-            && await TableExistsAsync(db, "MovieDirectors", cancellationToken);
-        bool hasNfoDocuments = await TableExistsAsync(db, "NfoDocuments", cancellationToken);
-        var states = await ReadMovieStatesAsync(db, hasDirectors, hasNfoDocuments, includeStorageInventory, cancellationToken);
-        Report("分析字段覆盖");
+            bool hasDirectors = await TableExistsAsync(db, "Directors", cancellationToken)
+                && await TableExistsAsync(db, "MovieDirectors", cancellationToken);
+            bool hasNfoDocuments = await TableExistsAsync(db, "NfoDocuments", cancellationToken);
+            states = await ReadMovieStatesAsync(db, hasDirectors, hasNfoDocuments, hasFolderColumn, cancellationToken);
+            nfoRecords = await ReadNfoPathsAsync(db, hasNfoDocuments, hasFolderColumn, cancellationToken);
+            Report("分析字段覆盖");
 
-        var imageRecords = await ReadImageRecordsAsync(db, cancellationToken);
-        Report("读取图片记录");
+            imageRecords = await ReadImageRecordsAsync(db, hasFolderColumn, cancellationToken);
+            Report("读取图片记录");
 
-        var registered = includeStorageInventory
-            ? await ReadRegisteredPathsAsync(db, cancellationToken)
-            : ResourceDictionary();
-        Report("读取资源登记");
+            registered = includeStorageInventory
+                ? await ReadRegisteredPathsAsync(db, cancellationToken)
+                : ResourceDictionary();
+            Report("读取资源登记");
+        }
 
         Dictionary<long, MovieHealthState> statesById = states.ToDictionary(state => state.Id);
-        Dictionary<string, long> missingImageRecords;
+        var missingImageRecords = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, long> unregistered;
         bool storageInventoryUnavailable = false;
         if (includeStorageInventory) {
@@ -257,29 +300,58 @@ public static class MetadataHealthReader
                 () => EnumerateStorageFiles(storage, cancellationToken), cancellationToken);
             storageInventoryUnavailable = storageFiles.Unavailable;
             Report("扫描媒体存储");
-            foreach (ImageRecord image in imageRecords) {
-                if (statesById.TryGetValue(image.MovieId, out MovieHealthState? state))
-                    state.AddImage(image.Type, storageFiles.Unavailable || storageFiles.Exists(image.Path));
-            }
-            missingImageRecords = storageFiles.Unavailable
-                ? new(StringComparer.OrdinalIgnoreCase)
-                : imageRecords.Where(item => !storageFiles.Exists(item.Path))
-                    .GroupBy(item => item.Type, StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(group => group.Key, group => group.LongCount(), StringComparer.OrdinalIgnoreCase);
-            unregistered = storageFiles.Unavailable
-                ? ResourceDictionary().ToDictionary(item => item.Key, _ => 0L, StringComparer.OrdinalIgnoreCase)
-                : storageFiles.Files.ToDictionary(
+            if (storageFiles.Unavailable) {
+                foreach (ImageRecord image in imageRecords)
+                    if (statesById.TryGetValue(image.MovieId, out MovieHealthState? state))
+                        state.AddImage(image.Type, true);
+                foreach (NfoRecord nfoItem in nfoRecords)
+                    if (MetadataHealthDefinition.ValidNfoPath(nfoItem.Path) && statesById.TryGetValue(nfoItem.MovieId, out MovieHealthState? state))
+                        state.MarkNfoPhysical();
+                unregistered = ResourceDictionary().ToDictionary(item => item.Key, _ => 0L, StringComparer.OrdinalIgnoreCase);
+            } else {
+                Dictionary<string, bool> existsMap = await Task.Run(
+                    () => ResolvePathsBatch(storageFiles, storage.RootPath, imageRecords, nfoRecords, cancellationToken),
+                    cancellationToken);
+                foreach (ImageRecord image in imageRecords) {
+                    bool exists = !string.IsNullOrWhiteSpace(image.Path) && existsMap.GetValueOrDefault(image.Path);
+                    if (statesById.TryGetValue(image.MovieId, out MovieHealthState? state))
+                        state.AddImage(image.Type, exists);
+                    if (!exists)
+                        missingImageRecords[image.Type] = missingImageRecords.GetValueOrDefault(image.Type) + 1;
+                }
+                foreach (NfoRecord nfoItem in nfoRecords) {
+                    if (MetadataHealthDefinition.ValidNfoPath(nfoItem.Path)
+                        && existsMap.GetValueOrDefault(nfoItem.Path)
+                        && statesById.TryGetValue(nfoItem.MovieId, out MovieHealthState? state))
+                        state.MarkNfoPhysical();
+                }
+                unregistered = storageFiles.Files.ToDictionary(
                     item => item.Key,
                     item => item.Value.LongCount(path => !registered.TryGetValue(item.Key, out HashSet<string>? paths) || !paths.Contains(path)),
                     StringComparer.OrdinalIgnoreCase);
+            }
         } else {
             Report("跳过网络盘完整盘点");
-            Parallel.ForEach(imageRecords.GroupBy(item => (item.MovieId, item.Type)),
-                new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = 16 }, group => {
-                    if (statesById.TryGetValue(group.Key.MovieId, out MovieHealthState? state))
-                        state.AddImage(group.Key.Type, group.Any(item => MetadataHealthDefinition.FileExistsWithoutNetworkAccess(item.Path)));
-                });
-            missingImageRecords = new(StringComparer.OrdinalIgnoreCase);
+            var uniquePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ImageRecord image in imageRecords)
+                if (!string.IsNullOrWhiteSpace(image.Path)) uniquePaths.Add(image.Path);
+            foreach (NfoRecord nfoItem in nfoRecords)
+                if (MetadataHealthDefinition.ValidNfoPath(nfoItem.Path)) uniquePaths.Add(nfoItem.Path);
+            var localExists = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            Parallel.ForEach(uniquePaths, new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = 8 }, path => {
+                localExists[path] = MetadataHealthDefinition.FileExistsWithoutNetworkAccess(path);
+            });
+            foreach (ImageRecord image in imageRecords) {
+                bool exists = !string.IsNullOrWhiteSpace(image.Path) && localExists.GetValueOrDefault(image.Path);
+                if (statesById.TryGetValue(image.MovieId, out MovieHealthState? state))
+                    state.AddImage(image.Type, exists);
+            }
+            foreach (NfoRecord nfoItem in nfoRecords) {
+                if (MetadataHealthDefinition.ValidNfoPath(nfoItem.Path)
+                    && localExists.GetValueOrDefault(nfoItem.Path)
+                    && statesById.TryGetValue(nfoItem.MovieId, out MovieHealthState? state))
+                    state.MarkNfoPhysical();
+            }
             unregistered = ResourceDictionary().ToDictionary(item => item.Key, _ => 0L, StringComparer.OrdinalIgnoreCase);
         }
         Report("验证资源实体");
@@ -336,7 +408,7 @@ public static class MetadataHealthReader
         SqliteConnection db,
         bool hasDirectors,
         bool hasNfoDocuments,
-        bool allowNetworkAccess,
+        bool hasFolderColumn,
         CancellationToken token)
     {
         await using SqliteCommand command = db.CreateCommand();
@@ -351,13 +423,12 @@ public static class MetadataHealthReader
                 CASE WHEN {MetadataHealthDefinition.UserTags("m")} THEN 1 ELSE 0 END,
                 CASE WHEN {MetadataHealthDefinition.NfoDatabase("m", hasNfoDocuments)} THEN 1 ELSE 0 END,
                 CASE WHEN {MetadataHealthDefinition.NfoValidPath("m", hasNfoDocuments)} THEN 1 ELSE 0 END,
-                CASE WHEN {MetadataHealthDefinition.NfoPhysical("m", hasNfoDocuments, allowNetworkAccess)} THEN 1 ELSE 0 END,
                 CASE WHEN {MetadataHealthDefinition.Description("m")} THEN 1 ELSE 0 END,
                 CASE WHEN {MetadataHealthDefinition.Duration("m")} THEN 1 ELSE 0 END,
                 CASE WHEN {MetadataHealthDefinition.Directors("m", hasDirectors)} THEN 1 ELSE 0 END,
                 CASE WHEN {MetadataHealthDefinition.Series("m")} THEN 1 ELSE 0 END
               FROM Movies m
-             WHERE {MetadataHealthDefinition.StandardMovie("m")}
+             WHERE {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)}
             """;
         var result = new List<MovieHealthState>();
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
@@ -365,19 +436,50 @@ public static class MetadataHealthReader
             token.ThrowIfCancellationRequested();
             bool B(int index) => reader.GetInt64(index) == 1;
             result.Add(new(reader.GetInt64(0), B(1), B(2), B(3), B(4), B(5), B(6), B(7),
-                B(8), B(9), B(10), B(11), B(12), B(13), B(14)));
+                B(8), B(9), false, B(10), B(11), B(12), B(13)));
         }
         return result;
     }
 
-    private static async Task<List<ImageRecord>> ReadImageRecordsAsync(SqliteConnection db, CancellationToken token)
+    private static async Task<List<NfoRecord>> ReadNfoPathsAsync(
+        SqliteConnection db,
+        bool hasNfoDocuments,
+        bool hasFolderColumn,
+        CancellationToken token)
+    {
+        var result = new List<NfoRecord>();
+        await using (SqliteCommand command = db.CreateCommand()) {
+            command.CommandText = $"""
+                SELECT m.Id, m.NfoPath
+                  FROM Movies m
+                 WHERE {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)}
+                   AND trim(COALESCE(m.NfoPath,''))<>''
+                """;
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) result.Add(new(reader.GetInt64(0), reader.GetString(1)));
+        }
+        if (hasNfoDocuments) {
+            await using SqliteCommand command = db.CreateCommand();
+            command.CommandText = $"""
+                SELECT d.MovieId, d.FilePath
+                  FROM NfoDocuments d JOIN Movies m ON m.Id=d.MovieId
+                 WHERE {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)}
+                   AND trim(COALESCE(d.FilePath,''))<>''
+                """;
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) result.Add(new(reader.GetInt64(0), reader.GetString(1)));
+        }
+        return result;
+    }
+
+    private static async Task<List<ImageRecord>> ReadImageRecordsAsync(SqliteConnection db, bool hasFolderColumn, CancellationToken token)
     {
         await using SqliteCommand command = db.CreateCommand();
         command.CommandText = $"""
             SELECT i.MovieId,i.ImageType,i.FilePath
               FROM Images i JOIN Movies m ON m.Id=i.MovieId
-             WHERE {MetadataHealthDefinition.StandardMovie("m")}
-               AND i.ImageType IN ('Poster','Fanart','BigPic','Preview','ExtraPic','Screenshot')
+             WHERE {MetadataHealthDefinition.StandardMovie("m", hasFolderColumn)}
+               AND i.ImageType IN ('Poster','Fanart','BigPic','Thumbnail','Preview','ExtraPic','Screenshot')
             """;
         var result = new List<ImageRecord>();
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
@@ -392,7 +494,7 @@ public static class MetadataHealthReader
     {
         var result = ResourceDictionary();
         await using (SqliteCommand images = db.CreateCommand()) {
-            images.CommandText = "SELECT ImageType,FilePath FROM Images WHERE FilePath IS NOT NULL AND ImageType IN ('Poster','Fanart','BigPic','Preview','ExtraPic','Screenshot')";
+            images.CommandText = "SELECT ImageType,FilePath FROM Images WHERE FilePath IS NOT NULL AND ImageType IN ('Poster','Fanart','BigPic','Thumbnail','Preview','ExtraPic','Screenshot')";
             await using SqliteDataReader reader = await images.ExecuteReaderAsync(token);
             while (await reader.ReadAsync(token)) {
                 string type = MediaStoragePathResolver.NormalizeResourceType(reader.GetString(0));
@@ -412,6 +514,75 @@ public static class MetadataHealthReader
         return result;
     }
 
+    private static Dictionary<string, bool> ResolvePathsBatch(
+        MetadataStorageInventory storageFiles,
+        string storageRoot,
+        IReadOnlyList<ImageRecord> imageRecords,
+        IReadOnlyList<NfoRecord> nfoRecords,
+        CancellationToken token)
+    {
+        var resolved = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var externalPaths = new List<string>();
+        void Consider(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || resolved.ContainsKey(path)) return;
+            (bool found, bool needsExternal) = storageFiles.ResolveFast(path);
+            if (found || !needsExternal) resolved[path] = found;
+            else {
+                resolved[path] = false;
+                externalPaths.Add(path);
+            }
+        }
+        foreach (ImageRecord image in imageRecords) Consider(image.Path);
+        foreach (NfoRecord nfoItem in nfoRecords)
+            if (MetadataHealthDefinition.ValidNfoPath(nfoItem.Path)) Consider(nfoItem.Path);
+        if (externalPaths.Count == 0) return resolved;
+
+        // Group external paths by parent directory so each unique external directory
+        // is read at most once with bounded parallelism instead of sequential stat().
+        var byDir = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var directFallback = new List<string>();
+        foreach (string path in externalPaths) {
+            try {
+                string? dir = Path.GetDirectoryName(Path.GetFullPath(path));
+                if (!string.IsNullOrWhiteSpace(dir)) {
+                    if (!byDir.TryGetValue(dir, out List<string>? list)) byDir[dir] = list = [];
+                    list.Add(path);
+                } else directFallback.Add(path);
+            } catch { directFallback.Add(path); }
+        }
+        var externalResults = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        Parallel.ForEach(byDir, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 4 }, pair => {
+            HashSet<string>? dirEntries = null;
+            try {
+                if (Directory.Exists(pair.Key))
+                    dirEntries = Directory.EnumerateFiles(pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            } catch { dirEntries = null; }
+            foreach (string rawPath in pair.Value) {
+                bool exists = false;
+                if (dirEntries is not null) {
+                    try { exists = dirEntries.Contains(Path.GetFullPath(rawPath)); }
+                    catch { exists = false; }
+                }
+                if (!exists && rawPath.Replace('\\', '/').Contains("/MediaStorage/", StringComparison.OrdinalIgnoreCase))
+                    exists = MediaStoragePathCompatibility.Exists(rawPath, storageRoot);
+                externalResults[rawPath] = exists;
+            }
+        });
+        foreach (string rawPath in directFallback)
+            externalResults[rawPath] = MediaStoragePathCompatibility.Exists(rawPath, storageRoot);
+        foreach (var pair in externalResults) resolved[pair.Key] = pair.Value;
+        return resolved;
+    }
+
+    private static readonly HashSet<string> SkippedDirectoryNames = new(StringComparer.OrdinalIgnoreCase) {
+        ".lmm-cache", ".lmm-temp", "Actresses", "@eaDir", "#recycle", ".Trash", ".Trash-1000", "System Volume Information", "$RECYCLE.BIN",
+    };
+
+    private static bool ShouldSkipDirectoryName(string name) =>
+        SkippedDirectoryNames.Contains(name)
+        || name.StartsWith(".lmm-delete", StringComparison.OrdinalIgnoreCase);
+
     private static MetadataStorageInventory EnumerateStorageFiles(MediaStorageSettingsDto storage, CancellationToken token)
     {
         Dictionary<string, HashSet<string>> result = ResourceDictionary();
@@ -423,21 +594,60 @@ public static class MetadataHealthReader
             ("Screenshot", storage.ScreenshotsDirectory), ("NFO", storage.NfoDirectory),
         };
         int unavailableFlag = MetadataHealthDefinition.RequiresNetworkAccess(storageRoot) && !CanReadDirectory(storageRoot) ? 1 : 0;
-        Parallel.ForEach(resources, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = resources.Length }, resource => {
-            (string type, string directory) = resource;
-            string root;
-            try { root = Path.GetFullPath(Path.Combine(storage.RootPath, directory)); }
-            catch (Exception) { return; }
-            if (MetadataHealthDefinition.RequiresNetworkAccess(root) && !CanReadDirectory(root)) Interlocked.Exchange(ref unavailableFlag, 1);
-            foreach (string file in EnumerateResourceFiles(root, token))
-                if (TryNormalizePath(file, out string? path)) result[type].Add(path);
-        });
-        foreach (string file in EnumerateResourceFiles(storageRoot, token))
-        {
-            string? type = MediaResourceTypes.ClassifyFile(file);
-            if (type is not null && TryNormalizePath(file, out string? path)) result[type].Add(path);
+
+        var configuredRoots = new List<(string Type, string FullPath, bool UnderStorageRoot)>();
+        foreach ((string type, string directory) in resources) {
+            if (string.IsNullOrWhiteSpace(directory)) continue;
+            try {
+                string full = Path.GetFullPath(Path.Combine(storage.RootPath, directory))
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                bool underRoot = !string.IsNullOrWhiteSpace(storageRoot)
+                    && (full.Equals(storageRoot, StringComparison.OrdinalIgnoreCase)
+                        || full.StartsWith(storageRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+                if (!underRoot && MetadataHealthDefinition.RequiresNetworkAccess(full) && !CanReadDirectory(full))
+                    Interlocked.Exchange(ref unavailableFlag, 1);
+                configuredRoots.Add((type, full, underRoot));
+            } catch (Exception) { }
         }
-        return new(storageRoot, result) { Unavailable = unavailableFlag != 0 };
+
+        // Single-pass enumeration of storageRoot (skipping cache/temp/Actresses) plus any
+        // external configured subdirectory outside storageRoot.
+        var walkRoots = new List<string>();
+        if (!string.IsNullOrWhiteSpace(storageRoot) && Directory.Exists(storageRoot))
+            walkRoots.Add(storageRoot);
+        foreach (var configured in configuredRoots)
+            if (!configured.UnderStorageRoot && Directory.Exists(configured.FullPath)
+                && !walkRoots.Contains(configured.FullPath, StringComparer.OrdinalIgnoreCase))
+                walkRoots.Add(configured.FullPath);
+
+        var allDiscovered = new ConcurrentBag<string>();
+        foreach (string walkRoot in walkRoots) {
+            string[] topFiles;
+            string[] topDirs;
+            try {
+                topFiles = Directory.GetFiles(walkRoot);
+                topDirs = Directory.GetDirectories(walkRoot);
+            } catch (Exception) { continue; }
+            foreach (string file in topFiles) allDiscovered.Add(file);
+            var filteredDirs = topDirs.Where(dir => !ShouldSkipDirectoryName(Path.GetFileName(dir))).ToArray();
+            Parallel.ForEach(filteredDirs, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 4 }, dir => {
+                foreach (string file in EnumerateFilesSafe(dir, token)) allDiscovered.Add(file);
+            });
+        }
+
+        var allNormalized = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string file in allDiscovered) {
+            if (!TryNormalizePath(file, out string path)) continue;
+            allNormalized.Add(path);
+            foreach (var configured in configuredRoots) {
+                if (path.StartsWith(configured.FullPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) {
+                    result[configured.Type].Add(path);
+                }
+            }
+            string? classified = MediaResourceTypes.ClassifyFile(path);
+            if (classified is not null) result[classified].Add(path);
+        }
+        return new(storageRoot, result, allNormalized) { Unavailable = unavailableFlag != 0 };
     }
 
     private static bool CanReadDirectory(string path)
@@ -450,33 +660,24 @@ public static class MetadataHealthReader
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    private static IReadOnlyList<string> EnumerateResourceFiles(string root, CancellationToken token)
-    {
-        if (!Directory.Exists(root)) return [];
-        FileSystemInfo[] entries;
-        try { entries = new DirectoryInfo(root).EnumerateFileSystemInfos().ToArray(); }
-        catch (Exception) { return []; }
-        var files = new System.Collections.Concurrent.ConcurrentBag<string>(entries.Where(entry => entry is not DirectoryInfo).Select(entry => entry.FullName));
-        DirectoryInfo[] directories = entries.OfType<DirectoryInfo>().ToArray();
-        Parallel.ForEach(directories, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 12 }, directory => {
-            foreach (string file in EnumerateFilesSafe(directory.FullName, token)) files.Add(file);
-        });
-        return files.ToArray();
-    }
-
     private static IEnumerable<string> EnumerateFilesSafe(string root, CancellationToken token)
     {
         if (!Directory.Exists(root)) yield break;
-        var pending = new Stack<DirectoryInfo>();
-        pending.Push(new DirectoryInfo(root));
+        var pending = new Stack<string>();
+        pending.Push(root);
         while (pending.Count > 0) {
             token.ThrowIfCancellationRequested();
-            FileSystemInfo[] entries;
-            try { entries = pending.Pop().EnumerateFileSystemInfos().ToArray(); }
+            string current = pending.Pop();
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(current); }
             catch (Exception) { continue; }
-            foreach (FileSystemInfo entry in entries) {
-                if (entry is DirectoryInfo directory) pending.Push(directory);
-                else yield return entry.FullName;
+            foreach (string file in files) yield return file;
+            IEnumerable<string> directories;
+            try { directories = Directory.EnumerateDirectories(current); }
+            catch (Exception) { continue; }
+            foreach (string directory in directories) {
+                string name = Path.GetFileName(directory);
+                if (!ShouldSkipDirectoryName(name)) pending.Push(directory);
             }
         }
     }
@@ -517,6 +718,7 @@ public static class MetadataHealthReader
     }
 
     private sealed record ImageRecord(long MovieId, string Type, string? Path);
+    private sealed record NfoRecord(long MovieId, string Path);
 
     private sealed class MovieHealthState(long id, bool number, bool title, bool releaseDate, bool studios, bool actors,
         bool providerTags, bool userTags, bool nfoDatabase, bool nfoValidPath, bool nfoPhysical,
@@ -544,8 +746,10 @@ public static class MetadataHealthReader
         public bool ScreenshotPhysical { get; private set; }
         public bool NfoDatabase { get; } = nfoDatabase;
         public bool NfoValidPath { get; } = nfoValidPath;
-        public bool NfoPhysical { get; } = nfoPhysical;
+        public bool NfoPhysical { get; private set; } = nfoPhysical;
         public bool Complete => Number && Title && ReleaseDate && Studios && Actors && ProviderTags && PosterPhysical && FanartPhysical && NfoPhysical;
+
+        public void MarkNfoPhysical() => NfoPhysical = true;
 
         public void AddImage(string type, bool physical)
         {
@@ -562,25 +766,41 @@ public static class MetadataHealthReader
 
 }
 
-internal sealed record MetadataStorageInventory(string RootPath, IReadOnlyDictionary<string, HashSet<string>> Files)
+internal sealed record MetadataStorageInventory(string RootPath, IReadOnlyDictionary<string, HashSet<string>> Files, HashSet<string>? DiscoveredFiles = null)
 {
     public bool Unavailable { get; init; }
-    private HashSet<string> AllFiles { get; } = Files.Values.SelectMany(paths => paths).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> AllFiles { get; } = DiscoveredFiles is { Count: > 0 }
+        ? DiscoveredFiles
+        : Files.Values.SelectMany(paths => paths).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, List<string>> FilesByDirectory { get; } = BuildDirectoryIndex(
+        DiscoveredFiles is { Count: > 0 } ? [DiscoveredFiles] : Files.Values);
+    private readonly ConcurrentDictionary<string, bool> externalExistsMemo = new(StringComparer.OrdinalIgnoreCase);
+
+    internal (bool Found, bool NeedsExternalCheck) ResolveFast(string? value) =>
+        MediaStoragePathCompatibility.ResolveInInventory(value, RootPath, AllFiles, FilesByDirectory);
 
     public bool Exists(string? value)
     {
-        if (!TryNormalizePath(value, out string path)) return false;
-        if (!string.IsNullOrWhiteSpace(RootPath)
-            && (path.Equals(RootPath, StringComparison.OrdinalIgnoreCase)
-                || path.StartsWith(RootPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
-            return AllFiles.Contains(path);
-        return MetadataHealthDefinition.FileExists(path);
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        (bool found, bool needsExternal) = ResolveFast(value);
+        if (found || !needsExternal) return found;
+        return externalExistsMemo.GetOrAdd(value, path => MediaStoragePathCompatibility.Exists(path, RootPath));
     }
 
-    private static bool TryNormalizePath(string? value, out string path)
+    private static Dictionary<string, List<string>> BuildDirectoryIndex(IEnumerable<HashSet<string>> buckets)
     {
-        try { path = string.IsNullOrWhiteSpace(value) ? string.Empty : Path.GetFullPath(value); return path.Length > 0; }
-        catch (Exception) { path = string.Empty; return false; }
+        var index = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (HashSet<string> bucket in buckets) {
+            foreach (string file in bucket) {
+                if (!seen.Add(file)) continue;
+                string? dir = Path.GetDirectoryName(file);
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                if (!index.TryGetValue(dir, out List<string>? list)) index[dir] = list = [];
+                list.Add(file);
+            }
+        }
+        return index;
     }
 }
 
@@ -604,6 +824,7 @@ public sealed class MetadataHealthAnalysisService : IAsyncDisposable
     private Stopwatch? timer;
     private string? error;
     private long analyzedDatabaseStamp;
+    private long analyzedMetadataVersion;
     private long snapshotGeneration;
     private readonly object snapshotTaskGate = new();
     private readonly List<Task> snapshotTasks = [];
@@ -787,6 +1008,7 @@ public sealed class MetadataHealthAnalysisService : IAsyncDisposable
         result = next;
         invalidated = false;
         analyzedDatabaseStamp = DatabaseStamp();
+        analyzedMetadataVersion = LibraryCacheVersion.MetadataVersion;
         stage = "已完成";
         completedSteps = totalSteps;
         error = null;
@@ -885,7 +1107,10 @@ public sealed class MetadataHealthAnalysisService : IAsyncDisposable
     private void RefreshInvalidationLocked()
     {
         if (result is null) return;
-        if (DatabaseStamp() != analyzedDatabaseStamp || DateTimeOffset.UtcNow - DateTimeOffset.Parse(result.AnalyzedAt) >= MaxCacheAge)
+        long stamp = DatabaseStamp();
+        bool metadataChanged = LibraryCacheVersion.MetadataVersion != analyzedMetadataVersion;
+        bool stampChanged = stamp != analyzedDatabaseStamp && (metadataChanged || !LibraryCacheVersion.IsUserStateOnlyHealthStamp(databasePath, stamp));
+        if (metadataChanged || stampChanged || DateTimeOffset.UtcNow - DateTimeOffset.Parse(result.AnalyzedAt) >= MaxCacheAge)
             invalidated = true;
     }
 

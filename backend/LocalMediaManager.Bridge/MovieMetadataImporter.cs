@@ -93,10 +93,10 @@ public sealed class MovieMetadataImporter(string databasePath, MetadataWriteServ
 
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken cancellationToken)
     {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode }.ToString());
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(cancellationToken);
-        if (mode == SqliteOpenMode.ReadWrite)
-            await ExecuteAsync(connection, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;", cancellationToken);
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, mode, cancellationToken,
+            busyTimeoutOverrideMs: mode == SqliteOpenMode.ReadOnly ? null : 5000);
         return connection;
     }
 

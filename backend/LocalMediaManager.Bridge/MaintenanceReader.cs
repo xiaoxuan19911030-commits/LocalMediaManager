@@ -14,38 +14,95 @@ public sealed record MaintenanceReportDto(MaintenanceStatsDto Stats, IReadOnlyLi
 
 public static class MaintenanceReader
 {
-    private static readonly string[] VideoExtensions = [".mp4",".mkv",".avi",".wmv",".mov",".ts",".m2ts",".flv",".webm",".vob",".mpg",".mpeg"];
-    private static readonly string[] SidecarExtensions = [".jpg",".jpeg",".png",".webp",".gif",".nfo",".srt",".ass",".ssa",".vtt"];
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase) { ".mp4",".mkv",".avi",".wmv",".mov",".ts",".m2ts",".flv",".webm",".vob",".mpg",".mpeg" };
+    private static readonly HashSet<string> SidecarExtensions = new(StringComparer.OrdinalIgnoreCase) { ".jpg",".jpeg",".png",".webp",".gif",".nfo",".srt",".ass",".ssa",".vtt" };
+    private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase) { ".jpg",".jpeg",".png",".webp" };
+    private static readonly HashSet<string> SubtitleExtensions = new(StringComparer.OrdinalIgnoreCase) { ".srt",".ass",".ssa",".vtt" };
+    private static readonly HashSet<string> SkippedDirectories = new(StringComparer.OrdinalIgnoreCase) { ".lmm-cache", ".lmm-temp", "Actresses", "@eaDir", "#recycle", ".Trash", ".Trash-1000", "$RECYCLE.BIN", "System Volume Information" };
     private const int FileSystemScanBudgetMs = 3500;
+    private static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(30);
+
+    private sealed class CachedValue<T>
+    {
+        internal readonly object Gate = new();
+        internal long Stamp;
+        internal long MetadataVersion;
+        internal DateTimeOffset BuiltAt;
+        internal T? Value;
+        internal Task<T>? InFlight;
+    }
+
+    private static readonly ConcurrentDictionary<string, CachedValue<IReadOnlyList<MaintenanceIssueDto>>> MovieIssuesCache = new(StringComparer.OrdinalIgnoreCase);
+
     private static string ActiveImageSql(string alias) => $"COALESCE({alias}.SourceProvider,'')<>'LegacyFile' AND NOT (COALESCE({alias}.FilePath,'') LIKE '%JVDIO%' OR COALESCE({alias}.FilePath,'') LIKE '%Jvedio%' OR COALESCE({alias}.FilePath,'') LIKE '%BigPic%' OR COALESCE({alias}.FilePath,'') LIKE '%SmallPic%' OR COALESCE({alias}.FilePath,'') LIKE '%ExtraPic%')";
     private static string ActiveMovieSql(string alias, bool excludeFolderLibraries = false) =>
         $"EXISTS(SELECT 1 FROM MediaFiles af {(excludeFolderLibraries ? "LEFT JOIN Libraries afl ON afl.Id=af.LibraryId" : "")} WHERE af.MovieId={alias}.Id AND af.IsPrimary=1 AND af.MediaType='Video' AND COALESCE(af.ExistsState,'')<>'Missing'{(excludeFolderLibraries ? " AND (af.LibraryId IS NULL OR COALESCE(afl.IsFolder,0)=0)" : "")})";
 
     public static async Task<MaintenanceReportDto> ReadAsync(string databasePath, string imageRoot, string bridgeUrl, int limit, int offset)
     {
-        await using var connection = await OpenAsync(databasePath);
-        bool hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
-        bool excludeFolders = hasFolderColumn;
-        bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
+        bool excludeFolders;
+        bool hasNfoDocuments;
+        long total;
+        long missingMetadata;
         var issues = new List<MaintenanceIssueDto>();
+        HashSet<long> activeMovieIds;
+        HashSet<string> knownCodes;
+        HashSet<string> knownPaths;
+        List<string> candidateRoots;
+        List<string> cachePaths;
+        List<(long MovieId, string ImageType, string FilePath)> movieImagePaths;
+        List<(long MovieId, string NfoPath)> movieNfoPaths;
+
         var fileSystemBudget = Stopwatch.StartNew();
-        long total = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)}");
-        await AddMovieIssuesAsync(connection, issues, excludeFolders);
-        var orphans = await ReadOrphanFilesAsync(connection, imageRoot, limit, offset, fileSystemBudget);
-        var directories = await ReadDirectoryIssuesAsync(connection, imageRoot, limit, offset, fileSystemBudget);
-        long cacheProblems = await CountInvalidCacheAsync(connection, fileSystemBudget);
-        foreach (var cache in await ReadInvalidCacheAsync(connection, limit, fileSystemBudget))
+        await using (var connection = await OpenAsync(databasePath)) {
+            bool hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
+            excludeFolders = hasFolderColumn;
+            hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
+            total = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)}");
+            await AddMovieIssuesAsync(connection, issues, excludeFolders);
+            knownCodes = await ReadSetAsync(connection, "SELECT lower(Code) FROM Movies WHERE trim(COALESCE(Code,''))<>''");
+            knownPaths = await ReadSetAsync(connection, "SELECT lower(FilePath) FROM MediaFiles");
+            candidateRoots = CandidateRoots(connection, imageRoot).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            cachePaths = await ReadCachePathsAsync(connection, Math.Max(200, limit));
+            missingMetadata = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)} AND (COALESCE(IsScraped,0)=0 OR trim(COALESCE(Description,''))='')");
+            activeMovieIds = await ReadLongSetAsync(connection, $"SELECT Id FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)}");
+            movieImagePaths = await ReadMovieImagePathsAsync(connection, ActiveMovieSql("m", excludeFolders));
+            movieNfoPaths = await ReadMovieNfoPathsAsync(connection, ActiveMovieSql("m", excludeFolders), hasNfoDocuments);
+        }
+
+        // All SQLite readers and connections are closed before filesystem checks.
+        var orphans = ReadOrphanFiles(candidateRoots, knownCodes, knownPaths, limit, offset, fileSystemBudget);
+        var directories = ReadDirectoryIssues(candidateRoots, limit, offset, fileSystemBudget);
+        var invalidCaches = CheckInvalidCaches(cachePaths, fileSystemBudget);
+        long cacheProblems = invalidCaches.Count;
+        foreach (string cache in invalidCaches.Take(limit))
             issues.Add(new("图片缓存失效", "warning", "图片缓存失效", "缓存记录对应的文件不存在或超出缓存目录。", null, cache));
+
         DuplicateResultsDto duplicates = await ProductReader.ReadDuplicateResultsAsync(databasePath, "all", 100);
         long duplicateMovies = duplicates.Groups.SelectMany(group => group.Items.Select(item => item.MovieId)).Distinct().LongCount();
-        string activeMovie = ActiveMovieSql("m", excludeFolders);
-        string poster = MetadataHealthDefinition.ImagePhysical("m", "Poster");
-        string fanart = MetadataHealthDefinition.ImagePhysical("m", "Fanart");
-        string nfo = MetadataHealthDefinition.NfoPhysical("m", hasNfoDocuments);
-        long missingImages = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {activeMovie} AND (NOT ({poster}) OR NOT ({fanart}))");
-        long missingNfo = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {activeMovie} AND NOT ({nfo})");
-        long missingMetadata = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)} AND (COALESCE(IsScraped,0)=0 OR trim(COALESCE(Description,''))='')");
-        HashSet<long> activeMovieIds = await ReadLongSetAsync(connection, $"SELECT Id FROM Movies m WHERE {ActiveMovieSql("m", excludeFolders)}");
+
+        var allCheckPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach ((_, _, string path) in movieImagePaths) if (!string.IsNullOrWhiteSpace(path)) allCheckPaths.Add(path);
+        foreach ((_, string path) in movieNfoPaths) if (MetadataHealthDefinition.ValidNfoPath(path)) allCheckPaths.Add(path);
+        Dictionary<string, bool> existsMap = CheckPathsBatch(allCheckPaths, imageRoot, CancellationToken.None);
+
+        var moviesWithPoster = new HashSet<long>();
+        var moviesWithFanart = new HashSet<long>();
+        foreach ((long movieId, string imageType, string path) in movieImagePaths) {
+            if (!existsMap.GetValueOrDefault(path)) continue;
+            if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)) moviesWithPoster.Add(movieId);
+            else if (imageType.Equals("Fanart", StringComparison.OrdinalIgnoreCase)
+                || imageType.Equals("BigPic", StringComparison.OrdinalIgnoreCase)
+                || imageType.Equals("Thumbnail", StringComparison.OrdinalIgnoreCase)) moviesWithFanart.Add(movieId);
+        }
+        var moviesWithNfo = new HashSet<long>();
+        foreach ((long movieId, string path) in movieNfoPaths) {
+            if (MetadataHealthDefinition.ValidNfoPath(path) && existsMap.GetValueOrDefault(path))
+                moviesWithNfo.Add(movieId);
+        }
+
+        long missingImages = activeMovieIds.LongCount(id => !moviesWithPoster.Contains(id) || !moviesWithFanart.Contains(id));
+        long missingNfo = activeMovieIds.LongCount(id => !moviesWithNfo.Contains(id));
         long problemMovies = issues.Where(item => item.MovieId.HasValue && activeMovieIds.Contains(item.MovieId.Value)).Select(item => item.MovieId!.Value).Distinct().LongCount();
         var stats = new MaintenanceStatsDto(total, Math.Max(0, total - problemMovies), problemMovies, duplicateMovies,
             missingImages, missingNfo, missingMetadata, orphans.Count, directories.Count, cacheProblems);
@@ -59,80 +116,266 @@ public static class MaintenanceReader
         return await ActorProfileIssuesAsync(connection);
     }
 
-    public static async Task<IReadOnlyList<MaintenanceIssueDto>> ReadMovieIssuesAsync(string databasePath, CancellationToken cancellationToken = default)
+    public static Task<IReadOnlyList<MaintenanceIssueDto>> ReadMovieIssuesAsync(string databasePath, CancellationToken cancellationToken = default)
     {
-        await using var connection = await OpenAsync(databasePath);
-        var fileExists = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        var nfoExists = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        connection.CreateFunction("lmm_file_exists", (string? path) => {
-            string key = path ?? string.Empty;
-            if (!fileExists.TryGetValue(key, out bool exists)) fileExists[key] = exists = MetadataHealthDefinition.FileExists(path);
-            return exists ? 1L : 0L;
-        });
-        connection.CreateFunction("lmm_nfo_exists", (string? path) => {
-            string key = path ?? string.Empty;
-            if (!nfoExists.TryGetValue(key, out bool exists)) nfoExists[key] = exists = MetadataHealthDefinition.ValidNfoPath(path) && MetadataHealthDefinition.FileExists(path);
-            return exists ? 1L : 0L;
-        });
-        bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
-        bool hasDirectors = await TableExistsAsync(connection, "Directors") && await TableExistsAsync(connection, "MovieDirectors");
-        (string Category, string Condition)[] fields = [
-            ("番号缺失或未规范", MetadataHealthDefinition.Number("m")),
-            ("标题缺失", MetadataHealthDefinition.Title("m")),
-            ("发行日期缺失", MetadataHealthDefinition.ReleaseDate("m")),
-            ("厂商缺失", MetadataHealthDefinition.Studios("m")),
-            ("演员缺失", MetadataHealthDefinition.Actors("m")),
-            ("Provider 标签缺失", MetadataHealthDefinition.ProviderTags("m")),
-            ("封面缺失", MetadataHealthDefinition.ImagePhysical("m", "Poster")),
-            ("背景图缺失", MetadataHealthDefinition.ImagePhysical("m", "Fanart")),
-            ("NFO 缺失", MetadataHealthDefinition.NfoPhysical("m", hasNfoDocuments)),
-            ("预览图缺失", MetadataHealthDefinition.ImagePhysical("m", "Preview")),
-            ("截图缺失", MetadataHealthDefinition.ImagePhysical("m", "Screenshot")),
-            ("GIF 缺失", "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.ImageType='GIF' AND lmm_file_exists(i.FilePath)=1)"),
-            ("导演缺失", MetadataHealthDefinition.Directors("m", hasDirectors)),
-            ("简介缺失", MetadataHealthDefinition.Description("m")),
-            ("系列缺失", MetadataHealthDefinition.Series("m")),
-        ];
-        var issues = new List<MaintenanceIssueDto>();
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"""
-            SELECT m.Id, COALESCE(m.Code,''), COALESCE(m.Title,''),
-                   COALESCE((SELECT mf.FilePath FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video' LIMIT 1),''),
-                   {string.Join(",", fields.Select(field => $"CASE WHEN ({field.Condition}) THEN 1 ELSE 0 END"))}
-              FROM Movies m
-             WHERE {MetadataHealthDefinition.StandardMovie("m")}
-             ORDER BY m.Id
-            """;
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken)) {
-            cancellationToken.ThrowIfCancellationRequested();
-            long id = reader.GetInt64(0);
-            string name = reader.GetString(1);
-            if (string.IsNullOrWhiteSpace(name)) name = reader.GetString(2);
-            string path = reader.GetString(3);
-            for (int index = 0; index < fields.Length; index++) {
-                if (reader.GetInt64(index + 4) == 0)
-                    issues.Add(new(fields[index].Category, "warning", fields[index].Category, name, id, path.Length == 0 ? null : path));
+        string key = Path.GetFullPath(databasePath);
+        long stamp = DatabaseStamp(key);
+        long metaVersion = LibraryCacheVersion.MetadataVersion;
+        var entry = MovieIssuesCache.GetOrAdd(key, static _ => new CachedValue<IReadOnlyList<MaintenanceIssueDto>>());
+        Task<IReadOnlyList<MaintenanceIssueDto>> inFlight;
+        lock (entry.Gate) {
+            if (entry.Value is not null
+                && entry.Stamp == stamp
+                && entry.MetadataVersion == metaVersion
+                && DateTimeOffset.UtcNow - entry.BuiltAt < CacheLifetime)
+                return Task.FromResult(entry.Value);
+
+            if (entry.InFlight is null) {
+                var completion = new TaskCompletionSource<IReadOnlyList<MaintenanceIssueDto>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                entry.InFlight = completion.Task;
+                entry.Stamp = stamp;
+                entry.MetadataVersion = metaVersion;
+                inFlight = completion.Task;
+                _ = PopulateMovieIssuesAsync(key, entry, stamp, metaVersion, completion);
+            } else {
+                inFlight = entry.InFlight;
             }
         }
-        await reader.DisposeAsync();
-        await using var missingFiles = connection.CreateCommand();
-        missingFiles.CommandText = $"""
-            SELECT i.MovieId, COALESCE(m.Code,''), COALESCE(m.Title,''), i.FilePath
-              FROM Images i JOIN Movies m ON m.Id=i.MovieId
-             WHERE {MetadataHealthDefinition.StandardMovie("m")}
-               AND {ActiveImageSql("i")}
-               AND trim(COALESCE(i.FilePath,''))<>'' AND lmm_file_exists(i.FilePath)=0
-             ORDER BY i.MovieId, i.Id
-            """;
-        await using var missingReader = await missingFiles.ExecuteReaderAsync(cancellationToken);
-        while (await missingReader.ReadAsync(cancellationToken)) {
-            cancellationToken.ThrowIfCancellationRequested();
-            string name = missingReader.GetString(1);
-            if (string.IsNullOrWhiteSpace(name)) name = missingReader.GetString(2);
-            issues.Add(new("图片文件不存在", "warning", "图片文件不存在", name, missingReader.GetInt64(0), missingReader.GetString(3)));
+        return inFlight.WaitAsync(cancellationToken);
+    }
+
+    private static async Task PopulateMovieIssuesAsync(
+        string databasePath,
+        CachedValue<IReadOnlyList<MaintenanceIssueDto>> entry,
+        long stamp,
+        long metaVersion,
+        TaskCompletionSource<IReadOnlyList<MaintenanceIssueDto>> completion)
+    {
+        try {
+            IReadOnlyList<MaintenanceIssueDto> result = await ReadMovieIssuesCoreAsync(databasePath, CancellationToken.None);
+            lock (entry.Gate) {
+                if (entry.Stamp == stamp && entry.MetadataVersion == metaVersion) {
+                    entry.Value = result;
+                    entry.BuiltAt = DateTimeOffset.UtcNow;
+                }
+                if (ReferenceEquals(entry.InFlight, completion.Task)) entry.InFlight = null;
+            }
+            completion.TrySetResult(result);
+        } catch (Exception error) {
+            lock (entry.Gate) {
+                if (ReferenceEquals(entry.InFlight, completion.Task)) entry.InFlight = null;
+            }
+            completion.TrySetException(error);
+        }
+    }
+
+    private static async Task<IReadOnlyList<MaintenanceIssueDto>> ReadMovieIssuesCoreAsync(string databasePath, CancellationToken cancellationToken)
+    {
+        var movieRows = new List<(long Id, string Name, string VideoPath, bool[] DbFieldPresent)>();
+        List<(long MovieId, string ImageType, string FilePath, bool IsActive)> imageRows;
+        List<(long MovieId, string NfoPath)> nfoRows;
+        (string Category, string Condition)[] dbFields;
+
+        await using (var connection = await OpenAsync(databasePath)) {
+            bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
+            bool hasDirectors = await TableExistsAsync(connection, "Directors") && await TableExistsAsync(connection, "MovieDirectors");
+            dbFields = [
+                ("番号缺失或未规范", MetadataHealthDefinition.Number("m")),
+                ("标题缺失", MetadataHealthDefinition.Title("m")),
+                ("发行日期缺失", MetadataHealthDefinition.ReleaseDate("m")),
+                ("厂商缺失", MetadataHealthDefinition.Studios("m")),
+                ("演员缺失", MetadataHealthDefinition.Actors("m")),
+                ("Provider 标签缺失", MetadataHealthDefinition.ProviderTags("m")),
+                ("导演缺失", MetadataHealthDefinition.Directors("m", hasDirectors)),
+                ("简介缺失", MetadataHealthDefinition.Description("m")),
+                ("系列缺失", MetadataHealthDefinition.Series("m")),
+            ];
+            await using (var command = connection.CreateCommand()) {
+                command.CommandText = $"""
+                    SELECT m.Id, COALESCE(m.Code,''), COALESCE(m.Title,''),
+                           COALESCE((SELECT mf.FilePath FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video' LIMIT 1),''),
+                           {string.Join(",", dbFields.Select(field => $"CASE WHEN ({field.Condition}) THEN 1 ELSE 0 END"))}
+                      FROM Movies m
+                     WHERE {MetadataHealthDefinition.StandardMovie("m")}
+                     ORDER BY m.Id
+                    """;
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken)) {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    long id = reader.GetInt64(0);
+                    string name = reader.GetString(1);
+                    if (string.IsNullOrWhiteSpace(name)) name = reader.GetString(2);
+                    string path = reader.GetString(3);
+                    var present = new bool[dbFields.Length];
+                    for (int i = 0; i < dbFields.Length; i++) present[i] = reader.GetInt64(i + 4) == 1;
+                    movieRows.Add((id, name, path, present));
+                }
+            }
+            imageRows = await ReadStandardMovieImagesAsync(connection, cancellationToken);
+            nfoRows = await ReadMovieNfoPathsAsync(connection, MetadataHealthDefinition.StandardMovie("m"), hasNfoDocuments);
+        }
+
+        // Check all image & NFO files once per unique directory outside SQLite!
+        var uniquePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach ((_, _, string path, _) in imageRows) if (!string.IsNullOrWhiteSpace(path)) uniquePaths.Add(path);
+        foreach ((_, string path) in nfoRows) if (MetadataHealthDefinition.ValidNfoPath(path)) uniquePaths.Add(path);
+        Dictionary<string, bool> existsMap = CheckPathsBatch(uniquePaths, null, cancellationToken);
+
+        var hasPoster = new HashSet<long>();
+        var hasFanart = new HashSet<long>();
+        var hasPreview = new HashSet<long>();
+        var hasScreenshot = new HashSet<long>();
+        var hasGif = new HashSet<long>();
+        var missingActiveImages = new List<(long MovieId, string FilePath)>();
+        foreach ((long movieId, string imageType, string path, bool isActive) in imageRows) {
+            bool exists = !string.IsNullOrWhiteSpace(path) && existsMap.GetValueOrDefault(path);
+            if (exists) {
+                if (imageType.Equals("Poster", StringComparison.OrdinalIgnoreCase)) hasPoster.Add(movieId);
+                else if (imageType.Equals("Fanart", StringComparison.OrdinalIgnoreCase)
+                    || imageType.Equals("BigPic", StringComparison.OrdinalIgnoreCase)
+                    || imageType.Equals("Thumbnail", StringComparison.OrdinalIgnoreCase)) hasFanart.Add(movieId);
+                else if (imageType.Equals("Preview", StringComparison.OrdinalIgnoreCase)
+                    || imageType.Equals("ExtraPic", StringComparison.OrdinalIgnoreCase)) hasPreview.Add(movieId);
+                else if (imageType.Equals("Screenshot", StringComparison.OrdinalIgnoreCase)) hasScreenshot.Add(movieId);
+                else if (imageType.Equals("GIF", StringComparison.OrdinalIgnoreCase)) hasGif.Add(movieId);
+            } else if (isActive && !string.IsNullOrWhiteSpace(path)) {
+                missingActiveImages.Add((movieId, path));
+            }
+        }
+        var hasNfo = new HashSet<long>();
+        foreach ((long movieId, string path) in nfoRows) {
+            if (MetadataHealthDefinition.ValidNfoPath(path) && existsMap.GetValueOrDefault(path))
+                hasNfo.Add(movieId);
+        }
+
+        var movieNameById = new Dictionary<long, string>(movieRows.Count);
+        var issues = new List<MaintenanceIssueDto>();
+        foreach ((long id, string name, string videoPath, bool[] present) in movieRows) {
+            movieNameById[id] = name;
+            string? path = videoPath.Length == 0 ? null : videoPath;
+            for (int i = 0; i < 6; i++)
+                if (!present[i]) issues.Add(new(dbFields[i].Category, "warning", dbFields[i].Category, name, id, path));
+            if (!hasPoster.Contains(id)) issues.Add(new("封面缺失", "warning", "封面缺失", name, id, path));
+            if (!hasFanart.Contains(id)) issues.Add(new("背景图缺失", "warning", "背景图缺失", name, id, path));
+            if (!hasNfo.Contains(id)) issues.Add(new("NFO 缺失", "warning", "NFO 缺失", name, id, path));
+            if (!hasPreview.Contains(id)) issues.Add(new("预览图缺失", "warning", "预览图缺失", name, id, path));
+            if (!hasScreenshot.Contains(id)) issues.Add(new("截图缺失", "warning", "截图缺失", name, id, path));
+            if (!hasGif.Contains(id)) issues.Add(new("GIF 缺失", "warning", "GIF 缺失", name, id, path));
+            for (int i = 6; i < dbFields.Length; i++)
+                if (!present[i]) issues.Add(new(dbFields[i].Category, "warning", dbFields[i].Category, name, id, path));
+        }
+        foreach ((long movieId, string filePath) in missingActiveImages) {
+            string name = movieNameById.GetValueOrDefault(movieId) ?? string.Empty;
+            issues.Add(new("图片文件不存在", "warning", "图片文件不存在", name, movieId, filePath));
         }
         return issues;
+    }
+
+    internal static Dictionary<string, bool> CheckPathsBatch(IEnumerable<string> paths, string? imageRoot, CancellationToken token)
+    {
+        var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var byDir = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        var fallback = new List<string>();
+        foreach (string raw in paths) {
+            if (string.IsNullOrWhiteSpace(raw) || result.ContainsKey(raw)) continue;
+            result[raw] = false;
+            if (!OperatingSystem.IsWindows() && raw.Length >= 3 && char.IsAsciiLetter(raw[0]) && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')) {
+                if (raw.Replace('\\', '/').Contains("/MediaStorage/", StringComparison.OrdinalIgnoreCase))
+                    fallback.Add(raw);
+                continue;
+            }
+            try {
+                string full = Path.GetFullPath(raw);
+                string? dir = Path.GetDirectoryName(full);
+                if (!string.IsNullOrWhiteSpace(dir)) {
+                    if (!byDir.TryGetValue(dir, out List<string>? list)) byDir[dir] = list = [];
+                    list.Add(raw);
+                } else fallback.Add(raw);
+            } catch { fallback.Add(raw); }
+        }
+        var found = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        Parallel.ForEach(byDir, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 4 }, pair => {
+            HashSet<string>? files = null;
+            try {
+                if (Directory.Exists(pair.Key))
+                    files = Directory.EnumerateFiles(pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            } catch { files = null; }
+            foreach (string raw in pair.Value) {
+                bool exists = false;
+                if (files is not null) {
+                    try { exists = files.Contains(Path.GetFullPath(raw)); }
+                    catch { exists = false; }
+                }
+                if (!exists && raw.Replace('\\', '/').Contains("/MediaStorage/", StringComparison.OrdinalIgnoreCase))
+                    exists = MediaStoragePathCompatibility.Exists(raw, imageRoot);
+                found[raw] = exists;
+            }
+        });
+        foreach (string raw in fallback)
+            found[raw] = MediaStoragePathCompatibility.Exists(raw, imageRoot);
+        foreach (var pair in found) result[pair.Key] = pair.Value;
+        return result;
+    }
+
+    private static async Task<List<(long MovieId, string ImageType, string FilePath)>> ReadMovieImagePathsAsync(SqliteConnection connection, string movieFilterSql)
+    {
+        var rows = new List<(long, string, string)>();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT i.MovieId, i.ImageType, i.FilePath
+              FROM Images i JOIN Movies m ON m.Id=i.MovieId
+             WHERE {movieFilterSql}
+               AND trim(COALESCE(i.FilePath,''))<>''
+               AND i.ImageType IN ('Poster','Fanart','BigPic','Thumbnail')
+            """;
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2)));
+        return rows;
+    }
+
+    private static async Task<List<(long MovieId, string ImageType, string FilePath, bool IsActive)>> ReadStandardMovieImagesAsync(SqliteConnection connection, CancellationToken token)
+    {
+        var rows = new List<(long, string, string, bool)>();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT i.MovieId, i.ImageType, i.FilePath,
+                   CASE WHEN {ActiveImageSql("i")} THEN 1 ELSE 0 END
+              FROM Images i JOIN Movies m ON m.Id=i.MovieId
+             WHERE {MetadataHealthDefinition.StandardMovie("m")}
+               AND trim(COALESCE(i.FilePath,''))<>''
+             ORDER BY i.MovieId, i.Id
+            """;
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+            rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3) == 1));
+        return rows;
+    }
+
+    private static async Task<List<(long MovieId, string NfoPath)>> ReadMovieNfoPathsAsync(SqliteConnection connection, string movieFilterSql, bool hasNfoDocuments)
+    {
+        var rows = new List<(long, string)>();
+        await using (var command = connection.CreateCommand()) {
+            command.CommandText = $"""
+                SELECT m.Id, m.NfoPath
+                  FROM Movies m
+                 WHERE {movieFilterSql}
+                   AND trim(COALESCE(m.NfoPath,''))<>''
+                """;
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) rows.Add((reader.GetInt64(0), reader.GetString(1)));
+        }
+        if (hasNfoDocuments) {
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"""
+                SELECT d.MovieId, d.FilePath
+                  FROM NfoDocuments d JOIN Movies m ON m.Id=d.MovieId
+                 WHERE {movieFilterSql}
+                   AND trim(COALESCE(d.FilePath,''))<>''
+                """;
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) rows.Add((reader.GetInt64(0), reader.GetString(1)));
+        }
+        return rows;
     }
 
     private static async Task AddMovieIssuesAsync(SqliteConnection connection, List<MaintenanceIssueDto> issues, bool excludeFolderLibraries, bool includeActorProfiles = true)
@@ -172,8 +415,8 @@ public static class MaintenanceReader
 
     private static async Task<IReadOnlyList<MaintenanceIssueDto>> ActorProfileIssuesAsync(SqliteConnection connection)
     {
+        // Keep the connection's memoized lmm_file_exists intact — never overwrite it with an unmemoized UDF.
         var result = new List<MaintenanceIssueDto>();
-        connection.CreateFunction("lmm_file_exists", (string? path) => MediaStoragePathCompatibility.Exists(path) ? 1L : 0L);
         await using var command = connection.CreateCommand();
         command.CommandText = $"SELECT a.Id,a.Name FROM Actors a WHERE {ActorProfileProviderService.MissingActorPredicate} ORDER BY a.Name";
         command.Parameters.AddWithValue("$search", "");
@@ -183,36 +426,65 @@ public static class MaintenanceReader
         return result;
     }
 
-    private static async Task<IReadOnlyList<MaintenancePathDto>> ReadOrphanFilesAsync(SqliteConnection connection, string imageRoot, int limit, int offset, Stopwatch budget)
+    private static IReadOnlyList<MaintenancePathDto> ReadOrphanFiles(
+        IReadOnlyList<string> candidateRoots,
+        HashSet<string> knownCodes,
+        HashSet<string> knownPaths,
+        int limit,
+        int offset,
+        Stopwatch budget)
     {
-        var knownCodes = await ReadSetAsync(connection, "SELECT lower(Code) FROM Movies WHERE trim(COALESCE(Code,''))<>''");
-        var knownPaths = await ReadSetAsync(connection, "SELECT lower(FilePath) FROM MediaFiles");
+        // Build a 3-character prefix index so substring matching is exact and O(name.Length) instead of O(knownCodes.Count).
+        var codesByPrefix = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var shortCodes = new List<string>();
+        foreach (string rawCode in knownCodes) {
+            string code = rawCode.ToLowerInvariant();
+            if (code.Length < 3) { shortCodes.Add(code); continue; }
+            string prefix = code[..3];
+            if (!codesByPrefix.TryGetValue(prefix, out List<string>? list)) codesByPrefix[prefix] = list = [];
+            list.Add(code);
+        }
+
+        bool MatchesAnyKnownCode(string lowerName)
+        {
+            if (knownCodes.Contains(lowerName)) return true;
+            foreach (string shortCode in shortCodes)
+                if (lowerName.Contains(shortCode, StringComparison.Ordinal)) return true;
+            for (int i = 0; i <= lowerName.Length - 3; i++) {
+                string key = lowerName.Substring(i, 3);
+                if (!codesByPrefix.TryGetValue(key, out List<string>? bucket)) continue;
+                foreach (string code in bucket)
+                    if (lowerName.Contains(code, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
         var result = new List<MaintenancePathDto>();
-        foreach (string root in CandidateRoots(connection, imageRoot).Distinct(StringComparer.OrdinalIgnoreCase)) {
+        foreach (string root in candidateRoots) {
             if (!Directory.Exists(root)) continue;
             foreach (string file in EnumerateFilesBounded(root, budget, maxDirectories: 400, maxFiles: 5000)) {
-                string ext = Path.GetExtension(file).ToLowerInvariant();
-                if (!SidecarExtensions.Contains(ext) || knownPaths.Contains(file.ToLowerInvariant())) continue;
+                string ext = Path.GetExtension(file);
+                if (!SidecarExtensions.Contains(ext) || knownPaths.Contains(file)) continue;
                 string name = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
-                if (!knownCodes.Any(code => name.Contains(code))) result.Add(new("孤立文件", file, "没有匹配的影片番号或媒体记录"));
+                if (!MatchesAnyKnownCode(name)) result.Add(new("孤立文件", file, "没有匹配的影片番号或媒体记录"));
             }
         }
         return result.Skip(offset).Take(limit).ToList();
     }
 
-    private static async Task<IReadOnlyList<MaintenancePathDto>> ReadDirectoryIssuesAsync(SqliteConnection connection, string imageRoot, int limit, int offset, Stopwatch budget)
+    private static IReadOnlyList<MaintenancePathDto> ReadDirectoryIssues(IReadOnlyList<string> candidateRoots, int limit, int offset, Stopwatch budget)
     {
         var result = new List<MaintenancePathDto>();
-        foreach (string root in CandidateRoots(connection, imageRoot).Distinct(StringComparer.OrdinalIgnoreCase)) {
+        foreach (string root in candidateRoots) {
             if (!Directory.Exists(root)) continue;
             foreach (string directory in EnumerateDirectoriesBounded(root, budget, maxDirectories: 3000)) {
                 string[] files;
                 try { files = Directory.GetFiles(directory); } catch { continue; }
                 if (files.Length == 0) result.Add(new("空目录", directory, "空目录"));
-                else if (!files.Any(file => VideoExtensions.Contains(Path.GetExtension(file).ToLowerInvariant()))) {
-                    bool image = files.Any(file => new[] { ".jpg",".jpeg",".png",".webp" }.Contains(Path.GetExtension(file).ToLowerInvariant()));
+                else if (!files.Any(file => VideoExtensions.Contains(Path.GetExtension(file)))) {
+                    bool image = files.Any(file => ImageExtensions.Contains(Path.GetExtension(file)));
                     bool nfo = files.Any(file => Path.GetExtension(file).Equals(".nfo", StringComparison.OrdinalIgnoreCase));
-                    bool sub = files.Any(file => new[] { ".srt",".ass",".ssa",".vtt" }.Contains(Path.GetExtension(file).ToLowerInvariant()));
+                    bool sub = files.Any(file => SubtitleExtensions.Contains(Path.GetExtension(file)));
                     result.Add(new("无视频目录", directory, image ? "只有图片或附属文件，没有视频" : nfo ? "只有 NFO，没有视频" : sub ? "只有字幕，没有视频" : "没有视频"));
                 }
             }
@@ -225,8 +497,8 @@ public static class MaintenanceReader
         int fileCount = 0;
         foreach (string directory in EnumerateDirectoriesBounded(root, budget, maxDirectories)) {
             if (budget.ElapsedMilliseconds > FileSystemScanBudgetMs || fileCount >= maxFiles) yield break;
-            string[] files;
-            try { files = Directory.GetFiles(directory); } catch { continue; }
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(directory); } catch { continue; }
             foreach (string file in files) {
                 if (budget.ElapsedMilliseconds > FileSystemScanBudgetMs || fileCount++ >= maxFiles) yield break;
                 yield return file;
@@ -243,10 +515,12 @@ public static class MaintenanceReader
             string directory = pending.Dequeue();
             visited++;
             yield return directory;
-            string[] children;
-            try { children = Directory.GetDirectories(directory); } catch { continue; }
+            IEnumerable<string> children;
+            try { children = Directory.EnumerateDirectories(directory); } catch { continue; }
             foreach (string child in children) {
                 if (visited + pending.Count >= maxDirectories || budget.ElapsedMilliseconds > FileSystemScanBudgetMs) break;
+                string name = Path.GetFileName(child);
+                if (SkippedDirectories.Contains(name) || name.StartsWith(".lmm-delete", StringComparison.OrdinalIgnoreCase)) continue;
                 pending.Enqueue(child);
             }
         }
@@ -261,17 +535,22 @@ public static class MaintenanceReader
         while (reader.Read()) yield return reader.GetString(0);
     }
 
-    private static async Task<long> CountInvalidCacheAsync(SqliteConnection connection, Stopwatch budget) => (await ReadInvalidCacheAsync(connection, 200, budget)).Count;
-    private static async Task<IReadOnlyList<string>> ReadInvalidCacheAsync(SqliteConnection connection, int limit, Stopwatch budget)
+    private static async Task<List<string>> ReadCachePathsAsync(SqliteConnection connection, int limit)
     {
-        var result = new List<string>();
+        var paths = new List<string>();
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT CachePath FROM ImageCacheEntries LIMIT $limit";
         command.Parameters.AddWithValue("$limit", limit);
         await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync()) {
+        while (await reader.ReadAsync()) paths.Add(reader.GetString(0));
+        return paths;
+    }
+
+    private static List<string> CheckInvalidCaches(IReadOnlyList<string> paths, Stopwatch budget)
+    {
+        var result = new List<string>();
+        foreach (string path in paths) {
             if (budget.ElapsedMilliseconds > FileSystemScanBudgetMs) break;
-            string path = reader.GetString(0);
             if (!File.Exists(path)) result.Add(path);
         }
         return result;
@@ -317,17 +596,15 @@ public static class MaintenanceReader
         return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L);
     }
 
+    private static long DatabaseStamp(string path) => new[] { path, path + "-wal", path + "-shm" }
+        .Where(File.Exists).Select(File.GetLastWriteTimeUtc).Select(value => value.Ticks).DefaultIfEmpty(0).Max();
+
     private static async Task<SqliteConnection> OpenAsync(string path)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private }.ToString());
-        MetadataHealthDefinition.RegisterFileFunctions(connection);
-        var fileExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        var nfoExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        connection.CreateFunction("lmm_file_exists", (string? value) =>
-            fileExistsMemo.GetOrAdd(value ?? string.Empty, static value => MetadataHealthDefinition.FileExists(value)) ? 1L : 0L);
-        connection.CreateFunction("lmm_nfo_exists", (string? value) =>
-            nfoExistsMemo.GetOrAdd(value ?? string.Empty, static value => MetadataHealthDefinition.ValidNfoPath(value) && MetadataHealthDefinition.FileExists(value)) ? 1L : 0L);
+        MetadataHealthDefinition.RegisterMemoizedFileFunctions(connection);
         await connection.OpenAsync();
+        await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly);
         return connection;
     }
 }

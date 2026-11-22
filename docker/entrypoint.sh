@@ -11,11 +11,15 @@ export LMM_DATABASE_PATH="${LMM_DATABASE_PATH:-$LMM_DATA_ROOT/data/LocalMediaMan
 export LMM_CONFIG_DATABASE_PATH="${LMM_CONFIG_DATABASE_PATH:-$LMM_DATA_ROOT/config/app_configs.sqlite}"
 export LMM_IMAGE_ROOT="${LMM_IMAGE_ROOT:-$LMM_DATA_ROOT/MediaStorage}"
 export LMM_MODEL_ROOT="${LMM_MODEL_ROOT:-/models}"
+export TMPDIR="${TMPDIR:-/cache}"
+export ASPNETCORE_TEMP="${ASPNETCORE_TEMP:-/cache}"
 case "$LMM_MODEL_ROOT" in
   /*) ;;
   *) echo "LMM_MODEL_ROOT must be an absolute Linux path" >&2; exit 2 ;;
 esac
 mkdir -p "$LMM_DATA_ROOT/data" "$LMM_DATA_ROOT/config" "$LMM_IMAGE_ROOT" /cache /models
+# Remove orphaned temporary upload/FFmpeg staging items from prior crashes.
+find /cache -maxdepth 1 \( -name 'lmm-*' -o -name 'ASPNETCORE_*' \) -exec rm -rf -- {} + 2>/dev/null || true
 if [ "${LMM_MEDIA_AUTHORIZED:-1}" = "1" ]; then
   mkdir -p /media
 fi
@@ -36,7 +40,7 @@ if [ ! -s "$LMM_DATABASE_PATH" ]; then
 else
   echo "Applying pending database migrations at $LMM_DATABASE_PATH"
   set +e
-  dotnet /migration/LocalMediaManager.Migration.dll upgrade --confirm
+  dotnet /migration/LocalMediaManager.Migration.dll upgrade --confirm --skip-backup-when-up-to-date
   migration_rc=$?
   set -e
 fi

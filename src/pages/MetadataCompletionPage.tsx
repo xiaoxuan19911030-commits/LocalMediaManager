@@ -16,6 +16,7 @@ import { SurfaceSection } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, WorkspaceToolbar, type WorkspaceAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
+import { serialPoll } from '@/services/serialPoll'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
 import type { MetadataCompletionItem, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataManualImportPreview } from '@/types/media'
@@ -54,21 +55,58 @@ export default function MetadataCompletionPage({ embedded = false }: { embedded?
   const [manualResult, setManualResult] = useState<MetadataManualImportPreview>()
   const pollCount = useRef(0)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     if (!taskId) return
-    try { setPreview(await bridge.metadataCompletion(taskId)); setError('') }
-    catch (reason) { setError((reason as Error).message) }
+    try {
+      const result = await bridge.metadataCompletion(taskId, signal)
+      if (!signal?.aborted) { setPreview(result); setError('') }
+    }
+    catch (reason) {
+      if (signal?.aborted) return
+      const message = (reason as Error).message
+      if (/404|not found|未找到|不存在/i.test(message)) {
+        window.localStorage.removeItem(taskStorageKey)
+        setTaskId(0)
+        setPreview(undefined)
+        setError('')
+        return
+      }
+      setError(message)
+    }
   }, [taskId])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    if (taskId) return
+    const controller = new AbortController()
+    void bridge.tasksPage(5, 0, 'all', 'MetadataCompletion', controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      const latest = result.items.find(item => ['Pending', 'Running', 'PreviewReady', 'Paused'].includes(item.status))
+      if (latest) {
+        window.localStorage.setItem(taskStorageKey, String(latest.id))
+        setTaskId(latest.id)
+      }
+    }).catch(() => undefined)
+    return () => controller.abort()
+  }, [taskId])
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load])
   useEffect(() => {
     if (!taskId || !preview || !['Pending', 'Running'].includes(preview.status)) return
     pollCount.current = 0
-    const timer = window.setInterval(() => {
-      if (++pollCount.current > 300) { window.clearInterval(timer); setError('任务状态轮询已暂停，请手动刷新查看最新状态。'); return }
-      void load()
-    }, 1200)
-    return () => window.clearInterval(timer)
+    const controller = new AbortController()
+    const stop = serialPoll(async () => {
+      if (document.visibilityState === 'hidden') return
+      if (++pollCount.current > 300) {
+        stop()
+        if (!controller.signal.aborted) setError('任务状态轮询已暂停，请手动刷新查看最新状态。')
+        return
+      }
+      await load(controller.signal)
+    }, 1500)
+    return () => { controller.abort(); stop() }
   }, [load, preview?.status, taskId])
   useEffect(() => setPage(0), [query, statusFilter])
 

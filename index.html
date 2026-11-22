@@ -7,10 +7,11 @@
     <meta name="lmm-version" content="%VITE_LMM_VERSION%" />
     <meta name="lmm-revision" content="%VITE_LMM_REVISION%" />
     <title>Local Media Manager</title>
+    <style>html,body{margin:0;background:#0f1117;color:#f3f4f6;}</style>
     <script type="module" src="/webview-bootstrap.js"></script>
   </head>
   <body>
-    <div id="lmm-stage0-sentinel" style="position:fixed;top:20px;left:20px;z-index:2147483647;background:#111827;color:#f9fafb;border:2px solid #22c55e;border-radius:8px;padding:14px 18px;font:700 16px/1.45 system-ui,sans-serif;min-width:260px;max-width:calc(100vw - 40px);box-sizing:border-box;opacity:1;visibility:visible;display:block;transform:none;overflow:visible;pointer-events:none;">
+    <div id="lmm-stage0-sentinel" style="position:fixed;top:20px;left:20px;z-index:2147483647;background:#111827;color:#f9fafb;border:2px solid #22c55e;border-radius:8px;padding:14px 18px;font:700 16px/1.45 system-ui,sans-serif;min-width:260px;max-width:calc(100vw - 40px);box-sizing:border-box;opacity:0;visibility:hidden;display:block;transform:none;overflow:visible;pointer-events:none;">
       <div>LMM STAGE-0 DIAGNOSTIC</div>
       <div>HTML_LOADED</div>
       <div style="font-size:12px;font-weight:500;margin-top:6px;word-break:break-all;">Version: %VITE_LMM_VERSION%<br />Revision: %VITE_LMM_REVISION%</div>

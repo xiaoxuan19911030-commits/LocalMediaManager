@@ -9,10 +9,11 @@ import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, us
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
-import { FloatingPagination } from '@/components/workspace/MovieWall'
+import { FloatingPagination } from '@/components/workspace/FloatingPagination'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { useAdaptiveGridPageSize } from '@/components/workspace/useAdaptiveGridPageSize'
-import { bridge } from '@/services/bridge'
+import { bridge, invalidateBridgeCache } from '@/services/bridge'
+import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
 import type { EntityCard, MediaLibrary } from '@/types/media'
 
 const defaultPageSize = 48
@@ -71,31 +72,35 @@ export default function TagCategoriesPage() {
   const [error, setError] = useState('')
   const restoreScroll = useRef(saved.restoreScroll === true)
   const pendingScrollY = useRef(saved.scrollY ?? 0)
+  const loadSeq = useRef(0)
   const meta = categories[category]
 
   const load = useCallback(() => {
-    setLoading(true)
+    const seq = ++loadSeq.current
     setError('')
+    setLoading(true)
     if (category === 'all') {
-      const keys: CategoryKey[] = ['directors', 'genres', 'series', 'studios', 'tags']
-      Promise.all(keys.map(key => bridge.entities(categories[key].apiType, query, sort, 500, 0, libraryId || undefined)
-        .then(result => ({ key, result }))))
-        .then(results => {
-          const merged = sortAllCategory(results.flatMap(({ key, result }) => result.items.map(item => ({ ...item, categoryKey: key }))), sort)
-          setTotal(results.reduce((sum, item) => sum + item.result.total, 0))
-          setItems(merged.slice((page - 1) * pageSize, page * pageSize))
+      bridge.entitiesAll(query, sort, pageSize, (page - 1) * pageSize, libraryId || undefined, 'directors,genres,series,studios,custom-tags')
+        .then((result) => {
+          if (seq !== loadSeq.current) return
+          const mapped: DisplayEntityCard[] = result.items.map(item => ({
+            ...item,
+            categoryKey: (item.entityType === 'custom-tags' ? 'tags' : item.entityType) as CategoryKey,
+          }))
+          setItems(mapped)
+          setTotal(result.total)
         })
-        .catch((reason: Error) => setError(reason.message))
-        .finally(() => setLoading(false))
+        .catch((reason: Error) => { if (seq === loadSeq.current) setError(reason.message) })
+        .finally(() => { if (seq === loadSeq.current) setLoading(false) })
       return
     }
     bridge.entities(meta.apiType, query, sort, pageSize, (page - 1) * pageSize, libraryId || undefined)
-      .then((result) => { setItems(result.items); setTotal(result.total) })
-      .catch((reason: Error) => setError(reason.message))
-      .finally(() => setLoading(false))
-  }, [libraryId, meta.apiType, page, pageSize, query, sort])
+      .then((result) => { if (seq === loadSeq.current) { setItems(result.items); setTotal(result.total) } })
+      .catch((reason: Error) => { if (seq === loadSeq.current) setError(reason.message) })
+      .finally(() => { if (seq === loadSeq.current) setLoading(false) })
+  }, [category, libraryId, meta.apiType, page, pageSize, query, sort])
 
-  useEffect(load, [load])
+  useEffect(() => { load() }, [load])
   useEffect(() => { bridge.libraries().then(setLibraries).catch(() => undefined) }, [])
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   useEffect(() => { if (!loading && page > totalPages) setPage(totalPages) }, [loading, page, totalPages])
@@ -105,7 +110,7 @@ export default function TagCategoriesPage() {
   useLayoutEffect(() => {
     if (!restoreScroll.current || loading || error) return
     restoreScroll.current = false
-    scrollContainer()?.scrollTo({ top: pendingScrollY.current })
+    scrollMainTo(pendingScrollY.current, 'auto')
     window.sessionStorage.setItem(stateKey, JSON.stringify({ category, sort, libraryId, input, query, page }))
   }, [category, error, input, libraryId, loading, page, query, sort])
 
@@ -120,7 +125,7 @@ export default function TagCategoriesPage() {
       target.set('libraryId', String(library.id))
       target.set('libraryName', library.name)
     }
-    window.sessionStorage.setItem(stateKey, JSON.stringify({ category, sort, libraryId, input, query, page, scrollY: scrollContainer()?.scrollTop ?? 0, restoreScroll: true }))
+    window.sessionStorage.setItem(stateKey, JSON.stringify({ category, sort, libraryId, input, query, page, scrollY: getMainScrollTop(), restoreScroll: true }))
     navigate(`/media?${target.toString()}`)
   }
   const dirty = libraryId !== 0 || category !== 'all' || sort !== 'count' || Boolean(query)
@@ -146,10 +151,10 @@ export default function TagCategoriesPage() {
     filters={filters} activeFilterCount={dirty ? 1 : 0} onClearFilters={clearFilters} loading={loading} error={error}
     primaryActions={[
       { key: 'custom-tags', label: '自定义标签管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/tags/custom') },
-      refreshAction(load),
+      refreshAction(() => { invalidateBridgeCache('/api/entities'); load() }),
     ]}>
     {items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(260px,1fr))', gap: 1, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
-      {items.map((item) => <Card key={item.id} variant="outlined" sx={{ minWidth: 0 }}>
+      {items.map((item) => <Card key={`${item.categoryKey ?? category}-${item.id}`} variant="outlined" sx={{ minWidth: 0 }}>
         <CardActionArea onClick={() => open(item)}>
           <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
             <Box sx={{ width: 38, height: 38, flex: '0 0 auto', borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center' }}>{categories[item.categoryKey ?? category].icon}</Box>
@@ -161,17 +166,8 @@ export default function TagCategoriesPage() {
         </CardActionArea>
       </Card>)}
     </Box> : <EmptyState title="没有匹配内容" description="当前范围下没有可展示的分类项。"/>}
-    {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={(value) => { setPage(value); window.scrollTo({ top: 0, behavior: 'smooth' }) }}/>} 
+    {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
   </WorkspacePage>
-}
-
-function sortAllCategory(items: DisplayEntityCard[], sort: SortKey) {
-  const byName = (a: DisplayEntityCard, b: DisplayEntityCard) => readable(a.name).localeCompare(readable(b.name), 'zh-Hans-CN')
-  const byCount = (a: DisplayEntityCard, b: DisplayEntityCard) => b.movieCount - a.movieCount || byName(a, b)
-  if (sort === 'count-asc') return [...items].sort((a, b) => a.movieCount - b.movieCount || byName(a, b))
-  if (sort === 'name') return [...items].sort(byName)
-  if (sort === 'name-desc') return [...items].sort((a, b) => byName(b, a))
-  return [...items].sort(byCount)
 }
 
 function readSavedState(): SavedState {
@@ -180,8 +176,4 @@ function readSavedState(): SavedState {
   } catch {
     return {}
   }
-}
-
-function scrollContainer() {
-  return document.querySelector('main') ?? document.documentElement
 }

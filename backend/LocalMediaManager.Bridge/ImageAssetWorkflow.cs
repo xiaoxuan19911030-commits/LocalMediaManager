@@ -22,7 +22,8 @@ public sealed class ImageValidationMemo
 }
 
 public sealed record ImageAssetDto(long Id, string Type, string? Url, string Ownership, bool Locked, bool Derived,
-    bool Primary, string ValidationStatus, int Width, int Height, long FileSize, string? Provider, string? DownloadedAt, string? Directory);
+    bool Primary, string ValidationStatus, int Width, int Height, long FileSize, string? Provider, string? DownloadedAt, string? Directory,
+    string? ThumbnailUrl = null);
 
 public sealed record ImageAssetContent(string Path, string ContentType);
 public sealed record ImageAssetStatusDto(long Id, string Type, string Status, string CacheStatus, string? Url, string? Message);
@@ -50,17 +51,20 @@ public static class ImageFileValidator
     public static void ResetCounters() { Interlocked.Exchange(ref validationCount, 0); Interlocked.Exchange(ref hashCount, 0); }
 
     public static async Task<ImageValidationResult> ValidateAsync(string path, string? declaredContentType = null,
-        CancellationToken cancellationToken = default, ImageValidationMemo? memo = null)
+        CancellationToken cancellationToken = default, ImageValidationMemo? memo = null, string? precomputedSha256 = null)
     {
         if (memo is not null && memo.TryGet(path, declaredContentType, out ImageValidationResult cached)) {
             PerformanceDiagnosticsRuntime.Service?.Record("Image", "Validate", "IMAGE_VALIDATION_MEMO_HIT", 0, "Reused");
             return cached;
         }
         Interlocked.Increment(ref validationCount);
+        bool diagEnabled = PerformanceDiagnosticsRuntime.Service?.Enabled == true;
         long sourceBytes = 0;
-        try { sourceBytes = new FileInfo(path).Length; } catch { }
-        using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Validate", "IMAGE_FILE_CHECK", null,
-            new Dictionary<string, object?> { ["pathKey"] = DiagnosticPathKey(path), ["sourceBytes"] = sourceBytes });
+        if (diagEnabled) { try { sourceBytes = new FileInfo(path).Length; } catch { } }
+        using IDisposable? diagnostics = diagEnabled
+            ? PerformanceDiagnosticsRuntime.BeginSpan("Image", "Validate", "IMAGE_FILE_CHECK", null,
+                new Dictionary<string, object?> { ["pathKey"] = DiagnosticPathKey(path), ["sourceBytes"] = sourceBytes })
+            : null;
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             return Store(new(false, "Missing", null, 0, 0, 0, null, "图片文件不存在。"));
 
@@ -95,9 +99,14 @@ public static class ImageFileValidator
             return Store(new(false, "Corrupt", normalizedDeclared, codec.Info.Width, codec.Info.Height, file.Length, null,
                 $"MIME 与文件头不一致：{normalizedDeclared} / {detected}"));
 
-        stream.Position = 0;
-        Interlocked.Increment(ref hashCount);
-        string hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
+        string hash;
+        if (!string.IsNullOrWhiteSpace(precomputedSha256)) {
+            hash = precomputedSha256;
+        } else {
+            stream.Position = 0;
+            Interlocked.Increment(ref hashCount);
+            hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
+        }
         return Store(new(true, "Valid", detected, codec.Info.Width, codec.Info.Height, file.Length, hash, null));
 
         ImageValidationResult Store(ImageValidationResult value) { memo?.Set(path, declaredContentType, value); return value; }
@@ -119,6 +128,7 @@ public static class ImageFileValidator
 
 public sealed class ImageAssetService(string databasePath, string imageRoot, CoverResolver? coverResolver = null, MainWriter? mainWriter = null) : IAsyncDisposable
 {
+    private static readonly SemaphoreSlim SkiaConcurrencyGate = new(Math.Clamp(Environment.ProcessorCount, 2, 4), Math.Clamp(Environment.ProcessorCount, 2, 4));
     private const int ReadOnlyOpenTimeoutSeconds = 2;
     private readonly ImageValidationMemo readValidationMemo = new(capacity: 4096, lifetime: TimeSpan.FromMinutes(5));
 
@@ -179,7 +189,10 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         }
     }
     private sealed class ImageSourceVersionChangedException : IOException { }
+    private readonly ConcurrentDictionary<string, bool> columnCache = new(StringComparer.OrdinalIgnoreCase);
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
+    private string AssetThumbCacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "asset-thumbnails"));
+    private string ActorThumbCacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "actor-thumbnails"));
     private const string CardThumbnailCacheKind = "CardThumbnailV5";
     private const int CardThumbnailWidth = 400;
     private const string ActiveImagePredicate = "COALESCE(SourceProvider,'')<>'LegacyFile' AND NOT (COALESCE(FilePath,'') LIKE '%JVDIO%' OR COALESCE(FilePath,'') LIKE '%Jvedio%' OR COALESCE(FilePath,'') LIKE '%BigPic%' OR COALESCE(FilePath,'') LIKE '%SmallPic%' OR COALESCE(FilePath,'') LIKE '%ExtraPic%')";
@@ -212,11 +225,14 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 string? filePath = reader.IsDBNull(12) ? null : reader.GetString(12);
                 string? provider = reader.IsDBNull(10) ? null : reader.GetString(10);
                 assetFiles.Add((type, filePath, provider));
+                bool isGif = string.Equals(type, "Gif", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(Path.GetExtension(filePath ?? string.Empty), ".gif", StringComparison.OrdinalIgnoreCase);
                 items.Add(new(id, type, $"{bridgeUrl}/api/image-assets/{id}/content",
                     reader.GetString(2), reader.GetInt64(3) == 1, reader.GetInt64(4) == 1, reader.GetInt64(5) == 1,
                     reader.GetString(6), reader.GetInt32(7), reader.GetInt32(8), reader.GetInt64(9),
                     provider, reader.IsDBNull(11) ? null : reader.GetString(11),
-                    filePath is null ? null : Path.GetDirectoryName(filePath)));
+                    filePath is null ? null : Path.GetDirectoryName(filePath),
+                    isGif ? null : $"{bridgeUrl}/api/image-assets/{id}/content?variant=thumbnail"));
             }
         }
         // Validate current files only after closing the reader: a NAS/bind
@@ -299,39 +315,73 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 string? resolvedPath = MediaStoragePathCompatibility.ResolveExistingPath(resolved.Path, imageRoot);
                 if (resolvedPath is null) return null;
                 if (normalized == "original" || resolved.ImageId is null) return new(resolvedPath, resolved.ContentType!);
-                ImageValidationResult resolvedValidation = await ImageFileValidator.ValidateAsync(resolvedPath, resolved.ContentType, cancellationToken, validationMemo);
-                if (!resolvedValidation.Valid) return null;
-                string sourceFingerprint = resolved.SourceFingerprint ?? resolvedValidation.Sha256 ?? string.Empty;
+                string resolvedFingerprint = resolved.SourceFingerprint ?? string.Empty;
+                if (resolvedFingerprint.Length == 0) {
+                    ImageValidationResult resolvedValidation = await ImageFileValidator.ValidateAsync(resolvedPath, resolved.ContentType, cancellationToken, validationMemo);
+                    if (!resolvedValidation.Valid) return null;
+                    resolvedFingerprint = resolvedValidation.Sha256 ?? string.Empty;
+                }
                 ImageAssetContent? cached;
-                try { cached = await ReadCachedAsync(movieId, resolved, cancellationToken, sourceFingerprint); }
+                try { cached = await ReadCachedAsync(movieId, resolved, cancellationToken, resolvedFingerprint); }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception error) when (error is not OutOfMemoryException) {
                     RecordThumbnailIssue(movieId, error.GetType().Name, "source-fallback", "cache-lookup");
                     return await ResolveCurrentSourceFallbackAsync(resolvedPath, cancellationToken);
                 }
                 if (cached is not null) return cached;
-                return await CreateThumbnailOrFallbackAsync(movieId, resolvedPath, sourceFingerprint, cancellationToken);
+                return await CreateThumbnailOrFallbackAsync(movieId, resolvedPath, resolvedFingerprint, cancellationToken);
             }
         }
-        (long Id, string Path, string? ContentType)? image;
+        (long Id, string Path, string? ContentType, string ValidationStatus, long FileSize, string? FileHash)? image;
         await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken))
             image = await ReadBestSourceAsync(connection, movieId, normalized, normalizedSource, cancellationToken);
         if (image is null) return null;
         string? imagePath = MediaStoragePathCompatibility.ResolveExistingPath(image.Value.Path, imageRoot);
         if (imagePath is null) return null;
-        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(imagePath, null, cancellationToken, validationMemo);
-        QueueValidationWrite(image.Value.Id, validation);
-        if (!validation.Valid) return null;
-        if (normalized == "original") return new(imagePath, validation.ContentType!);
-        return await CreateThumbnailOrFallbackAsync(movieId, imagePath,
-            validation.Sha256 ?? string.Empty, cancellationToken);
+        bool dbAlreadyValid = string.Equals(image.Value.ValidationStatus, "Valid", StringComparison.OrdinalIgnoreCase)
+            && image.Value.FileSize > 0
+            && !string.IsNullOrWhiteSpace(image.Value.ContentType)
+            && TryMatchFileSize(imagePath, image.Value.FileSize);
+        if (normalized == "original" && dbAlreadyValid) return new(imagePath, image.Value.ContentType!);
+        string sourceFingerprint;
+        string contentType;
+        if (dbAlreadyValid && !string.IsNullOrWhiteSpace(image.Value.FileHash)) {
+            sourceFingerprint = image.Value.FileHash!;
+            contentType = image.Value.ContentType!;
+        } else {
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(imagePath, null, cancellationToken, validationMemo);
+            if (!dbAlreadyValid || !validation.Valid || string.IsNullOrWhiteSpace(image.Value.FileHash))
+                QueueValidationWrite(image.Value.Id, validation);
+            if (!validation.Valid) return null;
+            sourceFingerprint = validation.Sha256 ?? string.Empty;
+            contentType = validation.ContentType!;
+        }
+        if (normalized == "original") return new(imagePath, contentType);
+        if (!string.IsNullOrWhiteSpace(sourceFingerprint)) {
+            ResolvedCover probe = new(image.Value.Path, contentType, normalizedSource, image.Value.Id) { SourceFingerprint = sourceFingerprint };
+            try {
+                ImageAssetContent? cached = await ReadCachedAsync(movieId, probe, cancellationToken, sourceFingerprint);
+                if (cached is not null) return cached;
+            } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+            catch (Exception error) when (error is not OutOfMemoryException) {
+                RecordThumbnailIssue(movieId, error.GetType().Name, "source-fallback", "cache-lookup");
+                return new(imagePath, contentType);
+            }
+        }
+        return await CreateThumbnailOrFallbackAsync(movieId, imagePath, sourceFingerprint, cancellationToken);
     }
 
-    public async Task<ImageAssetContent?> ResolveAssetAsync(long imageId, CancellationToken cancellationToken = default)
+    public Task<ImageAssetContent?> ResolveAssetAsync(long imageId, CancellationToken cancellationToken = default) =>
+        ResolveAssetAsync(imageId, null, cancellationToken);
+
+    public async Task<ImageAssetContent?> ResolveAssetAsync(long imageId, string? variant, CancellationToken cancellationToken = default)
     {
         string? path = null;
         string? provider = null;
         string? currentPaths = null;
+        string validationStatus = string.Empty;
+        long dbFileSize = 0;
+        string? dbContentType = null;
         string currentPredicate = DisplayImagePredicate.Replace("FilePath", "current.FilePath", StringComparison.Ordinal);
         await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken))
         await using (SqliteCommand command = connection.CreateCommand()) {
@@ -341,7 +391,8 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                           FROM Images current
                          WHERE current.MovieId=i.MovieId AND current.ImageType=i.ImageType
                            AND COALESCE(current.SourceProvider,'')<>'LegacyFile'
-                           AND {currentPredicate}) AS CurrentPaths
+                           AND {currentPredicate}) AS CurrentPaths,
+                       COALESCE(i.ValidationStatus,''), COALESCE(i.FileSize,0), COALESCE(i.ContentType,'')
                   FROM Images i
                  WHERE i.Id=$id AND {DisplayImagePredicate}
                 """;
@@ -351,6 +402,9 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 path = reader.IsDBNull(0) ? null : reader.GetString(0);
                 provider = reader.IsDBNull(1) ? null : reader.GetString(1);
                 currentPaths = reader.IsDBNull(2) ? null : reader.GetString(2);
+                validationStatus = reader.GetString(3);
+                dbFileSize = reader.GetInt64(4);
+                dbContentType = reader.GetString(5);
             }
         }
         // A historical row is only a display fallback when no current-provider
@@ -363,12 +417,29 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             return null;
         path = MediaStoragePathCompatibility.ResolveExistingPath(path, imageRoot);
         if (string.IsNullOrWhiteSpace(path)) return null;
-        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
-        QueueValidationWrite(imageId, validation);
-        return validation.Valid ? new(path, validation.ContentType!) : null;
+        string contentType;
+        bool fastValid = string.Equals(validationStatus, "Valid", StringComparison.OrdinalIgnoreCase)
+            && dbFileSize > 0
+            && !string.IsNullOrWhiteSpace(dbContentType)
+            && TryMatchFileSize(path, dbFileSize);
+        if (fastValid) {
+            contentType = dbContentType!;
+        } else {
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
+            QueueValidationWrite(imageId, validation);
+            if (!validation.Valid) return null;
+            contentType = validation.ContentType!;
+        }
+        if (string.Equals(variant, "thumbnail", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(contentType, "image/gif", StringComparison.OrdinalIgnoreCase))
+            return await CreateDerivedPreviewOrFallbackAsync(AssetThumbCacheRoot, $"asset-{imageId}", path, contentType, 640, 82, cancellationToken);
+        return new(path, contentType);
     }
 
-    public async Task<ImageAssetContent?> ResolveActorAsync(long actorId, CancellationToken cancellationToken = default)
+    public Task<ImageAssetContent?> ResolveActorAsync(long actorId, CancellationToken cancellationToken = default) =>
+        ResolveActorAsync(actorId, null, cancellationToken);
+
+    public async Task<ImageAssetContent?> ResolveActorAsync(long actorId, string? variant, CancellationToken cancellationToken = default)
     {
         // Retry only the database snapshot. Readers/connections are disposed before
         // backoff; filesystem validation and queued writes run once after recovery.
@@ -377,12 +448,18 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             try {
                 await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
                 await using SqliteCommand command = connection.CreateCommand();
-                bool hasImageType = await HasColumnAsync(connection, "Images", "ImageType", token);
+                bool hasImageType = await HasColumnCachedAsync(connection, "Images", "ImageType", token);
+                bool hasValidation = await HasColumnCachedAsync(connection, "Images", "ValidationStatus", token)
+                    && await HasColumnCachedAsync(connection, "Images", "FileSize", token)
+                    && await HasColumnCachedAsync(connection, "Images", "ContentType", token);
                 string typePredicate = hasImageType ? "ImageType='ActorAvatar'" : "1=1";
-                command.CommandText = $"SELECT Id,FilePath FROM Images WHERE ActorId=$id AND {typePredicate} AND FilePath IS NOT NULL AND {ActiveActorImagePredicate} ORDER BY IsLocked DESC,IsPrimary DESC,Id LIMIT 1";
+                string extraCols = hasValidation ? ", COALESCE(ValidationStatus,''), COALESCE(FileSize,0), COALESCE(ContentType,'')" : ", '', 0, ''";
+                command.CommandText = $"SELECT Id,FilePath{extraCols} FROM Images WHERE ActorId=$id AND {typePredicate} AND FilePath IS NOT NULL AND {ActiveActorImagePredicate} ORDER BY IsLocked DESC,IsPrimary DESC,Id LIMIT 1";
                 command.Parameters.AddWithValue("$id", actorId);
                 await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
-                (long Id, string Path)? result = await reader.ReadAsync(token) ? (reader.GetInt64(0), reader.GetString(1)) : null;
+                (long Id, string Path, string ValidationStatus, long FileSize, string ContentType)? result = await reader.ReadAsync(token)
+                    ? (reader.GetInt64(0), reader.GetString(1), reader.GetString(2), reader.GetInt64(3), reader.GetString(4))
+                    : null;
                 diagnostics?.Complete("success");
                 return result;
             } catch (Exception error) {
@@ -392,12 +469,65 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             }
         }, cancellationToken);
         if (row is null) return null;
-        (long imageId, string path) = row.Value;
+        (long imageId, string path, string validationStatus, long dbFileSize, string dbContentType) = row.Value;
         path = MediaStoragePathCompatibility.ResolveExistingPath(path, imageRoot) ?? string.Empty;
         if (path.Length == 0) return null;
-        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
-        QueueValidationWrite(imageId, validation);
-        return validation.Valid ? new(path, validation.ContentType!) : null;
+        string contentType;
+        bool fastValid = string.Equals(validationStatus, "Valid", StringComparison.OrdinalIgnoreCase)
+            && dbFileSize > 0
+            && !string.IsNullOrWhiteSpace(dbContentType)
+            && TryMatchFileSize(path, dbFileSize);
+        if (fastValid) {
+            contentType = dbContentType;
+        } else {
+            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
+            QueueValidationWrite(imageId, validation);
+            if (!validation.Valid) return null;
+            contentType = validation.ContentType!;
+        }
+        if (string.Equals(variant, "thumbnail", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(contentType, "image/gif", StringComparison.OrdinalIgnoreCase))
+            return await CreateDerivedPreviewOrFallbackAsync(ActorThumbCacheRoot, $"actor-{actorId}", path, contentType, 256, 85, cancellationToken);
+        return new(path, contentType);
+    }
+
+    public async Task<bool> HasActorImageAsync(long actorId, CancellationToken cancellationToken = default)
+    {
+        HashSet<long> found = await FindActorIdsWithImagesAsync([actorId], cancellationToken);
+        return found.Contains(actorId);
+    }
+
+    public async Task<HashSet<long>> FindActorIdsWithImagesAsync(IReadOnlyList<long> actorIds, CancellationToken cancellationToken = default)
+    {
+        var result = new HashSet<long>();
+        long[] ids = actorIds.Where(id => id > 0).Distinct().ToArray();
+        if (ids.Length == 0) return result;
+        var rows = await SqliteBusyRetry.ExecuteAsync(async token => {
+            var list = new List<(long ActorId, string Path)>();
+            await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+            bool hasImageType = await HasColumnCachedAsync(connection, "Images", "ImageType", token);
+            string typePredicate = hasImageType ? "ImageType='ActorAvatar'" : "1=1";
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = $"""
+                SELECT ActorId, FilePath
+                  FROM Images
+                 WHERE ActorId IN (SELECT value FROM json_each($ids))
+                   AND {typePredicate}
+                   AND FilePath IS NOT NULL
+                   AND {ActiveActorImagePredicate}
+                 ORDER BY ActorId, IsLocked DESC, IsPrimary DESC, Id
+                """;
+            command.Parameters.AddWithValue("$ids", System.Text.Json.JsonSerializer.Serialize(ids));
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) list.Add((reader.GetInt64(0), reader.GetString(1)));
+            return list;
+        }, cancellationToken);
+        foreach ((long actorId, string filePath) in rows) {
+            if (result.Contains(actorId)) continue;
+            if (MediaStoragePathCompatibility.ResolveExistingPath(filePath, imageRoot) is not null)
+                result.Add(actorId);
+        }
+        return result;
     }
 
     public async Task<ImageMutationResult> SetLockAsync(long imageId, bool locked, CancellationToken cancellationToken = default)
@@ -422,10 +552,12 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2)));
         }
-        long existing = rows.LongCount(row => IsInsideCache(row.Path) && File.Exists(row.Path));
-        long bytes = rows.Where(row => IsInsideCache(row.Path) && File.Exists(row.Path)).Sum(row => new FileInfo(row.Path).Length);
-        string token = CacheToken(rows);
-        return new(rows.Count, existing, rows.Count - existing, bytes, token,
+        var extraFiles = EnumerateUntrackedDerivedCacheFiles();
+        long existing = rows.LongCount(row => IsInsideCache(row.Path) && File.Exists(row.Path)) + extraFiles.Count;
+        long bytes = rows.Where(row => IsInsideCache(row.Path) && File.Exists(row.Path)).Sum(row => new FileInfo(row.Path).Length)
+            + extraFiles.Sum(file => file.Length);
+        string token = CacheToken(rows, extraFiles);
+        return new(rows.Count + extraFiles.Count, existing, rows.Count - (existing - extraFiles.Count), bytes, token,
             ["仅删除 .lmm-cache 中可重建的缩略缓存，不删除源图、用户图片或智能卡图。"]);
     }
 
@@ -453,7 +585,40 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 await DeleteCacheRowAsync(connection, id, cancellationToken); deleted++;
             } catch { failed++; }
         }
+        foreach (FileInfo file in EnumerateUntrackedDerivedCacheFiles()) {
+            cancellationToken.ThrowIfCancellationRequested();
+            try {
+                if (!IsInsideAnyDerivedCache(file.FullName)) continue;
+                long size = file.Length;
+                file.Delete();
+                bytes += size;
+                deleted++;
+            } catch { failed++; }
+        }
         return new(deleted, bytes, failed, failed == 0 ? "派生图片缓存已清理。" : "部分缓存未能清理，源图片未受影响。");
+    }
+
+    private List<FileInfo> EnumerateUntrackedDerivedCacheFiles()
+    {
+        var files = new List<FileInfo>();
+        foreach (string dir in new[] { AssetThumbCacheRoot, ActorThumbCacheRoot }) {
+            if (!Directory.Exists(dir)) continue;
+            try {
+                foreach (string path in Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly)) {
+                    try { files.Add(new FileInfo(path)); } catch { }
+                }
+            } catch { }
+        }
+        files.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.FullName, b.FullName));
+        return files;
+    }
+
+    private bool IsInsideAnyDerivedCache(string path)
+    {
+        string full = Path.GetFullPath(path);
+        return full.StartsWith(CacheRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || full.StartsWith(AssetThumbCacheRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || full.StartsWith(ActorThumbCacheRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     public async Task<IReadOnlyList<long>> ReadThumbnailCandidatesAsync(CancellationToken cancellationToken = default)
@@ -539,12 +704,15 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     {
         long id;
         string path;
+        bool diagEnabled = PerformanceDiagnosticsRuntime.Service?.Enabled == true;
         if (resolved.CacheLookupIncluded) {
             if (resolved.CachedThumbnail is not { } cache) return null;
             (id, path) = cache;
         } else {
-            using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_READ", null,
-                new Dictionary<string, object?> { ["query"] = "cache-lookup" }))
+            using (diagEnabled
+                ? PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_READ", null,
+                    new Dictionary<string, object?> { ["query"] = "cache-lookup" })
+                : EmptyDisposable.Instance)
             await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
                 await using SqliteCommand command = connection.CreateCommand();
                 command.CommandText = "SELECT Id,CachePath FROM ImageCacheEntries WHERE MovieId=$movie AND CacheKind=$kind AND SourceImagePath=$source ORDER BY Id DESC LIMIT 1";
@@ -557,8 +725,10 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             }
         }
 
-        using (PerformanceDiagnosticsRuntime.BeginSpan("Image", "Cache", "IMAGE_CACHE_LOOKUP", null,
-            new Dictionary<string, object?> { ["pathKey"] = ImageFileValidator.DiagnosticPathKey(path) })) {
+        using (diagEnabled
+            ? PerformanceDiagnosticsRuntime.BeginSpan("Image", "Cache", "IMAGE_CACHE_LOOKUP", null,
+                new Dictionary<string, object?> { ["pathKey"] = ImageFileValidator.DiagnosticPathKey(path) })
+            : EmptyDisposable.Instance) {
             if (!string.IsNullOrWhiteSpace(expectedSourceFingerprint)
                 && !IsThumbnailForSource(movieId, path, expectedSourceFingerprint)) {
                 await RemoveCacheReferenceAsync(id, path, movieId, "source-version-mismatch", token);
@@ -568,31 +738,26 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 await RemoveCacheReferenceAsync(id, path, movieId, File.Exists(path) ? "outside-cache-root" : "missing-file", token);
                 return null;
             }
-            ImageValidationResult validation;
-            try { validation = await ImageFileValidator.ValidateAsync(path, null, token, readValidationMemo); }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception error) when (error is not OutOfMemoryException) {
-                await RemoveCacheReferenceAsync(id, path, movieId, error.GetType().Name, token);
-                return null;
-            }
-            if (!validation.Valid) {
+            string? quickContentType = TryProbeCachedImageHeader(path);
+            if (quickContentType is null) {
                 await RemoveCacheReferenceAsync(id, path, movieId, "invalid-image", token);
                 return null;
             }
             // Access statistics are intentionally not updated on this hot path.
             // The cache file is already valid, so no write is required to serve it.
-            PerformanceDiagnosticsRuntime.Service?.Record("Image", "Cache", "IMAGE_ACCESS_TOUCH_QUEUE", 0,
-                "Skipped", null, new Dictionary<string, object?> { ["reason"] = "cache-hit-no-write", ["cacheStatus"] = "server-hit" });
-            return new(path, validation.ContentType!);
+            if (diagEnabled)
+                PerformanceDiagnosticsRuntime.Service!.Record("Image", "Cache", "IMAGE_ACCESS_TOUCH_QUEUE", 0,
+                    "Skipped", null, new Dictionary<string, object?> { ["reason"] = "cache-hit-no-write", ["cacheStatus"] = "server-hit" });
+            return new(path, quickContentType);
         }
     }
 
-    private static async Task<(long Id, string Path, string? ContentType)?> ReadBestSourceAsync(SqliteConnection connection,
+    private static async Task<(long Id, string Path, string? ContentType, string ValidationStatus, long FileSize, string? FileHash)?> ReadBestSourceAsync(SqliteConnection connection,
         long movieId, string variant, string source, CancellationToken token)
     {
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT Id,FilePath,ContentType FROM Images
+            SELECT Id,FilePath,ContentType,COALESCE(ValidationStatus,''),COALESCE(FileSize,0),FileHash FROM Images
              WHERE MovieId=$movie AND FilePath IS NOT NULL
                AND {ActiveImagePredicate}
                AND (IsDerived=0 OR ($variant='thumbnail' AND ImageType='GeneratedCard')
@@ -621,7 +786,8 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         command.Parameters.AddWithValue("$movie", movieId); command.Parameters.AddWithValue("$variant", variant); command.Parameters.AddWithValue("$source", source);
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token)) return null;
-        return (reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2));
+        return (reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),
+            reader.GetString(3), reader.GetInt64(4), reader.IsDBNull(5) ? null : reader.GetString(5));
     }
 
     private static string NormalizeSource(string? source) => source?.Trim().ToLowerInvariant() switch {
@@ -659,13 +825,14 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             thumbnailFlights.TryRemove(new KeyValuePair<string, ThumbnailFlight>(target, flight));
         }
         Task<ImageAssetContent> generation = flight.GetTask();
-        Stopwatch? waitTimer = joinedExistingFlight ? Stopwatch.StartNew() : null;
+        bool diagEnabled = PerformanceDiagnosticsRuntime.Service?.Enabled == true;
+        long waitStarted = joinedExistingFlight && diagEnabled ? Stopwatch.GetTimestamp() : 0;
         try {
             return await generation.WaitAsync(token);
         } finally {
-            if (waitTimer is not null)
-                PerformanceDiagnosticsRuntime.Service?.Record("Image", "Thumbnail", "IMAGE_THUMBNAIL_WAIT",
-                    waitTimer.Elapsed.TotalMilliseconds, generation.IsCompletedSuccessfully ? "Success" : "Cancelled", null,
+            if (waitStarted != 0)
+                PerformanceDiagnosticsRuntime.Service!.Record("Image", "Thumbnail", "IMAGE_THUMBNAIL_WAIT",
+                    Stopwatch.GetElapsedTime(waitStarted).TotalMilliseconds, generation.IsCompletedSuccessfully ? "Success" : "Cancelled", null,
                     new Dictionary<string, object?> { ["pathKey"] = ImageFileValidator.DiagnosticPathKey(target), ["sharedFlight"] = true });
             if (flight.Release()) {
                 thumbnailFlights.TryRemove(new KeyValuePair<string, ThumbnailFlight>(target, flight));
@@ -756,12 +923,13 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             foreach (var entry in thumbnailIssueLogThrottle)
                 if (entry.Value <= now) thumbnailIssueLogThrottle.TryRemove(entry.Key, out _);
         }
-        PerformanceDiagnosticsRuntime.Service?.Record("Image", "Thumbnail", "IMAGE_THUMBNAIL_RECOVERY", 0,
-            fallback, null, new Dictionary<string, object?> {
-                ["movieId"] = movieId, ["cacheKind"] = CardThumbnailCacheKind,
-                ["stage"] = stage, ["reason"] = reason, ["fallback"] = fallback,
-                ["logCooldownMs"] = 15_000, ["affectsOtherRequests"] = false,
-            });
+        if (PerformanceDiagnosticsRuntime.Service?.Enabled == true)
+            PerformanceDiagnosticsRuntime.Service.Record("Image", "Thumbnail", "IMAGE_THUMBNAIL_RECOVERY", 0,
+                fallback, null, new Dictionary<string, object?> {
+                    ["movieId"] = movieId, ["cacheKind"] = CardThumbnailCacheKind,
+                    ["stage"] = stage, ["reason"] = reason, ["fallback"] = fallback,
+                    ["logCooldownMs"] = 15_000, ["affectsOtherRequests"] = false,
+                });
     }
 
     private Task RemoveCacheReferenceAsync(long id, string path, long movieId, string reason, CancellationToken token)
@@ -788,28 +956,41 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     {
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [sourcePath, target], token);
         string temporary = target + $".{Guid.NewGuid():N}.part";
-        using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Thumbnail", "IMAGE_THUMBNAIL_GENERATE", null,
-            new Dictionary<string, object?> { ["pathKey"] = ImageFileValidator.DiagnosticPathKey(target) });
+        using IDisposable diagnostics = PerformanceDiagnosticsRuntime.Service?.Enabled == true
+            ? PerformanceDiagnosticsRuntime.BeginSpan("Image", "Thumbnail", "IMAGE_THUMBNAIL_GENERATE", null,
+                new Dictionary<string, object?> { ["pathKey"] = ImageFileValidator.DiagnosticPathKey(target) })
+            : EmptyDisposable.Instance;
         try {
             string sourceIdentityBefore = ImageFileValidator.Identity(sourcePath, null);
             ImageValidationResult before = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token, memo: readValidationMemo);
             if (!before.Valid) throw new InvalidDataException(before.Error ?? "源图不可用。");
             if (!string.Equals(before.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
                 throw new ImageSourceVersionChangedException();
-            using SKBitmap? bitmap = SKBitmap.Decode(sourcePath);
-            if (bitmap is null) throw new InvalidDataException("源图无法解码。");
-            SKRectI sourceRect = TrimSolidBlackBottom(bitmap);
-            int width = Math.Min(CardThumbnailWidth, sourceRect.Width);
-            int height = Math.Max(1, (int)Math.Round(sourceRect.Height * (width / (double)sourceRect.Width)));
-            using var resized = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
-            using (var canvas = new SKCanvas(resized)) {
-                canvas.Clear(SKColors.Transparent);
-                canvas.DrawBitmap(bitmap, new SKRect(sourceRect.Left, sourceRect.Top, sourceRect.Right, sourceRect.Bottom), new SKRect(0, 0, width, height), new SKSamplingOptions(SKFilterMode.Linear));
+            byte[] encodedBytes;
+            int width;
+            int height;
+            await SkiaConcurrencyGate.WaitAsync(token);
+            try {
+                using SKBitmap? bitmap = DecodeScaledBitmap(sourcePath, CardThumbnailWidth * 2);
+                if (bitmap is null) throw new InvalidDataException("源图无法解码。");
+                SKRectI sourceRect = TrimSolidBlackBottom(bitmap);
+                width = Math.Min(CardThumbnailWidth, sourceRect.Width);
+                height = Math.Max(1, (int)Math.Round(sourceRect.Height * (width / (double)sourceRect.Width)));
+                using var resized = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+                using (var canvas = new SKCanvas(resized)) {
+                    canvas.Clear(SKColors.Transparent);
+                    canvas.DrawBitmap(bitmap, new SKRect(sourceRect.Left, sourceRect.Top, sourceRect.Right, sourceRect.Bottom), new SKRect(0, 0, width, height), new SKSamplingOptions(SKFilterMode.Linear));
+                }
+                using SKImage image = SKImage.FromBitmap(resized);
+                using SKData data = image.Encode(SKEncodedImageFormat.Jpeg, 88);
+                encodedBytes = data.ToArray();
+            } finally {
+                SkiaConcurrencyGate.Release();
             }
-            using SKImage image = SKImage.FromBitmap(resized);
-            using SKData data = image.Encode(SKEncodedImageFormat.Jpeg, 88);
+            string encodedHash = Convert.ToHexString(SHA256.HashData(encodedBytes)).ToLowerInvariant();
+            ImageValidationResult validation = new(true, "Valid", "image/jpeg", width, height, encodedBytes.Length, encodedHash, null);
             await using (FileStream output = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
-                data.SaveTo(output);
+                await output.WriteAsync(encodedBytes, token);
                 await output.FlushAsync(token);
             }
             if (!string.Equals(ImageFileValidator.Identity(sourcePath, null), sourceIdentityBefore, StringComparison.Ordinal)) {
@@ -817,8 +998,6 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 if (!currentSource.Valid || !string.Equals(currentSource.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
                     throw new ImageSourceVersionChangedException();
             }
-            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, "image/jpeg", token);
-            if (!validation.Valid) throw new InvalidDataException(validation.Error);
             bool movedOwnTarget = true;
             try {
                 File.Move(temporary, target, false);
@@ -832,7 +1011,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 readValidationMemo.Set(target, null, validation);
                 readValidationMemo.Set(target, "image/jpeg", validation);
             }
-            return await RecordThumbnailAsync(movieId, sourcePath, target, sourceFingerprint, token, movedOwnTarget ? validation : null, sourceIdentityBefore);
+            return await RecordThumbnailAsync(movieId, sourcePath, target, sourceFingerprint, token, movedOwnTarget ? validation : null, sourceIdentityBefore, alreadyGuarded: true);
         } catch {
             try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
             throw;
@@ -840,9 +1019,10 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     }
 
     private async Task<ImageAssetContent> RecordThumbnailAsync(long movieId, string sourcePath, string target,
-        string sourceFingerprint, CancellationToken token, ImageValidationResult? validatedTarget = null, string? verifiedSourceIdentity = null)
+        string sourceFingerprint, CancellationToken token, ImageValidationResult? validatedTarget = null, string? verifiedSourceIdentity = null,
+        bool alreadyGuarded = false)
     {
-        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [sourcePath, target], token);
+        using IDisposable? deletePermit = alreadyGuarded ? null : await MediaMutationGuard.EnterAsync(databasePath, movieId, [sourcePath, target], token);
         if (verifiedSourceIdentity is null || !string.Equals(ImageFileValidator.Identity(sourcePath, null), verifiedSourceIdentity, StringComparison.Ordinal)) {
             ImageValidationResult currentSource = await ImageFileValidator.ValidateAsync(sourcePath, cancellationToken: token, memo: readValidationMemo);
             if (!currentSource.Valid || !string.Equals(currentSource.Sha256, sourceFingerprint, StringComparison.OrdinalIgnoreCase))
@@ -887,6 +1067,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 while (batch.Count < 16 && await cacheRecordQueue.Reader.WaitToReadAsync(window.Token))
                     while (batch.Count < 16 && cacheRecordQueue.Reader.TryRead(out CacheRecord? next)) batch.Add(next);
             } catch (OperationCanceledException) { }
+            bool succeeded = false;
             try {
                 await mainWriter.ExecuteBackgroundAsync(async token => {
                     await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
@@ -908,29 +1089,38 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                     await transaction.CommitAsync(token);
                     lockDiagnostics?.Complete("commit");
                 }, CancellationToken.None);
+                succeeded = true;
                 Interlocked.Increment(ref cacheRecordTransactions);
-                PerformanceDiagnosticsRuntime.Service?.Record("Image", "Database", "THUMBNAIL_CACHE_RECORD_BATCH_COMMIT", 0, "Success", null,
-                    new Dictionary<string, object?> { ["batchSize"] = batch.Count, ["queueDepth"] = cacheRecordQueue.Reader.Count });
+                if (PerformanceDiagnosticsRuntime.Service?.Enabled == true)
+                    PerformanceDiagnosticsRuntime.Service.Record("Image", "Database", "THUMBNAIL_CACHE_RECORD_BATCH_COMMIT", 0, "Success", null,
+                        new Dictionary<string, object?> { ["batchSize"] = batch.Count, ["queueDepth"] = cacheRecordQueue.Reader.Count });
             } catch {
                 Interlocked.Increment(ref cacheRecordErrors);
+                int maxAttempt = 0;
                 foreach (CacheRecord item in batch) {
                     int attempt = cacheRecordAttempts.AddOrUpdate(item.Target, 1, (_, value) => value + 1);
-                    if (attempt <= 5 && cacheRecordQueue.Writer.TryWrite(item)) continue;
+                    if (attempt <= 5 && cacheRecordQueue.Writer.TryWrite(item)) {
+                        if (attempt > maxAttempt) maxAttempt = attempt;
+                        continue;
+                    }
                     cacheRecordAttempts.TryRemove(item.Target, out _);
                     Interlocked.Increment(ref cacheRecordLost);
                     pendingCacheRecords.TryRemove(item.Target, out _);
                     item.DeletePermit.Dispose();
                 }
+                if (maxAttempt > 0) {
+                    try { await Task.Delay(Math.Min(1000, 150 * maxAttempt)); } catch { }
+                }
                 continue;
             }
             finally {
-                // Successful records release their mutation permit; failed records
-                // are retained above for bounded retry and remain protected.
-                if (!cacheRecordQueue.Reader.Completion.IsCompleted)
+                if (succeeded) {
                     foreach (CacheRecord item in batch) {
-                        if (cacheRecordAttempts.TryRemove(item.Target, out _)) continue;
-                        pendingCacheRecords.TryRemove(item.Target, out _); item.DeletePermit.Dispose();
+                        cacheRecordAttempts.TryRemove(item.Target, out _);
+                        pendingCacheRecords.TryRemove(item.Target, out _);
+                        item.DeletePermit.Dispose();
                     }
+                }
             }
         }
     }
@@ -944,6 +1134,9 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         cacheRecordQueue.Writer.TryComplete();
         Task? worker = cacheRecordWorker;
         if (worker is not null) { try { await worker.ConfigureAwait(false); } catch { } }
+        metadataWriteQueue.Writer.TryComplete();
+        Task? metaWorker = metadataWriteWorker;
+        if (metaWorker is not null) { try { await metaWorker.ConfigureAwait(false); } catch { } }
     }
 
     private void QueueMetadataWrite(string key, Func<CancellationToken, Task> operation)
@@ -987,14 +1180,83 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
 
     private static bool IsNearlyBlackRow(SKBitmap bitmap, int y)
     {
+        int width = bitmap.Width;
+        int step = Math.Max(1, width / 96);
         int samples = 0;
         int black = 0;
-        for (int x = 0; x < bitmap.Width; x += Math.Max(1, bitmap.Width / 96)) {
+        SKColorType colorType = bitmap.ColorType;
+        if (colorType is SKColorType.Rgba8888 or SKColorType.Bgra8888) {
+            ReadOnlySpan<byte> pixels = bitmap.GetPixelSpan();
+            int rowOffset = y * bitmap.RowBytes;
+            if (rowOffset >= 0 && rowOffset + width * 4 <= pixels.Length) {
+                for (int x = 0; x < width; x += step) {
+                    int idx = rowOffset + x * 4;
+                    byte c0 = pixels[idx];
+                    byte c1 = pixels[idx + 1];
+                    byte c2 = pixels[idx + 2];
+                    samples++;
+                    if (c0 <= 12 && c1 <= 12 && c2 <= 12) black++;
+                }
+                return samples > 0 && black >= samples * .98;
+            }
+        }
+        for (int x = 0; x < width; x += step) {
             SKColor pixel = bitmap.GetPixel(x, y);
             samples++;
             if (pixel.Red <= 12 && pixel.Green <= 12 && pixel.Blue <= 12) black++;
         }
         return samples > 0 && black >= samples * .98;
+    }
+
+    private static SKBitmap? DecodeScaledBitmap(string sourcePath, int targetMaxSide)
+    {
+        try {
+            using FileStream stream = new(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using SKCodec? codec = SKCodec.Create(stream);
+            if (codec is not null && codec.Info.Width > 0 && codec.Info.Height > 0) {
+                int maxSide = Math.Max(codec.Info.Width, codec.Info.Height);
+                if (maxSide > targetMaxSide) {
+                    float desiredScale = Math.Clamp((float)targetMaxSide / maxSide, 0.125f, 1.0f);
+                    SKSizeI scaled = codec.GetScaledDimensions(desiredScale);
+                    if (scaled.Width > 0 && scaled.Height > 0 && (scaled.Width < codec.Info.Width || scaled.Height < codec.Info.Height)) {
+                        var targetInfo = new SKImageInfo(scaled.Width, scaled.Height, SKColorType.Rgba8888, SKAlphaType.Premul);
+                        var scaledBitmap = new SKBitmap(targetInfo);
+                        SKCodecResult result = codec.GetPixels(targetInfo, scaledBitmap.GetPixels());
+                        if (result is SKCodecResult.Success or SKCodecResult.IncompleteInput)
+                            return scaledBitmap;
+                        scaledBitmap.Dispose();
+                    }
+                }
+            }
+        } catch { /* fall through to standard full decode */ }
+        return SKBitmap.Decode(sourcePath);
+    }
+
+    private static string? TryProbeCachedImageHeader(string path)
+    {
+        try {
+            Span<byte> header = stackalloc byte[12];
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64);
+            if (stream.Length < 32) return null;
+            int read = stream.Read(header);
+            if (read < 12) return null;
+            if (header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF) return "image/jpeg";
+            if (header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47
+                && header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A) return "image/png";
+            if (header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F'
+                && header[8] == (byte)'W' && header[9] == (byte)'E' && header[10] == (byte)'B' && header[11] == (byte)'P') return "image/webp";
+            if (header[0] == (byte)'G' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'8'
+                && (header[4] == (byte)'7' || header[4] == (byte)'9') && header[5] == (byte)'a') return "image/gif";
+            return null;
+        } catch {
+            return null;
+        }
+    }
+
+    private sealed class EmptyDisposable : IDisposable
+    {
+        public static readonly EmptyDisposable Instance = new();
+        public void Dispose() { }
     }
 
     private static async Task UpdateValidationAsync(SqliteConnection connection, long id, ImageValidationResult result, CancellationToken token)
@@ -1016,19 +1278,23 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         string full = Path.GetFullPath(path);
         return full.StartsWith(CacheRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
-    private static string CacheToken(IEnumerable<(long Id, string Path, long Size)> rows)
+    private static string CacheToken(IEnumerable<(long Id, string Path, long Size)> rows, IReadOnlyList<FileInfo> extraFiles)
     {
-        string state = string.Join('|', rows.Select(row => {
+        string dbState = string.Join('|', rows.Select(row => {
             var file = new FileInfo(row.Path);
             return $"{row.Id}:{Path.GetFullPath(row.Path)}:{row.Size}:{file.Exists}:{(file.Exists ? file.Length : 0)}:{(file.Exists ? file.LastWriteTimeUtc.Ticks : 0)}";
         }));
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("lmm-image-cache|" + state))).ToLowerInvariant();
+        string extraState = string.Join('|', extraFiles.Select(file =>
+            $"{file.FullName}:{file.Length}:{file.LastWriteTimeUtc.Ticks}"));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("lmm-image-cache|" + dbState + "||" + extraState))).ToLowerInvariant();
     }
     private static async Task DeleteCacheRowAsync(SqliteConnection connection, long id, CancellationToken token) { await using SqliteCommand command=connection.CreateCommand();command.CommandText="DELETE FROM ImageCacheEntries WHERE Id=$id";command.Parameters.AddWithValue("$id",id);await command.ExecuteNonQueryAsync(token); }
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token)
     {
-        using IDisposable diagnostics = PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_OPEN", null,
-            new Dictionary<string, object?> { ["mode"] = mode.ToString() });
+        using IDisposable diagnostics = PerformanceDiagnosticsRuntime.Service?.Enabled == true
+            ? PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_DB_OPEN", null,
+                new Dictionary<string, object?> { ["mode"] = mode.ToString() })
+            : EmptyDisposable.Instance;
         var connection = new SqliteConnection(ConnectionStringFor(databasePath, mode));
         try {
             SqliteLockDiagnostics.AttachConnection(connection, "ImageAssetService", mode == SqliteOpenMode.ReadOnly ? "read" : "write");
@@ -1045,6 +1311,95 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
         DefaultTimeout = mode == SqliteOpenMode.ReadOnly ? ReadOnlyOpenTimeoutSeconds : 30
     }.ToString();
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
+
+    private async Task<bool> HasColumnCachedAsync(SqliteConnection connection, string table, string column, CancellationToken token)
+    {
+        string key = $"{table}.{column}";
+        if (columnCache.TryGetValue(key, out bool cached)) return cached;
+        bool exists = await HasColumnAsync(connection, table, column, token);
+        columnCache[key] = exists;
+        return exists;
+    }
+
+    private static bool TryMatchFileSize(string path, long expectedSize)
+    {
+        try {
+            var info = new FileInfo(path);
+            return info.Exists && info.Length == expectedSize;
+        } catch { return false; }
+    }
+
+    private async Task<ImageAssetContent> CreateDerivedPreviewOrFallbackAsync(string cacheDirectory, string keyPrefix,
+        string sourcePath, string sourceContentType, int maxDimension, int quality, CancellationToken token)
+    {
+        try {
+            var file = new FileInfo(sourcePath);
+            if (!file.Exists) return new(sourcePath, sourceContentType);
+            string target = Path.Combine(cacheDirectory, $"{keyPrefix}-{file.Length:x}-{file.LastWriteTimeUtc.Ticks:x}-m{maxDimension}.jpg");
+            if (File.Exists(target)) return new(target, "image/jpeg");
+            Directory.CreateDirectory(cacheDirectory);
+            ThumbnailFlight flight;
+            while (true) {
+                ThumbnailFlight candidate = new(sharedToken => EncodeDerivedPreviewAsync(sourcePath, sourceContentType, target, maxDimension, quality, sharedToken));
+                flight = thumbnailFlights.GetOrAdd(target, candidate);
+                if (flight.TryAcquire()) break;
+                thumbnailFlights.TryRemove(new KeyValuePair<string, ThumbnailFlight>(target, flight));
+            }
+            Task<ImageAssetContent> generation = flight.GetTask();
+            try { return await generation.WaitAsync(token); }
+            finally {
+                if (flight.Release()) {
+                    thumbnailFlights.TryRemove(new KeyValuePair<string, ThumbnailFlight>(target, flight));
+                    flight.CancelWhenUnobserved();
+                } else flight.DisposeIfCompleted();
+            }
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is not OutOfMemoryException) {
+            return new(sourcePath, sourceContentType);
+        }
+    }
+
+    private static async Task<ImageAssetContent> EncodeDerivedPreviewAsync(string sourcePath, string sourceContentType,
+        string target, int maxDimension, int quality, CancellationToken token)
+    {
+        if (File.Exists(target)) return new(target, "image/jpeg");
+        string temporary = target + $".{Guid.NewGuid():N}.part";
+        try {
+            byte[]? encodedBytes = null;
+            await SkiaConcurrencyGate.WaitAsync(token);
+            try {
+                using SKBitmap? bitmap = DecodeScaledBitmap(sourcePath, maxDimension * 2);
+                if (bitmap is null || bitmap.Width <= 0 || bitmap.Height <= 0)
+                    return new(sourcePath, sourceContentType);
+                int maxSide = Math.Max(bitmap.Width, bitmap.Height);
+                if (maxSide <= maxDimension && string.Equals(sourceContentType, "image/jpeg", StringComparison.OrdinalIgnoreCase))
+                    return new(sourcePath, sourceContentType);
+                double scale = maxSide > maxDimension ? maxDimension / (double)maxSide : 1.0;
+                int width = Math.Max(1, (int)Math.Round(bitmap.Width * scale));
+                int height = Math.Max(1, (int)Math.Round(bitmap.Height * scale));
+                using var resized = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+                using (var canvas = new SKCanvas(resized)) {
+                    canvas.Clear(SKColors.Transparent);
+                    canvas.DrawBitmap(bitmap, new SKRect(0, 0, bitmap.Width, bitmap.Height), new SKRect(0, 0, width, height), new SKSamplingOptions(SKFilterMode.Linear));
+                }
+                using SKImage image = SKImage.FromBitmap(resized);
+                using SKData data = image.Encode(SKEncodedImageFormat.Jpeg, quality);
+                encodedBytes = data.ToArray();
+            } finally {
+                SkiaConcurrencyGate.Release();
+            }
+            await using (FileStream output = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                await output.WriteAsync(encodedBytes, token);
+                await output.FlushAsync(token);
+            }
+            try { File.Move(temporary, target, false); }
+            catch (IOException) when (File.Exists(target)) { try { File.Delete(temporary); } catch { } }
+            return new(target, "image/jpeg");
+        } catch {
+            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+            return new(sourcePath, sourceContentType);
+        }
+    }
 
     private static async Task<bool> HasColumnAsync(SqliteConnection connection, string table, string column, CancellationToken token)
     {

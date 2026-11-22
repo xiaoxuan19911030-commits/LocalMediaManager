@@ -22,6 +22,7 @@ public sealed record DiagnosticCheckDto(string Key, string Label, string Status,
 
 public sealed class DataSafetyService(string databasePath, string configDatabasePath, string imageRoot)
 {
+    private static readonly SemaphoreSlim BackupGate = new(1, 1);
     public const long MaximumUploadedBackupBytes = 2L * 1024 * 1024 * 1024;
     private string DataRoot => Path.GetDirectoryName(databasePath) ?? AppContext.BaseDirectory;
     private string CacheRoot => Path.Combine(imageRoot, ".lmm-cache");
@@ -43,42 +44,58 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
             .OrderBy(file => file.LastWriteTimeUtc).FirstOrDefault()?.FullName;
         if (planPath is null) return;
 
-        using JsonDocument plan = JsonDocument.Parse(await File.ReadAllTextAsync(planPath, token));
-        JsonElement command = plan.RootElement.TryGetProperty("command", out JsonElement lowerCommand)
-            ? lowerCommand
-            : plan.RootElement.TryGetProperty("Command", out JsonElement upperCommand)
-                ? upperCommand
-                : plan.RootElement;
-        string backupPath = ReadString(command, "BackupPath", "backupPath");
-        backupPath = ValidateBackupPath(backupPath, backupRoot);
-        string mode = ReadString(command, "Mode", "mode");
-        mode = mode.Trim().ToLowerInvariant() switch { "all" => "all", "settings" or "config" => "settings", _ => "database" };
-        if (!File.Exists(backupPath)) throw new InvalidDataException($"恢复备份不存在：{backupPath}");
-
-        string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
-        string safetyRoot = Path.Combine(backupRoot, "pre-restore", stamp);
-        Directory.CreateDirectory(safetyRoot);
-        if (File.Exists(databasePath)) File.Copy(databasePath, Path.Combine(safetyRoot, "LocalMediaManager.db"), true);
-        if (File.Exists(databasePath + "-wal")) File.Copy(databasePath + "-wal", Path.Combine(safetyRoot, "LocalMediaManager.db-wal"), true);
-        if (File.Exists(databasePath + "-shm")) File.Copy(databasePath + "-shm", Path.Combine(safetyRoot, "LocalMediaManager.db-shm"), true);
-        if (mode is "all" or "settings")
-            if (File.Exists(configDatabasePath)) File.Copy(configDatabasePath, Path.Combine(safetyRoot, "app_configs.sqlite"), true);
-
         string? databaseTemp = null;
         string? configTemp = null;
         try {
+            using JsonDocument plan = JsonDocument.Parse(await File.ReadAllTextAsync(planPath, token));
+            JsonElement command = plan.RootElement.TryGetProperty("command", out JsonElement lowerCommand)
+                ? lowerCommand
+                : plan.RootElement.TryGetProperty("Command", out JsonElement upperCommand)
+                    ? upperCommand
+                    : plan.RootElement;
+            string backupPath = ReadString(command, "BackupPath", "backupPath");
+            backupPath = ValidateBackupPath(backupPath, backupRoot);
+            string mode = ReadString(command, "Mode", "mode");
+            mode = mode.Trim().ToLowerInvariant() switch { "all" => "all", "settings" or "config" => "settings", _ => "database" };
+            if (!File.Exists(backupPath)) throw new InvalidDataException($"恢复备份不存在：{backupPath}");
+
+            string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
+            string safetyRoot = Path.Combine(backupRoot, "pre-restore", stamp);
+            Directory.CreateDirectory(safetyRoot);
+            if (File.Exists(databasePath)) File.Copy(databasePath, Path.Combine(safetyRoot, "LocalMediaManager.db"), true);
+            if (File.Exists(databasePath + "-wal")) File.Copy(databasePath + "-wal", Path.Combine(safetyRoot, "LocalMediaManager.db-wal"), true);
+            if (File.Exists(databasePath + "-shm")) File.Copy(databasePath + "-shm", Path.Combine(safetyRoot, "LocalMediaManager.db-shm"), true);
+            if (mode is "all" or "settings")
+                if (File.Exists(configDatabasePath)) File.Copy(configDatabasePath, Path.Combine(safetyRoot, "app_configs.sqlite"), true);
+
             using ZipArchive archive = ZipFile.OpenRead(backupPath);
-            if (mode is "all" or "database") databaseTemp = await ExtractVerifiedEntryAsync(archive, "database/LocalMediaManager.db", token);
-            if (mode is "all" or "settings") configTemp = await ExtractEntryAsync(archive, "config/app_configs.sqlite", token);
+            string databaseDir = Path.GetDirectoryName(databasePath) ?? AppContext.BaseDirectory;
+            string configDir = Path.GetDirectoryName(configDatabasePath) ?? databaseDir;
+            if (mode is "all" or "database") databaseTemp = await ExtractVerifiedEntryAsync(archive, "database/LocalMediaManager.db", databaseDir, token);
+            if (mode is "all" or "settings") configTemp = await ExtractEntryAsync(archive, "config/app_configs.sqlite", configDir, token);
             if (databaseTemp is not null) ReplaceDatabase(databaseTemp, databasePath);
             if (configTemp is not null) ReplaceDatabase(configTemp, configDatabasePath);
             string applied = planPath[..^5] + ".applied.json";
             File.Move(planPath, applied, true);
         }
-        catch {
-            if (databaseTemp is not null && File.Exists(databaseTemp)) File.Delete(databaseTemp);
-            if (configTemp is not null && File.Exists(configTemp)) File.Delete(configTemp);
-            throw;
+        catch (Exception error) when (error is not OperationCanceledException) {
+            if (databaseTemp is not null && File.Exists(databaseTemp)) try { File.Delete(databaseTemp); } catch { }
+            if (configTemp is not null && File.Exists(configTemp)) try { File.Delete(configTemp); } catch { }
+            // Quarantine the broken/missing restore plan so the container/desktop app
+            // never enters an infinite startup crash loop on a stale plan file.
+            try {
+                string failed = planPath[..^5] + ".failed.json";
+                string original = File.Exists(planPath) ? await File.ReadAllTextAsync(planPath, CancellationToken.None) : "";
+                await File.WriteAllTextAsync(failed, JsonSerializer.Serialize(new {
+                    failedAt = DateTime.UtcNow,
+                    error = error.Message,
+                    originalPlan = original,
+                }, new JsonSerializerOptions { WriteIndented = true }), CancellationToken.None);
+                if (File.Exists(planPath)) File.Delete(planPath);
+            } catch {
+                try { if (File.Exists(planPath)) File.Move(planPath, planPath[..^5] + ".failed.json", true); } catch { }
+            }
+            Console.Error.WriteLine($"[DataSafety] Pending restore plan '{Path.GetFileName(planPath)}' failed and was quarantined as .failed.json: {error.Message}");
         }
     }
 
@@ -90,9 +107,11 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
         return string.Empty;
     }
 
-    private static async Task<string> ExtractVerifiedEntryAsync(ZipArchive archive, string name, CancellationToken token)
+    private static async Task<string> ExtractVerifiedEntryAsync(ZipArchive archive, string name, string targetDirectory, CancellationToken token)
     {
-        string temp = Path.Combine(Path.GetTempPath(), $"lmm-restore-{Guid.NewGuid():N}.db");
+        Directory.CreateDirectory(targetDirectory);
+        // Extract in the target database directory so File.Move is a same-filesystem atomic rename.
+        string temp = Path.Combine(targetDirectory, $".lmm-restore-{Guid.NewGuid():N}.db.tmp");
         ZipArchiveEntry? entry = archive.GetEntry(name);
         if (entry is null) throw new InvalidDataException($"备份中缺少 {name}。");
         await using (Stream source = entry.Open())
@@ -107,15 +126,28 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
         return temp;
     }
 
-    private static async Task<string?> ExtractEntryAsync(ZipArchive archive, string name, CancellationToken token)
+    private static async Task<string?> ExtractEntryAsync(ZipArchive archive, string name, string targetDirectory, CancellationToken token)
     {
         ZipArchiveEntry? entry = archive.GetEntry(name);
         if (entry is null || entry.Length == 0) return null;
-        string temp = Path.Combine(Path.GetTempPath(), $"lmm-restore-{Guid.NewGuid():N}.sqlite");
-        await using Stream source = entry.Open();
-        await using FileStream target = File.Create(temp);
-        await source.CopyToAsync(target, token);
-        return temp;
+        Directory.CreateDirectory(targetDirectory);
+        string temp = Path.Combine(targetDirectory, $".lmm-restore-{Guid.NewGuid():N}.sqlite.tmp");
+        try {
+            await using (Stream source = entry.Open())
+            await using (FileStream target = File.Create(temp))
+                await source.CopyToAsync(target, token);
+            await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = temp, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+            await connection.OpenAsync(token);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "PRAGMA quick_check(1)";
+            if (!string.Equals(Convert.ToString(await command.ExecuteScalarAsync(token)), "ok", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"备份配置库 {name} 完整性检查失败。");
+            return temp;
+        }
+        catch {
+            if (File.Exists(temp)) try { File.Delete(temp); } catch { }
+            throw;
+        }
     }
 
     private static void ReplaceDatabase(string source, string target)
@@ -123,8 +155,19 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
         Directory.CreateDirectory(Path.GetDirectoryName(target) ?? AppContext.BaseDirectory);
         string old = target + ".before-restore";
         if (File.Exists(old)) File.Delete(old);
-        if (File.Exists(target)) File.Move(target, old);
-        File.Move(source, target);
+        bool movedOld = false;
+        if (File.Exists(target)) {
+            File.Move(target, old);
+            movedOld = true;
+        }
+        try {
+            File.Move(source, target);
+        }
+        catch {
+            if (movedOld && File.Exists(old) && !File.Exists(target))
+                try { File.Move(old, target); } catch { }
+            throw;
+        }
         foreach (string suffix in new[] { "-wal", "-shm" })
             if (File.Exists(target + suffix)) File.Delete(target + suffix);
     }
@@ -140,65 +183,79 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
 
     public async Task<BackupResultDto> CreateBackupAsync(BackupCreateCommand command, CancellationToken token = default)
     {
-        string backupRoot = await ResolveBackupRootAsync(token);
-        Directory.CreateDirectory(backupRoot);
-        string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
-        string temp = Path.Combine(backupRoot, $".lmm-backup-{stamp}.tmp");
-        string databaseSnapshot = Path.Combine(backupRoot, $".lmm-database-{stamp}.sqlite");
-        string final = Path.Combine(backupRoot, $"lmm-backup-{stamp}.zip");
-        var included = new List<string>();
-        var warnings = new List<string>();
-        if (File.Exists(temp)) File.Delete(temp);
-        if (File.Exists(databaseSnapshot)) File.Delete(databaseSnapshot);
+        await BackupGate.WaitAsync(token);
         try {
-            using (var archive = ZipFile.Open(temp, ZipArchiveMode.Create)) {
-                if (File.Exists(databasePath)) {
-                    await CreateConsistentDatabaseSnapshotAsync(databasePath, databaseSnapshot, token);
-                    await AddFileAsync(archive, databaseSnapshot, "database/LocalMediaManager.db", token);
-                    included.Add("database");
-                }
-                else warnings.Add("数据库文件不存在，未包含数据库。");
-                if (command.IncludeConfig && File.Exists(configDatabasePath) && new FileInfo(configDatabasePath).Length > 0) {
-                    await AddFileAsync(archive, configDatabasePath, "config/app_configs.sqlite", token);
-                    included.Add("config");
-                } else if (command.IncludeConfig) warnings.Add("配置库不存在或为空，未包含配置库；应用设置仍保存在主数据库中。");
-                if (command.IncludeGeneratedCache && Directory.Exists(CacheRoot)) {
-                    foreach (string file in Directory.EnumerateFiles(CacheRoot, "*", SearchOption.AllDirectories).Take(5000)) {
-                        string rel = Path.GetRelativePath(CacheRoot, file).Replace('\\', '/');
-                        await AddFileAsync(archive, file, $"cache/{rel}", token);
-                    }
-                    included.Add("generated-cache");
-                }
-                string kind = string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase) ? "automatic" : "manual";
-                var manifest = new {
-                    product = "Local Media Manager",
-                    version = ProductVersion.Current,
-                    createdAt = DateTime.UtcNow,
-                    kind,
-                    includes = included,
-                    databaseContents = new[] {
-                        "media libraries and authorized folder settings",
-                        "movies and media-file associations",
-                        "actors, directors, studios, series and tags",
-                        "user ratings, favorites and rating-based collection state (legacy IsFavorite is preserved for compatibility)",
-                        "image and NFO entity associations"
-                    },
-                    excludes = new[] { "original media files", "original images", "cookies", "tokens" },
-                };
-                await AddTextAsync(archive, "manifest.json", JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), token);
-            }
-            File.Move(temp, final, true);
-            // The retention setting is a total cap, not a manual-only cap. The
-            // old automatic branch hardcoded 14 and ignored the UI value, so a
-            // 10-backup setting could leave 17 files on disk.
-            await PruneBackupsAsync(backupRoot, await ReadRetentionCountAsync(token), token);
-            return new(final, Size(final), DateTime.UtcNow.ToString("O"), included, warnings);
-        } catch {
+            string backupRoot = await ResolveBackupRootAsync(token);
+            Directory.CreateDirectory(backupRoot);
+            DateTime nowUtc = DateTime.UtcNow;
+            string stamp = nowUtc.ToString("yyyyMMdd-HHmmss");
+            string nonce = Guid.NewGuid().ToString("N")[..8];
+            string temp = Path.Combine(backupRoot, $".lmm-backup-{stamp}-{nonce}.tmp");
+            string databaseSnapshot = Path.Combine(backupRoot, $".lmm-database-{stamp}-{nonce}.sqlite");
+            string configSnapshot = Path.Combine(backupRoot, $".lmm-config-{stamp}-{nonce}.sqlite");
+            string final = Path.Combine(backupRoot, $"lmm-backup-{stamp}.zip");
+            if (File.Exists(final))
+                final = Path.Combine(backupRoot, $"lmm-backup-{stamp}-{nowUtc:fff}-{nonce[..4]}.zip");
+            var included = new List<string>();
+            var warnings = new List<string>();
             if (File.Exists(temp)) File.Delete(temp);
-            throw;
+            if (File.Exists(databaseSnapshot)) File.Delete(databaseSnapshot);
+            if (File.Exists(configSnapshot)) File.Delete(configSnapshot);
+            try {
+                using (var archive = ZipFile.Open(temp, ZipArchiveMode.Create)) {
+                    if (File.Exists(databasePath)) {
+                        await CreateConsistentDatabaseSnapshotAsync(databasePath, databaseSnapshot, token);
+                        await AddFileAsync(archive, databaseSnapshot, "database/LocalMediaManager.db", token);
+                        included.Add("database");
+                    }
+                    else warnings.Add("数据库文件不存在，未包含数据库。");
+                    if (command.IncludeConfig && File.Exists(configDatabasePath) && new FileInfo(configDatabasePath).Length > 0) {
+                        await CreateConsistentDatabaseSnapshotAsync(configDatabasePath, configSnapshot, token);
+                        await AddFileAsync(archive, configSnapshot, "config/app_configs.sqlite", token);
+                        included.Add("config");
+                    } else if (command.IncludeConfig) warnings.Add("配置库不存在或为空，未包含配置库；应用设置仍保存在主数据库中。");
+                    if (command.IncludeGeneratedCache && Directory.Exists(CacheRoot)) {
+                        foreach (string file in Directory.EnumerateFiles(CacheRoot, "*", SearchOption.AllDirectories).Take(5000)) {
+                            string rel = Path.GetRelativePath(CacheRoot, file).Replace('\\', '/');
+                            await AddFileAsync(archive, file, $"cache/{rel}", token);
+                        }
+                        included.Add("generated-cache");
+                    }
+                    string kind = string.Equals(command.Kind, "automatic", StringComparison.OrdinalIgnoreCase) ? "automatic" : "manual";
+                    var manifest = new {
+                        product = "Local Media Manager",
+                        version = ProductVersion.Current,
+                        createdAt = DateTime.UtcNow,
+                        kind,
+                        includes = included,
+                        databaseContents = new[] {
+                            "media libraries and authorized folder settings",
+                            "movies and media-file associations",
+                            "actors, directors, studios, series and tags",
+                            "user ratings, favorites and rating-based collection state (legacy IsFavorite is preserved for compatibility)",
+                            "image and NFO entity associations"
+                        },
+                        excludes = new[] { "original media files", "original images", "cookies", "tokens" },
+                    };
+                    await AddTextAsync(archive, "manifest.json", JsonSerializer.Serialize(manifest, new JsonSerializerOptions { WriteIndented = true }), token);
+                }
+                File.Move(temp, final, true);
+                // The retention setting is a total cap, not a manual-only cap. The
+                // old automatic branch hardcoded 14 and ignored the UI value, so a
+                // 10-backup setting could leave 17 files on disk.
+                await PruneBackupsAsync(backupRoot, await ReadRetentionCountAsync(token), token);
+                return new(final, Size(final), DateTime.UtcNow.ToString("O"), included, warnings);
+            } catch {
+                if (File.Exists(temp)) File.Delete(temp);
+                throw;
+            }
+            finally {
+                if (File.Exists(databaseSnapshot)) File.Delete(databaseSnapshot);
+                if (File.Exists(configSnapshot)) File.Delete(configSnapshot);
+            }
         }
         finally {
-            if (File.Exists(databaseSnapshot)) File.Delete(databaseSnapshot);
+            BackupGate.Release();
         }
     }
 
@@ -208,15 +265,25 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
         await using var source = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = sourcePath,
             Mode = SqliteOpenMode.ReadOnly,
+            Cache = SqliteCacheMode.Private,
             Pooling = false,
         }.ToString());
         await using var target = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = targetPath,
             Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Private,
             Pooling = false,
         }.ToString());
         await source.OpenAsync(token);
         await target.OpenAsync(token);
+        await using (SqliteCommand sourceTimeout = source.CreateCommand()) {
+            sourceTimeout.CommandText = "PRAGMA busy_timeout=10000;";
+            await sourceTimeout.ExecuteNonQueryAsync(token);
+        }
+        await using (SqliteCommand targetTimeout = target.CreateCommand()) {
+            targetTimeout.CommandText = "PRAGMA busy_timeout=10000; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;";
+            await targetTimeout.ExecuteNonQueryAsync(token);
+        }
         token.ThrowIfCancellationRequested();
         source.BackupDatabase(target);
         await using SqliteCommand integrity = target.CreateCommand();
@@ -252,7 +319,7 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
                 hasConfig |= entry.FullName.Equals("config/app_configs.sqlite", StringComparison.OrdinalIgnoreCase) && entry.Length > 0;
             }
             if (!hasDatabase) errors.Add("备份中缺少数据库。");
-            if (hasDatabase) await ValidateDatabaseEntryAsync(archive, errors, token);
+            if (hasDatabase) await ValidateDatabaseEntryAsync(archive, backupRoot, errors, token);
         } catch (Exception ex) {
             errors.Add(ex.Message);
         }
@@ -379,10 +446,11 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
             Check("logs", "日志目录可写", CanWriteDirectory(LogRoot), LogRoot),
         };
         try {
-            await using var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
+            await using var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private }.ToString());
             await c.OpenAsync(token);
+            await SqlitePriority.ConfigureConnectionAsync(c, SqliteOpenMode.ReadOnly, token);
             await using var cmd = c.CreateCommand();
-            cmd.CommandText = "PRAGMA integrity_check";
+            cmd.CommandText = "PRAGMA quick_check(1)";
             string result = Convert.ToString(await cmd.ExecuteScalarAsync(token)) ?? "unknown";
             checks.Add(Check("integrity", "SQLite 完整性", result.Equals("ok", StringComparison.OrdinalIgnoreCase), result));
         } catch (Exception ex) {
@@ -393,7 +461,11 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
 
     private static async Task AddFileAsync(ZipArchive archive, string path, string entryName, CancellationToken token)
     {
-        var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);
+        CompressionLevel level = Path.GetExtension(path).ToLowerInvariant() switch {
+            ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".avif" or ".zip" or ".gz" => CompressionLevel.NoCompression,
+            _ => CompressionLevel.Fastest,
+        };
+        var entry = archive.CreateEntry(entryName, level);
         await using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         await using var output = entry.Open();
         await input.CopyToAsync(output, token);
@@ -407,16 +479,17 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
         await writer.WriteAsync(text.AsMemory(), token);
     }
 
-    private static async Task ValidateDatabaseEntryAsync(ZipArchive archive, List<string> errors, CancellationToken token)
+    private static async Task ValidateDatabaseEntryAsync(ZipArchive archive, string backupRoot, List<string> errors, CancellationToken token)
     {
         var entry = archive.GetEntry("database/LocalMediaManager.db");
         if (entry is null) return;
-        string temp = Path.Combine(Path.GetTempPath(), $"lmm-validate-{Guid.NewGuid():N}.db");
+        Directory.CreateDirectory(backupRoot);
+        string temp = Path.Combine(backupRoot, $".lmm-validate-{Guid.NewGuid():N}.db");
         try {
             await using (var source = entry.Open())
             await using (var target = File.Create(temp))
                 await source.CopyToAsync(target, token);
-            await using var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = temp, Mode = SqliteOpenMode.ReadOnly }.ToString());
+            await using var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = temp, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
             await c.OpenAsync(token);
             await using var cmd = c.CreateCommand();
             cmd.CommandText = "PRAGMA integrity_check";
@@ -432,8 +505,9 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
     {
         if (!File.Exists(databasePath)) return 10;
         try {
-            await using var connection = new SqliteConnection($"Data Source={databasePath}");
+            await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private }.ToString());
             await connection.OpenAsync(token);
+            await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly, token);
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key='dataBackup.retentionCount'";
             string? raw = Convert.ToString(await command.ExecuteScalarAsync(token));
@@ -481,9 +555,10 @@ public sealed class DataSafetyService(string databasePath, string configDatabase
         {
             await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
             {
-                DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false,
+                DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private, Pooling = false,
             }.ToString());
             await connection.OpenAsync(token);
+            await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly, token);
             await using var command = connection.CreateCommand();
             command.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key='dataBackup.backupDirectory'";
             string? raw = Convert.ToString(await command.ExecuteScalarAsync(token));

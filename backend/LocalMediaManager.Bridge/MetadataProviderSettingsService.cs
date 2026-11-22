@@ -60,6 +60,7 @@ public sealed record MetadataProviderContext(MetaTubeSettingsDto MetaTube, JavBu
     public AmaneSettingsDto Amane { get; init; } = SettingsDefaults.Amane;
     public string? CurrentMoviePath { get; init; }
     public IReadOnlySet<string>? RequestedFields { get; init; }
+    public bool ForceRefresh { get; init; }
     public Func<string, string, CancellationToken, Task>? ProviderLog { get; init; }
     public Func<string, string, CancellationToken, Task>? ProviderDebugLog { get; init; }
     public Func<string, Exception, CancellationToken, Task>? ProviderFailure { get; init; }
@@ -91,7 +92,149 @@ public sealed record ProviderConnectionResult(bool Success, string Provider, str
 
 public sealed class MetadataProviderSettingsService(string databasePath)
 {
-    public async Task<MetaTubeSettingsDto> ReadMetaTubeAsync()
+    public async Task<MetaTubeSettingsDto> ReadMetaTubeAsync() => BuildMetaTube(await ReadAllMetadataValuesAsync());
+
+    private readonly object cacheLock = new();
+    private string? cachedValuesStamp;
+    private Dictionary<string, string>? cachedValues;
+
+    private async Task<Dictionary<string, string>> ReadAllMetadataValuesAsync(CancellationToken token = default)
+    {
+        string stamp = ComputeDbStamp(databasePath);
+        lock (cacheLock)
+        {
+            if (cachedValues is not null && string.Equals(cachedValuesStamp, stamp, StringComparison.Ordinal))
+                return cachedValues;
+        }
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        await using var connection = await OpenAsync(SqliteOpenMode.ReadOnly);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT Key,ValueJson FROM AppSettings WHERE Key LIKE 'metadata.%'";
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) values[reader.GetString(0)] = reader.GetString(1);
+        string afterStamp = ComputeDbStamp(databasePath);
+        lock (cacheLock)
+        {
+            cachedValuesStamp = afterStamp;
+            cachedValues = values;
+        }
+        return values;
+    }
+
+    private void InvalidateCache()
+    {
+        lock (cacheLock)
+        {
+            cachedValuesStamp = null;
+            cachedValues = null;
+        }
+    }
+
+    private static string ComputeDbStamp(string path)
+    {
+        static string Part(string p)
+        {
+            try
+            {
+                var info = new FileInfo(p);
+                return info.Exists ? $"{info.Length}:{info.LastWriteTimeUtc.Ticks}" : "0";
+            }
+            catch { return "0"; }
+        }
+        return $"{Part(path)}|{Part(path + "-wal")}";
+    }
+
+    public async Task<MetadataProviderContext> ReadAllContextAsync(CancellationToken token = default)
+    {
+        Dictionary<string, string> values = await ReadAllMetadataValuesAsync(token);
+        return new MetadataProviderContext(
+            BuildMetaTube(values),
+            BuildJavBus(values),
+            null,
+            BuildWeb(values, "dmm", SettingsDefaults.Dmm),
+            BuildWeb(values, "javdb", SettingsDefaults.JavDb),
+            BuildNetwork(values))
+        {
+            MdcNg = BuildMdcNg(values),
+            Amane = BuildAmane(values),
+        };
+    }
+
+    private static MetaTubeSettingsDto BuildMetaTube(IReadOnlyDictionary<string, string> values)
+    {
+        MetaTubeSettingsDto defaults = SettingsDefaults.Unified.MetaTube;
+        string configuredBaseUrl = Text(values, "metadata.metatube.baseUrl", defaults.BaseUrl);
+        string baseUrl = ResolveDockerMetaTubeUrl(configuredBaseUrl, defaults.BaseUrl);
+        return new(
+            Bool(values, "metadata.metatube.enabled", defaults.Enabled),
+            NormalizeBaseUrl(baseUrl),
+            Math.Clamp(Int(values, "metadata.metatube.timeoutSeconds", defaults.TimeoutSeconds), 15, 180),
+            Bool(values, "metadata.metatube.downloadImages", defaults.DownloadImages),
+            true,
+            Bool(values, "metadata.metatube.autoExecute", defaults.AutoExecute),
+            Bool(values, "metadata.metatube.nonDestructive", defaults.NonDestructive),
+            Bool(values, "metadata.metatube.skipRepeatedResourceFailures", defaults.SkipRepeatedResourceFailures));
+    }
+
+    private static JavBusSettingsDto BuildJavBus(IReadOnlyDictionary<string, string> values)
+    {
+        JavBusSettingsDto defaults = SettingsDefaults.JavBus;
+        return new(
+            Bool(values, "metadata.javbus.enabled", defaults.Enabled),
+            Math.Clamp(Int(values, "metadata.javbus.priority", defaults.Priority), 1, 99),
+            NormalizeBaseUrl(Text(values, "metadata.javbus.baseUrl", defaults.BaseUrl)),
+            Math.Clamp(Int(values, "metadata.javbus.timeoutSeconds", defaults.TimeoutSeconds), 10, 180),
+            Math.Clamp(Int(values, "metadata.javbus.retryCount", defaults.RetryCount), 0, 3),
+            Text(values, "metadata.javbus.cookie", defaults.Cookie),
+            Bool(values, "metadata.javbus.downloadImages", defaults.DownloadImages),
+            true,
+            UrlList(values, "metadata.javbus.mirrorUrls", defaults.MirrorUrls));
+    }
+
+    private static MdcNgSettingsDto BuildMdcNg(IReadOnlyDictionary<string, string> values)
+    {
+        MdcNgSettingsDto defaults = SettingsDefaults.MdcNg;
+        MdcNgSettingsDto stored = NormalizeMdcNg(new(
+            Bool(values, "metadata.mdcNg.enabled", defaults.Enabled),
+            Text(values, "metadata.mdcNg.serviceUrl", defaults.ServiceUrl),
+            Text(values, "metadata.mdcNg.apiUrl", defaults.ApiUrl),
+            Int(values, "metadata.mdcNg.timeoutSeconds", defaults.TimeoutSeconds),
+            Text(values, "metadata.mdcNg.apiKey", defaults.ApiKey),
+            Bool(values, "metadata.mdcNg.downloadImages", defaults.DownloadImages),
+            JsonValue(values, "metadata.mdcNg.pathMappings", defaults.PathMappings ?? Array.Empty<MdcNgPathMappingDto>())));
+        return stored with { Enabled = false };
+    }
+
+    private static AmaneSettingsDto BuildAmane(IReadOnlyDictionary<string, string> values)
+    {
+        AmaneSettingsDto defaults = SettingsDefaults.Amane;
+        return NormalizeAmane(new(
+            Bool(values, "metadata.amane.enabled", defaults.Enabled),
+            Text(values, "metadata.amane.baseUrl", defaults.BaseUrl),
+            Text(values, "metadata.amane.apiToken", defaults.ApiToken),
+            Int(values, "metadata.amane.timeoutSeconds", defaults.TimeoutSeconds),
+            Bool(values, "metadata.amane.downloadImages", defaults.DownloadImages),
+            Bool(values, "metadata.amane.fillMissingOnly", defaults.FillMissingOnly),
+            Int(values, "metadata.amane.actorProfilePriority", defaults.ActorProfilePriority)));
+    }
+
+    private static ProviderNetworkSettingsDto BuildNetwork(IReadOnlyDictionary<string, string> values) =>
+        NormalizeNetwork(new(
+            Text(values, "metadata.network.proxyMode", ProviderNetworkSettingsDto.Default.ProxyMode),
+            Text(values, "metadata.network.proxyUrl", ProviderNetworkSettingsDto.Default.ProxyUrl),
+            Text(values, "metadata.network.username", ""),
+            Text(values, "metadata.network.password", "")));
+
+    private static WebMetadataSettingsDto BuildWeb(IReadOnlyDictionary<string, string> values, string id, WebMetadataSettingsDto defaults)
+    {
+        string key = $"metadata.{id}.";
+        return new(Bool(values, key + "enabled", defaults.Enabled), Math.Clamp(Int(values, key + "priority", defaults.Priority), 1, 99),
+            NormalizeBaseUrl(Text(values, key + "baseUrl", defaults.BaseUrl)), Math.Clamp(Int(values, key + "timeoutSeconds", defaults.TimeoutSeconds), 10, 180),
+            Math.Clamp(Int(values, key + "retryCount", defaults.RetryCount), 0, 3), Text(values, key + "cookie", defaults.Cookie),
+            Bool(values, key + "downloadImages", defaults.DownloadImages), true, UrlList(values, key + "mirrorUrls", defaults.MirrorUrls));
+    }
+
+    private async Task<MetaTubeSettingsDto> ReadMetaTubeUnusedLegacyAsync()
     {
         MetaTubeSettingsDto defaults = SettingsDefaults.Unified.MetaTube;
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -129,7 +272,9 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         return string.IsNullOrWhiteSpace(dockerUrl) ? configured : dockerUrl;
     }
 
-    public async Task<JavBusSettingsDto> ReadJavBusAsync()
+    public async Task<JavBusSettingsDto> ReadJavBusAsync() => BuildJavBus(await ReadAllMetadataValuesAsync());
+
+    private async Task<JavBusSettingsDto> ReadJavBusUnusedLegacyAsync()
     {
         JavBusSettingsDto defaults = SettingsDefaults.JavBus;
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -150,7 +295,9 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             UrlList(values, "metadata.javbus.mirrorUrls", defaults.MirrorUrls));
     }
 
-    public async Task<MdcNgSettingsDto> ReadMdcNgAsync()
+    public async Task<MdcNgSettingsDto> ReadMdcNgAsync() => BuildMdcNg(await ReadAllMetadataValuesAsync());
+
+    private async Task<MdcNgSettingsDto> ReadMdcNgUnusedLegacyAsync()
     {
         MdcNgSettingsDto defaults = SettingsDefaults.MdcNg;
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -171,7 +318,9 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         return stored with { Enabled = false };
     }
 
-    public async Task<AmaneSettingsDto> ReadAmaneAsync()
+    public async Task<AmaneSettingsDto> ReadAmaneAsync() => BuildAmane(await ReadAllMetadataValuesAsync());
+
+    private async Task<AmaneSettingsDto> ReadAmaneUnusedLegacyAsync()
     {
         AmaneSettingsDto defaults = SettingsDefaults.Amane;
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -190,7 +339,9 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             Int(values, "metadata.amane.actorProfilePriority", defaults.ActorProfilePriority)));
     }
 
-    public async Task<ProviderNetworkSettingsDto> ReadNetworkAsync()
+    public async Task<ProviderNetworkSettingsDto> ReadNetworkAsync() => BuildNetwork(await ReadAllMetadataValuesAsync());
+
+    private async Task<ProviderNetworkSettingsDto> ReadNetworkUnusedLegacyAsync()
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         await using var connection = await OpenAsync(SqliteOpenMode.ReadOnly);
@@ -241,6 +392,7 @@ public sealed class MetadataProviderSettingsService(string databasePath)
         await using var transaction = await connection.BeginTransactionAsync();
         await StoreJavBusAsync(connection, transaction, clean);
         await transaction.CommitAsync();
+        InvalidateCache();
         return clean;
     }
 
@@ -405,10 +557,14 @@ public sealed class MetadataProviderSettingsService(string databasePath)
             Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync();
+        await SqlitePriority.ConfigureConnectionAsync(connection, mode);
         return connection;
     }
 
-    private async Task<WebMetadataSettingsDto> ReadWebAsync(string id, WebMetadataSettingsDto defaults)
+    private async Task<WebMetadataSettingsDto> ReadWebAsync(string id, WebMetadataSettingsDto defaults) =>
+        BuildWeb(await ReadAllMetadataValuesAsync(), id, defaults);
+
+    private async Task<WebMetadataSettingsDto> ReadWebUnusedLegacyAsync(string id, WebMetadataSettingsDto defaults)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         await using var connection = await OpenAsync(SqliteOpenMode.ReadOnly);

@@ -163,9 +163,14 @@ public sealed class AiResultCache(string dataRoot)
     {
         Directory.CreateDirectory(root);
         string path = Path.Combine(root, Hash(key) + ".json");
-        string temp = path + ".tmp";
-        await using (FileStream stream = File.Create(temp)) await JsonSerializer.SerializeAsync(stream, value, cancellationToken: token);
-        File.Move(temp, path, true);
+        string temp = path + $".{Guid.NewGuid():N}.tmp";
+        try {
+            await using (FileStream stream = File.Create(temp)) await JsonSerializer.SerializeAsync(stream, value, cancellationToken: token);
+            File.Move(temp, path, true);
+        } catch {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            throw;
+        }
     }
     public static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 }

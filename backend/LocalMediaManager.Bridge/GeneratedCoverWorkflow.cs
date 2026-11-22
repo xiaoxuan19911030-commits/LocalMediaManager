@@ -138,7 +138,9 @@ public sealed class GeneratedCoverTaskService(
 
     private async Task RunAsync(long taskId, CancellationToken token)
     {
-        long movieId = await ScalarAsync(await OpenAsync(SqliteOpenMode.ReadOnly, token), "SELECT CurrentMovieId FROM Tasks WHERE Id=$id", token, ("$id", taskId));
+        long movieId;
+        await using (SqliteConnection taskConn = await OpenAsync(SqliteOpenMode.ReadOnly, token))
+            movieId = await ScalarAsync(taskConn, "SELECT CurrentMovieId FROM Tasks WHERE Id=$id", token, ("$id", taskId));
         try {
             using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], token);
             if (movieId > 0 && await HasActiveScanImportSyncAsync(movieId, token))

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -30,6 +31,7 @@ public sealed class EdgeCertificateManager : IDisposable
     public static readonly TimeSpan LeafLifetime = TimeSpan.FromDays(3650);    // 10 years, auto-renewed before expiry
     public static readonly TimeSpan RenewBeforeExpiry = TimeSpan.FromDays(90);
 
+    private const int MaxDynamicSans = 32;
     private readonly object _gate = new();
     private readonly string _caCertPath;
     private readonly string _caKeyPath;
@@ -38,9 +40,11 @@ public sealed class EdgeCertificateManager : IDisposable
     private readonly string _extraSansPath;
     private readonly HashSet<string> _configuredSans;
     private readonly Func<DateTimeOffset> _clock;
-    private X509Certificate2? _caCert;
-    private X509Certificate2 _leafCert;
+    private volatile X509Certificate2? _caCert;
+    private volatile X509Certificate2 _leafCert;
     private HashSet<string> _activeSans = new(StringComparer.OrdinalIgnoreCase);
+    private volatile FrozenSet<string> _activeSansSnapshot = FrozenSet<string>.Empty;
+    private int _dynamicSanCount;
 
     public EdgeCertificateManager(
         string caCertPath,
@@ -72,20 +76,30 @@ public sealed class EdgeCertificateManager : IDisposable
     }
 
     public string CaCertificatePath => _caCertPath;
-    public X509Certificate2 CurrentLeafCertificate { get { lock (_gate) return _leafCert; } }
-    public X509Certificate2? RootCaCertificate { get { lock (_gate) return _caCert; } }
+    public X509Certificate2 CurrentLeafCertificate => _leafCert;
+    public X509Certificate2? RootCaCertificate => _caCert;
 
     public X509Certificate2 SelectCertificate(string? serverName)
     {
         string? candidate = NormalizeDynamicHost(serverName);
+        X509Certificate2 current = _leafCert;
+        X509Certificate2? ca = _caCert;
+        // Lock-free hot path for already-covered hosts and non-expiring certs.
+        if (ca is null) return current;
+        if (!NeedsRenewal(current, _clock()) && (candidate is null || _activeSansSnapshot.Contains(candidate)))
+            return current;
+
         lock (_gate)
         {
             bool needsRenew = _caCert is not null && NeedsRenewal(_leafCert, _clock());
-            bool missingSan = _caCert is not null && candidate is not null && !_activeSans.Contains(candidate);
-            if (needsRenew || missingSan)
+            bool canExpand = candidate is not null && !_activeSans.Contains(candidate) && _dynamicSanCount < MaxDynamicSans;
+            if (needsRenew || canExpand)
             {
-                if (candidate is not null && _configuredSans.Add(candidate))
+                if (canExpand && candidate is not null && _configuredSans.Add(candidate))
+                {
+                    _dynamicSanCount++;
                     PersistExtraSan(candidate);
+                }
                 RenewLeafLocked();
             }
             return _leafCert;
@@ -95,14 +109,22 @@ public sealed class EdgeCertificateManager : IDisposable
     public bool EnsurePrivateIpSan(string? hostHeaderValue)
     {
         if (string.IsNullOrWhiteSpace(hostHeaderValue)) return false;
+        if (_caCert is null) return false;
         string host = StripPort(hostHeaderValue);
+        // Fast lock-free check before parsing IP / acquiring _gate.
+        if (_activeSansSnapshot.Contains(host)) return false;
         if (!IPAddress.TryParse(host, out IPAddress? ip)) return false;
         if (!EdgeLanAccess.IsAllowed(ip)) return false;
         string normalized = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4().ToString() : ip.ToString();
+        if (_activeSansSnapshot.Contains(normalized)) return false;
         lock (_gate)
         {
-            if (_caCert is null || _activeSans.Contains(normalized)) return false;
-            if (_configuredSans.Add(normalized)) PersistExtraSan(normalized);
+            if (_caCert is null || _activeSans.Contains(normalized) || _dynamicSanCount >= MaxDynamicSans) return false;
+            if (_configuredSans.Add(normalized))
+            {
+                _dynamicSanCount++;
+                PersistExtraSan(normalized);
+            }
             RenewLeafLocked();
             return true;
         }
@@ -119,7 +141,7 @@ public sealed class EdgeCertificateManager : IDisposable
         if (!caExists && leafExists && !string.Equals(Path.GetFileName(_leafCertPath), "edge-ca.crt", StringComparison.OrdinalIgnoreCase))
         {
             X509Certificate2 external = LoadForKestrel(_leafCertPath, _leafKeyPath);
-            _activeSans = ReadSansFromCert(external);
+            SetActiveSans(ReadSansFromCert(external));
             return external;
         }
 
@@ -134,7 +156,7 @@ public sealed class EdgeCertificateManager : IDisposable
                 bool coversConfigured = _configuredSans.All(san => existingSans.Contains(san));
                 if (signedByCurrentCa && !NeedsRenewal(loaded, now) && coversConfigured)
                 {
-                    _activeSans = existingSans;
+                    SetActiveSans(existingSans);
                     return loaded;
                 }
                 loaded.Dispose();
@@ -254,8 +276,14 @@ public sealed class EdgeCertificateManager : IDisposable
         string keyPem = rsa.ExportPkcs8PrivateKeyPem();
         WriteFileAtomic(_leafCertPath, certPem, isSecret: false);
         WriteFileAtomic(_leafKeyPath, keyPem, isSecret: true);
-        _activeSans = applied;
+        SetActiveSans(applied);
         return LoadForKestrel(_leafCertPath, _leafKeyPath);
+    }
+
+    private void SetActiveSans(HashSet<string> sans)
+    {
+        _activeSans = sans;
+        _activeSansSnapshot = sans.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
     }
 
     private static bool NeedsRenewal(X509Certificate2 cert, DateTimeOffset now) =>
@@ -357,7 +385,12 @@ public sealed class EdgeCertificateManager : IDisposable
         if (trimmed.Length is 0 or > 253) return null;
         if (IPAddress.TryParse(trimmed, out IPAddress? ip))
             return EdgeLanAccess.IsAllowed(ip) ? (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString() : null;
-        return IsValidDnsName(trimmed) ? trimmed : null;
+        // Restrict dynamic DNS expansion to LAN-scoped hostnames (.local / .lan / single-label).
+        if (!IsValidDnsName(trimmed)) return null;
+        bool lanScopedDns = !trimmed.Contains('.')
+            || trimmed.EndsWith(".local", StringComparison.OrdinalIgnoreCase)
+            || trimmed.EndsWith(".lan", StringComparison.OrdinalIgnoreCase);
+        return lanScopedDns ? trimmed : null;
     }
 
     private static bool IsValidDnsName(string value)

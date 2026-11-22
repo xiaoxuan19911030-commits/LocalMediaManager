@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Data.Sqlite;
@@ -7,7 +6,7 @@ namespace LocalMediaManager.Bridge;
 
 internal sealed record TaskLogBatchWriterOptions(int Capacity, int MaxBatchSize, int MaxWaitMs)
 {
-    internal static TaskLogBatchWriterOptions ProductionM { get; } = new(128, 8, 5);
+    internal static TaskLogBatchWriterOptions ProductionM { get; } = new(512, 64, 25);
     internal static TaskLogBatchWriterOptions S { get; } = new(128, 4, 2);
     internal static TaskLogBatchWriterOptions M { get; } = new(128, 8, 5);
     internal static TaskLogBatchWriterOptions L { get; } = new(128, 16, 10);
@@ -35,6 +34,8 @@ internal sealed record TaskLogBatchWriterSnapshot(
 
 internal sealed class TaskLogBatchWriter : IAsyncDisposable
 {
+    private const int MetricWindowSize = 512;
+
     private sealed class Pending
     {
         internal required long Sequence { get; init; }
@@ -53,9 +54,17 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
     private readonly CancellationTokenSource stop = new();
     private readonly Task worker;
     private readonly object stateLock = new();
-    private readonly ConcurrentBag<double> visibility = [];
-    private readonly ConcurrentBag<double> transactions = [];
-    private readonly ConcurrentBag<int> batches = [];
+    private readonly object metricsLock = new();
+    private readonly double[] visibilityRing = new double[MetricWindowSize];
+    private readonly double[] transactionRing = new double[MetricWindowSize];
+    private int visibilityPos;
+    private int visibilityCount;
+    private double visibilityMax;
+    private int transactionPos;
+    private int transactionSampleCount;
+    private long batchSizeSum;
+    private long batchSampleCount;
+    private int batchMax;
     private long submitted;
     private long accepted;
     private long persisted;
@@ -108,7 +117,8 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
             SubmittedTicks = Stopwatch.GetTimestamp(),
             AwaitPersistence = awaitPersistence,
         };
-        WriterDiagnostics.EmitEvent("TASKLOG_ENQUEUE", $"task-{taskId}", ("taskId", taskId), ("sequence", sequence));
+        if (WriterDiagnostics.Enabled)
+            WriterDiagnostics.EmitEvent("TASKLOG_ENQUEUE", $"task-{taskId}", ("taskId", taskId), ("sequence", sequence));
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -151,14 +161,30 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
         stop.Dispose();
     }
 
-    internal TaskLogBatchWriterSnapshot Snapshot() => new(
-        Volatile.Read(ref submitted), Volatile.Read(ref accepted), Volatile.Read(ref persisted),
-        Volatile.Read(ref lost), Volatile.Read(ref errors), Volatile.Read(ref transactionCount),
-        Volatile.Read(ref retries), Volatile.Read(ref pendingAtShutdown), Volatile.Read(ref queueDepthMax),
-        Volatile.Read(ref queueDepthSamples) == 0 ? 0 : (double)Volatile.Read(ref queueDepthSum) / Volatile.Read(ref queueDepthSamples),
-        batches.IsEmpty ? 0 : batches.Average(), batches.IsEmpty ? 0 : batches.Max(),
-        Percentile(visibility, .5), Percentile(visibility, .95), Percentile(visibility, .99), visibility.IsEmpty ? 0 : visibility.Max(),
-        Percentile(transactions, .95), drained && Volatile.Read(ref pendingAtShutdown) == 0 && Volatile.Read(ref lost) == 0);
+    internal TaskLogBatchWriterSnapshot Snapshot()
+    {
+        double[] visCopy;
+        double[] txCopy;
+        double visMax;
+        double avgBatch;
+        int maxBatch;
+        lock (metricsLock)
+        {
+            visCopy = CopyRing(visibilityRing, visibilityCount);
+            txCopy = CopyRing(transactionRing, transactionSampleCount);
+            visMax = visibilityMax;
+            avgBatch = batchSampleCount == 0 ? 0 : (double)batchSizeSum / batchSampleCount;
+            maxBatch = batchMax;
+        }
+        return new(
+            Volatile.Read(ref submitted), Volatile.Read(ref accepted), Volatile.Read(ref persisted),
+            Volatile.Read(ref lost), Volatile.Read(ref errors), Volatile.Read(ref transactionCount),
+            Volatile.Read(ref retries), Volatile.Read(ref pendingAtShutdown), Volatile.Read(ref queueDepthMax),
+            Volatile.Read(ref queueDepthSamples) == 0 ? 0 : (double)Volatile.Read(ref queueDepthSum) / Volatile.Read(ref queueDepthSamples),
+            avgBatch, maxBatch,
+            Percentile(visCopy, .5), Percentile(visCopy, .95), Percentile(visCopy, .99), visMax,
+            Percentile(txCopy, .95), drained && Volatile.Read(ref pendingAtShutdown) == 0 && Volatile.Read(ref lost) == 0);
+    }
 
     private async Task ConsumeAsync()
     {
@@ -169,13 +195,29 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
                 List<Pending> batch = [];
                 if (channel.Reader.TryRead(out Pending? first)) Take(first, batch);
                 if (batch.Count == 0) continue;
-                Stopwatch window = Stopwatch.StartNew();
-                while (batch.Count < Math.Max(1, options.MaxBatchSize) && window.ElapsedMilliseconds < Math.Max(0, options.MaxWaitMs))
+                int maxBatchSize = Math.Max(1, options.MaxBatchSize);
+                int maxWaitMs = Math.Max(0, options.MaxWaitMs);
+                if (batch.Count < maxBatchSize && maxWaitMs > 0)
                 {
-                    if (channel.Reader.TryRead(out Pending? next)) { Take(next, batch); continue; }
-                    await Task.Delay(1).ConfigureAwait(false);
+                    long deadlineTicks = Stopwatch.GetTimestamp() + (long)(maxWaitMs * (Stopwatch.Frequency / 1000.0));
+                    while (batch.Count < maxBatchSize)
+                    {
+                        if (channel.Reader.TryRead(out Pending? next)) { Take(next, batch); continue; }
+                        long remainingTicks = deadlineTicks - Stopwatch.GetTimestamp();
+                        if (remainingTicks <= 0) break;
+                        int remainingMs = Math.Max(1, (int)Math.Ceiling(remainingTicks * 1000.0 / Stopwatch.Frequency));
+                        using var windowCts = new CancellationTokenSource(remainingMs);
+                        try
+                        {
+                            if (!await channel.Reader.WaitToReadAsync(windowCts.Token).ConfigureAwait(false)) break;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                    }
                 }
-                while (batch.Count < Math.Max(1, options.MaxBatchSize) && channel.Reader.TryRead(out Pending? trailing)) Take(trailing, batch);
+                while (batch.Count < maxBatchSize && channel.Reader.TryRead(out Pending? trailing)) Take(trailing, batch);
                 batch.Sort((a, b) => a.Sequence.CompareTo(b.Sequence));
                 await PersistBatchAsync(batch).ConfigureAwait(false);
             }
@@ -206,55 +248,63 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
 
     private async Task PersistBatchAsync(IReadOnlyList<Pending> batch)
     {
-        WriterDiagnostics.EmitEvent("TASKLOG_BATCH_START", $"task-{batch[0].TaskId}", ("batchSize", batch.Count), ("firstSequence", batch[0].Sequence));
-        using WriterDiagnostics.Scope writerScope = WriterDiagnostics.BeginScope("TaskLog", $"task-{batch[0].TaskId}", "TaskLogs");
+        if (WriterDiagnostics.Enabled)
+            WriterDiagnostics.EmitEvent("TASKLOG_BATCH_START", $"task-{batch[0].TaskId}", ("batchSize", batch.Count), ("firstSequence", batch[0].Sequence));
+        using WriterDiagnostics.Scope writerScope = WriterDiagnostics.Enabled
+            ? WriterDiagnostics.BeginScope("TaskLog", $"task-{batch[0].TaskId}", "TaskLogs")
+            : WriterDiagnostics.Scope.Empty;
         Exception? last = null;
-        for (int attempt = 1; attempt <= 3; attempt++)
+        const int maxAttempts = 5;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
             try
             {
-                Stopwatch timer = Stopwatch.StartNew();
+                long timerStart = Stopwatch.GetTimestamp();
                 await using SqliteConnection connection = new(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private }.ToString());
                 await connection.OpenAsync().ConfigureAwait(false);
                 await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadWrite).ConfigureAwait(false);
                 SqliteLockDiagnostics.AttachConnection(connection, "TaskLogBatchWriter", "write");
                 await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync().ConfigureAwait(false);
                 using var lockDiagnostics = SqliteLockDiagnostics.Begin("TaskLogBatchWriter", nameof(PersistBatchAsync), batch[0].TaskId, null, transaction);
+                await using SqliteCommand command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt) VALUES($task,$level,$message,$at)";
+                SqliteParameter pTask = command.Parameters.Add("$task", SqliteType.Integer);
+                SqliteParameter pLevel = command.Parameters.Add("$level", SqliteType.Text);
+                SqliteParameter pMessage = command.Parameters.Add("$message", SqliteType.Text);
+                SqliteParameter pAt = command.Parameters.Add("$at", SqliteType.Text);
                 foreach (Pending entry in batch)
                 {
-                    await using SqliteCommand command = connection.CreateCommand();
-                    command.Transaction = transaction;
-                    command.CommandText = "INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt) VALUES($task,$level,$message,$at)";
-                    command.Parameters.AddWithValue("$task", entry.TaskId);
-                    command.Parameters.AddWithValue("$level", entry.Level);
-                    command.Parameters.AddWithValue("$message", entry.Message);
-                    command.Parameters.AddWithValue("$at", entry.CreatedAt);
+                    pTask.Value = entry.TaskId;
+                    pLevel.Value = entry.Level;
+                    pMessage.Value = entry.Message;
+                    pAt.Value = entry.CreatedAt;
                     SqliteLockDiagnostics.RecordWrite("TaskLogBatchWriter", "TaskLogs");
                     try { await command.ExecuteNonQueryAsync().ConfigureAwait(false); }
                     catch (Exception error) { SqliteLockDiagnostics.ObserveException(error, "task log batch", worker: "TaskLogBatchWriter"); throw; }
                 }
                 await transaction.CommitAsync().ConfigureAwait(false);
                 lockDiagnostics?.Complete("commit");
-                double duration = timer.Elapsed.TotalMilliseconds;
+                double duration = Stopwatch.GetElapsedTime(timerStart).TotalMilliseconds;
                 Interlocked.Increment(ref transactionCount);
-                transactions.Add(duration);
-                batches.Add(batch.Count);
-                WriterDiagnostics.EmitEvent("TASKLOG_BATCH_COMMIT", $"task-{batch[0].TaskId}", ("batchSize", batch.Count), ("durationMs", duration), ("attempt", attempt));
+                RecordBatchMetrics(duration, batch);
+                if (WriterDiagnostics.Enabled)
+                    WriterDiagnostics.EmitEvent("TASKLOG_BATCH_COMMIT", $"task-{batch[0].TaskId}", ("batchSize", batch.Count), ("durationMs", duration), ("attempt", attempt));
                 foreach (Pending entry in batch)
                 {
                     Interlocked.Increment(ref persisted);
-                    visibility.Add(Stopwatch.GetElapsedTime(entry.SubmittedTicks).TotalMilliseconds);
                     if (entry.AwaitPersistence) entry.Ack.TrySetResult(true);
-                    WriterDiagnostics.EmitEvent("TASKLOG_ACK", $"task-{entry.TaskId}", ("taskId", entry.TaskId), ("sequence", entry.Sequence));
+                    if (WriterDiagnostics.Enabled)
+                        WriterDiagnostics.EmitEvent("TASKLOG_ACK", $"task-{entry.TaskId}", ("taskId", entry.TaskId), ("sequence", entry.Sequence));
                 }
                 return;
             }
-            catch (Exception error) when (IsRetryable(error) && attempt < 3)
+            catch (Exception error) when (IsRetryable(error) && attempt < maxAttempts)
             {
                 last = error;
                 SqliteLockDiagnostics.ObserveException(error, "task log batch", worker: "TaskLogBatchWriter");
                 Interlocked.Increment(ref retries);
-                await Task.Delay(5 * attempt).ConfigureAwait(false);
+                await Task.Delay(25 * (1 << (attempt - 1))).ConfigureAwait(false);
             }
             catch (Exception error)
             {
@@ -269,6 +319,37 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
             if (entry.AwaitPersistence) entry.Ack.TrySetException(last ?? new InvalidOperationException("TaskLog batch failed."));
     }
 
+    private void RecordBatchMetrics(double durationMs, IReadOnlyList<Pending> batch)
+    {
+        lock (metricsLock)
+        {
+            transactionRing[transactionPos] = durationMs;
+            transactionPos = (transactionPos + 1) % MetricWindowSize;
+            if (transactionSampleCount < MetricWindowSize) transactionSampleCount++;
+
+            batchSizeSum += batch.Count;
+            batchSampleCount++;
+            if (batch.Count > batchMax) batchMax = batch.Count;
+
+            foreach (Pending entry in batch)
+            {
+                double elapsedMs = Stopwatch.GetElapsedTime(entry.SubmittedTicks).TotalMilliseconds;
+                visibilityRing[visibilityPos] = elapsedMs;
+                visibilityPos = (visibilityPos + 1) % MetricWindowSize;
+                if (visibilityCount < MetricWindowSize) visibilityCount++;
+                if (elapsedMs > visibilityMax) visibilityMax = elapsedMs;
+            }
+        }
+    }
+
+    private static double[] CopyRing(double[] ring, int count)
+    {
+        if (count == 0) return [];
+        double[] copy = new double[count];
+        Array.Copy(ring, copy, count);
+        return copy;
+    }
+
     private static bool IsRetryable(Exception error) => error.Message.Contains("busy", StringComparison.OrdinalIgnoreCase) || error.Message.Contains("locked", StringComparison.OrdinalIgnoreCase);
     private void SampleQueue(long value)
     {
@@ -277,9 +358,10 @@ internal sealed class TaskLogBatchWriter : IAsyncDisposable
         int current;
         do { current = Volatile.Read(ref queueDepthMax); if (value <= current) return; } while (Interlocked.CompareExchange(ref queueDepthMax, (int)value, current) != current);
     }
-    private static double Percentile(IEnumerable<double> values, double p)
+    private static double Percentile(double[] values, double p)
     {
-        double[] sorted = values.Order().ToArray();
-        return sorted.Length == 0 ? 0 : sorted[(int)Math.Floor((sorted.Length - 1) * p)];
+        if (values.Length == 0) return 0;
+        Array.Sort(values);
+        return values[(int)Math.Floor((values.Length - 1) * p)];
     }
 }

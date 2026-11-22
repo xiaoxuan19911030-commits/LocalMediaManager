@@ -166,5 +166,11 @@ public sealed class AutomationPlanStore
             await using SqliteCommand q = c.CreateCommand(); q.CommandText = "UPDATE AutomationPlanSchedules SET NextRunAt=$next,UpdatedAt=$at WHERE Id=$id"; q.Parameters.AddWithValue("$next", (object?)next?.ToString("O") ?? DBNull.Value); q.Parameters.AddWithValue("$at", Now()); q.Parameters.AddWithValue("$id", schedule.Id); await q.ExecuteNonQueryAsync(token);
         }
     }
-    private async Task<SqliteConnection> OpenAsync(CancellationToken token) { var c=new SqliteConnection($"Data Source={databasePath};Mode=ReadWrite;Cache=Private"); await c.OpenAsync(token); await using SqliteCommand q=c.CreateCommand(); q.CommandText="PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;"; await q.ExecuteNonQueryAsync(token); return c; }
+    private async Task<SqliteConnection> OpenAsync(CancellationToken token)
+    {
+        var c = new SqliteConnection($"Data Source={databasePath};Mode=ReadWrite;Cache=Private");
+        await c.OpenAsync(token);
+        await SqlitePriority.ConfigureForegroundConnectionAsync(c, SqliteOpenMode.ReadWrite, token, busyTimeoutOverrideMs: 5000);
+        return c;
+    }
 }

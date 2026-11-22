@@ -14,22 +14,30 @@ public sealed record PlaybackSettingsDto(
 
 public sealed class PlaybackSettingsService(string databasePath, string legacyConfigDatabasePath)
 {
+    private readonly object legacyLock = new();
+    private long legacyLastWriteTicks = long.MinValue;
+    private long legacyFileLength = -1;
+    private string? cachedLegacyPlayer;
+
     public async Task<PlaybackSettingsDto> ReadAsync(CancellationToken cancellationToken = default)
     {
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key='playback.playerPath'";
-        string raw = (await command.ExecuteScalarAsync(cancellationToken))?.ToString() ?? "\"\"";
-        string path = Deserialize(raw);
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken)) {
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "SELECT Key, ValueJson FROM AppSettings WHERE Key LIKE 'playback.%'";
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) {
+                if (!reader.IsDBNull(0) && !reader.IsDBNull(1))
+                    values[reader.GetString(0)] = reader.GetString(1);
+            }
+        }
+        string path = values.TryGetValue("playback.playerPath", out string? rawPath) ? Deserialize(rawPath) : "";
         if (string.IsNullOrWhiteSpace(path))
             path = await ReadLegacyPlayerAsync(cancellationToken) ?? "";
         var result = new PlaybackSettingsDto(path, string.IsNullOrWhiteSpace(path));
         foreach (var (key, apply) in SettingsReaders(result)) {
-            await using SqliteCommand setting = connection.CreateCommand();
-            setting.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key=$key";
-            setting.Parameters.AddWithValue("$key", key);
-            string? value = (await setting.ExecuteScalarAsync(cancellationToken))?.ToString();
-            if (!string.IsNullOrWhiteSpace(value)) result = apply(result, value);
+            if (values.TryGetValue(key, out string? value) && !string.IsNullOrWhiteSpace(value))
+                result = apply(result, value);
         }
         return Normalize(result);
     }
@@ -45,22 +53,7 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
             throw new ArgumentException("播放器路径必须指向现有的 Windows 可执行文件。");
 
         PlaybackSettingsDto clean = Normalize(input with { PlayerPath = path, UseSystemDefault = path.Length == 0 });
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
-        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
-        foreach (var (key, value, type) in SettingValues(clean)) {
-            await using SqliteCommand command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = """
-                INSERT INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES($key,$value,$type,$at)
-                ON CONFLICT(Key) DO UPDATE SET ValueJson=excluded.ValueJson,ValueType=excluded.ValueType,UpdatedAt=excluded.UpdatedAt
-                """;
-            command.Parameters.AddWithValue("$key", key);
-            command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(value));
-            command.Parameters.AddWithValue("$type", type);
-            command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
-            await command.ExecuteNonQueryAsync(cancellationToken);
-        }
-        await transaction.CommitAsync(cancellationToken);
+        await SaveEntriesAsync(SettingValues(clean), cancellationToken);
         return clean;
     }
 
@@ -68,23 +61,31 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
     {
         PlaybackSettingsDto current = await ReadAsync(cancellationToken);
         PlaybackSettingsDto clean = Normalize(input with { PlayerPath = current.PlayerPath, UseSystemDefault = current.UseSystemDefault });
+        await SaveEntriesAsync(SettingValues(clean).Where(item => item.Key != "playback.playerPath"), cancellationToken);
+        return clean;
+    }
+
+    private async Task SaveEntriesAsync(IEnumerable<(string Key, object Value, string Type)> entries, CancellationToken cancellationToken)
+    {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
-        foreach (var (key, value, type) in SettingValues(clean).Where(item => item.Key != "playback.playerPath")) {
-            await using SqliteCommand command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = """
-                INSERT INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES($key,$value,$type,$at)
-                ON CONFLICT(Key) DO UPDATE SET ValueJson=excluded.ValueJson,ValueType=excluded.ValueType,UpdatedAt=excluded.UpdatedAt
-                """;
-            command.Parameters.AddWithValue("$key", key);
-            command.Parameters.AddWithValue("$value", JsonSerializer.Serialize(value));
-            command.Parameters.AddWithValue("$type", type);
-            command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+        await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES($key,$value,$type,$at)
+            ON CONFLICT(Key) DO UPDATE SET ValueJson=excluded.ValueJson,ValueType=excluded.ValueType,UpdatedAt=excluded.UpdatedAt
+            """;
+        SqliteParameter keyParam = command.Parameters.Add("$key", SqliteType.Text);
+        SqliteParameter valueParam = command.Parameters.Add("$value", SqliteType.Text);
+        SqliteParameter typeParam = command.Parameters.Add("$type", SqliteType.Text);
+        command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+        foreach (var (key, value, type) in entries) {
+            keyParam.Value = key;
+            valueParam.Value = JsonSerializer.Serialize(value);
+            typeParam.Value = type;
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
         await transaction.CommitAsync(cancellationToken);
-        return clean;
     }
 
     private static PlaybackSettingsDto Normalize(PlaybackSettingsDto value) => value with {
@@ -143,8 +144,16 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
 
     private async Task<string?> ReadLegacyPlayerAsync(CancellationToken cancellationToken)
     {
-        if (!File.Exists(legacyConfigDatabasePath))
+        FileInfo info = new(legacyConfigDatabasePath);
+        if (!info.Exists)
             return null;
+        long mtime = info.LastWriteTimeUtc.Ticks;
+        long length = info.Length;
+        lock (legacyLock) {
+            if (legacyLastWriteTicks == mtime && legacyFileLength == length)
+                return cachedLegacyPlayer;
+        }
+        string? resolved = null;
         try
         {
             await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
@@ -154,20 +163,27 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
                 Cache = SqliteCacheMode.Private,
             }.ToString());
             await connection.OpenAsync(cancellationToken);
+            await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadOnly, cancellationToken);
             await using SqliteCommand command = connection.CreateCommand();
             command.CommandText = "SELECT ConfigValue FROM app_configs WHERE ConfigName='WindowConfig.Settings' LIMIT 1";
             string? json = (await command.ExecuteScalarAsync(cancellationToken))?.ToString();
             JsonNode? node = string.IsNullOrWhiteSpace(json) ? null : JsonNode.Parse(json);
-            return node?["VideoPlayerPath"]?.GetValue<string>();
+            resolved = node?["VideoPlayerPath"]?.GetValue<string>();
         }
         catch (SqliteException)
         {
-            return null;
+            resolved = null;
         }
         catch (JsonException)
         {
-            return null;
+            resolved = null;
         }
+        lock (legacyLock) {
+            legacyLastWriteTicks = mtime;
+            legacyFileLength = length;
+            cachedLegacyPlayer = resolved;
+        }
+        return resolved;
     }
 
     private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token)
@@ -179,6 +195,7 @@ public sealed class PlaybackSettingsService(string databasePath, string legacyCo
             Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync(token);
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, mode, token);
         return connection;
     }
 

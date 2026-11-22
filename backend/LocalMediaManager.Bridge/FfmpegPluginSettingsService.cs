@@ -92,9 +92,8 @@ public sealed class FfmpegPluginSettingsService(string databasePath)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(token);
-        await using SqliteCommand pragma = connection.CreateCommand();
-        pragma.CommandText = "PRAGMA busy_timeout=5000;";
-        await pragma.ExecuteNonQueryAsync(token);
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, mode, token,
+            busyTimeoutOverrideMs: mode == SqliteOpenMode.ReadOnly ? null : 5000);
         return connection;
     }
 }

@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace LocalMediaManager.RemoteEdge;
 
 public enum EdgeRateLimitCategory
@@ -18,35 +20,41 @@ public sealed record EdgeRateLimitDecision(
 
 public sealed class EdgeRateLimiter
 {
-    private static readonly IReadOnlyDictionary<EdgeRateLimitCategory, RateLimitRule> Rules =
-        new Dictionary<EdgeRateLimitCategory, RateLimitRule>
-        {
-            [EdgeRateLimitCategory.SensitiveAuth] = new(20, TimeSpan.FromMinutes(1)),
-            [EdgeRateLimitCategory.GeneralApi] = new(1200, TimeSpan.FromMinutes(1)),
-            [EdgeRateLimitCategory.Media] = new(6000, TimeSpan.FromMinutes(1)),
-            [EdgeRateLimitCategory.Health] = new(120, TimeSpan.FromMinutes(1))
-        };
+    private static readonly RateLimitRule[] Rules =
+    [
+        new(20, TimeSpan.FromMinutes(1)),    // SensitiveAuth
+        new(1200, TimeSpan.FromMinutes(1)),  // GeneralApi
+        new(6000, TimeSpan.FromMinutes(1)),  // Media
+        new(120, TimeSpan.FromMinutes(1)),   // Health
+    ];
 
     private readonly Func<DateTimeOffset> utcNow;
-    private readonly Dictionary<string, RateWindow> windows = new(StringComparer.Ordinal);
-    private readonly object gate = new();
+    private readonly ConcurrentDictionary<(string Client, EdgeRateLimitCategory Category), RateWindow> windows = new();
+    private long requestSequence;
 
     public EdgeRateLimiter(Func<DateTimeOffset>? utcNow = null) => this.utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
 
     public EdgeRateLimitDecision TryEnter(string clientAddress, string? path)
     {
         EdgeRateLimitCategory category = Classify(path);
-        RateLimitRule rule = Rules[category];
+        RateLimitRule rule = Rules[(int)category];
         string client = string.IsNullOrWhiteSpace(clientAddress) ? "unknown" : clientAddress;
-        string key = $"{client}|{category}";
-        lock (gate)
+        DateTimeOffset now = utcNow();
+        RateWindow window = windows.GetOrAdd((client, category), static (_, state) => new RateWindow(state.Rule, state.Now), (Rule: rule, Now: now));
+        EdgeRateLimitDecision decision = window.TryEnter(now, category);
+
+        if ((Interlocked.Increment(ref requestSequence) & 0x3FF) == 0 && windows.Count > 256)
+            PruneExpired(now);
+
+        return decision;
+    }
+
+    private void PruneExpired(DateTimeOffset now)
+    {
+        foreach (var pair in windows)
         {
-            if (!windows.TryGetValue(key, out RateWindow? window))
-            {
-                window = new RateWindow(rule, utcNow());
-                windows[key] = window;
-            }
-            return window.TryEnter(utcNow()) with { Category = category };
+            if (pair.Value.IsExpired(now))
+                windows.TryRemove(pair.Key, out _);
         }
     }
 
@@ -72,6 +80,7 @@ public sealed class EdgeRateLimiter
 
     private sealed class RateWindow
     {
+        private readonly object windowLock = new();
         private readonly RateLimitRule rule;
         private DateTimeOffset resetAt;
         private int count;
@@ -82,15 +91,23 @@ public sealed class EdgeRateLimiter
             resetAt = now.Add(rule.Window);
         }
 
-        public EdgeRateLimitDecision TryEnter(DateTimeOffset now)
+        public bool IsExpired(DateTimeOffset now)
         {
-            if (now >= resetAt)
+            lock (windowLock) return now >= resetAt;
+        }
+
+        public EdgeRateLimitDecision TryEnter(DateTimeOffset now, EdgeRateLimitCategory category)
+        {
+            lock (windowLock)
             {
-                count = 0;
-                resetAt = now.Add(rule.Window);
+                if (now >= resetAt)
+                {
+                    count = 0;
+                    resetAt = now.Add(rule.Window);
+                }
+                count++;
+                return new(count <= rule.Limit, category, count, rule.Limit, rule.Window, resetAt - now);
             }
-            count++;
-            return new(count <= rule.Limit, default, count, rule.Limit, rule.Window, resetAt - now);
         }
     }
 

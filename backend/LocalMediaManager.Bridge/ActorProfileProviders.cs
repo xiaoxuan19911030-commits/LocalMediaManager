@@ -39,10 +39,15 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
     WikipediaJpActorProfileProvider wikipedia, ActorProfileService profiles, MovieImageImporter? imageImporter = null, JavBusProvider? javBus = null,
     AmaneActorProfileProvider? amane = null, MockActorProfileProvider? mock = null)
 {
-    public async Task<ActorProfilePreview> PreviewAsync(long actorId, string? source, CancellationToken cancellationToken)
+    public Task<ActorProfilePreview> PreviewAsync(long actorId, string? source, CancellationToken cancellationToken) =>
+        PreviewCoreAsync(actorId, source, stopWhenComplete: false, cancellationToken);
+
+    private sealed record ActorExistingState(string Name, IReadOnlyList<string> Aliases, bool HasBirth, bool HasHeight, bool HasCup, bool HasDesc, bool HasAvatar);
+
+    private async Task<ActorProfilePreview> PreviewCoreAsync(long actorId, string? source, bool stopWhenComplete, CancellationToken cancellationToken, ActorExistingState? existing = null)
     {
         if (actorId <= 0) throw new ArgumentOutOfRangeException(nameof(actorId));
-        (string Name, IReadOnlyList<string> Aliases) actor = await ReadActorAsync(actorId, cancellationToken);
+        ActorExistingState actor = existing ?? await ReadActorStateAsync(actorId, cancellationToken);
         var candidates = new List<ActorProfileCandidate>();
         var warnings = new List<string>();
         foreach ((IActorProfileProvider provider, WebMetadataSettingsDto providerSettings) in await ProvidersAsync(source)) {
@@ -50,6 +55,8 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
             try {
                 candidates.AddRange((await provider.SearchAsync(actor.Name, actor.Aliases, providerSettings, cancellationToken))
                     .Where(candidate => candidate.Confidence >= 0.85));
+                if (stopWhenComplete && HasCompleteCoreProfile(actor, candidates))
+                    break;
             } catch (Exception error) when (error is not OperationCanceledException) {
                 warnings.Add($"{provider.Name}: {SafeError(error)}");
             }
@@ -57,97 +64,129 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         return new(actorId, candidates, warnings);
     }
 
+    private static bool HasCompleteCoreProfile(ActorExistingState existing, IReadOnlyList<ActorProfileCandidate> candidates)
+    {
+        if (!candidates.Any(c => c.Confidence >= 0.95 || candidates.Count == 1)) return false;
+        bool hasBirth = existing.HasBirth || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.BirthDate));
+        bool hasHeight = existing.HasHeight || candidates.Any(c => c.Profile.HeightCm is >= 100 and <= 250);
+        bool hasCup = existing.HasCup || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.Cup));
+        bool hasDesc = existing.HasDesc || candidates.Any(c => !string.IsNullOrWhiteSpace(c.Profile.Description));
+        bool hasAvatar = existing.HasAvatar || candidates.Any(c => c.Confidence >= 0.9 && !string.IsNullOrWhiteSpace(c.Profile.AvatarUrl));
+        return hasBirth && hasHeight && hasCup && hasDesc && hasAvatar;
+    }
+
     public Task<ActorProfileMergeResult> ApplyAsync(long actorId, ActorProfileCandidate candidate, CancellationToken cancellationToken) =>
         profiles.MergeAsync(actorId, candidate, cancellationToken);
 
     public async Task<ActorProfileCompleteResult> CompleteMissingAsync(ActorProfileCompleteCommand command, CancellationToken cancellationToken,
         Func<int, int, ActorProfileTarget, Task>? onActorStart = null,
-        Func<ActorProfileTarget, string, Task>? onActorLog = null)
+        Func<ActorProfileTarget, string, Task>? onActorLog = null,
+        Func<CancellationToken, Task<bool>>? shouldStop = null)
     {
         IReadOnlyList<ActorProfileTarget> targets = await ReadTargetsAsync(command, cancellationToken);
+        int checkedCount = 0;
         int updatedProfiles = 0;
         int downloadedAvatars = 0;
         int skipped = 0;
-        var warnings = new List<string>();
-        HashSet<string>? avatarSources = null;
+        var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        HashSet<string>? enabledAvatarSources = imageImporter is null ? null
+            : (await ProvidersAsync(null))
+                .Where(value => value.Item2.Enabled && value.Item2.DownloadImages)
+                .Select(value => value.Item1.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        int index = 0;
-        foreach (ActorProfileTarget actor in targets) {
-            cancellationToken.ThrowIfCancellationRequested();
-            index++;
-            if (onActorStart is not null) await onActorStart(index, targets.Count, actor);
-            try {
-                ActorProfilePreview preview = await PreviewAsync(actor.Id, null, cancellationToken);
-                warnings.AddRange(preview.Warnings);
-                if (onActorLog is not null)
-                    foreach (string warning in preview.Warnings) await onActorLog(actor, warning);
-                ActorProfileCandidate? candidate = preview.Candidates.FirstOrDefault(value => value.Confidence >= 0.95)
-                    ?? (preview.Candidates.Count == 1 ? preview.Candidates[0] : null);
-                if (candidate is null) {
-                    string message = preview.Warnings.FirstOrDefault() ?? $"{actor.Name}: 未找到可自动确认的资料候选。";
-                    warnings.Add(message);
-                    if (onActorLog is not null) await onActorLog(actor, message);
-                    int javBusAvatars = await TryDownloadJavBusActorAvatarAsync(actor, warnings, onActorLog, cancellationToken);
-                    downloadedAvatars += javBusAvatars;
-                    if (javBusAvatars == 0) skipped++;
-                    continue;
-                }
+        int startedIndex = 0;
+        int stopped = 0;
+        int parallelism = targets.Count > 1 ? 3 : 1;
+        using var stopCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-                var updatedFields = new List<string>();
-                foreach (ActorProfileCandidate item in preview.Candidates.Where(value => value.Confidence >= 0.85)) {
-                    ActorProfileMergeResult merge = await ApplyAsync(actor.Id, item, cancellationToken);
-                    updatedFields.AddRange(merge.UpdatedFields);
-                    if (onActorLog is not null && item.Diagnostic is not null)
-                        await onActorLog(actor, $"{item.Source} 演员资料诊断：{item.Diagnostic}；本来源保存字段：{string.Join(", ", merge.UpdatedFields)}。");
-                }
-                if (updatedFields.Count > 0) updatedProfiles++;
-                if (onActorLog is not null)
-                    await onActorLog(actor, updatedFields.Count > 0
-                        ? $"按来源优先级补全资料，新增字段：{string.Join(", ", updatedFields.Distinct(StringComparer.OrdinalIgnoreCase))}。"
-                        : $"已匹配 {candidate.Source}，资料无需更新。");
-
-                bool avatarReady = false;
-                if (imageImporter is not null) {
-                    HashSet<string> enabledSources = avatarSources ??= (await ProvidersAsync(null))
-                        .Where(value => value.Item2.Enabled && value.Item2.DownloadImages)
-                        .Select(value => value.Item1.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                    foreach (ActorProfileCandidate avatarCandidate in preview.Candidates
-                        .Where(value => value.Confidence >= 0.9 && !string.IsNullOrWhiteSpace(value.Profile.AvatarUrl)
-                            && enabledSources.Contains(value.Source))
-                        .DistinctBy(value => (value.Source, value.Profile.AvatarUrl))) {
-                        AmaneSettingsDto? amaneSettings = avatarCandidate.Source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
-                            ? await settings.ReadAmaneAsync() : null;
-                        MovieImageImportResult avatar = await imageImporter.ImportActorImagesAsync(
-                            [new ActorImageImportTarget(actor.Id, actor.Name, avatarCandidate.Profile.AvatarUrl!)], avatarCandidate.Source,
-                            20, overwrite: false, cancellationToken, amaneSettings?.ApiToken, amaneSettings?.BaseUrl,
-                            network: await settings.ReadNetworkAsync());
-                        downloadedAvatars += avatar.ActorImagesDownloaded;
-                        warnings.AddRange(avatar.Warnings);
-                        if (onActorLog is not null) {
-                            if (avatar.ActorImagesDownloaded > 0) await onActorLog(actor, $"演员头像已从 {avatarCandidate.Source} 补齐。");
-                            foreach (string warning in avatar.Warnings) await onActorLog(actor, $"{avatarCandidate.Source}: {warning}");
-                        }
-                        // No download and no error means an existing valid avatar was protected.
-                        if (avatar.ActorImagesDownloaded > 0 || avatar.Warnings.Count == 0) {
-                            avatarReady = true;
-                            break;
-                        }
+        try {
+            await Parallel.ForEachAsync(targets,
+                new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = stopCts.Token },
+                async (actor, actorToken) => {
+                    actorToken.ThrowIfCancellationRequested();
+                    if (shouldStop is not null && await shouldStop(actorToken)) {
+                        Interlocked.Exchange(ref stopped, 1);
+                        stopCts.Cancel();
+                        return;
                     }
-                }
-                if (!avatarReady) {
-                    int javBusAvatars = await TryDownloadJavBusActorAvatarAsync(actor, warnings, onActorLog, cancellationToken);
-                    downloadedAvatars += javBusAvatars;
-                    if (javBusAvatars == 0) skipped++;
-                }
-            } catch (Exception error) when (error is not OperationCanceledException) {
-                skipped++;
-                string message = $"{actor.Name}: {SafeError(error)}";
-                warnings.Add(message);
-                if (onActorLog is not null) await onActorLog(actor, message);
-            }
+                    int index = Interlocked.Increment(ref startedIndex);
+                    if (onActorStart is not null) await onActorStart(index, targets.Count, actor);
+                    Interlocked.Increment(ref checkedCount);
+                    var localWarnings = new List<string>();
+                    try {
+                        ActorExistingState existingState = await ReadActorStateAsync(actor.Id, actorToken);
+                        ActorProfilePreview preview = await PreviewCoreAsync(actor.Id, null, stopWhenComplete: true, actorToken, existingState);
+                        foreach (string w in preview.Warnings) warnings.Enqueue(w);
+                        if (onActorLog is not null)
+                            foreach (string warning in preview.Warnings) await onActorLog(actor, warning);
+                        ActorProfileCandidate? candidate = preview.Candidates.FirstOrDefault(value => value.Confidence >= 0.95)
+                            ?? (preview.Candidates.Count == 1 ? preview.Candidates[0] : null);
+                        if (candidate is null) {
+                            string message = preview.Warnings.FirstOrDefault() ?? $"{actor.Name}: 未找到可自动确认的资料候选。";
+                            warnings.Enqueue(message);
+                            if (onActorLog is not null) await onActorLog(actor, message);
+                            int javBusAvatars = existingState.HasAvatar ? 0 : await TryDownloadJavBusActorAvatarAsync(actor, localWarnings, onActorLog, actorToken);
+                            foreach (string w in localWarnings) warnings.Enqueue(w);
+                            Interlocked.Add(ref downloadedAvatars, javBusAvatars);
+                            if (javBusAvatars == 0) Interlocked.Increment(ref skipped);
+                            return;
+                        }
+
+                        var updatedFields = new List<string>();
+                        foreach (ActorProfileCandidate item in preview.Candidates.Where(value => value.Confidence >= 0.85)) {
+                            ActorProfileMergeResult merge = await ApplyAsync(actor.Id, item, actorToken);
+                            updatedFields.AddRange(merge.UpdatedFields);
+                            if (onActorLog is not null && item.Diagnostic is not null)
+                                await onActorLog(actor, $"{item.Source} 演员资料诊断：{item.Diagnostic}；本来源保存字段：{string.Join(", ", merge.UpdatedFields)}。");
+                        }
+                        if (updatedFields.Count > 0) Interlocked.Increment(ref updatedProfiles);
+                        if (onActorLog is not null)
+                            await onActorLog(actor, updatedFields.Count > 0
+                                ? $"按来源优先级补全资料，新增字段：{string.Join(", ", updatedFields.Distinct(StringComparer.OrdinalIgnoreCase))}。"
+                                : $"已匹配 {candidate.Source}，资料无需更新。");
+
+                        bool avatarReady = existingState.HasAvatar;
+                        if (!avatarReady && imageImporter is not null && enabledAvatarSources is not null) {
+                            foreach (ActorProfileCandidate avatarCandidate in preview.Candidates
+                                .Where(value => value.Confidence >= 0.9 && !string.IsNullOrWhiteSpace(value.Profile.AvatarUrl)
+                                    && enabledAvatarSources.Contains(value.Source))
+                                .DistinctBy(value => (value.Source, value.Profile.AvatarUrl))) {
+                                AmaneSettingsDto? amaneSettings = avatarCandidate.Source.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+                                    ? await settings.ReadAmaneAsync() : null;
+                                MovieImageImportResult avatar = await imageImporter.ImportActorImagesAsync(
+                                    [new ActorImageImportTarget(actor.Id, actor.Name, avatarCandidate.Profile.AvatarUrl!)], avatarCandidate.Source,
+                                    20, overwrite: false, actorToken, amaneSettings?.ApiToken, amaneSettings?.BaseUrl,
+                                    network: await settings.ReadNetworkAsync());
+                                Interlocked.Add(ref downloadedAvatars, avatar.ActorImagesDownloaded);
+                                foreach (string w in avatar.Warnings) warnings.Enqueue(w);
+                                if (onActorLog is not null) {
+                                    if (avatar.ActorImagesDownloaded > 0) await onActorLog(actor, $"演员头像已从 {avatarCandidate.Source} 补齐。");
+                                    foreach (string warning in avatar.Warnings) await onActorLog(actor, $"{avatarCandidate.Source}: {warning}");
+                                }
+                                if (avatar.ActorImagesDownloaded > 0 || avatar.Warnings.Count == 0) {
+                                    avatarReady = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!avatarReady) {
+                            int javBusAvatars = await TryDownloadJavBusActorAvatarAsync(actor, localWarnings, onActorLog, actorToken);
+                            foreach (string w in localWarnings) warnings.Enqueue(w);
+                            Interlocked.Add(ref downloadedAvatars, javBusAvatars);
+                            if (javBusAvatars == 0 && updatedFields.Count == 0) Interlocked.Increment(ref skipped);
+                        }
+                    } catch (Exception error) when (error is not OperationCanceledException) {
+                        Interlocked.Increment(ref skipped);
+                        string message = $"{actor.Name}: {SafeError(error)}";
+                        warnings.Enqueue(message);
+                        if (onActorLog is not null) await onActorLog(actor, message);
+                    }
+                });
+        } catch (OperationCanceledException) when (Volatile.Read(ref stopped) == 1 && !cancellationToken.IsCancellationRequested) {
+            // Stopped gracefully due to pause/external command.
         }
 
-        return new(targets.Count, updatedProfiles, downloadedAvatars, skipped, warnings.Take(8).ToArray());
+        return new(checkedCount, updatedProfiles, downloadedAvatars, skipped, warnings.Take(8).ToArray());
     }
 
     private async Task<IReadOnlyList<(IActorProfileProvider, WebMetadataSettingsDto)>> ProvidersAsync(string? source)
@@ -175,17 +214,16 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         JavBusSettingsDto javBusSettings = await settings.ReadJavBusAsync();
         if (!javBusSettings.Enabled || !javBusSettings.DownloadImages) return 0;
 
-        (string Name, IReadOnlyList<string> Aliases) actorInfo = await ReadActorAsync(actor.Id, cancellationToken);
+        ActorExistingState actorInfo = await ReadActorStateAsync(actor.Id, cancellationToken);
         IReadOnlyList<string> codes = await ReadRelatedMovieCodesAsync(actor.Id, cancellationToken);
         if (codes.Count == 0) {
             if (onActorLog is not null) await onActorLog(actor, "未找到可用于 JavBus 头像兜底的关联影片番号。");
             return 0;
         }
 
-        var context = new MetadataProviderContext(await settings.ReadMetaTubeAsync(), javBusSettings, "JavBus",
-            await settings.ReadDmmAsync(), await settings.ReadJavDbAsync(), await settings.ReadNetworkAsync()) {
-            MdcNg = await settings.ReadMdcNgAsync(),
-            Amane = await settings.ReadAmaneAsync(),
+        MetadataProviderContext context = (await settings.ReadAllContextAsync(cancellationToken)) with {
+            JavBus = javBusSettings,
+            PreferredSource = "JavBus",
         };
         HashSet<string> names = new[] { actorInfo.Name }.Concat(actorInfo.Aliases)
             .Select(NormalizeActorName)
@@ -224,18 +262,35 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
         return 0;
     }
 
-    private async Task<(string, IReadOnlyList<string>)> ReadActorAsync(long actorId, CancellationToken cancellationToken)
+    private async Task<SqliteConnection> OpenReadOnlyAsync(CancellationToken cancellationToken)
     {
-        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(cancellationToken);
+        await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly, cancellationToken);
+        return connection;
+    }
+
+    private async Task<ActorExistingState> ReadActorStateAsync(long actorId, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenReadOnlyAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT Name,Alias FROM Actors WHERE Id=$id AND Id>0";
+        command.CommandText = """
+            SELECT Name, Alias, BirthDate, HeightCm, Cup, Description,
+                   (SELECT FilePath FROM Images WHERE ActorId=Actors.Id AND ImageType='ActorAvatar' AND trim(COALESCE(FilePath,''))<>'' ORDER BY IsPrimary DESC, Id LIMIT 1)
+              FROM Actors WHERE Id=$id AND Id>0
+            """;
         command.Parameters.AddWithValue("$id", actorId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) throw new KeyNotFoundException($"Actor {actorId} was not found.");
         string name = reader.GetString(0);
         string[] aliases = reader.IsDBNull(1) ? [] : reader.GetString(1).Split([',', '，', '/', '／'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        return (name, aliases);
+        bool hasBirth = !reader.IsDBNull(2) && !string.IsNullOrWhiteSpace(reader.GetString(2));
+        bool hasHeight = !reader.IsDBNull(3) && reader.GetInt32(3) is >= 100 and <= 250;
+        bool hasCup = !reader.IsDBNull(4) && !string.IsNullOrWhiteSpace(reader.GetString(4));
+        bool hasDesc = !reader.IsDBNull(5) && !string.IsNullOrWhiteSpace(reader.GetString(5));
+        string? avatarPath = reader.IsDBNull(6) ? null : reader.GetString(6);
+        bool hasAvatar = !string.IsNullOrWhiteSpace(avatarPath) && MediaStoragePathCompatibility.Exists(avatarPath);
+        return new(name, aliases, hasBirth, hasHeight, hasCup, hasDesc, hasAvatar);
     }
 
     internal Task<IReadOnlyList<ActorProfileTarget>> ReadTargetsAsync(ActorProfileCompleteCommand command, CancellationToken cancellationToken)
@@ -248,9 +303,13 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
     internal async Task<int> CountTargetsAsync(ActorProfileCompleteCommand command, CancellationToken cancellationToken)
     {
         string search = command.AllActors ? "" : command.Search?.Trim() ?? "";
-        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
-        await connection.OpenAsync(cancellationToken);
-        connection.CreateFunction("lmm_file_exists", (string? path) => MediaStoragePathCompatibility.Exists(path) ? 1L : 0L);
+        await using var connection = await OpenReadOnlyAsync(cancellationToken);
+        var existsMemo = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        connection.CreateFunction("lmm_file_exists", (string? path) => {
+            if (string.IsNullOrWhiteSpace(path)) return 0L;
+            if (!existsMemo.TryGetValue(path, out bool exists)) existsMemo[path] = exists = MediaStoragePathCompatibility.Exists(path);
+            return exists ? 1L : 0L;
+        });
         await using var count = connection.CreateCommand();
         count.CommandText = $"SELECT COUNT(*) FROM Actors a WHERE {MissingActorPredicate}";
         count.Parameters.AddWithValue("$search", search);
@@ -270,9 +329,13 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
 
     private async Task<IReadOnlyList<ActorProfileTarget>> ReadMissingActorsAsync(string search, int limit, CancellationToken cancellationToken)
     {
-        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
-        await connection.OpenAsync(cancellationToken);
-        connection.CreateFunction("lmm_file_exists", (string? path) => MediaStoragePathCompatibility.Exists(path) ? 1L : 0L);
+        await using var connection = await OpenReadOnlyAsync(cancellationToken);
+        var existsMemo = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        connection.CreateFunction("lmm_file_exists", (string? path) => {
+            if (string.IsNullOrWhiteSpace(path)) return 0L;
+            if (!existsMemo.TryGetValue(path, out bool exists)) existsMemo[path] = exists = MediaStoragePathCompatibility.Exists(path);
+            return exists ? 1L : 0L;
+        });
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT a.Id,a.Name
@@ -294,8 +357,7 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
 
     private async Task<IReadOnlyList<string>> ReadRelatedMovieCodesAsync(long actorId, CancellationToken cancellationToken)
     {
-        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly }.ToString());
-        await connection.OpenAsync(cancellationToken);
+        await using var connection = await OpenReadOnlyAsync(cancellationToken);
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
             SELECT trim(COALESCE(m.Code,'')) AS Code
@@ -400,12 +462,30 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients) : IAct
                 string diagnostic = $"TaskId={task.Id}; status={task.Status}; elapsed={elapsed}ms; fields={fields}; field_sources={string.Join(',', sourceDetails)}; outcomes={SummarizeActorOutcomes(task.Result)}";
                 ActorProfileCandidate candidate = new(Name, match.Name, SourceUrl(actor), 0.97, profile, diagnostic);
                 recent[key] = (candidate, DateTimeOffset.UtcNow.AddMinutes(15));
+                PruneCachesIfNeeded();
                 return [candidate];
             }
             finally { gate.Release(); }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
             throw new TimeoutException($"Amane 演员来源超时：阶段={stage}；总耗时={total.ElapsedMilliseconds}ms；若已取得远端 Task ID，将保留并在下次尝试续查。");
+        }
+    }
+    private void PruneCachesIfNeeded()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (recent.Count > 500) {
+            foreach (var entry in recent)
+                if (entry.Value.Expires <= now) recent.TryRemove(entry.Key, out _);
+            if (recent.Count > 500) {
+                foreach (var oldest in recent.OrderBy(e => e.Value.Expires).Take(recent.Count - 400))
+                    recent.TryRemove(oldest.Key, out _);
+            }
+        }
+        if (actorGates.Count > 500) {
+            foreach (var entry in actorGates)
+                if (entry.Value.CurrentCount == 1 && !pendingTasks.ContainsKey(entry.Key))
+                    actorGates.TryRemove(entry.Key, out _);
         }
     }
     public Task<ProviderConnectionResult> TestConnectionAsync(WebMetadataSettingsDto settings, CancellationToken cancellationToken) =>
@@ -479,11 +559,17 @@ public sealed class ActorProfileCompleteTaskService(
         await logs.WriteAsync(id, "Info", normalized.AllActors
             ? $"演员信息补全任务已创建，将检查全部 {total} 个资料不完整的演员。"
             : $"演员信息补全任务已创建，本批将检查 {total} 个演员。", cancellationToken);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.ActorProfile);
         return new(id, "Pending", total, "演员信息补全任务已进入任务中心。");
     }
 
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "演员信息补全任务已暂停。", false);
-    public Task<TaskMutationResult> ResumeAsync(long id) => UpdateCommandAsync(id, "Pending", "Pending", "演员信息补全任务已继续。", false);
+    public async Task<TaskMutationResult> ResumeAsync(long id)
+    {
+        TaskMutationResult result = await UpdateCommandAsync(id, "Pending", "Pending", "演员信息补全任务已继续。", false);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.ActorProfile);
+        return result;
+    }
     public async Task<TaskMutationResult> CancelAsync(long id)
     {
         if (cancellations.TryGetValue(id, out CancellationTokenSource? source)) source.Cancel();
@@ -499,6 +585,7 @@ public sealed class ActorProfileCompleteTaskService(
         await ExecuteAsync(connection, "UPDATE Tasks SET Status='Pending',Stage='Pending',Progress=0,CompletedItems=0,ErrorMessage=NULL,CompletedAt=NULL,CancellationRequested=0,RetryCount=RetryCount+1,UpdatedAt=$at WHERE Id=$id", ("$at", Now()), ("$id", id));
         long total = await ScalarLongAsync(connection, "SELECT TotalItems FROM Tasks WHERE Id=$id", ("$id", id));
         await logs.WriteAsync(id, "Info", "演员信息补全任务已重新进入队列。");
+        TaskQueueWakeup.Signal(TaskQueueWakeup.ActorProfile);
         return new(id, "Pending", (int)total, "演员信息补全任务已重试。");
     }
 
@@ -510,8 +597,9 @@ public sealed class ActorProfileCompleteTaskService(
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long wakeVersion = TaskQueueWakeup.Capture(TaskQueueWakeup.ActorProfile);
                 long? id = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
-                if (id is null) { await Task.Delay(1000, stoppingToken); continue; }
+                if (id is null) { await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.ActorProfile, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[id.Value] = linked;
                 try { await RunAsync(id.Value, linked.Token); }
@@ -527,16 +615,31 @@ public sealed class ActorProfileCompleteTaskService(
     {
         ActorProfileCompleteCommand command = await ReadCommandAsync(id, token);
         int completed = 0;
+        bool paused = false;
         await logs.WriteAsync(id, "Info", "开始补全演员资料与头像。", token);
         ActorProfileCompleteResult result = await profiles.CompleteMissingAsync(command, token,
             async (index, total, actor) => {
-                completed = index - 1;
-                await UpdateProgressAsync(id, "Running", total, completed, total == 0 ? 100 : Math.Round(completed * 100d / total, 2), actor.Name, token);
-                await logs.WriteAsync(id, "Info", $"正在检查：{actor.Name}", token);
+                int progressDone = Math.Max(0, index - 1);
+                int prev;
+                do { prev = Volatile.Read(ref completed); } while (progressDone > prev && Interlocked.CompareExchange(ref completed, progressDone, prev) != prev);
+                int currentDone = Volatile.Read(ref completed);
+                await UpdateProgressAsync(id, "Running", total, currentDone, total == 0 ? 100 : Math.Round(currentDone * 100d / total, 2), actor.Name, token);
+                await logs.EnqueueDetachedAsync(id, "Info", $"正在检查：{actor.Name}", token);
             },
-            async (actor, message) => await logs.WriteAsync(id,
+            async (actor, message) => await logs.EnqueueDetachedAsync(id,
                 message.Contains("失败") || message.Contains("验证") || message.Contains("未找到") || message.Contains("超时") || message.Contains("HTTP ") ? "Warning" : "Info",
-                $"{actor.Name}: {message}", token));
+                $"{actor.Name}: {message}", token),
+            async ct => {
+                await using SqliteConnection checkConn = await OpenAsync(SqliteOpenMode.ReadOnly, ct);
+                string? current = await ScalarTextAsync(checkConn, "SELECT Status FROM Tasks WHERE Id=$id", ("$id", id));
+                if (current == "Paused") { paused = true; return true; }
+                if (current == "Cancelled") throw new OperationCanceledException(ct);
+                return false;
+            });
+        if (paused) {
+            await logs.WriteAsync(id, "Info", $"演员信息补全已暂停：已完成 {result.Checked} 个演员，继续后将处理剩余项。", CancellationToken.None);
+            return;
+        }
         completed = result.Checked;
         string summary = $"已检查 {result.Checked} 个演员，更新资料 {result.UpdatedProfiles} 个，补头像 {result.DownloadedAvatars} 张，跳过 {result.Skipped} 个。";
         string status = result.Skipped > 0 ? "CompletedWithErrors" : "Completed";
@@ -544,7 +647,7 @@ public sealed class ActorProfileCompleteTaskService(
         await ExecuteAsync(connection, """
             UPDATE Tasks SET Status=$status,Stage='Completed',Progress=100,CompletedItems=$completed,ResultJson=$result,
                 ResultSummary=$summary,ErrorMessage=NULL,CompletedAt=$at,UpdatedAt=$at
-             WHERE Id=$id
+             WHERE Id=$id AND Status IN ('Preparing','Running')
             """, ("$status", status), ("$completed", completed), ("$result", JsonSerializer.Serialize(result)), ("$summary", summary), ("$at", Now()), ("$id", id));
         await logs.WriteAsync(id, "Info", summary, token);
         foreach (string warning in result.Warnings) await logs.WriteAsync(id, "Warning", warning, token);
@@ -570,7 +673,7 @@ public sealed class ActorProfileCompleteTaskService(
     private async Task UpdateProgressAsync(long id, string stage, int total, int completed, double progress, string? provider, CancellationToken token)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-        await ExecuteAsync(connection, "UPDATE Tasks SET Status='Running',Stage=$stage,Progress=$progress,TotalItems=$total,CompletedItems=$completed,Provider=$provider,UpdatedAt=$at WHERE Id=$id",
+        await ExecuteAsync(connection, "UPDATE Tasks SET Status='Running',Stage=$stage,Progress=$progress,TotalItems=$total,CompletedItems=$completed,Provider=$provider,UpdatedAt=$at WHERE Id=$id AND Status IN ('Preparing','Running')",
             ("$stage", stage), ("$progress", progress), ("$total", total), ("$completed", completed), ("$provider", provider), ("$at", Now()), ("$id", id));
     }
 
@@ -680,10 +783,8 @@ public sealed class MinnanoActorProfileProvider(IHttpClientFactory clients) : IA
             string text = await response.Content.ReadAsStringAsync(token);
             if (ProviderParsing.LooksBlocked(text)) throw new InvalidOperationException("来源返回了验证或登录页面。");
             return text;
-        } catch (Exception error) when (error is HttpRequestException or TaskCanceledException) {
-            string trace = await ProviderNetworkDiagnostics.ProbeAsync(uri.Host, uri, 30,
-                request => ProviderNetworkDiagnostics.BrowserHeaders(request, null, uri.GetLeftPart(UriPartial.Authority) + "/"), CancellationToken.None);
-            throw new ProviderNetworkException(uri.Host, uri, $"{error.Message}. {trace}", error);
+        } catch (Exception error) when (error is HttpRequestException or TaskCanceledException && !token.IsCancellationRequested) {
+            throw new ProviderNetworkException(uri.Host, uri, error is TaskCanceledException ? $"{uri.Host} 请求超时。" : error.Message, error);
         }
     }
     internal static async Task<ProviderConnectionResult> TestAsync(IHttpClientFactory clients, string name, WebMetadataSettingsDto settings, CancellationToken token)

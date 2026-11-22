@@ -21,11 +21,12 @@ public sealed class ImageCacheTaskService(
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long wakeVersion = TaskQueueWakeup.Capture(TaskQueueWakeup.ImageCache);
                 long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimAsync, stoppingToken);
-                if (taskId is null) { await Task.Delay(750, stoppingToken); continue; }
+                if (taskId is null) { await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.ImageCache, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
-                try { await RunAsync(taskId.Value, linked.Token); }
+                try { await RunAsync(taskId.Value, linked.Token, stoppingToken); }
                 finally { cancellations.TryRemove(taskId.Value, out _); }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
@@ -48,14 +49,19 @@ public sealed class ImageCacheTaskService(
         command.Parameters.AddWithValue("$total", total); command.Parameters.AddWithValue("$at", Now());
         long id = Convert.ToInt64(await command.ExecuteScalarAsync());
         await logs.WriteAsync(id, "Info", $"图片缓存重建任务已创建，共 {total} 部影片。");
+        TaskQueueWakeup.Signal(TaskQueueWakeup.ImageCache);
         return new(id, "Pending", total, "图片缓存重建任务已进入任务中心。");
     }
 
     public Task<TaskMutationResult> PauseAsync(long id) =>
         UpdateCommandAsync(id, "Paused", "Paused", "图片缓存重建任务已暂停。", false);
 
-    public Task<TaskMutationResult> ResumeAsync(long id) =>
-        UpdateCommandAsync(id, "Pending", "Pending", "图片缓存重建任务已继续。", false);
+    public async Task<TaskMutationResult> ResumeAsync(long id)
+    {
+        TaskMutationResult result = await UpdateCommandAsync(id, "Pending", "Pending", "图片缓存重建任务已继续。", false);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.ImageCache);
+        return result;
+    }
 
     public async Task<TaskMutationResult> CancelAsync(long id)
     {
@@ -76,10 +82,11 @@ public sealed class ImageCacheTaskService(
             ("$at", Now()), ("$id", id));
         long total = await ScalarLongAsync(connection, "SELECT TotalItems FROM Tasks WHERE Id=$id", ("$id", id));
         await logs.WriteAsync(id, "Info", "图片缓存重建任务已重新进入队列。");
+        TaskQueueWakeup.Signal(TaskQueueWakeup.ImageCache);
         return new(id, "Pending", total, "图片缓存重建任务已重试。");
     }
 
-    private async Task RunAsync(long taskId, CancellationToken token)
+    private async Task RunAsync(long taskId, CancellationToken token, CancellationToken stoppingToken)
     {
         try {
             long actorImages = await images.ImportLegacyActorAssetsAsync(token);
@@ -89,28 +96,54 @@ public sealed class ImageCacheTaskService(
                 "UPDATE Tasks SET Status='Running',Stage='RebuildingThumbnails',TotalItems=$total,StartedAt=COALESCE(StartedAt,$at),UpdatedAt=$at WHERE Id=$id",
                 ("$total", movieIds.Count), ("$at", Now()), ("$id", taskId));
             await logs.WriteAsync(taskId, "Info", $"开始重建影片缩略图；已兼容导入 {actorImages} 张演员头像。");
-            int completed = 0, failed = 0;
-            foreach (long movieId in movieIds) {
-                token.ThrowIfCancellationRequested();
-                string? status = await ScalarTextAsync(connection, "SELECT Status FROM Tasks WHERE Id=$id", ("$id", taskId));
-                if (status == "Paused") { await logs.WriteAsync(taskId, "Info", "任务暂停，剩余影片将在继续后处理。"); return; }
-                if (status == "Cancelled") return;
-                try { if (!await images.RebuildThumbnailAsync(movieId, token)) failed++; }
-                catch (Exception error) {
-                    failed++;
-                    await logs.WriteAsync(taskId, "Warning", $"影片 {movieId} 缩略图重建失败：{error.Message}");
-                }
-                completed++;
-                double progress = movieIds.Count == 0 ? 100 : completed * 100d / movieIds.Count;
-                await ExecuteAsync(connection,
-                    "UPDATE Tasks SET Progress=$progress,CompletedItems=$completed,CurrentMovieId=$movie,UpdatedAt=$at WHERE Id=$id",
-                    ("$progress", progress), ("$completed", completed), ("$movie", movieId), ("$at", Now()), ("$id", taskId));
+            int completed = 0, failed = 0, lastReported = 0;
+            bool paused = false, cancelled = false;
+            long lastReportAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            using var statusLock = new SemaphoreSlim(1, 1);
+            using var runCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            const int rebuildParallelism = 3;
+            try {
+                await Parallel.ForEachAsync(movieIds, new ParallelOptions { MaxDegreeOfParallelism = rebuildParallelism, CancellationToken = runCts.Token }, async (movieId, itemToken) => {
+                    itemToken.ThrowIfCancellationRequested();
+                    try {
+                        if (!await images.RebuildThumbnailAsync(movieId, itemToken)) Interlocked.Increment(ref failed);
+                    }
+                    catch (OperationCanceledException) when (itemToken.IsCancellationRequested) { throw; }
+                    catch (Exception error) {
+                        Interlocked.Increment(ref failed);
+                        await logs.EnqueueDetachedAsync(taskId, "Warning", $"影片 {movieId} 缩略图重建失败：{error.Message}", CancellationToken.None);
+                    }
+                    int done = Interlocked.Increment(ref completed);
+                    if (done == movieIds.Count || done - Volatile.Read(ref lastReported) >= 32
+                        || System.Diagnostics.Stopwatch.GetElapsedTime(Volatile.Read(ref lastReportAt)) >= TimeSpan.FromSeconds(5)) {
+                        if (await statusLock.WaitAsync(0, CancellationToken.None)) {
+                            try {
+                                string? status = await ScalarTextAsync(connection, "SELECT Status FROM Tasks WHERE Id=$id", ("$id", taskId));
+                                if (status == "Paused") { paused = true; runCts.Cancel(); return; }
+                                if (status == "Cancelled") { cancelled = true; runCts.Cancel(); return; }
+                                int currentDone = Volatile.Read(ref completed);
+                                double progress = movieIds.Count == 0 ? 100 : currentDone * 100d / movieIds.Count;
+                                await ExecuteAsync(connection,
+                                    "UPDATE Tasks SET Progress=$progress,CompletedItems=$completed,CurrentMovieId=$movie,UpdatedAt=$at WHERE Id=$id",
+                                    ("$progress", progress), ("$completed", currentDone), ("$movie", movieId), ("$at", Now()), ("$id", taskId));
+                                Volatile.Write(ref lastReported, currentDone);
+                                Volatile.Write(ref lastReportAt, System.Diagnostics.Stopwatch.GetTimestamp());
+                            } finally { statusLock.Release(); }
+                        }
+                    }
+                });
             }
+            catch (OperationCanceledException) when (paused || cancelled) { }
+            if (paused) { await logs.WriteAsync(taskId, "Info", "任务暂停，剩余影片将在继续后处理。"); return; }
+            if (cancelled) return;
             string summary = $"缩略图缓存重建完成：{completed - failed} 成功，{failed} 失败，演员头像导入 {actorImages} 张。";
             await ExecuteAsync(connection,
-                "UPDATE Tasks SET Status='Completed',Stage='Completed',Progress=100,ResultSummary=$summary,CompletedAt=$at,UpdatedAt=$at,CurrentMovieId=NULL WHERE Id=$id",
-                ("$summary", summary), ("$at", Now()), ("$id", taskId));
+                "UPDATE Tasks SET Status='Completed',Stage='Completed',Progress=100,CompletedItems=$completed,ResultSummary=$summary,CompletedAt=$at,UpdatedAt=$at,CurrentMovieId=NULL WHERE Id=$id",
+                ("$completed", completed), ("$summary", summary), ("$at", Now()), ("$id", taskId));
             await logs.WriteAsync(taskId, failed == 0 ? "Info" : "Warning", summary);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
+            // Host shutdown: leave task Running/Preparing so RecoverInterruptedAsync resumes it on restart.
         }
         catch (OperationCanceledException) {
             await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite);
@@ -169,6 +202,7 @@ public sealed class ImageCacheTaskService(
             Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync(token);
+        await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
         SqliteLockDiagnostics.AttachConnection(connection, "ImageCacheTask", mode == SqliteOpenMode.ReadOnly ? "read" : "write");
         return connection;
     }

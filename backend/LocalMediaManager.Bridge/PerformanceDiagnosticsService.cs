@@ -56,6 +56,7 @@ public sealed class PerformanceDiagnosticsService : IDisposable
     private readonly HashSet<string> operations = new(StringComparer.Ordinal);
     private Timer? sampler;
     private StreamWriter? writer;
+    private volatile bool enabled;
     private string? sessionId;
     private string? sessionDirectory;
     private DateTimeOffset startedAt;
@@ -76,7 +77,7 @@ public sealed class PerformanceDiagnosticsService : IDisposable
         EnforceRetention();
     }
 
-    public bool Enabled { get { lock (gate) return writer is not null; } }
+    public bool Enabled => enabled;
 
     public async Task<PerformanceSessionInfo> StartAsync(PerformanceSessionStartCommand command, CancellationToken token = default)
     {
@@ -94,6 +95,7 @@ public sealed class PerformanceDiagnosticsService : IDisposable
             recentImageReads.Clear();
             operations.Clear();
             OpenNextFile();
+            enabled = true;
             lastCpu = Process.GetCurrentProcess().TotalProcessorTime;
             lastSampleAt = startedAt;
         }
@@ -145,6 +147,7 @@ public sealed class PerformanceDiagnosticsService : IDisposable
             WriteSummaryUnsafe();
             writer.Dispose();
             writer = null;
+            enabled = false;
             if (sessionId is string endedSession)
                 SqliteLockDiagnostics.EndRuntimeSession(endedSession);
             return StatusUnsafe();
@@ -173,14 +176,18 @@ public sealed class PerformanceDiagnosticsService : IDisposable
         });
     }
 
-    public void Record(PerformanceEventCommand command) =>
+    public void Record(PerformanceEventCommand command)
+    {
+        if (!enabled) return;
         Record(command.Category, command.Action, command.Stage, command.DurationMs, command.Result, command.ItemCount,
             SanitizeExtra(command.Extra), command.OperationId, command.ParentOperationId);
+    }
 
     public void Record(string category, string action, string stage, double durationMs, string result,
         long? itemCount = null, IReadOnlyDictionary<string, object?>? extra = null,
         string? operationId = null, string? parentOperationId = null)
     {
+        if (!enabled) return;
         lock (gate)
         {
             if (writer is null) return;
@@ -574,7 +581,7 @@ public sealed class PerformanceDiagnosticsService : IDisposable
     public void Dispose()
     {
         if (Enabled) Stop();
-        lock (gate) { sampler?.Dispose(); writer?.Dispose(); sampler = null; writer = null; }
+        lock (gate) { enabled = false; sampler?.Dispose(); writer?.Dispose(); sampler = null; writer = null; }
     }
 
     private sealed record PerformanceLogEntry(string Category, string Action, string Stage, double DurationMs, string Result,

@@ -48,7 +48,7 @@ async function recordRemotePlaybackAfterStream(movieId: number, selectedMediaFil
   }
 }
 
-export async function playMovie(movieId: number, _filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, mediaFileId?: number) {
+export async function playMovie(movieId: number, _filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, mediaFileId?: number, movieMeta?: { code?: string; title?: string; lastPositionSeconds?: number }) {
   let source: PlaybackSource
   try { source = mediaFileId ? await bridge.playSourceFile(movieId, mediaFileId) : await bridge.playSource(movieId) } catch (error) {
     if (isConnectivityError(error)) throw new Error('Server 不可达，无法获取播放源。')
@@ -64,12 +64,17 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
     }
     const url = resolvePlaybackUrl(ticket.url)
     if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
-    const movie = await bridge.movie(movieId).catch(() => undefined)
-    const primaryFile = movie?.mediaFiles.find(file => file.primary) ?? movie?.mediaFiles[0]
-    const fallbackName = primaryFile?.fileName || primaryFile?.path?.split(/[\\/]/).filter(Boolean).at(-1)
-    const displayName = movie?.code?.trim() || fallbackName || `影片 ${movieId}`
+    let displayName = movieMeta?.code?.trim() || movieMeta?.title?.trim() || ''
+    let lastPositionSeconds = movieMeta?.lastPositionSeconds
+    if (!displayName || lastPositionSeconds === undefined) {
+      const movie = await bridge.movie(movieId).catch(() => undefined)
+      const primaryFile = movie?.mediaFiles.find(file => file.primary) ?? movie?.mediaFiles[0]
+      const fallbackName = primaryFile?.fileName || primaryFile?.path?.split(/[\\/]/).filter(Boolean).at(-1)
+      if (!displayName) displayName = movie?.code?.trim() || fallbackName || `影片 ${movieId}`
+      if (lastPositionSeconds === undefined) lastPositionSeconds = movie?.lastPositionSeconds ?? 0
+    }
     window.dispatchEvent(new CustomEvent('lmm:web-playback', { detail: {
-      movieId, mediaFileId: resolved.mediaFileId ?? 0, url, displayName,
+      movieId, mediaFileId: resolved.mediaFileId ?? 0, url, displayName, lastPositionSeconds: lastPositionSeconds ?? 0,
     }}))
     return
   }
@@ -77,6 +82,13 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
   if (resolved.type === 'LocalFile') {
     const extension = resolved.extension || resolved.path.match(/\.[a-z0-9]+$/i)?.[0] || '.mp4'
     await bridge.openMedia(playback.useSystemDefault ? '' : playback.playerPath, resolved.path, extension, false)
+    const playedAt = new Date().toISOString()
+    void bridge.recordPlayback(movieId, {
+      mediaFileId: resolved.mediaFileId ?? 0,
+      startedAt: playedAt,
+      endedAt: playedAt,
+      playerName: playback.useSystemDefault ? 'windows-system-default' : 'windows-configured-player',
+    }).catch(() => undefined)
     return
   }
   let ticket: Awaited<ReturnType<typeof bridge.streamTicket>>
@@ -94,6 +106,6 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
 }
 
 /** Play one explicitly selected file while retaining movie-level compatibility. */
-export function playMovieFile(movieId: number, mediaFileId: number, filters: AdvancedSearchFilters = { query: '', sort: 'newest' }) {
-  return playMovie(movieId, filters, mediaFileId)
+export function playMovieFile(movieId: number, mediaFileId: number, filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, movieMeta?: { code?: string; title?: string; lastPositionSeconds?: number }) {
+  return playMovie(movieId, filters, mediaFileId, movieMeta)
 }

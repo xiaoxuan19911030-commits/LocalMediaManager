@@ -61,7 +61,7 @@ public sealed partial class SafeDeleteWorkflowService
                     // Durable protection rows and per-item receipts make cleanup resumable;
                     // a confirmed cleanup must not wait for a full database copy.
                     backup ??= "";
-                    using var admission=await MediaMutationGuard.AdmissionAsync(databasePath,true,token);
+                    using var admission=await MediaMutationGuard.DeletionAdmissionAsync(databasePath,item.OriginalMovieId??0,item.Path is null?[]:[item.Path],token);
                     await using var db=await OpenAsync(SqliteOpenMode.ReadWrite,token);
                     var pending=await PendingResourceMoviesAsync(db,taskId,token);
                     if(item.OriginalMovieId.HasValue && pending.Contains(item.OriginalMovieId.Value)) throw new IOException("未完成任务仍可能使用资源，未执行清理。");
@@ -100,18 +100,26 @@ public sealed partial class SafeDeleteWorkflowService
                     finish.Parameters.AddWithValue("$key",key);finish.Parameters.AddWithValue("$task",taskId);finish.Parameters.AddWithValue("$plan",plan);finish.Parameters.AddWithValue("$id",item.Id);finish.Parameters.AddWithValue("$at",Now());
                     if(Convert.ToInt64(await finish.ExecuteScalarAsync(token))!=1) throw new IOException("资源保护归属已改变，保留恢复依据。");
                     finish.CommandText="""
-                        DELETE FROM DeleteProtectedPaths WHERE ProtectionKey=$key;DELETE FROM DeleteProtections WHERE ProtectionKey=$key AND TaskId=$task;UPDATE RetainedResources SET Classification='Deleted',MetadataJson=NULL,UpdatedAt=$at WHERE Id=$id;UPDATE OrphanResourceScan SET IsStale=1,
-                        Total=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted'),
-                        Confirmed=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Confirmed'),
-                        Possible=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Possible'),
-                        Unknown=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Unknown'),
-                        EstimatedBytes=(SELECT COALESCE(SUM(s.Size),0) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Confirmed') WHERE Id=1
+                        DELETE FROM DeleteProtectedPaths WHERE ProtectionKey=$key;
+                        DELETE FROM DeleteProtections WHERE ProtectionKey=$key AND TaskId=$task;
+                        UPDATE RetainedResources SET Classification='Deleted',MetadataJson=NULL,UpdatedAt=$at WHERE Id=$id;
+                        UPDATE OrphanResourceScan SET IsStale=1,
+                            Total=MAX(0, Total - 1),
+                            Confirmed=CASE WHEN $class='Confirmed' THEN MAX(0, Confirmed - 1) ELSE Confirmed END,
+                            Possible=CASE WHEN $class='Possible' THEN MAX(0, Possible - 1) ELSE Possible END,
+                            Unknown=CASE WHEN $class='Unknown' THEN MAX(0, Unknown - 1) ELSE Unknown END,
+                            EstimatedBytes=CASE WHEN $class='Confirmed' THEN MAX(0, EstimatedBytes - $size) ELSE EstimatedBytes END
+                        WHERE Id=1
                         """;
+                    finish.Parameters.AddWithValue("$class", item.Classification);
+                    finish.Parameters.AddWithValue("$size", item.Size);
                     await finish.ExecuteNonQueryAsync(token);
                     outcome=new(item.Id,"Success",item.Kind=="Metadata"?"孤立元数据存档已清理。":"孤立文件已安全删除。");
                     results.Add(outcome);
                     await SaveOrphanReceiptAsync(db,tx,taskId,payload.Items.Count,results,token);
                     await tx.CommitAsync(token);
+                    if(item.Path is not null && !string.IsNullOrWhiteSpace(item.IdentityTicket))
+                        await permanentFiles.CleanupCompletedReceiptAsync(item.Path,item.IdentityTicket,taskId,CancellationToken.None);
                     finalDiagnostic.Complete();
                 }
             } catch(OperationCanceledException) { throw; }
@@ -127,12 +135,33 @@ public sealed partial class SafeDeleteWorkflowService
                 await using var tx=db.BeginTransaction(deferred:false);
                 await SaveOrphanReceiptAsync(db,tx,taskId,payload.Items.Count,results,default);await tx.CommitAsync();
             }
-            await logs.WriteAsync(taskId,outcome.Status=="Success"?"Info":"Error",$"资源 #{item.Id}：{outcome.Message}",token);
+            if (outcome.Status == "Success")
+                await logs.EnqueueDetachedAsync(taskId, "Info", $"资源 #{item.Id}：{outcome.Message}", token);
+            else
+                await logs.WriteAsync(taskId, "Error", $"资源 #{item.Id}：{outcome.Message}", token);
         }
         int failed=results.Count(r=>r.Status!="Success");
         string status=failed==0?"Completed":results.Any(r=>r.Status=="Success")?"CompletedWithErrors":"Failed";
         await using var last=await OpenAsync(SqliteOpenMode.ReadWrite,token);
-        await ExecuteAsync(last,"UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedAt=$at,UpdatedAt=$at,ErrorMessage=$error WHERE Id=$id",token,("$status",status),("$at",Now()),("$error",failed==0?null:$"{failed} 项资源清理未完成，请查看逐项结果并重试。"),("$id",taskId));
+        await using (var finalTx=last.BeginTransaction(deferred:false)) {
+            await using var reconcile=last.CreateCommand(); reconcile.Transaction=finalTx;
+            reconcile.CommandText="""
+                UPDATE OrphanResourceScan SET
+                    Total=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted'),
+                    Confirmed=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Confirmed'),
+                    Possible=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Possible'),
+                    Unknown=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Unknown'),
+                    EstimatedBytes=(SELECT COALESCE(SUM(s.Size),0) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Confirmed')
+                WHERE Id=1;
+                UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedAt=$at,UpdatedAt=$at,ErrorMessage=$error WHERE Id=$id;
+                """;
+            reconcile.Parameters.AddWithValue("$status",status);
+            reconcile.Parameters.AddWithValue("$at",Now());
+            reconcile.Parameters.AddWithValue("$error",(object?)(failed==0?null:$"{failed} 项资源清理未完成，请查看逐项结果并重试。")??DBNull.Value);
+            reconcile.Parameters.AddWithValue("$id",taskId);
+            await reconcile.ExecuteNonQueryAsync(token);
+            await finalTx.CommitAsync(token);
+        }
         taskDiagnostic.Complete(failed == 0 ? "Success" : "Failed");
     }
 
@@ -146,7 +175,7 @@ public sealed partial class SafeDeleteWorkflowService
             var receipt = await permanentFiles.InspectDeleteStateAsync(item.Path, item.IdentityTicket, taskId, token);
             if (!receipt.IsConclusive || receipt.HasStagedFile) return false;
 
-            using var admission = await MediaMutationGuard.AdmissionAsync(databasePath, true, token);
+            using var admission = await MediaMutationGuard.DeletionAdmissionAsync(databasePath, item.OriginalMovieId ?? 0, [item.Path], token);
             await using var db = await OpenAsync(SqliteOpenMode.ReadWrite, token);
             await using var tx = db.BeginTransaction(deferred: false);
             string plan = JsonSerializer.Serialize(item);

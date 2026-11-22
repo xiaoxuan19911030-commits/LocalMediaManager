@@ -81,9 +81,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long wakeVersion = TaskQueueWakeup.Capture(TaskQueueWakeup.LibraryScan);
                 long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimScanAsync, stoppingToken);
                 if (taskId is null) {
-                    await Task.Delay(750, stoppingToken);
+                    await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.LibraryScan, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken);
                     continue;
                 }
                 await RunClaimedScanAsync(taskId.Value, stoppingToken);
@@ -218,6 +219,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         long exists = await ScalarLongAsync(connection, null,
             "SELECT COUNT(*) FROM Libraries WHERE Id=$id AND IsEnabled=1", ("$id", libraryId));
         if (exists == 0) throw new KeyNotFoundException("媒体库不存在或已停用。");
+        long activeScanId = await ScalarLongAsync(connection, null,
+            "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='Scan' AND Status IN ('Pending','Preparing','Running','Retrying') AND json_valid(PayloadJson) AND json_extract(PayloadJson,'$.LibraryId')=$id",
+            ("$id", libraryId));
+        if (activeScanId > 0) return new(activeScanId, "Running", "该媒体库已有正在进行的扫描任务，已复用当前任务。");
         string at = Now();
         long taskId = await InsertIdAsync(connection, null, """
             INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
@@ -225,6 +230,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             SELECT last_insert_rowid();
             """, ("$payload", JsonSerializer.Serialize(new { LibraryId = libraryId, input.FullScan, input.AutoSync })), ("$at", at));
         await LogAsync(connection, null, taskId, "Info", "扫描任务已进入队列。");
+        TaskQueueWakeup.Signal(TaskQueueWakeup.LibraryScan);
         return new(taskId, "Pending", "扫描任务已创建，可在任务中心查看进度。");
     }
 
@@ -263,6 +269,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
              WHERE Id=$id AND Status='Paused'
             """, ("$at", Now()), ("$id", taskId));
         await LogAsync(persistentConnection, null, taskId, "Info", "任务已继续。");
+        TaskQueueWakeup.Signal(TaskQueueWakeup.LibraryScan);
         return new(taskId, "Pending", "任务已继续。");
 
         if (!scanControls.TryGetValue(taskId, out ScanControl? control))
@@ -320,6 +327,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
              WHERE Id=$id
             """, ("$at", Now()), ("$id", taskId));
         await LogAsync(connection, null, taskId, "Info", "扫描任务已进入重试队列。");
+        TaskQueueWakeup.Signal(TaskQueueWakeup.LibraryScan);
         return new(taskId, "Retrying", "扫描任务已进入重试队列。");
     }
 
@@ -452,7 +460,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             if (folders.Count == 0) throw new InvalidOperationException("媒体库没有启用的来源文件夹。");
             long minimumFileSizeBytes = await ReadMinimumFileSizeBytesAsync(connection);
 
-            var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var candidates = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
             var folderErrors = new List<string>();
             if (sourceType == LibrarySourceType.RemoteMount) {
                 foreach (ScanFolder folder in folders) {
@@ -484,14 +492,30 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                         ReturnSpecialDirectories = false,
                         AttributesToSkip = FileAttributes.System
                     };
+                    var enumerable = new FileSystemEnumerable<(string FullPath, long Length)>(
+                        folder.Path,
+                        (ref FileSystemEntry entry) => (entry.ToFullPath(), entry.Length),
+                        options) {
+                        ShouldRecursePredicate = (ref FileSystemEntry entry) => {
+                            ReadOnlySpan<char> name = entry.FileName;
+                            return !name.Equals("@eaDir", StringComparison.OrdinalIgnoreCase)
+                                && !name.Equals("#recycle", StringComparison.OrdinalIgnoreCase)
+                                && !name.Equals(".Trash", StringComparison.OrdinalIgnoreCase)
+                                && !name.StartsWith(".Trash-", StringComparison.OrdinalIgnoreCase)
+                                && !name.Equals(".lmm-cache", StringComparison.OrdinalIgnoreCase)
+                                && !name.Equals(".lmm-temp", StringComparison.OrdinalIgnoreCase)
+                                && !name.StartsWith(".lmm-delete", StringComparison.OrdinalIgnoreCase);
+                        },
+                        ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+                            !entry.IsDirectory && entry.Length >= minimumFileSizeBytes,
+                    };
                     using (scanMetrics.Measure("FILE_DISCOVERY"))
-                        foreach (string file in Directory.EnumerateFiles(folder.Path, "*", options)) {
+                        foreach ((string file, long length) in enumerable) {
                             bool accepted;
                             using (scanMetrics.Measure("FILE_FILTER"))
                                 accepted = VideoExtensions.Contains(Path.GetExtension(file))
-                                    && new FileInfo(file).Length >= minimumFileSizeBytes
                                     && !IsExcluded(folder.Path, file, folder.ExcludePatterns);
-                            if (accepted) candidates.Add(Path.GetFullPath(file));
+                            if (accepted) candidates[Path.GetFullPath(file)] = length;
                         }
                 } catch (Exception error) {
                     string message = $"扫描来源失败：{folder.Path}；{error.Message}";
@@ -513,14 +537,46 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             await ExecuteAsync(connection, null, "UPDATE Tasks SET TotalItems=$total WHERE Id=$id",
                 ("$total", candidates.Count), ("$id", taskId));
             totalCandidates = candidates.Count;
-            Dictionary<string, List<long>> normalizedCodeIndex = await LoadMovieCodeIndexAsync(connection);
             Dictionary<string, ExistingMediaFile[]> existingMediaFilesByPath;
             using (scanMetrics.Measure("DB_LOOKUP"))
-                existingMediaFilesByPath = await LoadExistingMediaFilesForScanAsync(connection, candidates, control.Cancellation.Token);
+                existingMediaFilesByPath = await LoadExistingMediaFilesForScanAsync(connection, candidates.Keys, control.Cancellation.Token);
+
+            // Identify files that actually require fingerprinting/DB work so unchanged scans skip code-index loading & lock creation.
+            var filesNeedingFingerprint = new List<(string Path, long Length)>();
+            foreach ((string candidatePath, long candidateLength) in candidates) {
+                if (!IsUnchangedExistingFile(NormalizePath(candidatePath), candidateLength, libraryId, existingMediaFilesByPath))
+                    filesNeedingFingerprint.Add((candidatePath, candidateLength));
+            }
+            Dictionary<string, List<long>> normalizedCodeIndex = libraryType != LibraryType.Folder && filesNeedingFingerprint.Count > 0
+                ? await LoadMovieCodeIndexAsync(connection)
+                : new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+            var precomputedFingerprints = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (filesNeedingFingerprint.Count >= 4) {
+                using (scanMetrics.Measure("MEDIA_PROBE")) {
+                    await Parallel.ForEachAsync(filesNeedingFingerprint,
+                        new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = control.Cancellation.Token },
+                        async (entry, fpToken) => {
+                            try {
+                                string normalized = NormalizePath(entry.Path);
+                                if (existingMediaFilesByPath.TryGetValue(normalized, out ExistingMediaFile[]? rows)
+                                    && rows.Length > 0
+                                    && !string.IsNullOrWhiteSpace(rows[0].FileHash)
+                                    && rows[0].FileHash!.StartsWith("sample-v1:", StringComparison.OrdinalIgnoreCase)
+                                    && rows[0].FileSize == entry.Length) {
+                                    precomputedFingerprints[entry.Path] = rows[0].FileHash!;
+                                    return;
+                                }
+                                precomputedFingerprints[entry.Path] = await ComputeMediaFingerprintAsync(entry.Path, entry.Length, fpToken);
+                            } catch (OperationCanceledException) when (fpToken.IsCancellationRequested) { throw; }
+                            catch { /* Individual file errors will be reported accurately inside ImportFileAsync. */ }
+                        });
+                }
+            }
+
             int imported = 0, skipped = 0, restored = 0, failed = 0;
             int lastProgressUpdate = 0;
             long lastProgressUpdateAt = Stopwatch.GetTimestamp();
-            foreach (string path in candidates) {
+            foreach ((string path, long fileLength) in candidates) {
                 using (scanMetrics.Measure("CONTROL_WAIT")) await WaitIfPausedAsync(connection, taskId, control);
                 control.Cancellation.Token.ThrowIfCancellationRequested();
                 try {
@@ -531,8 +587,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                                 .Select(folder => Path.GetRelativePath(folder.Path, path).Replace(Path.DirectorySeparatorChar, '/'))
                                 .FirstOrDefault()
                             : null;
+                    precomputedFingerprints.TryGetValue(path, out string? precomputedFingerprint);
                     using (scanMetrics.Measure("MOVIE_IDENTIFICATION"))
-                        outcome = await ImportFileAsync(connection, taskId, libraryId, path, folderRelativePath, autoSync, autoScreenshotAfterLocalImport, libraryType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, control.Cancellation.Token);
+                        outcome = await ImportFileAsync(connection, taskId, libraryId, path, fileLength, precomputedFingerprint, folderRelativePath, autoSync, autoScreenshotAfterLocalImport, libraryType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, control.Cancellation.Token);
                     imported += outcome.Imported ? 1 : 0;
                     skipped += outcome.Imported ? 0 : 1;
                     restored += outcome.RatingRestored ? 1 : 0;
@@ -568,7 +625,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             int missing = 0;
             using (scanMetrics.Measure("POST_PROCESSING"))
                 if (input.FullScan && folderErrors.Count == 0)
-                    missing = await RefreshMissingStatesAsync(connection, libraryId, scanMetrics);
+                    missing = await RefreshMissingStatesAsync(connection, libraryId, candidates.Keys, scanMetrics);
 
             control.Cancellation.Token.ThrowIfCancellationRequested();
 
@@ -630,18 +687,38 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         }
     }
 
-    private async Task<ImportOutcome> ImportFileAsync(SqliteConnection connection, long scanTaskId, long libraryId, string path, string? folderRelativePath, bool autoSync,
+    private static bool IsUnchangedExistingFile(string normalizedPath, long fileLength, long libraryId,
+        IReadOnlyDictionary<string, ExistingMediaFile[]> existingMediaFilesByPath)
+    {
+        if (!existingMediaFilesByPath.TryGetValue(normalizedPath, out ExistingMediaFile[]? rows) || rows.Length != 1)
+            return false;
+        ExistingMediaFile existing = rows[0];
+        return existing.MovieId > 0
+            && existing.LibraryId == libraryId
+            && string.Equals(existing.ExistsState, "Present", StringComparison.OrdinalIgnoreCase)
+            && existing.FileSize == fileLength
+            && !string.IsNullOrWhiteSpace(existing.FileHash)
+            && existing.FileHash.StartsWith("sample-v1:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<ImportOutcome> ImportFileAsync(SqliteConnection connection, long scanTaskId, long libraryId, string path, long fileLength,
+        string? precomputedFingerprint, string? folderRelativePath, bool autoSync,
         bool autoScreenshotAfterLocalImport, LibraryType libraryType, PerformanceStageAggregation scanMetrics,
         Dictionary<string, List<long>> normalizedCodeIndex, IReadOnlyDictionary<string, ExistingMediaFile[]> existingMediaFilesByPath,
         CancellationToken cancellationToken)
     {
+        string normalized = NormalizePath(path);
+        // Unchanged registered files perform zero DB/disk mutations: skip before acquiring MediaMutationGuard
+        // so incremental scans never spawn thousands of .delete-scopes lock files or SQLite reads.
+        if (IsUnchangedExistingFile(normalized, fileLength, libraryId, existingMediaFilesByPath))
+            return new(false, false);
+
         IDisposable deletePermit;
         try { deletePermit = await MediaMutationGuard.EnterAsync(databasePath, null, [path], cancellationToken); }
         catch (MediaDeletionConflictException) { return new(false, false); }
         using var deletePermitLifetime = deletePermit;
-        string normalized = NormalizePath(path);
-        FileInfo file;
-        using (scanMetrics.Measure("MEDIA_PROBE")) file = new FileInfo(path);
+        string fileName = Path.GetFileName(path);
+        string fileExtension = Path.GetExtension(path);
         ExistingMediaFile[] existingRows = existingMediaFilesByPath.TryGetValue(normalized, out ExistingMediaFile[]? cachedRows)
             ? cachedRows
             : [];
@@ -649,20 +726,15 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         string? existingFingerprint = existing?.FileHash;
         long existingSize = existing?.FileSize ?? 0;
         string preparedFingerprint;
-        using (scanMetrics.Measure("MEDIA_PROBE"))
-            preparedFingerprint = !string.IsNullOrWhiteSpace(existingFingerprint)
-                && existingFingerprint.StartsWith("sample-v1:", StringComparison.OrdinalIgnoreCase)
-                && existingSize == file.Length
-                ? existingFingerprint
-                : await ComputeMediaFingerprintAsync(path, file.Length, cancellationToken);
-
-        if (existingRows.Length == 1 && existing is not null
-            && existing.MovieId > 0
-            && existing.LibraryId == libraryId
-            && string.Equals(existing.ExistsState, "Present", StringComparison.OrdinalIgnoreCase)
-            && existingSize == file.Length
-            && string.Equals(existingFingerprint, preparedFingerprint, StringComparison.Ordinal))
-            return new(false, false);
+        if (!string.IsNullOrWhiteSpace(precomputedFingerprint))
+            preparedFingerprint = precomputedFingerprint;
+        else
+            using (scanMetrics.Measure("MEDIA_PROBE"))
+                preparedFingerprint = !string.IsNullOrWhiteSpace(existingFingerprint)
+                    && existingFingerprint.StartsWith("sample-v1:", StringComparison.OrdinalIgnoreCase)
+                    && existingSize == fileLength
+                    ? existingFingerprint
+                    : await ComputeMediaFingerprintAsync(path, fileLength, cancellationToken);
 
         // File probing is finished; yield before taking the per-file write lock.
         // Never wait inside a transaction, where that would retain the lock.
@@ -678,7 +750,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             using (scanMetrics.Measure("DB_UPDATE"))
                 await ExecuteAsync(connection, transaction,
                     "UPDATE MediaFiles SET LibraryId=$library,FileHash=$hash,FileSize=$size,FolderRelativePath=$relative,ExistsState='Present',LastSeenAt=$at,UpdatedAt=$at WHERE NormalizedPath=$path",
-                    ("$library", libraryId), ("$hash", preparedFingerprint), ("$size", Math.Max(0, file.Length)), ("$relative", folderRelativePath), ("$at", Now()), ("$path", normalized));
+                    ("$library", libraryId), ("$hash", preparedFingerprint), ("$size", Math.Max(0, fileLength)), ("$relative", folderRelativePath), ("$at", Now()), ("$path", normalized));
             using (scanMetrics.Measure("SAVE_CHANGES")) await CommitTransactionAsync(transaction, transactionStopwatch, transactionTiming);
             diagnostics?.Complete("commit");
             return new(false, false);
@@ -686,10 +758,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
 
         string fingerprint = preparedFingerprint;
         string baseName = Path.GetFileNameWithoutExtension(path).Trim();
-        string title = string.IsNullOrWhiteSpace(baseName) ? file.Name : baseName;
+        string title = string.IsNullOrWhiteSpace(baseName) ? fileName : baseName;
         bool isFolderLibrary = libraryType == LibraryType.Folder;
         MovieNumberExtractionResult? extraction = libraryType == LibraryType.Standard
-            ? movieNumberExtractor?.Extract(file.Name)
+            ? movieNumberExtractor?.Extract(fileName)
             : null;
         string code = extraction?.NormalizedNumber ?? (movieNumberExtractor is null && libraryType == LibraryType.Standard ? title : string.Empty);
         bool numberAllowsSync = extraction is null || (extraction.Confidence >= (movieNumberExtractor?.MinimumAutoSyncConfidence ?? 1)
@@ -706,7 +778,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         if (!isFolderLibrary && identityCandidates.Count == 0)
         {
             IReadOnlyList<MediaIdentityCandidate> managedMatches;
-            using (scanMetrics.Measure("DUPLICATE_CHECK")) managedMatches = await FindManagedFileCandidatesAsync(connection, transaction, file.Name);
+            using (scanMetrics.Measure("DUPLICATE_CHECK")) managedMatches = await FindManagedFileCandidatesAsync(connection, transaction, fileName);
             if (managedMatches.Count == 1)
             {
                 identityCandidates = managedMatches;
@@ -723,8 +795,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                        SET LibraryId=$library,FilePath=$path,NormalizedPath=$normalized,FileName=$name,Extension=$extension,
                            FileSize=$size,FileHash=$hash,PartIndex=$part,FolderRelativePath=$relative,SourceType=$source,ExistsState='Present',LastSeenAt=$at,UpdatedAt=$at
                      WHERE Id=$id
-                    """, ("$library", libraryId), ("$path", path), ("$normalized", normalized), ("$name", file.Name),
-                    ("$extension", file.Extension.ToLowerInvariant()), ("$size", Math.Max(0, file.Length)), ("$hash", fingerprint), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath),
+                    """, ("$library", libraryId), ("$path", path), ("$normalized", normalized), ("$name", fileName),
+                    ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)), ("$hash", fingerprint), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath),
                     ("$source", relinkSourceType), ("$at", relinkAt), ("$id", match.Id));
             await LogAsync(connection, transaction, scanTaskId, "Info",
                 $"[Media Identity] MovieId={match.MovieId}; previous={match.Path}; current={path}; fingerprint={fingerprint}; action=Relink");
@@ -765,8 +837,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     await ExecuteAsync(connection, transaction, """
                         UPDATE MediaFiles SET LibraryId=$library,FilePath=$path,NormalizedPath=$normalized,FileName=$name,Extension=$extension,
                             FileSize=$size,FileHash=$hash,PartIndex=$part,FolderRelativePath=$relative,SourceType=$source,ExistsState='Present',LastSeenAt=$at,UpdatedAt=$at WHERE Id=$id
-                        """, ("$library", libraryId), ("$path", path), ("$normalized", normalized), ("$name", file.Name),
-                        ("$extension", file.Extension.ToLowerInvariant()), ("$size", Math.Max(0, file.Length)), ("$hash", fingerprint), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath),
+                        """, ("$library", libraryId), ("$path", path), ("$normalized", normalized), ("$name", fileName),
+                        ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)), ("$hash", fingerprint), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath),
                         ("$source", copySourceType), ("$at", at), ("$id", missingForMovie[0]));
                 await LogAsync(connection, transaction, scanTaskId, "Info", $"[Media Identity] MovieId={matchedMovieId}; current={path}; action=RestoreMissing");
                 using (scanMetrics.Measure("SAVE_CHANGES")) await CommitTransactionAsync(transaction, transactionStopwatch, transactionTiming);
@@ -778,7 +850,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,FileHash,MediaType,SourceType,IsPrimary,PartIndex,Edition,FolderRelativePath,ExistsState,DurationSeconds,LastSeenAt,CreatedAt,UpdatedAt)
                     VALUES($movie,$library,$path,$normalized,$name,$extension,$size,$hash,'Video',$source,0,$part,NULL,$relative,'Present',0,$at,$at,$at)
                     """, ("$movie", matchedMovieId), ("$library", libraryId), ("$path", path), ("$normalized", normalized),
-                    ("$name", file.Name), ("$extension", file.Extension.ToLowerInvariant()), ("$size", Math.Max(0, file.Length)),
+                    ("$name", fileName), ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)),
                     ("$hash", fingerprint), ("$source", copySourceType), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath), ("$at", at));
             await LogAsync(connection, transaction, scanTaskId, "Info", $"[Media Identity] MovieId={matchedMovieId}; current={path}; action={(identityCandidates.Count == 1 ? "Copy" : "CodeReuse")}");
             using (scanMetrics.Measure("SAVE_CHANGES")) await CommitTransactionAsync(transaction, transactionStopwatch, transactionTiming);
@@ -798,7 +870,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,FileHash,MediaType,SourceType,IsPrimary,PartIndex,Edition,FolderRelativePath,ExistsState,DurationSeconds,LastSeenAt,CreatedAt,UpdatedAt)
                 VALUES($movie,$library,$path,$normalized,$name,$extension,$size,$hash,'Video',$source,1,$part,NULL,$relative,'Present',0,$at,$at,$at)
                 """, ("$movie", movieId), ("$library", libraryId), ("$path", path), ("$normalized", normalized),
-                ("$name", file.Name), ("$extension", file.Extension.ToLowerInvariant()), ("$size", Math.Max(0, file.Length)),
+                ("$name", fileName), ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)),
                 ("$hash", fingerprint), ("$source", sourceType), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath), ("$at", at));
 
         if (extraction is not null) {
@@ -823,6 +895,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         // imports (and imports where no sync task was created) keep their
         // existing post-import screenshot behavior.
         bool syncScheduled = autoSync && numberAllowsSync;
+        if (syncScheduled) TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
         if (autoScreenshotAfterLocalImport && !syncScheduled && imageTasks is not null)
         {
             try
@@ -858,7 +931,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         var result = new List<MediaIdentityCandidate>();
         await using SqliteCommand command = connection.CreateCommand();
         command.Transaction = transaction as SqliteTransaction;
-        command.CommandText = "SELECT Id,MovieId,FilePath FROM MediaFiles WHERE ManagedFileName=$name AND MediaType='Video'";
+        command.CommandText = "SELECT Id,MovieId,FilePath FROM MediaFiles WHERE ManagedFileName=$name COLLATE NOCASE AND MediaType='Video'";
         command.Parameters.AddWithValue("$name", fileName);
         try
         {
@@ -948,8 +1021,12 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         return index.TryGetValue(normalized, out List<long>? matches) ? matches.ToArray() : [];
     }
 
-    private static async Task<int> RefreshMissingStatesAsync(SqliteConnection connection, long libraryId, PerformanceStageAggregation scanMetrics)
+    private static async Task<int> RefreshMissingStatesAsync(SqliteConnection connection, long libraryId,
+        IEnumerable<string> discoveredPaths, PerformanceStageAggregation scanMetrics)
     {
+        var discoveredNormalized = new HashSet<string>(
+            discoveredPaths.Select(NormalizePath),
+            StringComparer.OrdinalIgnoreCase);
         var files = new List<(long Id, string Path, string? ExistsState)>();
         await using (var command = connection.CreateCommand()) {
             command.CommandText = "SELECT Id,FilePath,ExistsState FROM MediaFiles WHERE LibraryId=$library AND MediaType='Video'";
@@ -958,16 +1035,38 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             while (await reader.ReadAsync()) files.Add((reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2)));
         }
         int missing = 0;
+        var updates = new List<(long Id, string DesiredState)>();
+        var directoryExistsCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         foreach ((long id, string path, string? currentState) in files) {
             bool exists;
-            using (scanMetrics.Measure("EXISTENCE_CHECK")) exists = File.Exists(path);
+            if (discoveredNormalized.Contains(NormalizePath(path)))
+                exists = true;
+            else
+                using (scanMetrics.Measure("EXISTENCE_CHECK")) {
+                    string? parentDir = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrWhiteSpace(parentDir)) {
+                        if (!directoryExistsCache.TryGetValue(parentDir, out bool dirExists))
+                            directoryExistsCache[parentDir] = dirExists = Directory.Exists(parentDir);
+                        exists = dirExists && File.Exists(path);
+                    } else {
+                        exists = File.Exists(path);
+                    }
+                }
             if (!exists) missing++;
             string desiredState = exists ? "Present" : "Missing";
             if (!string.Equals(currentState, desiredState, StringComparison.OrdinalIgnoreCase))
-                using (scanMetrics.Measure("DB_UPDATE"))
-                    await ExecuteAsync(connection, null,
+                updates.Add((id, desiredState));
+        }
+        if (updates.Count > 0) {
+            string at = Now();
+            using (scanMetrics.Measure("DB_UPDATE")) {
+                await using var tx = await connection.BeginTransactionAsync();
+                foreach ((long id, string desiredState) in updates)
+                    await ExecuteAsync(connection, tx,
                         "UPDATE MediaFiles SET ExistsState=$state,UpdatedAt=$at WHERE Id=$id",
-                        ("$state", desiredState), ("$at", Now()), ("$id", id));
+                        ("$state", desiredState), ("$at", at), ("$id", id));
+                await tx.CommitAsync();
+            }
         }
         return missing;
     }
@@ -1192,7 +1291,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         }.ToString());
         await connection.OpenAsync();
         SqliteLockDiagnostics.AttachConnection(connection, "Library", "write");
-        await ExecuteAsync(connection, null, "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadWrite, busyTimeoutOverrideMs: 750);
         return connection;
     }
 

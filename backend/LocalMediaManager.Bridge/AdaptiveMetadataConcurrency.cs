@@ -29,26 +29,25 @@ public sealed class AdaptiveMetadataConcurrency
         lanes[MetadataConcurrencyLane.AmanePolling] = new(4, 20);
         lanes[MetadataConcurrencyLane.LocalMetadataParse] = new(4, 20);
         lanes[MetadataConcurrencyLane.ImageDownload] = new(12, 25);
-        lanes[MetadataConcurrencyLane.MetaTubeSupplement] = new(6, 20);
-        lanes[MetadataConcurrencyLane.JavBusSupplement] = new(4, 20);
+        lanes[MetadataConcurrencyLane.MetaTubeSupplement] = new(6, 12);
+        lanes[MetadataConcurrencyLane.JavBusSupplement] = new(2, 4);
     }
 
     public int Capacity(MetadataConcurrencyLane lane) => lanes[lane].Gate.Capacity;
 
     /// <summary>
-    /// True for a short hysteresis window after a lane reports a timeout,
-    /// throttling response or other resource failure. The workflow scheduler
-    /// uses this signal to reduce whole-movie concurrency as well as the
-    /// individual stage gate.
+    /// True only when a lane has accumulated repeated pressure failures within
+    /// the hysteresis window (avoiding whole-pipeline collapse from one isolated
+    /// timeout or 404 still while still backing off on sustained transport issues).
     /// </summary>
-    public bool HasRecentPressure => lanes.Values.Any(state => state.HasRecentFailure(stableWindow));
+    public bool HasRecentPressure => lanes.Values.Any(state => state.HasSustainedPressure(stableWindow));
 
     public async ValueTask<IDisposable> EnterAsync(MetadataConcurrencyLane lane, CancellationToken token)
     {
         LaneState state = lanes[lane];
         IDisposable lease = await state.Gate.EnterAsync(token).ConfigureAwait(false);
         state.MarkStarted();
-        return new Lease(state, lease);
+        return new Lease(lease);
     }
 
     public void ReportSuccess(MetadataConcurrencyLane lane)
@@ -69,7 +68,7 @@ public sealed class AdaptiveMetadataConcurrency
     public void ReportFailure(MetadataConcurrencyLane lane, bool pressure = true)
     {
         LaneState state = lanes[lane];
-        state.MarkFailure();
+        state.MarkFailure(pressure);
         if (pressure)
             state.Gate.SetCapacity(PreviousTier(state.Gate.Capacity));
     }
@@ -84,11 +83,38 @@ public sealed class AdaptiveMetadataConcurrency
         private long started;
         private long failures;
         private long lastFailureTicks;
+        private long pressureWindowStartTicks;
+        private int pressureCountInWindow;
         private long lastScaleUpTicks = Stopwatch.GetTimestamp();
 
         public void MarkStarted() => Interlocked.Increment(ref started);
-        public void MarkSuccess() { Interlocked.Increment(ref successes); }
-        public void MarkFailure() { Interlocked.Increment(ref failures); Interlocked.Exchange(ref lastFailureTicks, Stopwatch.GetTimestamp()); }
+        public void MarkSuccess()
+        {
+            Interlocked.Increment(ref successes);
+            if (Volatile.Read(ref pressureCountInWindow) > 0)
+            {
+                long start = Volatile.Read(ref pressureWindowStartTicks);
+                if (start != 0 && Stopwatch.GetElapsedTime(start) >= TimeSpan.FromSeconds(15))
+                    Interlocked.Exchange(ref pressureCountInWindow, 0);
+            }
+        }
+        public void MarkFailure(bool pressure = true)
+        {
+            Interlocked.Increment(ref failures);
+            if (!pressure) return;
+            long now = Stopwatch.GetTimestamp();
+            Interlocked.Exchange(ref lastFailureTicks, now);
+            long windowStart = Volatile.Read(ref pressureWindowStartTicks);
+            if (windowStart == 0 || Stopwatch.GetElapsedTime(windowStart, now) >= TimeSpan.FromSeconds(15))
+            {
+                Interlocked.Exchange(ref pressureWindowStartTicks, now);
+                Interlocked.Exchange(ref pressureCountInWindow, 1);
+            }
+            else
+            {
+                Interlocked.Increment(ref pressureCountInWindow);
+            }
+        }
         private long successes;
         public bool ShouldScaleUp(TimeSpan window)
         {
@@ -99,14 +125,15 @@ public sealed class AdaptiveMetadataConcurrency
         }
 
         public void MarkScaledUp() => Interlocked.Exchange(ref lastScaleUpTicks, Stopwatch.GetTimestamp());
-        public bool HasRecentFailure(TimeSpan window)
+        public bool HasSustainedPressure(TimeSpan window)
         {
             long failure = Volatile.Read(ref lastFailureTicks);
-            return failure != 0 && Stopwatch.GetElapsedTime(failure) < window;
+            if (failure == 0 || Stopwatch.GetElapsedTime(failure) >= window) return false;
+            return Volatile.Read(ref pressureCountInWindow) >= 3;
         }
     }
 
-    private sealed class Lease(LaneState state, IDisposable inner) : IDisposable
+    private sealed class Lease(IDisposable inner) : IDisposable
     {
         private int disposed;
         public void Dispose()

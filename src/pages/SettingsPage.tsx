@@ -10,10 +10,10 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
 import VerifiedRoundedIcon from '@mui/icons-material/VerifiedRounded'
 import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography, type SwitchProps } from '@mui/material'
-import { FormEvent, useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { useBlocker, useNavigate, useSearchParams } from 'react-router'
 import { BrandMark } from '@/components/BrandMark'
-import { ProviderPlayground } from '@/components/ProviderPlayground'
+const ProviderPlayground = lazy(() => import('@/components/ProviderPlayground').then(m => ({ default: m.ProviderPlayground })))
 import { HealthMeter, SurfaceSection } from '@/components/ProductComponents'
 import { DangerConfirmDialog } from '@/components/workspace/DangerConfirmDialog'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
@@ -49,6 +49,7 @@ import { NAS_MEDIA_ROOT, normalizeNasMediaPath } from '@/services/mediaLibraryDi
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
 import { useColorMode } from '@/themes/ThemeContext'
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
+import { serialPoll } from '@/services/serialPoll'
 import type { BridgeHealth } from '@/types/media'
 import type { AmaneSettings, AmaneToolStatus, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
@@ -279,15 +280,12 @@ export default function SettingsPage() {
   const [searchParams] = useSearchParams()
   const { mode, setMode } = useColorMode()
   const [category, setCategory] = useState<Category>('general')
-  const [snapshot, setSnapshot] = useState<SettingsSnapshot>()
   const [health, setHealth] = useState<BridgeHealth>()
   const [runtimeStorage, setRuntimeStorage] = useState<RuntimeStorageInfo>()
   const [overview, setOverview] = useState<DataSafetyOverview>()
   const [original, setOriginal] = useState<UnifiedSettings>()
   const [draft, setDraft] = useState<UnifiedSettings>()
   const [defaults, setDefaults] = useState<UnifiedSettings>()
-  const [generatedCoverOriginal, setGeneratedCoverOriginal] = useState<GeneratedCoverSettings>()
-  const [generatedCoverDraft, setGeneratedCoverDraft] = useState<GeneratedCoverSettings>()
   const [diagnostics, setDiagnostics] = useState<SystemDiagnostic>()
   const [cachePreview, setCachePreview] = useState<ImageCachePreview>()
   const [logPreview, setLogPreview] = useState<LogCleanupPreview>()
@@ -311,10 +309,11 @@ export default function SettingsPage() {
   const leaveIntentRef = useRef<LeaveIntent>('none')
   const autoSaveReadyRef = useRef(false)
   const draftRef = useRef<UnifiedSettings | undefined>(undefined)
-  const generatedCoverDraftRef = useRef<GeneratedCoverSettings | undefined>(undefined)
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  const hasUnsavedChanges = Boolean(original && draft && stable(original) !== stable(draft)) || Boolean(generatedCoverOriginal && generatedCoverDraft && stable(generatedCoverOriginal) !== stable(generatedCoverDraft))
+  const originalJson = useMemo(() => original ? stable(original) : '', [original])
+  const draftJson = useMemo(() => draft ? stable(draft) : '', [draft])
+  const hasUnsavedChanges = Boolean(original && draft && originalJson !== draftJson)
   const blocker = useBlocker(hasUnsavedChanges)
 
   useEffect(() => {
@@ -329,7 +328,6 @@ export default function SettingsPage() {
     systemSettingsRef.current = draft?.system
   }, [draft?.system])
   useEffect(() => { draftRef.current = draft }, [draft])
-  useEffect(() => { generatedCoverDraftRef.current = generatedCoverDraft }, [generatedCoverDraft])
   useEffect(() => {
     if (!draft?.system.autoCheckUpdates || autoUpdateCheckStartedRef.current) return
     autoUpdateCheckStartedRef.current = true
@@ -338,22 +336,11 @@ export default function SettingsPage() {
 
   const load = useCallback(() => {
     setError('')
-    return Promise.allSettled([bridge.settings(), bridge.dataSafetyOverview(), bridge.allSettings(), bridge.defaultSettings(), bridge.health(), bridge.runtimeStorage(), bridge.generatedCoverSettings()])
-      .then(results => {
-        const [settings, data, all, defaultValues, healthValue, storageValue, generatedCover] = results
-        if (settings.status === 'rejected' || all.status === 'rejected' || defaultValues.status === 'rejected') {
-          const failure = [settings, all, defaultValues].find(item => item.status === 'rejected') as PromiseRejectedResult
-          throw failure.reason
-        }
-        setSnapshot(settings.value); setOriginal(clone(all.value)); setDraft(clone(all.value)); setDefaults(defaultValues.value); autoSaveReadyRef.current = true; setSaveState('idle')
-        if (data.status === 'fulfilled') setOverview(data.value)
-        if (healthValue.status === 'fulfilled') setHealth(healthValue.value)
-        if (storageValue.status === 'fulfilled') setRuntimeStorage(storageValue.value)
-        if (generatedCover.status === 'fulfilled') { setGeneratedCoverOriginal(clone(generatedCover.value)); setGeneratedCoverDraft(clone(generatedCover.value)) }
-        const optionalFailure = [data, healthValue, storageValue].find(item => item.status === 'rejected')
-        if (optionalFailure?.status === 'rejected') setNotice(`设置页部分状态暂时不可用：${optionalFailure.reason instanceof Error ? optionalFailure.reason.message : '请求失败'}`)
-        setMode(all.value.appearance.themeMode)
-        if (clientCapabilities().isDesktop && all.value.mediaStorage.usingFallbackDefault && window.localStorage.getItem(mediaStorageFallbackNoticeKey) !== 'shown') {
+    return Promise.all([bridge.allSettings(), bridge.defaultSettings()])
+      .then(([all, defaultValues]) => {
+        setOriginal(clone(all)); setDraft(clone(all)); setDefaults(defaultValues); autoSaveReadyRef.current = true; setSaveState('idle')
+        setMode(all.appearance.themeMode)
+        if (clientCapabilities().isDesktop && all.mediaStorage.usingFallbackDefault && window.localStorage.getItem(mediaStorageFallbackNoticeKey) !== 'shown') {
           setNotice('检测到软件安装在 Windows 受保护目录。媒体资源默认保存到：我的文档\\Local Media Manager\\MediaStorage。你可以随时在：设置 → 媒体存储 修改保存位置。')
           window.localStorage.setItem(mediaStorageFallbackNoticeKey, 'shown')
         }
@@ -361,6 +348,19 @@ export default function SettingsPage() {
       .catch((reason: Error) => setError(reason.message))
   }, [setMode])
   useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const controller = new AbortController()
+    if ((category === 'data' || category === 'about') && !overview) {
+      void bridge.dataSafetyOverview(controller.signal).then(setOverview).catch(() => undefined)
+    }
+    if ((category === 'mediaStorage' || category === 'data' || category === 'about') && !runtimeStorage) {
+      void bridge.runtimeStorage(controller.signal).then(setRuntimeStorage).catch(() => undefined)
+    }
+    if ((category === 'about' || category === 'diagnostics' || category === 'dataServer') && !health) {
+      void bridge.health().then(setHealth).catch(() => undefined)
+    }
+    return () => controller.abort()
+  }, [category, health, overview, runtimeStorage])
 
   useEffect(() => {
     if (blocker.state === 'blocked') {
@@ -419,7 +419,6 @@ export default function SettingsPage() {
   const saveAll = async (createMissingMediaStorageRoot = false) => {
     if (!draft || !original) return false
     const draftAtStart = clone(draft)
-    const generatedCoverAtStart = generatedCoverDraft ? clone(generatedCoverDraft) : undefined
     setBusy(true); setError(''); setSaveState('saving')
     try {
       // fnOS returns a validated container path (for example
@@ -432,15 +431,14 @@ export default function SettingsPage() {
         ? { ...draft, mediaStorage: { ...draft.mediaStorage, usingFallbackDefault: false } }
         : draft
       const result = await bridge.saveAllSettings(preparedDraft, createMissingMediaStorageRoot)
-      if (generatedCoverDraft && (!generatedCoverOriginal || stable(generatedCoverDraft) !== stable(generatedCoverOriginal))) await bridge.saveGeneratedCoverSettings(generatedCoverDraft)
       setOriginal(clone(result.settings))
       window.dispatchEvent(new CustomEvent('lmm:playback-settings-updated', { detail: result.settings.playback }))
       window.dispatchEvent(new CustomEvent('lmm:movie-wall-display-updated', { detail: result.settings.movieWallDisplay }))
+      window.dispatchEvent(new CustomEvent('lmm:settings-updated', { detail: result.settings }))
       if (stable(draftRef.current) === stable(draftAtStart)) {
         setDraft(clone(result.settings))
         setMode(result.settings.appearance.themeMode)
       }
-      if (generatedCoverAtStart && stable(generatedCoverDraftRef.current) === stable(generatedCoverAtStart)) setGeneratedCoverOriginal(clone(generatedCoverAtStart))
       setCreateMediaRootOpen(false)
       setNotice('设置已保存')
       setSaveState('saved')
@@ -449,16 +447,9 @@ export default function SettingsPage() {
       const message = (reason as Error).message
       setError(message)
       setSaveState('error')
-      const mediaStorageError = message.includes('媒体存储') || message.includes('海报目录') || message.includes('缩略图目录') || message.includes('背景图目录') || message.includes('预览图目录') || message.includes('截图目录') || message.includes('GIF 目录') || message.includes('NFO 目录') || message.includes('影片资源文件夹规则') || message.includes('文件名规则')
-      if (mediaStorageError) {
-        setCategory('mediaStorage')
-      }
       if (message.includes('媒体存储根目录不存在')) {
         setCreateMediaRootOpen(true)
       }
-      if (!mediaStorageError && message.includes('MetaTube')) setCategory('mediaStorage')
-      else if (!mediaStorageError && message.includes('NFO')) setCategory('mediaStorage')
-      else if (!mediaStorageError && message.includes('播放器')) setCategory('general')
       return false
     } finally {
       setBusy(false)
@@ -466,15 +457,14 @@ export default function SettingsPage() {
   }
 
   useEffect(() => {
-    const settingsChanged = Boolean(draft && original && stable(original) !== stable(draft))
-    const generatedCoverChanged = Boolean(generatedCoverDraft && generatedCoverOriginal && stable(generatedCoverDraft) !== stable(generatedCoverOriginal))
-    if (!autoSaveReadyRef.current || (!settingsChanged && !generatedCoverChanged) || busy || saveState === 'error') return
+    const settingsChanged = Boolean(draft && original && originalJson !== draftJson)
+    if (!autoSaveReadyRef.current || !settingsChanged || busy || saveState === 'error') return
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current)
-    const needsInputDebounce = settingsChanged && hasTextualChange(original, draft)
-    const delay = needsInputDebounce || generatedCoverChanged ? 500 : 0
+    const needsInputDebounce = hasTextualChange(original, draft)
+    const delay = needsInputDebounce ? 500 : 0
     autoSaveTimerRef.current = setTimeout(() => { void saveAll() }, delay)
     return () => { if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current) }
-  }, [draft, original, generatedCoverDraft, generatedCoverOriginal, busy, saveState])
+  }, [draft, draftJson, original, originalJson, busy, saveState])
 
   const run = async (work: () => Promise<unknown>, message: string) => {
     setBusy(true); setError('')
@@ -500,10 +490,13 @@ export default function SettingsPage() {
   }, '更新检查完成')
   const restoreDefaultsToDraft = () => {
     if (!defaults) return
-    setDraft(clone(defaults))
-    setMode(defaults.appearance.themeMode)
+    const next = clone(defaults)
+    if (draft?.mediaStorage?.rootPath) next.mediaStorage.rootPath = draft.mediaStorage.rootPath
+    if (draft?.dataBackup?.backupDirectory) next.dataBackup.backupDirectory = draft.dataBackup.backupDirectory
+    setDraft(next)
+    setMode(next.appearance.themeMode)
     setRestoreDefaultsOpen(false)
-    setNotice('默认值已应用到草稿，点击保存设置后生效')
+    setNotice('已恢复全部默认设置（保留媒体存储与备份目录），正在自动保存')
   }
 
   const closeLeavePrompt = () => {
@@ -541,7 +534,7 @@ export default function SettingsPage() {
   }
 
   const remoteRecovery = shouldShowRemoteRecovery(clientCapabilities().canConfigureRuntime, currentClientRuntime(), error)
-  if (remoteRecovery && (!snapshot || !draft || !original || !defaults)) {
+  if (remoteRecovery && (!draft || !original || !defaults)) {
     return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="设置与数据安全中心">
       <Stack spacing={2} sx={{ minWidth: 0, width: '100%', maxWidth: 900, ml: 0 }}>
         <Alert severity="warning">Remote 当前不可达。请确认 Windows 与 NAS 在同一局域网，并检查服务器地址。</Alert>
@@ -549,7 +542,7 @@ export default function SettingsPage() {
       </Stack>
     </WorkspacePage>
   }
-  if (!snapshot || !draft || !original || !defaults) {
+  if (!draft || !original || !defaults) {
     return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="设置与数据安全中心" error={error} loading={!error}/>
   }
 
@@ -572,11 +565,15 @@ export default function SettingsPage() {
             {saveState === 'idle' && !hasUnsavedChanges && <StatusBadge tone="success" label="已保存"/>}
           </Stack>
         </Paper>
-        {category === 'general' && <GeneralSection snapshot={snapshot} system={draft.system} setSystem={(value) => updateDraft('system', value)} search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
+        {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
         {category === 'dataServer' && <DataServerSection onRuntimeReady={() => void load()}/>}
-        {category === 'plugins' && <PluginsSection snapshot={snapshot} amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3 }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} dmm={draft.dmm} setDmm={(value) => updateDraft('dmm', value)} javDb={draft.javDb} setJavDb={(value) => updateDraft('javDb', value)} minnano={draft.minnano} setMinnano={(value) => updateDraft('minnano', value)} wikipediaJp={draft.wikipediaJp} setWikipediaJp={(value) => updateDraft('wikipediaJp', value)} generatedCover={generatedCoverDraft} setGeneratedCover={(value) => { setGeneratedCoverDraft(value); setSaveState('idle') }} setNotice={setNotice} onSave={() => saveAll()}/>}
+        {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3 }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()}/>}
         {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
-        {category === 'mediaStorage' && <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>}
+        {category === 'mediaStorage' && <Stack spacing={2}>
+          <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
+          <ScanSection scan={draft.scan} setScan={(value) => updateDraft('scan', value)}/>
+          <ImagesSection cachePreview={cachePreview} setCachePreview={setCachePreview} onClean={() => setConfirm('cache')} onThumbs={() => setConfirm('thumbs')}/>
+        </Stack>}
         {category === 'shortcuts' && <ShortcutSection system={draft.system} setSystem={(value) => updateDraft('system', value)}/>}
         {category === 'appearance' && <Stack spacing={2}>
           <AppearanceSection mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })}/>
@@ -585,7 +582,11 @@ export default function SettingsPage() {
         {category === 'playback' && <PlaybackSection playback={draft.playback} setPlayback={(value) => updateDraft('playback', value)}/>}
         {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} ratingRetention={draft.ratingRetention} setRatingRetention={(value) => updateDraft('ratingRetention', value)} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
         {category === 'automation' && <AutomationSection/>}
-        {category === 'diagnostics' && <><PerformanceDiagnosticsSection/><ProviderPlayground/></>}
+        {category === 'diagnostics' && <Stack spacing={2}>
+          <LogsSection system={draft.system} setSystem={(value) => updateDraft('system', value)} diagnostics={diagnostics} logPreview={logPreview} includeAll={logIncludeAll} setIncludeAll={setLogIncludeAll} runDiagnostics={() => { void bridge.settingsDiagnostics().then(setDiagnostics).catch((reason: Error) => setError(reason.message)) }} previewLogs={() => { void previewLogs() }}/>
+          <PerformanceDiagnosticsSection/>
+          <Suspense fallback={<Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={24}/></Box>}><ProviderPlayground/></Suspense>
+        </Stack>}
         {category === 'about' && <AboutSection overview={overview ?? emptyDataSafetyOverview} health={health} system={draft.system} setSystem={(value) => updateDraft('system', value)} updateResult={updateResult} checkUpdates={checkUpdates}/>}
     <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, zIndex: 2, px: { xs: 1.5, md: 2 }, py: 1.5, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', width: '100%' }}>
       <Stack direction="row" spacing={1.5} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -604,7 +605,7 @@ export default function SettingsPage() {
     }}/>
     <Dialog open={restoreDefaultsOpen} onClose={() => setRestoreDefaultsOpen(false)}>
       <DialogTitle>恢复默认设置</DialogTitle>
-      <DialogContent><DialogContentText>将当前设置恢复为默认值，确认后会立即自动保存。</DialogContentText></DialogContent>
+      <DialogContent><DialogContentText>将恢复全部设置分类为默认值（保留已配置的媒体存储目录与备份目录），确认后会立即自动保存。</DialogContentText></DialogContent>
       <DialogActions><Button onClick={() => setRestoreDefaultsOpen(false)}>取消</Button><Button variant="contained" onClick={restoreDefaultsToDraft}>恢复默认值</Button></DialogActions>
     </Dialog>
     <Dialog open={createMediaRootOpen} onClose={() => setCreateMediaRootOpen(false)}>
@@ -645,11 +646,12 @@ export default function SettingsPage() {
 }
 
 function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } = {}) {
-  if (!clientCapabilities().canConfigureRuntime) return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1}><Typography variant="h6">数据服务器</Typography><Typography>当前通过 fnOS Unified Gateway 连接服务器。</Typography><Typography color="text.secondary">浏览器模式不需要配置 ClientRuntime，也不会保存 NAS 访问 Token。</Typography></Stack></Paper>
-  const [runtime, setRuntime] = useState<ClientRuntimeSettings>(currentClientRuntime() ?? { serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' })
+  const canConfigure = clientCapabilities().canConfigureRuntime
+  const [runtime, setRuntime] = useState<ClientRuntimeSettings>(() => currentClientRuntime() ?? { serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' })
   const [url, setUrl] = useState(runtime.serverUrl)
   const [info, setInfo] = useState<BridgeHealth & Partial<{ version: string; platform: string; databaseSchemaVersion: number }>>()
   const [message, setMessage] = useState('')
+  if (!canConfigure) return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1}><Typography variant="h6">数据服务器</Typography><Typography>当前通过 fnOS Unified Gateway 连接服务器。</Typography><Typography color="text.secondary">浏览器模式不需要配置 ClientRuntime，也不会保存 NAS 访问 Token。</Typography></Stack></Paper>
   const test = async () => {
     const normalized = url.trim().replace(/\/$/, '')
     if (!/^https?:\/\/[^\s]+$/i.test(normalized)) { setMessage('请输入有效的 http/https Server 地址。'); return }
@@ -669,7 +671,7 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
   return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => setRuntime({ ...runtime, serverMode: 'Remote' })}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth helperText={runtime.serverMode === 'Remote' ? '建议使用稳定主机名（例如 WN-sol.local）或当前局域网地址；地址变更后可直接修改并测试连接。' : undefined}/><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button>{runtime.serverMode === 'Remote' && <Typography variant="body2" color="text.secondary">Remote 仅允许局域网访问，不使用设备配对、访问令牌或令牌刷新。</Typography>}{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('地址可达') || message.startsWith('已切换') ? 'success' : 'error'}>{message}</Alert>}</Stack></Paper>
 }
 
-function GeneralSection({ snapshot, system, setSystem, search, setSearch }: { snapshot: SettingsSnapshot; system: SystemSettings; setSystem: (value: SystemSettings) => void; search: SearchSettings; setSearch: (value: SearchSettings) => void }) {
+function GeneralSection({ system, setSystem, search, setSearch }: { system: SystemSettings; setSystem: (value: SystemSettings) => void; search: SearchSettings; setSearch: (value: SearchSettings) => void }) {
   const [previewSwitchWidth, setPreviewSwitchWidth] = useState(45)
   const [previewSwitchHeight, setPreviewSwitchHeight] = useState(27)
   const previewSwitchThumb = Math.max(12, previewSwitchHeight - 8)
@@ -708,8 +710,7 @@ function MetadataSection({ metaTube, setMetaTube }: { metaTube: MetaTubeSettings
   </Stack>
 }
 
-function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, dmm, setDmm, javDb, setJavDb, minnano, setMinnano, wikipediaJp, setWikipediaJp, generatedCover, setGeneratedCover, setNotice, onSave }: {
-  snapshot: SettingsSnapshot
+function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave }: {
   amane: AmaneSettings
   setAmane: (value: AmaneSettings) => void
   metaTube: MetaTubeSettings
@@ -718,16 +719,6 @@ function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, prov
   setProviderNetwork: (value: ProviderNetworkSettings) => void
   javBus: JavBusSettings
   setJavBus: (value: JavBusSettings) => void
-  dmm: WebMetadataSettings
-  setDmm: (value: WebMetadataSettings) => void
-  javDb: WebMetadataSettings
-  setJavDb: (value: WebMetadataSettings) => void
-  minnano: WebMetadataSettings
-  setMinnano: (value: WebMetadataSettings) => void
-  wikipediaJp: WebMetadataSettings
-  setWikipediaJp: (value: WebMetadataSettings) => void
-  generatedCover?: GeneratedCoverSettings
-  setGeneratedCover: Dispatch<SetStateAction<GeneratedCoverSettings | undefined>>
   setNotice: (value: string) => void
   onSave: () => Promise<boolean>
 }) {
@@ -762,14 +753,13 @@ function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, prov
       .catch((reason: Error) => setDiagnosticsError(reason.message))
       .finally(() => setDiagnosticsBusy(false))
   }, [setNotice])
-  useEffect(() => { void refreshFfmpeg(); void refreshAmane(); void bridge.ffmpegSettings().then(setFfmpegSettings).catch((reason: Error) => setNotice(reason.message)) }, [])
+  useEffect(() => { void refreshFfmpeg(); void bridge.ffmpegSettings().then(setFfmpegSettings).catch((reason: Error) => setNotice(reason.message)) }, [])
   const toggleFfmpeg = (enabled: boolean) => {
     if (!ffmpegSettings) return
     const next = { ...ffmpegSettings, enabled }
     setFfmpegSettings(next)
     void bridge.saveFfmpegSettings(next).then(setFfmpegSettings).catch((reason: Error) => setNotice(reason.message))
   }
-  useEffect(() => { refreshDiagnostics() }, [refreshDiagnostics])
   const resultFor = (provider: string) => diagnostics.find(item => item.provider === provider)
   const statusFor = (provider: string, configured = true) => {
     if (!configured) return '未配置'
@@ -804,17 +794,16 @@ function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, prov
     }).catch((reason: Error) => setDiagnosticsError(reason.message))
   }
   const amaneStatusLabel = !amaneStatus
-    ? '检测中'
+    ? (amane.enabled ? '未检测' : '未启用')
     : amaneStatus.success
       ? '已连接并认证'
       : amaneStatus.message.includes('未启用') ? '未启用'
         : /401|403|unauthori[sz]ed|forbidden|token/i.test(amaneStatus.message) ? '认证失败'
           : /timeout|timed out|超时/i.test(amaneStatus.message) ? '连接超时'
             : '连接失败'
-  const amaneStatusTone: 'success' | 'info' | 'neutral' | 'error' = amaneStatusLabel === '已连接并认证' ? 'success' : amaneStatusLabel === '检测中' ? 'info' : amaneStatusLabel === '未启用' ? 'neutral' : 'error'
-  const amaneVersion = amaneStatus?.success ? amaneStatus.message.match(/版本\s+([^。]+)/)?.[1] : undefined
+  const amaneStatusTone: 'success' | 'info' | 'neutral' | 'error' = amaneStatusLabel === '已连接并认证' ? 'success' : amaneStatusLabel === '未启用' || amaneStatusLabel === '未检测' ? 'neutral' : 'error'
   return <Stack spacing={2}>
-    <SurfaceSection title="外部同步服务" description="已启用的来源参与同步。连接检测不代表某部影片的图片一定可下载；测试操作不会写入影片数据库。">
+    <SurfaceSection title="外部同步服务" description="已启用的来源参与同步。连接检测改为按需触发，打开页面不再等待网络探测；测试操作不会写入影片数据库。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
       <Stack spacing={1}>
         <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
           <TextField size="small" fullWidth label="Amane 服务地址" value={amane.baseUrl} onChange={event => setAmane({ ...amane, baseUrl: event.target.value })}/>
@@ -867,97 +856,6 @@ function PluginsSection({ snapshot, amane, setAmane, metaTube, setMetaTube, prov
     </SurfaceSection>
     <FfmpegSettingsDialog open={ffmpegSettingsOpen} value={ffmpegSettings} detection={personDetection}
       onChange={setFfmpegSettings} onClose={() => setFfmpegSettingsOpen(false)} onSave={() => void saveFfmpegSettings()}/>
-  </Stack>
-  const groups = [...new Set(snapshot.servers.map(item => item.pluginId || 'legacy'))]
-    .map(id => ({ id, servers: snapshot.servers.filter(item => (item.pluginId || 'legacy') === id) }))
-  return <Stack spacing={2}>
-    <SurfaceSection title="同步源开关" description="恢复手动启用/停用 Provider；保存设置后生效。网络诊断仍会自动跳过不可达来源。">
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2,minmax(0,1fr))' }, gap: 1.5 }}>
-        <ProviderSwitchCard title="MetaTube" description="影片搜索 / 演员 / 标签 / 图片" checked={metaTube.enabled} onChange={enabled => setMetaTube({ ...metaTube, enabled })}/>
-        <ProviderSwitchCard title="DMM" description="影片搜索 / 演员 / 标签 / 封面" checked={dmm.enabled} onChange={enabled => setDmm({ ...dmm, enabled })}/>
-        <ProviderSwitchCard title="JavDB" description="番号 / 演员 / 标签搜索" checked={javDb.enabled} onChange={enabled => setJavDb({ ...javDb, enabled })}/>
-        <ProviderSwitchCard title="JavBus" description="影片标题 / 演员 / 导演 / 系列 / 标签 / 封面" checked={javBus.enabled} onChange={enabled => setJavBus({ ...javBus, enabled })}/>
-        <ProviderSwitchCard title="Minnano" description="演员生日 / 身高 / 罩杯" checked={minnano.enabled} onChange={enabled => setMinnano({ ...minnano, enabled })}/>
-        <ProviderSwitchCard title="Wikipedia JP" description="演员生日 / 出生地 / 活动时期 / 简介" checked={wikipediaJp.enabled} onChange={enabled => setWikipediaJp({ ...wikipediaJp, enabled })}/>
-        <ProviderSwitchCard title="Amane" description="演员资料 / 别名 / 生日 / 身高 / 头像" checked={amane.enabled} onChange={enabled => setAmane({ ...amane, enabled })}/>
-      </Box>
-    </SurfaceSection>
-    <SurfaceSection title="演员资料来源优先级" description="数字越小越先尝试；每个来源只补充空字段，已填写或手动保护的资料保持原样。">
-      <Box sx={{ px: 2, py: 1.5, display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3,minmax(0,1fr))' }, gap: 1.5 }}>
-        <TextField select size="small" label="Minnano 优先级" value={minnano.priority} onChange={event => setMinnano({ ...minnano, priority: Number(event.target.value) })}>{[1, 2, 3, 4, 5].map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}</TextField>
-        <TextField select size="small" label="Wikipedia JP 优先级" value={wikipediaJp.priority} onChange={event => setWikipediaJp({ ...wikipediaJp, priority: Number(event.target.value) })}>{[1, 2, 3, 4, 5].map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}</TextField>
-        <TextField select size="small" label="Amane 优先级" value={amane.actorProfilePriority} onChange={event => setAmane({ ...amane, actorProfilePriority: Number(event.target.value) })}>{[1, 2, 3, 4, 5].map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}</TextField>
-      </Box>
-    </SurfaceSection>
-    <SurfaceSection title="Provider 网络" description="这里只放影响所有同步源的少量网络选项；保存设置后生效，重新检测可立即查看结果。">
-      <Stack spacing={1.5}>
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '180px minmax(0,1fr)' }, gap: 1.5 }}>
-          <TextField select size="small" label="代理方式" value={network.proxyMode} onChange={event => setProviderNetwork({ ...network, proxyMode: event.target.value as ProviderNetworkSettings['proxyMode'] })}>
-            <MenuItem value="System">系统代理</MenuItem>
-            <MenuItem value="Direct">直连</MenuItem>
-            <MenuItem value="Manual">手动代理</MenuItem>
-          </TextField>
-          <TextField size="small" label="手动代理地址" placeholder="http://127.0.0.1:7890" value={network.proxyUrl} disabled={network.proxyMode !== 'Manual'} onChange={event => setProviderNetwork({ ...network, proxyUrl: event.target.value })}/>
-        </Box>
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3,minmax(0,1fr))' }, gap: 1.5 }}>
-          <MirrorField label="JavBus 镜像域名" value={javBus.mirrorUrls} onChange={mirrorUrls => setJavBus({ ...javBus, mirrorUrls })}/>
-          <MirrorField label="JavDB 镜像域名" value={javDb.mirrorUrls} onChange={mirrorUrls => setJavDb({ ...javDb, mirrorUrls })}/>
-          <MirrorField label="DMM 镜像域名" value={dmm.mirrorUrls} onChange={mirrorUrls => setDmm({ ...dmm, mirrorUrls })}/>
-        </Box>
-        <Alert severity="info">另一个软件的本地配置可解析出 ProxyConfig、Servers、Cookie 和 Headers；本轮先支持代理与镜像域名，敏感 Cookie/Header 不在界面明文展示。</Alert>
-      </Stack>
-    </SurfaceSection>
-    <ProviderDiagnosticSection
-      title="搜索来源诊断"
-      description="这里统一展示 MetaTube、DMM、JavDB、JavBus 在当前网络下的最小可达性与搜索链影响。软件启动后会自动检测；同步时只调用当前可达的来源。"
-      providers={["MetaTube", "DMM", "JavDB", "JavBus"]}
-      diagnostics={diagnostics}
-      busy={diagnosticsBusy}
-      error={diagnosticsError}
-      onRefresh={refreshDiagnostics}
-    />
-    <ProviderDiagnosticSection
-      title="演员信息获取诊断"
-      description="这里统一展示演员来源在当前网络下的最小可达性与补全影响。不可达来源会被同步流程跳过。"
-      providers={["Minnano", "Wikipedia JP", "Amane"]}
-      diagnostics={diagnostics}
-      busy={diagnosticsBusy}
-      error={diagnosticsError}
-      onRefresh={refreshDiagnostics}
-    />
-    <SurfaceSection title="FFmpeg 截图工具" description="用于截图、缩略图、预览图、GIF 和视频信息读取；软件默认不内置。">
-      <Stack spacing={1.25}>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-          {ffmpeg?.found ? <VerifiedRoundedIcon color="success"/> : <CloudOffRoundedIcon color="disabled"/>}
-          <StatusBadge tone={ffmpeg?.found ? 'success' : 'warning'} label={ffmpeg?.found ? '已检测到' : '未检测到'}/>
-          {ffmpeg?.version && <Chip size="small" label={ffmpeg?.version}/>}
-          {ffmpeg?.probeVersion && <Chip size="small" label={ffmpeg?.probeVersion}/>}
-        </Stack>
-        <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{ffmpeg?.message || ffmpegError || '正在检测 FFmpeg...'}</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>请将 ffmpeg.exe 与 ffprobe.exe 复制到：{ffmpeg?.pluginDirectory || 'plugins\\ffmpeg'}。升级软件不会删除该目录。</Typography>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          {capabilities.canOpenLocalFolder && <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => {
-            const directory = ffmpeg?.pluginDirectory
-            if (!directory) return
-            desktopPlatform.openDirectory(directory).then(setNotice).catch((reason: Error) => setNotice(reason.message))
-          }}>打开插件目录</Button>}
-          <Button variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => window.open('https://www.gyan.dev/ffmpeg/builds/', '_blank')}>下载</Button>
-          <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={refreshFfmpeg}>刷新检测</Button>
-        </Stack>
-      </Stack>
-    </SurfaceSection>
-    <GeneratedCoverSettingsSection value={generatedCover} setValue={setGeneratedCover}/>
-    <SurfaceSection title="兼容 Provider" description="旧配置中可识别的元数据服务；仅作为兼容状态展示。">
-      {groups.length ? <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', gap: 1 }}>
-        {groups.map(group => <Card key={group.id} variant="outlined"><CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}>
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-            <ExtensionRoundedIcon color="primary"/>
-            <Box sx={{ minWidth: 0, flex: 1 }}><Typography sx={{ fontWeight: 850 }}>{pluginDisplayName(group.id)}</Typography><Typography variant="caption" color="text.secondary">{group.servers.length} 个服务地址</Typography></Box>
-            <StatusBadge tone={group.servers.some(server => server.enabled) ? 'success' : 'neutral'} label={group.servers.some(server => server.enabled) ? '已启用' : '未启用'}/>
-          </Stack>
-        </CardContent></Card>)}
-      </Box> : <Alert severity="info">当前没有兼容 Provider 配置。</Alert>}
-    </SurfaceSection>
   </Stack>
 }
 
@@ -1038,13 +936,31 @@ function ScraperServiceCard({ title, description, status, tone, enabled, onEnabl
 }
 
 function MirrorField({ label, value, onChange }: { label: string; value?: string[]; onChange: (value: string[]) => void }) {
+  const joined = (value ?? []).join(', ')
+  const [text, setText] = useState(joined)
+  const focusedRef = useRef(false)
+  useEffect(() => {
+    if (!focusedRef.current) setText(joined)
+  }, [joined])
+  const parse = (raw: string) => raw.split(/[,，\n]/).map(item => item.trim()).filter(Boolean)
   return <TextField
     size="small"
     label={label}
     placeholder="https://example.com/, https://example2.com/"
-    value={(value ?? []).join(', ')}
-    onChange={event => onChange(event.target.value.split(',').map(item => item.trim()).filter(Boolean))}
-    helperText="多个地址用英文逗号分隔"
+    value={text}
+    onFocus={() => { focusedRef.current = true }}
+    onChange={event => {
+      const next = event.target.value
+      setText(next)
+      onChange(parse(next))
+    }}
+    onBlur={() => {
+      focusedRef.current = false
+      const parsed = parse(text)
+      setText(parsed.join(', '))
+      onChange(parsed)
+    }}
+    helperText="多个地址用英文或中文逗号分隔"
   />
 }
 function ProviderDiagnosticSection({ title, description, providers, diagnostics, busy, error, onRefresh }: {
@@ -1313,8 +1229,9 @@ function ShortcutSection({ system, setSystem }: { system: SystemSettings; setSys
     ['Ctrl+F', '聚焦搜索', '作为可管理快捷键列入；当前页面级搜索框不会抢输入焦点'],
     ['Delete', '危险删除', '默认不启用，只能通过 Safe Delete 确认流程'],
   ]
-  return <SurfaceSection title="快捷键" description="全局快捷键默认开启；输入框、弹窗和菜单打开时不会误触发。">
+  return <SurfaceSection title="快捷键" description="输入框、弹窗和菜单打开时不会误触发；可在下方开关全局快捷键。">
     <Stack spacing={1.5}>
+       <SettingRow label="启用全局快捷键" description="关闭后禁用页面级快捷键（播放器内部操作仍可用）。" control={<SettingSwitch checked={system.globalShortcutsEnabled} onChange={event => setSystem({ ...system, globalShortcutsEnabled: event.target.checked })}/>}/>
        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2,minmax(0,1fr))' }, gap: 1 }}>
          {keys.map(([key, label, detail]) => <Card key={key} variant="outlined"><CardContent sx={{ py: 1, '&:last-child': { pb: 1 } }}><Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}><Box><Typography sx={{ fontWeight: 850 }}>{label}</Typography><Typography variant="caption" color="text.secondary">{detail}</Typography></Box><Box sx={{ width: { xs: 'auto', sm: 96 }, flexShrink: 0, display: 'flex', justifyContent: { xs: 'flex-start', sm: 'center' }, '& .MuiChip-root': { width: 64, justifyContent: 'center' } }}><StatusBadge label={key} tone="info"/></Box></Stack></CardContent></Card>)}
        </Box>
@@ -1446,7 +1363,11 @@ function PerformanceDiagnosticsSection() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const refresh = useCallback(() => bridge.performanceDiagnosticsStatus().then(setStatus).catch(reason => setMessage((reason as Error).message)), [])
-  useEffect(() => { void refresh(); const timer = window.setInterval(refresh, 5000); return () => window.clearInterval(timer) }, [refresh])
+  useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => {
+    if (!enabled) return
+    return serialPoll(() => refresh(), 5000)
+  }, [enabled, refresh])
 
   const toggle = async (next: boolean) => {
     setBusy(true); setMessage('')

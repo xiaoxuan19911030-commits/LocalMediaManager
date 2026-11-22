@@ -56,7 +56,8 @@ if (command == "migrate") {
 }
 if (command == "upgrade") {
     bool confirm = args.Contains("--confirm", StringComparer.OrdinalIgnoreCase);
-    DatabaseUpgradeReport upgrade = await DatabaseUpgradeRunner.UpgradeAsync(dataRoot, confirm);
+    bool skipBackupWhenUpToDate = args.Contains("--skip-backup-when-up-to-date", StringComparer.OrdinalIgnoreCase);
+    DatabaseUpgradeReport upgrade = await DatabaseUpgradeRunner.UpgradeAsync(dataRoot, confirm, skipBackupWhenUpToDate);
     Console.WriteLine(JsonSerializer.Serialize(upgrade, new JsonSerializerOptions { WriteIndented = true }));
     return upgrade.Status == "Completed" ? 0 : 3;
 }

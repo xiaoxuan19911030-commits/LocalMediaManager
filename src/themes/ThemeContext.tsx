@@ -29,9 +29,10 @@ export function LmmThemeProvider({ children }: PropsWithChildren) {
       try { window.localStorage.setItem(themeModeStorageKey, next) } catch { /* best effort */ }
     }).catch(() => undefined)
   }, [])
-  const value = useMemo(() => ({ mode, setMode }), [mode])
+  const value = useMemo(() => ({ mode, setMode }), [mode, setMode])
+  const theme = useMemo(() => createLmmTheme(mode), [mode])
   return <ColorModeContext.Provider value={value}>
-    <ThemeProvider theme={createLmmTheme(mode)}><CssBaseline />{children}</ThemeProvider>
+    <ThemeProvider theme={theme}><CssBaseline />{children}</ThemeProvider>
   </ColorModeContext.Provider>
 }
 

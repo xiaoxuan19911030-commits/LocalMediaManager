@@ -47,8 +47,10 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         if (input.Rating.HasValue || input.ClearRating) await SyncRatingTagAsync(connection, transaction, movieId, input.ClearRating ? null : (int)rating);
         long audit = await AuditAsync(connection, transaction, "UserState", "Movie", movieId, before,
             new { Favorite = favorite, Rating = rating, HasRating = hasRating });
+        if (hasRating && rating > 0 && ratingHistory is not null)
+            await ratingHistory.RememberExplicitRatingsAsync(connection, transaction, [movieId], rating);
         await transaction.CommitAsync();
-        if (hasRating && rating > 0) await (ratingHistory?.RememberExplicitRatingAsync(movieId, rating) ?? Task.CompletedTask);
+        LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: true);
         return new(true, audit, "用户状态已保存。");
     }
 
@@ -104,10 +106,14 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
                 VALUES($file,$normalized,$rating,$at,$movie)
                 ON CONFLICT(NormalizedFileName) DO UPDATE SET Rating=excluded.Rating,RememberedAt=excluded.RememberedAt,SourceMovieId=excluded.SourceMovieId,RestoredAt=NULL
                 """, ("$file", fileName), ("$normalized", NormalizeFile(fileName)), ("$rating", rating), ("$at", Now()), ("$movie", movieId));
+        await DetachMovieFromGroupsAsync(connection, transaction, movieId);
         await ExecuteAsync(connection, transaction, "DELETE FROM Movies WHERE Id=$id", ("$id", movieId));
         long audit = await AuditAsync(connection, transaction, "MovieDelete", "Movie", movieId,
             new { Code = code, FileName = fileName, Rating = hasRating ? rating : (double?)null }, new { BackupPath = backupPath });
-        if (deletionTransaction is null) await transaction.CommitAsync();
+        if (deletionTransaction is null) {
+            await transaction.CommitAsync();
+            LibraryCacheVersion.BumpMetadata(databasePath);
+        }
         return new(true, audit, hasRating ? "影片记录已移除，评分记忆已保存。" : "影片记录已移除。媒体文件未删除。");
     }
 
@@ -117,18 +123,26 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         if (ids.Length is 0 or > 500) throw new ArgumentException("请选择 1 到 500 部影片。");
         await using var connection = await OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
+        var legacyFavoriteTagIds = await ReadIdsAsync(connection, transaction,
+            "SELECT Id FROM Tags WHERE lower(trim(Name)) IN ('已收藏','我的收藏') OR lower(trim(NormalizedName)) IN ('已收藏','我的收藏')",
+            Array.Empty<(string, object?)>());
+        string at = Now();
         foreach (long id in ids) {
             await EnsureMovieAsync(connection, id, transaction);
             await ExecuteAsync(connection, transaction, """
                 INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating)
                 VALUES($id,$favorite,0,0,0,$at,0)
                 ON CONFLICT(MovieId) DO UPDATE SET IsFavorite=excluded.IsFavorite,UpdatedAt=excluded.UpdatedAt
-                """, ("$id", id), ("$favorite", input.Favorite ? 1 : 0), ("$at", Now()));
-            await SyncLegacyFavoriteTagAsync(connection, transaction, id, input.Favorite);
+                """, ("$id", id), ("$favorite", input.Favorite ? 1 : 0), ("$at", at));
+            foreach (long tagId in legacyFavoriteTagIds) {
+                if (input.Favorite) await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)", ("$movie", id), ("$tag", tagId), ("$at", at));
+                else await ExecuteAsync(connection, transaction, "DELETE FROM MovieTags WHERE MovieId=$movie AND TagId=$tag", ("$movie", id), ("$tag", tagId));
+            }
         }
         long audit = await AuditAsync(connection, transaction, "BatchFavorite", "Movie", null,
             null, new { MovieIds = ids, input.Favorite });
         await transaction.CommitAsync();
+        LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: true);
         return new(true, audit, $"已更新 {ids.Length} 部影片的收藏状态。");
     }
 
@@ -137,14 +151,17 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         long[] ids = input.MovieIds.Distinct().Where(id => id > 0).ToArray();
         if (ids.Length is 0 or > 500 || (!input.ClearRating && (input.Rating is null or < 1 or > 5 || input.Rating.Value % 1 != 0))) throw new ArgumentException("Select 1 to 500 movies and an integer rating from 1 to 5.");
         await using var connection = await OpenAsync(); await using var transaction = await connection.BeginTransactionAsync();
+        string at = Now();
         foreach (long id in ids) {
             await EnsureMovieAsync(connection, id, transaction);
-            await ExecuteAsync(connection, transaction, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating) VALUES($id,0,$rating,0,0,$at,$has) ON CONFLICT(MovieId) DO UPDATE SET UserRating=excluded.UserRating,HasUserRating=excluded.HasUserRating,UpdatedAt=excluded.UpdatedAt", ("$id", id), ("$rating", input.ClearRating ? 0 : input.Rating), ("$has", input.ClearRating ? 0 : 1), ("$at", Now()));
+            await ExecuteAsync(connection, transaction, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating) VALUES($id,0,$rating,0,0,$at,$has) ON CONFLICT(MovieId) DO UPDATE SET UserRating=excluded.UserRating,HasUserRating=excluded.HasUserRating,UpdatedAt=excluded.UpdatedAt", ("$id", id), ("$rating", input.ClearRating ? 0 : input.Rating), ("$has", input.ClearRating ? 0 : 1), ("$at", at));
             await SyncRatingTagAsync(connection, transaction, id, input.ClearRating ? null : (int)input.Rating!.Value);
         }
-        long audit = await AuditAsync(connection, transaction, "BatchRating", "Movie", null, null, new { MovieIds = ids, input.Rating, input.ClearRating }); await transaction.CommitAsync();
+        long audit = await AuditAsync(connection, transaction, "BatchRating", "Movie", null, null, new { MovieIds = ids, input.Rating, input.ClearRating });
         if (!input.ClearRating && input.Rating is > 0 && ratingHistory is not null)
-            foreach (long id in ids) await ratingHistory.RememberExplicitRatingAsync(id, input.Rating.Value);
+            await ratingHistory.RememberExplicitRatingsAsync(connection, transaction, ids, input.Rating.Value);
+        await transaction.CommitAsync();
+        LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: true);
         return new(true, audit, $"Updated ratings for {ids.Length} movies.");
     }
 
@@ -260,21 +277,63 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         if (movies.Length is 0 or > 500) throw new ArgumentException("请选择 1 到 500 部影片。");
         await using var connection = await OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
+        foreach (long tagId in adds) await EnsureTagAsync(connection, tagId, transaction);
+        int? selectedRating = await ReadRatingForTagAsync(connection, transaction, adds);
+        bool removedRating = false;
+        if (!selectedRating.HasValue) {
+            foreach (long id in removes) if (await IsRatingTagAsync(connection, transaction, id)) { removedRating = true; break; }
+        }
+        string at = Now();
         foreach (long movieId in movies) {
             await EnsureMovieAsync(connection, movieId, transaction);
-            foreach (long tagId in adds) {
-                await EnsureTagAsync(connection, tagId, transaction);
-                await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)", ("$movie", movieId), ("$tag", tagId), ("$at", Now()));
-            }
+            foreach (long tagId in adds)
+                await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)", ("$movie", movieId), ("$tag", tagId), ("$at", at));
             foreach (long tagId in removes)
                 await ExecuteAsync(connection, transaction, "DELETE FROM MovieTags WHERE MovieId=$movie AND TagId=$tag", ("$movie", movieId), ("$tag", tagId));
-            int? selectedRating = await ReadRatingForTagAsync(connection, transaction, adds);
             if (selectedRating.HasValue) { await SyncRatingTagAsync(connection, transaction, movieId, selectedRating.Value); await UpdateRatingStateAsync(connection, transaction, movieId, selectedRating.Value); }
-            else { bool removedRating = false; foreach (long id in removes) if (await IsRatingTagAsync(connection, transaction, id)) { removedRating = true; break; } if (removedRating) await SyncRatingFromTagsAsync(connection, transaction, movieId); }
+            else if (removedRating) await SyncRatingFromTagsAsync(connection, transaction, movieId);
         }
         long audit = await AuditAsync(connection, transaction, "MovieTags", "Movie", null, null, new { MovieIds = movies, AddTagIds = adds, RemoveTagIds = removes });
+        if (adds.Length > 0 || removes.Length > 0) {
+            try {
+                await ExecuteAsync(connection, transaction, "DELETE FROM TagSortCache WHERE TagId IN (SELECT value FROM json_each($tagIds))",
+                    ("$tagIds", JsonSerializer.Serialize(adds.Concat(removes).Distinct().ToArray())));
+            } catch (SqliteException error) when (error.SqliteErrorCode == 1) { /* pre-0029 test fixture */ }
+        }
         await transaction.CommitAsync();
+        LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: selectedRating.HasValue || removedRating);
         return new(true, audit, $"已更新 {movies.Length} 部影片的标签关系。");
+    }
+
+    private static async Task DetachMovieFromGroupsAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId)
+    {
+        try {
+            var memberships = new List<(long GroupId, long SortOrder)>();
+            await using (var query = connection.CreateCommand()) {
+                query.Transaction = (SqliteTransaction)transaction;
+                query.CommandText = "SELECT GroupId, SortOrder FROM MovieGroupMembers WHERE MovieId=$id";
+                query.Parameters.AddWithValue("$id", movieId);
+                await using var reader = await query.ExecuteReaderAsync();
+                while (await reader.ReadAsync()) memberships.Add((reader.GetInt64(0), reader.GetInt64(1)));
+            }
+            string at = Now();
+            foreach ((long groupId, long order) in memberships) {
+                long count = await ScalarAsync(connection, transaction, "SELECT COUNT(*) FROM MovieGroupMembers WHERE GroupId=$group", ("$group", groupId));
+                if (count <= 2) {
+                    await ExecuteAsync(connection, transaction, "DELETE FROM MovieGroups WHERE Id=$group", ("$group", groupId));
+                } else {
+                    await ExecuteAsync(connection, transaction, "DELETE FROM MovieGroupMembers WHERE GroupId=$group AND MovieId=$id", ("$group", groupId), ("$id", movieId));
+                    await ExecuteAsync(connection, transaction, "UPDATE MovieGroupMembers SET SortOrder=SortOrder-1 WHERE GroupId=$group AND SortOrder>$order", ("$group", groupId), ("$order", order));
+                    await ExecuteAsync(connection, transaction, """
+                        UPDATE MovieGroups
+                           SET CanonicalMovieId=(SELECT MovieId FROM MovieGroupMembers WHERE GroupId=$group ORDER BY SortOrder,MovieId LIMIT 1),
+                               UpdatedAt=$at
+                         WHERE Id=$group AND CanonicalMovieId=$id
+                        """, ("$group", groupId), ("$id", movieId), ("$at", at));
+                }
+            }
+            await ExecuteAsync(connection, transaction, "DELETE FROM MovieGroups WHERE CanonicalMovieId=$id", ("$id", movieId));
+        } catch (SqliteException error) when (error.SqliteErrorCode == 1) { /* pre-0032 test fixture without MovieGroups */ }
     }
 
     public async Task<MutationResult> UpdateActorAsync(long actorId, ActorCommand input)
@@ -293,6 +352,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
             ("$period", input.ActivityPeriod?.Trim() ?? before.ActivityPeriod), ("$sources", sources), ("$at", now), ("$id", actorId));
         long audit = await AuditAsync(connection, transaction, "ActorUpdate", "Actor", actorId, before, input);
         await transaction.CommitAsync();
+        LibraryCacheVersion.BumpMetadata(databasePath);
         return new(true, audit, "演员资料已保存。");
     }
 
@@ -310,6 +370,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
             await ExecuteAsync(connection, transaction, "INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$actor,'',$order)", ("$movie", movieId), ("$actor", actorId), ("$order", order++));
         long audit = await AuditAsync(connection, transaction, "MovieActors", "Movie", movieId, before, actors);
         await transaction.CommitAsync();
+        LibraryCacheVersion.BumpMetadata(databasePath);
         return new(true, audit, "演员关系已保存。");
     }
 
@@ -355,6 +416,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         long audit = await AuditAsync(connection, repairTransaction, "ActorRepair", "Actor", target, new { Actor = actor, MovieIds = movieIds }, new { TargetActorId = target, BackupPath = backupPath });
         await RecordTaskAsync(connection, repairTransaction, "ActorRepair", "Completed", $"已修复 {relations} 条关系。", relations);
         await repairTransaction.CommitAsync();
+        LibraryCacheVersion.BumpMetadata(databasePath);
         return new(true, audit, $"已修复 {relations} 条 ActorID=0 关系。");
     }
 
@@ -370,6 +432,7 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         await ExecuteAsync(connection, transaction, "INSERT INTO PlayHistory(MovieId,MediaFileId,StartedAt,EndedAt,Completed,PlayerName) VALUES($movie,$file,$started,$ended,1,$player)",
             ("$movie", movieId), ("$file", mediaFileId), ("$started", startedAt.ToString("O")), ("$ended", endedAt.ToString("O")), ("$player", playerName));
         await transaction.CommitAsync();
+        LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: true);
     }
 
     public async Task SavePlaybackPositionAsync(long movieId, long positionSeconds)
@@ -378,12 +441,14 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         await EnsureMovieAsync(connection, movieId);
         await using var transaction = await connection.BeginTransactionAsync();
         string at = Now();
+        // Preserve existing UpdatedAt on conflict so playback scrubbing does not scramble Favorites ordering.
         await ExecuteAsync(connection, transaction, """
             INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating)
             VALUES($movie,0,0,0,$position,$at,0)
-            ON CONFLICT(MovieId) DO UPDATE SET LastPositionSeconds=$position,UpdatedAt=$at
+            ON CONFLICT(MovieId) DO UPDATE SET LastPositionSeconds=$position
             """, ("$movie", movieId), ("$position", Math.Clamp(positionSeconds, 0, 172800)), ("$at", at));
         await transaction.CommitAsync();
+        LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: false);
     }
 
     public async Task<bool> RememberDeletedRatingAsync(long movieId)

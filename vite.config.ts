@@ -37,6 +37,19 @@ export default defineConfig({
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 30 },
+            { name: 'vendor-router', test: /node_modules[\\/](?:react-router)[\\/]/, priority: 25 },
+            { name: 'vendor-mui', test: /node_modules[\\/](?:@mui[\\/](?:material|system|utils)|@emotion[\\/])/, priority: 20 },
+          ],
+        },
+      },
+    },
+  },
   server: {
     port: Number(process.env.LMM_PREVIEW_PORT || 1420),
     strictPort: true,

@@ -68,6 +68,17 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         CancellationToken cancellationToken = default)
     {
         MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
+        return ResolveForMovie(settings, movie, resourceType, extension, index, uniqueSuffix);
+    }
+
+    public MediaStorageResourcePath ResolveForMovie(
+        MediaStorageSettingsDto settings,
+        MediaStorageMovie movie,
+        string resourceType,
+        string extension,
+        int? index = null,
+        string? uniqueSuffix = null)
+    {
         string normalizedType = NormalizeResourceType(resourceType);
         string movieNumber = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(movie.Code, movie.Id));
         string normalizedExtension = NormalizeExtension(extension);
@@ -112,8 +123,18 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         return new(reader.GetInt64(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2));
     }
 
+    private readonly object settingsCacheLock = new();
+    private string? cachedSettingsStamp;
+    private MediaStorageSettingsDto? cachedSettings;
+
     public async Task<MediaStorageSettingsDto> GetSettingsAsync(CancellationToken token = default)
     {
+        string stamp = ComputeDbStamp(databasePath);
+        lock (settingsCacheLock)
+        {
+            if (cachedSettings is not null && string.Equals(cachedSettingsStamp, stamp, StringComparison.Ordinal))
+                return cachedSettings;
+        }
         MediaStorageSettingsDto defaults = SettingsDefaults.MediaStorageForEnvironment(installRoot, databasePath);
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -125,7 +146,7 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
             ? Path.GetFullPath(runtimeRootOverride)
             : TextSetting(values, "mediaStorage.rootPath", "");
         if (string.IsNullOrWhiteSpace(root)) root = defaults.RootPath;
-        return new(
+        var resolved = new MediaStorageSettingsDto(
             root,
             TextSetting(values, "mediaStorage.directory.posters", defaults.PostersDirectory),
             TextSetting(values, "mediaStorage.directory.thumbnails", defaults.ThumbnailsDirectory),
@@ -137,6 +158,27 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
             TextSetting(values, "mediaStorage.directory.nfo", defaults.NfoDirectory),
             TextSetting(values, "mediaStorage.template.movieFolder", defaults.MovieFolderTemplate),
             TextSetting(values, "mediaStorage.template.fileName", defaults.FileNameTemplate));
+        string afterStamp = ComputeDbStamp(databasePath);
+        lock (settingsCacheLock)
+        {
+            cachedSettingsStamp = afterStamp;
+            cachedSettings = resolved;
+        }
+        return resolved;
+    }
+
+    private static string ComputeDbStamp(string path)
+    {
+        static string Part(string p)
+        {
+            try
+            {
+                var info = new FileInfo(p);
+                return info.Exists ? $"{info.Length}:{info.LastWriteTimeUtc.Ticks}" : "0";
+            }
+            catch { return "0"; }
+        }
+        return $"{Part(path)}|{Part(path + "-wal")}";
     }
 
     private static string ResourceDirectory(MediaStorageSettingsDto settings, string resourceType) => resourceType switch

@@ -15,6 +15,7 @@ import { SurfaceSection } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
+import { serialPoll } from '@/services/serialPoll'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
 import type { MetadataRepairCandidate, MetadataRepairPreview, MetadataRepairProjection, MetadataRepairScanCommand } from '@/types/media'
@@ -44,22 +45,51 @@ export default function MetadataRepairPage() {
   const [page, setPage] = useState(0)
   const [rowsPerPage, setRowsPerPage] = useState(25)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     if (!taskId) return
     try {
-      const value = await bridge.metadataRepair(taskId)
-      setPreview(value)
-      setError('')
+      const value = await bridge.metadataRepair(taskId, signal)
+      if (!signal?.aborted) { setPreview(value); setError('') }
     } catch (reason) {
-      setError((reason as Error).message)
+      if (signal?.aborted) return
+      const message = (reason as Error).message
+      if (/404|not found|未找到|不存在/i.test(message)) {
+        window.localStorage.removeItem(taskStorageKey)
+        setTaskId(0)
+        setPreview(undefined)
+        setError('')
+        return
+      }
+      setError(message)
     }
   }, [taskId])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    if (taskId) return
+    const controller = new AbortController()
+    void bridge.tasksPage(5, 0, 'all', 'MetadataRepair', controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      const latest = result.items.find(item => ['Pending', 'Running', 'PreviewReady'].includes(item.status))
+      if (latest) {
+        window.localStorage.setItem(taskStorageKey, String(latest.id))
+        setTaskId(latest.id)
+      }
+    }).catch(() => undefined)
+    return () => controller.abort()
+  }, [taskId])
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
+  }, [load])
   useEffect(() => {
     if (!taskId || !preview || !['Pending', 'Running'].includes(preview.status)) return
-    const timer = window.setInterval(() => { void load() }, 1200)
-    return () => window.clearInterval(timer)
+    const controller = new AbortController()
+    const stop = serialPoll(async () => {
+      if (document.visibilityState === 'hidden') return
+      await load(controller.signal)
+    }, 1500)
+    return () => { controller.abort(); stop() }
   }, [load, preview?.status, taskId])
   useEffect(() => setPage(0), [query, statusFilter, typeFilter])
 
@@ -168,7 +198,7 @@ export default function MetadataRepairPage() {
           </Stack>
         </SurfaceSection>
 
-        {(preview.status === 'PreviewReady' || preview.items.length > 0 || preview.after) && <>
+        {(preview.status === 'PreviewReady' || preview.status === 'NoResult' || preview.counts.scannedStandardMovies > 0 || preview.items.length > 0 || preview.after) && <>
           <SurfaceSection title="Dry Run 汇总" description="预计值只计算高置信度安全项目；冲突和低置信度项目不计入收益。">
             <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(145px,1fr))', gap: 1 }}>
               <Metric label="Standard 扫描" value={preview.counts.scannedStandardMovies}/>

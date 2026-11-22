@@ -3,9 +3,9 @@ set -eu
 
 TOKEN_FILE=/run/localmediamanager/bridge-token
 attempt=0
-while [ ! -s "$TOKEN_FILE" ] && [ "$attempt" -lt 60 ]; do
+while [ ! -s "$TOKEN_FILE" ] && [ "$attempt" -lt 300 ]; do
   attempt=$((attempt + 1))
-  sleep 1
+  sleep 0.2 2>/dev/null || sleep 1
 done
 if [ ! -s "$TOKEN_FILE" ]; then
   echo "Bridge token was not created by the Server" >&2

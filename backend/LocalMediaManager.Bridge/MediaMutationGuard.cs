@@ -42,8 +42,16 @@ internal static class MediaMutationGuard
         if (movieId is > 0) keys.Add("movie:" + movieId.Value);
         string directory = Path.GetFullPath(database) + ".delete-scopes";
         Directory.CreateDirectory(directory);
-        string[] locks = keys.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
-            .Select(key => Path.Combine(directory, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))))).ToArray();
+        // Hash keys onto 512 fixed reusable lock buckets (sorted ascending to prevent
+        // deadlock) so long-running NAS installs never leak unbounded .delete-scopes files.
+        string[] locks = keys
+            .Select(static key => {
+                byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
+                return (hash[0] | (hash[1] << 8)) & 0x1FF;
+            })
+            .Distinct()
+            .Order()
+            .Select(bucket => Path.Combine(directory, $"bucket-{bucket:x3}")).ToArray();
         long deadline = Environment.TickCount64 + (exclusive ? 250 : 30_000);
         while (true) {
             var acquired = new List<IDisposable>();
@@ -67,15 +75,24 @@ internal static class MediaMutationGuard
         public void Dispose() { if (Interlocked.Exchange(ref disposed, 1) == 0) foreach (var permit in permits.Reverse()) permit.Dispose(); }
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> HasDeleteProtectionsCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object MountsCacheLock = new();
+    private static string? cachedMountsRaw;
+    private static (string HostRoot, string MountRoot)[] cachedMounts = [];
+
     internal static async Task CheckAsync(string database, long? movieId, IEnumerable<string?> paths, CancellationToken token)
     {
+        string fullDb = Path.GetFullPath(database);
         await using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private }.ToString());
         await db.OpenAsync(token);
+        await SqlitePriority.ConfigureConnectionAsync(db, SqliteOpenMode.ReadOnly, token);
         await using var query = db.CreateCommand();
-        // Older, isolated unit fixtures may not contain migration 26. Production
-        // starts through the normal migrator before any hosted worker starts.
-        query.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='DeleteProtections'";
-        if (Convert.ToInt64(await query.ExecuteScalarAsync(token)) == 0) return;
+        if (!HasDeleteProtectionsCache.TryGetValue(fullDb, out bool hasTable) || !hasTable) {
+            query.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='DeleteProtections'";
+            hasTable = Convert.ToInt64(await query.ExecuteScalarAsync(token)) > 0;
+            if (hasTable) HasDeleteProtectionsCache[fullDb] = true;
+            else return;
+        }
         query.CommandText = "SELECT COUNT(*) FROM DeleteProtections WHERE MovieId=$movie";
         query.Parameters.AddWithValue("$movie", movieId ?? -1);
         if (Convert.ToInt64(await query.ExecuteScalarAsync(token)) > 0) throw new MediaDeletionConflictException("影片存在未完成的删除任务，禁止修改；请继续或重试原删除任务。");
@@ -92,22 +109,49 @@ internal static class MediaMutationGuard
         }
     }
 
+    private static (string HostRoot, string MountRoot)[] ReadMounts()
+    {
+        string? raw = Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_MOUNTS");
+        if (string.IsNullOrWhiteSpace(raw)) return [];
+        lock (MountsCacheLock) {
+            if (string.Equals(cachedMountsRaw, raw, StringComparison.Ordinal)) return cachedMounts;
+            var list = new List<(string HostRoot, string MountRoot)>();
+            using var map = JsonDocument.Parse(raw);
+            foreach (var pair in map.RootElement.EnumerateObject()) {
+                string? mount = pair.Value.GetString()?.TrimEnd('/');
+                string root = pair.Name.TrimEnd('/');
+                if (!string.IsNullOrWhiteSpace(mount) && !string.IsNullOrWhiteSpace(root))
+                    list.Add((root, mount));
+            }
+            cachedMounts = list.ToArray();
+            cachedMountsRaw = raw;
+            return cachedMounts;
+        }
+    }
+
+    internal static string ResolveHostPath(string path)
+    {
+        (string HostRoot, string MountRoot)[] mounts = ReadMounts();
+        foreach ((string hostRoot, string mountRoot) in mounts) {
+            if (path.StartsWith(mountRoot + "/", StringComparison.Ordinal))
+                return Path.GetFullPath(hostRoot + path[mountRoot.Length..]);
+        }
+        return Path.GetFullPath(path);
+    }
+
     internal static IEnumerable<string> Aliases(string path)
     {
         string full = Path.GetFullPath(path);
         yield return full;
-        string? json = Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_MOUNTS");
-        if (string.IsNullOrWhiteSpace(json)) yield break;
-        using var map = JsonDocument.Parse(json);
+        (string HostRoot, string MountRoot)[] mounts = ReadMounts();
+        if (mounts.Length == 0) yield break;
         string host = full;
-        foreach (var pair in map.RootElement.EnumerateObject()) {
-            string mount = pair.Value.GetString()!.TrimEnd('/');
-            if (full.StartsWith(mount + "/", StringComparison.Ordinal)) { host = Path.GetFullPath(pair.Name.TrimEnd('/') + full[mount.Length..]); break; }
+        foreach ((string hostRoot, string mountRoot) in mounts) {
+            if (full.StartsWith(mountRoot + "/", StringComparison.Ordinal)) { host = Path.GetFullPath(hostRoot + full[mountRoot.Length..]); break; }
         }
         yield return host;
-        foreach (var pair in map.RootElement.EnumerateObject()) {
-            string root = pair.Name.TrimEnd('/');
-            if (host.StartsWith(root + "/", StringComparison.Ordinal)) yield return pair.Value.GetString()!.TrimEnd('/') + host[root.Length..];
+        foreach ((string hostRoot, string mountRoot) in mounts) {
+            if (host.StartsWith(hostRoot + "/", StringComparison.Ordinal)) yield return mountRoot + host[hostRoot.Length..];
         }
     }
 

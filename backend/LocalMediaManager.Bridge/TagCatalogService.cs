@@ -22,13 +22,7 @@ public sealed class TagCatalogService(string databasePath)
     public async Task<IReadOnlyList<TagSuggestionDto>> ReadSuggestionsAsync(long movieId)
     {
         // Recommendations never update associations or the daily management-order cache.
-        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-            Mode = SqliteOpenMode.ReadOnly,
-            Cache = SqliteCacheMode.Private
-        }.ToString());
-        await connection.OpenAsync();
+        await using var connection = await OpenAsync(SqliteOpenMode.ReadOnly);
         await using var command = connection.CreateCommand();
         command.CommandText = """
             WITH Related(MovieId,Reason) AS (
@@ -71,19 +65,29 @@ public sealed class TagCatalogService(string databasePath)
 
     public async Task<IReadOnlyList<TagCategoryDto>> ReadGroupsAsync()
     {
-        await using var connection = await OpenAsync();
         string today = DateTimeOffset.Now.ToString("yyyy-MM-dd");
-        long tagCount = await ScalarAsync(connection, null, $"SELECT COUNT(*) FROM Tags WHERE {UserTagPredicate} AND CategoryId IS NOT NULL");
-        long cachedCount = await ScalarAsync(connection, null, $"SELECT COUNT(*) FROM TagSortCache c JOIN Tags t ON t.Id=c.TagId WHERE c.SortDate=$date AND {UserTagPredicate.Replace("Source", "t.Source").Replace("Name", "t.Name")} AND t.CategoryId IS NOT NULL", ("$date", today));
-        if (cachedCount < tagCount)
+        bool needsRefresh;
+        await using (var readCheck = await OpenAsync(SqliteOpenMode.ReadOnly))
         {
-            await ExecuteAsync(connection, null, """
+            long tagCount = await ScalarAsync(readCheck, null, $"SELECT COUNT(*) FROM Tags WHERE {UserTagPredicate} AND CategoryId IS NOT NULL");
+            long cachedCount = await ScalarAsync(readCheck, null, $"SELECT COUNT(*) FROM TagSortCache c JOIN Tags t ON t.Id=c.TagId WHERE c.SortDate=$date AND {UserTagPredicate.Replace("Source", "t.Source").Replace("Name", "t.Name")} AND t.CategoryId IS NOT NULL", ("$date", today));
+            needsRefresh = cachedCount < tagCount;
+            if (!needsRefresh) return await ReadGroupsCoreAsync(readCheck, today);
+        }
+        await using (var writeConn = await OpenAsync(SqliteOpenMode.ReadWrite))
+        {
+            await ExecuteAsync(writeConn, null, """
                 INSERT INTO TagSortCache(TagId,MovieCount,SortDate)
                 SELECT t.Id,COUNT(mt.MovieId),$date FROM Tags t LEFT JOIN MovieTags mt ON mt.TagId=t.Id
                 WHERE t.Source IN ('User','LegacyLabel') AND t.Name NOT IN ('已收藏','我的收藏','新加入') AND t.CategoryId IS NOT NULL GROUP BY t.Id
                 ON CONFLICT(TagId) DO UPDATE SET MovieCount=excluded.MovieCount,SortDate=excluded.SortDate
                 """, ("$date", today));
+            return await ReadGroupsCoreAsync(writeConn, today);
         }
+    }
+
+    private static async Task<IReadOnlyList<TagCategoryDto>> ReadGroupsCoreAsync(SqliteConnection connection, string today)
+    {
         var categories = new List<(long Id, string Name, int Sort, bool System)>();
         await using (var command = connection.CreateCommand())
         {
@@ -219,12 +223,21 @@ public sealed class TagCatalogService(string databasePath)
             if (source != target) await ExecuteAsync(connection, tx, "DELETE FROM Tags WHERE Id=$id", ("$id", source));
         }
         long movieCount = await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM MovieTags WHERE TagId=$id", ("$id", target));
+        await ExecuteAsync(connection, tx, "DELETE FROM TagSortCache WHERE TagId=$target", ("$target", target));
+        foreach (long source in sources)
+            await ExecuteAsync(connection, tx, "DELETE FROM TagSortCache WHERE TagId=$source", ("$source", source));
         await tx.CommitAsync(); return new(true, 0, "标签已合并，重复关系已去重。", target, movieCount);
     }
 
-    private async Task<SqliteConnection> OpenAsync() { var c = new SqliteConnection($"Data Source={databasePath};Mode=ReadWrite;Cache=Private"); await c.OpenAsync(); return c; }
+    private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode = SqliteOpenMode.ReadWrite)
+    {
+        var c = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
+        await c.OpenAsync();
+        await SqlitePriority.ConfigureForegroundConnectionAsync(c, mode);
+        return c;
+    }
     private static string Validate(string? value) { string result = value?.Trim() ?? ""; if (result.Length is < 1 or > 100) throw new ArgumentException("分类或标签名称不能为空且不能超过 100 个字符。"); return result; }
-    private static async Task<long> ScalarAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string sql, params (string Name, object? Value)[] args) { await using var cmd = c.CreateCommand(); cmd.Transaction = (SqliteTransaction)tx; cmd.CommandText = sql; foreach (var a in args) cmd.Parameters.AddWithValue(a.Name, a.Value ?? DBNull.Value); return Convert.ToInt64(await cmd.ExecuteScalarAsync() ?? 0); }
-    private static async Task<string> ScalarStringAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string sql, params (string Name, object? Value)[] args) { await using var cmd = c.CreateCommand(); cmd.Transaction = (SqliteTransaction)tx; cmd.CommandText = sql; foreach (var a in args) cmd.Parameters.AddWithValue(a.Name, a.Value ?? DBNull.Value); return Convert.ToString(await cmd.ExecuteScalarAsync()) ?? ""; }
-    private static async Task ExecuteAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string sql, params (string Name, object? Value)[] args) { await using var cmd = c.CreateCommand(); cmd.Transaction = (SqliteTransaction)tx; cmd.CommandText = sql; foreach (var a in args) cmd.Parameters.AddWithValue(a.Name, a.Value ?? DBNull.Value); await cmd.ExecuteNonQueryAsync(); }
+    private static async Task<long> ScalarAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string sql, params (string Name, object? Value)[] args) { await using var cmd = c.CreateCommand(); cmd.Transaction = (SqliteTransaction?)tx; cmd.CommandText = sql; foreach (var a in args) cmd.Parameters.AddWithValue(a.Name, a.Value ?? DBNull.Value); return Convert.ToInt64(await cmd.ExecuteScalarAsync() ?? 0); }
+    private static async Task<string> ScalarStringAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string sql, params (string Name, object? Value)[] args) { await using var cmd = c.CreateCommand(); cmd.Transaction = (SqliteTransaction?)tx; cmd.CommandText = sql; foreach (var a in args) cmd.Parameters.AddWithValue(a.Name, a.Value ?? DBNull.Value); return Convert.ToString(await cmd.ExecuteScalarAsync()) ?? ""; }
+    private static async Task ExecuteAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string sql, params (string Name, object? Value)[] args) { await using var cmd = c.CreateCommand(); cmd.Transaction = (SqliteTransaction?)tx; cmd.CommandText = sql; foreach (var a in args) cmd.Parameters.AddWithValue(a.Name, a.Value ?? DBNull.Value); await cmd.ExecuteNonQueryAsync(); }
 }

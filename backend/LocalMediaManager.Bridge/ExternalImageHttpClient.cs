@@ -1,9 +1,64 @@
+using System.Collections.Concurrent;
 using System.Net;
 
 namespace LocalMediaManager.Bridge;
 
 internal static class ExternalImageHttpClient
 {
+    private static readonly ConcurrentDictionary<string, Lazy<SocketsHttpHandler>> PooledHandlers = new(StringComparer.Ordinal);
+
+    public static HttpClient CreateClient(ProviderNetworkSettingsDto network)
+    {
+        ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network);
+        string key = $"{clean.ProxyMode}|{clean.ProxyUrl}|{clean.Username}|{clean.Password}";
+        SocketsHttpHandler handler = PooledHandlers.GetOrAdd(key, _ => new Lazy<SocketsHttpHandler>(() => CreateSocketsHandler(clean), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        return new HttpClient(handler, disposeHandler: false);
+    }
+
+    private static SocketsHttpHandler CreateSocketsHandler(ProviderNetworkSettingsDto clean)
+    {
+        var handler = new SocketsHttpHandler {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All,
+            UseCookies = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(60),
+            MaxConnectionsPerServer = 16,
+        };
+        if (clean.ProxyMode.Equals("Direct", StringComparison.OrdinalIgnoreCase)) {
+            handler.UseProxy = false;
+            return handler;
+        }
+        handler.UseProxy = true;
+        if (!clean.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase)
+            || !Uri.TryCreate(clean.ProxyUrl, UriKind.Absolute, out Uri? proxy)
+            || proxy.Scheme is not ("http" or "https")) return handler;
+        var resourceProxy = new PublicResourceProxy(proxy);
+        if (!string.IsNullOrWhiteSpace(clean.Username))
+            resourceProxy.Credentials = new NetworkCredential(clean.Username, clean.Password);
+        handler.Proxy = resourceProxy;
+        return handler;
+    }
+
+    public static SocketsHttpHandler CreateSocketsHandler(string? proxyUrl)
+    {
+        var handler = new SocketsHttpHandler {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All,
+            UseCookies = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(60),
+            ConnectTimeout = TimeSpan.FromSeconds(15),
+            MaxConnectionsPerServer = 16,
+        };
+        if (!Uri.TryCreate(proxyUrl?.Trim(), UriKind.Absolute, out Uri? proxy)
+            || proxy.Scheme is not ("http" or "https"))
+            return handler;
+        handler.UseProxy = true;
+        handler.Proxy = new PublicResourceProxy(proxy);
+        return handler;
+    }
+
     public static HttpClientHandler CreateHandler(string? proxyUrl)
     {
         var handler = new HttpClientHandler {

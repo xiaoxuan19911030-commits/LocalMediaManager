@@ -17,6 +17,7 @@ import { MovieWall, type MovieWallRenderContext } from '@/components/workspace/M
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge, serverOrigin } from '@/services/bridge'
+import { prefetchMovieImageTickets } from '@/services/imageResources'
 import { selectFolder } from '@/services/pathPicker'
 import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaItem, NamedItem, OrganizerPreview } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
@@ -82,6 +83,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     setData(undefined)
     setError('')
     bridge.duplicates(rule).then((result) => {
+      void prefetchMovieImageTickets(result.groups.flatMap((group) => group.items.map((item) => item.movieId)))
       setData(result)
       setExpanded((current) => {
         const next = { ...current }
@@ -117,7 +119,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
   }
   const previewAllUnkept = () => {
-    const keys = (data?.groups ?? []).map(groupKey)
+    const keys = visibleGroups.map(groupKey)
     setSelectedGroups(keys)
     previewDuplicateDelete(keys)
   }
@@ -161,7 +163,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         onOpen={(id) => navigate(`/movies/${id}`)}/>
     })}</Stack>)
   const duplicateActions = <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-    <Button size="small" variant="contained" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={!data?.groups.length || Boolean(busy)} onClick={previewAllUnkept}>删除所有未保留影片</Button>
+    <Button size="small" variant="contained" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={!visibleGroups.length || Boolean(busy)} onClick={previewAllUnkept}>{search.trim() ? '删除当前筛选未保留' : '删除所有未保留影片'}</Button>
     <Button size="small" variant="outlined" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={selectedGroups.length === 0 || Boolean(busy)} onClick={() => previewDuplicateDelete()}>删除所选未保留</Button>
     <Button size="small" variant="outlined" disabled={Boolean(busy)} onClick={load}>重新扫描</Button>
   </Stack>
@@ -172,7 +174,7 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
       stats={stats} filters={filters} activeFilterCount={rule === 'all' ? 0 : 1} onClearFilters={() => setRule('all')}
       loading={!data && !error} error={error}
       primaryActions={[
-        { key: 'delete-all-unkept', label: '删除所有未保留影片', icon: <DeleteOutlineRoundedIcon/>, variant: 'contained', color: 'error', disabled: !data?.groups.length || Boolean(busy), onClick: previewAllUnkept },
+        { key: 'delete-all-unkept', label: search.trim() ? '删除当前筛选未保留' : '删除所有未保留影片', icon: <DeleteOutlineRoundedIcon/>, variant: 'contained', color: 'error', disabled: !visibleGroups.length || Boolean(busy), onClick: previewAllUnkept },
         { key: 'preview-delete', label: '删除所选未保留', icon: <DeleteOutlineRoundedIcon/>, variant: 'outlined', color: 'error', disabled: selectedGroups.length === 0 || Boolean(busy), onClick: () => previewDuplicateDelete() },
         refreshAction(load, '重新扫描')
       ]}>{duplicateBody}</WorkspacePage>}
@@ -301,7 +303,7 @@ function BatchOrganizerView({ initialSelection = [], autoOpenRename = false }: {
   const toggleSelected = (item: MediaItem, checked: boolean) => setSelected((current) => checked ? unique([...current, item.dataId]) : current.filter((id) => id !== item.dataId))
   const clearSelection = () => setSelected([])
   const completeMutation = (message: string) => { setNotice(message); clearSelection(); refresh() }
-  const openBatchTags = () => { setAddTags([]); setRemoveTags([]); setTagDialog(true); bridge.entities('tags', '', 'name', 96, 0).then((result) => setTags(result.items)).catch((reason: Error) => setNotice(reason.message)) }
+  const openBatchTags = () => { setAddTags([]); setRemoveTags([]); setTagDialog(true); bridge.tagGroups().then((groups) => setTags(groups.flatMap(g => g.tags.map(t => ({ id: t.id, name: t.name }))))).catch((reason: Error) => setNotice(reason.message)) }
   const applyRating = () => { if (!selected.length || busy) return; setBusy('rating'); bridge.setBatchRating(selected, rating === '' ? undefined : Number(rating), rating === '').then((result) => { setRatingDialog(false); completeMutation(result.message) }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy('')) }
   const applyTags = () => { if (!selected.length || busy) return; setBusy('tags'); bridge.updateBatchTags(selected, addTags.map((item) => item.id), removeTags.map((item) => item.id)).then((result) => { setTagDialog(false); completeMutation(result.message) }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy('')) }
   const createBatchSync = () => { if (!selected.length || busy) return; setBusy('sync'); bridge.createBatchSync(selected).then((result) => { setNotice(result.message); clearSelection() }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy('')) }

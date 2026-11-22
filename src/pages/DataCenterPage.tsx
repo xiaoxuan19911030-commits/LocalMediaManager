@@ -13,7 +13,7 @@ import SellRoundedIcon from '@mui/icons-material/SellRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, InputAdornment, MenuItem, Paper, Snackbar, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, InputAdornment, MenuItem, Paper, Snackbar, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
@@ -26,7 +26,7 @@ import MetadataCompletionPage from '@/pages/MetadataCompletionPage'
 import { bridge, serverOrigin } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
-import { invalidateImageResource } from '@/services/imageResources'
+import { invalidateImageResource, prefetchMovieImageTickets } from '@/services/imageResources'
 import type { MaintenanceIssue, MaintenanceReport, MetadataOverview, OrphanResourceSummary, SmartOrganizationReport } from '@/types/media'
 
 type DataCenterTab = 'overview' | 'problems' | 'duplicates'
@@ -94,10 +94,15 @@ export default function DataCenterPage() {
     setParams(value)
   }
   useEffect(() => {
-    const value = new URLSearchParams(params)
-    if (query.trim()) value.set('q', query.trim())
-    else value.delete('q')
-    setParams(value, { replace: true })
+    const timer = window.setTimeout(() => {
+      const value = new URLSearchParams(params)
+      const trimmed = query.trim()
+      if ((value.get('q') ?? '') === trimmed) return
+      if (trimmed) value.set('q', trimmed)
+      else value.delete('q')
+      setParams(value, { replace: true })
+    }, 250)
+    return () => window.clearTimeout(timer)
   }, [query])
   useEffect(() => {
     const controller = new AbortController()
@@ -243,7 +248,7 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
   const [notice, setNotice] = useState('')
   const [status, setStatus] = useState<ProblemStatus>('all')
   const [type, setType] = useState<ProblemType>(initialType)
-  const [selected, setSelected] = useState<number[]>([])
+  const [selected, setSelected] = useState<string[]>([])
   const [visibleCount, setVisibleCount] = useState(60)
   const [loading, setLoading] = useState(false)
   const load = useCallback(() => {
@@ -267,7 +272,7 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
   useEffect(() => setType(initialType), [initialType])
   useEffect(() => { setVisibleCount(60); setSelected([]) }, [query, status, type])
 
-  const allProblems = useMemo(() => (type === 'actor-profile-missing' ? actorIssues ?? [] : [...(movieIssues ?? []), ...(actorIssues ?? [])]).map(toProblem), [movieIssues, actorIssues, type])
+  const allProblems = useMemo(() => [...(movieIssues ?? []), ...(actorIssues ?? [])].map(toProblem), [movieIssues, actorIssues])
   const problems = useMemo(() => allProblems.filter((item) => {
     if (status === 'normal') return false
     if (status === 'abnormal' && item.status !== '异常') return false
@@ -277,11 +282,16 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
     return matchesQuery(`${item.code} ${item.title} ${item.detail} ${item.path ?? ''} ${item.source} ${item.reason} ${item.stateDescription}`, query)
   }), [allProblems, query, status, type])
   const activeFilterCount = (status === 'all' ? 0 : 1) + (type === 'all' ? 0 : 1) + (query.trim() ? 1 : 0)
-  const selectedProblems = problems.filter((item) => item.movieId && selected.includes(item.movieId))
+  const selectedSet = useMemo(() => new Set(selected), [selected])
+  const selectedProblems = problems.filter((item) => item.movieId && selectedSet.has(problemSelectionKey(item)))
   const selectedTypes = [...new Set(selectedProblems.map((item) => item.type))]
   const isMixedSelection = selectedTypes.length > 1
   const canBatchSync = selectedProblems.length > 0 && !isMixedSelection && selectedProblems.every((item) => canSyncIssue(item.type) && item.movieId)
-  const visibleProblems = problems.slice(0, visibleCount)
+  const visibleProblems = useMemo(() => problems.slice(0, visibleCount), [problems, visibleCount])
+  useEffect(() => {
+    const movieIds = visibleProblems.map((item) => item.movieId).filter((id): id is number => Boolean(id))
+    if (movieIds.length) void prefetchMovieImageTickets(movieIds)
+  }, [visibleProblems])
   const hasMore = visibleProblems.length < problems.length
   const clearFilters = () => { setStatus('all'); setType('all'); onClearQuery() }
   const observeSync = useTaskResult(load, setNotice)
@@ -301,7 +311,7 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
   }
   const syncSelected = () => {
     if (!canBatchSync) return
-    const ids = selectedProblems.map((item) => item.movieId!)
+    const ids = [...new Set(selectedProblems.map((item) => item.movieId!))]
     if (!ids.length) return
     bridge.createBatchSync(ids).then(result => { setNotice(`${result.message} 可在任务中心查看。`); setSelected([]) }).catch((reason: Error) => setNotice(reason.message))
   }
@@ -335,12 +345,16 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
       {canBatchSync ? `将对 ${selectedProblems.length} 项执行“批量重新同步”，任务会进入任务中心。` : isMixedSelection ? '当前选择包含多种问题类型，请只选择同一种问题后再执行批量操作。' : '当前选择的问题暂不支持批量自动处理。'}
     </Alert>}
     {error && <Alert severity="error">{error}</Alert>}
-    {!movieIssues && !error ? <Stack spacing={1} sx={{ alignItems: 'center' }}><EmptyState title="尚未完成问题扫描" description="请先扫描媒体库问题。"/><Button variant="contained" onClick={load}>扫描问题</Button></Stack> :
+    {loading && !movieIssues ? <Box sx={{ minHeight: 240, display: 'grid', placeItems: 'center' }}><Stack spacing={1.25} sx={{ alignItems: 'center' }}><CircularProgress size={28}/><Typography color="text.secondary">正在扫描媒体库问题…</Typography></Stack></Box> :
+      !movieIssues && !error ? <Stack spacing={1} sx={{ alignItems: 'center' }}><EmptyState title="尚未完成问题扫描" description="请先扫描媒体库问题。"/><Button variant="contained" onClick={load}>扫描问题</Button></Stack> :
       status === 'normal' ? <EmptyState title="正常影片不在问题列表展示" description="当前页面聚焦异常诊断与修复；概览中可查看正常数量。"/> :
       problems.length ? <Stack spacing={1}>
-        {visibleProblems.map((item, index) => <ProblemCard key={`${item.movieId}-${item.type}-${index}`} item={item} selected={Boolean(item.movieId && selected.includes(item.movieId))}
-          onSelect={(checked) => item.movieId && setSelected((current) => checked ? [...new Set([...current, item.movieId!])] : current.filter(id => id !== item.movieId))}
-          onOpen={() => item.movieId && navigate(`/movies/${item.movieId}`)} onRepair={(source) => syncOne(item.movieId, source)} onProfile={() => fillActorProfile(item.actorId)} onCopyPath={() => copyPath(item.path, setNotice)} onOpenPath={() => openPath(item.path, setNotice)}/>)}
+        {visibleProblems.map((item, index) => {
+          const selectionKey = problemSelectionKey(item)
+          return <ProblemCard key={`${selectionKey}-${index}`} item={item} selected={Boolean(item.movieId && selectedSet.has(selectionKey))}
+          onSelect={(checked) => item.movieId && setSelected((current) => checked ? [...new Set([...current, selectionKey])] : current.filter(key => key !== selectionKey))}
+          onOpen={() => item.movieId && navigate(`/movies/${item.movieId}`)} onRepair={(source) => syncOne(item.movieId, source)} onProfile={() => fillActorProfile(item.actorId)} onCopyPath={() => copyPath(item.path, setNotice)} onOpenPath={() => openPath(item.path, setNotice)}/>
+        })}
         {hasMore && <Button variant="outlined" onClick={() => setVisibleCount((current) => current + 60)}>加载更多（{visibleProblems.length} / {problems.length}）</Button>}
       </Stack> : <ProblemEmptyState query={query} type={type} reportIssueCount={allProblems.length} onScan={load} onClear={clearFilters}/>}
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
@@ -618,11 +632,19 @@ function copyPath(path: string | undefined, setNotice: (value: string) => void) 
   navigator.clipboard.writeText(path).then(() => setNotice('已复制路径')).catch(() => setNotice('复制路径失败'))
 }
 
+function problemSelectionKey(item: Pick<ProblemItem, 'movieId' | 'actorId' | 'type'>) {
+  return `${item.movieId ?? 0}:${item.actorId ?? 0}:${item.type}`
+}
+
 function openPath(path: string | undefined, setNotice: (value: string) => void) {
   if (!clientCapabilities().canOpenLocalFolder) { setNotice('远程媒体无法直接打开文件位置。'); return }
   if (!path) { setNotice('没有可打开的路径'); return }
-  const target = path.includes('.') ? path : `${path}\\`
-  const action = path.includes('.') ? desktopPlatform.revealFile(target) : desktopPlatform.openDirectory(target)
+  const trimmed = path.trim()
+  const baseName = trimmed.split(/[\\/]/).filter(Boolean).pop() ?? ''
+  const isFile = /\.[^./\\]+$/.test(baseName)
+  const sep = trimmed.startsWith('/') ? '/' : '\\'
+  const target = isFile ? trimmed : trimmed.endsWith(sep) ? trimmed : `${trimmed}${sep}`
+  const action = isFile ? desktopPlatform.revealFile(target) : desktopPlatform.openDirectory(target)
   action.then((result) => setNotice(result)).catch((reason: unknown) => setNotice(reason instanceof Error ? reason.message : String(reason)))
 }
 

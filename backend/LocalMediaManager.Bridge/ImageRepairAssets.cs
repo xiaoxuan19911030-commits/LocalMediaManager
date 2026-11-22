@@ -126,14 +126,17 @@ public sealed partial class ImageWorkflowService
                 // exclusively this movie's registered videos, with no foreign refs.
                 if (!genericDirectories.ContainsKey(directory) && Directory.Exists(directory)) {
                     var videos = Directory.EnumerateFiles(directory).Where(p => new[] { ".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".ts", ".iso", ".rmvb", ".webm", ".mpg", ".mpeg", ".m2ts", ".vob" }.Contains(Path.GetExtension(p).ToLowerInvariant())).Take(201).ToArray();
-                    long foreign = await ScalarLongAsync(db, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId<>$id AND substr(FilePath,1,length($dir))=$dir", token, ("$id", movie.Id), ("$dir", directory + Path.DirectorySeparatorChar));
+                    string dirPrefix = directory + Path.DirectorySeparatorChar;
+                    long foreign = await ScalarLongAsync(db, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId<>$id AND FilePath>=$dir AND FilePath<$dirUpper", token, ("$id", movie.Id), ("$dir", dirPrefix), ("$dirUpper", dirPrefix + "￿"));
                     genericDirectories[directory] = foreign == 0 && videos.Length is > 0 and <= 200 && videos.All(p => media.Contains(Path.GetFullPath(p)));
                 }
                 if (genericDirectories.GetValueOrDefault(directory)) paths.Add(Path.Combine(directory, suffix + ext));
             }
         }
-        var safe = new List<string>();
-        foreach (var path in paths) {
+        // Filter to physically existing files before running symlink or DB ownership checks.
+        var existingPaths = paths.Where(File.Exists).ToArray();
+        var safe = new List<string>(existingPaths.Length);
+        foreach (var path in existingPaths) {
             if (await ScalarLongAsync(db, "SELECT COUNT(*) FROM Images WHERE MovieId<>$id AND FilePath=$path", token, ("$id", movie.Id), ("$path", path)) == 0) safe.Add(path);
         }
         return safe.ToArray();

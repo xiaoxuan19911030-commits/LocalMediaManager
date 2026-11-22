@@ -271,8 +271,9 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         while (!stoppingToken.IsCancellationRequested) {
             try {
                 await SqlitePriority.WaitForBackgroundTurnAsync(stoppingToken);
+                long wakeVersion = TaskQueueWakeup.Capture(TaskQueueWakeup.MetadataCompletion);
                 long? taskId = await SqliteBusyRetry.ExecuteAsync(ClaimNextAsync, stoppingToken);
-                if (taskId is null) { await Task.Delay(500, stoppingToken); continue; }
+                if (taskId is null) { await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.MetadataCompletion, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
                 try { await ProcessClaimedTaskAsync(taskId.Value, linked.Token); }
@@ -306,6 +307,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             SELECT last_insert_rowid();
             """, cancellationToken, ("$payload", JsonSerializer.Serialize(normalized, JsonOptions)), ("$at", at));
         await logs.WriteAsync(id, "Info", "Metadata Completion Dry Run 已排队；分析阶段不会调用任何 Provider。", cancellationToken);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataCompletion);
         return new(id, "Pending", "定向补全分析已进入任务中心。");
     }
 
@@ -360,6 +362,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             """, cancellationToken, ("$at", Now()), ("$id", taskId));
         if (changed != 1) throw new InvalidOperationException("补全计划状态已变化，请重新生成 Dry Run。");
         await logs.WriteAsync(taskId, "Info", "用户已确认定向补全计划；执行将只请求计划中的 Provider 和缺失字段。", cancellationToken);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataCompletion);
         return new(taskId, "Pending", "定向补全已进入执行队列。");
     }
 
@@ -400,6 +403,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             """, cancellationToken, ("$at", Now()), ("$id", taskId));
         if (changed != 1) throw new InvalidOperationException("只有已暂停的定向补全任务可以继续。");
         await logs.WriteAsync(taskId, "Info", "定向补全从已保存断点继续。", cancellationToken);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataCompletion);
         return new(taskId, "Pending", "任务已恢复执行。");
     }
 
@@ -568,16 +572,20 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
 
         async Task PersistAsync(MetadataCompletionItem next)
         {
-            lock (planGate) items[indexes[next.ItemId]] = next;
-            int completed = items.Count(item => IsTerminal(item.Status));
-            CompletionPlanDocument checkpoint = initial with {
-                Items = items.ToArray(),
-                Counts = CountExecution(initial.Counts, items),
-                RollbackToken = rollbackToken,
-                DryRun = false,
-            };
             await persistenceGate.WaitAsync(token);
             try {
+                int completed;
+                CompletionPlanDocument checkpoint;
+                lock (planGate) {
+                    items[indexes[next.ItemId]] = next;
+                    completed = items.Count(item => IsTerminal(item.Status));
+                    checkpoint = initial with {
+                        Items = items.ToArray(),
+                        Counts = CountExecution(initial.Counts, items),
+                        RollbackToken = rollbackToken,
+                        DryRun = false,
+                    };
+                }
                 await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
                 await ExecuteSqlAsync(connection, null, """
                     UPDATE Tasks SET ResultJson=$result,CompletedItems=$completed,Progress=$progress,
@@ -872,11 +880,6 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                 SyncMovie movie = new(current.MovieId, current.Code, current.Title, current.Description,
                     current.ReleaseDate, current.DurationSeconds, current.VideoPath, current.NfoPath);
                 await writer.ApplyAsync(taskId, movie, aggregate, new(savedImages, nfoPath, createdPaths), false, token);
-                if (coverCrops is not null && savedImages.Count > 0) {
-                    try { await coverCrops.ResolveAsync(item.MovieId, token); }
-                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-                    catch (Exception error) { await logs.WriteAsync(taskId, "Warning", $"封面焦点预计算失败，影片墙将后台补算：{error.Message}", token); }
-                }
                 after = await CaptureSnapshotAsync(item.MovieId, token);
                 afterValues = SnapshotValues(after);
                 try { await WriteAuditAsync(taskId, rollbackToken, before, after, token); }
@@ -886,6 +889,11 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                 }
             }
             finally { writeGate.Release(); }
+            if (coverCrops is not null && savedImages.Count > 0) {
+                try { await coverCrops.ResolveAsync(item.MovieId, token); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception error) { await logs.WriteAsync(taskId, "Warning", $"封面焦点预计算失败，影片墙将后台补算：{error.Message}", token); }
+            }
 
             var added = AddedFields(before, after).ToList();
             if (!string.IsNullOrWhiteSpace(nfoPath)
@@ -963,7 +971,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                 AddItemLog(itemLogs, provider, "RequestFailure", "Warning", error.Message, attempt,
                     itemTimer.ElapsedMilliseconds, ParseHttpStatus(error.Message), category);
                 await logs.WriteAsync(taskId, "Warning", $"{prefix}第 {attempt}/{MaximumAttempts} 次请求失败：{category}；{error.Message}", token);
-                if (category == "PathMappingMissing") break;
+                if (category is "PathMappingMissing" or "Authentication" or "NotFound" or "Cloudflare" or "Configuration" or "Unsupported") break;
                 if (attempt < MaximumAttempts)
                     await delay(TimeSpan.FromMilliseconds(250 * Math.Pow(2, attempt - 1)), token);
             }
@@ -975,16 +983,22 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
     {
         MetadataCompletionProviderCapability capability = CapabilityCatalog.Single(value => value.Provider == provider);
         ProviderThrottle throttle = throttles.GetOrAdd(provider, _ => new());
+        // Pace request start times rather than holding the gate across the entire HTTP round-trip,
+        // allowing concurrent workers to overlap network latency while respecting provider rate limits.
         await throttle.Gate.WaitAsync(token);
         try {
-            TimeSpan remaining = throttle.LastCompletedUtc.AddMilliseconds(capability.MinimumDelayMilliseconds) - DateTimeOffset.UtcNow;
-            if (remaining > TimeSpan.Zero) await delay(remaining, token);
-            return await action(token);
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            TimeSpan remaining = throttle.LastCompletedUtc.AddMilliseconds(capability.MinimumDelayMilliseconds) - now;
+            if (remaining > TimeSpan.Zero) {
+                await delay(remaining, token);
+                now = DateTimeOffset.UtcNow;
+            }
+            throttle.LastCompletedUtc = now;
         }
         finally {
-            throttle.LastCompletedUtc = DateTimeOffset.UtcNow;
             throttle.Gate.Release();
         }
+        return await action(token);
     }
 
     private async Task<CompletionPlanDocument> BuildPlanAsync(
@@ -1010,7 +1024,9 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             IReadOnlyList<string> selectedMissing = MissingFields(movie, options);
             foreach (string field in selectedMissing) missing[field]++;
             if (movie.Complete || selectedMissing.Count == 0) continue;
-            string number = MovieCodeNormalizer.Normalize(movie.Code) ?? movie.Code.Trim().ToUpperInvariant();
+            string number = movieNumberExtractor.Extract(movie.Code).NormalizedNumber
+                ?? MovieCodeNormalizer.Normalize(movie.Code)
+                ?? movie.Code.Trim().ToUpperInvariant();
             IReadOnlyList<string> requiredMissing = RequiredMissingFields(movie);
             IReadOnlyList<string> protectedFields = ProtectedFields(movie).Where(selectedMissing.Contains).ToArray();
 
@@ -1297,16 +1313,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         return JavBusImageOptions(provider, settings.JavBus);
     }
 
-    private async Task<MetadataProviderContext> ReadProviderContextAsync() => new(
-        await settingsService.ReadMetaTubeAsync(),
-        await settingsService.ReadJavBusAsync(),
-        null,
-        await settingsService.ReadDmmAsync(),
-        await settingsService.ReadJavDbAsync(),
-        await settingsService.ReadNetworkAsync()) {
-        MdcNg = await settingsService.ReadMdcNgAsync(),
-            Amane = await settingsService.ReadAmaneAsync(),
-    };
+    private Task<MetadataProviderContext> ReadProviderContextAsync() => settingsService.ReadAllContextAsync();
 
     private async Task<List<CompletionMovieState>> ReadMovieStatesAsync(
         SqliteConnection connection,
@@ -1559,7 +1566,19 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         string message = error.Message;
         if (message.Contains("path mapping is not configured", StringComparison.OrdinalIgnoreCase)
             || message.Contains("未找到媒体路径映射", StringComparison.OrdinalIgnoreCase)) return "PathMappingMissing";
-        if (message.Contains("429", StringComparison.OrdinalIgnoreCase) || message.Contains("rate limit", StringComparison.OrdinalIgnoreCase)) return "RateLimit";
+        if (message.Contains("cloudflare", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("验证", StringComparison.OrdinalIgnoreCase)) return "Cloudflare";
+        if (error is HttpRequestException http) {
+            if (http.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden) return "Authentication";
+            if (http.StatusCode == System.Net.HttpStatusCode.NotFound) return "NotFound";
+            if (http.StatusCode == (System.Net.HttpStatusCode)429) return "RateLimit";
+        }
+        int? status = ParseHttpStatus(message);
+        if (status is 401 or 403) return "Authentication";
+        if (status == 404) return "NotFound";
+        if (status == 429 || message.Contains("429", StringComparison.OrdinalIgnoreCase) || message.Contains("rate limit", StringComparison.OrdinalIgnoreCase)) return "RateLimit";
+        if (message.Contains("invalid url", StringComparison.OrdinalIgnoreCase) || message.Contains("invalid uri", StringComparison.OrdinalIgnoreCase) || message.Contains("配置错误", StringComparison.OrdinalIgnoreCase)) return "Configuration";
+        if (message.Contains("unsupported", StringComparison.OrdinalIgnoreCase) || message.Contains("不支持", StringComparison.OrdinalIgnoreCase)) return "Unsupported";
         if (error is TaskCanceledException or TimeoutException || message.Contains("timeout", StringComparison.OrdinalIgnoreCase)) return "Timeout";
         if (error is HttpRequestException) return "Network";
         if (message.Contains("locked", StringComparison.OrdinalIgnoreCase) || message.Contains("锁定", StringComparison.OrdinalIgnoreCase)) return "Locked";
@@ -1721,7 +1740,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             DataSource = databasePath, Mode = mode,
             Cache = SqliteCacheMode.Private,
         }.ToString());
-        if (registerFileFunctions) MetadataHealthDefinition.RegisterFileFunctions(connection);
+        if (registerFileFunctions) MetadataHealthDefinition.RegisterMemoizedFileFunctions(connection);
         await connection.OpenAsync(token);
         if (mode != SqliteOpenMode.ReadOnly) {
             await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);

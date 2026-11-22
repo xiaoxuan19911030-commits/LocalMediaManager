@@ -1,5 +1,8 @@
+using System.IO.Compression;
 using System.Net;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.ResponseCompression;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using LocalMediaManager.RemoteEdge;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -32,9 +35,30 @@ if (!allowHttpTest)
 builder.WebHost.UseUrls(listen);
 // Enforce path-scoped request limits explicitly in middleware (2 GiB backup upload, 65 MiB image upload, 64 MiB default).
 builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = null);
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+    options.MimeTypes =
+    [
+        "application/json",
+        "application/problem+json",
+        "text/plain",
+        "text/csv",
+        "text/css",
+        "application/javascript",
+        "text/javascript",
+        "image/svg+xml",
+    ];
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest);
+builder.Services.Configure<GzipCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest);
 builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
     .WithOrigins("http://tauri.localhost", "https://tauri.localhost", "tauri://localhost")
-    .AllowAnyHeader().AllowAnyMethod()));
+    .AllowAnyHeader()
+    .AllowAnyMethod()
+    .SetPreflightMaxAge(TimeSpan.FromHours(2))));
 builder.Services.AddHttpClient("upstream", client =>
 {
     client.BaseAddress = new Uri(upstream);
@@ -43,6 +67,7 @@ builder.Services.AddHttpClient("upstream", client =>
 {
     UseCookies = false,
     AllowAutoRedirect = false,
+    AutomaticDecompression = DecompressionMethods.None,
     ConnectTimeout = TimeSpan.FromSeconds(10),
     PooledConnectionLifetime = TimeSpan.FromMinutes(2),
 });
@@ -60,10 +85,14 @@ if (certManager is not null)
 
 var rateLimiter = new EdgeRateLimiter();
 app.UseCors();
+app.UseResponseCompression();
 app.Use(async (context, next) =>
 {
-    string clientAddress = context.Connection.RemoteIpAddress?.MapToIPv4().ToString() ?? "unknown";
-    if (lanOnly && !EdgeLanAccess.IsAllowed(context.Connection.RemoteIpAddress))
+    IPAddress? remoteIp = context.Connection.RemoteIpAddress;
+    string clientAddress = remoteIp is null
+        ? "unknown"
+        : (remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp).ToString();
+    if (lanOnly && !EdgeLanAccess.IsAllowed(remoteIp))
     {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
         await context.Response.WriteAsJsonAsync(new { code = "LAN_ONLY", message = "Remote Bridge 仅允许局域网访问。" });
@@ -74,18 +103,19 @@ app.Use(async (context, next) =>
         if (certManager.EnsurePrivateIpSan(context.Request.Host.Value))
             app.Logger.LogInformation("Remote Edge renewed leaf certificate to include LAN host {Host}.", context.Request.Host.Host);
     }
-    EdgeRateLimitDecision decision = rateLimiter.TryEnter(clientAddress, context.Request.Path.Value);
+    string? pathValue = context.Request.Path.Value;
+    EdgeRateLimitDecision decision = rateLimiter.TryEnter(clientAddress, pathValue);
     if (!decision.Allowed)
     {
         app.Logger.LogWarning(
             "Remote Edge rate limit rejected {Category} request. path={Path} count={Count} limit={Limit} windowSeconds={WindowSeconds}",
-            decision.Category, context.Request.Path.Value, decision.Count, decision.Limit, decision.Window.TotalSeconds);
+            decision.Category, pathValue, decision.Count, decision.Limit, decision.Window.TotalSeconds);
         context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
         context.Response.Headers.RetryAfter = Math.Max(1, Math.Ceiling(decision.RetryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
         await context.Response.WriteAsJsonAsync(new { code = "EDGE_RATE_LIMIT" });
         return;
     }
-    long maxBodyBytes = EdgeRequestPolicy.MaxBodyBytesForPath(context.Request.Path.Value);
+    long maxBodyBytes = EdgeRequestPolicy.MaxBodyBytesForPath(pathValue);
     var bodySizeFeature = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
     if (bodySizeFeature is { IsReadOnly: false }) bodySizeFeature.MaxRequestBodySize = maxBodyBytes;
     if (context.Request.ContentLength is long contentLength && contentLength > maxBodyBytes)
@@ -93,10 +123,15 @@ app.Use(async (context, next) =>
         context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
         return;
     }
+    // Paused video players stall TCP reads for minutes; do not let Kestrel abort the stream after 5s.
+    if (IsVideoStreamPath(pathValue))
+    {
+        IHttpMinResponseDataRateFeature? minRate = context.Features.Get<IHttpMinResponseDataRateFeature>();
+        if (minRate is not null) minRate.MinDataRate = null;
+    }
     context.Request.Headers.Remove("X-LMM-Session");
     context.Request.Headers.Remove("X-LMM-LAN-ACCESS");
-    foreach (string header in context.Request.Headers.Keys.Where(k => k.StartsWith("X-Forwarded-", StringComparison.OrdinalIgnoreCase) || k.Equals("Forwarded", StringComparison.OrdinalIgnoreCase)).ToArray())
-        context.Request.Headers.Remove(header);
+    StripForwardedHeaders(context.Request.Headers);
     await next();
 });
 
@@ -122,28 +157,78 @@ app.Run(async context =>
     }
     var client = context.RequestServices.GetRequiredService<IHttpClientFactory>().CreateClient("upstream");
     using var request = new HttpRequestMessage(new HttpMethod(context.Request.Method), context.Request.PathBase + context.Request.Path + context.Request.QueryString);
-    if (context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
-        request.Content = new StreamContent(context.Request.Body);
+    bool canHaveBody = context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody ?? false;
+    if (canHaveBody || context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
+        request.Content = new StreamContent(context.Request.Body, 65536);
     foreach (var pair in context.Request.Headers)
     {
-        if (pair.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) || pair.Key.Equals("X-LMM-Session", StringComparison.OrdinalIgnoreCase) || pair.Key.StartsWith("X-Forwarded-", StringComparison.OrdinalIgnoreCase) || pair.Key.Equals("Forwarded", StringComparison.OrdinalIgnoreCase)) continue;
+        // Strip Host, internal auth/forwarded headers, RFC 9110 hop-by-hop headers, and Accept-Encoding
+        // (let RemoteEdge compress once at the edge instead of double-compressing across localhost/Docker).
+        if (pair.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)
+            || pair.Key.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase)
+            || pair.Key.Equals("X-LMM-Session", StringComparison.OrdinalIgnoreCase)
+            || pair.Key.StartsWith("X-Forwarded-", StringComparison.OrdinalIgnoreCase)
+            || pair.Key.Equals("Forwarded", StringComparison.OrdinalIgnoreCase)
+            || IsHopByHopHeader(pair.Key)) continue;
         if (!request.Headers.TryAddWithoutValidation(pair.Key, pair.Value.ToArray()) && request.Content is not null)
             request.Content.Headers.TryAddWithoutValidation(pair.Key, pair.Value.ToArray());
     }
     request.Headers.TryAddWithoutValidation("X-LMM-LAN-ACCESS", "1");
+    TimeSpan? upstreamTimeout = UpstreamTimeoutForPath(context.Request.Path.Value);
+    using CancellationTokenSource? timeoutCts = upstreamTimeout is { } limit
+        ? CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted)
+        : null;
+    if (timeoutCts is not null && upstreamTimeout is { } configuredLimit)
+        timeoutCts.CancelAfter(configuredLimit);
+    CancellationToken upstreamToken = timeoutCts?.Token ?? context.RequestAborted;
     try
     {
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, context.RequestAborted);
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, upstreamToken);
         context.Response.StatusCode = (int)response.StatusCode;
-        foreach (var pair in response.Headers) context.Response.Headers[pair.Key] = pair.Value.ToArray();
-        foreach (var pair in response.Content.Headers) context.Response.Headers[pair.Key] = pair.Value.ToArray();
-        context.Response.Headers.Remove("transfer-encoding");
+        foreach (var pair in response.Headers)
+        {
+            if (IsHopByHopHeader(pair.Key)) continue;
+            context.Response.Headers[pair.Key] = pair.Value.ToArray();
+        }
+        bool clientAcceptsCompression = ClientAcceptsCompression(context.Request.Headers.AcceptEncoding.ToString());
+        bool responseCompressible = clientAcceptsCompression
+            && !response.Content.Headers.ContentEncoding.Any()
+            && IsCompressibleContentType(response.Content.Headers.ContentType?.MediaType);
+        foreach (var pair in response.Content.Headers)
+        {
+            if (IsHopByHopHeader(pair.Key)) continue;
+            // Clear upstream Content-Length when ResponseCompression middleware will wrap the body.
+            if (responseCompressible && pair.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+            context.Response.Headers[pair.Key] = pair.Value.ToArray();
+        }
         if (context.Request.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase)) return;
-        await response.Content.CopyToAsync(context.Response.Body, context.RequestAborted);
+        await response.Content.CopyToAsync(context.Response.Body, upstreamToken);
     }
     catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
     {
         // Client closed connection (e.g., stopped video stream or navigated away).
+    }
+    catch (IOException) when (context.RequestAborted.IsCancellationRequested)
+    {
+        // Client reset TCP socket while streaming body.
+    }
+    catch (IOException error)
+    {
+        app.Logger.LogWarning("Remote Edge upstream I/O error for {Path}: {Error}", context.Request.Path.Value, error.Message);
+        if (!context.Response.HasStarted)
+        {
+            context.Response.StatusCode = StatusCodes.Status502BadGateway;
+            await context.Response.WriteAsJsonAsync(new { code = "UPSTREAM_UNAVAILABLE", message = "上游媒体服务传输中断，请稍后重试。" });
+        }
+    }
+    catch (OperationCanceledException error)
+    {
+        app.Logger.LogWarning("Remote Edge upstream request timed out for {Path}: {Error}", context.Request.Path.Value, error.Message);
+        if (!context.Response.HasStarted)
+        {
+            context.Response.StatusCode = StatusCodes.Status504GatewayTimeout;
+            await context.Response.WriteAsJsonAsync(new { code = "UPSTREAM_TIMEOUT", message = "上游媒体服务响应超时，请稍后重试。" });
+        }
     }
     catch (HttpRequestException error)
     {
@@ -156,3 +241,65 @@ app.Run(async context =>
     }
 });
 await app.RunAsync();
+
+static TimeSpan? UpstreamTimeoutForPath(string? path)
+{
+    if (IsVideoStreamPath(path)) return null;
+    if (path is null) return TimeSpan.FromSeconds(180);
+    if (path.Equals("/api/settings/data-safety/backup/upload", StringComparison.OrdinalIgnoreCase)
+        || path.Equals("/api/settings/data-safety/backup", StringComparison.OrdinalIgnoreCase))
+        return TimeSpan.FromMinutes(30);
+    if (path.Equals("/api/health-check/run", StringComparison.OrdinalIgnoreCase))
+        return TimeSpan.FromMinutes(10);
+    return TimeSpan.FromSeconds(180);
+}
+
+static bool IsVideoStreamPath(string? path) =>
+    path is not null
+    && path.StartsWith("/api/videos/", StringComparison.OrdinalIgnoreCase)
+    && path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase);
+
+static bool IsHopByHopHeader(string name) =>
+    name.Equals("Connection", StringComparison.OrdinalIgnoreCase)
+    || name.Equals("Keep-Alive", StringComparison.OrdinalIgnoreCase)
+    || name.Equals("Proxy-Connection", StringComparison.OrdinalIgnoreCase)
+    || name.Equals("Proxy-Authenticate", StringComparison.OrdinalIgnoreCase)
+    || name.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase)
+    || name.Equals("TE", StringComparison.OrdinalIgnoreCase)
+    || name.Equals("Trailer", StringComparison.OrdinalIgnoreCase)
+    || name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)
+    || name.Equals("Upgrade", StringComparison.OrdinalIgnoreCase);
+
+static bool ClientAcceptsCompression(string acceptEncoding) =>
+    !string.IsNullOrEmpty(acceptEncoding)
+    && (acceptEncoding.Contains("br", StringComparison.OrdinalIgnoreCase)
+        || acceptEncoding.Contains("gzip", StringComparison.OrdinalIgnoreCase));
+
+static bool IsCompressibleContentType(string? mediaType) =>
+    mediaType is not null
+    && (mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
+        || mediaType.Equals("application/problem+json", StringComparison.OrdinalIgnoreCase)
+        || mediaType.Equals("text/plain", StringComparison.OrdinalIgnoreCase)
+        || mediaType.Equals("text/csv", StringComparison.OrdinalIgnoreCase)
+        || mediaType.Equals("text/css", StringComparison.OrdinalIgnoreCase)
+        || mediaType.Equals("application/javascript", StringComparison.OrdinalIgnoreCase)
+        || mediaType.Equals("text/javascript", StringComparison.OrdinalIgnoreCase)
+        || mediaType.Equals("image/svg+xml", StringComparison.OrdinalIgnoreCase));
+
+static void StripForwardedHeaders(IHeaderDictionary headers)
+{
+    List<string>? toRemove = null;
+    foreach (string key in headers.Keys)
+    {
+        if (key.StartsWith("X-Forwarded-", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("Forwarded", StringComparison.OrdinalIgnoreCase))
+        {
+            toRemove ??= new List<string>(2);
+            toRemove.Add(key);
+        }
+    }
+    if (toRemove is not null)
+    {
+        foreach (string key in toRemove) headers.Remove(key);
+    }
+}

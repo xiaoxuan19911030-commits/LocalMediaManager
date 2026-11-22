@@ -113,6 +113,14 @@ public sealed class AmaneApiClient
         return new(taskId, actorId, "queued", null);
     }
 
+    // Progressive backoff (e.g. 300 -> 450 -> 675 ... ms) keeps short remote tasks
+    // snappy while avoiding a fixed-rate poll storm on long scrapes. The ceiling is
+    // bounded relative to the caller's interval so short test intervals stay short.
+    private static TimeSpan MaxPollDelay(TimeSpan pollInterval) =>
+        TimeSpan.FromTicks(Math.Min(pollInterval.Ticks * 4, Math.Max(pollInterval.Ticks, TimeSpan.FromSeconds(2).Ticks)));
+    private static TimeSpan NextPollDelay(TimeSpan current, TimeSpan max) =>
+        TimeSpan.FromTicks(Math.Min((long)(current.Ticks * 1.5), max.Ticks));
+
     public async Task<AmaneActorScrapeTask> ReadActorScrapeTaskAsync(long taskId, long actorId, CancellationToken cancellationToken)
     {
         RequireId(taskId);
@@ -139,8 +147,13 @@ public sealed class AmaneApiClient
         deadline.CancelAfter(timeout);
         var timer = Stopwatch.StartNew();
         try {
+            TimeSpan currentDelay = pollInterval;
+            TimeSpan maxDelay = MaxPollDelay(pollInterval);
+            int pollCount = 0;
             while (task.Status is "queued" or "running") {
-                await Task.Delay(pollInterval, deadline.Token);
+                await Task.Delay(currentDelay, deadline.Token);
+                pollCount++;
+                if (pollCount >= 2) currentDelay = NextPollDelay(currentDelay, maxDelay);
                 task = await ReadActorScrapeTaskAsync(task.Id, task.ActorId, deadline.Token);
             }
             JsonElement? actor = task.Status == "done" ? await ReadActorAsync(task.ActorId, deadline.Token) : null;
@@ -259,6 +272,9 @@ public sealed class AmaneApiClient
         Stopwatch timer = Stopwatch.StartNew();
         AmaneTask task = submitted;
         string stage = "TaskState";
+        TimeSpan currentDelay = pollInterval;
+        TimeSpan maxDelay = MaxPollDelay(pollInterval);
+        int pollCount = 0;
         try {
             while (true) {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -273,7 +289,9 @@ public sealed class AmaneApiClient
                         RemoteFinishedAt = task.FinishedAt,
                     };
                 stage = "PollInterval";
-                await Task.Delay(pollInterval, deadline.Token);
+                await Task.Delay(currentDelay, deadline.Token);
+                pollCount++;
+                if (pollCount >= 2) currentDelay = NextPollDelay(currentDelay, maxDelay);
                 stage = "TaskPoll";
                 task = await ReadTaskAsync(submitted.Id, submitted.Number, deadline.Token);
             }

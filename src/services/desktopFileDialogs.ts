@@ -24,5 +24,7 @@ export async function selectLocalSaveLocation(suggestedName: string): Promise<st
 
 export async function writeLocalDownload(path: string, bytes: Uint8Array): Promise<void> {
   requireCapability(clientCapabilities().isDesktop, '浏览器模式不能写入 Windows 本地文件。')
-  return invoke<void>('write_download_file', { path, bytes: Array.from(bytes) })
+  return invoke<void>('write_download_file', bytes, {
+    headers: { 'x-lmm-path': encodeURIComponent(path) },
+  })
 }

@@ -24,6 +24,18 @@ public sealed class FnosPathSelectionService
     internal const string MediaContainerRoot = "/media-roots";
     private const string AppName = "localmediamanager";
     private const string ApiSocket = "/var/run/trim_open_gateway_apiscope.socket";
+    private static readonly Lazy<HttpClient> GatewayClient = new(() => {
+        var handler = new SocketsHttpHandler {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(60),
+            ConnectCallback = async (_, cancellationToken) => {
+                var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                await socket.ConnectAsync(new UnixDomainSocketEndPoint(ApiSocket), cancellationToken);
+                return new NetworkStream(socket, ownsSocket: true);
+            },
+        };
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+    }, LazyThreadSafetyMode.ExecutionAndPublication);
     private readonly IReadOnlyDictionary<string, string> mediaHostRoots;
 
     public FnosPathSelectionService(string? configuredMediaHostPaths)
@@ -124,16 +136,7 @@ public sealed class FnosPathSelectionService
 
         try
         {
-            var handler = new SocketsHttpHandler
-            {
-                ConnectCallback = async (_, cancellationToken) =>
-                {
-                    var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-                    await socket.ConnectAsync(new UnixDomainSocketEndPoint(ApiSocket), cancellationToken);
-                    return new NetworkStream(socket, ownsSocket: true);
-                },
-            };
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+            HttpClient client = GatewayClient.Value;
             using var request = new HttpRequestMessage(HttpMethod.Post, "http://localhost/api/v1/trimapp");
             request.Headers.Authorization = new("Bearer", apiToken);
             request.Content = new StringContent(JsonSerializer.Serialize(new

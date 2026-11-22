@@ -31,6 +31,11 @@ export class ImageTicketUrlCache {
     }
   }
   delete(key: string) { this.entries.delete(key) }
+  deleteMatching(fragment: string) {
+    for (const key of Array.from(this.entries.keys())) {
+      if (key.includes(fragment)) this.entries.delete(key)
+    }
+  }
   clear() { this.entries.clear() }
   get size() { return this.entries.size }
 }

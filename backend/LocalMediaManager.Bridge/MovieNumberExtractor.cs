@@ -168,8 +168,9 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
 {
     public async Task<MovieNumberUpdateResult> ReidentifyAsync(long movieId, string? manualNumber = null)
     {
-        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite }.ToString());
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync();
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadWrite);
         await using var read = connection.CreateCommand();
         read.CommandText = """
             SELECT COALESCE(m.Code,''),COALESCE(f.FileName,''),COALESCE(l.LibraryType,'Standard')
@@ -200,6 +201,7 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
             update.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
             update.Parameters.AddWithValue("$id", movieId);
             await update.ExecuteNonQueryAsync();
+            LibraryCacheVersion.BumpMetadata(databasePath);
         }
         return new(changed, changed ? "标准番号已更新；原始文件名和路径未修改。" : "番号无需更新。", recognition);
     }

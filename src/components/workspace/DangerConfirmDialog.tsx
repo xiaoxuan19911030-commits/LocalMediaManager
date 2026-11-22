@@ -1,5 +1,5 @@
 import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Stack, TextField, Typography } from '@mui/material'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 export function DangerConfirmDialog({
   open,
@@ -23,6 +23,7 @@ export function DangerConfirmDialog({
   onConfirm: () => void
 }) {
   const [input, setInput] = useState('')
+  useEffect(() => { if (!open) setInput('') }, [open])
   const allowed = !confirmText || input === confirmText
   return <Dialog open={open} onClose={busy ? undefined : onClose} fullWidth maxWidth="sm">
     <DialogTitle>{title}</DialogTitle>

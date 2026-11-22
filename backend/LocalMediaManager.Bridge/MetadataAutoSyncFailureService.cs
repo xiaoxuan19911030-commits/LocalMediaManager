@@ -11,7 +11,7 @@ public sealed class MetadataAutoSyncFailureService(string databasePath)
     {
         try
         {
-            await using SqliteConnection connection = await OpenAsync(token);
+            await using SqliteConnection connection = await OpenReadOnlyAsync(token);
             await using SqliteCommand command = connection.CreateCommand();
             command.CommandText = """
                 SELECT COALESCE((SELECT ValueJson FROM AppSettings WHERE Key='metadata.metatube.skipRepeatedResourceFailures'), 'true'),
@@ -90,6 +90,19 @@ public sealed class MetadataAutoSyncFailureService(string databasePath)
             Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync(token);
+        await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadWrite, token);
+        return connection;
+    }
+
+    private async Task<SqliteConnection> OpenReadOnlyAsync(CancellationToken token)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadOnly,
+            Cache = SqliteCacheMode.Private,
+        }.ToString());
+        await connection.OpenAsync(token);
+        await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly, token);
         return connection;
     }
 

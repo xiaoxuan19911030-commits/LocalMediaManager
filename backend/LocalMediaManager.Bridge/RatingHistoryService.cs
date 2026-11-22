@@ -67,6 +67,43 @@ public sealed class RatingHistoryService(string databasePath)
         await StoreAsync(connection, normalized, rating, token);
     }
 
+    public async Task RememberExplicitRatingsAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction,
+        IReadOnlyList<long> movieIds, double rating, CancellationToken token = default)
+    {
+        if (rating <= 0 || movieIds.Count == 0) return;
+        if (!await EnabledAsync(connection, transaction)) return;
+        string now = DateTimeOffset.UtcNow.ToString("O");
+        await using SqliteCommand selectCommand = connection.CreateCommand();
+        selectCommand.Transaction = (SqliteTransaction)transaction;
+        selectCommand.CommandText = "SELECT Code FROM Movies WHERE Id IN (SELECT value FROM json_each($ids)) AND Code IS NOT NULL AND trim(Code)<>''";
+        selectCommand.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(movieIds));
+        var normalizedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        await using (SqliteDataReader reader = await selectCommand.ExecuteReaderAsync(token))
+        {
+            while (await reader.ReadAsync(token))
+            {
+                string? normalized = MovieCodeNormalizer.Normalize(reader.GetString(0));
+                if (normalized is not null) normalizedCodes.Add(normalized);
+            }
+        }
+        if (normalizedCodes.Count == 0) return;
+        await using SqliteCommand upsert = connection.CreateCommand();
+        upsert.Transaction = (SqliteTransaction)transaction;
+        upsert.CommandText = """
+            INSERT INTO DeletedMovieRatings(NormalizedMovieCode,Rating,UpdatedAt)
+            VALUES($code,$rating,$at)
+            ON CONFLICT(NormalizedMovieCode) DO UPDATE SET Rating=excluded.Rating,UpdatedAt=excluded.UpdatedAt
+            """;
+        SqliteParameter codeParam = upsert.Parameters.Add("$code", SqliteType.Text);
+        upsert.Parameters.AddWithValue("$rating", rating);
+        upsert.Parameters.AddWithValue("$at", now);
+        foreach (string normalized in normalizedCodes)
+        {
+            codeParam.Value = normalized;
+            await upsert.ExecuteNonQueryAsync(token);
+        }
+    }
+
     public static async Task<bool> RestoreForImportedMovieAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction,
         long movieId, string code, string at)
     {
@@ -110,7 +147,7 @@ public sealed class RatingHistoryService(string databasePath)
     {
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
         await connection.OpenAsync(token);
-        await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, mode, token);
         return connection;
     }
 

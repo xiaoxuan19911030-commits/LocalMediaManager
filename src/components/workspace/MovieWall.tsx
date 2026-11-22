@@ -1,15 +1,14 @@
-import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
 import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
-import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
 import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
-import { Box, Button, Breadcrumbs, Divider, IconButton, Link, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
+import { Box, Button, Breadcrumbs, Divider, Link, Menu, MenuItem, Paper, Snackbar, Stack, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
+import { FloatingPagination } from '@/components/workspace/FloatingPagination'
 import { MovieResultContainer, useMovieActions } from '@/components/workspace/MovieResults'
-import { WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
+import { ViewModeToggle, WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
 import { defaultMovieWallDisplay, movieWallMinWidth, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import { bridge, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
@@ -21,6 +20,20 @@ import { movieWallDiagnostic, movieWallDiagnosticError } from '@/components/work
 import type { AdvancedSearchFilters, MediaItem, MediaLibrary, MovieDetail } from '@/types/media'
 import { playMovieFile } from '@/services/desktopPlayback'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
+import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
+
+const MOVIE_WALL_DISPLAY_CACHE_KEY = 'lmm.movieWallDisplay.v1'
+function readCachedMovieWallDisplay(): MovieWallDisplaySettings | undefined {
+  try {
+    const raw = window.localStorage.getItem(MOVIE_WALL_DISPLAY_CACHE_KEY)
+    return raw ? normalizeMovieWallDisplay(JSON.parse(raw)) : undefined
+  } catch {
+    return undefined
+  }
+}
+function writeCachedMovieWallDisplay(value: MovieWallDisplaySettings) {
+  try { window.localStorage.setItem(MOVIE_WALL_DISPLAY_CACHE_KEY, JSON.stringify(value)) } catch { /* ignore */ }
+}
 
 const controlSx = {
   height: 36,
@@ -240,9 +253,19 @@ export function MovieWall({
   const deleteAdjustedPage = useRef(false)
   const deleteOverlays = useRef(new Map<number, { ids: Set<number>; resolved: Set<number>; lastState?: string; snapshots: Map<number, { item: MediaItem; index: number; signature: string; following: number[]; preceding: number[] }> }>())
   const deleteView = useRef<{ items: MediaItem[]; signature: string }>({ items: [], signature: '' })
-  const [page, setPage] = useState(canReuseSavedState ? saved.page ?? 1 : 1)
-  const [search, setSearch] = useState(canReuseSavedState ? saved.search ?? initialSearch : initialSearch)
-  const [query, setQuery] = useState(canReuseSavedState ? saved.query ?? normalizeSearch(initialSearch) : normalizeSearch(initialSearch))
+  const normalizedInitialSearch = normalizeSearch(initialSearch)
+  const hasExplicitInitialSearch = normalizedInitialSearch.length > 0 && normalizedInitialSearch !== (saved.query ?? '')
+  const [page, setPage] = useState(canReuseSavedState && !hasExplicitInitialSearch ? saved.page ?? 1 : 1)
+  const [search, setSearch] = useState(hasExplicitInitialSearch ? initialSearch : (canReuseSavedState ? saved.search ?? initialSearch : initialSearch))
+  const [query, setQuery] = useState(hasExplicitInitialSearch ? normalizedInitialSearch : (canReuseSavedState ? saved.query ?? normalizedInitialSearch : normalizedInitialSearch))
+  const lastAppliedInitialSearch = useRef(normalizedInitialSearch)
+  useEffect(() => {
+    if (normalizedInitialSearch === lastAppliedInitialSearch.current) return
+    lastAppliedInitialSearch.current = normalizedInitialSearch
+    setSearch(initialSearch)
+    setQuery(normalizedInitialSearch)
+    setPage(1)
+  }, [initialSearch, normalizedInitialSearch])
   const [sort, setSort] = useState(canReuseSavedState ? saved.sort ?? 'newest' : 'newest')
   const [rating, setRating] = useState(canReuseSavedState ? saved.rating ?? 'all' : 'all')
   const [metadataStatus, setMetadataStatus] = useState(defaults.metadataStatus
@@ -252,10 +275,12 @@ export function MovieWall({
   const [folderPath, setFolderPath] = useState(canReuseSavedState ? saved.folderPath ?? '' : '')
   const [folderNames, setFolderNames] = useState<{ name: string; itemCount: number }[]>([])
   const [view, setView] = useState<WorkspaceViewMode>(canReuseSavedState ? saved.view ?? 'grid' : 'grid')
-  const [movieWallDisplay, setMovieWallDisplay] = useState<MovieWallDisplaySettings>(defaultMovieWallDisplay)
-  const [displaySettingsReady, setDisplaySettingsReady] = useState(false)
+  const cachedDisplay = useMemo(() => readCachedMovieWallDisplay(), [])
+  const [movieWallDisplay, setMovieWallDisplay] = useState<MovieWallDisplaySettings>(() => cachedDisplay ?? defaultMovieWallDisplay)
+  const [displaySettingsReady, setDisplaySettingsReady] = useState(() => Boolean(cachedDisplay))
   const [adaptivePageSize, setAdaptivePageSize] = useState(pageSize)
   const [initialLayoutReady, setInitialLayoutReady] = useState(false)
+  const skipNextLoadRef = useRef(false)
   const capacityTimer = useRef<number>(0)
   const capacityUpdateSuppressedUntil = useRef(0)
   const pendingDeleteScrollY = useRef<number | undefined>(undefined)
@@ -286,7 +311,9 @@ export function MovieWall({
   const imageProgressTimerRef = useRef<number | undefined>(undefined)
   const shouldRestoreScroll = useRef(saved.restoreScroll === true && saved.restoreSignature === stateSignature)
   const pendingScrollY = useRef(typeof saved.scrollY === 'number' ? saved.scrollY : 0)
-  const buildSavedState = useCallback((): SavedMovieWallState => ({ page, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature }), [defaultsSignature, folderPath, imageStatus, libraryId, metadataStatus, page, query, rating, search, sort, view])
+  const savedStateSnapshotRef = useRef<SavedMovieWallState>({ page, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature })
+  savedStateSnapshotRef.current = { page, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature }
+  const buildSavedState = useCallback((): SavedMovieWallState => savedStateSnapshotRef.current, [])
   const filterDirty = rating !== 'all' || metadataStatus !== 'all' || imageStatus !== 'all' || libraryId !== (defaults.libraryId ?? 0)
   const activeFilterCount = (query ? 1 : 0) + (sort !== 'newest' ? 1 : 0) + (filterDirty ? 1 : 0)
   const effectivePageSize = view === 'grid' ? adaptivePageSize : pageSize
@@ -294,12 +321,12 @@ export function MovieWall({
   const folderMode = libraries.find(library => library.id === libraryId)?.libraryType === 'Folder'
 
   const buildSearchFilters = useCallback((nextLimit = effectivePageSize, nextOffset = (page - 1) * effectivePageSize): AdvancedSearchFilters => {
-    const effectiveMetadataStatus = imageStatus === 'missing' ? 'missing-images' : imageStatus === 'normal' ? 'complete' : metadataStatus
     return {
       query,
       ...defaults,
       ratingFilter: rating,
-      metadataStatus: effectiveMetadataStatus,
+      metadataStatus,
+      imageStatus: imageStatus !== 'all' ? imageStatus : undefined,
       libraryId: libraryId || undefined,
       sort,
       limit: nextLimit,
@@ -354,35 +381,37 @@ export function MovieWall({
           if (result.items.length > 0) void prefetchMovieImageTickets(result.items.map(item => item.dataId))
           setVisibleCoverCropScope(requestCoverCropScope)
           setItems(result.items); setTotal(result.total)
-          window.requestAnimationFrame(() => {
-            if (seq !== loadSeq.current) { diagnostics.complete('Superseded', result.items.length, { supersededBySequence: loadSeq.current }); return }
-            const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-lmm-movie-card]'))
-            const visibleCards = cards.filter(card => { const rect = card.getBoundingClientRect(); return rect.bottom > 0 && rect.top < window.innerHeight })
-            const firstCardMs = performance.now() - advancedSearchStartedAt
-            diagnostics.event('FIRST_MOVIE_CARD', firstCardMs, 'Success', visibleCards.length)
-            diagnostics.complete('Success', result.items.length, {
-              totalMovies: result.total, domCards: cards.length, visibleCards: visibleCards.length,
-              offscreenCards: Math.max(0, cards.length - visibleCards.length), firstContentTimeMs: firstCardMs,
-              pageSize: effectivePageSize, pagination: 'offset', virtualization: false, lazyImages: true, prefetchPages: 0,
+          if (diagnostics.operationId) {
+            window.requestAnimationFrame(() => {
+              if (seq !== loadSeq.current) { diagnostics.complete('Superseded', result.items.length, { supersededBySequence: loadSeq.current }); return }
+              const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-lmm-movie-card]'))
+              const visibleCards = cards.filter(card => { const rect = card.getBoundingClientRect(); return rect.bottom > 0 && rect.top < window.innerHeight })
+              const firstCardMs = performance.now() - advancedSearchStartedAt
+              diagnostics.event('FIRST_MOVIE_CARD', firstCardMs, 'Success', visibleCards.length)
+              diagnostics.complete('Success', result.items.length, {
+                totalMovies: result.total, domCards: cards.length, visibleCards: visibleCards.length,
+                offscreenCards: Math.max(0, cards.length - visibleCards.length), firstContentTimeMs: firstCardMs,
+                pageSize: effectivePageSize, pagination: 'offset', virtualization: false, lazyImages: true, prefetchPages: 0,
+              })
+              if (visibleCards.length > 0) {
+                const imageStartedAt = performance.now()
+                let reportedHalf = false
+                imageProgressTimerRef.current = window.setInterval(() => {
+                  const loadedImages = visibleCards.filter(card => card.querySelector('[data-lmm-loaded-image]')).length
+                  const ratio = loadedImages / visibleCards.length
+                  if (!reportedHalf && ratio >= .5) {
+                    reportedHalf = true
+                    diagnostics.event('VISIBLE_IMAGES_50_PERCENT', performance.now() - imageStartedAt, 'Success', loadedImages, { visibleImages: visibleCards.length })
+                  }
+                  if (ratio >= 1 || performance.now() - imageStartedAt >= 15_000) {
+                    diagnostics.event('VISIBLE_IMAGES_100_PERCENT', performance.now() - imageStartedAt, ratio >= 1 ? 'Success' : 'Timeout', loadedImages, { visibleImages: visibleCards.length })
+                    window.clearInterval(imageProgressTimerRef.current)
+                    imageProgressTimerRef.current = undefined
+                  }
+                }, 100)
+              }
             })
-            if (diagnostics.operationId && visibleCards.length > 0) {
-              const imageStartedAt = performance.now()
-              let reportedHalf = false
-              imageProgressTimerRef.current = window.setInterval(() => {
-                const loadedImages = visibleCards.filter(card => card.querySelector('[data-lmm-loaded-image]')).length
-                const ratio = loadedImages / visibleCards.length
-                if (!reportedHalf && ratio >= .5) {
-                  reportedHalf = true
-                  diagnostics.event('VISIBLE_IMAGES_50_PERCENT', performance.now() - imageStartedAt, 'Success', loadedImages, { visibleImages: visibleCards.length })
-                }
-                if (ratio >= 1 || performance.now() - imageStartedAt >= 15_000) {
-                  diagnostics.event('VISIBLE_IMAGES_100_PERCENT', performance.now() - imageStartedAt, ratio >= 1 ? 'Success' : 'Timeout', loadedImages, { visibleImages: visibleCards.length })
-                  window.clearInterval(imageProgressTimerRef.current)
-                  imageProgressTimerRef.current = undefined
-                }
-              }, 100)
-            }
-          })
+          }
         } else diagnostics.complete('Superseded', result.items.length, { supersededBySequence: loadSeq.current })
       })
       .catch((reason: Error) => { movieWallDiagnostic('MOVIEWALL_ADVANCED_SEARCH_FAIL', movieWallDiagnosticError(reason)); if (isInitialQuery) recordPerformanceEvent({ category: 'MovieWall', action: 'Open', stage: 'MOVIEWALL_INITIAL_QUERY',
@@ -394,15 +423,8 @@ export function MovieWall({
     movieWallDiagnostic('MOVIEWALL_MOUNT', { view, itemsLength: items.length })
     return () => { cancelPendingCoverCrops(coverCropScopeRef.current); if (imageProgressTimerRef.current !== undefined) window.clearInterval(imageProgressTimerRef.current); imageProgressTimerRef.current = undefined; movieWallDiagnostic('MOVIEWALL_UNMOUNT') }
   }, [])
-  const readScrollTop = () => {
-    const main = document.querySelector<HTMLElement>('main')
-    return main ? main.scrollTop : window.scrollY
-  }
-  const writeScrollTop = (top: number) => {
-    const main = document.querySelector<HTMLElement>('main')
-    if (main) main.scrollTo(0, top)
-    else window.scrollTo(0, top)
-  }
+  const readScrollTop = getMainScrollTop
+  const writeScrollTop = (top: number) => scrollMainTo(top, 'auto')
 
   useEffect(() => {
     if (!performanceDiagnosticsEnabled()) return
@@ -567,21 +589,33 @@ export function MovieWall({
   }, [items])
 
   useEffect(() => {
+    if (skipNextLoadRef.current) {
+      skipNextLoadRef.current = false
+      return
+    }
     load()
   }, [load, reloadSignal])
+  const missingCoverIdsKey = useMemo(() => items.filter(item => !item.coverUrl).map(item => item.dataId).join(','), [items])
   useEffect(() => {
-    const missingIds = items.filter(item => !item.coverUrl).map(item => item.dataId)
+    if (!missingCoverIdsKey) return
+    const missingIds = missingCoverIdsKey.split(',').map(Number).filter(id => Number.isInteger(id) && id > 0)
     if (missingIds.length === 0) return
-    const refreshMissingCovers = () => {
-      void bridge.videoCards(missingIds).then((updated) => {
-        const cards = new Map(updated.filter(item => item.coverUrl).map(item => [item.dataId, item]))
-        if (cards.size === 0) return
+    let attempts = 0
+    const maxAttempts = 6
+    const stop = serialPoll(async () => {
+      if (attempts >= maxAttempts) { stop(); return }
+      attempts += 1
+      try {
+        const updated = await bridge.videoCards(missingIds)
+        const withCovers = updated.filter(item => item.coverUrl)
+        if (withCovers.length === 0) return
+        void prefetchMovieImageTickets(withCovers.map(item => item.dataId))
+        const cards = new Map(withCovers.map(item => [item.dataId, item]))
         setItems(current => current.map(item => !item.coverUrl && cards.has(item.dataId) ? cards.get(item.dataId)! : item))
-      }).catch(() => undefined)
-    }
-    const timer = window.setInterval(refreshMissingCovers, 5000)
-    return () => window.clearInterval(timer)
-  }, [items])
+      } catch { /* ignore transient poll failure */ }
+    }, 8000)
+    return stop
+  }, [missingCoverIdsKey])
   useEffect(() => () => { loadSeq.current += 1; loadAbortController.current?.abort() }, [])
   useEffect(() => {
     if (!performanceDiagnosticsEnabled()) return
@@ -620,9 +654,24 @@ export function MovieWall({
     const applySettings = (settings: Awaited<ReturnType<typeof bridge.allSettings>>) => {
       movieWallDiagnostic('MOVIEWALL_SETTINGS_SUCCESS')
       const display = normalizeMovieWallDisplay(settings.movieWallDisplay)
-      setMovieWallDisplay(display)
-      setShortcutsEnabled(settings.system?.globalShortcutsEnabled ?? true)
-      setInitialLayoutReady(false)
+      writeCachedMovieWallDisplay(display)
+      let reloadForContentChange = false
+      setMovieWallDisplay(current => {
+        const layoutChanged = current.posterOrientation !== display.posterOrientation || current.posterSize !== display.posterSize
+        const contentChanged = current.wallImageSource !== display.wallImageSource || current.coverCropMode !== display.coverCropMode
+        const anyChanged = layoutChanged || contentChanged || current.detailImageSource !== display.detailImageSource || current.defaultViewMode !== display.defaultViewMode
+        if (layoutChanged) setInitialLayoutReady(false)
+        else if (contentChanged) reloadForContentChange = true
+        return anyChanged ? display : current
+      })
+      if (reloadForContentChange) window.setTimeout(() => loadRef.current(), 0)
+      if (!canReuseSavedState && settings.search?.defaultSort && !saved.sort) {
+        setSort(settings.search.defaultSort)
+      }
+      if (!canReuseSavedState && (settings.movieWallDisplay?.defaultViewMode === 'grid' || settings.movieWallDisplay?.defaultViewMode === 'list') && !saved.view) {
+        setView(settings.movieWallDisplay.defaultViewMode)
+      }
+      if (settings.system !== undefined) setShortcutsEnabled(settings.system.globalShortcutsEnabled ?? true)
       setDisplaySettingsReady(true)
       if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer)
       movieWallDiagnostic('MOVIEWALL_SETTINGS_FINALLY')
@@ -640,6 +689,10 @@ export function MovieWall({
       if (detail) applySettings({ movieWallDisplay: detail } as Awaited<ReturnType<typeof bridge.allSettings>>)
       else void loadSettings()
     }
+    const onSettingsUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<Awaited<ReturnType<typeof bridge.allSettings>>>).detail
+      if (detail?.system !== undefined) setShortcutsEnabled(detail.system.globalShortcutsEnabled ?? true)
+    }
     void loadSettings()
     // Display preferences are optional for querying. Do not leave the whole
     // wall in a spinner when a remote settings call is slow; the measured
@@ -650,7 +703,8 @@ export function MovieWall({
       setInitialLayoutReady(true)
     }, 1200)
     window.addEventListener('lmm:movie-wall-display-updated', onDisplayUpdated)
-    return () => { window.clearTimeout(fallbackTimer); window.removeEventListener('lmm:movie-wall-display-updated', onDisplayUpdated) }
+    window.addEventListener('lmm:settings-updated', onSettingsUpdated)
+    return () => { window.clearTimeout(fallbackTimer); window.removeEventListener('lmm:movie-wall-display-updated', onDisplayUpdated); window.removeEventListener('lmm:settings-updated', onSettingsUpdated) }
   }, [])
   useEffect(() => {
     if (!deleteAdjustedPage.current && !loading && total > 0 && page > totalPages) setPage(totalPages)
@@ -664,21 +718,28 @@ export function MovieWall({
     shouldRestoreScroll.current = false
     window.sessionStorage.setItem(stateKey, JSON.stringify(next))
   }, [buildSavedState, saved.restoreSignature, stateKey, stateSignature])
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (shouldRestoreScroll.current) return
+      window.sessionStorage.setItem(stateKey, JSON.stringify(savedStateSnapshotRef.current))
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [search, stateKey])
   useLayoutEffect(() => {
     if (!shouldRestoreScroll.current || loading || error) return
     shouldRestoreScroll.current = false
-    window.scrollTo(0, pendingScrollY.current)
+    scrollMainTo(pendingScrollY.current, 'auto')
     window.sessionStorage.setItem(stateKey, JSON.stringify(buildSavedState()))
   }, [buildSavedState, error, items.length, loading, stateKey, total])
   const rememberScrollForDetail = useCallback(() => {
-    window.sessionStorage.setItem(stateKey, JSON.stringify({ ...buildSavedState(), scrollY: window.scrollY, restoreScroll: true, restoreSignature: stateSignature }))
+    window.sessionStorage.setItem(stateKey, JSON.stringify({ ...buildSavedState(), scrollY: getMainScrollTop(), restoreScroll: true, restoreSignature: stateSignature }))
   }, [buildSavedState, stateKey, stateSignature])
   const goToPage = useCallback((nextPage: number) => {
     const clamped = Math.max(1, Math.min(totalPages, nextPage))
     if (clamped === page) return
     pendingPerformanceAction.current = 'PageChange'
     setPage(clamped)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    scrollMainTo(0, 'smooth')
   }, [page, totalPages])
   const updatePageCapacity = useCallback((nextCapacity: number) => {
     if (performance.now() < capacityUpdateSuppressedUntil.current) return
@@ -718,14 +779,16 @@ export function MovieWall({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [goToPage, page, shortcutsEnabled, totalPages])
 
-  const openMovie = (item: MediaItem) => {
+  const onOpenItemRef = useRef(onOpenItem)
+  onOpenItemRef.current = onOpenItem
+  const openMovie = useCallback((item: MediaItem) => {
     const openDefault = () => {
       rememberScrollForDetail()
       movieActions.openMovie(item, { source: 'movie-wall', filters: buildSearchFilters(1, 0) })
     }
-    if (onOpenItem) onOpenItem(item, openDefault)
+    if (onOpenItemRef.current) onOpenItemRef.current(item, openDefault)
     else openDefault()
-  }
+  }, [buildSearchFilters, movieActions, rememberScrollForDetail])
   const openRandomMovie = () => {
     if (randomLoading) return
     setRandomLoading(true)
@@ -735,9 +798,12 @@ export function MovieWall({
           setNotice('当前条件下没有可随机的影片。')
           return
         }
+        void prefetchMovieImageTickets(result.items.map(item => item.dataId))
+        if (page !== 1) skipNextLoadRef.current = true
         setItems(result.items)
         setTotal(result.total)
         setPage(1)
+        scrollMainTo(0, 'smooth')
         const first = result.items[0]
         setNotice(`已随机显示 ${result.items.length} 部影片${first ? `，首部：${first.code || first.title || first.dataId}` : ''}`)
       })
@@ -754,10 +820,12 @@ export function MovieWall({
       .catch((reason: Error) => setNotice(reason.message))
       .finally(() => setScreenshotLoading(false))
   }
-  const saveRating = (item: MediaItem, value: number | null) => {
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const saveRating = useCallback((item: MediaItem, value: number | null) => {
     const sequence = (ratingSaveSequence.current.get(item.dataId) ?? 0) + 1
     ratingSaveSequence.current.set(item.dataId, sequence)
-    setItems((current) => current.map((movie) => movie.dataId === item.dataId ? { ...movie, grade: value ?? 0 } : movie))
+    setItems((current) => current.map((movie) => movie.dataId === item.dataId ? { ...movie, grade: value ?? 0, favorite: value !== null && value >= 1 } : movie))
     const previous = ratingSaveChains.current.get(item.dataId) ?? Promise.resolve()
     const saving = previous.catch(() => undefined).then(() => bridge.setUserState(item.dataId, value === null ? { clearRating: true } : { rating: value }))
     ratingSaveChains.current.set(item.dataId, saving)
@@ -769,13 +837,25 @@ export function MovieWall({
     }).catch((reason: Error) => {
       if (ratingSaveSequence.current.get(item.dataId) !== sequence) return
       setNotice(reason.message)
-      void load()
+      void loadRef.current()
     }).finally(() => {
       if (ratingSaveChains.current.get(item.dataId) === saving) ratingSaveChains.current.delete(item.dataId)
     })
-  }
+  }, [])
   const submitSearch = () => { pendingPerformanceAction.current = 'Search'; setPage(1); setQuery(normalizeSearch(search)) }
   const clearSearch = () => { pendingPerformanceAction.current = 'SearchClear'; setSearch(''); setQuery(''); setPage(1) }
+  const clearAllFilters = () => {
+    pendingPerformanceAction.current = 'FilterClear'
+    setSearch('')
+    setQuery('')
+    setSort('newest')
+    setRating('all')
+    setMetadataStatus(defaults.metadataStatus ?? 'all')
+    setImageStatus('all')
+    setLibraryId(defaults.libraryId ?? 0)
+    setFolderPath('')
+    setPage(1)
+  }
   const context = { total, items, loading, query, filters: buildSearchFilters(1, 0), reload: load, folderMode } satisfies MovieWallRenderContext
   const stats = defaultLabel || renderStats ? <Stack spacing={1}>{defaultLabel}{renderStats?.(context)}</Stack> : undefined
 
@@ -844,6 +924,7 @@ export function MovieWall({
       { key: 'library', caption: '媒体库', value: labelForLibrary(libraryId, libraries) },
     ].map((item) => <FloatingFilterButton key={item.key} label={item.caption} value={item.value} minWidth={{ rating: 126, metadata: 132, image: 126, library: 142 }[item.key as 'rating' | 'metadata' | 'image' | 'library']} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)}/>)}
     <FloatingFilterButton label="排序" value={labelForSort(sort, folderMode)} minWidth={132} onClick={(event) => openMenu(event.currentTarget, 'sort')}/>
+    <ViewModeToggle value={view} onChange={(next) => { setView(next); if (next === 'grid') setInitialLayoutReady(false) }}/>
     <Menu open={Boolean(menuAnchor && menuKind)} anchorEl={menuAnchor} onClose={closeMenu}>
       {menuOptions.map((item) => <MenuItem key={item.value} selected={menuKind === 'sort' ? sortBase(menuValue) === item.value : menuValue === item.value} onClick={() => menuKind && applyMenuValue(menuKind, item.value)}>
         {item.label}
@@ -851,7 +932,7 @@ export function MovieWall({
     </Menu>
   </Stack>
 
-  return <WorkspacePage listToolbar title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} loading={loading && items.length === 0} error={error}
+  return <WorkspacePage listToolbar title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearAllFilters} loading={loading && items.length === 0} error={error}
     layoutMeasurement={displaySettingsReady && !initialLayoutReady && view === 'grid'
       ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
       : undefined}>
@@ -918,75 +999,4 @@ function isMovieWallShortcutBlocked(event: globalThis.KeyboardEvent) {
   return Boolean(target.closest('[contenteditable="true"], input, textarea, select, [role="textbox"], [role="combobox"], [role="spinbutton"]'))
 }
 
-export function FloatingPagination({ page, totalPages, onPageChange, focusSignal = 0 }: { page: number; totalPages: number; onPageChange: (page: number) => void; focusSignal?: number }) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(String(page))
-  const inputRef = useRef<HTMLInputElement | null>(null)
-
-  useEffect(() => {
-    if (!editing) setDraft(String(page))
-  }, [editing, page])
-  useEffect(() => {
-    if (focusSignal <= 0) return
-    setEditing(true)
-  }, [focusSignal])
-  useEffect(() => {
-    if (!editing) return
-    window.requestAnimationFrame(() => {
-      inputRef.current?.focus()
-      inputRef.current?.select()
-    })
-  }, [editing])
-
-  const commit = () => {
-    const value = Number.parseInt(draft, 10)
-    if (Number.isFinite(value) && value >= 1 && value <= totalPages) onPageChange(value)
-    setEditing(false)
-    setDraft(String(page))
-  }
-
-  return <Paper elevation={8} sx={{
-    position: 'fixed',
-    right: { xs: 14, md: 24 },
-    bottom: { xs: 14, md: 24 },
-    zIndex: theme => theme.zIndex.appBar - 1,
-    borderRadius: 999,
-    px: 0.75,
-    py: 0.5,
-    bgcolor: theme => theme.palette.mode === 'dark' ? 'rgba(18,22,31,.82)' : 'rgba(255,255,255,.86)',
-    border: 1,
-    borderColor: 'divider',
-    backdropFilter: 'blur(14px)',
-  }}>
-    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-      <Tooltip title="上一页">
-        <span><IconButton size="small" disabled={page <= 1} onClick={() => onPageChange(page - 1)}><NavigateBeforeRoundedIcon fontSize="small"/></IconButton></span>
-      </Tooltip>
-      {editing ? (
-        <TextField
-          inputRef={inputRef}
-          size="small"
-          value={draft}
-          onChange={(event) => setDraft(event.target.value.replace(/[^\d]/g, '').slice(0, 6))}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') { event.preventDefault(); commit() }
-            else if (event.key === 'Escape') { event.preventDefault(); setEditing(false); setDraft(String(page)) }
-          }}
-          onBlur={commit}
-          slotProps={{ input: { inputMode: 'numeric', sx: { width: 54, height: 30, px: 0.75, textAlign: 'center' } } }}
-        />
-      ) : (
-        <Tooltip title="点击输入页码，Ctrl+G 可快速聚焦">
-          <Button color="inherit" size="small" onClick={() => setEditing(true)} sx={{ minWidth: 82, px: 1, borderRadius: 999, fontWeight: 850 }}>
-            <Typography component="span" variant="body2" sx={{ fontWeight: 850 }}>{page}</Typography>
-            <Typography component="span" variant="body2" color="text.secondary" sx={{ mx: 0.5 }}>/</Typography>
-            <Typography component="span" variant="body2" color="text.secondary">{totalPages}</Typography>
-          </Button>
-        </Tooltip>
-      )}
-      <Tooltip title="下一页">
-        <span><IconButton size="small" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}><NavigateNextRoundedIcon fontSize="small"/></IconButton></span>
-      </Tooltip>
-    </Stack>
-  </Paper>
-}
+export { FloatingPagination } from '@/components/workspace/FloatingPagination'

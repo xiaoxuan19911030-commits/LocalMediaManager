@@ -18,10 +18,34 @@ public sealed partial class SafeDeleteWorkflowService
         // Reuse the existing maintenance scope: application image/cache storage,
         // plus authoritative retained paths. No whole-NAS media traversal.
         int discovered=0;
+        long lastRunnableCheck=System.Diagnostics.Stopwatch.GetTimestamp();
         if(Directory.Exists(OrphanImageRoot)) {
             var stack=new Stack<string>();stack.Push(OrphanImageRoot);
+            var pendingInserts=new List<(string Kind,string Path,string Key)>(500);
+            async Task FlushDiscoveredAsync() {
+                if(pendingInserts.Count==0) return;
+                await SqlitePriority.WaitForBackgroundTurnAsync(token);
+                string at=Now();
+                await using var insertTx=db.BeginTransaction(deferred:false);
+                await using var insertCmd=db.CreateCommand();
+                insertCmd.Transaction=insertTx;
+                insertCmd.CommandText="INSERT OR IGNORE INTO RetainedResources(Kind,Path,PathKey,UpdatedAt) VALUES($kind,$path,$key,$at)";
+                var pKind=insertCmd.Parameters.Add("$kind",SqliteType.Text);
+                var pPath=insertCmd.Parameters.Add("$path",SqliteType.Text);
+                var pKey=insertCmd.Parameters.Add("$key",SqliteType.Text);
+                insertCmd.Parameters.AddWithValue("$at",at);
+                foreach(var row in pendingInserts) {
+                    pKind.Value=row.Kind;pPath.Value=row.Path;pKey.Value=row.Key;
+                    await insertCmd.ExecuteNonQueryAsync(token);
+                }
+                await insertTx.CommitAsync(token);
+                pendingInserts.Clear();
+            }
             while(stack.Count>0) {
-                await EnsureRunnableAsync(taskId,token);
+                if(System.Diagnostics.Stopwatch.GetElapsedTime(lastRunnableCheck).TotalMilliseconds>=250) {
+                    await EnsureRunnableAsync(taskId,token);
+                    lastRunnableCheck=System.Diagnostics.Stopwatch.GetTimestamp();
+                }
                 string directory=stack.Pop();
                 foreach(var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos()) {
                     token.ThrowIfCancellationRequested();
@@ -30,12 +54,17 @@ public sealed partial class SafeDeleteWorkflowService
                     if(entry is DirectoryInfo) { stack.Push(entry.FullName);continue; }
                     string extension=Path.GetExtension(entry.Name).ToLowerInvariant();
                     if(extension is not (".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".avif" or ".bmp" or ".nfo" or ".json")) continue;
-                    if(++discovered>100_000) throw new IOException("资源扫描达到 100000 文件上限；结果标记为需要更新，未执行清理。");
-                    await ExecuteAsync(db,"INSERT OR IGNORE INTO RetainedResources(Kind,Path,PathKey,UpdatedAt) VALUES($kind,$path,$key,$at)",token,
-                        ("$kind",extension==".nfo"?"NFO":extension==".json"?"MetadataFile":"Image"),("$path",entry.FullName),("$key",ReferenceKey(entry.FullName)),("$at",Now()));
-                    if(discovered%32==0) await Task.Yield();
+                    discovered++;
+                    pendingInserts.Add((extension==".nfo"?"NFO":extension==".json"?"MetadataFile":"Image",entry.FullName,ReferenceKey(entry.FullName)));
+                    if(pendingInserts.Count>=500) {
+                        await FlushDiscoveredAsync();
+                        await EnsureRunnableAsync(taskId,token);
+                        lastRunnableCheck=System.Diagnostics.Stopwatch.GetTimestamp();
+                    }
+                    else if(discovered%64==0) await Task.Yield();
                 }
             }
+            await FlushDiscoveredAsync();
         }
         var known=new List<OrphanResourceItem>();
         await using(var q=db.CreateCommand()) {
@@ -43,15 +72,25 @@ public sealed partial class SafeDeleteWorkflowService
             await using var rows=await q.ExecuteReaderAsync(token);
             while(await rows.ReadAsync(token)) known.Add(ReadOrphan(rows));
         }
+        var existingMovies=new HashSet<long>();
+        await using(var mq=db.CreateCommand()) {
+            mq.CommandText="SELECT Id FROM Movies";
+            await using var mrows=await mq.ExecuteReaderAsync(token);
+            while(await mrows.ReadAsync(token)) existingMovies.Add(mrows.GetInt64(0));
+        }
         var references=await SharedPathsAsync(db,-1,token);
         var pendingMovies=await PendingResourceMoviesAsync(db,taskId,token);
         int done=0,confirmed=0,possible=0,unknown=0;long bytes=0;
         var batch=new List<(long Id,string Status,string Reason,long Size,string? Identity)>();
+        lastRunnableCheck=0;
         foreach(var item in known) {
-            await EnsureRunnableAsync(taskId,token);
+            if(done%16==0 || System.Diagnostics.Stopwatch.GetElapsedTime(lastRunnableCheck).TotalMilliseconds>=250) {
+                await EnsureRunnableAsync(taskId,token);
+                lastRunnableCheck=System.Diagnostics.Stopwatch.GetTimestamp();
+            }
             string status="Unknown",reason="无法证明归属，保留待确认。";string? identity=null;long size=0;
             try {
-                bool movieExists=item.OriginalMovieId.HasValue && await ScalarLongAsync(db,"SELECT COUNT(*) FROM Movies WHERE Id=$id",token,("$id",item.OriginalMovieId.Value))>0;
+                bool movieExists=item.OriginalMovieId.HasValue && existingMovies.Contains(item.OriginalMovieId.Value);
                 if(movieExists) { status="Referenced";reason="原影片仍存在，禁止清理。"; }
                 else if(item.OriginalMovieId.HasValue && pendingMovies.Contains(item.OriginalMovieId.Value)) { status="Possible";reason="未完成任务仍可能使用此资源，请在任务结束后重新扫描。"; }
                 else if(item.Kind=="Metadata" && item.MetadataJson is not null) {
@@ -71,14 +110,22 @@ public sealed partial class SafeDeleteWorkflowService
             // All stat/hash/permission operations above run outside transactions.
             batch.Add((item.Id,status,reason,size,identity));
             confirmed+=status=="Confirmed"?1:0;possible+=status=="Possible"?1:0;unknown+=status=="Unknown"?1:0;bytes+=status=="Confirmed"?size:0;done++;
-            if(batch.Count==16 || done==known.Count) {
+            if(batch.Count==64 || done==known.Count) {
                 await SqlitePriority.WaitForBackgroundTurnAsync(token);
                 await using var saveBatch=db.BeginTransaction(deferred:false);
-                foreach(var row in batch) {
-                    await using var save=db.CreateCommand();save.Transaction=saveBatch;
+                await using(var save=db.CreateCommand()) {
+                    save.Transaction=saveBatch;
                     save.CommandText="INSERT OR REPLACE INTO OrphanResourceScanItems(ScanTaskId,ResourceId,Classification,Reason,Size,IdentityTicket) VALUES($task,$id,$class,$reason,$size,$identity)";
-                    foreach(var (name,value) in new (string,object?)[]{("$task",taskId),("$id",row.Id),("$class",row.Status),("$reason",row.Reason),("$size",row.Size),("$identity",row.Identity)}) save.Parameters.AddWithValue(name,value??DBNull.Value);
-                    await save.ExecuteNonQueryAsync(token);
+                    save.Parameters.AddWithValue("$task",taskId);
+                    var pId=save.Parameters.Add("$id",SqliteType.Integer);
+                    var pClass=save.Parameters.Add("$class",SqliteType.Text);
+                    var pReason=save.Parameters.Add("$reason",SqliteType.Text);
+                    var pSize=save.Parameters.Add("$size",SqliteType.Integer);
+                    var pIdentity=save.Parameters.Add("$identity",SqliteType.Text);
+                    foreach(var row in batch) {
+                        pId.Value=row.Id;pClass.Value=row.Status;pReason.Value=row.Reason;pSize.Value=row.Size;pIdentity.Value=(object?)row.Identity??DBNull.Value;
+                        await save.ExecuteNonQueryAsync(token);
+                    }
                 }
                 await using var progress=db.CreateCommand();progress.Transaction=saveBatch;
                 progress.CommandText="UPDATE Tasks SET TotalItems=$total,CompletedItems=$done,Progress=$progress,ResultSummary=$summary,UpdatedAt=$at WHERE Id=$id";

@@ -20,6 +20,7 @@ services:
     image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:2.8.9
     pull_policy: never
     restart: unless-stopped
+    stop_grace_period: 30s
     logging:
       driver: json-file
       options:
@@ -44,6 +45,11 @@ services:
       LMM_MODEL_ROOT: /models
       LMM_PUBLIC_SERVER_ORIGIN: http://127.0.0.1:${TRIM_SERVICE_PORT:-47831}
       LMM_REMOTE_LAN_MODE: "1"
+      TMPDIR: /cache
+      ASPNETCORE_TEMP: /cache
+      DOTNET_GCDynamicAdaptationMode: "1"
+      DOTNET_GCConserveMemory: "5"
+      LMM_SQLITE_MMAP_BYTES: "268435456"
     volumes:
       # LMM_MEDIA_VOLUME
       # LMM_STORAGE_VOLUMES
@@ -55,7 +61,7 @@ services:
       - /var/run/trim_open_gateway_apiscope.socket:/var/run/trim_open_gateway_apiscope.socket
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:47831/health"]
-      interval: 15s
+      interval: 45s
       timeout: 5s
       retries: 10
       start_period: 20s
@@ -82,7 +88,7 @@ services:
       NGINX_ENVSUBST_VARS: LMM_BRIDGE_TOKEN
     healthcheck:
       test: ["CMD-SHELL", "test -S /app/target/app.sock"]
-      interval: 15s
+      interval: 45s
       timeout: 5s
       retries: 10
       start_period: 5s
@@ -91,6 +97,7 @@ services:
     image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:2.8.9
     pull_policy: never
     restart: unless-stopped
+    stop_grace_period: 15s
     logging:
       driver: json-file
       options:
@@ -115,11 +122,13 @@ services:
       LMM_EDGE_CERTIFICATE_PATH: ${LMM_EDGE_CERTIFICATE_PATH:-/certs/edge-ca.crt}
       LMM_EDGE_CERTIFICATE_KEY_PATH: ${LMM_EDGE_CERTIFICATE_KEY_PATH:-/certs/edge-ca.key}
       LMM_EDGE_LAN_ONLY: "1"
+      DOTNET_gcServer: "0"
+      DOTNET_GCConserveMemory: "5"
     volumes:
       - ${TRIM_PKGVAR:?TRIM_PKGVAR is required}/tls:/certs
     healthcheck:
       test: ["CMD", "curl", "--insecure", "--fail", "--silent", "--show-error", "https://127.0.0.1:47931/health"]
-      interval: 15s
+      interval: 45s
       timeout: 5s
       retries: 10
       start_period: 20s

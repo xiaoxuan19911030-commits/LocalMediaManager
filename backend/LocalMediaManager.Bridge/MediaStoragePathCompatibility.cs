@@ -12,14 +12,15 @@ public static class MediaStoragePathCompatibility
         @"^(?<code>.+?)-(?:poster|fanart|thumb|wallcrop|preview-\d+|screenshot-\d+)$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
 
-    public static string? ResolveExistingPath(string? path, string? currentRoot = null)
+    public static string? ResolveExistingPath(string? path, string? currentRoot = null, bool skipOriginalPathCheck = false)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
 
         string root = currentRoot ?? Environment.GetEnvironmentVariable("LMM_IMAGE_ROOT") ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(root)) return File.Exists(path) ? path : null;
+        if (string.IsNullOrWhiteSpace(root))
+            return skipOriginalPathCheck || IsForeignWindowsPathOnUnix(path) ? null : File.Exists(path) ? path : null;
         string fullRoot = Path.GetFullPath(root);
-        bool exists = File.Exists(path);
+        bool exists = !skipOriginalPathCheck && !IsForeignWindowsPathOnUnix(path) && File.Exists(path);
         if (exists && IsUnderRoot(path, fullRoot)) return path;
 
         string normalized = path.Replace('\\', '/');
@@ -42,6 +43,99 @@ public static class MediaStoragePathCompatibility
         }
         catch (Exception) { return exists ? path : null; }
     }
+
+    internal static (bool Found, bool NeedsExternalCheck) ResolveInInventory(
+        string? path,
+        string storageRoot,
+        IReadOnlySet<string> allFiles,
+        IReadOnlyDictionary<string, List<string>> filesByDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return (false, false);
+        string fullRoot = string.IsNullOrWhiteSpace(storageRoot)
+            ? string.Empty
+            : Path.GetFullPath(storageRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        if (!IsForeignWindowsPathOnUnix(path) && !string.IsNullOrWhiteSpace(fullRoot))
+        {
+            try
+            {
+                string full = Path.GetFullPath(path);
+                if (IsUnderRoot(full, fullRoot))
+                    return (allFiles.Contains(full), false);
+            }
+            catch (Exception) { }
+        }
+
+        string normalized = path.Replace('\\', '/');
+        int marker = normalized.IndexOf(LegacyDirectory, StringComparison.OrdinalIgnoreCase);
+        if (marker >= 0 && !string.IsNullOrWhiteSpace(fullRoot))
+        {
+            string relative = normalized[(marker + LegacyDirectory.Length)..];
+            string[] segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0 || segments.Any(segment => segment is "." or ".."))
+                return (false, false);
+            try
+            {
+                string candidate = Path.GetFullPath(Path.Combine(fullRoot, relative.Replace('/', Path.DirectorySeparatorChar)));
+                if (allFiles.Contains(candidate)) return (true, false);
+                if (ResolvePerMovieLayoutInInventory(fullRoot, segments, allFiles, filesByDirectory)) return (true, false);
+            }
+            catch (Exception) { }
+            return (false, !IsForeignWindowsPathOnUnix(path));
+        }
+
+        return (false, !IsForeignWindowsPathOnUnix(path));
+    }
+
+    private static bool ResolvePerMovieLayoutInInventory(
+        string root,
+        string[] segments,
+        IReadOnlySet<string> allFiles,
+        IReadOnlyDictionary<string, List<string>> filesByDirectory)
+    {
+        string file = segments[^1];
+        if (string.IsNullOrWhiteSpace(file) || file is "." or "..") return false;
+        string? type = TypeForDirectory(segments[0]);
+        string stem = Path.GetFileNameWithoutExtension(file);
+        string? code = segments.Length >= 3 && type is not null ? segments[1] : null;
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            System.Text.RegularExpressions.Match match = PerMovieFile.Match(stem);
+            code = match.Success ? match.Groups["code"].Value : stem;
+        }
+        if (string.IsNullOrWhiteSpace(code) || code.IndexOfAny(['/', '\\']) >= 0 || code is "." or "..")
+            return false;
+
+        string directory = Path.GetFullPath(Path.Combine(root, code));
+        if (!filesByDirectory.TryGetValue(directory, out List<string>? dirFiles) || dirFiles.Count == 0)
+            return false;
+
+        string exact = Path.Combine(directory, file);
+        if (allFiles.Contains(exact)) return true;
+
+        string extension = Path.GetExtension(file);
+        foreach (string candidate in dirFiles)
+        {
+            string fileName = Path.GetFileName(candidate);
+            string candExt = Path.GetExtension(fileName);
+            string candStem = Path.GetFileNameWithoutExtension(fileName);
+            bool matched = type switch
+            {
+                "Preview" when IsDigits(stem) => candStem.EndsWith($"-preview-{stem}", StringComparison.OrdinalIgnoreCase),
+                "Screenshot" when IsDigits(stem) => candStem.EndsWith($"-screenshot-{stem}", StringComparison.OrdinalIgnoreCase),
+                "Poster" => candStem.EndsWith("-poster", StringComparison.OrdinalIgnoreCase),
+                "Fanart" => candStem.EndsWith("-fanart", StringComparison.OrdinalIgnoreCase),
+                "Thumbnail" => candStem.EndsWith("-thumb", StringComparison.OrdinalIgnoreCase),
+                "GeneratedCard" => candStem.EndsWith("-wallcrop", StringComparison.OrdinalIgnoreCase),
+                _ => candStem.Contains(stem, StringComparison.OrdinalIgnoreCase) && candExt.Equals(extension, StringComparison.OrdinalIgnoreCase),
+            };
+            if (matched) return true;
+        }
+        return false;
+    }
+
+    private static bool IsForeignWindowsPathOnUnix(string path) =>
+        !OperatingSystem.IsWindows() && path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
 
     // New storage writes /<root>/<movie-code>/<filename>. Old rows may still
     // point at /data/MediaStorage/Posters/<filename> or
@@ -111,7 +205,8 @@ public static class MediaStoragePathCompatibility
         "screenshots" or "screenshot" => "Screenshot",
         "nfo" => "NFO",
         "thumbnails" or "thumbnail" or "thumbs" => "Thumbnail",
-        "generatedcards" or "generatedcard" => "GeneratedCard",
+        "generatedcards" or "generatedcard" or "wallcrops" or "wallcrop" => "GeneratedCard",
+        "gif" or "gifs" => "GIF",
         _ => null
     };
 
@@ -131,19 +226,18 @@ public static class MediaStoragePathCompatibility
 
     public static bool ExistsWithoutNetworkAccess(string? path, string? currentRoot = null)
     {
-        string? resolved = ResolveExistingPath(path, currentRoot);
-        return resolved is not null && !RequiresNetworkAccess(resolved);
-    }
-
-    private static bool RequiresNetworkAccess(string path)
-    {
-        try
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        // Check network root BEFORE touching the filesystem!
+        string root = currentRoot ?? Environment.GetEnvironmentVariable("LMM_IMAGE_ROOT") ?? string.Empty;
+        bool pathIsNetwork = MetadataHealthDefinition.RequiresNetworkAccess(path);
+        if (pathIsNetwork)
         {
-            string fullPath = Path.GetFullPath(path);
-            if (fullPath.StartsWith("\\\\", StringComparison.Ordinal)) return true;
-            string? root = Path.GetPathRoot(fullPath);
-            return !string.IsNullOrWhiteSpace(root) && new DriveInfo(root).DriveType == DriveType.Network;
+            // If the path is a legacy /MediaStorage/ row and currentRoot is local, allow resolving under currentRoot only.
+            if (string.IsNullOrWhiteSpace(root) || MetadataHealthDefinition.RequiresNetworkAccess(root)
+                || path.Replace('\\', '/').IndexOf(LegacyDirectory, StringComparison.OrdinalIgnoreCase) < 0)
+                return false;
         }
-        catch (Exception) { return false; }
+        string? resolved = ResolveExistingPath(path, currentRoot, skipOriginalPathCheck: pathIsNetwork);
+        return resolved is not null && !MetadataHealthDefinition.RequiresNetworkAccess(resolved);
     }
 }

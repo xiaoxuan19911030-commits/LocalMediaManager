@@ -11,7 +11,7 @@ export default function SearchPage() {
   const initialSearch = params.get('q') || ''
 
   return <MovieWall key={initialSearch} title="搜索" description={(total) => total ? `共 ${total} 部匹配影片。` : '通过 Smart Search 与统一 FilterBar 组合筛选影片。'}
-    stateKey={`lmm.movieWall.search.${initialSearch || 'empty'}`} initialSearch={initialSearch} pageSize={48}
+    stateKey="lmm.movieWall.search" initialSearch={initialSearch} pageSize={48}
     emptyTitle={initialSearch ? '没有匹配影片' : '搜索你的媒体库'}
     emptyDescription={initialSearch ? '尝试减少筛选条件或使用更短的关键词。' : '输入关键词，或直接选择评分、元数据状态、图片状态和媒体库条件。'}
     childrenAfterResults={(context) => <RelatedSection query={context.query}/>}/>
@@ -22,16 +22,18 @@ function RelatedSection({ query }: { query: string }) {
   const [related, setRelated] = useState<GlobalSearchResult>()
   useEffect(() => {
     if (!query) { setRelated(undefined); return }
-    let active = true
-    bridge.search(query).then((result) => { if (active) setRelated(result) }).catch(() => { if (active) setRelated(undefined) })
-    return () => { active = false }
+    const controller = new AbortController()
+    bridge.search(query, 12, true, controller.signal)
+      .then((result) => { if (!controller.signal.aborted) setRelated(result) })
+      .catch(() => { if (!controller.signal.aborted) setRelated(undefined) })
+    return () => controller.abort()
   }, [query])
   if (!related || (related.actors.length === 0 && related.tags.length === 0)) return null
   return <Stack spacing={2} sx={{ mt: 3 }}>
     <SectionTitle title="相关维度"/>
     <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap' }}>
       {related.actors.map(item => <Chip clickable key={`actor-${item.id}`} label={`演员：${item.name} · ${item.movieCount}`} onClick={() => navigate(`/actors/${item.id}`)}/>)}
-      {related.tags.map(item => <Chip clickable key={`tag-${item.id}`} color="primary" variant="outlined" label={`标签：${item.name} · ${item.movieCount}`} onClick={() => navigate('/tags')}/>)}
+      {related.tags.map(item => <Chip clickable key={`tag-${item.id}`} color="primary" variant="outlined" label={`标签：${item.name} · ${item.movieCount}`} onClick={() => navigate(`/media?${new URLSearchParams({ customTagId: String(item.id), customTagName: item.name }).toString()}`)}/>)}
     </Stack>
   </Stack>
 }
