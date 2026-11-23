@@ -800,6 +800,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
 
     private sealed class RootScopedPermanentFiles(string authorizedRoot) : IPermanentFileDeletion
     {
+        private readonly object gate = new();
         public List<string> DeletedPaths { get; } = [];
         public Task<PermanentFileIdentity> InspectAsync(string path, long movieId, CancellationToken token)
         {
@@ -809,7 +810,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         }
         public Task DeleteAsync(string path, string ticket, long taskId, long movieId, CancellationToken token)
         {
-            DeletedPaths.Add(path);
+            lock (gate) DeletedPaths.Add(path);
             if (File.Exists(path)) File.Delete(path);
             return Task.CompletedTask;
         }
@@ -826,6 +827,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         public string? FailPath;
         public TaskCompletionSource? Entered, Release;
         public int DelayMs;
+        private readonly object gate = new();
         private readonly HashSet<string> done=[];
         public Task<PermanentFileIdentity> InspectAsync(string path,long movieId,CancellationToken token)=>Task.FromResult(new PermanentFileIdentity(File.Exists(path)?path:"missing",File.Exists(path)?new FileInfo(path).Length:0));
         public async Task DeleteAsync(string path,string ticket,long taskId,long movieId,CancellationToken token) {
@@ -833,7 +835,9 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
             if(Entered is not null) { Entered.TrySetResult(); await Release!.Task.WaitAsync(token); }
             if(DelayMs>0) await Task.Delay(DelayMs,token);
             if(path==FailPath) throw new UnauthorizedAccessException("isolated permission denied");
-            if(done.Add(path)) File.Delete(path);
+            bool first;
+            lock (gate) first = done.Add(path);
+            if(first) File.Delete(path);
         }
     }
 

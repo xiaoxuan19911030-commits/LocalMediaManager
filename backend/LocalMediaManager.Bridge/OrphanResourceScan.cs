@@ -80,11 +80,41 @@ public sealed partial class SafeDeleteWorkflowService
         }
         var references=await SharedPathsAsync(db,-1,token);
         var pendingMovies=await PendingResourceMoviesAsync(db,taskId,token);
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var protectedPaths = new Dictionary<string, (long TaskId, string TaskType, string TaskStatus, long? ResourceId)>(pathComparer);
+        if (await HasTableAsync(db, "DeleteProtectedPaths", token) && await HasTableAsync(db, "DeleteProtections", token)) {
+            await using var fpq = db.CreateCommand();
+            fpq.CommandText = """
+                SELECT dpp.Path, dp.TaskId, COALESCE(t.TaskType,''), COALESCE(t.Status,'Unknown'), dp.ResourceId
+                  FROM DeleteProtectedPaths dpp
+                  JOIN DeleteProtections dp ON dp.ProtectionKey = dpp.ProtectionKey
+                  LEFT JOIN Tasks t ON t.Id = dp.TaskId
+                """;
+            await using var frows = await fpq.ExecuteReaderAsync(token);
+            while (await frows.ReadAsync(token)) {
+                if (frows.IsDBNull(0)) continue;
+                string rawPath = frows.GetString(0);
+                var info = (frows.GetInt64(1), frows.GetString(2), frows.GetString(3), frows.IsDBNull(4) ? (long?)null : frows.GetInt64(4));
+                protectedPaths.TryAdd(rawPath, info);
+                protectedPaths.TryAdd(ReferenceKey(rawPath), info);
+            }
+        }
+        bool TryGetFence(string path, out (long TaskId, string TaskType, string TaskStatus, long? ResourceId) fence)
+        {
+            if (protectedPaths.Count == 0) { fence = default; return false; }
+            if (protectedPaths.TryGetValue(ReferenceKey(path), out fence)) return true;
+            foreach (string alias in MediaMutationGuard.Aliases(path)) {
+                if (protectedPaths.TryGetValue(alias, out fence)) return true;
+            }
+            fence = default;
+            return false;
+        }
         int done=0,confirmed=0,possible=0,unknown=0;long bytes=0;
         var batch=new List<(long Id,string Status,string Reason,long Size,string? Identity)>(64);
         foreach(OrphanResourceItem[] chunk in known.Chunk(64)) {
             await EnsureRunnableAsync(taskId,token);
             var toInspect=new List<OrphanResourceItem>(chunk.Length);
+            var resumableFence=new Dictionary<long,long>();
             var resolvedChunk=new Dictionary<long,(string Status,string Reason,long Size,string? Identity)>(chunk.Length);
             foreach(var item in chunk) {
                 try {
@@ -96,7 +126,26 @@ public sealed partial class SafeDeleteWorkflowService
                         long mdSize=Encoding.UTF8.GetByteCount(item.MetadataJson);
                         resolvedChunk[item.Id]=("Confirmed","已删除影片的独立元数据存档，无有效影片关联。",mdSize,idTicket);
                     } else if(item.Path is not null && references.Contains(ReferenceKey(item.Path))) { resolvedChunk[item.Id]=("Referenced","有效影片、演员或共享资源仍登记引用，保留。",0,null); }
-                    else if(item.Path is not null) { toInspect.Add(item); }
+                    else if(item.Path is not null) {
+                        if (TryGetFence(item.Path, out var fence)) {
+                            if (fence.TaskStatus is "Pending" or "Running" or "Paused") {
+                                resolvedChunk[item.Id]=("Possible",$"删除任务 #{fence.TaskId} 正在处理中，请在任务结束后重新扫描。",0,null);
+                                continue;
+                            }
+                            if (fence.TaskStatus == "Completed") {
+                                toInspect.Add(item);
+                                continue;
+                            }
+                            if (fence.TaskType == "DeleteResources" && fence.ResourceId == item.Id && fence.TaskStatus is "Failed" or "Cancelled" or "CompletedWithErrors") {
+                                resumableFence[item.Id] = fence.TaskId;
+                                toInspect.Add(item);
+                                continue;
+                            }
+                            resolvedChunk[item.Id]=("Unknown",$"文件受未完成删除任务 #{fence.TaskId} 保护，请在任务中心重试或处理原任务。",0,null);
+                            continue;
+                        }
+                        toInspect.Add(item);
+                    }
                     else { resolvedChunk[item.Id]=("Unknown","无法证明归属，保留待确认。",0,null); }
                 } catch(Exception error) when(error is not OperationCanceledException) {
                     resolvedChunk[item.Id]=("Unknown",error.Message,0,null);
@@ -107,7 +156,6 @@ public sealed partial class SafeDeleteWorkflowService
                 IReadOnlyDictionary<string,(PermanentFileIdentity? Identity,Exception? Error)>? inspected=null;
                 try {
                     scanPermit=await MediaMutationGuard.AdmissionAsync(databasePath,false,token);
-                    await MediaMutationGuard.CheckCoreAsync(db,Path.GetFullPath(databasePath),null,toInspect.Select(i=>i.Path),token);
                     inspected=await permanentFiles.InspectBatchAsync(toInspect.Select(i=>(i.Path!,Math.Max(1L,i.OriginalMovieId??i.Id))).ToArray(),token);
                 }
                 catch(Exception batchErr) when(batchErr is not OperationCanceledException) {
@@ -120,7 +168,12 @@ public sealed partial class SafeDeleteWorkflowService
                         if(inspected.TryGetValue(item.Path!,out var entry) && entry.Error is null && entry.Identity is not null) {
                             string idTicket=entry.Identity.Ticket;long sz=entry.Identity.Size;
                             if(idTicket=="missing") resolvedChunk[item.Id]=("Missing","文件缺失或媒体离线，不据此认定可删除。",sz,idTicket);
-                            else if(item.OriginalMovieId is >0) resolvedChunk[item.Id]=("Confirmed","来自已删除影片的持久资源清单，当前无有效引用或使用任务。",sz,idTicket);
+                            else if(item.OriginalMovieId is >0) {
+                                string confirmedReason = resumableFence.TryGetValue(item.Id, out long prevTaskId)
+                                    ? $"原清理任务 #{prevTaskId} 未完成（已保留保护），勾选清理将自动复用并重试原任务。"
+                                    : "来自已删除影片的持久资源清单，当前无有效引用或使用任务。";
+                                resolvedChunk[item.Id]=("Confirmed",confirmedReason,sz,idTicket);
+                            }
                             else resolvedChunk[item.Id]=("Possible","未发现登记引用，但缺少可靠归属记录，禁止自动清理。",sz,idTicket);
                         } else {
                             resolvedChunk[item.Id]=("Unknown",entry.Error?.Message ?? "无法证明归属，保留待确认。",0,null);

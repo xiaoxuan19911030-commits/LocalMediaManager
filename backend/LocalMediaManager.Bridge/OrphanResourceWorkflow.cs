@@ -12,6 +12,9 @@ public sealed record OrphanCleanCommand(IReadOnlyList<long> ResourceIds, bool Al
     string? Kind = null, IReadOnlyList<long>? ExcludedIds = null);
 public sealed record OrphanCleanConfirm(string ConfirmationToken,int ConfirmCount);
 public sealed record OrphanCleanPreview(string ConfirmationToken,long EstimatedBytes,IReadOnlyList<OrphanResourceItem> Items);
+public sealed record OrphanMissingCleanCommand(IReadOnlyList<long> ResourceIds, bool AllMatching = false,
+    string? Kind = null, IReadOnlyList<long>? ExcludedIds = null);
+public sealed record OrphanMissingCleanResult(int Cleaned, int Skipped, string Message);
 internal sealed record OrphanTaskPayload(string Mode,IReadOnlyList<OrphanResourceItem> Items);
 
 public sealed partial class SafeDeleteWorkflowService
@@ -253,6 +256,164 @@ public sealed partial class SafeDeleteWorkflowService
         await tx.CommitAsync(token);
         TaskQueueWakeup.Signal(TaskQueueWakeup.SafeDelete);
         return new(reused[0],"Pending",grant.Items.Length,$"已受理资源清理，复用或重试原任务，已成功资源自动跳过。") { TaskIds=reused };
+    }
+
+    public async Task<OrphanMissingCleanResult> CleanMissingOrphanHistoryAsync(OrphanMissingCleanCommand command, CancellationToken token = default)
+    {
+        var summary = await OrphanSummaryAsync(token);
+        if (summary.CompletedAt is null)
+            throw new InvalidOperationException("扫描结果需要更新，请先完成一次资源扫描。");
+
+        await using var db = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+        await using var tx = db.BeginTransaction(deferred: false);
+
+        var candidates = new List<(long Id, long? OriginalMovieId, string? Path)>();
+        if (command.AllMatching) {
+            if (command.ResourceIds.Count > 0)
+                throw new ArgumentException("全选当前结果时不能同时提交单独选择的资源。");
+            long[] excluded = (command.ExcludedIds ?? []).Distinct().Where(id => id > 0).ToArray();
+            await using var q = db.CreateCommand();
+            q.Transaction = tx;
+            q.CommandText = """
+                SELECT r.Id, r.OriginalMovieId, r.Path
+                  FROM OrphanResourceScanItems s
+                  JOIN RetainedResources r ON r.Id = s.ResourceId
+                 WHERE s.ScanTaskId = (SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id = 1)
+                   AND s.Classification = 'Missing'
+                   AND r.Classification <> 'Deleted'
+                   AND ($kind = '' OR r.Kind = $kind)
+                   AND r.Id NOT IN (SELECT value FROM json_each($excluded))
+                 ORDER BY r.Id
+                """;
+            q.Parameters.AddWithValue("$kind", command.Kind ?? "");
+            q.Parameters.AddWithValue("$excluded", JsonSerializer.Serialize(excluded));
+            await using var rows = await q.ExecuteReaderAsync(token);
+            while (await rows.ReadAsync(token)) {
+                candidates.Add((rows.GetInt64(0), rows.IsDBNull(1) ? null : rows.GetInt64(1), rows.IsDBNull(2) ? null : rows.GetString(2)));
+            }
+        } else {
+            long[] ids = command.ResourceIds.Distinct().Where(id => id > 0).ToArray();
+            if (ids.Length == 0) throw new ArgumentException("请选择至少 1 项缺失或离线历史记录。");
+            if (ids.Length > 500) throw new ArgumentException("单独选择最多 500 项；全选当前结果可覆盖全部缺失历史记录。");
+            var byId = new Dictionary<long, (long Id, long? OriginalMovieId, string? Path)>(ids.Length);
+            await using var q = db.CreateCommand();
+            q.Transaction = tx;
+            q.CommandText = """
+                SELECT r.Id, r.OriginalMovieId, r.Path
+                  FROM OrphanResourceScanItems s
+                  JOIN RetainedResources r ON r.Id = s.ResourceId
+                 WHERE s.ScanTaskId = (SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id = 1)
+                   AND s.Classification = 'Missing'
+                   AND r.Classification <> 'Deleted'
+                   AND r.Id IN (SELECT value FROM json_each($ids))
+                """;
+            q.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+            await using var rows = await q.ExecuteReaderAsync(token);
+            while (await rows.ReadAsync(token)) {
+                long rid = rows.GetInt64(0);
+                byId[rid] = (rid, rows.IsDBNull(1) ? null : rows.GetInt64(1), rows.IsDBNull(2) ? null : rows.GetString(2));
+            }
+            foreach (long id in ids) {
+                if (!byId.TryGetValue(id, out var entry))
+                    throw new InvalidOperationException("所选记录不再处于缺失状态，请刷新后重试。");
+                candidates.Add(entry);
+            }
+        }
+
+        if (candidates.Count == 0) {
+            await tx.CommitAsync(token);
+            return new(0, 0, "当前没有可清理的缺失历史记录。");
+        }
+
+        long[] candidateIds = candidates.Select(c => c.Id).ToArray();
+        var protectedIds = new HashSet<long>();
+        foreach (long[] idChunk in candidateIds.Chunk(500)) {
+            await using var pq = db.CreateCommand();
+            pq.Transaction = tx;
+            pq.CommandText = "SELECT ResourceId FROM DeleteProtections WHERE ResourceId IN (SELECT value FROM json_each($ids))";
+            pq.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(idChunk));
+            await using var prows = await pq.ExecuteReaderAsync(token);
+            while (await prows.ReadAsync(token)) if (!prows.IsDBNull(0)) protectedIds.Add(prows.GetInt64(0));
+        }
+
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var protectedPathSet = new HashSet<string>(pathComparer);
+        if (await HasTableAsync(db, "DeleteProtectedPaths", token, tx)) {
+            await using var dpp = db.CreateCommand();
+            dpp.Transaction = tx;
+            dpp.CommandText = "SELECT Path FROM DeleteProtectedPaths WHERE Path IS NOT NULL";
+            await using var dprows = await dpp.ExecuteReaderAsync(token);
+            while (await dprows.ReadAsync(token)) {
+                if (!dprows.IsDBNull(0)) protectedPathSet.Add(dprows.GetString(0));
+            }
+        }
+
+        var existingMovies = new HashSet<long>();
+        foreach (long[] movieChunk in candidates.Where(c => c.OriginalMovieId is > 0).Select(c => c.OriginalMovieId!.Value).Distinct().Chunk(500)) {
+            await using var mq = db.CreateCommand();
+            mq.Transaction = tx;
+            mq.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
+            mq.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(movieChunk));
+            await using var mrows = await mq.ExecuteReaderAsync(token);
+            while (await mrows.ReadAsync(token)) existingMovies.Add(mrows.GetInt64(0));
+        }
+
+        var referencedPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string[] pathChunk in candidates.Where(c => !string.IsNullOrWhiteSpace(c.Path)).Select(c => c.Path!).Distinct(pathComparer).Chunk(400)) {
+            foreach (string hit in await FindReferencedPathsAsync(db, tx, pathChunk, token))
+                referencedPaths.Add(hit);
+        }
+
+        var cleanIds = new List<long>(candidates.Count);
+        int skipped = 0;
+        foreach (var item in candidates) {
+            bool isProtected = protectedIds.Contains(item.Id)
+                || (item.Path is not null && protectedPathSet.Count > 0 && MediaMutationGuard.Aliases(item.Path).Any(protectedPathSet.Contains));
+            bool hasLiveMovie = item.OriginalMovieId is > 0 && existingMovies.Contains(item.OriginalMovieId.Value);
+            bool hasLiveRef = item.Path is not null && referencedPaths.Contains(ReferenceKey(item.Path));
+            if (isProtected || hasLiveMovie || hasLiveRef) {
+                skipped++;
+                continue;
+            }
+            cleanIds.Add(item.Id);
+        }
+
+        if (cleanIds.Count > 0) {
+            string at = Now();
+            foreach (long[] idChunk in cleanIds.Chunk(500)) {
+                string idsJson = JsonSerializer.Serialize(idChunk);
+                await using var upd = db.CreateCommand();
+                upd.Transaction = tx;
+                upd.CommandText = """
+                    UPDATE RetainedResources SET Classification='Deleted', MetadataJson=NULL, UpdatedAt=$at
+                     WHERE Id IN (SELECT value FROM json_each($ids));
+                    DELETE FROM OrphanResourceScanItems
+                     WHERE ResourceId IN (SELECT value FROM json_each($ids));
+                    """;
+                upd.Parameters.AddWithValue("$at", at);
+                upd.Parameters.AddWithValue("$ids", idsJson);
+                await upd.ExecuteNonQueryAsync(token);
+            }
+
+            await using var reconcile = db.CreateCommand();
+            reconcile.Transaction = tx;
+            reconcile.CommandText = """
+                UPDATE OrphanResourceScan SET
+                    Total=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted'),
+                    Confirmed=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Confirmed'),
+                    Possible=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Possible'),
+                    Unknown=(SELECT COUNT(*) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Unknown'),
+                    EstimatedBytes=(SELECT COALESCE(SUM(s.Size),0) FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=OrphanResourceScan.CompletedTaskId AND r.Classification<>'Deleted' AND s.Classification='Confirmed')
+                WHERE Id=1;
+                """;
+            await reconcile.ExecuteNonQueryAsync(token);
+        }
+
+        await tx.CommitAsync(token);
+        string msg = skipped == 0
+            ? $"已清理 {cleanIds.Count} 条缺失历史记录（仅清理数据库失效登记，未触碰任何磁盘文件）。"
+            : $"已清理 {cleanIds.Count} 条缺失历史记录，跳过 {skipped} 条受保护或仍有引用的记录（未触碰任何磁盘文件）。";
+        return new(cleanIds.Count, skipped, msg);
     }
 
     private async Task<bool> RunResourceTaskAsync(long taskId,CancellationToken token)

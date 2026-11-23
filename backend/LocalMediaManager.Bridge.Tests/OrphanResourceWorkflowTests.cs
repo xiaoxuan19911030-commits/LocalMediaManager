@@ -239,6 +239,91 @@ public sealed partial class SafeDeleteWorkflowTests
         } finally { await service.StopAsync(default); }
     }
 
+    [Fact]
+    public async Task SingleProtectedPathDoesNotPoisonChunkAndFailedResourceFenceRemainsConfirmedOnRescan()
+    {
+        const int count = 70;
+        var paths = new List<string>(count);
+        await using (var db = await Open()) {
+            await using var tx = (SqliteTransaction)await db.BeginTransactionAsync();
+            for (int i = 0; i < count; i++) {
+                long rid = 3000 + i;
+                string p = Path.Combine(root, $"fence-iso-{i}.jpg");
+                await File.WriteAllTextAsync(p, $"iso-{i}");
+                paths.Add(p);
+                await Execute(db, tx, "INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt) VALUES($id,9999,'Poster',$p,$p,'at')", ("$id", rid), ("$p", p));
+            }
+            await Execute(db, tx, "INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt) VALUES(88001,'DeleteMedia','Failed','Failed',0,1,0,'{}','at','at')");
+            await Execute(db, tx, "INSERT INTO DeleteProtections(ProtectionKey,MovieId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES('movie:1',1,88001,'{}','','at')");
+            await Execute(db, tx, "INSERT INTO DeleteProtectedPaths(Path,ProtectionKey) VALUES($p,'movie:1')", ("$p", paths[0]));
+
+            await Execute(db, tx, "INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt) VALUES(88002,'DeleteResources','Failed','Failed',0,1,0,'{}','at','at')");
+            await Execute(db, tx, "INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES('resource:3001',3001,88002,'{}','','at')");
+            await Execute(db, tx, "INSERT INTO DeleteProtectedPaths(Path,ProtectionKey) VALUES($p,'resource:3001')", ("$p", paths[1]));
+            await tx.CommitAsync();
+        }
+
+        using var service = PermanentService(new TestPermanentFiles());
+        await service.StartAsync(default);
+        try {
+            var scan = await service.StartOrphanScanAsync();
+            Assert.Equal("Completed", await AwaitDelete(scan.TaskId));
+
+            var summary = await service.OrphanSummaryAsync();
+            Assert.Equal(1, summary.Unknown);
+            Assert.True(summary.Confirmed >= count - 1);
+
+            var unknownPage = await service.OrphanPageAsync(null, "Unknown", 100, 0);
+            Assert.Single(unknownPage.Items);
+            Assert.Equal(paths[0], unknownPage.Items[0].Path);
+
+            var confirmedPage = await service.OrphanPageAsync(null, "Confirmed", 100, 0);
+            Assert.Contains(confirmedPage.Items, item => item.Id == 3001 && item.Path == paths[1]);
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task CleanMissingOrphanHistoryRemovesOnlyMissingUnprotectedRowsWithoutTouchingDisk()
+    {
+        string missingA = Path.Combine(root, "gone-a.jpg");
+        string missingB = Path.Combine(root, "gone-b.jpg");
+        string missingProtected = Path.Combine(root, "gone-protected.jpg");
+        string realOrphan = Path.Combine(root, "still-exists.jpg");
+        await File.WriteAllTextAsync(realOrphan, "keep-me");
+
+        await using (var db = await Open()) {
+            await using var tx = (SqliteTransaction)await db.BeginTransactionAsync();
+            await Execute(db, tx, "INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt) VALUES(4001,9999,'Screenshot',$p,$p,'at')", ("$p", missingA));
+            await Execute(db, tx, "INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt) VALUES(4002,9999,'Screenshot',$p,$p,'at')", ("$p", missingB));
+            await Execute(db, tx, "INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt) VALUES(4003,9999,'Screenshot',$p,$p,'at')", ("$p", missingProtected));
+            await Execute(db, tx, "INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt) VALUES(4004,9999,'Poster',$p,$p,'at')", ("$p", realOrphan));
+            await Execute(db, tx, "INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt) VALUES(88100,'DeleteResources','Failed','Failed',0,1,0,'{}','at','at')");
+            await Execute(db, tx, "INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES('resource:4003',4003,88100,'{}','','at')");
+            await tx.CommitAsync();
+        }
+
+        using var service = PermanentService(new TestPermanentFiles());
+        await service.StartAsync(default);
+        try {
+            var scan = await service.StartOrphanScanAsync();
+            Assert.Equal("Completed", await AwaitDelete(scan.TaskId));
+
+            var missingBefore = await service.OrphanPageAsync(null, "Missing", 100, 0);
+            Assert.Equal(3, missingBefore.Total);
+
+            OrphanMissingCleanResult cleaned = await service.CleanMissingOrphanHistoryAsync(new([], AllMatching: true));
+            Assert.Equal(2, cleaned.Cleaned);
+            Assert.Equal(1, cleaned.Skipped);
+
+            Assert.True(File.Exists(realOrphan));
+            var missingAfter = await service.OrphanPageAsync(null, "Missing", 100, 0);
+            Assert.Equal(1, missingAfter.Total);
+            Assert.Equal(4003, Assert.Single(missingAfter.Items).Id);
+            var confirmedAfter = await service.OrphanPageAsync(null, "Confirmed", 100, 0);
+            Assert.Contains(confirmedAfter.Items, i => i.Id == 4004);
+        } finally { await service.StopAsync(default); }
+    }
+
     private sealed class ContentIdentityFiles : IPermanentFileDeletion
     {
         public bool HasStagedFile;

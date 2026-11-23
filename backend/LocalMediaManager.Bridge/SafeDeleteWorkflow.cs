@@ -519,96 +519,100 @@ public sealed partial class SafeDeleteWorkflowService(
                         token);
                     admissionDiagnostic.Complete();
 
-                    await using SqliteConnection db = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-                    using var prepareDiagnostic = new DeleteDiagnosticStage("DELETE_PREPARE_TRANSACTION", taskId, count: needsFence.Count);
-                    await using SqliteTransaction tx = db.BeginTransaction(deferred: false);
-                    prepareDiagnostic.Acquired();
+                    await SqliteBusyRetry.ExecuteAsync(async retryToken => {
+                        await using SqliteConnection db = await OpenAsync(SqliteOpenMode.ReadWrite, retryToken);
+                        using var prepareDiagnostic = new DeleteDiagnosticStage("DELETE_PREPARE_TRANSACTION", taskId, count: needsFence.Count);
+                        await using SqliteTransaction tx = db.BeginTransaction(deferred: false);
+                        prepareDiagnostic.Acquired();
 
-                    long[] fenceIds = needsFence.Select(n => n.Item.MovieId).ToArray();
-                    string fenceIdsJson = JsonSerializer.Serialize(fenceIds);
-                    var liveVideosByMovie = new Dictionary<long, List<string>>(fenceIds.Length);
-                    await using (var vq = db.CreateCommand()) {
-                        vq.Transaction = tx;
-                        vq.CommandText = "SELECT MovieId, FilePath FROM MediaFiles WHERE MovieId IN (SELECT value FROM json_each($ids)) AND MediaType='Video'";
-                        vq.Parameters.AddWithValue("$ids", fenceIdsJson);
-                        await using var rows = await vq.ExecuteReaderAsync(token);
-                        while (await rows.ReadAsync(token)) {
-                            long mid = rows.GetInt64(0);
-                            if (!liveVideosByMovie.TryGetValue(mid, out var list)) liveVideosByMovie[mid] = list = new List<string>();
-                            list.Add(rows.GetString(1));
-                        }
-                    }
-
-                    var journalBlocked = new HashSet<long>();
-                    if (await HasTableAsync(db, "FileOperationJournal", token, tx)) {
-                        await using var jq = db.CreateCommand();
-                        jq.Transaction = tx;
-                        jq.CommandText = "SELECT DISTINCT MovieId FROM FileOperationJournal WHERE MovieId IN (SELECT value FROM json_each($ids)) AND Status IN ('Planned','Moved','RecoveryRequired','Failed')";
-                        jq.Parameters.AddWithValue("$ids", fenceIdsJson);
-                        await using var rows = await jq.ExecuteReaderAsync(token);
-                        while (await rows.ReadAsync(token)) journalBlocked.Add(rows.GetInt64(0));
-                    }
-
-                    string[] allCandidatePaths = needsFence.SelectMany(n => n.Item.Files.Where(f => f.WillDelete).Select(f => f.Path)).Distinct(StringComparer.Ordinal).ToArray();
-                    Dictionary<string, HashSet<long>> pathOwners = await SharedPathOwnersBatchAsync(db, allCandidatePaths, token, tx);
-
-                    var toInsert = new List<(SafeDeleteMoviePreview Item, string Plan, DuplicateMergeItemPlan? Merge)>(needsFence.Count);
-                    foreach (var entry in needsFence) {
-                        try {
-                            var known = entry.Item.Files.Select(file => NormalizePathForKey(file.Path)).ToHashSet(StringComparer.Ordinal);
-                            if (liveVideosByMovie.TryGetValue(entry.Item.MovieId, out var liveList)) {
-                                foreach (string p in liveList)
-                                    if (!known.Contains(NormalizePathForKey(p)))
-                                        throw new IOException("确认后影片新增视频文件，请重新核查原任务，未删除新增视频。");
+                        long[] fenceIds = needsFence.Select(n => n.Item.MovieId).ToArray();
+                        string fenceIdsJson = JsonSerializer.Serialize(fenceIds);
+                        var liveVideosByMovie = new Dictionary<long, List<string>>(fenceIds.Length);
+                        await using (var vq = db.CreateCommand()) {
+                            vq.Transaction = tx;
+                            vq.CommandText = "SELECT MovieId, FilePath FROM MediaFiles WHERE MovieId IN (SELECT value FROM json_each($ids)) AND MediaType='Video'";
+                            vq.Parameters.AddWithValue("$ids", fenceIdsJson);
+                            await using var rows = await vq.ExecuteReaderAsync(retryToken);
+                            while (await rows.ReadAsync(retryToken)) {
+                                long mid = rows.GetInt64(0);
+                                if (!liveVideosByMovie.TryGetValue(mid, out var list)) liveVideosByMovie[mid] = list = new List<string>();
+                                list.Add(rows.GetString(1));
                             }
-                            if (journalBlocked.Contains(entry.Item.MovieId))
-                                throw new IOException("该影片仍有未完成或待恢复的文件整理记录，必须先核实原路径与目标路径，未执行删除。");
-                            foreach (var file in entry.Item.Files.Where(f => f.WillDelete)) {
-                                if (pathOwners.TryGetValue(ReferenceKey(file.Path), out var owners) && owners.Any(o => o != entry.Item.MovieId))
-                                    throw new IOException("确认后文件出现共享引用，停止删除并保留影片记录。");
+                        }
+
+                        var journalBlocked = new HashSet<long>();
+                        if (await HasTableAsync(db, "FileOperationJournal", retryToken, tx)) {
+                            await using var jq = db.CreateCommand();
+                            jq.Transaction = tx;
+                            jq.CommandText = "SELECT DISTINCT MovieId FROM FileOperationJournal WHERE MovieId IN (SELECT value FROM json_each($ids)) AND Status IN ('Planned','Moved','RecoveryRequired','Failed')";
+                            jq.Parameters.AddWithValue("$ids", fenceIdsJson);
+                            await using var rows = await jq.ExecuteReaderAsync(retryToken);
+                            while (await rows.ReadAsync(retryToken)) journalBlocked.Add(rows.GetInt64(0));
+                        }
+
+                        string[] allCandidatePaths = needsFence.SelectMany(n => n.Item.Files.Where(f => f.WillDelete).Select(f => f.Path)).Distinct(StringComparer.Ordinal).ToArray();
+                        Dictionary<string, HashSet<long>> pathOwners = await SharedPathOwnersBatchAsync(db, allCandidatePaths, retryToken, tx);
+
+                        var toInsert = new List<(SafeDeleteMoviePreview Item, string Plan, DuplicateMergeItemPlan? Merge)>(needsFence.Count);
+                        var attemptFailures = new Dictionary<long, SafeDeleteMovieResult>();
+                        foreach (var entry in needsFence) {
+                            try {
+                                var known = entry.Item.Files.Select(file => NormalizePathForKey(file.Path)).ToHashSet(StringComparer.Ordinal);
+                                if (liveVideosByMovie.TryGetValue(entry.Item.MovieId, out var liveList)) {
+                                    foreach (string p in liveList)
+                                        if (!known.Contains(NormalizePathForKey(p)))
+                                            throw new IOException("确认后影片新增视频文件，请重新核查原任务，未删除新增视频。");
+                                }
+                                if (journalBlocked.Contains(entry.Item.MovieId))
+                                    throw new IOException("该影片仍有未完成或待恢复的文件整理记录，必须先核实原路径与目标路径，未执行删除。");
+                                foreach (var file in entry.Item.Files.Where(f => f.WillDelete)) {
+                                    if (pathOwners.TryGetValue(ReferenceKey(file.Path), out var owners) && owners.Any(o => o != entry.Item.MovieId))
+                                        throw new IOException("确认后文件出现共享引用，停止删除并保留影片记录。");
+                                }
+                                if (entry.Merge is not null)
+                                    await ValidateDuplicateKeeperAsync(db, tx, taskId, entry.Merge, retryToken);
+                                toInsert.Add(entry);
                             }
-                            if (entry.Merge is not null)
-                                await ValidateDuplicateKeeperAsync(db, tx, taskId, entry.Merge, token);
-                            toInsert.Add(entry);
-                        }
-                        catch (Exception ex) {
-                            string advice = entry.Merge is not null
-                                ? "影片记录、文件收据和保留影片保护已保留；解决冲突或文件错误后请重试原任务。"
-                                : "未执行视频删除，请核实任务与当前影片状态。";
-                            chunkResults[entry.Item.MovieId] = new(entry.Item.MovieId, entry.Item.Code, "DeleteFailed", ex.Message + " " + advice, [], null);
-                        }
-                    }
-
-                    if (toInsert.Count > 0) {
-                        string at = Now();
-                        await using var insert = db.CreateCommand();
-                        insert.Transaction = tx;
-                        insert.CommandText = "INSERT INTO DeleteProtections(ProtectionKey,MovieId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES('movie:'||$movie,$movie,$task,$plan,'',$at)";
-                        var pMovie = insert.Parameters.Add("$movie", SqliteType.Integer);
-                        insert.Parameters.AddWithValue("$task", taskId);
-                        var pPlan = insert.Parameters.Add("$plan", SqliteType.Text);
-                        insert.Parameters.AddWithValue("$at", at);
-
-                        await using var pathCmd = db.CreateCommand();
-                        pathCmd.Transaction = tx;
-                        pathCmd.CommandText = "INSERT INTO DeleteProtectedPaths(Path,ProtectionKey) VALUES($path,'movie:'||$movie)";
-                        var ppPath = pathCmd.Parameters.Add("$path", SqliteType.Text);
-                        var ppMovie = pathCmd.Parameters.Add("$movie", SqliteType.Integer);
-
-                        foreach (var entry in toInsert) {
-                            pMovie.Value = entry.Item.MovieId;
-                            pPlan.Value = entry.Plan;
-                            await insert.ExecuteNonQueryAsync(token);
-                            foreach (string path in entry.Item.Files.Where(f => f.WillDelete).SelectMany(f => MediaMutationGuard.Aliases(f.Path)).Distinct(StringComparer.Ordinal)) {
-                                ppPath.Value = path;
-                                ppMovie.Value = entry.Item.MovieId;
-                                await pathCmd.ExecuteNonQueryAsync(token);
+                            catch (Exception ex) {
+                                string advice = entry.Merge is not null
+                                    ? "影片记录、文件收据和保留影片保护已保留；解决冲突或文件错误后请重试原任务。"
+                                    : "未执行视频删除，请核实任务与当前影片状态。";
+                                attemptFailures[entry.Item.MovieId] = new(entry.Item.MovieId, entry.Item.Code, "DeleteFailed", ex.Message + " " + advice, [], null);
                             }
-                            readyForFiles.Add(entry);
                         }
-                    }
-                    await tx.CommitAsync(token);
-                    prepareDiagnostic.Complete();
+
+                        if (toInsert.Count > 0) {
+                            string at = Now();
+                            await using var insert = db.CreateCommand();
+                            insert.Transaction = tx;
+                            insert.CommandText = "INSERT INTO DeleteProtections(ProtectionKey,MovieId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES('movie:'||$movie,$movie,$task,$plan,'',$at)";
+                            var pMovie = insert.Parameters.Add("$movie", SqliteType.Integer);
+                            insert.Parameters.AddWithValue("$task", taskId);
+                            var pPlan = insert.Parameters.Add("$plan", SqliteType.Text);
+                            insert.Parameters.AddWithValue("$at", at);
+
+                            await using var pathCmd = db.CreateCommand();
+                            pathCmd.Transaction = tx;
+                            pathCmd.CommandText = "INSERT INTO DeleteProtectedPaths(Path,ProtectionKey) VALUES($path,'movie:'||$movie)";
+                            var ppPath = pathCmd.Parameters.Add("$path", SqliteType.Text);
+                            var ppMovie = pathCmd.Parameters.Add("$movie", SqliteType.Integer);
+
+                            foreach (var entry in toInsert) {
+                                pMovie.Value = entry.Item.MovieId;
+                                pPlan.Value = entry.Plan;
+                                await insert.ExecuteNonQueryAsync(retryToken);
+                                foreach (string path in entry.Item.Files.Where(f => f.WillDelete).SelectMany(f => MediaMutationGuard.Aliases(f.Path)).Distinct(StringComparer.Ordinal)) {
+                                    ppPath.Value = path;
+                                    ppMovie.Value = entry.Item.MovieId;
+                                    await pathCmd.ExecuteNonQueryAsync(retryToken);
+                                }
+                            }
+                        }
+                        await tx.CommitAsync(retryToken);
+                        foreach (var kv in attemptFailures) chunkResults[kv.Key] = kv.Value;
+                        readyForFiles.AddRange(toInsert);
+                        prepareDiagnostic.Complete();
+                    }, token, maxAttempts: 4);
                 }
 
                 // Phase 2: Validate duplicate merge preflight + parallel file deletion outside SQLite transactions.
@@ -676,74 +680,82 @@ public sealed partial class SafeDeleteWorkflowService(
                         await EnsureRunnableAsync(taskId, token);
                         bool batchFinalSucceeded = false;
                         try {
-                            await using SqliteConnection final = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-                            using var finalDiagnostic = new DeleteDiagnosticStage("DELETE_FINAL_TRANSACTION", taskId, count: readyForFinal.Count);
-                            await using SqliteTransaction commit = final.BeginTransaction(deferred: false);
-                            finalDiagnostic.Acquired();
+                            await SqliteBusyRetry.ExecuteAsync(async retryToken => {
+                                await using SqliteConnection final = await OpenAsync(SqliteOpenMode.ReadWrite, retryToken);
+                                using var finalDiagnostic = new DeleteDiagnosticStage("DELETE_FINAL_TRANSACTION", taskId, count: readyForFinal.Count);
+                                await using SqliteTransaction commit = final.BeginTransaction(deferred: false);
+                                finalDiagnostic.Acquired();
 
-                            string finalIdsJson = JsonSerializer.Serialize(readyForFinal.Select(r => r.Item.MovieId).ToArray());
-                            var currentProtections = new Dictionary<long, (long TaskId, string PlanJson)>(readyForFinal.Count);
-                            await using (var pq = final.CreateCommand()) {
-                                pq.Transaction = commit;
-                                pq.CommandText = "SELECT MovieId,TaskId,PlanJson FROM DeleteProtections WHERE MovieId IN (SELECT value FROM json_each($ids))";
-                                pq.Parameters.AddWithValue("$ids", finalIdsJson);
-                                await using var rows = await pq.ExecuteReaderAsync(token);
-                                while (await rows.ReadAsync(token)) currentProtections[rows.GetInt64(0)] = (rows.GetInt64(1), rows.GetString(2));
-                            }
-
-                            var releasedKeepers = new HashSet<long>();
-                            var finalConfirmed = new List<(SafeDeleteMoviePreview Item, DuplicateMergeItemPlan? Merge, List<SafeDeleteFileResult> Files)>(readyForFinal.Count);
-                            foreach (var entry in readyForFinal) {
-                                if (!currentProtections.TryGetValue(entry.Item.MovieId, out var p) || p.TaskId != taskId || p.PlanJson != entry.Plan) {
-                                    string advice = entry.Merge is not null
-                                        ? "影片记录、文件收据和保留影片保护已保留；解决冲突或文件错误后请重试原任务。"
-                                        : "未完成删除，影片记录和恢复状态保留，请重试原任务。";
-                                    chunkResults[entry.Item.MovieId] = new(entry.Item.MovieId, entry.Item.Code, "DeleteFailed",
-                                        "删除保护归属已改变，禁止清理影片记录。 " + advice, entry.Files, null);
-                                    continue;
-                                }
-                                if (entry.Merge is not null)
-                                    await ApplyDuplicateMergeAsync(final, commit, taskId, entry.Merge, token);
-                                finalConfirmed.Add((entry.Item, entry.Merge, entry.Files));
-                            }
-
-                            if (finalConfirmed.Count > 0) {
-                                string confirmedKeysJson = JsonSerializer.Serialize(finalConfirmed.Select(c => "movie:" + c.Item.MovieId).ToArray());
-                                string confirmedIdsJson = JsonSerializer.Serialize(finalConfirmed.Select(c => c.Item.MovieId).ToArray());
-                                await using (var rel = final.CreateCommand()) {
-                                    rel.Transaction = commit;
-                                    rel.CommandText = "DELETE FROM DeleteProtectedPaths WHERE ProtectionKey IN (SELECT value FROM json_each($keys)); DELETE FROM DeleteProtections WHERE TaskId=$task AND MovieId IN (SELECT value FROM json_each($ids));";
-                                    rel.Parameters.AddWithValue("$keys", confirmedKeysJson);
-                                    rel.Parameters.AddWithValue("$task", taskId);
-                                    rel.Parameters.AddWithValue("$ids", confirmedIdsJson);
-                                    await rel.ExecuteNonQueryAsync(token);
+                                string finalIdsJson = JsonSerializer.Serialize(readyForFinal.Select(r => r.Item.MovieId).ToArray());
+                                var currentProtections = new Dictionary<long, (long TaskId, string PlanJson)>(readyForFinal.Count);
+                                await using (var pq = final.CreateCommand()) {
+                                    pq.Transaction = commit;
+                                    pq.CommandText = "SELECT MovieId,TaskId,PlanJson FROM DeleteProtections WHERE MovieId IN (SELECT value FROM json_each($ids))";
+                                    pq.Parameters.AddWithValue("$ids", finalIdsJson);
+                                    await using var rows = await pq.ExecuteReaderAsync(retryToken);
+                                    while (await rows.ReadAsync(retryToken)) currentProtections[rows.GetInt64(0)] = (rows.GetInt64(1), rows.GetString(2));
                                 }
 
-                                foreach (var entry in finalConfirmed) {
-                                    await RetainMovieResourcesAsync(final, commit, taskId, entry.Item, token);
-                                    MutationResult delRes = await writer.DeleteMovieInTransactionAsync(entry.Item.MovieId, "", final, commit);
-                                    if (entry.Merge is not null) releasedKeepers.Add(entry.Merge.KeepMovieId);
-                                    int willDeleteCount = entry.Item.Files.Count(f => f.WillDelete);
-                                    chunkResults[entry.Item.MovieId] = new(entry.Item.MovieId, entry.Item.Code, "Success",
-                                        willDeleteCount == 0
-                                            ? "所选影片已无现存视频文件，资料库记录已清理。"
-                                            : "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。",
-                                        entry.Files, delRes.AuditId);
+                                var releasedKeepers = new HashSet<long>();
+                                var finalConfirmed = new List<(SafeDeleteMoviePreview Item, DuplicateMergeItemPlan? Merge, List<SafeDeleteFileResult> Files)>(readyForFinal.Count);
+                                var attemptResults = new Dictionary<long, SafeDeleteMovieResult>(readyForFinal.Count);
+                                foreach (var entry in readyForFinal) {
+                                    if (!currentProtections.TryGetValue(entry.Item.MovieId, out var p) || p.TaskId != taskId || p.PlanJson != entry.Plan) {
+                                        string advice = entry.Merge is not null
+                                            ? "影片记录、文件收据和保留影片保护已保留；解决冲突或文件错误后请重试原任务。"
+                                            : "未完成删除，影片记录和恢复状态保留，请重试原任务。";
+                                        attemptResults[entry.Item.MovieId] = new(entry.Item.MovieId, entry.Item.Code, "DeleteFailed",
+                                            "删除保护归属已改变，禁止清理影片记录。 " + advice, entry.Files, null);
+                                        continue;
+                                    }
+                                    if (entry.Merge is not null)
+                                        await ApplyDuplicateMergeAsync(final, commit, taskId, entry.Merge, retryToken);
+                                    finalConfirmed.Add((entry.Item, entry.Merge, entry.Files));
                                 }
 
-                                if (payload.DuplicateMerges is not null) {
-                                    foreach (long keeperId in releasedKeepers)
-                                        await ReleaseDuplicateKeeperIfFinishedAsync(final, commit, taskId, keeperId, payload.DuplicateMerges, token);
-                                }
-                            }
+                                if (finalConfirmed.Count > 0) {
+                                    string confirmedKeysJson = JsonSerializer.Serialize(finalConfirmed.Select(c => "movie:" + c.Item.MovieId).ToArray());
+                                    string confirmedIdsJson = JsonSerializer.Serialize(finalConfirmed.Select(c => c.Item.MovieId).ToArray());
+                                    await using (var rel = final.CreateCommand()) {
+                                        rel.Transaction = commit;
+                                        rel.CommandText = "DELETE FROM DeleteProtectedPaths WHERE ProtectionKey IN (SELECT value FROM json_each($keys)); DELETE FROM DeleteProtections WHERE TaskId=$task AND MovieId IN (SELECT value FROM json_each($ids));";
+                                        rel.Parameters.AddWithValue("$keys", confirmedKeysJson);
+                                        rel.Parameters.AddWithValue("$task", taskId);
+                                        rel.Parameters.AddWithValue("$ids", confirmedIdsJson);
+                                        await rel.ExecuteNonQueryAsync(retryToken);
+                                    }
 
-                            var orderedBatchResults = chunk.Where(c => chunkResults.ContainsKey(c.MovieId)).Select(c => chunkResults[c.MovieId]).ToList();
-                            await SaveBatchMovieReceiptsAsync(taskId, orderedBatchResults, token, final, commit);
-                            await commit.CommitAsync(token);
-                            results.AddRange(orderedBatchResults);
-                            LibraryCacheVersion.BumpMetadata(databasePath);
-                            finalDiagnostic.Complete();
-                            batchFinalSucceeded = true;
+                                    foreach (var entry in finalConfirmed) {
+                                        await RetainMovieResourcesAsync(final, commit, taskId, entry.Item, retryToken);
+                                        MutationResult delRes = await writer.DeleteMovieInTransactionAsync(entry.Item.MovieId, "", final, commit);
+                                        if (entry.Merge is not null) releasedKeepers.Add(entry.Merge.KeepMovieId);
+                                        int willDeleteCount = entry.Item.Files.Count(f => f.WillDelete);
+                                        attemptResults[entry.Item.MovieId] = new(entry.Item.MovieId, entry.Item.Code, "Success",
+                                            willDeleteCount == 0
+                                                ? "所选影片已无现存视频文件，资料库记录已清理。"
+                                                : "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。",
+                                            entry.Files, delRes.AuditId);
+                                    }
+
+                                    if (payload.DuplicateMerges is not null) {
+                                        foreach (long keeperId in releasedKeepers)
+                                            await ReleaseDuplicateKeeperIfFinishedAsync(final, commit, taskId, keeperId, payload.DuplicateMerges, retryToken);
+                                    }
+                                }
+
+                                var orderedBatchResults = chunk
+                                    .Select(c => attemptResults.TryGetValue(c.MovieId, out var ar) ? ar : (chunkResults.TryGetValue(c.MovieId, out var cr) ? cr : null))
+                                    .Where(r => r is not null)
+                                    .Select(r => r!)
+                                    .ToList();
+                                await SaveBatchMovieReceiptsAsync(taskId, orderedBatchResults, retryToken, final, commit);
+                                await commit.CommitAsync(retryToken);
+                                foreach (var kv in attemptResults) chunkResults[kv.Key] = kv.Value;
+                                results.AddRange(orderedBatchResults);
+                                LibraryCacheVersion.BumpMetadata(databasePath);
+                                finalDiagnostic.Complete();
+                                batchFinalSucceeded = true;
+                            }, token, maxAttempts: 4);
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException) {
                             // Isolate rare FK/constraint failures per movie by rolling back batch and running remaining individually.

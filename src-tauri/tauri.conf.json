@@ -34,7 +34,8 @@
         "uninstallerIcon": "icons/icon.ico",
         "headerImage": "../assets/brand/installer/header.bmp",
         "uninstallerHeaderImage": "../assets/brand/installer/header.bmp",
-        "sidebarImage": "../assets/brand/installer/sidebar.bmp"
+        "sidebarImage": "../assets/brand/installer/sidebar.bmp",
+        "installerHooks": "nsis/hooks.nsh"
       }
     },
     "resources": [
