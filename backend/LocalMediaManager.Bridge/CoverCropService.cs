@@ -124,9 +124,17 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
                     SELECT MovieId, FilePath
                       FROM Images
                      WHERE MovieId IN (SELECT value FROM json_each($ids))
-                       AND FilePath IS NOT NULL AND IsDerived=0
-                     ORDER BY MovieId, IsPrimary DESC,
-                              CASE ImageType WHEN 'Poster' THEN 0 WHEN 'Thumbnail' THEN 1 WHEN 'Fanart' THEN 2 ELSE 9 END, Id
+                       AND FilePath IS NOT NULL
+                       AND (IsDerived=0 OR (ImageType='GeneratedCard' AND SourceProvider IN ('ManualDisplay','ManualCrop')) OR ImageType='Screenshot')
+                     ORDER BY MovieId,
+                              CASE WHEN ImageType='GeneratedCard' AND SourceProvider='ManualDisplay' THEN 0
+                                   WHEN ImageType='GeneratedCard' THEN 1
+                                   WHEN ImageType='Poster' THEN 2
+                                   WHEN ImageType='Thumbnail' THEN 3
+                                   WHEN ImageType='Fanart' THEN 4
+                                   WHEN ImageType='Screenshot' THEN 5
+                                   ELSE 9 END,
+                              IsPrimary DESC, Id DESC
                     """;
                 cmd.Parameters.AddWithValue("$ids", idsJson);
                 await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(token);
@@ -213,7 +221,23 @@ public sealed class CoverCropService(string databasePath, IFaceDetectionService 
     }
     private static async Task<string?> CoverPathAsync(SqliteConnection c, long id, CancellationToken token)
     {
-        await using SqliteCommand command = c.CreateCommand(); command.CommandText = "SELECT FilePath FROM Images WHERE MovieId=$id AND FilePath IS NOT NULL AND IsDerived=0 ORDER BY IsPrimary DESC, CASE ImageType WHEN 'Poster' THEN 0 WHEN 'Thumbnail' THEN 1 WHEN 'Fanart' THEN 2 ELSE 9 END, Id LIMIT 1"; command.Parameters.AddWithValue("$id", id);
+        await using SqliteCommand command = c.CreateCommand();
+        command.CommandText = """
+            SELECT FilePath FROM Images
+             WHERE MovieId=$id AND FilePath IS NOT NULL
+               AND (IsDerived=0 OR (ImageType='GeneratedCard' AND SourceProvider IN ('ManualDisplay','ManualCrop')) OR ImageType='Screenshot')
+             ORDER BY
+               CASE WHEN ImageType='GeneratedCard' AND SourceProvider='ManualDisplay' THEN 0
+                    WHEN ImageType='GeneratedCard' THEN 1
+                    WHEN ImageType='Poster' THEN 2
+                    WHEN ImageType='Thumbnail' THEN 3
+                    WHEN ImageType='Fanart' THEN 4
+                    WHEN ImageType='Screenshot' THEN 5
+                    ELSE 9 END,
+               IsPrimary DESC, Id DESC
+             LIMIT 1
+            """;
+        command.Parameters.AddWithValue("$id", id);
         return Convert.ToString(await command.ExecuteScalarAsync(token));
     }
     private static async Task StoreAsync(SqliteConnection c, long id, string mode, double? x, double? y, string? version, CancellationToken token) => await ExecuteAsync(c, "INSERT INTO MovieCoverCropSettings(MovieId,CoverCropMode,CoverFocusX,CoverFocusY,CoverVersion,UpdatedAt) VALUES($id,$mode,$x,$y,$version,$at) ON CONFLICT(MovieId) DO UPDATE SET CoverCropMode=excluded.CoverCropMode,CoverFocusX=excluded.CoverFocusX,CoverFocusY=excluded.CoverFocusY,CoverVersion=excluded.CoverVersion,UpdatedAt=excluded.UpdatedAt", token, ("$id", id), ("$mode", mode), ("$x", (object?)x ?? DBNull.Value), ("$y", (object?)y ?? DBNull.Value), ("$version", (object?)version ?? DBNull.Value), ("$at", DateTimeOffset.UtcNow.ToString("O")));

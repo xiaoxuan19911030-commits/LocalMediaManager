@@ -34,9 +34,3 @@ declare module '@mui/icons-material/ZoomOutRounded' {
   export default ZoomOutRounded;
 }
 
-declare module '@mui/icons-material/VerifiedRounded' {
-  import { SvgIconProps } from '@mui/material/SvgIcon';
-  import { FC } from 'react';
-  const VerifiedRounded: FC<SvgIconProps>;
-  export default VerifiedRounded;
-}

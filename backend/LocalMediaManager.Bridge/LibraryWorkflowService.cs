@@ -62,10 +62,6 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
 
     private sealed record ExistingMediaFile(long MovieId, long? LibraryId, string? FileHash, long FileSize, string? ExistsState);
 
-    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase) {
-        ".mp4", ".mkv", ".avi", ".wmv", ".mov", ".ts", ".m2ts", ".flv", ".webm",
-        ".vob", ".mpg", ".mpeg", ".iso"
-    };
     private readonly ConcurrentDictionary<string, PreviewGrant> grants = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<long, ScanControl> scanControls = new();
     internal bool IsExecuting(long id) => scanControls.ContainsKey(id);
@@ -449,7 +445,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 "SELECT SourceType FROM Libraries WHERE Id=$id", ("$id", libraryId)));
             bool autoSyncEnabled = metadataSettings is null || (await metadataSettings.ReadMetaTubeAsync()).AutoExecute;
             bool autoSync = libraryType == LibraryType.Standard && input.AutoSync && autoSyncEnabled;
-            bool autoScreenshotAfterLocalImport = libraryType == LibraryType.Local
+            bool autoScreenshotAfterLocalImport = (libraryType == LibraryType.Local || libraryType == LibraryType.Folder)
                 && ffmpegSettings is not null
                 && (await ffmpegSettings.ReadAsync(control.Cancellation.Token)).AutoScreenshotAfterLocalImport;
             await LogAsync(connection, null, taskId, "Info", $"媒体库类型：{libraryType}；来源类型：{sourceType}；元数据自动同步：{autoSync}。");
@@ -513,7 +509,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                         foreach ((string file, long length) in enumerable) {
                             bool accepted;
                             using (scanMetrics.Measure("FILE_FILTER"))
-                                accepted = VideoExtensions.Contains(Path.GetExtension(file))
+                                accepted = MediaFileExtensions.IsLibraryVideoFile(file)
                                     && !IsExcluded(folder.Path, file, folder.ExcludePatterns);
                             if (accepted) candidates[Path.GetFullPath(file)] = length;
                         }
@@ -798,6 +794,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     """, ("$library", libraryId), ("$path", path), ("$normalized", normalized), ("$name", fileName),
                     ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)), ("$hash", fingerprint), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath),
                     ("$source", relinkSourceType), ("$at", relinkAt), ("$id", match.Id));
+            await FilenameSuffixTagService.ApplyForMovieAsync(connection, transaction, match.MovieId, path,
+                FilenameSuffixTagService.ExtractDedicatedFolderHint(path), cancellationToken);
             await LogAsync(connection, transaction, scanTaskId, "Info",
                 $"[Media Identity] MovieId={match.MovieId}; previous={match.Path}; current={path}; fingerprint={fingerprint}; action=Relink");
             using (scanMetrics.Measure("SAVE_CHANGES")) await CommitTransactionAsync(transaction, transactionStopwatch, transactionTiming);
@@ -840,6 +838,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                         """, ("$library", libraryId), ("$path", path), ("$normalized", normalized), ("$name", fileName),
                         ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)), ("$hash", fingerprint), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath),
                         ("$source", copySourceType), ("$at", at), ("$id", missingForMovie[0]));
+                await FilenameSuffixTagService.ApplyForMovieAsync(connection, transaction, matchedMovieId, path,
+                    FilenameSuffixTagService.ExtractDedicatedFolderHint(path), cancellationToken);
                 await LogAsync(connection, transaction, scanTaskId, "Info", $"[Media Identity] MovieId={matchedMovieId}; current={path}; action=RestoreMissing");
                 using (scanMetrics.Measure("SAVE_CHANGES")) await CommitTransactionAsync(transaction, transactionStopwatch, transactionTiming);
                 diagnostics?.Complete("commit");
@@ -852,6 +852,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     """, ("$movie", matchedMovieId), ("$library", libraryId), ("$path", path), ("$normalized", normalized),
                     ("$name", fileName), ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)),
                     ("$hash", fingerprint), ("$source", copySourceType), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath), ("$at", at));
+            await FilenameSuffixTagService.ApplyForMovieAsync(connection, transaction, matchedMovieId, path,
+                FilenameSuffixTagService.ExtractDedicatedFolderHint(path), cancellationToken);
             await LogAsync(connection, transaction, scanTaskId, "Info", $"[Media Identity] MovieId={matchedMovieId}; current={path}; action={(identityCandidates.Count == 1 ? "Copy" : "CodeReuse")}");
             using (scanMetrics.Measure("SAVE_CHANGES")) await CommitTransactionAsync(transaction, transactionStopwatch, transactionTiming);
                 diagnostics?.Complete("commit");
@@ -879,7 +881,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 $"影片番号识别：原始文件名：{extraction.OriginalFileName}；匹配规则：{extraction.MatchedRule ?? "无"}；识别结果：{extraction.DetectedNumber ?? "无"}；标准番号：{extraction.NormalizedNumber ?? "无"}；置信度：{extraction.Confidence:0.00}；分集：{extraction.PartIndex?.ToString() ?? "无"}；提示：{warnings}");
         }
 
-        bool restored = libraryType == LibraryType.Standard && await RatingHistoryService.RestoreForImportedMovieAsync(connection, transaction, movieId, code, at);
+        await FilenameSuffixTagService.ApplyForMovieAsync(connection, transaction, movieId, path,
+            FilenameSuffixTagService.ExtractDedicatedFolderHint(path), cancellationToken);
+
+        const bool restored = false;
         if (autoSync && numberAllowsSync) {
             long syncTaskId = await InsertIdAsync(connection, transaction, """
                 INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
@@ -1008,7 +1013,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
 
     private static void AddMovieCode(Dictionary<string, List<long>> index, string? code, long movieId)
     {
-        string normalized = MovieNumberNormalizer.NormalizeMovieNumber(code ?? string.Empty);
+        string normalized = MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(code ?? string.Empty);
         if (string.IsNullOrWhiteSpace(normalized)) return;
         if (!index.TryGetValue(normalized, out List<long>? matches))
             index[normalized] = matches = [];
@@ -1017,7 +1022,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
 
     private static long[] FindMoviesByNormalizedCode(Dictionary<string, List<long>> index, string code)
     {
-        string normalized = MovieNumberNormalizer.NormalizeMovieNumber(code);
+        string normalized = MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(code);
         return index.TryGetValue(normalized, out List<long>? matches) ? matches.ToArray() : [];
     }
 

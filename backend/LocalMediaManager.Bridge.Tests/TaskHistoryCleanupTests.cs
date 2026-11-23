@@ -73,7 +73,7 @@ public sealed partial class SafeDeleteWorkflowTests
         Assert.Equal(1, await Scalar(db, "SELECT COUNT(*) FROM OrphanResourceScanItems WHERE ScanTaskId=90 AND ResourceId=90"));
         Assert.Equal(90, await Scalar(db, "SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1"));
         Assert.Equal(0, await Scalar(db, "SELECT COUNT(*) FROM OrphanResourceScan WHERE LastTaskId=90"));
-        var orphanService = new SafeDeleteWorkflowService(Database, null!, null!, null!);
+        var orphanService = new SafeDeleteWorkflowService(Database, null!, null!);
         Assert.Equal(1, (await orphanService.OrphanPageAsync(null, null, 50, 0)).Total);
         Assert.Equal(0, (await service.CleanupAsync("terminal", taskId: 90)).Count);
     }

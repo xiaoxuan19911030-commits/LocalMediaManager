@@ -46,6 +46,12 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
             new CompiledTextRule(rule.Id, Compile(rule.Pattern), rule.Replacement)).ToArray();
     }
 
+    private static readonly HashSet<string> BlockedPrefixes = new(StringComparer.OrdinalIgnoreCase) {
+        "COM", "NET", "ORG", "XYZ", "VIP", "TOP", "CC", "ME", "TV", "CN", "JP", "TW", "HK",
+        "IO", "CO", "LA", "PW", "GG", "TO", "SX", "INFO", "SITE", "APP", "CLUB", "PRO", "ONE",
+        "WWW", "HTTP", "HTTPS", "MP4", "MKV", "AVI", "WMV", "MOV",
+    };
+
     public double MinimumAutoSyncConfidence => rules.MinimumAutoSyncConfidence;
 
     public bool AreEquivalent(string expected, string actual, string? providerExternalId = null)
@@ -53,6 +59,7 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         string left = ComparisonCode(expected);
         string right = ComparisonCode(actual);
         if (left.Equals(right, StringComparison.OrdinalIgnoreCase)) return true;
+        if (AreCanonicallyEquivalent(left, right)) return true;
 
         // Some providers keep a numeric studio prefix in their external ID but omit it
         // from the canonical number field. Require the exact external ID as corroboration.
@@ -62,7 +69,23 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         Match prefixed = Regex.Match(left, @"^\d{2,4}(?<canonical>[A-Z]{2,12}-\d{1,12})$",
             RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
         return prefixed.Success
-            && prefixed.Groups["canonical"].Value.Equals(right, StringComparison.OrdinalIgnoreCase);
+            && (prefixed.Groups["canonical"].Value.Equals(right, StringComparison.OrdinalIgnoreCase)
+                || AreCanonicallyEquivalent(prefixed.Groups["canonical"].Value, right));
+    }
+
+    private static bool AreCanonicallyEquivalent(string left, string right)
+    {
+        if (Comparable(left).Equals(Comparable(right), StringComparison.OrdinalIgnoreCase)) return true;
+        Match l = Regex.Match(left, @"^(?<prefix>(?:\d{2,4})?[A-Z]{2,12})-?(?<series>[A-Z])?(?<digits>\d{2,12})$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+        Match r = Regex.Match(right, @"^(?<prefix>(?:\d{2,4})?[A-Z]{2,12})-?(?<series>[A-Z])?(?<digits>\d{2,12})$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+        if (!l.Success || !r.Success) return false;
+        if (!l.Groups["prefix"].Value.Equals(r.Groups["prefix"].Value, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!l.Groups["series"].Value.Equals(r.Groups["series"].Value, StringComparison.OrdinalIgnoreCase)) return false;
+        string ld = l.Groups["digits"].Value, rd = r.Groups["digits"].Value;
+        if (ld.Equals(rd, StringComparison.Ordinal)) return true;
+        return ld.Length >= 3 && rd.Length >= 3 && ld.TrimStart('0').Equals(rd.TrimStart('0'), StringComparison.Ordinal);
     }
 
     private string ComparisonCode(string value)
@@ -75,10 +98,29 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
 
     private static string Comparable(string value) => Regex.Replace(value ?? "", @"[-_\s]", "").Trim();
 
+    private static string ExtractFileNameCrossPlatform(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        int slash = Math.Max(value.LastIndexOf('/'), value.LastIndexOf('\\'));
+        return slash >= 0 ? value[(slash + 1)..] : value;
+    }
+
+    private static string StripKnownMediaExtension(string name) => MediaFileExtensions.StripKnownExtension(name);
+
+    private static string NormalizeCandidateValue(string ruleId, Match match, string rawNormalized)
+    {
+        if (ruleId.Equals("StandardCompact", StringComparison.OrdinalIgnoreCase)) {
+            string prefix = match.Groups["prefix"].Value.ToUpperInvariant();
+            string digits = MovieCodeNormalizer.NormalizeCompactDmmDigits(match.Groups["number"].Value);
+            return $"{prefix}-{digits}";
+        }
+        return rawNormalized.ToUpperInvariant();
+    }
+
     public MovieNumberExtractionResult Extract(string fileName)
     {
-        string original = Path.GetFileName(fileName ?? string.Empty);
-        string source = Path.GetFileNameWithoutExtension(original).Trim();
+        string original = ExtractFileNameCrossPlatform(fileName ?? string.Empty);
+        string source = StripKnownMediaExtension(original);
         var warnings = new List<string>();
         foreach (CompiledTextRule rule in noise) source = rule.Regex.Replace(source, rule.Replacement);
         // LMM-managed filenames use '+' to separate the number from user labels.
@@ -88,8 +130,12 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
 
         var matches = new List<CandidateMatch>();
         foreach (CompiledCandidateRule rule in candidates)
-            foreach (Match match in rule.Regex.Matches(source))
-                matches.Add(new(rule, match, match.Result(rule.Rule.Replacement).ToUpperInvariant()));
+            foreach (Match match in rule.Regex.Matches(source)) {
+                string normalized = NormalizeCandidateValue(rule.Rule.Id, match, match.Result(rule.Rule.Replacement));
+                string prefix = match.Groups["prefix"].Success ? match.Groups["prefix"].Value : string.Empty;
+                if (!string.IsNullOrEmpty(prefix) && BlockedPrefixes.Contains(prefix)) continue;
+                matches.Add(new(rule, match, normalized));
+            }
 
         CandidateMatch[] distinct = matches
             .GroupBy(value => value.Normalized, StringComparer.OrdinalIgnoreCase)
@@ -163,9 +209,39 @@ public sealed record MovieNumberCandidateRule(string Id, int Priority, string Pa
 
 public sealed record MovieNumberUpdateCommand(string? Number = null);
 public sealed record MovieNumberUpdateResult(bool Changed, string Message, MovieNumberExtractionResult Recognition);
+public sealed record BatchNumberRepairPreviewCommand(long? LibraryId = null, bool IncludeScraped = false);
+public sealed record BatchNumberRepairCandidate(
+    long MovieId,
+    string FileName,
+    string CurrentCode,
+    string ProposedCode,
+    string? MatchedRule,
+    double Confidence,
+    bool IsScraped,
+    string Status,
+    IReadOnlyList<long> ConflictMovieIds);
+public sealed record BatchNumberRepairPreviewResult(
+    int CheckedMovies,
+    int SafeUpdateCount,
+    int ConflictCount,
+    int AlreadyScrapedCount,
+    int UnrecognizedCount,
+    string ConfirmationToken,
+    IReadOnlyList<BatchNumberRepairCandidate> Candidates);
+public sealed record BatchNumberRepairExecuteCommand(
+    string ConfirmationToken,
+    IReadOnlyList<long>? MovieIds = null,
+    bool ApplySuffixTags = true);
+public sealed record BatchNumberRepairExecuteResult(
+    int UpdatedMovies,
+    int SkippedMovies,
+    int SuffixTagsAdded,
+    string Message);
 
 public sealed class MovieNumberManagementService(string databasePath, IMovieNumberExtractor extractor)
 {
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTimeOffset ExpiresAt, IReadOnlyList<BatchNumberRepairCandidate> Candidates)> previewTokens = new();
+
     public async Task<MovieNumberUpdateResult> ReidentifyAsync(long movieId, string? manualNumber = null)
     {
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private }.ToString());
@@ -173,7 +249,7 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
         await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadWrite);
         await using var read = connection.CreateCommand();
         read.CommandText = """
-            SELECT COALESCE(m.Code,''),COALESCE(f.FileName,''),COALESCE(l.LibraryType,'Standard')
+            SELECT COALESCE(m.Code,''),COALESCE(f.FileName,''),COALESCE(l.LibraryType,'Standard'),COALESCE(f.FilePath,'')
               FROM Movies m
               LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
               LEFT JOIN Libraries l ON l.Id=f.LibraryId
@@ -184,7 +260,9 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
         if (!await reader.ReadAsync()) throw new KeyNotFoundException("影片不存在。");
         string current = reader.GetString(0);
         string fileName = reader.GetString(1);
-        if (!reader.GetString(2).Equals("Standard", StringComparison.OrdinalIgnoreCase))
+        string libraryType = reader.GetString(2);
+        string filePath = reader.GetString(3);
+        if (!libraryType.Equals("Standard", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("普通媒体库不执行番号识别。");
         await reader.DisposeAsync();
 
@@ -195,14 +273,212 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
 
         bool changed = !current.Equals(recognition.NormalizedNumber, StringComparison.Ordinal);
         if (changed) {
-            await using var update = connection.CreateCommand();
-            update.CommandText = "UPDATE Movies SET Code=$code,UpdatedAt=$at WHERE Id=$id";
-            update.Parameters.AddWithValue("$code", recognition.NormalizedNumber);
-            update.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
-            update.Parameters.AddWithValue("$id", movieId);
-            await update.ExecuteNonQueryAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await using var tx = await connection.BeginTransactionAsync();
+            await using (var update = connection.CreateCommand()) {
+                update.Transaction = (SqliteTransaction)tx;
+                update.CommandText = """
+                    UPDATE Movies
+                       SET Code=$code,
+                           Title=CASE WHEN trim(COALESCE(Title,''))='' OR Title=$oldCode THEN $code ELSE Title END,
+                           SortTitle=CASE WHEN trim(COALESCE(SortTitle,''))='' OR SortTitle=$oldCode THEN $code ELSE SortTitle END,
+                           UpdatedAt=$at
+                     WHERE Id=$id
+                    """;
+                update.Parameters.AddWithValue("$code", recognition.NormalizedNumber);
+                update.Parameters.AddWithValue("$oldCode", current);
+                update.Parameters.AddWithValue("$at", at);
+                update.Parameters.AddWithValue("$id", movieId);
+                await update.ExecuteNonQueryAsync();
+            }
+            await ResetAutoSyncFailureAsync(connection, tx, movieId);
+            await FilenameSuffixTagService.ApplyForMovieAsync(connection, tx, movieId, string.IsNullOrWhiteSpace(filePath) ? fileName : filePath,
+                FilenameSuffixTagService.ExtractDedicatedFolderHint(filePath));
+            await tx.CommitAsync();
             LibraryCacheVersion.BumpMetadata(databasePath);
         }
         return new(changed, changed ? "标准番号已更新；原始文件名和路径未修改。" : "番号无需更新。", recognition);
     }
+
+    public async Task<BatchNumberRepairPreviewResult> PreviewBatchRepairAsync(BatchNumberRepairPreviewCommand command, CancellationToken cancellationToken = default)
+    {
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private }.ToString());
+        await connection.OpenAsync(cancellationToken);
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadOnly, cancellationToken);
+
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder", cancellationToken);
+        string folderCond = hasFolderColumn ? " AND COALESCE(l.IsFolder,0)=0" : string.Empty;
+
+        var rows = new List<(long MovieId, string CurrentCode, bool IsScraped, string FileName, string FilePath)>();
+        var existingByCode = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+
+        await using (var read = connection.CreateCommand()) {
+            read.CommandText = $"""
+                SELECT m.Id, COALESCE(m.Code,''), COALESCE(m.IsScraped,0), COALESCE(f.FileName,''), COALESCE(f.FilePath,'')
+                  FROM Movies m
+                  JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
+                  JOIN Libraries l ON l.Id=f.LibraryId AND l.LibraryType='Standard'{folderCond} AND l.IsEnabled=1
+                 WHERE ($library IS NULL OR f.LibraryId=$library)
+                 ORDER BY m.Id
+                """;
+            read.Parameters.AddWithValue("$library", command.LibraryId.HasValue ? command.LibraryId.Value : DBNull.Value);
+            await using var reader = await read.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken)) {
+                long id = reader.GetInt64(0);
+                string code = reader.GetString(1).Trim();
+                bool isScraped = reader.GetInt64(2) != 0;
+                string fn = reader.GetString(3);
+                string fp = reader.GetString(4);
+                rows.Add((id, code, isScraped, fn, fp));
+                if (!string.IsNullOrWhiteSpace(code)) {
+                    if (!existingByCode.TryGetValue(code, out var list)) existingByCode[code] = list = [];
+                    list.Add(id);
+                }
+            }
+        }
+
+        var candidates = new List<BatchNumberRepairCandidate>();
+        int safeCount = 0, conflictCount = 0, scrapedCount = 0, unrecognizedCount = 0;
+
+        foreach (var row in rows) {
+            cancellationToken.ThrowIfCancellationRequested();
+            MovieNumberExtractionResult extracted = extractor.Extract(row.FileName);
+            string? proposed = extracted.NormalizedNumber;
+            if (string.IsNullOrWhiteSpace(proposed) || extracted.Confidence < extractor.MinimumAutoSyncConfidence) {
+                if (string.IsNullOrWhiteSpace(row.CurrentCode)) unrecognizedCount++;
+                continue;
+            }
+            if (row.CurrentCode.Equals(proposed, StringComparison.OrdinalIgnoreCase)) continue;
+            if (row.IsScraped && !command.IncludeScraped) {
+                scrapedCount++;
+                continue;
+            }
+
+            long[] conflicts = existingByCode.TryGetValue(proposed, out var ids)
+                ? ids.Where(otherId => otherId != row.MovieId).ToArray()
+                : [];
+            string status;
+            if (conflicts.Length > 0) {
+                status = "ConflictDuplicate";
+                conflictCount++;
+            } else if (row.IsScraped) {
+                status = "AlreadyScraped";
+                scrapedCount++;
+            } else {
+                status = "SafeUpdate";
+                safeCount++;
+            }
+            candidates.Add(new(row.MovieId, row.FileName, row.CurrentCode, proposed, extracted.MatchedRule,
+                extracted.Confidence, row.IsScraped, status, conflicts));
+        }
+
+        PruneExpiredTokens();
+        string token = Guid.NewGuid().ToString("N");
+        previewTokens[token] = (DateTimeOffset.UtcNow.AddMinutes(30), candidates);
+        return new(rows.Count, safeCount, conflictCount, scrapedCount, unrecognizedCount, token, candidates);
+    }
+
+    public async Task<BatchNumberRepairExecuteResult> ExecuteBatchRepairAsync(BatchNumberRepairExecuteCommand command, CancellationToken cancellationToken = default)
+    {
+        PruneExpiredTokens();
+        if (string.IsNullOrWhiteSpace(command.ConfirmationToken)
+            || !previewTokens.TryRemove(command.ConfirmationToken, out var entry)
+            || entry.ExpiresAt < DateTimeOffset.UtcNow)
+            throw new InvalidOperationException("批量番号修复预览令牌无效或已过期，请重新预览。");
+
+        HashSet<long>? selectedIds = command.MovieIds is { Count: > 0 } ? command.MovieIds.ToHashSet() : null;
+        BatchNumberRepairCandidate[] toApply = entry.Candidates
+            .Where(c => c.Status is "SafeUpdate" or "AlreadyScraped")
+            .Where(c => selectedIds is null ? c.Status == "SafeUpdate" : selectedIds.Contains(c.MovieId))
+            .ToArray();
+        int skipped = entry.Candidates.Count - toApply.Length;
+        if (toApply.Length == 0)
+            return new(0, skipped, 0, "没有可安全更新的番号变更项。");
+
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private }.ToString());
+        await connection.OpenAsync(cancellationToken);
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadWrite, cancellationToken);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        int updated = 0;
+        int suffixTagsAdded = 0;
+        var appliedSummary = new List<object>();
+
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        foreach (BatchNumberRepairCandidate item in toApply) {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Double-check duplicate collision right before writing.
+            long collision = 0;
+            await using (var check = connection.CreateCommand()) {
+                check.Transaction = (SqliteTransaction)tx;
+                check.CommandText = "SELECT COALESCE(MAX(Id),0) FROM Movies WHERE lower(Code)=lower($code) AND Id<>$id";
+                check.Parameters.AddWithValue("$code", item.ProposedCode);
+                check.Parameters.AddWithValue("$id", item.MovieId);
+                collision = Convert.ToInt64(await check.ExecuteScalarAsync(cancellationToken) ?? 0L);
+            }
+            if (collision > 0) {
+                skipped++;
+                continue;
+            }
+            await using (var update = connection.CreateCommand()) {
+                update.Transaction = (SqliteTransaction)tx;
+                update.CommandText = """
+                    UPDATE Movies
+                       SET Code=$code,
+                           Title=CASE WHEN trim(COALESCE(Title,''))='' OR Title=$oldCode THEN $code ELSE Title END,
+                           SortTitle=CASE WHEN trim(COALESCE(SortTitle,''))='' OR SortTitle=$oldCode THEN $code ELSE SortTitle END,
+                           UpdatedAt=$at
+                     WHERE Id=$id
+                    """;
+                update.Parameters.AddWithValue("$code", item.ProposedCode);
+                update.Parameters.AddWithValue("$oldCode", item.CurrentCode);
+                update.Parameters.AddWithValue("$at", at);
+                update.Parameters.AddWithValue("$id", item.MovieId);
+                if (await update.ExecuteNonQueryAsync(cancellationToken) == 1) {
+                    updated++;
+                    appliedSummary.Add(new { item.MovieId, Before = item.CurrentCode, After = item.ProposedCode });
+                    await ResetAutoSyncFailureAsync(connection, tx, item.MovieId);
+                    if (command.ApplySuffixTags)
+                        suffixTagsAdded += await FilenameSuffixTagService.ApplyForMovieAsync(connection, tx, item.MovieId, item.FileName, null, cancellationToken);
+                }
+            }
+        }
+        if (updated > 0 && await TableExistsAsync(connection, tx, "OperationAudit", cancellationToken)) {
+            await using var audit = connection.CreateCommand();
+            audit.Transaction = (SqliteTransaction)tx;
+            audit.CommandText = "INSERT INTO OperationAudit(OperationType,TargetType,TargetId,BeforeJson,AfterJson,CreatedAt) VALUES('BatchNumberRepair','Movies',0,$before,$after,$at)";
+            audit.Parameters.AddWithValue("$before", JsonSerializer.Serialize(new { Count = updated }));
+            audit.Parameters.AddWithValue("$after", JsonSerializer.Serialize(appliedSummary.Take(200)));
+            audit.Parameters.AddWithValue("$at", at);
+            await audit.ExecuteNonQueryAsync(cancellationToken);
+        }
+        await tx.CommitAsync(cancellationToken);
+        if (updated > 0 || suffixTagsAdded > 0)
+            LibraryCacheVersion.BumpMetadata(databasePath);
+        return new(updated, skipped, suffixTagsAdded,
+            $"已批量修正 {updated} 部影片的标准番号（跳过 {skipped} 项），并补打 {suffixTagsAdded} 个自定义标签。");
+    }
+
+    private void PruneExpiredTokens()
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        foreach (var pair in previewTokens)
+            if (pair.Value.ExpiresAt < now) previewTokens.TryRemove(pair.Key, out _);
+    }
+
+    private static async Task ResetAutoSyncFailureAsync(SqliteConnection connection, System.Data.Common.DbTransaction tx, long movieId)
+    {
+        if (!await TableExistsAsync(connection, tx, "MetadataAutoSyncFailureStats", CancellationToken.None)) return;
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = (SqliteTransaction)tx;
+        cmd.CommandText = "DELETE FROM MetadataAutoSyncFailureStats WHERE MovieId=$id";
+        cmd.Parameters.AddWithValue("$id", movieId);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static Task<bool> TableExistsAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string table, CancellationToken token) =>
+        SqlitePriority.TableExistsAsync(c, table, token, tx as SqliteTransaction);
+
+    private static Task<bool> HasColumnAsync(SqliteConnection c, string table, string column, CancellationToken token) =>
+        SqlitePriority.ColumnExistsAsync(c, table, column, token);
 }

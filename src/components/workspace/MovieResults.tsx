@@ -96,13 +96,13 @@ export const MovieResultContainer = memo(function MovieResultContainer({
   </Box>
   return <Stack spacing={2}>
     {title && <SectionTitle title={total === undefined ? title : `${title}（${total}）`}/>}
-    {items.length === 0 ? <><EmptyState title={emptyTitle} description={emptyDescription}/>{measureOnly && <Box sx={{ position: 'relative', width: '100%', height: 0 }}><Box sx={{ position: 'absolute', insetInline: 0, top: 0, visibility: 'hidden', pointerEvents: 'none' }}><MediaCardGrid display={display} onPageCapacityChange={onPageCapacityChange} diagnostic={onDiagnostic} measureOnly/></Box></Box>}</> : view === 'list'
+    {items.length === 0 ? <EmptyState title={emptyTitle} description={emptyDescription}/> : view === 'list'
       ? <MovieList items={items} selectable={selectable} selectedSet={selectedSet} onSelect={onSelect} onPlay={onPlay} onOpen={onOpen} onContextMenu={onContextMenu} onRatingClick={onRatingClick}/>
       : <MediaCardGrid display={display} onPageCapacityChange={onPageCapacityChange} diagnostic={onDiagnostic}>{items.map(item => <MediaCard key={item.dataId} item={item} display={display} selected={selectedSet.has(item.dataId)} onSelect={selectable ? onSelect : undefined} onRatingClick={onRatingClick} onContextMenu={onContextMenu} onPlay={onPlay} onOpen={onOpen} coverCropScope={coverCropScope}/>)}</MediaCardGrid>}
   </Stack>
 })
 
-export function MovieList({ items, selectable, selectedSet, onSelect, onPlay, onOpen, onContextMenu, onRatingClick }: { items: MediaItem[]; selectable?: boolean; selectedSet?: Set<number>; onSelect?: (item: MediaItem, selected: boolean) => void; onPlay: (item: MediaItem) => void; onOpen: (item: MediaItem) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; onRatingClick?: (item: MediaItem, value: number | null) => void }) {
+function MovieList({ items, selectable, selectedSet, onSelect, onPlay, onOpen, onContextMenu, onRatingClick }: { items: MediaItem[]; selectable?: boolean; selectedSet?: Set<number>; onSelect?: (item: MediaItem, selected: boolean) => void; onPlay: (item: MediaItem) => void; onOpen: (item: MediaItem) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; onRatingClick?: (item: MediaItem, value: number | null) => void }) {
   return <Stack spacing={1}>
     {items.map(item => {
       const title = item.title || item.code || `#${item.dataId}`
@@ -126,6 +126,3 @@ export function MovieList({ items, selectable, selectedSet, onSelect, onPlay, on
   </Stack>
 }
 
-export function MovieEmptyState({ title = '暂无影片', description = '当前条件下没有可展示的影片。' }: { title?: string; description?: string }) {
-  return <EmptyState title={title} description={description}/>
-}

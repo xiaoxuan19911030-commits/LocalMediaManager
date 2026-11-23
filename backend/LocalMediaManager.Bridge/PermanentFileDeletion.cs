@@ -10,8 +10,6 @@ public interface IPermanentFileDeletion
     // opt out of automatic stale-plan release.
     Task<PermanentFileDeleteState> InspectDeleteStateAsync(string path, string ticket, long taskId, CancellationToken token) =>
         Task.FromResult(new PermanentFileDeleteState(false, null, false));
-    Task CleanupCompletedReceiptAsync(string path, string ticket, long taskId, CancellationToken token) =>
-        Task.CompletedTask;
 }
 
 // Server uses only explicitly authorized mounts and its own image storage.
@@ -61,12 +59,5 @@ public sealed class PermanentFileDeletion(IEnumerable<string> authorizedMediaRoo
         token.ThrowIfCancellationRequested();
         if (taskId <= 0) throw new UnauthorizedAccessException("删除任务范围无效。");
         return Task.FromResult(SafeLocalDelete.InspectDeleteState(RootFor(path), path, ticket, taskId));
-    }
-
-    public Task CleanupCompletedReceiptAsync(string path, string ticket, long taskId, CancellationToken token)
-    {
-        if (taskId <= 0 || string.IsNullOrWhiteSpace(ticket)) return Task.CompletedTask;
-        try { SafeLocalDelete.CleanupCompletedReceipt(RootFor(path), path, ticket, taskId); } catch { }
-        return Task.CompletedTask;
     }
 }

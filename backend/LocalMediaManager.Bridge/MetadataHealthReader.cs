@@ -52,6 +52,15 @@ public static class MetadataHealthDefinition
     public static string ActiveMovie(string movieAlias, bool excludeFolderLibraries) =>
         $"EXISTS(SELECT 1 FROM MediaFiles hf {(excludeFolderLibraries ? "LEFT JOIN Libraries hfl ON hfl.Id=hf.LibraryId" : "")} WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing'{(excludeFolderLibraries ? " AND (hf.LibraryId IS NULL OR COALESCE(hfl.IsFolder,0)=0)" : "")})";
 
+    public static string LegacyPathFilterSql(string columnSql) =>
+        $"NOT (COALESCE({columnSql},'') LIKE '%JVDIO%' OR COALESCE({columnSql},'') LIKE '%Jvedio%' OR COALESCE({columnSql},'') LIKE '%BigPic%' OR COALESCE({columnSql},'') LIKE '%SmallPic%' OR COALESCE({columnSql},'') LIKE '%ExtraPic%')";
+
+    public static string ActiveImageSql(string alias = "")
+    {
+        string prefix = string.IsNullOrWhiteSpace(alias) ? "" : alias + ".";
+        return $"COALESCE({prefix}SourceProvider,'')<>'LegacyFile' AND {LegacyPathFilterSql(prefix + "FilePath")}";
+    }
+
     // Folder libraries are stored as LibraryType='Local' with IsFolder=1 on
     // current databases. Legacy rows may still use LibraryType='Folder'.
     // Keep the predicate in one place so counts and cleanup cannot diverge.
@@ -67,6 +76,17 @@ public static class MetadataHealthDefinition
     public static string LocalMovie(string movieAlias) => LocalMovie(movieAlias, false);
     public static string LocalMovie(string movieAlias, bool excludeFolderLibraries) =>
         $"EXISTS(SELECT 1 FROM MediaFiles hf JOIN Libraries hl ON hl.Id=hf.LibraryId AND hl.IsEnabled=1 AND hl.LibraryType='Local'{(excludeFolderLibraries ? " AND COALESCE(hl.IsFolder,0)=0" : "")} WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
+
+    public static string LocalOrFolderOnlyMovie(string movieAlias, bool hasFolderColumn = true)
+    {
+        string localOrFolderLib = hasFolderColumn
+            ? "(hl.LibraryType IN ('Local','Folder') OR COALESCE(hl.IsFolder,0)=1)"
+            : "hl.LibraryType IN ('Local','Folder')";
+        return $"(EXISTS(SELECT 1 FROM MediaFiles hf JOIN Libraries hl ON hl.Id=hf.LibraryId WHERE hf.MovieId={movieAlias}.Id AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing' AND {localOrFolderLib}) AND NOT ({StandardMovie(movieAlias, hasFolderColumn)}))";
+    }
+
+    public static string LocalVisualPhysical(string movieAlias, bool allowNetworkAccess = true) =>
+        $"EXISTS(SELECT 1 FROM Images hi WHERE hi.MovieId={movieAlias}.Id AND hi.ImageType IN ('Screenshot','GeneratedCard','Poster','Fanart','BigPic','Thumbnail') AND {(allowNetworkAccess ? "lmm_file_exists" : "lmm_file_exists_local")}(hi.FilePath)=1)";
 
     public static string UnassignedMovie(string movieAlias) =>
         $"EXISTS(SELECT 1 FROM MediaFiles hf WHERE hf.MovieId={movieAlias}.Id AND hf.LibraryId IS NULL AND hf.IsPrimary=1 AND hf.MediaType='Video' AND COALESCE(hf.ExistsState,'')<>'Missing')";
@@ -699,23 +719,11 @@ public static class MetadataHealthReader
         return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0L);
     }
 
-    private static async Task<bool> ColumnExistsAsync(SqliteConnection db, string table, string column, CancellationToken token)
-    {
-        await using SqliteCommand command = db.CreateCommand();
-        command.CommandText = $"PRAGMA table_info([{table}])";
-        await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
-        while (await reader.ReadAsync(token))
-            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
-    }
+    private static Task<bool> ColumnExistsAsync(SqliteConnection db, string table, string column, CancellationToken token) =>
+        SqlitePriority.ColumnExistsAsync(db, table, column, token);
 
-    private static async Task<bool> TableExistsAsync(SqliteConnection db, string table, CancellationToken token)
-    {
-        await using SqliteCommand command = db.CreateCommand();
-        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$table";
-        command.Parameters.AddWithValue("$table", table);
-        return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0L) > 0;
-    }
+    private static Task<bool> TableExistsAsync(SqliteConnection db, string table, CancellationToken token) =>
+        SqlitePriority.TableExistsAsync(db, table, token);
 
     private sealed record ImageRecord(long MovieId, string Type, string? Path);
     private sealed record NfoRecord(long MovieId, string Path);
@@ -1122,6 +1130,5 @@ public sealed class MetadataHealthAnalysisService : IAsyncDisposable
             totalSteps == 0 ? 0 : completedSteps * 100d / totalSteps, elapsed, result, error);
     }
 
-    private long DatabaseStamp() => new[] { databasePath, databasePath + "-wal", databasePath + "-shm" }
-        .Where(File.Exists).Select(File.GetLastWriteTimeUtc).Select(value => value.Ticks).DefaultIfEmpty(0).Max();
+    private long DatabaseStamp() => SqlitePriority.ComputeDatabaseTicksStamp(databasePath);
 }

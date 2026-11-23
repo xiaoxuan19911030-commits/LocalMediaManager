@@ -8,13 +8,11 @@ public sealed class MainWriter
     internal static Action<string>? TestEventSink { get; set; }
     internal static bool DiagnosticsEnabled { get; set; }
     private readonly SemaphoreSlim gate = new(1, 1);
-    private readonly IWriterCoordinator? coordinator;
     private int waitingWriters;
     private int waitingWritersMax;
     private long nextOperationId;
 
     public MainWriter() { }
-    internal MainWriter(IWriterCoordinator coordinator) { this.coordinator = coordinator; }
 
     public async Task<T> ExecuteBackgroundAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken token, string? operationId = null)
     {
@@ -26,9 +24,7 @@ public sealed class MainWriter
             try
             {
                 if (waitedForGate) await SqlitePriority.WaitForBackgroundTurnAsync(token);
-                IAsyncDisposable? lease = coordinator is null ? null : await coordinator.EnterAsync(WriterLane.MainWriter, token);
-                try { return await operation(token); }
-                finally { if (lease is not null) await lease.DisposeAsync(); }
+                return await operation(token);
             }
             finally { gate.Release(); }
         }
@@ -54,25 +50,20 @@ public sealed class MainWriter
             // for the gate. Re-check before opening a write transaction.
             await SqlitePriority.WaitForBackgroundTurnAsync(token);
             transactionTimer = Stopwatch.StartNew();
-            IAsyncDisposable? coordinatorLease = coordinator is null ? null : await coordinator.EnterAsync(WriterLane.MainWriter, token);
             writerScope = WriterDiagnostics.BeginScope("MainWriter", id, "MetadataWrite");
-            try
-            {
-                Emit("MAINWRITER_TX_START", id, queueDepthCurrent: current,
-                    queueDepthMax: Volatile.Read(ref waitingWritersMax));
-                T result = await operation(token);
-                long txEndTicks = Stopwatch.GetTimestamp();
-                WriterDiagnostics.OverlapSnapshot overlap = writerScope is null
-                    ? WriterDiagnostics.OverlapSnapshot.Empty
-                    : WriterDiagnostics.SnapshotOverlap(writerScope.ScopeId, writerScope.StartTicks, txEndTicks);
-                Emit("MAINWRITER_TX_END", id,
-                    transactionDurationMs: transactionTimer.Elapsed.TotalMilliseconds,
-                    queueDepthCurrent: current, queueDepthMax: Volatile.Read(ref waitingWritersMax),
-                    overlappingWriterCount: overlap.Count, overlappingWriterTypes: overlap.Types,
-                    overlapDurationMs: overlap.DurationMs);
-                return result;
-            }
-            finally { if (coordinatorLease is not null) await coordinatorLease.DisposeAsync(); }
+            Emit("MAINWRITER_TX_START", id, queueDepthCurrent: current,
+                queueDepthMax: Volatile.Read(ref waitingWritersMax));
+            T result = await operation(token);
+            long txEndTicks = Stopwatch.GetTimestamp();
+            WriterDiagnostics.OverlapSnapshot overlap = writerScope is null
+                ? WriterDiagnostics.OverlapSnapshot.Empty
+                : WriterDiagnostics.SnapshotOverlap(writerScope.ScopeId, writerScope.StartTicks, txEndTicks);
+            Emit("MAINWRITER_TX_END", id,
+                transactionDurationMs: transactionTimer.Elapsed.TotalMilliseconds,
+                queueDepthCurrent: current, queueDepthMax: Volatile.Read(ref waitingWritersMax),
+                overlappingWriterCount: overlap.Count, overlappingWriterTypes: overlap.Types,
+                overlapDurationMs: overlap.DurationMs);
+            return result;
         }
         finally
         {

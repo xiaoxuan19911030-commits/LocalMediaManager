@@ -842,8 +842,7 @@ public sealed class MetadataRepairWorkflow(
         ? Path.GetExtension(path).Equals(".nfo", StringComparison.OrdinalIgnoreCase)
         : ImageExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 
-    private static bool IsVideoFile(string path) => Path.GetExtension(path).ToLowerInvariant() is
-        ".mp4" or ".mkv" or ".avi" or ".wmv" or ".mov" or ".flv" or ".webm" or ".m4v" or ".ts" or ".m2ts";
+    private static bool IsVideoFile(string path) => MediaFileExtensions.IsPlayableVideoFile(path);
 
     private static async Task<List<MovieRow>> ReadStandardMoviesAsync(SqliteConnection connection, CancellationToken token)
     {

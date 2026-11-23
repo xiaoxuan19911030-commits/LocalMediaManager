@@ -4,17 +4,52 @@ namespace LocalMediaManager.Bridge;
 
 public static partial class MovieCodeNormalizer
 {
+    private static readonly HashSet<string> BlockedPrefixes = new(StringComparer.OrdinalIgnoreCase) {
+        "COM", "NET", "ORG", "XYZ", "VIP", "TOP", "CC", "ME", "TV", "CN", "JP", "TW", "HK",
+        "IO", "CO", "LA", "PW", "GG", "TO", "SX", "INFO", "SITE", "APP", "CLUB", "PRO", "ONE",
+        "WWW", "HTTP", "HTTPS", "MP4", "MKV", "AVI", "WMV", "MOV",
+    };
+
     public static string? Normalize(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
-        string upper = value.ToUpperInvariant().Replace('_', '-');
-        Match match = CodePattern().Match(upper);
-        if (!match.Success) return null;
-        string prefix = match.Groups["prefix"].Value;
-        string number = match.Groups["number"].Value;
-        return $"{prefix}-{number}";
+        string cleaned = DomainNoisePattern().Replace(value, " ");
+        cleaned = GluedFpsPattern().Replace(cleaned, " ");
+        string upper = cleaned.ToUpperInvariant().Replace('_', '-');
+
+        Match subSeries = SubSeriesPattern().Match(upper);
+        if (subSeries.Success && !BlockedPrefixes.Contains(subSeries.Groups["prefix"].Value))
+            return $"{subSeries.Groups["prefix"].Value}-{subSeries.Groups["series"].Value}{subSeries.Groups["number"].Value}";
+
+        foreach (Match match in CodePattern().Matches(upper)) {
+            string prefix = match.Groups["prefix"].Value;
+            if (BlockedPrefixes.Contains(prefix)) continue;
+            string number = match.Groups["number"].Value;
+            bool compact = !match.Groups["sep"].Success;
+            if (compact) number = NormalizeCompactDmmDigits(number);
+            return $"{prefix}-{number}";
+        }
+        return null;
     }
 
-    [GeneratedRegex(@"(?<![A-Z0-9])(?<prefix>[A-Z]{2,10})[-\s_]*(?<number>\d{2,6})(?:[-\s_]*(?:C|4K|HD|FHD|UHD))?(?![A-Z0-9])", RegexOptions.CultureInvariant)]
+    internal static string NormalizeCompactDmmDigits(string digits)
+    {
+        if (digits.Length == 5) {
+            if (digits.StartsWith("00", StringComparison.Ordinal)) return digits[2..];
+            if (digits[0] == '0' && digits[1] != '0') return digits[1..];
+        }
+        return digits;
+    }
+
+    [GeneratedRegex(@"(?i)(?:https?://)?(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|xyz|vip|top|cc|me|tv|cn|jp|tw|hk|io|co|la|pw|gg|to|sx|info|site|app|club|pro|one)(?:[/@_\-\s]+|(?=$))", RegexOptions.CultureInvariant)]
+    private static partial Regex DomainNoisePattern();
+
+    [GeneratedRegex(@"(?i)(?<=\d{3})(?:4K)?(?:60|120)FPS(?=$|[^A-Z0-9])", RegexOptions.CultureInvariant)]
+    private static partial Regex GluedFpsPattern();
+
+    [GeneratedRegex(@"(?<![A-Z0-9])(?<prefix>[A-Z]{2,8})[-\s]+(?<series>[A-Z])(?<number>\d{2,4})(?![A-Z0-9])", RegexOptions.CultureInvariant)]
+    private static partial Regex SubSeriesPattern();
+
+    [GeneratedRegex(@"(?<![A-Z0-9])(?<prefix>[A-Z]{2,10})(?<sep>[-\s]+)?(?<number>\d{2,6})(?:[-\s]*(?:C|CH|UC|U|UN|4K|HD|FHD|UHD|SD|HHB|HH|J|S))?(?![A-Z0-9])", RegexOptions.CultureInvariant)]
     private static partial Regex CodePattern();
 }

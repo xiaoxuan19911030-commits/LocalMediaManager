@@ -271,7 +271,7 @@ public sealed partial class SafeDeleteWorkflowTests
     {
         await AddDuplicateKeeperAsync();
         await using var logs = TaskLogService.CreateForHarness(Database, new RejectingTaskLogSink());
-        using var service = new SafeDeleteWorkflowService(Database, writer, logs, ratings,
+        using var service = new SafeDeleteWorkflowService(Database, writer, logs,
             permanentFiles: new TestPermanentFiles(), orphanImageRoot: root);
         var organizer = new DuplicateOrganizerWorkflowService(Database, service);
         var groups = new[] { new DuplicateDeleteGroupCommand("code:SONE-104", 2, [1, 2]) };
@@ -288,8 +288,5 @@ public sealed partial class SafeDeleteWorkflowTests
     private sealed class RejectingTaskLogSink : ITaskLogSink
     {
         public Task WriteAsync(TaskLogEntry entry, CancellationToken token) => throw new IOException("isolated log sink failure");
-        public Task FlushAsync(CancellationToken token) => Task.CompletedTask;
-        public Task CancelAsync() => Task.CompletedTask;
-        public TaskLogWriterSnapshot Snapshot() => new(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 }

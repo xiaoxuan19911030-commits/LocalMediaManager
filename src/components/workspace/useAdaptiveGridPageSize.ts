@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useState } from 'react'
+import { movieWallPageCapacity } from './movieWallPageCapacity'
 
 interface AdaptiveGridOptions {
   defaultPageSize?: number
@@ -37,14 +38,20 @@ export function useAdaptiveGridPageSize({ defaultPageSize = 48, minCardWidth = 1
       const styles = window.getComputedStyle(grid)
       const columnGap = Number.parseFloat(styles.columnGap) || 0
       const rowGap = Number.parseFloat(styles.rowGap) || columnGap
-      const width = card.getBoundingClientRect().width
-      const height = card.getBoundingClientRect().height
-      if (width <= 0 || height <= 0) return
-      const columns = Math.max(1, Math.round((grid.getBoundingClientRect().width + columnGap) / (width + columnGap)))
-      const rowHeight = height + rowGap
-      const availableHeight = Math.max(rowHeight, window.innerHeight - grid.getBoundingClientRect().top - 24)
-      const rows = Math.max(1, Math.ceil(availableHeight / rowHeight))
-      const capacity = Math.max(columns, Math.min(maxPageSize, columns * rows))
+      const gridRect = grid.getBoundingClientRect()
+      const cardRect = card.getBoundingClientRect()
+      const capacity = movieWallPageCapacity({
+        containerWidth: gridRect.width,
+        cardWidth: cardRect.width,
+        cardHeight: cardRect.height,
+        containerTop: gridRect.top,
+        viewportHeight: window.innerHeight,
+        columnGap,
+        rowGap,
+        bottomMargin: 24,
+        maxPageSize,
+      })
+      if (capacity === undefined) return
       cachedCapacities.set(`${minCardWidth}:${maxPageSize}`, capacity)
       setPageSize((current) => current === capacity ? current : capacity)
     }

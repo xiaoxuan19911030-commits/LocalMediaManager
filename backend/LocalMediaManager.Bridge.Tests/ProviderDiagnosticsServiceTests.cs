@@ -7,10 +7,10 @@ namespace LocalMediaManager.Bridge.Tests;
 public sealed class ProviderDiagnosticsServiceTests
 {
     [Fact]
-    public void MdcNgReachabilityAdviceDoesNotBecomeConfigurationError()
+    public void ReachabilityAdviceDoesNotBecomeConfigurationError()
     {
-        var result = new ProviderConnectionResult(false, "MDC-NG",
-            "MDC-NG is not reachable. Check service URL and API URL.", 4);
+        var result = new ProviderConnectionResult(false, "MetaTube",
+            "MetaTube is not reachable. Check service URL.", 4);
 
         Assert.Equal("Unavailable", ProviderDiagnosticsService.ReadinessStatus(result));
     }
@@ -18,7 +18,7 @@ public sealed class ProviderDiagnosticsServiceTests
     [Fact]
     public void InvalidUrlRemainsConfigurationError()
     {
-        var result = new ProviderConnectionResult(false, "MDC-NG", "Invalid URL in Provider settings.", 0);
+        var result = new ProviderConnectionResult(false, "MetaTube", "Invalid URL in Provider settings.", 0);
 
         Assert.Equal("ConfigurationError", ProviderDiagnosticsService.ReadinessStatus(result));
     }

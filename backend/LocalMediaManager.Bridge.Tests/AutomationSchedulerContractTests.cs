@@ -75,8 +75,6 @@ public sealed class AutomationSchedulerContractTests
             AutomationPlan plan = Assert.Single(await store.ReadPlansAsync(), p => p.PlanKey == "cleanup");
             var handler = new AutomationMaintenanceHandler(null!, c.DataSource);
             await handler.CleanupAsync(plan, Assert.Single(plan.Schedules), CancellationToken.None);
-            Assert.Equal(50, await ScalarLong(c, "SELECT COUNT(*) FROM Tasks WHERE Id BETWEEN 1001 AND 1300"));
-            await handler.CleanupAsync(plan, Assert.Single(plan.Schedules), CancellationToken.None);
             Assert.Equal(0, await ScalarLong(c, "SELECT COUNT(*) FROM Tasks WHERE Id BETWEEN 1001 AND 1300"));
         });
     }
@@ -121,11 +119,16 @@ public sealed class AutomationSchedulerContractTests
             Assert.False(File.Exists(generated));
             Assert.True(File.Exists(downloaded));
             var items = await new AutomationCleanupStatusStore(root).ReadAsync();
-            Assert.Equal(3, items.Count);
-            Assert.All(items, item => { Assert.NotNull(item.LastExecutedAt); Assert.Equal("Completed", item.Status); Assert.Null(item.FailureReason); });
+            Assert.Equal(5, items.Count);
             Assert.Equal(1, Assert.Single(items, item => item.Key == "completed_tasks").DeletedCount);
             Assert.Equal(1, Assert.Single(items, item => item.Key == "failed_tasks").DeletedCount);
             Assert.Equal(1, Assert.Single(items, item => item.Key == "metadata_reports").DeletedCount);
+            foreach (string key in new[] { "completed_tasks", "failed_tasks", "metadata_reports", "temp_maintenance" }) {
+                var rule = Assert.Single(items, item => item.Key == key);
+                Assert.NotNull(rule.LastExecutedAt);
+                Assert.Equal("Completed", rule.Status);
+                Assert.Null(rule.FailureReason);
+            }
         });
     }
 

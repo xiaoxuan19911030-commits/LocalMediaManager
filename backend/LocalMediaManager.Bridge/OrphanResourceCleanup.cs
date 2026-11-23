@@ -118,8 +118,6 @@ public sealed partial class SafeDeleteWorkflowService
                     results.Add(outcome);
                     await SaveOrphanReceiptAsync(db,tx,taskId,payload.Items.Count,results,token);
                     await tx.CommitAsync(token);
-                    if(item.Path is not null && !string.IsNullOrWhiteSpace(item.IdentityTicket))
-                        await permanentFiles.CleanupCompletedReceiptAsync(item.Path,item.IdentityTicket,taskId,CancellationToken.None);
                     finalDiagnostic.Complete();
                 }
             } catch(OperationCanceledException) { throw; }

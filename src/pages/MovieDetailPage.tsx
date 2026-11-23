@@ -16,7 +16,6 @@ import ZoomOutRoundedIcon from '@mui/icons-material/ZoomOutRounded'
 import {
   Alert,
   Autocomplete,
-  Avatar,
   Box,
   Button,
   CircularProgress,
@@ -44,19 +43,20 @@ import { useLocation, useNavigate, useParams } from 'react-router'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { SmartImage, clearImageMemoryCacheForMovie, prefetchSmartImage } from '@/components/SmartImage'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
-import { LMM_DATA_CHANGED_EVENT, bridge, serverOrigin } from '@/services/bridge'
+import { LMM_DATA_CHANGED_EVENT, bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { playMovie, playMovieFile } from '@/services/desktopPlayback'
 import { invalidateCoverCrop } from '@/services/coverCropBatch'
-import { invalidateMovieImages, prefetchActorImageTickets, prefetchAssetImageTickets, useResolvedImageResource } from '@/services/imageResources'
+import { actorAvatarUrl, invalidateMovieImages, prefetchActorImageTickets, prefetchAssetImageTickets, useResolvedImageResource } from '@/services/imageResources'
 import { chooseAndReplaceMovieImage } from '@/services/imageReplacement'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { selectFolder } from '@/services/pathPicker'
+import { formatBytes, pathBaseName } from '@/utils/format'
+import { scrollMainTo } from '@/utils/mainScroll'
 import type { AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, NfoPreview, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem } from '@/types/media'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 
 const date = (value?: string) => value?.slice(0, 10) || '未知'
-const formatSize = (bytes: number) => bytes ? `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB` : '未知'
 const formatDuration = (seconds: number) => {
   if (!seconds) return '未知'
   const hours = Math.floor(seconds / 3600)
@@ -65,20 +65,25 @@ const formatDuration = (seconds: number) => {
 }
 
 function resolveHeroImageUrl(movie: MovieDetail | undefined, imageAssets: ImageAsset[], detailImageSource: MovieWallDisplaySettings['detailImageSource'] = 'fanart') {
-  const manual = imageAssets.find(asset => asset.type === 'Preview' && asset.provider === 'ManualDisplay' && asset.url)?.url
-  if (manual) return manual
+  const manualDetail = imageAssets.find(asset => asset.type === 'Fanart' && asset.provider === 'ManualDisplay' && asset.url)?.url
+    ?? imageAssets.find(asset => asset.type === 'Preview' && asset.provider === 'ManualDisplay' && asset.url)?.url
+  if (manualDetail) return manualDetail
   const fanart = imageAssets.find(asset => asset.type === 'Fanart' && asset.primary && asset.url)?.url
     ?? imageAssets.find(asset => asset.type === 'Fanart' && asset.url)?.url
   const poster = imageAssets.find(asset => asset.type === 'Poster' && asset.primary && asset.url)?.url
     ?? imageAssets.find(asset => asset.type === 'Poster' && asset.url)?.url
+  const generatedCard = imageAssets.find(asset => asset.type === 'GeneratedCard' && asset.provider === 'ManualDisplay' && asset.url)?.url
+    ?? imageAssets.find(asset => asset.type === 'GeneratedCard' && asset.url)?.url
+  const screenshot = imageAssets.find(asset => asset.type === 'Screenshot' && asset.primary && asset.url)?.url
+    ?? imageAssets.find(asset => asset.type === 'Screenshot' && asset.url)?.url
   const thumbnail = imageAssets.find(asset => asset.type === 'Thumbnail' && asset.primary && asset.url)?.url
     ?? imageAssets.find(asset => asset.type === 'Thumbnail' && asset.url)?.url
     ?? imageAssets.find(asset => asset.type === 'Poster' && asset.thumbnailUrl)?.thumbnailUrl
   const landscape = imageAssets.find(asset => ['Landscape', 'Banner'].includes(asset.type) && asset.url)?.url
   const preview = imageAssets.find(asset => asset.type === 'Preview' && asset.url)?.url
-  if (detailImageSource === 'poster') return poster ?? fanart ?? landscape ?? preview ?? movie?.coverUrl
-  if (detailImageSource === 'thumbnail') return thumbnail ?? poster ?? fanart ?? landscape ?? preview ?? movie?.coverUrl
-  return fanart ?? landscape ?? preview ?? poster ?? movie?.coverUrl
+  if (detailImageSource === 'poster') return poster ?? generatedCard ?? fanart ?? screenshot ?? landscape ?? preview ?? movie?.coverUrl
+  if (detailImageSource === 'thumbnail') return thumbnail ?? screenshot ?? poster ?? generatedCard ?? fanart ?? landscape ?? preview ?? movie?.coverUrl
+  return fanart ?? screenshot ?? landscape ?? preview ?? generatedCard ?? poster ?? movie?.coverUrl
 }
 
 type MovieDetailCacheEntry = { movie: MovieDetail; imageAssets: ImageAsset[]; expiresAt: number }
@@ -164,13 +169,13 @@ const horizontalScrollSx = {
 function DetailActorRail({ actors, onOpen }: { actors: NamedItem[]; onOpen: (actorId: number) => void }) {
   return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 2, overflowX: 'auto', pb: .25, ...horizontalScrollSx }}>
     {actors.length ? actors.map(actor => <Box key={actor.id} onClick={() => onOpen(actor.id)} sx={{ flex: '0 0 84px', textAlign: 'center', cursor: 'pointer', color: 'primary.main', '&:hover': { color: 'primary.light' } }}>
-      <ResourceAvatar src={`${serverOrigin()}/api/actors/${actor.id}/image?variant=thumbnail`} alt={actor.name} sx={{ width: 64, height: 64, mx: 'auto', mb: .75, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
+      <ResourceAvatar src={actorAvatarUrl(actor.id)} alt={actor.name} sx={{ width: 64, height: 64, mx: 'auto', mb: .75, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
       <Typography variant="body2" noWrap sx={{ fontWeight: 750 }}>{actor.name}</Typography>
     </Box>) : <Typography variant="body2" color="text.secondary">暂无演员信息</Typography>}
   </Box>
 }
 
-function DetailImageRail({ imageTab, displayedImages, heroOverrideUrl, onImageTabChange, onSelect, onOpenViewer, onScreenshotContextMenu }: {
+function DetailImageRail({ imageTab, displayedImages, heroOverrideUrl, onImageTabChange, onSelect, onOpenViewer, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
   imageTab: 'stills' | 'screenshots'
   displayedImages: ImageAsset[]
   heroImageUrl?: string
@@ -179,17 +184,44 @@ function DetailImageRail({ imageTab, displayedImages, heroOverrideUrl, onImageTa
   onSelect: (asset: ImageAsset) => void
   onOpenViewer: (index: number) => void
   onScreenshotContextMenu?: (event: ReactMouseEvent<HTMLElement>, asset: ImageAsset) => void
+  onSetScreenshotTarget?: (asset: ImageAsset, target: 'wall' | 'detail' | 'both') => void
+  busy?: boolean
 }) {
   return <Box>
-    <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'flex-start', mb: .5 }}>
+    <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', mb: .5, flexWrap: 'wrap' }}>
       <ToggleButtonGroup exclusive size="small" value={imageTab} onChange={onImageTabChange} sx={{ alignSelf: 'flex-start', '& .MuiToggleButton-root': { minHeight: 31, px: 1.25, py: 0.25 } }}>
         <ToggleButton value="stills">剧照</ToggleButton>
         <ToggleButton value="screenshots">截图</ToggleButton>
       </ToggleButtonGroup>
+      {imageTab === 'screenshots' && displayedImages.length > 0 && (
+        <Typography variant="caption" color="text.secondary">悬停或右键截图可直接设为影片墙封面或详情封面</Typography>
+      )}
     </Stack>
     <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 1.25, overflowX: 'auto', pb: .5, minHeight: 185, ...horizontalScrollSx }}>
-      {displayedImages.length ? displayedImages.map((asset, index) => <Box key={`${asset.type}-${asset.id}`} onClick={() => onSelect(asset)} onDoubleClick={() => onOpenViewer(index)} onContextMenu={(event) => { if (asset.type === 'Screenshot') onScreenshotContextMenu?.(event, asset) }} sx={{ flex: '0 0 189px', height: 180, bgcolor: 'background.default', border: 1, borderColor: heroOverrideUrl === asset.url ? 'primary.main' : 'divider', borderRadius: 1, overflow: 'hidden', cursor: 'pointer' }}>
+      {displayedImages.length ? displayedImages.map((asset, index) => <Box key={`${asset.type}-${asset.id}`} onClick={() => onSelect(asset)} onDoubleClick={() => onOpenViewer(index)} onContextMenu={(event) => { if (asset.type === 'Screenshot') onScreenshotContextMenu?.(event, asset) }} sx={{ position: 'relative', flex: '0 0 189px', height: 180, bgcolor: 'background.default', border: 1, borderColor: heroOverrideUrl === asset.url ? 'primary.main' : 'divider', borderRadius: 1, overflow: 'hidden', cursor: 'pointer', '&:hover .shot-cover-actions, &:focus-within .shot-cover-actions': { opacity: 1 } }}>
         <SmartImage src={asset.thumbnailUrl || asset.url} alt={asset.type}/>
+        {asset.type === 'Screenshot' && onSetScreenshotTarget && (
+          <Stack
+            className="shot-cover-actions"
+            direction="row"
+            spacing={0.5}
+            onClick={(event) => event.stopPropagation()}
+            sx={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              bottom: 0,
+              p: 0.5,
+              justifyContent: 'center',
+              background: 'linear-gradient(transparent, rgba(0,0,0,0.78))',
+              opacity: { xs: 1, md: 0 },
+              transition: 'opacity .15s ease',
+            }}
+          >
+            <Button size="small" variant="contained" disabled={busy} onClick={() => onSetScreenshotTarget(asset, 'wall')} sx={{ minWidth: 0, px: 0.8, py: 0.2, fontSize: '0.7rem', lineHeight: 1.4 }}>影片墙</Button>
+            <Button size="small" variant="contained" color="secondary" disabled={busy} onClick={() => onSetScreenshotTarget(asset, 'detail')} sx={{ minWidth: 0, px: 0.8, py: 0.2, fontSize: '0.7rem', lineHeight: 1.4 }}>详情图</Button>
+          </Stack>
+        )}
       </Box>) : <Box sx={{ width: '100%', minHeight: 128, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
         <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : '暂无截图'}</Typography>
       </Box>}
@@ -309,7 +341,7 @@ export default function MovieDetailPage() {
   const [heroOverrideUrl, setHeroOverrideUrl] = useState<string>()
   const [screenshotContext, setScreenshotContext] = useState<{ asset: ImageAsset; x: number; y: number }>()
   const [mediaFileContext, setMediaFileContext] = useState<{ file: PlaybackFile; x: number; y: number }>()
-  const [displayConfirmation, setDisplayConfirmation] = useState<ImageAsset>()
+  const [displayConfirmation, setDisplayConfirmation] = useState<{ asset: ImageAsset; target: 'wall' | 'detail' | 'both' }>()
   const [numberDialog, setNumberDialog] = useState(false)
   const [manualNumber, setManualNumber] = useState('')
   const ratingSaveChain = useRef<Promise<unknown>>(Promise.resolve())
@@ -413,6 +445,7 @@ export default function MovieDetailPage() {
   }
 
   useEffect(() => {
+    scrollMainTo(0, 'auto')
     const movieId = Number(id)
     if (!Number.isFinite(movieId)) {
       setError('无效影片编号')
@@ -621,7 +654,12 @@ export default function MovieDetailPage() {
   const metadataChecks = movie?.metadataStatus?.checks ?? []
   const metadataComplete = (matcher: (value: string) => boolean) => metadataChecks.some(item => matcher(`${item.key} ${item.label}`.toLowerCase()) && item.complete)
   const hasImageType = (type: string) => imageAssets.some(asset => asset.type === type && asset.url)
-  const statusRows = movie ? [
+  const isNonStandardLibrary = movie?.libraryType === 'Local' || movie?.libraryType === 'Folder'
+  const statusRows = movie ? (isNonStandardLibrary ? [
+    { label: '影片墙封面', complete: hasImageType('GeneratedCard') || hasImageType('Poster') || screenshots.length > 0 },
+    { label: '详情封面', complete: hasImageType('Fanart') || screenshots.length > 0 || hasImageType('Poster') },
+    { label: '截图', complete: screenshots.length > 0 },
+  ] : [
     { label: '元数据', complete: movie.scraped || movie.metadataStatus?.state === 'complete' },
     { label: 'Poster', complete: hasImageType('Poster') || Boolean(movie.coverUrl) },
     { label: 'Fanart', complete: hasImageType('Fanart') },
@@ -629,7 +667,7 @@ export default function MovieDetailPage() {
     { label: '剧照', complete: stills.length > 0 },
     { label: '截图', complete: screenshots.length > 0 },
     { label: 'NFO', complete: Boolean(movie.nfoPath) || metadataComplete(value => value.includes('nfo')) },
-  ] : []
+  ]) : []
 
   const openFilteredWall = (param: string, nameParam: string, item: NamedItem) => {
     navigate(`/media?${new URLSearchParams({ [param]: String(item.id), [nameParam]: item.name })}`)
@@ -704,7 +742,7 @@ export default function MovieDetailPage() {
     },
     (task) => setSyncTask(task),
   )
-  const syncMetadata = (source?: 'Amane' | 'MetaTube' | 'JavBus' | 'MDC-NG') => {
+  const syncMetadata = (source?: 'Amane' | 'MetaTube' | 'JavBus') => {
     setSyncMenuAnchor(null)
     if (!movie) return
     const targetId = movie.id
@@ -740,18 +778,20 @@ export default function MovieDetailPage() {
     if (!window.confirm('重新生成缓存会为整个媒体库重建缩略图缓存（可能需要数分钟）。确定继续？')) return
     bridge.rebuildImageCache().then(result => setNotice(`${result.message}，${result.totalItems} 部影片`)).catch((reason: Error) => setNotice(reason.message))
   }
-  const setScreenshotAsDisplay = async (asset: ImageAsset, confirmed = false) => {
+  const setScreenshotAsDisplay = async (asset: ImageAsset, target: 'wall' | 'detail' | 'both' = 'both', confirmed = false) => {
     if (!movie) return
     setScreenshotContext(undefined)
     setBusy(true)
     try {
-      const result = await bridge.setScreenshotAsDisplay(movie.id, asset.id, confirmed)
+      const result = await bridge.setScreenshotAsDisplay(movie.id, asset.id, confirmed, target)
       if (result.requiresConfirmation) {
-        setDisplayConfirmation(asset)
+        setDisplayConfirmation({ asset, target })
         return
       }
+      invalidateCoverCrop(movie.id)
       invalidateMovieImages(movie.id)
       clearImageMemoryCacheForMovie(movie.id)
+      invalidateMovieDetailCache(movie.id)
       setHeroOverrideUrl(undefined)
       await loadMovie(movie.id)
       window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: movie.id }))
@@ -762,11 +802,19 @@ export default function MovieDetailPage() {
       setBusy(false)
     }
   }
-  const replacePoster = () => {
+  const generateScreenshots = () => {
+    if (!movie) return
+    setBusy(true)
+    bridge.generateMovieImage(movie.id, 'Screenshot')
+      .then((result) => setNotice(`${result.message} 可在任务中心查看进度。`))
+      .catch((reason: Error) => setNotice(reason.message))
+      .finally(() => setBusy(false))
+  }
+  const replaceImageByType = (imageType: 'Poster' | 'Fanart') => {
     if (!movie) return
     const targetId = movie.id
     setBusy(true)
-    chooseAndReplaceMovieImage(targetId, 'Poster').then(result => {
+    chooseAndReplaceMovieImage(targetId, imageType).then(result => {
       if (!result) return
       invalidateCoverCrop(targetId)
       invalidateMovieImages(targetId)
@@ -778,6 +826,8 @@ export default function MovieDetailPage() {
       })
     }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
   }
+  const replacePoster = () => replaceImageByType('Poster')
+  const replaceFanart = () => replaceImageByType('Fanart')
   const openMovieFolder = () => {
     if (!capabilities.canRevealLocalFile) {
       setNotice('远程媒体无法直接打开文件位置。')
@@ -961,12 +1011,12 @@ export default function MovieDetailPage() {
               {displayedHeroImageUrl && !posterFailed ? <SmartImage src={displayedHeroImageUrl} alt={movie.code || movie.title || ''} fit="contain" eager fetchPriority="high" bgcolor="background.default" onError={() => setPosterFailed(true)}/> : <Typography color="text.disabled">{posterFailed ? '图片损坏或不可用' : '暂无图片'}</Typography>}
             </Box>
           </Tooltip>
-          <DetailImageRail imageTab={imageTab} displayedImages={displayedImages} heroImageUrl={heroImageUrl} heroOverrideUrl={heroOverrideUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }}/>
+          <DetailImageRail imageTab={imageTab} displayedImages={displayedImages} heroImageUrl={heroImageUrl} heroOverrideUrl={heroOverrideUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
         </Stack>
         <Stack ref={detailInfoRef} spacing={.75} sx={{ minWidth: 0, p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', borderRadius: 1 }}>
           <Box sx={{ minWidth: 0 }}>
-            <Typography variant="h5" sx={{ fontWeight: 850 }}>{movie.code || '番号未知'}</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: .75, lineHeight: 1.7, overflowWrap: 'anywhere' }}>{movie.title || movie.originalTitle || movie.code || `影片 ${movie.id}`}</Typography>
+            <Typography variant="h5" sx={{ fontWeight: 850 }}>{isNonStandardLibrary ? (movie.title || movie.originalTitle || primaryFile?.fileName || `影片 ${movie.id}`) : (movie.code || '番号未知')}</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: .75, lineHeight: 1.7, overflowWrap: 'anywhere' }}>{isNonStandardLibrary ? (primaryFile?.fileName || movie.title || '') : (movie.title || movie.originalTitle || movie.code || `影片 ${movie.id}`)}</Typography>
           </Box>
           <DetailField label="演员"><DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)}/></DetailField>
           <DetailField label="发行日期"><Typography variant="body2">{date(movie.releaseDate)}</Typography></DetailField>
@@ -994,7 +1044,7 @@ export default function MovieDetailPage() {
             >{movie.description || '暂无简介'}</Typography>
           </DetailField>
           <DetailField label="时长"><Typography variant="body2">{formatDuration(movie.durationSeconds)}</Typography></DetailField>
-          <DetailField label="文件大小"><Typography variant="body2">{formatSize(primaryFile?.fileSize ?? 0)}</Typography></DetailField>
+          <DetailField label="文件大小"><Typography variant="body2">{formatBytes(primaryFile?.fileSize)}</Typography></DetailField>
           {movie.numberRecognition && <>
             <DetailField label="原始文件名"><Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{movie.numberRecognition.originalFileName}</Typography></DetailField>
             <DetailField label="识别番号"><Typography variant="body2">{movie.numberRecognition.detectedNumber || '未识别'}</Typography></DetailField>
@@ -1024,17 +1074,18 @@ export default function MovieDetailPage() {
             <Stack direction="row" spacing={1.25} useFlexGap sx={{ flexWrap: 'wrap' }}>
               <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button></Tooltip>
               <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play}>播放影片</Button></Tooltip>
-              <Button variant="outlined" startIcon={<SyncRoundedIcon/>} disabled={Boolean(syncTask && syncTargetMovieIdRef.current === movie.id)} onClick={() => syncMetadata()}>{syncButtonLabel}</Button>
-              <Button variant="outlined" size="small" aria-label="更多同步选项" disabled={Boolean(syncTask && syncTargetMovieIdRef.current === movie.id)} onClick={(event) => setSyncMenuAnchor(event.currentTarget)} sx={{ minWidth: 36, px: 1 }}>▾</Button>
-              <Menu anchorEl={syncMenuAnchor} open={Boolean(syncMenuAnchor)} onClose={() => setSyncMenuAnchor(null)}>
-                <MenuItem onClick={() => syncMetadata()}>自动多源同步（补缺）</MenuItem>
-                <MenuItem onClick={() => syncMetadata('Amane')}>仅使用 Amane 同步</MenuItem>
-                <MenuItem onClick={() => syncMetadata('MetaTube')}>仅使用 MetaTube 同步</MenuItem>
-                <MenuItem onClick={() => syncMetadata('JavBus')}>仅使用 JavBus 同步</MenuItem>
-                <MenuItem onClick={() => syncMetadata('MDC-NG')}>仅使用 MDC-NG 同步</MenuItem>
-                <Divider/>
-                <MenuItem onClick={rescrapeMetadata} sx={{ color: 'warning.main' }}>强制覆盖重刮</MenuItem>
-              </Menu>
+              {!isNonStandardLibrary && <>
+                <Button variant="outlined" startIcon={<SyncRoundedIcon/>} disabled={Boolean(syncTask && syncTargetMovieIdRef.current === movie.id)} onClick={() => syncMetadata()}>{syncButtonLabel}</Button>
+                <Button variant="outlined" size="small" aria-label="更多同步选项" disabled={Boolean(syncTask && syncTargetMovieIdRef.current === movie.id)} onClick={(event) => setSyncMenuAnchor(event.currentTarget)} sx={{ minWidth: 36, px: 1 }}>▾</Button>
+                <Menu anchorEl={syncMenuAnchor} open={Boolean(syncMenuAnchor)} onClose={() => setSyncMenuAnchor(null)}>
+                  <MenuItem onClick={() => syncMetadata()}>自动多源同步（补缺）</MenuItem>
+                  <MenuItem onClick={() => syncMetadata('Amane')}>仅使用 Amane 同步</MenuItem>
+                  <MenuItem onClick={() => syncMetadata('MetaTube')}>仅使用 MetaTube 同步</MenuItem>
+                  <MenuItem onClick={() => syncMetadata('JavBus')}>仅使用 JavBus 同步</MenuItem>
+                  <Divider/>
+                  <MenuItem onClick={rescrapeMetadata} sx={{ color: 'warning.main' }}>强制覆盖重刮</MenuItem>
+                </Menu>
+              </>}
               <Tooltip title={shortcutsEnabled ? '上一部 (←)' : ''}><span><Button variant="outlined" startIcon={<NavigateBeforeRoundedIcon/>} disabled={!neighbors.previousId} onClick={() => go(neighbors.previousId)}>上一部</Button></span></Tooltip>
               <Tooltip title={shortcutsEnabled ? '下一部 (→)' : ''}><span><Button variant="outlined" endIcon={<NavigateNextRoundedIcon/>} disabled={!neighbors.nextId} onClick={() => go(neighbors.nextId)}>下一部</Button></span></Tooltip>
             </Stack>
@@ -1068,7 +1119,7 @@ export default function MovieDetailPage() {
           <Typography color="text.secondary">分辨率：</Typography><Typography>{primaryFile?.resolutionWidth && primaryFile?.resolutionHeight ? `${primaryFile.resolutionWidth} × ${primaryFile.resolutionHeight}` : '未读取'}</Typography>
           <Typography color="text.secondary">视频编码：</Typography><Typography>未读取</Typography>
           <Typography color="text.secondary">音频编码：</Typography><Typography>未读取</Typography>
-          <Typography color="text.secondary">大小：</Typography><Typography>{formatSize(primaryFile?.fileSize ?? 0)}</Typography>
+          <Typography color="text.secondary">大小：</Typography><Typography>{formatBytes(primaryFile?.fileSize)}</Typography>
           <Typography color="text.secondary">时长：</Typography><Typography>{formatDuration(movie.durationSeconds)}</Typography>
           <Typography color="text.secondary">路径：</Typography><Typography sx={{ overflowWrap: 'anywhere' }}>{primaryFile?.path || '暂无'}</Typography>
         </Box>
@@ -1094,7 +1145,9 @@ export default function MovieDetailPage() {
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mt: 2 }}>
           <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={refreshStatus}>刷新状态</Button>
           <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={refreshImages}>刷新图片</Button>
-          <Button variant="outlined" disabled={busy} onClick={replacePoster}>替换 Poster</Button>
+          <Button variant="outlined" startIcon={<CameraAltRoundedIcon/>} disabled={busy} onClick={generateScreenshots}>生成截图</Button>
+          <Button variant="outlined" disabled={busy} onClick={replacePoster}>{isNonStandardLibrary ? '替换影片墙封面' : '替换 Poster'}</Button>
+          <Button variant="outlined" disabled={busy} onClick={replaceFanart}>{isNonStandardLibrary ? '替换详情封面' : '替换 Fanart'}</Button>
           <Button variant="outlined" onClick={rebuildCache}>重新生成缓存</Button>
           {capabilities.canOpenLocalFolder && <Button variant="outlined" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>}
           {movie.numberRecognition && <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
@@ -1162,7 +1215,9 @@ export default function MovieDetailPage() {
       anchorReference="anchorPosition"
       anchorPosition={screenshotContext ? { top: screenshotContext.y, left: screenshotContext.x } : undefined}
     >
-      <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset)}>设为影片墙和详情页展示图</MenuItem>
+      <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'wall')}>设为影片墙封面</MenuItem>
+      <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'detail')}>设为详情封面</MenuItem>
+      <MenuItem onClick={() => screenshotContext && void setScreenshotAsDisplay(screenshotContext.asset, 'both')}>同时设为影片墙与详情封面</MenuItem>
     </Menu>
 
     <Menu
@@ -1177,11 +1232,11 @@ export default function MovieDetailPage() {
     <Dialog open={Boolean(displayConfirmation)} onClose={() => !busy && setDisplayConfirmation(undefined)} maxWidth="sm" fullWidth>
       <DialogTitle>确认替换展示图</DialogTitle>
       <DialogContent>
-        <DialogContentText>该影片已有番号和同步图片。确认后，所选截图会覆盖影片墙和详情页大图的展示选择，原始截图和同步图片文件仍会保留。</DialogContentText>
+        <DialogContentText>该影片已有番号和同步图片。确认后，所选截图会覆盖对应的展示封面，原始截图和同步图片文件仍会保留。</DialogContentText>
       </DialogContent>
       <DialogActions>
         <Button onClick={() => setDisplayConfirmation(undefined)} disabled={busy}>取消</Button>
-        <Button variant="contained" color="warning" disabled={busy || !displayConfirmation} onClick={() => { const asset = displayConfirmation; setDisplayConfirmation(undefined); if (asset) void setScreenshotAsDisplay(asset, true) }}>确认设置</Button>
+        <Button variant="contained" color="warning" disabled={busy || !displayConfirmation} onClick={() => { const item = displayConfirmation; setDisplayConfirmation(undefined); if (item) void setScreenshotAsDisplay(item.asset, item.target, true) }}>确认设置</Button>
       </DialogActions>
     </Dialog>
 
@@ -1206,7 +1261,7 @@ export default function MovieDetailPage() {
         <Stack spacing={2} sx={{ mt: 1 }}>
           <TextField label="文件名模板" value={organizerTemplate} onChange={event => { setOrganizerTemplate(event.target.value); setOrganizerPreview(undefined) }} helperText="支持 {Code}、{Title}、{Year}、{Actors}"/>
           <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-            <TextField fullWidth label="目标文件夹" value={organizerDestination ? organizerDestination.split(/[\\/]/).filter(Boolean).at(-1) : '原文件夹（仅重命名）'} slotProps={{ input: { readOnly: true } }} helperText="不会覆盖任何已有目标。"/>
+            <TextField fullWidth label="目标文件夹" value={organizerDestination ? pathBaseName(organizerDestination) : '原文件夹（仅重命名）'} slotProps={{ input: { readOnly: true } }} helperText="不会覆盖任何已有目标。"/>
             <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => void chooseOrganizerDestination()}>选择文件夹</Button>
             {organizerDestination && <Button variant="text" onClick={() => { setOrganizerDestination(''); setOrganizerPreview(undefined) }}>使用原文件夹</Button>}
           </Stack>
@@ -1232,7 +1287,13 @@ export default function MovieDetailPage() {
           <Box component="img" ref={viewerImageRef} src={currentViewerImage.url} alt={currentViewer?.type} decoding="async" onError={() => { void currentViewerImage.retryOnce() }} onDoubleClick={enterFullscreen} sx={{ maxWidth: zoom === 1 ? '100%' : 'none', maxHeight: zoom === 1 ? '100%' : 'none', transform: `scale(${zoom})`, transformOrigin: 'center', transition: 'transform .12s ease' }}/>
         )}
       </DialogContent>
-      <DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap', gap: 0.5 }}>
+        {currentViewer?.type === 'Screenshot' && (
+          <>
+            <Button variant="outlined" size="small" disabled={busy} onClick={() => void setScreenshotAsDisplay(currentViewer, 'wall')}>设为影片墙封面</Button>
+            <Button variant="outlined" size="small" disabled={busy} onClick={() => void setScreenshotAsDisplay(currentViewer, 'detail')}>设为详情封面</Button>
+          </>
+        )}
         <Button startIcon={<NavigateBeforeRoundedIcon/>} disabled={viewerIndex <= 0} onClick={() => setViewerIndex(value => Math.max(0, value - 1))}>上一张</Button>
         <Button endIcon={<NavigateNextRoundedIcon/>} disabled={viewerIndex >= viewerItems.length - 1} onClick={() => setViewerIndex(value => Math.min(viewerItems.length - 1, value + 1))}>下一张</Button>
         <Button startIcon={<ZoomOutRoundedIcon/>} onClick={() => setZoom(value => Math.max(.4, value - .25))}>缩小</Button>

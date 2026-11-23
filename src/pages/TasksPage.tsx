@@ -487,14 +487,6 @@ function matchesType(task: TaskItem, filter: string, options: TaskTypeOption[]) 
   return option ? option.types.includes(task.type) : task.type === filter
 }
 
-function cleanupStatusFor(filter: StatusFilter): CleanupStatus {
-  if (filter === 'preview') return 'preview'
-  if (filter === 'completed') return 'completed'
-  if (filter === 'failed') return 'failed'
-  if (filter === 'cancelled') return 'cancelled'
-  return 'all-tasks'
-}
-
 function labelForType(type: string) {
   return taskNames[type] || type
 }

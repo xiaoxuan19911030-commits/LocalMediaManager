@@ -2,6 +2,7 @@ import { bridge, currentClientRuntime, serverOrigin } from '@/services/bridge'
 import { isWebClient } from '@/services/clientPlatform'
 import type { AdvancedSearchFilters, PlaybackSource } from '@/types/media'
 import { resolvePlaybackSource, type PlaybackMode } from '@/services/playbackSource'
+import { pathBaseName } from '@/utils/format'
 
 function playbackMode(): PlaybackMode {
   if (isWebClient()) return 'Web'
@@ -69,7 +70,7 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
     if (!displayName || lastPositionSeconds === undefined) {
       const movie = await bridge.movie(movieId).catch(() => undefined)
       const primaryFile = movie?.mediaFiles.find(file => file.primary) ?? movie?.mediaFiles[0]
-      const fallbackName = primaryFile?.fileName || primaryFile?.path?.split(/[\\/]/).filter(Boolean).at(-1)
+      const fallbackName = primaryFile?.fileName || pathBaseName(primaryFile?.path)
       if (!displayName) displayName = movie?.code?.trim() || fallbackName || `影片 ${movieId}`
       if (lastPositionSeconds === undefined) lastPositionSeconds = movie?.lastPositionSeconds ?? 0
     }

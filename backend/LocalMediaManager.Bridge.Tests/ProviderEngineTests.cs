@@ -10,9 +10,8 @@ public sealed class ProviderEngineTests
     [Fact]
     public void CatalogDeclaresStableOrderCapabilitiesAndRequirements()
     {
-        Assert.Equal(["MDC-NG", "Amane", "MetaTube", "JavBus", "Mock"], ProviderCatalog.All.Select(value => value.Name));
-        Assert.True(ProviderCatalog.Get("MDC-NG").RequiresPath);
-        Assert.True(ProviderCatalog.Get("MDC-NG").RequiresMedia);
+        Assert.Equal(["Amane", "MetaTube", "JavBus"], ProviderCatalog.All.Select(value => value.Name));
+        Assert.True(ProviderCatalog.Get("Amane").RequiresAuthentication);
         Assert.False(ProviderCatalog.Get("MetaTube").RequiresPath);
         Assert.True(ProviderCatalog.Supports("JavBus", "Actors"));
         Assert.True(ProviderCatalog.Supports("JavBus", "Detail"));
@@ -20,18 +19,17 @@ public sealed class ProviderEngineTests
         Assert.False(ProviderCatalog.Supports("JavBus", "NFO"));
         Assert.False(ProviderCatalog.Supports("JavBus", "Plot"));
         Assert.True(ProviderCatalog.Supports("MetaTube", "Tags"));
-        Assert.Contains("SearchByCode", ProviderCatalog.Get("Mock").Capabilities);
     }
 
     [Fact]
     public void ManagerResolvesProvidersAndHonorsEnabledOrder()
     {
-        var mdc = new FakeProvider("MDC-NG");
+        var amane = new FakeProvider("Amane");
         var meta = new FakeProvider("MetaTube");
         var bus = new FakeProvider("JavBus");
-        var manager = new ProviderManager([bus, meta, mdc]);
+        var manager = new ProviderManager([bus, meta, amane]);
 
-        MetadataProviderContext context = Context() with { MdcNg = SettingsDefaults.MdcNg with { Enabled = false } };
+        MetadataProviderContext context = Context();
         Assert.Same(meta, manager.ResolveMetadataProvider("metatube"));
         Assert.Equal(["MetaTube", "JavBus"], manager.OrderedMetadataProviders(context).Select(value => value.Name));
         Assert.Equal(["JavBus"], manager.OrderedMetadataProviders(context with { PreferredSource = "JavBus" }).Select(value => value.Name));
@@ -43,8 +41,8 @@ public sealed class ProviderEngineTests
         var sdk = new DirectSdkProvider();
         var manager = new ProviderManager(new IProviderSdk[] { sdk });
 
-        Assert.Same(sdk, manager.Resolve("Mock"));
-        ProviderPlaygroundResult result = await manager.ExecuteAsync("Mock", "ABW-001", Context(), true, CancellationToken.None);
+        Assert.Same(sdk, manager.Resolve("MetaTube"));
+        ProviderPlaygroundResult result = await manager.ExecuteAsync("MetaTube", "ABW-001", Context(), true, CancellationToken.None);
         Assert.Equal("SDK ABW-001", result.ProviderResult?.Title);
     }
 
@@ -83,7 +81,7 @@ public sealed class ProviderEngineTests
     [Fact]
     public async Task MockProviderIsOfflineDeterministicAndPlaygroundNeverWrites()
     {
-        var manager = new ProviderManager([new MockMetadataProvider()]);
+        var manager = new ProviderManager(new IProviderSdk[] { new MockMetadataProvider() });
         ProviderPlaygroundResult result = await manager.ExecuteAsync("Mock", "IPX-123", Context(), true, CancellationToken.None);
 
         Assert.Equal("Mock IPX-123", result.ProviderResult?.Title);
@@ -190,9 +188,7 @@ public sealed class ProviderEngineTests
 
     private static MetadataProviderContext Context() => new(
         SettingsDefaults.Unified.MetaTube with { Enabled = true },
-        SettingsDefaults.Unified.JavBus with { Enabled = true }) {
-        MdcNg = SettingsDefaults.MdcNg with { Enabled = true },
-    };
+        SettingsDefaults.Unified.JavBus with { Enabled = true });
 
     private sealed class FakeProvider(string name, string? raw = null) : IMetadataProvider
     {
@@ -221,13 +217,13 @@ public sealed class ProviderEngineTests
 
     private sealed class DirectSdkProvider : IProviderSdk
     {
-        public ProviderDescriptor Descriptor => ProviderCatalog.Get("Mock");
+        public ProviderDescriptor Descriptor => ProviderCatalog.Get("MetaTube");
         public Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext context, CancellationToken cancellationToken) =>
-            Task.FromResult<IReadOnlyList<MetadataSearchResult>>([new("Mock", code, code, code)]);
+            Task.FromResult<IReadOnlyList<MetadataSearchResult>>([new("MetaTube", code, code, code)]);
         public Task<ProviderMetadata?> GetDetailAsync(MetadataSearchResult result, MetadataProviderContext context, CancellationToken cancellationToken) =>
-            Task.FromResult<ProviderMetadata?>(new("Mock", result.ExternalId, result.Code, $"SDK {result.Code}", null, null, null, null, null,
+            Task.FromResult<ProviderMetadata?>(new("MetaTube", result.ExternalId, result.Code, $"SDK {result.Code}", null, null, null, null, null,
                 null, null, null, [], [], []));
         public Task<ProviderConnectionResult> HealthAsync(MetadataProviderContext context, CancellationToken cancellationToken) =>
-            Task.FromResult(new ProviderConnectionResult(true, "Mock", "ok", 0));
+            Task.FromResult(new ProviderConnectionResult(true, "MetaTube", "ok", 0));
     }
 }

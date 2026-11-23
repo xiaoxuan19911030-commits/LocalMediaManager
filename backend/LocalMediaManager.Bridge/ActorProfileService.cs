@@ -7,7 +7,8 @@ namespace LocalMediaManager.Bridge;
 public sealed record ActorProfileFieldSource(string Source, string UpdatedAt, bool UserEdited);
 public sealed record ActorProfileData(string? BirthDate = null, int? HeightCm = null, string? Cup = null,
     string? BirthPlace = null, string? ActivityPeriod = null, string? Description = null,
-    IReadOnlyList<string>? Aliases = null, string? AvatarUrl = null, int? Gender = null);
+    IReadOnlyList<string>? Aliases = null, string? AvatarUrl = null, int? Gender = null,
+    IReadOnlyList<string>? FallbackAvatarUrls = null);
 public sealed record ActorProfileCandidate(string Source, string MatchedName, string SourceUrl, double Confidence, ActorProfileData Profile,
     string? Diagnostic = null);
 public sealed record ActorProfileMergeResult(long ActorId, IReadOnlyList<string> UpdatedFields, IReadOnlyList<string> Conflicts, string SourcesJson);

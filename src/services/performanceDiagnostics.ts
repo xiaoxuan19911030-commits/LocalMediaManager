@@ -1,4 +1,4 @@
-export const PERFORMANCE_DIAGNOSTICS_KEY = 'lmm.performanceDiagnostics'
+const PERFORMANCE_DIAGNOSTICS_KEY = 'lmm.performanceDiagnostics'
 
 export interface PerformanceEvent {
   operationId?: string
@@ -112,7 +112,7 @@ export function startBrowserPerformanceObservers() {
   } catch { longTaskObserver = undefined }
 }
 
-export function stopBrowserPerformanceObservers() {
+function stopBrowserPerformanceObservers() {
   longTaskObserver?.disconnect()
   longTaskObserver = undefined
   if (flushTimer !== undefined) window.clearTimeout(flushTimer)
@@ -121,8 +121,6 @@ export function stopBrowserPerformanceObservers() {
   currentOperationId = undefined
   currentParentOperationId = undefined
 }
-
-export function pendingPerformanceEventCount() { return queue.length }
 
 function sanitizeExtra(extra?: PerformanceEvent['extra']) {
   if (!extra) return undefined

@@ -10,12 +10,12 @@ public sealed partial class ImageWorkflowService
     {
         await using var owned = borrowed is null ? await OpenAsync(SqliteOpenMode.ReadOnly, token) : null;
         await using var read = (borrowed ?? owned!).CreateCommand(); read.Transaction = tx;
-        read.CommandText = "SELECT Id,ImageType,COALESCE(FilePath,''),IsLocked=1 OR Ownership='User',UpdatedAt FROM Images WHERE MovieId=$id AND ImageType IN ('Poster','Fanart','BigPic') ORDER BY Id";
+        read.CommandText = "SELECT Id,ImageType,COALESCE(FilePath,''),IsLocked=1 OR Ownership='User',UpdatedAt FROM Images WHERE MovieId=$id AND ImageType IN ('Poster','Fanart','BigPic','Thumbnail') ORDER BY Id";
         read.Parameters.AddWithValue("$id", movieId);
         var rows = new List<RepairImageRow>();
         await using var reader = await read.ExecuteReaderAsync(token);
         while (await reader.ReadAsync(token)) rows.Add(new(reader.GetInt64(0),
-            reader.GetString(1) == "BigPic" ? "Fanart" : reader.GetString(1),
+            reader.GetString(1) is "BigPic" or "Thumbnail" ? "Fanart" : reader.GetString(1),
             reader.GetString(2), reader.GetBoolean(3), reader.GetString(4)));
         return rows;
     }
@@ -125,7 +125,7 @@ public sealed partial class ImageWorkflowService
                 // Generic poster/fanart is safe only in a directory containing
                 // exclusively this movie's registered videos, with no foreign refs.
                 if (!genericDirectories.ContainsKey(directory) && Directory.Exists(directory)) {
-                    var videos = Directory.EnumerateFiles(directory).Where(p => new[] { ".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".ts", ".iso", ".rmvb", ".webm", ".mpg", ".mpeg", ".m2ts", ".vob" }.Contains(Path.GetExtension(p).ToLowerInvariant())).Take(201).ToArray();
+                    var videos = Directory.EnumerateFiles(directory).Where(MediaFileExtensions.IsLibraryVideoFile).Take(201).ToArray();
                     string dirPrefix = directory + Path.DirectorySeparatorChar;
                     long foreign = await ScalarLongAsync(db, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId<>$id AND FilePath>=$dir AND FilePath<$dirUpper", token, ("$id", movie.Id), ("$dir", dirPrefix), ("$dirUpper", dirPrefix + "￿"));
                     genericDirectories[directory] = foreign == 0 && videos.Length is > 0 and <= 200 && videos.All(p => media.Contains(Path.GetFullPath(p)));

@@ -8,21 +8,21 @@ import LabelRoundedIcon from '@mui/icons-material/LabelRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
-import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Radio, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Radio, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
 import { SmartImage } from '@/components/SmartImage'
 import { MovieWall, type MovieWallRenderContext } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
-import { bridge, serverOrigin } from '@/services/bridge'
-import { prefetchMovieImageTickets } from '@/services/imageResources'
+import { bridge } from '@/services/bridge'
+import { movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
 import { selectFolder } from '@/services/pathPicker'
+import { formatBytes, pathBaseName } from '@/utils/format'
 import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaItem, NamedItem, OrganizerPreview } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
 
-type OrganizerMode = 'duplicates' | 'batch'
 type DuplicateRule = 'all' | 'code' | 'path' | 'hash'
 type BatchOrganizerKind = 'move' | 'rename'
 
@@ -44,26 +44,6 @@ function parseOrganizerRenameRequest(value: unknown): { movieIds: number[] } | u
   if (request?.action !== 'rename' || !Array.isArray(request.movieIds)) return undefined
   const movieIds = [...new Set(request.movieIds.filter((id): id is number => Number.isSafeInteger(id) && id > 0))]
   return movieIds.length ? { movieIds } : undefined
-}
-
-function OrganizerShell({ mode, onModeChange, children }: { mode: OrganizerMode; onModeChange: (mode: OrganizerMode) => void; children: ReactNode }) {
-  const items = [
-    { mode: 'duplicates' as const, label: '重复影片', icon: <ContentCopyRoundedIcon fontSize="small"/> },
-    { mode: 'batch' as const, label: '批量整理', icon: <DriveFileMoveRoundedIcon fontSize="small"/> },
-  ]
-  return <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '220px minmax(0,1fr)' }, gap: 2, alignItems: 'start' }}>
-    <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 3, position: { lg: 'sticky' }, top: 16 }}>
-      <Typography variant="overline" color="text.secondary" sx={{ px: 1, fontWeight: 900 }}>整理工具</Typography>
-      <Divider sx={{ my: 1 }}/>
-      <List disablePadding>
-        {items.map((item) => <ListItemButton key={item.mode} selected={mode === item.mode} onClick={() => onModeChange(item.mode)} sx={{ borderRadius: 2, mb: .5 }}>
-          <ListItemIcon sx={{ minWidth: 34 }}>{item.icon}</ListItemIcon>
-          <ListItemText primary={<Typography sx={{ fontWeight: mode === item.mode ? 900 : 700 }}>{item.label}</Typography>}/>
-        </ListItemButton>)}
-      </List>
-    </Paper>
-    <Box sx={{ minWidth: 0 }}>{children}</Box>
-  </Box>
 }
 
 export function DuplicateOrganizerView({ search = '', embedded = false }: { search?: string; embedded?: boolean }) {
@@ -230,10 +210,10 @@ function DuplicateMovieRow({ item, rule, keep, onKeep, onOpen }: { item: Duplica
       <Stack sx={{ minWidth: 0 }}>
         <Typography sx={{ fontWeight: 900 }} noWrap>{item.title || '未命名影片'}</Typography>
         <Typography variant="body2" color="text.secondary" noWrap>{item.code || `ID ${item.movieId}`}</Typography>
-        <Typography variant="caption" color="text.secondary" noWrap>{item.fileName || fileNameFromPath(item.filePath) || '无文件名'}</Typography>
+        <Typography variant="caption" color="text.secondary" noWrap>{item.fileName || pathBaseName(item.filePath) || '无文件名'}</Typography>
       </Stack>
       <Stack sx={{ minWidth: 0, display: { xs: 'none', md: 'flex' } }}>
-        <Typography variant="body2">大小：{formatFileSize(item.fileSize)}</Typography>
+        <Typography variant="body2">大小：{formatBytes(item.fileSize, { decimals: 1 })}</Typography>
         <Typography variant="body2">分辨率：{resolutionText(item.resolutionWidth, item.resolutionHeight)}</Typography>
         <Typography variant="body2">评分：{ratingText(item)}</Typography>
         <Typography variant="body2">收藏：{item.favorite ? '是' : '否'}</Typography>
@@ -271,7 +251,7 @@ function DuplicateDeleteDialog({ preview, busy, onClose, onExecute }: {
 
 function DuplicatePoster({ movieId, title }: { movieId: number; title: string }) {
   const [failed, setFailed] = useState(false)
-  const src = `${serverOrigin()}/api/images/${movieId}/primary?variant=thumbnail`
+  const src = movieThumbnailUrl(movieId)
   return <Box sx={{ width: 64, aspectRatio: '2 / 3', borderRadius: 1.25, overflow: 'hidden', bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}>
     {failed ? <Typography variant="caption" color="text.disabled">暂无海报</Typography> : <SmartImage src={src} alt={title} onError={() => setFailed(true)}/>}
   </Box>
@@ -367,9 +347,9 @@ function OrganizerPreviewDialog({ kind, selectedCount, template, destination, pr
   return <Dialog open={Boolean(kind)} onClose={busy ? undefined : onClose} maxWidth="md" fullWidth>
     <DialogTitle>{kind === 'move' ? '批量移动预览' : '批量重命名预览'}</DialogTitle>
     <DialogContent dividers><Stack spacing={1.5}>
-      <Alert severity="info">已选择 {selectedCount} 部影片。执行前会检查源文件、目标冲突和文件指纹；目标存在时不会覆盖。</Alert>
+      <Typography variant="body2" color="text.secondary">已选择 {selectedCount} 部影片。执行前会检查源文件、目标冲突和文件指纹；目标存在时不会覆盖。</Typography>
       <TextField label="命名模板" value={template} onChange={(event) => { onTemplate(event.target.value); }} helperText="支持 {Code}、{Title}、{Year}、{Actors}，不会修改扩展名。"/>
-      {kind === 'move' && <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}><TextField fullWidth label="目标文件夹" value={destination.split(/[\\/]/).filter(Boolean).at(-1) || '尚未选择'} slotProps={{ input: { readOnly: true } }} helperText="选择已授权的目标文件夹；不存在的末级目录会在执行时创建。"/><Button variant="outlined" onClick={() => void onChooseDestination()}>选择文件夹</Button></Stack>}
+      {kind === 'move' && <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}><TextField fullWidth label="目标文件夹" value={pathBaseName(destination, '尚未选择')} slotProps={{ input: { readOnly: true } }} helperText="选择已授权的目标文件夹；不存在的末级目录会在执行时创建。"/><Button variant="outlined" onClick={() => void onChooseDestination()}>选择文件夹</Button></Stack>}
       {preview && <Stack spacing={1}>
         <Alert severity={preview.conflictItems ? 'error' : 'success'}>预览完成：{preview.validItems} 项可执行，{preview.conflictItems} 项冲突。尚未修改文件。</Alert>
         {preview.warnings.map((warning) => <Alert key={warning} severity="info">{warning}</Alert>)}
@@ -431,23 +411,5 @@ function filterDuplicateGroups(groups: DuplicateGroup[], search: string) {
 }
 function unique(values: number[]) { return [...new Set(values)] }
 function uniqueStrings(values: string[]) { return [...new Set(values)] }
-function formatFileSize(value: number) {
-  if (!value) return '未知'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let size = value
-  let index = 0
-  while (size >= 1024 && index < units.length - 1) { size /= 1024; index += 1 }
-  return `${size.toFixed(index === 0 ? 0 : 1)} ${units[index]}`
-}
 function resolutionText(width: number, height: number) { return width > 0 && height > 0 ? `${width}x${height}` : '未知' }
 function ratingText(item: DuplicateMovie) { return item.userRatingSet ? `${item.userRating.toFixed(1)} / 5` : '未评分' }
-function fileNameFromPath(path: string) { return path.split(/[\\/]/).filter(Boolean).pop() ?? '' }
-function Summary({ label, value }: { label: string; value: string }) {
-  return <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 1.5, p: 1.25 }}>
-    <Typography variant="caption" color="text.secondary">{label}</Typography>
-    <Typography sx={{ fontWeight: 850 }}>{value}</Typography>
-  </Box>
-}
-function readOrganizerMode(): OrganizerMode {
-  return window.sessionStorage.getItem('lmm.organizer.mode') === 'batch' ? 'batch' : 'duplicates'
-}

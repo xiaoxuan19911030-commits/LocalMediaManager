@@ -9,7 +9,6 @@ public sealed record MetadataCompletionReportCleanup(
 public static class MetadataCompletionReportRetention
 {
     public const int RetentionDays = 90;
-    private const int MaximumFilesPerPass = 250;
     private static readonly Regex GeneratedReportName = new(
         @"^metadata-completion-[1-9][0-9]*-[0-9]{8}-[0-9]{6}\.(csv|md)$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
@@ -28,7 +27,6 @@ public static class MetadataCompletionReportRetention
         var failureReasons = new List<string>();
         foreach (string path in Directory.EnumerateFiles(reportRoot, "metadata-completion-*", SearchOption.TopDirectoryOnly))
         {
-            if (deleted + failed >= MaximumFilesPerPass) break;
             if (!GeneratedReportName.IsMatch(Path.GetFileName(path))) continue;
             checkedFiles++;
             try

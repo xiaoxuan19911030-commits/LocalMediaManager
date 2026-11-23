@@ -95,7 +95,7 @@ export function WorkspaceToolbar({ primaryActions, secondaryActions, compact = f
   </Stack>
 }
 
-export function FilterBar({ children, activeCount = 0, onClear }: { children: ReactNode; activeCount?: number; onClear?: () => void }) {
+function FilterBar({ children, activeCount = 0, onClear }: { children: ReactNode; activeCount?: number; onClear?: () => void }) {
   return <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 3, mb: 2 }}>
     <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.25} sx={{ alignItems: { xs: 'stretch', lg: 'center' } }}>
       <Box sx={{ flex: 1, minWidth: 0, '& .MuiTextField-root': { minWidth: 126 }, '& .MuiInputBase-root': { minHeight: 40 }, '& .MuiButton-root': { minHeight: 40 } }}>{children}</Box>
@@ -106,7 +106,7 @@ export function FilterBar({ children, activeCount = 0, onClear }: { children: Re
   </Paper>
 }
 
-export function WorkspaceLoading() {
+function WorkspaceLoading() {
   return <Box sx={{ minHeight: 320, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box>
 }
 

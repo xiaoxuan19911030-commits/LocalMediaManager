@@ -24,3 +24,33 @@ internal static class MediaResourceTypes
         return null;
     }
 }
+
+internal static class MediaFileExtensions
+{
+    public static readonly HashSet<string> PlayableVideoExtensions = new(StringComparer.OrdinalIgnoreCase) {
+        ".mp4", ".m4v", ".mkv", ".avi", ".wmv", ".mov", ".ts", ".m2ts", ".flv", ".webm", ".vob", ".mpg", ".mpeg",
+    };
+
+    public static readonly HashSet<string> LibraryVideoExtensions = new(
+        PlayableVideoExtensions.Concat([".iso", ".rmvb"]),
+        StringComparer.OrdinalIgnoreCase);
+
+    public static readonly HashSet<string> FilenameStripExtensions = new(
+        LibraryVideoExtensions.Concat([".strm", ".nfo"]),
+        StringComparer.OrdinalIgnoreCase);
+
+    public static bool IsPlayableVideoFile(string path) =>
+        PlayableVideoExtensions.Contains(Path.GetExtension(path));
+
+    public static bool IsLibraryVideoFile(string path) =>
+        LibraryVideoExtensions.Contains(Path.GetExtension(path));
+
+    public static string StripKnownExtension(string value)
+    {
+        string normalized = (value ?? string.Empty).Replace('\\', '/');
+        int slash = normalized.LastIndexOf('/');
+        string name = (slash >= 0 ? normalized[(slash + 1)..] : normalized).Trim();
+        int dot = name.LastIndexOf('.');
+        return dot > 0 && FilenameStripExtensions.Contains(name[dot..]) ? name[..dot].Trim() : name;
+    }
+}

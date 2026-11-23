@@ -142,6 +142,87 @@ internal static class SqlitePriority
         return true;
     }
 
+    internal static async Task<SqliteConnection> OpenAsync(
+        string databasePath,
+        SqliteOpenMode mode = SqliteOpenMode.ReadWriteCreate,
+        CancellationToken token = default,
+        bool foreground = false,
+        int? busyTimeoutOverrideMs = null,
+        bool pooling = true)
+    {
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = databasePath,
+            Mode = mode,
+            Cache = SqliteCacheMode.Private,
+            Pooling = pooling,
+        }.ToString());
+        await connection.OpenAsync(token);
+        if (foreground)
+            await ConfigureForegroundConnectionAsync(connection, mode, token, busyTimeoutOverrideMs);
+        else
+            await ConfigureConnectionAsync(connection, mode, token);
+        return connection;
+    }
+
+    internal static Task<SqliteConnection> OpenReadOnlyAsync(
+        string databasePath,
+        CancellationToken token = default,
+        bool foreground = false,
+        bool pooling = true) =>
+        OpenAsync(databasePath, SqliteOpenMode.ReadOnly, token, foreground, pooling: pooling);
+
+    internal static async Task<bool> TableExistsAsync(
+        SqliteConnection connection,
+        string tableName,
+        CancellationToken token = default,
+        SqliteTransaction? transaction = null)
+    {
+        await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name=$name LIMIT 1";
+        command.Parameters.AddWithValue("$name", tableName);
+        return await command.ExecuteScalarAsync(token) is not null;
+    }
+
+    internal static async Task<bool> ColumnExistsAsync(
+        SqliteConnection connection,
+        string tableName,
+        string columnName,
+        CancellationToken token = default,
+        SqliteTransaction? transaction = null)
+    {
+        if (!await TableExistsAsync(connection, tableName, token, transaction))
+            return false;
+        await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT 1 FROM pragma_table_info($table) WHERE lower(name)=lower($column) LIMIT 1";
+        command.Parameters.AddWithValue("$table", tableName);
+        command.Parameters.AddWithValue("$column", columnName);
+        return await command.ExecuteScalarAsync(token) is not null;
+    }
+
+    internal static long ComputeDatabaseTicksStamp(string databasePath) =>
+        new[] { databasePath, databasePath + "-wal", databasePath + "-shm" }
+            .Where(File.Exists)
+            .Select(File.GetLastWriteTimeUtc)
+            .Select(value => value.Ticks)
+            .DefaultIfEmpty(0)
+            .Max();
+
+    internal static string ComputeDatabaseFileStamp(string databasePath)
+    {
+        static string Part(string filePath)
+        {
+            try {
+                var info = new FileInfo(filePath);
+                return info.Exists ? $"{info.Length}:{info.LastWriteTimeUtc.Ticks}" : "0";
+            } catch {
+                return "0";
+            }
+        }
+        return $"{Part(databasePath)}|{Part(databasePath + "-wal")}";
+    }
+
     internal static async Task TryOptimizeAndCheckpointAsync(string databasePath, CancellationToken token = default)
     {
         if (string.IsNullOrWhiteSpace(databasePath) || !File.Exists(databasePath)) return;

@@ -172,7 +172,7 @@ public sealed partial class SafeDeleteWorkflowTests
     public async Task DuplicateConfirmationsReuseQueuedTaskAndFreshPreviewUsesCurrentIdentity()
     {
         var files=new ContentIdentityFiles();
-        using var service=new SafeDeleteWorkflowService(Database,writer,new TaskLogService(Database),ratings,permanentFiles:files,orphanImageRoot:root);
+        using var service=new SafeDeleteWorkflowService(Database,writer,new TaskLogService(Database),permanentFiles:files,orphanImageRoot:root);
         var preview=await service.PreviewAsync(new([1],"permanent"));
         var deletion=await service.ExecuteAsync(new SafeDeletePreviewCommand([1],"permanent"),new(preview.ConfirmationToken,true,1,true));
         await service.StartAsync(default);
@@ -183,7 +183,7 @@ public sealed partial class SafeDeleteWorkflowTests
         // The confirmed resource still has the same path/ownership but the old
         // snapshot ticket no longer describes its content.
         await File.WriteAllTextAsync(nfo,"<movie>new fixture content</movie>");
-        using var resumed=new SafeDeleteWorkflowService(Database,writer,new TaskLogService(Database),ratings,permanentFiles:files,orphanImageRoot:root);
+        using var resumed=new SafeDeleteWorkflowService(Database,writer,new TaskLogService(Database),permanentFiles:files,orphanImageRoot:root);
         var candidates=await resumed.OrphanPageAsync(null,"Confirmed",200,0);
         var ids=candidates.Items.Select(i=>i.Id).ToArray();
         var first=await resumed.PreviewOrphanCleanAsync(new(ids));

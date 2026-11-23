@@ -2,8 +2,10 @@
   "minimumAutoSyncConfidence": 0.8,
   "noiseRules": [
     { "id": "BracketNoise", "pattern": "[\\[【（(][^\\]】）)]{0,80}[\\]】）)]", "replacement": " " },
-    { "id": "DomainPrefix", "pattern": "(?i)(?:https?://)?(?:www\\.)?[a-z0-9-]+(?:\\.[a-z0-9-]+)+(?:[/@_-]+)", "replacement": " " },
-    { "id": "CodecNoise", "pattern": "(?i)(?<![A-Z0-9])(?:H\\.?26[45]|HEVC|AV1|XVID|BLURAY|WEB[-_. ]?DL)(?![A-Z0-9])", "replacement": " " }
+    { "id": "DomainPrefix", "pattern": "(?i)(?:https?://)?(?:www\\.)?[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.(?:com|net|org|xyz|vip|top|cc|me|tv|cn|jp|tw|hk|io|co|la|pw|gg|to|sx|info|site|app|club|pro|one|live|fun|icu|win|bid|stream|online|space|store|tech|wiki|work|moe)(?:[/@_\\-\\s]+|(?=$))", "replacement": " " },
+    { "id": "ForumTagNoise", "pattern": "(?i)(?:^|[\\s_\\-@])(?:第一[會会]所新片@)?SIS001@", "replacement": " " },
+    { "id": "GluedFrameRateNoise", "pattern": "(?i)(?<=\\d{3})(?:4K)?(?:60|120)FPS(?=$|[^A-Z0-9])", "replacement": " " },
+    { "id": "CodecNoise", "pattern": "(?i)(?<![A-Z0-9])(?:H\\.?26[45]|HEVC|AV1|XVID|BLURAY|WEB[-_. ]?DL|4K60FPS|60FPS|120FPS)(?![A-Z0-9])", "replacement": " " }
   ],
   "candidateRules": [
     { "id": "Fc2Ppv", "priority": 100, "pattern": "(?i)(?<![A-Z0-9])FC2[\\s._-]*(?:PPV[\\s._-]*)?(?<number>\\d{5,9})(?!\\d)", "replacement": "FC2-PPV-${number}", "confidence": 0.99 },
@@ -13,15 +15,16 @@
     { "id": "Luxu", "priority": 94, "pattern": "(?i)(?<![A-Z0-9])(?<studio>\\d{3})LUXU[\\s._-]*(?<number>\\d{3,6})(?!\\d)", "replacement": "${studio}LUXU-${number}", "confidence": 0.98 },
     { "id": "NumericStudioSeparated", "priority": 92, "pattern": "(?i)(?<![A-Z0-9])(?<studio>\\d{2,4})(?<prefix>[A-Z]{2,10})[-_. ]+(?<number>\\d{2,7})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${studio}${prefix}-${number}", "confidence": 0.97 },
     { "id": "NumericStudioCompact", "priority": 91, "pattern": "(?i)(?<![A-Z0-9])(?<studio>\\d{2,4})(?<prefix>[A-Z]{2,10})(?<number>\\d{2,7})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${studio}${prefix}-${number}", "confidence": 0.90 },
+    { "id": "SubSeriesSeparated", "priority": 85, "pattern": "(?i)(?<![A-Z0-9])(?<prefix>[A-Z]{2,8})[-_. ]+(?<series>[A-Z])(?<number>\\d{2,4})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}-${series}${number}", "confidence": 0.95 },
     { "id": "StandardSeparated", "priority": 80, "pattern": "(?i)(?<![A-Z0-9])(?<prefix>[A-Z]{2,12})[-_. ]+(?<number>\\d{2,12})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}-${number}", "confidence": 0.97 },
     { "id": "StandardCompact", "priority": 70, "pattern": "(?i)(?<![A-Z0-9])(?<prefix>[A-Z]{2,12})(?<number>\\d{2,12})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}-${number}", "confidence": 0.9 }
   ],
   "suffixRules": [
-    { "id": "UncensoredSuffix", "pattern": "(?i)^[\\s._-]*(?:UNCENSORED|UNCUT|LEAKED|LEAK|UC|UN|U|无码|流出)(?=$|[^A-Z0-9])" },
+    { "id": "UncensoredSuffix", "pattern": "(?i)^[\\s._-]*(?:UNCENSORED|UNCUT|LEAKED|LEAK|UC|UN|U|WM|无码|流出)(?=$|[^A-Z0-9])" },
     { "id": "SubtitleSuffix", "pattern": "(?i)^[\\s._-]*(?:中文字幕|中字|CHS|CHT|CH|SUB)(?=$|[^A-Z0-9])" },
-    { "id": "AiCrackedSuffix", "pattern": "(?i)^[\\s._-]*(?:CRACKED|LTX|UMR|破解)(?=$|[^A-Z0-9])" },
-    { "id": "QualitySuffix", "pattern": "(?i)^[\\s._-]*(?:AI4K|AI|UPSCALE|2160P|1080P|HDR|REMASTER|FINAL|FIX|8K|4K|2K|VR)(?=$|[^A-Z0-9])" },
-    { "id": "EditionSuffix", "pattern": "(?i)^[\\s._-]*(?:J|A|B|C)(?=$|[^A-Z0-9])" }
+    { "id": "AiCrackedSuffix", "pattern": "(?i)^[\\s._-]*(?:CRACKED|LTX(?:MAX)?|LXT|UMR|PJ|破解)(?=$|[^A-Z0-9])" },
+    { "id": "QualitySuffix", "pattern": "(?i)^[\\s._-]*(?:AI4K|AI|UPSCALE|2160P|1080P|HDR|REMASTER|RESTORED|FINAL|FIX|HHB|HH|FHD|UHD|HD|SD|4KS|8K|4K|2K|1K|VR)(?=$|[^A-Z0-9])" },
+    { "id": "EditionSuffix", "pattern": "(?i)^[\\s._-]*(?:J|A|B|C|S)(?=$|[^A-Z0-9])" }
   ],
   "partRules": [
     { "id": "NumericPart", "pattern": "(?i)^[\\s._-]+(?<part>\\d{1,4})(?=$|[^A-Z0-9])" },

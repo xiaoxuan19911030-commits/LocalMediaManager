@@ -1093,8 +1093,43 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         await using SqliteConnection verify = await Open();
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=8 AND ImageType='Screenshot'"));
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=8 AND ImageType='GeneratedCard' AND SourceProvider='ManualDisplay' AND Ownership='User' AND IsLocked=1"));
-        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=8 AND ImageType='Preview' AND SourceProvider='ManualDisplay' AND Ownership='User' AND IsLocked=1"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=8 AND ImageType='Fanart' AND SourceProvider='ManualDisplay' AND Ownership='User' AND IsLocked=1"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=8 AND ImageType='Preview'"));
         Assert.Equal("Manual", (await new CoverResolver(Database).ResolveAsync(8))?.Source);
+    }
+
+    [Fact]
+    public async Task ScreenshotDisplaySelectionCanSetWallAndDetailCoversIndependently()
+    {
+        string shotWall = Path.Combine(root, "shot-wall.png");
+        string shotDetail = Path.Combine(root, "shot-detail.png");
+        await File.WriteAllBytesAsync(shotWall, CreatePng(320, 180, SKColors.Orange));
+        await File.WriteAllBytesAsync(shotDetail, CreatePng(640, 360, SKColors.Teal));
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection connection = await Open()) {
+            await InsertMovie(connection, 88, "LOCAL-088", "Local");
+            await Execute(connection, "INSERT INTO Images(Id,MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,IsDerived,ValidationStatus,CreatedAt,UpdatedAt) VALUES(881,88,'Screenshot',$wall,1,'FFmpeg','Generated',0,1,'Valid',$at,$at),(882,88,'Screenshot',$detail,0,'FFmpeg','Generated',0,1,'Valid',$at,$at)", ("$wall", shotWall), ("$detail", shotDetail), ("$at", at));
+        }
+
+        ImageWorkflowService service = new(Database, ImageRoot, Resolver());
+        ImageDisplaySelectionResult wallResult = await service.SetDisplayFromScreenshotAsync(88, 881, new(Confirmed: true, Target: "wall"));
+        Assert.True(wallResult.Changed);
+        await using (SqliteConnection verify = await Open()) {
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=88 AND ImageType='GeneratedCard' AND SourceProvider='ManualDisplay'"));
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=88 AND ImageType='Fanart' AND SourceProvider='ManualDisplay'"));
+        }
+
+        ImageDisplaySelectionResult detailResult = await service.SetDisplayFromScreenshotAsync(88, 882, new(Confirmed: true, Target: "detail"));
+        Assert.True(detailResult.Changed);
+        await using (SqliteConnection verify = await Open()) {
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=88 AND ImageType='GeneratedCard' AND SourceProvider='ManualDisplay'"));
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=88 AND ImageType='Fanart' AND SourceProvider='ManualDisplay'"));
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=88 AND ImageType='Preview'"));
+        }
+        await using ImageAssetService assets = new(Database, ImageRoot);
+        ImageAssetContent? detailCover = await assets.ResolveMovieAsync(88, "original", "fanart");
+        Assert.NotNull(detailCover);
+        Assert.Contains("Fanart", detailCover!.Path, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -12,8 +12,8 @@ import { useNavigate, useParams } from 'react-router'
 import { MovieWall } from '@/components/workspace/MovieWall'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
-import { bridge, serverOrigin } from '@/services/bridge'
-import { invalidateImageResource } from '@/services/imageResources'
+import { bridge } from '@/services/bridge'
+import { actorAvatarUrl, invalidateImageResource } from '@/services/imageResources'
 import type { ActorDetail, ActorProfileCandidate } from '@/types/media'
 
 const fallbackText = (value?: string | number) => value === undefined || value === null || value === '' ? '暂无' : String(value)
@@ -153,7 +153,7 @@ export default function ActorDetailPage() {
     </Stack>}>{error || '演员不存在。'}</Alert>
   }
 
-  const avatarUrl = `${serverOrigin()}/api/actors/${actorId}/image?variant=thumbnail`
+  const avatarUrl = actorAvatarUrl(actorId)
 
   const applyCandidate = async (candidate: ActorProfileCandidate) => {
     if (!actor) return

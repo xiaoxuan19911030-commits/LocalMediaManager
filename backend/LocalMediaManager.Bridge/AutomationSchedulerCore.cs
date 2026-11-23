@@ -26,14 +26,16 @@ public static class AutomationSchedulerCore
     public const string DatabaseBackupPlanKey = "database_backup";
     public const string CleanupPlanKey = "cleanup";
     public const string HealthCheckPlanKey = "health_check";
+    public const string ActorProfileCompletePlanKey = "actor_profile_complete";
 
     public static IReadOnlyList<AutomationPlanDefinition> BuiltInPlans { get; } =
     [
         new(LibraryScanPlanKey, "媒体库自动扫描", "增量和全库扫描由同一计划管理。", "LibraryScan", true, false),
         new(MetadataSyncPlanKey, "元数据自动同步", "每天同步需要更新的影片元数据。", "MetadataSync", true, false),
         new(DatabaseBackupPlanKey, "数据库自动备份", "每天创建并校验数据库备份。", "DatabaseBackup", true, false),
-        new(CleanupPlanKey, "自动清理", "每天清理已达到保留期限且未被保护的临时资源。", "Cleanup", true, false),
+        new(CleanupPlanKey, "自动清理", "按固定规则清理过期任务记录、30 天历史日志、过期报告及残留临时文件。", "Cleanup", true, false),
         new(HealthCheckPlanKey, "媒体库健康检查", "按顺序检查媒体、资料、图片、路径和任务状态，只记录问题。", "HealthCheck", true, false),
+        new(ActorProfileCompletePlanKey, "演员资料与头像自动补全", "定期从 Amane、MetaTube 和 JavBus 补全缺失的演员资料与头像。", "ActorProfileComplete", true, false),
     ];
 
     public static IReadOnlyList<AutomationScheduleDefinition> BuiltInSchedules { get; } =
@@ -43,8 +45,9 @@ public static class AutomationSchedulerCore
         new(MetadataSyncPlanKey, "default", "元数据同步", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(4, 0), 127),
         new(DatabaseBackupPlanKey, "default", "数据库备份", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(10, 0), 127),
         new(CleanupPlanKey, "default", "自动清理", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(11, 0), 127),
-        new(HealthCheckPlanKey, "incremental", "增量健康检查", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(1, 30), 127),
-        new(HealthCheckPlanKey, "full", "全量健康检查", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(1, 30), 64),
+        new(HealthCheckPlanKey, "incremental", "增量健康检查", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(2, 30), 127),
+        new(HealthCheckPlanKey, "full", "全量健康检查", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(2, 30), 64),
+        new(ActorProfileCompletePlanKey, "default", "补全缺失演员资料与头像", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(3, 30), 64),
     ];
 
     public static AutomationPlanDefinition? FindBuiltIn(string key) => BuiltInPlans.FirstOrDefault(p => string.Equals(p.PlanKey, key, StringComparison.OrdinalIgnoreCase));

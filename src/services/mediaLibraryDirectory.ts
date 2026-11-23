@@ -21,10 +21,3 @@ export function normalizeNasMediaPath(value: string): string {
   return result
 }
 
-export async function selectMediaLibraryDirectory(
-  webClient: boolean,
-  desktopChooser: () => Promise<string | null>,
-): Promise<string | null> {
-  if (webClient) return NAS_MEDIA_ROOT
-  return desktopChooser()
-}

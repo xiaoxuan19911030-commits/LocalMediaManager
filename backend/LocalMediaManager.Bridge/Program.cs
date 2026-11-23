@@ -20,8 +20,6 @@ string bridgeUrl = Environment.GetEnvironmentVariable("LMM_PUBLIC_SERVER_ORIGIN"
     ?? listenUrl;
 string nextDataRoot = Environment.GetEnvironmentVariable("LMM_DATA_ROOT")
     ?? @"D:\自用软件\部署安装目录\本地媒体管理器\数据";
-string installedRoot = Environment.GetEnvironmentVariable("LMM_LEGACY_ROOT")
-    ?? nextDataRoot;
 string databasePath = Environment.GetEnvironmentVariable("LMM_DATABASE_PATH")
     ?? Path.Combine(nextDataRoot, "data", "LocalMediaManager.db");
 string installRoot = ResolveInstallRoot(AppContext.BaseDirectory);
@@ -83,7 +81,6 @@ builder.Services.AddCors(options => options.AddDefaultPolicy(policy =>
         .AllowAnyHeader()
         .AllowAnyMethod()
         .SetPreflightMaxAge(TimeSpan.FromHours(2))));
-builder.Services.AddSingleton(new RatingHistoryService(databasePath));
 builder.Services.AddSingleton<ResourceAccessTicketService>();
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ResourceAccessTicketService>());
 builder.Services.AddSingleton(new RemoteDeviceAuthService(databasePath));
@@ -91,20 +88,16 @@ builder.Services.AddSingleton<IMovieNumberExtractor>(_ => new MovieNumberExtract
     Path.Combine(AppContext.BaseDirectory, "movie-number-rules.json")));
 builder.Services.AddSingleton(serviceProvider => new MovieNumberManagementService(
     databasePath, serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
-builder.Services.AddSingleton(serviceProvider => new ProductWriter(databasePath, serviceProvider.GetRequiredService<RatingHistoryService>()));
+builder.Services.AddSingleton(new ProductWriter(databasePath));
 builder.Services.AddSingleton(new MovieGroupingWorkflowService(databasePath));
 builder.Services.AddSingleton(new TagCatalogService(databasePath));
 builder.Services.AddSingleton(new PlaybackSettingsService(databasePath, configDatabasePath));
 builder.Services.AddHttpClient("MetadataImages")
     .ConfigurePrimaryHttpMessageHandler(() => ExternalImageHttpClient.CreateSocketsHandler(
         Environment.GetEnvironmentVariable("LMM_EXTERNAL_IMAGE_PROXY")));
-foreach (string providerName in new[] { "Amane", "JavBus", "DMM", "JavDB", "Minnano", "Wikipedia JP" })
-    builder.Services.AddHttpClient(providerName).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler {
-        AllowAutoRedirect = false,
-        AutomaticDecompression = DecompressionMethods.All,
-        UseCookies = false,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-    });
+foreach (string providerName in new[] { "Amane", "MetaTube", "JavBus", "Minnano", "Wikipedia JP" })
+    builder.Services.AddHttpClient(providerName).ConfigurePrimaryHttpMessageHandler(() =>
+        ProviderHttpClients.CreateSocketsHandler(ProviderNetworkSettingsDto.Default, allowAutoRedirect: false));
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton(new MetadataAutoSyncFailureService(databasePath));
 builder.Services.AddSingleton(serviceProvider => new LibraryWorkflowService(
@@ -130,12 +123,9 @@ builder.Services.AddSingleton(serviceProvider => new MetadataHealthAnalysisServi
     nextDataRoot));
 builder.Services.AddSingleton(serviceProvider => new DashboardSnapshotService(databasePath, bridgeUrl,
     serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(), nextDataRoot));
-builder.Services.AddSingleton(sp => new MovieMetadataImporter(databasePath, sp.GetRequiredService<MetadataWriteService>()));
 builder.Services.AddSingleton(sp => new MovieImageImporter(
     databasePath,
     imageRoot,
-    sp.GetRequiredService<MediaStoragePathResolver>(),
-    sp.GetRequiredService<ImageDownloadService>(),
     sp.GetRequiredService<IHttpClientFactory>()));
 builder.Services.AddSingleton(new TaskLogService(databasePath));
 builder.Services.AddSingleton(new AutomationPlanStore(databasePath));
@@ -144,7 +134,9 @@ builder.Services.AddSingleton(new CustomAutomationPlanService(databasePath));
 builder.Services.AddSingleton(new HealthCheckService(databasePath));
 builder.Services.AddSingleton(serviceProvider => new AutomationMaintenanceHandler(
     serviceProvider.GetRequiredService<DataSafetyService>(), databasePath,
-    serviceProvider.GetRequiredService<AutomationCleanupStatusStore>(), Path.Combine(nextDataRoot, "reports")));
+    serviceProvider.GetRequiredService<AutomationCleanupStatusStore>(), Path.Combine(nextDataRoot, "reports"),
+    serviceProvider.GetRequiredService<LogMaintenanceService>(),
+    serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
 builder.Services.AddSingleton<UnifiedAutomationScheduler>();
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<UnifiedAutomationScheduler>());
 builder.Services.AddSingleton(new FfmpegLocator(databasePath, AppContext.BaseDirectory));
@@ -177,9 +169,6 @@ builder.Services.AddSingleton(serviceProvider => new ImageWorkflowService(
     serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
 builder.Services.AddSingleton(new DataSafetyService(databasePath, configDatabasePath, imageRoot));
 builder.Services.AddSingleton(new LogMaintenanceService(Path.Combine(nextDataRoot, "logs")));
-builder.Services.AddHostedService(serviceProvider => new ApplicationLogRetentionWorker(
-    serviceProvider.GetRequiredService<LogMaintenanceService>(), databasePath,
-    serviceProvider.GetRequiredService<ILogger<ApplicationLogRetentionWorker>>()));
 builder.Services.AddSingleton(new PerformanceDiagnosticsService(nextDataRoot, databasePath));
 builder.Services.AddSingleton(serviceProvider => new SqliteDiagnosticScanService(
     databasePath,
@@ -200,29 +189,21 @@ builder.Services.AddSingleton(serviceProvider => new SettingsSaveCoordinator(
     configDatabasePath,
     serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
     serviceProvider.GetRequiredService<NfoService>(),
-    serviceProvider.GetRequiredService<PlaybackSettingsService>(),
-    serviceProvider.GetRequiredService<RatingHistoryService>()));
+    serviceProvider.GetRequiredService<PlaybackSettingsService>()));
 builder.Services.AddSingleton<MetaTubeProvider>();
-builder.Services.AddSingleton<MdcNgProvider>();
 builder.Services.AddSingleton<AmaneProvider>();
-builder.Services.AddSingleton<MetadataSyncService>();
 builder.Services.AddSingleton<JavBusProvider>();
-builder.Services.AddSingleton<MockMetadataProvider>();
 builder.Services.AddSingleton(serviceProvider => new ProviderManager(
     new IMetadataProvider[] {
-        serviceProvider.GetRequiredService<MdcNgProvider>(),
         serviceProvider.GetRequiredService<AmaneProvider>(),
         serviceProvider.GetRequiredService<MetaTubeProvider>(),
         serviceProvider.GetRequiredService<JavBusProvider>(),
-        serviceProvider.GetRequiredService<MockMetadataProvider>(),
     }, serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
 builder.Services.AddSingleton<ProviderPlaygroundService>();
-builder.Services.AddSingleton<DmmProvider>();
-builder.Services.AddSingleton<JavDbProvider>();
 builder.Services.AddSingleton<MinnanoActorProfileProvider>();
 builder.Services.AddSingleton<WikipediaJpActorProfileProvider>();
 builder.Services.AddSingleton<AmaneActorProfileProvider>();
-builder.Services.AddSingleton<MockActorProfileProvider>();
+builder.Services.AddSingleton<MetaTubeActorProfileProvider>();
 builder.Services.AddSingleton(new ActorProfileService(databasePath));
 builder.Services.AddSingleton(serviceProvider => new ActorProfileProviderService(
     databasePath,
@@ -233,7 +214,7 @@ builder.Services.AddSingleton(serviceProvider => new ActorProfileProviderService
     serviceProvider.GetRequiredService<MovieImageImporter>(),
     serviceProvider.GetRequiredService<JavBusProvider>(),
     serviceProvider.GetRequiredService<AmaneActorProfileProvider>(),
-    serviceProvider.GetRequiredService<MockActorProfileProvider>()));
+    serviceProvider.GetRequiredService<MetaTubeActorProfileProvider>()));
 builder.Services.AddSingleton(serviceProvider => new ActorProfileCompleteTaskService(
     databasePath,
     serviceProvider.GetRequiredService<ActorProfileProviderService>(),
@@ -246,7 +227,6 @@ builder.Services.AddSingleton<AdaptiveMetadataScheduler>();
 builder.Services.AddSingleton<AdaptiveMetadataConcurrency>();
 builder.Services.AddSingleton<IMetadataProvider>(serviceProvider => new CompositeMetadataProvider(
     serviceProvider.GetRequiredService<ProviderManager>(),
-    serviceProvider.GetRequiredService<MdcNgProvider>(),
     serviceProvider.GetRequiredService<AmaneProvider>(),
     serviceProvider.GetRequiredService<MetaTubeProvider>(),
     serviceProvider.GetRequiredService<JavBusProvider>(),
@@ -273,7 +253,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     imageWorkflow: serviceProvider.GetRequiredService<ImageWorkflowService>(),
     generatedCoverSettings: serviceProvider.GetRequiredService<GeneratedCoverSettingsService>(),
     httpClients: serviceProvider.GetRequiredService<IHttpClientFactory>(),
-    adaptiveConcurrency: serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>()));
+    adaptiveConcurrency: serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>(),
+    actorImageImporter: serviceProvider.GetRequiredService<MovieImageImporter>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataSyncExecutor>());
 builder.Services.AddSingleton<MetadataSyncAutomationHandler>();
 builder.Services.AddSingleton(serviceProvider => new LibraryScanAutomationHandler(
@@ -320,8 +301,7 @@ builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequired
 builder.Services.AddSingleton(serviceProvider => new SafeDeleteWorkflowService(
     databasePath,
     serviceProvider.GetRequiredService<ProductWriter>(),
-    serviceProvider.GetRequiredService<TaskLogService>(),
-    serviceProvider.GetRequiredService<RatingHistoryService>(), permanentFiles: PermanentFileDeletion.FromEnvironment(), orphanImageRoot: imageRoot));
+    serviceProvider.GetRequiredService<TaskLogService>(), permanentFiles: PermanentFileDeletion.FromEnvironment(), orphanImageRoot: imageRoot));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<SafeDeleteWorkflowService>());
 builder.Services.AddSingleton(serviceProvider => new DuplicateOrganizerWorkflowService(
     databasePath,
@@ -343,6 +323,7 @@ var app = builder.Build();
 // Register business adapters only after the complete service graph exists. Disabled
 // plans remain inert; no scan, sync, backup or cleanup is started during startup.
 {
+    await app.Services.GetRequiredService<AutomationPlanStore>().EnsureBuiltInPlansAsync();
     UnifiedAutomationScheduler scheduler = app.Services.GetRequiredService<UnifiedAutomationScheduler>();
     scheduler.RegisterHandler("LibraryScan", app.Services.GetRequiredService<LibraryScanAutomationHandler>().AsSchedulerHandler());
     scheduler.RegisterHandler("MetadataSync", app.Services.GetRequiredService<MetadataSyncAutomationHandler>().ExecuteAsync);
@@ -351,6 +332,9 @@ var app = builder.Build();
     scheduler.RegisterHandler("Cleanup", maintenance.CleanupAsync);
     scheduler.RegisterHandler("CustomCheck", app.Services.GetRequiredService<CustomAutomationPlanService>().ExecuteScheduledCheckAsync);
     scheduler.RegisterHandler("HealthCheck", app.Services.GetRequiredService<HealthCheckService>().ExecuteScheduledAsync);
+    ActorProfileCompleteTaskService actorComplete = app.Services.GetRequiredService<ActorProfileCompleteTaskService>();
+    scheduler.RegisterHandler("ActorProfileComplete", async (_, _, token) =>
+        (await actorComplete.EnqueueAsync(new ActorProfileCompleteCommand("", 24, AllActors: true), token)).TaskId);
 }
 PerformanceDiagnosticsRuntime.Service = app.Services.GetRequiredService<PerformanceDiagnosticsService>();
 app.Lifetime.ApplicationStarted.Register(() => {
@@ -666,16 +650,9 @@ app.MapPut("/api/settings/providers/metatube", async (MetaTubeSettingsDto input,
 app.MapPost("/api/settings/providers/amane/test", async (AmaneSettingsDto input, AmaneProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
     Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { Amane = MetadataProviderSettingsService.NormalizeAmane(input) }, token)));
 app.MapPost("/api/settings/providers/metatube/test", async (MetaTubeSettingsDto input, MetaTubeProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
-    Results.Ok(await provider.TestConnectionAsync(new(input with { BaseUrl = input.BaseUrl.Trim().TrimEnd('/') + "/" }, await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()) { MdcNg = await settingsService.ReadMdcNgAsync() }, token)));
+    Results.Ok(await provider.TestConnectionAsync(new(input with { BaseUrl = input.BaseUrl.Trim().TrimEnd('/') + "/" }, await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()), token)));
 app.MapPost("/api/settings/providers/javbus/test", async (JavBusSettingsDto input, JavBusProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
-    Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), MetadataProviderSettingsService.NormalizeJavBus(input), Network: await settingsService.ReadNetworkAsync()) { MdcNg = await settingsService.ReadMdcNgAsync() }, token)));
-app.MapGet("/api/search/remote", async (string q, string? kind, JavDbProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
-    Results.Ok(await provider.SearchKeywordAsync(q, kind ?? "code",
-        new(await settingsService.ReadMetaTubeAsync(), await settingsService.ReadJavBusAsync(), null, await settingsService.ReadDmmAsync(), await settingsService.ReadJavDbAsync(), await settingsService.ReadNetworkAsync()), token)));
-app.MapPost("/api/settings/providers/minnano/test", async (WebMetadataSettingsDto input, MinnanoActorProfileProvider provider, CancellationToken token) =>
-    Results.Ok(await provider.TestConnectionAsync(MetadataProviderSettingsService.NormalizeWeb(input, "Minnano"), token)));
-app.MapPost("/api/settings/providers/wikipedia-jp/test", async (WebMetadataSettingsDto input, WikipediaJpActorProfileProvider provider, CancellationToken token) =>
-    Results.Ok(await provider.TestConnectionAsync(MetadataProviderSettingsService.NormalizeWeb(input, "Wikipedia JP"), token)));
+    Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), MetadataProviderSettingsService.NormalizeJavBus(input), Network: await settingsService.ReadNetworkAsync()), token)));
 app.MapPost("/api/settings/providers/diagnostics", async (ProviderDiagnosticsService service, CancellationToken token) =>
     Results.Ok(await service.ProbeAsync(token)));
 app.MapGet("/api/developer/providers", async (ProviderPlaygroundService service, CancellationToken token) =>
@@ -829,12 +806,6 @@ app.MapPut("/api/automation/custom-plans/{planId:long}/enabled", async (long pla
 app.MapDelete("/api/automation/custom-plans/{planId:long}", async (long planId, CustomAutomationPlanService service, CancellationToken token) =>
 {
     await service.DeleteAsync(planId, token); return Results.NoContent();
-});
-app.MapPost("/api/automation/checks/{check}", async (string check, AutomationCheckRequest? request, CustomAutomationPlanService service, CancellationToken token) =>
-{
-    if (!Enum.TryParse<AutomationCheckKind>(check, true, out var kind)) return Results.BadRequest("不支持的自动化检查。");
-    TimeSpan? threshold = request?.LongRunningAfterMinutes is int minutes && minutes > 0 ? TimeSpan.FromMinutes(minutes) : null;
-    return Results.Ok(await service.RunCheckAsync(kind, threshold, request?.Limit ?? 200, token));
 });
 app.MapGet("/api/health-check/latest", async (HealthCheckService service, CancellationToken token) => Results.Ok(await service.ReadLatestAsync(token)));
 app.MapPost("/api/health-check/run", async (HealthCheckRunCommand? command, HealthCheckService service, CancellationToken token) =>
@@ -1068,6 +1039,12 @@ app.MapPost("/api/videos/{movieId:long}/number/reidentify", async (long movieId,
     Results.Ok(await service.ReidentifyAsync(movieId)));
 app.MapPut("/api/videos/{movieId:long}/number", async (long movieId, MovieNumberUpdateCommand command, MovieNumberManagementService service) =>
     Results.Ok(await service.ReidentifyAsync(movieId, command.Number)));
+app.MapPost("/api/maintenance/number-repair/preview", async (BatchNumberRepairPreviewCommand? command, MovieNumberManagementService service, CancellationToken token) =>
+    Results.Ok(await service.PreviewBatchRepairAsync(command ?? new(), token)));
+app.MapPost("/api/maintenance/number-repair/execute", async (BatchNumberRepairExecuteCommand command, MovieNumberManagementService service, CancellationToken token) =>
+    Results.Ok(await service.ExecuteBatchRepairAsync(command, token)));
+app.MapPost("/api/tags/apply-filename-suffixes", async (long? libraryId, CancellationToken token) =>
+    Results.Ok(await FilenameSuffixTagService.BackfillAllMoviesAsync(databasePath, libraryId, token)));
 
 app.MapPatch("/api/videos/{movieId:long}/state", async (long movieId, UserStateCommand command, ProductWriter writer) =>
     Results.Ok(await writer.SetUserStateAsync(movieId, command)));
@@ -1109,21 +1086,10 @@ app.MapPut("/api/videos/{movieId:long}/actors", async (long movieId, MovieActors
 app.MapGet("/api/actors/repair-preview", async (ProductWriter writer) => Results.Ok(await writer.PreviewActorRepairAsync()));
 app.MapPost("/api/actors/repair", async (ConfirmCommand command, ProductWriter writer) => Results.Ok(await writer.ApplyActorRepairAsync(command)));
 
-app.MapPost("/api/videos/{movieId:long}/remember-rating", async (long movieId, ProductWriter writer) =>
-    Results.Ok(new { remembered = await writer.RememberDeletedRatingAsync(movieId) }));
-app.MapPost("/api/videos/{movieId:long}/restore-rating", async (long movieId, ProductWriter writer) =>
-    Results.Ok(new { restored = await writer.RestoreDeletedRatingAsync(movieId) }));
 app.MapGet("/api/videos/{movieId:long}/delete-preview", async (long movieId, ProductWriter writer) =>
     Results.Ok(await writer.PreviewDeleteMovieAsync(movieId)));
 app.MapPost("/api/videos/{movieId:long}/delete", async (long movieId, ConfirmCommand command, ProductWriter writer) =>
     Results.Ok(await writer.DeleteMovieAsync(movieId, command)));
-
-app.MapGet("/api/covers/{code}", (string code) => {
-    string? path = FindCover(imageRoot, code);
-    return path is null
-        ? Results.NotFound()
-        : Results.File(path, ContentType(path), enableRangeProcessing: true);
-});
 
 app.MapGet("/api/images/{movieId:long}/primary", async (long movieId, string? variant, string? source, HttpContext context, ResourceAccessTicketService tickets, ImageAssetService images, CancellationToken token) => {
     if (!tickets.Validate(context.Items["LMM.ResourceTicket"] as string ?? string.Empty, movieId, "image", "movie")) return Results.Unauthorized();
@@ -1181,20 +1147,12 @@ app.MapGet("/api/videos/{movieId:long}/nfo/import-preview", async (long movieId,
     Results.Ok(await nfo.PreviewImportAsync(movieId, token)));
 app.MapPost("/api/videos/{movieId:long}/nfo/import", async (long movieId, NfoConfirmCommand command, NfoService nfo, CancellationToken token) =>
     Results.Ok(await nfo.ImportAsync(movieId, command.ConfirmationToken, token)));
-app.MapGet("/api/settings/nfo", async (NfoService nfo, CancellationToken token) =>
-    Results.Ok(await nfo.ReadSettingsAsync(token)));
-app.MapPut("/api/settings/nfo", async (NfoSettingsDto command, NfoService nfo, CancellationToken token) =>
-    Results.Ok(await nfo.SaveSettingsAsync(command, token)));
 app.MapGet("/api/settings/playback", async (PlaybackSettingsService playback, CancellationToken token) =>
     Results.Ok(await playback.ReadAsync(token)));
 app.MapPut("/api/settings/playback", async (PlaybackSettingsDto command, PlaybackSettingsService playback, CancellationToken token) =>
     Results.Ok(await playback.SaveAsync(command, token)));
 app.MapPut("/api/settings/playback/preferences", async (PlaybackSettingsDto command, PlaybackSettingsService playback, CancellationToken token) =>
     Results.Ok(await playback.SavePreferencesAsync(command, token)));
-app.MapGet("/api/settings/rating-history", async (RatingHistoryService ratings, CancellationToken token) =>
-    Results.Ok(await ratings.ReadSettingsAsync(token)));
-app.MapPut("/api/settings/rating-history", async (RatingRetentionSettingsDto command, RatingHistoryService ratings, CancellationToken token) =>
-    Results.Ok(await ratings.SaveSettingsAsync(command, token)));
 
 app.MapPost("/api/organizer/dry-run", async (OrganizerPlanCommand command, FileOrganizerService organizer, CancellationToken token) =>
     Results.Ok(await organizer.DryRunAsync(command, token)));
@@ -1588,36 +1546,8 @@ static string ResolveInstallRoot(string baseDirectory)
     return current;
 }
 
-static async Task<SqliteConnection> OpenReadOnlyAsync(string databasePath)
-{
-    var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
-        DataSource = databasePath,
-        Mode = SqliteOpenMode.ReadOnly,
-        Cache = SqliteCacheMode.Private,
-    }.ToString());
-    await connection.OpenAsync();
-    await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadOnly);
-    return connection;
-}
-
-static string? FindCover(string imageRoot, string code)
-{
-    if (string.IsNullOrWhiteSpace(code) || Path.GetFileName(code) != code)
-        return null;
-    foreach (string folder in new[] { "Covers", "Posters", "Thumbnails", "WallCrops" })
-        foreach (string extension in new[] { ".jpg", ".jpeg", ".png", ".webp" }) {
-            string candidate = Path.Combine(imageRoot, folder, code, code + extension);
-            if (File.Exists(candidate))
-                return candidate;
-        }
-    return null;
-}
-
-static string ContentType(string path) => Path.GetExtension(path).ToLowerInvariant() switch {
-    ".png" => "image/png",
-    ".webp" => "image/webp",
-    _ => "image/jpeg",
-};
+static Task<SqliteConnection> OpenReadOnlyAsync(string databasePath) =>
+    SqlitePriority.OpenReadOnlyAsync(databasePath);
 
 static IResult CachedImageResult(HttpContext context, ImageAssetContent content)
 {
@@ -1676,9 +1606,7 @@ static IResult CachedImageResult(HttpContext context, ImageAssetContent content)
     return Results.File(content.Path, content.ContentType, enableRangeProcessing: true);
 }
 
-static bool IsVideoFile(string path) => Path.GetExtension(path).ToLowerInvariant() is
-    ".mp4" or ".m4v" or ".mkv" or ".avi" or ".wmv" or ".mov" or ".ts" or ".m2ts" or ".flv" or ".webm"
-    or ".vob" or ".mpg" or ".mpeg";
+static bool IsVideoFile(string path) => MediaFileExtensions.IsPlayableVideoFile(path);
 
 static string VideoContentType(string path) => Path.GetExtension(path).ToLowerInvariant() switch {
     ".mp4" or ".m4v" => "video/mp4",

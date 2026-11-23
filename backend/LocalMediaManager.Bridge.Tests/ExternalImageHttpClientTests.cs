@@ -34,7 +34,7 @@ public sealed class ExternalImageHttpClientTests
     [Fact]
     public void Manual_metadata_network_proxy_is_used_for_public_images()
     {
-        using HttpClientHandler handler = ExternalImageHttpClient.CreateHandler(
+        using SocketsHttpHandler handler = ExternalImageHttpClient.CreateSocketsHandler(
             new ProviderNetworkSettingsDto("Manual", "http://nas-public-xray:17890"));
 
         Assert.True(handler.UseProxy);
@@ -46,7 +46,7 @@ public sealed class ExternalImageHttpClientTests
     [Fact]
     public void Direct_metadata_network_disables_image_proxy()
     {
-        using HttpClientHandler handler = ExternalImageHttpClient.CreateHandler(
+        using SocketsHttpHandler handler = ExternalImageHttpClient.CreateSocketsHandler(
             new ProviderNetworkSettingsDto("Direct", "http://nas-public-xray:17890"));
 
         Assert.False(handler.UseProxy);

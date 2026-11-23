@@ -4,12 +4,12 @@ import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { bridge, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
+import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
 import type { OrphanCleanPreview, OrphanResourcePage, OrphanResourceSummary, TaskItem } from '@/types/media'
 
 const classifications = { Confirmed: '已确认孤立', Possible: '可能孤立', Unknown: '无法确认归属', Referenced: '仍有引用', Missing: '缺失或离线' }
 const kinds: Record<string, string> = { Image: '图片', Poster: '海报', Fanart: '封面', Screenshot: '截图', Thumbnail: '缩略图', NFO: 'NFO', Cache: '媒体缓存', Metadata: '元数据存档', MetadataFile: '元数据文件' }
-const bytes = (value: number) => `${(value / 1024 / 1024).toFixed(2)} MB`
 const pageSize = 50
 
 export default function OrphanResourcePanel() {
@@ -69,7 +69,7 @@ export default function OrphanResourcePanel() {
   return <Stack spacing={2}>
     {error && <Alert severity="error">{error}</Alert>}
     {notice && <Alert severity="info">{notice}</Alert>}
-    <Typography>{!summary || summary.status === 'Never' ? '待扫描' : `最近扫描：${summary.completedAt ? new Date(summary.completedAt).toLocaleString() : '尚未完成'} · 已确认 ${summary.confirmed} 项 · 预计可释放 ${bytes(summary.estimatedBytes)}`}</Typography>
+    <Typography>{!summary || summary.status === 'Never' ? '待扫描' : `最近扫描：${summary.completedAt ? new Date(summary.completedAt).toLocaleString() : '尚未完成'} · 已确认 ${summary.confirmed} 项 · 预计可释放 ${formatBytes(summary.estimatedBytes, { empty: '0 MB' })}`}</Typography>
     {summary?.stale && summary.status !== 'Never' && <Alert severity="warning">扫描结果需要更新。执行清理前会再次检查最新引用、文件身份及权限。</Alert>}
     {task && <Stack spacing={1}>
       <Typography>任务 #{task.id} · {task.status} · {task.completedItems}/{task.totalItems} · {task.resultSummary}</Typography>
@@ -98,12 +98,12 @@ export default function OrphanResourcePanel() {
       <Checkbox checked={allMatching ? !excluded.includes(item.id) : selected.includes(item.id)} disabled={item.classification !== 'Confirmed' || busy} onChange={(_, checked) => allMatching
         ? setExcluded(ids => checked ? ids.filter(id => id !== item.id) : [...ids, item.id])
         : setSelected(ids => checked ? [...ids, item.id] : ids.filter(id => id !== item.id))}/>
-      <Stack sx={{ minWidth: 0 }}><Typography sx={{ overflowWrap: 'anywhere' }}>{item.path || `影片 ${item.originalMovieId} 的元数据存档`}</Typography><Typography variant="body2" color="text.secondary">{kinds[item.kind] || item.kind} · {bytes(item.size)} · {item.reason}</Typography></Stack>
+      <Stack sx={{ minWidth: 0 }}><Typography sx={{ overflowWrap: 'anywhere' }}>{item.path || `影片 ${item.originalMovieId} 的元数据存档`}</Typography><Typography variant="body2" color="text.secondary">{kinds[item.kind] || item.kind} · {formatBytes(item.size, { empty: '0 MB' })} · {item.reason}</Typography></Stack>
     </Stack>)}
     {data && <Pagination count={Math.max(1, Math.ceil(data.total / pageSize))} page={page} onChange={(_, value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
     <Dialog open={Boolean(preview)} onClose={busy ? undefined : () => setPreview(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>永久清理孤立资源？</DialogTitle><DialogContent dividers><Stack spacing={1}>
-        <Typography>确定永久清理本次选中的 {preview?.items.length ?? 0} 项孤立资源吗？预计释放 {bytes(preview?.estimatedBytes ?? 0)}。此操作不可撤销。</Typography>
+        <Typography>确定永久清理本次选中的 {preview?.items.length ?? 0} 项孤立资源吗？预计释放 {formatBytes(preview?.estimatedBytes ?? 0, { empty: '0 MB' })}。此操作不可撤销。</Typography>
         {error && <Alert severity="error">{error}</Alert>}
       </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setPreview(undefined)}>取消</Button><Button color="error" disabled={busy || !preview} onClick={() => void action(async () => { if (!preview) return; const result = await bridge.executeOrphanCleanup(preview.confirmationToken, preview.items.length); setTrackedIds(result.taskId > 0 ? result.taskIds ?? [result.taskId] : []); setTask(result.taskId > 0 ? await bridge.orphanTask(result.taskId) : undefined); setNotice(result.message); setPreview(undefined); setSelected([]); setAllMatching(false); setExcluded([]); await load() })}>确认清理</Button></DialogActions>
     </Dialog>

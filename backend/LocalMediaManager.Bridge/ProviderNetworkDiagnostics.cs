@@ -26,7 +26,7 @@ public static class ProviderNetworkDiagnostics
     {
         var lines = new List<string>();
         var watch = Stopwatch.StartNew();
-        ProviderNetworkSettingsDto cleanNetwork = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
+        ProviderNetworkSettingsDto cleanNetwork = ProviderHttpClients.ForEndpoint(uri.AbsoluteUri, network);
         lines.Add($"Proxy Mode: {cleanNetwork.ProxyMode}");
         Uri? proxyUri = EffectiveProxyUri(uri, cleanNetwork);
         bool skipDirectTcp = cleanNetwork.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase) || proxyUri is not null;
@@ -66,38 +66,7 @@ public static class ProviderNetworkDiagnostics
             }
         }
 
-        try {
-            using var handler = new HttpClientHandler {
-                AllowAutoRedirect = false,
-                AutomaticDecompression = DecompressionMethods.All,
-                UseCookies = false,
-            };
-            ProviderHttpClients.ApplyProxy(handler, cleanNetwork);
-            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 5, 180)) };
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            configure?.Invoke(request);
-            using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-            lines.Add($"HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
-            Uri? location = response.Headers.Location;
-            if (location is not null)
-                lines.Add($"Redirect: {location}");
-            string? server = response.Headers.Server.Count > 0 ? string.Join(" ", response.Headers.Server) : null;
-            if (!string.IsNullOrWhiteSpace(server)) lines.Add($"Server: {server}");
-
-            string sample = await ReadSampleAsync(response, token);
-            bool cloudflareChallenge = CloudflareChallenge.IsMatch(sample)
-                || (location is not null && CloudflareChallenge.IsMatch(location.AbsoluteUri));
-            if (cloudflareChallenge)
-                lines.Add(location is not null && CloudflareChallenge.IsMatch(location.AbsoluteUri)
-                    ? "Cloudflare: verification redirect detected"
-                    : "Cloudflare: detected");
-            if (Blocked.IsMatch(sample))
-                lines.Add("Blocked Page: login/age/region/captcha signal detected");
-            if (response.IsSuccessStatusCode && !cloudflareChallenge && !Blocked.IsMatch(sample))
-                lines.Add("Parse Input: reachable HTML/API response");
-        } catch (Exception error) when (error is HttpRequestException or TaskCanceledException or IOException) {
-            lines.Add(error is TaskCanceledException ? "HTTP Timeout" : $"HTTP Failed: {error.Message}");
-        }
+        await ProbeHttpCoreAsync(uri, timeoutSeconds, allowAutoRedirect: false, includeRedirectDetails: true, configure, cleanNetwork, lines, token);
         return Format(provider, lines, watch);
     }
 
@@ -107,28 +76,39 @@ public static class ProviderNetworkDiagnostics
     {
         var lines = new List<string>();
         var watch = Stopwatch.StartNew();
-        ProviderNetworkSettingsDto cleanNetwork = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
+        ProviderNetworkSettingsDto cleanNetwork = ProviderHttpClients.ForEndpoint(uri.AbsoluteUri, network);
         lines.Add($"Proxy Mode: {cleanNetwork.ProxyMode}");
+        await ProbeHttpCoreAsync(uri, timeoutSeconds, allowAutoRedirect: true, includeRedirectDetails: false, configure, cleanNetwork, lines, token);
+        return Format(provider, lines, watch);
+    }
+
+    private static async Task ProbeHttpCoreAsync(Uri uri, int timeoutSeconds, bool allowAutoRedirect, bool includeRedirectDetails,
+        Action<HttpRequestMessage>? configure, ProviderNetworkSettingsDto cleanNetwork, List<string> lines, CancellationToken token)
+    {
         try
         {
-            using var handler = new HttpClientHandler
-            {
-                AllowAutoRedirect = true,
-                AutomaticDecompression = DecompressionMethods.All,
-                UseCookies = false,
-            };
-            ProviderHttpClients.ApplyProxy(handler, cleanNetwork);
+            using var handler = ProviderHttpClients.CreateSocketsHandler(cleanNetwork, allowAutoRedirect: allowAutoRedirect);
             using var client = new HttpClient(handler)
             {
-                Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 3, 10)),
+                Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 5, 180)),
             };
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
             configure?.Invoke(request);
             using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             lines.Add($"HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
+            Uri? location = includeRedirectDetails ? response.Headers.Location : null;
+            if (location is not null)
+                lines.Add($"Redirect: {location}");
+            if (includeRedirectDetails && response.Headers.Server.Count > 0)
+            {
+                string server = string.Join(" ", response.Headers.Server);
+                if (!string.IsNullOrWhiteSpace(server)) lines.Add($"Server: {server}");
+            }
             string sample = await ReadSampleAsync(response, token);
-            bool cloudflareChallenge = CloudflareChallenge.IsMatch(sample);
-            if (cloudflareChallenge) lines.Add("Cloudflare: detected");
+            bool redirectChallenge = location is not null && CloudflareChallenge.IsMatch(location.AbsoluteUri);
+            bool cloudflareChallenge = CloudflareChallenge.IsMatch(sample) || redirectChallenge;
+            if (cloudflareChallenge)
+                lines.Add(redirectChallenge ? "Cloudflare: verification redirect detected" : "Cloudflare: detected");
             if (Blocked.IsMatch(sample)) lines.Add("Blocked Page: login/age/region/captcha signal detected");
             if (response.IsSuccessStatusCode && !cloudflareChallenge && !Blocked.IsMatch(sample))
                 lines.Add("Parse Input: reachable HTML/API response");
@@ -137,7 +117,6 @@ public static class ProviderNetworkDiagnostics
         {
             lines.Add(error is TaskCanceledException ? "HTTP Timeout" : $"HTTP Failed: {error.Message}");
         }
-        return Format(provider, lines, watch);
     }
 
     public static void BrowserHeaders(HttpRequestMessage request, string? cookie = null, string? referer = null)

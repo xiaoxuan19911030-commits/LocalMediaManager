@@ -1,9 +1,6 @@
 export type ClientPlatformKind = 'desktop' | 'web'
 const WEB_GATEWAY_PREFIX = '/app/localmediamanager'
-export const SERVER_MEDIA_ROOT = '/media'
 export const SERVER_DATA_ROOT = '/data'
-export const SERVER_MODELS_ROOT = '/models'
-export const SERVER_CACHE_ROOT = '/cache'
 export const SERVER_MEDIA_STORAGE_ROOT = `${SERVER_DATA_ROOT}/MediaStorage`
 
 export function isDesktopClient(): boolean {
@@ -68,8 +65,6 @@ export function clientCapabilities(): ClientCapabilities {
   }
 }
 
-/** Backwards-compatible name for existing callers. */
-export const desktopCapabilities = clientCapabilities
 export function webGatewayPrefix(): string {
   if (typeof window === 'undefined') return WEB_GATEWAY_PREFIX
   return window.location.pathname === WEB_GATEWAY_PREFIX || window.location.pathname.startsWith(`${WEB_GATEWAY_PREFIX}/`) ? WEB_GATEWAY_PREFIX : ''

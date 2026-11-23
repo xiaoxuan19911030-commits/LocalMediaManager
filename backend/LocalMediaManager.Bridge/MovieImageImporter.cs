@@ -5,42 +5,14 @@ namespace LocalMediaManager.Bridge;
 
 public sealed record MovieImageImportResult(PreparedFiles PreparedFiles, int MovieImagesDownloaded,
     int ActorImagesDownloaded, IReadOnlyList<string> Warnings);
-public sealed record ActorImageImportTarget(long ActorId, string Name, string ImageUrl);
+public sealed record ActorImageImportTarget(long ActorId, string Name, string ImageUrl, IReadOnlyList<string>? FallbackUrls = null);
 
 public sealed class MovieImageImporter(
     string databasePath,
     string imageRoot,
-    MediaStoragePathResolver pathResolver,
-    ImageDownloadService downloader,
     IHttpClientFactory clients)
 {
-    public async Task<MovieImageImportResult> PrepareAsync(SyncMovie movie, MovieMetadata metadata,
-        int timeoutSeconds, bool overwrite, CancellationToken cancellationToken, ProviderNetworkSettingsDto? network = null)
-    {
-        var savedImages = new List<SavedImage>();
-        var createdPaths = new List<string>();
-        var warnings = new List<string>();
-        IReadOnlyList<MetadataImage> images = MovieImages(metadata);
-        if (images.Count > 0) {
-            try {
-                IReadOnlyList<SavedImage> saved = await downloader.DownloadAsync(pathResolver,
-                    new(movie.Id, movie.Code, movie.Title), images, timeoutSeconds, overwrite, cancellationToken,
-                    network: network);
-                savedImages.AddRange(saved);
-                createdPaths.AddRange(saved.Where(value => value.Created).Select(value => value.Path));
-            } catch (Exception error) when (error is not OperationCanceledException) {
-                warnings.Add($"MovieImages: {ImageDownloadService.SafeFailureReason(error)}");
-            }
-        }
-
-        return new(new(savedImages, null, createdPaths), savedImages.Count(value => value.Created), 0, warnings);
-    }
-
-    public async Task<MovieImageImportResult> ImportActorImagesAsync(MovieMetadata metadata,
-        int timeoutSeconds, bool overwrite, CancellationToken cancellationToken, ProviderNetworkSettingsDto? network = null)
-    {
-        return await ImportActorImagesAsync(metadata.ActorImages, metadata.Provider, timeoutSeconds, overwrite, cancellationToken, network: network);
-    }
+    internal string ImageRoot => imageRoot;
 
     public async Task<MovieImageImportResult> ImportActorImagesAsync(IReadOnlyList<ActorImageMetadata>? actors, string provider,
         int timeoutSeconds, bool overwrite, CancellationToken cancellationToken, string? bearerToken = null,
@@ -68,25 +40,13 @@ public sealed class MovieImageImporter(
         foreach (ActorImageImportTarget actor in actors ?? []) {
             try {
                 if (actor.ActorId <= 0) throw new InvalidOperationException("演员 ID 无效，未写入头像。");
-                if (await ImportActorImageAsync(actor.ActorId, actor.Name, actor.ImageUrl, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie, network))
+                if (await ImportActorImageAsync(actor.ActorId, actor.Name, actor.ImageUrl, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie, network, actor.FallbackUrls))
                     actorImages++;
             } catch (Exception error) when (error is not OperationCanceledException) {
                 warnings.Add($"ActorAvatar {actor.Name}: {ImageDownloadService.SafeFailureReason(error)}");
             }
         }
         return new(new([], null, []), 0, actorImages, warnings);
-    }
-
-    private static IReadOnlyList<MetadataImage> MovieImages(MovieMetadata metadata)
-    {
-        var result = new List<MetadataImage>();
-        string? poster = First(metadata.Poster, metadata.Thumb);
-        if (!string.IsNullOrWhiteSpace(poster)) result.Add(new("Poster", poster));
-        if (!string.IsNullOrWhiteSpace(metadata.Fanart)) result.Add(new("Fanart", metadata.Fanart));
-        foreach (string image in metadata.ExtraFanart)
-            if (!string.IsNullOrWhiteSpace(image))
-                result.Add(new("Preview", image));
-        return result;
     }
 
     private async Task<bool> ImportActorImageAsync(ActorImageMetadata actor, string provider, int timeoutSeconds,
@@ -100,7 +60,7 @@ public sealed class MovieImageImporter(
 
     private async Task<bool> ImportActorImageAsync(long actorId, string actorName, string imageUrl, string provider, int timeoutSeconds,
         bool overwrite, CancellationToken cancellationToken, string? bearerToken = null, string? restrictedOrigin = null,
-        string? cookie = null, ProviderNetworkSettingsDto? network = null)
+        string? cookie = null, ProviderNetworkSettingsDto? network = null, IReadOnlyList<string>? fallbackUrls = null)
     {
         if (!overwrite && await HasActiveActorImageAsync(actorId, cancellationToken)) return false;
 
@@ -110,38 +70,69 @@ public sealed class MovieImageImporter(
         client.Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 10, 180));
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));
-        Uri? actorUri = Uri.TryCreate(imageUrl, UriKind.Absolute, out Uri? parsedActorUri) ? parsedActorUri : null;
         Uri? restrictedUri = Uri.TryCreate(restrictedOrigin, UriKind.Absolute, out Uri? parsedRestrictedUri) ? parsedRestrictedUri : null;
-        ImageDownloadOptions options = provider.Equals("Amane", StringComparison.OrdinalIgnoreCase)
-            ? new(RestrictedHost: restrictedUri?.Host, BearerToken: restrictedUri is null ? null : bearerToken,
-                UseKnownSourceReferer: true)
-            : new(Cookie: restrictedUri is null ? null : cookie,
-                Referer: (restrictedUri ?? actorUri)?.GetLeftPart(UriPartial.Authority) + "/",
-                CookieRestrictedHost: restrictedUri?.Host);
-        using HttpResponseMessage response = await ImageDownloadService.SendWithRedirectsAsync(client, imageUrl, options, cancellationToken);
-        response.EnsureSuccessStatusCode();
-        string? declaredType = response.Content.Headers.ContentType?.MediaType;
+        bool isAmane = provider.Equals("Amane", StringComparison.OrdinalIgnoreCase);
+
+        var sourceUrls = new List<string>();
+        if (!string.IsNullOrWhiteSpace(imageUrl)) sourceUrls.Add(imageUrl.Trim());
+        if (fallbackUrls is not null) {
+            foreach (string extra in fallbackUrls)
+                if (!string.IsNullOrWhiteSpace(extra) && !sourceUrls.Contains(extra.Trim(), StringComparer.OrdinalIgnoreCase))
+                    sourceUrls.Add(extra.Trim());
+        }
+        if (sourceUrls.Count == 0) throw new InvalidDataException("演员头像地址为空。");
 
         string directory = Path.Combine(imageRoot, "Actresses");
         Directory.CreateDirectory(directory);
-        string temporary = Path.Combine(directory, $"{Guid.NewGuid():N}.part");
-        try {
-            await using (Stream source = await response.Content.ReadAsStreamAsync(cancellationToken))
-            await using (FileStream target = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                await source.CopyToAsync(target, cancellationToken);
-            ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, declaredType, cancellationToken);
-            if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "Actor image validation failed.");
-            string path = Path.Combine(directory, $"{actorId}_{SafeFileName(actorName)}{Extension(validation.ContentType)}");
-            using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, null, [path], cancellationToken);
-            if (File.Exists(path) && overwrite) File.Delete(path);
-            if (!File.Exists(path)) File.Move(temporary, path, false);
-            else File.Delete(temporary);
-            await RegisterActorImageAsync(actorId, path, ImageDownloadService.SourceUrlForStorage(imageUrl), provider, validation, cancellationToken);
-            return true;
-        } catch {
-            try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
-            throw;
+        Exception? lastError = null;
+        foreach (string rawUrl in sourceUrls) {
+            Uri? actorUri = Uri.TryCreate(rawUrl, UriKind.Absolute, out Uri? parsedActorUri) ? parsedActorUri : null;
+            ImageDownloadOptions options = isAmane
+                ? new(RestrictedHost: restrictedUri?.Host, BearerToken: restrictedUri is null ? null : bearerToken,
+                    UseKnownSourceReferer: true, AmaneCacheBaseUrl: restrictedOrigin)
+                : new(Cookie: restrictedUri is null ? null : cookie,
+                    Referer: (restrictedUri ?? actorUri)?.GetLeftPart(UriPartial.Authority) + "/",
+                    CookieRestrictedHost: restrictedUri?.Host);
+            string[] candidates = isAmane
+                ? ImageDownloadService.AmaneImageCandidates(new("ActorAvatar", rawUrl, "Amane"), options)
+                : [rawUrl];
+
+            foreach (string candidateUrl in candidates) {
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    string temporary = Path.Combine(directory, $"{Guid.NewGuid():N}.part");
+                    try {
+                        using HttpResponseMessage response = await ImageDownloadService.SendWithRedirectsAsync(client, candidateUrl, options, cancellationToken);
+                        response.EnsureSuccessStatusCode();
+                        string? declaredType = response.Content.Headers.ContentType?.MediaType;
+                        await using (Stream source = await response.Content.ReadAsStreamAsync(cancellationToken))
+                        await using (FileStream target = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                            await source.CopyToAsync(target, cancellationToken);
+                        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, declaredType, cancellationToken);
+                        if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "Actor image validation failed.");
+                        string path = Path.Combine(directory, $"{actorId}_{SafeFileName(actorName)}{Extension(validation.ContentType)}");
+                        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, null, [path], cancellationToken);
+                        if (File.Exists(path) && overwrite) File.Delete(path);
+                        if (!File.Exists(path)) File.Move(temporary, path, false);
+                        else File.Delete(temporary);
+                        await RegisterActorImageAsync(actorId, path, ImageDownloadService.SourceUrlForStorage(rawUrl), provider, validation, overwrite, cancellationToken);
+                        return true;
+                    } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+                        try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+                        throw;
+                    } catch (Exception error) {
+                        try { if (File.Exists(temporary)) File.Delete(temporary); } catch { }
+                        lastError = error;
+                        bool transient = error is TaskCanceledException || (error is HttpRequestException h && h.StatusCode is null);
+                        if (transient && attempt == 0) {
+                            await Task.Delay(250, cancellationToken);
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
         }
+        throw lastError ?? new HttpRequestException("演员头像下载失败。");
     }
 
     private async Task<long> FindActorIdAsync(string name, CancellationToken cancellationToken)
@@ -202,10 +193,18 @@ public sealed class MovieImageImporter(
     }
 
     private async Task RegisterActorImageAsync(long actorId, string path, string sourceUrl, string provider,
-        ImageValidationResult validation, CancellationToken cancellationToken)
+        ImageValidationResult validation, bool overwrite, CancellationToken cancellationToken)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         string at = DateTimeOffset.UtcNow.ToString("O");
+        if (overwrite) {
+            await using SqliteCommand demote = connection.CreateCommand();
+            demote.CommandText = "UPDATE Images SET IsPrimary=0, UpdatedAt=$at WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar' AND lower(FilePath)<>lower($path)";
+            demote.Parameters.AddWithValue("$actor", actorId);
+            demote.Parameters.AddWithValue("$path", path);
+            demote.Parameters.AddWithValue("$at", at);
+            await demote.ExecuteNonQueryAsync(cancellationToken);
+        }
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
             INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,SourceUrl,Width,Height,FileSize,FileHash,
@@ -215,7 +214,13 @@ public sealed class MovieImageImporter(
             WHERE NOT EXISTS (
                 SELECT 1 FROM Images
                  WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar'
-                   AND lower(FilePath)=lower($path))
+                   AND lower(FilePath)=lower($path));
+            UPDATE Images
+               SET SourceUrl=$url,Width=$width,Height=$height,FileSize=$size,FileHash=$hash,
+                   IsPrimary=1,SourceProvider=$provider,DownloadedAt=$at,UpdatedAt=$at,
+                   ContentType=$content,ValidationStatus='Valid',ValidatedAt=$at
+             WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar'
+               AND lower(FilePath)=lower($path);
             """;
         command.Parameters.AddWithValue("$actor", actorId);
         command.Parameters.AddWithValue("$path", path);
@@ -230,15 +235,9 @@ public sealed class MovieImageImporter(
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken cancellationToken)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Cache = SqliteCacheMode.Private }.ToString());
-        await connection.OpenAsync(cancellationToken);
-        await SqlitePriority.ConfigureConnectionAsync(connection, mode, cancellationToken);
-        return connection;
-    }
+    private Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken cancellationToken) =>
+        SqlitePriority.OpenAsync(databasePath, mode, cancellationToken);
 
-    private static string? First(params string?[] values) => values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
     private static string Normalize(string value) => string.Join(' ', value.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
     private static string SafeFileName(string value)
     {

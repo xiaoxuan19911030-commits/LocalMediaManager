@@ -3,7 +3,6 @@ import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
-import FactCheckRoundedIcon from '@mui/icons-material/FactCheckRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import ImageRoundedIcon from '@mui/icons-material/ImageRounded'
 import PersonRoundedIcon from '@mui/icons-material/PersonRounded'
@@ -23,10 +22,11 @@ import { StatusBadge, type StatusTone } from '@/components/workspace/StatusBadge
 import { WorkspacePage } from '@/components/workspace/Workspace'
 import OrganizerPage from '@/pages/OrganizerPage'
 import MetadataCompletionPage from '@/pages/MetadataCompletionPage'
-import { bridge, serverOrigin } from '@/services/bridge'
+import { bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
-import { invalidateImageResource, prefetchMovieImageTickets } from '@/services/imageResources'
+import { invalidateImageResource, movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
+import { pathBaseName } from '@/utils/format'
 import type { MaintenanceIssue, MaintenanceReport, MetadataOverview, OrphanResourceSummary, SmartOrganizationReport } from '@/types/media'
 
 type DataCenterTab = 'overview' | 'problems' | 'duplicates'
@@ -408,7 +408,7 @@ function ProblemCard({ item, selected, onSelect, onOpen, onRepair, onProfile, on
 
 function ProblemPoster({ movieId, title }: { movieId?: number; title: string }) {
   return <Box sx={{ width: 46, height: 62, borderRadius: 1.25, overflow: 'hidden', bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}>
-    {movieId ? <SmartImage src={`${serverOrigin()}/api/images/${movieId}/primary?variant=thumbnail`} alt={title}/> : <BrokenImageRoundedIcon color="disabled"/>}
+    {movieId ? <SmartImage src={movieThumbnailUrl(movieId)} alt={title}/> : <BrokenImageRoundedIcon color="disabled"/>}
   </Box>
 }
 
@@ -640,7 +640,7 @@ function openPath(path: string | undefined, setNotice: (value: string) => void) 
   if (!clientCapabilities().canOpenLocalFolder) { setNotice('远程媒体无法直接打开文件位置。'); return }
   if (!path) { setNotice('没有可打开的路径'); return }
   const trimmed = path.trim()
-  const baseName = trimmed.split(/[\\/]/).filter(Boolean).pop() ?? ''
+  const baseName = pathBaseName(trimmed)
   const isFile = /\.[^./\\]+$/.test(baseName)
   const sep = trimmed.startsWith('/') ? '/' : '\\'
   const target = isFile ? trimmed : trimmed.endsWith(sep) ? trimmed : `${trimmed}${sep}`

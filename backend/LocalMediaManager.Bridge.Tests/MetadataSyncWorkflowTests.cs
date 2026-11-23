@@ -173,7 +173,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
                 : """{"data":{"provider":"FANZA","id":"118abf252","number":"ABF-252","title":"ABF","cover_url":"https://img.example/full-jacket.jpg"}}""";
             return new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
         });
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(factory), new JavBusProvider(factory));
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(factory), new JavBusProvider(factory));
         MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { Enabled = false }) with {
             RequestedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Poster" },
         };
@@ -195,7 +195,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             Content = new StringContent("{\"data\":[]}", Encoding.UTF8, "application/json")
         });
         var javBusFactory = new FakeHttpClientFactory(_ => new(HttpStatusCode.ServiceUnavailable));
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory),
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(metaTubeFactory),
             new JavBusProvider(javBusFactory));
         MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { RetryCount = 0 });
 
@@ -214,7 +214,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
                 Encoding.UTF8, "application/json")
         });
         var javBusFactory = new FakeHttpClientFactory(_ => new(HttpStatusCode.NotFound));
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory),
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(metaTubeFactory),
             new JavBusProvider(javBusFactory));
         MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { RetryCount = 0 });
 
@@ -222,48 +222,6 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             provider.GetMetadataAsync(new("Composite", "ABP-001", "ABP-001", null), context, CancellationToken.None));
 
         Assert.Contains("尚不能认定全部来源均无结果", error.Message);
-    }
-
-    [Fact]
-    public async Task MdcNgProviderUsesScrapeWorkflowFromTheTaskQueue()
-    {
-        int manualJobReads = 0;
-        var factory = new FakeHttpClientFactory(request => {
-            if (request.RequestUri!.AbsolutePath == "/api/version")
-                return new(HttpStatusCode.OK) { Content = new StringContent("15.9") };
-            if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath == "/api/manual-jobs")
-                return new(HttpStatusCode.OK) { Content = new StringContent("") };
-            if (request.RequestUri.AbsolutePath == "/api/manual-jobs") {
-                manualJobReads++;
-                string body = manualJobReads == 1
-                    ? """{"data":[]}"""
-                    : """{"data":[{"id":11,"source_pathes":"[\"/media/SONE-104.mp4\"]","status":1,"total_count":1}]}""";
-                return new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
-            }
-            if (request.RequestUri.AbsolutePath == "/api/tasks_full") {
-                const string body = """{"data":[{"id":21,"manual_job_id":11,"status":1,"metadata":{"Number":"SONE-104","Title":"Remote title","Series":"Series A","Actors":"Actor A","Tags":"Drama","Runtime":"124","Poster":"https://img.example/poster.jpg"}}]}""";
-                return new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
-            }
-            return new(HttpStatusCode.NotFound);
-        });
-        var provider = new MdcNgProvider(factory);
-        MetadataProviderContext context = Context(preferredSource: "MDC-NG") with {
-            CurrentMoviePath = "/media/SONE-104.mp4",
-            MdcNg = new(true, "http://mdc/", "http://mdc/", 30),
-        };
-
-        IReadOnlyList<MetadataSearchResult> results = await provider.SearchAsync("sone104", context, CancellationToken.None);
-        ProviderMetadata? metadata = await provider.GetMetadataAsync(results.Single(), context, CancellationToken.None);
-
-        Assert.Single(results);
-        Assert.Equal("MDC-NG", results[0].Provider);
-        Assert.NotNull(metadata);
-        Assert.Equal("SONE-104", metadata.Code);
-        Assert.Equal("Series A", metadata.Series);
-        Assert.Equal(7440, metadata.DurationSeconds);
-        Assert.Contains(metadata.Images, image => image.Type == "Poster");
-        Assert.Equal("MDC-NG", metadata.FieldSources!["Title"]);
-        Assert.Matches("^[0-9a-f]{64}$", metadata.RawResponseHash!);
     }
 
     [Fact]
@@ -281,11 +239,10 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             javBusRequests++;
             return new(HttpStatusCode.OK) { Content = new StringContent(JavBusHtml().Replace("ABP-001", "ABW-276"), Encoding.UTF8, "text/html") };
         });
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory), new JavBusProvider(javBusFactory));
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(metaTubeFactory), new JavBusProvider(javBusFactory));
         MetadataProviderContext context = Context(new(true, "http://metatube/", 30, true, false, true, true),
             new(true, 3, "https://www.javbus.com/", 30, 0, "", true, true)) with {
             CurrentMoviePath = "/media/ABW-276.mp4",
-            MdcNg = new(true, "http://mdc/", "http://mdc/", 30),
             ProviderLog = (source, message, _) => { providerLogs.Add($"{source}:{message}"); return Task.CompletedTask; },
         };
 
@@ -302,7 +259,6 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         Assert.Contains(metadata.Images, image => image.Type == "Poster");
         Assert.Contains(metadata.Images, image => image.Type == "Fanart");
         Assert.True(javBusRequests > 0);
-        Assert.DoesNotContain(providerLogs, message => message.StartsWith("MDC-NG:开始"));
         Assert.Contains(providerLogs, message => message.StartsWith("MetaTube:开始"));
         Assert.Contains(providerLogs, message => message.StartsWith("JavBus:开始"));
         Assert.Contains(providerLogs, message => message.StartsWith("元数据合并:最终字段"));
@@ -369,10 +325,8 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             javBusRequests++;
             return new(HttpStatusCode.OK) { Content = new StringContent(JavBusHtml(), Encoding.UTF8, "text/html") };
         });
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTube), new JavBusProvider(javBus));
-        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { Enabled = true }) with {
-            MdcNg = SettingsDefaults.MdcNg with { Enabled = false },
-        };
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(metaTube), new JavBusProvider(javBus));
+        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { Enabled = true });
 
         ProviderMetadata? metadata = await provider.GetMetadataAsync(new("Composite", "ABP-001", "ABP-001", null), context, CancellationToken.None);
 
@@ -395,10 +349,8 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             javBusRequests++;
             return new(HttpStatusCode.OK) { Content = new StringContent(JavBusHtml(), Encoding.UTF8, "text/html") };
         });
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTube), new JavBusProvider(javBus));
-        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { Enabled = true }) with {
-            MdcNg = SettingsDefaults.MdcNg with { Enabled = false },
-        };
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(metaTube), new JavBusProvider(javBus));
+        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { Enabled = true });
 
         ProviderMetadata? metadata = await provider.GetMetadataAsync(new("Composite", "ABP-001", "ABP-001", null), context, CancellationToken.None);
 
@@ -422,10 +374,8 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             javBusRequests++;
             return new(HttpStatusCode.OK) { Content = new StringContent(JavBusHtml(), Encoding.UTF8, "text/html") };
         });
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTube), new JavBusProvider(javBus));
-        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { Enabled = true }) with {
-            MdcNg = SettingsDefaults.MdcNg with { Enabled = false },
-        };
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(metaTube), new JavBusProvider(javBus));
+        MetadataProviderContext context = Context(javBus: SettingsDefaults.JavBus with { Enabled = true });
 
         ProviderMetadata? metadata = await provider.GetMetadataAsync(new("Composite", "ABP-001", "ABP-001", null), context, CancellationToken.None);
 
@@ -909,7 +859,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             Content = new StringContent("{\"data\":[]}", Encoding.UTF8, "application/json")
         });
         var javBusFactory = new FakeHttpClientFactory(_ => new(HttpStatusCode.ServiceUnavailable));
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory),
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(metaTubeFactory),
             new JavBusProvider(javBusFactory));
         var resolver = new MediaStoragePathResolver(Database, root);
         var executor = new MetadataSyncExecutor(Database, resolver, settings, CreateDiagnostics(settings), provider,
@@ -944,7 +894,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         var diagnostics = new ProviderDiagnosticsService(settings,
             new MetaTubeProvider(metaTubeFactory), new JavBusProvider(javBusFactory));
         await diagnostics.ReportRuntimeFailureAsync("JavBus", new HttpRequestException("source offline"), CancellationToken.None);
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory),
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(metaTubeFactory),
             new JavBusProvider(javBusFactory));
         var resolver = new MediaStoragePathResolver(Database, root);
         var executor = new MetadataSyncExecutor(Database, resolver, settings, diagnostics, provider,
@@ -963,40 +913,12 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ProviderDiagnosticsAlwaysSkipsRetiredMdcNg()
-    {
-        var factory = new FakeHttpClientFactory(request => request.RequestUri!.AbsolutePath switch {
-            "/api/version" => new(HttpStatusCode.OK) { Content = new StringContent("v1.36.0") },
-            "/settings/common" => new(HttpStatusCode.OK) { Content = new StringContent("ok") },
-            _ when request.RequestUri.AbsolutePath.Contains("/v1/movies/search") => new(HttpStatusCode.OK) { Content = new StringContent("{\"data\":[]}", Encoding.UTF8, "application/json") },
-            _ => new(HttpStatusCode.OK) { Content = new StringContent("<html><body>ok</body></html>") },
-        });
-        MetadataProviderSettingsService settings = new(Database);
-        var diagnostics = new ProviderDiagnosticsService(settings, new MetaTubeProvider(factory), new JavBusProvider(factory));
-        await diagnostics.ReportRuntimeSuccessAsync("MDC-NG", CancellationToken.None);
-        await diagnostics.ReportRuntimeSuccessAsync("MetaTube", CancellationToken.None);
-        await diagnostics.ReportRuntimeSuccessAsync("JavBus", CancellationToken.None);
-        var messages = new List<string>();
-        MetadataProviderContext context = Context() with {
-            CurrentMoviePath = "Z:\\offline\\OFF-001.mp4",
-            MdcNg = new(true, "http://mdc/", "http://mdc/", 30, PathMappings: [new("Z:\\", "/media/z")]),
-            ProviderLog = (_, message, _) => { messages.Add(message); return Task.CompletedTask; },
-        };
-
-        MetadataProviderContext filtered = await diagnostics.FilterMovieProvidersAsync(context, CancellationToken.None);
-
-        Assert.False(filtered.MdcNg.Enabled);
-        Assert.True(filtered.MetaTube.Enabled);
-        Assert.DoesNotContain(messages, message => message.Contains("MDC-NG"));
-    }
-
-    [Fact]
     public async Task CompositeProviderReportsBlockedWhenNoProviderIsReady()
     {
         var factory = new FakeHttpClientFactory(_ => new(HttpStatusCode.ServiceUnavailable));
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(factory), new MetaTubeProvider(factory), new JavBusProvider(factory));
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(factory), new JavBusProvider(factory));
         MetadataProviderContext context = Context(new(false, "http://metatube/", 30, false, false, false, true),
-            new(false, 3, "https://www.javbus.com/", 30, 0, "", false, true)) with { MdcNg = new(false, "http://mdc/", "http://mdc/", 30) };
+            new(false, 3, "https://www.javbus.com/", 30, 0, "", false, true));
 
         await Assert.ThrowsAsync<MetadataProviderBlockedException>(() => provider.SearchAsync("ABP-001", context, CancellationToken.None));
     }
@@ -1015,9 +937,8 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
             javBusRequests++;
             return new(HttpStatusCode.OK) { Content = new StringContent(JavBusHtml(), Encoding.UTF8, "text/html") };
         });
-        var provider = new CompositeMetadataProvider(new MdcNgProvider(), new MetaTubeProvider(metaTubeFactory), new JavBusProvider(javBusFactory));
+        var provider = new CompositeMetadataProvider(new MetaTubeProvider(metaTubeFactory), new JavBusProvider(javBusFactory));
         MetadataProviderContext context = Context(javBus: new(true, 3, "https://www.javbus.com/", 30, 0, "", true, true)) with {
-            MdcNg = new(false, "http://mdc/", "http://mdc/", 30),
             RequestedFields = new HashSet<string>(["Actors"], StringComparer.OrdinalIgnoreCase),
         };
 
@@ -1039,7 +960,6 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         });
         MetadataProviderSettingsService settings = new(Database);
         var diagnostics = new ProviderDiagnosticsService(settings, new MetaTubeProvider(factory), new JavBusProvider(factory));
-        await diagnostics.ReportRuntimeSuccessAsync("MDC-NG", CancellationToken.None);
         await diagnostics.ReportRuntimeSuccessAsync("MetaTube", CancellationToken.None);
         await diagnostics.ReportRuntimeSuccessAsync("JavBus", CancellationToken.None);
         await diagnostics.ReportRuntimeFailureAsync("MetaTube", new HttpRequestException("connection refused"), CancellationToken.None);

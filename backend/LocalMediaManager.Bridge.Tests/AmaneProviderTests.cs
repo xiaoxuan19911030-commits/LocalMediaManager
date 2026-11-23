@@ -62,7 +62,7 @@ public sealed class AmaneProviderTests
                 ? """{"data":[{"provider":"DMM","id":"m1","number":"ABP-933","title":"Candidate"}]}"""
                 : """{"data":{"provider":"DMM","id":"m1","number":"ABP-933","title":"MetaTube title","summary":"Plot","actors":["Actor A"],"genres":["Genre A"]}}"""))));
         var javBus = new JavBusProvider(new Factory((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound))));
-        var composite = new CompositeMetadataProvider(new MdcNgProvider(), amane, metatube, javBus);
+        var composite = new CompositeMetadataProvider(amane, metatube, javBus);
         MetadataProviderContext context = Context(logs, timeoutSeconds: 10) with {
             MetaTube = new MetaTubeSettingsDto(true, "http://metatube.test", 10, false, false, false, false),
         };

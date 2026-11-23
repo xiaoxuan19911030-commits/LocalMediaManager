@@ -3,7 +3,7 @@ import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
-import { Box, Button, Breadcrumbs, Divider, Link, Menu, MenuItem, Paper, Snackbar, Stack, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
+import { Box, Button, Breadcrumbs, Link, Menu, MenuItem, Paper, Snackbar, Stack, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
@@ -20,7 +20,8 @@ import { movieWallDiagnostic, movieWallDiagnosticError } from '@/components/work
 import type { AdvancedSearchFilters, MediaItem, MediaLibrary, MovieDetail } from '@/types/media'
 import { playMovieFile } from '@/services/desktopPlayback'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
-import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
+import { formatBytes } from '@/utils/format'
+import { getMainScrollContainer, getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
 
 const MOVIE_WALL_DISPLAY_CACHE_KEY = 'lmm.movieWallDisplay.v1'
 function readCachedMovieWallDisplay(): MovieWallDisplaySettings | undefined {
@@ -47,13 +48,6 @@ const controlSx = {
     borderColor: 'primary.main',
     bgcolor: 'action.hover',
   },
-}
-
-function formatMediaFileSize(bytes: number) {
-  if (!bytes || bytes < 0) return '未知'
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(2)} MB`
-  return `${(bytes / 1024).toFixed(0)} KB`
 }
 
 function FloatingFilterButton({ label, value, onClick, minWidth = 104 }: { label: string; value: string; onClick: (event: MouseEvent<HTMLButtonElement>) => void; minWidth?: number }) {
@@ -84,6 +78,7 @@ export interface MovieWallDefaults {
 
 interface SavedMovieWallState {
   page?: number
+  adaptivePageSize?: number
   search?: string
   query?: string
   sort?: string
@@ -236,10 +231,7 @@ export function MovieWall({
   movieWallDiagnostic('MOVIEWALL_RENDER', { view: 'pending', itemsLength: 0 })
   const saved = useMemo(() => readSavedState(stateKey), [stateKey])
   const defaultsSignature = useMemo(() => JSON.stringify(defaults), [defaults])
-  // A direct health link must show the whole named set, not filters left from
-  // an earlier visit to that same route.
   const canReuseSavedState = saved.defaultsSignature === defaultsSignature
-    && !defaults.metadataStatus && !defaults.fileStatus
 
   const [items, setItems] = useState<MediaItem[]>([])
   const [total, setTotal] = useState(0)
@@ -278,7 +270,12 @@ export function MovieWall({
   const cachedDisplay = useMemo(() => readCachedMovieWallDisplay(), [])
   const [movieWallDisplay, setMovieWallDisplay] = useState<MovieWallDisplaySettings>(() => cachedDisplay ?? defaultMovieWallDisplay)
   const [displaySettingsReady, setDisplaySettingsReady] = useState(() => Boolean(cachedDisplay))
-  const [adaptivePageSize, setAdaptivePageSize] = useState(pageSize)
+  const [adaptivePageSize, setAdaptivePageSize] = useState(
+    canReuseSavedState && typeof saved.adaptivePageSize === 'number' && saved.adaptivePageSize > 0
+      ? saved.adaptivePageSize
+      : pageSize,
+  )
+  const prevPageSizeRef = useRef(pageSize)
   const [initialLayoutReady, setInitialLayoutReady] = useState(false)
   const skipNextLoadRef = useRef(false)
   const capacityTimer = useRef<number>(0)
@@ -311,8 +308,8 @@ export function MovieWall({
   const imageProgressTimerRef = useRef<number | undefined>(undefined)
   const shouldRestoreScroll = useRef(saved.restoreScroll === true && saved.restoreSignature === stateSignature)
   const pendingScrollY = useRef(typeof saved.scrollY === 'number' ? saved.scrollY : 0)
-  const savedStateSnapshotRef = useRef<SavedMovieWallState>({ page, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature })
-  savedStateSnapshotRef.current = { page, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature }
+  const savedStateSnapshotRef = useRef<SavedMovieWallState>({ page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature })
+  savedStateSnapshotRef.current = { page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature }
   const buildSavedState = useCallback((): SavedMovieWallState => savedStateSnapshotRef.current, [])
   const filterDirty = rating !== 'all' || metadataStatus !== 'all' || imageStatus !== 'all' || libraryId !== (defaults.libraryId ?? 0)
   const activeFilterCount = (query ? 1 : 0) + (sort !== 'newest' ? 1 : 0) + (filterDirty ? 1 : 0)
@@ -428,7 +425,7 @@ export function MovieWall({
 
   useEffect(() => {
     if (!performanceDiagnosticsEnabled()) return
-    const target: EventTarget = document.querySelector<HTMLElement>('main') ?? window
+    const target: EventTarget = getMainScrollContainer() ?? window
     let lastY = readScrollTop()
     let timer: number | undefined
     const report = () => {
@@ -619,7 +616,7 @@ export function MovieWall({
   useEffect(() => () => { loadSeq.current += 1; loadAbortController.current?.abort() }, [])
   useEffect(() => {
     if (!performanceDiagnosticsEnabled()) return
-    const target: EventTarget = document.querySelector<HTMLElement>('main') ?? window
+    const target: EventTarget = getMainScrollContainer() ?? window
     let startedAt = 0
     let lastAt = 0
     let frames = 0
@@ -646,7 +643,12 @@ export function MovieWall({
     movieWallDiagnostic('MOVIEWALL_LIBRARIES_START')
     bridge.libraries().then(value => { movieWallDiagnostic('MOVIEWALL_LIBRARIES_SUCCESS', { count: value.length }); setLibraries(value) }).catch(reason => { movieWallDiagnostic('MOVIEWALL_LIBRARIES_FAIL', movieWallDiagnosticError(reason)); return undefined })
   }, [])
-  useEffect(() => { setAdaptivePageSize(pageSize); setInitialLayoutReady(false) }, [pageSize])
+  useEffect(() => {
+    if (prevPageSizeRef.current === pageSize) return
+    prevPageSizeRef.current = pageSize
+    setAdaptivePageSize(pageSize)
+    setInitialLayoutReady(false)
+  }, [pageSize])
   useEffect(() => { if (view !== 'grid') setInitialLayoutReady(true) }, [view])
   useEffect(() => {
     movieWallDiagnostic('MOVIEWALL_SETTINGS_START')
@@ -707,8 +709,8 @@ export function MovieWall({
     return () => { window.clearTimeout(fallbackTimer); window.removeEventListener('lmm:movie-wall-display-updated', onDisplayUpdated); window.removeEventListener('lmm:settings-updated', onSettingsUpdated) }
   }, [])
   useEffect(() => {
-    if (!deleteAdjustedPage.current && !loading && total > 0 && page > totalPages) setPage(totalPages)
-  }, [loading, page, total, totalPages])
+    if (!deleteAdjustedPage.current && !loading && (view !== 'grid' || initialLayoutReady) && total > 0 && page > totalPages) setPage(totalPages)
+  }, [initialLayoutReady, loading, page, total, totalPages, view])
   useEffect(() => {
     const next = buildSavedState()
     if (shouldRestoreScroll.current && saved.restoreSignature === stateSignature) {
@@ -717,7 +719,7 @@ export function MovieWall({
     }
     shouldRestoreScroll.current = false
     window.sessionStorage.setItem(stateKey, JSON.stringify(next))
-  }, [buildSavedState, saved.restoreSignature, stateKey, stateSignature])
+  }, [adaptivePageSize, buildSavedState, saved.restoreSignature, stateKey, stateSignature])
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (shouldRestoreScroll.current) return
@@ -726,11 +728,11 @@ export function MovieWall({
     return () => window.clearTimeout(timer)
   }, [search, stateKey])
   useLayoutEffect(() => {
-    if (!shouldRestoreScroll.current || loading || error) return
+    if (!shouldRestoreScroll.current || loading || error || (view === 'grid' && !initialLayoutReady) || items.length === 0) return
     shouldRestoreScroll.current = false
     scrollMainTo(pendingScrollY.current, 'auto')
     window.sessionStorage.setItem(stateKey, JSON.stringify(buildSavedState()))
-  }, [buildSavedState, error, items.length, loading, stateKey, total])
+  }, [buildSavedState, error, initialLayoutReady, items.length, loading, stateKey, total, view])
   const rememberScrollForDetail = useCallback(() => {
     window.sessionStorage.setItem(stateKey, JSON.stringify({ ...buildSavedState(), scrollY: getMainScrollTop(), restoreScroll: true, restoreSignature: stateSignature }))
   }, [buildSavedState, stateKey, stateSignature])
@@ -968,7 +970,7 @@ export function MovieWall({
       <DialogTitle>选择播放文件</DialogTitle>
       <DialogContent dividers><Stack spacing={1}>{fileChoice?.movie.mediaFiles.filter(file => file.existsState !== 'Missing').map(file => <Button key={file.id} variant="outlined" onClick={() => { void playMovieFile(fileChoice.movie.id, file.id).then(() => setNotice(`正在打开：${file.fileName}`)).catch((reason: Error) => setNotice(reason.message)); setFileChoice(undefined) }} sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: .25, textAlign: 'left' }}>
         <Typography component="span" noWrap sx={{ maxWidth: '100%', fontWeight: 700 }}>{file.partIndex ? `第 ${file.partIndex} 段：` : ''}{file.edition ? `${file.edition}：` : ''}{file.fileName}</Typography>
-        <Typography component="span" variant="caption" color="text.secondary">分辨率：{file.resolutionWidth && file.resolutionHeight ? `${file.resolutionWidth} × ${file.resolutionHeight}` : '未知'}　文件大小：{formatMediaFileSize(file.fileSize)}</Typography>
+        <Typography component="span" variant="caption" color="text.secondary">分辨率：{file.resolutionWidth && file.resolutionHeight ? `${file.resolutionWidth} × ${file.resolutionHeight}` : '未知'}　文件大小：{formatBytes(file.fileSize)}</Typography>
       </Button>)}</Stack></DialogContent>
       <DialogActions><Button onClick={() => setFileChoice(undefined)}>取消</Button></DialogActions>
     </Dialog>
@@ -999,4 +1001,3 @@ function isMovieWallShortcutBlocked(event: globalThis.KeyboardEvent) {
   return Boolean(target.closest('[contenteditable="true"], input, textarea, select, [role="textbox"], [role="combobox"], [role="spinbutton"]'))
 }
 
-export { FloatingPagination } from '@/components/workspace/FloatingPagination'

@@ -11,6 +11,7 @@ using System.Text.Json;
 
 namespace LocalMediaManager.Bridge;
 
+public sealed record ActorImageMetadata(string Name, string ImageUrl);
 public sealed record MetadataSearchResult(string Provider, string ExternalId, string Code, string? Title);
 public sealed record MetadataImage(string Type, string Url, string? Provider = null);
 public sealed record ProviderMetadata(
@@ -84,366 +85,6 @@ public interface IImageFallbackProvider
 {
     Task<IReadOnlyList<MetadataImage>> FindAlternateImagesAsync(string code, MetadataProviderContext settings,
         IReadOnlyList<ImageDownloadFailure> failures, CancellationToken cancellationToken);
-}
-
-public sealed record MdcNgToolStatusDto(
-    string ServiceUrl,
-    string ApiUrl,
-    bool ServiceReachable,
-    bool ApiReachable,
-    string? Version,
-    string LastCheckedAt,
-    string Message,
-    string Status = "Unknown");
-
-public sealed class MdcNgProvider(IHttpClientFactory? clients = null) : IMetadataProvider
-{
-    private const string DefaultPreviewTargetFolder = "/config/data";
-    public string Name => "MDC-NG";
-
-    public Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
-    {
-        if (!settings.MdcNg.Enabled || string.IsNullOrWhiteSpace(settings.CurrentMoviePath))
-            return Task.FromResult<IReadOnlyList<MetadataSearchResult>>([]);
-
-        string normalizedCode = JavBusCode.Normalize(code);
-        return Task.FromResult<IReadOnlyList<MetadataSearchResult>>([
-            new(Name, settings.CurrentMoviePath, normalizedCode, normalizedCode)
-        ]);
-    }
-
-    public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrWhiteSpace(settings.CurrentMoviePath)) return null;
-        bool absolutePath = Path.IsPathFullyQualified(settings.CurrentMoviePath);
-        if (absolutePath && !File.Exists(settings.CurrentMoviePath)) throw new FileNotFoundException($"[MDC-NG] Bridge media file does not exist: {RedactPath(settings.CurrentMoviePath)}");
-        MdcNgPathMappingResult? mapping = absolutePath
-            ? MdcNgPathMapper.Map(settings.CurrentMoviePath, settings.MdcNg.PathMappings ?? [])
-            : new(settings.CurrentMoviePath, settings.CurrentMoviePath.Replace('\\', '/'), new("/", "/", true, 0));
-        if (mapping is null) {
-            int enabled = (settings.MdcNg.PathMappings ?? []).Count(value => value.Enabled);
-            await (settings.ProviderLog?.Invoke(Name, $"未找到媒体路径映射：{RedactPath(settings.CurrentMoviePath)}；已启用规则：{enabled}", cancellationToken) ?? Task.CompletedTask);
-            throw new InvalidOperationException($"MDC-NG path mapping is not configured for {RedactPath(settings.CurrentMoviePath)}");
-        }
-        await (settings.ProviderLog?.Invoke(Name, $"路径映射已命中：Bridge={RedactPath(settings.CurrentMoviePath)}；Provider={RedactPath(mapping.ProviderPath)}", cancellationToken) ?? Task.CompletedTask);
-        MdcNgScrapeResult scrape = await ScrapeAsync(
-            new(mapping.ProviderPath, result.Code, TimeoutSeconds: settings.MdcNg.TimeoutSeconds),
-            settings.MdcNg,
-            cancellationToken,
-            (message, token) => settings.ProviderDebugLog?.Invoke(Name, message, token) ?? Task.CompletedTask);
-        if (!scrape.Success || scrape.Metadata is null)
-            throw new InvalidOperationException(scrape.Message);
-        if (scrape.Message.Contains("file operation failed", StringComparison.OrdinalIgnoreCase))
-            await (settings.ProviderLog?.Invoke(Name, scrape.Message, cancellationToken) ?? Task.CompletedTask);
-
-        if (settings.ResponseCapture is not null)
-            await settings.ResponseCapture(Name, "json", scrape.RawJson, cancellationToken);
-        return ToProviderMetadata(scrape.Metadata, scrape.RawJson);
-    }
-
-    public Task<IReadOnlyList<MetadataImage>> GetImagesAsync(ProviderMetadata metadata, CancellationToken cancellationToken) =>
-        Task.FromResult(metadata.Images);
-
-    private static ProviderMetadata ToProviderMetadata(MovieMetadata metadata, string rawResponse)
-    {
-        var images = new List<MetadataImage>();
-        AddImage(images, "Poster", metadata.Poster);
-        AddImage(images, "Thumb", metadata.Thumb);
-        AddImage(images, "Fanart", metadata.Fanart);
-        foreach (string image in metadata.ExtraFanart) AddImage(images, "Preview", image);
-        AddImage(images, "Trailer", metadata.Trailer);
-
-        ProviderMetadata result = new(metadata.Provider, metadata.ExternalId ?? metadata.Code, metadata.Code, metadata.Title,
-            metadata.Description, metadata.Director, metadata.Studio, null, metadata.Series,
-            metadata.DurationSeconds > 0 ? metadata.DurationSeconds : null, metadata.ReleaseDate, null,
-            metadata.Tags, metadata.Actors, images, metadata.Rating, metadata.OriginalTitle, metadata.Country, metadata.ActorImages);
-        return ProviderMetadataEvidence.Attach(result, "MDC-NG", rawResponse, 0.95);
-    }
-
-    private static void AddImage(List<MetadataImage> images, string type, string? url)
-    {
-        if (!string.IsNullOrWhiteSpace(url)) images.Add(new(type, url, "MDC-NG"));
-    }
-
-    public async Task<MdcNgScrapeResult> ScrapeAsync(MdcNgScrapeCommand command, MdcNgSettingsDto settings, CancellationToken cancellationToken,
-        Func<string, CancellationToken, Task>? diagnosticLog = null)
-    {
-        if (string.IsNullOrWhiteSpace(command.MoviePath))
-            throw new ArgumentException("MoviePath is required.", nameof(command));
-        MdcNgSettingsDto normalized = MetadataProviderSettingsService.NormalizeMdcNg(settings);
-        int timeoutSeconds = Math.Clamp(command.TimeoutSeconds ?? normalized.TimeoutSeconds, 10, 600);
-        using HttpClient client = clients?.CreateClient("MDC-NG") ?? new HttpClient();
-        client.Timeout = TimeSpan.FromSeconds(Math.Min(timeoutSeconds, 60));
-        Uri apiRoot = await ResolveApiRootAsync(client, normalized, cancellationToken);
-        await DebugAsync(diagnosticLog, $"ServiceUrl={normalized.ServiceUrl}; ApiUrl={normalized.ApiUrl}; ResolvedApiRoot={apiRoot}", cancellationToken);
-
-        JsonElement beforeJobs = await ReadJsonElementAsync(client, new Uri(apiRoot, "api/manual-jobs?page=1&page_size=20"), cancellationToken);
-        long beforeMaxJobId = MaxId(beforeJobs);
-        Dictionary<string, object> payload = new() {
-            ["source_pathes"] = new[] { command.MoviePath },
-            ["pathes"] = new[] { command.MoviePath },
-            ["target_dir"] = string.IsNullOrWhiteSpace(command.TargetFolder) ? DefaultPreviewTargetFolder : command.TargetFolder,
-            ["target_folder"] = string.IsNullOrWhiteSpace(command.TargetFolder) ? DefaultPreviewTargetFolder : command.TargetFolder,
-            ["link_mode"] = 3,
-            ["delete_empty_parent_after_move"] = false,
-        };
-        Uri jobUri = new Uri(apiRoot, "api/manual-jobs");
-        await DebugAsync(diagnosticLog, $"POST {jobUri}; Query=none; ContentType=application/json; Body={RedactJson(JsonSerializer.Serialize(payload))}; SourcePath={RedactPath(command.MoviePath)}; Code={command.Code}", cancellationToken);
-        await PostManualJobAsync(client, jobUri, payload, diagnosticLog, cancellationToken);
-
-        DateTimeOffset deadline = DateTimeOffset.UtcNow.AddSeconds(timeoutSeconds);
-        JsonElement latest = beforeJobs;
-        string? jobId = null;
-        string? taskId = null;
-        string status = "created";
-        int pollDelayMs = 250;
-        while (DateTimeOffset.UtcNow < deadline) {
-            JsonElement jobs = await ReadJsonElementAsync(client, new Uri(apiRoot, "api/manual-jobs?page=1&page_size=20"), cancellationToken);
-            if (diagnosticLog is not null)
-                await DebugAsync(diagnosticLog, $"GET {new Uri(apiRoot, "api/manual-jobs?page=1&page_size=20")}; Response={RedactJson(jobs.GetRawText())}", cancellationToken);
-            JsonElement? job = FindManualJob(jobs, command.MoviePath, beforeMaxJobId);
-            if (job is not null) {
-                latest = job.Value;
-                jobId ??= FirstScalar(latest, "id", "job_id", "jobId");
-                status = FirstScalar(latest, "status", "state") ?? status;
-            }
-
-            JsonElement tasks = await ReadJsonElementAsync(client, new Uri(apiRoot, "api/tasks_full?page=1&page_size=20"), cancellationToken);
-            if (diagnosticLog is not null)
-                await DebugAsync(diagnosticLog, $"GET {new Uri(apiRoot, "api/tasks_full?page=1&page_size=20")}; Response={RedactJson(tasks.GetRawText())}", cancellationToken);
-            JsonElement? task = FindTask(tasks, command.MoviePath, command.Code, jobId);
-            bool latestIsTask = task is not null;
-            if (task is not null) {
-                latest = task.Value;
-                taskId ??= FirstScalar(latest, "id", "task_id", "taskId");
-                jobId ??= FirstScalar(latest, "manual_job_id", "manualJobId", "job_id", "jobId");
-            }
-
-            status = FirstScalar(latest, "status", "state") ?? status;
-            if (TryFindProperty(latest, "metadata", out JsonElement metadataValue) && metadataValue.ValueKind == JsonValueKind.Object) {
-                MovieMetadata metadata = MdcNgAdapter.ToMovieMetadata(latest, command.Code);
-                string? fileError = FirstScalar(latest, "error_message", "errorMessage");
-                string message = string.IsNullOrWhiteSpace(fileError)
-                    ? "MDC-NG scrape task returned metadata."
-                    : $"MDC-NG metadata returned; provider file operation failed: {fileError}";
-                return new(Name, true, status, jobId, taskId, metadata, latest.GetRawText(), message);
-            }
-            if (!latestIsTask && IsSuccessStatus(latest, status) && FirstScalar(latest, "total_count", "totalCount") is not "0") {
-                await Task.Delay(pollDelayMs, cancellationToken);
-                pollDelayMs = Math.Min(pollDelayMs * 2, 1000);
-                continue;
-            }
-            if (IsSuccessStatus(latest, status))
-                return new(Name, false, status, jobId, taskId, null, latest.GetRawText(), "MDC-NG scrape task finished without metadata.");
-            if (IsFailureStatus(latest, status)) {
-                return new(Name, false, status, jobId, taskId, null, latest.GetRawText(), "MDC-NG scrape task failed before returning metadata.");
-            }
-            await Task.Delay(pollDelayMs, cancellationToken);
-            pollDelayMs = Math.Min(pollDelayMs * 2, 1000);
-        }
-        return new(Name, false, status, jobId, taskId, null, latest.GetRawText(), "MDC-NG scrape task timed out before returning metadata.");
-    }
-
-    public async Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken cancellationToken)
-    {
-        var watch = Stopwatch.StartNew();
-        MdcNgToolStatusDto status = await StatusAsync(settings.MdcNg, cancellationToken);
-        watch.Stop();
-        return new(status.ApiReachable, Name, status.Message, watch.ElapsedMilliseconds);
-    }
-
-    public async Task<MdcNgToolStatusDto> StatusAsync(MdcNgSettingsDto settings, CancellationToken cancellationToken)
-    {
-        using HttpClient client = clients?.CreateClient("MDC-NG") ?? new HttpClient();
-        client.Timeout = TimeSpan.FromSeconds(Math.Clamp(settings.TimeoutSeconds, 10, 600));
-        bool serviceReachable = await IsReachableAsync(client, new Uri(new Uri(settings.ServiceUrl), "settings/common"), cancellationToken);
-        string apiUrl = settings.ApiUrl;
-        (bool apiReachable, string? version) = await ReadVersionAsync(client, new Uri(new Uri(apiUrl), "api/version"), cancellationToken);
-        if (!apiReachable && !settings.ApiUrl.Equals(settings.ServiceUrl, StringComparison.OrdinalIgnoreCase)) {
-            (apiReachable, version) = await ReadVersionAsync(client, new Uri(new Uri(settings.ServiceUrl), "api/version"), cancellationToken);
-            if (apiReachable) apiUrl = settings.ServiceUrl;
-        }
-        string message = apiReachable
-            ? $"MDC-NG API connected: {apiUrl}"
-            : serviceReachable
-                ? $"MDC-NG web is reachable, but API is not reachable. Map 9207:9207 and confirm API URL {settings.ApiUrl}."
-                : $"MDC-NG is not reachable. Check service URL {settings.ServiceUrl} and API URL {settings.ApiUrl}.";
-        string state = apiReachable ? "Connected" : "NotInstalled";
-        return new(settings.ServiceUrl, apiUrl, serviceReachable, apiReachable, version, DateTimeOffset.Now.ToString("O"), message, state);
-    }
-
-    private static async Task<bool> IsReachableAsync(HttpClient client, Uri uri, CancellationToken cancellationToken)
-    {
-        try {
-            using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-            return response.IsSuccessStatusCode;
-        } catch (Exception error) when (error is HttpRequestException or TaskCanceledException or InvalidOperationException) {
-            return false;
-        }
-    }
-
-    private static async Task<Uri> ResolveApiRootAsync(HttpClient client, MdcNgSettingsDto settings, CancellationToken cancellationToken)
-    {
-        Uri configured = new(settings.ApiUrl);
-        (bool reachable, _) = await ReadVersionAsync(client, new Uri(configured, "api/version"), cancellationToken);
-        if (reachable) return configured;
-        Uri service = new(settings.ServiceUrl);
-        if (service.Equals(configured)) return configured;
-        (bool serviceApiReachable, _) = await ReadVersionAsync(client, new Uri(service, "api/version"), cancellationToken);
-        return serviceApiReachable ? service : configured;
-    }
-
-    private static async Task<(bool Reachable, string? Version)> ReadVersionAsync(HttpClient client, Uri uri, CancellationToken cancellationToken)
-    {
-        try {
-            string version = (await client.GetStringAsync(uri, cancellationToken)).Trim();
-            return (true, string.IsNullOrWhiteSpace(version) ? null : version);
-        } catch (Exception error) when (error is HttpRequestException or TaskCanceledException or InvalidOperationException) {
-            return (false, null);
-        }
-    }
-
-    private static async Task PostManualJobAsync(HttpClient client, Uri uri, object payload, Func<string, CancellationToken, Task>? diagnosticLog, CancellationToken cancellationToken)
-    {
-        using HttpResponseMessage response = await client.PostAsJsonAsync(uri, payload, cancellationToken);
-        string body = await response.Content.ReadAsStringAsync(cancellationToken);
-        await DebugAsync(diagnosticLog, $"POST Response: HTTP {(int)response.StatusCode} {response.ReasonPhrase}; Body={RedactJson(body)}; MDC-NG Version=unknown", cancellationToken);
-        if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"MDC-NG request failed: HTTP {(int)response.StatusCode} {response.ReasonPhrase}; response={RedactJson(body)}");
-    }
-
-    private static Task DebugAsync(Func<string, CancellationToken, Task>? diagnosticLog, string message, CancellationToken token) =>
-        diagnosticLog is null ? Task.CompletedTask : diagnosticLog(message, token);
-
-    private static string RedactPath(string value)
-    {
-        string normalized = value.Replace('/', '\\');
-        string fileName = Path.GetFileName(normalized);
-        if (normalized.StartsWith("\\\\", StringComparison.Ordinal))
-            return string.IsNullOrWhiteSpace(fileName) ? "\\\\<redacted>" : $"\\\\<redacted>\\…\\{fileName}";
-        string? root = Path.GetPathRoot(normalized);
-        if (!string.IsNullOrWhiteSpace(root))
-            return string.IsNullOrWhiteSpace(fileName) ? $"{root}<redacted>" : $"{root}<redacted>\\{fileName}";
-        return string.IsNullOrWhiteSpace(fileName) ? "<provider-path>" : $"<provider-path>/{fileName}";
-    }
-    private static string RedactJson(string value) => value.Length <= 1200 ? value : value[..1200] + "…";
-
-    private static async Task<JsonElement> ReadJsonElementAsync(HttpClient client, Uri uri, CancellationToken cancellationToken)
-    {
-        using HttpResponseMessage response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"MDC-NG poll failed: HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
-        await using Stream stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using JsonDocument document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-        return document.RootElement.Clone();
-    }
-
-    private static long MaxId(JsonElement source)
-    {
-        return EnumerateDataItems(source)
-            .Select(item => long.TryParse(FirstScalar(item, "id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out long id) ? id : 0)
-            .DefaultIfEmpty(0)
-            .Max();
-    }
-
-    private static JsonElement? FindManualJob(JsonElement source, string moviePath, long afterId)
-    {
-        return EnumerateDataItems(source)
-            .Where(item => long.TryParse(FirstScalar(item, "id"), NumberStyles.Integer, CultureInfo.InvariantCulture, out long id) && id > afterId)
-            .Where(item => ContainsText(item, moviePath))
-            .OrderByDescending(item => long.Parse(FirstScalar(item, "id")!, CultureInfo.InvariantCulture))
-            .Select(item => (JsonElement?)item.Clone())
-            .FirstOrDefault();
-    }
-
-    private static JsonElement? FindTask(JsonElement source, string moviePath, string? code, string? jobId)
-    {
-        IEnumerable<JsonElement> items = EnumerateDataItems(source);
-        if (!string.IsNullOrWhiteSpace(jobId)) {
-            return items
-                .Where(item => FirstScalar(item, "manual_job_id", "manualJobId", "job_id", "jobId") == jobId)
-                .Select(item => (JsonElement?)item.Clone())
-                .FirstOrDefault();
-        }
-        return EnumerateDataItems(source)
-            .Where(item => ContainsText(item, moviePath) || (!string.IsNullOrWhiteSpace(code) && ContainsText(item, code)))
-            .Select(item => (JsonElement?)item.Clone())
-            .FirstOrDefault();
-    }
-
-    private static IEnumerable<JsonElement> EnumerateDataItems(JsonElement source)
-    {
-        if (source.ValueKind == JsonValueKind.Object && source.TryGetProperty("data", out JsonElement data) && data.ValueKind == JsonValueKind.Array)
-            return data.EnumerateArray();
-        if (source.ValueKind == JsonValueKind.Array) return source.EnumerateArray();
-        return [];
-    }
-
-    private static bool ContainsText(JsonElement source, string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return false;
-        if (source.ValueKind == JsonValueKind.String)
-            return source.GetString()?.Contains(text, StringComparison.OrdinalIgnoreCase) == true;
-        if (source.ValueKind == JsonValueKind.Object)
-            return source.EnumerateObject().Any(property => ContainsText(property.Value, text));
-        if (source.ValueKind == JsonValueKind.Array)
-            return source.EnumerateArray().Any(item => ContainsText(item, text));
-        return false;
-    }
-
-    private static string? FirstScalar(JsonElement source, params string[] names)
-    {
-        foreach (string name in names) {
-            if (TryFindProperty(source, name, out JsonElement value)) {
-                string? text = value.ValueKind switch {
-                    JsonValueKind.String => value.GetString(),
-                    JsonValueKind.Number => value.ToString(),
-                    JsonValueKind.True => "true",
-                    JsonValueKind.False => "false",
-                    _ => null,
-                };
-                if (!string.IsNullOrWhiteSpace(text)) return text.Trim();
-            }
-        }
-        return null;
-    }
-
-    private static bool TryFindProperty(JsonElement source, string name, out JsonElement value)
-    {
-        if (source.ValueKind == JsonValueKind.Object) {
-            foreach (JsonProperty property in source.EnumerateObject()) {
-                if (property.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) {
-                    value = property.Value;
-                    return true;
-                }
-            }
-            foreach (JsonProperty property in source.EnumerateObject()) {
-                if (TryFindProperty(property.Value, name, out value)) return true;
-            }
-        } else if (source.ValueKind == JsonValueKind.Array) {
-            foreach (JsonElement item in source.EnumerateArray()) {
-                if (TryFindProperty(item, name, out value)) return true;
-            }
-        }
-        value = default;
-        return false;
-    }
-
-    private static bool IsSuccessStatus(JsonElement source, string status)
-    {
-        if (int.TryParse(status, CultureInfo.InvariantCulture, out int number) && number is 2 or 1000) return true;
-        string normalized = status.Trim().ToLowerInvariant();
-        return normalized is "finished" or "complete" or "completed" or "success" or "succeeded" or "done"
-            || FirstScalar(source, "finished_at", "finishedAt", "completed_at", "completedAt") is not null;
-    }
-
-    private static bool IsFailureStatus(JsonElement source, string status)
-    {
-        if (int.TryParse(status, CultureInfo.InvariantCulture, out int number) && number < 0) return true;
-        string normalized = status.Trim().ToLowerInvariant();
-        return normalized is "failed" or "failure" or "error" or "abort" or "aborted" or "cancelled" or "canceled"
-            || FirstScalar(source, "error", "exception") is not null;
-    }
 }
 
 public sealed class MetadataNoResultException(string message, bool stableResourceFailure = true) : InvalidOperationException(message)
@@ -612,7 +253,7 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     private HttpClient CreateClient(MetaTubeSettingsDto settings, ProviderNetworkSettingsDto network)
     {
         ProviderNetworkSettingsDto effectiveNetwork = ProviderHttpClients.ForEndpoint(settings.BaseUrl, network);
-        HttpClient client = effectiveNetwork.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
+        HttpClient client = network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
             ? clients.CreateClient("MetaTube")
             : ProviderHttpClients.Create(settings.TimeoutSeconds, effectiveNetwork);
         client.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
@@ -717,24 +358,24 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     }
 }
 
-public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider amane, MetaTubeProvider metaTube, JavBusProvider javBus,
+public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvider metaTube, JavBusProvider javBus,
     IMovieNumberExtractor? movieNumberExtractor = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null) : IMetadataProvider, IImageFallbackProvider
 {
     private readonly ProviderManager providerManager = new(
-        new IMetadataProvider[] { mdcNg, amane, metaTube, javBus }, movieNumberExtractor);
+        new IMetadataProvider[] { amane, metaTube, javBus }, movieNumberExtractor);
     public string Name => "Metadata";
 
-    public CompositeMetadataProvider(ProviderManager providerManager, MdcNgProvider mdcNg, AmaneProvider amane, MetaTubeProvider metaTube,
+    public CompositeMetadataProvider(ProviderManager providerManager, AmaneProvider amane, MetaTubeProvider metaTube,
         JavBusProvider javBus, IMovieNumberExtractor? movieNumberExtractor = null, AdaptiveMetadataConcurrency? adaptiveConcurrency = null)
-        : this(mdcNg, amane, metaTube, javBus, movieNumberExtractor, adaptiveConcurrency)
+        : this(amane, metaTube, javBus, movieNumberExtractor, adaptiveConcurrency)
     {
         this.providerManager = providerManager;
     }
 
     // Compatibility constructor for existing tests and callers that do not need Amane explicitly.
-    public CompositeMetadataProvider(MdcNgProvider mdcNg, MetaTubeProvider metaTube, JavBusProvider javBus,
+    public CompositeMetadataProvider(MetaTubeProvider metaTube, JavBusProvider javBus,
         IMovieNumberExtractor? movieNumberExtractor = null)
-        : this(mdcNg, new AmaneProvider(), metaTube, javBus, movieNumberExtractor, null) { }
+        : this(new AmaneProvider(), metaTube, javBus, movieNumberExtractor, null) { }
 
     public async Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
@@ -928,10 +569,9 @@ public sealed class CompositeMetadataProvider(MdcNgProvider mdcNg, AmaneProvider
         providerManager.OrderedProviders(settings);
 
     private static string ResolveSourceName(string provider) =>
-        provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase) ? "MDC-NG"
-        : provider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? "Amane"
+        provider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? "Amane"
         : provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? "JavBus"
-        : provider.Equals("Mock", StringComparison.OrdinalIgnoreCase) && string.Equals(Environment.GetEnvironmentVariable("LMM_ENABLE_MOCK_PROVIDER"), "1", StringComparison.Ordinal) ? "Mock" : "MetaTube";
+        : "MetaTube";
 
     private async Task<ProviderMetadata?> CompositeAsync(string code, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
@@ -1506,7 +1146,7 @@ internal static class JavBusParser
                 string body = match.Groups[1].Value;
                 string? image = Absolute(First(Image, body), webUrl);
                 string name = Html(body);
-                return !string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(image)
+                return !string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(image) && !IsPlaceholderActorImage(image)
                     ? new ActorImageMetadata(name, image)
                     : null;
             })
@@ -1514,6 +1154,10 @@ internal static class JavBusParser
             .Cast<ActorImageMetadata>()
             .DistinctBy(value => value.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    private static bool IsPlaceholderActorImage(string imageUrl) =>
+        imageUrl.Contains("nowprinting", StringComparison.OrdinalIgnoreCase)
+        || imageUrl.Contains("no-image", StringComparison.OrdinalIgnoreCase)
+        || imageUrl.Contains("noimage", StringComparison.OrdinalIgnoreCase);
     private static string? First(Regex regex, string html) => regex.Match(html) is { Success: true } match ? Html(match.Groups[1].Value) : null;
     private static string Html(string? value) => Regex.Replace(WebUtility.HtmlDecode(value ?? ""), "<.*?>", " ").Trim();
     private static string? Absolute(string? value, string baseUrl)

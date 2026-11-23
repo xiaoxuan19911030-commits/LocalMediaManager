@@ -12,4 +12,3 @@ export const buildInfo: BuildInfo = {
   buildTime: import.meta.env.VITE_LMM_BUILD_TIME || 'unknown',
 }
 
-export const shortBuildLabel = `${buildInfo.version} · ${buildInfo.commit}`

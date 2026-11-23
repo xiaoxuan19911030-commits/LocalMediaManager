@@ -25,11 +25,13 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
         try { plans = await store.ReadPlansAsync(token); } catch (Exception ex) when (ex is SqliteException or IOException) { Console.Error.WriteLine($"AUTOMATION_SCHEDULER_READ_FAILED: {ex.Message}"); return; }
         foreach (AutomationPlan plan in plans.Where(p => p.IsEnabled))
         {
-            // Full scan gets first claim for the shared library-scan scope.
-            AutomationSchedule? fullSchedule = plan.PlanKey.Equals(AutomationSchedulerCore.LibraryScanPlanKey, StringComparison.OrdinalIgnoreCase)
+            // Full schedule gets first claim for shared full+incremental plans (library_scan and health_check).
+            bool hasFullIncrementalPair = plan.PlanKey.Equals(AutomationSchedulerCore.LibraryScanPlanKey, StringComparison.OrdinalIgnoreCase)
+                || plan.PlanKey.Equals(AutomationSchedulerCore.HealthCheckPlanKey, StringComparison.OrdinalIgnoreCase);
+            AutomationSchedule? fullSchedule = hasFullIncrementalPair
                 ? plan.Schedules.FirstOrDefault(s => s.ScheduleKey.Equals(AutomationSchedulerCore.FullScanScheduleKey, StringComparison.OrdinalIgnoreCase))
                 : null;
-            IEnumerable<AutomationSchedule> schedules = plan.PlanKey.Equals(AutomationSchedulerCore.LibraryScanPlanKey, StringComparison.OrdinalIgnoreCase)
+            IEnumerable<AutomationSchedule> schedules = hasFullIncrementalPair
                 ? plan.Schedules.OrderByDescending(s => s.ScheduleKey.Equals(AutomationSchedulerCore.FullScanScheduleKey, StringComparison.OrdinalIgnoreCase))
                 : plan.Schedules;
             foreach (AutomationSchedule schedule in schedules.Where(s => s.IsEnabled))
@@ -64,7 +66,7 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
                     await store.MarkScheduleDueAsync(schedule.Id, decision.OccurrenceKey, AutomationSchedulerCore.GetNextOccurrence(definition, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow), "Failed", token: token);
                 }
                 finally { await store.ReleaseLeaseAsync(schedule.Id, owner, token); }
-                if (plan.PlanKey.Equals(AutomationSchedulerCore.LibraryScanPlanKey, StringComparison.OrdinalIgnoreCase) && schedule.ScheduleKey.Equals(AutomationSchedulerCore.FullScanScheduleKey, StringComparison.OrdinalIgnoreCase)) break;
+                if (hasFullIncrementalPair && schedule.ScheduleKey.Equals(AutomationSchedulerCore.FullScanScheduleKey, StringComparison.OrdinalIgnoreCase)) break;
             }
         }
     }

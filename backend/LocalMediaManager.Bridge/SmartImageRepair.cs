@@ -128,8 +128,9 @@ public sealed partial class MetadataSyncExecutor
                         MediaStoragePathResolver.NormalizeResourceType(rows.GetString(0)));
                 }
                 var requested = missing.Where(type => !protectedTypes.Contains(type)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                bool hasFolderCol = await HasLibraryFolderColumnAsync(db, operation);
                 bool localOnly = await ScalarLongAsync(db,
-                    $"SELECT COUNT(*) FROM Movies m WHERE m.Id=$id AND EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND l.LibraryType='Local') AND NOT ({MetadataHealthDefinition.StandardMovie("m")})",
+                    $"SELECT COUNT(*) FROM Movies m WHERE m.Id=$id AND {MetadataHealthDefinition.LocalOrFolderOnlyMovie("m", hasFolderCol)}",
                     ("$id", movie.Id)) > 0;
                 if (requested.Count > 0 && !localOnly) {
                     MovieNumberExtractionResult? extraction = movieNumberExtractor?.Extract(movie.Code);
@@ -151,7 +152,6 @@ public sealed partial class MetadataSyncExecutor
                         var uncheckedSources = new List<string>();
                         bool selectedSource(string name) => string.IsNullOrWhiteSpace(configuredSettings.PreferredSource)
                             || configuredSettings.PreferredSource.Equals(name, StringComparison.OrdinalIgnoreCase);
-                        if (selectedSource("MDC-NG") && configuredSettings.MdcNg.Enabled && !settings.MdcNg.Enabled) uncheckedSources.Add("MDC-NG");
                         if (selectedSource("Amane") && configuredSettings.Amane.Enabled && !settings.Amane.Enabled) uncheckedSources.Add("Amane");
                         if (selectedSource("MetaTube") && configuredSettings.MetaTube.Enabled && !settings.MetaTube.Enabled) uncheckedSources.Add("MetaTube");
                         if (selectedSource("JavBus") && configuredSettings.JavBus.Enabled && !settings.JavBus.Enabled) uncheckedSources.Add("JavBus");
@@ -245,6 +245,9 @@ public sealed partial class MetadataSyncExecutor
         }
         catch (Exception error) { await FailAsync(taskId, error); }
     }
+
+    private static Task<bool> HasLibraryFolderColumnAsync(SqliteConnection db, CancellationToken token) =>
+        SqlitePriority.ColumnExistsAsync(db, "Libraries", "IsFolder", token);
 
     private static ImageDownloadOptions RepairImageOptions(MetadataProviderContext settings, string source)
     {

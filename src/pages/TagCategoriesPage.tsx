@@ -103,16 +103,19 @@ export default function TagCategoriesPage() {
   useEffect(() => { load() }, [load])
   useEffect(() => { bridge.libraries().then(setLibraries).catch(() => undefined) }, [])
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
-  useEffect(() => { if (!loading && page > totalPages) setPage(totalPages) }, [loading, page, totalPages])
+  useEffect(() => { if (!loading && total > 0 && page > totalPages) setPage(totalPages) }, [loading, page, total, totalPages])
   useEffect(() => {
-    window.sessionStorage.setItem(stateKey, JSON.stringify({ category, sort, libraryId, input, query, page }))
+    window.sessionStorage.setItem(stateKey, JSON.stringify({
+      category, sort, libraryId, input, query, page,
+      ...(restoreScroll.current ? { scrollY: pendingScrollY.current, restoreScroll: true } : {}),
+    }))
   }, [category, input, libraryId, page, query, sort])
   useLayoutEffect(() => {
-    if (!restoreScroll.current || loading || error) return
+    if (!restoreScroll.current || loading || error || items.length === 0) return
     restoreScroll.current = false
     scrollMainTo(pendingScrollY.current, 'auto')
     window.sessionStorage.setItem(stateKey, JSON.stringify({ category, sort, libraryId, input, query, page }))
-  }, [category, error, input, libraryId, loading, page, query, sort])
+  }, [category, error, input, items.length, libraryId, loading, page, query, sort])
 
   const selectCategory = (next: CategoryKey) => { setCategory(next); setPage(1) }
   const clearSearch = () => { setInput(''); setQuery(''); setPage(1) }

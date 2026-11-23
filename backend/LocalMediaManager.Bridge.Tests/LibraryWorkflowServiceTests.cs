@@ -94,8 +94,7 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.True(await service.RunQueuedScanForTestsAsync(scan.TaskId));
         long movieId;
         await using(var db=await Open()) movieId=await Scalar(db,"SELECT Id FROM Movies LIMIT 1");
-        var ratings=new RatingHistoryService(Database);
-        using var deleting=new SafeDeleteWorkflowService(Database,new ProductWriter(Database,ratings),new TaskLogService(Database),ratings,permanentFiles:new IsolatedDeleteFiles());
+        using var deleting=new SafeDeleteWorkflowService(Database,new ProductWriter(Database),new TaskLogService(Database),permanentFiles:new IsolatedDeleteFiles());
         var preview=await deleting.PreviewAsync(new([movieId],"permanent"));
         var deletion=await deleting.ExecuteAsync(new SafeDeletePreviewCommand([movieId],"permanent"),new(preview.ConfirmationToken,true,1,true));
         await deleting.StartAsync(default);
@@ -534,7 +533,7 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM Movies"));
         Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MediaType='Video'"));
         Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM MediaFiles WHERE FileName LIKE 'sample%'"));
-        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM UserMovieState WHERE UserRating=4.5 AND HasUserRating=1"));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM UserMovieState WHERE UserRating=4.5 AND HasUserRating=1"));
         Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM DeletedMovieRatings WHERE NormalizedMovieCode='RESTORE-001'"));
         Assert.Equal(2, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync' AND Status='Pending'"));
         Assert.True(await Scalar(connection, $"SELECT COUNT(*) FROM TaskLogs WHERE TaskId={scan.TaskId}") >= 2);

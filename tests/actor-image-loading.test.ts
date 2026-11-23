@@ -50,5 +50,5 @@ test('loading cleanup covers success, error, and cancellation paths', () => {
   assert.match(wall, /abortController\.signal\.aborted/)
   assert.match(wall, /finally\(\(\) => \{ if \(seq === loadSeq\.current\)[\s\S]*setLoading\(false\)/)
   assert.match(actor, /finally\(\(\) => setLoading\(false\)\)/)
-  assert.match(entity, /finally\(\(\) => setLoading\(false\)\)/)
+  assert.match(entity, /finally\(\(\) => \{ if \(seq === loadSeqRef\.current\) setLoading\(false\) \}\)/)
 })

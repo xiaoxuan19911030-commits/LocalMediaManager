@@ -10,16 +10,22 @@ public sealed class ActorProfileProviderTests
     public async Task AmaneUsesExactActorSearchThenIndependentScrapeTaskAndMapsProfile()
     {
         var requests = new List<string>();
+        int actorReads = 0;
         var provider = new AmaneActorProfileProvider(Factory(request => {
             Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
             Assert.Equal("test-token", request.Headers.Authorization?.Parameter);
             string path = request.RequestUri!.PathAndQuery;
             requests.Add(request.Method + " " + path);
+            if (path == "/api/actors/12") {
+                actorReads++;
+                return actorReads == 1
+                    ? Ok("""{"id":12,"name":"架空花子","aliases":["花子"],"image_urls":[],"source_urls":{}}""", "application/json")
+                    : Ok("""{"id":12,"name":"架空花子","aliases":["花子"],"birthday":"1990-02-03","height":162,"cup":"C","birthplace":"Tokyo","overview":"Bio","gender":"female","field_sources":{"birthday":"minnano"},"image_urls":["/api/resources/avatar"],"source_urls":{}}""", "application/json");
+            }
             return path switch {
                 "/api/actors?search=%E6%9E%B6%E7%A9%BA%20%E8%8A%B1%E5%AD%90&limit=100" => Ok("""{"items":[{"id":12,"name":"架空花子","aliases":["花子"]}],"total":1}""", "application/json"),
                 "/api/tasks/batch/submit" => Ok("""{"submitted":1,"missing":0,"skipped":0,"task_ids":[70]}""", "application/json"),
                 "/api/tasks/70" => Ok("""{"id":70,"type":"actor_scrape","status":"done","payload":{"actor_id":12},"result":{"type":"actor_scrape","field_sources":{"birthday":"minnano","height":"javdb"},"outcomes":[{"site":"minnano","outcome":"success","reason":"ok"}]}}""", "application/json"),
-                "/api/actors/12" => Ok("""{"id":12,"name":"架空花子","aliases":["花子"],"birthday":"1990-02-03","height":162,"cup":"C","birthplace":"Tokyo","overview":"Bio","gender":"female","field_sources":{"birthday":"minnano"},"image_urls":["/api/resources/avatar"],"source_urls":{}}""", "application/json"),
                 _ => throw new InvalidOperationException("Unexpected Amane actor request: " + path),
             };
         }));
@@ -37,6 +43,48 @@ public sealed class ActorProfileProviderTests
         Assert.Contains("TaskId=70", result.Diagnostic);
         Assert.Contains("minnano:success/ok", result.Diagnostic);
         Assert.Contains("POST /api/tasks/batch/submit", requests);
+    }
+
+    [Fact]
+    public async Task AmaneFastPathReturnsExistingCachedProfileWithoutSubmittingScrapeTask()
+    {
+        var requests = new List<string>();
+        var provider = new AmaneActorProfileProvider(Factory(request => {
+            string path = request.RequestUri!.PathAndQuery;
+            requests.Add(request.Method + " " + path);
+            return path switch {
+                "/api/actors?search=%E6%9E%B6%E7%A9%BA%E8%8A%B1%E5%AD%90&limit=100" => Ok("""{"items":[{"id":12,"name":"架空花子","aliases":[]}],"total":1}""", "application/json"),
+                "/api/actors/12" => Ok("""{"id":12,"name":"架空花子","aliases":["花子"],"birthday":"1990-02-03","height":162,"cup":"C","image_urls":["/api/resources/avatar"],"source_urls":{}}""", "application/json"),
+                _ => throw new InvalidOperationException("Unexpected request: " + path),
+            };
+        }));
+
+        ActorProfileCandidate result = Assert.Single(await provider.SearchAsync("架空花子", [],
+            new(true, 1, "http://amane.test/", 35, 0, "test-token", true, true), CancellationToken.None));
+        Assert.Equal("http://amane.test/api/resources/avatar", result.Profile.AvatarUrl);
+        Assert.DoesNotContain(requests, r => r.StartsWith("POST ", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task MetaTubeActorProfileProviderResolvesAvatarAndDetail()
+    {
+        var provider = new MetaTubeActorProfileProvider(Factory(request => {
+            string path = request.RequestUri!.PathAndQuery;
+            return path switch {
+                "/v1/actors/search?q=%E6%B6%BC%E6%A3%AE%E3%82%8C%E3%82%80&fallback=True" => Ok("""{"data":[{"id":"涼森れむ","name":"涼森れむ","provider":"Gfriends","images":["https://cdn.example/remu.jpg"]}]}""", "application/json"),
+                "/v1/actors/Gfriends/%E6%B6%BC%E6%A3%AE%E3%82%8C%E3%82%80?lazy=True" => Ok("""{"data":{"id":"涼森れむ","name":"涼森れむ","provider":"Gfriends","birthday":"1997-12-03T00:00:00Z","height":160,"cup_size":"D","images":["https://cdn.example/remu.jpg"]}}""", "application/json"),
+                _ => throw new InvalidOperationException("Unexpected MetaTube actor request: " + path),
+            };
+        }));
+
+        ActorProfileCandidate result = Assert.Single(await provider.SearchAsync("涼森れむ", [],
+            new(true, 1, "http://192.168.10.21:5801/", 30, 0, "", true, true), CancellationToken.None));
+        Assert.Equal("MetaTube", result.Source);
+        Assert.Equal("1997-12-03", result.Profile.BirthDate);
+        Assert.Equal(160, result.Profile.HeightCm);
+        Assert.Equal("D", result.Profile.Cup);
+        Assert.Equal("http://192.168.10.21:5801/v1/images/primary/Gfriends/%E6%B6%BC%E6%A3%AE%E3%82%8C%E3%82%80", result.Profile.AvatarUrl);
+        Assert.Contains("https://cdn.example/remu.jpg", result.Profile.FallbackAvatarUrls ?? []);
     }
 
     [Fact]

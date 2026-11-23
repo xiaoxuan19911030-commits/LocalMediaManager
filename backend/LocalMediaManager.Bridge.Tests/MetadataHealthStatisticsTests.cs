@@ -226,8 +226,7 @@ public sealed class MetadataHealthStatisticsTests : IAsyncLifetime
             Path.Combine(scenario.Root, "missing-legacy.db"),
             new MetadataProviderSettingsService(scenario.Database),
             new NfoService(scenario.Database, new MediaStoragePathResolver(scenario.Database, scenario.Root)),
-            new PlaybackSettingsService(scenario.Database, Path.Combine(scenario.Root, "missing-legacy.db")),
-            new RatingHistoryService(scenario.Database));
+            new PlaybackSettingsService(scenario.Database, Path.Combine(scenario.Root, "missing-legacy.db")));
 
         UnifiedSettingsDto settings = await coordinator.ReadAsync().WaitAsync(TimeSpan.FromSeconds(2));
 

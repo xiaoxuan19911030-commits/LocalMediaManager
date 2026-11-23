@@ -204,18 +204,6 @@ public sealed class ProductWriterTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task DeletedRatingRestoresOnlyWhenTargetHasNoNewRating()
-    {
-        await using (var seed = await Open()) await Execute(seed, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,UpdatedAt) VALUES(1,0,4.5,1,'2026-01-01')");
-        Assert.True(await writer.RememberDeletedRatingAsync(1));
-        Assert.True(await writer.RestoreDeletedRatingAsync(2));
-        Assert.Equal((0L, 4.5d, 1L), await State(2));
-        await writer.SetUserStateAsync(2, new(null, 3));
-        Assert.False(await writer.RestoreDeletedRatingAsync(2));
-        Assert.Equal((0L, 3d, 1L), await State(2));
-    }
-
-    [Fact]
     public async Task ActorRelationsAndPlaybackHistoryAreTransactional()
     {
         await writer.SetMovieActorsAsync(1, new([1, 2, 2]));
@@ -229,16 +217,15 @@ public sealed class ProductWriterTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task MovieDeleteRequiresPreviewDoesNotForceBackupAndRemembersOnlyFilenameAndRating()
+    public async Task MovieDeleteRequiresPreviewDoesNotForceBackupAndDoesNotWriteDeletedRatingMemory()
     {
         await writer.SetUserStateAsync(1, new(null, 4));
         var preview = await writer.PreviewDeleteMovieAsync(1);
-        Assert.True(preview.RatingWillBeRemembered);
+        Assert.False(preview.RatingWillBeRemembered);
         await writer.DeleteMovieAsync(1, new(preview.ConfirmationToken));
         await using var connection = await Open();
         Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
-        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM DeletedRatingMemory WHERE NormalizedFileName='test-001.mp4' AND Rating=4"));
-        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM DeletedRatingMemory WHERE FileName LIKE '%media%'"));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM DeletedRatingMemory"));
         string operations = Path.Combine(root, "backups", "operations");
         Assert.False(Directory.Exists(operations) && Directory.GetFiles(operations, "movie-delete-*.db", SearchOption.AllDirectories).Length > 0);
     }

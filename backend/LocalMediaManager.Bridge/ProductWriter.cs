@@ -19,7 +19,7 @@ public sealed record ImpactPreview(string Operation, long EntityId, string Name,
 public sealed record ActorRepairPreview(long CandidateActors, long AffectedRelations, string ConfirmationToken, IReadOnlyList<string> Warnings);
 public sealed record MovieDeletePreview(long MovieId, string Code, string FileName, bool RatingWillBeRemembered, string ConfirmationToken, IReadOnlyList<string> Warnings);
 
-public sealed class ProductWriter(string databasePath, RatingHistoryService? ratingHistory = null)
+public sealed class ProductWriter(string databasePath)
 {
     private readonly ConcurrentDictionary<string, PreviewGrant> grants = new(StringComparer.Ordinal);
     private static readonly HashSet<string> ProtectedTagNames = new(["已收藏", "我的收藏", "新加入", "五星", "四星", "三星", "二星", "一星"], StringComparer.Ordinal);
@@ -47,8 +47,6 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         if (input.Rating.HasValue || input.ClearRating) await SyncRatingTagAsync(connection, transaction, movieId, input.ClearRating ? null : (int)rating);
         long audit = await AuditAsync(connection, transaction, "UserState", "Movie", movieId, before,
             new { Favorite = favorite, Rating = rating, HasRating = hasRating });
-        if (hasRating && rating > 0 && ratingHistory is not null)
-            await ratingHistory.RememberExplicitRatingsAsync(connection, transaction, [movieId], rating);
         await transaction.CommitAsync();
         LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: true);
         return new(true, audit, "用户状态已保存。");
@@ -59,18 +57,17 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         await using var connection = await OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(f.FileName,''),COALESCE(s.HasUserRating,0)
+            SELECT COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(f.FileName,'')
             FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
-            LEFT JOIN UserMovieState s ON s.MovieId=m.Id WHERE m.Id=$id LIMIT 1
+            WHERE m.Id=$id LIMIT 1
             """;
         command.Parameters.AddWithValue("$id", movieId);
         await using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync()) throw new KeyNotFoundException("影片不存在。");
-        string code = reader.GetString(0); string fileName = reader.GetString(1); bool remember = reader.GetInt64(2) == 1 && !string.IsNullOrWhiteSpace(fileName);
+        string code = reader.GetString(0); string fileName = reader.GetString(1);
         string token = Grant("MovieDelete", movieId);
-        return new(movieId, code, fileName, remember, token, [
+        return new(movieId, code, fileName, false, token, [
             "只从 Local Media Manager 数据库移除记录，不删除媒体文件。",
-            remember ? "当前评分会按文件名写入删除评分记忆。" : "当前没有可记忆的评分。",
             "确认后立即移除影片记录；媒体文件不会删除。"
         ]);
     }
@@ -82,15 +79,23 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         SqliteConnection? deletionConnection = null, SqliteTransaction? deletionTransaction = null)
     {
         Consume(input.ConfirmationToken, "MovieDelete", movieId);
-        if (deletionConnection is null && ratingHistory is not null) await ratingHistory.RememberAsync(movieId);
         // Borrowed transactions belong to the durable DeleteMedia workflow:
         // never copy a database (or perform other file IO) inside its write lock.
-        string? backupPath = existingBackupPath;
         await using var ownedConnection = deletionConnection is null ? await OpenAsync() : null;
         var connection = deletionConnection ?? ownedConnection!;
         await using var ownedTransaction = deletionTransaction is null ? await connection.BeginTransactionAsync() : null;
-        var transaction = deletionTransaction ?? ownedTransaction!;
-        await using var command = connection.CreateCommand(); command.Transaction = (SqliteTransaction)transaction;
+        var transaction = (SqliteTransaction)(deletionTransaction ?? ownedTransaction!);
+        MutationResult result = await DeleteMovieInTransactionAsync(movieId, existingBackupPath, connection, transaction);
+        if (deletionTransaction is null) {
+            await transaction.CommitAsync();
+            LibraryCacheVersion.BumpMetadata(databasePath);
+        }
+        return result;
+    }
+
+    internal async Task<MutationResult> DeleteMovieInTransactionAsync(long movieId, string? backupPath, SqliteConnection connection, SqliteTransaction transaction)
+    {
+        await using var command = connection.CreateCommand(); command.Transaction = transaction;
         command.CommandText = """
             SELECT COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(f.FileName,''),COALESCE(s.UserRating,0),COALESCE(s.HasUserRating,0)
             FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
@@ -100,21 +105,11 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         if (!await reader.ReadAsync()) throw new KeyNotFoundException("影片不存在。");
         string code = reader.GetString(0); string fileName = reader.GetString(1); double rating = reader.GetDouble(2); bool hasRating = reader.GetInt64(3) == 1;
         await reader.DisposeAsync();
-        if (hasRating && !string.IsNullOrWhiteSpace(fileName))
-            await ExecuteAsync(connection, transaction, """
-                INSERT INTO DeletedRatingMemory(FileName,NormalizedFileName,Rating,RememberedAt,SourceMovieId)
-                VALUES($file,$normalized,$rating,$at,$movie)
-                ON CONFLICT(NormalizedFileName) DO UPDATE SET Rating=excluded.Rating,RememberedAt=excluded.RememberedAt,SourceMovieId=excluded.SourceMovieId,RestoredAt=NULL
-                """, ("$file", fileName), ("$normalized", NormalizeFile(fileName)), ("$rating", rating), ("$at", Now()), ("$movie", movieId));
         await DetachMovieFromGroupsAsync(connection, transaction, movieId);
         await ExecuteAsync(connection, transaction, "DELETE FROM Movies WHERE Id=$id", ("$id", movieId));
         long audit = await AuditAsync(connection, transaction, "MovieDelete", "Movie", movieId,
             new { Code = code, FileName = fileName, Rating = hasRating ? rating : (double?)null }, new { BackupPath = backupPath });
-        if (deletionTransaction is null) {
-            await transaction.CommitAsync();
-            LibraryCacheVersion.BumpMetadata(databasePath);
-        }
-        return new(true, audit, hasRating ? "影片记录已移除，评分记忆已保存。" : "影片记录已移除。媒体文件未删除。");
+        return new(true, audit, "影片记录已移除。媒体文件未删除。");
     }
 
     public async Task<MutationResult> SetFavoritesAsync(BatchFavoriteCommand input)
@@ -158,8 +153,6 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
             await SyncRatingTagAsync(connection, transaction, id, input.ClearRating ? null : (int)input.Rating!.Value);
         }
         long audit = await AuditAsync(connection, transaction, "BatchRating", "Movie", null, null, new { MovieIds = ids, input.Rating, input.ClearRating });
-        if (!input.ClearRating && input.Rating is > 0 && ratingHistory is not null)
-            await ratingHistory.RememberExplicitRatingsAsync(connection, transaction, ids, input.Rating.Value);
         await transaction.CommitAsync();
         LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: true);
         return new(true, audit, $"Updated ratings for {ids.Length} movies.");
@@ -451,60 +444,8 @@ public sealed class ProductWriter(string databasePath, RatingHistoryService? rat
         LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: false);
     }
 
-    public async Task<bool> RememberDeletedRatingAsync(long movieId)
-    {
-        await using var connection = await OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
-        await using var command = connection.CreateCommand(); command.Transaction = (SqliteTransaction)transaction;
-        command.CommandText = """
-            SELECT f.FileName,s.UserRating,s.HasUserRating FROM Movies m
-            JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
-            LEFT JOIN UserMovieState s ON s.MovieId=m.Id WHERE m.Id=$id LIMIT 1
-            """; command.Parameters.AddWithValue("$id", movieId);
-        await using var reader = await command.ExecuteReaderAsync();
-        if (!await reader.ReadAsync()) throw new KeyNotFoundException("影片不存在或没有主文件。");
-        string fileName = reader.GetString(0); double rating = reader.IsDBNull(1) ? 0 : reader.GetDouble(1); bool hasRating = !reader.IsDBNull(2) && reader.GetInt64(2) == 1;
-        await reader.DisposeAsync();
-        if (!hasRating) { await transaction.RollbackAsync(); return false; }
-        await ExecuteAsync(connection, transaction, """
-            INSERT INTO DeletedRatingMemory(FileName,NormalizedFileName,Rating,RememberedAt,SourceMovieId)
-            VALUES($file,$normalized,$rating,$at,$movie)
-            ON CONFLICT(NormalizedFileName) DO UPDATE SET Rating=excluded.Rating,RememberedAt=excluded.RememberedAt,SourceMovieId=excluded.SourceMovieId,RestoredAt=NULL
-            """, ("$file", fileName), ("$normalized", NormalizeFile(fileName)), ("$rating", rating), ("$at", Now()), ("$movie", movieId));
-        await transaction.CommitAsync(); return true;
-    }
-
-    public async Task<bool> RestoreDeletedRatingAsync(long movieId)
-    {
-        await using var connection = await OpenAsync();
-        await using var transaction = await connection.BeginTransactionAsync();
-        long hasRating = await ScalarAsync(connection, transaction, "SELECT COALESCE(HasUserRating,0) FROM UserMovieState WHERE MovieId=$id", ("$id", movieId));
-        if (hasRating == 1) { await transaction.RollbackAsync(); return false; }
-        await using var command = connection.CreateCommand(); command.Transaction = (SqliteTransaction)transaction;
-        command.CommandText = """
-            SELECT d.Id,d.Rating FROM MediaFiles f JOIN DeletedRatingMemory d ON d.NormalizedFileName=lower(trim(f.FileName))
-            WHERE f.MovieId=$movie AND f.IsPrimary=1 AND f.MediaType='Video' AND d.RestoredAt IS NULL LIMIT 1
-            """; command.Parameters.AddWithValue("$movie", movieId);
-        await using var reader = await command.ExecuteReaderAsync(); if (!await reader.ReadAsync()) { await transaction.RollbackAsync(); return false; }
-        long memoryId = reader.GetInt64(0); double rating = reader.GetDouble(1); await reader.DisposeAsync();
-        await ExecuteAsync(connection, transaction, """
-            INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating)
-            VALUES($movie,0,$rating,0,0,$at,1)
-            ON CONFLICT(MovieId) DO UPDATE SET UserRating=$rating,HasUserRating=1,UpdatedAt=$at WHERE HasUserRating=0
-            """, ("$movie", movieId), ("$rating", rating), ("$at", Now()));
-        await ExecuteAsync(connection, transaction, "UPDATE DeletedRatingMemory SET RestoredAt=$at WHERE Id=$id", ("$at", Now()), ("$id", memoryId));
-        await transaction.CommitAsync(); return true;
-    }
-
-    private async Task<SqliteConnection> OpenAsync()
-    {
-        // Writes use a private cache so an earlier read-only shared-cache connection can never
-        // downgrade the command connection to SQLITE_READONLY.
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = SqliteOpenMode.ReadWrite, Cache = SqliteCacheMode.Private }.ToString());
-        await connection.OpenAsync();
-        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadWrite);
-        return connection;
-    }
+    private Task<SqliteConnection> OpenAsync() =>
+        SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, foreground: true);
 
     internal Task<string> CreateMovieDeleteBackupAsync() => BackupDatabaseAsync("movie-delete");
 

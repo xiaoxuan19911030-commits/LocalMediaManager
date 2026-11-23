@@ -6,7 +6,7 @@ import HandymanRoundedIcon from '@mui/icons-material/HandymanRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
@@ -44,7 +44,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const customTagMode = type === 'tags'
   const movieTagMode = type === 'movie-tags'
   const browseStateKey = entityBrowseStateKey(type)
-  const savedBrowseState = customTagMode ? {} : readEntityBrowseState(type)
+  const savedBrowseState = useMemo(() => customTagMode ? {} : readEntityBrowseState(type), [customTagMode, type])
   const shouldRestoreScroll = useRef(Boolean(savedBrowseState.restoreScroll && (savedBrowseState.scrollY ?? 0) > 0))
   const savedScrollY = useRef(savedBrowseState.scrollY ?? 0)
   const meta = pageMeta[type]
@@ -75,8 +75,8 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [actorDescription, setActorDescription] = useState('')
   const [undoAudit, setUndoAudit] = useState<number>()
   const [profileCompleting, setProfileCompleting] = useState(false)
+  const [suffixBackfilling, setSuffixBackfilling] = useState(false)
   const [tagCategories, setTagCategories] = useState<TagCategory[]>([])
-  const [tagCategoryFilter, setTagCategoryFilter] = useState<number | ''>('')
   const [batchTagIds, setBatchTagIds] = useState<number[]>([])
   const [tagCategoryId, setTagCategoryId] = useState<number | '' | 'new'>('')
   const [categoryName, setCategoryName] = useState('')
@@ -103,8 +103,8 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     }
     bridge.entities(type, query, sort, pageSize, (page - 1) * pageSize, actorMode && libraryId ? libraryId : undefined, undefined)
       .then((result) => { if (seq !== loadSeqRef.current) return; if (actorMode) void prefetchActorImageTickets(result.items.map(item => item.id)); setItems(result.items); setTotal(result.total) })
-      .catch((reason: Error) => setError(reason.message))
-      .finally(() => setLoading(false))
+      .catch((reason: Error) => { if (seq === loadSeqRef.current) setError(reason.message) })
+      .finally(() => { if (seq === loadSeqRef.current) setLoading(false) })
   }, [actorMode, customTagMode, libraryId, page, pageSize, query, sort, type])
   useEffect(load, [load])
   useEffect(() => {
@@ -135,7 +135,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     setTotal(count)
   }, [customTagMode, query, tagCategories])
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
-  useEffect(() => { if (!loading && page > totalPages) setPage(totalPages) }, [loading, page, totalPages])
+  useEffect(() => { if (!loading && total > 0 && page > totalPages) setPage(totalPages) }, [loading, page, total, totalPages])
 
   const open = (item: EntityCard) => {
     if (!customTagMode) {
@@ -149,7 +149,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     navigate(`/media?${target.toString()}`)
   }
   const clearSearch = () => { setInput(''); setQuery(''); setPage(1) }
-  const clearFilters = () => { clearSearch(); setSort('count'); setLibraryId(0); setTagCategoryFilter(''); setBatchTagIds([]) }
+  const clearFilters = () => { clearSearch(); setSort('count'); setLibraryId(0); setBatchTagIds([]) }
   const matchesCustomQuery = (name: string) => !query.trim() || name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
   const startCreate = () => { setCreating(true); setEditItem({ id: 0, name: '', movieCount: 0 }); setEditName(''); setTagCategoryId(tagCategories.find(category => !category.isSystem)?.id ?? '') }
   const saveCategory = () => {
@@ -294,6 +294,19 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       .finally(() => setProfileCompleting(false))
   }
 
+  const backfillSuffixTags = () => {
+    if (!customTagMode || suffixBackfilling) return
+    setSuffixBackfilling(true)
+    setError('')
+    bridge.backfillFilenameSuffixTags()
+      .then((result) => {
+        setNotice(result.message)
+        load()
+      })
+      .catch((reason: Error) => setError(reason.message))
+      .finally(() => setSuffixBackfilling(false))
+  }
+
   const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={meta.searchPlaceholder} sx={customTagMode ? { width: 'min(600px, 100%)', maxWidth: '100%' } : { width: '100%', minWidth: 0, maxWidth: '100%' }}/>
   const filters = <Box sx={{ display: 'flex', gap: customTagMode ? 1.25 : .75, flexWrap: customTagMode ? 'wrap' : 'nowrap', minWidth: 0, overflowX: 'visible' }}>
     {actorMode && <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ width: 156, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}><MenuItem value={0}>全部媒体库</MenuItem>{libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}</TextField>}
@@ -312,7 +325,11 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       { key: 'complete-profiles', label: profileCompleting ? '创建中' : '补全全部演员', icon: <GroupsRoundedIcon/>, variant: 'outlined' as const, disabled: profileCompleting, onClick: completeActorProfiles },
     ]
     : customTagMode
-      ? [{ key: 'create', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'contained' as const, onClick: startCreate }, { key: 'merge', label: '合并标签', icon: <GroupsRoundedIcon/>, variant: 'outlined' as const, disabled: batchTagIds.length < 2, onClick: () => { setMergeTagIds(batchTagIds); setMergeCategoryId(tagCategories.find(category => !category.isSystem)?.id ?? ''); setMergeDialogOpen(true) } }]
+      ? [
+        { key: 'create', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'contained' as const, onClick: startCreate },
+        { key: 'suffix-backfill', label: suffixBackfilling ? '识别补全中…' : '按文件名后缀补全标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined' as const, disabled: suffixBackfilling, onClick: backfillSuffixTags },
+        { key: 'merge', label: '合并标签', icon: <GroupsRoundedIcon/>, variant: 'outlined' as const, disabled: batchTagIds.length < 2, onClick: () => { setMergeTagIds(batchTagIds); setMergeCategoryId(tagCategories.find(category => !category.isSystem)?.id ?? ''); setMergeDialogOpen(true) } },
+      ]
       : movieTagMode
         ? [{ key: 'custom-tags', label: '自定义标签管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined' as const, onClick: () => navigate('/tags/custom') }]
       : undefined

@@ -164,14 +164,48 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         AddImages(images, metadata, "preview_urls", "Preview", settings.Amane.BaseUrl, maxCount: 30);
         AddImages(images, metadata, "extrafanart", "Preview", settings.Amane.BaseUrl, maxCount: 30);
         string? release = Text(metadata, "release") ?? Text(metadata, "release_date");
+        IReadOnlyList<ActorImageMetadata>? actorImages = settings.Amane.DownloadImages
+            ? await ReadCachedActorImagesAsync(api, completed.Detail, settings.Amane.BaseUrl, cancellationToken)
+            : null;
         ProviderMetadata mapped = new(Name, result.ExternalId, result.Code,
             Text(metadata, "title"), Text(metadata, "plot") ?? Text(metadata, "description"),
             Text(metadata, "director"), Text(metadata, "studio"), Text(metadata, "publisher"), Text(metadata, "series"),
             Int(metadata, "duration"), release, Text(metadata, "url"), genres, actors, images,
             Decimal(metadata, "rating"), Text(metadata, "original_title"), Text(metadata, "country"),
+            ActorImages: actorImages is { Count: > 0 } ? actorImages : null,
             FallbackImages: fallbackImages);
         if (settings.ResponseCapture is not null) await settings.ResponseCapture(Name, "json", raw, cancellationToken);
         return ProviderMetadataEvidence.Attach(mapped, Name, raw, 0.9);
+    }
+
+    private static async Task<IReadOnlyList<ActorImageMetadata>> ReadCachedActorImagesAsync(
+        AmaneApiClient api, JsonElement? detail, string baseUrl, CancellationToken cancellationToken)
+    {
+        if (detail is not JsonElement root || root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("actor_ids", out JsonElement actorIds) || actorIds.ValueKind != JsonValueKind.Object)
+            return [];
+        var result = new List<ActorImageMetadata>();
+        foreach (JsonProperty entry in actorIds.EnumerateObject().Take(8)) {
+            string actorName = entry.Name?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(actorName) || !entry.Value.TryGetInt64(out long amaneActorId) || amaneActorId <= 0)
+                continue;
+            try {
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                readCts.CancelAfter(TimeSpan.FromSeconds(3));
+                JsonElement actor = await api.ReadActorAsync(amaneActorId, readCts.Token);
+                string? imageUrl = Strings(actor, "image_urls").FirstOrDefault();
+                if (string.IsNullOrWhiteSpace(imageUrl)) continue;
+                string resolved = Uri.TryCreate(imageUrl, UriKind.Absolute, out Uri? abs)
+                    ? abs.ToString()
+                    : new Uri(new Uri(baseUrl), imageUrl).ToString();
+                result.Add(new(actorName, resolved));
+            } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+                throw;
+            } catch {
+                // Best-effort cached avatar lookup must never slow down or fail movie sync.
+            }
+        }
+        return result;
     }
 
     public Task<IReadOnlyList<MetadataImage>> GetImagesAsync(ProviderMetadata metadata, CancellationToken cancellationToken) => Task.FromResult(metadata.Images);
@@ -196,10 +230,13 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
     private HttpClient CreateClient(MetadataProviderContext settings)
     {
         // Tests may inject a fake factory with default System network settings.
-        // Production honors Manual/Direct proxy settings instead of bypassing them.
+        // Production configures named HttpClients with PublicResourceProxy so internal
+        // LAN/container hosts bypass env proxies automatically, and Manual mode routes
+        // through ForEndpoint -> Direct for internal hosts.
         if (clients is not null && settings.NetworkSettings.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase))
             return clients.CreateClient("Amane");
-        return ProviderHttpClients.Create(settings.Amane.TimeoutSeconds, settings.NetworkSettings);
+        ProviderNetworkSettingsDto effectiveNetwork = ProviderHttpClients.ForEndpoint(settings.Amane.BaseUrl, settings.NetworkSettings);
+        return ProviderHttpClients.Create(settings.Amane.TimeoutSeconds, effectiveNetwork);
     }
 
     private static string DescribeError(Exception error, string token = "") => error is HttpRequestException http && http.StatusCode is HttpStatusCode status

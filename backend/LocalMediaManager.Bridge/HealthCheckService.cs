@@ -102,23 +102,35 @@ public sealed class HealthCheckService
     private async Task<(long total, long affected, string label)> SqlCheckAsync(string key, CancellationToken token)
     {
         await using SqliteConnection c = await OpenReadOnlyAsync(token);
+        bool hasFolderColumn = await ColumnExistsAsync(c, "Libraries", "IsFolder", token);
+        string standardMovie = MetadataHealthDefinition.StandardMovie("m", hasFolderColumn);
+        string activeMovie = MetadataHealthDefinition.ActiveMovie("m");
         string label = key switch { "image-nfo-links" => "图片与 NFO 关联", "movie-files" => "影片文件异常", "nfo-content" => "NFO 内容异常", "database-links" => "数据库关联异常", "file-paths" => "文件路径异常", "preview-resources" => "预览资源异常", "technical-info" => "媒体技术信息异常", _ => "检查" };
-        string totalSql = key == "database-links" ? "SELECT COUNT(*) FROM MediaFiles" : "SELECT COUNT(*) FROM Movies";
+        string totalSql = key switch
+        {
+            "database-links" or "movie-files" or "file-paths" or "technical-info" => "SELECT COUNT(*) FROM MediaFiles",
+            "nfo-content" => $"SELECT COUNT(*) FROM Movies m WHERE {standardMovie}",
+            "preview-resources" => $"SELECT COUNT(*) FROM Movies m WHERE {activeMovie}",
+            _ => "SELECT COUNT(*) FROM Movies"
+        };
         string affectedSql = key switch
         {
             "image-nfo-links" => "SELECT COUNT(*) FROM Images i LEFT JOIN Movies m ON m.Id=i.MovieId WHERE m.Id IS NULL OR NULLIF(TRIM(COALESCE(i.FilePath,'')),'') IS NULL",
             "movie-files" => "SELECT COUNT(*) FROM MediaFiles f LEFT JOIN Movies m ON m.Id=f.MovieId WHERE m.Id IS NULL OR NULLIF(TRIM(COALESCE(f.FilePath,'')),'') IS NULL OR f.ExistsState='Error'",
-            "nfo-content" => "SELECT COUNT(*) FROM Movies WHERE NULLIF(TRIM(COALESCE(NfoPath,'')),'') IS NOT NULL AND COALESCE(IsScraped,0)=0",
+            "nfo-content" => $"SELECT COUNT(*) FROM Movies m WHERE {standardMovie} AND NULLIF(TRIM(COALESCE(m.NfoPath,'')),'') IS NOT NULL AND COALESCE(m.IsScraped,0)=0",
             "database-links" => "SELECT COUNT(*) FROM MediaFiles f LEFT JOIN Movies m ON m.Id=f.MovieId WHERE m.Id IS NULL",
             "file-paths" => "SELECT COUNT(*) FROM MediaFiles WHERE NULLIF(TRIM(COALESCE(FilePath,'')),'') IS NULL OR NULLIF(TRIM(COALESCE(NormalizedPath,'')),'') IS NULL",
-            "preview-resources" => "SELECT COUNT(*) FROM Movies m WHERE NOT EXISTS (SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.ImageType IN ('Preview','Screenshot'))",
-            "technical-info" => "SELECT COUNT(*) FROM MediaFiles WHERE COALESCE(DurationSeconds,0)<=0 OR COALESCE(FileSize,0)<=0",
+            "preview-resources" => $"SELECT COUNT(*) FROM Movies m WHERE {activeMovie} AND NOT EXISTS (SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.ImageType IN ('Preview','Screenshot'))",
+            "technical-info" => "SELECT COUNT(*) FROM MediaFiles WHERE COALESCE(ExistsState,'')<>'Missing' AND (COALESCE(DurationSeconds,0)<=0 OR COALESCE(FileSize,0)<=0)",
             _ => "SELECT 0"
         };
         long total = await ScalarAsync(c, totalSql, token);
         long affected = await ScalarAsync(c, affectedSql, token);
         return (total, affected, label);
     }
+
+    private static Task<bool> ColumnExistsAsync(SqliteConnection c, string table, string column, CancellationToken token) =>
+        SqlitePriority.ColumnExistsAsync(c, table, column, token);
 
     private async Task<long> StartSnapshotAsync(DateTimeOffset started, bool full, CancellationToken token)
     {
@@ -137,6 +149,6 @@ public sealed class HealthCheckService
     private async Task<HealthCheckSnapshotDto?> ReadByIdAsync(long id,CancellationToken token){await using var c=await OpenReadOnlyAsync(token);await using var q=c.CreateCommand();q.CommandText="SELECT Id,StartedAt,FinishedAt,IsFull,Status,CurrentCheck,CompletedChecks,TotalChecks,ResultsJson,ErrorMessage FROM HealthCheckSnapshots WHERE Id=$id";q.Parameters.AddWithValue("$id",id);await using var r=await q.ExecuteReaderAsync(token);return await r.ReadAsync(token)?Read(r):null;}
     private static HealthCheckSnapshotDto Read(SqliteDataReader r){var results=JsonSerializer.Deserialize<List<HealthCheckResultDto>>(r.GetString(8))??[];return new(r.GetInt64(0),DateTimeOffset.Parse(r.GetString(1)),r.IsDBNull(2)?null:DateTimeOffset.Parse(r.GetString(2)),r.GetInt64(3)!=0,r.GetString(4),r.IsDBNull(5)?null:r.GetString(5),r.GetInt32(6),r.GetInt32(7),results,r.IsDBNull(9)?null:r.GetString(9));}
     private static async Task<long> ScalarAsync(SqliteConnection c,string sql,CancellationToken token){await using var q=c.CreateCommand();q.CommandText=sql;return Convert.ToInt64(await q.ExecuteScalarAsync(token));}
-    private async Task<SqliteConnection> OpenAsync(CancellationToken t) { var c = new SqliteConnection($"Data Source={databasePath};Mode=ReadWrite;Cache=Private"); await c.OpenAsync(t); await SqlitePriority.ConfigureForegroundConnectionAsync(c, SqliteOpenMode.ReadWrite, t, busyTimeoutOverrideMs: 750); return c; }
-    private async Task<SqliteConnection> OpenReadOnlyAsync(CancellationToken t) { var c = new SqliteConnection($"Data Source={databasePath};Mode=ReadOnly;Cache=Private"); await c.OpenAsync(t); await SqlitePriority.ConfigureConnectionAsync(c, SqliteOpenMode.ReadOnly, t); return c; }
+    private Task<SqliteConnection> OpenAsync(CancellationToken t) => SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, t, foreground: true, busyTimeoutOverrideMs: 750);
+    private Task<SqliteConnection> OpenReadOnlyAsync(CancellationToken t) => SqlitePriority.OpenReadOnlyAsync(databasePath, t);
 }

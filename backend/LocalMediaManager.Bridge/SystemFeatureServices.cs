@@ -63,15 +63,6 @@ public sealed class LogMaintenanceService(string? logRoot = null)
             : $"已删除 {deleted} 个历史日志文件，{failures.Count} 个文件删除失败。");
     }
 
-    public LogCleanupResult CleanupExpired(int retentionDays)
-    {
-        int days = NormalizeRetentionDays(retentionDays);
-        if (days == 0)
-            return new(0, 0, 0, [], "日志设置为永久保留，未清理。");
-        LogCleanupPreviewDto preview = Preview(days);
-        return Cleanup(new(days, false, preview.ConfirmationToken));
-    }
-
     private IEnumerable<LogFileDto> EnumerateLogFiles(int retentionDays, bool includeAllHistory, DateTime? cutoff)
     {
         if (!Directory.Exists(LogRoot)) yield break;
@@ -88,7 +79,7 @@ public sealed class LogMaintenanceService(string? logRoot = null)
         }
     }
 
-    public static int NormalizeRetentionDays(int days) => days is 0 or 7 or 14 or 30 or 90 ? days : 30;
+    private static int NormalizeRetentionDays(int days) => days is 0 or 7 or 14 or 30 or 90 ? days : 30;
 
     private static string ConfirmationToken(int days, bool includeAll, IReadOnlyList<LogFileDto> files)
     {

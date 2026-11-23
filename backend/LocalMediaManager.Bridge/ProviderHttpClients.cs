@@ -23,43 +23,83 @@ internal static class ProviderHttpClients
     public static ProviderNetworkSettingsDto ForEndpoint(string baseUrl, ProviderNetworkSettingsDto? network)
     {
         ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
-        if (!clean.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase)
+        if (clean.ProxyMode.Equals("Direct", StringComparison.OrdinalIgnoreCase)
             || !Uri.TryCreate(baseUrl, UriKind.Absolute, out Uri? uri)
             || !IsInternalHost(uri.Host))
             return clean;
         return ProviderNetworkSettingsDto.Default with { ProxyMode = "Direct" };
     }
 
-    private static bool IsInternalHost(string host)
+    internal static bool IsInternalHost(string host)
     {
-        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || host.Equals("metatube", StringComparison.OrdinalIgnoreCase)
-            || host.Equals("amane", StringComparison.OrdinalIgnoreCase)) return true;
-        if (!IPAddress.TryParse(host, out IPAddress? address)) return false;
+        string trimmed = (host ?? string.Empty).Trim().TrimEnd('.');
+        if (string.IsNullOrWhiteSpace(trimmed)) return true;
+        if (trimmed.Equals("localhost", StringComparison.OrdinalIgnoreCase) || !trimmed.Contains('.')) return true;
+        if (!IPAddress.TryParse(trimmed, out IPAddress? address))
+            return trimmed.EndsWith(".local", StringComparison.OrdinalIgnoreCase);
         if (IPAddress.IsLoopback(address)) return true;
         byte[] bytes = address.GetAddressBytes();
-        return address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
-            && (bytes[0] == 10 || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
-                || (bytes[0] == 192 && bytes[1] == 168));
+        return address.AddressFamily switch {
+            System.Net.Sockets.AddressFamily.InterNetwork =>
+                bytes[0] == 10
+                || bytes[0] == 127
+                || (bytes[0] == 169 && bytes[1] == 254)
+                || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
+                || (bytes[0] == 192 && bytes[1] == 168),
+            System.Net.Sockets.AddressFamily.InterNetworkV6 =>
+                address.IsIPv6LinkLocal || address.IsIPv6SiteLocal || (bytes.Length > 0 && (bytes[0] & 0xfe) == 0xfc),
+            _ => true,
+        };
     }
 
-    private static HttpMessageHandler CreatePooled(ProviderNetworkSettingsDto network, bool automaticRedirects)
+    internal static Uri? ResolveProxyUri(string? explicitProxyUrl = null, bool includeImageEnvFallbacks = false)
+    {
+        if (Uri.TryCreate(explicitProxyUrl?.Trim(), UriKind.Absolute, out Uri? explicitUri)
+            && explicitUri.Scheme is "http" or "https")
+            return explicitUri;
+        string[] keys = includeImageEnvFallbacks
+            ? ["LMM_EXTERNAL_IMAGE_PROXY", "LMM_JAVBUS_PROXY_URL", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+            : ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+        foreach (string key in keys) {
+            string? value = Environment.GetEnvironmentVariable(key)?.Trim();
+            if (Uri.TryCreate(value, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https")
+                return uri;
+        }
+        return null;
+    }
+
+    public static SocketsHttpHandler CreateSocketsHandler(
+        ProviderNetworkSettingsDto? network = null,
+        bool allowAutoRedirect = false,
+        int? maxConnectionsPerServer = null,
+        string? explicitProxyUrl = null,
+        bool includeImageEnvFallbacks = false,
+        TimeSpan? pooledConnectionIdleTimeout = null)
     {
         var handler = new SocketsHttpHandler {
-            AllowAutoRedirect = automaticRedirects,
+            AllowAutoRedirect = allowAutoRedirect,
             AutomaticDecompression = DecompressionMethods.All,
             UseCookies = false,
             // Long-lived shared handlers must recycle connections so DNS/IP changes
             // of providers (and NAS-side proxies) are picked up without a restart.
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(90),
+            PooledConnectionIdleTimeout = pooledConnectionIdleTimeout ?? TimeSpan.FromSeconds(90),
             ConnectTimeout = TimeSpan.FromSeconds(15),
         };
-        ApplyProxy(handler, network);
+        if (maxConnectionsPerServer is > 0)
+            handler.MaxConnectionsPerServer = maxConnectionsPerServer.Value;
+        ApplyProxy(handler, network, explicitProxyUrl, includeImageEnvFallbacks);
         return handler;
     }
 
-    public static void ApplyProxy(SocketsHttpHandler handler, ProviderNetworkSettingsDto? network)
+    private static HttpMessageHandler CreatePooled(ProviderNetworkSettingsDto network, bool automaticRedirects) =>
+        CreateSocketsHandler(network, allowAutoRedirect: automaticRedirects);
+
+    public static void ApplyProxy(
+        SocketsHttpHandler handler,
+        ProviderNetworkSettingsDto? network,
+        string? explicitProxyUrl = null,
+        bool includeImageEnvFallbacks = false)
     {
         ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
         if (clean.ProxyMode.Equals("Direct", StringComparison.OrdinalIgnoreCase)) {
@@ -67,29 +107,18 @@ internal static class ProviderHttpClients
             return;
         }
         handler.UseProxy = true;
-        if (!clean.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(clean.ProxyUrl))
-            return;
-
-        var proxy = new WebProxy(clean.ProxyUrl);
-        if (!string.IsNullOrWhiteSpace(clean.Username))
-            proxy.Credentials = new NetworkCredential(clean.Username, clean.Password);
-        handler.Proxy = proxy;
-    }
-
-    public static void ApplyProxy(HttpClientHandler handler, ProviderNetworkSettingsDto? network)
-    {
-        ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default);
-        if (clean.ProxyMode.Equals("Direct", StringComparison.OrdinalIgnoreCase)) {
-            handler.UseProxy = false;
+        if (clean.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(clean.ProxyUrl, UriKind.Absolute, out Uri? manualUri)
+            && manualUri.Scheme is "http" or "https") {
+            var proxy = new PublicResourceProxy(manualUri);
+            if (!string.IsNullOrWhiteSpace(clean.Username))
+                proxy.Credentials = new NetworkCredential(clean.Username, clean.Password);
+            handler.Proxy = proxy;
             return;
         }
-        handler.UseProxy = true;
-        if (!clean.ProxyMode.Equals("Manual", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(clean.ProxyUrl))
-            return;
-
-        var proxy = new WebProxy(clean.ProxyUrl);
-        if (!string.IsNullOrWhiteSpace(clean.Username))
-            proxy.Credentials = new NetworkCredential(clean.Username, clean.Password);
-        handler.Proxy = proxy;
+        if (clean.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
+            && ResolveProxyUri(explicitProxyUrl, includeImageEnvFallbacks) is { } envProxy) {
+            handler.Proxy = new PublicResourceProxy(envProxy);
+        }
     }
 }

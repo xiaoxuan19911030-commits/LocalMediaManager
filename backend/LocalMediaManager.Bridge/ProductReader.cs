@@ -60,7 +60,7 @@ public sealed record MovieDetailDto(long Id, string? Code, string? Title, string
     string? LastPlayedAt, long LastPositionSeconds, string? Notes, string? CoverUrl, string? SourceUrl,
     MetadataStatusDto MetadataStatus, IReadOnlyList<MediaFileDto> MediaFiles, IReadOnlyList<NamedDto> Actors, IReadOnlyList<NamedDto> Directors, IReadOnlyList<NamedDto> Tags,
     IReadOnlyList<NamedDto> Genres, IReadOnlyList<NamedDto> Studios, IReadOnlyList<NamedDto> Series,
-    MovieNumberExtractionResult? NumberRecognition);
+    MovieNumberExtractionResult? NumberRecognition, string LibraryType = "Standard");
 public sealed record EntityCardDto(long Id, string Name, long MovieCount, string? ImageUrl);
 public sealed record ActorDetailDto(long Id, string Name, string? Alias, int? Gender, string? BirthDate, string? Description,
     int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod);
@@ -1206,8 +1206,21 @@ public static class ProductReader
         if (metadata == "complete") conditions.Add("m.IsScraped=1"); else if (metadata == "missing") conditions.Add("m.IsScraped=0");
         AddMetadataStatusCondition(conditions, metadataStatus, hasDirectors, hasNfoDocuments);
         string normalizedImageStatus = (imageStatus ?? "all").Trim().ToLowerInvariant();
-        if (normalizedImageStatus == "missing") conditions.Add($"({MissingCoverSql()} OR {MissingFanartSql()})");
-        else if (normalizedImageStatus == "normal") conditions.Add($"({MetadataHealthDefinition.ImagePhysical("m", "Poster")} AND {MetadataHealthDefinition.CoverBackgroundPhysical("m")})");
+        if (normalizedImageStatus is "missing" or "normal") {
+            bool hasFolderColumn;
+            if (existingConnection is not null) {
+                hasFolderColumn = await HasColumnCachedAsync(existingConnection, databasePath, "Libraries", "IsFolder");
+            } else {
+                await using var colConn = await OpenAsync(databasePath);
+                hasFolderColumn = await HasColumnCachedAsync(colConn, databasePath, "Libraries", "IsFolder");
+            }
+            string localOrFolderSql = MetadataHealthDefinition.LocalOrFolderOnlyMovie("m", hasFolderColumn);
+            string localVisualOkSql = MetadataHealthDefinition.LocalVisualPhysical("m");
+            if (normalizedImageStatus == "missing")
+                conditions.Add($"CASE WHEN {localOrFolderSql} THEN NOT ({localVisualOkSql}) ELSE ({MissingCoverSql()} OR {MissingFanartSql()}) END");
+            else
+                conditions.Add($"CASE WHEN {localOrFolderSql} THEN ({localVisualOkSql}) ELSE ({MetadataHealthDefinition.ImagePhysical("m", "Poster")} AND {MetadataHealthDefinition.CoverBackgroundPhysical("m")}) END");
+        }
         bool useMediaSemiJoin = parsed.Keywords.Count == 0 && metadataStatus != "missing-media";
         if (useMediaSemiJoin) {
             var pfPredicates = new List<string>(4) { "pf.MovieId=m.Id", "pf.IsPrimary=1", "pf.MediaType='Video'" };
@@ -1618,14 +1631,6 @@ public static class ProductReader
         return keys.Select(entry => (rule, entry.Key, entry.Count, itemsByKey.GetValueOrDefault(entry.Key) ?? [])).ToList();
     }
 
-    private static async Task<bool> HasColumnAsync(SqliteConnection connection, string table, string column)
-    {
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table.Replace("'", "''")}') WHERE name=$column";
-        command.Parameters.AddWithValue("$column", column);
-        return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L) > 0;
-    }
-
     private static IReadOnlyList<string> DuplicateRecommendationReasons(
         (DuplicateMovieDto Item, long Favorite, double Rating, long Size, long Plays, string LastPlayed, int Pixels, int MetadataScore, bool RenamedByLmm, bool FilePresent) candidate,
         int maxPixels,
@@ -1671,7 +1676,9 @@ public static class ProductReader
         string? sourceUrl = await ReadSourceUrlAsync(connection, databasePath, value.Id);
         var files = new List<MediaFileDto>();
         bool hasLibraryType = await HasColumnCachedAsync(connection, databasePath, "Libraries", "LibraryType");
+        bool hasIsFolder = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
         string? primaryLibraryType = null;
+        bool primaryIsFolder = false;
         await using (var command = connection.CreateCommand()) {
             bool hasIdentityColumns = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "RenamedByLmm");
             bool hasPartIndex = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "PartIndex");
@@ -1685,19 +1692,27 @@ public static class ProductReader
             string relativeSelect = hasFolderRelativePath ? ",f.FolderRelativePath" : ",NULL";
             string resolutionSelect = hasResolution ? ",COALESCE(f.ResolutionWidth,0),COALESCE(f.ResolutionHeight,0)" : ",0,0";
             string librarySelect = hasLibraryType ? ",l.LibraryType" : ",NULL";
-            string libraryJoin = hasLibraryType ? " LEFT JOIN Libraries l ON l.Id=f.LibraryId" : "";
+            string folderSelect = hasIsFolder ? ",COALESCE(l.IsFolder,0)" : ",0";
+            string libraryJoin = (hasLibraryType || hasIsFolder) ? " LEFT JOIN Libraries l ON l.Id=f.LibraryId" : "";
             string partOrder = hasPartIndex ? "COALESCE(f.PartIndex,2147483647)" : "CASE WHEN 1=1 THEN 2147483647 END";
-            command.CommandText = $"SELECT f.Id,f.FilePath,f.FileName,f.Extension,f.FileSize{resolutionSelect},f.SourceType,f.ExistsState,f.IsPrimary{identitySelect}{partSelect}{editionSelect}{relativeSelect}{librarySelect} FROM MediaFiles f{libraryJoin} WHERE f.MovieId=$id ORDER BY f.IsPrimary DESC,{partOrder},f.Id";
+            command.CommandText = $"SELECT f.Id,f.FilePath,f.FileName,f.Extension,f.FileSize{resolutionSelect},f.SourceType,f.ExistsState,f.IsPrimary{identitySelect}{partSelect}{editionSelect}{relativeSelect}{librarySelect}{folderSelect} FROM MediaFiles f{libraryJoin} WHERE f.MovieId=$id ORDER BY f.IsPrimary DESC,{partOrder},f.Id";
             command.Parameters.AddWithValue("$id", movieId);
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync()) {
                 bool isPrimary = reader.GetInt64(9) == 1;
-                if (isPrimary && primaryLibraryType is null)
+                if (isPrimary && primaryLibraryType is null) {
                     primaryLibraryType = Text(reader, 17);
+                    primaryIsFolder = reader.GetInt64(18) == 1;
+                }
                 files.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),Text(reader,3),reader.GetInt64(4),reader.GetString(7),reader.GetString(8),isPrimary,Text(reader,10),reader.GetInt64(11)==1,Text(reader,12),Text(reader,13),reader.IsDBNull(14) ? null : Convert.ToInt32(reader.GetInt64(14)),Text(reader,15),Text(reader,16),reader.GetInt32(5),reader.GetInt32(6)));
             }
         }
-        bool standardLibrary = !hasLibraryType || string.Equals(primaryLibraryType ?? "Standard", "Standard", StringComparison.OrdinalIgnoreCase);
+        string resolvedLibraryType = primaryIsFolder || string.Equals(primaryLibraryType, "Folder", StringComparison.OrdinalIgnoreCase)
+            ? "Folder"
+            : string.Equals(primaryLibraryType, "Local", StringComparison.OrdinalIgnoreCase)
+                ? "Local"
+                : "Standard";
+        bool standardLibrary = string.Equals(resolvedLibraryType, "Standard", StringComparison.OrdinalIgnoreCase);
         MovieNumberExtractionResult? recognition = extractor is null || files.Count == 0 || !standardLibrary ? null : extractor.Extract(files[0].FileName);
 
         // Load all 6 entity relation lists in one UNION ALL round-trip instead of 6+ queries.
@@ -1734,7 +1749,7 @@ public static class ProductReader
         }
 
         return new(value.Id,value.Code,value.Title,value.Original,value.Release,value.Duration,value.Description,value.Provider,value.Scraped,value.Status,value.Nfo,value.Imported,value.Updated,value.Favorite,value.Rating,value.RatingSet,value.Plays,value.LastPlayed,value.Position,value.Notes,value.HasCover?$"{bridgeUrl}/api/images/{movieId}/primary?source={detailImageSource}":null,
-            sourceUrl,metadataStatus!,files,actors,directors,tags,genres,studios,series,recognition);
+            sourceUrl,metadataStatus!,files,actors,directors,tags,genres,studios,series,recognition,resolvedLibraryType);
     }
 
     private static async Task<string?> ReadSourceUrlAsync(SqliteConnection connection, string databasePath, long movieId)
@@ -2316,23 +2331,12 @@ public static class ProductReader
         }
     }
     private static async Task<bool> HasDirectorsAsync(SqliteConnection connection) => await TableExistsAsync(connection, "Directors") && await TableExistsAsync(connection, "MovieDirectors");
-    private static async Task<bool> TableExistsAsync(SqliteConnection connection, string table)
-    {
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$table";
-        command.Parameters.AddWithValue("$table", table);
-        return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L) > 0;
-    }
-    private static async Task<bool> ColumnExistsAsync(SqliteConnection connection, string table, string column)
-    {
-        if (!await TableExistsAsync(connection, table)) return false;
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"PRAGMA table_info([{table.Replace("]", "]]", StringComparison.Ordinal)}])";
-        await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-            if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
-    }
+    private static Task<bool> HasColumnAsync(SqliteConnection connection, string table, string column) =>
+        SqlitePriority.ColumnExistsAsync(connection, table, column);
+    private static Task<bool> TableExistsAsync(SqliteConnection connection, string table) =>
+        SqlitePriority.TableExistsAsync(connection, table);
+    private static Task<bool> ColumnExistsAsync(SqliteConnection connection, string table, string column) =>
+        SqlitePriority.ColumnExistsAsync(connection, table, column);
     private static async Task<bool> TableExistsAsync(string databasePath, string table)
     {
         await using var connection = await OpenAsync(databasePath);
@@ -2362,7 +2366,7 @@ public static class ProductReader
         if (exists) KnownColumns.TryAdd(key, true);
         return exists;
     }
-    private static string ActiveImageSql(string alias) => $"COALESCE({alias}.SourceProvider,'')<>'LegacyFile' AND NOT (COALESCE({alias}.FilePath,'') LIKE '%JVDIO%' OR COALESCE({alias}.FilePath,'') LIKE '%Jvedio%' OR COALESCE({alias}.FilePath,'') LIKE '%BigPic%' OR COALESCE({alias}.FilePath,'') LIKE '%SmallPic%' OR COALESCE({alias}.FilePath,'') LIKE '%ExtraPic%')";
+    private static string ActiveImageSql(string alias) => MetadataHealthDefinition.ActiveImageSql(alias);
     private static string ActiveMovieSql(string alias) => MetadataHealthDefinition.ActiveMovie(alias);
     private static bool IsFileSizeSort(string? sort) => string.Equals(sort?.Split(':', 2)[0], "size", StringComparison.OrdinalIgnoreCase);
     private static string FilePresenceOrderSql(bool enabled = true) => enabled
@@ -2480,10 +2484,11 @@ public static class ProductReader
     {
         string complete = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
         string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
-        if (metadataStatus != "all") conditions.Add(MetadataHealthDefinition.StandardMovie("m"));
+        if (metadataStatus != "all" && metadataStatus != "missing-media") conditions.Add(MetadataHealthDefinition.StandardMovie("m"));
         switch (metadataStatus) {
             case "complete": conditions.Add($"({sourceEvidence}) AND ({complete})"); break;
             case "incomplete": conditions.Add($"({sourceEvidence}) AND NOT ({complete})"); break;
+            case "incomplete-all": conditions.Add($"NOT ({complete})"); break;
             case "unscraped": conditions.Add($"NOT ({sourceEvidence})"); break;
             case "missing-images": conditions.Add($"({MissingCoverSql()} OR {MissingFanartSql()} OR {MissingPreviewSql()})"); break;
             case "missing-poster": conditions.Add(MissingCoverSql()); break;

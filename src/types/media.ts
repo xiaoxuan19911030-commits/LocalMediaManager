@@ -1,9 +1,3 @@
-export interface LibrarySummary {
-  videoCount: number
-  databasePath: string
-  readOnly: boolean
-}
-
 export interface TagOption { id: number; name: string; movieCount: number; isRating: boolean; categoryId: number }
 export interface TagCategory { id: number; name: string; sortOrder: number; isSystem: boolean; tags: TagOption[] }
 
@@ -183,8 +177,6 @@ export interface MediaLibrary {
 export type LibraryType = 'Standard' | 'Local' | 'Folder'
 export type LibrarySourceType = 'LocalStorage' | 'RemoteMount'
 export type LibraryAvailabilityStatus = 'Online' | 'Offline'
-export type ScreenshotStatus = 'None' | 'Pending' | 'Processing' | 'Completed' | 'Failed'
-export type CoverSource = 'None' | 'Uploaded' | 'Screenshot' | 'Scraped'
 
 export interface TaskItem {
   id: number
@@ -305,6 +297,7 @@ export interface MovieDetail {
   studios: NamedItem[]
   series: NamedItem[]
   numberRecognition?: MovieNumberRecognition
+  libraryType?: LibraryType
 }
 
 export interface MovieNumberRecognition {
@@ -350,8 +343,6 @@ export interface MetadataHealthSummary {
   fields: MetadataHealthField[]; analysisDurationMs: number; analyzedAt: string
   scope: MetadataHealthScope; coverage: MetadataHealthCoverage; completeRule: string[]
 }
-export interface MetadataHealthAnalysisState { running: boolean; invalidated: boolean; stage: string; completedSteps: number; totalSteps: number; percent: number; elapsedMilliseconds: number; result?: MetadataHealthSummary; error?: string }
-export interface MediaStorageAvailability { rootPath: string; available: boolean; error?: string }
 export interface MetadataRepairScanCommand {
   poster: boolean; fanart: boolean; preview: boolean; screenshot: boolean; nfo: boolean
   repairInvalidPaths: boolean; registerUnregistered: boolean
@@ -425,8 +416,6 @@ export interface SyncBatchItemIssue { movieId: number; reason: string }
 export interface SyncBatchLaunchResult { count: number; reused: number; skipped: number; failed: number; taskIds: number[]; issues: SyncBatchItemIssue[]; message: string }
 export interface SyncBatchProgress { total: number; active: number; succeeded: number; failed: number }
 export interface FilteredMovieSyncResult { count: number; message: string; reused?: number; skipped?: number; failed?: number; taskIds?: number[]; issues?: SyncBatchItemIssue[] }
-export interface DiagnosticItem { severity: 'error' | 'warning' | 'info'; code: string; title: string; detail: string; count: number }
-export interface DiagnosticsResult { integrity: string; foreignKeyErrors: number; items: DiagnosticItem[] }
 export interface DuplicateMovie {
   movieId: number
   code: string
@@ -478,7 +467,6 @@ export interface MaintenanceIssue { category: string; severity: string; title: s
 export interface ActorProfileData { birthDate?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; description?: string; aliases?: string[]; avatarUrl?: string }
 export interface ActorProfileCandidate { source: string; matchedName: string; sourceUrl: string; confidence: number; profile: ActorProfileData }
 export interface ActorProfilePreview { actorId: number; candidates: ActorProfileCandidate[]; warnings: string[] }
-export interface ActorProfileCompleteResult { checked: number; updatedProfiles: number; downloadedAvatars: number; skipped: number; warnings: string[] }
 export interface ActorProfileCompleteLaunchResult { taskId: number; status: string; totalItems: number; message: string }
 export interface MaintenancePath { kind: string; path: string; reason: string }
 export interface MaintenanceReport {
@@ -493,14 +481,46 @@ export interface MaintenanceReport {
 export type SmartOrganizationCategoryKey = 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks'
 export interface SmartOrganizationCategory { key: SmartOrganizationCategoryKey; label: string; count: number }
 export interface SmartOrganizationIssue { category: SmartOrganizationCategoryKey; severity: 'error' | 'warning'; title: string; detail: string; movieId?: number; taskId?: number }
-export interface SmartImageRepairBreakdown { missingPoster: number; missingFanart: number; noNumber: number; withNumber: number }
+export interface SmartImageRepairBreakdown { missingPoster: number; missingFanart: number; noNumber: number; withNumber: number; missingLocalCover?: number }
 export interface SmartOrganizationReport { categories: SmartOrganizationCategory[]; issues: SmartOrganizationIssue[]; imageRepairBreakdown?: SmartImageRepairBreakdown }
+export interface BatchNumberRepairCandidate {
+  movieId: number
+  fileName: string
+  currentCode: string
+  proposedCode: string
+  matchedRule?: string
+  confidence: number
+  isScraped: boolean
+  status: 'SafeUpdate' | 'ConflictDuplicate' | 'AlreadyScraped' | string
+  conflictMovieIds: number[]
+}
+export interface BatchNumberRepairPreview {
+  checkedMovies: number
+  safeUpdateCount: number
+  conflictCount: number
+  alreadyScrapedCount: number
+  unrecognizedCount: number
+  confirmationToken: string
+  candidates: BatchNumberRepairCandidate[]
+}
+export interface BatchNumberRepairExecuteResult {
+  updatedMovies: number
+  skippedMovies: number
+  suffixTagsAdded: number
+  message: string
+}
+export interface FilenameSuffixBackfillResult {
+  checkedMovies: number
+  updatedMovies: number
+  tagsAdded: number
+  mergedDuplicateCategories: number
+  message: string
+}
 export interface MutationResult { changed: boolean; auditId: number; message: string }
 export interface TagSuggestion { id: number; name: string; evidenceMovies: number; reason: string }
 export interface ImpactPreview { operation: string; entityId: number; name: string; affectedMovies: number; confirmationToken: string; warnings: string[] }
 export interface ActorRepairPreview { candidateActors: number; affectedRelations: number; confirmationToken: string; warnings: string[] }
 export interface NeighborResult { previousId?: number; nextId?: number }
-export interface MovieDeletePreview { movieId: number; code: string; fileName: string; ratingWillBeRemembered: boolean; confirmationToken: string; warnings: string[] }
 export interface SafeDeletePathPreview { kind: string; path: string; exists: boolean; size: number; willDelete: boolean; status: string; reason?: string }
 export interface SafeDeleteMoviePreview {
   movieId: number
@@ -556,11 +576,6 @@ export interface ImageAsset {
   primary: boolean; validationStatus: string; width: number; height: number; fileSize: number
   provider?: string; downloadedAt?: string; directory?: string
 }
-export interface ImageAssetStatus { id: number; type: string; status: 'Normal' | 'Missing' | 'Failed'; cacheStatus: 'Valid' | 'Invalid' | 'Unknown' | 'NotCached'; url?: string; message?: string }
-export interface ImageCenterStatus {
-  movieId: number; totalImages: number; normalImages: number; missingImages: number; invalidCacheEntries: number; failedImages: number
-  assets: ImageAssetStatus[]
-}
 export interface ImageMutationResult { changed: boolean; message: string }
 export type PlaybackUnavailableReason = 'MissingFile' | 'RemoteUnsupported' | 'ServerUnreachable' | 'NoSource'
 /** Wire contract returned by /api/videos/{movieId}/play-source. */
@@ -573,9 +588,7 @@ export type PlaybackSource =
 export interface ServerInfo { product: string; version: string; apiVersion: string; platform: string; databaseSchemaVersion: number; capabilities: Record<string, boolean> }
 export interface PlaybackRecordCommand { mediaFileId: number; startedAt: string; endedAt: string; playerName?: string }
 export interface ImageDisplaySelectionResult { changed: boolean; requiresConfirmation: boolean; message: string }
-export interface ImageCropCommand { sourceImageId?: number; aspectRatio: number; anchor?: 'left' | 'center' | 'right' }
 export interface CoverCrop { mode: 'AutoFace' | 'Left' | 'Center' | 'Right'; focusX: number; focusY: number; manual: boolean }
-export interface ImageDeletePreview { imageId: number; type: string; fileName: string; path?: string; fileWillBeDeleted: boolean; confirmationToken: string; warnings: string[] }
 export interface ImageTaskLaunchResult { taskId: number; status: string; type: string; message: string }
 export interface ImageCachePreview {
   entries: number; existingEntries: number; missingEntries: number; bytes: number

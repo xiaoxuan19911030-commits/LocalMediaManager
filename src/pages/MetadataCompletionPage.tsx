@@ -13,6 +13,7 @@ import {
 } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SurfaceSection } from '@/components/ProductComponents'
+import { HelpTip } from '@/components/HelpTip'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, WorkspaceToolbar, type WorkspaceAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
@@ -205,9 +206,7 @@ export default function MetadataCompletionPage({ embedded = false }: { embedded?
     <Stack spacing={1.5}>
       {error && <Alert severity="error">{error}</Alert>}
       <input ref={catalogFile} hidden type="file" accept=".csv,text/csv" onChange={event => void previewManualFile(event.target.files?.[0], 0)}/>
-      <Alert severity="info">P1 固定选择 20 部。Dry Run 不联网；确认后只执行这 20 部，Merge 始终只填空字段，完成后自动停止。</Alert>
-      <Alert severity="info">全库缺项 CSV 区分 ExistingFields 与 StillMissing。番号待核对项须由你确认 Result；无可靠匹配不会写入。每次最多写入 100 部，可补空白文字和演员、导演、系列关联；填写 NfoAction=Generate 才会生成缺失 NFO。Poster/Fanart 请在影片详情上传。已有资料及原始影片不覆盖。</Alert>
-      <SurfaceSection title="交给 ChatGPT 联网核查" description="导出清单保留 MovieId、番号和已有文字资料；选择要分享的行，每批最多 100 行，查不到的字段留空。">
+      <SurfaceSection title="交给 ChatGPT 联网核查" description="导出清单保留 MovieId、番号和已有文字资料；每批最多 100 行，查不到的字段留空。" action={<HelpTip title="全库缺项 CSV 区分 ExistingFields 与 StillMissing；填写 NfoAction=Generate 才会生成缺失 NFO；Poster/Fanart 请在影片详情上传；已有资料及原始影片不覆盖。" />}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
           <Button size="small" variant="outlined" startIcon={<DownloadRoundedIcon/>} disabled={busy} onClick={() => void run(async () => { await bridge.downloadMetadataManualCatalog(); return { message: '全库缺项 CSV 已下载。' } })}>下载缺项 CSV</Button>
           <Button size="small" variant="outlined" onClick={() => void copyResearchPrompt()}>复制 ChatGPT 查询要求</Button>
@@ -302,7 +301,7 @@ export default function MetadataCompletionPage({ embedded = false }: { embedded?
         <SurfaceSection title="安全与限制" description="执行前会再次验证媒体、番号、锁定状态和缺失字段。">
           <Stack spacing={.75}>
             {preview.warnings.map(warning => <Alert key={warning} severity="info">{warning}</Alert>)}
-            <Alert severity="info">人工 CSV 回导只填写仍为空的标题、简介、日期、厂商、演员、标签、导演和系列；多个演员或标签用 | 分隔。已有值、评分、收藏及原始影片不覆盖。图片 URL 列暂不回导，请使用现有图片上传入口。补录后重新生成预检以查看最新缺项。</Alert>
+            <Typography variant="body2" color="text.secondary">人工 CSV 回导只填写仍为空的标题、简介、日期、厂商、演员、标签、导演和系列；多个演员或标签用 | 分隔。已有值、评分、收藏及原始影片不覆盖。</Typography>
           </Stack>
         </SurfaceSection>
       </>}

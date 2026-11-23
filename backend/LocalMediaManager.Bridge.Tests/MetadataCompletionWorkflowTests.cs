@@ -134,23 +134,6 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task RetiredMdcNgIsNotUsedWhenLegacySettingIsEnabled()
-    {
-        await ExecuteAsync("UPDATE AppSettings SET ValueJson='true' WHERE Key='metadata.mdcNg.enabled'");
-        var provider = new FakeProviderClient(null) {
-            ErrorForProvider = source => source == "MDC-NG"
-                ? new InvalidOperationException("MDC-NG path mapping is not configured for this media file") : null
-        };
-        MetadataCompletionPreview completed = await ExecuteAsync(CreateService(provider), Only("Actors"));
-
-        MetadataCompletionItem item = Assert.Single(completed.Items);
-        Assert.Equal("NoResult", item.Status);
-        Assert.DoesNotContain("MDC-NG", item.ProviderPlan);
-        Assert.Equal(0, provider.Calls.Count(source => source == "MDC-NG"));
-        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM MovieActors"));
-    }
-
-    [Fact]
     public async Task UnavailableSourceDoesNotBecomeFinalNoData()
     {
         var provider = new FakeProviderClient(null) {

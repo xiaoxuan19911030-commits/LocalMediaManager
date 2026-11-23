@@ -395,8 +395,7 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         SettingsSaveCoordinator settings = new(Database, root, Path.Combine(root, "legacy.db"),
             new MetadataProviderSettingsService(Database),
             new NfoService(Database, new MediaStoragePathResolver(Database, root)),
-            new PlaybackSettingsService(Database, Path.Combine(root, "legacy.db")),
-            new RatingHistoryService(Database));
+            new PlaybackSettingsService(Database, Path.Combine(root, "legacy.db")));
         Task<TimeSpan> recommendation = MeasureAsync(ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost"));
         Task<TimeSpan> settingsRead = MeasureAsync(settings.ReadAsync());
         Task<TimeSpan> librariesRead = MeasureAsync(ProductReader.ReadLibrariesAsync(Database));

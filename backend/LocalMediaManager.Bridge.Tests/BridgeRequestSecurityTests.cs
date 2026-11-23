@@ -25,7 +25,6 @@ public sealed class BridgeRequestSecurityTests
     [InlineData("GET", "/health")]
     [InlineData("HEAD", "/health")]
     [InlineData("OPTIONS", "/api/settings/all")]
-    [InlineData("GET", "/api/covers/ABF-205")]
     [InlineData("GET", "/api/images/42/primary")]
     [InlineData("GET", "/api/image-assets/42/content")]
     [InlineData("GET", "/api/actors/42/image")]

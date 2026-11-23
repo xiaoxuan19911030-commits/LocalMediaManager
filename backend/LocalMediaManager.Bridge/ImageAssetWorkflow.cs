@@ -195,12 +195,12 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     private string ActorThumbCacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "actor-thumbnails"));
     private const string CardThumbnailCacheKind = "CardThumbnailV5";
     private const int CardThumbnailWidth = 400;
-    private const string ActiveImagePredicate = "COALESCE(SourceProvider,'')<>'LegacyFile' AND NOT (COALESCE(FilePath,'') LIKE '%JVDIO%' OR COALESCE(FilePath,'') LIKE '%Jvedio%' OR COALESCE(FilePath,'') LIKE '%BigPic%' OR COALESCE(FilePath,'') LIKE '%SmallPic%' OR COALESCE(FilePath,'') LIKE '%ExtraPic%')";
+    private static readonly string ActiveImagePredicate = MetadataHealthDefinition.ActiveImageSql();
     // Historical image rows remain valid display sources when their files are
     // present. The active predicate is reserved for health/cleanup statistics.
     private const string DisplayImagePredicate = "FilePath IS NOT NULL AND trim(FilePath)<>''";
-    private const string ActiveActorImagePredicate = "NOT (COALESCE(FilePath,'') LIKE '%JVDIO%' OR COALESCE(FilePath,'') LIKE '%Jvedio%' OR COALESCE(FilePath,'') LIKE '%BigPic%' OR COALESCE(FilePath,'') LIKE '%SmallPic%' OR COALESCE(FilePath,'') LIKE '%ExtraPic%')";
-    private const string ActiveCachePredicate = "NOT (COALESCE(SourceImagePath,'') LIKE '%JVDIO%' OR COALESCE(SourceImagePath,'') LIKE '%Jvedio%' OR COALESCE(SourceImagePath,'') LIKE '%BigPic%' OR COALESCE(SourceImagePath,'') LIKE '%SmallPic%' OR COALESCE(SourceImagePath,'') LIKE '%ExtraPic%')";
+    private static readonly string ActiveActorImagePredicate = MetadataHealthDefinition.LegacyPathFilterSql("FilePath");
+    private static readonly string ActiveCachePredicate = MetadataHealthDefinition.LegacyPathFilterSql("SourceImagePath");
 
     public async Task<IReadOnlyList<ImageAssetDto>> ReadMovieAssetsAsync(long movieId, string bridgeUrl,
         CancellationToken cancellationToken = default)
@@ -761,27 +761,41 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
              WHERE MovieId=$movie AND FilePath IS NOT NULL
                AND {ActiveImagePredicate}
                AND (IsDerived=0 OR ($variant='thumbnail' AND ImageType='GeneratedCard')
-                    OR (ImageType='Screenshot' AND IsPrimary=1))
-               AND ($source<>'fanart' OR ImageType IN ('Fanart','BigPic'))
-               AND ($source<>'poster' OR ImageType IN ('Poster','GeneratedCard','Thumbnail','Preview')
-                    OR (ImageType='Screenshot' AND IsPrimary=1))
+                    OR (ImageType='GeneratedCard' AND SourceProvider IN ('ManualDisplay','ManualCrop'))
+                    OR ImageType='Screenshot')
+               AND ($source<>'fanart' OR ImageType IN ('Fanart','BigPic','GeneratedCard','Poster','Screenshot'))
+               AND ($source<>'poster' OR ImageType IN ('Poster','GeneratedCard','Thumbnail','Preview','Screenshot'))
              ORDER BY
                CASE WHEN $source='thumbnail' THEN
                   CASE WHEN ImageType='Screenshot' AND IsPrimary=1 THEN 0
-                       WHEN ImageType='Poster' THEN 1
-                       WHEN ImageType='GeneratedCard' THEN 2
+                       WHEN ImageType='GeneratedCard' THEN 1
+                       WHEN ImageType='Poster' THEN 2
                        WHEN ImageType='Thumbnail' THEN 3
                        WHEN ImageType='Fanart' THEN 4
+                       WHEN ImageType='Screenshot' THEN 5
                        ELSE 9 END
                WHEN $source='fanart' THEN
-                 CASE ImageType WHEN 'Fanart' THEN 0 WHEN 'BigPic' THEN 1 ELSE 9 END
+                 CASE WHEN ImageType='Fanart' AND SourceProvider='ManualDisplay' THEN 0
+                      WHEN ImageType='Fanart' THEN 1
+                      WHEN ImageType='BigPic' THEN 2
+                      WHEN ImageType='Screenshot' AND IsPrimary=1 THEN 3
+                      WHEN ImageType='GeneratedCard' THEN 4
+                      WHEN ImageType='Screenshot' THEN 5
+                      WHEN ImageType='Poster' THEN 6
+                      ELSE 9 END
                ELSE
                  CASE WHEN $variant='thumbnail' THEN
                    CASE ImageType WHEN 'GeneratedCard' THEN 0 WHEN 'Poster' THEN 1 WHEN 'Thumbnail' THEN 2 WHEN 'Preview' THEN 3 WHEN 'Screenshot' THEN 4 ELSE 9 END
                  ELSE
-                   CASE ImageType WHEN 'Poster' THEN 0 WHEN 'GeneratedCard' THEN 1 WHEN 'Thumbnail' THEN 2 WHEN 'Preview' THEN 3 WHEN 'Screenshot' THEN 4 ELSE 9 END
+                   CASE WHEN ImageType='GeneratedCard' AND SourceProvider='ManualDisplay' THEN 0
+                        WHEN ImageType='Poster' THEN 1
+                        WHEN ImageType='GeneratedCard' THEN 2
+                        WHEN ImageType='Thumbnail' THEN 3
+                        WHEN ImageType='Preview' THEN 4
+                        WHEN ImageType='Screenshot' THEN 5
+                        ELSE 9 END
                  END
-               END, IsLocked DESC,IsPrimary DESC, Id LIMIT 1
+               END, IsLocked DESC, IsPrimary DESC, Id DESC LIMIT 1
             """;
         command.Parameters.AddWithValue("$movie", movieId); command.Parameters.AddWithValue("$variant", variant); command.Parameters.AddWithValue("$source", source);
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);

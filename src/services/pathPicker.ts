@@ -1,7 +1,8 @@
 import type { TrimApp } from '@trimjs/web-app'
 import { bridge, currentClientRuntime } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
-import { selectLocalFile, selectLocalFolder, selectLocalSaveLocation, type DesktopFileKind } from '@/services/desktopFileDialogs'
+import { selectLocalFile, selectLocalFolder, type DesktopFileKind } from '@/services/desktopFileDialogs'
+import { pathBaseName } from '@/utils/format'
 
 export type FolderPurpose = 'media-library' | 'local-directory' | 'storage-directory'
 
@@ -58,7 +59,7 @@ export async function selectFolder(options: FolderPickerOptions): Promise<Folder
     if ((options.purpose === 'media-library' || options.purpose === 'storage-directory') && desktopIsRemote())
       throw new Error('远程 Server 的 NAS 目录必须在 fnOS Web 中选择；Windows Desktop 不能把本机目录当作 NAS 目录。')
     const path = await selectLocalFolder()
-    return path ? { path, displayName: friendlyWindowsPath(path), platform: 'desktop' } : null
+    return path ? { path, displayName: pathBaseName(path, path), platform: 'desktop' } : null
   }
 
   if (options.purpose !== 'media-library' && options.purpose !== 'storage-directory')
@@ -86,7 +87,7 @@ export async function selectFolder(options: FolderPickerOptions): Promise<Folder
 }
 
 export async function describeFolder(path: string): Promise<string> {
-  if (clientCapabilities().isDesktop) return friendlyWindowsPath(path)
+  if (clientCapabilities().isDesktop) return pathBaseName(path, path)
   try {
     const result = await bridge.describeFnosMediaFolder(path)
     return result.displayPath
@@ -99,23 +100,10 @@ export async function describeFolder(path: string): Promise<string> {
 export async function selectFile(fileKind: DesktopFileKind = 'any', accept?: string, defaultDirectory?: string): Promise<FileSelection | null> {
   if (clientCapabilities().isDesktop) {
     const path = await selectLocalFile(fileKind, defaultDirectory)
-    return path ? { path, displayName: fileName(path), platform: 'desktop' } : null
+    return path ? { path, displayName: pathBaseName(path, path), platform: 'desktop' } : null
   }
   const file = await selectBrowserFile(accept)
   return file ? { file, displayName: file.name, platform: 'browser' } : null
-}
-
-export async function selectSaveLocation(suggestedName: string): Promise<string | null> {
-  if (!clientCapabilities().isDesktop) return null
-  return selectLocalSaveLocation(suggestedName)
-}
-
-export async function openFnosAppSettings(): Promise<void> {
-  if (clientCapabilities().isDesktop) return
-  const trim = await sdk()
-  await withHostBridgeTimeout(trim.ready(), 'fnOS 应用设置连接')
-  if (trim.isStandaloneWeb) throw new Error('请从 fnOS 桌面打开应用设置。')
-  await withHostBridgeTimeout(trim.openAppSetting(), 'fnOS 应用设置打开')
 }
 
 function selectBrowserFile(accept?: string): Promise<File | null> {
@@ -136,13 +124,4 @@ function selectBrowserFile(accept?: string): Promise<File | null> {
     document.body.appendChild(input)
     input.click()
   })
-}
-
-function friendlyWindowsPath(path: string) {
-  const parts = path.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean)
-  return parts.at(-1) || path
-}
-
-function fileName(path: string) {
-  return path.split(/[\\/]/).filter(Boolean).at(-1) || path
 }

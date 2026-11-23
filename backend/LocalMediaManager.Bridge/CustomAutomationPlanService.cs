@@ -188,11 +188,20 @@ public sealed class CustomAutomationPlanService
 
     private static async Task<AutomationCheckReport> MetadataAsync(SqliteConnection connection, int limit, CancellationToken token)
     {
-        long total = await ScalarAsync(connection, "SELECT COUNT(*) FROM Movies", token);
-        const string where = "COALESCE(IsScraped,0)=0 OR NULLIF(TRIM(COALESCE(Description,'')),'') IS NULL OR NULLIF(TRIM(COALESCE(NfoPath,'')),'') IS NULL";
-        long affected = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies WHERE {where}", token);
-        return new(AutomationCheckKind.MetadataCompleteness, DateTimeOffset.UtcNow, total, affected, await ItemsAsync(connection, $"SELECT Id,COALESCE(Title,Code,''), '影片缺少 NFO、描述或刮削状态', NfoPath FROM Movies WHERE {where} ORDER BY Id LIMIT $limit", limit, token));
+        bool hasLibraryScope = await TableExistsAsync(connection, "MediaFiles", token)
+            && await TableExistsAsync(connection, "Libraries", token);
+        bool hasFolderColumn = hasLibraryScope && await HasColumnAsync(connection, "Libraries", "IsFolder", token);
+        string standardScope = hasLibraryScope
+            ? MetadataHealthDefinition.StandardMovie("m", excludeFolderLibraries: hasFolderColumn)
+            : "1=1";
+        long total = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {standardScope}", token);
+        string where = $"{standardScope} AND (COALESCE(m.IsScraped,0)=0 OR NULLIF(TRIM(COALESCE(m.Description,'')),'') IS NULL OR NULLIF(TRIM(COALESCE(m.NfoPath,'')),'') IS NULL)";
+        long affected = await ScalarAsync(connection, $"SELECT COUNT(*) FROM Movies m WHERE {where}", token);
+        return new(AutomationCheckKind.MetadataCompleteness, DateTimeOffset.UtcNow, total, affected, await ItemsAsync(connection, $"SELECT m.Id,COALESCE(m.Title,m.Code,''), '影片缺少 NFO、描述或刮削状态', m.NfoPath FROM Movies m WHERE {where} ORDER BY m.Id LIMIT $limit", limit, token));
     }
+
+    private static Task<bool> HasColumnAsync(SqliteConnection connection, string table, string column, CancellationToken token) =>
+        SqlitePriority.ColumnExistsAsync(connection, table, column, token);
 
     private static async Task<AutomationCheckReport> OrphansAsync(SqliteConnection connection, int limit, CancellationToken token)
     {
@@ -218,9 +227,9 @@ public sealed class CustomAutomationPlanService
     private static DateTimeOffset? Date(SqliteDataReader r,int i)=>r.IsDBNull(i)||!DateTimeOffset.TryParse(r.GetString(i),out var v)?null:v;
     private static AutomationCheckKind CheckFromPayload(string payload)=>JsonSerializer.Deserialize<JsonElement>(payload).TryGetProperty("check",out var x)&&Enum.TryParse<AutomationCheckKind>(x.GetString(),true,out var c)?c:AutomationCheckKind.MetadataCompleteness;
     private static async Task<long> ScalarAsync(SqliteConnection c,string sql,CancellationToken token,params(string,object)[] values){await using var q=c.CreateCommand();q.CommandText=sql;foreach(var(name,value)in values)Add(q,name,value);return Convert.ToInt64(await q.ExecuteScalarAsync(token));}
-    private static async Task<bool> TableExistsAsync(SqliteConnection c,string table,CancellationToken token)=>await ScalarAsync(c,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$name",token,("$name",table))>0;
+    private static Task<bool> TableExistsAsync(SqliteConnection c,string table,CancellationToken token)=>SqlitePriority.TableExistsAsync(c,table,token);
     private static void Validate(CustomAutomationPlanRequest r){if(string.IsNullOrWhiteSpace(r.PlanKey)||string.IsNullOrWhiteSpace(r.Name))throw new ArgumentException("计划标识和名称不能为空。"); if(r.PlanKey.Any(char.IsWhiteSpace))throw new ArgumentException("计划标识不能包含空格。"); if(!SupportedChecks.Contains(r.Check))throw new ArgumentOutOfRangeException(nameof(r.Check)); if(!new[]{"interval","daily","weekly","manual"}.Contains(r.ScheduleKind,StringComparer.OrdinalIgnoreCase))throw new ArgumentException("不支持的调度类型。"); if(r.IntervalMinutes is <=0)throw new ArgumentException("间隔必须为正数。"); if(r.DaysOfWeekMask is <0 or >127)throw new ArgumentOutOfRangeException(nameof(r.DaysOfWeekMask)); if(r.ScheduleKind.Equals("daily",StringComparison.OrdinalIgnoreCase)||r.ScheduleKind.Equals("weekly",StringComparison.OrdinalIgnoreCase)){if(!TimeOnly.TryParse(r.RunAt,out _))throw new ArgumentException("每日或每周计划需要有效时间。");}}
-    private async Task<SqliteConnection> OpenAsync(CancellationToken t) { var c = new SqliteConnection($"Data Source={databasePath};Mode=ReadWrite;Cache=Private"); await c.OpenAsync(t); await SqlitePriority.ConfigureForegroundConnectionAsync(c, SqliteOpenMode.ReadWrite, t, busyTimeoutOverrideMs: 5000); return c; }
-    private async Task<SqliteConnection> OpenReadOnlyAsync(CancellationToken t) { var c = new SqliteConnection($"Data Source={databasePath};Mode=ReadOnly;Cache=Private"); await c.OpenAsync(t); await SqlitePriority.ConfigureConnectionAsync(c, SqliteOpenMode.ReadOnly, t); return c; }
+    private Task<SqliteConnection> OpenAsync(CancellationToken t) => SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadWrite, t, foreground: true, busyTimeoutOverrideMs: 5000);
+    private Task<SqliteConnection> OpenReadOnlyAsync(CancellationToken t) => SqlitePriority.OpenReadOnlyAsync(databasePath, t);
     private static void Add(SqliteCommand c,string n,object v){c.Parameters.AddWithValue(n,v);}
 }

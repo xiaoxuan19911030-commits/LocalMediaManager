@@ -26,6 +26,78 @@ public sealed class AutomationPlanStore
     private readonly string databasePath;
     public AutomationPlanStore(string databasePath) => this.databasePath = databasePath;
 
+    public async Task EnsureBuiltInPlansAsync(CancellationToken token = default)
+    {
+        await using SqliteConnection c = await OpenAsync(token);
+        await using (SqliteCommand check = c.CreateCommand())
+        {
+            check.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='AutomationPlans' LIMIT 1";
+            if (await check.ExecuteScalarAsync(token) is null) return;
+        }
+        string at = Now();
+        await using var tx = (SqliteTransaction)await c.BeginTransactionAsync(token);
+        for (int index = 0; index < AutomationSchedulerCore.BuiltInPlans.Count; index++)
+        {
+            AutomationPlanDefinition plan = AutomationSchedulerCore.BuiltInPlans[index];
+            await using (SqliteCommand insertPlan = c.CreateCommand())
+            {
+                insertPlan.Transaction = tx;
+                insertPlan.CommandText = """
+                    INSERT OR IGNORE INTO AutomationPlans(PlanKey,Name,Description,TaskType,IsBuiltIn,IsEnabled,SortOrder,PayloadJson,CreatedAt,UpdatedAt)
+                    VALUES($key,$name,$desc,$type,1,$enabled,$sort,'{}',$at,$at)
+                    """;
+                insertPlan.Parameters.AddWithValue("$key", plan.PlanKey);
+                insertPlan.Parameters.AddWithValue("$name", plan.Name);
+                insertPlan.Parameters.AddWithValue("$desc", plan.Description);
+                insertPlan.Parameters.AddWithValue("$type", plan.TaskType);
+                insertPlan.Parameters.AddWithValue("$enabled", plan.DefaultEnabled ? 1 : 0);
+                insertPlan.Parameters.AddWithValue("$sort", index + 1);
+                insertPlan.Parameters.AddWithValue("$at", at);
+                await insertPlan.ExecuteNonQueryAsync(token);
+            }
+            long planId;
+            await using (SqliteCommand findPlan = c.CreateCommand())
+            {
+                findPlan.Transaction = tx;
+                findPlan.CommandText = "SELECT Id FROM AutomationPlans WHERE PlanKey=$key LIMIT 1";
+                findPlan.Parameters.AddWithValue("$key", plan.PlanKey);
+                planId = Convert.ToInt64(await findPlan.ExecuteScalarAsync(token) ?? 0L);
+            }
+            if (planId <= 0) continue;
+            var schedules = AutomationSchedulerCore.BuiltInSchedules
+                .Where(s => s.PlanKey.Equals(plan.PlanKey, StringComparison.OrdinalIgnoreCase)).ToArray();
+            for (int sIdx = 0; sIdx < schedules.Length; sIdx++)
+            {
+                AutomationScheduleDefinition s = schedules[sIdx];
+                string kind = s.ScheduleKind switch
+                {
+                    AutomationScheduleKind.Interval => "interval",
+                    AutomationScheduleKind.DailyLocalTime => "daily",
+                    AutomationScheduleKind.WeeklyLocalTime => "weekly",
+                    _ => "manual",
+                };
+                await using SqliteCommand insertSched = c.CreateCommand();
+                insertSched.Transaction = tx;
+                insertSched.CommandText = """
+                    INSERT OR IGNORE INTO AutomationPlanSchedules(PlanId,ScheduleKey,Name,TaskType,IsEnabled,ScheduleKind,IntervalMinutes,RunAt,DaysOfWeekMask,PayloadJson,SortOrder,CreatedAt,UpdatedAt)
+                    VALUES($planId,$key,$name,$type,1,$kind,$interval,$runAt,$days,'{}',$sort,$at,$at)
+                    """;
+                insertSched.Parameters.AddWithValue("$planId", planId);
+                insertSched.Parameters.AddWithValue("$key", s.ScheduleKey);
+                insertSched.Parameters.AddWithValue("$name", s.Name);
+                insertSched.Parameters.AddWithValue("$type", plan.TaskType);
+                insertSched.Parameters.AddWithValue("$kind", kind);
+                insertSched.Parameters.AddWithValue("$interval", s.Interval is { } interval ? (int)interval.TotalMinutes : DBNull.Value);
+                insertSched.Parameters.AddWithValue("$runAt", s.RunAt is { } runAt ? runAt.ToString("HH:mm") : DBNull.Value);
+                insertSched.Parameters.AddWithValue("$days", s.DaysOfWeekMask);
+                insertSched.Parameters.AddWithValue("$sort", sIdx + 1);
+                insertSched.Parameters.AddWithValue("$at", at);
+                await insertSched.ExecuteNonQueryAsync(token);
+            }
+        }
+        await tx.CommitAsync(token);
+    }
+
     public async Task<IReadOnlyList<AutomationPlan>> ReadPlansAsync(CancellationToken token = default)
     {
         await using SqliteConnection c = await OpenAsync(token);

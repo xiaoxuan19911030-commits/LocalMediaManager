@@ -1,25 +1,26 @@
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
-import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
-import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import PlaylistAddRoundedIcon from '@mui/icons-material/PlaylistAddRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import StorageRoundedIcon from '@mui/icons-material/StorageRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
-import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, LinearProgress, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
 import { EmptyState, HealthMeter, StatCard } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
+import { HelpTip } from '@/components/HelpTip'
 import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { isWebClient } from '@/services/clientPlatform'
 import { describeFolder, selectFolder } from '@/services/pathPicker'
-import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT, normalizeNasMediaPath } from '@/services/mediaLibraryDirectory'
+import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT } from '@/services/mediaLibraryDirectory'
 import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, LibraryMissingCleanupPreview, MediaLibrary, TaskItem } from '@/types/media'
+import type { MediaDirectoryListing } from '@/types/settings'
 
 const blankFolder = (path = ''): LibraryFolderInput => ({ path, includeSubfolders: true, enabled: true, scanMode: 'normal', excludePatterns: [] })
 const blankLibrary = (): LibraryInput => ({ name: '', description: '', enabled: true, folders: [blankFolder()], libraryType: 'Standard', sourceType: 'LocalStorage' })
@@ -218,7 +219,7 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
   const webClient = isWebClient()
   const [folderLabels, setFolderLabels] = useState<Record<number, string>>({})
   const [pickerError, setPickerError] = useState('')
-  const [directoryPicker, setDirectoryPicker] = useState<{ index?: number; path: string; name: string; directories: { name: string; path: string }[]; loading: boolean; error?: string }>()
+  const [directoryPicker, setDirectoryPicker] = useState<{ index?: number; listing: MediaDirectoryListing }>()
   const folderPathsKey = editor ? editor.value.folders.map(folder => folder.path).join('\0') : ''
   const editorFoldersRef = useRef(editor?.value.folders)
   editorFoldersRef.current = editor?.value.folders
@@ -241,7 +242,7 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
       if (webClient) {
         try {
           const listing = await bridge.mediaDirectories(NAS_MEDIA_ROOT)
-          setDirectoryPicker({ index, path: listing.path, name: listing.name, directories: listing.directories, loading: false })
+          setDirectoryPicker({ index, listing })
           return
         } catch (reason) {
           if (isMediaDirectoryUnavailableError(reason)) {
@@ -265,25 +266,15 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
       setPickerError((reason as Error).message)
     }
   }
-  const browseDirectory = async (path: string) => {
-    try {
-      const normalized = normalizeNasMediaPath(path)
-      const listing = await bridge.mediaDirectories(normalized)
-      setDirectoryPicker(current => current ? { ...current, path: listing.path, name: listing.name, directories: listing.directories, loading: false, error: undefined } : current)
-    } catch (reason) {
-      setDirectoryPicker(current => current ? { ...current, loading: false, error: (reason as Error).message } : current)
-    }
-  }
-  const selectCurrentDirectory = () => {
+  const selectCurrentDirectory = (selectedPath: string, name: string) => {
     if (!directoryPicker) return
-    const selectedPath = normalizeNasMediaPath(directoryPicker.path)
     const index = directoryPicker.index
     if (index === undefined) {
       const newIndex = editor?.value.folders.length ?? 0
-      setFolderLabels(current => ({ ...current, [newIndex]: directoryPicker.name }))
+      setFolderLabels(current => ({ ...current, [newIndex]: name }))
       updateEditor({ folders: [...(editor?.value.folders ?? []), { ...blankFolder(), path: selectedPath }] })
     } else {
-      setFolderLabels(current => ({ ...current, [index]: directoryPicker.name }))
+      setFolderLabels(current => ({ ...current, [index]: name }))
       updateFolder(index, { path: selectedPath })
     }
     setDirectoryPicker(undefined)
@@ -294,7 +285,19 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
     {editor && <DialogContent dividers><Stack spacing={2}>
       {editorError && <Alert severity="error">{editorError}</Alert>}
       <TextField label="名称" value={editor.value.name} onChange={event => updateEditor({ name: event.target.value })} required fullWidth/>
-      <TextField select label="媒体库类型" value={editor.value.libraryType} onChange={event => updateEditor({ libraryType: event.target.value as LibraryInput['libraryType'] })} required fullWidth>
+      <TextField
+        select
+        label="媒体库类型"
+        value={editor.value.libraryType}
+        onChange={event => updateEditor({ libraryType: event.target.value as LibraryInput['libraryType'] })}
+        required
+        fullWidth
+        helperText={editor.value.libraryType === 'Standard'
+          ? '适用于标准番号影片，支持自动识别番号、刮削资料与 Poster/Fanart 管理。'
+          : editor.value.libraryType === 'Folder'
+            ? '按目录层级浏览视频，不识别番号或刮削海报；支持自动截图与独立挑选影片墙/详情封面。'
+            : '适用于无标准番号的本地视频，不识别番号或刮削海报；支持自动截图、独立挑选影片墙/详情封面、标签与评分。'}
+      >
         <MenuItem value="Standard">标准影片库</MenuItem>
         <MenuItem value="Local">普通媒体库</MenuItem>
         <MenuItem value="Folder">文件夹媒体库</MenuItem>
@@ -304,15 +307,12 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
         <MenuItem value="RemoteMount">远程挂载</MenuItem>
       </TextField>
       {editor.value.sourceType === 'RemoteMount' && <Alert severity="warning">远程挂载不可访问时会自动标记为离线并跳过扫描，现有影片、评分、收藏、自定义标签和元数据不会删除。</Alert>}
-      <Alert severity="info">{editor.value.libraryType === 'Standard'
-        ? '适用于具有标准番号的影片。支持自动识别番号，并通过已启用且可用的元数据来源获取标题、演员、标签、封面、预览图和其他资料。'
-        : editor.value.libraryType === 'Folder'
-          ? '按真实目录层级浏览文件夹和其中的影片，不识别番号、不参与元数据同步和缺失资料统计。'
-          : '适用于国产、欧美、自拍、短视频及其他没有标准番号的本地视频。不进行番号同步，支持本地封面、标签、收藏、评分、分类和智能搜索；自动视频截图入口已预留。'}</Alert>
       <TextField label="说明" value={editor.value.description || ''} onChange={event => updateEditor({ description: event.target.value })} fullWidth/>
       <FormControlLabel control={<Checkbox checked={editor.value.enabled} onChange={event => updateEditor({ enabled: event.target.checked })}/>} label="启用媒体库"/>
-      <Typography variant="h6">媒体文件夹</Typography>
-      {webClient && !editor.value.folders.some(folder => folder.path) && <Alert severity="info">应用会优先浏览已授权的 /media；仅在媒体挂载不可用时调用 fnOS 授权选择器。</Alert>}
+      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+        <Typography variant="h6">媒体文件夹</Typography>
+        {webClient && <HelpTip title="应用会优先浏览已授权的 /media；仅在媒体挂载不可用时调用 fnOS 授权选择器。" />}
+      </Stack>
       {pickerError && <Alert severity="warning">{pickerError}</Alert>}
       {editor.value.folders.map((folder, index) => <Card key={index} variant="outlined" sx={{ p: 2 }}><Stack spacing={1.5}>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0,1fr) 150px auto' }, gap: 1.5 }}>
@@ -324,33 +324,10 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
         <FormControlLabel control={<Checkbox checked={folder.includeSubfolders} onChange={event => updateFolder(index, { includeSubfolders: event.target.checked })}/>} label="包含子目录"/>
       </Stack></Card>)}
       <Button variant="outlined" startIcon={<PlaylistAddRoundedIcon/>} disabled={editor.value.folders.length >= maxSourceFolders} onClick={() => void chooseFolder()}>添加来源</Button>
-      {editor.value.folders.length >= maxSourceFolders && <Alert severity="info">一个媒体库最多只能添加 3 个来源文件夹。</Alert>}
+      {editor.value.folders.length >= maxSourceFolders && <Typography variant="caption" color="text.secondary">一个媒体库最多只能添加 3 个来源文件夹。</Typography>}
     </Stack></DialogContent>}
     <DialogActions><Button onClick={() => setEditor(undefined)} disabled={busy}>取消</Button><Button variant="contained" onClick={() => void save()} disabled={busy}>{busy ? '保存中…' : '保存'}</Button></DialogActions>
   </Dialog>
-  <Dialog open={Boolean(directoryPicker)} onClose={() => setDirectoryPicker(undefined)} fullWidth maxWidth="sm">
-    <DialogTitle>选择媒体文件夹</DialogTitle>
-    {directoryPicker && <DialogContent dividers>
-      <Stack spacing={1.5}>
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-          <IconButton aria-label="返回上一级" disabled={directoryPicker.path === NAS_MEDIA_ROOT || directoryPicker.loading} onClick={() => {
-            const parent = directoryPicker.path === NAS_MEDIA_ROOT ? NAS_MEDIA_ROOT : directoryPicker.path.split('/').slice(0, -1).join('/') || NAS_MEDIA_ROOT
-            void browseDirectory(parent)
-          }}><ArrowBackRoundedIcon/></IconButton>
-          <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>{directoryPicker.name}</Typography>
-          {directoryPicker.loading && <CircularProgress size={18}/>}
-        </Stack>
-        {directoryPicker.error && <Alert severity="error">{directoryPicker.error}</Alert>}
-        {!directoryPicker.loading && !directoryPicker.error && directoryPicker.directories.length === 0 && <Alert severity="info">此文件夹下没有子目录，但仍可以选择当前文件夹。</Alert>}
-        <List disablePadding>
-          {directoryPicker.directories.map(directory => <ListItemButton key={directory.path} onClick={() => { setDirectoryPicker(current => current ? { ...current, loading: true, error: undefined } : current); void browseDirectory(directory.path) }}>
-            <ListItemIcon><FolderRoundedIcon color="primary"/></ListItemIcon>
-            <ListItemText primary={directory.name}/>
-          </ListItemButton>)}
-        </List>
-      </Stack>
-    </DialogContent>}
-    <DialogActions><Button onClick={() => setDirectoryPicker(undefined)}>取消</Button><Button variant="contained" onClick={selectCurrentDirectory} disabled={!directoryPicker || directoryPicker.loading || Boolean(directoryPicker.error)}>选择此文件夹</Button></DialogActions>
-  </Dialog>
+  <AuthorizedDirectoryDialog open={Boolean(directoryPicker)} title="选择媒体文件夹" initialListing={directoryPicker?.listing} onClose={() => setDirectoryPicker(undefined)} onSelect={selectCurrentDirectory}/>
   </>
 }

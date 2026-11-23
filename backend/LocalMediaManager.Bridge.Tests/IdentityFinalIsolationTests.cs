@@ -25,10 +25,9 @@ public sealed class IdentityFinalIsolationTests
             INSERT INTO Images(Id,MovieId,ImageType,FilePath,CreatedAt,UpdatedAt) VALUES(1,1,'Poster',$poster,$at,$at);
             """, ("$keep", keep), ("$remove", remove), ("$poster", Path.Combine(db.Root, "poster.jpg")), ("$at", TestDb.Now));
 
-        var ratings = new RatingHistoryService(db.Database);
-        var writer = new ProductWriter(db.Database, ratings);
+        var writer = new ProductWriter(db.Database);
         var logs = new TaskLogService(db.Database);
-        var service = new SafeDeleteWorkflowService(db.Database, writer, logs, ratings);
+        var service = new SafeDeleteWorkflowService(db.Database, writer, logs);
         SafeDeletePreview preview = await service.PreviewAsync(new([1], "media", true, true));
         SafeDeleteLaunchResult launch = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "media", true, true), new SafeDeleteExecuteCommand(preview.ConfirmationToken, true));
         await service.StartAsync(CancellationToken.None);
@@ -60,9 +59,8 @@ public sealed class IdentityFinalIsolationTests
             INSERT INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES(1,'KeepTag','keeptag','User',$at,$at);
             INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(1,1,$at);
             """, ("$path", path), ("$at", TestDb.Now));
-        var ratings = new RatingHistoryService(db.Database);
-        var writer = new ProductWriter(db.Database, ratings);
-        var service = new SafeDeleteWorkflowService(db.Database, writer, new TaskLogService(db.Database), ratings);
+        var writer = new ProductWriter(db.Database);
+        var service = new SafeDeleteWorkflowService(db.Database, writer, new TaskLogService(db.Database));
         SafeDeletePreview preview = await service.PreviewAsync(new([1], "media", true, true));
         SafeDeleteLaunchResult launch = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "media", true, true), new SafeDeleteExecuteCommand(preview.ConfirmationToken, true));
         await service.StartAsync(CancellationToken.None); await db.WaitForTaskAsync(launch.TaskId); await service.StopAsync(CancellationToken.None);

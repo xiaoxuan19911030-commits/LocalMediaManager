@@ -8,7 +8,6 @@ import { movieWallGridTemplate } from '@/components/workspace/movieWallGrid'
 import { movieWallPageCapacity } from '@/components/workspace/movieWallPageCapacity'
 import { defaultMovieWallDisplay, movieWallAspectRatio, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import type { MediaItem } from '@/types/media'
-import { bridge } from '@/services/bridge'
 import { coverCropForMovie, invalidateCoverCrop, subscribeCoverCropUpdate, type CoverCropBatchScope } from '@/services/coverCropBatch'
 import { movieWallDiagnostic } from '@/components/workspace/movieWallDiagnostics'
 

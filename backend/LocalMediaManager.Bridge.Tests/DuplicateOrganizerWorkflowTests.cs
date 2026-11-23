@@ -78,8 +78,7 @@ public sealed class DuplicateOrganizerWorkflowTests : IAsyncLifetime
     private DuplicateOrganizerWorkflowService CreateService() => new(Database, CreateSafeDelete());
     private SafeDeleteWorkflowService CreateSafeDelete()
     {
-        var ratings = new RatingHistoryService(Database);
-        return new(Database, new ProductWriter(Database, ratings), new TaskLogService(Database), ratings);
+        return new(Database, new ProductWriter(Database), new TaskLogService(Database));
     }
     public Task DisposeAsync() { SqliteConnection.ClearAllPools(); try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
     private async Task<SqliteConnection> Open() { var connection = new SqliteConnection($"Data Source={Database}"); await connection.OpenAsync(); return connection; }

@@ -1,37 +1,7 @@
-export interface SettingsSource {
-  kind: string; path: string; exists: boolean; readOnly: boolean; size?: number
-  lastModified?: string; sha256?: string; status: string; error?: string
-}
-
-export interface SettingField {
-  key: string; category: string; section: string; label: string; source: string
-  valueType: string; value: unknown; defaultValue: unknown; nullable: boolean
-  requiresRestart: boolean; immediate: boolean; dangerous: boolean
-  legacyCompatible: boolean; safeToWrite: boolean; sensitive: boolean
-  readStatus: string; error?: string; mapped: boolean
-}
-
-export interface CrawlerServer {
-  pluginId: string; url: string; enabled: boolean; available: number
-  lastRefreshDate: string; cookies: string; headers: string
-}
-
-export interface SettingsSnapshot {
-  readOnly: boolean; mode: string; readAt: string; sources: SettingsSource[]
-  fields: SettingField[]; servers: CrawlerServer[]; mappedCount: number
-  unmappedCount: number; errors: string[]
-  metaTube: MetaTubeSettings
-}
-
 export interface MetaTubeSettings {
   enabled: boolean; baseUrl: string; timeoutSeconds: number; downloadImages: boolean
   writeNfo: boolean; autoExecute: boolean; nonDestructive: boolean; skipRepeatedResourceFailures: boolean
 }
-export interface MdcNgSettings {
-  enabled: boolean; serviceUrl: string; apiUrl: string; timeoutSeconds: number
-  apiKey: string; downloadImages: boolean; pathMappings?: MdcNgPathMapping[]
-}
-export interface MdcNgPathMapping { localPathPrefix: string; providerPathPrefix: string; enabled: boolean; order: number }
 export interface AmaneSettings { enabled: boolean; baseUrl: string; apiToken: string; timeoutSeconds: number; downloadImages: boolean; fillMissingOnly: boolean; actorProfilePriority: number }
 export interface JavBusSettings {
   enabled: boolean; priority: number; baseUrl: string; timeoutSeconds: number; retryCount: number
@@ -59,7 +29,10 @@ export interface PlaybackSettings {
   playbackRate: number; autoPlayNext: boolean; rememberVolume: boolean; defaultMuted: boolean; volume: number
   windowX: number; windowY: number; windowWidth: number; windowHeight: number
 }
-export interface RatingRetentionSettings { enabled: boolean }
+export interface ClientPlaybackSettings {
+  playerPath: string
+  useSystemDefault: boolean
+}
 export interface AppearanceSettings { themeMode: 'light' | 'dark' }
 export interface MovieWallDisplaySettings {
   posterOrientation: 'portrait' | 'landscape'
@@ -69,7 +42,6 @@ export interface MovieWallDisplaySettings {
   defaultViewMode: 'grid' | 'list'
   coverCropMode: 'AutoFace' | 'Left' | 'Center' | 'Right'
 }
-export interface GeneratedCoverSettings { enabled: boolean; checkOnStartup: boolean; backgroundGeneration: boolean; scope: 'All' | 'Recent'; maxConcurrentJobs: number }
 export interface ScanSettings { minFileSizeMb: number }
 export interface SearchSettings { defaultSort: string; defaultFilter: 'all' }
 export interface DataBackupSettings { enabled: boolean; frequencyDays: 1 | 3 | 7; retentionCount: 5 | 10 | 20; backupDirectory: string }
@@ -77,7 +49,6 @@ export interface SystemSettings {
   language: 'system' | 'zh-CN'
   closeBehavior: 'exit' | 'minimizeToTray'
   startMinimizedToTray: boolean
-  logRetentionDays: 0 | 7 | 14 | 30 | 90
   globalShortcutsEnabled: boolean
   autoCheckUpdates: boolean
   lastUpdateCheckAt?: string
@@ -97,18 +68,14 @@ export interface MediaStorageSettings {
   usingFallbackDefault?: boolean
 }
 export interface UnifiedSettings {
-  mdcNg: MdcNgSettings
   amane?: AmaneSettings
   metaTube: MetaTubeSettings
   javBus: JavBusSettings
-  dmm: WebMetadataSettings
-  javDb: WebMetadataSettings
   minnano: WebMetadataSettings
   wikipediaJp: WebMetadataSettings
   providerNetwork?: ProviderNetworkSettings
   nfo: NfoSettings
   playback: PlaybackSettings
-  ratingRetention: RatingRetentionSettings
   appearance: AppearanceSettings
   mediaStorage: MediaStorageSettings
   movieWallDisplay: MovieWallDisplaySettings
@@ -150,8 +117,6 @@ export interface BackupValidation {
   hasConfig: boolean; entries: string[]; errors: string[]
 }
 export interface RestorePlan { planPath: string; backupPath: string; mode: string; createdAt: string; steps: string[]; warnings: string[] }
-export interface SettingsExport { exportedAt: string; product: string; version: string; settings: unknown }
-export interface SettingsImportPreview { valid: boolean; version: string; categories: string[]; changes: string[]; warnings: string[] }
 export interface DiagnosticCheck { key: string; label: string; status: 'success' | 'warning' | 'error' | 'info'; detail: string }
 export interface SystemDiagnostic { checkedAt: string; checks: DiagnosticCheck[]; recentLogs: string[] }
 export interface LogFile {
@@ -169,11 +134,6 @@ export interface PerformanceDiagnosticsStatus {
 }
 export interface PerformanceDiagnosticsStart {
   clientKind?: string; clientVersion?: string; browser?: string; mediaRootCount?: number
-}
-export interface DiagnosticScanStatus {
-  state: 'Idle' | 'Starting' | 'Running' | 'Completed' | 'Failed' | 'Cancelled' | 'Interrupted'
-  sessionId?: string; taskId?: number; scanStatus?: string; progress?: number; totalItems?: number; completedItems?: number
-  environmentVariableEnabled: boolean; message?: string; exportFileName?: string
 }
 export interface UpdateCheckResult {
   currentVersion: string; status: 'up-to-date' | 'update-available' | 'network-error' | 'invalid-response' | 'current-newer'
@@ -218,16 +178,6 @@ export interface RenameSettings {
   template: string
 }
 
-export interface MdcNgToolStatus {
-  serviceUrl: string
-  apiUrl: string
-  serviceReachable: boolean
-  apiReachable: boolean
-  version?: string
-  lastCheckedAt: string
-  message: string
-  status?: 'Connected' | 'NotInstalled' | 'Unknown'
-}
 export interface AmaneToolStatus extends ProviderConnectionResult {}
 export type AutomationSchedule = { id: number; planId: number; scheduleKey: string; name: string; taskType: string; isEnabled: boolean; scheduleKind: string; intervalMinutes?: number | null; runAt?: string | null; daysOfWeekMask: number; nextRunAt?: string | null; lastStatus?: string | null }
 export type AutomationPlan = { id: number; planKey: string; name: string; description?: string | null; taskType: string; isBuiltIn: boolean; isEnabled: boolean; schedules: AutomationSchedule[] }

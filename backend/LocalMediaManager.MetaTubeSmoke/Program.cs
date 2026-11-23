@@ -472,8 +472,7 @@ static Verification Verify(IReadOnlyList<MovieSnapshot> source, IReadOnlyList<Mo
         && value.AppliedJson.Contains("MetaTube/", StringComparison.OrdinalIgnoreCase));
     bool onlyMetaTube = tasks.Count == 5 && tasks.All(value => value.Provider.Equals("FANZA", StringComparison.OrdinalIgnoreCase)
         || value.SnapshotProvider.Equals("FANZA", StringComparison.OrdinalIgnoreCase))
-        && logs.All(value => !value.Message.Contains("[JavBus]", StringComparison.OrdinalIgnoreCase)
-            && !value.Message.Contains("[MDC-NG]", StringComparison.OrdinalIgnoreCase));
+        && logs.All(value => !value.Message.Contains("[JavBus]", StringComparison.OrdinalIgnoreCase));
     bool playgroundOk = playground.Count == 5 && playground.All(value =>
         value.TryGetProperty("parserSucceeded", out JsonElement parsed) && parsed.GetBoolean()
         && value.TryGetProperty("providerResult", out JsonElement providerResult) && providerResult.ValueKind == JsonValueKind.Object);

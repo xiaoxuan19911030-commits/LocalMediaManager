@@ -12,7 +12,7 @@ public sealed record ScanSettingsDto(double MinFileSizeMb);
 public sealed record SearchSettingsDto(string DefaultSort, string DefaultFilter);
 public sealed record DataBackupSettingsDto(bool Enabled, int FrequencyDays, int RetentionCount,
     string BackupDirectory = "");
-public sealed record SystemSettingsDto(string Language, string CloseBehavior, bool StartMinimizedToTray, int LogRetentionDays,
+public sealed record SystemSettingsDto(string Language, string CloseBehavior, bool StartMinimizedToTray,
     bool GlobalShortcutsEnabled, bool AutoCheckUpdates, string? LastUpdateCheckAt = null);
 
 public sealed record MediaStorageSettingsDto(
@@ -30,12 +30,10 @@ public sealed record MediaStorageSettingsDto(
     bool UsingFallbackDefault = false);
 
 public sealed record UnifiedSettingsDto(
-    MdcNgSettingsDto MdcNg,
     MetaTubeSettingsDto MetaTube,
     JavBusSettingsDto JavBus,
     NfoSettingsDto Nfo,
     PlaybackSettingsDto Playback,
-    RatingRetentionSettingsDto RatingRetention,
     AppearanceSettingsDto Appearance,
     MediaStorageSettingsDto MediaStorage,
     MovieWallDisplaySettingsDto MovieWallDisplay,
@@ -43,8 +41,6 @@ public sealed record UnifiedSettingsDto(
     DataBackupSettingsDto DataBackup,
     ScanSettingsDto Scan,
     SystemSettingsDto System,
-    WebMetadataSettingsDto? Dmm = null,
-    WebMetadataSettingsDto? JavDb = null,
     WebMetadataSettingsDto? Minnano = null,
     WebMetadataSettingsDto? WikipediaJp = null,
     ProviderNetworkSettingsDto? ProviderNetwork = null,
@@ -59,8 +55,7 @@ public sealed class SettingsSaveCoordinator(
     string legacyConfigDatabasePath,
     MetadataProviderSettingsService metadata,
     NfoService nfo,
-    PlaybackSettingsService playback,
-    RatingHistoryService ratings)
+    PlaybackSettingsService playback)
 {
     private static readonly Regex TemplateTokenRegex = new("\\{([^}]+)\\}", RegexOptions.Compiled);
     private readonly SemaphoreSlim legacyMigrationGate = new(1, 1);
@@ -84,12 +79,10 @@ public sealed class SettingsSaveCoordinator(
         ScanSettingsDto scan = await ReadScanAsync(token);
         SystemSettingsDto system = await ReadSystemAsync(token);
         return new(
-            await metadata.ReadMdcNgAsync(),
             await metadata.ReadMetaTubeAsync(),
             await metadata.ReadJavBusAsync(),
             await nfo.ReadSettingsAsync(token),
             await playback.ReadAsync(token),
-            await ratings.ReadSettingsAsync(token),
             appearance,
             mediaStorage,
             movieWallDisplay,
@@ -97,8 +90,6 @@ public sealed class SettingsSaveCoordinator(
             dataBackup,
             scan,
             system,
-            await metadata.ReadDmmAsync(),
-            await metadata.ReadJavDbAsync(),
             await metadata.ReadMinnanoAsync(),
             await metadata.ReadWikipediaJpAsync(),
             await metadata.ReadNetworkAsync(),
@@ -133,11 +124,8 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "metadata.metatube.autoExecute", clean.MetaTube.AutoExecute, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.nonDestructive", true, "boolean", token);
         await StoreAsync(connection, transaction, "metadata.metatube.skipRepeatedResourceFailures", clean.MetaTube.SkipRepeatedResourceFailures, "boolean", token);
-        // MDC-NG is retired; ordinary settings saves must not rewrite its legacy configuration.
         await MetadataProviderSettingsService.StoreAmaneAsync(connection, transaction, clean.Amane ?? SettingsDefaults.Amane);
         await MetadataProviderSettingsService.StoreJavBusAsync(connection, transaction, clean.JavBus);
-        await MetadataProviderSettingsService.StoreWebAsync(connection, transaction, "dmm", clean.Dmm!);
-        await MetadataProviderSettingsService.StoreWebAsync(connection, transaction, "javdb", clean.JavDb!);
         await MetadataProviderSettingsService.StoreWebAsync(connection, transaction, "minnano", clean.Minnano!);
         await MetadataProviderSettingsService.StoreWebAsync(connection, transaction, "wikipediaJp", clean.WikipediaJp!);
         await MetadataProviderSettingsService.StoreNetworkAsync(connection, transaction, clean.ProviderNetwork ?? ProviderNetworkSettingsDto.Default);
@@ -156,7 +144,6 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "playback.windowY", clean.Playback.WindowY, "number", token);
         await StoreAsync(connection, transaction, "playback.windowWidth", clean.Playback.WindowWidth, "number", token);
         await StoreAsync(connection, transaction, "playback.windowHeight", clean.Playback.WindowHeight, "number", token);
-        await StoreAsync(connection, transaction, "ratingHistory.enabled", clean.RatingRetention.Enabled, "boolean", token);
         await StoreAsync(connection, transaction, "appearance.themeMode", clean.Appearance.ThemeMode, "string", token);
         await StoreAsync(connection, transaction, "movieWall.posterOrientation", clean.MovieWallDisplay.PosterOrientation, "string", token);
         await StoreAsync(connection, transaction, "movieWall.posterSize", clean.MovieWallDisplay.PosterSize, "string", token);
@@ -174,7 +161,6 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "system.language", clean.System.Language, "string", token);
         await StoreAsync(connection, transaction, "system.closeBehavior", clean.System.CloseBehavior, "string", token);
         await StoreAsync(connection, transaction, "system.startMinimizedToTray", clean.System.StartMinimizedToTray, "boolean", token);
-        await StoreAsync(connection, transaction, "system.logRetentionDays", clean.System.LogRetentionDays, "integer", token);
         await StoreAsync(connection, transaction, "system.globalShortcutsEnabled", clean.System.GlobalShortcutsEnabled, "boolean", token);
         await StoreAsync(connection, transaction, "system.autoCheckUpdates", clean.System.AutoCheckUpdates, "boolean", token);
         await StoreAsync(connection, transaction, "mediaStorage.rootPath", clean.MediaStorage.RootPath, "string", token);
@@ -190,6 +176,7 @@ public sealed class SettingsSaveCoordinator(
         await StoreAsync(connection, transaction, "mediaStorage.template.fileName", clean.MediaStorage.FileNameTemplate, "string", token);
         await StoreAsync(connection, transaction, "rename.settings", clean.Rename!, "json", token);
         await transaction.CommitAsync(token);
+        metadata.InvalidateCache();
         if (changed.Contains("mediaStorage", StringComparer.Ordinal))
             MediaStorageLegacyCleanupService.DeleteLegacyDirectories(clean.MediaStorage.RootPath);
         if (changed.Contains("mediaStorage", StringComparer.Ordinal) || changed.Contains("dataBackup", StringComparer.Ordinal))
@@ -237,7 +224,6 @@ public sealed class SettingsSaveCoordinator(
         string posterSize = movieWallInput.PosterSize?.ToLowerInvariant() is "small" or "large" ? movieWallInput.PosterSize.ToLowerInvariant() : "medium";
         MediaStorageSettingsDto mediaStorage = NormalizeMediaStorage(input.MediaStorage, createMissingMediaStorageRoot);
         return new(
-            MetadataProviderSettingsService.NormalizeMdcNg(input.MdcNg ?? SettingsDefaults.MdcNg),
             input.MetaTube with
             {
                 BaseUrl = uri.ToString().Trim().TrimEnd('/') + "/",
@@ -256,7 +242,6 @@ public sealed class SettingsSaveCoordinator(
                 WindowHeight = Math.Clamp(input.Playback.WindowHeight, 320, 1600),
                 WindowX = double.IsFinite(input.Playback.WindowX) ? input.Playback.WindowX : 0,
                 WindowY = double.IsFinite(input.Playback.WindowY) ? input.Playback.WindowY : 0 },
-            new(input.RatingRetention.Enabled),
             new(theme),
             mediaStorage,
             NormalizeMovieWallDisplay(new(posterOrientation, posterSize, movieWallInput.WallImageSource, movieWallInput.DetailImageSource, movieWallInput.DefaultViewMode, movieWallInput.CoverCropMode)),
@@ -264,8 +249,6 @@ public sealed class SettingsSaveCoordinator(
             NormalizeDataBackup(input.DataBackup),
             NormalizeScan(input.Scan),
             NormalizeSystem(input.System),
-            MetadataProviderSettingsService.NormalizeWeb(input.Dmm ?? SettingsDefaults.Dmm, "DMM"),
-            MetadataProviderSettingsService.NormalizeWeb(input.JavDb ?? SettingsDefaults.JavDb, "JavDB"),
             MetadataProviderSettingsService.NormalizeWeb(input.Minnano ?? SettingsDefaults.Minnano, "Minnano"),
             MetadataProviderSettingsService.NormalizeWeb(input.WikipediaJp ?? SettingsDefaults.WikipediaJp, "Wikipedia JP"),
             MetadataProviderSettingsService.NormalizeNetwork(input.ProviderNetwork ?? ProviderNetworkSettingsDto.Default),
@@ -610,18 +593,8 @@ public sealed class SettingsSaveCoordinator(
         return false;
     }
 
-    private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-            Mode = mode,
-            Cache = SqliteCacheMode.Private,
-        }.ToString());
-        await connection.OpenAsync(token);
-        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, mode, token);
-        return connection;
-    }
+    private Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token) =>
+        SqlitePriority.OpenAsync(databasePath, mode, token, foreground: true);
 
     private static async Task StoreAsync(SqliteConnection connection, SqliteTransaction transaction, string key, object value, string type, CancellationToken token)
     {
@@ -661,14 +634,11 @@ public sealed class SettingsSaveCoordinator(
         if (before.Amane != after.Amane) changed.Add("amane");
         if (before.MetaTube != after.MetaTube) changed.Add("metaTube");
         if (JavBusChanged(before.JavBus, after.JavBus)) changed.Add("javBus");
-        if (WebProviderChanged(before.Dmm, after.Dmm)) changed.Add("dmm");
-        if (WebProviderChanged(before.JavDb, after.JavDb)) changed.Add("javDb");
         if (WebProviderChanged(before.Minnano, after.Minnano)) changed.Add("minnano");
         if (WebProviderChanged(before.WikipediaJp, after.WikipediaJp)) changed.Add("wikipediaJp");
         if (before.ProviderNetwork != after.ProviderNetwork) changed.Add("providerNetwork");
         if (before.Nfo != after.Nfo) changed.Add("nfo");
         if (before.Playback != after.Playback) changed.Add("playback");
-        if (before.RatingRetention != after.RatingRetention) changed.Add("ratingRetention");
         if (before.Appearance != after.Appearance) changed.Add("appearance");
         if (before.MediaStorage != after.MediaStorage) changed.Add("mediaStorage");
         if (before.MovieWallDisplay != after.MovieWallDisplay) changed.Add("movieWallDisplay");
@@ -927,7 +897,6 @@ public sealed class SettingsSaveCoordinator(
             TextSetting(values, "system.language", defaults.Language),
             TextSetting(values, "system.closeBehavior", defaults.CloseBehavior),
             BoolSetting(values, "system.startMinimizedToTray", defaults.StartMinimizedToTray),
-            IntSetting(values, "system.logRetentionDays", defaults.LogRetentionDays),
             BoolSetting(values, "system.globalShortcutsEnabled", defaults.GlobalShortcutsEnabled),
             BoolSetting(values, "system.autoCheckUpdates", defaults.AutoCheckUpdates),
             TextSetting(values, "updates.lastCheckedAt", defaults.LastUpdateCheckAt ?? "")));
@@ -940,7 +909,6 @@ public sealed class SettingsSaveCoordinator(
         string language = input.Language is "system" or "zh-CN" ? input.Language : defaults.Language;
         string closeBehavior = input.CloseBehavior is "exit" or "minimizeToTray" ? input.CloseBehavior : defaults.CloseBehavior;
         return new(language, closeBehavior, input.StartMinimizedToTray,
-            LogMaintenanceService.NormalizeRetentionDays(input.LogRetentionDays),
             input.GlobalShortcutsEnabled, input.AutoCheckUpdates,
             string.IsNullOrWhiteSpace(input.LastUpdateCheckAt) ? null : input.LastUpdateCheckAt);
     }
@@ -963,31 +931,24 @@ public sealed class SettingsSaveCoordinator(
 public static class SettingsDefaults
 {
     public static AmaneSettingsDto Amane => new(false, "http://amane:8000/", "", 120, true, true, 3);
-    public static MdcNgSettingsDto MdcNg => new(false, "http://127.0.0.1:5800/", "http://127.0.0.1:9207/", 120, "", true);
     public static JavBusSettingsDto JavBus => new(true, 2, JavBusProvider.DefaultBaseUrl, 30, 1, "", true, true);
-    public static WebMetadataSettingsDto Dmm => new(false, 3, DmmProvider.DefaultBaseUrl, 30, 1, "", true, true);
-    public static WebMetadataSettingsDto JavDb => new(false, 4, JavDbProvider.DefaultBaseUrl, 30, 1, "", true, true);
     public static WebMetadataSettingsDto Minnano => new(false, 1, MinnanoActorProfileProvider.DefaultBaseUrl, 30, 1, "", true, true);
     public static WebMetadataSettingsDto WikipediaJp => new(false, 2, WikipediaJpActorProfileProvider.DefaultBaseUrl, 30, 1, "", false, true);
     public static ProviderNetworkSettingsDto ProviderNetwork => ProviderNetworkSettingsDto.Default;
     public static UnifiedSettingsDto Unified => UnifiedForEnvironment(null, null);
 
     public static UnifiedSettingsDto UnifiedForEnvironment(string? installRoot, string? databasePath) => new(
-        MdcNg,
         new(true, "http://127.0.0.1:8080/", 30, true, true, true, true),
         JavBus,
         new("SkipExisting", "", true, true),
         new("", true),
-        new(true),
         new("dark"),
         MediaStorageForEnvironment(installRoot, databasePath),
         new("portrait", "medium", "poster", "fanart", "grid"),
         new("newest", "all"),
         new(true, 3, 10),
         new(0),
-        new("system", "exit", false, 30, true, false, null),
-        Dmm,
-        JavDb,
+        new("system", "exit", false, true, false, null),
         Minnano,
         WikipediaJp,
         ProviderNetwork,

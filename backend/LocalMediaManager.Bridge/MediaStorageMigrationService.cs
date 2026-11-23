@@ -58,14 +58,7 @@ internal sealed class MediaStorageMigrationService
             }
         }
 
-        async Task<bool> TableExistsAsync(string table)
-        {
-            await using var command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$name";
-            command.Parameters.AddWithValue("$name", table);
-            return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0) > 0;
-        }
+        Task<bool> TableExistsAsync(string table) => SqlitePriority.TableExistsAsync(connection, table, token, transaction);
     }
 
     private static async Task UpdateAsync(SqliteConnection connection, SqliteTransaction transaction, PathRow row, string destination, CancellationToken token)

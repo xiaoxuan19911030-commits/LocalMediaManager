@@ -4,6 +4,7 @@ import { invalidateMovieImages } from '@/services/imageResources'
 import { clearImageMemoryCacheForMovie } from '@/components/SmartImage'
 import { isDesktopClient } from '@/services/clientPlatform'
 import { selectFile } from '@/services/pathPicker'
+import { pathBaseName } from '@/utils/format'
 
 const mimeFor = (path: string) => path.toLowerCase().endsWith('.png') ? 'image/png'
   : path.toLowerCase().endsWith('.webp') ? 'image/webp'
@@ -21,7 +22,7 @@ export async function chooseAndReplaceMovieImage(movieId: number, type: string) 
     if (!selectedPath) return undefined
     const raw = await invoke<ArrayBuffer | number[]>('read_image_file', { path: selectedPath })
     const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw)
-    const fileName = selectedPath.split(/[\\/]/).pop() || `image-${Date.now()}.jpg`
+    const fileName = pathBaseName(selectedPath, `image-${Date.now()}.jpg`)
     result = await bridge.uploadMovieImage(movieId, type, new Blob([bytes], { type: mimeFor(selectedPath) }), fileName)
   } else if (isDesktopClient()) {
     if (!selectedPath) return undefined

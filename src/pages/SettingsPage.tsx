@@ -1,18 +1,16 @@
 import BackupRoundedIcon from '@mui/icons-material/BackupRounded'
-import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import CloudDownloadRoundedIcon from '@mui/icons-material/CloudDownloadRounded'
-import CloudOffRoundedIcon from '@mui/icons-material/CloudOffRounded'
 import DarkModeRoundedIcon from '@mui/icons-material/DarkModeRounded'
-import ExtensionRoundedIcon from '@mui/icons-material/ExtensionRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import LightModeRoundedIcon from '@mui/icons-material/LightModeRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
-import VerifiedRoundedIcon from '@mui/icons-material/VerifiedRounded'
-import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography, type SwitchProps } from '@mui/material'
-import { FormEvent, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
-import { useBlocker, useNavigate, useSearchParams } from 'react-router'
+import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography, type SwitchProps } from '@mui/material'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useBlocker, useSearchParams } from 'react-router'
+import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
 import { BrandMark } from '@/components/BrandMark'
+import { HelpTip } from '@/components/HelpTip'
 const ProviderPlayground = lazy(() => import('@/components/ProviderPlayground').then(m => ({ default: m.ProviderPlayground })))
 import { HealthMeter, SurfaceSection } from '@/components/ProductComponents'
 import { DangerConfirmDialog } from '@/components/workspace/DangerConfirmDialog'
@@ -40,18 +38,18 @@ function SettingSwitch(props: SwitchProps) {
 }
 import { buildInfo } from '@/buildInfo'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay } from '@/components/workspace/movieWallDisplay'
-import { bridge, currentClientRuntime, initializeClientRuntime, type ClientRuntimeSettings } from '@/services/bridge'
+import { bridge, currentClientRuntime, type ClientRuntimeSettings } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities, clientPlatform, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
 import { flushPerformanceEvents, performanceDiagnosticsEnabled, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
-import { describeFolder, openFnosAppSettings, selectFile, selectFolder } from '@/services/pathPicker'
-import { NAS_MEDIA_ROOT, normalizeNasMediaPath } from '@/services/mediaLibraryDirectory'
+import { describeFolder, selectFile, selectFolder } from '@/services/pathPicker'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
 import { useColorMode } from '@/themes/ThemeContext'
+import { formatBytes, pathBaseName } from '@/utils/format'
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
 import { serialPoll } from '@/services/serialPoll'
 import type { BridgeHealth } from '@/types/media'
-import type { AmaneSettings, AmaneToolStatus, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, GeneratedCoverSettings, JavBusSettings, LogCleanupPreview, LogCleanupResult, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RatingRetentionSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SettingsSnapshot, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult, WebMetadataSettings } from '@/types/settings'
+import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, JavBusSettings, LogCleanupPreview, LogCleanupResult, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
@@ -63,7 +61,6 @@ const categories = [
 type Category = (typeof categories)[number][0]
 type LeaveAction = 'save' | 'discard'
 type LeaveIntent = 'none' | 'route' | 'window'
-const size = (bytes?: number) => bytes ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : '0 MB'
 const stable = (value: unknown) => JSON.stringify(value)
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 type SaveState = 'idle' | 'saving' | 'saved' | 'error'
@@ -86,36 +83,7 @@ function SettingRow({ label, description, control }: { label: string; descriptio
     <Box sx={{ justifySelf: { xs: 'stretch', md: 'end' }, width: '100%', display: 'flex', justifyContent: { xs: 'stretch', md: 'flex-end' }, '& > .MuiSwitch-root, & > .MuiFormControlLabel-root': { ml: 'auto' } }}>{control}</Box>
   </Box>
 }
-
-function AuthorizedDirectoryPicker({ open, title, onClose, onSelect }: { open: boolean; title: string; onClose: () => void; onSelect: (path: string) => void }) {
-  const [state, setState] = useState<{ path: string; name: string; directories: { name: string; path: string }[]; loading: boolean; error?: string }>()
-  const browse = async (path: string) => {
-    setState(current => current ? { ...current, loading: true, error: undefined } : current)
-    try {
-      const listing = await bridge.mediaDirectories(normalizeNasMediaPath(path))
-      setState({ path: listing.path, name: listing.name, directories: listing.directories, loading: false })
-    } catch (reason) {
-      setState(current => current ? { ...current, loading: false, error: (reason as Error).message } : current)
-    }
-  }
-  useEffect(() => { if (open) void browse(NAS_MEDIA_ROOT); else setState(undefined) }, [open])
-  const parent = state && (state.path === NAS_MEDIA_ROOT ? NAS_MEDIA_ROOT : state.path.split('/').slice(0, -1).join('/') || NAS_MEDIA_ROOT)
-  return <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
-    <DialogTitle>{title}</DialogTitle>
-    {state && <DialogContent dividers><Stack spacing={1.5}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-        <Button size="small" startIcon={<ArrowBackRoundedIcon/>} disabled={state.path === NAS_MEDIA_ROOT || state.loading} onClick={() => void browse(parent!)}>返回</Button>
-        <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>{state.name}</Typography>{state.loading && <CircularProgress size={18}/>}
-      </Stack>
-      {state.error && <Alert severity="error">{state.error}</Alert>}
-      {!state.loading && !state.error && state.directories.length === 0 && <Alert severity="info">此文件夹下没有子目录，但仍可以选择当前文件夹。</Alert>}
-      <List disablePadding>{state.directories.map(directory => <ListItemButton key={directory.path} onClick={() => void browse(directory.path)}><ListItemIcon><FolderRoundedIcon color="primary"/></ListItemIcon><ListItemText primary={directory.name}/></ListItemButton>)}</List>
-    </Stack></DialogContent>}
-    <DialogActions><Button onClick={onClose}>取消</Button><Button variant="contained" disabled={!state || state.loading || Boolean(state.error)} onClick={() => { if (state) { onSelect(state.path); onClose() } }}>选择此文件夹</Button></DialogActions>
-  </Dialog>
-}
 const mediaStorageFallbackNoticeKey = 'lmm.mediaStorageFallbackNotice.v1'
-const pluginDisplayName = (id: string) => ({ private: 'Private', bus: 'BUS', javbus: 'JavBus' }[id.toLowerCase()] || id || '兼容服务')
 const emptyDataSafetyOverview: DataSafetyOverview = { databasePath: '', databaseBytes: 0, configDatabasePath: '', backupDirectory: '', cacheDirectory: '', logDirectory: '', backupCount: 0 }
 
 type AutomationDraft = { name: string; description: string; check: string; kind: 'interval' | 'daily' | 'weekly' | 'manual'; intervalHours: string; runAt: string; day: string; enabled: boolean }
@@ -140,7 +108,7 @@ const automationRunLabel = (run: { scheduleId: number; scheduleKey: string }, pl
   }
   const customPlan = custom.find(plan => plan.schedule.id === run.scheduleId)
   if (customPlan) return customPlan.name
-  return ({ incremental: '增量扫描', full: '全库扫描', default: '自动化计划' }[run.scheduleKey] || run.scheduleKey || '自动化计划')
+  return ({ incremental: '增量执行', full: '全量执行', default: '自动化计划' }[run.scheduleKey] || run.scheduleKey || '自动化计划')
 }
 
 function AutomationSection() {
@@ -151,7 +119,7 @@ function AutomationSection() {
   const [editing, setEditing] = useState<{ planId?: number; scheduleId?: number; customId?: number } | null>(null)
   const [draft, setDraft] = useState<AutomationDraft>({ name: '', description: '', check: 'MetadataCompleteness', kind: 'manual', intervalHours: '1', runAt: '', day: '1', enabled: false })
   const [draftBaseline, setDraftBaseline] = useState('')
-  const [runs, setRuns] = useState<Awaited<ReturnType<typeof bridge.automationRuns>>>([])
+  const [runs, setRuns] = useState<AutomationPlanRun[]>([])
   const [cleanupItems, setCleanupItems] = useState<Awaited<ReturnType<typeof bridge.automationCleanupItems>>>([])
   const [cleanupLoadError, setCleanupLoadError] = useState('')
   const [message, setMessage] = useState('')
@@ -234,10 +202,20 @@ function AutomationSection() {
   }
   const save = editing?.customId === 0 ? createOrUpdateCustom : saveDraft
   const closeEditor = () => { if (stable(draft) !== draftBaseline && !window.confirm('配置尚未保存，确定放弃修改吗？')) return; setEditing(null) }
-  const explanation = draft.name.includes('增量') ? '定期检查已配置媒体库中新增或发生变化的文件，只处理变化内容；不会删除正式影片，也不会覆盖评分、收藏和标签。' : draft.name.includes('全库') ? '遍历已配置媒体库并核对文件与数据库状态，可能比增量扫描耗时更长；不会自动删除原始影片或个人数据。' : draft.name.includes('元数据') ? '检查资料缺失的影片并补充已有来源支持的内容；完整资料会跳过，不强制重刮、不覆盖人工修改、评分、收藏、标签或有效图片。' : draft.name.includes('清理') ? '按固定规则清理到期的任务历史和服务端元数据补全报告；不会清理原始影片、正式图片、NFO、数据库文件、WAL 或个人数据。' : editing?.customId !== undefined ? ({ MetadataCompleteness: '只读检查影片元数据完整度，生成结果，不自动修改影片资料。', OrphanResources: '检查缺少有效业务引用的资源，生成报告，不自动删除图片或媒体文件。', LongRunningTasks: '检查运行时间异常的任务并提示，不自动取消或终止任务。' }[draft.check] || '这是只读检查计划，不会自动修改媒体或任务数据。') : '配置该自动化计划的执行周期和时间。'
+  const editingPlan = editing?.planId ? plans.find(plan => plan.id === editing.planId) : undefined
+  const explanation = editingPlan?.planKey === 'health_check'
+    ? (draft.name.includes('增量') ? '仅执行数据库关联、路径与任务状态轻量检查，扫描只记录问题，不自动修改任何数据。' : '执行完整只读健康检查并刷新快照，按媒体库类型区分检查口径，不自动修复或删除数据。')
+    : editingPlan?.planKey === 'actor_profile_complete'
+      ? '按批次补全缺失头像或基础资料的演员（优先使用 Amane / MetaTube 缓存头像），不会覆盖已手动编辑的字段。'
+      : draft.name.includes('增量') ? '定期检查已配置媒体库中新增或发生变化的文件，只处理变化内容；不会删除正式影片，也不会覆盖评分、收藏和标签。'
+      : draft.name.includes('全库') ? '遍历已配置媒体库并核对文件与数据库状态，可能比增量扫描耗时更长；不会自动删除原始影片或个人数据。'
+      : draft.name.includes('元数据') ? '检查标准媒体库中资料缺失的影片并补充已有来源支持的内容；完整资料会跳过，不强制重刮、不覆盖人工修改、评分、收藏、标签或有效图片。'
+      : draft.name.includes('清理') ? '按固定规则分批清理所有到期任务历史、超过 30 天的应用历史日志、到期补全报告及过期临时目录；不会清理原始影片、正式图片、NFO、数据库文件、WAL 或个人数据。'
+      : editing?.customId !== undefined ? ({ MetadataCompleteness: '只读检查标准媒体库影片元数据完整度，生成结果，不自动修改影片资料。', OrphanResources: '检查缺少有效业务引用的资源，生成报告，不自动删除图片或媒体文件。', LongRunningTasks: '检查运行时间异常的任务并提示，不自动取消或终止任务。' }[draft.check] || '这是只读检查计划，不会自动修改媒体或任务数据。')
+      : '配置该自动化计划的执行周期和时间。'
   const row = (plan: (typeof plans)[number]) => {
     const scheduleRows = plan.schedules.map(schedule => <TableRow key={schedule.id}>
-      <TableCell sx={{ pl: plan.schedules.length > 1 ? 4 : 2, fontWeight: 700 }}>{plan.schedules.length > 1 ? `${plan.name} · ${schedule.scheduleKey === 'incremental' ? '增量扫描' : schedule.scheduleKey === 'full' ? '全库扫描' : schedule.name}` : plan.name}</TableCell>
+      <TableCell sx={{ pl: plan.schedules.length > 1 ? 4 : 2, fontWeight: 700 }}>{plan.schedules.length > 1 ? `${plan.name} · ${schedule.name || (schedule.scheduleKey === 'incremental' ? '增量' : schedule.scheduleKey === 'full' ? '全量' : schedule.scheduleKey)}` : plan.name}</TableCell>
       <TableCell>{automationKindLabel(schedule.scheduleKind)}</TableCell><TableCell>{automationScheduleLabel(schedule)}</TableCell><TableCell>{automationStatusLabel(schedule.lastStatus)}</TableCell>
       <TableCell><SettingSwitch size="small" checked={plan.isEnabled && schedule.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggleBuiltInSchedule(plan, schedule, value)}/></TableCell>
       <TableCell>{plan.isEnabled && schedule.isEnabled && schedule.nextRunAt ? new Date(schedule.nextRunAt).toLocaleString() : '未安排'}</TableCell><TableCell><Button size="small" onClick={() => openSchedule(plan, schedule)}>配置</Button></TableCell>
@@ -246,13 +224,12 @@ function AutomationSection() {
     return [<TableRow key={`${plan.id}-parent`}><TableCell sx={{ fontWeight: 700 }}>{plan.name}</TableCell><TableCell colSpan={2}>包含 {plan.schedules.length} 个子调度</TableCell><TableCell>{automationStatusLabel(plan.schedules.find(schedule => schedule.lastStatus)?.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value, false)}/></TableCell><TableCell>{plan.isEnabled ? '按子调度执行' : '未安排'}</TableCell><TableCell /></TableRow>, ...scheduleRows]
   }
   return <Stack spacing={1.5}>
-    <Alert severity="info">自动计划首次默认关闭；开关即时保存，配置参数在弹窗中点击“保存”后更新调度。自动清理只使用已验证的安全处理器。</Alert>
     {message && <Alert severity={message.startsWith('保存失败') ? 'error' : 'info'} onClose={() => setMessage('')}>{message}</Alert>}
     <Stack direction="row" spacing={1}><Button variant={tab === 'builtIn' ? 'contained' : 'outlined'} onClick={() => setTab('builtIn')}>内置计划</Button><Button variant={tab === 'custom' ? 'contained' : 'outlined'} onClick={() => setTab('custom')}>自定义计划</Button><Button variant={tab === 'runs' ? 'contained' : 'outlined'} onClick={() => setTab('runs')}>执行记录</Button></Stack>
     {tab === 'builtIn' && <TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{plans.flatMap(row)}</TableBody></Table></TableContainer>}
     {tab === 'custom' && <Stack spacing={1}><Box sx={{ display: 'flex', justifyContent: 'flex-end' }}><Button variant="contained" onClick={createCustom}>新建计划</Button></Box><TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{custom.map(plan => <TableRow key={plan.id}><TableCell sx={{ fontWeight: 700 }}>{plan.name}</TableCell><TableCell>{automationKindLabel(plan.schedule.scheduleKind)}</TableCell><TableCell>{automationScheduleLabel(plan.schedule)}</TableCell><TableCell>{automationStatusLabel(plan.schedule.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled && plan.schedule.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value, true)}/></TableCell><TableCell>{plan.isEnabled && plan.schedule.isEnabled && plan.schedule.nextRunAt ? new Date(plan.schedule.nextRunAt).toLocaleString() : '未安排'}</TableCell><TableCell><Button size="small" onClick={() => openCustom(plan)}>配置</Button><Button size="small" color="error" onClick={() => window.confirm('删除此自定义计划？') && void bridge.deleteCustomAutomationPlan(plan.id).then(load)}>删除</Button></TableCell></TableRow>)}</TableBody></Table></TableContainer></Stack>}
     {tab === 'runs' && <Paper variant="outlined" sx={{ p: 1.5 }}>{runs.length === 0 ? <Typography color="text.secondary">暂无执行记录</Typography> : runs.map(run => <Box key={run.id} sx={{ py: .75, borderBottom: 1, borderColor: 'divider' }}><Typography variant="body2">{automationRunLabel(run, plans, custom)} · {automationStatusLabel(run.status)} · {run.startedAt ? new Date(run.startedAt).toLocaleString() : '等待执行'}</Typography>{run.errorMessage && <Typography variant="caption" color="error">{run.errorMessage}</Typography>}</Box>)}</Paper>}
-    <Dialog open={editing !== null} onClose={closeEditor} fullWidth maxWidth="sm"><DialogTitle>{editing?.customId !== undefined ? (editing.customId === 0 ? '新建自定义计划' : '配置自定义计划') : `配置${draft.name}`}</DialogTitle><DialogContent dividers><Stack spacing={1.5} sx={{ pt: .5 }}><Alert severity="info">{explanation}</Alert>{editing?.customId !== undefined && <><TextField label="计划名称" value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} fullWidth/><TextField select label="检查类型" value={draft.check} onChange={e => setDraft({ ...draft, check: e.target.value })} fullWidth>{[['MetadataCompleteness', '元数据完整度检查'], ['OrphanResources', '孤立资源检查'], ['LongRunningTasks', '长时间未完成任务检查']].map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}</TextField></>}<TextField select label="执行周期" value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as AutomationDraft['kind'] })} fullWidth>{[['interval', '每隔 N 小时'], ['daily', '每天'], ['weekly', '每周']].map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}</TextField>{draft.kind === 'interval' && <TextField label="间隔小时数" type="number" value={draft.intervalHours} onChange={e => setDraft({ ...draft, intervalHours: e.target.value })} fullWidth/>}{draft.kind === 'daily' && <TextField label="执行时间" type="time" value={draft.runAt} onChange={e => setDraft({ ...draft, runAt: e.target.value })} fullWidth/>}{draft.kind === 'weekly' && <Stack direction="row" spacing={1}><TextField select label="星期" value={draft.day} onChange={e => setDraft({ ...draft, day: e.target.value })} fullWidth>{automationDays.map(day => <MenuItem key={day.value} value={day.value}>{day.label}</MenuItem>)}</TextField><TextField label="执行时间" type="time" value={draft.runAt} onChange={e => setDraft({ ...draft, runAt: e.target.value })} fullWidth/></Stack>}{editing?.planId && plans.find(plan => plan.id === editing.planId)?.planKey === 'cleanup' && <Box sx={{ mt: 1 }}>
+    <Dialog open={editing !== null} onClose={closeEditor} fullWidth maxWidth="sm"><DialogTitle>{editing?.customId !== undefined ? (editing.customId === 0 ? '新建自定义计划' : '配置自定义计划') : `配置${draft.name}`}</DialogTitle><DialogContent dividers><Stack spacing={1.5} sx={{ pt: .5 }}><Typography variant="body2" color="text.secondary">{explanation}</Typography>{editing?.customId !== undefined && <><TextField label="计划名称" value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} fullWidth/><TextField select label="检查类型" value={draft.check} onChange={e => setDraft({ ...draft, check: e.target.value })} fullWidth>{[['MetadataCompleteness', '元数据完整度检查'], ['OrphanResources', '孤立资源检查'], ['LongRunningTasks', '长时间未完成任务检查']].map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}</TextField></>}<TextField select label="执行周期" value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as AutomationDraft['kind'] })} fullWidth>{[['interval', '每隔 N 小时'], ['daily', '每天'], ['weekly', '每周']].map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}</TextField>{draft.kind === 'interval' && <TextField label="间隔小时数" type="number" value={draft.intervalHours} onChange={e => setDraft({ ...draft, intervalHours: e.target.value })} fullWidth/>}{draft.kind === 'daily' && <TextField label="执行时间" type="time" value={draft.runAt} onChange={e => setDraft({ ...draft, runAt: e.target.value })} fullWidth/>}{draft.kind === 'weekly' && <Stack direction="row" spacing={1}><TextField select label="星期" value={draft.day} onChange={e => setDraft({ ...draft, day: e.target.value })} fullWidth>{automationDays.map(day => <MenuItem key={day.value} value={day.value}>{day.label}</MenuItem>)}</TextField><TextField label="执行时间" type="time" value={draft.runAt} onChange={e => setDraft({ ...draft, runAt: e.target.value })} fullWidth/></Stack>}{editing?.planId && plans.find(plan => plan.id === editing.planId)?.planKey === 'cleanup' && <Box sx={{ mt: 1 }}>
       <Typography variant="subtitle2" sx={{ mb: 1 }}>清理项目与最近一次结果（规则不可修改）</Typography>
       {cleanupLoadError && <Alert severity="error">清理记录读取失败：{cleanupLoadError}</Alert>}
       {!cleanupLoadError && cleanupItems.length === 0 && <Typography color="text.secondary">正在读取清理记录…</Typography>}
@@ -276,9 +253,8 @@ async function confirmExitIfTasksRunning() {
 }
 
 export default function SettingsPage() {
-  const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const { mode, setMode } = useColorMode()
+  const { setMode } = useColorMode()
   const [category, setCategory] = useState<Category>('general')
   const [health, setHealth] = useState<BridgeHealth>()
   const [runtimeStorage, setRuntimeStorage] = useState<RuntimeStorageInfo>()
@@ -297,7 +273,7 @@ export default function SettingsPage() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>('idle')
-  const [confirm, setConfirm] = useState<'backup' | 'cache' | 'restore' | 'thumbs' | 'logs'>()
+  const [confirm, setConfirm] = useState<'backup' | 'cache' | 'restore' | 'thumbs'>()
   const [createMediaRootOpen, setCreateMediaRootOpen] = useState(false)
   const [restoreDefaultsOpen, setRestoreDefaultsOpen] = useState(false)
   const [leavePromptOpen, setLeavePromptOpen] = useState(false)
@@ -472,15 +448,20 @@ export default function SettingsPage() {
     catch (reason) { setError((reason as Error).message) }
     finally { setBusy(false); setConfirm(undefined) }
   }
-  const previewLogs = (includeAll = logIncludeAll) => draft && bridge.logCleanupPreview(draft.system.logRetentionDays, includeAll).then(setLogPreview).catch((reason: Error) => setError(reason.message))
-  const cleanupLogs = () => {
-    if (!draft || !logPreview) return
-    void run(async () => {
-      const result: LogCleanupResult = await bridge.cleanupLogs(draft.system.logRetentionDays, logIncludeAll, logPreview.confirmationToken)
-      setNotice(`${result.message} 释放 ${size(result.freedBytes)}。`)
+  const FIXED_LOG_RETENTION_DAYS = 30
+  const previewLogs = (includeAll = logIncludeAll) => bridge.logCleanupPreview(FIXED_LOG_RETENTION_DAYS, includeAll).then(setLogPreview).catch((reason: Error) => setError(reason.message))
+  const cleanupLogs = async () => {
+    if (!logPreview) return
+    setBusy(true); setError('')
+    try {
+      const result: LogCleanupResult = await bridge.cleanupLogs(FIXED_LOG_RETENTION_DAYS, logIncludeAll, logPreview.confirmationToken)
       setLogPreview(undefined)
-      await previewLogs(logIncludeAll)
-    }, '日志清理完成')
+      setNotice(`${result.message} 释放 ${formatBytes(result.freedBytes, { empty: '0 MB', decimals: 1 })}。`)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setBusy(false)
+    }
   }
   const checkUpdates = () => run(async () => {
     const result = await bridge.checkUpdates()
@@ -580,10 +561,10 @@ export default function SettingsPage() {
           <MovieWallSection value={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setValue={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>
         </Stack>}
         {category === 'playback' && <PlaybackSection playback={draft.playback} setPlayback={(value) => updateDraft('playback', value)}/>}
-        {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} ratingRetention={draft.ratingRetention} setRatingRetention={(value) => updateDraft('ratingRetention', value)} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
+        {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
         {category === 'automation' && <AutomationSection/>}
         {category === 'diagnostics' && <Stack spacing={2}>
-          <LogsSection system={draft.system} setSystem={(value) => updateDraft('system', value)} diagnostics={diagnostics} logPreview={logPreview} includeAll={logIncludeAll} setIncludeAll={setLogIncludeAll} runDiagnostics={() => { void bridge.settingsDiagnostics().then(setDiagnostics).catch((reason: Error) => setError(reason.message)) }} previewLogs={() => { void previewLogs() }}/>
+          <LogsSection diagnostics={diagnostics} logPreview={logPreview} includeAll={logIncludeAll} setIncludeAll={setLogIncludeAll} runDiagnostics={() => { void bridge.settingsDiagnostics().then(setDiagnostics).catch((reason: Error) => setError(reason.message)) }} previewLogs={() => { void previewLogs() }}/>
           <PerformanceDiagnosticsSection/>
           <Suspense fallback={<Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={24}/></Box>}><ProviderPlayground/></Suspense>
         </Stack>}
@@ -629,12 +610,12 @@ export default function SettingsPage() {
       <DialogTitle>确认清理历史日志</DialogTitle>
       <DialogContent dividers>
         {logPreview && <Stack spacing={1.5}>
-          <Alert severity={logPreview.deletableCount ? 'warning' : 'info'}>将删除 {logPreview.deletableCount} 个历史日志，预计释放 {size(logPreview.deletableBytes)}。当前活动日志不会删除。</Alert>
+          <Alert severity={logPreview.deletableCount ? 'warning' : 'info'}>将删除 {logPreview.deletableCount} 个历史日志，预计释放 {formatBytes(logPreview.deletableBytes, { empty: '0 MB', decimals: 1 })}。当前活动日志不会删除。</Alert>
           <Typography variant="body2" color="text.secondary">目录：{logPreview.logDirectory}</Typography>
           <Stack spacing={0.75}>{logPreview.files.slice(0, 24).map(file => <Paper key={file.path} variant="outlined" sx={{ p: 1, borderRadius: 1.5 }}>
             <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ justifyContent: 'space-between' }}>
               <Box><Typography sx={{ fontWeight: 800 }}>{file.name}</Typography><Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{file.path}</Typography></Box>
-              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><StatusBadge tone={file.eligible ? 'warning' : 'success'} label={file.reason}/><Typography variant="body2">{size(file.bytes)}</Typography></Stack>
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><StatusBadge tone={file.eligible ? 'warning' : 'success'} label={file.reason}/><Typography variant="body2">{formatBytes(file.bytes, { empty: '0 MB', decimals: 1 })}</Typography></Stack>
             </Stack>
           </Paper>)}</Stack>
         </Stack>}
@@ -680,7 +661,6 @@ function GeneralSection({ system, setSystem, search, setSearch }: { system: Syst
     <SurfaceSection title="系统" description="应用界面语言与窗口关闭行为。语言设置只影响 Local Media Manager 界面，不影响同步、元数据或字幕语言。">
       <Stack spacing={1.5}>
         <SettingRow label="应用语言" description="设置界面使用的语言。" control={<Box sx={{ width: { xs: '100%', sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.language} options={[{ value: 'system', label: '跟随系统' }, { value: 'zh-CN', label: '简体中文' }]} onChange={language => setSystem({ ...system, language })}/></Box>}/>
-        <Alert severity="info">当前可维护语言为简体中文与跟随系统。英文资源不完整，因此本轮不提供正式 English 选项。</Alert>
         <SettingRow label="关闭主窗口时" description="关闭窗口后的处理方式。" control={<Box sx={{ width: { xs: '100%', sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.closeBehavior} options={[{ value: 'exit', label: '退出应用' }, { value: 'minimizeToTray', label: '最小化到托盘' }]} onChange={closeBehavior => setSystem({ ...system, closeBehavior })}/></Box>}/>
         <SettingRow label="启动后最小化到托盘" description="保存后下次启动生效。" control={<SettingSwitch checked={system.startMinimizedToTray} onChange={event => setSystem({ ...system, startMinimizedToTray: event.target.checked })} sx={{ width: previewSwitchWidth, height: previewSwitchHeight, p: 0.5, '& .MuiSwitch-switchBase': { p: 0.5, '&.Mui-checked': { transform: `translateX(${previewSwitchTranslate}px)`, color: '#fff', '& + .MuiSwitch-track': { backgroundColor: 'primary.main', opacity: 1 } } }, '& .MuiSwitch-thumb': { width: previewSwitchThumb, height: previewSwitchThumb, boxShadow: 1 }, '& .MuiSwitch-track': { borderRadius: previewSwitchHeight / 2, backgroundColor: 'grey.400', opacity: 1 } }}/>}/>
         {import.meta.env.DEV && <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', pl: { xs: 0, sm: 18 } }}>
@@ -835,7 +815,6 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
           </TextField>
           <TextField size="small" label="手动代理地址" placeholder="http://127.0.0.1:7890" value={network.proxyUrl} disabled={network.proxyMode !== 'Manual'} onChange={event => setProviderNetwork({ ...network, proxyUrl: event.target.value })}/>
         </Box>
-        <Alert severity="info">旧的 DMM、JavDB、Minnano、Wikipedia JP 配置会被安全忽略，不参与影片同步。</Alert>
       </Stack>
     </SurfaceSection>
     {diagnosticsError && <Alert severity="warning">{diagnosticsError}</Alert>}
@@ -880,61 +859,6 @@ function PluginRow({ title, description, status, tone, enabled, onEnabledChange,
   </Paper>
 }
 
-function ProviderSwitchCard({ title, description, checked, onChange }: { title: string; description: string; checked: boolean; onChange: (checked: boolean) => void }) {
-  return <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
-    <CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
-      <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center' }}>
-        <Box sx={{ minWidth: 0, flex: 1 }}>
-          <Typography sx={{ fontWeight: 900 }}>{title}</Typography>
-          <Typography variant="body2" color="text.secondary">{description}</Typography>
-        </Box>
-        <FormControlLabel
-          control={<SettingSwitch checked={checked} onChange={event => onChange(event.target.checked)}/>}
-          label={checked ? '启用' : '停用'}
-          labelPlacement="start"
-          sx={{ m: 0 }}
-        />
-      </Stack>
-    </CardContent>
-  </Card>
-}
-
-function ScraperServiceCard({ title, description, status, tone, enabled, onEnabledChange, address, version, auth, capabilities, diagnostic, actions, children }: {
-  title: string
-  description: string
-  status: string
-  tone: 'success' | 'info' | 'neutral' | 'error' | 'warning'
-  enabled: boolean
-  onEnabledChange: (enabled: boolean) => void
-  address: string
-  version: string
-  auth: string
-  capabilities: string
-  diagnostic?: ProviderDiagnosticResult
-  actions: ReactNode
-  children?: ReactNode
-}) {
-  return <SurfaceSection title={title} description={description}>
-    <Stack spacing={1.25}>
-      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-          {status === '已连接' || status === 'API 已连接' ? <VerifiedRoundedIcon color="success"/> : <CloudOffRoundedIcon color={status === '检测中' ? 'info' : 'disabled'}/>}
-          <StatusBadge tone={tone} label={status}/>
-          <Chip size="small" label={version}/>
-          <Chip size="small" label={auth}/>
-        </Stack>
-        <FormControlLabel control={<SettingSwitch checked={enabled} onChange={event => onEnabledChange(event.target.checked)}/>} label="用于同步" labelPlacement="start" sx={{ m: 0 }}/>
-      </Stack>
-      <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>地址：{address}</Typography>
-      <Typography variant="body2" color="text.secondary">可用能力：{capabilities}</Typography>
-      <Typography variant="body2" color="text.secondary">最近检测：{diagnostic?.testedAt ? new Date(diagnostic.testedAt).toLocaleString() : '未检测'}</Typography>
-      <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{diagnostic?.message || '软件会自动检测来源；同步时只调用已启用且可用的来源。'}</Typography>
-      {children && <Stack spacing={1}>{children}</Stack>}
-      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{actions}</Stack>
-    </Stack>
-  </SurfaceSection>
-}
-
 function MirrorField({ label, value, onChange }: { label: string; value?: string[]; onChange: (value: string[]) => void }) {
   const joined = (value ?? []).join(', ')
   const [text, setText] = useState(joined)
@@ -963,56 +887,8 @@ function MirrorField({ label, value, onChange }: { label: string; value?: string
     helperText="多个地址用英文或中文逗号分隔"
   />
 }
-function ProviderDiagnosticSection({ title, description, providers, diagnostics, busy, error, onRefresh }: {
-  title: string
-  description: string
-  providers: string[]
-  diagnostics: ProviderDiagnosticResult[]
-  busy: boolean
-  error: string
-  onRefresh: () => void
-}) {
-  return <SurfaceSection title={title} description={description}>
-    <Stack spacing={1.5}>
-      <Stack direction="row" spacing={1} useFlexGap sx={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
-        <Alert severity="info" sx={{ flex: 1 }}>默认配置已内置；网络正常的来源会参与同步，网络连不上的来源会自动跳过。</Alert>
-        <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={onRefresh}>{busy ? '检测中...' : '重新检测'}</Button>
-      </Stack>
-      {error && <Alert severity="warning">{error}</Alert>}
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2,minmax(0,1fr))' }, gap: 1.5 }}>
-        {providers.map(provider => <ProviderDiagnosticCard key={provider} provider={provider} result={diagnostics.find(item => item.provider === provider)} busy={busy}/>) }
-      </Box>
-    </Stack>
-  </SurfaceSection>
-}
-
-function ProviderDiagnosticCard({ provider, result, busy }: { provider: string; result?: ProviderDiagnosticResult; busy: boolean }) {
-  const status = !result && busy ? '检测中' : result ? providerReadinessLabel(result.status) : '待检测'
-  const recommendation = result?.recommendation || '启动后自动检测；同步前会按检测结果过滤来源。'
-  const message = result?.message || '尚未返回检测结果。'
-  const tone = result?.status === 'Available' ? 'success' : result?.status === 'Partial' ? 'warning' : result ? 'error' : 'neutral'
-  return <Card variant="outlined" sx={{ borderRadius: 2.5 }}>
-    <CardContent>
-      <Stack spacing={1.1}>
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
-          <Typography sx={{ fontWeight: 900 }}>{provider}</Typography>
-          <StatusBadge tone={tone} label={status}/>
-        </Stack>
-        <Typography variant="body2" color="text.secondary">影响范围 <Box component="span" sx={{ fontFamily: 'monospace' }}>{result?.scope || '—'}</Box></Typography>
-        <Typography variant="body2" color="text.secondary">建议动作　{recommendation}</Typography>
-        <Typography variant="caption" color="text.secondary" sx={{
-          overflowWrap: 'anywhere',
-          display: '-webkit-box',
-          WebkitLineClamp: 3,
-          WebkitBoxOrient: 'vertical',
-          overflow: 'hidden',
-        }}>{message}</Typography>
-      </Stack>
-    </CardContent>
-  </Card>
-}
 function ImagesSection({ cachePreview, setCachePreview, onClean, onThumbs }: { cachePreview?: ImageCachePreview; setCachePreview: (v: ImageCachePreview) => void; onClean: () => void; onThumbs: () => void }) {
-  return <SurfaceSection title="图片与缓存" description="清理只影响 .lmm-cache 中可重建缩略图，不删除源图。"><Stack spacing={1.5}>{cachePreview && <Alert severity="warning">预计可清理 {cachePreview.entries} 条，{size(cachePreview.bytes)}，缺失记录 {cachePreview.missingEntries} 条。</Alert>}<Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button variant="outlined" onClick={() => bridge.imageCachePreview().then(setCachePreview)}>检查缓存</Button><Button color="error" variant="outlined" disabled={!cachePreview} onClick={onClean}>清理缓存</Button><Button variant="outlined" onClick={onThumbs}>重建 Thumbnail</Button></Stack></Stack></SurfaceSection>
+  return <SurfaceSection title="图片与缓存" description="清理只影响 .lmm-cache 中可重建缩略图，不删除源图。"><Stack spacing={1.5}>{cachePreview && <Alert severity="warning">预计可清理 {cachePreview.entries} 条，{formatBytes(cachePreview.bytes, { empty: '0 MB', decimals: 1 })}，缺失记录 {cachePreview.missingEntries} 条。</Alert>}<Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button variant="outlined" onClick={() => bridge.imageCachePreview().then(setCachePreview)}>检查缓存</Button><Button color="error" variant="outlined" disabled={!cachePreview} onClick={onClean}>清理缓存</Button><Button variant="outlined" onClick={onThumbs}>重建 Thumbnail</Button></Stack></Stack></SurfaceSection>
 }
 function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void; mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
   const [visibleRootPath, setVisibleRootPath] = useState('')
@@ -1051,22 +927,20 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     desktopPlatform.openDirectory(mediaStorage.rootPath).then(setNotice).catch((reason: Error) => setNotice(reason.message))
   }
   return <Stack spacing={2}>
-    <AuthorizedDirectoryPicker open={pickerOpen} title="选择媒体文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setMediaStorage({ ...mediaStorage, rootPath: path })}/>
-    {capabilities.isWeb && <SurfaceSection title="媒体目录授权" description="fnOS 已授权的存储根目录会显示在这里；根目录挂载后，其下新增子目录无需再次授权或重建。">
-      <Stack spacing={1.25}>
+    <AuthorizedDirectoryDialog open={pickerOpen} title="选择媒体文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setMediaStorage({ ...mediaStorage, rootPath: path })}/>
+    {capabilities.isWeb && <SurfaceSection title="媒体目录授权" description="fnOS 已授权的存储根目录会显示在这里；根目录挂载后，其下新增子目录无需再次授权或重建。" action={<HelpTip title="媒体访问权限只能由 fnOS 用户在应用设置中授予，LMM 不会自行提升文件权限。建议授权存储空间根目录，而不是逐个添加子文件夹。" />}>
+      <Stack spacing={1}>
         {authorizedRoots?.available
           ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{authorizedRoots.directories.map(item => <Chip key={item.path} label={item.name}/>)}</Stack>
-          : <Alert severity="info">{authorizedRoots?.message || '尚未读取到已授权的媒体根目录。请先在 fnOS 应用设置 → 访问权限中授权存储空间根目录（例如存储空间 1、存储空间 3）。'}</Alert>}
-        <Alert severity="info">媒体访问权限只能由 fnOS 用户在应用设置中授予，LMM 不会自行提升文件权限。建议授权存储空间根目录，而不是逐个添加子文件夹。</Alert>
+          : <Typography variant="body2" color="text.secondary">{authorizedRoots?.message || '尚未读取到已授权的媒体根目录。请先在 fnOS 应用设置 → 访问权限中授权存储空间根目录（例如存储空间 1、存储空间 3）。'}</Typography>}
       </Stack>
     </SurfaceSection>}
     <MetadataSection metaTube={metaTube} setMetaTube={setMetaTube}/>
-    {capabilities.isDesktop && mediaStorage.usingFallbackDefault && <Alert severity="info">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Alert>}
-    <SurfaceSection title={capabilities.isWeb ? '媒体资源存储目录' : '媒体资源根目录'} description={capabilities.isWeb ? '由 Docker 持久卷提供，用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。' : '用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。修改后不会自动移动现有文件。'}>
+    {capabilities.isDesktop && mediaStorage.usingFallbackDefault && <Typography variant="caption" color="text.secondary">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Typography>}
+    <SurfaceSection title={capabilities.isWeb ? '媒体资源存储目录' : '媒体资源根目录'} description={capabilities.isWeb ? '由 Docker 持久卷提供，用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。' : '用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。修改后不会自动移动现有文件。'} action={capabilities.isWeb ? <HelpTip title="保存后会迁移软件生成的图片、NFO 和缓存资源，并保持影片目录结构；电影原始视频文件不会移动。fnOS 会把上面的 NAS 目录挂载到 /media-storage。" /> : undefined}>
       <Stack spacing={1.5}>
         {capabilities.isWeb && <SettingRow label="已选择 NAS 目录" description="这里显示 fnOS 返回的实际可见目录；后台保存的挂载标识不会展示给用户。" control={<TextField size="small" fullWidth label="已选择 NAS 目录" value={visibleRootPath || (mediaStorage.rootPath ? '正在读取目录名称…' : '未选择')} slotProps={{ input: { readOnly: true } }}/>}/>}
         <SettingRow label="容器实际路径" description={capabilities.isWeb ? 'Server 在容器内始终使用固定路径；fnOS 会把上面的 NAS 目录挂载到这里。' : '使用“更换文件夹”选择位置，不需要手工填写路径。'} control={<TextField size="small" fullWidth label="容器实际路径" value={capabilities.isWeb ? (runtimeStorage?.mediaStorageContainerPath || SERVER_MEDIA_STORAGE_ROOT) : (mediaStorage.rootPath || '默认位置')} slotProps={{ input: { readOnly: true } }}/>}/>
-        {capabilities.isWeb && <Alert severity="info">保存后会迁移软件生成的图片、NFO 和缓存资源，并保持影片目录结构；电影原始视频文件不会移动。fnOS 会把上面的 NAS 目录挂载到 `/media-storage`。</Alert>}
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button variant="outlined" onClick={chooseRoot}>{capabilities.isWeb ? '选择 NAS 目录' : '更换文件夹'}</Button>
           {capabilities.isDesktop && <Button variant="outlined" onClick={openRoot}>打开文件夹</Button>}
@@ -1096,7 +970,7 @@ function PlaybackSection({ playback, setPlayback }: { playback: PlaybackSettings
       if (selected?.path) setPlayback({ ...playback, playerPath: selected.path, useSystemDefault: false })
     } catch (reason) { setPickerError((reason as Error).message) }
   }
-  const playerName = playback.playerPath.split(/[\\/]/).filter(Boolean).at(-1) || '尚未选择'
+  const playerName = pathBaseName(playback.playerPath, '尚未选择')
   return <SurfaceSection title="播放器设置" description="这些偏好保存在当前 LMM 数据库中，升级时随现有设置保留。"><Stack spacing={1.5}>
     <SettingRow label="记住播放器位置" description="下次打开播放器时恢复窗口位置。" control={<SettingSwitch checked={playback.rememberPosition} onChange={event => setPlayback({ ...playback, rememberPosition: event.target.checked })}/>}/>
     <SettingRow label="记住播放器大小" description="下次打开播放器时恢复窗口尺寸。" control={<SettingSwitch checked={playback.rememberSize} onChange={event => setPlayback({ ...playback, rememberSize: event.target.checked })}/>}/>
@@ -1175,7 +1049,6 @@ function ScanSection({ scan, setScan }: { scan: ScanSettings; setScan: (value: S
         slotProps={{ htmlInput: { min: 0, max: 1048576, step: 1 } }}
         helperText="单位 MB。扫描时会忽略小于此大小的视频文件；0 表示不按大小跳过。"
       />
-      <Alert severity="info">番号识别为扫描固定行为，不再提供旧版开关。</Alert>
     </Stack>
   </SurfaceSection>
 }
@@ -1241,10 +1114,8 @@ function ShortcutSection({ system, setSystem }: { system: SystemSettings; setSys
 function AppearanceSection({ mode, setMode }: { mode: 'light' | 'dark'; setMode: (value: 'light' | 'dark') => void }) {
   return <SurfaceSection title="外观" description="主题预览立即生效，点击保存设置后持久化."><SettingRow label="主题" description="选择浅色或深色界面。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={mode} options={[{ value: 'light', label: <><LightModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>浅色</> }, { value: 'dark', label: <><DarkModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>深色</> }]} onChange={setMode}/></Box>}/></SurfaceSection>
 }
-function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup, setDataBackup, backupPath, setBackupPath, validation, setValidation, setNotice, onBackup, onRestore }: {
+function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBackupPath, validation, setValidation, setNotice, onBackup, onRestore }: {
   overview: DataSafetyOverview
-  ratingRetention: RatingRetentionSettings
-  setRatingRetention: (v: RatingRetentionSettings) => void
   dataBackup: DataBackupSettings
   setDataBackup: (v: DataBackupSettings) => void
   backupPath: string
@@ -1328,18 +1199,18 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
     setVisibleBackupDirectory(backupDirectory.replace(/\/media-roots\/[^/]+/i, '当前已授权媒体目录'))
   }, [backupDirectory])
   return <Stack spacing={2}>
-    <AuthorizedDirectoryPicker open={pickerOpen} title="选择备份文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setDataBackup({ ...dataBackup, backupDirectory: path })}/>
+    <AuthorizedDirectoryDialog open={pickerOpen} title="选择备份文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setDataBackup({ ...dataBackup, backupDirectory: path })}/>
     <SurfaceSection title="自动备份" description="退出时备份和定时备份共用同一套安全备份能力，彼此独立保存。">
       <Stack spacing={1.5}>
         <SettingRow label="退出时自动备份" description="软件退出时按保留周期创建数据库与配置备份。" control={<SettingSwitch checked={dataBackup.enabled} onChange={event => setDataBackup({ ...dataBackup, enabled: event.target.checked })}/>}/>
-        {backupSchedule && <SettingRow label="定时自动备份" description="每天按设定时间执行，自动备份最多保留最近 14 份有效备份。" control={<Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><SettingSwitch checked={backupPlanEnabled && backupSchedule.isEnabled} disabled={backupScheduleBusy} onChange={(_, value) => void toggleScheduledBackup(value)}/><Button size="small" onClick={() => { setBackupRunAt(backupSchedule.runAt || '10:00'); setBackupScheduleOpen(true) }}>配置</Button></Stack>}/>}
+        {backupSchedule && <SettingRow label="定时自动备份" description={`每天按设定时间执行，自动备份最多保留最近 ${dataBackup.retentionCount} 份有效备份。`} control={<Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><SettingSwitch checked={backupPlanEnabled && backupSchedule.isEnabled} disabled={backupScheduleBusy} onChange={(_, value) => void toggleScheduledBackup(value)}/><Button size="small" onClick={() => { setBackupRunAt(backupSchedule.runAt || '10:00'); setBackupScheduleOpen(true) }}>配置</Button></Stack>}/>}
         <SettingRow label="备份频率" description="自动备份数据库和配置的间隔。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.frequencyDays)} options={[{ value: '1', label: '每天' }, { value: '3', label: '每 3 天' }, { value: '7', label: '每 7 天' }]} onChange={next => setDataBackup({ ...dataBackup, frequencyDays: Number(next) as DataBackupSettings['frequencyDays'] })}/></Box>}/>
         <SettingRow label="保留数量" description="自动备份最多保留的份数。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.retentionCount)} options={[5, 10, 20].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setDataBackup({ ...dataBackup, retentionCount: Number(next) as DataBackupSettings['retentionCount'] })}/></Box>}/>
         <SettingRow label="备份目录" description={clientCapabilities().isDesktop ? '新创建的备份保存到此目录；已有备份保持原位置不移动。' : '选择后保存，fnOS 会由应用中心更新 `/backup-storage` 挂载；已有备份不会自动搬迁。'} control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={visibleBackupDirectory || (backupDirectory ? '正在读取目录名称…' : '未返回')} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}/>
         <Typography variant="body2" color="text.secondary">已有备份文件：{overview.backupCount ?? 0} 个　最近备份：{overview.lastBackupAt ? new Date(overview.lastBackupAt).toLocaleString() : '暂无'}</Typography>
       </Stack>
     </SurfaceSection>
-    <Dialog open={backupScheduleOpen} onClose={() => setBackupScheduleOpen(false)} fullWidth maxWidth="sm"><DialogTitle>配置定时自动备份</DialogTitle><DialogContent dividers><Stack spacing={1.5} sx={{ pt: .5 }}><Alert severity="info">每天创建并校验数据库与配置备份，不包含原始影片和原始图片。不会立即执行，保存后只更新后续调度；自动备份保留最近 14 份有效备份。</Alert><TextField label="执行时间" type="time" value={backupRunAt} onChange={event => setBackupRunAt(event.target.value)} fullWidth/></Stack></DialogContent><DialogActions><Button onClick={() => setBackupScheduleOpen(false)}>取消</Button><Button variant="contained" onClick={() => void saveScheduledBackup()} disabled={backupScheduleBusy}>保存</Button></DialogActions></Dialog>
+    <Dialog open={backupScheduleOpen} onClose={() => setBackupScheduleOpen(false)} fullWidth maxWidth="sm"><DialogTitle>配置定时自动备份</DialogTitle><DialogContent dividers><Stack spacing={1.5} sx={{ pt: .5 }}><Typography variant="body2" color="text.secondary">每天创建并校验数据库与配置备份，不包含原始影片和原始图片。保存后更新后续调度；自动备份保留最近 {dataBackup.retentionCount} 份有效备份。</Typography><TextField label="执行时间" type="time" value={backupRunAt} onChange={event => setBackupRunAt(event.target.value)} fullWidth/></Stack></DialogContent><DialogActions><Button onClick={() => setBackupScheduleOpen(false)}>取消</Button><Button variant="contained" onClick={() => void saveScheduledBackup()} disabled={backupScheduleBusy}>保存</Button></DialogActions></Dialog>
     <SurfaceSection title="备份与恢复" description="立即备份会保存数据库和配置；恢复备份会先生成恢复计划，避免运行中替换数据库。">
       <Stack spacing={1} sx={{ alignItems: 'flex-end' }}>
         <Button variant="contained" startIcon={<BackupRoundedIcon/>} onClick={onBackup}>立即备份</Button>
@@ -1348,11 +1219,8 @@ function DataSection({ overview, ratingRetention, setRatingRetention, dataBackup
           <Button color="error" variant="outlined" startIcon={<RestoreRoundedIcon/>} disabled={!validation?.valid} onClick={onRestore}>恢复备份</Button>
         </Stack>
       </Stack>
-      {backupPath && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, overflowWrap: 'anywhere' }}>已选择：{backupPath.split(/[\\/]/).filter(Boolean).at(-1)}</Typography>}
+      {backupPath && <Typography variant="body2" color="text.secondary" sx={{ mt: 1, overflowWrap: 'anywhere' }}>已选择：{pathBaseName(backupPath)}</Typography>}
       {validation && <Alert severity={validation.valid ? 'success' : 'error'} sx={{ mt: 1 }}>{validation.valid ? '备份校验通过' : validation.errors.join('；')}</Alert>}
-    </SurfaceSection>
-    <SurfaceSection title="个人数据保护" description="评分和收藏属于用户个人数据，不会被重新同步覆盖。">
-      <SettingRow label="自动保留并恢复已删除影片评分" description="影片重新导入后自动恢复个人评分。" control={<SettingSwitch checked={ratingRetention.enabled} onChange={event => setRatingRetention({ enabled: event.target.checked })}/>}/>
     </SurfaceSection>
   </Stack>
 }
@@ -1405,7 +1273,7 @@ function PerformanceDiagnosticsSection() {
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2,minmax(0,1fr))' }, gap: 1 }}>
           <DiagnosticValue label="当前 Session ID" value={status?.sessionId || '无'}/>
           <DiagnosticValue label="开始时间" value={status?.startedAt ? new Date(status.startedAt).toLocaleString() : '未开始'}/>
-          <DiagnosticValue label="当前日志大小" value={size(status?.logBytes)}/>
+          <DiagnosticValue label="当前日志大小" value={formatBytes(status?.logBytes, { empty: '0 MB', decimals: 1 })}/>
           <DiagnosticValue label="操作 / 慢操作 / 错误" value={`${status?.operationCount ?? 0} / ${status?.slowOperationCount ?? 0} / ${status?.errorCount ?? 0}`}/>
         </Box>
         <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>最近诊断文件：{status?.recentDiagnosticFile || '无'}</Typography>
@@ -1429,9 +1297,7 @@ function DiagnosticValue({ label, value }: { label: string; value: string }) {
   return <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 1.5 }}><Typography variant="caption" color="text.secondary">{label}</Typography><Typography sx={{ fontWeight: 800, overflowWrap: 'anywhere' }}>{value}</Typography></Paper>
 }
 
-function LogsSection({ system, setSystem, diagnostics, logPreview, includeAll, setIncludeAll, runDiagnostics, previewLogs }: {
-  system: SystemSettings
-  setSystem: (value: SystemSettings) => void
+function LogsSection({ diagnostics, logPreview, includeAll, setIncludeAll, runDiagnostics, previewLogs }: {
   diagnostics?: SystemDiagnostic
   logPreview?: LogCleanupPreview
   includeAll: boolean
@@ -1442,17 +1308,14 @@ function LogsSection({ system, setSystem, diagnostics, logPreview, includeAll, s
   return <Stack spacing={2}>
     <SurfaceSection title="日志清理" description="只清理应用日志目录中的历史日志，不删除数据库、配置、任务记录或当前正在写入的日志。">
       <Stack spacing={1.5}>
-        <SettingRow label="日志保留时间" description="自动清理历史日志的保留期限。" control={<TextField select size="small" fullWidth label="日志保留时间" value={system.logRetentionDays} onChange={event => setSystem({ ...system, logRetentionDays: Number(event.target.value) as SystemSettings['logRetentionDays'] })}>
-          <MenuItem value={0}>永久保留</MenuItem>
-          {[7, 14, 30, 90].map(days => <MenuItem key={days} value={days}>{days} 天</MenuItem>)}
-        </TextField>}/>
-        <SettingRow label="手动清理全部历史日志" description="清理所有可安全删除的历史日志。" control={<SettingSwitch checked={includeAll} onChange={event => setIncludeAll(event.target.checked)}/>}/>
+        <Typography variant="body2" color="text.secondary">应用历史日志已纳入「自动化任务 → 自动清理」按固定 30 天周期自动清理；下方可按需手动预览并清理。</Typography>
+        <SettingRow label="手动清理全部历史日志" description="关闭时按 30 天期限筛选，开启时包含全部非活动历史日志。" control={<SettingSwitch checked={includeAll} onChange={event => setIncludeAll(event.target.checked)}/>}/>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button variant="contained" onClick={previewLogs}>预览日志清理</Button>
           <Button startIcon={<RefreshRoundedIcon/>} variant="outlined" onClick={runDiagnostics}>执行基础诊断</Button>
         </Stack>
         {logPreview && <Alert severity={logPreview.deletableCount ? 'warning' : 'info'}>
-          日志目录：{logPreview.logDirectory}。共 {logPreview.fileCount} 个日志，{size(logPreview.totalBytes)}；可删除 {logPreview.deletableCount} 个，预计释放 {size(logPreview.deletableBytes)}。活动日志保留：{logPreview.activeLogs.join('、') || '无'}。
+          日志目录：{logPreview.logDirectory}。共 {logPreview.fileCount} 个日志，{formatBytes(logPreview.totalBytes, { empty: '0 MB', decimals: 1 })}；可删除 {logPreview.deletableCount} 个，预计释放 {formatBytes(logPreview.deletableBytes, { empty: '0 MB', decimals: 1 })}。活动日志保留：{logPreview.activeLogs.join('、') || '无'}。
         </Alert>}
       </Stack>
     </SurfaceSection>
@@ -1464,21 +1327,6 @@ function LogsSection({ system, setSystem, diagnostics, logPreview, includeAll, s
 function DiagnosticRow({ check }: { check: DiagnosticCheck }) {
   return <Card variant="outlined"><CardContent sx={{ py: 1, '&:last-child': { pb: 1 } }}><Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><StatusBadge tone={check.status === 'success' ? 'success' : check.status === 'error' ? 'error' : 'warning'} label={check.label}/><Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{check.detail}</Typography></Stack></CardContent></Card>
 }
-function GeneratedCoverSettingsSection({ value, setValue }: { value?: GeneratedCoverSettings; setValue: Dispatch<SetStateAction<GeneratedCoverSettings | undefined>> }) {
-  if (!value) return null
-  return <Box sx={{ mt: 1, pt: 1.5, borderTop: 1, borderColor: 'divider' }}>
-    <Typography variant="h6" sx={{ fontWeight: 850 }}>AI / 封面生成</Typography>
-    <Typography variant="body2" color="text.secondary" sx={{ mt: .5 }}>同步完成后如果没有正式海报，只从已有截图中选择一张作为展示图；没有截图就跳过，不会自动创建截图或封面生成任务。</Typography>
-    <Stack spacing={.75} sx={{ mt: 1 }}>
-      <SettingRow label="同步后复用已有截图" description="没有正式海报时，从当前影片已有截图中选择展示图。" control={<SettingSwitch checked={value.enabled} onChange={event => setValue({ ...value, enabled: event.target.checked })}/>}/>
-    </Stack>
-  </Box>
-}
-
-function providerReadinessLabel(value: ProviderDiagnosticResult['status']) {
-  return ({ Available: '可用', Partial: '部分可用', Unavailable: '不可用', AuthenticationRequired: '需要认证', RateLimited: '已限速', PathMappingMissing: '缺少路径映射', ConfigurationError: '配置错误' } as const)[value] ?? value
-}
-
 function AboutSection({ overview, health, system, setSystem, updateResult, checkUpdates }: {
   overview: DataSafetyOverview
   health?: BridgeHealth
@@ -1518,30 +1366,6 @@ function confirmWarnings(value?: string) {
   return []
 }
 
-function buildMediaStoragePreview(settings: MediaStorageSettings) {
-  const movieFolder = renderMediaTemplate(settings.movieFolderTemplate)
-  const fileName = renderMediaTemplate(settings.fileNameTemplate)
-  const root = settings.rootPath || '<RootPath>'
-  const join = (...parts: string[]) => parts.map(part => part.trim().replace(/^\\+|\\+$/g, '')).filter(Boolean).join('\\')
-  return [
-    { label: '卡图裁切', path: join(root, settings.wallCropsDirectory, movieFolder, `${fileName}.jpg`) },
-    { label: '海报', path: join(root, settings.postersDirectory, movieFolder, `${fileName}.jpg`) },
-    { label: '缩略图', path: join(root, settings.thumbnailsDirectory, movieFolder, `${fileName}.jpg`) },
-    { label: '背景图', path: join(root, settings.fanartDirectory, movieFolder, `${fileName}.jpg`) },
-    { label: '预览图', path: join(root, settings.previewsDirectory, movieFolder, `${fileName}.jpg`) },
-    { label: '截图', path: join(root, settings.screenshotsDirectory, movieFolder, `${fileName}_001.jpg`) },
-    { label: 'GIF', path: join(root, settings.gifDirectory, movieFolder, `${fileName}_001.gif`) },
-    { label: 'NFO', path: join(root, settings.nfoDirectory, movieFolder, `${fileName}.nfo`) },
-  ]
-}
-
-function renderMediaTemplate(template: string) {
-  return (template || '')
-    .replaceAll('{MovieCode}', 'ABC-123')
-    .replaceAll('{MovieTitle}', 'Example Movie')
-    .trim() || '<empty>'
-}
-
 function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSave }: {
   open: boolean
   value?: FfmpegPluginSettings
@@ -1561,11 +1385,11 @@ function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSav
     <DialogContent dividers>
       {!value ? <Typography color="text.secondary">正在加载...</Typography> : <Stack spacing={2}>
         {capabilities.isWeb
-          ? <Alert severity="info">FFmpeg 由 Server 容器自动检测和管理，Web 页面不暴露 Docker 内部路径。</Alert>
-          : <Stack spacing={1}><TextField label="FFmpeg" value={value.executablePath.split(/[\\/]/).filter(Boolean).at(-1) || '自动检测'} slotProps={{ input: { readOnly: true } }} helperText="默认自动检测；只有需要覆盖时才指定 FFmpeg.exe。"/><Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => void chooseExecutable()}>选择 FFmpeg.exe</Button><Button variant="text" onClick={() => set('executablePath', '')}>恢复自动检测</Button></Stack></Stack>}
+          ? <Typography variant="body2" color="text.secondary">FFmpeg 由 Server 容器自动检测和管理，Web 页面不暴露 Docker 内部路径。</Typography>
+          : <Stack spacing={1}><TextField label="FFmpeg" value={pathBaseName(value.executablePath, '自动检测')} slotProps={{ input: { readOnly: true } }} helperText="默认自动检测；只有需要覆盖时才指定 FFmpeg.exe。"/><Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => void chooseExecutable()}>选择 FFmpeg.exe</Button><Button variant="text" onClick={() => set('executablePath', '')}>恢复自动检测</Button></Stack></Stack>}
         <Divider/><Typography variant="subtitle2">截图</Typography>
         <TextField type="number" label="截图任务并行数量" value={value.parallelCount} onChange={event => set('parallelCount', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 5, step: 1 } }} helperText="默认 1，范围 1–5；FFmpeg 自动管理单个任务的线程。"/>
-        <FormControlLabel control={<SettingSwitch checked={value.autoScreenshotAfterLocalImport} onChange={event => set('autoScreenshotAfterLocalImport', event.target.checked)}/>} label="导入普通媒体后自动生成截图"/>
+        <FormControlLabel control={<SettingSwitch checked={value.autoScreenshotAfterLocalImport} onChange={event => set('autoScreenshotAfterLocalImport', event.target.checked)}/>} label="导入普通 / 文件夹媒体库后自动生成截图"/>
         <FormControlLabel control={<SettingSwitch checked={value.skipWhenScreenshotsExist} onChange={event => set('skipWhenScreenshotsExist', event.target.checked)}/>} label="已有截图时跳过"/>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))' }, gap: 1.5 }}>
           <TextField type="number" label="候选截图数量" value={value.candidateCount} onChange={event => set('candidateCount', Number(event.target.value) || 10)} slotProps={{ htmlInput: { min: 10, max: 100, step: 1 } }} helperText="默认 30 张，支持 10-100。"/>

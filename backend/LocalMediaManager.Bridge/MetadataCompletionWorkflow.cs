@@ -207,7 +207,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
     private static readonly string[] RequiredFields = ["ReleaseDate", "Studio", "Actors", "Genres", "Poster", "Fanart", "NFO"];
     private static readonly string[] P1CoverageFields = ["Actors", "Genres", "Poster", "Fanart", "NFO"];
     private static readonly IReadOnlyList<MetadataCompletionProviderCapability> CapabilityCatalog =
-        ProviderCatalog.All.Where(value => value.Name != "Mock").Select(value => new MetadataCompletionProviderCapability(
+        ProviderCatalog.All.Select(value => new MetadataCompletionProviderCapability(
             value.Name, value.Capabilities.Where(field => KnownFields.Contains(field, StringComparer.OrdinalIgnoreCase)).ToArray(),
             value.MinimumDelayMilliseconds)).ToArray();
     private static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> DefaultPriorities = ProviderCatalog.DefaultPriorities;
@@ -693,6 +693,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             ProviderMetadata? nfoSource = null;
             var savedImages = new List<SavedImage>();
             int downloadedActorImages = 0;
+            var pendingActorImages = new List<(string Provider, IReadOnlyList<ActorImageMetadata> Images)>();
             string? nfoPath = null;
             var createdPaths = new List<string>();
             string? lastProvider = null;
@@ -808,18 +809,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                 }
                 if (options.Actors && actorImageImporter is not null && checkedContext.DownloadImages(provider)
                     && metadata.ActorImages is { Count: > 0 }) {
-                    AddItemLog(itemLogs, provider, "ActorImages", "Info",
-                        $"开始补充演员头像（{metadata.ActorImages.Count} 项）。", attempts, timer.ElapsedMilliseconds);
-                    MovieImageImportResult actorImages = await actorImageImporter.ImportActorImagesAsync(
-                        metadata.ActorImages, provider, checkedContext.TimeoutSeconds(provider), overwrite: false, token,
-                        network: checkedContext.NetworkSettings);
-                    downloadedActorImages += actorImages.ActorImagesDownloaded;
-                    foreach (string warning in actorImages.Warnings) {
-                        errors.Add($"{provider}:ActorAvatar:{Classify(new InvalidOperationException(warning))}");
-                        AddItemLog(itemLogs, provider, "ActorImages", "Warning", warning, attempts, timer.ElapsedMilliseconds);
-                    }
-                    AddItemLog(itemLogs, provider, "ActorImages", "Info",
-                        $"演员头像补充完成：下载 {actorImages.ActorImagesDownloaded} 张。", attempts, timer.ElapsedMilliseconds);
+                    pendingActorImages.Add((provider, metadata.ActorImages));
                 }
                 if (providerFields.Contains("NFO", StringComparer.OrdinalIgnoreCase)) provided.Add("NFO");
 
@@ -854,15 +844,13 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
 
             bool hasDatabaseContribution = contributions.Values.SelectMany(value => value)
                 .Any(field => !field.Equals("NFO", StringComparison.OrdinalIgnoreCase));
-            bool hasPhysicalContribution = savedImages.Count > 0 || downloadedActorImages > 0
+            bool hasPhysicalContribution = savedImages.Count > 0 || downloadedActorImages > 0 || pendingActorImages.Count > 0
                 || (!string.IsNullOrWhiteSpace(nfoPath) && File.Exists(nfoPath));
             if (!hasDatabaseContribution && !hasPhysicalContribution) {
                 string? failedSource = errors.Select(error => error.Split(':').LastOrDefault())
                     .FirstOrDefault(category => category is not null and not "NoData");
                 if (failedSource is not null)
-                    return Complete("Failed", failedSource == "PathMappingMissing"
-                            ? "MDC-NG 缺少媒体路径映射，本次未能完成全部来源核查；请先核对服务可用性及路径映射，再重试。"
-                            : failedSource == "SourceUnavailable"
+                    return Complete("Failed", failedSource == "SourceUnavailable"
                             ? "部分已计划来源因配置、健康状态或媒体路径被跳过，尚不能认定所有来源无可用结果；请查看 Provider 记录。"
                             : failedSource == "ImageDownloadDisabled"
                             ? "来源返回了缺失图片地址，但图片下载已关闭；请检查对应来源设置，不能认定所有来源无可用图片。"
@@ -889,6 +877,30 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                 }
             }
             finally { writeGate.Release(); }
+            if (options.Actors && actorImageImporter is not null && pendingActorImages.Count > 0) {
+                foreach ((string actorProvider, IReadOnlyList<ActorImageMetadata> batch) in pendingActorImages) {
+                    AddItemLog(itemLogs, actorProvider, "ActorImages", "Info",
+                        $"开始补充演员头像（{batch.Count} 项）。", attempts, timer.ElapsedMilliseconds);
+                    string? bearerToken = actorProvider.Equals("Amane", StringComparison.OrdinalIgnoreCase) ? checkedContext.Amane.ApiToken : null;
+                    string? restrictedOrigin = actorProvider.Equals("Amane", StringComparison.OrdinalIgnoreCase)
+                        ? checkedContext.Amane.BaseUrl
+                        : actorProvider.Equals("JavBus", StringComparison.OrdinalIgnoreCase)
+                            ? checkedContext.JavBus.BaseUrl
+                            : null;
+                    string? cookie = actorProvider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? checkedContext.JavBus.Cookie : null;
+                    MovieImageImportResult actorImages = await actorImageImporter.ImportActorImagesAsync(
+                        batch, actorProvider, checkedContext.TimeoutSeconds(actorProvider), overwrite: false, token,
+                        bearerToken: bearerToken, restrictedOrigin: restrictedOrigin, cookie: cookie,
+                        network: checkedContext.NetworkSettings);
+                    downloadedActorImages += actorImages.ActorImagesDownloaded;
+                    foreach (string warning in actorImages.Warnings) {
+                        errors.Add($"{actorProvider}:ActorAvatar:{Classify(new InvalidOperationException(warning))}");
+                        AddItemLog(itemLogs, actorProvider, "ActorImages", "Warning", warning, attempts, timer.ElapsedMilliseconds);
+                    }
+                    AddItemLog(itemLogs, actorProvider, "ActorImages", "Info",
+                        $"演员头像补充完成：下载 {actorImages.ActorImagesDownloaded} 张。", attempts, timer.ElapsedMilliseconds);
+                }
+            }
             if (coverCrops is not null && savedImages.Count > 0) {
                 try { await coverCrops.ResolveAsync(item.MovieId, token); }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -1225,7 +1237,6 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (settings.JavBus.Enabled) result.Add("JavBus");
         if (settings.MetaTube.Enabled) result.Add("MetaTube");
-        if (settings.MdcNg.Enabled) result.Add("MDC-NG");
         if (settings.Amane.Enabled) result.Add("Amane");
         return result;
     }
@@ -1484,7 +1495,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             after.ActorIds.Except(before.ActorIds), token);
         await DeleteAddedIdsAsync(connection, transaction, "MovieGenres", "GenreId", before.Movie.Id,
             after.GenreIds.Except(before.GenreIds), token);
-        if (await TableExistsAsync(connection, "MovieDirectors", token))
+        if (await TableExistsAsync(connection, "MovieDirectors", token, transaction))
             await DeleteAddedIdsAsync(connection, transaction, "MovieDirectors", "DirectorId", before.Movie.Id,
                 after.DirectorIds.Except(before.DirectorIds), token);
         await DeleteAddedIdsAsync(connection, transaction, "MovieSeries", "SeriesId", before.Movie.Id,
@@ -1498,7 +1509,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         }
         await DeleteByPrimaryIdsAsync(connection, transaction, "Images",
             after.Images.Select(image => image.Id).Except(before.Images.Select(image => image.Id)), token);
-        if (await TableExistsAsync(connection, "NfoDocuments", token))
+        if (await TableExistsAsync(connection, "NfoDocuments", token, transaction))
             await DeleteByPrimaryIdsAsync(connection, transaction, "NfoDocuments", after.NfoDocumentIds.Except(before.NfoDocumentIds), token);
     }
 
@@ -1779,13 +1790,8 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         return result.ToArray();
     }
 
-    private static async Task<bool> TableExistsAsync(SqliteConnection connection, string table, CancellationToken token)
-    {
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=$table";
-        command.Parameters.AddWithValue("$table", table);
-        return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0L) > 0;
-    }
+    private static Task<bool> TableExistsAsync(SqliteConnection connection, string table, CancellationToken token, SqliteTransaction? transaction = null) =>
+        SqlitePriority.TableExistsAsync(connection, table, token, transaction);
 
     private static async Task<long> ScalarLongAsync(SqliteConnection connection, SqliteTransaction? transaction,
         string sql, CancellationToken token, params (string Name, object? Value)[] parameters)

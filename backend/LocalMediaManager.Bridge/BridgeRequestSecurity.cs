@@ -60,7 +60,6 @@ public static class BridgeRequestSecurity
         string[] segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         return segments switch
         {
-            ["api", "covers", _] => true,
             ["api", "images", string movieId, "primary"] when long.TryParse(movieId, out _) => true,
             ["api", "image-assets", string imageId, "content"] when long.TryParse(imageId, out _) => true,
             ["api", "actors", string actorId, "image"] when long.TryParse(actorId, out _) => true,

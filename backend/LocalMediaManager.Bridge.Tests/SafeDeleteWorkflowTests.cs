@@ -12,7 +12,6 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
     private string media = "";
     private string nfo = "";
     private ProductWriter writer = null!;
-    private RatingHistoryService ratings = null!;
 
     public async Task InitializeAsync()
     {
@@ -32,8 +31,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         await Execute(connection, "INSERT INTO Movies(Id,Code,Title,NfoPath,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'SONE-104-C','Movie',$nfo,0,0,'pending','Test',$at,$at)", ("$nfo", nfo), ("$at", at));
         await Execute(connection, "INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(1,1,$path,$path,'SONE-104-C.mp4','.mp4',4,'Video','Test',1,'Present',$at,$at)", ("$path", media), ("$at", at));
         await Execute(connection, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating) VALUES(1,1,4,2,0,$at,1)", ("$at", at));
-        ratings = new RatingHistoryService(Database);
-        writer = new ProductWriter(Database, ratings);
+        writer = new ProductWriter(Database);
     }
 
     [Theory]
@@ -47,13 +45,13 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         Assert.Equal(expected, MovieCodeNormalizer.Normalize(input));
 
     [Fact]
-    public async Task RatingHistorySavesBeforeMetadataDeleteAndMediaFileRemains()
+    public async Task MetadataDeleteLeavesMediaFileAndDoesNotStoreDeletedRatingHistory()
     {
         MovieDeletePreview preview = await writer.PreviewDeleteMovieAsync(1);
         await writer.DeleteMovieAsync(1, new(preview.ConfirmationToken));
 
         await using SqliteConnection verify = await Open();
-        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM DeletedMovieRatings WHERE NormalizedMovieCode='SONE-104' AND Rating=4"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM DeletedMovieRatings WHERE NormalizedMovieCode='SONE-104'"));
         Assert.True(File.Exists(media));
     }
 
@@ -131,33 +129,48 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task LinuxFileIdentityAndTaskReceiptProbeDistinguishesChangedAndStagedFiles()
+    public async Task LinuxDirectPermanentDeleteVerifiesIdentityAndLeavesNoStagingDirectory()
     {
-        if(!OperatingSystem.IsLinux()) return;
-        var deleter=new PermanentFileDeletion([],root);
-        string changed=Path.Combine(root,"receipt-changed.jpg");
-        await File.WriteAllTextAsync(changed,"original");
-        var oldIdentity=await deleter.InspectAsync(changed,1,default);
-        await File.WriteAllTextAsync(changed,"replacement");
-        var current=await deleter.InspectAsync(changed,1,default);
-        Assert.NotEqual(oldIdentity.Ticket,current.Ticket);
-        var none=await deleter.InspectDeleteStateAsync(changed,oldIdentity.Ticket,301,default);
-        Assert.True(none.IsConclusive);Assert.False(none.HasStagedFile);
+        if (!OperatingSystem.IsLinux()) return;
+        var deleter = new PermanentFileDeletion([], root);
+        string changed = Path.Combine(root, "receipt-changed.jpg");
+        await File.WriteAllTextAsync(changed, "original");
+        var oldIdentity = await deleter.InspectAsync(changed, 1, default);
+        await File.WriteAllTextAsync(changed, "replacement");
+        var current = await deleter.InspectAsync(changed, 1, default);
+        Assert.NotEqual(oldIdentity.Ticket, current.Ticket);
+        await Assert.ThrowsAsync<IOException>(() => deleter.DeleteAsync(changed, oldIdentity.Ticket, 301, 1, default));
+        Assert.Equal("replacement", await File.ReadAllTextAsync(changed));
 
-        string area=Path.Combine(root,".lmm-delete-task-301");Directory.CreateDirectory(area);
-        string operation=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"301|{changed}|{oldIdentity.Ticket}"))).ToLowerInvariant();
-        string hidden=".lmm-delete-"+operation;
-        await File.WriteAllTextAsync(Path.Combine(area,hidden),"original bytes retained");
-        await File.WriteAllTextAsync(Path.Combine(area,hidden+".state"),"staged");
-        var staged=await deleter.InspectDeleteStateAsync(changed,oldIdentity.Ticket,301,default);
-        Assert.True(staged.IsConclusive);Assert.True(staged.HasStagedFile);Assert.Equal("staged",staged.ReceiptState);
-
-        string deletable=Path.Combine(root,"receipt-done.jpg");await File.WriteAllTextAsync(deletable,"delete me");
-        var deleteIdentity=await deleter.InspectAsync(deletable,1,default);
-        await deleter.DeleteAsync(deletable,deleteIdentity.Ticket,302,1,default);
+        string deletable = Path.Combine(root, "receipt-done.jpg");
+        await File.WriteAllTextAsync(deletable, "delete me");
+        var deleteIdentity = await deleter.InspectAsync(deletable, 1, default);
+        await deleter.DeleteAsync(deletable, deleteIdentity.Ticket, 302, 1, default);
         Assert.False(File.Exists(deletable));
-        var done=await deleter.InspectDeleteStateAsync(deletable,deleteIdentity.Ticket,302,default);
-        Assert.True(done.IsConclusive);Assert.False(done.HasStagedFile);Assert.Equal("done",done.ReceiptState);
+        Assert.DoesNotContain(Directory.EnumerateFileSystemEntries(root).Select(Path.GetFileName),
+            name => name!.StartsWith(".lmm-delete", StringComparison.Ordinal));
+
+        await deleter.DeleteAsync(deletable, deleteIdentity.Ticket, 302, 1, default);
+        var state = await deleter.InspectDeleteStateAsync(deletable, deleteIdentity.Ticket, 302, default);
+        Assert.True(state.IsConclusive);
+        Assert.False(state.HasStagedFile);
+    }
+
+    [Fact]
+    public void SafeLocalDeleteMatchesIdentityIgnoresVolatileCtimeOnly()
+    {
+        Assert.True(SafeLocalDelete.MatchesIdentity(
+            "8:1:42:1024:1700000000:123:1700000001:456",
+            "8:1:42:1024:1700000000:123:1700000099:789"));
+        Assert.False(SafeLocalDelete.MatchesIdentity(
+            "8:1:42:1025:1700000000:123:1700000001:456",
+            "8:1:42:1024:1700000000:123:1700000001:456"));
+        Assert.False(SafeLocalDelete.MatchesIdentity(
+            "8:1:42:1024:1700000001:123:1700000001:456",
+            "8:1:42:1024:1700000000:123:1700000001:456"));
+        Assert.False(SafeLocalDelete.MatchesIdentity(
+            "8:1:99:1024:1700000000:123:1700000001:456",
+            "8:1:42:1024:1700000000:123:1700000001:456"));
     }
 
     [Fact]
@@ -215,7 +228,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
             await Execute(connection, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'OTHER-001','Other',0,0,'pending','Test',$at,$at)", ("$at", at));
             await Execute(connection, "INSERT INTO Images(MovieId,ImageType,FilePath,CreatedAt,UpdatedAt) VALUES(2,'Poster',$path,$at,$at)", ("$path", other), ("$at", at));
         }
-        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), ratings);
+        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database));
 
         SafeDeletePreview preview = await service.PreviewAsync(new([1], "media"));
 
@@ -226,7 +239,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
     [Fact]
     public async Task DeletePerformanceDiagnosticsDoNotChangeDeletePlan()
     {
-        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), ratings);
+        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database));
         SafeDeletePreview preview = await service.PreviewAsync(new([1], "media"));
 
         Assert.Equal(1, preview.MovieCount);
@@ -241,7 +254,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
     [Fact]
     public async Task ExecuteReturnsAfterCreatingTaskWithoutRunningDeleteWorkflow()
     {
-        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), ratings);
+        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database));
         SafeDeletePreview preview = await service.PreviewAsync(new([1], "media"));
 
         SafeDeleteLaunchResult result = await service.ExecuteAsync(
@@ -261,7 +274,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
     [Fact]
     public async Task UnsupportedMediaDeleteIsRejectedBeforeTaskOrDataChanges()
     {
-        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), ratings, () => false);
+        var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), () => false);
 
         PlatformNotSupportedException error = await Assert.ThrowsAsync<PlatformNotSupportedException>(
             () => service.PreviewAsync(new([1], "media")));
@@ -280,7 +293,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
     [Fact]
     public async Task MetadataRemovalCompletesWithoutRecycleBinAndPreservesPhysicalFiles()
     {
-        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), ratings, () => false);
+        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), () => false);
         SafeDeletePreview preview = await service.PreviewAsync(new([1], "metadata"));
         SafeDeleteLaunchResult launch = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "metadata"), new SafeDeleteExecuteCommand(preview.ConfirmationToken));
         await service.StartAsync(CancellationToken.None);
@@ -302,66 +315,14 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ScanImportRestoresByNormalizedCodeAndDoesNotOverwriteExistingRating()
+    public async Task ClearingCurrentRatingLeavesNoDeletedMovieRatingsEntry()
     {
-        await ratings.RememberExplicitRatingAsync(1, 4);
-        string at = DateTimeOffset.UtcNow.ToString("O");
-        await using SqliteConnection connection = await Open();
-        await using SqliteTransaction tx = (SqliteTransaction)await connection.BeginTransactionAsync();
-        await Execute(connection, tx, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(3,'sone104','New',0,0,'pending','Test',$at,$at)", ("$at", at));
-
-        bool restored = await RatingHistoryService.RestoreForImportedMovieAsync(connection, tx, 3, "sone104", at);
-        await tx.CommitAsync();
-
-        Assert.True(restored);
-        Assert.Equal(4, await Scalar(connection, "SELECT UserRating FROM UserMovieState WHERE MovieId=3"));
-    }
-
-    [Fact]
-    public async Task ScanImportDoesNotRestoreWhenCurrentMovieAlreadyHasRating()
-    {
-        await ratings.RememberExplicitRatingAsync(1, 4);
-        string at = DateTimeOffset.UtcNow.ToString("O");
-        await using SqliteConnection connection = await Open();
-        await using SqliteTransaction tx = (SqliteTransaction)await connection.BeginTransactionAsync();
-        await Execute(connection, tx, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(3,'SONE-104','New',0,0,'pending','Test',$at,$at)", ("$at", at));
-        await Execute(connection, tx, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating) VALUES(3,0,2,0,0,$at,1)", ("$at", at));
-
-        bool restored = await RatingHistoryService.RestoreForImportedMovieAsync(connection, tx, 3, "SONE-104", at);
-        await tx.CommitAsync();
-
-        Assert.False(restored);
-        Assert.Equal(2, await Scalar(connection, "SELECT UserRating FROM UserMovieState WHERE MovieId=3"));
-    }
-
-    [Fact]
-    public async Task RatingHistorySettingCanDisableSaveAndRestore()
-    {
-        await ratings.SaveSettingsAsync(new(false));
-        await ratings.RememberExplicitRatingAsync(1, 5);
-        string at = DateTimeOffset.UtcNow.ToString("O");
-        await using SqliteConnection verify = await Open();
-        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM DeletedMovieRatings WHERE Rating=5"));
-        await Execute(verify, "INSERT INTO DeletedMovieRatings(NormalizedMovieCode,Rating,UpdatedAt) VALUES('SONE-104',5,$at)", ("$at", at));
-        await using SqliteTransaction tx = (SqliteTransaction)await verify.BeginTransactionAsync();
-        await Execute(verify, tx, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(3,'SONE-104','New',0,0,'pending','Test',$at,$at)", ("$at", at));
-
-        bool restored = await RatingHistoryService.RestoreForImportedMovieAsync(verify, tx, 3, "SONE-104", at);
-        await tx.CommitAsync();
-
-        Assert.False(restored);
-        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM UserMovieState WHERE MovieId=3"));
-    }
-
-    [Fact]
-    public async Task ClearingCurrentRatingDoesNotDeleteRetainedRating()
-    {
-        await ratings.RememberExplicitRatingAsync(1, 4);
+        await writer.SetUserStateAsync(1, new(null, 4, false));
 
         await writer.SetUserStateAsync(1, new(null, null, true));
 
         await using SqliteConnection verify = await Open();
-        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM DeletedMovieRatings WHERE NormalizedMovieCode='SONE-104' AND Rating=4"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM DeletedMovieRatings WHERE NormalizedMovieCode='SONE-104'"));
         Assert.Equal(0, await Scalar(verify, "SELECT COALESCE(HasUserRating,0) FROM UserMovieState WHERE MovieId=1"));
     }
 
@@ -600,7 +561,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
     [Fact]
     public async Task UnconfiguredPermanentExecutorCannotQueueDeletion()
     {
-        using var service=new SafeDeleteWorkflowService(Database,writer,new TaskLogService(Database),ratings);
+        using var service=new SafeDeleteWorkflowService(Database,writer,new TaskLogService(Database));
         await Assert.ThrowsAsync<PlatformNotSupportedException>(()=>service.PreviewAsync(new([1],"permanent")));
         Assert.True(File.Exists(media));
         await using var db=await Open();
@@ -708,7 +669,7 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         } finally { release.TrySetResult(); await service.StopAsync(default); }
     }
 
-    private SafeDeleteWorkflowService PermanentService(IPermanentFileDeletion deletion)=>new(Database,writer,new TaskLogService(Database),ratings,permanentFiles:deletion,orphanImageRoot:root);
+    private SafeDeleteWorkflowService PermanentService(IPermanentFileDeletion deletion)=>new(Database,writer,new TaskLogService(Database),permanentFiles:deletion,orphanImageRoot:root);
     private async Task<string?> AwaitDelete(long id)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));

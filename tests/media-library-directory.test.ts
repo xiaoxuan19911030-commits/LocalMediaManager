@@ -1,29 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT, normalizeNasMediaPath, selectMediaLibraryDirectory } from '../src/services/mediaLibraryDirectory.ts'
-
-test('Web media library selection returns the stable media roots without calling the desktop chooser', async () => {
-  let desktopCalls = 0
-  const selected = await selectMediaLibraryDirectory(true, async () => {
-    desktopCalls += 1
-    return 'D:\\Movies'
-  })
-
-  assert.equal(selected, NAS_MEDIA_ROOT)
-  assert.equal(selected, '/media-roots')
-  assert.equal(desktopCalls, 0)
-})
-
-test('Desktop media library selection keeps the Tauri directory chooser result', async () => {
-  let desktopCalls = 0
-  const selected = await selectMediaLibraryDirectory(false, async () => {
-    desktopCalls += 1
-    return 'D:\\Movies'
-  })
-
-  assert.equal(selected, 'D:\\Movies')
-  assert.equal(desktopCalls, 1)
-})
+import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT, normalizeNasMediaPath } from '../src/services/mediaLibraryDirectory.ts'
 
 test('Web media paths allow only /media-roots and its subdirectories', () => {
   assert.equal(normalizeNasMediaPath('/media-roots'), '/media-roots')

@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace LocalMediaManager.Bridge;
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum ProviderHealthStatus
 {
     Available,
@@ -17,6 +19,7 @@ public enum ProviderHealthStatus
     Unsupported,
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum ProviderFailureCategory
 {
     Network,
@@ -95,33 +98,28 @@ public static class ProviderCatalog
 {
     private static readonly IReadOnlyDictionary<string, ProviderDescriptor> Descriptors =
         new Dictionary<string, ProviderDescriptor>(StringComparer.OrdinalIgnoreCase) {
-            ["MDC-NG"] = Describe("MDC-NG", 1, 250,
-                ["Title", "OriginalTitle", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Description", "Plot", "Poster", "Fanart", "Preview", "Rating", "NFO", "SourceURL", "SearchByCode", "SearchByFile", "SearchByPath"],
-                requiresPath: true, requiresMedia: true),
-            ["Amane"] = Describe("Amane", 2, 250,
+            ["Amane"] = Describe("Amane", 1, 250,
                 ["Title", "OriginalTitle", "Actors", "Genres", "Studio", "Publisher", "Series", "ReleaseDate", "Description", "Plot", "Poster", "Fanart", "SearchByCode"], requiresAuthentication: true),
-            ["MetaTube"] = Describe("MetaTube", 3, 150,
+            ["MetaTube"] = Describe("MetaTube", 2, 150,
                 ["Title", "OriginalTitle", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Description", "Plot", "Poster", "Fanart", "Preview", "Rating", "NFO", "SourceURL", "SearchByCode", "SearchByTitle"]),
-            ["JavBus"] = Describe("JavBus", 4, 900,
+            ["JavBus"] = Describe("JavBus", 3, 900,
                 ["Title", "Actors", "Genres", "Director", "Studio", "Publisher", "Series", "ReleaseDate", "Duration", "Poster", "Preview", "SourceURL", "SearchByCode", "Detail"]),
-            ["Mock"] = Describe("Mock", 1000, 0,
-                ["Title", "Actors", "Genres", "Director", "Studio", "Series", "ReleaseDate", "Duration", "Description", "Plot", "Poster", "Fanart", "Preview", "Rating", "NFO", "SourceURL", "SearchByCode"]),
         };
 
     public static IReadOnlyList<ProviderDescriptor> All => Descriptors.Values.OrderBy(value => value.Priority).ToArray();
 
     public static IReadOnlyDictionary<string, IReadOnlyList<string>> DefaultPriorities { get; } =
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase) {
-        ["Actors"] = ["Amane", "JavBus", "MetaTube", "MDC-NG"],
-            ["Genres"] = ["JavBus", "MetaTube", "MDC-NG"],
-        ["Poster"] = ["Amane", "MetaTube", "JavBus", "MDC-NG"],
-            ["Fanart"] = ["MetaTube", "MDC-NG"],
-            ["NFO"] = ["MetaTube", "MDC-NG"],
-            ["Description"] = ["MDC-NG", "MetaTube"],
-            ["Series"] = ["MetaTube", "MDC-NG", "JavBus"],
-            ["Director"] = ["JavBus", "MetaTube", "MDC-NG"],
-            ["Studio"] = ["JavBus", "MetaTube", "MDC-NG"],
-            ["ReleaseDate"] = ["JavBus", "MetaTube", "MDC-NG"],
+            ["Actors"] = ["Amane", "JavBus", "MetaTube"],
+            ["Genres"] = ["JavBus", "MetaTube"],
+            ["Poster"] = ["Amane", "MetaTube", "JavBus"],
+            ["Fanart"] = ["MetaTube"],
+            ["NFO"] = ["MetaTube"],
+            ["Description"] = ["MetaTube"],
+            ["Series"] = ["MetaTube", "JavBus"],
+            ["Director"] = ["JavBus", "MetaTube"],
+            ["Studio"] = ["JavBus", "MetaTube"],
+            ["ReleaseDate"] = ["JavBus", "MetaTube"],
         };
 
     public static ProviderDescriptor Get(string provider) => Descriptors.TryGetValue(provider, out ProviderDescriptor? descriptor)
@@ -154,37 +152,6 @@ public sealed class MetadataProviderSdk(IMetadataProvider provider) : IProviderS
         provider.GetMetadataAsync(result, context, cancellationToken);
     public Task<ProviderConnectionResult> HealthAsync(MetadataProviderContext context, CancellationToken cancellationToken) =>
         provider.TestConnectionAsync(context, cancellationToken);
-}
-
-public sealed class MockMetadataProvider : IMetadataProvider
-{
-    public string Name => "Mock";
-
-    public Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext context, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        string normalized = JavBusCode.Normalize(code);
-        return Task.FromResult<IReadOnlyList<MetadataSearchResult>>([new(Name, normalized, normalized, $"Mock {normalized}")]);
-    }
-
-    public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext context, CancellationToken cancellationToken)
-    {
-        const string raw = "{\"provider\":\"Mock\",\"offline\":true}";
-        if (context.ResponseCapture is not null)
-            await context.ResponseCapture(Name, "json", raw, cancellationToken);
-        string origin = Environment.GetEnvironmentVariable("LMM_TEST_PROVIDER_ORIGIN")?.TrimEnd('/') ?? "https://example.invalid";
-        ProviderMetadata metadata = new(Name, result.ExternalId, result.Code, $"Mock {result.Code}", "Offline deterministic fixture",
-            "Mock Director", "Mock Studio", null, "Mock Series", 5400, "2026-01-01", "https://example.invalid/mock",
-            ["Mock Genre"], ["Mock Actor"], [new("Poster", $"{origin}/poster.jpg", Name), new("Fanart", $"{origin}/fanart.jpg", Name)],
-            8.5m, Country: "JP");
-        return ProviderMetadataEvidence.Attach(metadata, Name, raw, 1);
-    }
-
-    public Task<IReadOnlyList<MetadataImage>> GetImagesAsync(ProviderMetadata metadata, CancellationToken cancellationToken) =>
-        Task.FromResult(metadata.Images);
-
-    public Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext context, CancellationToken cancellationToken) =>
-        Task.FromResult(new ProviderConnectionResult(true, Name, "Offline deterministic provider is available.", 0));
 }
 
 public sealed class ProviderManager
@@ -232,8 +199,7 @@ public sealed class ProviderManager
 
     public IReadOnlyList<IProviderSdk> OrderedProviders(MetadataProviderContext context)
     {
-        bool testMock = string.Equals(Environment.GetEnvironmentVariable("LMM_ENABLE_MOCK_PROVIDER"), "1", StringComparison.Ordinal);
-        IEnumerable<string> names = Registered.Where(value => testMock || value.Name != "Mock").Select(value => value.Name);
+        IEnumerable<string> names = Registered.Select(value => value.Name);
         if (!string.IsNullOrWhiteSpace(context.PreferredSource)) names = names.Where(value => value.Equals(context.PreferredSource, StringComparison.OrdinalIgnoreCase));
         return names.Where(name => IsEnabled(name, context)).Select(Resolve).ToArray();
     }
@@ -247,11 +213,9 @@ public sealed class ProviderManager
     }
 
     public bool IsEnabled(string provider, MetadataProviderContext context) => provider.ToUpperInvariant() switch {
-        "MDC-NG" => false,
         "AMANE" => context.Amane.Enabled,
         "METATUBE" => context.MetaTube.Enabled,
         "JAVBUS" => context.JavBus.Enabled,
-        "MOCK" => true,
         _ => false,
     };
 
@@ -471,7 +435,6 @@ public sealed class ProviderPlaygroundService(ProviderManager manager, MetadataP
         await settings.ReadMetaTubeAsync(),
         await settings.ReadJavBusAsync(),
         Network: await settings.ReadNetworkAsync()) {
-        MdcNg = await settings.ReadMdcNgAsync(),
         Amane = await settings.ReadAmaneAsync(),
     };
 }

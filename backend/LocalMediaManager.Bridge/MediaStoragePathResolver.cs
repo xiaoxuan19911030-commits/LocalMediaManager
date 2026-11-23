@@ -17,6 +17,9 @@ public static class MetadataNamingPolicy
         string number = string.IsNullOrWhiteSpace(value) ? $"movie-{movieId}" : value.Trim();
         return number.ToUpperInvariant();
     }
+
+    public static string NormalizeMovieNumberOrEmpty(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? string.Empty : NormalizeMovieNumber(value, 0);
 }
 
 public sealed class MediaStoragePathResolver(string databasePath, string installRoot, string? runtimeRootOverride = null)
@@ -129,7 +132,7 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
 
     public async Task<MediaStorageSettingsDto> GetSettingsAsync(CancellationToken token = default)
     {
-        string stamp = ComputeDbStamp(databasePath);
+        string stamp = SqlitePriority.ComputeDatabaseFileStamp(databasePath);
         lock (settingsCacheLock)
         {
             if (cachedSettings is not null && string.Equals(cachedSettingsStamp, stamp, StringComparison.Ordinal))
@@ -158,27 +161,13 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
             TextSetting(values, "mediaStorage.directory.nfo", defaults.NfoDirectory),
             TextSetting(values, "mediaStorage.template.movieFolder", defaults.MovieFolderTemplate),
             TextSetting(values, "mediaStorage.template.fileName", defaults.FileNameTemplate));
-        string afterStamp = ComputeDbStamp(databasePath);
+        string afterStamp = SqlitePriority.ComputeDatabaseFileStamp(databasePath);
         lock (settingsCacheLock)
         {
             cachedSettingsStamp = afterStamp;
             cachedSettings = resolved;
         }
         return resolved;
-    }
-
-    private static string ComputeDbStamp(string path)
-    {
-        static string Part(string p)
-        {
-            try
-            {
-                var info = new FileInfo(p);
-                return info.Exists ? $"{info.Length}:{info.LastWriteTimeUtc.Ticks}" : "0";
-            }
-            catch { return "0"; }
-        }
-        return $"{Part(path)}|{Part(path + "-wal")}";
     }
 
     private static string ResourceDirectory(MediaStorageSettingsDto settings, string resourceType) => resourceType switch
@@ -240,18 +229,8 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         return clean.StartsWith('.') ? clean : "." + clean;
     }
 
-    private async Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-            Mode = mode,
-            Cache = SqliteCacheMode.Private,
-        }.ToString());
-        await connection.OpenAsync(token);
-        await SqlitePriority.ConfigureConnectionAsync(connection, mode, token);
-        return connection;
-    }
+    private Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken token) =>
+        SqlitePriority.OpenAsync(databasePath, mode, token);
 
     private static string TextSetting(IReadOnlyDictionary<string, string> values, string key, string fallback)
     {

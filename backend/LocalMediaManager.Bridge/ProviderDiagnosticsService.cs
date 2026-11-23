@@ -82,7 +82,6 @@ public sealed class ProviderDiagnosticsService(
         }
 
         return context with {
-            MdcNg = context.MdcNg with { Enabled = false },
             Amane = context.Amane with { Enabled = allowed("Amane", context.Amane.Enabled) },
             MetaTube = context.MetaTube with { Enabled = allowed("MetaTube", context.MetaTube.Enabled) },
             JavBus = context.JavBus with { Enabled = allowed("JavBus", context.JavBus.Enabled) },
@@ -160,17 +159,14 @@ public sealed class ProviderDiagnosticsService(
             : new(provider, true, "运行时请求", "当前无需处理", "运行时请求成功", now, 0);
         cache[provider] = current with {
             Reachable = true,
-            Status = provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase) ? "Partial" : "Available",
-            Recommendation = provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase)
-                ? "API 可达；MDC-NG 仅对已验证路径映射的在线媒体启用"
-                : "当前无需处理",
+            Status = "Available",
+            Recommendation = "当前无需处理",
             TestedAt = now,
             LastSuccessfulAt = now,
         };
         cooldowns.TryRemove(provider, out _);
         timeoutWindows.TryRemove(provider, out _);
-        providerManager?.ReportHealth(provider, provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase)
-            ? ProviderHealthStatus.Partial : ProviderHealthStatus.Available);
+        providerManager?.ReportHealth(provider, ProviderHealthStatus.Available);
         return Task.CompletedTask;
     }
 
@@ -198,7 +194,6 @@ public sealed class ProviderDiagnosticsService(
                 probes.Add(("影片标题 / 演员 / 导演 / 系列 / 标签 / 封面", () => javBus.TestConnectionAsync(context, cancellationToken)));
             else
                 cache.TryRemove("JavBus", out _);
-            cache.TryRemove("MDC-NG", out _);
             if (amaneMovie is not null && context.Amane.Enabled) {
                 probes.Add(("Amane 影片资料 / 图片", () => amaneMovie.TestConnectionAsync(context, cancellationToken)));
             } else if (amaneActors is not null && context.Amane.Enabled) {
@@ -236,7 +231,6 @@ public sealed class ProviderDiagnosticsService(
             : cache.TryGetValue(result.Provider, out ProviderDiagnosticResult? previous) ? previous.LastSuccessfulAt : null;
         string recommendation = status switch {
             "Available" => "当前无需处理",
-            "Partial" => "API 可达；MDC-NG 仅对已验证路径映射的在线媒体启用",
             "AuthenticationRequired" => "需要更新认证信息；同步会暂时跳过该来源",
             "RateLimited" => "来源正在限速；稍后重试，本次会话不重复请求",
             "ConfigurationError" => "检查 Provider 地址和配置",
@@ -250,7 +244,7 @@ public sealed class ProviderDiagnosticsService(
     internal static string ReadinessStatus(ProviderConnectionResult result)
     {
         if (result.Success)
-            return result.Provider.Equals("MDC-NG", StringComparison.OrdinalIgnoreCase) ? "Partial" : "Available";
+            return "Available";
         if (result.Message.Contains("401", StringComparison.OrdinalIgnoreCase)
             || result.Message.Contains("403", StringComparison.OrdinalIgnoreCase)
             || result.Message.Contains("login", StringComparison.OrdinalIgnoreCase)) return "AuthenticationRequired";
@@ -266,7 +260,6 @@ public sealed class ProviderDiagnosticsService(
 
     private static string ProviderNameFromScope(string scope) =>
         scope.Contains("Amane", StringComparison.OrdinalIgnoreCase) ? "Amane"
-        : scope.Contains("预览图", StringComparison.OrdinalIgnoreCase) ? "MDC-NG"
         : scope.Contains("导演", StringComparison.OrdinalIgnoreCase) ? "JavBus"
         : "MetaTube";
 

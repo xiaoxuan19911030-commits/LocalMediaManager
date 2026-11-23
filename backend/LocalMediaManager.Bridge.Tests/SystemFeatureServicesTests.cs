@@ -83,9 +83,9 @@ public sealed class SystemFeatureServicesTests : IDisposable
         File.SetLastWriteTimeUtc(unrelated, DateTime.UtcNow.AddDays(-45));
         var service = new LogMaintenanceService(logs);
 
-        Assert.Equal(0, service.CleanupExpired(0).DeletedFiles);
-        Assert.True(File.Exists(expired));
-        Assert.Equal(1, service.CleanupExpired(30).DeletedFiles);
+        LogCleanupPreviewDto preview30 = service.Preview(30);
+        Assert.Equal(1, preview30.DeletableCount);
+        Assert.Equal(1, service.Cleanup(new(30, false, preview30.ConfirmationToken)).DeletedFiles);
         Assert.True(File.Exists(active));
         Assert.False(File.Exists(expired));
         Assert.True(File.Exists(recent));

@@ -32,8 +32,7 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
             LegacyDatabase,
             new MetadataProviderSettingsService(Database),
             new NfoService(Database, new MediaStoragePathResolver(Database, InstallRoot)),
-            new PlaybackSettingsService(Database, LegacyDatabase),
-            new RatingHistoryService(Database));
+            new PlaybackSettingsService(Database, LegacyDatabase));
         Directory.CreateDirectory(SettingsDefaults.MediaStorageForEnvironment(InstallRoot, Database).RootPath);
     }
 
@@ -45,7 +44,6 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
 
         Assert.Equal(defaults.MetaTube, loaded.MetaTube);
         Assert.Equal(defaults.Nfo, loaded.Nfo);
-        Assert.Equal(defaults.RatingRetention, loaded.RatingRetention);
         Assert.Equal(defaults.Appearance, loaded.Appearance);
         Assert.Equal(defaults.MediaStorage, loaded.MediaStorage);
         Assert.Equal(defaults.MovieWallDisplay, loaded.MovieWallDisplay);
@@ -82,7 +80,6 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
         {
             MetaTube = new(false, "http://localhost:8080", 500, false, true, false, false),
             Nfo = new("SeparateFile", nfoDir, true, false),
-            RatingRetention = new(false),
             Appearance = new("light"),
             MediaStorage = current.MediaStorage with { PostersDirectory = "Covers" },
             MovieWallDisplay = new("landscape", "large", "fanart", "thumbnail", "list"),
@@ -96,7 +93,6 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
 
         Assert.Contains("metaTube", result.ChangedFields);
         Assert.Contains("nfo", result.ChangedFields);
-        Assert.Contains("ratingRetention", result.ChangedFields);
         Assert.Contains("appearance", result.ChangedFields);
         Assert.Contains("mediaStorage", result.ChangedFields);
         Assert.Contains("movieWallDisplay", result.ChangedFields);
@@ -108,7 +104,6 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
         Assert.Equal(Path.GetFullPath(nfoDir), saved.Nfo.OutputDirectory);
         Assert.True(saved.MetaTube.WriteNfo);
         Assert.True(saved.Nfo.IncludeImages);
-        Assert.False(saved.RatingRetention.Enabled);
         Assert.Equal("light", saved.Appearance.ThemeMode);
         Assert.Equal("Covers", saved.MediaStorage.PostersDirectory);
         Assert.Equal("landscape", saved.MovieWallDisplay.PosterOrientation);
@@ -131,8 +126,7 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
         {
             ProviderNetwork = new("Manual", "http://127.0.0.1:7890"),
             JavBus = current.JavBus with { MirrorUrls = ["https://bus.example/"] },
-            Dmm = current.Dmm! with { MirrorUrls = ["https://dmm.example/"] },
-            JavDb = current.JavDb! with { MirrorUrls = ["https://javdb.example/"] },
+            Minnano = current.Minnano! with { MirrorUrls = ["https://minnano.example/"] },
         };
 
         UnifiedSettingsSaveResult result = await coordinator.SaveAsync(draft);
@@ -140,12 +134,10 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
 
         Assert.Contains("providerNetwork", result.ChangedFields);
         Assert.Contains("javBus", result.ChangedFields);
-        Assert.Contains("dmm", result.ChangedFields);
-        Assert.Contains("javDb", result.ChangedFields);
+        Assert.Contains("minnano", result.ChangedFields);
         Assert.Equal(new("Manual", "http://127.0.0.1:7890"), saved.ProviderNetwork);
         Assert.Equal(["https://bus.example/"], saved.JavBus.MirrorUrls);
-        Assert.Equal(["https://dmm.example/"], saved.Dmm!.MirrorUrls);
-        Assert.Equal(["https://javdb.example/"], saved.JavDb!.MirrorUrls);
+        Assert.Equal(["https://minnano.example/"], saved.Minnano!.MirrorUrls);
     }
 
     [Fact]
@@ -217,7 +209,7 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
         UnifiedSettingsDto current = await coordinator.ReadAsync();
         UnifiedSettingsDto draft = current with
         {
-            System = new("en-US", "minimizeToTray", true, 14, false, true, "2026-07-19T00:00:00Z"),
+            System = new("en-US", "minimizeToTray", true, false, true, "2026-07-19T00:00:00Z"),
         };
 
         UnifiedSettingsSaveResult result = await coordinator.SaveAsync(draft);
@@ -227,7 +219,6 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
         Assert.Equal("system", saved.System.Language);
         Assert.Equal("minimizeToTray", saved.System.CloseBehavior);
         Assert.True(saved.System.StartMinimizedToTray);
-        Assert.Equal(14, saved.System.LogRetentionDays);
         Assert.False(saved.System.GlobalShortcutsEnabled);
         Assert.True(saved.System.AutoCheckUpdates);
     }
@@ -428,18 +419,16 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
     {
         UnifiedSettingsDto modified = (await coordinator.ReadAsync()) with
         {
-            RatingRetention = new(false),
             Appearance = new("light"),
         };
         await coordinator.SaveAsync(modified);
         UnifiedSettingsDto defaults = SettingsSaveCoordinator.Defaults(Database, InstallRoot);
 
         UnifiedSettingsDto beforeSave = await coordinator.ReadAsync();
-        Assert.NotEqual(defaults.RatingRetention, beforeSave.RatingRetention);
+        Assert.NotEqual(defaults.Appearance, beforeSave.Appearance);
 
         await coordinator.SaveAsync(defaults);
         UnifiedSettingsDto afterSave = await coordinator.ReadAsync();
-        Assert.Equal(defaults.RatingRetention, afterSave.RatingRetention);
         Assert.Equal(defaults.Appearance, afterSave.Appearance);
         Assert.Equal(defaults.MediaStorage, afterSave.MediaStorage);
     }
@@ -508,8 +497,7 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
             LegacyDatabase,
             new MetadataProviderSettingsService(Database),
             new NfoService(Database, new MediaStoragePathResolver(Database, movedInstallRoot)),
-            new PlaybackSettingsService(Database, LegacyDatabase),
-            new RatingHistoryService(Database));
+            new PlaybackSettingsService(Database, LegacyDatabase));
 
         UnifiedSettingsDto loaded = await movedCoordinator.ReadAsync();
 

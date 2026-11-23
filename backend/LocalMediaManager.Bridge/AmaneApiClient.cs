@@ -57,7 +57,7 @@ public sealed class AmaneApiClient
         }
         if (Text(health, "status") != "ok" || !api.TryGetProperty("info", out JsonElement info)
             || Text(info, "title") != "Amane API")
-            throw new InvalidOperationException("目标服务未通过 Amane API 身份核对，不能沿用 MDC-NG 地址。");
+            throw new InvalidOperationException("目标服务未通过 Amane API 身份核对，请检查 Amane 服务地址。");
         // Unlike /health, this route requires authentication. Also verify the actual submission contract.
         JsonElement schema = await SendAsync(HttpMethod.Get, "api/tasks/schema", null, cancellationToken);
         if (!schema.TryGetProperty("$defs", out JsonElement defs)
@@ -327,10 +327,16 @@ public sealed class AmaneApiClient
     {
         string left = NormalizeNumber(actual), right = NormalizeNumber(expected);
         if (left == right) return true;
-        // Official sources may omit the separator (IPX991). Never discard digits or use title similarity.
-        Match l = Regex.Match(left, @"\A([A-Z]{2,8})-?(\d{2,6})\z");
-        Match r = Regex.Match(right, @"\A([A-Z]{2,8})-?(\d{2,6})\z");
-        return l.Success && r.Success && l.Groups[1].Value == r.Groups[1].Value && l.Groups[2].Value == r.Groups[2].Value;
+        // Official sources may omit the separator (IPX991, MKBDS03) or pad leading zeros (DIC-0071 vs DIC-071).
+        if (left.Replace("-", "", StringComparison.Ordinal).Equals(right.Replace("-", "", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase))
+            return true;
+        Match l = Regex.Match(left, @"\A([A-Z]{2,8})-?([A-Z])?(\d{2,6})\z");
+        Match r = Regex.Match(right, @"\A([A-Z]{2,8})-?([A-Z])?(\d{2,6})\z");
+        if (!l.Success || !r.Success) return false;
+        if (l.Groups[1].Value != r.Groups[1].Value || l.Groups[2].Value != r.Groups[2].Value) return false;
+        string ld = l.Groups[3].Value, rd = r.Groups[3].Value;
+        if (ld == rd) return true;
+        return ld.Length >= 3 && rd.Length >= 3 && ld.TrimStart('0') == rd.TrimStart('0');
     }
 
     private AmaneTask ParseTask(JsonElement response, string expectedNumber)

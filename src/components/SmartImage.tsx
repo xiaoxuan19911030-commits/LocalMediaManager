@@ -19,11 +19,6 @@ function rememberImage(url: string) {
   }
 }
 
-export function clearImageMemoryCache(url?: string) {
-  if (url) memoryCache.delete(url)
-  else memoryCache.clear()
-}
-
 export function clearImageMemoryCacheForMovie(movieId: number) {
   const fragment = `/api/images/${movieId}/`
   for (const key of Array.from(memoryCache.keys())) {

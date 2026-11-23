@@ -183,7 +183,7 @@ export default function MetadataRepairPage() {
             <FormControlLabel control={<Checkbox checked={options.repairInvalidPaths} onChange={event => setOptions({ ...options, repairInvalidPaths: event.target.checked })}/>} label="修正失效路径"/>
             <FormControlLabel control={<Checkbox checked={options.registerUnregistered} onChange={event => setOptions({ ...options, registerUnregistered: event.target.checked })}/>} label="登记未登记资源"/>
           </Stack>
-          <Alert severity="info">扫描不会下载、生成、移动、复制、重命名或删除任何文件，也不会调用 Provider。</Alert>
+          <Typography variant="caption" color="text.secondary">扫描只读取磁盘已有文件，不会下载、生成、移动、复制、重命名或删除任何文件，也不会调用 Provider。</Typography>
         </Stack>
       </SurfaceSection>
 
