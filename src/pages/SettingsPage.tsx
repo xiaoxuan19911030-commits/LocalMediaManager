@@ -615,9 +615,9 @@ export default function SettingsPage() {
 
     return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="统一管理常规、外观、搜索、元数据、插件、媒体资源、快捷键、数据备份和关于信息。" error={error}>
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '230px minmax(0,1fr)' }, gap: 2, width: '100%', alignItems: 'stretch' }}>
-      <Paper variant="outlined" sx={{ borderRadius: 3, p: 1, alignSelf: 'stretch', height: '100%', boxSizing: 'border-box', position: { lg: 'sticky' }, top: 16 }}>
-        <List sx={{ px: 1, py: 1 }}>{categories.map(([key, label]) => <ListItemButton key={key} selected={category === key} onClick={() => setCategory(key)} sx={{ borderRadius: 1.75, mb: .4, justifyContent: 'center' }}>
-          <ListItemText primary={label} sx={{ textAlign: 'center', '& .MuiListItemText-primary': { fontSize: '1rem' } }}/>
+      <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: .75, lg: 1 }, alignSelf: 'stretch', height: '100%', boxSizing: 'border-box', position: { lg: 'sticky' }, top: 16 }}>
+        <List sx={{ display: 'flex', flexDirection: { xs: 'row', lg: 'column' }, overflowX: { xs: 'auto', lg: 'visible' }, gap: { xs: .5, lg: 0 }, px: { xs: .5, lg: 1 }, py: { xs: .5, lg: 1 }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>{categories.map(([key, label]) => <ListItemButton key={key} selected={category === key} onClick={() => setCategory(key)} sx={{ flexShrink: 0, width: { xs: 'auto', lg: '100%' }, borderRadius: 1.75, mb: { xs: 0, lg: .4 }, px: { xs: 1.5, lg: 2 }, justifyContent: 'center', whiteSpace: 'nowrap' }}>
+          <ListItemText primary={label} sx={{ textAlign: 'center', '& .MuiListItemText-primary': { fontSize: { xs: '.9rem', lg: '1rem' }, whiteSpace: 'nowrap' } }}/>
         </ListItemButton>)}</List>
       </Paper>
       <Box sx={{ minWidth: 0, width: '100%', bgcolor: 'background.paper', borderRadius: 3, alignSelf: 'stretch' }}>

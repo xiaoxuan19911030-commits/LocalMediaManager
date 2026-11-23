@@ -223,7 +223,7 @@ export default function HomePage() {
     if (!viewport) return
     const updateLimit = () => {
       const gap = window.innerWidth >= 900 ? 12 : 10
-      const minCardWidth = 170
+      const minCardWidth = window.innerWidth < 600 ? 150 : 170
       const limit = Math.max(1, Math.floor((viewport.clientWidth + gap) / (minCardWidth + gap)))
       setRecommendationLimit(current => current === limit ? current : limit)
     }
@@ -333,7 +333,7 @@ export default function HomePage() {
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ alignItems: { xs: 'stretch', md: 'center' }, justifyContent: 'space-between' }}>
           <Box>
             <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850 }}>Dashboard</Typography>
-            <Typography variant="h4" sx={{ fontWeight: 900 }}>媒体库总览</Typography>
+            <Typography variant="h4" sx={{ fontWeight: 900, fontSize: { xs: '1.5rem', md: '2.125rem' } }}>媒体库总览</Typography>
             <Typography color="text.secondary" sx={{ mt: .75 }}>集中查看影片、资料状态与需要处理的问题。</Typography>
           </Box>
           <Stack direction="row" useFlexGap spacing={1} sx={{ flexWrap: 'wrap' }}>

@@ -262,6 +262,7 @@ async function download(path: string, fileName: string): Promise<void> {
 function searchParams(filters: AdvancedSearchFilters, includePaging = true) {
   const query = new URLSearchParams({ q: filters.query, sort: filters.sort ?? 'newest', metadata: filters.metadata ?? 'all', fileStatus: filters.fileStatus ?? 'all', metadataStatus: filters.metadataStatus ?? 'all', ratingMin: String(filters.ratingMin ?? 0), ratingFilter: filters.ratingFilter ?? 'all' })
   if (filters.imageStatus && filters.imageStatus !== 'all') query.set('imageStatus', filters.imageStatus)
+  if (filters.recentDays && filters.recentDays > 0) query.set('recentDays', String(filters.recentDays))
   if (includePaging) {
     query.set('limit', String(filters.limit ?? 48))
     query.set('offset', String(filters.offset ?? 0))

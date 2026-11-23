@@ -32,8 +32,8 @@ export function FloatingPagination({ page, totalPages, onPageChange, focusSignal
 
   return <Paper elevation={8} sx={{
     position: 'fixed',
-    right: { xs: 14, md: 24 },
-    bottom: { xs: 14, md: 24 },
+    right: { xs: 12, md: 24 },
+    bottom: { xs: 'calc(68px + env(safe-area-inset-bottom))', md: 24 },
     zIndex: theme => theme.zIndex.appBar - 1,
     borderRadius: 999,
     px: 0.75,

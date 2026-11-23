@@ -2,9 +2,11 @@
     [string]$InstallDir = 'D:\自用软件\部署安装目录\本地媒体管理器',
     [string]$DataDir = 'D:\自用软件\部署安装目录\本地媒体管理器\数据',
     [string]$BackupRoot = 'D:\自用软件\备份目录\本地媒体管理器',
-  [string]$ReleaseVersion = '',
+    [string]$ReleaseVersion = '',
     [switch]$SkipBuild,
-    [switch]$Launch
+    [switch]$Launch,
+    [switch]$SmokeVerify,
+    [int]$SmokeTimeoutSeconds = 25
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,16 +83,44 @@ function Invoke-NativeCommand([string]$Name, [scriptblock]$Command) {
 }
 
 function Build-ReleaseArtifacts([string]$RepoRoot) {
-    Invoke-NativeCommand -Name 'Web build' -Command { pnpm.cmd build:web }
-    Invoke-NativeCommand -Name 'Bridge publish' -Command { pnpm.cmd bridge:publish }
-    Invoke-NativeCommand -Name 'Migration publish' -Command { pnpm.cmd migration:publish }
+    $origPath = $env:PATH
+    $shimDir = $null
+    try {
+        $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+        if ((Test-Path -LiteralPath $cargoBin -PathType Container) -and ($env:PATH -notlike "*$cargoBin*")) {
+            $env:PATH = "$cargoBin;$env:PATH"
+        }
+        if (-not (Get-Command pnpm.cmd -ErrorAction SilentlyContinue)) {
+            $nodeExe = (Get-Command node.exe -ErrorAction Stop).Source
+            $preferredPnpm = Join-Path $env:LOCALAPPDATA 'node\corepack\v1\pnpm\11.3.0\bin\pnpm.cjs'
+            $pnpmCjs = if (Test-Path -LiteralPath $preferredPnpm -PathType Leaf) { $preferredPnpm } else {
+                $corepackRoot = Join-Path $env:LOCALAPPDATA 'node\corepack\v1\pnpm'
+                $cand = Get-ChildItem -Path $corepackRoot -Filter 'pnpm.cjs' -File -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+                if ($cand) { $cand.FullName } else { $null }
+            }
+            if (-not $pnpmCjs) { throw 'pnpm.cmd missing on PATH and no corepack pnpm.cjs cache found.' }
+            $shimDir = Join-Path $env:TEMP ('lmm-pnpm-shim-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+            [IO.File]::WriteAllText((Join-Path $shimDir 'pnpm.cmd'), "@echo off`r`n`"$nodeExe`" `"$pnpmCjs`" %*`r`n", [Text.ASCIIEncoding]::new())
+            $env:PATH = "$shimDir;$env:PATH"
+        }
 
-    $vsDev = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
-    if (Test-Path -LiteralPath $vsDev) {
-        $buildCommand = 'call "{0}" && set "PATH=%USERPROFILE%\.cargo\bin;%PATH%" && pnpm.cmd tauri:build' -f $vsDev
-        Invoke-NativeCommand -Name 'Tauri release build' -Command { cmd.exe /d /s /c $buildCommand }
-    } else {
-        Invoke-NativeCommand -Name 'Tauri release build' -Command { pnpm.cmd tauri:build }
+        Invoke-NativeCommand -Name 'Web build' -Command { pnpm.cmd build:web }
+        Invoke-NativeCommand -Name 'Bridge publish' -Command { pnpm.cmd bridge:publish }
+        Invoke-NativeCommand -Name 'Migration publish' -Command { pnpm.cmd migration:publish }
+
+        $vsDev = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat'
+        if (Test-Path -LiteralPath $vsDev) {
+            $buildCommand = 'call "{0}" && pnpm.cmd tauri:build' -f $vsDev
+            Invoke-NativeCommand -Name 'Tauri release build' -Command { cmd.exe /d /s /c $buildCommand }
+        } else {
+            Invoke-NativeCommand -Name 'Tauri release build' -Command { pnpm.cmd tauri:build }
+        }
+    } finally {
+        $env:PATH = $origPath
+        if ($shimDir -and (Test-Path -LiteralPath $shimDir)) {
+            Remove-Item -LiteralPath $shimDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -161,6 +191,7 @@ try {
     $installedBridge = Join-Path $installFull 'resources\bridge\LocalMediaManager.Bridge.exe'
     $installedMigration = Join-Path $installFull 'resources\migration\LocalMediaManager.Migration.exe'
 
+    $exeVerInfo = (Get-Item -LiteralPath $installedExe).VersionInfo
     $summary = [ordered]@{
         InstalledExe = $installedExe
         InstalledBridge = $installedBridge
@@ -168,19 +199,97 @@ try {
         InstallDir = $installFull
         DataDir = if (Test-Path -LiteralPath $DataDir) { Resolve-StrictPath $DataDir } else { $DataDir }
         BackupDir = $backupDir
+        ExpectedVersion = $ReleaseVersion.TrimStart('v')
+        InstalledFileVersion = $exeVerInfo.FileVersion
         ReleaseExeLastWriteTime = (Get-Item -LiteralPath $installedExe).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
         BridgeLastWriteTime = (Get-Item -LiteralPath $installedBridge).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
         MigrationLastWriteTime = (Get-Item -LiteralPath $installedMigration).LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
         StaleTopLevelWebAssets = @($staleWebAssets)
+        SmokeResult = 'NOT_RUN'
+    }
+
+    if ($Launch -or $SmokeVerify) {
+        Start-Process -FilePath $installedExe -WorkingDirectory $installFull | Out-Null
+    }
+
+    if ($SmokeVerify) {
+        $expectedVer = $ReleaseVersion.TrimStart('v')
+        if ([string]$exeVerInfo.FileVersion -ne $expectedVer) {
+            throw "Installed EXE FileVersion mismatch: expected=$expectedVer actual=$($exeVerInfo.FileVersion)"
+        }
+        if (@($staleWebAssets).Count -gt 0) {
+            throw "Stale top-level web assets detected in ${installFull}: $($staleWebAssets -join ', ')"
+        }
+
+        $runtimeCfgPath = Join-Path $env:APPDATA 'local.media.manager\runtime\client-runtime.json'
+        $serverMode = 'Local'
+        if (Test-Path -LiteralPath $runtimeCfgPath -PathType Leaf) {
+            try {
+                $rt = Get-Content -Raw -LiteralPath $runtimeCfgPath -Encoding utf8 | ConvertFrom-Json
+                if (-not [string]::IsNullOrWhiteSpace([string]$rt.server_mode)) {
+                    $serverMode = [string]$rt.server_mode
+                }
+            } catch { }
+        }
+
+        if ($serverMode -ieq 'Remote') {
+            Start-Sleep -Seconds 3
+            $runningApp = @(Get-Process | Where-Object {
+                try { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path)).Equals($installedExe, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+            })
+            if ($runningApp.Count -eq 0) {
+                throw "Installed EXE exited unexpectedly in Remote mode: $installedExe"
+            }
+            $summary['SmokeResult'] = 'PASS (RemoteMode; LocalBridgeSkipped)'
+            Write-Output 'LOCAL_DEPLOY_SMOKE=PASS (RemoteMode; LocalBridgeSkipped)'
+        } else {
+            $deadline = (Get-Date).AddSeconds($SmokeTimeoutSeconds)
+            $healthOk = $false
+            $lastErr = ''
+            $http = [System.Net.Http.HttpClient]::new()
+            $http.Timeout = [TimeSpan]::FromSeconds(3)
+            try {
+                while ((Get-Date) -lt $deadline) {
+                    try {
+                        $resp = $http.GetAsync('http://127.0.0.1:47831/health').GetAwaiter().GetResult()
+                        if ([int]$resp.StatusCode -eq 200) {
+                            $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+                            if ([string]$body.product -eq 'Local Media Manager' -and
+                                [string]$body.status -eq 'ok' -and
+                                [string]$body.version -eq $expectedVer -and
+                                [bool]$body.databaseAvailable) {
+                                $healthOk = $true
+                                break
+                            }
+                            $lastErr = "Unexpected /health payload: version=$($body.version) status=$($body.status) db=$($body.databaseAvailable)"
+                        } else {
+                            $lastErr = "HTTP $([int]$resp.StatusCode)"
+                        }
+                    } catch {
+                        $lastErr = $_.Exception.Message
+                    }
+                    Start-Sleep -Milliseconds 700
+                }
+            } finally {
+                $http.Dispose()
+            }
+            if (-not $healthOk) {
+                throw "Local deploy /health smoke timed out after ${SmokeTimeoutSeconds}s: $lastErr"
+            }
+            $runningApp = @(Get-Process | Where-Object {
+                try { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path)).Equals($installedExe, [System.StringComparison]::OrdinalIgnoreCase) } catch { $false }
+            })
+            if ($runningApp.Count -eq 0) {
+                throw "Local Bridge responded healthy, but installed desktop EXE is not running: $installedExe"
+            }
+            $summary['SmokeResult'] = 'PASS'
+            Write-Output "LOCAL_DEPLOY_SMOKE=PASS (version=$expectedVer, exe=$installedExe)"
+        }
     }
 
     $summaryPath = Join-Path $backupDir 'deploy-summary.json'
     $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
     $summary | ConvertTo-Json -Depth 4
-
-    if ($Launch) {
-        Start-Process -FilePath $installedExe -WorkingDirectory $installFull | Out-Null
-    }
 
     & $maintenance -Action PruneBackups -BackupRoot $BackupRoot -KeepVersions 10
 } finally {

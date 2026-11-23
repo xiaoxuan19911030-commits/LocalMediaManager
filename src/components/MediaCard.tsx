@@ -1,3 +1,4 @@
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import NewReleasesRoundedIcon from '@mui/icons-material/NewReleasesRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import { Box, Card, CardContent, Checkbox, Chip, IconButton, Rating, Tooltip, Typography } from '@mui/material'
@@ -64,8 +65,11 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
 
   return <Box ref={gridRef} sx={{
     display: 'grid',
-    gridTemplateColumns: movieWallGridTemplate(display.posterOrientation, display.posterSize),
-    gap: { xs: 1.25, md: 1.5 },
+    gridTemplateColumns: {
+      xs: display.posterOrientation === 'portrait' ? 'repeat(2, minmax(0, 1fr))' : '1fr',
+      sm: movieWallGridTemplate(display.posterOrientation, display.posterSize),
+    },
+    gap: { xs: 1, md: 1.5 },
     minWidth: 0,
     width: '100%',
   }}>{measureOnly ? <Box aria-hidden sx={{ width: '100%', '&::before': { content: '""', display: 'block', aspectRatio: movieWallAspectRatio[display.posterOrientation] }, '&::after': { content: '""', display: 'block', height: 114 } }} /> : children}</Box>
@@ -147,7 +151,7 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
         ) : (
           <Box sx={{ height: '100%', display: 'grid', placeItems: 'center', color: 'text.disabled', px: 1.5, textAlign: 'center', bgcolor: 'action.hover' }}>暂无海报</Box>
         )}
-        <Box sx={{ position: 'absolute', top: 8, left: 8, right: 8, display: 'flex', gap: .5, alignItems: 'start', flexWrap: 'wrap' }}>
+        <Box sx={{ position: 'absolute', top: 8, left: 8, right: { xs: onContextMenu ? 40 : 8, md: 8 }, display: 'flex', gap: .5, alignItems: 'start', flexWrap: 'wrap' }}>
           {onSelect && (
             <Checkbox checked={Boolean(selected)} onClick={(event) => event.stopPropagation()} onChange={(_, checked) => onSelect(item, checked)} slotProps={{ input: { 'aria-label': `选择 ${primaryText}` } }} sx={{ p: .5, bgcolor: 'rgba(10,13,20,.72)', borderRadius: 1.5, color: 'common.white', '&.Mui-checked': { color: 'primary.light' } }}/>
           )}
@@ -161,23 +165,34 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
             <Chip size="small" variant="outlined" color={metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white', borderColor: 'rgba(255,255,255,.42)' }}/>
           </Tooltip>}
         </Box>
+        {onContextMenu && (
+          <IconButton
+            size="small"
+            aria-label="更多操作"
+            onClick={(event) => { event.stopPropagation(); onContextMenu(event, item) }}
+            onDoubleClick={(event) => event.stopPropagation()}
+            sx={{ display: { xs: 'inline-flex', md: 'none' }, position: 'absolute', top: 6, right: 6, zIndex: 2, width: 30, height: 30, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white', '&:hover': { bgcolor: 'rgba(10,13,20,.9)' } }}
+          >
+            <MoreVertRoundedIcon sx={{ fontSize: 18 }}/>
+          </IconButton>
+        )}
         <Tooltip title="播放">
           <IconButton className="media-play" onClick={(event) => { event.stopPropagation(); onPlay(item) }} onDoubleClick={(event) => event.stopPropagation()} color="primary"
-            sx={{ position: 'absolute', left: '50%', top: '50%', opacity: { xs: 1, md: 0 }, transform: { xs: 'translate(-50%,-50%) scale(1)', md: 'translate(-50%,-50%) scale(.82)' },
-              transition: 'opacity .2s ease, transform .2s ease', bgcolor: 'rgba(10,13,20,.88)', width: 46, height: 46,
+            sx={{ position: 'absolute', left: { xs: 'auto', md: '50%' }, right: { xs: 8, md: 'auto' }, top: { xs: 'auto', md: '50%' }, bottom: { xs: 8, md: 'auto' }, opacity: { xs: 1, md: 0 }, transform: { xs: 'none', md: 'translate(-50%,-50%) scale(.82)' },
+              transition: 'opacity .2s ease, transform .2s ease', bgcolor: 'rgba(10,13,20,.88)', width: { xs: 36, md: 46 }, height: { xs: 36, md: 46 },
               '&:hover': { bgcolor: 'primary.main', color: 'primary.contrastText' } }}>
-            <PlayArrowRoundedIcon />
+            <PlayArrowRoundedIcon sx={{ fontSize: { xs: 20, md: 24 } }} />
           </IconButton>
         </Tooltip>
       </Box>
-      <CardContent sx={{ p: 1.1, '&:last-child': { pb: 1.1 } }}>
-        <Typography noWrap align="center" sx={{ fontWeight: 800 }}>{item.code || `#${item.dataId}`}</Typography>
+      <CardContent sx={{ p: { xs: .75, md: 1.1 }, '&:last-child': { pb: { xs: .75, md: 1.1 } } }}>
+        <Typography noWrap align="center" sx={{ fontWeight: 800, fontSize: { xs: '.88rem', md: '1rem' } }}>{item.code || `#${item.dataId}`}</Typography>
         <Tooltip title={secondaryTitle || primaryText} placement="top"><Typography variant="caption" color="text.secondary" noWrap align="center" sx={{ display: 'block', mt: .15, minHeight: 18 }}>{secondaryTitle || '\u00A0'}</Typography></Tooltip>
-        <Typography variant="body2" color="text.secondary" noWrap align="center" sx={{ mt: .45 }}>
+        <Typography variant="body2" color="text.secondary" noWrap align="center" sx={{ mt: .45, fontSize: { xs: '.76rem', md: '.875rem' } }}>
           {item.releaseDate?.slice(0, 10) || item.importedAt?.slice(0, 10) || '日期未知'}
         </Typography>
         <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} sx={{ display: 'flex', justifyContent: 'center' }}>
-          <Rating size="medium" readOnly={!onRatingClick} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .5, display: 'flex', '& .MuiRating-icon': { mx: .08 } }} />
+          <Rating size="medium" readOnly={!onRatingClick} value={Math.max(0, Math.min(5, item.grade))} onChange={(_, value) => onRatingClick?.(item, value)} sx={{ mt: .5, display: 'flex', '& .MuiRating-icon': { mx: { xs: 0, md: .08 }, fontSize: { xs: '1.05rem', md: '1.35rem' } } }} />
         </Box>
       </CardContent>
     </Card>

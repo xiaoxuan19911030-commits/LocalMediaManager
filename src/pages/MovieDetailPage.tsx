@@ -964,6 +964,10 @@ export default function MovieDetailPage() {
   useEffect(() => {
     if (!tagDialog) return
     const place = () => {
+      if (window.innerWidth < 900 || window.innerHeight < 540) {
+        setTagDialogLayout({ top: 12, left: 8, width: window.innerWidth - 16, height: window.innerHeight - 24 })
+        return
+      }
       const rect = detailInfoRef.current?.getBoundingClientRect()
       if (!rect) return
       const width = Math.min(window.innerWidth - 16, Math.max(280, rect.width - 8))
@@ -1013,14 +1017,14 @@ export default function MovieDetailPage() {
                 const index = Math.max(0, list.findIndex((asset) => asset.url === displayedHeroImageUrl))
                 if (list.length) openViewer(list, index)
               }}
-              sx={{ aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 250, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default' }}
+              sx={{ aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 200, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default' }}
             >
               {displayedHeroImageUrl && !posterFailed ? <SmartImage src={displayedHeroImageUrl} alt={movie.code || movie.title || ''} fit="contain" eager fetchPriority="high" bgcolor="background.default" onError={() => setPosterFailed(true)}/> : <Typography color="text.disabled">{posterFailed ? '图片损坏或不可用' : '暂无图片'}</Typography>}
             </Box>
           </Tooltip>
           <DetailImageRail imageTab={imageTab} displayedImages={displayedImages} heroImageUrl={heroImageUrl} heroOverrideUrl={heroOverrideUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
         </Stack>
-        <Stack ref={detailInfoRef} spacing={.75} sx={{ minWidth: 0, p: { xs: 2, md: 2.5 }, border: 1, borderColor: 'divider', borderRadius: 1 }}>
+        <Stack ref={detailInfoRef} spacing={.75} sx={{ minWidth: 0, p: { xs: 1.5, md: 2.5 }, border: 1, borderColor: 'divider', borderRadius: 1 }}>
           <Box sx={{ minWidth: 0 }}>
             <Typography variant="h5" sx={{ fontWeight: 850 }}>{isNonStandardLibrary ? (movie.title || movie.originalTitle || primaryFile?.fileName || `影片 ${movie.id}`) : (movie.code || '番号未知')}</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: .75, lineHeight: 1.7, overflowWrap: 'anywhere' }}>{isNonStandardLibrary ? (primaryFile?.fileName || movie.title || '') : (movie.title || movie.originalTitle || movie.code || `影片 ${movie.id}`)}</Typography>
@@ -1077,8 +1081,8 @@ export default function MovieDetailPage() {
               <Button size="small" variant="text" startIcon={<AddRoundedIcon/>} onClick={openTags} sx={{ alignSelf: 'flex-start', px: 0 }}>添加标签</Button>
             </Stack>
           </DetailField>
-          <Box sx={{ position: 'sticky', bottom: 0, zIndex: 1, mt: 'auto', pt: 1, pb: .5, bgcolor: 'background.paper', borderTop: 1, borderColor: 'divider' }}>
-            <Stack direction="row" spacing={1.25} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          <Box sx={{ position: 'sticky', bottom: 0, zIndex: 1, mt: 'auto', mx: { xs: -1.5, md: 0 }, px: { xs: 1.5, md: 0 }, pt: 1, pb: .5, bgcolor: 'background.paper', borderTop: 1, borderColor: 'divider' }}>
+            <Stack direction="row" spacing={{ xs: .75, md: 1.25 }} useFlexGap sx={{ flexWrap: 'wrap' }}>
               <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button></Tooltip>
               <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play}>播放影片</Button></Tooltip>
               {!isNonStandardLibrary && <>

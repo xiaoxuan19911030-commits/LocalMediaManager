@@ -972,10 +972,10 @@ app.MapGet("/api/collections/{kind}", async (string kind, int? limit, int? offse
 });
 
 app.MapGet("/api/search/advanced", async (string? q, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? genreId, long? seriesId, long? studioId, bool? favorite, bool? watched, double? ratingMin,
-    string? metadata, string? fileStatus, string? metadataStatus, string? imageStatus, string? ratingFilter, long? libraryId, string? sort, int? limit, int? offset, CancellationToken token) => File.Exists(databasePath)
+    string? metadata, string? fileStatus, string? metadataStatus, string? imageStatus, int? recentDays, string? ratingFilter, long? libraryId, string? sort, int? limit, int? offset, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.AdvancedSearchAsync(databasePath, bridgeUrl, q ?? "", actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite,
         watched, Math.Clamp(ratingMin ?? 0, 0, 5), ratingFilter ?? "all", metadata ?? "all", fileStatus ?? "all", metadataStatus ?? "all", libraryId, sort ?? "newest",
-        Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), genreId, studioId, token, imageStatus ?? "all"))
+        Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), genreId, studioId, token, imageStatus ?? "all", recentDays))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
 app.MapGet("/api/libraries/{libraryId:long}/folder-page", async (long libraryId, string? path, string? sort, int? limit, int? offset) => File.Exists(databasePath)
@@ -983,10 +983,10 @@ app.MapGet("/api/libraries/{libraryId:long}/folder-page", async (long libraryId,
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
 app.MapGet("/api/search/random", async (string? q, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? genreId, long? seriesId, long? studioId, bool? favorite, bool? watched, double? ratingMin,
-    string? metadata, string? fileStatus, string? metadataStatus, string? imageStatus, string? ratingFilter, long? libraryId, string? sort, int? limit) => File.Exists(databasePath)
+    string? metadata, string? fileStatus, string? metadataStatus, string? imageStatus, int? recentDays, string? ratingFilter, long? libraryId, string? sort, int? limit) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadRandomMovieAsync(databasePath, bridgeUrl, q ?? "", actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite,
         watched, Math.Clamp(ratingMin ?? 0, 0, 5), ratingFilter ?? "all", metadata ?? "all", fileStatus ?? "all", metadataStatus ?? "all", libraryId, sort ?? "newest",
-        Math.Clamp(limit ?? 24, 1, 96), genreId, studioId, imageStatus ?? "all"))
+        Math.Clamp(limit ?? 24, 1, 96), genreId, studioId, imageStatus ?? "all", recentDays))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
 app.MapGet("/api/metadata/overview", async () => File.Exists(databasePath)
@@ -1072,10 +1072,10 @@ app.MapDelete("/api/movie-groups/{groupId:long}", async (long groupId, MovieGrou
     Results.Ok(await service.DeleteAsync(groupId)));
 
 app.MapGet("/api/videos/{movieId:long}/neighbors", async (long movieId, string? q, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? genreId, long? seriesId, long? studioId, bool? favorite, bool? watched, double? ratingMin,
-    string? metadata, string? fileStatus, string? metadataStatus, string? imageStatus, string? ratingFilter, long? libraryId, string? sort) =>
+    string? metadata, string? fileStatus, string? metadataStatus, string? imageStatus, int? recentDays, string? ratingFilter, long? libraryId, string? sort) =>
     File.Exists(databasePath)
         ? Results.Ok(await ProductReader.ReadNeighborsAsync(databasePath, movieId, q ?? "", actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite,
-            watched, Math.Clamp(ratingMin ?? 0, 0, 5), ratingFilter ?? "all", metadata ?? "all", fileStatus ?? "all", metadataStatus ?? "all", libraryId, sort ?? "newest", genreId, studioId, imageStatus ?? "all"))
+            watched, Math.Clamp(ratingMin ?? 0, 0, 5), ratingFilter ?? "all", metadata ?? "all", fileStatus ?? "all", metadataStatus ?? "all", libraryId, sort ?? "newest", genreId, studioId, imageStatus ?? "all", recentDays))
         : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
 app.MapPost("/api/videos/{movieId:long}/number/reidentify", async (long movieId, MovieNumberManagementService service) =>

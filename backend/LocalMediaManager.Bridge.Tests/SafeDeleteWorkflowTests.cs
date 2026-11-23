@@ -669,6 +669,87 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         } finally { release.TrySetResult(); await service.StopAsync(default); }
     }
 
+    [Fact]
+    public async Task PermanentDeleteCleansRatedOrphanMovieWithNoMediaFiles()
+    {
+        await using (var db = await Open()) {
+            await Execute(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(10,'SONE-235','Rated No Media',0,1,'complete','Test','at','at')");
+            await Execute(db, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating) VALUES(10,1,1,0,0,'at',1)");
+            await Execute(db, "INSERT INTO Tags(Id,Name,NormalizedName,CreatedAt,UpdatedAt) VALUES(10,'一星','一星','at','at')");
+            await Execute(db, "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(10,10,'at')");
+        }
+        using var service = PermanentService(new TestPermanentFiles());
+        SafeDeletePreview preview = await service.PreviewAsync(new([10], "permanent"));
+        Assert.Equal(1, preview.MovieCount);
+        Assert.Equal(0, preview.Items[0].Files.Count(f => f.Kind == "Video" && f.Exists));
+        SafeDeleteLaunchResult task = await service.ExecuteAsync(new SafeDeletePreviewCommand([10], "permanent"), new(preview.ConfirmationToken, true, 1, true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitDelete(task.TaskId));
+            await using var verify = await Open();
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=10"));
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM UserMovieState WHERE MovieId=10"));
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MovieTags WHERE MovieId=10"));
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task PermanentDeleteCleansMovieWithStaleOutOfRootMissingPathWithoutDiskDelete()
+    {
+        string staleMissing = Path.Combine(Path.GetTempPath(), "lmm-nonexistent-" + Guid.NewGuid().ToString("N"), "SNOS-029.mp4");
+        string unauthorizedExisting = Path.Combine(Path.GetTempPath(), "lmm-unauthorized-existing-" + Guid.NewGuid().ToString("N") + ".mp4");
+        await File.WriteAllBytesAsync(unauthorizedExisting, [9, 8, 7]);
+        try {
+            await using (var db = await Open()) {
+                await Execute(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(11,'SNOS-029','Stale Path',0,1,'complete','Test','at','at'),(12,'MIDA-323','Unauthorized Existing',0,1,'complete','Test','at','at')");
+                await Execute(db, "INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(11,11,$stale,$stale,'SNOS-029.mp4','.mp4',10,'Video','Test',1,'Missing','at','at'),(12,12,$existing,$existing,'MIDA-323.mp4','.mp4',3,'Video','Test',1,'Present','at','at')",
+                    ("$stale", staleMissing), ("$existing", unauthorizedExisting));
+                await Execute(db, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating) VALUES(11,1,1,0,0,'at',1)");
+            }
+            var deletion = new RootScopedPermanentFiles(root);
+            using var service = PermanentService(deletion);
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.PreviewAsync(new([12], "permanent")));
+
+            SafeDeletePreview preview = await service.PreviewAsync(new([11], "permanent"));
+            Assert.Equal(1, preview.MovieCount);
+            SafeDeletePathPreview plannedVideo = Assert.Single(preview.Items[0].Files, f => f.Kind == "Video");
+            Assert.False(plannedVideo.WillDelete);
+            Assert.False(plannedVideo.Exists);
+            Assert.Equal("Missing", plannedVideo.Status);
+
+            SafeDeleteLaunchResult task = await service.ExecuteAsync(new SafeDeletePreviewCommand([11], "permanent"), new(preview.ConfirmationToken, true, 1, true));
+            await service.StartAsync(default);
+            try {
+                Assert.Equal("Completed", await AwaitDelete(task.TaskId));
+                Assert.Empty(deletion.DeletedPaths);
+                await using var verify = await Open();
+                Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=11"));
+                Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM UserMovieState WHERE MovieId=11"));
+                Assert.True(File.Exists(unauthorizedExisting));
+            } finally { await service.StopAsync(default); }
+        } finally {
+            try { File.Delete(unauthorizedExisting); } catch { }
+        }
+    }
+
+    private sealed class RootScopedPermanentFiles(string authorizedRoot) : IPermanentFileDeletion
+    {
+        public List<string> DeletedPaths { get; } = [];
+        public Task<PermanentFileIdentity> InspectAsync(string path, long movieId, CancellationToken token)
+        {
+            if (!Path.GetFullPath(path).StartsWith(Path.GetFullPath(authorizedRoot), StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException("文件不属于已授权媒体目录或应用图片目录。");
+            return Task.FromResult(new PermanentFileIdentity(File.Exists(path) ? path : "missing", File.Exists(path) ? new FileInfo(path).Length : 0));
+        }
+        public Task DeleteAsync(string path, string ticket, long taskId, long movieId, CancellationToken token)
+        {
+            DeletedPaths.Add(path);
+            if (File.Exists(path)) File.Delete(path);
+            return Task.CompletedTask;
+        }
+    }
+
     private SafeDeleteWorkflowService PermanentService(IPermanentFileDeletion deletion)=>new(Database,writer,new TaskLogService(Database),permanentFiles:deletion,orphanImageRoot:root);
     private async Task<string?> AwaitDelete(long id)
     {

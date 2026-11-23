@@ -19,7 +19,7 @@ public sealed class SmartTaggingAndRecommendationsTests : IAsyncLifetime
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();
-        if (Directory.Exists(root)) Directory.Delete(root, true);
+        try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
         return Task.CompletedTask;
     }
 
@@ -190,7 +190,7 @@ public sealed class SmartTaggingAndRecommendationsTests : IAsyncLifetime
 
         var pathResolver = new MediaStoragePathResolver(Database, root);
         var imageWorkflow = new ImageWorkflowService(Database, Path.Combine(root, "images"), pathResolver);
-        var logs = new TaskLogService(Database);
+        await using var logs = new TaskLogService(Database);
         var gen = new ImageGenerationTaskService(Database, pathResolver, imageWorkflow, logs, new FfmpegLocator(Database, root));
         IReadOnlyList<long> created = await gen.EnqueueMissingScreenshotsBatchAsync(batchLimit: 10);
 

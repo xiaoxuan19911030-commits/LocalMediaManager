@@ -22,7 +22,7 @@ public sealed record FilteredMovieSyncCommand(
     long? CustomTagId = null, long? GenreId = null, long? SeriesId = null, long? StudioId = null, bool? Favorite = null,
     bool? Watched = null, double? RatingMin = null, string? RatingFilter = null, string? Metadata = null,
     string? FileStatus = null, string? MetadataStatus = null, long? LibraryId = null, string? Sort = null,
-    IReadOnlyList<string>? TargetFields = null);
+    IReadOnlyList<string>? TargetFields = null, string? ImageStatus = null, int? RecentDays = null);
 public sealed record FilteredMovieSyncPreview(long Count);
 public sealed record FilteredMovieSyncResult(long Count, string Message, long Reused = 0, long Skipped = 0,
     long Failed = 0, IReadOnlyList<long>? TaskIds = null, IReadOnlyList<SyncBatchItemIssue>? Issues = null);
@@ -1153,7 +1153,7 @@ public sealed partial class MetadataSyncExecutor(
             command.DirectorId, command.MovieTagId, command.CustomTagId, command.SeriesId, command.Favorite, command.Watched,
             Math.Clamp(command.RatingMin ?? 0, 0, 5), command.RatingFilter ?? "all", command.Metadata ?? "all",
             command.FileStatus ?? "all", command.MetadataStatus ?? "all", command.LibraryId, command.Sort ?? "newest",
-            command.GenreId, command.StudioId);
+            command.GenreId, command.StudioId, command.ImageStatus ?? "all", command.RecentDays);
         return await FilterStandardMovieIdsAsync(candidates);
     }
 

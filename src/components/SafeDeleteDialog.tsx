@@ -52,6 +52,7 @@ export function SafeDeleteDialog({ command, onClose, onLaunched }: {
   const operation = command?.mode === 'permanent' ? '永久删除原始影片' : command?.mode === 'media' ? '移入系统回收站' : '仅从资料库移除'
   const plannedVideos = preview?.items.flatMap((item) => item.files.filter((file) => file.kind === 'Video' && file.willDelete)) ?? []
   const actualFileCount = new Set(plannedVideos.filter((file) => file.exists).map((file) => file.path)).size
+  const missingRecordOnly = command?.mode === 'permanent' && Boolean(preview) && actualFileCount === 0
   return <Dialog open={Boolean(command)} onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
     <DialogTitle>{operation}？</DialogTitle>
     <DialogContent dividers>
@@ -63,7 +64,9 @@ export function SafeDeleteDialog({ command, onClose, onLaunched }: {
             : '只移除资料库记录，原始影片文件保留；重新扫描可重新导入影片，但手工资料不保证恢复。'}</Typography>
         {(command?.movieIds.length ?? 0) > 1 && <Typography variant="body2" color="text.secondary">已选择 {command?.movieIds.length} 部影片</Typography>}
         {preview && deletesOriginalMedia && <Typography variant="body2" sx={{ fontWeight: 700 }}>
-          预检结果：{preview.movieCount} 部影片，{actualFileCount} 个现存原始视频文件将{command?.mode === 'permanent' ? '永久删除' : '移入系统回收站'}。
+          {missingRecordOnly
+            ? `预检结果：${preview.movieCount} 部影片，无现存原始视频文件（仅彻底清理资料库记录、评分与标签，不触碰磁盘文件）。`
+            : `预检结果：${preview.movieCount} 部影片，${actualFileCount} 个现存原始视频文件将${command?.mode === 'permanent' ? '永久删除' : '移入系统回收站'}${preview.movieCount > 1 && plannedVideos.length < preview.movieCount ? '；其余已缺失记录将一并清理' : ''}。`}
         </Typography>}
         {preview?.warnings.map((warning) => <Typography key={warning} variant="body2" color="text.secondary">{warning}</Typography>)}
         {busy && <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
@@ -75,7 +78,9 @@ export function SafeDeleteDialog({ command, onClose, onLaunched }: {
     </DialogContent>
     <DialogActions>
       <Button onClick={onClose} disabled={busy}>取消</Button>
-      <Button variant="contained" color="error" disabled={busy || !preview} onClick={() => void execute()}>{command?.mode === 'permanent' ? `确认永久删除 ${actualFileCount} 个视频文件` : deletesOriginalMedia ? '确认移入系统回收站' : '确认仅移除资料'}</Button>
+      <Button variant="contained" color="error" disabled={busy || !preview} onClick={() => void execute()}>{command?.mode === 'permanent'
+        ? (missingRecordOnly ? `确认清理 ${preview?.movieCount ?? 0} 条资料库记录` : `确认永久删除 ${actualFileCount} 个视频文件`)
+        : deletesOriginalMedia ? '确认移入系统回收站' : '确认仅移除资料'}</Button>
     </DialogActions>
   </Dialog>
 }

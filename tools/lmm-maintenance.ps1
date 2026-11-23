@@ -1,6 +1,6 @@
 ﻿param(
   [Parameter(Mandatory = $true)]
-  [ValidateSet('PrepareBuild', 'RegisterTemp', 'CompleteTemp', 'FailTemp', 'CreateWorktree', 'CompleteWorktree', 'RegisterBuilder', 'AssertBuilderOwned', 'DockerBeforeTest', 'DockerAfterTest', 'PruneBackups', 'PreviewBackups', 'Preview')]
+  [ValidateSet('PrepareBuild', 'RegisterTemp', 'CompleteTemp', 'FailTemp', 'CreateWorktree', 'CompleteWorktree', 'RegisterBuilder', 'AssertBuilderOwned', 'DockerBeforeTest', 'DockerAfterTest', 'PruneBackups', 'PreviewBackups', 'Preview', 'PreviewDiskAudit', 'PruneArtifacts')]
   [string]$Action,
   [string]$TempPath = '',
   [string]$WorktreeName = '',
@@ -8,7 +8,11 @@
   [string]$BackupRoot = 'D:\自用软件\备份目录\本地媒体管理器',
   [switch]$IsolatedBackupFixture,
   [int]$KeepVersions = 10,
-  [double]$MinimumFreeGiB = 2
+  [double]$MinimumFreeGiB = 2,
+  [int]$KeepReleaseArtifacts = 3,
+  [switch]$ConfirmPrune,
+  [switch]$IncludeDesktop,
+  [string]$DesktopRoot = "$env:USERPROFILE\Desktop"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -309,5 +313,107 @@ switch ($Action) {
     Write-Output 'DockerVolumes=protected'
     Write-Output 'ReleaseImages=protected'
     Write-Output 'SharedBuildKitCache=protected'
+  }
+  'PreviewDiskAudit' {
+    if ($KeepReleaseArtifacts -lt 2) { throw 'KeepReleaseArtifacts must be at least 2.' }
+    $artifactsDir = Join-Path $repoRoot 'artifacts\fnos-release'
+    $releaseGroups = @{}
+    if (Test-Path -LiteralPath $artifactsDir -PathType Container) {
+      foreach ($f in @(Get-ChildItem -LiteralPath $artifactsDir -File)) {
+        if ($f.Name -match '^(?:localmediamanager-images-|localmediamanager-|build-|release-summary-|ledger-snippets-)([0-9]\.[0-9]\.[0-9])\.(?:tar|fpk|log|json|md)$') {
+          $v = $Matches[1]
+          if (-not $releaseGroups.ContainsKey($v)) { $releaseGroups[$v] = New-Object System.Collections.Generic.List[object] }
+          $releaseGroups[$v].Add($f)
+        }
+      }
+    }
+    $sortedVersions = @($releaseGroups.Keys | Sort-Object { [version]$_ } -Descending)
+    $keptVersions = @($sortedVersions | Select-Object -First $KeepReleaseArtifacts)
+    $expiredVersions = @($sortedVersions | Select-Object -Skip $KeepReleaseArtifacts)
+    $expiredBytes = [long]0
+    foreach ($ev in $expiredVersions) {
+      $expiredBytes += [long](($releaseGroups[$ev] | Measure-Object -Property Length -Sum).Sum)
+    }
+
+    $desktopFolders = @()
+    if (Test-Path -LiteralPath $DesktopRoot -PathType Container) {
+      $desktopFolders = @(Get-ChildItem -LiteralPath $DesktopRoot -Directory | Where-Object { $_.Name -match '^LocalMediaManager-([0-9]\.[0-9]\.[0-9])$' } | ForEach-Object {
+        [pscustomobject]@{ Dir = $_; Ver = [version]$Matches[1]; VerStr = $Matches[1] }
+      } | Sort-Object Ver -Descending)
+    }
+    $expiredDesktop = @($desktopFolders | Select-Object -Skip $KeepReleaseArtifacts)
+    $danglingImages = @(docker image ls -q -f 'dangling=true' 2>$null | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $tmpStagingCount = if (Test-Path -LiteralPath $tempRoot -PathType Container) {
+      @(Get-ChildItem -LiteralPath $tempRoot -Directory | Where-Object { $_.Name -match '^(fnpack-staging|fnpack-work|fnos-web-release|fpk-web-verify)-' }).Count
+    } else { 0 }
+
+    Write-Output ("DISK_AUDIT_KEEP_VERSIONS={0}" -f ($keptVersions -join ','))
+    Write-Output ("DISK_AUDIT_EXPIRED_ARTIFACT_VERSIONS={0} (files={1}, sizeMiB={2:F2})" -f $(if ($expiredVersions.Count -gt 0) { $expiredVersions -join ',' } else { 'none' }), @($expiredVersions | ForEach-Object { $releaseGroups[$_] }).Count, ($expiredBytes / 1MB))
+    Write-Output ("DISK_AUDIT_EXPIRED_DESKTOP_DIRS={0}" -f $(if ($expiredDesktop.Count -gt 0) { ($expiredDesktop | ForEach-Object { $_.VerStr }) -join ',' } else { 'none' }))
+    Write-Output "DISK_AUDIT_TMP_STAGING_DIRS=$tmpStagingCount"
+    Write-Output "DISK_AUDIT_DANGLING_DOCKER_IMAGES=$($danglingImages.Count)"
+    Write-Output 'PROTECTED=UserData,DockerVolumes,MediaFiles,LockedFfmpegRuntime,TaggedReleaseImages'
+  }
+  'PruneArtifacts' {
+    if ($KeepReleaseArtifacts -lt 2) { throw 'KeepReleaseArtifacts must be at least 2.' }
+    $artifactsDir = Join-Path $repoRoot 'artifacts\fnos-release'
+    $releaseGroups = @{}
+    if (Test-Path -LiteralPath $artifactsDir -PathType Container) {
+      foreach ($f in @(Get-ChildItem -LiteralPath $artifactsDir -File)) {
+        if ($f.Name -match '^(?:localmediamanager-images-|localmediamanager-|build-|release-summary-|ledger-snippets-)([0-9]\.[0-9]\.[0-9])\.(?:tar|fpk|log|json|md)$') {
+          $v = $Matches[1]
+          if (-not $releaseGroups.ContainsKey($v)) { $releaseGroups[$v] = New-Object System.Collections.Generic.List[object] }
+          $releaseGroups[$v].Add($f)
+        }
+      }
+    }
+    $sortedVersions = @($releaseGroups.Keys | Sort-Object { [version]$_ } -Descending)
+    $expiredVersions = @($sortedVersions | Select-Object -Skip $KeepReleaseArtifacts)
+    $desktopFolders = @()
+    if (Test-Path -LiteralPath $DesktopRoot -PathType Container) {
+      $desktopFolders = @(Get-ChildItem -LiteralPath $DesktopRoot -Directory | Where-Object { $_.Name -match '^LocalMediaManager-([0-9]\.[0-9]\.[0-9])$' } | ForEach-Object {
+        [pscustomobject]@{ Dir = $_; Ver = [version]$Matches[1]; VerStr = $Matches[1] }
+      } | Sort-Object Ver -Descending)
+    }
+    $expiredDesktop = @($desktopFolders | Select-Object -Skip $KeepReleaseArtifacts)
+
+    if (-not $ConfirmPrune) {
+      & $PSCommandPath -Action PreviewDiskAudit -KeepReleaseArtifacts $KeepReleaseArtifacts -DesktopRoot $DesktopRoot
+      Write-Output 'DRY_RUN_ONLY=TRUE (pass -ConfirmPrune to remove expired release artifacts and dangling Docker layers)'
+      break
+    }
+
+    $freedBytes = [long]0
+    foreach ($ev in $expiredVersions) {
+      foreach ($f in $releaseGroups[$ev]) {
+        $full = [IO.Path]::GetFullPath($f.FullName)
+        if (-not (Test-PathWithin $artifactsDir $full)) { throw "Refusing artifact outside ${artifactsDir}: $full" }
+        if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing reparse-point artifact: $full" }
+        $freedBytes += $f.Length
+        Remove-Item -LiteralPath $full -Force -ErrorAction Stop
+        Write-MaintenanceLog 'PruneArtifacts' $full "Expired release artifact older than newest $KeepReleaseArtifacts versions." 'Removed' $f.Length
+      }
+    }
+
+    if ($IncludeDesktop) {
+      $desktopFullRoot = [IO.Path]::GetFullPath($DesktopRoot)
+      foreach ($d in $expiredDesktop) {
+        $dFull = [IO.Path]::GetFullPath($d.Dir.FullName)
+        if (-not (Test-PathWithin $desktopFullRoot $dFull)) { throw "Refusing desktop dir outside ${desktopFullRoot}: $dFull" }
+        if ($d.Dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Refusing reparse-point desktop dir: $dFull" }
+        $files = @(Get-ChildItem -LiteralPath $dFull -File -Recurse -ErrorAction SilentlyContinue)
+        $bytes = [long](($files | Measure-Object -Property Length -Sum).Sum)
+        $freedBytes += $bytes
+        Remove-Item -LiteralPath $dFull -Recurse -Force -ErrorAction Stop
+        Write-MaintenanceLog 'PruneArtifacts' $dFull "Expired desktop deliverable folder older than newest $KeepReleaseArtifacts versions." 'Removed' $bytes
+      }
+    }
+
+    Remove-CompletedTemp
+    Remove-StoppedLmmTestContainers
+    Remove-UnusedLmmTestImages
+    docker image prune -f *> $null
+    if ($LASTEXITCODE -ne 0) { throw 'docker image prune -f failed' }
+    Write-Output ("PRUNE_ARTIFACTS=PASS (freedMiB={0:F2}, keptVersions={1})" -f ($freedBytes / 1MB), $KeepReleaseArtifacts)
   }
 }

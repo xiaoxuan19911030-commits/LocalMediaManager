@@ -32,8 +32,9 @@ internal static class SafeLocalDelete
     [DllImport("libc", SetLastError = true)] private static extern int unlinkat(int fd, string name, int flags);
     [DllImport("libc", SetLastError = true)] private static extern int faccessat(int fd, string path, int mode, int flags);
 
-    private static int Parent(string root, string path)
+    private static bool TryOpenParent(string root, string path, out int parentFd)
     {
+        parentFd = -1;
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("永久删除执行器当前仅支持已验证的 Linux 环境。");
         if (string.IsNullOrEmpty(Path.GetFileName(path)) || Path.GetFullPath(path) != path || !path.StartsWith(root.TrimEnd('/') + "/", StringComparison.Ordinal)
             || path.Split('/').Any(part => part.StartsWith(".lmm-delete", StringComparison.Ordinal)))
@@ -45,7 +46,15 @@ internal static class SafeLocalDelete
             ulong? rootMount = null;
             foreach (string part in Path.GetDirectoryName(path)!.Split('/', StringSplitOptions.RemoveEmptyEntries)) {
                 int next = openat(fd, part, 0x10000 | 0x20000);
-                if (next < 0) Fail("open-parent");
+                if (next < 0) {
+                    // Strictly below the verified mounted authorized root, ENOENT means
+                    // the movie subfolder is already gone; treat the file as missing.
+                    if (rootMount is not null && Marshal.GetLastPInvokeError() == 2) {
+                        close(fd);
+                        return false;
+                    }
+                    Fail("open-parent");
+                }
                 close(fd); fd = next;
                 traversed += "/" + part;
                 if (statx(fd, "", 0x1000, 0x17ff, out Stat directory) != 0) Fail("stat-parent");
@@ -53,7 +62,8 @@ internal static class SafeLocalDelete
                 if (rootMount is not null && directory.MountId != rootMount.Value)
                     throw new IOException("拒绝访问授权目录中的额外挂载。");
             }
-            return fd;
+            parentFd = fd;
+            return true;
         } catch { close(fd); throw; }
     }
 
@@ -69,7 +79,7 @@ internal static class SafeLocalDelete
 
     internal static PermanentFileIdentity Inspect(string root, string path)
     {
-        int fd = Parent(root, path);
+        if (!TryOpenParent(root, path, out int fd)) return new("missing", 0);
         try {
             // Effective directory permissions, including read-only mounts;
             // never change ACL/ownership to make an operation succeed.
@@ -105,7 +115,7 @@ internal static class SafeLocalDelete
     internal static void Delete(string root, string path, string identity, long taskId)
     {
         _ = taskId;
-        int fd = Parent(root, path);
+        if (!TryOpenParent(root, path, out int fd)) return;
         try {
             string name = Path.GetFileName(path);
             Stat? current = Read(fd, name);

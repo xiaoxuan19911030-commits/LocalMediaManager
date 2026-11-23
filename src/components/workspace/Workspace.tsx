@@ -59,15 +59,15 @@ export function WorkspacePage({
   return <Box sx={pageBackground === 'paper' ? { bgcolor: 'background.paper', minHeight: '100vh' } : undefined}>
     {listToolbar ? <Paper variant="outlined" data-list-toolbar sx={{ p: 1.25, minHeight: 70, boxSizing: 'border-box', borderRadius: 2.25, mb: 1.25, width: '100%' }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: .75, flexWrap: 'wrap' }}>
-        <Box sx={{ flex: '0 0 auto', minWidth: 100, whiteSpace: 'nowrap' }}>
+        <Box sx={{ flex: '0 0 auto', minWidth: 100, maxWidth: '100%' }}>
           <Typography variant="h6" sx={{ fontWeight: 900, lineHeight: 1.3 }}>{title}</Typography>
-          {description && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', whiteSpace: 'nowrap' }}>{description}</Typography>}
+          {description && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', whiteSpace: { xs: 'normal', md: 'nowrap' } }}>{description}</Typography>}
           {stats}
         </Box>
-        {headerSearch && <Box sx={{ flex: '1 1 240px', minWidth: 200, maxWidth: 380, '& .MuiFormControl-root': { width: '100%', minWidth: 0 }, '& .MuiInputBase-root': { height: 36 } }}>{headerSearch}</Box>}
-        {filters && <Box sx={{ flex: '0 1 auto', '& > .MuiStack-root': { flexWrap: 'wrap', overflow: 'visible' }, '& .MuiButtonBase-root': { whiteSpace: 'nowrap' } }}>{filters}</Box>}
+        {headerSearch && <Box sx={{ flex: { xs: '1 1 100%', md: '1 1 240px' }, minWidth: { xs: 0, md: 200 }, maxWidth: { xs: '100%', md: 380 }, '& .MuiFormControl-root': { width: '100%', minWidth: 0 }, '& .MuiInputBase-root': { height: 36 } }}>{headerSearch}</Box>}
+        {filters && <Box sx={{ flex: '0 1 auto', width: { xs: '100%', md: 'auto' }, minWidth: 0, '& .MuiButtonBase-root': { whiteSpace: 'nowrap' } }}>{filters}</Box>}
         {onClearFilters && activeFilterCount > 0 && <Button size="small" color="inherit" onClick={onClearFilters} sx={{ flexShrink: 0, minWidth: 40, height: 36 }}>清空</Button>}
-        <Box sx={{ ml: 'auto' }}><WorkspaceToolbar compact primaryActions={primaryActions} secondaryActions={secondaryActions}/></Box>
+        <Box sx={{ ml: { xs: 0, md: 'auto' }, width: { xs: '100%', md: 'auto' } }}><WorkspaceToolbar compact primaryActions={primaryActions} secondaryActions={secondaryActions}/></Box>
       </Box>
     </Paper> : <Paper variant="outlined" sx={{ p: { xs: 1.25, md: 1.5 }, minHeight: 70, boxSizing: 'border-box', borderRadius: 2.25, mb: 1.25, width: '100%', ...(headerMaxWidth === false ? { maxWidth: 'none' } : { maxWidth: headerMaxWidth, ...(headerAlign === 'left' ? { ml: 0, mr: 'auto' } : { mx: 'auto' }) }) }}>
       <Stack direction={{ xs: 'column', lg: 'row' }} spacing={1.25} sx={{ alignItems: { xs: 'stretch', lg: 'center' }, justifyContent: 'space-between', '& .MuiButton-root': { minHeight: 36, whiteSpace: 'nowrap' } }}>
@@ -89,7 +89,7 @@ export function WorkspacePage({
 
 export function WorkspaceToolbar({ primaryActions, secondaryActions, compact = false }: { primaryActions?: WorkspaceAction[]; secondaryActions?: WorkspaceAction[]; compact?: boolean }) {
   const render = (action: WorkspaceAction) => <Button key={action.key} size="small" variant={action.variant ?? 'outlined'} color={action.color ?? 'primary'} startIcon={action.icon} onClick={action.onClick} disabled={action.disabled} sx={{ height: 36, whiteSpace: 'nowrap', ...(compact && { minWidth: 0, px: .9, flexShrink: 0, '& .MuiButton-startIcon': { mr: .5, ml: 0 }, '& .MuiSvgIcon-root': { fontSize: 18 } }) }}>{action.label}</Button>
-  return <Stack direction="row" spacing={compact ? .75 : 1} useFlexGap sx={{ flexShrink: 0, flexWrap: compact ? 'nowrap' : 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
+  return <Stack direction="row" spacing={compact ? .75 : 1} useFlexGap sx={{ flexShrink: 0, flexWrap: compact ? { xs: 'wrap', md: 'nowrap' } : 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
     {primaryActions?.map(render)}
     {secondaryActions?.map(render)}
   </Stack>

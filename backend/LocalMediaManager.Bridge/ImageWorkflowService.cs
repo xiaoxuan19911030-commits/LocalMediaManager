@@ -639,7 +639,7 @@ public sealed class ImageGenerationTaskService(
             command.TagId, command.DirectorId, command.MovieTagId, command.CustomTagId, command.SeriesId, command.Favorite,
             command.Watched, Math.Clamp(command.RatingMin ?? 0, 0, 5), command.RatingFilter ?? "all", command.Metadata ?? "all",
             command.FileStatus ?? "all", command.MetadataStatus ?? "all", command.LibraryId, command.Sort ?? "newest",
-            command.GenreId, command.StudioId);
+            command.GenreId, command.StudioId, command.ImageStatus ?? "all", command.RecentDays);
         if (ids.Count == 0) return new(0, "当前筛选结果没有匹配影片，未创建截图任务。");
 
         // Admit the whole filtered batch in one short transaction.  The old

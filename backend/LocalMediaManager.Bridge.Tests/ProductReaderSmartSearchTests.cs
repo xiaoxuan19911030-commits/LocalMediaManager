@@ -417,6 +417,74 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FileStatusMissingIncludesMoviesWithMissingMediaAndZeroMediaFiles()
+    {
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+                VALUES (501,'MISS-501','Missing File',0,1,'complete','Test',$at,$at,$at),
+                       (502,'MISS-502','Zero MediaFiles',0,1,'complete','Test',$at,$at,$at),
+                       (503,'PRES-503','Present File',0,1,'complete','Test',$at,$at,$at);
+                INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,FileHash,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES (501,1,'C:\\media\\MISS-501.mp4','c:\\media\\miss-501.mp4','MISS-501.mp4',1,'Video','Local',1,'Missing',NULL,0,$at,$at),
+                       (503,1,'C:\\media\\PRES-503.mp4','c:\\media\\pres-503.mp4','PRES-503.mp4',1,'Video','Local',1,'Present',NULL,0,$at,$at);
+                INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating)
+                VALUES (501,1,1,0,0,$at,1),
+                       (502,1,1,0,0,$at,1),
+                       (503,1,5,0,0,$at,1);
+                """, ("$at", At));
+        }
+
+        MediaPageDto result = await ProductReader.AdvancedSearchAsync(Database, "http://localhost",
+            "", null, null, null, null, null, null, true, null, 0, "all", "all", "missing", "all", null, "newest", 24, 0);
+
+        long[] ids = result.Items.Select(item => item.DataId).Order().ToArray();
+        Assert.Equal([501L, 502L], ids);
+    }
+
+    [Fact]
+    public async Task RecentDaysFilterReturnsOnlyRecentlyImportedMovies()
+    {
+        string twoDaysAgo = DateTimeOffset.UtcNow.AddDays(-2).ToString("O");
+        string fiveDaysAgoZ = DateTimeOffset.UtcNow.AddDays(-5).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        string twelveDaysAgo = DateTimeOffset.UtcNow.AddDays(-12).ToString("O");
+        string oldAt = "2020-01-01T00:00:00Z";
+
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, "UPDATE Movies SET CreatedAt=$old, UpdatedAt=$old, ImportedAt=$old WHERE Id IN (1,2,3)", ("$old", oldAt));
+            await Execute(connection, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+                VALUES (601,'REC-601','Two Days Ago',0,1,'complete','Test',$two,$two,$two),
+                       (602,'REC-602','Five Days Ago Fallback',0,1,'complete','Test',$five,$five,''),
+                       (603,'REC-603','Twelve Days Ago',0,1,'complete','Test',$twelve,$twelve,$twelve);
+                INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,FileHash,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES (601,1,'C:\media\REC-601.mp4','c:\media\rec-601.mp4','REC-601.mp4',1,'Video','Local',1,'Present',NULL,0,$two,$two),
+                       (602,1,'C:\media\REC-602.mp4','c:\media\rec-602.mp4','REC-602.mp4',1,'Video','Local',1,'Present',NULL,0,$five,$five),
+                       (603,1,'C:\media\REC-603.mp4','c:\media\rec-603.mp4','REC-603.mp4',1,'Video','Local',1,'Present',NULL,0,$twelve,$twelve);
+                """, ("$two", twoDaysAgo), ("$five", fiveDaysAgoZ), ("$twelve", twelveDaysAgo));
+        }
+
+        MediaPageDto page = await ProductReader.AdvancedSearchAsync(Database, "http://localhost",
+            "", null, null, null, null, null, null, null, null, 0, "all", "all", "all", "all", null, "newest", 24, 0, recentDays: 7);
+        Assert.Equal(2, page.Total);
+        Assert.Equal([601L, 602L], page.Items.Select(item => item.DataId).Order().ToArray());
+
+        IReadOnlyList<long> ids = await ProductReader.ReadAdvancedSearchMovieIdsAsync(Database,
+            "", null, null, null, null, null, null, null, null, 0, "all", "all", "all", "all", null, "newest", recentDays: 7);
+        Assert.Equal([601L, 602L], ids.Order().ToArray());
+
+        RandomMovieDto random = await ProductReader.ReadRandomMovieAsync(Database, "http://localhost",
+            "", null, null, null, null, null, null, null, null, 0, "all", "all", "all", "all", null, "newest", 24, recentDays: 7);
+        Assert.Equal(2, random.Total);
+        Assert.Equal([601L, 602L], random.Items.Select(item => item.DataId).Order().ToArray());
+
+        NeighborsDto neighbors = await ProductReader.ReadNeighborsAsync(Database, 601,
+            "", null, null, null, null, null, null, null, null, 0, "all", "all", "all", "all", null, "newest", recentDays: 7);
+        Assert.Null(neighbors.PreviousId);
+        Assert.Equal(602L, neighbors.NextId);
+    }
+
+    [Fact]
     public async Task MetadataHealthAnalysisReturnsAndCachesCompleteResult()
     {
         var service = new MetadataHealthAnalysisService(Database, new MediaStoragePathResolver(Database, root));

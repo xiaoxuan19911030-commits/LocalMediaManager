@@ -423,27 +423,58 @@ public sealed partial class SafeDeleteWorkflowService(
     {
         var files = await RegisteredFilesAsync(db, item, token);
         string[] videoPaths = files.Where(file => file.Kind == "Video").Select(file => file.Path).ToArray();
-        if (videoPaths.Length == 0) throw new InvalidOperationException("所选影片没有已登记的视频文件，拒绝仅删除数据库记录。");
+        var videoStates = new Dictionary<string, string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        await using (var stateCommand = db.CreateCommand()) {
+            stateCommand.CommandText = "SELECT FilePath, COALESCE(ExistsState, '') FROM MediaFiles WHERE MovieId=$id AND MediaType='Video'";
+            stateCommand.Parameters.AddWithValue("$id", item.MovieId);
+            await using var stateReader = await stateCommand.ExecuteReaderAsync(token);
+            while (await stateReader.ReadAsync(token)) {
+                if (!stateReader.IsDBNull(0)) videoStates[ReferenceKey(stateReader.GetString(0))] = stateReader.GetString(1);
+            }
+        }
         using var previewPermit = await MediaMutationGuard.EnterAsync(databasePath, item.MovieId, videoPaths, token);
         var planned = new List<SafeDeletePathPreview>();
         var sharedPaths = await SharedPathsAsync(db, item.MovieId, token, candidates: videoPaths);
         foreach (var file in files.DistinctBy(file => ReferenceKey(file.Path))) {
             bool shared = sharedPaths.Contains(ReferenceKey(file.Path));
-            if (shared && file.Kind == "Video") throw new InvalidOperationException("所选影片的视频路径被其他影片或资源引用，禁止删除。");
-            if (file.Kind != "Video") { planned.Add(file with { IdentityTicket = null, WillDelete = false, Status = shared ? "Shared" : "Retained", Reason = shared ? "保留共享资源。" : "本次保留，后续通过孤立资源扫描检查。" }); continue; }
-            PermanentFileIdentity identity = await permanentFiles!.InspectAsync(file.Path, item.MovieId, token);
-            bool exists = identity.Ticket != "missing";
-            planned.Add(file with {
-                IdentityTicket = identity.Ticket,
-                Exists = exists,
-                Status = exists ? "Ready" : "Missing",
-                Reason = exists ? null : "文件不存在，仅删除资料库记录。",
-                Size = identity.Size,
-                WillDelete = true,
-            });
+            if (file.Kind != "Video") {
+                planned.Add(file with { IdentityTicket = null, WillDelete = false, Status = shared ? "Shared" : "Retained", Reason = shared ? "保留共享资源。" : "本次保留，后续通过孤立资源检查。" });
+                continue;
+            }
+            try {
+                PermanentFileIdentity identity = await permanentFiles!.InspectAsync(file.Path, item.MovieId, token);
+                if (shared) throw new InvalidOperationException("所选影片的视频路径被其他影片或资源引用，禁止删除。");
+                bool exists = identity.Ticket != "missing";
+                planned.Add(file with {
+                    IdentityTicket = identity.Ticket,
+                    Exists = exists,
+                    Status = exists ? "Ready" : "Missing",
+                    Reason = exists ? null : "文件不存在，仅删除资料库记录。",
+                    Size = identity.Size,
+                    WillDelete = true,
+                });
+            } catch (UnauthorizedAccessException) {
+                bool markedMissing = videoStates.TryGetValue(ReferenceKey(file.Path), out string? state)
+                    && string.Equals(state, "Missing", StringComparison.OrdinalIgnoreCase);
+                bool legacyWindowsOnLinux = OperatingSystem.IsLinux() && IsWindowsAbsolutePath(file.Path);
+                if (!markedMissing && !legacyWindowsOnLinux && SafeFileExists(file.Path)) throw;
+                planned.Add(file with {
+                    IdentityTicket = "db-only-missing",
+                    Exists = false,
+                    Status = "Missing",
+                    Reason = "历史失效路径（不在当前授权媒体目录），仅清理资料库记录，不触碰磁盘。",
+                    Size = 0,
+                    WillDelete = false,
+                });
+            }
         }
-        bool primaryExists = planned.FirstOrDefault(file => file.Kind == "Video")?.Exists ?? false;
-        return item with { PrimaryExists = primaryExists, Files = planned, EstimatedBytes = planned.Where(file => file.WillDelete).Sum(file => file.Size) };
+        bool primaryExists = planned.Any(file => file.Kind == "Video" && file.Exists);
+        var warnings = item.Warnings.ToList();
+        if (videoPaths.Length == 0)
+            warnings.Add("所选影片没有已登记的视频文件，确认后将仅彻底清理资料库记录（含评分、标签与历史）。");
+        else if (!primaryExists)
+            warnings.Add("所选影片无现存视频文件，确认后仅清理资料库记录，不触碰磁盘。");
+        return item with { PrimaryExists = primaryExists, Files = planned, EstimatedBytes = planned.Where(file => file.WillDelete).Sum(file => file.Size), Warnings = warnings };
     }
 
     private static async Task<List<SafeDeletePathPreview>> RegisteredFilesAsync(SqliteConnection db, SafeDeleteMoviePreview item, CancellationToken token, SqliteTransaction? tx = null)
@@ -477,7 +508,27 @@ public sealed partial class SafeDeleteWorkflowService(
         return found;
     }
 
-    private static string ReferenceKey(string path) => MediaMutationGuard.ResolveHostPath(path);
+    private static string ReferenceKey(string path)
+    {
+        try { return MediaMutationGuard.ResolveHostPath(path); }
+        catch { return (path ?? string.Empty).Trim(); }
+    }
+
+    private static string NormalizePathForKey(string path)
+    {
+        try { return Path.GetFullPath(path); }
+        catch { return (path ?? string.Empty).Trim(); }
+    }
+
+    private static bool IsWindowsAbsolutePath(string path) =>
+        (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] is '\\' or '/'))
+        || path.StartsWith(@"\\", StringComparison.Ordinal);
+
+    private static bool SafeFileExists(string path)
+    {
+        try { return File.Exists(path); }
+        catch { return false; }
+    }
 
     private static async Task<HashSet<string>> SharedPathsAsync(SqliteConnection db, long movieId, CancellationToken token, SqliteTransaction? tx = null, IEnumerable<string>? candidates = null)
     {
@@ -578,7 +629,12 @@ public sealed partial class SafeDeleteWorkflowService(
             int filesDeletedSoFar = 0;
             foreach (var file in item.Files) {
                 await EnsureRunnableAsync(taskId, token);
-                if (!file.WillDelete) { files.Add(new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", "资源已保留，后续通过孤立资源检查。")); continue; }
+                if (!file.WillDelete) {
+                    files.Add(file.Kind == "Video" && file.Status == "Missing"
+                        ? new(file.Path, file.Kind, "Missing", "历史失效或不在当前授权目录，已跳过磁盘删除并清理资料库记录。")
+                        : new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", "资源已保留，后续通过孤立资源检查。"));
+                    continue;
+                }
                 try {
                     phase = "FileDelete";
                     using var fileDiagnostic = new DeleteDiagnosticStage("DELETE_FILE", taskId, item.MovieId, 1);
@@ -626,7 +682,11 @@ public sealed partial class SafeDeleteWorkflowService(
             if (duplicateMerge is not null)
                 await ReleaseDuplicateKeeperIfFinishedAsync(final, commit, taskId, duplicateMerge.KeepMovieId,
                     allMerges!, token);
-            var success = new SafeDeleteMovieResult(item.MovieId, item.Code, "Success", "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。", files.ToArray(), result.AuditId);
+            var success = new SafeDeleteMovieResult(item.MovieId, item.Code, "Success",
+                filesToDeleteCount == 0
+                    ? "所选影片已无现存视频文件，资料库记录已清理。"
+                    : "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。",
+                files.ToArray(), result.AuditId);
             await SaveMovieReceiptAsync(taskId, success, token, final, commit);
             await commit.CommitAsync(token);
             LibraryCacheVersion.BumpMetadata(databasePath);
@@ -689,12 +749,12 @@ public sealed partial class SafeDeleteWorkflowService(
         exists.Parameters.AddWithValue("$movie", item.MovieId);
         if (Convert.ToInt64(await exists.ExecuteScalarAsync(token)) == 0)
             throw new IOException("影片记录已不存在，旧任务不能继续删除文件；请核实原任务结果。");
-        var known = item.Files.Select(file => Path.GetFullPath(file.Path)).ToHashSet(StringComparer.Ordinal);
+        var known = item.Files.Select(file => NormalizePathForKey(file.Path)).ToHashSet(StringComparer.Ordinal);
         await using var read = db.CreateCommand(); read.Transaction = tx;
         read.CommandText = "SELECT FilePath FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video'";
         read.Parameters.AddWithValue("$movie", item.MovieId);
         await using (var rows = await read.ExecuteReaderAsync(token))
-            while (await rows.ReadAsync(token)) if (!known.Contains(Path.GetFullPath(rows.GetString(0)))) throw new IOException("确认后影片新增视频文件，请重新核查原任务，未删除新增视频。");
+            while (await rows.ReadAsync(token)) if (!known.Contains(NormalizePathForKey(rows.GetString(0)))) throw new IOException("确认后影片新增视频文件，请重新核查原任务，未删除新增视频。");
         read.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='FileOperationJournal'";
         if(Convert.ToInt64(await read.ExecuteScalarAsync(token))>0) {
             read.CommandText="SELECT COUNT(*) FROM FileOperationJournal WHERE MovieId=$movie AND Status IN ('Planned','Moved','RecoveryRequired','Failed')";
@@ -1053,7 +1113,7 @@ public sealed partial class SafeDeleteWorkflowService(
             items = items.Select(item => new {
                 item.MovieId,
                 item.Code,
-                files = item.Files.Select(file => new { file.Kind, Path = Path.GetFullPath(file.Path), file.Exists, file.Size, file.WillDelete, file.IdentityTicket })
+                files = item.Files.Select(file => new { file.Kind, Path = NormalizePathForKey(file.Path), file.Exists, file.Size, file.WillDelete, file.IdentityTicket })
             })
         });
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("lmm-safe-delete|" + state))).ToLowerInvariant();

@@ -29,6 +29,7 @@ export default function MediaPage() {
     const seriesId = numericParam(params, 'seriesId')
     const studioId = numericParam(params, 'studioId')
     const libraryId = numericParam(params, 'libraryId')
+    const recentDays = numericParam(params, 'recentDays')
     const health = params.get('health')
     const healthFilter = isMetadataHealthFilter(health) ? health : undefined
     const label = actorId ? `演员：${params.get('actorName') || actorId}` :
@@ -38,8 +39,9 @@ export default function MediaPage() {
       genreId ? `标签：${params.get('genreName') || genreId}` :
       seriesId ? `系列：${params.get('seriesName') || seriesId}` :
       studioId ? `厂商：${params.get('studioName') || studioId}` :
-      libraryId ? `媒体库：${params.get('libraryName') || libraryId}` : ''
-    return { defaults: { actorId, directorId, movieTagId, customTagId, genreId, seriesId, studioId, libraryId, metadataStatus: healthFilter === 'missing-media' ? undefined : healthFilter, fileStatus: healthFilter === 'missing-media' ? 'missing' : undefined } satisfies MovieWallDefaults, label: healthFilter ? metadataHealthFilters[healthFilter] : label }
+      libraryId ? `媒体库：${params.get('libraryName') || libraryId}` :
+      recentDays ? `最近 ${recentDays} 天新增` : ''
+    return { defaults: { actorId, directorId, movieTagId, customTagId, genreId, seriesId, studioId, libraryId, recentDays, metadataStatus: healthFilter === 'missing-media' ? undefined : healthFilter, fileStatus: healthFilter === 'missing-media' ? 'missing' : undefined } satisfies MovieWallDefaults, label: healthFilter ? metadataHealthFilters[healthFilter] : label }
   }, [params])
   const [notice, setNotice] = useState('')
   const [syncLaunchSummary, setSyncLaunchSummary] = useState<{ previewCount: number; result: FilteredMovieSyncResult }>()
