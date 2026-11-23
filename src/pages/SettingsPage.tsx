@@ -7,7 +7,7 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
 import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography, type SwitchProps } from '@mui/material'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useBlocker, useSearchParams } from 'react-router'
+import { useBlocker, useNavigate, useSearchParams } from 'react-router'
 import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
 import { BrandMark } from '@/components/BrandMark'
 import { HelpTip } from '@/components/HelpTip'
@@ -46,16 +46,17 @@ import { describeFolder, selectFile, selectFolder } from '@/services/pathPicker'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
 import { useColorMode } from '@/themes/ThemeContext'
 import { formatBytes, pathBaseName } from '@/utils/format'
+import { toggleRenameToken } from '@/utils/renameTemplate'
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
 import { serialPoll } from '@/services/serialPoll'
 import type { BridgeHealth } from '@/types/media'
-import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, JavBusSettings, LogCleanupPreview, LogCleanupResult, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
+import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, JavBusSettings, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
 const categories = [
   ['general', '常规'], ['dataServer', '数据服务器'], ['appearance', '外观'], ['playback', '播放器设置'],
-  ['plugins', '插件中心'], ['rename', '重命名'], ['mediaStorage', '媒体资源'], ['shortcuts', '快捷键'], ['data', '数据与备份'], ['automation', '自动化任务'], ['diagnostics', '日志与诊断'], ['about', '关于'],
+  ['plugins', '插件中心'], ['rename', '重命名'], ['mediaStorage', '媒体资源'], ['shortcuts', '快捷键'], ['data', '数据与备份'], ['automation', '自动化任务'], ['diagnostics', '系统诊断'], ['about', '关于'],
 ] as const
 
 type Category = (typeof categories)[number][0]
@@ -101,6 +102,26 @@ const automationScheduleLabel = (schedule: { scheduleKind: string; intervalMinut
   return schedule.scheduleKind === 'daily' ? `每天 ${schedule.runAt || '未设置'}` : '手动'
 }
 const automationStatusLabel = (status?: string | null) => ({ Completed: '本周期完成', CompletedWithWarnings: '完成（有提示）', Success: '本周期完成', Running: '正在执行', Preparing: '准备中', Failed: '执行失败', Blocked: '已阻塞', Cancelled: '已取消', Skipped: '已跳过', Pending: '等待执行', Paused: '已暂停' }[status || ''] || '尚未执行')
+const automationRunStatusLabel = (status?: string | null) => ({ Completed: '完成', CompletedWithWarnings: '完成（有提示）', Success: '完成', Running: '正在执行', Preparing: '准备中', Failed: '失败', Blocked: '已阻塞', Cancelled: '已取消', Skipped: '已跳过', Pending: '等待执行', Paused: '已暂停' }[status || ''] || (status || '未知'))
+const automationRunStatusTone = (status?: string | null): 'success' | 'warning' | 'error' | 'info' | 'neutral' => {
+  if (status === 'Completed' || status === 'Success') return 'success'
+  if (status === 'CompletedWithWarnings' || status === 'Skipped' || status === 'Paused') return 'warning'
+  if (status === 'Failed' || status === 'Blocked') return 'error'
+  if (status === 'Running' || status === 'Preparing' || status === 'Pending') return 'info'
+  return 'neutral'
+}
+function formatRunDuration(startedAt?: string | null, finishedAt?: string | null) {
+  if (!startedAt) return '—'
+  if (!finishedAt) return '执行中'
+  const ms = new Date(finishedAt).getTime() - new Date(startedAt).getTime()
+  if (!Number.isFinite(ms) || ms < 0) return '—'
+  if (ms < 1000) return '< 1 秒'
+  const totalSec = Math.round(ms / 1000)
+  if (totalSec < 60) return `${totalSec} 秒`
+  const min = Math.floor(totalSec / 60)
+  const sec = totalSec % 60
+  return sec > 0 ? `${min} 分 ${sec} 秒` : `${min} 分钟`
+}
 const automationRunLabel = (run: { scheduleId: number; scheduleKey: string }, plans: Awaited<ReturnType<typeof bridge.automationPlans>>, custom: Awaited<ReturnType<typeof bridge.customAutomationPlans>>) => {
   for (const plan of plans) {
     const schedule = plan.schedules.find(item => item.id === run.scheduleId)
@@ -112,6 +133,7 @@ const automationRunLabel = (run: { scheduleId: number; scheduleKey: string }, pl
 }
 
 function AutomationSection() {
+  const navigate = useNavigate()
   const [plans, setPlans] = useState<Awaited<ReturnType<typeof bridge.automationPlans>>>([])
   const [custom, setCustom] = useState<Awaited<ReturnType<typeof bridge.customAutomationPlans>>>([])
   const [tab, setTab] = useState<'builtIn' | 'custom' | 'runs'>('builtIn')
@@ -120,12 +142,22 @@ function AutomationSection() {
   const [draft, setDraft] = useState<AutomationDraft>({ name: '', description: '', check: 'MetadataCompleteness', kind: 'manual', intervalHours: '1', runAt: '', day: '1', enabled: false })
   const [draftBaseline, setDraftBaseline] = useState('')
   const [runs, setRuns] = useState<AutomationPlanRun[]>([])
+  const [runPlanFilter, setRunPlanFilter] = useState('all')
+  const [runStatusFilter, setRunStatusFilter] = useState('all')
+  const [runPage, setRunPage] = useState(0)
+  const [runsLoading, setRunsLoading] = useState(false)
   const [cleanupItems, setCleanupItems] = useState<Awaited<ReturnType<typeof bridge.automationCleanupItems>>>([])
   const [cleanupLoadError, setCleanupLoadError] = useState('')
   const [message, setMessage] = useState('')
   const load = useCallback(async () => { const [nextPlans, nextCustom] = await Promise.all([bridge.automationPlans(), bridge.customAutomationPlans()]); setPlans(nextPlans.filter(plan => plan.planKey !== 'database_backup')); setCustom(nextCustom) }, [])
+  const loadRuns = useCallback(async () => {
+    setRunsLoading(true)
+    try { setRuns(await bridge.automationAllRuns()) }
+    catch (reason) { setMessage((reason as Error).message) }
+    finally { setRunsLoading(false) }
+  }, [])
   useEffect(() => { void load().catch(reason => setMessage((reason as Error).message)) }, [load])
-  useEffect(() => { if (tab === 'runs') void bridge.automationAllRuns().then(setRuns).catch(reason => setMessage((reason as Error).message)) }, [tab])
+  useEffect(() => { if (tab === 'runs') void loadRuns() }, [tab, loadRuns])
   const setBusy = (key: string, value: boolean) => setBusyKeys(current => value ? [...new Set([...current, key])] : current.filter(item => item !== key))
   const toggle = async (id: number, enabled: boolean, isCustom: boolean) => {
     const key = `${isCustom ? 'custom' : 'plan'}-${id}`
@@ -207,12 +239,33 @@ function AutomationSection() {
     ? (draft.name.includes('增量') ? '仅执行数据库关联、路径与任务状态轻量检查，扫描只记录问题，不自动修改任何数据。' : '执行完整只读健康检查并刷新快照，按媒体库类型区分检查口径，不自动修复或删除数据。')
     : editingPlan?.planKey === 'actor_profile_complete'
       ? '按批次补全缺失头像或基础资料的演员（优先使用 Amane / MetaTube 缓存头像），不会覆盖已手动编辑的字段。'
-      : draft.name.includes('增量') ? '定期检查已配置媒体库中新增或发生变化的文件，只处理变化内容；不会删除正式影片，也不会覆盖评分、收藏和标签。'
-      : draft.name.includes('全库') ? '遍历已配置媒体库并核对文件与数据库状态，可能比增量扫描耗时更长；不会自动删除原始影片或个人数据。'
-      : draft.name.includes('元数据') ? '检查标准媒体库中资料缺失的影片并补充已有来源支持的内容；完整资料会跳过，不强制重刮、不覆盖人工修改、评分、收藏、标签或有效图片。'
-      : draft.name.includes('清理') ? '按固定规则分批清理所有到期任务历史、超过 30 天的应用历史日志、到期补全报告及过期临时目录；不会清理原始影片、正式图片、NFO、数据库文件、WAL 或个人数据。'
-      : editing?.customId !== undefined ? ({ MetadataCompleteness: '只读检查标准媒体库影片元数据完整度，生成结果，不自动修改影片资料。', OrphanResources: '检查缺少有效业务引用的资源，生成报告，不自动删除图片或媒体文件。', LongRunningTasks: '检查运行时间异常的任务并提示，不自动取消或终止任务。' }[draft.check] || '这是只读检查计划，不会自动修改媒体或任务数据。')
-      : '配置该自动化计划的执行周期和时间。'
+      : editingPlan?.planKey === 'smart_auto_tag'
+        ? '扫描文件名、外挂字幕与刮削词，高可信度自动补打字幕 / 无码 / AI-破解 / 有码等非评分标签；尊重人工纠错记忆且绝不自动打评分标签。'
+        : editingPlan?.planKey === 'orphan_resource_scan'
+          ? '定期只读扫描磁盘孤立资源并刷新统计，不会自动删除任何文件。'
+          : editingPlan?.planKey === 'missing_screenshot_backfill'
+            ? '为尚无截图的影片按批补抽最佳截图；普通/文件夹库缺少封面时自动选择最佳截图为封面，标准库绝不覆盖已有海报/背景图。'
+            : draft.name.includes('增量') ? '定期检查已配置媒体库中新增或发生变化的文件，只处理变化内容；不会删除正式影片，也不会覆盖评分、收藏和标签。'
+            : draft.name.includes('全库') ? '遍历已配置媒体库并核对文件与数据库状态，可能比增量扫描耗时更长；不会自动删除原始影片或个人数据。'
+            : draft.name.includes('元数据') ? '检查标准媒体库中资料缺失的影片并补充已有来源支持的内容；完整资料会跳过，不强制重刮、不覆盖人工修改、评分、收藏、标签或有效图片。'
+            : draft.name.includes('清理') ? '按固定规则分批清理所有到期任务历史、超过 30 天的应用历史日志、到期补全报告及过期临时目录；不会清理原始影片、正式图片、NFO、数据库文件、WAL 或个人数据。'
+            : editing?.customId !== undefined ? ({ MetadataCompleteness: '只读检查标准媒体库影片元数据完整度，生成结果，不自动修改影片资料。', OrphanResources: '检查缺少有效业务引用的资源，生成报告，不自动删除图片或媒体文件。', LongRunningTasks: '检查运行时间异常的任务并提示，不自动取消或终止任务。' }[draft.check] || '这是只读检查计划，不会自动修改媒体或任务数据。')
+            : '配置该自动化计划的执行周期和时间。'
+  const runEntries = useMemo(() => runs.map(item => ({
+    run: item,
+    label: automationRunLabel(item, plans, custom),
+  })), [runs, plans, custom])
+  const runPlanOptions = useMemo(() => Array.from(new Set(runEntries.map(item => item.label))).sort((a, b) => a.localeCompare(b, 'zh-Hans-CN')), [runEntries])
+  const filteredRuns = useMemo(() => runEntries.filter(({ run: r, label }) => {
+    if (runPlanFilter !== 'all' && label !== runPlanFilter) return false
+    if (runStatusFilter === 'success') return r.status === 'Completed' || r.status === 'CompletedWithWarnings' || r.status === 'Success'
+    if (runStatusFilter === 'failed') return r.status === 'Failed' || r.status === 'Blocked'
+    return true
+  }), [runEntries, runPlanFilter, runStatusFilter])
+  const RUNS_PAGE_SIZE = 20
+  const runTotalPages = Math.max(1, Math.ceil(filteredRuns.length / RUNS_PAGE_SIZE))
+  const safeRunPage = Math.min(runPage, runTotalPages - 1)
+  const visibleRuns = filteredRuns.slice(safeRunPage * RUNS_PAGE_SIZE, (safeRunPage + 1) * RUNS_PAGE_SIZE)
   const row = (plan: (typeof plans)[number]) => {
     const scheduleRows = plan.schedules.map(schedule => <TableRow key={schedule.id}>
       <TableCell sx={{ pl: plan.schedules.length > 1 ? 4 : 2, fontWeight: 700 }}>{plan.schedules.length > 1 ? `${plan.name} · ${schedule.name || (schedule.scheduleKey === 'incremental' ? '增量' : schedule.scheduleKey === 'full' ? '全量' : schedule.scheduleKey)}` : plan.name}</TableCell>
@@ -228,16 +281,66 @@ function AutomationSection() {
     <Stack direction="row" spacing={1}><Button variant={tab === 'builtIn' ? 'contained' : 'outlined'} onClick={() => setTab('builtIn')}>内置计划</Button><Button variant={tab === 'custom' ? 'contained' : 'outlined'} onClick={() => setTab('custom')}>自定义计划</Button><Button variant={tab === 'runs' ? 'contained' : 'outlined'} onClick={() => setTab('runs')}>执行记录</Button></Stack>
     {tab === 'builtIn' && <TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{plans.flatMap(row)}</TableBody></Table></TableContainer>}
     {tab === 'custom' && <Stack spacing={1}><Box sx={{ display: 'flex', justifyContent: 'flex-end' }}><Button variant="contained" onClick={createCustom}>新建计划</Button></Box><TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{custom.map(plan => <TableRow key={plan.id}><TableCell sx={{ fontWeight: 700 }}>{plan.name}</TableCell><TableCell>{automationKindLabel(plan.schedule.scheduleKind)}</TableCell><TableCell>{automationScheduleLabel(plan.schedule)}</TableCell><TableCell>{automationStatusLabel(plan.schedule.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled && plan.schedule.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value, true)}/></TableCell><TableCell>{plan.isEnabled && plan.schedule.isEnabled && plan.schedule.nextRunAt ? new Date(plan.schedule.nextRunAt).toLocaleString() : '未安排'}</TableCell><TableCell><Button size="small" onClick={() => openCustom(plan)}>配置</Button><Button size="small" color="error" onClick={() => window.confirm('删除此自定义计划？') && void bridge.deleteCustomAutomationPlan(plan.id).then(load)}>删除</Button></TableCell></TableRow>)}</TableBody></Table></TableContainer></Stack>}
-    {tab === 'runs' && <Paper variant="outlined" sx={{ p: 1.5 }}>{runs.length === 0 ? <Typography color="text.secondary">暂无执行记录</Typography> : runs.map(run => <Box key={run.id} sx={{ py: .75, borderBottom: 1, borderColor: 'divider' }}><Typography variant="body2">{automationRunLabel(run, plans, custom)} · {automationStatusLabel(run.status)} · {run.startedAt ? new Date(run.startedAt).toLocaleString() : '等待执行'}</Typography>{run.errorMessage && <Typography variant="caption" color="error">{run.errorMessage}</Typography>}</Box>)}</Paper>}
+    {tab === 'runs' && <Stack spacing={1.25}>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+        <TextField select size="small" label="计划" value={runPlanFilter} onChange={e => { setRunPlanFilter(e.target.value); setRunPage(0) }} sx={{ minWidth: 180 }}>
+          <MenuItem value="all">全部计划</MenuItem>
+          {runPlanOptions.map(label => <MenuItem key={label} value={label}>{label}</MenuItem>)}
+        </TextField>
+        <TextField select size="small" label="状态" value={runStatusFilter} onChange={e => { setRunStatusFilter(e.target.value); setRunPage(0) }} sx={{ minWidth: 140 }}>
+          <MenuItem value="all">全部状态</MenuItem>
+          <MenuItem value="success">成功</MenuItem>
+          <MenuItem value="failed">失败</MenuItem>
+        </TextField>
+        <Box sx={{ flex: 1 }}/>
+        <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={runsLoading} onClick={() => void loadRuns()}>{runsLoading ? '刷新中…' : '刷新记录'}</Button>
+      </Stack>
+      <TableContainer component={Paper} variant="outlined">
+        <Table size="small">
+          <TableHead>
+            <TableRow>
+              <TableCell>计划名称</TableCell>
+              <TableCell sx={{ width: 110 }}>状态</TableCell>
+              <TableCell sx={{ width: 175 }}>开始时间</TableCell>
+              <TableCell sx={{ width: 96 }}>耗时</TableCell>
+              <TableCell>说明 / 关联任务</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {visibleRuns.length === 0 ? (
+              <TableRow><TableCell colSpan={5}><Typography variant="body2" color="text.secondary" sx={{ py: 1.5, textAlign: 'center' }}>{runsLoading ? '正在读取执行记录…' : '暂无符合条件的执行记录'}</Typography></TableCell></TableRow>
+            ) : visibleRuns.map(({ run, label }) => (
+              <TableRow key={run.id} hover>
+                <TableCell sx={{ fontWeight: 700 }}>{label}</TableCell>
+                <TableCell><StatusBadge tone={automationRunStatusTone(run.status)} label={automationRunStatusLabel(run.status)}/></TableCell>
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>{run.startedAt ? new Date(run.startedAt).toLocaleString() : '等待执行'}</TableCell>
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>{formatRunDuration(run.startedAt, run.finishedAt)}</TableCell>
+                <TableCell>
+                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                    {run.errorMessage ? <Typography variant="caption" color="error" sx={{ overflowWrap: 'anywhere' }}>{run.errorMessage}</Typography> : <Typography variant="caption" color="text.secondary">{run.status === 'Running' ? '正在执行' : '执行正常'}</Typography>}
+                    {run.taskId && <Button size="small" variant="text" onClick={() => navigate('/tasks')} sx={{ py: 0, minHeight: 24 }}>任务 #{run.taskId}</Button>}
+                  </Stack>
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </TableContainer>
+      {filteredRuns.length > RUNS_PAGE_SIZE && (
+        <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', justifyContent: 'flex-end' }}>
+          <Button size="small" disabled={safeRunPage === 0} onClick={() => setRunPage(p => Math.max(0, p - 1))}>上一页</Button>
+          <Typography variant="caption" color="text.secondary">第 {safeRunPage + 1} / {runTotalPages} 页（共 {filteredRuns.length} 条）</Typography>
+          <Button size="small" disabled={safeRunPage >= runTotalPages - 1} onClick={() => setRunPage(p => Math.min(runTotalPages - 1, p + 1))}>下一页</Button>
+        </Stack>
+      )}
+    </Stack>}
     <Dialog open={editing !== null} onClose={closeEditor} fullWidth maxWidth="sm"><DialogTitle>{editing?.customId !== undefined ? (editing.customId === 0 ? '新建自定义计划' : '配置自定义计划') : `配置${draft.name}`}</DialogTitle><DialogContent dividers><Stack spacing={1.5} sx={{ pt: .5 }}><Typography variant="body2" color="text.secondary">{explanation}</Typography>{editing?.customId !== undefined && <><TextField label="计划名称" value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} fullWidth/><TextField select label="检查类型" value={draft.check} onChange={e => setDraft({ ...draft, check: e.target.value })} fullWidth>{[['MetadataCompleteness', '元数据完整度检查'], ['OrphanResources', '孤立资源检查'], ['LongRunningTasks', '长时间未完成任务检查']].map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}</TextField></>}<TextField select label="执行周期" value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as AutomationDraft['kind'] })} fullWidth>{[['interval', '每隔 N 小时'], ['daily', '每天'], ['weekly', '每周']].map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}</TextField>{draft.kind === 'interval' && <TextField label="间隔小时数" type="number" value={draft.intervalHours} onChange={e => setDraft({ ...draft, intervalHours: e.target.value })} fullWidth/>}{draft.kind === 'daily' && <TextField label="执行时间" type="time" value={draft.runAt} onChange={e => setDraft({ ...draft, runAt: e.target.value })} fullWidth/>}{draft.kind === 'weekly' && <Stack direction="row" spacing={1}><TextField select label="星期" value={draft.day} onChange={e => setDraft({ ...draft, day: e.target.value })} fullWidth>{automationDays.map(day => <MenuItem key={day.value} value={day.value}>{day.label}</MenuItem>)}</TextField><TextField label="执行时间" type="time" value={draft.runAt} onChange={e => setDraft({ ...draft, runAt: e.target.value })} fullWidth/></Stack>}{editing?.planId && plans.find(plan => plan.id === editing.planId)?.planKey === 'cleanup' && <Box sx={{ mt: 1 }}>
-      <Typography variant="subtitle2" sx={{ mb: 1 }}>清理项目与最近一次结果（规则不可修改）</Typography>
-      {cleanupLoadError && <Alert severity="error">清理记录读取失败：{cleanupLoadError}</Alert>}
-      {!cleanupLoadError && cleanupItems.length === 0 && <Typography color="text.secondary">正在读取清理记录…</Typography>}
+      <Typography variant="subtitle2" sx={{ mb: 1 }}>清理项目与保留周期（规则固定）</Typography>
+      {cleanupLoadError && <Alert severity="error">清理项目读取失败：{cleanupLoadError}</Alert>}
+      {!cleanupLoadError && cleanupItems.length === 0 && <Typography color="text.secondary">正在读取清理项目…</Typography>}
       {cleanupItems.map(item => <Paper key={item.key} variant="outlined" sx={{ p: 1.25, mb: 1 }}>
         <Typography variant="body2" sx={{ fontWeight: 700 }}>{item.name} · {item.retention}</Typography>
-        <Typography variant="body2">{item.content}</Typography>
-        <Typography variant="caption" color="text.secondary">上次执行：{item.lastExecutedAt ? new Date(item.lastExecutedAt).toLocaleString() : '尚未执行'} · 检查 {item.checkedCount ?? '—'} · 清理 {item.deletedCount ?? '—'} · {item.status === 'Completed' ? '完成' : item.status === 'Failed' ? '失败' : '尚未执行'}</Typography>
-        {item.failureReason && <Typography variant="body2" color="error">失败原因：{item.failureReason}</Typography>}
+        <Typography variant="body2" color="text.secondary">{item.content}</Typography>
       </Paper>)}
     </Box>}</Stack></DialogContent><DialogActions><Button onClick={closeEditor}>取消</Button><Button variant="contained" onClick={() => void save()} disabled={busyKeys.length > 0}>保存</Button></DialogActions></Dialog>
   </Stack>
@@ -264,8 +367,6 @@ export default function SettingsPage() {
   const [defaults, setDefaults] = useState<UnifiedSettings>()
   const [diagnostics, setDiagnostics] = useState<SystemDiagnostic>()
   const [cachePreview, setCachePreview] = useState<ImageCachePreview>()
-  const [logPreview, setLogPreview] = useState<LogCleanupPreview>()
-  const [logIncludeAll, setLogIncludeAll] = useState(false)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult>()
   const [backupPath, setBackupPath] = useState('')
   const [backupValidation, setBackupValidation] = useState<BackupValidation>()
@@ -448,21 +549,6 @@ export default function SettingsPage() {
     catch (reason) { setError((reason as Error).message) }
     finally { setBusy(false); setConfirm(undefined) }
   }
-  const FIXED_LOG_RETENTION_DAYS = 30
-  const previewLogs = (includeAll = logIncludeAll) => bridge.logCleanupPreview(FIXED_LOG_RETENTION_DAYS, includeAll).then(setLogPreview).catch((reason: Error) => setError(reason.message))
-  const cleanupLogs = async () => {
-    if (!logPreview) return
-    setBusy(true); setError('')
-    try {
-      const result: LogCleanupResult = await bridge.cleanupLogs(FIXED_LOG_RETENTION_DAYS, logIncludeAll, logPreview.confirmationToken)
-      setLogPreview(undefined)
-      setNotice(`${result.message} 释放 ${formatBytes(result.freedBytes, { empty: '0 MB', decimals: 1 })}。`)
-    } catch (reason) {
-      setError((reason as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
   const checkUpdates = () => run(async () => {
     const result = await bridge.checkUpdates()
     setUpdateResult(result)
@@ -564,7 +650,7 @@ export default function SettingsPage() {
         {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
         {category === 'automation' && <AutomationSection/>}
         {category === 'diagnostics' && <Stack spacing={2}>
-          <LogsSection diagnostics={diagnostics} logPreview={logPreview} includeAll={logIncludeAll} setIncludeAll={setLogIncludeAll} runDiagnostics={() => { void bridge.settingsDiagnostics().then(setDiagnostics).catch((reason: Error) => setError(reason.message)) }} previewLogs={() => { void previewLogs() }}/>
+          <LogsSection diagnostics={diagnostics} runDiagnostics={() => { void bridge.settingsDiagnostics().then(setDiagnostics).catch((reason: Error) => setError(reason.message)) }}/>
           <PerformanceDiagnosticsSection/>
           <Suspense fallback={<Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={24}/></Box>}><ProviderPlayground/></Suspense>
         </Stack>}
@@ -605,22 +691,6 @@ export default function SettingsPage() {
         <Button onClick={closeLeavePrompt}>继续编辑</Button>
         <Button variant="contained" disabled={busy} onClick={() => void finishLeave('save')}>{busy ? '正在保存...' : '保存并离开'}</Button>
       </DialogActions>
-    </Dialog>
-    <Dialog open={Boolean(logPreview)} onClose={() => !busy && setLogPreview(undefined)} fullWidth maxWidth="md">
-      <DialogTitle>确认清理历史日志</DialogTitle>
-      <DialogContent dividers>
-        {logPreview && <Stack spacing={1.5}>
-          <Alert severity={logPreview.deletableCount ? 'warning' : 'info'}>将删除 {logPreview.deletableCount} 个历史日志，预计释放 {formatBytes(logPreview.deletableBytes, { empty: '0 MB', decimals: 1 })}。当前活动日志不会删除。</Alert>
-          <Typography variant="body2" color="text.secondary">目录：{logPreview.logDirectory}</Typography>
-          <Stack spacing={0.75}>{logPreview.files.slice(0, 24).map(file => <Paper key={file.path} variant="outlined" sx={{ p: 1, borderRadius: 1.5 }}>
-            <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ justifyContent: 'space-between' }}>
-              <Box><Typography sx={{ fontWeight: 800 }}>{file.name}</Typography><Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{file.path}</Typography></Box>
-              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><StatusBadge tone={file.eligible ? 'warning' : 'success'} label={file.reason}/><Typography variant="body2">{formatBytes(file.bytes, { empty: '0 MB', decimals: 1 })}</Typography></Stack>
-            </Stack>
-          </Paper>)}</Stack>
-        </Stack>}
-      </DialogContent>
-      <DialogActions><Button onClick={() => setLogPreview(undefined)} disabled={busy}>取消</Button><Button color="error" variant="contained" disabled={busy || !logPreview?.deletableCount} onClick={cleanupLogs}>{busy ? '清理中...' : '确认清理'}</Button></DialogActions>
     </Dialog>
     <Snackbar open={Boolean(notice)} autoHideDuration={2500} onClose={() => setNotice('')} message={notice}/>
   </WorkspacePage>
@@ -1297,32 +1367,19 @@ function DiagnosticValue({ label, value }: { label: string; value: string }) {
   return <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 1.5 }}><Typography variant="caption" color="text.secondary">{label}</Typography><Typography sx={{ fontWeight: 800, overflowWrap: 'anywhere' }}>{value}</Typography></Paper>
 }
 
-function LogsSection({ diagnostics, logPreview, includeAll, setIncludeAll, runDiagnostics, previewLogs }: {
+function LogsSection({ diagnostics, runDiagnostics }: {
   diagnostics?: SystemDiagnostic
-  logPreview?: LogCleanupPreview
-  includeAll: boolean
-  setIncludeAll: (value: boolean) => void
   runDiagnostics: () => void
-  previewLogs: () => void
 }) {
-  return <Stack spacing={2}>
-    <SurfaceSection title="日志清理" description="只清理应用日志目录中的历史日志，不删除数据库、配置、任务记录或当前正在写入的日志。">
-      <Stack spacing={1.5}>
-        <Typography variant="body2" color="text.secondary">应用历史日志已纳入「自动化任务 → 自动清理」按固定 30 天周期自动清理；下方可按需手动预览并清理。</Typography>
-        <SettingRow label="手动清理全部历史日志" description="关闭时按 30 天期限筛选，开启时包含全部非活动历史日志。" control={<SettingSwitch checked={includeAll} onChange={event => setIncludeAll(event.target.checked)}/>}/>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          <Button variant="contained" onClick={previewLogs}>预览日志清理</Button>
-          <Button startIcon={<RefreshRoundedIcon/>} variant="outlined" onClick={runDiagnostics}>执行基础诊断</Button>
-        </Stack>
-        {logPreview && <Alert severity={logPreview.deletableCount ? 'warning' : 'info'}>
-          日志目录：{logPreview.logDirectory}。共 {logPreview.fileCount} 个日志，{formatBytes(logPreview.totalBytes, { empty: '0 MB', decimals: 1 })}；可删除 {logPreview.deletableCount} 个，预计释放 {formatBytes(logPreview.deletableBytes, { empty: '0 MB', decimals: 1 })}。活动日志保留：{logPreview.activeLogs.join('、') || '无'}。
-        </Alert>}
-      </Stack>
-    </SurfaceSection>
-    <SurfaceSection title="诊断" description="诊断包不包含影片、原始图片、Cookie、Token 或完整个人路径列表。">
-      <Stack spacing={1}>{diagnostics?.checks.map(check => <DiagnosticRow key={check.key} check={check}/>)}</Stack>
-    </SurfaceSection>
-  </Stack>
+  return <SurfaceSection
+    title="诊断"
+    description="诊断包不包含影片、原始图片、Cookie、Token 或完整个人路径列表；历史日志由「自动化任务 → 自动清理」按 30 天周期自动维护。"
+    action={<Button startIcon={<RefreshRoundedIcon/>} size="small" variant="outlined" onClick={runDiagnostics}>执行基础诊断</Button>}
+  >
+    {diagnostics?.checks.length
+      ? <Stack spacing={1}>{diagnostics.checks.map(check => <DiagnosticRow key={check.key} check={check}/>)}</Stack>
+      : <Typography variant="body2" color="text.secondary">点击右上角「执行基础诊断」以检查数据库、路径与服务状态。</Typography>}
+  </SurfaceSection>
 }
 function DiagnosticRow({ check }: { check: DiagnosticCheck }) {
   return <Card variant="outlined"><CardContent sx={{ py: 1, '&:last-child': { pb: 1 } }}><Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><StatusBadge tone={check.status === 'success' ? 'success' : check.status === 'error' ? 'error' : 'warning'} label={check.label}/><Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{check.detail}</Typography></Stack></CardContent></Card>
@@ -1450,8 +1507,8 @@ function renameTemplateValue(display: string) {
 
 function RenameSettingsSection({ value, setValue }: { value: RenameSettings; setValue: (value: RenameSettings) => void }) {
   const inputRef = useRef<HTMLInputElement>(null)
-  const insert = (token: string) => {
-    const template = value.template + token
+  const toggleToken = (token: string) => {
+    const template = toggleRenameToken(value.template, token, value.informationSeparator)
     setValue({ ...value, template })
     requestAnimationFrame(() => { inputRef.current?.focus(); const end = renameTemplateDisplay(template, value.informationSeparator).length; inputRef.current?.setSelectionRange(end, end) })
   }
@@ -1475,7 +1532,7 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
         <SettingRow label="分隔符" description="统一用于字段之间以及标签、演员、类别列表内容之间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={renameSeparatorChoices.some(item => item.value === value.informationSeparator) ? value.informationSeparator : ' - '} options={renameSeparatorChoices.map(item => ({ value: item.value, label: item.label }))} onChange={separator => setValue({ ...value, informationSeparator: separator, listSeparator: separator })}/></Box>}/>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{renameTokens.map(item => {
           const selected = value.template.includes(item.token)
-          return <Button size="small" variant="outlined" color={selected ? 'primary' : 'inherit'} sx={selected ? { fontWeight: 800, borderWidth: 2 } : undefined} key={item.token} onClick={() => insert(item.token)}>{item.label}</Button>
+          return <Button size="small" variant="outlined" color={selected ? 'primary' : 'inherit'} sx={selected ? { fontWeight: 800, borderWidth: 2 } : undefined} key={item.token} onClick={() => toggleToken(item.token)}>{item.label}</Button>
         })}</Stack>
         <TextField label="改名预览" value={`${preview}.mp4`} slotProps={{ input: { readOnly: true } }}/>
       </Stack>

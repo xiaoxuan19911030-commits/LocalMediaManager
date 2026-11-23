@@ -23,44 +23,213 @@ public sealed class TagCatalogService(string databasePath)
     {
         // Recommendations never update associations or the daily management-order cache.
         await using var connection = await OpenAsync(SqliteOpenMode.ReadOnly);
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            WITH Related(MovieId,Reason) AS (
-                SELECT DISTINCT peer.MovieId,'同演员' FROM MovieActors own JOIN MovieActors peer ON peer.ActorId=own.ActorId WHERE own.MovieId=$movie AND peer.MovieId<>$movie
-                UNION SELECT DISTINCT peer.MovieId,'同系列' FROM MovieSeries own JOIN MovieSeries peer ON peer.SeriesId=own.SeriesId WHERE own.MovieId=$movie AND peer.MovieId<>$movie
-                UNION SELECT DISTINCT peer.MovieId,'相同刮削标签' FROM MovieGenres own JOIN MovieGenres peer ON peer.GenreId=own.GenreId WHERE own.MovieId=$movie AND peer.MovieId<>$movie
-            ), Totals AS (
-                SELECT Reason,COUNT(DISTINCT MovieId) AS Total FROM Related GROUP BY Reason
-            ), Qualified AS (
-                SELECT mt.TagId,r.Reason FROM Related r
-                JOIN MovieTags mt ON mt.MovieId=r.MovieId
-                JOIN Tags t ON t.Id=mt.TagId
-                JOIN Totals total ON total.Reason=r.Reason
-                WHERE t.Source IN ('User','LegacyLabel')
-                  AND t.Name NOT IN ('已收藏','我的收藏','新加入','五星','四星','三星','二星','一星')
-                GROUP BY mt.TagId,r.Reason,total.Total
-                HAVING COUNT(DISTINCT r.MovieId)>=2 AND COUNT(DISTINCT r.MovieId)*2>=total.Total
-            ), Evidence AS (
-                SELECT DISTINCT q.TagId,r.MovieId,r.Reason FROM Qualified q
-                JOIN Related r ON r.Reason=q.Reason
-                JOIN MovieTags mt ON mt.MovieId=r.MovieId AND mt.TagId=q.TagId
-            )
-            SELECT t.Id,t.Name,COUNT(DISTINCT e.MovieId),GROUP_CONCAT(DISTINCT e.Reason)
-            FROM Evidence e JOIN Tags t ON t.Id=e.TagId
-            GROUP BY t.Id,t.Name
-            ORDER BY COUNT(DISTINCT e.MovieId) DESC,t.Name COLLATE NOCASE,t.Id LIMIT 30
-            """;
-        command.Parameters.AddWithValue("$movie", movieId);
-        string[] reasonOrder = ["同演员", "同系列", "相同刮削标签"];
-        var result = new List<TagSuggestionDto>();
-        await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            string[] reasons = reader.GetString(3).Split(',');
-            result.Add(new(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2),
-                string.Join("、", reasonOrder.Where(reasons.Contains))));
+        bool hasExclusions = await SqlitePriority.TableExistsAsync(connection, "MovieTagExclusions");
+        bool hasDirectors = await SqlitePriority.TableExistsAsync(connection, "MovieDirectors");
+
+        string title = string.Empty;
+        string description = string.Empty;
+        await using (var meta = connection.CreateCommand()) {
+            meta.CommandText = "SELECT COALESCE(Title,''), COALESCE(Description,'') FROM Movies WHERE Id=$movie LIMIT 1";
+            meta.Parameters.AddWithValue("$movie", movieId);
+            await using var r = await meta.ExecuteReaderAsync();
+            if (await r.ReadAsync()) {
+                title = r.GetString(0);
+                description = r.GetString(1);
+            }
         }
-        return result;
+
+        var existingTagIds = new HashSet<long>();
+        await using (var ownTags = connection.CreateCommand()) {
+            ownTags.CommandText = "SELECT TagId FROM MovieTags WHERE MovieId=$movie";
+            ownTags.Parameters.AddWithValue("$movie", movieId);
+            await using var r = await ownTags.ExecuteReaderAsync();
+            while (await r.ReadAsync()) existingTagIds.Add(r.GetInt64(0));
+        }
+        if (hasExclusions) {
+            await using var excl = connection.CreateCommand();
+            excl.CommandText = "SELECT TagId FROM MovieTagExclusions WHERE MovieId=$movie";
+            excl.Parameters.AddWithValue("$movie", movieId);
+            await using var r = await excl.ExecuteReaderAsync();
+            while (await r.ReadAsync()) existingTagIds.Add(r.GetInt64(0));
+        }
+
+        var candidateTags = new Dictionary<long, string>();
+        await using (var tagCmd = connection.CreateCommand()) {
+            tagCmd.CommandText = """
+                SELECT Id, Name
+                  FROM Tags
+                 WHERE Source IN ('User','LegacyLabel')
+                   AND Name NOT IN ('已收藏','我的收藏','新加入','五星','四星','三星','二星','一星')
+                """;
+            await using var r = await tagCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) {
+                long id = r.GetInt64(0);
+                if (!existingTagIds.Contains(id))
+                    candidateTags[id] = r.GetString(1).Trim();
+            }
+        }
+        if (candidateTags.Count == 0) return [];
+
+        const string eligibleTagPredicate = "t.Source IN ('User','LegacyLabel') AND t.Name NOT IN ('已收藏','我的收藏','新加入','五星','四星','三星','二星','一星')";
+        long totalTaggedMovies = Math.Max(1L, await ScalarAsync(connection, null,
+            $"SELECT COUNT(DISTINCT mt.MovieId) FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE {eligibleTagPredicate}"));
+
+        var tagDocFreq = new Dictionary<long, long>();
+        await using (var freqCmd = connection.CreateCommand()) {
+            freqCmd.CommandText = $"""
+                SELECT mt.TagId, COUNT(DISTINCT mt.MovieId)
+                  FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId
+                 WHERE {eligibleTagPredicate}
+                 GROUP BY mt.TagId
+                """;
+            await using var r = await freqCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) tagDocFreq[r.GetInt64(0)] = r.GetInt64(1);
+        }
+
+        var scores = new Dictionary<long, (double Score, int Evidence, List<(double Weight, string Label)> Reasons)>();
+        void AddSignal(long tagId, double weight, int evidence, string reason)
+        {
+            if (!candidateTags.ContainsKey(tagId)) return;
+            if (!scores.TryGetValue(tagId, out var entry))
+                entry = (0, 0, []);
+            entry.Score += weight;
+            entry.Evidence = Math.Max(entry.Evidence, evidence);
+            entry.Reasons.Add((weight, reason));
+            scores[tagId] = entry;
+        }
+
+        // 1. Direct text / objective genre hints (for user tags that already exist).
+        var ownGenres = new List<string>();
+        await using (var genreCmd = connection.CreateCommand()) {
+            genreCmd.CommandText = "SELECT g.Name FROM MovieGenres mg JOIN Genres g ON g.Id=mg.GenreId WHERE mg.MovieId=$movie";
+            genreCmd.Parameters.AddWithValue("$movie", movieId);
+            await using var r = await genreCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) ownGenres.Add(r.GetString(0).Trim());
+        }
+        foreach ((long tagId, string tagName) in candidateTags) {
+            if (tagName.Length >= 2 && (title.Contains(tagName, StringComparison.OrdinalIgnoreCase)
+                || description.Contains(tagName, StringComparison.OrdinalIgnoreCase))) {
+                AddSignal(tagId, 34, 1, "标题/简介提及");
+            }
+            if (FilenameSuffixTagService.ObjectiveGenreToCustomTagMap.TryGetValue(tagName, out var keywords)) {
+                string? hit = ownGenres.FirstOrDefault(g => keywords.Contains(g));
+                if (hit is not null)
+                    AddSignal(tagId, 48, 2, $"匹配刮削词「{hit}」");
+            }
+        }
+
+        // 2. Learned Genre -> CustomTag co-occurrence & Lift (denominator = tagged movies only).
+        if (ownGenres.Count > 0) {
+            await using var coCmd = connection.CreateCommand();
+            coCmd.CommandText = $"""
+                WITH TaggedMovies AS (
+                    SELECT DISTINCT mt.MovieId
+                      FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId
+                     WHERE {eligibleTagPredicate}
+                ), MovieTagSet AS (
+                    SELECT DISTINCT mt.MovieId, mt.TagId
+                      FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId
+                     WHERE {eligibleTagPredicate}
+                ), OwnGenres AS (
+                    SELECT mg.GenreId, g.Name AS GenreName
+                      FROM MovieGenres mg JOIN Genres g ON g.Id=mg.GenreId
+                     WHERE mg.MovieId=$movie
+                ), GenreTotals AS (
+                    SELECT og.GenreId, og.GenreName, COUNT(DISTINCT mg.MovieId) AS TaggedTotal
+                      FROM OwnGenres og
+                      JOIN MovieGenres mg ON mg.GenreId=og.GenreId
+                      JOIN TaggedMovies tm ON tm.MovieId=mg.MovieId
+                     WHERE mg.MovieId<>$movie
+                     GROUP BY og.GenreId, og.GenreName
+                )
+                SELECT gt.GenreName, mts.TagId, COUNT(DISTINCT mg.MovieId) AS CoCount, gt.TaggedTotal
+                  FROM GenreTotals gt
+                  JOIN MovieGenres mg ON mg.GenreId=gt.GenreId
+                  JOIN MovieTagSet mts ON mts.MovieId=mg.MovieId
+                 WHERE mg.MovieId<>$movie
+                 GROUP BY gt.GenreName, mts.TagId, gt.TaggedTotal
+                HAVING CoCount >= 2
+                """;
+            coCmd.Parameters.AddWithValue("$movie", movieId);
+            await using var r = await coCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) {
+                string genreName = r.GetString(0);
+                long tagId = r.GetInt64(1);
+                int co = r.GetInt32(2);
+                int gTotal = Math.Max(1, r.GetInt32(3));
+                double p = (double)co / gTotal;
+                double baseRate = tagDocFreq.TryGetValue(tagId, out long df) ? (double)df / totalTaggedMovies : 0.05;
+                double lift = p / Math.Max(0.01, baseRate);
+                bool genreNotTooBroad = totalTaggedMovies < 10 || gTotal <= totalTaggedMovies * 0.75;
+                if (p >= 0.25 && (lift >= 1.35 || (baseRate >= 0.45 && p >= 0.50 && genreNotTooBroad))) {
+                    double weight = p * Math.Min(Math.Max(lift, 1.5), 4.5) * 10.0 + Math.Min(co, 8) * 0.5;
+                    AddSignal(tagId, weight, co, $"习惯关联「{genreName}」({co}/{gTotal})");
+                }
+            }
+        }
+
+        // 3. Same Actor / Series / Director / Studio among TAGGED peers only (untapped movies no longer dilute denominator).
+        string directorBranch = hasDirectors
+            ? "UNION ALL SELECT DISTINCT peer.MovieId,'导演' FROM MovieDirectors own JOIN MovieDirectors peer ON peer.DirectorId=own.DirectorId JOIN TaggedMovies tm ON tm.MovieId=peer.MovieId WHERE own.MovieId=$movie AND peer.MovieId<>$movie "
+            : string.Empty;
+        await using (var peerCmd = connection.CreateCommand()) {
+            peerCmd.CommandText = $"""
+                WITH TaggedMovies AS (
+                    SELECT DISTINCT mt.MovieId
+                      FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId
+                     WHERE {eligibleTagPredicate}
+                ), Related(MovieId,Reason) AS (
+                    SELECT DISTINCT peer.MovieId,'演员' FROM MovieActors own JOIN MovieActors peer ON peer.ActorId=own.ActorId JOIN TaggedMovies tm ON tm.MovieId=peer.MovieId WHERE own.MovieId=$movie AND peer.MovieId<>$movie
+                    UNION ALL SELECT DISTINCT peer.MovieId,'系列' FROM MovieSeries own JOIN MovieSeries peer ON peer.SeriesId=own.SeriesId JOIN TaggedMovies tm ON tm.MovieId=peer.MovieId WHERE own.MovieId=$movie AND peer.MovieId<>$movie
+                    UNION ALL SELECT DISTINCT peer.MovieId,'片商' FROM MovieStudios own JOIN MovieStudios peer ON peer.StudioId=own.StudioId JOIN TaggedMovies tm ON tm.MovieId=peer.MovieId WHERE own.MovieId=$movie AND peer.MovieId<>$movie
+                    {directorBranch}
+                ), Totals AS (
+                    SELECT Reason, COUNT(DISTINCT MovieId) AS Total FROM Related GROUP BY Reason
+                )
+                SELECT r.Reason, mt.TagId, COUNT(DISTINCT r.MovieId) AS CoCount, tot.Total
+                  FROM Related r
+                  JOIN Totals tot ON tot.Reason=r.Reason
+                  JOIN MovieTags mt ON mt.MovieId=r.MovieId
+                  JOIN Tags t ON t.Id=mt.TagId
+                 WHERE {eligibleTagPredicate}
+                 GROUP BY r.Reason, mt.TagId, tot.Total
+                """;
+            peerCmd.Parameters.AddWithValue("$movie", movieId);
+            await using var r = await peerCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) {
+                string kind = r.GetString(0);
+                long tagId = r.GetInt64(1);
+                int co = r.GetInt32(2);
+                int total = Math.Max(1, r.GetInt32(3));
+                double ratio = (double)co / total;
+                bool qualified = kind is "演员" or "系列"
+                    ? ((co >= 2 && ratio >= 0.30) || (co >= 1 && ratio >= 0.45))
+                    : (co >= 2 && ratio >= 0.30);
+                if (!qualified) continue;
+                double baseMult = kind switch { "系列" => 36.0, "演员" => 32.0, "导演" => 22.0, _ => 18.0 };
+                double weight = baseMult * ratio + Math.Min(co, 8) * 1.2;
+                AddSignal(tagId, weight, co, $"同{kind} ({co}/{total}部)");
+            }
+        }
+
+        return scores
+            .Select(kvp => new {
+                Id = kvp.Key,
+                Name = candidateTags[kvp.Key],
+                kvp.Value.Score,
+                kvp.Value.Evidence,
+                Reason = string.Join(" · ", kvp.Value.Reasons
+                    .OrderByDescending(r => r.Weight)
+                    .Select(r => r.Label)
+                    .Distinct()
+                    .Take(3))
+            })
+            .OrderByDescending(x => x.Score)
+            .ThenByDescending(x => x.Evidence)
+            .ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(15)
+            .Select(x => new TagSuggestionDto(x.Id, x.Name, x.Evidence, x.Reason))
+            .ToArray();
     }
 
     public async Task<IReadOnlyList<TagCategoryDto>> ReadGroupsAsync()

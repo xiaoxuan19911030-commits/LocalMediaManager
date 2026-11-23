@@ -202,14 +202,25 @@ function DuplicateGroupCard({ group, expanded, keepId, selectedForProcessing, on
   </Card>
 }
 
+function editionChipColor(part: string): 'success' | 'secondary' | 'info' | 'default' {
+  if (part === '无码') return 'success'
+  if (part === 'AI-破解') return 'secondary'
+  if (part === '字幕') return 'info'
+  return 'default'
+}
+
 function DuplicateMovieRow({ item, rule, keep, onKeep, onOpen }: { item: DuplicateMovie; rule: DuplicateGroup['rule']; keep: boolean; onKeep: () => void; onOpen: () => void }) {
+  const editionParts = (item.edition || '').split('·').map((part) => part.trim()).filter(Boolean)
   return <Paper variant="outlined" sx={{ p: 1, borderRadius: 2, bgcolor: keep ? 'action.selected' : 'background.paper' }}>
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'auto 76px minmax(0,1fr)', md: 'auto 88px minmax(210px,1.1fr) minmax(220px,1fr) minmax(260px,1.2fr) auto' }, gap: 1.25, alignItems: 'center' }}>
       <Radio checked={keep} onChange={onKeep} slotProps={{ input: { 'aria-label': `保留 ${item.code || item.title || item.movieId}` } }}/>
       <DuplicatePoster movieId={item.movieId} title={item.title || item.code}/>
-      <Stack sx={{ minWidth: 0 }}>
+      <Stack sx={{ minWidth: 0 }} spacing={.35}>
         <Typography sx={{ fontWeight: 900 }} noWrap>{item.title || '未命名影片'}</Typography>
-        <Typography variant="body2" color="text.secondary" noWrap>{item.code || `ID ${item.movieId}`}</Typography>
+        <Stack direction="row" spacing={.5} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <Typography variant="body2" color="text.secondary" noWrap>{item.code || `ID ${item.movieId}`}</Typography>
+          {editionParts.map((part) => <Chip key={part} size="small" variant="outlined" color={editionChipColor(part)} label={part}/>)}
+        </Stack>
         <Typography variant="caption" color="text.secondary" noWrap>{item.fileName || pathBaseName(item.filePath) || '无文件名'}</Typography>
       </Stack>
       <Stack sx={{ minWidth: 0, display: { xs: 'none', md: 'flex' } }}>

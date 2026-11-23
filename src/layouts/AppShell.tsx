@@ -31,7 +31,7 @@ const visibleUtility:NavItem[]=[['任务中心','/tasks',<TaskRoundedIcon/>],['A
 
 export default function AppShell(){
   const navigate=useNavigate();const{pathname,search:locationSearch}=useLocation();const routeKey=pathname+locationSearch;const[search,setSearch]=useState('');const[bridgeOnline,setBridgeOnline]=useState<boolean>();const[health,setHealth]=useState<BridgeHealth>()
-  const [webPlayback, setWebPlayback] = useState<{ movieId: number; mediaFileId: number; url: string; displayName: string }>()
+  const [webPlayback, setWebPlayback] = useState<{ movieId: number; mediaFileId: number; url: string; displayName: string; isMultiFile?: boolean }>()
   const [webPlaybackRecorded, setWebPlaybackRecorded] = useState(false)
   const [playerError, setPlayerError] = useState('')
   const [playbackSettings, setPlaybackSettings] = useState<PlaybackSettings>(defaultPlaybackSettings)
@@ -129,11 +129,16 @@ export default function AppShell(){
     const applySettings=(settings:PlaybackSettings)=>{playbackSettingsRef.current=settings;setPlaybackSettings(settings);setPlaybackSettingsLoaded(true)}
     const onSettings=(event:Event)=>applySettings((event as CustomEvent<PlaybackSettings>).detail)
     const onPlayback=(event:Event)=>{
-      const detail=(event as CustomEvent<{movieId:number;mediaFileId:number;url:string;displayName:string;lastPositionSeconds?:number}>).detail
-      const initialPosition = detail.lastPositionSeconds ?? 0
+      const detail=(event as CustomEvent<{movieId:number;mediaFileId:number;url:string;displayName:string;lastPositionSeconds?:number;isMultiFile?:boolean}>).detail
+      const initialPosition = detail.isMultiFile ? 0 : (detail.lastPositionSeconds ?? 0)
       playbackPosition.current=initialPosition;lastPositionSave.current=0;setResumePosition(initialPosition);setPlayerError('')
-      if (detail.lastPositionSeconds === undefined) {
-        void bridge.movie(detail.movieId).then(movie=>{const position=movie.lastPositionSeconds??0;playbackPosition.current=position;setResumePosition(position)}).catch(()=>undefined)
+      if (!detail.isMultiFile && detail.lastPositionSeconds === undefined) {
+        void bridge.movie(detail.movieId).then(movie=>{
+          const videoFiles = (movie.mediaFiles ?? []).filter(file => file.existsState !== 'Missing')
+          const multiFile = videoFiles.length > 1
+          const position = multiFile ? 0 : (movie.lastPositionSeconds??0)
+          playbackPosition.current=position;setResumePosition(position)
+        }).catch(()=>undefined)
       }
       setWebPlayback(detail);setWebPlaybackRecorded(false)
     }
@@ -144,7 +149,7 @@ export default function AppShell(){
   useEffect(()=>{if(!webPlayback||!playbackSettingsLoaded)return;const settings=playbackSettings;const width=settings.rememberSize?settings.windowWidth:960;const height=settings.rememberSize?settings.windowHeight:600;const savedPosition=settings.rememberPosition&&(settings.windowX!==0||settings.windowY!==0);const x=savedPosition?settings.windowX:Math.max(16,(window.innerWidth-width)/2);const y=savedPosition?settings.windowY:Math.max(16,(window.innerHeight-height)/2);setPlayerRect(clampPlayerRect({x,y,width,height}));if(settings.defaultMode==='fullscreen')window.setTimeout(()=>{void playerRef.current?.requestFullscreen?.().catch(()=>undefined)},0)},[webPlayback?.url,playbackSettingsLoaded])
   useEffect(()=>()=>{if(saveRectTimer.current!==undefined)window.clearTimeout(saveRectTimer.current);if(saveVolumeTimer.current!==undefined)window.clearTimeout(saveVolumeTimer.current)},[])
   useEffect(()=>{if(!webPlayback)return;const resize=()=>{if(document.fullscreenElement)return;setPlayerRect(rect=>clampPlayerRect(rect))};window.addEventListener('resize',resize);return()=>window.removeEventListener('resize',resize)},[webPlayback])
-  useEffect(()=>{const video=videoRef.current;if(!webPlayback||!video||!playbackSettings.rememberProgress||resumePosition<=0)return;const restore=()=>{if(video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1))};if(video.readyState>=1)restore();else{video.addEventListener('loadedmetadata',restore,{once:true});return()=>video.removeEventListener('loadedmetadata',restore)}},[webPlayback?.url,resumePosition,playbackSettings.rememberProgress])
+  useEffect(()=>{const video=videoRef.current;if(!webPlayback||!video)return;if(webPlayback.isMultiFile||!playbackSettings.rememberProgress||resumePosition<=0){const resetStart=()=>{if(video.readyState>=1)video.currentTime=0};if(video.readyState>=1)resetStart();else{video.addEventListener('loadedmetadata',resetStart,{once:true});return()=>video.removeEventListener('loadedmetadata',resetStart)}return}const restore=()=>{if(video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1))};if(video.readyState>=1)restore();else{video.addEventListener('loadedmetadata',restore,{once:true});return()=>video.removeEventListener('loadedmetadata',restore)}},[webPlayback?.url,webPlayback?.isMultiFile,resumePosition,playbackSettings.rememberProgress])
   const persistPlayerRect=(rect:{x:number;y:number;width:number;height:number})=>{
     const prev = playbackSettingsRef.current
     const changed = Math.round(prev.windowX) !== Math.round(rect.x) || Math.round(prev.windowY) !== Math.round(rect.y) || Math.round(prev.windowWidth) !== Math.round(rect.width) || Math.round(prev.windowHeight) !== Math.round(rect.height)
@@ -154,8 +159,8 @@ export default function AppShell(){
     saveRectTimer.current=window.setTimeout(()=>{const next={...playbackSettingsRef.current,windowX:Math.round(rect.x),windowY:Math.round(rect.y),windowWidth:Math.round(rect.width),windowHeight:Math.round(rect.height)};playbackSettingsRef.current=next;setPlaybackSettings(next);void bridge.savePlaybackSettings(next).then(saved=>{playbackSettingsRef.current=saved;setPlaybackSettings(saved)}).catch(()=>undefined)},450)
   }
   const recordWebPlayback=()=>{if(!webPlayback||webPlaybackRecorded)return;setWebPlaybackRecorded(true);void bridge.recordPlayback(webPlayback.movieId,{mediaFileId:webPlayback.mediaFileId,startedAt:new Date().toISOString(),endedAt:new Date().toISOString(),playerName:'html5-web-video'})}
-  const saveCurrentPosition=()=>{const video=videoRef.current;if(!webPlayback||!video||!playbackSettingsRef.current.rememberProgress||!Number.isFinite(video.currentTime))return;playbackPosition.current=Math.floor(video.currentTime);void bridge.savePlaybackPosition(webPlayback.movieId,playbackPosition.current).catch(()=>undefined)}
-  const closePlayback=(ended=false)=>{if(ended){if(webPlayback&&playbackSettingsRef.current.rememberProgress){playbackPosition.current=0;void bridge.savePlaybackPosition(webPlayback.movieId,0).catch(()=>undefined)}}else{saveCurrentPosition()}if(videoRef.current){videoRef.current.pause();videoRef.current.removeAttribute('src');videoRef.current.load()}if(document.fullscreenElement)void document.exitFullscreen().catch(()=>undefined);setWebPlayback(undefined)}
+  const saveCurrentPosition=()=>{const video=videoRef.current;if(!webPlayback||webPlayback.isMultiFile||!video||!playbackSettingsRef.current.rememberProgress||!Number.isFinite(video.currentTime))return;playbackPosition.current=Math.floor(video.currentTime);void bridge.savePlaybackPosition(webPlayback.movieId,playbackPosition.current).catch(()=>undefined)}
+  const closePlayback=(ended=false)=>{if(ended){if(webPlayback&&!webPlayback.isMultiFile&&playbackSettingsRef.current.rememberProgress){playbackPosition.current=0;void bridge.savePlaybackPosition(webPlayback.movieId,0).catch(()=>undefined)}}else{saveCurrentPosition()}if(videoRef.current){videoRef.current.pause();videoRef.current.removeAttribute('src');videoRef.current.load()}if(document.fullscreenElement)void document.exitFullscreen().catch(()=>undefined);setWebPlayback(undefined)}
   useEffect(()=>{if(!webPlayback)return;const onPageHide=()=>saveCurrentPosition();window.addEventListener('pagehide',onPageHide);return()=>window.removeEventListener('pagehide',onPageHide)},[webPlayback])
   useEffect(()=>{if(webPlayback&&!playerPinned&&routeKey!==pathRef.current)closePlayback();pathRef.current=routeKey},[routeKey,playerPinned,webPlayback])
   const savePlaybackPreference=(next: PlaybackSettings)=>{playbackSettingsRef.current=next;setPlaybackSettings(next);void bridge.savePlaybackSettings(next).catch((reason: Error)=>setPlayerError(`播放器设置保存失败：${reason.message}`))}

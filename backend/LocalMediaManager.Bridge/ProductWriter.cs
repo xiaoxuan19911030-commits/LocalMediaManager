@@ -277,12 +277,19 @@ public sealed class ProductWriter(string databasePath)
             foreach (long id in removes) if (await IsRatingTagAsync(connection, transaction, id)) { removedRating = true; break; }
         }
         string at = Now();
+        bool hasExclusions = await TableExistsAsync(connection, transaction, "MovieTagExclusions");
         foreach (long movieId in movies) {
             await EnsureMovieAsync(connection, movieId, transaction);
-            foreach (long tagId in adds)
+            foreach (long tagId in adds) {
                 await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)", ("$movie", movieId), ("$tag", tagId), ("$at", at));
-            foreach (long tagId in removes)
+                if (hasExclusions)
+                    await ExecuteAsync(connection, transaction, "DELETE FROM MovieTagExclusions WHERE MovieId=$movie AND TagId=$tag", ("$movie", movieId), ("$tag", tagId));
+            }
+            foreach (long tagId in removes) {
                 await ExecuteAsync(connection, transaction, "DELETE FROM MovieTags WHERE MovieId=$movie AND TagId=$tag", ("$movie", movieId), ("$tag", tagId));
+                if (hasExclusions && !await IsRatingTagAsync(connection, transaction, tagId))
+                    await ExecuteAsync(connection, transaction, "INSERT OR REPLACE INTO MovieTagExclusions(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)", ("$movie", movieId), ("$tag", tagId), ("$at", at));
+            }
             if (selectedRating.HasValue) { await SyncRatingTagAsync(connection, transaction, movieId, selectedRating.Value); await UpdateRatingStateAsync(connection, transaction, movieId, selectedRating.Value); }
             else if (removedRating) await SyncRatingFromTagsAsync(connection, transaction, movieId);
         }
@@ -361,10 +368,41 @@ public sealed class ProductWriter(string databasePath)
         int order = 0;
         foreach (long actorId in actors)
             await ExecuteAsync(connection, transaction, "INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$actor,'',$order)", ("$movie", movieId), ("$actor", actorId), ("$order", order++));
+        if (await TableExistsAsync(connection, transaction, "MovieManualEdits"))
+            await ExecuteAsync(connection, transaction, "INSERT OR REPLACE INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES($movie,'Actors',$at)", ("$movie", movieId), ("$at", Now()));
         long audit = await AuditAsync(connection, transaction, "MovieActors", "Movie", movieId, before, actors);
         await transaction.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
         return new(true, audit, "演员关系已保存。");
+    }
+
+    public async Task<MutationResult> SetPrimaryMediaFileAsync(long movieId, long mediaFileId)
+    {
+        await using var connection = await OpenAsync();
+        await EnsureMovieAsync(connection, movieId);
+        await using var transaction = await connection.BeginTransactionAsync();
+        long targetExists = await ScalarAsync(connection, transaction,
+            "SELECT COUNT(*) FROM MediaFiles WHERE Id=$file AND MovieId=$movie AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing'",
+            ("$file", mediaFileId), ("$movie", movieId));
+        if (targetExists == 0)
+            throw new KeyNotFoundException("指定的关联视频文件不存在或当前不可用。");
+
+        long previousPrimary = await ScalarAsync(connection, transaction,
+            "SELECT COALESCE(MAX(Id),0) FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' AND IsPrimary=1",
+            ("$movie", movieId));
+        string at = Now();
+        await ExecuteAsync(connection, transaction,
+            "UPDATE MediaFiles SET IsPrimary=CASE WHEN Id=$file THEN 1 ELSE 0 END, UpdatedAt=$at WHERE MovieId=$movie AND MediaType='Video'",
+            ("$file", mediaFileId), ("$at", at), ("$movie", movieId));
+        if (await TableExistsAsync(connection, transaction, "MovieManualEdits"))
+            await ExecuteAsync(connection, transaction,
+                "INSERT OR REPLACE INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES($movie,'PrimaryMediaFile',$at)",
+                ("$movie", movieId), ("$at", at));
+        long audit = await AuditAsync(connection, transaction, "SetPrimaryMediaFile", "Movie", movieId,
+            new { PrimaryMediaFileId = previousPrimary }, new { PrimaryMediaFileId = mediaFileId });
+        await transaction.CommitAsync();
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        return new(true, audit, "已将该文件设为默认播放主版本。");
     }
 
     public async Task<ActorRepairPreview> PreviewActorRepairAsync()
@@ -441,6 +479,21 @@ public sealed class ProductWriter(string databasePath)
             ON CONFLICT(MovieId) DO UPDATE SET LastPositionSeconds=$position
             """, ("$movie", movieId), ("$position", Math.Clamp(positionSeconds, 0, 172800)), ("$at", at));
         await transaction.CommitAsync();
+        LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: false);
+    }
+
+    public async Task DismissRecommendationAsync(long movieId)
+    {
+        await using var connection = await OpenAsync();
+        await EnsureMovieAsync(connection, movieId);
+        if (!await TableExistsAsync(connection, null, "RecommendationFeedback"))
+            return;
+        string at = Now();
+        await ExecuteAsync(connection, null, """
+            INSERT INTO RecommendationFeedback(MovieId,Action,CreatedAt,UpdatedAt)
+            VALUES($movie,'Dismissed',$at,$at)
+            ON CONFLICT(MovieId) DO UPDATE SET Action='Dismissed', UpdatedAt=excluded.UpdatedAt
+            """, ("$movie", movieId), ("$at", at));
         LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: false);
     }
 
@@ -558,5 +611,7 @@ public sealed class ProductWriter(string databasePath)
     private static async Task<long> ScalarAsync(SqliteConnection c, string sql, params (string Name, object? Value)[] args)=>await ScalarAsync(c,null,sql,args);
     private static async Task<long> ScalarAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string sql, params (string Name, object? Value)[] args){await using var cmd=c.CreateCommand();cmd.Transaction=tx as SqliteTransaction;cmd.CommandText=sql;foreach(var a in args)cmd.Parameters.AddWithValue(a.Name,a.Value??DBNull.Value);return Convert.ToInt64(await cmd.ExecuteScalarAsync()??0L);}
     private static async Task<IReadOnlyList<long>> ReadIdsAsync(SqliteConnection c,System.Data.Common.DbTransaction tx,string sql,params (string Name,object? Value)[] args){await using var cmd=c.CreateCommand();cmd.Transaction=(SqliteTransaction)tx;cmd.CommandText=sql;foreach(var a in args)cmd.Parameters.AddWithValue(a.Name,a.Value??DBNull.Value);var ids=new List<long>();await using var r=await cmd.ExecuteReaderAsync();while(await r.ReadAsync())ids.Add(r.GetInt64(0));return ids;}
+    private static Task<bool> TableExistsAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string table) =>
+        SqlitePriority.TableExistsAsync(c, table, transaction: tx as SqliteTransaction);
     private sealed record PreviewGrant(string Operation, long EntityId, DateTimeOffset ExpiresAt);
 }

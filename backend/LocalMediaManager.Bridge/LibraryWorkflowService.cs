@@ -785,15 +785,17 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             MediaIdentityCandidate match = missingCandidates[0];
             string relinkSourceType = path.StartsWith("\\\\", StringComparison.Ordinal) ? "NAS" : "Local";
             string relinkAt = Now();
+            string? edition = FilenameSuffixTagService.DetectFileEdition(path, FilenameSuffixTagService.ExtractDedicatedFolderHint(path), isStandardScraped: false, movieCode: code).EditionLabel;
             using (scanMetrics.Measure("DB_UPDATE"))
                 await ExecuteAsync(connection, transaction, """
                     UPDATE MediaFiles
                        SET LibraryId=$library,FilePath=$path,NormalizedPath=$normalized,FileName=$name,Extension=$extension,
-                           FileSize=$size,FileHash=$hash,PartIndex=$part,FolderRelativePath=$relative,SourceType=$source,ExistsState='Present',LastSeenAt=$at,UpdatedAt=$at
+                           FileSize=$size,FileHash=$hash,PartIndex=$part,Edition=$edition,FolderRelativePath=$relative,SourceType=$source,ExistsState='Present',LastSeenAt=$at,UpdatedAt=$at
                      WHERE Id=$id
                     """, ("$library", libraryId), ("$path", path), ("$normalized", normalized), ("$name", fileName),
-                    ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)), ("$hash", fingerprint), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath),
+                    ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)), ("$hash", fingerprint), ("$part", extraction?.PartIndex), ("$edition", edition), ("$relative", folderRelativePath),
                     ("$source", relinkSourceType), ("$at", relinkAt), ("$id", match.Id));
+            await FilenameSuffixTagService.ReconcileMovieEditionsAndPrimaryAsync(connection, transaction, match.MovieId, cancellationToken);
             await FilenameSuffixTagService.ApplyForMovieAsync(connection, transaction, match.MovieId, path,
                 FilenameSuffixTagService.ExtractDedicatedFolderHint(path), cancellationToken);
             await LogAsync(connection, transaction, scanTaskId, "Info",
@@ -829,15 +831,17 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             string copySourceType = path.StartsWith("\\\\", StringComparison.Ordinal) ? "NAS" : "Local";
             long[] missingForMovie;
             using (scanMetrics.Measure("DB_LOOKUP")) missingForMovie = await FindMissingMediaFileIdsAsync(connection, transaction, matchedMovieId);
+            string? edition = FilenameSuffixTagService.DetectFileEdition(path, FilenameSuffixTagService.ExtractDedicatedFolderHint(path), isStandardScraped: false, movieCode: code).EditionLabel;
             if (missingForMovie.Length == 1)
             {
                 using (scanMetrics.Measure("DB_UPDATE"))
                     await ExecuteAsync(connection, transaction, """
                         UPDATE MediaFiles SET LibraryId=$library,FilePath=$path,NormalizedPath=$normalized,FileName=$name,Extension=$extension,
-                            FileSize=$size,FileHash=$hash,PartIndex=$part,FolderRelativePath=$relative,SourceType=$source,ExistsState='Present',LastSeenAt=$at,UpdatedAt=$at WHERE Id=$id
+                            FileSize=$size,FileHash=$hash,PartIndex=$part,Edition=$edition,FolderRelativePath=$relative,SourceType=$source,ExistsState='Present',LastSeenAt=$at,UpdatedAt=$at WHERE Id=$id
                         """, ("$library", libraryId), ("$path", path), ("$normalized", normalized), ("$name", fileName),
-                        ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)), ("$hash", fingerprint), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath),
+                        ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)), ("$hash", fingerprint), ("$part", extraction?.PartIndex), ("$edition", edition), ("$relative", folderRelativePath),
                         ("$source", copySourceType), ("$at", at), ("$id", missingForMovie[0]));
+                await FilenameSuffixTagService.ReconcileMovieEditionsAndPrimaryAsync(connection, transaction, matchedMovieId, cancellationToken);
                 await FilenameSuffixTagService.ApplyForMovieAsync(connection, transaction, matchedMovieId, path,
                     FilenameSuffixTagService.ExtractDedicatedFolderHint(path), cancellationToken);
                 await LogAsync(connection, transaction, scanTaskId, "Info", $"[Media Identity] MovieId={matchedMovieId}; current={path}; action=RestoreMissing");
@@ -848,10 +852,11 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             using (scanMetrics.Measure("DB_INSERT"))
                 await ExecuteAsync(connection, transaction, """
                     INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,FileHash,MediaType,SourceType,IsPrimary,PartIndex,Edition,FolderRelativePath,ExistsState,DurationSeconds,LastSeenAt,CreatedAt,UpdatedAt)
-                    VALUES($movie,$library,$path,$normalized,$name,$extension,$size,$hash,'Video',$source,0,$part,NULL,$relative,'Present',0,$at,$at,$at)
+                    VALUES($movie,$library,$path,$normalized,$name,$extension,$size,$hash,'Video',$source,0,$part,$edition,$relative,'Present',0,$at,$at,$at)
                     """, ("$movie", matchedMovieId), ("$library", libraryId), ("$path", path), ("$normalized", normalized),
                     ("$name", fileName), ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)),
-                    ("$hash", fingerprint), ("$source", copySourceType), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath), ("$at", at));
+                    ("$hash", fingerprint), ("$source", copySourceType), ("$part", extraction?.PartIndex), ("$edition", edition), ("$relative", folderRelativePath), ("$at", at));
+            await FilenameSuffixTagService.ReconcileMovieEditionsAndPrimaryAsync(connection, transaction, matchedMovieId, cancellationToken);
             await FilenameSuffixTagService.ApplyForMovieAsync(connection, transaction, matchedMovieId, path,
                 FilenameSuffixTagService.ExtractDedicatedFolderHint(path), cancellationToken);
             await LogAsync(connection, transaction, scanTaskId, "Info", $"[Media Identity] MovieId={matchedMovieId}; current={path}; action={(identityCandidates.Count == 1 ? "Copy" : "CodeReuse")}");
@@ -867,13 +872,14 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 SELECT last_insert_rowid();
                 """, ("$code", code), ("$title", title), ("$at", at));
         string sourceType = path.StartsWith("\\\\", StringComparison.Ordinal) ? "NAS" : "Local";
+        string? newEdition = FilenameSuffixTagService.DetectFileEdition(path, FilenameSuffixTagService.ExtractDedicatedFolderHint(path), isStandardScraped: false, movieCode: code).EditionLabel;
         using (scanMetrics.Measure("DB_INSERT"))
             await ExecuteAsync(connection, transaction, """
                 INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,FileHash,MediaType,SourceType,IsPrimary,PartIndex,Edition,FolderRelativePath,ExistsState,DurationSeconds,LastSeenAt,CreatedAt,UpdatedAt)
-                VALUES($movie,$library,$path,$normalized,$name,$extension,$size,$hash,'Video',$source,1,$part,NULL,$relative,'Present',0,$at,$at,$at)
+                VALUES($movie,$library,$path,$normalized,$name,$extension,$size,$hash,'Video',$source,1,$part,$edition,$relative,'Present',0,$at,$at,$at)
                 """, ("$movie", movieId), ("$library", libraryId), ("$path", path), ("$normalized", normalized),
                 ("$name", fileName), ("$extension", fileExtension.ToLowerInvariant()), ("$size", Math.Max(0, fileLength)),
-                ("$hash", fingerprint), ("$source", sourceType), ("$part", extraction?.PartIndex), ("$relative", folderRelativePath), ("$at", at));
+                ("$hash", fingerprint), ("$source", sourceType), ("$part", extraction?.PartIndex), ("$edition", newEdition), ("$relative", folderRelativePath), ("$at", at));
 
         if (extraction is not null) {
             string warnings = extraction.Warnings.Count == 0 ? "无" : string.Join(',', extraction.Warnings.Select(warning => warning == "NoCandidate" ? "未找到可识别番号" : warning));

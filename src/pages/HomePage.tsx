@@ -1,3 +1,4 @@
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
@@ -79,6 +80,7 @@ export default function HomePage() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [refreshing, setRefreshing] = useState(false)
+  const [recommendationsLoading, setRecommendationsLoading] = useState(false)
   const navigate = useNavigate()
   const inFlight = useRef<Promise<void> | undefined>(undefined)
   const abortController = useRef<AbortController | undefined>(undefined)
@@ -256,9 +258,67 @@ export default function HomePage() {
         void load(false, true, true)
       })
   }, [load])
+  const swapRecommendations = useCallback(async () => {
+    if (recommendationsLoading) return
+    setRecommendationsLoading(true)
+    try {
+      const excludeIds = recommendations.map(rec => rec.item.dataId)
+      const next = await bridge.personalRecommendations(12, excludeIds)
+      if (next.length) void prefetchMovieImageTickets(next.map(rec => rec.item.dataId))
+      setDashboard(current => current ? { ...current, recommendations: next } : current)
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    } finally {
+      setRecommendationsLoading(false)
+    }
+  }, [recommendations, recommendationsLoading])
+  const dismissRecommendation = useCallback(async (movieId: number) => {
+    const remainingIds = recommendations.filter(rec => rec.item.dataId !== movieId).map(rec => rec.item.dataId)
+    setDashboard(current => current ? {
+      ...current,
+      recommendations: current.recommendations.filter(rec => rec.item.dataId !== movieId),
+    } : current)
+    try {
+      await bridge.dismissRecommendation(movieId)
+      setNotice('已标记不感兴趣，后续将减少此类推荐')
+      const fresh = await bridge.personalRecommendations(12, remainingIds)
+      if (fresh.length) {
+        void prefetchMovieImageTickets(fresh.map(rec => rec.item.dataId))
+        setDashboard(current => {
+          if (!current) return current
+          const existing = current.recommendations.filter(rec => rec.item.dataId !== movieId)
+          const haveIds = new Set(existing.map(rec => rec.item.dataId))
+          const merged = [...existing, ...fresh.filter(rec => rec.item.dataId !== movieId && !haveIds.has(rec.item.dataId))].slice(0, 12)
+          return { ...current, recommendations: merged }
+        })
+      }
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    }
+  }, [recommendations])
   const organizationCount = (key: 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks') => organization ? (organization.categories.find(item => item.key === key)?.count ?? 0) : '—'
   const recommendationWall = recommendations.length
-    ? <Box ref={recommendationViewport} sx={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(recommendations.length, recommendationLimit)}, minmax(0, 1fr))`, gap: { xs: 1.25, md: 1.5 }, overflow: 'hidden', pb: .5, '& > *': { minWidth: 0 } }}>{recommendations.slice(0, recommendationLimit).map((recommendation) => <Box key={recommendation.item.dataId}>
+    ? <Box ref={recommendationViewport} sx={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(recommendations.length, recommendationLimit)}, minmax(0, 1fr))`, gap: { xs: 1.25, md: 1.5 }, overflow: 'hidden', pb: .5, '& > *': { minWidth: 0 } }}>{recommendations.slice(0, recommendationLimit).map((recommendation) => <Box key={recommendation.item.dataId} sx={{ position: 'relative' }}>
+      <Tooltip title="不感兴趣">
+        <IconButton
+          size="small"
+          aria-label="不感兴趣"
+          onClick={(event) => { event.stopPropagation(); void dismissRecommendation(recommendation.item.dataId) }}
+          sx={{
+            position: 'absolute',
+            top: 6,
+            right: 6,
+            zIndex: 3,
+            width: 26,
+            height: 26,
+            bgcolor: 'rgba(15, 18, 25, 0.62)',
+            color: '#fff',
+            '&:hover': { bgcolor: 'rgba(15, 18, 25, 0.88)' },
+          }}
+        >
+          <CloseRoundedIcon sx={{ fontSize: 16 }}/>
+        </IconButton>
+      </Tooltip>
       <MediaCard item={recommendation.item} onPlay={play} onOpen={openRecommendation} onRatingClick={rateRecommendation}/>
       <Tooltip title={recommendation.reasons.join('；')}><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', mt: .5, px: .25 }}>{recommendation.reasons.length > 1 ? recommendation.reasons.slice(1).join(' · ') : recommendation.reasons[0] ?? ''}</Typography></Tooltip>
     </Box>)}</Box>
@@ -320,7 +380,10 @@ export default function HomePage() {
         </Box>
       </SurfaceSection></Box>
       </Box>
-      <SurfaceSection title="可能喜欢" description="基于收藏、评分、播放记录和影片资料的本地规则推荐" action={<Button size="small" onClick={() => navigate('/media')}>浏览影片墙</Button>}>
+      <SurfaceSection title="可能喜欢" description="基于评分、播放记录和影片资料的本地智能推荐" action={<Stack direction="row" spacing={1}>
+        <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={recommendationsLoading} onClick={() => void swapRecommendations()}>{recommendationsLoading ? '加载中…' : '换一批'}</Button>
+        <Button size="small" onClick={() => navigate('/media')}>浏览影片墙</Button>
+      </Stack>}>
         {recommendationWall}
       </SurfaceSection>
     </Stack>}

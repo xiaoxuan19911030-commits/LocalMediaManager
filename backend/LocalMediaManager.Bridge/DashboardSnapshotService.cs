@@ -49,6 +49,19 @@ public sealed class DashboardSnapshotService : IAsyncDisposable
     internal Task? CacheFileCheckTaskForTests { get { lock (gate) return cacheFileCheckTask; } }
     internal int RefreshCountForTests => Volatile.Read(ref refreshCount);
 
+    public void RemoveRecommendationAndInvalidate(long movieId)
+    {
+        lock (gate) {
+            if (snapshot is not null) {
+                snapshot = snapshot with {
+                    Recommendations = snapshot.Recommendations.Where(r => r.Item.DataId != movieId).ToArray()
+                };
+            }
+            completedAt = DateTimeOffset.MinValue;
+            revision = null;
+        }
+    }
+
     public async Task<DashboardDto?> GetSnapshotAsync(bool force, CancellationToken token = default)
     {
         Task? pending;

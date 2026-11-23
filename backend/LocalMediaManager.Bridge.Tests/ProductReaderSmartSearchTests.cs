@@ -240,9 +240,9 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
 
         PersonalRecommendationDto recommendation = Assert.Single(result);
         Assert.Equal(4, recommendation.Item.DataId);
-        Assert.Contains("同演员偏好", recommendation.Reasons);
-        Assert.Contains("相似标签", recommendation.Reasons);
-        Assert.Contains("同系列", recommendation.Reasons);
+        Assert.Contains(recommendation.Reasons, r => r.StartsWith("同演员偏好", StringComparison.Ordinal));
+        Assert.Contains(recommendation.Reasons, r => r.StartsWith("相似标签", StringComparison.Ordinal));
+        Assert.Contains(recommendation.Reasons, r => r.StartsWith("同系列", StringComparison.Ordinal));
         Assert.True(recommendation.Score >= 60);
         Assert.DoesNotContain(result, item => item.Item.DataId is 5 or 6);
     }

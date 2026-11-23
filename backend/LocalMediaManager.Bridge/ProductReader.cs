@@ -95,7 +95,7 @@ public sealed record NeighborsDto(long? PreviousId, long? NextId);
 public sealed record DuplicateMovieDto(long MovieId, string Code, string Title, string FilePath, string? FileHash, string ImportedAt,
     string Recommendation, IReadOnlyList<string> RecommendationReasons, string FileName, long FileSize, int ResolutionWidth,
     int ResolutionHeight, bool Favorite, double UserRating, bool UserRatingSet, string LibraryName, string SourceType, int MetadataScore,
-    bool RenamedByLmm = false);
+    bool RenamedByLmm = false, string? Edition = null);
 public sealed record DuplicateGroupDto(string Rule, string Key, long Count, IReadOnlyList<DuplicateMovieDto> Items);
 public sealed record DuplicateResultsDto(long TotalGroups, long TotalMovies, long CodeGroups, long PathGroups, long HashGroups, IReadOnlyList<DuplicateGroupDto> Groups);
 
@@ -256,46 +256,213 @@ public static class ProductReader
     }
 
     public static async Task<IReadOnlyList<PersonalRecommendationDto>> ReadPersonalRecommendationsAsync(
-        string databasePath, string bridgeUrl, int limit = 12)
+        string databasePath, string bridgeUrl, int limit = 12, IReadOnlyCollection<long>? excludeMovieIds = null)
     {
         await using var connection = await OpenAsync(databasePath);
-        return await ReadPersonalRecommendationsCoreAsync(connection, databasePath, bridgeUrl, limit);
+        return await ReadPersonalRecommendationsCoreAsync(connection, databasePath, bridgeUrl, limit, excludeMovieIds);
     }
 
+    private sealed record PrefEntity(long EntityId, string Name, double Weight);
+
     private static async Task<IReadOnlyList<PersonalRecommendationDto>> ReadPersonalRecommendationsCoreAsync(
-        SqliteConnection connection, string databasePath, string bridgeUrl, int limit)
+        SqliteConnection connection, string databasePath, string bridgeUrl, int limit, IReadOnlyCollection<long>? excludeMovieIds = null)
     {
+        int clampedLimit = Math.Clamp(limit, 1, 24);
         bool hasDirectors = await HasDirectorsAsync(connection);
-        string directorCtes = hasDirectors
-            ? """
-              , DirectorPreferences AS (
-                    SELECT md.DirectorId,MAX(p.Affinity) AS Affinity
-                      FROM MovieDirectors md JOIN Positive p ON p.MovieId=md.MovieId
-                     GROUP BY md.DirectorId
-                ), DirectorScores AS (
-                    SELECT md.MovieId,MIN(8,SUM(MIN(dp.Affinity,8))) AS Score
-                      FROM MovieDirectors md JOIN DirectorPreferences dp ON dp.DirectorId=md.DirectorId
-                      JOIN Candidates c ON c.MovieId=md.MovieId
-                     GROUP BY md.MovieId
-                )
-              """
-            : ", DirectorScores AS (SELECT NULL AS MovieId,0 AS Score WHERE 0)";
-        await using var command = connection.CreateCommand();
-        command.CommandText = $"""
-            WITH Positive AS (
+        bool hasFeedback = await TableExistsCachedAsync(connection, databasePath, "RecommendationFeedback");
+
+        // 1. Load user's positive history (strictly positive rating ladder 5★ > 4★ > 3★ > 2★ > 1★, no negative penalty).
+        var positiveAffinities = new Dictionary<long, double>();
+        DateTimeOffset utcNow = DateTimeOffset.UtcNow;
+        await using (var posCmd = connection.CreateCommand()) {
+            posCmd.CommandText = """
                 SELECT s.MovieId,
-                    (CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 12 ELSE 0 END
-                     + CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=3.5 THEN CAST((s.UserRating-3)*4 AS INTEGER) ELSE 0 END
-                     + MIN(COALESCE(s.PlayCount,0),3)*2
-                     + CASE WHEN COALESCE(s.PlayCount,0)>0 THEN 2 ELSE 0 END) AS Affinity
+                       CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,
+                       COALESCE(s.UserRating,0),
+                       COALESCE(s.PlayCount,0),
+                       COALESCE(s.LastPositionSeconds,0),
+                       COALESCE(m.DurationSeconds,0),
+                       COALESCE(NULLIF(s.LastPlayedAt,''), s.UpdatedAt, '')
                   FROM UserMovieState s
-                 WHERE CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END=1
-                    OR (COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=3.5)
+                  JOIN Movies m ON m.Id=s.MovieId
+                 WHERE (COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5)
                     OR COALESCE(s.PlayCount,0)>0
-            ), Candidates AS (
-                SELECT DISTINCT m.Id AS MovieId
-                  FROM Movies m JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState<>'Missing'
-                 WHERE NOT EXISTS(SELECT 1 FROM Positive p WHERE p.MovieId=m.Id)
+                """;
+            await using var reader = await posCmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) {
+                long movieId = reader.GetInt64(0);
+                bool hasRating = reader.GetInt64(1) == 1;
+                double rating = reader.GetDouble(2);
+                long playCount = reader.GetInt64(3);
+                long lastPos = reader.GetInt64(4);
+                long duration = reader.GetInt64(5);
+                string timestamp = reader.GetString(6);
+
+                double score = 0;
+                if (hasRating) {
+                    score += rating >= 4.8 ? 20.0
+                        : rating >= 4.2 ? 16.5
+                        : rating >= 3.5 ? 12.0
+                        : rating >= 2.5 ? 7.0
+                        : rating >= 1.5 ? 3.0
+                        : 1.0;
+                }
+                if (playCount > 0) {
+                    score += 2.0 + Math.Min(playCount - 1, 3) * 2.0;
+                    if (lastPos >= 300 || (duration > 0 && lastPos >= duration * 0.25))
+                        score += 4.0;
+                    else if (!hasRating && playCount == 1 && lastPos > 0 && lastPos < 30)
+                        score = 0.5;
+                }
+                if (score <= 0) continue;
+
+                double decay = 1.0;
+                if (DateTimeOffset.TryParse(timestamp, out DateTimeOffset lastDt)) {
+                    double days = Math.Max(0, (utcNow - lastDt.ToUniversalTime()).TotalDays);
+                    decay = days <= 30 ? 1.25 : days <= 90 ? 1.05 : days <= 365 ? 0.85 : 0.65;
+                }
+                positiveAffinities[movieId] = score * decay;
+            }
+        }
+        if (positiveAffinities.Count == 0) return [];
+
+        var dismissedIds = new HashSet<long>();
+        if (hasFeedback) {
+            await using var fbCmd = connection.CreateCommand();
+            fbCmd.CommandText = "SELECT MovieId FROM RecommendationFeedback WHERE Action='Dismissed'";
+            await using var r = await fbCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) dismissedIds.Add(r.GetInt64(0));
+        }
+
+        // 2. Load entities linked to positive & dismissed movies.
+        long[] seedIds = positiveAffinities.Keys.Concat(dismissedIds).Distinct().ToArray();
+        string seedJson = JsonSerializer.Serialize(seedIds);
+        var entityStats = new Dictionary<(string Kind, long EntityId), (string Name, double AffSum, int PosCount, int DismissCount)>();
+        await using (var entCmd = connection.CreateCommand()) {
+            var parts = new List<string>(6) {
+                "SELECT 'A' AS Kind, r.MovieId, e.Id, e.Name FROM MovieActors r JOIN Actors e ON e.Id=r.ActorId WHERE r.MovieId IN (SELECT value FROM json_each($ids))",
+                $"SELECT 'T' AS Kind, r.MovieId, e.Id, e.Name FROM MovieTags r JOIN Tags e ON e.Id=r.TagId WHERE r.MovieId IN (SELECT value FROM json_each($ids)) AND {CustomTagCondition("e")}",
+                "SELECT 'G' AS Kind, r.MovieId, e.Id, e.Name FROM MovieGenres r JOIN Genres e ON e.Id=r.GenreId WHERE r.MovieId IN (SELECT value FROM json_each($ids))",
+                "SELECT 'R' AS Kind, r.MovieId, e.Id, e.Name FROM MovieSeries r JOIN Series e ON e.Id=r.SeriesId WHERE r.MovieId IN (SELECT value FROM json_each($ids))",
+                "SELECT 'S' AS Kind, r.MovieId, e.Id, e.Name FROM MovieStudios r JOIN Studios e ON e.Id=r.StudioId WHERE r.MovieId IN (SELECT value FROM json_each($ids))",
+            };
+            if (hasDirectors)
+                parts.Add("SELECT 'D' AS Kind, r.MovieId, e.Id, e.Name FROM MovieDirectors r JOIN Directors e ON e.Id=r.DirectorId WHERE r.MovieId IN (SELECT value FROM json_each($ids))");
+            entCmd.CommandText = string.Join(" UNION ALL ", parts);
+            entCmd.Parameters.AddWithValue("$ids", seedJson);
+            await using var r = await entCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) {
+                string kind = r.GetString(0);
+                long movieId = r.GetInt64(1);
+                long entityId = r.GetInt64(2);
+                string name = r.GetString(3).Trim();
+                if (name.Length == 0) continue;
+
+                var key = (kind, entityId);
+                entityStats.TryGetValue(key, out var cur);
+                if (string.IsNullOrEmpty(cur.Name)) cur.Name = name;
+                if (positiveAffinities.TryGetValue(movieId, out double aff)) {
+                    cur.AffSum += aff;
+                    cur.PosCount++;
+                }
+                if (dismissedIds.Contains(movieId))
+                    cur.DismissCount++;
+                entityStats[key] = cur;
+            }
+        }
+        if (entityStats.Values.All(v => v.PosCount == 0)) return [];
+
+        long totalMovies = Math.Max(1L, await ScalarAsync(connection, "SELECT COUNT(*) FROM Movies"));
+
+        // 3. Read document frequency only for preferred entities (uses covering indexes).
+        var docFreqs = new Dictionary<(string Kind, long EntityId), long>();
+        async Task LoadDocFreqsAsync(string kind, string joinTable, string idCol)
+        {
+            long[] ids = entityStats.Where(kv => kv.Key.Kind == kind && kv.Value.PosCount > 0).Select(kv => kv.Key.EntityId).Distinct().ToArray();
+            if (ids.Length == 0) return;
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = $"SELECT {idCol}, COUNT(DISTINCT MovieId) FROM {joinTable} WHERE {idCol} IN (SELECT value FROM json_each($ids)) GROUP BY {idCol}";
+            cmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) docFreqs[(kind, r.GetInt64(0))] = r.GetInt64(1);
+        }
+
+        await LoadDocFreqsAsync("A", "MovieActors", "ActorId");
+        await LoadDocFreqsAsync("T", "MovieTags", "TagId");
+        await LoadDocFreqsAsync("G", "MovieGenres", "GenreId");
+        await LoadDocFreqsAsync("R", "MovieSeries", "SeriesId");
+        await LoadDocFreqsAsync("S", "MovieStudios", "StudioId");
+        if (hasDirectors) await LoadDocFreqsAsync("D", "MovieDirectors", "DirectorId");
+
+        // 4. Build per-kind weighted preference maps (Avg Affinity * TF * IDF * KindWeight * DismissDamping).
+        var prefsByKind = new Dictionary<string, Dictionary<long, PrefEntity>>(StringComparer.Ordinal);
+        foreach (var kv in entityStats) {
+            if (kv.Value.PosCount == 0) continue;
+            (string kind, long entityId) = kv.Key;
+            double avg = kv.Value.AffSum / kv.Value.PosCount;
+            double tf = 1.0 + Math.Log(kv.Value.PosCount);
+            long df = docFreqs.GetValueOrDefault(kv.Key, kv.Value.PosCount);
+            double idfFactor = totalMovies <= 20
+                ? 1.0
+                : Math.Clamp(Math.Log(1.0 + (double)totalMovies / (1.0 + df)) / 2.2, 0.45, 1.85);
+            double baseMult = kind switch { "A" => 1.35, "R" => 1.25, "T" => 1.15, "G" => 1.0, "D" => 0.90, _ => 0.70 };
+            double dismissDamp = kv.Value.DismissCount > 0 ? Math.Pow(0.78, Math.Min(kv.Value.DismissCount, 3)) : 1.0;
+            double weight = avg * tf * idfFactor * baseMult * dismissDamp;
+            if (!prefsByKind.TryGetValue(kind, out var dict)) prefsByKind[kind] = dict = [];
+            dict[entityId] = new PrefEntity(entityId, kv.Value.Name, weight);
+        }
+
+        // 5. Index-driven candidate scoring across preferred entities.
+        var excludeSet = excludeMovieIds is { Count: > 0 } ? new HashSet<long>(excludeMovieIds) : null;
+        var candidateScores = new Dictionary<long, CandidateAccumulator>();
+        async Task ScoreKindAsync(string kind, string joinTable, string idCol)
+        {
+            if (!prefsByKind.TryGetValue(kind, out var prefs) || prefs.Count == 0) return;
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = $"SELECT MovieId, {idCol} FROM {joinTable} WHERE {idCol} IN (SELECT value FROM json_each($ids))";
+            cmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(prefs.Keys.ToArray()));
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) {
+                long movieId = r.GetInt64(0);
+                if (positiveAffinities.ContainsKey(movieId) || dismissedIds.Contains(movieId)) continue;
+                if (excludeSet is not null && excludeSet.Contains(movieId)) continue;
+                long entityId = r.GetInt64(1);
+                if (!prefs.TryGetValue(entityId, out var pref)) continue;
+                if (!candidateScores.TryGetValue(movieId, out var acc))
+                    candidateScores[movieId] = acc = new CandidateAccumulator(movieId);
+                acc.Add(kind, pref);
+            }
+        }
+
+        await ScoreKindAsync("A", "MovieActors", "ActorId");
+        await ScoreKindAsync("T", "MovieTags", "TagId");
+        await ScoreKindAsync("G", "MovieGenres", "GenreId");
+        await ScoreKindAsync("R", "MovieSeries", "SeriesId");
+        await ScoreKindAsync("S", "MovieStudios", "StudioId");
+        if (hasDirectors) await ScoreKindAsync("D", "MovieDirectors", "DirectorId");
+
+        if (candidateScores.Count == 0) return [];
+
+        var ranked = candidateScores.Values
+            .Select(acc => acc.Build())
+            .Where(c => c.TotalScore > 0)
+            .OrderByDescending(c => c.TotalScore)
+            .ThenByDescending(c => c.MovieId)
+            .ToList();
+        if (ranked.Count == 0) return [];
+
+        // 6. Verify candidate eligibility (present primary video, no code/hash duplicate) in small batches.
+        int targetPool = Math.Max(clampedLimit * 4, 48);
+        var eligible = new List<ScoredCandidate>(targetPool);
+        for (int offset = 0; offset < ranked.Count && eligible.Count < targetPool; offset += 150) {
+            var slice = ranked.Skip(offset).Take(150).ToList();
+            var allowed = new HashSet<long>();
+            await using var checkCmd = connection.CreateCommand();
+            checkCmd.CommandText = """
+                SELECT DISTINCT m.Id
+                  FROM Movies m
+                  JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState<>'Missing'
+                 WHERE m.Id IN (SELECT value FROM json_each($ids))
                    AND NOT EXISTS(
                        SELECT 1 FROM Movies dm JOIN MediaFiles df ON df.MovieId=dm.Id AND df.IsPrimary=1 AND df.MediaType='Video' AND df.ExistsState<>'Missing'
                         WHERE dm.Id<>m.Id AND trim(COALESCE(m.Code,''))<>''
@@ -304,90 +471,92 @@ public static class ProductReader
                        SELECT 1 FROM MediaFiles df
                         WHERE df.MovieId<>m.Id AND df.IsPrimary=1 AND df.MediaType='Video' AND df.ExistsState<>'Missing'
                           AND trim(COALESCE(f.FileHash,''))<>'' AND lower(trim(df.FileHash))=lower(trim(f.FileHash)))
-            ), ActorPreferences AS (
-                SELECT ma.ActorId,MAX(p.Affinity) AS Affinity
-                  FROM MovieActors ma JOIN Positive p ON p.MovieId=ma.MovieId
-                 GROUP BY ma.ActorId
-            ), ActorScores AS (
-                SELECT ma.MovieId,MIN(16,SUM(MIN(ap.Affinity,8))) AS Score
-                  FROM MovieActors ma JOIN ActorPreferences ap ON ap.ActorId=ma.ActorId
-                  JOIN Candidates c ON c.MovieId=ma.MovieId
-                 GROUP BY ma.MovieId
-            ), TagPreferences AS (
-                SELECT mt.TagId,MAX(p.Affinity) AS Affinity
-                  FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId JOIN Positive p ON p.MovieId=mt.MovieId
-                 WHERE {NotStatusBadgeTagCondition("t")}
-                 GROUP BY mt.TagId
-            ), TagScores AS (
-                SELECT mt.MovieId,MIN(12,SUM(MIN(tp.Affinity,6))) AS Score
-                  FROM MovieTags mt JOIN TagPreferences tp ON tp.TagId=mt.TagId
-                  JOIN Candidates c ON c.MovieId=mt.MovieId
-                 GROUP BY mt.MovieId
-            ), GenrePreferences AS (
-                SELECT mg.GenreId,MAX(p.Affinity) AS Affinity
-                  FROM MovieGenres mg JOIN Positive p ON p.MovieId=mg.MovieId
-                 GROUP BY mg.GenreId
-            ), GenreScores AS (
-                SELECT mg.MovieId,MIN(12,SUM(MIN(gp.Affinity,6))) AS Score
-                  FROM MovieGenres mg JOIN GenrePreferences gp ON gp.GenreId=mg.GenreId
-                  JOIN Candidates c ON c.MovieId=mg.MovieId
-                 GROUP BY mg.MovieId
-            ), SeriesPreferences AS (
-                SELECT ms.SeriesId,MAX(p.Affinity) AS Affinity
-                  FROM MovieSeries ms JOIN Positive p ON p.MovieId=ms.MovieId
-                 GROUP BY ms.SeriesId
-            ), SeriesScores AS (
-                SELECT ms.MovieId,MIN(12,SUM(MIN(sp.Affinity,12))) AS Score
-                  FROM MovieSeries ms JOIN SeriesPreferences sp ON sp.SeriesId=ms.SeriesId
-                  JOIN Candidates c ON c.MovieId=ms.MovieId
-                 GROUP BY ms.MovieId
-            ), StudioPreferences AS (
-                SELECT ms.StudioId,MAX(p.Affinity) AS Affinity
-                  FROM MovieStudios ms JOIN Positive p ON p.MovieId=ms.MovieId
-                 GROUP BY ms.StudioId
-            ), StudioScores AS (
-                SELECT ms.MovieId,MIN(6,SUM(MIN(sp.Affinity,6))) AS Score
-                  FROM MovieStudios ms JOIN StudioPreferences sp ON sp.StudioId=ms.StudioId
-                  JOIN Candidates c ON c.MovieId=ms.MovieId
-                 GROUP BY ms.MovieId
-            )
-            {directorCtes}
-            SELECT c.MovieId,
-                   COALESCE(a.Score,0),COALESCE(t.Score,0),COALESCE(g.Score,0),COALESCE(s.Score,0),COALESCE(d.Score,0),COALESCE(st.Score,0)
-              FROM Candidates c
-              LEFT JOIN ActorScores a ON a.MovieId=c.MovieId
-              LEFT JOIN TagScores t ON t.MovieId=c.MovieId
-              LEFT JOIN GenreScores g ON g.MovieId=c.MovieId
-              LEFT JOIN SeriesScores s ON s.MovieId=c.MovieId
-              LEFT JOIN DirectorScores d ON d.MovieId=c.MovieId
-              LEFT JOIN StudioScores st ON st.MovieId=c.MovieId
-             WHERE COALESCE(a.Score,0)+COALESCE(t.Score,0)+COALESCE(g.Score,0)+COALESCE(s.Score,0)+COALESCE(d.Score,0)+COALESCE(st.Score,0)>0
-             ORDER BY COALESCE(a.Score,0)+COALESCE(t.Score,0)+COALESCE(g.Score,0)+COALESCE(s.Score,0)+COALESCE(d.Score,0)+COALESCE(st.Score,0) DESC,c.MovieId DESC
-             LIMIT $limit
-            """;
-        command.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 24));
-        var scores = new List<(long MovieId, int Actor, int Tag, int Genre, int Series, int Director, int Studio)>();
-        await using (SqliteDataReader reader = await command.ExecuteReaderAsync()) {
-            while (await reader.ReadAsync()) scores.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3), reader.GetInt32(4), reader.GetInt32(5), reader.GetInt32(6)));
+                """;
+            checkCmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(slice.Select(s => s.MovieId).ToArray()));
+            await using var r = await checkCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) allowed.Add(r.GetInt64(0));
+            foreach (var item in slice) {
+                if (allowed.Contains(item.MovieId))
+                    eligible.Add(item);
+            }
         }
-        if (scores.Count == 0) return [];
-        IReadOnlyList<MediaCardDto> cards = await ReadCardsByIdsCoreAsync(connection, databasePath, bridgeUrl, scores.Select(item => item.MovieId));
+        if (eligible.Count == 0) return [];
+
+        // 7. Diversity guard (max 2 movies per primary actor / primary series in one batch; backfill if short).
+        var selected = new List<ScoredCandidate>(clampedLimit);
+        var selectedIds = new HashSet<long>();
+        var actorAppearance = new Dictionary<long, int>();
+        var seriesAppearance = new Dictionary<long, int>();
+
+        foreach (var cand in eligible) {
+            if (selected.Count >= clampedLimit) break;
+            if (cand.PrimaryActorId > 0 && actorAppearance.GetValueOrDefault(cand.PrimaryActorId) >= 2) continue;
+            if (cand.PrimarySeriesId > 0 && seriesAppearance.GetValueOrDefault(cand.PrimarySeriesId) >= 2) continue;
+            selected.Add(cand);
+            selectedIds.Add(cand.MovieId);
+            if (cand.PrimaryActorId > 0) actorAppearance[cand.PrimaryActorId] = actorAppearance.GetValueOrDefault(cand.PrimaryActorId) + 1;
+            if (cand.PrimarySeriesId > 0) seriesAppearance[cand.PrimarySeriesId] = seriesAppearance.GetValueOrDefault(cand.PrimarySeriesId) + 1;
+        }
+        if (selected.Count < clampedLimit) {
+            foreach (var cand in eligible) {
+                if (selected.Count >= clampedLimit) break;
+                if (selectedIds.Add(cand.MovieId)) selected.Add(cand);
+            }
+        }
+
+        IReadOnlyList<MediaCardDto> cards = await ReadCardsByIdsCoreAsync(connection, databasePath, bridgeUrl, selected.Select(item => item.MovieId));
         var cardsById = cards.ToDictionary(item => item.DataId);
-        return scores.Where(item => cardsById.ContainsKey(item.MovieId)).Select(item => new PersonalRecommendationDto(
-            cardsById[item.MovieId], RecommendationReasons(item.Actor, item.Tag, item.Genre, item.Series, item.Director, item.Studio),
-            item.Actor + item.Tag + item.Genre + item.Series + item.Director + item.Studio)).ToList();
+        return selected
+            .Where(item => cardsById.ContainsKey(item.MovieId))
+            .Select(item => new PersonalRecommendationDto(cardsById[item.MovieId], item.Reasons, item.TotalScore))
+            .ToList();
     }
 
-    private static IReadOnlyList<string> RecommendationReasons(int actor, int tag, int genre, int series, int director, int studio)
+    private sealed record ScoredCandidate(
+        long MovieId,
+        int TotalScore,
+        long PrimaryActorId,
+        long PrimarySeriesId,
+        IReadOnlyList<string> Reasons);
+
+    private sealed class CandidateAccumulator(long movieId)
     {
-        var reasons = new List<string> { "基于收藏、评分和观看记录" };
-        if (series > 0) reasons.Add("同系列");
-        if (actor > 0) reasons.Add("同演员偏好");
-        if (tag > 0) reasons.Add("相似标签");
-        if (genre > 0) reasons.Add("相似类型");
-        if (director > 0) reasons.Add("同导演");
-        if (studio > 0) reasons.Add("同片商");
-        return reasons;
+        private readonly Dictionary<string, (double Sum, PrefEntity? Top)> byKind = new(StringComparer.Ordinal);
+        public void Add(string kind, PrefEntity pref)
+        {
+            byKind.TryGetValue(kind, out var cur);
+            cur.Sum += pref.Weight;
+            if (cur.Top is null || pref.Weight > cur.Top.Weight) cur.Top = pref;
+            byKind[kind] = cur;
+        }
+
+        public ScoredCandidate Build()
+        {
+            double Cap(string k, double max) => byKind.TryGetValue(k, out var cur) ? Math.Min(max, cur.Sum) : 0.0;
+            double actor = Cap("A", 36.0);
+            double tag = Cap("T", 24.0);
+            double series = Cap("R", 22.0);
+            double genre = Cap("G", 18.0);
+            double director = Cap("D", 12.0);
+            double studio = Cap("S", 10.0);
+            int total = (int)Math.Round(actor + tag + series + genre + director + studio);
+
+            var reasonCandidates = new List<(double Score, string Text)>(6);
+            if (series > 0 && byKind["R"].Top is { } sr) reasonCandidates.Add((series, $"同系列「{sr.Name}」"));
+            if (actor > 0 && byKind["A"].Top is { } ac) reasonCandidates.Add((actor, $"同演员偏好「{ac.Name}」"));
+            if (tag > 0 && byKind["T"].Top is { } tg) reasonCandidates.Add((tag, $"相似标签「{tg.Name}」"));
+            if (genre > 0 && byKind["G"].Top is { } gr) reasonCandidates.Add((genre, $"相似类型「{gr.Name}」"));
+            if (director > 0 && byKind["D"].Top is { } dr) reasonCandidates.Add((director, $"同导演「{dr.Name}」"));
+            if (studio > 0 && byKind["S"].Top is { } st) reasonCandidates.Add((studio, $"同片商「{st.Name}」"));
+
+            var reasons = new List<string>(4) { "基于评分和观看记录" };
+            foreach (var r in reasonCandidates.OrderByDescending(x => x.Score).Take(3))
+                reasons.Add(r.Text);
+
+            long topActorId = byKind.TryGetValue("A", out var aEntry) && aEntry.Top is not null ? aEntry.Top.EntityId : 0;
+            long topSeriesId = byKind.TryGetValue("R", out var rEntry) && rEntry.Top is not null ? rEntry.Top.EntityId : 0;
+            return new(movieId, total, topActorId, topSeriesId, reasons);
+        }
     }
 
     private static async Task<DashboardMetadataCompletionDto> ReadMetadataCompletionDashboardAsync(SqliteConnection connection)
@@ -1510,14 +1679,15 @@ public static class ProductReader
         await using (var connection = await OpenAsync(databasePath)) {
             bool hasAvailabilityColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "AvailabilityStatus");
             bool hasIdentityColumns = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "RenamedByLmm");
+            bool hasEditionColumn = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "Edition");
             string onlineLibraryCondition = hasAvailabilityColumn ? "COALESCE(vl.AvailabilityStatus,'Online')='Online'" : "1=1";
             string onlineOuterCondition = hasAvailabilityColumn ? "COALESCE(dl.AvailabilityStatus,'Online')='Online'" : "1=1";
             if (normalizedRule is "all" or "code")
-                rawGroups.AddRange(await ReadDuplicateGroupsRawAsync(connection, "code", "lower(trim(m.Code))", "Movies m", $"trim(COALESCE(m.Code,''))<>'' AND EXISTS(SELECT 1 FROM MediaFiles vf LEFT JOIN Libraries vl ON vl.Id=vf.LibraryId WHERE vf.MovieId=m.Id AND vf.IsPrimary=1 AND vf.MediaType='Video' AND vf.ExistsState<>'Missing' AND {onlineLibraryCondition})", "m.Id", limit, hasIdentityColumns, hasAvailabilityColumn));
+                rawGroups.AddRange(await ReadDuplicateGroupsRawAsync(connection, "code", "lower(trim(m.Code))", "Movies m", $"trim(COALESCE(m.Code,''))<>'' AND EXISTS(SELECT 1 FROM MediaFiles vf LEFT JOIN Libraries vl ON vl.Id=vf.LibraryId WHERE vf.MovieId=m.Id AND vf.IsPrimary=1 AND vf.MediaType='Video' AND vf.ExistsState<>'Missing' AND {onlineLibraryCondition})", "m.Id", limit, hasIdentityColumns, hasAvailabilityColumn, hasEditionColumn));
             if (normalizedRule is "all" or "path")
-                rawGroups.AddRange(await ReadDuplicateGroupsRawAsync(connection, "path", "lower(trim(f.NormalizedPath))", "MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries dl ON dl.Id=f.LibraryId", $"f.MediaType='Video' AND f.ExistsState<>'Missing' AND {onlineOuterCondition} AND trim(COALESCE(f.NormalizedPath,''))<>''", "f.MovieId", limit, hasIdentityColumns, hasAvailabilityColumn));
+                rawGroups.AddRange(await ReadDuplicateGroupsRawAsync(connection, "path", "lower(trim(f.NormalizedPath))", "MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries dl ON dl.Id=f.LibraryId", $"f.MediaType='Video' AND f.ExistsState<>'Missing' AND {onlineOuterCondition} AND trim(COALESCE(f.NormalizedPath,''))<>''", "f.MovieId", limit, hasIdentityColumns, hasAvailabilityColumn, hasEditionColumn));
             if (normalizedRule is "all" or "hash")
-                rawGroups.AddRange(await ReadDuplicateGroupsRawAsync(connection, "hash", "lower(trim(f.FileHash))", "MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries dl ON dl.Id=f.LibraryId", $"f.MediaType='Video' AND f.ExistsState<>'Missing' AND {onlineOuterCondition} AND trim(COALESCE(f.FileHash,''))<>''", "f.MovieId", limit, hasIdentityColumns, hasAvailabilityColumn));
+                rawGroups.AddRange(await ReadDuplicateGroupsRawAsync(connection, "hash", "lower(trim(f.FileHash))", "MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries dl ON dl.Id=f.LibraryId", $"f.MediaType='Video' AND f.ExistsState<>'Missing' AND {onlineOuterCondition} AND trim(COALESCE(f.FileHash,''))<>''", "f.MovieId", limit, hasIdentityColumns, hasAvailabilityColumn, hasEditionColumn));
         }
 
         // Batch-check file existence after closing the SQLite connection.
@@ -1558,7 +1728,7 @@ public static class ProductReader
 
     private static async Task<List<(string Rule, string Key, long Count, List<DuplicateRawCandidate> Items)>> ReadDuplicateGroupsRawAsync(
         SqliteConnection connection, string rule, string keyExpression, string from, string where, string movieIdExpression,
-        int limit, bool hasIdentityColumns, bool hasAvailabilityColumn)
+        int limit, bool hasIdentityColumns, bool hasAvailabilityColumn, bool hasEditionColumn)
     {
         var keys = new List<(string Key, long Count)>();
         await using (var command = connection.CreateCommand()) {
@@ -1580,6 +1750,7 @@ public static class ProductReader
         string onlineCondition = hasAvailabilityColumn ? "COALESCE(vl.AvailabilityStatus,'Online')='Online'" : "1=1";
         string onlineOuterCondition = hasAvailabilityColumn ? "COALESCE(l.AvailabilityStatus,'Online')='Online'" : "1=1";
         string renamedExpression = hasIdentityColumns ? "COALESCE(f.RenamedByLmm,0)" : "0";
+        string editionExpression = hasEditionColumn ? "COALESCE(f.Edition,'')" : "''";
         (string groupKeySelect, string condition) = rule switch {
             "code" => ("lower(trim(m.Code))", $"lower(trim(m.Code)) IN (SELECT value FROM json_each($keys)) AND EXISTS(SELECT 1 FROM MediaFiles vf LEFT JOIN Libraries vl ON vl.Id=vf.LibraryId WHERE vf.MovieId=m.Id AND vf.IsPrimary=1 AND vf.MediaType='Video' AND vf.ExistsState<>'Missing' AND {onlineCondition})"),
             "path" => ("lower(trim(f.NormalizedPath))", $"lower(trim(f.NormalizedPath)) IN (SELECT value FROM json_each($keys)) AND {onlineOuterCondition}"),
@@ -1601,7 +1772,9 @@ public static class ProductReader
                         CASE WHEN trim(COALESCE(m.Description,''))<>'' THEN 1 ELSE 0 END+
                         CASE WHEN EXISTS(SELECT 1 FROM MovieActors ma WHERE ma.MovieId=m.Id) THEN 1 ELSE 0 END+
                         CASE WHEN EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id) THEN 1 ELSE 0 END) AS MetadataScore,
-                       {renamedExpression} AS RenamedByLmm
+                       {renamedExpression} AS RenamedByLmm,
+                       {editionExpression} AS Edition,
+                       COALESCE(m.IsScraped,0) AS IsScraped
                   FROM Movies m
                   LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.MediaType='Video' AND f.ExistsState<>'Missing' AND (f.IsPrimary=1 OR $rule<>'code')
                   LEFT JOIN Libraries l ON l.Id=f.LibraryId
@@ -1620,10 +1793,22 @@ public static class ProductReader
                 int width = reader.GetInt32(13);
                 int height = reader.GetInt32(14);
                 int metadataScore = reader.GetInt32(18);
-                bool renamedByLmm = hasIdentityColumns && reader.FieldCount > 19 && reader.GetInt64(19) == 1;
-                var dto = new DuplicateMovieDto(id, reader.GetString(2), reader.GetString(3), reader.GetString(4), Text(reader, 5), reader.GetString(6),
-                    "待选择", Array.Empty<string>(), reader.GetString(12), reader.GetInt64(9), width, height, reader.GetInt64(7) == 1,
-                    reader.GetDouble(8), reader.GetInt64(15) == 1, reader.GetString(16), reader.GetString(17), metadataScore, renamedByLmm);
+                bool renamedByLmm = hasIdentityColumns && reader.GetInt64(19) == 1;
+                string filePath = reader.GetString(4);
+                string fileName = reader.GetString(12);
+                string code = reader.GetString(2);
+                bool isScraped = reader.GetInt64(21) == 1;
+                string rawEdition = reader.GetString(20).Trim();
+                string? edition = !string.IsNullOrWhiteSpace(rawEdition)
+                    ? rawEdition
+                    : FilenameSuffixTagService.DetectFileEdition(
+                        string.IsNullOrWhiteSpace(filePath) ? fileName : filePath,
+                        FilenameSuffixTagService.ExtractDedicatedFolderHint(filePath),
+                        isScraped,
+                        code).EditionLabel;
+                var dto = new DuplicateMovieDto(id, code, reader.GetString(3), filePath, Text(reader, 5), reader.GetString(6),
+                    "待选择", Array.Empty<string>(), fileName, reader.GetInt64(9), width, height, reader.GetInt64(7) == 1,
+                    reader.GetDouble(8), reader.GetInt64(15) == 1, reader.GetString(16), reader.GetString(17), metadataScore, renamedByLmm, edition);
                 if (!itemsByKey.TryGetValue(groupKey, out var list)) itemsByKey[groupKey] = list = [];
                 list.Add(new DuplicateRawCandidate(dto, reader.GetInt64(7), reader.GetDouble(8), reader.GetInt64(9), reader.GetInt64(10), reader.GetString(11), width * height, metadataScore, renamedByLmm));
             }

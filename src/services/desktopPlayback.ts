@@ -49,7 +49,7 @@ async function recordRemotePlaybackAfterStream(movieId: number, selectedMediaFil
   }
 }
 
-export async function playMovie(movieId: number, _filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, mediaFileId?: number, movieMeta?: { code?: string; title?: string; lastPositionSeconds?: number }) {
+export async function playMovie(movieId: number, _filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, mediaFileId?: number, movieMeta?: { code?: string; title?: string; lastPositionSeconds?: number; isMultiFile?: boolean }) {
   let source: PlaybackSource
   try { source = mediaFileId ? await bridge.playSourceFile(movieId, mediaFileId) : await bridge.playSource(movieId) } catch (error) {
     if (isConnectivityError(error)) throw new Error('Server 不可达，无法获取播放源。')
@@ -66,16 +66,19 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
     const url = resolvePlaybackUrl(ticket.url)
     if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
     let displayName = movieMeta?.code?.trim() || movieMeta?.title?.trim() || ''
-    let lastPositionSeconds = movieMeta?.lastPositionSeconds
-    if (!displayName || lastPositionSeconds === undefined) {
+    let isMultiFile = movieMeta?.isMultiFile ?? Boolean(mediaFileId)
+    let lastPositionSeconds = isMultiFile ? 0 : movieMeta?.lastPositionSeconds
+    if (!displayName || lastPositionSeconds === undefined || movieMeta?.isMultiFile === undefined) {
       const movie = await bridge.movie(movieId).catch(() => undefined)
-      const primaryFile = movie?.mediaFiles.find(file => file.primary) ?? movie?.mediaFiles[0]
+      const videoFiles = (movie?.mediaFiles ?? []).filter(file => file.existsState !== 'Missing')
+      if (movieMeta?.isMultiFile === undefined && videoFiles.length > 1) isMultiFile = true
+      const primaryFile = videoFiles.find(file => file.primary) ?? videoFiles[0]
       const fallbackName = primaryFile?.fileName || pathBaseName(primaryFile?.path)
       if (!displayName) displayName = movie?.code?.trim() || fallbackName || `影片 ${movieId}`
-      if (lastPositionSeconds === undefined) lastPositionSeconds = movie?.lastPositionSeconds ?? 0
+      if (lastPositionSeconds === undefined) lastPositionSeconds = isMultiFile ? 0 : (movie?.lastPositionSeconds ?? 0)
     }
     window.dispatchEvent(new CustomEvent('lmm:web-playback', { detail: {
-      movieId, mediaFileId: resolved.mediaFileId ?? 0, url, displayName, lastPositionSeconds: lastPositionSeconds ?? 0,
+      movieId, mediaFileId: resolved.mediaFileId ?? 0, url, displayName, lastPositionSeconds: isMultiFile ? 0 : (lastPositionSeconds ?? 0), isMultiFile,
     }}))
     return
   }
@@ -107,6 +110,6 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
 }
 
 /** Play one explicitly selected file while retaining movie-level compatibility. */
-export function playMovieFile(movieId: number, mediaFileId: number, filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, movieMeta?: { code?: string; title?: string; lastPositionSeconds?: number }) {
+export function playMovieFile(movieId: number, mediaFileId: number, filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, movieMeta?: { code?: string; title?: string; lastPositionSeconds?: number; isMultiFile?: boolean }) {
   return playMovie(movieId, filters, mediaFileId, movieMeta)
 }

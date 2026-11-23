@@ -683,6 +683,63 @@ public sealed class ImageGenerationTaskService(
             reused, 0, 0, taskIds.Distinct().ToArray(), []);
     }
 
+    public async Task<IReadOnlyList<long>> EnqueueMissingScreenshotsBatchAsync(int batchLimit = 20, CancellationToken cancellationToken = default)
+    {
+        int take = Math.Clamp(batchLimit, 1, 200);
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
+        bool hasAvailability = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "AvailabilityStatus", cancellationToken);
+        string onlineFilter = hasAvailability ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty;
+        var candidateIds = new List<long>(take);
+        await using (SqliteCommand find = connection.CreateCommand()) {
+            find.CommandText = $"""
+                SELECT DISTINCT m.Id
+                  FROM Movies m
+                  JOIN MediaFiles f ON f.MovieId=m.Id AND f.MediaType='Video' AND f.IsPrimary=1 AND COALESCE(f.ExistsState,'')<>'Missing'
+                  LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                 WHERE 1=1{onlineFilter}
+                   AND NOT EXISTS (
+                       SELECT 1 FROM Images i
+                        WHERE i.MovieId=m.Id AND i.ImageType='Screenshot' AND NULLIF(TRIM(COALESCE(i.FilePath,'')),'') IS NOT NULL
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM Tasks t
+                        WHERE t.TaskType='Screenshot' AND t.CurrentMovieId=m.Id AND t.Status NOT IN ('Completed','Failed','Cancelled')
+                   )
+                 ORDER BY m.ImportedAt DESC, m.Id DESC
+                 LIMIT $limit
+                """;
+            find.Parameters.AddWithValue("$limit", take);
+            await using SqliteDataReader reader = await find.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+                candidateIds.Add(reader.GetInt64(0));
+        }
+        if (candidateIds.Count == 0) return [];
+
+        var createdTaskIds = new List<long>(candidateIds.Count);
+        string at = Now();
+        await using SqliteTransaction tx = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        foreach (long movieId in candidateIds) {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using SqliteCommand insert = connection.CreateCommand();
+            insert.Transaction = tx;
+            insert.CommandText = """
+                INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
+                VALUES('Screenshot','Pending','Pending',0,1,0,$payload,$at,$at,$movie);
+                SELECT last_insert_rowid();
+                """;
+            insert.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(new { MovieId = movieId, Type = "Screenshot", Trigger = "Automation" }));
+            insert.Parameters.AddWithValue("$at", at);
+            insert.Parameters.AddWithValue("$movie", movieId);
+            createdTaskIds.Add(Convert.ToInt64(await insert.ExecuteScalarAsync(cancellationToken)));
+        }
+        await tx.CommitAsync(cancellationToken);
+        if (createdTaskIds.Count > 0)
+            TaskQueueWakeup.Signal(TaskQueueWakeup.ImageGeneration);
+        foreach (long taskId in createdTaskIds)
+            await logs.EnqueueDetachedAsync(taskId, "Info", "截图自动补全任务已创建（自动化计划）。", cancellationToken);
+        return createdTaskIds;
+    }
+
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "图片生成任务已暂停。", false);
     public async Task<TaskMutationResult> ResumeAsync(long id)
     {

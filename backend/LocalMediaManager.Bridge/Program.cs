@@ -335,6 +335,20 @@ var app = builder.Build();
     ActorProfileCompleteTaskService actorComplete = app.Services.GetRequiredService<ActorProfileCompleteTaskService>();
     scheduler.RegisterHandler("ActorProfileComplete", async (_, _, token) =>
         (await actorComplete.EnqueueAsync(new ActorProfileCompleteCommand("", 24, AllActors: true), token)).TaskId);
+    scheduler.RegisterHandler("SmartAutoTag", async (_, _, token) => {
+        await FilenameSuffixTagService.BackfillAllMoviesAsync(databasePath, null, token);
+        return null;
+    });
+    SafeDeleteWorkflowService safeDelete = app.Services.GetRequiredService<SafeDeleteWorkflowService>();
+    scheduler.RegisterHandler("OrphanResourceScan", async (_, _, token) => {
+        SafeDeleteLaunchResult scan = await safeDelete.StartOrphanScanAsync(token);
+        return scan.TaskId;
+    });
+    ImageGenerationTaskService imageGeneration = app.Services.GetRequiredService<ImageGenerationTaskService>();
+    scheduler.RegisterHandler("MissingScreenshotBackfill", async (_, _, token) => {
+        IReadOnlyList<long> taskIds = await imageGeneration.EnqueueMissingScreenshotsBatchAsync(20, token);
+        return taskIds.Count > 0 ? taskIds[0] : null;
+    });
 }
 PerformanceDiagnosticsRuntime.Service = app.Services.GetRequiredService<PerformanceDiagnosticsService>();
 app.Lifetime.ApplicationStarted.Register(() => {
@@ -921,6 +935,35 @@ app.MapGet("/api/entities/{entityType}/{entityId:long}/movies", async (string en
     return Results.Ok(await ProductReader.ReadEntityMoviesAsync(databasePath, bridgeUrl, entityType, entityId, Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0)));
 });
 app.MapGet("/api/videos/{movieId:long}/tag-suggestions", async (long movieId) => Results.Ok(await ProductReader.ReadTagSuggestionsAsync(databasePath, movieId)));
+app.MapGet("/api/recommendations/personal", async (int? limit, string? excludeIds) => {
+    if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
+    int requestedLimit = Math.Clamp(limit ?? 12, 1, 24);
+    long[] excluded = (excludeIds ?? string.Empty)
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(value => long.TryParse(value, out long id) ? id : 0)
+        .Where(id => id > 0)
+        .Distinct()
+        .ToArray();
+    IReadOnlyList<PersonalRecommendationDto> results = await ProductReader.ReadPersonalRecommendationsAsync(
+        databasePath, bridgeUrl, requestedLimit, excluded);
+    if (results.Count < requestedLimit && excluded.Length > 0) {
+        var haveIds = new HashSet<long>(results.Select(item => item.Item.DataId));
+        IReadOnlyList<PersonalRecommendationDto> wrap = await ProductReader.ReadPersonalRecommendationsAsync(
+            databasePath, bridgeUrl, requestedLimit, null);
+        var combined = results.ToList();
+        foreach (PersonalRecommendationDto candidate in wrap) {
+            if (combined.Count >= requestedLimit) break;
+            if (haveIds.Add(candidate.Item.DataId)) combined.Add(candidate);
+        }
+        results = combined;
+    }
+    return Results.Ok(results);
+});
+app.MapPost("/api/recommendations/{movieId:long}/dismiss", async (long movieId, ProductWriter writer, DashboardSnapshotService dashboards) => {
+    await writer.DismissRecommendationAsync(movieId);
+    dashboards.RemoveRecommendationAndInvalidate(movieId);
+    return Results.Ok(new { ok = true });
+});
 
 app.MapGet("/api/collections/{kind}", async (string kind, int? limit, int? offset) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
@@ -1043,8 +1086,16 @@ app.MapPost("/api/maintenance/number-repair/preview", async (BatchNumberRepairPr
     Results.Ok(await service.PreviewBatchRepairAsync(command ?? new(), token)));
 app.MapPost("/api/maintenance/number-repair/execute", async (BatchNumberRepairExecuteCommand command, MovieNumberManagementService service, CancellationToken token) =>
     Results.Ok(await service.ExecuteBatchRepairAsync(command, token)));
-app.MapPost("/api/tags/apply-filename-suffixes", async (long? libraryId, CancellationToken token) =>
-    Results.Ok(await FilenameSuffixTagService.BackfillAllMoviesAsync(databasePath, libraryId, token)));
+app.MapPost("/api/tags/apply-filename-suffixes", async (long? libraryId, HttpRequest request, CancellationToken token) => {
+    long? effectiveLibraryId = libraryId;
+    if (effectiveLibraryId is null && request.ContentLength is > 0 && request.ContentType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true) {
+        try {
+            FilenameSuffixBackfillCommand? body = await JsonSerializer.DeserializeAsync<FilenameSuffixBackfillCommand>(request.Body, webJsonOptions, token);
+            if (body?.LibraryId is > 0) effectiveLibraryId = body.LibraryId;
+        } catch { /* ignore empty/invalid optional body */ }
+    }
+    return Results.Ok(await FilenameSuffixTagService.BackfillAllMoviesAsync(databasePath, effectiveLibraryId, token));
+});
 
 app.MapPatch("/api/videos/{movieId:long}/state", async (long movieId, UserStateCommand command, ProductWriter writer) =>
     Results.Ok(await writer.SetUserStateAsync(movieId, command)));
@@ -1083,6 +1134,8 @@ app.MapPut("/api/actors/{actorId:long}", async (long actorId, ActorCommand comma
     Results.Ok(await writer.UpdateActorAsync(actorId, command)));
 app.MapPut("/api/videos/{movieId:long}/actors", async (long movieId, MovieActorsCommand command, ProductWriter writer) =>
     Results.Ok(await writer.SetMovieActorsAsync(movieId, command)));
+app.MapPut("/api/videos/{movieId:long}/media-files/{mediaFileId:long}/primary", async (long movieId, long mediaFileId, ProductWriter writer) =>
+    Results.Ok(await writer.SetPrimaryMediaFileAsync(movieId, mediaFileId)));
 app.MapGet("/api/actors/repair-preview", async (ProductWriter writer) => Results.Ok(await writer.PreviewActorRepairAsync()));
 app.MapPost("/api/actors/repair", async (ConfirmCommand command, ProductWriter writer) => Results.Ok(await writer.ApplyActorRepairAsync(command)));
 
@@ -1629,4 +1682,5 @@ public sealed record RemotePairingCreateCommand(string? DeviceName);
 public sealed record RemotePairingCompleteCommand(string? DeviceCode);
 public sealed record RemoteRefreshCommand(string? RefreshToken);
 public sealed record ImageTicketBatchCommand(long[] Ids);
+public sealed record FilenameSuffixBackfillCommand(long? LibraryId = null);
 public sealed record ServerInfoDto(string Product, string Version, string ApiVersion, string Platform, int DatabaseSchemaVersion, IReadOnlyDictionary<string, bool> Capabilities);

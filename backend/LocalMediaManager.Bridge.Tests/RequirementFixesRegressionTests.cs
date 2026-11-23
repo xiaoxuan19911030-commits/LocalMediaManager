@@ -80,7 +80,7 @@ public sealed class RequirementFixesRegressionTests : IDisposable
     [InlineData("FNS-083_UN.mp4", new[] { "无码" })]
     [InlineData("@fsdss-525_PJ.mp4", new[] { "AI-破解" })]
     [InlineData("@SNOS-334_LTX.mp4", new[] { "AI-破解" })]
-    [InlineData("SONE-104 无码破解.mp4", new[] { "无码", "AI-破解" })]
+    [InlineData("SONE-104 无码破解.mp4", new[] { "AI-破解" })]
     [InlineData("SONE-104 无码流出.mp4", new[] { "无码" })]
     [InlineData("C-2237.mp4", new string[0])]
     [InlineData("U-123.mp4", new string[0])]

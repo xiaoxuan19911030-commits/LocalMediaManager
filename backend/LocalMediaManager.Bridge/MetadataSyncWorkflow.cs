@@ -564,10 +564,12 @@ public sealed class MetadataWriteService(string databasePath)
             VALUES($task,$movie,$provider,$before,$at); SELECT last_insert_rowid();
             """, ("$task", taskId), ("$movie", movie.Id), ("$provider", metadata.Provider), ("$before", before), ("$at", Now()));
 
+        bool codeManuallyLocked = await IsFieldManuallyLockedAsync(connection, transaction, movie.Id, "Code");
+        bool actorsManuallyLocked = await IsFieldManuallyLockedAsync(connection, transaction, movie.Id, "Actors");
         using (WriterDiagnostics.BeginStage("MW_MOVIE_WRITE", taskId.ToString(), "Movies"))
             await ExecuteAsync(connection, transaction, """
             UPDATE Movies SET
-              Code=CASE WHEN $overwrite=1 THEN COALESCE($code,Code) WHEN trim(ifnull(Code,''))='' OR $normalizeCode=1 THEN $code ELSE Code END,
+              Code=CASE WHEN $codeLocked=1 THEN Code WHEN $overwrite=1 THEN COALESCE($code,Code) WHEN trim(ifnull(Code,''))='' OR $normalizeCode=1 THEN $code ELSE Code END,
               Title=CASE WHEN $overwrite=1 THEN COALESCE($title,Title) WHEN trim(ifnull(Title,''))='' OR Title=Code THEN COALESCE($title,Title) ELSE Title END,
               OriginalTitle=CASE WHEN $overwrite=1 THEN COALESCE($original,OriginalTitle) WHEN trim(ifnull(OriginalTitle,''))='' THEN $original ELSE OriginalTitle END,
               SortTitle=CASE WHEN $overwrite=1 THEN COALESCE($title,SortTitle) WHEN trim(ifnull(SortTitle,''))='' OR SortTitle=Code THEN COALESCE($title,SortTitle) ELSE SortTitle END,
@@ -581,7 +583,7 @@ public sealed class MetadataWriteService(string databasePath)
             WHERE Id=$movie
             """, ("$code", metadata.Code), ("$title", metadata.Title), ("$description", metadata.Description),
             ("$original", metadata.OriginalTitle), ("$release", metadata.ReleaseDate), ("$duration", metadata.DurationSeconds),
-            ("$rating", metadata.Rating), ("$nfo", files.NfoPath), ("$overwrite", overwrite ? 1 : 0),
+            ("$rating", metadata.Rating), ("$nfo", files.NfoPath), ("$overwrite", overwrite ? 1 : 0), ("$codeLocked", codeManuallyLocked ? 1 : 0),
             ("$normalizeCode", normalizeEquivalentCode ? 1 : 0), ("$markScraped", markScraped ? 1 : 0),
              ("$at", Now()), ("$movie", movie.Id));
         using (WriterDiagnostics.BeginStage("MW_EXTERNAL_IDS", taskId.ToString(), "ExternalIds"))
@@ -602,7 +604,8 @@ public sealed class MetadataWriteService(string databasePath)
             if (replaceSeries)
                 await ExecuteAsync(connection, transaction, "DELETE FROM MovieSeries WHERE MovieId=$movie", ("$movie", movie.Id));
             await ExecuteAsync(connection, transaction, "DELETE FROM MovieStudios WHERE MovieId=$movie", ("$movie", movie.Id));
-            await ExecuteAsync(connection, transaction, "DELETE FROM MovieActors WHERE MovieId=$movie", ("$movie", movie.Id));
+            if (!actorsManuallyLocked)
+                await ExecuteAsync(connection, transaction, "DELETE FROM MovieActors WHERE MovieId=$movie", ("$movie", movie.Id));
             if (replaceDirector && await TableExistsAsync(connection, transaction, "MovieDirectors"))
                 await ExecuteAsync(connection, transaction, "DELETE FROM MovieDirectors WHERE MovieId=$movie", ("$movie", movie.Id));
         }
@@ -613,9 +616,11 @@ public sealed class MetadataWriteService(string databasePath)
         }
         using (WriterDiagnostics.BeginStage("MW_ACTORS", taskId.ToString(), "Actors"))
         {
-        foreach (string actor in metadata.Actors) {
-            long id = await EnsureActorAsync(connection, transaction, actor, metadata.Provider);
-            await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$id,'',999)", ("$movie", movie.Id), ("$id", id));
+        if (!actorsManuallyLocked) {
+            foreach (string actor in metadata.Actors) {
+                long id = await EnsureActorAsync(connection, transaction, actor, metadata.Provider);
+                await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES($movie,$id,'',999)", ("$movie", movie.Id), ("$id", id));
+            }
         }
         await ApplyFilenameSuffixTagsAsync(connection, transaction, movie.Id, movie.PrimaryFile);
         }
@@ -729,8 +734,17 @@ public sealed class MetadataWriteService(string databasePath)
 
     private static readonly ConcurrentDictionary<string, bool> MetadataWriteTableExistsCache = new(StringComparer.OrdinalIgnoreCase);
 
-    private static Task ApplyFilenameSuffixTagsAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, long movieId, string? primaryFile) =>
-        FilenameSuffixTagService.ApplyForMovieAsync(c, tx, movieId, primaryFile, FilenameSuffixTagService.ExtractDedicatedFolderHint(primaryFile));
+    private static async Task ApplyFilenameSuffixTagsAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, long movieId, string? primaryFile)
+    {
+        await FilenameSuffixTagService.ReconcileMovieEditionsAndPrimaryAsync(c, tx, movieId);
+        await FilenameSuffixTagService.ApplyForMovieAsync(c, tx, movieId, primaryFile, FilenameSuffixTagService.ExtractDedicatedFolderHint(primaryFile));
+    }
+
+    private static async Task<bool> IsFieldManuallyLockedAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, long movieId, string fieldName)
+    {
+        if (!await TableExistsAsync(c, tx, "MovieManualEdits")) return false;
+        return await ScalarLongAsync(c, tx, "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=$id AND FieldName=$field", ("$id", movieId), ("$field", fieldName)) > 0;
+    }
     private static async Task<long> EnsureActorAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string value, string source) {
         string name = value.Trim(); string normalized = Normalize(name);
         long existing = await ScalarLongAsync(c, tx, "SELECT COALESCE(MAX(Id),0) FROM Actors WHERE NormalizedName=$name", ("$name", normalized));

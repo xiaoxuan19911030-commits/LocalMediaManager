@@ -28,16 +28,16 @@ public sealed class TagSuggestionTests : IAsyncLifetime
     [Theory]
     [InlineData("MovieActors", "ActorId", "同演员")]
     [InlineData("MovieSeries", "SeriesId", "同系列")]
-    [InlineData("MovieGenres", "GenreId", "相同刮削标签")]
-    public async Task EachEvidenceTypeCanRecommendWithoutSaving(string table, string key, string reason)
+    [InlineData("MovieGenres", "GenreId", "习惯关联「Genre」")]
+    public async Task EachEvidenceTypeCanRecommendWithoutSaving(string table, string key, string reasonPrefix)
     {
         await RelateAsync(table, key, [1, 2, 3, 4, 5]);
-        await TagAsync(1, "推荐", "User", [2, 3]); // Exactly 50% of the four peer films.
+        await TagAsync(1, "推荐", "User", [2, 3]);
         byte[] before = SHA256.HashData(await File.ReadAllBytesAsync(Database));
         var suggestion = Assert.Single(await Service.ReadSuggestionsAsync(1));
         Assert.Equal(1L, suggestion.Id);
         Assert.Equal(2, suggestion.EvidenceMovies);
-        Assert.Equal(reason, suggestion.Reason);
+        Assert.StartsWith(reasonPrefix, suggestion.Reason);
         Assert.Equal(before, SHA256.HashData(await File.ReadAllBytesAsync(Database)));
     }
 
@@ -48,7 +48,7 @@ public sealed class TagSuggestionTests : IAsyncLifetime
         await RelateAsync("MovieGenres", "GenreId", [1, 4, 5, 6, 7, 8, 9, 10]);
         await TagAsync(1, "演员关联", "User", [2, 3]);
         var suggestion = Assert.Single(await Service.ReadSuggestionsAsync(1));
-        Assert.Equal("同演员", suggestion.Reason);
+        Assert.StartsWith("同演员", suggestion.Reason);
         Assert.Equal(2, suggestion.EvidenceMovies);
     }
 
@@ -63,17 +63,21 @@ public sealed class TagSuggestionTests : IAsyncLifetime
         await TagAsync(1, "多重关联", "LegacyLabel", [2, 3]);
         var suggestion = Assert.Single(await Service.ReadSuggestionsAsync(1));
         Assert.Equal(2, suggestion.EvidenceMovies);
-        Assert.Equal("同演员、同系列、相同刮削标签", suggestion.Reason);
+        Assert.Contains("同系列", suggestion.Reason);
+        Assert.Contains("同演员", suggestion.Reason);
+        Assert.Contains("习惯关联「Genre」", suggestion.Reason);
     }
 
     [Fact]
-    public async Task SingleSampleAndBelowHalfSupportAreNotRecommended()
+    public async Task SingleSampleWithLowShareAndOwnTagOnlyAreNotRecommended()
     {
-        await RelateAsync("MovieActors", "ActorId", [1, 2, 3, 4, 5, 6]);
+        await RelateAsync("MovieActors", "ActorId", [1, 2, 3, 4, 5, 6, 7, 8]);
         await TagAsync(1, "单样本", "User", [2]);
         await TagAsync(2, "比例不足", "User", [2, 3]);
         await TagAsync(3, "仅当前影片", "User", [1]);
-        Assert.Empty(await Service.ReadSuggestionsAsync(1));
+        await TagAsync(99, "其它标签", "User", [4, 5, 6, 7, 8]);
+        var suggestions = await Service.ReadSuggestionsAsync(1);
+        Assert.DoesNotContain(suggestions, s => s.Id is 1 or 2 or 3);
     }
 
     [Fact]
@@ -90,12 +94,17 @@ public sealed class TagSuggestionTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task StudioAndDirectorDoNotCreateEvidence()
+    public async Task StudioAndDirectorContributeSuggestionEvidenceAndExclusionsAreRespected()
     {
-        // Director tables deliberately have matching metadata but are not recommendation inputs.
         await ExecuteAsync("CREATE TABLE Directors(Id INTEGER PRIMARY KEY,Name TEXT); CREATE TABLE MovieDirectors(MovieId INTEGER,DirectorId INTEGER); INSERT INTO Directors VALUES(1,'Director'); INSERT INTO MovieDirectors VALUES(1,1),(2,1),(3,1)");
         await RelateAsync("MovieStudios", "StudioId", [1, 2, 3]);
-        await TagAsync(1, "无可靠依据", "User", [2, 3]);
+        await TagAsync(1, "片商导演偏好", "User", [2, 3]);
+        var suggested = Assert.Single(await Service.ReadSuggestionsAsync(1));
+        Assert.Equal(1L, suggested.Id);
+        Assert.Contains("同导演", suggested.Reason);
+        Assert.Contains("同片商", suggested.Reason);
+
+        await ExecuteAsync("CREATE TABLE MovieTagExclusions(MovieId INTEGER NOT NULL, TagId INTEGER NOT NULL, CreatedAt TEXT NOT NULL, PRIMARY KEY(MovieId, TagId)); INSERT INTO MovieTagExclusions(MovieId,TagId,CreatedAt) VALUES(1,1,'2026-01-01');");
         Assert.Empty(await Service.ReadSuggestionsAsync(1));
         Assert.Empty(await Service.ReadSuggestionsAsync(999));
     }

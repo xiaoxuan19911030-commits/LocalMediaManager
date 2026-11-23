@@ -219,7 +219,8 @@ public sealed record BatchNumberRepairCandidate(
     double Confidence,
     bool IsScraped,
     string Status,
-    IReadOnlyList<long> ConflictMovieIds);
+    IReadOnlyList<long> ConflictMovieIds,
+    string? FilePath = null);
 public sealed record BatchNumberRepairPreviewResult(
     int CheckedMovies,
     int SafeUpdateCount,
@@ -272,30 +273,36 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
             throw new InvalidOperationException($"识别置信度 {recognition.Confidence:0.00} 低于自动应用阈值 {extractor.MinimumAutoSyncConfidence:0.00}。");
 
         bool changed = !current.Equals(recognition.NormalizedNumber, StringComparison.Ordinal);
-        if (changed) {
+        bool isManual = !string.IsNullOrWhiteSpace(manualNumber);
+        if (changed || isManual) {
             string at = DateTimeOffset.UtcNow.ToString("O");
             await using var tx = await connection.BeginTransactionAsync();
-            await using (var update = connection.CreateCommand()) {
-                update.Transaction = (SqliteTransaction)tx;
-                update.CommandText = """
-                    UPDATE Movies
-                       SET Code=$code,
-                           Title=CASE WHEN trim(COALESCE(Title,''))='' OR Title=$oldCode THEN $code ELSE Title END,
-                           SortTitle=CASE WHEN trim(COALESCE(SortTitle,''))='' OR SortTitle=$oldCode THEN $code ELSE SortTitle END,
-                           UpdatedAt=$at
-                     WHERE Id=$id
-                    """;
-                update.Parameters.AddWithValue("$code", recognition.NormalizedNumber);
-                update.Parameters.AddWithValue("$oldCode", current);
-                update.Parameters.AddWithValue("$at", at);
-                update.Parameters.AddWithValue("$id", movieId);
-                await update.ExecuteNonQueryAsync();
+            if (changed) {
+                await using (var update = connection.CreateCommand()) {
+                    update.Transaction = (SqliteTransaction)tx;
+                    update.CommandText = """
+                        UPDATE Movies
+                           SET Code=$code,
+                               Title=CASE WHEN trim(COALESCE(Title,''))='' OR Title=$oldCode THEN $code ELSE Title END,
+                               SortTitle=CASE WHEN trim(COALESCE(SortTitle,''))='' OR SortTitle=$oldCode THEN $code ELSE SortTitle END,
+                               UpdatedAt=$at
+                         WHERE Id=$id
+                        """;
+                    update.Parameters.AddWithValue("$code", recognition.NormalizedNumber);
+                    update.Parameters.AddWithValue("$oldCode", current);
+                    update.Parameters.AddWithValue("$at", at);
+                    update.Parameters.AddWithValue("$id", movieId);
+                    await update.ExecuteNonQueryAsync();
+                }
+                await ResetAutoSyncFailureAsync(connection, tx, movieId);
+                await FilenameSuffixTagService.ApplyForMovieAsync(connection, tx, movieId, string.IsNullOrWhiteSpace(filePath) ? fileName : filePath,
+                    FilenameSuffixTagService.ExtractDedicatedFolderHint(filePath));
             }
-            await ResetAutoSyncFailureAsync(connection, tx, movieId);
-            await FilenameSuffixTagService.ApplyForMovieAsync(connection, tx, movieId, string.IsNullOrWhiteSpace(filePath) ? fileName : filePath,
-                FilenameSuffixTagService.ExtractDedicatedFolderHint(filePath));
+            if (isManual)
+                await RecordManualEditAsync(connection, tx, movieId, "Code", at);
             await tx.CommitAsync();
-            LibraryCacheVersion.BumpMetadata(databasePath);
+            if (changed)
+                LibraryCacheVersion.BumpMetadata(databasePath);
         }
         return new(changed, changed ? "标准番号已更新；原始文件名和路径未修改。" : "番号无需更新。", recognition);
     }
@@ -337,11 +344,13 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
             }
         }
 
+        HashSet<long> manuallyEditedCodeIds = await ReadManualCodeEditIdsAsync(connection, null, cancellationToken);
         var candidates = new List<BatchNumberRepairCandidate>();
         int safeCount = 0, conflictCount = 0, scrapedCount = 0, unrecognizedCount = 0;
 
         foreach (var row in rows) {
             cancellationToken.ThrowIfCancellationRequested();
+            if (manuallyEditedCodeIds.Contains(row.MovieId)) continue;
             MovieNumberExtractionResult extracted = extractor.Extract(row.FileName);
             string? proposed = extracted.NormalizedNumber;
             if (string.IsNullOrWhiteSpace(proposed) || extracted.Confidence < extractor.MinimumAutoSyncConfidence) {
@@ -369,7 +378,7 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
                 safeCount++;
             }
             candidates.Add(new(row.MovieId, row.FileName, row.CurrentCode, proposed, extracted.MatchedRule,
-                extracted.Confidence, row.IsScraped, status, conflicts));
+                extracted.Confidence, row.IsScraped, status, conflicts, row.FilePath));
         }
 
         PruneExpiredTokens();
@@ -405,8 +414,13 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
         var appliedSummary = new List<object>();
 
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        HashSet<long> manuallyEditedCodeIds = await ReadManualCodeEditIdsAsync(connection, tx, cancellationToken);
         foreach (BatchNumberRepairCandidate item in toApply) {
             cancellationToken.ThrowIfCancellationRequested();
+            if (manuallyEditedCodeIds.Contains(item.MovieId)) {
+                skipped++;
+                continue;
+            }
             // Double-check duplicate collision right before writing.
             long collision = 0;
             await using (var check = connection.CreateCommand()) {
@@ -438,15 +452,23 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
                     updated++;
                     appliedSummary.Add(new { item.MovieId, Before = item.CurrentCode, After = item.ProposedCode });
                     await ResetAutoSyncFailureAsync(connection, tx, item.MovieId);
-                    if (command.ApplySuffixTags)
-                        suffixTagsAdded += await FilenameSuffixTagService.ApplyForMovieAsync(connection, tx, item.MovieId, item.FileName, null, cancellationToken);
+                    if (command.ApplySuffixTags) {
+                        string suffixSource = string.IsNullOrWhiteSpace(item.FilePath) ? item.FileName : item.FilePath;
+                        suffixTagsAdded += await FilenameSuffixTagService.ApplyForMovieAsync(
+                            connection,
+                            tx,
+                            item.MovieId,
+                            suffixSource,
+                            FilenameSuffixTagService.ExtractDedicatedFolderHint(item.FilePath),
+                            cancellationToken);
+                    }
                 }
             }
         }
         if (updated > 0 && await TableExistsAsync(connection, tx, "OperationAudit", cancellationToken)) {
             await using var audit = connection.CreateCommand();
             audit.Transaction = (SqliteTransaction)tx;
-            audit.CommandText = "INSERT INTO OperationAudit(OperationType,TargetType,TargetId,BeforeJson,AfterJson,CreatedAt) VALUES('BatchNumberRepair','Movies',0,$before,$after,$at)";
+            audit.CommandText = "INSERT INTO OperationAudit(OperationType,EntityType,EntityId,BeforeJson,AfterJson,CreatedAt) VALUES('BatchNumberRepair','Movies',0,$before,$after,$at)";
             audit.Parameters.AddWithValue("$before", JsonSerializer.Serialize(new { Count = updated }));
             audit.Parameters.AddWithValue("$after", JsonSerializer.Serialize(appliedSummary.Take(200)));
             audit.Parameters.AddWithValue("$at", at);
@@ -474,6 +496,30 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
         cmd.CommandText = "DELETE FROM MetadataAutoSyncFailureStats WHERE MovieId=$id";
         cmd.Parameters.AddWithValue("$id", movieId);
         await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static async Task RecordManualEditAsync(SqliteConnection connection, System.Data.Common.DbTransaction tx, long movieId, string fieldName, string at)
+    {
+        if (!await TableExistsAsync(connection, tx, "MovieManualEdits", CancellationToken.None)) return;
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = (SqliteTransaction)tx;
+        cmd.CommandText = "INSERT OR REPLACE INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES($id,$field,$at)";
+        cmd.Parameters.AddWithValue("$id", movieId);
+        cmd.Parameters.AddWithValue("$field", fieldName);
+        cmd.Parameters.AddWithValue("$at", at);
+        await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<HashSet<long>> ReadManualCodeEditIdsAsync(SqliteConnection connection, System.Data.Common.DbTransaction? tx, CancellationToken token)
+    {
+        var ids = new HashSet<long>();
+        if (!await TableExistsAsync(connection, tx, "MovieManualEdits", token)) return ids;
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx as SqliteTransaction;
+        cmd.CommandText = "SELECT MovieId FROM MovieManualEdits WHERE FieldName='Code'";
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) ids.Add(reader.GetInt64(0));
+        return ids;
     }
 
     private static Task<bool> TableExistsAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string table, CancellationToken token) =>

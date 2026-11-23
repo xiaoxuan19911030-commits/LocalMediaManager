@@ -550,6 +550,13 @@ export const bridge = {
   updateBatchTags: (movieIds: number[], addTagIds: number[], removeTagIds: number[]) => request<MutationResult>('/api/videos/batch/tags', { method: 'POST', body: JSON.stringify({ movieIds, addTagIds, removeTagIds }) }),
   updateActor: (actorId: number, value: { name: string; alias?: string; gender?: number; birthDate?: string; description?: string }) => request<MutationResult>(`/api/actors/${actorId}`, { method: 'PUT', body: JSON.stringify(value) }),
   setMovieActors: (movieId: number, actorIds: number[]) => request<MutationResult>(`/api/videos/${movieId}/actors`, { method: 'PUT', body: JSON.stringify({ actorIds }) }),
+  setPrimaryMediaFile: (movieId: number, mediaFileId: number) => request<MutationResult>(`/api/videos/${movieId}/media-files/${mediaFileId}/primary`, { method: 'PUT' }),
+  personalRecommendations: (limit = 12, excludeIds: number[] = []) => {
+    const query = new URLSearchParams({ limit: String(limit) })
+    if (excludeIds.length) query.set('excludeIds', excludeIds.join(','))
+    return request<import('@/types/media').PersonalRecommendation[]>(`/api/recommendations/personal?${query}`)
+  },
+  dismissRecommendation: (movieId: number) => request<{ ok: boolean }>(`/api/recommendations/${movieId}/dismiss`, { method: 'POST' }),
   previewActorRepair: () => request<ActorRepairPreview>('/api/actors/repair-preview'),
   applyActorRepair: (confirmationToken: string) => request<MutationResult>('/api/actors/repair', { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   rollbackOperation: (auditId: number) => request<MutationResult>(`/api/operations/${auditId}/rollback`, { method: 'POST' }),

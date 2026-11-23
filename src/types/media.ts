@@ -436,6 +436,7 @@ export interface DuplicateMovie {
   sourceType: string
   metadataScore: number
   renamedByLmm?: boolean
+  edition?: string
 }
 export interface DuplicateGroup {
   rule: 'code' | 'path' | 'hash'

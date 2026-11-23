@@ -145,7 +145,8 @@ const playbackPartNumber = (file: PlaybackFile) => {
 function playbackFileLabel(file: PlaybackFile) {
   const part = playbackPartNumber(file)
   const edition = file.edition?.trim() || (file.primary ? '原版' : '其他版本')
-  return `${edition}${part > 0 ? ` · 第 ${part} 段` : ''}`
+  const base = file.primary ? `主 · ${edition}` : edition
+  return `${base}${part > 0 ? ` · 第 ${part} 段` : ''}`
 }
 
 function playbackFileName(file: PlaybackFile) {
@@ -676,7 +677,8 @@ export default function MovieDetailPage() {
   const playSelectedFile = (mediaFileId?: number) => {
     if (!movie) return
     const filters = context?.filters ?? { query: context?.search ?? '', sort: context?.sort ?? 'newest' }
-    const movieMeta = { code: movie.code, title: movie.title, lastPositionSeconds: movie.lastPositionSeconds ?? 0 }
+    const isMultiFile = playableFiles.length > 1
+    const movieMeta = { code: movie.code, title: movie.title, lastPositionSeconds: isMultiFile ? 0 : (movie.lastPositionSeconds ?? 0), isMultiFile }
     const action = mediaFileId ? playMovieFile(movie.id, mediaFileId, filters, movieMeta) : playMovie(movie.id, filters, undefined, movieMeta)
     action.then(() => setNotice(`正在打开：${movie.code || movie.title}`)).catch((reason: Error) => setNotice(reason.message))
   }
@@ -895,6 +897,11 @@ export default function MovieDetailPage() {
     if (!movie) return
     setMediaFileContext(undefined)
     setDeleteCommand({ movieIds: [movie.id], mode: 'media', deleteDatabaseInfo: true, preserveMovies: true, mediaFileIds: [file.id] })
+  }
+  const setPrimaryMediaFile = (file: PlaybackFile) => {
+    if (!movie) return
+    setMediaFileContext(undefined)
+    mutate(bridge.setPrimaryMediaFile(movie.id, file.id), true)
   }
   const closeDeleteDialog = () => {
     setDeleteCommand(undefined)
@@ -1226,6 +1233,7 @@ export default function MovieDetailPage() {
       anchorReference="anchorPosition"
       anchorPosition={mediaFileContext ? { top: mediaFileContext.y, left: mediaFileContext.x } : undefined}
     >
+      <MenuItem disabled={!mediaFileContext || mediaFileContext.file.primary} onClick={() => mediaFileContext && setPrimaryMediaFile(mediaFileContext.file)}>设为默认播放主版本</MenuItem>
       <MenuItem onClick={() => mediaFileContext && previewDeleteMediaFile(mediaFileContext.file)}>删除此文件</MenuItem>
     </Menu>
 

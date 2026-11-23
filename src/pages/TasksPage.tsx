@@ -225,7 +225,7 @@ export default function TasksPage() {
   const activeCount = matchingCount(activeStates), terminalCount = countStatus(terminalStates)
   const pendingCount = countStatus(['Pending', 'Retrying', 'Paused', 'PreviewReady'])
   const queuedCount = countStatus(['Pending', 'Retrying'])
-  const resumableCount = countStatus(['Paused', 'Retrying'])
+  const pausedCount = countStatus(['Paused'])
   const previewCount = counts.filter(item => item.status === 'PreviewReady' && disposablePreviewTypes.includes(item.type)
     && (!selectedTypes || selectedTypes.split(',').includes(item.type))).reduce((sum, item) => sum + item.count, 0)
   const hasActiveTasks = active > 0
@@ -338,11 +338,11 @@ export default function TasksPage() {
     finally { setBusy(undefined) }
   }
   const resumeQueued = async () => {
-    if (resumableCount === 0) return
+    if (pausedCount === 0) return
     setBusy(-4); setError(''); setNotice('')
     try {
       const result = await bridge.resumePausedTasks()
-      setNotice(result.message || `已恢复 ${result.count} 个暂停或中断任务，重新进入队列。`)
+      setNotice(result.message || `已恢复 ${result.count} 个已暂停任务，重新进入队列。`)
       await load()
     } catch (reason) { setError((reason as Error).message) }
     finally { setBusy(undefined) }
@@ -414,8 +414,11 @@ export default function TasksPage() {
       {typeOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
     </TextField>
     <Box sx={{ flex: 1, minWidth: { xs: '100%', sm: 16 } }}/>
-    <Button variant="outlined" color="warning" startIcon={<PauseRoundedIcon/>} disabled={busy !== undefined || queuedCount === 0} onClick={() => void pauseQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>暂停排队任务</Button>
-    <Button variant="outlined" color="primary" startIcon={<PlayArrowRoundedIcon/>} disabled={busy !== undefined || resumableCount === 0} onClick={() => void resumeQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>继续暂停/中断任务</Button>
+    {queuedCount === 0 && pausedCount > 0 ? (
+      <Button variant="outlined" color="primary" startIcon={<PlayArrowRoundedIcon/>} disabled={busy !== undefined} onClick={() => void resumeQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>继续已暂停任务 ({pausedCount})</Button>
+    ) : (
+      <Button variant="outlined" color="warning" startIcon={<PauseRoundedIcon/>} disabled={busy !== undefined || queuedCount === 0} onClick={() => void pauseQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{queuedCount > 0 ? `暂停排队任务 (${queuedCount})` : '暂停排队任务'}</Button>
+    )}
     <Button variant="outlined" color="info" startIcon={<ReplayRoundedIcon/>} disabled={busy !== undefined || retryableCount === 0} onClick={() => void retryFailed()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>重试失败任务</Button>
     <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || pendingCount === 0} onClick={() => { setCleanupTarget('pending'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除未开始任务</Button>
     <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || !counts.length} onClick={() => { setCleanupTarget('all-tasks'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除所有任务</Button>

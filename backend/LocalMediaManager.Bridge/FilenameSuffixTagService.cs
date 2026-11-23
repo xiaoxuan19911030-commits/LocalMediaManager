@@ -11,31 +11,66 @@ public sealed record FilenameSuffixBackfillResult(
     int MergedDuplicateCategories,
     string Message);
 
+public sealed record FileEditionInfo(
+    string? EditionLabel,
+    int PriorityRank,
+    bool IsUncensored,
+    bool IsCracked,
+    bool HasSubtitle,
+    bool IsCensored);
+
 public sealed class FilenameSuffixTagService
 {
-    private const string SubtitleTag = "字幕";
-    private const string SubtitleCategory = "其他";
-    private const string UncensoredTag = "无码";
-    private const string UncensoredCategory = "骑兵 / 步兵";
-    private const string CrackedTag = "AI-破解";
-    private const string CrackedCategory = "骑兵 / 步兵";
+    public const string SubtitleTag = "字幕";
+    public const string SubtitleCategory = "其他";
+    public const string UncensoredTag = "无码";
+    public const string UncensoredCategory = "骑兵 / 步兵";
+    public const string CrackedTag = "AI-破解";
+    public const string CrackedCategory = "骑兵 / 步兵";
+    public const string CensoredTag = "有码";
+    public const string CensoredCategory = "骑兵 / 步兵";
 
-    // CJK and long explicit keywords can safely match anywhere in the filename or dedicated folder name,
-    // including inside brackets ([中文字幕], 【无码破解】) or compound CJK phrases (无码破解, 无码流出).
-    private static readonly Regex GlobalSubtitlePattern = new(
-        @"(?:中文字幕|中字|简中|繁中|硬字幕|内封字幕)|(?<![A-Z0-9])(?:SUBBED|CHINESE[-_. ]?SUB)(?![A-Z0-9])",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+    private static readonly HashSet<string> RatingTagNames = new(
+        ["五星", "四星", "三星", "二星", "一星"],
+        StringComparer.Ordinal);
 
-    private static readonly Regex GlobalUncensoredPattern = new(
-        @"(?:无码|無碼|无修正|無修正|流出|步兵|去码|去碼)|(?<![A-Z0-9])(?:UNCENSORED|UNCUT|LEAKED|DECENSORED)(?![A-Z0-9])",
+    private static readonly HashSet<string> StatusBadgeTagNames = new(
+        ["已收藏", "我的收藏", "新加入"],
+        StringComparer.Ordinal);
+
+    private static readonly HashSet<string> SubtitleExtensions = new(
+        [".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"],
+        StringComparer.OrdinalIgnoreCase);
+
+    // Strip compound "cracked uncensored" / "de-mosaic" phrases before testing native uncensored keywords
+    // so AI-cracked files ("无码破解", "去码") are never misclassified as native uncensored ("无码").
+    private static readonly Regex StripCrackedPhrasesBeforeUncensoredPattern = new(
+        @"(?:AI[-_. ]?破解|无码破解|無碼破解|破解无码|破解無碼|去码|去碼|CRACKED|HACKED|DECODED)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex GlobalCrackedPattern = new(
-        @"(?:AI[-_. ]?破解|无码破解|無碼破解|破解|去码|去碼)|(?<![A-Z0-9])(?:CRACKED|HACKED|DECODED)(?![A-Z0-9])",
+        @"(?:AI[-_. ]?破解|无码破解|無碼破解|破解无码|破解無碼|破解|去码|去碼)|(?<![A-Z0-9])(?:CRACKED|HACKED|DECODED)(?![A-Z0-9])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
-    // Short ASCII suffix tokens are ONLY checked in the tail AFTER the movie code (or after a clear token boundary
-    // when no code was found), preventing false positives on prefixes like C-2237 or U-123.
+    private static readonly Regex GlobalSubtitlePattern = new(
+        @"(?:中文字幕|中字|简中|繁中|硬字幕|内封字幕|外挂字幕)|(?<![A-Z0-9])(?:SUBBED|CHINESE[-_. ]?SUB)(?![A-Z0-9])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+
+    // Native uncensored / leaked uncensored (never matches 去码/破解 phrases).
+    private static readonly Regex GlobalUncensoredPattern = new(
+        @"(?:原片无码|原片無碼|无码流出|無碼流出|无码|無碼|无修正|無修正|流出|步兵)|(?<![A-Z0-9])(?:UNCENSORED|UNCUT|LEAKED|DECENSORED)(?![A-Z0-9])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex GlobalCensoredPattern = new(
+        @"(?:有码|有碼|骑兵|騎兵)|(?<![A-Z0-9])(?:CENSORED)(?![A-Z0-9])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex IntrinsicUncensoredCodePattern = new(
+        @"(?<![A-Z0-9])(?:FC2[-_. ]*(?:PPV)?[-_. ]*\d+|1PONDO|CARIB(?:BEANCOM)?|TOKYO[-_. ]?HOT|HEYZO|10MUSUME|PACOPACOMAMA|MESUBUTA|GACHINCO|H4610|H0930|C0930|1000GIRI|KIN8)(?![A-Z0-9])",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+
+    // Short ASCII suffix tokens are ONLY checked in the tail AFTER the movie code
+    // preventing false positives on prefixes like C-2237 or U-123.
     private static readonly Regex TailBothUcPattern = new(
         @"(?:^|(?<=\d)|[-_. \[\]【】()（）+])(?:UC|CU)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
@@ -52,49 +87,149 @@ public sealed class FilenameSuffixTagService
         @"(?:^|[-_. \[\]【】()（）+])(?:LTX(?:MAX)?|LXT|UMR|PJ)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?<=[0-9A-Za-z])LTX(?:MAX)?(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?<=\p{IsCJKUnifiedIdeographs})LTX(?:MAX)?(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
-    // Locate the end of a movie number in a filename so short ASCII tokens (C, U, UC, CH, UN) only scan after it.
     private static readonly Regex CodeSpanPattern = new(
         @"(?i)(?<![A-Z0-9])(?:FC2[\s._-]*(?:PPV[\s._-]*)?\d{5,9}|(?:\d{2,4})?[A-Z]{2,12}[-_. ]+(?:[A-Z]\d{2,4}|\d{2,12})|(?:\d{2,4})?[A-Z]{2,12}\d{3,6})",
         RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+    private static readonly HashSet<string> SubtitleGenreKeywords = new(
+        ["字幕", "中文字幕", "中字", "中文", "简中", "繁中"],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> CrackedGenreKeywords = new(
+        ["破解", "AI破解", "AI-破解", "无码破解", "無碼破解", "去码", "去碼"],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> UncensoredGenreKeywords = new(
+        ["无码", "無碼", "无码流出", "無碼流出", "无修正", "無修正", "步兵"],
+        StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> CensoredGenreKeywords = new(
+        ["有码", "有碼", "骑兵", "騎兵"],
+        StringComparer.OrdinalIgnoreCase);
+
+    // High-confidence 1:1 objective scraped genre -> existing user custom tag mapping.
+    // Never auto-creates new tags, and never touches subjective taste or rating tags.
+    internal static readonly IReadOnlyDictionary<string, HashSet<string>> ObjectiveGenreToCustomTagMap =
+        new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase) {
+            ["白虎"] = new(["白虎", "パイパン", "無毛", "无毛"], StringComparer.OrdinalIgnoreCase),
+            ["多人"] = new(["多人", "3P・4P", "3P", "4P", "3P/4P", "乱交", "亂交", "複数プレイ", "ハーレム", "群交"], StringComparer.OrdinalIgnoreCase),
+            ["按摩"] = new(["按摩", "マッサージ", "エステ", "オイルマッサージ", "精油按摩", "回春マッサージ"], StringComparer.OrdinalIgnoreCase),
+            ["丝袜"] = new(["丝袜", "絲襪", "パンスト", "ストッキング", "タイツ", "ニーハイ", "黒パンスト", "网袜", "網襪"], StringComparer.OrdinalIgnoreCase),
+            ["紧身裤"] = new(["紧身裤", "緊身褲", "レギンス", "スパッツ", "瑜伽裤", "瑜伽褲"], StringComparer.OrdinalIgnoreCase),
+            ["制服"] = new(["制服", "セーラー服", "女子校生", "OL", "看護師", "ナース", "スチュワーデス", "キャビンアテンダント", "メイド", "女仆", "空姐", "护士", "水手服", "校服"], StringComparer.OrdinalIgnoreCase),
+            ["剧情"] = new(["剧情", "劇情", "ドラマ", "ストーリー"], StringComparer.OrdinalIgnoreCase),
+            ["自慰"] = new(["自慰", "オナニー", "マスターベーション"], StringComparer.OrdinalIgnoreCase),
+            ["强制"] = new(["强制", "強制", "強姦", "レイプ", "陵辱", "監禁", "拘束"], StringComparer.OrdinalIgnoreCase),
+            ["国产"] = new(["国产", "國產", "中国", "中國", "麻豆", "果冻", "國產AV"], StringComparer.OrdinalIgnoreCase),
+            ["外国"] = new(["外国", "外國", "欧美", "歐美", "洋物", "白人", "黒人"], StringComparer.OrdinalIgnoreCase),
+            ["换脸AI"] = new(["换脸", "換臉", "AI换脸", "AI換臉", "DEEPFAKE", "AI换脸"], StringComparer.OrdinalIgnoreCase),
+            ["不露脸"] = new(["不露脸", "不露臉", "顔出しNG", "覆面", "マスク"], StringComparer.OrdinalIgnoreCase),
+        };
 
     private static readonly ConcurrentDictionary<string, bool> TableExistsCache = new(StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<(string Tag, string Category)> DetectTags(string? filePathOrName, string? parentFolderName = null)
     {
+        FileEditionInfo edition = DetectFileEdition(filePathOrName, parentFolderName, isStandardScraped: false);
         var tags = new List<(string Tag, string Category)>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        void Add(string tag, string category)
-        {
-            if (seen.Add(tag)) tags.Add((tag, category));
-        }
-
-        string stem = ExtractStem(filePathOrName);
-        if (stem.Length > 0) {
-            AnalyzeText(stem, allowBareShortTokens: false, Add);
-        }
-
-        if (!string.IsNullOrWhiteSpace(parentFolderName)) {
-            string folder = parentFolderName.Trim();
-            if (folder.Length > 0 && !folder.Equals(stem, StringComparison.OrdinalIgnoreCase)) {
-                AnalyzeText(folder, allowBareShortTokens: false, Add);
-            }
-        }
-
+        if (edition.HasSubtitle) tags.Add((SubtitleTag, SubtitleCategory));
+        if (edition.IsUncensored) tags.Add((UncensoredTag, UncensoredCategory));
+        if (edition.IsCracked) tags.Add((CrackedTag, CrackedCategory));
+        if (edition.IsCensored && !edition.IsUncensored && !edition.IsCracked) tags.Add((CensoredTag, CensoredCategory));
         return tags;
     }
 
-    private static void AnalyzeText(string text, bool allowBareShortTokens, Action<string, string> add)
+    public static FileEditionInfo DetectFileEdition(
+        string? filePathOrName,
+        string? parentFolderName = null,
+        bool isStandardScraped = false,
+        string? movieCode = null,
+        IEnumerable<string>? genres = null,
+        bool checkSidecarSubtitles = true)
     {
-        if (GlobalSubtitlePattern.IsMatch(text)) add(SubtitleTag, SubtitleCategory);
-        if (GlobalUncensoredPattern.IsMatch(text)) add(UncensoredTag, UncensoredCategory);
-        if (GlobalCrackedPattern.IsMatch(text)) add(CrackedTag, CrackedCategory);
+        bool hasSubtitle = false;
+        bool isUncensored = false;
+        bool isCracked = false;
+        bool isCensored = false;
 
-        // Determine the tail segment after the movie number so prefixes like C-2237 or U-123 never false-positive.
+        void MergeSignal(FileSignals signal)
+        {
+            hasSubtitle |= signal.HasSubtitle;
+            isCracked |= signal.IsCracked;
+            isUncensored |= signal.IsUncensored;
+            isCensored |= signal.IsCensored;
+        }
+
+        string stem = ExtractStem(filePathOrName);
+        if (stem.Length > 0)
+            MergeSignal(AnalyzeText(stem));
+
+        if (!string.IsNullOrWhiteSpace(parentFolderName)) {
+            string folder = parentFolderName.Trim();
+            if (folder.Length > 0 && !folder.Equals(stem, StringComparison.OrdinalIgnoreCase))
+                MergeSignal(AnalyzeText(folder));
+        }
+
+        if (checkSidecarSubtitles && !hasSubtitle && HasSidecarSubtitleFile(filePathOrName))
+            hasSubtitle = true;
+
+        bool fileHasOwnEditionSignal = isUncensored || isCracked || isCensored;
+        if (genres is not null) {
+            foreach (string raw in genres) {
+                string genre = raw?.Trim() ?? string.Empty;
+                if (genre.Length == 0) continue;
+                if (SubtitleGenreKeywords.Contains(genre)) hasSubtitle = true;
+                if (!fileHasOwnEditionSignal) {
+                    if (CrackedGenreKeywords.Contains(genre)) isCracked = true;
+                    else if (UncensoredGenreKeywords.Contains(genre)) isUncensored = true;
+                    if (CensoredGenreKeywords.Contains(genre)) isCensored = true;
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(movieCode) && IntrinsicUncensoredCodePattern.IsMatch(movieCode))
+            isUncensored = true;
+        else if (!string.IsNullOrWhiteSpace(filePathOrName) && IntrinsicUncensoredCodePattern.IsMatch(filePathOrName))
+            isUncensored = true;
+
+        // Within a single file, native uncensored and AI-cracked are mutually exclusive if phrase was only uncensored+cracked;
+        // if explicit cracked token hit and no separate native uncensored hit, keep only IsCracked.
+        // If explicit censored token hit alongside uncensored/cracked, uncensored/cracked takes precedence.
+        if (isStandardScraped && !isUncensored && !isCracked)
+            isCensored = true;
+        if (isUncensored || isCracked)
+            isCensored = false;
+
+        int priority = isUncensored ? 300
+            : isCracked ? 200
+            : isCensored ? 100
+            : 0;
+        if (hasSubtitle) priority += 10;
+
+        string? baseEdition = isUncensored ? UncensoredTag
+            : isCracked ? CrackedTag
+            : isCensored ? CensoredTag
+            : null;
+        string? editionLabel = baseEdition is null
+            ? (hasSubtitle ? SubtitleTag : null)
+            : (hasSubtitle ? $"{baseEdition} · {SubtitleTag}" : baseEdition);
+
+        return new(editionLabel, priority, isUncensored, isCracked, hasSubtitle, isCensored);
+    }
+
+    private readonly record struct FileSignals(bool HasSubtitle, bool IsUncensored, bool IsCracked, bool IsCensored);
+
+    private static FileSignals AnalyzeText(string text)
+    {
+        bool hasSubtitle = GlobalSubtitlePattern.IsMatch(text);
+        bool isCracked = GlobalCrackedPattern.IsMatch(text);
+        string textForUncensored = StripCrackedPhrasesBeforeUncensoredPattern.Replace(text, " ");
+        bool isUncensored = GlobalUncensoredPattern.IsMatch(textForUncensored);
+        bool isCensored = GlobalCensoredPattern.IsMatch(text);
+
         string tail = string.Empty;
         MatchCollection codeMatches = CodeSpanPattern.Matches(text);
         if (codeMatches.Count > 0) {
-            // Skip any domain/TLD match (e.g. "com 322835" from madoubt.com 322835.xyz) by picking the last non-TLD code match.
             Match? chosen = null;
             for (int i = codeMatches.Count - 1; i >= 0; i--) {
                 Match candidate = codeMatches[i];
@@ -104,24 +239,46 @@ public sealed class FilenameSuffixTagService
             }
             chosen ??= codeMatches[^1];
             tail = text[(chosen.Index + chosen.Length)..];
-        } else if (allowBareShortTokens) {
-            tail = text;
         }
 
-        if (tail.Length == 0) return;
+        if (tail.Length > 0) {
+            int plusIndex = tail.IndexOf('+');
+            string asciiTail = plusIndex >= 0 ? tail[..plusIndex] : tail;
 
-        // Cut tail at '+' user-managed tag separator only for single-letter ambiguity? No, user tags after '+' may also say +中字/+无码 (already handled by global CJK rules).
-        // For ASCII short tokens, strip anything after '+' so "+四星" or user notes don't interfere, while keeping everything before '+'.
-        int plusIndex = tail.IndexOf('+');
-        string asciiTail = plusIndex >= 0 ? tail[..plusIndex] : tail;
-
-        if (TailBothUcPattern.IsMatch(asciiTail)) {
-            add(UncensoredTag, UncensoredCategory);
-            add(SubtitleTag, SubtitleCategory);
+            if (TailBothUcPattern.IsMatch(asciiTail)) {
+                isUncensored = true;
+                hasSubtitle = true;
+            }
+            if (TailSubtitlePattern.IsMatch(asciiTail)) hasSubtitle = true;
+            if (TailUncensoredPattern.IsMatch(asciiTail)) isUncensored = true;
+            if (TailCrackedPattern.IsMatch(asciiTail)) isCracked = true;
         }
-        if (TailSubtitlePattern.IsMatch(asciiTail)) add(SubtitleTag, SubtitleCategory);
-        if (TailUncensoredPattern.IsMatch(asciiTail)) add(UncensoredTag, UncensoredCategory);
-        if (TailCrackedPattern.IsMatch(asciiTail)) add(CrackedTag, CrackedCategory);
+
+        return new(hasSubtitle, isUncensored, isCracked, isCensored);
+    }
+
+    internal static bool HasSidecarSubtitleFile(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return false;
+        if (!filePath.Contains('/') && !filePath.Contains('\\')) return false;
+        try {
+            string? directory = Path.GetDirectoryName(filePath);
+            string stem = Path.GetFileNameWithoutExtension(filePath);
+            if (string.IsNullOrWhiteSpace(directory) || string.IsNullOrWhiteSpace(stem) || !Directory.Exists(directory))
+                return false;
+
+            foreach (string candidate in Directory.EnumerateFiles(directory)) {
+                string ext = Path.GetExtension(candidate);
+                if (!SubtitleExtensions.Contains(ext)) continue;
+                string subStem = Path.GetFileNameWithoutExtension(candidate);
+                if (subStem.Equals(stem, StringComparison.OrdinalIgnoreCase)) return true;
+                if (subStem.StartsWith(stem, StringComparison.OrdinalIgnoreCase) && subStem.Length > stem.Length) {
+                    char next = subStem[stem.Length];
+                    if (next is '.' or '-' or '_' or ' ' or '[') return true;
+                }
+            }
+        } catch { /* unreadable/offline storage must never break scan or backfill */ }
+        return false;
     }
 
     public static async Task<int> ApplyForMovieAsync(
@@ -130,28 +287,84 @@ public sealed class FilenameSuffixTagService
         long movieId,
         string? primaryFile,
         string? parentFolderName = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool inferStandardScrapedCensored = false)
     {
-        if (movieId <= 0 || string.IsNullOrWhiteSpace(primaryFile)) return 0;
-        IReadOnlyList<(string Tag, string Category)> detected = DetectTags(primaryFile, parentFolderName);
-        if (detected.Count == 0) return 0;
-
+        if (movieId <= 0) return 0;
         if (!await TableExistsAsync(connection, transaction, "Tags", cancellationToken)
             || !await TableExistsAsync(connection, transaction, "MovieTags", cancellationToken))
             return 0;
 
         bool hasTagCategories = await TableExistsAsync(connection, transaction, "TagCategories", cancellationToken);
         bool hasTagSortCache = await TableExistsAsync(connection, transaction, "TagSortCache", cancellationToken);
+        bool hasExclusions = await TableExistsAsync(connection, transaction, "MovieTagExclusions", cancellationToken);
+        bool hasMovieGenres = await TableExistsAsync(connection, transaction, "MovieGenres", cancellationToken)
+            && await TableExistsAsync(connection, transaction, "Genres", cancellationToken);
+
+        var (movieCode, isScraped, isStandardLibrary) = await ReadMovieScopeAsync(connection, transaction, movieId, cancellationToken);
+        var genres = hasMovieGenres
+            ? await ReadMovieGenresAsync(connection, transaction, movieId, cancellationToken)
+            : Array.Empty<string>();
+        var files = await ReadMovieVideoFilesAsync(connection, transaction, movieId, cancellationToken);
+
+        bool anySubtitle = false;
+        bool anyUncensored = false;
+        bool anyCracked = false;
+        bool anyExplicitCensored = false;
+
+        if (files.Count > 0) {
+            foreach (var file in files) {
+                string pathOrName = string.IsNullOrWhiteSpace(file.FilePath) ? file.FileName : file.FilePath;
+                string? folder = ExtractDedicatedFolderHint(file.FilePath) ?? parentFolderName;
+                FileEditionInfo ed = DetectFileEdition(pathOrName, folder, isStandardScraped: false, movieCode, genres);
+                anySubtitle |= ed.HasSubtitle;
+                anyUncensored |= ed.IsUncensored;
+                anyCracked |= ed.IsCracked;
+                anyExplicitCensored |= ed.IsCensored;
+            }
+        } else if (!string.IsNullOrWhiteSpace(primaryFile)) {
+            FileEditionInfo ed = DetectFileEdition(primaryFile, parentFolderName, isStandardScraped: false, movieCode, genres);
+            anySubtitle |= ed.HasSubtitle;
+            anyUncensored |= ed.IsUncensored;
+            anyCracked |= ed.IsCracked;
+            anyExplicitCensored |= ed.IsCensored;
+        }
+
+        // Check existing movie tags so we do not add "有码" if user/backfill already marked 无码 or AI-破解.
+        HashSet<string> existingTagNames = await ReadExistingTagNamesAsync(connection, transaction, movieId, cancellationToken);
+        bool movieHasUncensoredOrCracked = anyUncensored || anyCracked
+            || existingTagNames.Contains(UncensoredTag)
+            || existingTagNames.Contains(CrackedTag)
+            || existingTagNames.Contains("破解无码");
+
+        bool movieIsCensored = !movieHasUncensoredOrCracked && (
+            anyExplicitCensored
+            || (inferStandardScrapedCensored && isStandardLibrary && isScraped
+                && !string.IsNullOrWhiteSpace(movieCode)
+                && !IntrinsicUncensoredCodePattern.IsMatch(movieCode)));
+
+        var detected = new List<(string Tag, string Category)>(4);
+        if (anySubtitle) detected.Add((SubtitleTag, SubtitleCategory));
+        if (anyUncensored) detected.Add((UncensoredTag, UncensoredCategory));
+        if (anyCracked) detected.Add((CrackedTag, CrackedCategory));
+        if (movieIsCensored) detected.Add((CensoredTag, CensoredCategory));
+
+        // Collect existing tagIds to assign: created/upgraded edition tags + objective existing custom tags.
+        var excludedTagIds = hasExclusions
+            ? await ReadExcludedTagIdsAsync(connection, transaction, movieId, cancellationToken)
+            : [];
+
         string at = DateTimeOffset.UtcNow.ToString("O");
         int inserted = 0;
-        var touchedTagIds = new List<long>(detected.Count);
+        var touchedTagIds = new List<long>(detected.Count + 4);
 
         foreach ((string tagName, string categoryName) in detected) {
-            long? categoryId = null;
-            if (hasTagCategories)
-                categoryId = await EnsureCategoryAsync(connection, transaction, categoryName, at, cancellationToken);
-
+            if (RatingTagNames.Contains(tagName) || StatusBadgeTagNames.Contains(tagName)) continue;
+            long? categoryId = hasTagCategories
+                ? await EnsureCategoryAsync(connection, transaction, categoryName, at, cancellationToken)
+                : null;
             long tagId = await EnsureCustomTagAsync(connection, transaction, tagName, categoryId, at, cancellationToken);
+            if (excludedTagIds.Contains(tagId)) continue;
             int affected = await ExecuteNonQueryAsync(connection, transaction,
                 "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)",
                 cancellationToken, ("$movie", movieId), ("$tag", tagId), ("$at", at));
@@ -161,8 +374,24 @@ public sealed class FilenameSuffixTagService
             }
         }
 
+        // High-confidence objective genre -> existing user custom tag auto-tagging (never creates new tags).
+        if (genres.Count > 0) {
+            IReadOnlyList<long> matchedObjectiveTagIds = await MatchExistingObjectiveCustomTagsAsync(
+                connection, transaction, genres, cancellationToken);
+            foreach (long tagId in matchedObjectiveTagIds) {
+                if (excludedTagIds.Contains(tagId)) continue;
+                int affected = await ExecuteNonQueryAsync(connection, transaction,
+                    "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)",
+                    cancellationToken, ("$movie", movieId), ("$tag", tagId), ("$at", at));
+                if (affected > 0) {
+                    inserted += affected;
+                    touchedTagIds.Add(tagId);
+                }
+            }
+        }
+
         if (hasTagSortCache && touchedTagIds.Count > 0) {
-            foreach (long tagId in touchedTagIds) {
+            foreach (long tagId in touchedTagIds.Distinct()) {
                 await ExecuteNonQueryAsync(connection, transaction,
                     "DELETE FROM TagSortCache WHERE TagId=$tag",
                     cancellationToken, ("$tag", tagId));
@@ -170,6 +399,69 @@ public sealed class FilenameSuffixTagService
         }
 
         return inserted;
+    }
+
+    /// <summary>Reconciles MediaFiles.Edition and chooses the highest-priority primary edition
+    /// (无码 > AI-破解 > 有码, subtitle tie-breaker) unless locked by MovieManualEdits.</summary>
+    public static async Task<bool> ReconcileMovieEditionsAndPrimaryAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction? transaction,
+        long movieId,
+        CancellationToken cancellationToken = default)
+    {
+        if (movieId <= 0) return false;
+        if (!await ColumnExistsAsync(connection, transaction, "MediaFiles", "Edition", cancellationToken)) return false;
+
+        var (movieCode, isScraped, isStandardLibrary) = await ReadMovieScopeAsync(connection, transaction, movieId, cancellationToken);
+        if (!isStandardLibrary) {
+            // Local/Folder libraries can still record explicit Edition labels without altering primary order rules.
+            isScraped = false;
+        }
+        bool hasMovieGenres = await TableExistsAsync(connection, transaction, "MovieGenres", cancellationToken)
+            && await TableExistsAsync(connection, transaction, "Genres", cancellationToken);
+        var genres = hasMovieGenres
+            ? await ReadMovieGenresAsync(connection, transaction, movieId, cancellationToken)
+            : Array.Empty<string>();
+        var files = await ReadMovieVideoFilesAsync(connection, transaction, movieId, cancellationToken);
+        if (files.Count == 0) return false;
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        bool changed = false;
+        var ranked = new List<(MovieVideoFile Row, int TierRank, bool HasSubtitle, int Priority)>(files.Count);
+        foreach (var file in files) {
+            string pathOrName = string.IsNullOrWhiteSpace(file.FilePath) ? file.FileName : file.FilePath;
+            string? folder = ExtractDedicatedFolderHint(file.FilePath);
+            FileEditionInfo ed = DetectFileEdition(pathOrName, folder, isScraped && isStandardLibrary, movieCode, genres);
+            int tier = ed.IsUncensored ? 3 : ed.IsCracked ? 2 : ed.IsCensored ? 1 : 0;
+            ranked.Add((file, tier, ed.HasSubtitle, ed.PriorityRank));
+            if (!string.Equals(file.Edition ?? string.Empty, ed.EditionLabel ?? string.Empty, StringComparison.Ordinal)) {
+                await ExecuteNonQueryAsync(connection, transaction,
+                    "UPDATE MediaFiles SET Edition=$ed, UpdatedAt=$at WHERE Id=$id",
+                    cancellationToken, ("$ed", ed.EditionLabel), ("$at", at), ("$id", file.Id));
+                changed = true;
+            }
+        }
+
+        if (files.Count > 1 && isStandardLibrary) {
+            bool lockedByManual = await IsFieldManuallyLockedAsync(connection, transaction, movieId, "PrimaryMediaFile", cancellationToken);
+            if (!lockedByManual) {
+                var winner = ranked
+                    .OrderByDescending(x => x.TierRank)
+                    .ThenBy(x => x.Row.PartIndex is > 1)
+                    .ThenByDescending(x => x.HasSubtitle)
+                    .ThenBy(x => x.Row.PartIndex ?? int.MaxValue)
+                    .ThenBy(x => x.Row.Id)
+                    .First();
+                var currentPrimary = ranked.FirstOrDefault(x => x.Row.IsPrimary);
+                if (winner.Priority > 0 && (currentPrimary.Row.Id == 0 || currentPrimary.Row.Id != winner.Row.Id)) {
+                    await ExecuteNonQueryAsync(connection, transaction,
+                        "UPDATE MediaFiles SET IsPrimary=CASE WHEN Id=$id THEN 1 ELSE 0 END, UpdatedAt=$at WHERE MovieId=$movie AND MediaType='Video'",
+                        cancellationToken, ("$id", winner.Row.Id), ("$at", at), ("$movie", movieId));
+                    changed = true;
+                }
+            }
+        }
+        return changed;
     }
 
     public static async Task<FilenameSuffixBackfillResult> BackfillAllMoviesAsync(
@@ -187,50 +479,42 @@ public sealed class FilenameSuffixTagService
 
         int mergedCategories = await ReconcileDuplicateSlashCategoriesAsync(connection, cancellationToken);
 
-        var rows = new List<(long MovieId, string FilePath, string FileName)>();
+        var movieIds = new List<long>();
         await using (SqliteCommand read = connection.CreateCommand()) {
             read.CommandText = """
-                SELECT f.MovieId, COALESCE(f.FilePath,''), COALESCE(f.FileName,'')
+                SELECT DISTINCT f.MovieId
                   FROM MediaFiles f
                  WHERE f.MediaType='Video'
                    AND COALESCE(f.ExistsState,'')<>'Missing'
                    AND ($library IS NULL OR f.LibraryId=$library)
-                 ORDER BY f.MovieId, f.IsPrimary DESC, f.Id
+                 ORDER BY f.MovieId
                 """;
             read.Parameters.AddWithValue("$library", libraryId.HasValue ? libraryId.Value : DBNull.Value);
             await using SqliteDataReader reader = await read.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
-                rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2)));
+                movieIds.Add(reader.GetInt64(0));
         }
 
         int checkedMovies = 0;
         int updatedMovies = 0;
         int tagsAdded = 0;
+        int editionChanges = 0;
 
-        foreach (IGrouping<long, (long MovieId, string FilePath, string FileName)> group in rows.GroupBy(r => r.MovieId)) {
+        foreach (long movieId in movieIds) {
             cancellationToken.ThrowIfCancellationRequested();
             checkedMovies++;
-            var candidatePairs = new List<(string File, string? Parent)>();
-            foreach (var entry in group) {
-                string file = !string.IsNullOrWhiteSpace(entry.FileName) ? entry.FileName : entry.FilePath;
-                string? parent = ExtractDedicatedFolderHint(entry.FilePath);
-                if (DetectTags(file, parent).Count > 0)
-                    candidatePairs.Add((file, parent));
-            }
-            if (candidatePairs.Count == 0) continue;
 
             await using var tx = await connection.BeginTransactionAsync(cancellationToken);
-            int movieAdded = 0;
-            foreach ((string file, string? parent) in candidatePairs)
-                movieAdded += await ApplyForMovieAsync(connection, tx, group.Key, file, parent, cancellationToken);
+            bool editionUpdated = await ReconcileMovieEditionsAndPrimaryAsync(connection, tx, movieId, cancellationToken);
+            int movieAdded = await ApplyForMovieAsync(connection, tx, movieId, null, null, cancellationToken, inferStandardScrapedCensored: true);
             await tx.CommitAsync(cancellationToken);
-            if (movieAdded > 0) {
-                updatedMovies++;
-                tagsAdded += movieAdded;
-            }
+
+            if (editionUpdated) editionChanges++;
+            if (movieAdded > 0 || editionUpdated) updatedMovies++;
+            tagsAdded += movieAdded;
         }
 
-        if (tagsAdded > 0 || mergedCategories > 0)
+        if (tagsAdded > 0 || mergedCategories > 0 || editionChanges > 0)
             LibraryCacheVersion.BumpMetadata(databasePath);
 
         return new(
@@ -238,13 +522,157 @@ public sealed class FilenameSuffixTagService
             updatedMovies,
             tagsAdded,
             mergedCategories,
-            $"已检查 {checkedMovies} 部影片，为 {updatedMovies} 部影片补打 {tagsAdded} 个自定义标签" + (mergedCategories > 0 ? $"，并合并 {mergedCategories} 个重复分类。" : "。"));
+            $"已检查 {checkedMovies} 部影片，为 {updatedMovies} 部影片补打 {tagsAdded} 个自定义标签"
+            + (editionChanges > 0 ? $"（更新 {editionChanges} 部版本标识）" : string.Empty)
+            + (mergedCategories > 0 ? $"，并合并 {mergedCategories} 个重复分类。" : "。"));
+    }
+
+    private static async Task<IReadOnlyList<long>> MatchExistingObjectiveCustomTagsAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction? tx,
+        IReadOnlyList<string> genres,
+        CancellationToken token)
+    {
+        if (genres.Count == 0) return [];
+        var existingTags = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        await using (SqliteCommand cmd = connection.CreateCommand()) {
+            cmd.Transaction = tx as SqliteTransaction;
+            cmd.CommandText = """
+                SELECT Id, Name
+                  FROM Tags
+                 WHERE Source IN ('User','LegacyLabel')
+                   AND Name NOT IN ('五星','四星','三星','二星','一星','已收藏','我的收藏','新加入')
+                """;
+            await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token)) {
+                string name = r.GetString(1).Trim();
+                if (!string.IsNullOrEmpty(name) && !existingTags.ContainsKey(name))
+                    existingTags[name] = r.GetInt64(0);
+            }
+        }
+        if (existingTags.Count == 0) return [];
+
+        var matchedIds = new List<long>();
+        foreach ((string tagName, HashSet<string> keywords) in ObjectiveGenreToCustomTagMap) {
+            if (!existingTags.TryGetValue(tagName, out long tagId)) continue;
+            if (genres.Any(g => keywords.Contains(g.Trim())))
+                matchedIds.Add(tagId);
+        }
+        return matchedIds;
+    }
+
+    private sealed record MovieVideoFile(long Id, string FilePath, string FileName, int? PartIndex, string? Edition, bool IsPrimary);
+
+    private static async Task<(string? Code, bool IsScraped, bool IsStandardLibrary)> ReadMovieScopeAsync(
+        SqliteConnection c, System.Data.Common.DbTransaction? tx, long movieId, CancellationToken token)
+    {
+        bool hasLibType = await ColumnExistsAsync(c, tx, "Libraries", "LibraryType", token);
+        bool hasIsFolder = await ColumnExistsAsync(c, tx, "Libraries", "IsFolder", token);
+        string libTypeExpr = hasLibType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'";
+        string folderExpr = hasIsFolder ? "COALESCE(l.IsFolder,0)" : "0";
+        await using SqliteCommand cmd = c.CreateCommand();
+        cmd.Transaction = tx as SqliteTransaction;
+        cmd.CommandText = $"""
+            SELECT m.Code, COALESCE(m.IsScraped,0), {libTypeExpr}, {folderExpr}
+              FROM Movies m
+              LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
+              LEFT JOIN Libraries l ON l.Id=f.LibraryId
+             WHERE m.Id=$id
+             ORDER BY f.IsPrimary DESC, f.Id
+             LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("$id", movieId);
+        await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
+        if (!await r.ReadAsync(token)) return (null, false, false);
+        string? code = r.IsDBNull(0) ? null : r.GetString(0);
+        bool scraped = r.GetInt64(1) != 0;
+        string libType = r.GetString(2);
+        bool isFolder = r.GetInt64(3) != 0;
+        bool isStandard = !isFolder && libType.Equals("Standard", StringComparison.OrdinalIgnoreCase);
+        return (code, scraped, isStandard);
+    }
+
+    private static async Task<IReadOnlyList<string>> ReadMovieGenresAsync(
+        SqliteConnection c, System.Data.Common.DbTransaction? tx, long movieId, CancellationToken token)
+    {
+        var list = new List<string>();
+        await using SqliteCommand cmd = c.CreateCommand();
+        cmd.Transaction = tx as SqliteTransaction;
+        cmd.CommandText = "SELECT g.Name FROM MovieGenres mg JOIN Genres g ON g.Id=mg.GenreId WHERE mg.MovieId=$id";
+        cmd.Parameters.AddWithValue("$id", movieId);
+        await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
+        while (await r.ReadAsync(token)) list.Add(r.GetString(0));
+        return list;
+    }
+
+    private static async Task<List<MovieVideoFile>> ReadMovieVideoFilesAsync(
+        SqliteConnection c, System.Data.Common.DbTransaction? tx, long movieId, CancellationToken token)
+    {
+        bool hasPartIndex = await ColumnExistsAsync(c, tx, "MediaFiles", "PartIndex", token);
+        bool hasEdition = await ColumnExistsAsync(c, tx, "MediaFiles", "Edition", token);
+        string partExpr = hasPartIndex ? "f.PartIndex" : "NULL";
+        string editionExpr = hasEdition ? "f.Edition" : "NULL";
+        var files = new List<MovieVideoFile>();
+        await using SqliteCommand cmd = c.CreateCommand();
+        cmd.Transaction = tx as SqliteTransaction;
+        cmd.CommandText = $"""
+            SELECT f.Id, COALESCE(f.FilePath,''), COALESCE(f.FileName,''), {partExpr}, {editionExpr}, COALESCE(f.IsPrimary,0)
+              FROM MediaFiles f
+             WHERE f.MovieId=$id AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
+             ORDER BY f.IsPrimary DESC, f.Id
+            """;
+        cmd.Parameters.AddWithValue("$id", movieId);
+        await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
+        while (await r.ReadAsync(token)) {
+            files.Add(new(
+                r.GetInt64(0),
+                r.GetString(1),
+                r.GetString(2),
+                r.IsDBNull(3) ? null : Convert.ToInt32(r.GetInt64(3)),
+                r.IsDBNull(4) ? null : r.GetString(4),
+                r.GetInt64(5) == 1));
+        }
+        return files;
+    }
+
+    private static async Task<HashSet<string>> ReadExistingTagNamesAsync(
+        SqliteConnection c, System.Data.Common.DbTransaction? tx, long movieId, CancellationToken token)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        await using SqliteCommand cmd = c.CreateCommand();
+        cmd.Transaction = tx as SqliteTransaction;
+        cmd.CommandText = "SELECT t.Name FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=$id";
+        cmd.Parameters.AddWithValue("$id", movieId);
+        await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
+        while (await r.ReadAsync(token)) names.Add(r.GetString(0).Trim());
+        return names;
+    }
+
+    private static async Task<HashSet<long>> ReadExcludedTagIdsAsync(
+        SqliteConnection c, System.Data.Common.DbTransaction? tx, long movieId, CancellationToken token)
+    {
+        var excluded = new HashSet<long>();
+        await using SqliteCommand cmd = c.CreateCommand();
+        cmd.Transaction = tx as SqliteTransaction;
+        cmd.CommandText = "SELECT TagId FROM MovieTagExclusions WHERE MovieId=$id";
+        cmd.Parameters.AddWithValue("$id", movieId);
+        await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
+        while (await r.ReadAsync(token)) excluded.Add(r.GetInt64(0));
+        return excluded;
+    }
+
+    private static async Task<bool> IsFieldManuallyLockedAsync(
+        SqliteConnection c, System.Data.Common.DbTransaction? tx, long movieId, string fieldName, CancellationToken token)
+    {
+        if (!await TableExistsAsync(c, tx, "MovieManualEdits", token)) return false;
+        return await ScalarLongAsync(c, tx,
+            "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=$id AND FieldName=$field",
+            token, ("$id", movieId), ("$field", fieldName)) > 0;
     }
 
     private static async Task<int> ReconcileDuplicateSlashCategoriesAsync(SqliteConnection connection, CancellationToken token)
     {
         if (!await TableExistsAsync(connection, null, "TagCategories", token)) return 0;
-        // Merge accidental "骑兵/步兵" (no spaces) into seeded "骑兵 / 步兵" (with spaces).
         long canonicalId = await ScalarLongAsync(connection, null,
             "SELECT COALESCE(MAX(Id),0) FROM TagCategories WHERE Name='骑兵 / 步兵'", token);
         long duplicateId = await ScalarLongAsync(connection, null,
@@ -268,7 +696,7 @@ public sealed class FilenameSuffixTagService
         string normalized = Normalize(categoryName);
         string compact = Regex.Replace(normalized, @"\s+", "");
         long existing = await ScalarLongAsync(c, tx,
-            "SELECT COALESCE(MAX(Id),0) FROM TagCategories WHERE NormalizedName=$name OR replace(NormalizedName,' ','')=$compact",
+            "SELECT COALESCE(MAX(Id),0) FROM TagCategories WHERE NormalizedName=$name COLLATE NOCASE OR replace(NormalizedName,' ','')=$compact COLLATE NOCASE",
             token, ("$name", normalized), ("$compact", compact));
         if (existing > 0) return existing;
         return await ScalarLongAsync(c, tx,
@@ -279,31 +707,47 @@ public sealed class FilenameSuffixTagService
     private static async Task<long> EnsureCustomTagAsync(
         SqliteConnection c, System.Data.Common.DbTransaction? tx, string tagName, long? categoryId, string at, CancellationToken token)
     {
+        bool hasCategoryColumn = categoryId.HasValue && await ColumnExistsAsync(c, tx, "Tags", "CategoryId", token);
         string normalized = Normalize(tagName);
         await using (SqliteCommand check = c.CreateCommand()) {
             check.Transaction = tx as SqliteTransaction;
-            check.CommandText = "SELECT Id, COALESCE(Source,''), CategoryId FROM Tags WHERE NormalizedName=$name ORDER BY CASE WHEN Source IN ('User','LegacyLabel') THEN 0 ELSE 1 END, Id LIMIT 1";
+            check.CommandText = hasCategoryColumn
+                ? "SELECT Id, COALESCE(Source,''), CategoryId FROM Tags WHERE NormalizedName=$name COLLATE NOCASE OR Name=$raw COLLATE NOCASE ORDER BY CASE WHEN Source IN ('User','LegacyLabel') THEN 0 ELSE 1 END, Id LIMIT 1"
+                : "SELECT Id, COALESCE(Source,''), NULL FROM Tags WHERE NormalizedName=$name COLLATE NOCASE OR Name=$raw COLLATE NOCASE ORDER BY CASE WHEN Source IN ('User','LegacyLabel') THEN 0 ELSE 1 END, Id LIMIT 1";
             check.Parameters.AddWithValue("$name", normalized);
+            check.Parameters.AddWithValue("$raw", tagName);
             await using SqliteDataReader reader = await check.ExecuteReaderAsync(token);
             if (await reader.ReadAsync(token)) {
                 long id = reader.GetInt64(0);
                 string source = reader.GetString(1);
-                bool missingCategory = reader.IsDBNull(2);
+                bool missingCategory = hasCategoryColumn && reader.IsDBNull(2);
                 await reader.DisposeAsync();
-                // Upgrade NFO/uncategorized matching tags so they appear in Custom Tag management & filters.
-                if ((!source.Equals("User", StringComparison.OrdinalIgnoreCase) && !source.Equals("LegacyLabel", StringComparison.OrdinalIgnoreCase))
-                    || (missingCategory && categoryId.HasValue)) {
+                if (!source.Equals("User", StringComparison.OrdinalIgnoreCase) && !source.Equals("LegacyLabel", StringComparison.OrdinalIgnoreCase)) {
+                    if (hasCategoryColumn) {
+                        await ExecuteNonQueryAsync(c, tx,
+                            "UPDATE Tags SET Source='User', CategoryId=COALESCE(CategoryId,$category), UpdatedAt=$at WHERE Id=$id",
+                            token, ("$category", categoryId!.Value), ("$at", at), ("$id", id));
+                    } else {
+                        await ExecuteNonQueryAsync(c, tx,
+                            "UPDATE Tags SET Source='User', UpdatedAt=$at WHERE Id=$id",
+                            token, ("$at", at), ("$id", id));
+                    }
+                } else if (missingCategory) {
                     await ExecuteNonQueryAsync(c, tx,
-                        "UPDATE Tags SET Source=CASE WHEN Source IN ('User','LegacyLabel') THEN Source ELSE 'User' END, CategoryId=COALESCE(CategoryId,$category), UpdatedAt=$at WHERE Id=$id",
-                        token, ("$category", categoryId.HasValue ? categoryId.Value : DBNull.Value), ("$at", at), ("$id", id));
+                        "UPDATE Tags SET CategoryId=$category, UpdatedAt=$at WHERE Id=$id",
+                        token, ("$category", categoryId!.Value), ("$at", at), ("$id", id));
                 }
                 return id;
             }
         }
-        return await ScalarLongAsync(c, tx,
-            "INSERT INTO Tags(Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($name,$normalized,'User',$category,$at,$at); SELECT last_insert_rowid();",
-            token, ("$name", tagName), ("$normalized", normalized),
-            ("$category", categoryId.HasValue ? categoryId.Value : DBNull.Value), ("$at", at));
+        return hasCategoryColumn
+            ? await ScalarLongAsync(c, tx,
+                "INSERT INTO Tags(Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES($name,$normalized,'User',$category,$at,$at); SELECT last_insert_rowid();",
+                token, ("$name", tagName), ("$normalized", normalized),
+                ("$category", categoryId!.Value), ("$at", at))
+            : await ScalarLongAsync(c, tx,
+                "INSERT INTO Tags(Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES($name,$normalized,'User',$at,$at); SELECT last_insert_rowid();",
+                token, ("$name", tagName), ("$normalized", normalized), ("$at", at));
     }
 
     internal static string? ExtractDedicatedFolderHint(string? filePath)
@@ -317,9 +761,9 @@ public sealed class FilenameSuffixTagService
         string folderName = prevSlash >= 0 ? parentPath[(prevSlash + 1)..] : parentPath;
         if (string.IsNullOrWhiteSpace(folderName) || folderName.StartsWith("media-roots", StringComparison.OrdinalIgnoreCase))
             return null;
-        // Only treat folder name as a hint if it explicitly carries CJK/long explicit keywords or looks like a single-movie folder with a movie code.
         if (GlobalSubtitlePattern.IsMatch(folderName) || GlobalUncensoredPattern.IsMatch(folderName)
-            || GlobalCrackedPattern.IsMatch(folderName) || CodeSpanPattern.IsMatch(folderName))
+            || GlobalCrackedPattern.IsMatch(folderName) || GlobalCensoredPattern.IsMatch(folderName)
+            || CodeSpanPattern.IsMatch(folderName))
             return folderName;
         return null;
     }
@@ -328,14 +772,23 @@ public sealed class FilenameSuffixTagService
         string.IsNullOrWhiteSpace(value) ? string.Empty : MediaFileExtensions.StripKnownExtension(value);
 
     private static string Normalize(string value) =>
-        string.Join(' ', (value ?? string.Empty).Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+        string.Join(' ', (value ?? string.Empty).Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
 
     private static async Task<bool> TableExistsAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string table, CancellationToken token)
     {
         string key = $"{c.DataSource}|{table}";
-        if (TableExistsCache.TryGetValue(key, out bool cached)) return cached;
+        if (TableExistsCache.TryGetValue(key, out bool cached) && cached) return true;
         bool exists = await SqlitePriority.TableExistsAsync(c, table, token, tx as SqliteTransaction);
-        TableExistsCache[key] = exists;
+        if (exists) TableExistsCache[key] = true;
+        return exists;
+    }
+
+    private static async Task<bool> ColumnExistsAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string table, string column, CancellationToken token)
+    {
+        string key = $"{c.DataSource}|{table}.{column}";
+        if (TableExistsCache.TryGetValue(key, out bool cached) && cached) return true;
+        bool exists = await SqlitePriority.ColumnExistsAsync(c, table, column, token, tx as SqliteTransaction);
+        if (exists) TableExistsCache[key] = true;
         return exists;
     }
 
