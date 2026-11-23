@@ -149,6 +149,7 @@ if worker_pid == 0:
     os.close(worker_signal_r)
     if signal != b'1':
         os._exit(0)
+    m.POLL_SECONDS = 1
     os.environ['LMM_MEDIA_GENERATION'] = Path(m.CONTROL + '/enabled').read_text()
     os._exit(m.run('daemon'))
 os.close(worker_signal_r)
