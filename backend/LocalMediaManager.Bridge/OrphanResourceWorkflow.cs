@@ -118,23 +118,61 @@ public sealed partial class SafeDeleteWorkflowService
             await using var prows=await pq.ExecuteReaderAsync(token);
             while(await prows.ReadAsync(token)) if(!prows.IsDBNull(0)) protectedIds.Add(prows.GetInt64(0));
         }
-        foreach(long id in ids) {
-            if(!byId.TryGetValue(id,out var item)) throw new InvalidOperationException("资源结果已改变，请重新扫描。");
-            if(item.Classification!="Confirmed") throw new InvalidOperationException("可能孤立或无法确认归属的资源不能自动清理。");
-            // A failed task owns its receipts and immutable plan. Do not queue a
-            // second task that is guaranteed to collide with that recovery fence.
-            if(protectedIds.Contains(id)) { plans.Add(item); continue; }
-            using var permit=await MediaMutationGuard.EnterAsync(databasePath,null,[item.Path],token);
-            await ValidateOrphanAsync(db,null,item,token);
-            if(item.Path is not null) {
-                if(permanentFiles is null) throw new PlatformNotSupportedException("受控文件能力未配置。");
-                // Confirmation authorizes the selected resource as it exists now,
-                // rather than retaining an indefinitely old scan-time inode ticket.
-                var current=await permanentFiles.InspectAsync(item.Path,Math.Max(1,item.OriginalMovieId??item.Id),token);
-                if(current.Ticket=="missing") throw new IOException($"资源 #{id} 已缺失或离线，请重新扫描。");
-                item=item with { IdentityTicket=current.Ticket,Size=current.Size };
+        var unprotectedItems = new List<OrphanResourceItem>(ids.Length);
+        foreach (long id in ids) {
+            if (!byId.TryGetValue(id, out var item)) throw new InvalidOperationException("资源结果已改变，请重新扫描。");
+            if (item.Classification != "Confirmed") throw new InvalidOperationException("可能孤立或无法确认归属的资源不能自动清理。");
+            if (protectedIds.Contains(id)) { plans.Add(item); continue; }
+            unprotectedItems.Add(item);
+        }
+
+        if (unprotectedItems.Count > 0) {
+            using IDisposable globalAdmission = await MediaMutationGuard.AdmissionAsync(databasePath, false, token);
+            await MediaMutationGuard.CheckCoreAsync(db, Path.GetFullPath(databasePath), null,
+                unprotectedItems.Select(i => i.Path).Where(p => p is not null), token);
+
+            long[] movieIds = unprotectedItems.Where(i => i.OriginalMovieId is > 0).Select(i => i.OriginalMovieId!.Value).Distinct().ToArray();
+            var existingMovies = new HashSet<long>();
+            if (movieIds.Length > 0) {
+                await using var mq = db.CreateCommand();
+                mq.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
+                mq.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(movieIds));
+                await using var mrows = await mq.ExecuteReaderAsync(token);
+                while (await mrows.ReadAsync(token)) existingMovies.Add(mrows.GetInt64(0));
             }
-            plans.Add(item);
+            HashSet<string> referencedPaths = await FindReferencedPathsAsync(db, null, unprotectedItems.Select(i => i.Path), token);
+
+            var fileItems = new List<OrphanResourceItem>(unprotectedItems.Count);
+            foreach (OrphanResourceItem item in unprotectedItems) {
+                if (item.Kind == "Metadata" && (item.MetadataJson is null || Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(item.MetadataJson))) != item.IdentityTicket))
+                    throw new IOException("元数据存档身份已改变，禁止清理。");
+                if (item.OriginalMovieId.HasValue && existingMovies.Contains(item.OriginalMovieId.Value))
+                    throw new IOException("影片仍然有效，禁止清理关联资源。");
+                if (item.Path is not null && referencedPaths.Contains(ReferenceKey(item.Path)))
+                    throw new IOException("资源出现新的共享引用，禁止清理。");
+                if (item.Path is not null) fileItems.Add(item);
+            }
+
+            IReadOnlyDictionary<string, (PermanentFileIdentity? Identity, Exception? Error)>? inspected = null;
+            if (fileItems.Count > 0) {
+                if (permanentFiles is null) throw new PlatformNotSupportedException("受控文件能力未配置。");
+                inspected = await permanentFiles.InspectBatchAsync(
+                    fileItems.Select(i => (i.Path!, Math.Max(1L, i.OriginalMovieId ?? i.Id))).ToArray(),
+                    token);
+            }
+
+            foreach (OrphanResourceItem item in unprotectedItems) {
+                if (item.Path is not null) {
+                    var (identity, error) = inspected![item.Path];
+                    if (error is not null) throw error;
+                    if (identity is null || identity.Ticket == "missing")
+                        throw new IOException($"资源 #{item.Id} 已缺失或离线，请重新扫描。");
+                    plans.Add(item with { IdentityTicket = identity.Ticket, Size = identity.Size });
+                }
+                else {
+                    plans.Add(item);
+                }
+            }
         }
         // A duplicate means retry the original confirmed task, including its
         // outstanding resources. Show that actual combined count in this one

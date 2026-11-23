@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading.Channels;
@@ -575,25 +576,63 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) rows.Add((reader.GetInt64(0), reader.GetString(1)));
         }
+
         long deleted = 0, bytes = 0, failed = 0;
-        foreach ((long id, string path) in rows) {
-            cancellationToken.ThrowIfCancellationRequested();
-            try {
-                using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, null, [path], cancellationToken);
-                if (!IsInsideCache(path)) throw new InvalidOperationException("缓存记录超出受控目录。");
-                if (File.Exists(path)) { bytes += new FileInfo(path).Length; File.Delete(path); }
-                await DeleteCacheRowAsync(connection, id, cancellationToken); deleted++;
-            } catch { failed++; }
+        var deletedIds = new System.Collections.Concurrent.ConcurrentBag<long>();
+        if (rows.Count > 0) {
+            using IDisposable admission = await MediaMutationGuard.AdmissionAsync(databasePath, false, cancellationToken);
+            var protectedPaths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            if (await SqlitePriority.TableExistsAsync(connection, "DeleteProtectedPaths", cancellationToken)) {
+                await using SqliteCommand pq = connection.CreateCommand();
+                pq.CommandText = "SELECT Path FROM DeleteProtectedPaths";
+                await using SqliteDataReader preader = await pq.ExecuteReaderAsync(cancellationToken);
+                while (await preader.ReadAsync(cancellationToken)) {
+                    if (!preader.IsDBNull(0)) protectedPaths.Add(preader.GetString(0));
+                }
+            }
+
+            await Parallel.ForEachAsync(rows, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = cancellationToken }, async (row, ct) => {
+                await Task.CompletedTask;
+                try {
+                    if (!IsInsideCache(row.Path)) throw new InvalidOperationException("缓存记录超出受控目录。");
+                    if (protectedPaths.Count > 0 && MediaMutationGuard.Aliases(row.Path).Any(protectedPaths.Contains))
+                        throw new MediaDeletionConflictException("文件受删除任务保护。");
+                    if (File.Exists(row.Path)) {
+                        long sz = new FileInfo(row.Path).Length;
+                        File.Delete(row.Path);
+                        Interlocked.Add(ref bytes, sz);
+                    }
+                    deletedIds.Add(row.Id);
+                    Interlocked.Increment(ref deleted);
+                } catch { Interlocked.Increment(ref failed); }
+            });
         }
-        foreach (FileInfo file in EnumerateUntrackedDerivedCacheFiles()) {
-            cancellationToken.ThrowIfCancellationRequested();
-            try {
-                if (!IsInsideAnyDerivedCache(file.FullName)) continue;
-                long size = file.Length;
-                file.Delete();
-                bytes += size;
-                deleted++;
-            } catch { failed++; }
+
+        long[] cleanedIds = deletedIds.ToArray();
+        if (cleanedIds.Length > 0) {
+            await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+            foreach (long[] idChunk in cleanedIds.Chunk(500)) {
+                await using SqliteCommand del = connection.CreateCommand();
+                del.Transaction = tx;
+                del.CommandText = "DELETE FROM ImageCacheEntries WHERE Id IN (SELECT value FROM json_each($ids))";
+                del.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(idChunk));
+                await del.ExecuteNonQueryAsync(cancellationToken);
+            }
+            await tx.CommitAsync(cancellationToken);
+        }
+
+        List<FileInfo> untracked = EnumerateUntrackedDerivedCacheFiles();
+        if (untracked.Count > 0) {
+            await Parallel.ForEachAsync(untracked, new ParallelOptions { MaxDegreeOfParallelism = 6, CancellationToken = cancellationToken }, async (file, ct) => {
+                await Task.CompletedTask;
+                try {
+                    if (!IsInsideAnyDerivedCache(file.FullName)) return;
+                    long size = file.Length;
+                    file.Delete();
+                    Interlocked.Add(ref bytes, size);
+                    Interlocked.Increment(ref deleted);
+                } catch { Interlocked.Increment(ref failed); }
+            });
         }
         return new(deleted, bytes, failed, failed == 0 ? "派生图片缓存已清理。" : "部分缓存未能清理，源图片未受影响。");
     }
@@ -778,10 +817,11 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                  CASE WHEN ImageType='Fanart' AND SourceProvider='ManualDisplay' THEN 0
                       WHEN ImageType='Fanart' THEN 1
                       WHEN ImageType='BigPic' THEN 2
-                      WHEN ImageType='Screenshot' AND IsPrimary=1 THEN 3
-                      WHEN ImageType='GeneratedCard' THEN 4
-                      WHEN ImageType='Screenshot' THEN 5
-                      WHEN ImageType='Poster' THEN 6
+                      WHEN ImageType='GeneratedCard' AND SourceProvider='ManualDisplay' THEN 3
+                      WHEN ImageType='Screenshot' AND IsPrimary=1 THEN 4
+                      WHEN ImageType='GeneratedCard' THEN 5
+                      WHEN ImageType='Screenshot' THEN 6
+                      WHEN ImageType='Poster' THEN 7
                       ELSE 9 END
                ELSE
                  CASE WHEN $variant='thumbnail' THEN

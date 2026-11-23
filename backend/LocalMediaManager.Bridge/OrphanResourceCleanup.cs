@@ -12,12 +12,40 @@ public sealed partial class SafeDeleteWorkflowService
 {
     private static async Task<bool> HasResourceReferenceAsync(SqliteConnection db,SqliteTransaction? tx,string path,CancellationToken token)
     {
-        string[] aliases=MediaMutationGuard.Aliases(path).Distinct(StringComparer.Ordinal).ToArray();
-        await using var q=db.CreateCommand();q.Transaction=tx;
-        string names=string.Join(',',aliases.Select((_,i)=>"$p"+i));
-        for(int i=0;i<aliases.Length;i++) q.Parameters.AddWithValue("$p"+i,aliases[i]);
-        q.CommandText=string.Join(" UNION ALL ",new[]{("Movies","NfoPath"),("MediaFiles","FilePath"),("Images","FilePath"),("NfoDocuments","FilePath"),("ImageCacheEntries","CachePath"),("ImageCacheEntries","SourceImagePath")}.Select(p=>$"SELECT 1 FROM {p.Item1} WHERE {p.Item2} IN ({names})"))+" LIMIT 1";
-        return await q.ExecuteScalarAsync(token) is not null;
+        var referenced = await FindReferencedPathsAsync(db, tx, [path], token);
+        return referenced.Count > 0;
+    }
+
+    private static async Task<HashSet<string>> FindReferencedPathsAsync(
+        SqliteConnection db, SqliteTransaction? tx, IEnumerable<string?> paths, CancellationToken token)
+    {
+        var aliasToKey = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string? path in paths) {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            string key = ReferenceKey(path);
+            foreach (string alias in MediaMutationGuard.Aliases(path))
+                aliasToKey.TryAdd(alias, key);
+        }
+        var hitKeys = new HashSet<string>(StringComparer.Ordinal);
+        if (aliasToKey.Count == 0) return hitKeys;
+
+        await using var q = db.CreateCommand();
+        q.Transaction = tx;
+        q.CommandText = string.Join(" UNION ALL ", new[] {
+            ("Movies", "NfoPath"),
+            ("MediaFiles", "FilePath"),
+            ("Images", "FilePath"),
+            ("NfoDocuments", "FilePath"),
+            ("ImageCacheEntries", "CachePath"),
+            ("ImageCacheEntries", "SourceImagePath"),
+        }.Select(p => $"SELECT {p.Item2} FROM {p.Item1} WHERE {p.Item2} IN (SELECT value FROM json_each($paths))"));
+        q.Parameters.AddWithValue("$paths", JsonSerializer.Serialize(aliasToKey.Keys.ToArray()));
+        await using var rows = await q.ExecuteReaderAsync(token);
+        while (await rows.ReadAsync(token)) {
+            if (!rows.IsDBNull(0) && aliasToKey.TryGetValue(rows.GetString(0), out string? hit))
+                hitKeys.Add(hit);
+        }
+        return hitKeys;
     }
 
     private async Task RunOrphanCleanupAsync(long taskId,OrphanTaskPayload payload,CancellationToken token)
@@ -29,114 +57,261 @@ public sealed partial class SafeDeleteWorkflowService
             string? json=await ScalarTextAsync(db,"SELECT ResultJson FROM Tasks WHERE Id=$id",token,("$id",taskId));
             if(!string.IsNullOrWhiteSpace(json)) results.AddRange(JsonSerializer.Deserialize<OrphanCleanupResult>(json)!.Items.Where(i=>i.Status=="Success"));
         }
-        string? backup=null;
-        foreach(var item in payload.Items.Where(i=>!results.Any(r=>r.ResourceId==i.Id))) {
-            await EnsureRunnableAsync(taskId,token);
-            OrphanCleanupItem outcome;
-            string key="resource:"+item.Id;
+        var doneSet = results.Select(r => r.ResourceId).ToHashSet();
+        OrphanResourceItem[] pendingItems = payload.Items.Where(i => !doneSet.Contains(i.Id)).ToArray();
+
+        const int ChunkSize = 48;
+        foreach (OrphanResourceItem[] chunk in pendingItems.Chunk(ChunkSize)) {
+            await EnsureRunnableAsync(taskId, token);
+            var outcomeMap = new Dictionary<long, OrphanCleanupItem>(chunk.Length);
+            var readyForDelete = new List<(OrphanResourceItem Item, string Plan, bool IsResume)>(chunk.Length);
+
+            // Phase 1: Batch prepare transaction — check current rows, active fences, references & insert protections once.
+            string[] chunkKeys = chunk.Select(i => "resource:" + i.Id).ToArray();
+            long[] chunkIds = chunk.Select(i => i.Id).ToArray();
+            long[] chunkMovieIds = chunk.Where(i => i.OriginalMovieId is > 0).Select(i => i.OriginalMovieId!.Value).Distinct().ToArray();
+            string[] chunkPaths = chunk.Where(i => i.Path is not null).Select(i => i.Path!).Distinct(StringComparer.Ordinal).ToArray();
+
+            IDisposable? chunkAdmission = chunkPaths.Length > 0
+                ? await MediaMutationGuard.DeletionAdmissionAsync(databasePath, 0, chunkPaths, token)
+                : null;
             try {
-                await using(var completed=await OpenAsync(SqliteOpenMode.ReadWrite,token)) {
-                    string? classification=await ScalarTextAsync(completed,"SELECT Classification FROM RetainedResources WHERE Id=$id",token,("$id",item.Id));
-                    if(classification=="Deleted") {
-                        // Another confirmed task may have completed while this one
-                        // was interrupted. Do not touch a newly recreated path.
-                        results.Add(new(item.Id,"Success","资源已完成清理，跳过重复处理。"));
-                        await using var receipt=completed.BeginTransaction(deferred:false);
-                        await SaveOrphanReceiptAsync(completed,receipt,taskId,payload.Items.Count,results,token);
-                        await receipt.CommitAsync(token);
+                await using var db = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+                var existingRows = new Dictionary<long, (string? Path, string? MetadataJson, string Classification, long? OriginalMovieId)>(chunk.Length);
+                await using (var rq = db.CreateCommand()) {
+                    rq.CommandText = "SELECT Id,Path,MetadataJson,Classification,OriginalMovieId FROM RetainedResources WHERE Id IN (SELECT value FROM json_each($ids))";
+                    rq.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(chunkIds));
+                    await using var rows = await rq.ExecuteReaderAsync(token);
+                    while (await rows.ReadAsync(token)) {
+                        existingRows[rows.GetInt64(0)] = (
+                            rows.IsDBNull(1) ? null : rows.GetString(1),
+                            rows.IsDBNull(2) ? null : rows.GetString(2),
+                            rows.GetString(3),
+                            rows.IsDBNull(4) ? null : rows.GetInt64(4));
+                    }
+                }
+
+                var existingProtections = new Dictionary<string, (long TaskId, string PlanJson)>(chunk.Length, StringComparer.Ordinal);
+                await using (var pq = db.CreateCommand()) {
+                    pq.CommandText = "SELECT ProtectionKey,TaskId,PlanJson FROM DeleteProtections WHERE ProtectionKey IN (SELECT value FROM json_each($keys))";
+                    pq.Parameters.AddWithValue("$keys", JsonSerializer.Serialize(chunkKeys));
+                    await using var rows = await pq.ExecuteReaderAsync(token);
+                    while (await rows.ReadAsync(token))
+                        existingProtections[rows.GetString(0)] = (rows.GetInt64(1), rows.GetString(2));
+                }
+
+                HashSet<long> pendingMovies = await PendingResourceMoviesAsync(db, taskId, token);
+                var existingMovies = new HashSet<long>();
+                if (chunkMovieIds.Length > 0) {
+                    await using var mq = db.CreateCommand();
+                    mq.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($mids))";
+                    mq.Parameters.AddWithValue("$mids", JsonSerializer.Serialize(chunkMovieIds));
+                    await using var rows = await mq.ExecuteReaderAsync(token);
+                    while (await rows.ReadAsync(token)) existingMovies.Add(rows.GetInt64(0));
+                }
+                HashSet<string> referencedPaths = await FindReferencedPathsAsync(db, null, chunkPaths, token);
+
+                var newFences = new List<(OrphanResourceItem Item, string Key, string Plan)>(chunk.Length);
+                foreach (OrphanResourceItem item in chunk) {
+                    string key = "resource:" + item.Id;
+                    if (!existingRows.TryGetValue(item.Id, out var row)) {
+                        outcomeMap[item.Id] = new(item.Id, "Failed", "资源已被其他任务处理，请刷新资源结果。 未完成资源及保护状态保留；请查看保护任务及文件收据后重试原任务。");
                         continue;
                     }
-                }
-                string plan=JsonSerializer.Serialize(item);
-                bool resume=false;
-                await using(var db=await OpenAsync(SqliteOpenMode.ReadOnly,token)) {
-                    await using var q=db.CreateCommand();q.CommandText="SELECT TaskId,PlanJson,BackupPath FROM DeleteProtections WHERE ProtectionKey=$key";q.Parameters.AddWithValue("$key",key);
-                    await using var row=await q.ExecuteReaderAsync(token);
-                    if(await row.ReadAsync(token)) {
-                        if(row.GetInt64(0)!=taskId || row.GetString(1)!=plan) throw new IOException($"资源由任务 #{row.GetInt64(0)} 保护，禁止替换原清理计划，请继续原任务。");
-                        backup=row.GetString(2);resume=true;
+                    if (row.Classification == "Deleted") {
+                        outcomeMap[item.Id] = new(item.Id, "Success", "资源已完成清理，跳过重复处理。");
+                        continue;
+                    }
+                    string plan = JsonSerializer.Serialize(item);
+                    if (existingProtections.TryGetValue(key, out var fence)) {
+                        if (fence.TaskId != taskId || !string.Equals(fence.PlanJson, plan, StringComparison.Ordinal)) {
+                            outcomeMap[item.Id] = new(item.Id, "Failed", $"资源由任务 #{fence.TaskId} 保护，禁止替换原清理计划，请继续原任务。 未完成资源及保护状态保留；请查看保护任务及文件收据后重试原任务。");
+                            continue;
+                        }
+                        readyForDelete.Add((item, plan, true));
+                        continue;
+                    }
+                    try {
+                        if (row.Path != item.Path || row.OriginalMovieId != item.OriginalMovieId)
+                            throw new IOException("资源归属或路径已改变，禁止清理。");
+                        if (item.Kind == "Metadata" && (row.MetadataJson is null || Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(row.MetadataJson))) != item.IdentityTicket))
+                            throw new IOException("元数据存档身份已改变，禁止清理。");
+                        if (item.OriginalMovieId.HasValue && existingMovies.Contains(item.OriginalMovieId.Value))
+                            throw new IOException("影片仍然有效，禁止清理关联资源。");
+                        if (item.OriginalMovieId.HasValue && pendingMovies.Contains(item.OriginalMovieId.Value))
+                            throw new IOException("未完成任务仍可能使用资源，未执行清理。");
+                        if (item.Path is not null && referencedPaths.Contains(ReferenceKey(item.Path)))
+                            throw new IOException("资源出现新的共享引用，禁止清理。");
+                        newFences.Add((item, key, plan));
+                        readyForDelete.Add((item, plan, false));
+                    }
+                    catch (Exception ex) {
+                        outcomeMap[item.Id] = new(item.Id, "Failed", ex.Message + " 未完成资源及保护状态保留；请查看保护任务及文件收据后重试原任务。");
                     }
                 }
-                if(!resume) {
-                    // Durable protection rows and per-item receipts make cleanup resumable;
-                    // a confirmed cleanup must not wait for a full database copy.
-                    backup ??= "";
-                    using var admission=await MediaMutationGuard.DeletionAdmissionAsync(databasePath,item.OriginalMovieId??0,item.Path is null?[]:[item.Path],token);
-                    await using var db=await OpenAsync(SqliteOpenMode.ReadWrite,token);
-                    var pending=await PendingResourceMoviesAsync(db,taskId,token);
-                    if(item.OriginalMovieId.HasValue && pending.Contains(item.OriginalMovieId.Value)) throw new IOException("未完成任务仍可能使用资源，未执行清理。");
-                    using var prepareDiagnostic = new DeleteDiagnosticStage("ORPHAN_PREPARE_TRANSACTION", taskId, count: 1);
-                    await using var tx=db.BeginTransaction(deferred:false);
+
+                if (newFences.Count > 0) {
+                    using var prepareDiagnostic = new DeleteDiagnosticStage("ORPHAN_PREPARE_TRANSACTION", taskId, count: newFences.Count);
+                    await using var tx = db.BeginTransaction(deferred: false);
                     prepareDiagnostic.Acquired();
-                    await ValidateOrphanAsync(db,tx,item,token);
-                    await using var protect=db.CreateCommand();protect.Transaction=tx;
-                    protect.CommandText="INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES($key,$resource,$task,$plan,$backup,$at)";
-                    protect.Parameters.AddWithValue("$key",key);protect.Parameters.AddWithValue("$resource",item.Id);protect.Parameters.AddWithValue("$task",taskId);protect.Parameters.AddWithValue("$plan",plan);protect.Parameters.AddWithValue("$backup",backup);protect.Parameters.AddWithValue("$at",Now());
-                    await protect.ExecuteNonQueryAsync(token);
-                    if(item.Path is not null) foreach(string alias in MediaMutationGuard.Aliases(item.Path).Distinct(StringComparer.Ordinal)) {
-                        await using var path=db.CreateCommand();path.Transaction=tx;
-                        path.CommandText="INSERT INTO DeleteProtectedPaths(Path,ProtectionKey) VALUES($path,$key)";path.Parameters.AddWithValue("$path",alias);path.Parameters.AddWithValue("$key",key);await path.ExecuteNonQueryAsync(token);
+                    string at = Now();
+                    await using var protect = db.CreateCommand();
+                    protect.Transaction = tx;
+                    protect.CommandText = "INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt) VALUES($key,$resource,$task,$plan,'',$at)";
+                    var pKey = protect.Parameters.Add("$key", SqliteType.Text);
+                    var pRes = protect.Parameters.Add("$resource", SqliteType.Integer);
+                    protect.Parameters.AddWithValue("$task", taskId);
+                    var pPlan = protect.Parameters.Add("$plan", SqliteType.Text);
+                    protect.Parameters.AddWithValue("$at", at);
+
+                    await using var pathCmd = db.CreateCommand();
+                    pathCmd.Transaction = tx;
+                    pathCmd.CommandText = "INSERT INTO DeleteProtectedPaths(Path,ProtectionKey) VALUES($path,$key)";
+                    var ppPath = pathCmd.Parameters.Add("$path", SqliteType.Text);
+                    var ppKey = pathCmd.Parameters.Add("$key", SqliteType.Text);
+
+                    foreach (var entry in newFences) {
+                        pKey.Value = entry.Key;
+                        pRes.Value = entry.Item.Id;
+                        pPlan.Value = entry.Plan;
+                        await protect.ExecuteNonQueryAsync(token);
+                        if (entry.Item.Path is not null) {
+                            foreach (string alias in MediaMutationGuard.Aliases(entry.Item.Path).Distinct(StringComparer.Ordinal)) {
+                                ppPath.Value = alias;
+                                ppKey.Value = entry.Key;
+                                await pathCmd.ExecuteNonQueryAsync(token);
+                            }
+                        }
                     }
                     await tx.CommitAsync(token);
                     prepareDiagnostic.Complete();
                 }
-                // Existing engine, identity receipt and task ID; no SQLite write
-                // transaction spans the actual rename/unlink/fsync operations.
-                await EnsureRunnableAsync(taskId,token);
-                if(item.Path is not null) {
-                    using var fileDiagnostic = new DeleteDiagnosticStage("ORPHAN_DELETE_FILE", taskId, count: 1);
-                    try {
-                        await permanentFiles.DeleteAsync(item.Path,item.IdentityTicket??throw new IOException("资源缺少扫描身份。"),taskId,Math.Max(1,item.OriginalMovieId??item.Id),token);
-                        fileDiagnostic.Complete();
-                    } catch (Exception error) { fileDiagnostic.Failed(error); throw; }
+            }
+            finally { chunkAdmission?.Dispose(); }
+
+            // Phase 2: Parallel file deletion outside SQLite transactions and locks.
+            await EnsureRunnableAsync(taskId, token);
+            var fileTargets = new List<(OrphanResourceItem Item, string Plan)>();
+            var readyNonFile = new List<(OrphanResourceItem Item, string Plan)>();
+            foreach (var entry in readyForDelete) {
+                if (entry.Item.Path is null) { readyNonFile.Add((entry.Item, entry.Plan)); continue; }
+                if (string.IsNullOrWhiteSpace(entry.Item.IdentityTicket)) {
+                    outcomeMap[entry.Item.Id] = new(entry.Item.Id, "Failed", "资源缺少扫描身份。 未完成资源及保护状态保留；请查看保护任务及文件收据后重试原任务。");
+                    continue;
                 }
-                await using(var db=await OpenAsync(SqliteOpenMode.ReadWrite,token)) {
-                    using var finalDiagnostic = new DeleteDiagnosticStage("ORPHAN_FINAL_TRANSACTION", taskId, count: 1);
-                    await using var tx=db.BeginTransaction(deferred:false);
-                    finalDiagnostic.Acquired();
-                    await ValidateOrphanAsync(db,tx,item,token);
-                    await using var finish=db.CreateCommand();finish.Transaction=tx;
-                    finish.CommandText="SELECT COUNT(*) FROM DeleteProtections WHERE ProtectionKey=$key AND TaskId=$task AND PlanJson=$plan";
-                    finish.Parameters.AddWithValue("$key",key);finish.Parameters.AddWithValue("$task",taskId);finish.Parameters.AddWithValue("$plan",plan);finish.Parameters.AddWithValue("$id",item.Id);finish.Parameters.AddWithValue("$at",Now());
-                    if(Convert.ToInt64(await finish.ExecuteScalarAsync(token))!=1) throw new IOException("资源保护归属已改变，保留恢复依据。");
-                    finish.CommandText="""
-                        DELETE FROM DeleteProtectedPaths WHERE ProtectionKey=$key;
-                        DELETE FROM DeleteProtections WHERE ProtectionKey=$key AND TaskId=$task;
-                        UPDATE RetainedResources SET Classification='Deleted',MetadataJson=NULL,UpdatedAt=$at WHERE Id=$id;
-                        UPDATE OrphanResourceScan SET IsStale=1,
-                            Total=MAX(0, Total - 1),
-                            Confirmed=CASE WHEN $class='Confirmed' THEN MAX(0, Confirmed - 1) ELSE Confirmed END,
-                            Possible=CASE WHEN $class='Possible' THEN MAX(0, Possible - 1) ELSE Possible END,
-                            Unknown=CASE WHEN $class='Unknown' THEN MAX(0, Unknown - 1) ELSE Unknown END,
-                            EstimatedBytes=CASE WHEN $class='Confirmed' THEN MAX(0, EstimatedBytes - $size) ELSE EstimatedBytes END
-                        WHERE Id=1
-                        """;
-                    finish.Parameters.AddWithValue("$class", item.Classification);
-                    finish.Parameters.AddWithValue("$size", item.Size);
-                    await finish.ExecuteNonQueryAsync(token);
-                    outcome=new(item.Id,"Success",item.Kind=="Metadata"?"孤立元数据存档已清理。":"孤立文件已安全删除。");
-                    results.Add(outcome);
-                    await SaveOrphanReceiptAsync(db,tx,taskId,payload.Items.Count,results,token);
-                    await tx.CommitAsync(token);
-                    finalDiagnostic.Complete();
+                fileTargets.Add((entry.Item, entry.Plan));
+            }
+
+            IReadOnlyDictionary<string, Exception?> deleteErrors = new Dictionary<string, Exception?>(StringComparer.Ordinal);
+            if (fileTargets.Count > 0) {
+                using var fileDiagnostic = new DeleteDiagnosticStage("ORPHAN_DELETE_FILE", taskId, count: fileTargets.Count);
+                deleteErrors = await permanentFiles.DeleteBatchAsync(
+                    fileTargets.Select(t => (t.Item.Path!, t.Item.IdentityTicket!, taskId, Math.Max(1L, t.Item.OriginalMovieId ?? t.Item.Id))).ToArray(),
+                    token);
+                if (deleteErrors.Values.All(e => e is null)) fileDiagnostic.Complete();
+                else fileDiagnostic.Failed(deleteErrors.Values.First(e => e is not null)!);
+            }
+
+            var deletedOk = new List<(OrphanResourceItem Item, string Plan)>(readyNonFile);
+            foreach (var entry in fileTargets) {
+                if (!deleteErrors.TryGetValue(entry.Item.Path!, out Exception? err) || err is null) {
+                    deletedOk.Add(entry);
+                    continue;
                 }
-            } catch(OperationCanceledException) { throw; }
-            catch(Exception error) {
-                bool released = error is IOException && error.Message.StartsWith("文件身份已改变或未经本任务删除", StringComparison.Ordinal)
-                    && await TryReleaseStaleIdentityProtectionAsync(taskId, item, token);
+                bool released = err is IOException && err.Message.StartsWith("文件身份已改变或未经本任务删除", StringComparison.Ordinal)
+                    && await TryReleaseStaleIdentityProtectionAsync(taskId, entry.Item, token);
                 string recovery = released
                     ? "已确认原任务没有隔离中的文件，旧身份计划已安全终止并解除保护；请重新扫描后再清理当前文件。"
                     : "未完成资源及保护状态保留；请查看保护任务及文件收据后重试原任务。";
-                outcome=new(item.Id,released?"Superseded":"Failed",error.Message+" "+recovery);
-                results.Add(outcome);
-                await using var db=await OpenAsync(SqliteOpenMode.ReadWrite);
-                await using var tx=db.BeginTransaction(deferred:false);
-                await SaveOrphanReceiptAsync(db,tx,taskId,payload.Items.Count,results,default);await tx.CommitAsync();
+                outcomeMap[entry.Item.Id] = new(entry.Item.Id, released ? "Superseded" : "Failed", err.Message + " " + recovery);
             }
-            if (outcome.Status == "Success")
-                await logs.EnqueueDetachedAsync(taskId, "Info", $"资源 #{item.Id}：{outcome.Message}", token);
-            else
-                await logs.WriteAsync(taskId, "Error", $"资源 #{item.Id}：{outcome.Message}", token);
+
+            // Phase 3: Batch final transaction — finalize all deleted items & persist chunk receipt once.
+            await using (var db = await OpenAsync(SqliteOpenMode.ReadWrite, token)) {
+                using var finalDiagnostic = new DeleteDiagnosticStage("ORPHAN_FINAL_TRANSACTION", taskId, count: chunk.Length);
+                await using var tx = db.BeginTransaction(deferred: false);
+                finalDiagnostic.Acquired();
+
+                var verifiedOk = new List<OrphanResourceItem>(deletedOk.Count);
+                if (deletedOk.Count > 0) {
+                    long[] okIds = deletedOk.Select(x => x.Item.Id).ToArray();
+                    string[] okKeys = deletedOk.Select(x => "resource:" + x.Item.Id).ToArray();
+                    string[] okPaths = deletedOk.Where(x => x.Item.Path is not null).Select(x => x.Item.Path!).Distinct(StringComparer.Ordinal).ToArray();
+                    HashSet<string> lateRefs = okPaths.Length > 0 ? await FindReferencedPathsAsync(db, tx, okPaths, token) : [];
+                    var ownedProtections = new Dictionary<string, (long TaskId, string PlanJson)>(okKeys.Length, StringComparer.Ordinal);
+                    await using (var pq = db.CreateCommand()) {
+                        pq.Transaction = tx;
+                        pq.CommandText = "SELECT ProtectionKey,TaskId,PlanJson FROM DeleteProtections WHERE ProtectionKey IN (SELECT value FROM json_each($keys))";
+                        pq.Parameters.AddWithValue("$keys", JsonSerializer.Serialize(okKeys));
+                        await using var rows = await pq.ExecuteReaderAsync(token);
+                        while (await rows.ReadAsync(token)) ownedProtections[rows.GetString(0)] = (rows.GetInt64(1), rows.GetString(2));
+                    }
+
+                    foreach (var entry in deletedOk) {
+                        string key = "resource:" + entry.Item.Id;
+                        if (entry.Item.Path is not null && lateRefs.Contains(ReferenceKey(entry.Item.Path))) {
+                            outcomeMap[entry.Item.Id] = new(entry.Item.Id, "Failed", "资源出现新的共享引用，禁止清理。 未完成资源及保护状态保留；请查看保护任务及文件收据后重试原任务。");
+                            continue;
+                        }
+                        if (!ownedProtections.TryGetValue(key, out var p) || p.TaskId != taskId || !string.Equals(p.PlanJson, entry.Plan, StringComparison.Ordinal)) {
+                            outcomeMap[entry.Item.Id] = new(entry.Item.Id, "Failed", "资源保护归属已改变，保留恢复依据。 未完成资源及保护状态保留；请查看保护任务及文件收据后重试原任务。");
+                            continue;
+                        }
+                        verifiedOk.Add(entry.Item);
+                        outcomeMap[entry.Item.Id] = new(entry.Item.Id, "Success", entry.Item.Kind == "Metadata" ? "孤立元数据存档已清理。" : "孤立文件已安全删除。");
+                    }
+
+                    if (verifiedOk.Count > 0) {
+                        string verifiedKeysJson = JsonSerializer.Serialize(verifiedOk.Select(x => "resource:" + x.Id).ToArray());
+                        string verifiedIdsJson = JsonSerializer.Serialize(verifiedOk.Select(x => x.Id).ToArray());
+                        long cConfirmed = verifiedOk.Count(x => x.Classification == "Confirmed");
+                        long cPossible = verifiedOk.Count(x => x.Classification == "Possible");
+                        long cUnknown = verifiedOk.Count(x => x.Classification == "Unknown");
+                        long cBytes = verifiedOk.Where(x => x.Classification == "Confirmed").Sum(x => x.Size);
+
+                        await using var finish = db.CreateCommand();
+                        finish.Transaction = tx;
+                        finish.CommandText = """
+                            DELETE FROM DeleteProtectedPaths WHERE ProtectionKey IN (SELECT value FROM json_each($keys));
+                            DELETE FROM DeleteProtections WHERE TaskId=$task AND ProtectionKey IN (SELECT value FROM json_each($keys));
+                            UPDATE RetainedResources SET Classification='Deleted',MetadataJson=NULL,UpdatedAt=$at WHERE Id IN (SELECT value FROM json_each($ids));
+                            UPDATE OrphanResourceScan SET IsStale=1,
+                                Total=MAX(0, Total - $cTotal),
+                                Confirmed=MAX(0, Confirmed - $cConfirmed),
+                                Possible=MAX(0, Possible - $cPossible),
+                                Unknown=MAX(0, Unknown - $cUnknown),
+                                EstimatedBytes=MAX(0, EstimatedBytes - $cBytes)
+                            WHERE Id=1
+                            """;
+                        finish.Parameters.AddWithValue("$keys", verifiedKeysJson);
+                        finish.Parameters.AddWithValue("$task", taskId);
+                        finish.Parameters.AddWithValue("$at", Now());
+                        finish.Parameters.AddWithValue("$ids", verifiedIdsJson);
+                        finish.Parameters.AddWithValue("$cTotal", verifiedOk.Count);
+                        finish.Parameters.AddWithValue("$cConfirmed", cConfirmed);
+                        finish.Parameters.AddWithValue("$cPossible", cPossible);
+                        finish.Parameters.AddWithValue("$cUnknown", cUnknown);
+                        finish.Parameters.AddWithValue("$cBytes", cBytes);
+                        await finish.ExecuteNonQueryAsync(token);
+                    }
+                }
+
+                foreach (OrphanResourceItem item in chunk) {
+                    if (outcomeMap.TryGetValue(item.Id, out OrphanCleanupItem? outcome))
+                        results.Add(outcome);
+                }
+                await SaveOrphanReceiptAsync(db, tx, taskId, payload.Items.Count, results, token);
+                await tx.CommitAsync(token);
+                finalDiagnostic.Complete();
+            }
+
+            foreach (OrphanResourceItem item in chunk) {
+                if (!outcomeMap.TryGetValue(item.Id, out OrphanCleanupItem? outcome)) continue;
+                if (outcome.Status == "Success")
+                    await logs.EnqueueDetachedAsync(taskId, "Info", $"资源 #{item.Id}：{outcome.Message}", token);
+                else
+                    await logs.WriteAsync(taskId, "Error", $"资源 #{item.Id}：{outcome.Message}", token);
+            }
         }
         int failed=results.Count(r=>r.Status!="Success");
         string status=failed==0?"Completed":results.Any(r=>r.Status=="Success")?"CompletedWithErrors":"Failed";
@@ -225,7 +400,7 @@ public sealed partial class SafeDeleteWorkflowService
         q.CommandText="UPDATE Tasks SET ResultJson=$result,CompletedItems=$done,Progress=$progress,ResultSummary=$summary,UpdatedAt=$at WHERE Id=$id";
         q.Parameters.AddWithValue("$result",JsonSerializer.Serialize(new OrphanCleanupResult(total,success,failed,results)));
         q.Parameters.AddWithValue("$done",results.Count);q.Parameters.AddWithValue("$progress",total==0?100:100d*results.Count/total);
-        q.Parameters.AddWithValue("$summary",$"资源清理：{success} 成功，{failed} 失败，{Math.Max(0,total-results.Count)} 剩余；并发上限 1。");
+        q.Parameters.AddWithValue("$summary",$"资源清理：{success} 成功，{failed} 失败，{Math.Max(0,total-results.Count)} 剩余；并发上限 6。");
         q.Parameters.AddWithValue("$at",Now());q.Parameters.AddWithValue("$id",taskId);await q.ExecuteNonQueryAsync(token);
     }
 }

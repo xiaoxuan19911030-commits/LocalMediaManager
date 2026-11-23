@@ -733,6 +733,71 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task SingleFilePermanentDeleteRemovesOnlyTargetFileAndPromotesRemainingPrimary()
+    {
+        string primaryToDelete = Path.Combine(root, "movie-91-main.mp4");
+        string remaining = Path.Combine(root, "movie-91-keep.mp4");
+        await File.WriteAllTextAsync(primaryToDelete, "main");
+        await File.WriteAllTextAsync(remaining, "alt");
+        await using (var db = await Open()) {
+            await Execute(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(91,'SINGLE-91','Single 91',0,0,'pending','Test','2026-01-01','2026-01-01')");
+            await Execute(db, "INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(911,91,$p1,$p1,'movie-91-main.mp4',4,'Video','Local',1,'Present','2026-01-01','2026-01-01')", ("$p1", primaryToDelete));
+            await Execute(db, "INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(912,91,$p2,$p2,'movie-91-keep.mp4',3,'Video','Local',0,'Present','2026-01-01','2026-01-01')", ("$p2", remaining));
+            await Execute(db, "INSERT OR REPLACE INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,PlayCount,LastPositionSeconds,UpdatedAt) VALUES(91,1,4.5,1,2,0,'2026-01-01')");
+        }
+
+        var deletion = new TestPermanentFiles();
+        using var service = PermanentService(deletion);
+        var cmd = new SafeDeletePreviewCommand([91], "permanent", true, PreserveMovies: true, MediaFileIds: [911]);
+        var preview = await service.PreviewAsync(cmd);
+        Assert.True(preview.PreserveMovies);
+        var launch = await service.ExecuteAsync(cmd, new(preview.ConfirmationToken, true, 1, true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitDelete(launch.TaskId));
+            Assert.False(File.Exists(primaryToDelete));
+            Assert.True(File.Exists(remaining));
+            await using var verify = await Open();
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=91"));
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=91 AND MediaType='Video'"));
+            Assert.Equal(1, await Scalar(verify, "SELECT IsPrimary FROM MediaFiles WHERE Id=912"));
+            Assert.Equal(1, await Scalar(verify, "SELECT IsFavorite FROM UserMovieState WHERE MovieId=91"));
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task ChunkedPermanentAndMetadataDeletesRemoveLargeBatchesCleanly()
+    {
+        const int batchCount = 30;
+        var paths = new List<string>(batchCount);
+        await using (var db = await Open()) {
+            await using var tx = (SqliteTransaction)await db.BeginTransactionAsync();
+            for (int i = 0; i < batchCount; i++) {
+                long mid = 500 + i;
+                string p = Path.Combine(root, $"batch-{mid}.mp4");
+                await File.WriteAllTextAsync(p, "data");
+                paths.Add(p);
+                await Execute(db, tx, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES($id,$code,$code,0,0,'pending','Test','at','at')", ("$id", mid), ("$code", $"BATCH-{mid}"));
+                await Execute(db, tx, "INSERT INTO MediaFiles(MovieId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES($id,$p,$p,$fn,4,'Video','Local',1,'Present','at','at')", ("$id", mid), ("$p", p), ("$fn", Path.GetFileName(p)));
+            }
+            await tx.CommitAsync();
+        }
+
+        long[] ids = Enumerable.Range(500, batchCount).Select(i => (long)i).ToArray();
+        using var service = PermanentService(new TestPermanentFiles());
+        var preview = await service.PreviewAsync(new(ids, "permanent"));
+        var launch = await service.ExecuteAsync(new SafeDeletePreviewCommand(ids, "permanent"), new(preview.ConfirmationToken, true, ids.Length, true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitDelete(launch.TaskId));
+            Assert.All(paths, p => Assert.False(File.Exists(p)));
+            await using var verify = await Open();
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id>=500 AND Id<530"));
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM DeleteProtections WHERE MovieId>=500 AND MovieId<530"));
+        } finally { await service.StopAsync(default); }
+    }
+
     private sealed class RootScopedPermanentFiles(string authorizedRoot) : IPermanentFileDeletion
     {
         public List<string> DeletedPaths { get; } = [];

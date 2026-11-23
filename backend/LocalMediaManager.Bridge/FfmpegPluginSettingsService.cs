@@ -27,6 +27,9 @@ public sealed record FfmpegPluginSettingsDto(
     [JsonIgnore]
     public int ThreadCount => Math.Max(1, Environment.ProcessorCount / 2);
 
+    [JsonIgnore]
+    public int EffectiveThreadsPerProcess => Math.Max(1, ThreadCount / Math.Max(1, ParallelCount));
+
     public static FfmpegPluginSettingsDto Default => new("", 1, false, true,
         30, 12, 30, 5, "Percent", 10, "Percent", true, true, true, true, true, true, 3);
 }

@@ -18,7 +18,7 @@ public sealed record ImageDeletePreview(long ImageId, string Type, string FileNa
 public sealed record ImageDeleteCommand(string ConfirmationToken);
 public sealed record ImageTaskLaunchResult(long TaskId, string Status, string Type, string Message);
 
-public sealed partial class ImageWorkflowService(string databasePath, string imageRoot, MediaStoragePathResolver pathResolver)
+public sealed partial class ImageWorkflowService(string databasePath, string imageRoot, MediaStoragePathResolver pathResolver, ResourceAccessTicketService? tickets = null)
 {
     private static readonly HashSet<string> SupportedTypes = new(StringComparer.OrdinalIgnoreCase)
         { "Poster", "Thumbnail", "Fanart", "Preview", "Screenshot", "GeneratedCard", "GIF" };
@@ -54,9 +54,10 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         using var diagnostics = SqliteLockDiagnostics.Begin("ImageWorkflow", nameof(ReplaceAsync), null, movieId, transaction);
         try {
-            if (normalized is "Poster" or "GeneratedCard")
-                oldManualDisplayPaths.AddRange(await RemovePreviousManualDisplayAsync(connection, transaction, movieId, removeWall: true, removeDetail: false, cancellationToken));
-            else if (normalized == "Fanart")
+            if (normalized is "Poster" or "GeneratedCard") {
+                oldManualDisplayPaths.AddRange(await RemovePreviousManualDisplayAsync(connection, transaction, movieId, removeWall: true, removeDetail: false, cancellationToken, includeManualCrop: normalized == "Poster"));
+                await ClearAutoFaceCoverCropAsync(connection, transaction, movieId, cancellationToken);
+            } else if (normalized == "Fanart")
                 oldManualDisplayPaths.AddRange(await RemovePreviousManualDisplayAsync(connection, transaction, movieId, removeWall: false, removeDetail: true, cancellationToken));
             await RegisterImageAsync(connection, movieId, normalized, target, validation, "User", false,
                 normalized is "Poster" or "Thumbnail" or "Fanart" or "Preview" or "GeneratedCard", "LocalReplace", cancellationToken, transaction);
@@ -123,6 +124,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "裁切图片校验失败。");
             File.Move(temporary, target, false);
             await RegisterImageAsync(connection, movieId, "GeneratedCard", target, validation, "Generated", true, true, "ManualCrop", cancellationToken);
+            await ClearAutoFaceCoverCropAsync(connection, null, movieId, cancellationToken);
             LibraryCacheVersion.BumpMetadata(databasePath);
             await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
             return new(true, "卡图已裁切并保存到 WallCrops，缓存已刷新。");
@@ -190,6 +192,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             oldManualDisplayPaths = await RemovePreviousManualDisplayAsync(connection, transaction, movieId, setWall, setDetail, cancellationToken);
             if (setWall && cardPath is not null) {
                 await RegisterImageAsync(connection, movieId, "GeneratedCard", cardPath, validation, "User", false, true, "ManualDisplay", cancellationToken, transaction);
+                await ClearAutoFaceCoverCropAsync(connection, transaction, movieId, cancellationToken);
                 await ExecuteAsync(connection, transaction, "UPDATE Movies SET CoverSource='Screenshot',UpdatedAt=$at WHERE Id=$movie",
                     cancellationToken, ("$at", Now()), ("$movie", movieId));
             }
@@ -402,27 +405,36 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
     }
 
     private static async Task<List<string>> RemovePreviousManualDisplayAsync(SqliteConnection connection, SqliteTransaction transaction, long movieId,
-        bool removeWall, bool removeDetail, CancellationToken cancellationToken)
+        bool removeWall, bool removeDetail, CancellationToken cancellationToken, bool includeManualCrop = false)
     {
         var types = new List<string>(3);
         if (removeWall) types.Add("'GeneratedCard'");
         if (removeDetail) { types.Add("'Fanart'"); types.Add("'Preview'"); }
         if (types.Count == 0) return [];
         string typeClause = $"ImageType IN ({string.Join(",", types)})";
+        string providerClause = includeManualCrop ? "SourceProvider IN ('ManualDisplay','ManualCrop')" : "SourceProvider='ManualDisplay'";
         var paths = new List<string>();
         await using (SqliteCommand query = connection.CreateCommand()) {
             query.Transaction = transaction;
-            query.CommandText = $"SELECT FilePath FROM Images WHERE MovieId=$movie AND SourceProvider='ManualDisplay' AND {typeClause}";
+            query.CommandText = $"SELECT FilePath FROM Images WHERE MovieId=$movie AND {providerClause} AND {typeClause}";
             query.Parameters.AddWithValue("$movie", movieId);
             await using SqliteDataReader reader = await query.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) if (!reader.IsDBNull(0)) paths.Add(reader.GetString(0));
         }
-        await ExecuteAsync(connection, transaction, $"DELETE FROM Images WHERE MovieId=$movie AND SourceProvider='ManualDisplay' AND {typeClause}", cancellationToken, ("$movie", movieId));
+        await ExecuteAsync(connection, transaction, $"DELETE FROM Images WHERE MovieId=$movie AND {providerClause} AND {typeClause}", cancellationToken, ("$movie", movieId));
         return paths;
+    }
+
+    private static async Task ClearAutoFaceCoverCropAsync(SqliteConnection connection, SqliteTransaction? transaction, long movieId, CancellationToken cancellationToken)
+    {
+        if (!await SqlitePriority.TableExistsAsync(connection, "MovieCoverCropSettings", cancellationToken, transaction)) return;
+        await ExecuteAsync(connection, transaction, "DELETE FROM MovieCoverCropSettings WHERE MovieId=$movie AND CoverCropMode='AutoFace'",
+            cancellationToken, ("$movie", movieId));
     }
 
     private async Task InvalidateMovieCacheAsync(SqliteConnection connection, long movieId, CancellationToken cancellationToken)
     {
+        tickets?.InvalidateImage("movie", movieId);
         var rows = new List<(long Id, string Path)>();
         await using (SqliteCommand query = connection.CreateCommand()) {
             query.CommandText = "SELECT Id,CachePath FROM ImageCacheEntries WHERE MovieId=$movie";
@@ -583,6 +595,9 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
     private sealed record ImageRow(long Id, long? MovieId, string Type, string? Path, bool Locked, string UpdatedAt, long FileSize);
 }
 
+public sealed record MovieMediaFileDurationDto(long Id, long DurationSeconds);
+public sealed record MovieMediaFileProbeResult(int Updated, IReadOnlyList<MovieMediaFileDurationDto> Files);
+
 public sealed class ImageGenerationTaskService(
     string databasePath,
     MediaStoragePathResolver pathResolver,
@@ -590,7 +605,8 @@ public sealed class ImageGenerationTaskService(
     TaskLogService logs,
     FfmpegLocator ffmpegLocator,
     FfmpegPluginSettingsService pluginSettings,
-    IPersonDetectionService personDetection) : BackgroundService
+    IPersonDetectionService personDetection,
+    IFaceDetectionService? faceDetection = null) : BackgroundService
 {
     private const int MaxConcurrentTasks = 5;
     private static readonly HashSet<string> Types = new(StringComparer.OrdinalIgnoreCase) { "Poster", "Preview", "Screenshot", "GIF" };
@@ -604,6 +620,60 @@ public sealed class ImageGenerationTaskService(
         TaskLogService logs, FfmpegLocator ffmpegLocator)
         : this(databasePath, pathResolver, images, logs, ffmpegLocator, new FfmpegPluginSettingsService(databasePath),
             new OnnxPersonDetectionService(Path.Combine(AppContext.BaseDirectory, "models", "ssd_mobilenet_v1_12-int8.onnx"))) { }
+
+    public async Task<MovieMediaFileProbeResult> ProbeMovieMediaFilesAsync(long movieId, CancellationToken token = default)
+    {
+        if (movieId <= 0) return new(0, []);
+        FfmpegPluginSettingsDto settings = await pluginSettings.ReadAsync(token);
+        FfmpegLookupResult lookup = !string.IsNullOrWhiteSpace(settings.ExecutablePath) && File.Exists(settings.ExecutablePath)
+            ? new(true, settings.ExecutablePath, "Configured", "使用插件设置中的 FFmpeg。")
+            : ffmpegLocator.Locate();
+        string? ffprobe = lookup.Found && !string.IsNullOrWhiteSpace(lookup.Path)
+            ? LocateProbe(lookup.Path, ffmpegLocator.LocateProbe())
+            : ffmpegLocator.LocateProbe();
+        if (string.IsNullOrWhiteSpace(ffprobe) || !File.Exists(ffprobe))
+            return new(0, []);
+
+        var pending = new List<(long Id, string Path)>();
+        await using (SqliteConnection read = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+            await using SqliteCommand cmd = read.CreateCommand();
+            cmd.CommandText = "SELECT Id, FilePath FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing' AND COALESCE(DurationSeconds,0)<=0 ORDER BY IsPrimary DESC, Id LIMIT 12";
+            cmd.Parameters.AddWithValue("$movie", movieId);
+            await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) {
+                string path = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+                    pending.Add((reader.GetInt64(0), path));
+            }
+        }
+        if (pending.Count == 0) return new(0, []);
+
+        var probed = new List<MovieMediaFileDurationDto>(pending.Count);
+        foreach ((long fileId, string path) in pending) {
+            token.ThrowIfCancellationRequested();
+            TimeSpan? duration = await ProbeDurationAsync(ffprobe, path, token);
+            if (duration is { TotalSeconds: > 0 }) {
+                probed.Add(new(fileId, Math.Max(1L, (long)Math.Round(duration.Value.TotalSeconds))));
+            }
+        }
+        if (probed.Count > 0) {
+            string at = Now();
+            await using SqliteConnection write = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+            await using SqliteTransaction tx = (SqliteTransaction)await write.BeginTransactionAsync(token);
+            foreach (MovieMediaFileDurationDto item in probed) {
+                await using SqliteCommand cmd = write.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE MediaFiles SET DurationSeconds=$dur, UpdatedAt=$at WHERE Id=$id AND MovieId=$movie AND COALESCE(DurationSeconds,0)<=0";
+                cmd.Parameters.AddWithValue("$dur", item.DurationSeconds);
+                cmd.Parameters.AddWithValue("$at", at);
+                cmd.Parameters.AddWithValue("$id", item.Id);
+                cmd.Parameters.AddWithValue("$movie", movieId);
+                await cmd.ExecuteNonQueryAsync(token);
+            }
+            await tx.CommitAsync(token);
+        }
+        return new(probed.Count, probed);
+    }
 
     public async Task<ImageTaskLaunchResult> EnqueueAsync(long movieId, string type, CancellationToken cancellationToken = default)
     {
@@ -855,6 +925,13 @@ public sealed class ImageGenerationTaskService(
                     token, ("$at", Now()), ("$id", taskId));
             }
             TimeSpan? duration = await ProbeDurationAsync(ffprobe, videoPath, token);
+            if (duration is { TotalSeconds: > 0 }) {
+                long durationSeconds = Math.Max(1L, (long)Math.Round(duration.Value.TotalSeconds));
+                await using SqliteConnection durConn = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+                await ExecuteAsync(durConn,
+                    "UPDATE MediaFiles SET DurationSeconds=$dur,UpdatedAt=$at WHERE MovieId=$movie AND FilePath=$path AND COALESCE(DurationSeconds,0)<=0",
+                    token, ("$dur", durationSeconds), ("$at", Now()), ("$movie", input.MovieId), ("$path", videoPath));
+            }
             if (input.Type.Equals("Screenshot", StringComparison.OrdinalIgnoreCase))
                 await GenerateScreenshotsAsync(taskId, input.MovieId, ffmpeg, videoPath, duration, settings, token);
             else {
@@ -915,12 +992,13 @@ public sealed class ImageGenerationTaskService(
         SafeIntervalResult interval = SafeInterval(totalSeconds, duration.HasValue, settings);
         double start = interval.Start;
         double end = interval.End;
+        double span = Math.Max(0, end - start);
         int desired = Math.Min(settings.RetainedCount, settings.CandidateCount);
         int attempts = settings.CandidateCount;
         var retained = new List<ScreenshotCandidate>();
         var candidates = new List<ScreenshotCandidate>();
         bool detectorWarningLogged = false;
-        int actualAttempts = attempts;
+        int actualAttempts = 0;
         // FFmpeg already owns the thread pool for each capture. Starting several
         // FFmpeg processes per task multiplies CPU and memory usage on NAS.
         int parallelism = 1;
@@ -931,61 +1009,184 @@ public sealed class ImageGenerationTaskService(
         Directory.CreateDirectory(stageRoot);
         try {
         using var limiter = new SemaphoreSlim(parallelism, parallelism);
-        var candidateTasks = Enumerable.Range(0, attempts).Select(async attempt =>
+        async Task CaptureAtAsync(int index, double captureAt, bool isRetry)
         {
             await limiter.WaitAsync(token);
             try
             {
                 token.ThrowIfCancellationRequested();
-                double fraction = (attempt + 1d) / (attempts + 1d);
-                double captureAt = start + ((end - start) * fraction);
-                string staged = Path.Combine(stageRoot, $"shot-{attempt + 1:D3}.jpg");
+                if (SqlitePriority.ForegroundActive) await SqlitePriority.WaitForBackgroundTurnAsync(token);
+                actualAttempts++;
+                string staged = Path.Combine(stageRoot, $"shot-{index:D3}.jpg");
                 try
                 {
-                    await CaptureFrameAsync(ffmpeg, videoPath, staged, captureAt, settings.ThreadCount, token);
+                    await CaptureFrameAsync(ffmpeg, videoPath, staged, captureAt, settings.EffectiveThreadsPerProcess, token);
                     ScreenshotQuality quality = ScreenshotQualityAnalyzer.Analyze(staged);
-                    // Black/dark/blurred candidates are rejected regardless of
-                    // person content. Skip the much more expensive detector for
-                    // those frames and only score candidates that can survive.
-                    PersonDetectionResult person = QualityOnlyRejectReason(quality, settings) is not null
-                        ? new(false, false, 0, 0, 0, 1, "quality-prefilter")
-                        : await personDetection.DetectAsync(staged, TimeSpan.FromSeconds(5), token);
-                    return new ScreenshotCandidateResult(new ScreenshotCandidate(attempt + 1, staged, captureAt, quality, person,
-                        Score(quality, person), false, null, false, 64), null);
+                    bool qualityOk = QualityOnlyRejectReason(quality, settings) is null;
+                    PersonDetectionResult person = qualityOk
+                        ? await personDetection.DetectAsync(staged, TimeSpan.FromSeconds(5), token)
+                        : new(false, false, 0, 0, 0, 1, "quality-prefilter");
+                    candidates.Add(new ScreenshotCandidate(index, staged, captureAt, quality, person,
+                        Score(quality, person, null), false, null, isRetry, 64, null));
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception error)
                 {
                     TryDelete(staged);
-                    return new ScreenshotCandidateResult(null, $"截图候选生成失败：序号={attempt + 1}；时间点={TimeSpan.FromSeconds(captureAt):hh\\:mm\\:ss\\.fff}；影片时长={TimeSpan.FromSeconds(totalSeconds):hh\\:mm\\:ss\\.fff}；原因={error.Message}");
+                    await logs.EnqueueDetachedAsync(taskId, "Warning",
+                        $"截图候选生成失败：序号={index}；时间点={TimeSpan.FromSeconds(captureAt):hh\\:mm\\:ss\\.fff}；影片时长={TimeSpan.FromSeconds(totalSeconds):hh\\:mm\\:ss\\.fff}；原因={error.Message}", token);
                 }
             }
             finally { limiter.Release(); }
-        }).ToArray();
-        foreach (ScreenshotCandidateResult result in await Task.WhenAll(candidateTasks))
+        }
+
+        for (int attempt = 0; attempt < attempts; attempt++)
         {
             token.ThrowIfCancellationRequested();
-            if (result.Candidate is not null) candidates.Add(result.Candidate);
-            if (result.Error is not null) await logs.EnqueueDetachedAsync(taskId, "Warning", result.Error, token);
+            // Stratified midpoint + golden-ratio intra-stratum offset avoids landing on identical GOP/chapter boundaries.
+            double jitter = (((attempt * 0.61803398875) % 1d) - 0.5d) * 0.36d;
+            double fraction = Math.Clamp((attempt + 0.5d + jitter) / attempts, 0.01d, 0.99d);
+            double captureAt = start + (span * fraction);
+            await CaptureAtAsync(attempt + 1, captureAt, false);
+            await Task.Yield();
         }
-        candidates.Sort((left, right) => left.Index.CompareTo(right.Index));
-        for (int candidateIndex = 0; candidateIndex < candidates.Count; candidateIndex++)
+
+        // Backfill largest time gaps if initial captures lost candidates to black/dark/blur/no-person filters.
+        int preSurviving = candidates.Count(c =>
+            QualityOnlyRejectReason(c.Quality, settings) is null
+            && !(settings.FilterNoPerson && c.Person.Available && !c.Person.HasPerson));
+        if (preSurviving < desired && span > 2d)
         {
-            ScreenshotCandidate candidate = candidates[candidateIndex];
-            string? rejected = RejectReason(candidate.Quality, candidate.Person, retained, settings);
-            if (rejected is null && !candidate.Person.Available && !detectorWarningLogged)
+            int backfillBudget = Math.Min(4, desired - preSurviving);
+            for (int b = 0; b < backfillBudget; b++)
+            {
+                double[] ordered = candidates.Select(c => c.Seconds).Append(start).Append(end).OrderBy(s => s).ToArray();
+                double bestGap = 0, bestMid = start + (span * 0.5);
+                for (int g = 0; g < ordered.Length - 1; g++)
+                {
+                    double gap = ordered[g + 1] - ordered[g];
+                    if (gap > bestGap) { bestGap = gap; bestMid = ordered[g] + (gap * 0.5); }
+                }
+                if (bestGap < 0.75) break;
+                await CaptureAtAsync(attempts + b + 1, bestMid, true);
+            }
+        }
+
+        var survivorIndices = new List<int>();
+        var noPersonIndices = new List<int>();
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            ScreenshotCandidate c = candidates[i];
+            if (QualityOnlyRejectReason(c.Quality, settings) is { } qualityReject)
+            {
+                TryDelete(c.Path);
+                candidates[i] = c with { Filtered = true, FilterReason = qualityReject };
+                continue;
+            }
+            if (!c.Person.Available && !detectorWarningLogged)
             {
                 detectorWarningLogged = true;
-                await logs.WriteAsync(taskId, "Warning", candidate.Person.UnavailableReason ?? "人物检测不可用，已降级为基础画质过滤。", token);
+                await logs.WriteAsync(taskId, "Warning", c.Person.UnavailableReason ?? "人物检测不可用，已降级为基础画质过滤。", token);
             }
-            candidate = candidate with { Filtered = rejected is not null, FilterReason = rejected,
-                DuplicateDistance = retained.Count == 0 ? 64 : retained.Min(item => ScreenshotQualityAnalyzer.HashDistance(item.Quality.PerceptualHash, candidate.Quality.PerceptualHash)) };
-            if (rejected is null) retained.Add(candidate);
-            else TryDelete(candidate.Path);
-            candidates[candidateIndex] = candidate;
+            if (settings.FilterNoPerson && c.Person.Available && !c.Person.HasPerson)
+            {
+                noPersonIndices.Add(i);
+                continue;
+            }
+            survivorIndices.Add(i);
         }
+
+        // Quality-first deduplication: evaluate highest-scoring candidates first so crisp/well-framed shots win each scene cluster.
+        survivorIndices.Sort((leftIdx, rightIdx) => candidates[rightIdx].Score.CompareTo(candidates[leftIdx].Score));
+        foreach (int idx in survivorIndices)
+        {
+            ScreenshotCandidate candidate = candidates[idx];
+            int minDist = retained.Count == 0 ? 64 : retained.Min(item => ScreenshotQualityAnalyzer.HashDistance(item.Quality.PerceptualHash, candidate.Quality.PerceptualHash));
+            bool isDup = settings.FilterDuplicateFrames && retained.Any(item => ScreenshotQualityAnalyzer.IsNearDuplicate(item.Quality, candidate.Quality));
+            if (isDup)
+            {
+                TryDelete(candidate.Path);
+                candidates[idx] = candidate with { Filtered = true, FilterReason = "Duplicate", DuplicateDistance = minDist };
+            }
+            else
+            {
+                ScreenshotCandidate updated = candidate with { DuplicateDistance = minDist };
+                candidates[idx] = updated;
+                retained.Add(updated);
+            }
+        }
+
+        // Post-dedup YuNet face analysis: dramatically reduces inference CPU while rescuing up to 4 close-ups if needed.
+        bool faceModelAvailable = faceDetection is not null;
+        var rescuedIndices = new HashSet<int>();
+        if (faceModelAvailable && retained.Count < desired && noPersonIndices.Count > 0)
+        {
+            noPersonIndices.Sort((leftIdx, rightIdx) => candidates[rightIdx].Score.CompareTo(candidates[leftIdx].Score));
+            int rescueBudget = Math.Min(4, desired - retained.Count);
+            int rescueTested = 0;
+            foreach (int idx in noPersonIndices)
+            {
+                if (rescueTested >= rescueBudget || !faceModelAvailable) break;
+                rescueTested++;
+                if (SqlitePriority.ForegroundActive) await SqlitePriority.WaitForBackgroundTurnAsync(token);
+                ScreenshotCandidate c = candidates[idx];
+                FaceDetectionResult? face = await DetectFaceSafeAsync(c.Path, token);
+                if (face is { ModelAvailable: false })
+                {
+                    faceModelAvailable = false;
+                    break;
+                }
+                if (face is { ModelAvailable: true, Faces.Count: > 0 }
+                    && !(settings.FilterDuplicateFrames && retained.Any(item => ScreenshotQualityAnalyzer.IsNearDuplicate(item.Quality, c.Quality))))
+                {
+                    int minDist = retained.Count == 0 ? 64 : retained.Min(item => ScreenshotQualityAnalyzer.HashDistance(item.Quality.PerceptualHash, c.Quality.PerceptualHash));
+                    ScreenshotCandidate updated = c with { Face = face, Score = Score(c.Quality, c.Person, face), DuplicateDistance = minDist };
+                    candidates[idx] = updated;
+                    retained.Add(updated);
+                    rescuedIndices.Add(idx);
+                }
+            }
+        }
+        foreach (int idx in noPersonIndices)
+        {
+            if (rescuedIndices.Contains(idx)) continue;
+            ScreenshotCandidate c = candidates[idx];
+            TryDelete(c.Path);
+            candidates[idx] = c with { Filtered = true, FilterReason = "NoPerson" };
+        }
+
+        if (faceModelAvailable && retained.Count > 0)
+        {
+            int faceBudget = Math.Min(12, Math.Max(desired, 8));
+            int tested = 0;
+            var indexLookup = new Dictionary<int, int>(candidates.Count);
+            for (int ci = 0; ci < candidates.Count; ci++) indexLookup[candidates[ci].Index] = ci;
+
+            foreach (int rIdx in Enumerable.Range(0, retained.Count).OrderByDescending(i => retained[i].Score).ToArray())
+            {
+                if (tested >= faceBudget || !faceModelAvailable) break;
+                ScreenshotCandidate item = retained[rIdx];
+                if (item.Face is not null) continue;
+                tested++;
+                if (SqlitePriority.ForegroundActive) await SqlitePriority.WaitForBackgroundTurnAsync(token);
+                FaceDetectionResult? face = await DetectFaceSafeAsync(item.Path, token);
+                if (face is { ModelAvailable: false })
+                {
+                    faceModelAvailable = false;
+                    break;
+                }
+                if (face is not null)
+                {
+                    ScreenshotCandidate updated = item with { Face = face, Score = Score(item.Quality, item.Person, face) };
+                    retained[rIdx] = updated;
+                    if (indexLookup.TryGetValue(updated.Index, out int ci)) candidates[ci] = updated;
+                }
+            }
+        }
+
+        candidates.Sort((left, right) => left.Index.CompareTo(right.Index));
         if (retained.Count == 0) throw new InvalidOperationException("所有候选截图均生成失败或被质量过滤。请调整 FFmpeg 插件截图设置。");
-        IReadOnlyList<ScreenshotCandidate> selectedStaged = retained.OrderByDescending(item => item.Score).Take(desired).ToArray();
+        IReadOnlyList<ScreenshotCandidate> selectedStaged = SelectDiverseCandidates(retained, desired, span);
         foreach (ScreenshotCandidate discarded in retained.Except(selectedStaged)) TryDelete(discarded.Path);
         var selected = new List<ScreenshotCandidate>(selectedStaged.Count);
         var movedMap = new Dictionary<int, string>();
@@ -1056,22 +1257,100 @@ public sealed class ImageGenerationTaskService(
         return null;
     }
 
-    private static string? RejectReason(ScreenshotQuality quality, PersonDetectionResult person,
-        IReadOnlyList<ScreenshotCandidate> retained, FfmpegPluginSettingsDto settings)
+    private static string? PreFilterRejectReason(ScreenshotQuality quality, PersonDetectionResult person, FaceDetectionResult? face,
+        FfmpegPluginSettingsDto settings)
     {
         if (QualityOnlyRejectReason(quality, settings) is { } qualityReason) return qualityReason;
-        if (settings.FilterDuplicateFrames && retained.Any(item => ScreenshotQualityAnalyzer.HashDistance(item.Quality.PerceptualHash, quality.PerceptualHash) <= 5)) return "Duplicate";
-        if (settings.FilterNoPerson && person.Available && !person.HasPerson) return "NoPerson";
+        bool hasFace = face is { ModelAvailable: true, Faces.Count: > 0 };
+        if (settings.FilterNoPerson && person.Available && !person.HasPerson && !hasFace) return "NoPerson";
         return null;
     }
 
-    public static double Score(ScreenshotQuality quality, PersonDetectionResult person)
+    public static double Score(ScreenshotQuality quality, PersonDetectionResult person) =>
+        Score(quality, person, null);
+
+    public static double Score(ScreenshotQuality quality, PersonDetectionResult person, FaceDetectionResult? face)
     {
         double visual = (Math.Clamp(quality.Brightness, 0, 0.65) / 0.65 * 25) + Math.Clamp(quality.Sharpness / 0.10, 0, 1) * 20;
-        if (!person.Available || !person.HasPerson) return visual;
-        double size = person.LargestPersonAreaRatio switch { < 0.02 => 2, <= 0.45 => 30, <= 0.7 => 22, _ => 12 };
-        double center = (1 - person.LargestPersonCenterDistance) * 15;
-        return visual + size + center + Math.Clamp(person.Confidence, 0, 1) * 10 + Math.Min(person.PersonCount - 1, 3) * 2;
+        if (quality.Contrast > 0) visual += Math.Clamp(quality.Contrast / 0.22, 0, 1) * 5;
+        if (quality.Saturation > 0) visual += Math.Clamp(quality.Saturation / 0.45, 0, 1) * 3;
+        if (quality.CenterBrightness > 0) visual += (1d - Math.Clamp(Math.Abs(quality.CenterBrightness - 0.45) / 0.45, 0, 1)) * 4;
+        if (quality.OverexposedRatio > 0.12) visual -= Math.Clamp((quality.OverexposedRatio - 0.12) / 0.35, 0, 1) * 14;
+
+        double subjectScore = 0;
+        if (person.Available && person.HasPerson)
+        {
+            double size = person.LargestPersonAreaRatio switch { < 0.02 => 2, <= 0.45 => 30, <= 0.7 => 22, _ => 12 };
+            double center = (1 - person.LargestPersonCenterDistance) * 15;
+            subjectScore = size + center + Math.Clamp(person.Confidence, 0, 1) * 10 + Math.Min(person.PersonCount - 1, 3) * 2;
+        }
+
+        double faceScore = 0;
+        if (face is { ModelAvailable: true, Faces.Count: > 0 })
+        {
+            FaceRectangle bestFace = face.Faces.OrderByDescending(f => f.Area * f.Confidence).First();
+            double area = bestFace.Area;
+            double faceSize = area switch
+            {
+                < 0.008 => 5,
+                <= 0.03 => 13,
+                <= 0.26 => 18,
+                <= 0.40 => 13,
+                _ => 8,
+            };
+            double dx = Math.Abs(bestFace.CenterX - 0.5) * 2d;
+            double dy = Math.Abs(bestFace.CenterY - 0.36) / 0.64;
+            double framing = Math.Clamp(1d - ((dx * 0.6) + (dy * 0.4)), 0, 1) * 10;
+            double clarity = Math.Clamp(bestFace.Confidence, 0, 1) * 6;
+            int crispFaces = face.Faces.Count(f => f.Confidence >= 0.78);
+            double groupBonus = crispFaces > 1 ? Math.Min(crispFaces - 1, 2) : 0;
+            faceScore = faceSize + framing + clarity + groupBonus;
+        }
+
+        return visual + subjectScore + faceScore;
+    }
+
+    private async Task<FaceDetectionResult?> DetectFaceSafeAsync(string imagePath, CancellationToken token)
+    {
+        if (faceDetection is null) return null;
+        try
+        {
+            using var faceCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            faceCts.CancelAfter(TimeSpan.FromSeconds(4));
+            return await faceDetection.DetectTransientAsync(imagePath, faceCts.Token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch { return null; }
+    }
+
+    private static IReadOnlyList<ScreenshotCandidate> SelectDiverseCandidates(IReadOnlyList<ScreenshotCandidate> pool, int desired, double span)
+    {
+        if (pool.Count <= desired)
+            return pool.OrderByDescending(item => item.Score).ToArray();
+        var remaining = pool.OrderByDescending(item => item.Score).ToList();
+        var selected = new List<ScreenshotCandidate>(desired) { remaining[0] };
+        remaining.RemoveAt(0);
+        double minScore = pool.Min(item => item.Score);
+        double scoreRange = Math.Max(1d, pool.Max(item => item.Score) - minScore);
+        double minGap = span > 1d ? span * 0.08d : 0d;
+
+        while (selected.Count < desired && remaining.Count > 0)
+        {
+            int bestIndex = 0;
+            double bestUtility = double.NegativeInfinity;
+            for (int i = 0; i < remaining.Count; i++)
+            {
+                ScreenshotCandidate candidate = remaining[i];
+                double normScore = (candidate.Score - minScore) / scoreRange;
+                double maxSim = selected.Max(s => ScreenshotQualityAnalyzer.VisualSimilarity(s.Quality, candidate.Quality));
+                double temporalBonus = (minGap > 0 && selected.All(s => Math.Abs(s.Seconds - candidate.Seconds) >= minGap)) ? 0.08 : 0d;
+                double utility = (0.68 * normScore) + (0.32 * (1d - maxSim)) + temporalBonus;
+                if (utility > bestUtility) { bestUtility = utility; bestIndex = i; }
+            }
+            selected.Add(remaining[bestIndex]);
+            remaining.RemoveAt(bestIndex);
+        }
+        return selected;
     }
 
     private static double BrightnessScore(ScreenshotQuality quality) => Math.Clamp(quality.Brightness, 0, 0.65) / 0.65 * 25;
@@ -1080,7 +1359,7 @@ public sealed class ImageGenerationTaskService(
     private static async Task CaptureFrameAsync(string ffmpeg, string videoPath, string target, double seconds, int threads, CancellationToken token)
     {
         string seek = seconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
-        await RunProcessAsync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", threads.ToString(), "-noaccurate_seek", "-ss", seek, "-i", videoPath, "-an", "-sn", "-dn", "-frames:v", "1", "-q:v", "2", target], TimeSpan.FromSeconds(60), token);
+        await RunProcessAsync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", threads.ToString(), "-ss", seek, "-i", videoPath, "-an", "-sn", "-dn", "-frames:v", "1", "-q:v", "2", target], TimeSpan.FromSeconds(60), token);
         if (!File.Exists(target)) throw new InvalidOperationException("FFmpeg 未生成候选截图文件。");
     }
 
@@ -1142,9 +1421,10 @@ public sealed class ImageGenerationTaskService(
         double captureAt = duration.HasValue ? interval.Start + ((interval.End - interval.Start) * 0.5) : interval.Start;
         string seek = captureAt.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
         bool isGif = type.Equals("GIF", StringComparison.OrdinalIgnoreCase);
+        string threads = settings.EffectiveThreadsPerProcess.ToString();
         List<string> args = isGif
-            ? ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", settings.ThreadCount.ToString(), "-ss", seek, "-t", "3", "-i", videoPath, "-an", "-sn", "-dn", "-vf", "fps=8,scale=480:-1:flags=lanczos", target]
-            : ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", settings.ThreadCount.ToString(), "-noaccurate_seek", "-ss", seek, "-i", videoPath, "-an", "-sn", "-dn", "-frames:v", "1", target];
+            ? ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", threads, "-ss", seek, "-t", "3", "-i", videoPath, "-an", "-sn", "-dn", "-vf", "fps=8,scale=480:-1:flags=lanczos", target]
+            : ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", threads, "-noaccurate_seek", "-ss", seek, "-i", videoPath, "-an", "-sn", "-dn", "-frames:v", "1", target];
         await RunProcessAsync(ffmpeg, args, isGif ? TimeSpan.FromSeconds(180) : TimeSpan.FromSeconds(60), token);
     }
 
@@ -1162,6 +1442,7 @@ public sealed class ImageGenerationTaskService(
         };
         foreach (string arg in args) process.StartInfo.ArgumentList.Add(arg);
         process.Start();
+        try { process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeoutCts.CancelAfter(timeout);
         Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
@@ -1282,6 +1563,7 @@ public sealed class ImageGenerationTaskService(
     private sealed record TaskInput(long MovieId, string Type);
     private sealed record ScreenshotCandidateResult(ScreenshotCandidate? Candidate, string? Error);
     private sealed record ScreenshotCandidate(int Index, string Path, double Seconds, ScreenshotQuality Quality,
-        PersonDetectionResult Person, double Score, bool Filtered, string? FilterReason, bool IsRetry, int DuplicateDistance);
+        PersonDetectionResult Person, double Score, bool Filtered, string? FilterReason, bool IsRetry, int DuplicateDistance,
+        FaceDetectionResult? Face = null);
     private sealed record SafeIntervalResult(double Start, double End, string Reason);
 }

@@ -34,12 +34,18 @@ internal static class MediaMutationGuard
     // Reuse the existing OS-lock mechanism, narrowed to the selected resources.
     // Unrelated downloads/generation may retain their shared global permit.
     internal static Task<IDisposable> DeletionAdmissionAsync(string database, long movieId, IEnumerable<string?> paths, CancellationToken token) =>
-        ScopeAsync(database, movieId, paths, true, token);
+        ScopeAsync(database, movieId > 0 ? [movieId] : [], paths, true, token);
 
-    private static async Task<IDisposable> ScopeAsync(string database, long? movieId, IEnumerable<string?> paths, bool exclusive, CancellationToken token)
+    internal static Task<IDisposable> DeletionAdmissionBatchAsync(string database, IEnumerable<long> movieIds, IEnumerable<string?> paths, CancellationToken token) =>
+        ScopeAsync(database, movieIds, paths, true, token);
+
+    private static Task<IDisposable> ScopeAsync(string database, long? movieId, IEnumerable<string?> paths, bool exclusive, CancellationToken token) =>
+        ScopeAsync(database, movieId is > 0 ? [movieId.Value] : [], paths, exclusive, token);
+
+    private static async Task<IDisposable> ScopeAsync(string database, IEnumerable<long> movieIds, IEnumerable<string?> paths, bool exclusive, CancellationToken token)
     {
         var keys = paths.Where(p => !string.IsNullOrWhiteSpace(p)).SelectMany(p => Aliases(p!)).Select(p => "path:" + (OperatingSystem.IsWindows() ? p.ToUpperInvariant() : p)).ToList();
-        if (movieId is > 0) keys.Add("movie:" + movieId.Value);
+        foreach (long movieId in movieIds) if (movieId > 0) keys.Add("movie:" + movieId);
         string directory = Path.GetFullPath(database) + ".delete-scopes";
         Directory.CreateDirectory(directory);
         // Hash keys onto 512 fixed reusable lock buckets (sorted ascending to prevent
@@ -86,6 +92,44 @@ internal static class MediaMutationGuard
         await using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private }.ToString());
         await db.OpenAsync(token);
         await SqlitePriority.ConfigureConnectionAsync(db, SqliteOpenMode.ReadOnly, token);
+        await CheckCoreAsync(db, fullDb, movieId, paths, token);
+    }
+
+    internal static async Task CheckBatchMoviesAsync(string database, IEnumerable<long> movieIds, IEnumerable<string?> paths, CancellationToken token)
+    {
+        string fullDb = Path.GetFullPath(database);
+        long[] ids = movieIds.Where(id => id > 0).Distinct().ToArray();
+        await using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = database, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private }.ToString());
+        await db.OpenAsync(token);
+        await SqlitePriority.ConfigureConnectionAsync(db, SqliteOpenMode.ReadOnly, token);
+        await using var query = db.CreateCommand();
+        if (!HasDeleteProtectionsCache.TryGetValue(fullDb, out bool hasTable) || !hasTable) {
+            query.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='DeleteProtections'";
+            hasTable = Convert.ToInt64(await query.ExecuteScalarAsync(token)) > 0;
+            if (hasTable) HasDeleteProtectionsCache[fullDb] = true;
+            else return;
+        }
+        if (ids.Length > 0) {
+            string idsJson = JsonSerializer.Serialize(ids);
+            query.CommandText = "SELECT COUNT(*) FROM DeleteProtections WHERE MovieId IN (SELECT value FROM json_each($ids))";
+            query.Parameters.AddWithValue("$ids", idsJson);
+            if (Convert.ToInt64(await query.ExecuteScalarAsync(token)) > 0)
+                throw new MediaDeletionConflictException("影片存在未完成的删除任务，禁止修改；请继续或重试原删除任务。");
+            query.CommandText = "SELECT COUNT(*) FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
+            if (Convert.ToInt64(await query.ExecuteScalarAsync(token)) != ids.Length)
+                throw new MediaDeletionConflictException("影片已不存在，禁止旧任务继续生成、覆盖或登记资源。");
+        }
+        foreach (string[] aliasChunk in paths.Where(p => !string.IsNullOrWhiteSpace(p)).SelectMany(p => Aliases(p!)).Distinct(StringComparer.Ordinal).Chunk(500)) {
+            query.Parameters.Clear();
+            query.CommandText = "SELECT COUNT(*) FROM DeleteProtectedPaths WHERE Path IN (SELECT value FROM json_each($paths))";
+            query.Parameters.AddWithValue("$paths", JsonSerializer.Serialize(aliasChunk));
+            if (Convert.ToInt64(await query.ExecuteScalarAsync(token)) > 0)
+                throw new MediaDeletionConflictException("文件受删除任务保护，禁止新增引用、覆盖或移动。");
+        }
+    }
+
+    internal static async Task CheckCoreAsync(SqliteConnection db, string fullDb, long? movieId, IEnumerable<string?> paths, CancellationToken token)
+    {
         await using var query = db.CreateCommand();
         if (!HasDeleteProtectionsCache.TryGetValue(fullDb, out bool hasTable) || !hasTable) {
             query.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='DeleteProtections'";
@@ -101,10 +145,11 @@ internal static class MediaMutationGuard
             if (Convert.ToInt64(await query.ExecuteScalarAsync(token)) == 0)
                 throw new MediaDeletionConflictException("影片已不存在，禁止旧任务继续生成、覆盖或登记资源。");
         }
-        foreach (string path in paths.Where(p => !string.IsNullOrWhiteSpace(p)).SelectMany(p => Aliases(p!)).Distinct(StringComparer.Ordinal)) {
+        string[] aliases = paths.Where(p => !string.IsNullOrWhiteSpace(p)).SelectMany(p => Aliases(p!)).Distinct(StringComparer.Ordinal).ToArray();
+        if (aliases.Length > 0) {
             query.Parameters.Clear();
-            query.CommandText = "SELECT COUNT(*) FROM DeleteProtectedPaths WHERE Path=$path";
-            query.Parameters.AddWithValue("$path", path);
+            query.CommandText = "SELECT COUNT(*) FROM DeleteProtectedPaths WHERE Path IN (SELECT value FROM json_each($paths))";
+            query.Parameters.AddWithValue("$paths", JsonSerializer.Serialize(aliases));
             if (Convert.ToInt64(await query.ExecuteScalarAsync(token)) > 0) throw new MediaDeletionConflictException("文件受删除任务保护，禁止新增引用、覆盖或移动。");
         }
     }

@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace LocalMediaManager.Bridge;
 
 public sealed record PermanentFileIdentity(string Ticket, long Size);
@@ -10,6 +12,42 @@ public interface IPermanentFileDeletion
     // opt out of automatic stale-plan release.
     Task<PermanentFileDeleteState> InspectDeleteStateAsync(string path, string ticket, long taskId, CancellationToken token) =>
         Task.FromResult(new PermanentFileDeleteState(false, null, false));
+
+    async Task<IReadOnlyDictionary<string, (PermanentFileIdentity? Identity, Exception? Error)>> InspectBatchAsync(
+        IReadOnlyList<(string Path, long MovieId)> items, CancellationToken token)
+    {
+        var results = new ConcurrentDictionary<string, (PermanentFileIdentity? Identity, Exception? Error)>(StringComparer.Ordinal);
+        using var gate = new SemaphoreSlim(6, 6);
+        await Task.WhenAll(items.Select(async item => {
+            await gate.WaitAsync(token);
+            try {
+                PermanentFileIdentity id = await InspectAsync(item.Path, item.MovieId, token);
+                results[item.Path] = (id, null);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { results[item.Path] = (null, ex); }
+            finally { gate.Release(); }
+        }));
+        return results;
+    }
+
+    async Task<IReadOnlyDictionary<string, Exception?>> DeleteBatchAsync(
+        IReadOnlyList<(string Path, string Ticket, long TaskId, long MovieId)> items, CancellationToken token)
+    {
+        var results = new ConcurrentDictionary<string, Exception?>(StringComparer.Ordinal);
+        using var gate = new SemaphoreSlim(6, 6);
+        await Task.WhenAll(items.Select(async item => {
+            await gate.WaitAsync(token);
+            try {
+                await DeleteAsync(item.Path, item.Ticket, item.TaskId, item.MovieId, token);
+                results[item.Path] = null;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { results[item.Path] = ex; }
+            finally { gate.Release(); }
+        }));
+        return results;
+    }
 }
 
 // Server uses only explicitly authorized mounts and its own image storage.
@@ -59,5 +97,67 @@ public sealed class PermanentFileDeletion(IEnumerable<string> authorizedMediaRoo
         token.ThrowIfCancellationRequested();
         if (taskId <= 0) throw new UnauthorizedAccessException("删除任务范围无效。");
         return Task.FromResult(SafeLocalDelete.InspectDeleteState(RootFor(path), path, ticket, taskId));
+    }
+
+    public async Task<IReadOnlyDictionary<string, (PermanentFileIdentity? Identity, Exception? Error)>> InspectBatchAsync(
+        IReadOnlyList<(string Path, long MovieId)> items, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var results = new ConcurrentDictionary<string, (PermanentFileIdentity? Identity, Exception? Error)>(StringComparer.Ordinal);
+        var validByRoot = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach ((string path, long movieId) in items) {
+            try {
+                if (movieId <= 0) throw new UnauthorizedAccessException("影片范围无效。");
+                string root = RootFor(path);
+                if (!validByRoot.TryGetValue(root, out var list)) validByRoot[root] = list = new List<string>();
+                list.Add(path);
+            }
+            catch (Exception ex) { results[path] = (null, ex); }
+        }
+        var dirGroups = validByRoot
+            .SelectMany(kv => kv.Value.GroupBy(p => Path.GetDirectoryName(p) ?? "", StringComparer.Ordinal).Select(g => (Root: kv.Key, Paths: g.ToArray())))
+            .ToArray();
+        using var gate = new SemaphoreSlim(6, 6);
+        await Task.WhenAll(dirGroups.Select(async group => {
+            await gate.WaitAsync(token);
+            try {
+                token.ThrowIfCancellationRequested();
+                Dictionary<string, (PermanentFileIdentity? Identity, Exception? Error)> batch = await Task.Run(() => SafeLocalDelete.InspectBatch(group.Root, group.Paths), token);
+                foreach (var entry in batch) results[entry.Key] = entry.Value;
+            }
+            finally { gate.Release(); }
+        }));
+        return results;
+    }
+
+    public async Task<IReadOnlyDictionary<string, Exception?>> DeleteBatchAsync(
+        IReadOnlyList<(string Path, string Ticket, long TaskId, long MovieId)> items, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var results = new ConcurrentDictionary<string, Exception?>(StringComparer.Ordinal);
+        var validByRoot = new Dictionary<string, List<(string Path, string Ticket, long TaskId)>>(StringComparer.Ordinal);
+        foreach ((string path, string ticket, long taskId, long movieId) in items) {
+            try {
+                if (taskId <= 0 || movieId <= 0) throw new UnauthorizedAccessException("删除任务范围无效。");
+                string root = RootFor(path);
+                if (!validByRoot.TryGetValue(root, out var list)) validByRoot[root] = list = new List<(string, string, long)>();
+                list.Add((path, ticket, taskId));
+            }
+            catch (Exception ex) { results[path] = ex; }
+        }
+        var dirGroups = validByRoot
+            .SelectMany(kv => kv.Value.GroupBy(i => Path.GetDirectoryName(i.Path) ?? "", StringComparer.Ordinal).Select(g => (Root: kv.Key, Items: g.ToArray())))
+            .ToArray();
+        using var gate = new SemaphoreSlim(6, 6);
+        await Task.WhenAll(dirGroups.Select(async group => {
+            await gate.WaitAsync(token);
+            try {
+                token.ThrowIfCancellationRequested();
+                Dictionary<string, Exception?> batch = await Task.Run(() => SafeLocalDelete.DeleteBatch(group.Root, group.Items), token);
+                foreach (var entry in batch) results[entry.Key] = entry.Value;
+            }
+            finally { gate.Release(); }
+        }));
+        return results;
     }
 }

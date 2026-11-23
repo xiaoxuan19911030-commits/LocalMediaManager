@@ -106,8 +106,11 @@ export async function prefetchAssetImageTickets(ids: number[]) {
   await Promise.all(chunkIds(ids).map(chunk => prefetchImageTicketsChunk('asset', chunk, (batch) => bridge.assetImageTickets(batch))))
 }
 
+const movieThumbnailRevisions = new Map<number, number>()
+
 export function movieThumbnailUrl(movieId: number) {
-  return `${serverOrigin()}/api/images/${movieId}/primary?variant=thumbnail`
+  const rev = movieThumbnailRevisions.get(movieId) ?? 0
+  return `${serverOrigin()}/api/images/${movieId}/primary?variant=thumbnail${rev > 0 ? `&rv=${rev}` : ''}`
 }
 
 export function actorAvatarUrl(actorId: number) {
@@ -213,11 +216,12 @@ export function invalidateImageResource(resource: ImageResource) {
   }
 }
 export function invalidateMovieImages(movieId: number) {
+  movieThumbnailRevisions.set(movieId, (movieThumbnailRevisions.get(movieId) ?? 0) + 1)
   prefetchedTickets.delete(ticketPrefetchKey('movie', movieId))
   const marker = `:movie:${movieId}:`
   cache.deleteMatching?.(marker)
 }
-function clearImageResourceCache() { cache.clear(); prefetchedTickets.clear(); noImageActors.clear() }
+function clearImageResourceCache() { cache.clear(); prefetchedTickets.clear(); noImageActors.clear(); movieThumbnailRevisions.clear() }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('lmm:runtime-changed', clearImageResourceCache)

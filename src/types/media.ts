@@ -253,6 +253,7 @@ export interface MediaFileItem {
   fileSize: number
   resolutionWidth?: number
   resolutionHeight?: number
+  durationSeconds?: number
   sourceType: string
   existsState: string
   primary: boolean

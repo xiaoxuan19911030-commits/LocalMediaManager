@@ -45,7 +45,7 @@ import { SmartImage, clearImageMemoryCacheForMovie, prefetchSmartImage } from '@
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { LMM_DATA_CHANGED_EVENT, bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
-import { playMovie, playMovieFile } from '@/services/desktopPlayback'
+import { LMM_ACTIVE_PLAYBACK_EVENT, getActivePlayback, playMovie, playMovieFile, type ActivePlaybackState } from '@/services/desktopPlayback'
 import { invalidateCoverCrop } from '@/services/coverCropBatch'
 import { actorAvatarUrl, invalidateMovieImages, prefetchActorImageTickets, prefetchAssetImageTickets, useResolvedImageResource } from '@/services/imageResources'
 import { chooseAndReplaceMovieImage } from '@/services/imageReplacement'
@@ -130,10 +130,29 @@ type PlaybackFile = {
   fileName: string
   extension?: string
   fileSize: number
+  resolutionWidth?: number
+  resolutionHeight?: number
+  durationSeconds?: number
   primary: boolean
   existsState: string
   partIndex?: number
   edition?: string
+}
+
+function playbackFileTooltip(file: PlaybackFile, isPlaying: boolean) {
+  const durationLabel = file.durationSeconds && file.durationSeconds > 0
+    ? `${Math.max(1, Math.round(file.durationSeconds / 60))} 分钟`
+    : '未知'
+  const resolutionLabel = file.resolutionWidth && file.resolutionHeight
+    ? ` · 分辨率：${file.resolutionWidth}×${file.resolutionHeight}`
+    : ''
+  return <Box sx={{ whiteSpace: 'pre-line', lineHeight: 1.45 }}>
+    <Typography variant="caption" sx={{ display: 'block', fontWeight: 700 }}>{file.fileName}</Typography>
+    <Typography variant="caption" sx={{ display: 'block' }}>
+      大小：{formatBytes(file.fileSize)} · 时长：{durationLabel}{resolutionLabel}
+    </Typography>
+    {isPlaying && <Typography variant="caption" sx={{ display: 'block', color: 'success.light', fontWeight: 700 }}>● 当前正在播放此文件</Typography>}
+  </Box>
 }
 
 const playbackPartNumber = (file: PlaybackFile) => {
@@ -360,6 +379,10 @@ export default function MovieDetailPage() {
   const [actorSearch, setActorSearch] = useState('')
 
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
+  const [serverDeleteCaps, setServerDeleteCaps] = useState<{ permanentDelete: boolean; recycleBin: boolean }>({ permanentDelete: !capabilities.canRevealLocalFile, recycleBin: capabilities.canRevealLocalFile })
+  const [activePlayback, setActivePlayback] = useState<ActivePlaybackState | undefined>(() => getActivePlayback())
+  const probedMediaMovieIds = useRef(new Set<number>())
+  const singleFileDeleteMovieIdRef = useRef<number | undefined>(undefined)
   const [nfoPreview, setNfoPreview] = useState<NfoPreview>()
   const [nfoMode, setNfoMode] = useState<'import' | 'export'>('export')
   const [organizerOpen, setOrganizerOpen] = useState(false)
@@ -566,6 +589,20 @@ export default function MovieDetailPage() {
   }, [currentViewer, viewerItems.length])
 
   useEffect(() => {
+    bridge.serverInfo().then(info => {
+      setServerDeleteCaps({
+        permanentDelete: Boolean(info.capabilities?.permanentDelete),
+        recycleBin: Boolean(info.capabilities?.recycleBin),
+      })
+    }).catch(() => undefined)
+    const onPlaybackChanged = (event: Event) => {
+      setActivePlayback((event as CustomEvent<ActivePlaybackState | undefined>).detail ?? getActivePlayback())
+    }
+    window.addEventListener(LMM_ACTIVE_PLAYBACK_EVENT, onPlaybackChanged)
+    return () => window.removeEventListener(LMM_ACTIVE_PLAYBACK_EVENT, onPlaybackChanged)
+  }, [])
+
+  useEffect(() => {
     if (currentViewer || tagDialog || actorDialog || numberDialog || organizerOpen || Boolean(deleteCommand) || Boolean(nfoPreview) || Boolean(displayConfirmation)) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return
@@ -652,6 +689,21 @@ export default function MovieDetailPage() {
         || left.fileName.localeCompare(right.fileName, 'zh-Hans')
         || left.id - right.id
     }), [movie?.mediaFiles])
+  useEffect(() => {
+    if (!movie || playableFiles.length <= 1) return
+    if (!playableFiles.some(file => !file.durationSeconds || file.durationSeconds <= 0)) return
+    if (probedMediaMovieIds.current.has(movie.id)) return
+    probedMediaMovieIds.current.add(movie.id)
+    const targetMovieId = movie.id
+    void bridge.probeMovieMediaFiles(targetMovieId).then(result => {
+      if (!result.files?.length || movieRef.current?.id !== targetMovieId) return
+      const durationById = new Map(result.files.map(item => [item.id, item.durationSeconds]))
+      setMovie(current => current && current.id === targetMovieId ? {
+        ...current,
+        mediaFiles: current.mediaFiles.map(file => durationById.has(file.id) ? { ...file, durationSeconds: durationById.get(file.id) } : file),
+      } : current)
+    }).catch(() => undefined)
+  }, [movie?.id, playableFiles])
   const metadataChecks = movie?.metadataStatus?.checks ?? []
   const metadataComplete = (matcher: (value: string) => boolean) => metadataChecks.some(item => matcher(`${item.key} ${item.label}`.toLowerCase()) && item.complete)
   const hasImageType = (type: string) => imageAssets.some(asset => asset.type === type && asset.url)
@@ -822,6 +874,7 @@ export default function MovieDetailPage() {
       invalidateMovieImages(targetId)
       clearImageMemoryCacheForMovie(targetId)
       invalidateMovieDetailCache(targetId)
+      setHeroOverrideUrl(undefined)
       return loadMovie(targetId).then(() => {
         window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: targetId }))
         setNotice(result.message)
@@ -893,10 +946,26 @@ export default function MovieDetailPage() {
     const command = { movieIds: [movie.id], mode: 'permanent', deleteDatabaseInfo: true } satisfies SafeDeletePreviewCommand
     setDeleteCommand(command)
   }
+  const observeSingleFileDelete = useTaskResult(
+    () => {
+      const targetId = singleFileDeleteMovieIdRef.current
+      singleFileDeleteMovieIdRef.current = undefined
+      if (targetId) {
+        invalidateMovieDetailCache(targetId)
+        if (movieRef.current?.id === targetId) void loadMovie(targetId)
+      }
+      setNotice('已删除所选关联文件，影片与其余文件已保留。')
+    },
+    (message) => {
+      singleFileDeleteMovieIdRef.current = undefined
+      setNotice(message)
+    },
+  )
   const previewDeleteMediaFile = (file: PlaybackFile) => {
     if (!movie) return
     setMediaFileContext(undefined)
-    setDeleteCommand({ movieIds: [movie.id], mode: 'media', deleteDatabaseInfo: true, preserveMovies: true, mediaFileIds: [file.id] })
+    const singleFileMode = serverDeleteCaps.permanentDelete || !serverDeleteCaps.recycleBin ? 'permanent' : 'media'
+    setDeleteCommand({ movieIds: [movie.id], mode: singleFileMode, deleteDatabaseInfo: true, preserveMovies: true, mediaFileIds: [file.id] })
   }
   const setPrimaryMediaFile = (file: PlaybackFile) => {
     if (!movie) return
@@ -906,8 +975,16 @@ export default function MovieDetailPage() {
   const closeDeleteDialog = () => {
     setDeleteCommand(undefined)
   }
-  const handleDeleteLaunched = (result: { message: string }) => {
+  const handleDeleteLaunched = (result: { taskId: number; message: string }) => {
+    const isSingleFile = Boolean(deleteCommand?.preserveMovies)
+    const targetMovieId = deleteCommand?.movieIds[0]
     closeDeleteDialog()
+    if (isSingleFile) {
+      singleFileDeleteMovieIdRef.current = targetMovieId
+      observeSingleFileDelete(result.taskId)
+      setNotice(`${result.message} 完成后将自动刷新关联文件列表。`)
+      return
+    }
     navigate('/media', { replace: true })
     window.setTimeout(() => setNotice(`${result.message} 可在任务中心查看结果。`), 0)
   }
@@ -1104,17 +1181,28 @@ export default function MovieDetailPage() {
           {playableFiles.length > 1 && <Box sx={{ minWidth: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1 }}>
             <SectionTitle icon={<FolderRoundedIcon/>} title="关联文件"/>
             <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 76px), 1fr))', maxWidth: 568, gap: .75, minWidth: 0 }}>
-              {playableFiles.map((file) => <Tooltip key={file.id} title={playbackFileName(file)} placement="top" arrow>
-                <Button
-                  variant={file.primary ? 'contained' : 'outlined'}
-                  onClick={() => playSelectedFile(file.id)}
-                  onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setMediaFileContext({ file, x: event.clientX, y: event.clientY }) }}
-                  sx={{ minWidth: 0, minHeight: 58, px: .5, py: .5, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textTransform: 'none', overflow: 'hidden', lineHeight: 1.2 }}
-                >
-                  <Typography component="span" variant="caption" sx={{ fontWeight: 800, lineHeight: 1.25, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' }}>{playbackFileLabel(file)}</Typography>
-                  <Typography component="span" variant="caption" sx={{ opacity: .78, maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{playbackFileName(file)}</Typography>
-                </Button>
-              </Tooltip>)}
+              {playableFiles.map((file) => {
+                const isPlaying = Boolean(activePlayback && activePlayback.movieId === movie.id && (activePlayback.mediaFileId === file.id || (activePlayback.mediaFileId === 0 && file.primary)))
+                return <Tooltip key={file.id} title={playbackFileTooltip(file, isPlaying)} placement="top" arrow>
+                  <Button
+                    variant={isPlaying || file.primary ? 'contained' : 'outlined'}
+                    color={isPlaying ? 'success' : 'primary'}
+                    onClick={() => playSelectedFile(file.id)}
+                    onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setMediaFileContext({ file, x: event.clientX, y: event.clientY }) }}
+                    sx={{
+                      minWidth: 0, minHeight: 58, px: .5, py: .5, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                      textTransform: 'none', overflow: 'hidden', lineHeight: 1.2,
+                      ...(isPlaying ? { boxShadow: (theme) => `0 0 0 2px ${theme.palette.success.light}` } : {}),
+                    }}
+                  >
+                    <Typography component="span" variant="caption" sx={{ fontWeight: 800, lineHeight: 1.25, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-flex', alignItems: 'center', gap: .25 }}>
+                      {isPlaying && <PlayArrowRoundedIcon sx={{ fontSize: 13 }}/>}
+                      {isPlaying ? `播放中 · ${playbackFileLabel(file)}` : playbackFileLabel(file)}
+                    </Typography>
+                    <Typography component="span" variant="caption" sx={{ opacity: .78, maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{playbackFileName(file)}</Typography>
+                  </Button>
+                </Tooltip>
+              })}
             </Box>
           </Box>}
         </Stack>

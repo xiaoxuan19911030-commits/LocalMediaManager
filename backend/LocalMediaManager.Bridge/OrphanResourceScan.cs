@@ -81,57 +81,78 @@ public sealed partial class SafeDeleteWorkflowService
         var references=await SharedPathsAsync(db,-1,token);
         var pendingMovies=await PendingResourceMoviesAsync(db,taskId,token);
         int done=0,confirmed=0,possible=0,unknown=0;long bytes=0;
-        var batch=new List<(long Id,string Status,string Reason,long Size,string? Identity)>();
-        lastRunnableCheck=0;
-        foreach(var item in known) {
-            if(done%16==0 || System.Diagnostics.Stopwatch.GetElapsedTime(lastRunnableCheck).TotalMilliseconds>=250) {
-                await EnsureRunnableAsync(taskId,token);
-                lastRunnableCheck=System.Diagnostics.Stopwatch.GetTimestamp();
-            }
-            string status="Unknown",reason="无法证明归属，保留待确认。";string? identity=null;long size=0;
-            try {
-                bool movieExists=item.OriginalMovieId.HasValue && existingMovies.Contains(item.OriginalMovieId.Value);
-                if(movieExists) { status="Referenced";reason="原影片仍存在，禁止清理。"; }
-                else if(item.OriginalMovieId.HasValue && pendingMovies.Contains(item.OriginalMovieId.Value)) { status="Possible";reason="未完成任务仍可能使用此资源，请在任务结束后重新扫描。"; }
-                else if(item.Kind=="Metadata" && item.MetadataJson is not null) {
-                    identity=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(item.MetadataJson)));
-                    size=Encoding.UTF8.GetByteCount(item.MetadataJson);status="Confirmed";reason="已删除影片的独立元数据存档，无有效影片关联。";
-                } else if(item.Path is not null && references.Contains(ReferenceKey(item.Path))) { status="Referenced";reason="有效影片、演员或共享资源仍登记引用，保留。"; }
-                else if(item.Path is not null) {
-                    using var permit=await MediaMutationGuard.EnterAsync(databasePath,null,[item.Path],token);
-                    var inspected=await permanentFiles.InspectAsync(item.Path,Math.Max(1,item.OriginalMovieId??item.Id),token);
-                    identity=inspected.Ticket;size=inspected.Size;
-                    if(identity=="missing") { status="Missing";reason="文件缺失或媒体离线，不据此认定可删除。"; }
-                    else if(item.OriginalMovieId is >0) {
-                        status="Confirmed";reason="来自已删除影片的持久资源清单，当前无有效引用或使用任务。";
-                    } else { status="Possible";reason="未发现登记引用，但缺少可靠归属记录，禁止自动清理。"; }
+        var batch=new List<(long Id,string Status,string Reason,long Size,string? Identity)>(64);
+        foreach(OrphanResourceItem[] chunk in known.Chunk(64)) {
+            await EnsureRunnableAsync(taskId,token);
+            var toInspect=new List<OrphanResourceItem>(chunk.Length);
+            var resolvedChunk=new Dictionary<long,(string Status,string Reason,long Size,string? Identity)>(chunk.Length);
+            foreach(var item in chunk) {
+                try {
+                    bool movieExists=item.OriginalMovieId.HasValue && existingMovies.Contains(item.OriginalMovieId.Value);
+                    if(movieExists) { resolvedChunk[item.Id]=("Referenced","原影片仍存在，禁止清理。",0,null); }
+                    else if(item.OriginalMovieId.HasValue && pendingMovies.Contains(item.OriginalMovieId.Value)) { resolvedChunk[item.Id]=("Possible","未完成任务仍可能使用此资源，请在任务结束后重新扫描。",0,null); }
+                    else if(item.Kind=="Metadata" && item.MetadataJson is not null) {
+                        string idTicket=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(item.MetadataJson)));
+                        long mdSize=Encoding.UTF8.GetByteCount(item.MetadataJson);
+                        resolvedChunk[item.Id]=("Confirmed","已删除影片的独立元数据存档，无有效影片关联。",mdSize,idTicket);
+                    } else if(item.Path is not null && references.Contains(ReferenceKey(item.Path))) { resolvedChunk[item.Id]=("Referenced","有效影片、演员或共享资源仍登记引用，保留。",0,null); }
+                    else if(item.Path is not null) { toInspect.Add(item); }
+                    else { resolvedChunk[item.Id]=("Unknown","无法证明归属，保留待确认。",0,null); }
+                } catch(Exception error) when(error is not OperationCanceledException) {
+                    resolvedChunk[item.Id]=("Unknown",error.Message,0,null);
                 }
-            } catch(Exception error) when(error is not OperationCanceledException) { status="Unknown";reason=error.Message; }
-            // All stat/hash/permission operations above run outside transactions.
-            batch.Add((item.Id,status,reason,size,identity));
-            confirmed+=status=="Confirmed"?1:0;possible+=status=="Possible"?1:0;unknown+=status=="Unknown"?1:0;bytes+=status=="Confirmed"?size:0;done++;
-            if(batch.Count==64 || done==known.Count) {
-                await SqlitePriority.WaitForBackgroundTurnAsync(token);
-                await using var saveBatch=db.BeginTransaction(deferred:false);
-                await using(var save=db.CreateCommand()) {
-                    save.Transaction=saveBatch;
-                    save.CommandText="INSERT OR REPLACE INTO OrphanResourceScanItems(ScanTaskId,ResourceId,Classification,Reason,Size,IdentityTicket) VALUES($task,$id,$class,$reason,$size,$identity)";
-                    save.Parameters.AddWithValue("$task",taskId);
-                    var pId=save.Parameters.Add("$id",SqliteType.Integer);
-                    var pClass=save.Parameters.Add("$class",SqliteType.Text);
-                    var pReason=save.Parameters.Add("$reason",SqliteType.Text);
-                    var pSize=save.Parameters.Add("$size",SqliteType.Integer);
-                    var pIdentity=save.Parameters.Add("$identity",SqliteType.Text);
-                    foreach(var row in batch) {
-                        pId.Value=row.Id;pClass.Value=row.Status;pReason.Value=row.Reason;pSize.Value=row.Size;pIdentity.Value=(object?)row.Identity??DBNull.Value;
-                        await save.ExecuteNonQueryAsync(token);
+            }
+            if(toInspect.Count>0) {
+                IDisposable? scanPermit=null;
+                IReadOnlyDictionary<string,(PermanentFileIdentity? Identity,Exception? Error)>? inspected=null;
+                try {
+                    scanPermit=await MediaMutationGuard.AdmissionAsync(databasePath,false,token);
+                    await MediaMutationGuard.CheckCoreAsync(db,Path.GetFullPath(databasePath),null,toInspect.Select(i=>i.Path),token);
+                    inspected=await permanentFiles.InspectBatchAsync(toInspect.Select(i=>(i.Path!,Math.Max(1L,i.OriginalMovieId??i.Id))).ToArray(),token);
+                }
+                catch(Exception batchErr) when(batchErr is not OperationCanceledException) {
+                    foreach(var item in toInspect) resolvedChunk[item.Id]=("Unknown",batchErr.Message,0,null);
+                    inspected=null;
+                }
+                finally { scanPermit?.Dispose(); }
+                if(inspected is not null) {
+                    foreach(var item in toInspect) {
+                        if(inspected.TryGetValue(item.Path!,out var entry) && entry.Error is null && entry.Identity is not null) {
+                            string idTicket=entry.Identity.Ticket;long sz=entry.Identity.Size;
+                            if(idTicket=="missing") resolvedChunk[item.Id]=("Missing","文件缺失或媒体离线，不据此认定可删除。",sz,idTicket);
+                            else if(item.OriginalMovieId is >0) resolvedChunk[item.Id]=("Confirmed","来自已删除影片的持久资源清单，当前无有效引用或使用任务。",sz,idTicket);
+                            else resolvedChunk[item.Id]=("Possible","未发现登记引用，但缺少可靠归属记录，禁止自动清理。",sz,idTicket);
+                        } else {
+                            resolvedChunk[item.Id]=("Unknown",entry.Error?.Message ?? "无法证明归属，保留待确认。",0,null);
+                        }
                     }
                 }
-                await using var progress=db.CreateCommand();progress.Transaction=saveBatch;
-                progress.CommandText="UPDATE Tasks SET TotalItems=$total,CompletedItems=$done,Progress=$progress,ResultSummary=$summary,UpdatedAt=$at WHERE Id=$id";
-                foreach(var (name,value) in new (string,object)[]{("$total",known.Count),("$done",done),("$progress",100d*done/known.Count),("$summary",$"资源扫描 {done}/{known.Count}；已确认 {confirmed}，可能 {possible}，无法确认 {unknown}。"),("$at",Now()),("$id",taskId)}) progress.Parameters.AddWithValue(name,value);
-                await progress.ExecuteNonQueryAsync(token);await saveBatch.CommitAsync(token);batch.Clear();
             }
+            foreach(var item in chunk) {
+                var r=resolvedChunk[item.Id];
+                batch.Add((item.Id,r.Status,r.Reason,r.Size,r.Identity));
+                confirmed+=r.Status=="Confirmed"?1:0;possible+=r.Status=="Possible"?1:0;unknown+=r.Status=="Unknown"?1:0;bytes+=r.Status=="Confirmed"?r.Size:0;done++;
+            }
+            await SqlitePriority.WaitForBackgroundTurnAsync(token);
+            await using var saveBatch=db.BeginTransaction(deferred:false);
+            await using(var save=db.CreateCommand()) {
+                save.Transaction=saveBatch;
+                save.CommandText="INSERT OR REPLACE INTO OrphanResourceScanItems(ScanTaskId,ResourceId,Classification,Reason,Size,IdentityTicket) VALUES($task,$id,$class,$reason,$size,$identity)";
+                save.Parameters.AddWithValue("$task",taskId);
+                var pId=save.Parameters.Add("$id",SqliteType.Integer);
+                var pClass=save.Parameters.Add("$class",SqliteType.Text);
+                var pReason=save.Parameters.Add("$reason",SqliteType.Text);
+                var pSize=save.Parameters.Add("$size",SqliteType.Integer);
+                var pIdentity=save.Parameters.Add("$identity",SqliteType.Text);
+                foreach(var row in batch) {
+                    pId.Value=row.Id;pClass.Value=row.Status;pReason.Value=row.Reason;pSize.Value=row.Size;pIdentity.Value=(object?)row.Identity??DBNull.Value;
+                    await save.ExecuteNonQueryAsync(token);
+                }
+            }
+            await using var progress=db.CreateCommand();progress.Transaction=saveBatch;
+            progress.CommandText="UPDATE Tasks SET TotalItems=$total,CompletedItems=$done,Progress=$progress,ResultSummary=$summary,UpdatedAt=$at WHERE Id=$id";
+            foreach(var (name,value) in new (string,object)[]{("$total",known.Count),("$done",done),("$progress",100d*done/known.Count),("$summary",$"资源扫描 {done}/{known.Count}；已确认 {confirmed}，可能 {possible}，无法确认 {unknown}。"),("$at",Now()),("$id",taskId)}) progress.Parameters.AddWithValue(name,value);
+            await progress.ExecuteNonQueryAsync(token);await saveBatch.CommitAsync(token);batch.Clear();
         }
         await using var tx=db.BeginTransaction(deferred:false);
         await using var finish=db.CreateCommand();finish.Transaction=tx;

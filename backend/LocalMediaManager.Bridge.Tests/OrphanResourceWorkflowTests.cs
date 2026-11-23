@@ -208,6 +208,37 @@ public sealed partial class SafeDeleteWorkflowTests
         } finally { await resumed.StopAsync(default); }
     }
 
+    [Fact]
+    public async Task ChunkedOrphanCleanupDeletesAcrossMultipleChunksAndReconcilesScanCounters()
+    {
+        const int count = 65;
+        var paths = new List<string>(count);
+        await using (var db = await Open()) {
+            await using var tx = (SqliteTransaction)await db.BeginTransactionAsync();
+            for (int i = 0; i < count; i++) {
+                long rid = 2000 + i;
+                string p = Path.Combine(root, $"chunk-orphan-{i}.jpg");
+                await File.WriteAllTextAsync(p, $"orphan-{i}");
+                paths.Add(p);
+                await Execute(db, tx, "INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt) VALUES($id,9999,'Poster',$p,$p,'at')", ("$id", rid), ("$p", p));
+            }
+            await tx.CommitAsync();
+        }
+        using var service = PermanentService(new TestPermanentFiles());
+        await service.StartAsync(default);
+        try {
+            var scan = await service.StartOrphanScanAsync();
+            Assert.Equal("Completed", await AwaitDelete(scan.TaskId));
+            var preview = await service.PreviewOrphanCleanAsync(new([], AllMatching: true, Kind: "Poster"));
+            Assert.True(preview.Items.Count >= count);
+            var clean = await service.ExecuteOrphanCleanAsync(new(preview.ConfirmationToken, preview.Items.Count));
+            Assert.Equal("Completed", await AwaitDelete(clean.TaskId));
+            Assert.All(paths, p => Assert.False(File.Exists(p)));
+            var summary = await service.OrphanSummaryAsync();
+            Assert.Equal(0, summary.Confirmed);
+        } finally { await service.StopAsync(default); }
+    }
+
     private sealed class ContentIdentityFiles : IPermanentFileDeletion
     {
         public bool HasStagedFile;

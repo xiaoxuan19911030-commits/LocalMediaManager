@@ -19,9 +19,18 @@ export function clearCoverCropCache() {
   resolved.clear()
 }
 
+export function invalidateCoverCropForMovie(movieId: number) {
+  resolved.delete(movieId)
+}
+
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('lmm:movie-wall-display-updated', clearCoverCropCache)
   window.addEventListener('lmm:runtime-changed', clearCoverCropCache)
+  window.addEventListener('lmm:cover-display-updated', (event: Event) => {
+    const movieId = (event as CustomEvent<number>).detail
+    if (typeof movieId === 'number' && movieId > 0) resolved.delete(movieId)
+    else clearCoverCropCache()
+  })
 }
 
 export interface CoverCropBatchScope {

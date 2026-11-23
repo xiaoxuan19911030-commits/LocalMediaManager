@@ -1308,6 +1308,33 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower);
     }
 
+    [Fact]
+    public async Task MissingMediaMetadataFilterFindsMissingFileMoviesAndMovieDetailProjectsDuration()
+    {
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES (701,'MISS-701','Missing Movie',0,1,'completed','Test',$at,$at),
+                       (702,'OK-702','Present Movie',3600,1,'completed','Test',$at,$at)
+                """, ("$at", At));
+            await Execute(db, """
+                INSERT INTO MediaFiles(MovieId,FilePath,NormalizedPath,FileName,FileSize,DurationSeconds,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES (701,'/v/miss-701.mp4','/v/miss-701.mp4','miss-701.mp4',100,0,'Video','Local',1,'Missing',$at,$at),
+                       (702,'/v/ok-702.mp4','/v/ok-702.mp4','ok-702.mp4',200,5400,'Video','Local',1,'Present',$at,$at)
+                """, ("$at", At));
+        }
+
+        MediaPageDto missingWall = await ProductReader.AdvancedSearchAsync(
+            Database, "http://localhost", "", null, null, null, null, null, null, null, null, 0, "all",
+            "all", "missing", "missing-media", null, "newest", 24, 0);
+        Assert.Equal([701L], missingWall.Items.Select(i => i.DataId).ToArray());
+
+        MovieDetailDto? detail = await ProductReader.ReadMovieAsync(Database, "http://localhost", 702);
+        Assert.NotNull(detail);
+        Assert.Single(detail!.MediaFiles);
+        Assert.Equal(5400L, detail.MediaFiles[0].DurationSeconds);
+    }
+
     private sealed record CandidateRow(long MovieId, string Code, string FileHash);
 
     private const string CandidateExplainSql = """

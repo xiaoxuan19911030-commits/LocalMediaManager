@@ -26,17 +26,19 @@ public sealed partial class SafeDeleteWorkflowService
 
     public async Task<IReadOnlyList<DeleteTaskState>> ActiveDeleteStatesAsync(CancellationToken token = default)
     {
-        var ids=new List<long>();
-        await using(var db=await OpenAsync(SqliteOpenMode.ReadOnly,token)) {
-            await using var read=db.CreateCommand();
-            read.CommandText="SELECT Id FROM Tasks WHERE TaskType IN ('DeleteMedia','DeleteMetadata') AND Status IN ('Pending','Running','Paused') ORDER BY Id";
-            await using var rows=await read.ExecuteReaderAsync(token);
-            while(await rows.ReadAsync(token)) ids.Add(rows.GetInt64(0));
-        }
-        var result=new List<DeleteTaskState>();
-        foreach(long id in ids) {
-            try { result.Add(await ReadDeleteStateAsync(id,token)); }
-            catch(KeyNotFoundException) { /* A completed task may be cleaned between reads. */ }
+        var result = new List<DeleteTaskState>();
+        await using var db = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        await using var read = db.CreateCommand();
+        read.CommandText = "SELECT Id,Status,PayloadJson,ResultJson FROM Tasks WHERE TaskType IN ('DeleteMedia','DeleteMetadata') AND Status IN ('Pending','Running','Paused') ORDER BY Id";
+        await using var rows = await read.ExecuteReaderAsync(token);
+        while (await rows.ReadAsync(token)) {
+            long id = rows.GetInt64(0);
+            var payload = JsonSerializer.Deserialize<SafeDeleteTaskPayload>(rows.GetString(2));
+            if (payload is null || payload.PreserveMovies) continue;
+            var taskResult = rows.IsDBNull(3) ? null : JsonSerializer.Deserialize<SafeDeleteTaskResult>(rows.GetString(3));
+            var items = taskResult?.Items.Select(i => new DeleteMovieState(i.MovieId, i.Status, i.Message)).ToArray() ?? [];
+            int success = items.Count(i => i.Status == "Success"), failed = items.Count(i => i.Status is not ("Success" or "InProgress"));
+            result.Add(new(id, rows.GetString(1), payload.MovieIds, success, failed, Math.Max(0, payload.MovieIds.Count - success - failed), items));
         }
         return result;
     }

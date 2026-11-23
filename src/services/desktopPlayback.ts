@@ -4,6 +4,32 @@ import type { AdvancedSearchFilters, PlaybackSource } from '@/types/media'
 import { resolvePlaybackSource, type PlaybackMode } from '@/services/playbackSource'
 import { pathBaseName } from '@/utils/format'
 
+export interface ActivePlaybackState {
+  movieId: number
+  mediaFileId: number
+  mode: 'web' | 'external'
+}
+
+export const LMM_ACTIVE_PLAYBACK_EVENT = 'lmm:active-playback-changed'
+let activePlaybackState: ActivePlaybackState | undefined
+
+export function getActivePlayback() {
+  return activePlaybackState
+}
+
+export function setActivePlayback(next: ActivePlaybackState) {
+  activePlaybackState = next
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function')
+    window.dispatchEvent(new CustomEvent(LMM_ACTIVE_PLAYBACK_EVENT, { detail: next }))
+}
+
+export function clearActivePlayback() {
+  if (!activePlaybackState) return
+  activePlaybackState = undefined
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function')
+    window.dispatchEvent(new CustomEvent(LMM_ACTIVE_PLAYBACK_EVENT, { detail: undefined }))
+}
+
 function playbackMode(): PlaybackMode {
   if (isWebClient()) return 'Web'
   return currentClientRuntime()?.serverMode === 'Remote' ? 'Remote' : 'Local'
@@ -77,8 +103,10 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
       if (!displayName) displayName = movie?.code?.trim() || fallbackName || `影片 ${movieId}`
       if (lastPositionSeconds === undefined) lastPositionSeconds = isMultiFile ? 0 : (movie?.lastPositionSeconds ?? 0)
     }
+    const resolvedMediaFileId = resolved.mediaFileId || mediaFileId || 0
+    setActivePlayback({ movieId, mediaFileId: resolvedMediaFileId, mode: 'web' })
     window.dispatchEvent(new CustomEvent('lmm:web-playback', { detail: {
-      movieId, mediaFileId: resolved.mediaFileId ?? 0, url, displayName, lastPositionSeconds: isMultiFile ? 0 : (lastPositionSeconds ?? 0), isMultiFile,
+      movieId, mediaFileId: resolvedMediaFileId, url, displayName, lastPositionSeconds: isMultiFile ? 0 : (lastPositionSeconds ?? 0), isMultiFile,
     }}))
     return
   }
@@ -86,6 +114,7 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
   if (resolved.type === 'LocalFile') {
     const extension = resolved.extension || resolved.path.match(/\.[a-z0-9]+$/i)?.[0] || '.mp4'
     await bridge.openMedia(playback.useSystemDefault ? '' : playback.playerPath, resolved.path, extension, false)
+    setActivePlayback({ movieId, mediaFileId: resolved.mediaFileId || mediaFileId || 0, mode: 'external' })
     const playedAt = new Date().toISOString()
     void bridge.recordPlayback(movieId, {
       mediaFileId: resolved.mediaFileId ?? 0,
@@ -104,6 +133,7 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
   if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
   const extension = resolved.extension || '.mp4'
   await bridge.openMedia(playback.useSystemDefault ? '' : playback.playerPath, url, extension, true)
+  setActivePlayback({ movieId, mediaFileId: resolved.mediaFileId || mediaFileId || 0, mode: 'external' })
   void recordRemotePlaybackAfterStream(movieId, mediaFileId ?? 0, resolved.mediaFileId ?? 0, ticket).catch(() => {
     console.warn('远程播放器已读取视频，但播放记录写入失败。')
   })

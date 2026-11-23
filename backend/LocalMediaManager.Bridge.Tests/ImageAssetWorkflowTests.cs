@@ -1281,6 +1281,90 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Assert.Equal(1, await Scalar(verify, "SELECT CancellationRequested FROM Tasks WHERE Id=1"));
     }
 
+    [Fact]
+    public void ScreenshotQualityAnalyzerComputesMultiDimensionalSimilarityAndYuNetFaceBonus()
+    {
+        string sceneA1 = Path.Combine(root, "scene-a1.png");
+        string sceneA2 = Path.Combine(root, "scene-a2.png");
+        string sceneB = Path.Combine(root, "scene-b.png");
+        using (var bmpA1 = new SKBitmap(160, 90)) {
+            using var canvas = new SKCanvas(bmpA1);
+            canvas.Clear(new SKColor(28, 74, 156));
+            using var paint = new SKPaint { Color = new SKColor(232, 184, 110) };
+            canvas.DrawRect(40, 20, 70, 50, paint);
+            using var img = SKImage.FromBitmap(bmpA1);
+            File.WriteAllBytes(sceneA1, img.Encode(SKEncodedImageFormat.Png, 100).ToArray());
+        }
+        using (var bmpA2 = new SKBitmap(160, 90)) {
+            using var canvas = new SKCanvas(bmpA2);
+            canvas.Clear(new SKColor(32, 78, 160));
+            using var paint = new SKPaint { Color = new SKColor(235, 188, 112) };
+            canvas.DrawRect(42, 21, 70, 50, paint);
+            using var img = SKImage.FromBitmap(bmpA2);
+            File.WriteAllBytes(sceneA2, img.Encode(SKEncodedImageFormat.Png, 100).ToArray());
+        }
+        using (var bmpB = new SKBitmap(160, 90)) {
+            using var canvas = new SKCanvas(bmpB);
+            canvas.Clear(new SKColor(18, 128, 48));
+            using var paint = new SKPaint { Color = new SKColor(240, 240, 240) };
+            canvas.DrawCircle(130, 68, 18, paint);
+            using var img = SKImage.FromBitmap(bmpB);
+            File.WriteAllBytes(sceneB, img.Encode(SKEncodedImageFormat.Png, 100).ToArray());
+        }
+
+        ScreenshotQuality qA1 = ScreenshotQualityAnalyzer.Analyze(sceneA1);
+        ScreenshotQuality qA2 = ScreenshotQualityAnalyzer.Analyze(sceneA2);
+        ScreenshotQuality qB = ScreenshotQualityAnalyzer.Analyze(sceneB);
+
+        Assert.NotNull(qA1.ColorHistogram);
+        Assert.Equal(48, qA1.ColorHistogram!.Length);
+        Assert.NotNull(qA1.StructureVector);
+        Assert.Equal(256, qA1.StructureVector!.Length);
+        Assert.True(ScreenshotQualityAnalyzer.IsNearDuplicate(qA1, qA2));
+        Assert.False(ScreenshotQualityAnalyzer.IsNearDuplicate(qA1, qB));
+        Assert.True(ScreenshotQualityAnalyzer.VisualSimilarity(qA1, qA2) > ScreenshotQualityAnalyzer.VisualSimilarity(qA1, qB));
+
+        var person = new PersonDetectionResult(true, true, 1, 0.18, 0.1, 0.85, "yolo");
+        var centeredFace = new FaceDetectionResult([new FaceRectangle(0.40, 0.22, 0.22, 0.28, 0.92)], "yunet");
+        Assert.True(ImageGenerationTaskService.Score(qA1, person, centeredFace) > ImageGenerationTaskService.Score(qA1, person, null));
+    }
+
+    [Fact]
+    public async Task ManualDisplayCoversBumpCoverVersionAndRespectDetailVsWallPriority()
+    {
+        string fanartPath = Path.Combine(ImageRoot, "fanart-77.jpg");
+        string manualDetailPath = Path.Combine(ImageRoot, "detail-77.jpg");
+        Directory.CreateDirectory(ImageRoot);
+        await File.WriteAllBytesAsync(fanartPath, CreatePng(120, 80, SKColors.Blue));
+        await File.WriteAllBytesAsync(manualDetailPath, CreatePng(120, 80, SKColors.Green));
+
+        await using (SqliteConnection db = await Open()) {
+            await InsertMovie(db, 77, "HERO-77", "Hero");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(db, "INSERT INTO Images(MovieId,ImageType,FilePath,SourceProvider,IsPrimary,FileSize,CreatedAt,UpdatedAt) VALUES(77,'Fanart',$f,'TMDb',1,10,$at,$at),(77,'Fanart',$d,'ManualDisplay',0,12,$at,$at)",
+                ("$f", fanartPath), ("$d", manualDetailPath), ("$at", at));
+        }
+
+        ImageAssetContent? resolved = await new ImageAssetService(Database, ImageRoot).ResolveMovieAsync(77, "original", "fanart");
+        Assert.NotNull(resolved);
+        Assert.Equal(manualDetailPath, resolved!.Path);
+
+        MovieDetailDto? detail = await ProductReader.ReadMovieAsync(Database, "http://localhost", 77);
+        Assert.NotNull(detail);
+        Assert.Contains("&v=", detail!.CoverUrl);
+    }
+
+    [Fact]
+    public void FfmpegSettingsCapTotalThreadsAcrossParallelTasks()
+    {
+        for (int parallel = 1; parallel <= 5; parallel++)
+        {
+            var dto = FfmpegPluginSettingsDto.Default with { ParallelCount = parallel };
+            Assert.True(dto.EffectiveThreadsPerProcess >= 1);
+            Assert.True(dto.EffectiveThreadsPerProcess * dto.ParallelCount <= Math.Max(dto.ParallelCount, dto.ThreadCount));
+        }
+    }
+
     public Task DisposeAsync() { try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
     private MediaStoragePathResolver Resolver() => new(Database, root);
     private async Task<SqliteConnection> Open() { var connection = new SqliteConnection($"Data Source={Database}"); await connection.OpenAsync(); return connection; }

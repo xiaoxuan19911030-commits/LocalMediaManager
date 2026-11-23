@@ -8,12 +8,17 @@ public sealed record FaceRectangle(double X, double Y, double Width, double Heig
 {
     public double Area => Width * Height;
     public double CenterX => X + Width / 2;
+    public double CenterY => Y + Height / 2;
 }
 public sealed record FaceDetectionResult(IReadOnlyList<FaceRectangle> Faces, string ModelVersion, bool ModelAvailable = true)
 {
     public FaceRectangle? LargestFace => Faces.OrderByDescending(face => face.Area).FirstOrDefault();
 }
-public interface IFaceDetectionService { Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default); }
+public interface IFaceDetectionService
+{
+    Task<FaceDetectionResult> DetectAsync(string imagePath, CancellationToken token = default);
+    Task<FaceDetectionResult> DetectTransientAsync(string imagePath, CancellationToken token = default) => DetectAsync(imagePath, token);
+}
 
 public sealed class YuNetFaceDetectionService(AiModelSessionManager sessions, AiInferenceQueue queue, AiResultCache cache) : IFaceDetectionService
 {
@@ -33,6 +38,9 @@ public sealed class YuNetFaceDetectionService(AiModelSessionManager sessions, Ai
         }, token);
         return result;
     }
+
+    public async Task<FaceDetectionResult> DetectTransientAsync(string imagePath, CancellationToken token = default) =>
+        await queue.ExecuteAsync(ct => Task.Run(() => Detect(imagePath), ct), token);
     private FaceDetectionResult Detect(string imagePath)
     {
         // Probe the model before decoding and expanding every cover. When the

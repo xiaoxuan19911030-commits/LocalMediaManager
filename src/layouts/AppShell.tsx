@@ -22,6 +22,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router'
 import { BrandMark } from '@/components/BrandMark'
 import { buildInfo } from '@/buildInfo'
 import { bridge } from '@/services/bridge'
+import { clearActivePlayback } from '@/services/desktopPlayback'
 import type { BridgeHealth } from '@/types/media'
 import type { PlaybackSettings } from '@/types/settings'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -166,7 +167,7 @@ export default function AppShell(){
   }
   const recordWebPlayback=()=>{if(!webPlayback||webPlaybackRecorded)return;setWebPlaybackRecorded(true);void bridge.recordPlayback(webPlayback.movieId,{mediaFileId:webPlayback.mediaFileId,startedAt:new Date().toISOString(),endedAt:new Date().toISOString(),playerName:'html5-web-video'})}
   const saveCurrentPosition=()=>{const video=videoRef.current;if(!webPlayback||webPlayback.isMultiFile||!video||!playbackSettingsRef.current.rememberProgress||!Number.isFinite(video.currentTime))return;playbackPosition.current=Math.floor(video.currentTime);void bridge.savePlaybackPosition(webPlayback.movieId,playbackPosition.current).catch(()=>undefined)}
-  const closePlayback=(ended=false)=>{if(ended){if(webPlayback&&!webPlayback.isMultiFile&&playbackSettingsRef.current.rememberProgress){playbackPosition.current=0;void bridge.savePlaybackPosition(webPlayback.movieId,0).catch(()=>undefined)}}else{saveCurrentPosition()}if(videoRef.current){videoRef.current.pause();videoRef.current.removeAttribute('src');videoRef.current.load()}if(document.fullscreenElement)void document.exitFullscreen().catch(()=>undefined);setWebPlayback(undefined)}
+  const closePlayback=(ended=false)=>{if(ended){if(webPlayback&&!webPlayback.isMultiFile&&playbackSettingsRef.current.rememberProgress){playbackPosition.current=0;void bridge.savePlaybackPosition(webPlayback.movieId,0).catch(()=>undefined)}}else{saveCurrentPosition()}if(videoRef.current){videoRef.current.pause();videoRef.current.removeAttribute('src');videoRef.current.load()}if(document.fullscreenElement)void document.exitFullscreen().catch(()=>undefined);clearActivePlayback();setWebPlayback(undefined)}
   useEffect(()=>{if(!webPlayback)return;const onPageHide=()=>saveCurrentPosition();window.addEventListener('pagehide',onPageHide);return()=>window.removeEventListener('pagehide',onPageHide)},[webPlayback])
   useEffect(()=>{if(webPlayback&&!playerPinned&&routeKey!==pathRef.current)closePlayback();pathRef.current=routeKey},[routeKey,playerPinned,webPlayback])
   const savePlaybackPreference=(next: PlaybackSettings)=>{playbackSettingsRef.current=next;setPlaybackSettings(next);void bridge.savePlaybackSettings(next).catch((reason: Error)=>setPlayerError(`播放器设置保存失败：${reason.message}`))}

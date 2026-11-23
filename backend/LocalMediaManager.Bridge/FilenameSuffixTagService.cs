@@ -145,7 +145,17 @@ public sealed class FilenameSuffixTagService
         bool isStandardScraped = false,
         string? movieCode = null,
         IEnumerable<string>? genres = null,
-        bool checkSidecarSubtitles = true)
+        bool checkSidecarSubtitles = true) =>
+        DetectFileEditionCore(filePathOrName, parentFolderName, isStandardScraped, movieCode, genres, checkSidecarSubtitles, directoryCache: null);
+
+    private static FileEditionInfo DetectFileEditionCore(
+        string? filePathOrName,
+        string? parentFolderName,
+        bool isStandardScraped,
+        string? movieCode,
+        IEnumerable<string>? genres,
+        bool checkSidecarSubtitles,
+        Dictionary<string, string[]?>? directoryCache)
     {
         bool hasSubtitle = false;
         bool isUncensored = false;
@@ -170,7 +180,7 @@ public sealed class FilenameSuffixTagService
                 MergeSignal(AnalyzeText(folder));
         }
 
-        if (checkSidecarSubtitles && !hasSubtitle && HasSidecarSubtitleFile(filePathOrName))
+        if (checkSidecarSubtitles && !hasSubtitle && HasSidecarSubtitleFile(filePathOrName, directoryCache))
             hasSubtitle = true;
 
         bool fileHasOwnEditionSignal = isUncensored || isCracked || isCensored;
@@ -257,19 +267,34 @@ public sealed class FilenameSuffixTagService
         return new(hasSubtitle, isUncensored, isCracked, isCensored);
     }
 
-    internal static bool HasSidecarSubtitleFile(string? filePath)
+    internal static bool HasSidecarSubtitleFile(string? filePath) => HasSidecarSubtitleFile(filePath, null);
+
+    private static bool HasSidecarSubtitleFile(string? filePath, Dictionary<string, string[]?>? directoryCache)
     {
         if (string.IsNullOrWhiteSpace(filePath)) return false;
         if (!filePath.Contains('/') && !filePath.Contains('\\')) return false;
         try {
             string? directory = Path.GetDirectoryName(filePath);
             string stem = Path.GetFileNameWithoutExtension(filePath);
-            if (string.IsNullOrWhiteSpace(directory) || string.IsNullOrWhiteSpace(stem) || !Directory.Exists(directory))
+            if (string.IsNullOrWhiteSpace(directory) || string.IsNullOrWhiteSpace(stem))
                 return false;
 
-            foreach (string candidate in Directory.EnumerateFiles(directory)) {
-                string ext = Path.GetExtension(candidate);
-                if (!SubtitleExtensions.Contains(ext)) continue;
+            string[]? subtitleFiles = null;
+            if (directoryCache is not null && directoryCache.TryGetValue(directory, out string[]? cached)) {
+                subtitleFiles = cached;
+            } else {
+                if (!Directory.Exists(directory)) {
+                    if (directoryCache is not null) directoryCache[directory] = null;
+                    return false;
+                }
+                subtitleFiles = Directory.EnumerateFiles(directory)
+                    .Where(candidate => SubtitleExtensions.Contains(Path.GetExtension(candidate)))
+                    .ToArray();
+                if (directoryCache is not null) directoryCache[directory] = subtitleFiles;
+            }
+            if (subtitleFiles is null || subtitleFiles.Length == 0) return false;
+
+            foreach (string candidate in subtitleFiles) {
                 string subStem = Path.GetFileNameWithoutExtension(candidate);
                 if (subStem.Equals(stem, StringComparison.OrdinalIgnoreCase)) return true;
                 if (subStem.StartsWith(stem, StringComparison.OrdinalIgnoreCase) && subStem.Length > stem.Length) {
@@ -288,7 +313,18 @@ public sealed class FilenameSuffixTagService
         string? primaryFile,
         string? parentFolderName = null,
         CancellationToken cancellationToken = default,
-        bool inferStandardScrapedCensored = false)
+        bool inferStandardScrapedCensored = false) =>
+        await ApplyForMovieCoreAsync(connection, transaction, movieId, primaryFile, parentFolderName, cancellationToken, inferStandardScrapedCensored, directoryCache: null);
+
+    private static async Task<int> ApplyForMovieCoreAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction? transaction,
+        long movieId,
+        string? primaryFile,
+        string? parentFolderName,
+        CancellationToken cancellationToken,
+        bool inferStandardScrapedCensored,
+        Dictionary<string, string[]?>? directoryCache)
     {
         if (movieId <= 0) return 0;
         if (!await TableExistsAsync(connection, transaction, "Tags", cancellationToken)
@@ -316,14 +352,14 @@ public sealed class FilenameSuffixTagService
             foreach (var file in files) {
                 string pathOrName = string.IsNullOrWhiteSpace(file.FilePath) ? file.FileName : file.FilePath;
                 string? folder = ExtractDedicatedFolderHint(file.FilePath) ?? parentFolderName;
-                FileEditionInfo ed = DetectFileEdition(pathOrName, folder, isStandardScraped: false, movieCode, genres);
+                FileEditionInfo ed = DetectFileEditionCore(pathOrName, folder, isStandardScraped: false, movieCode, genres, checkSidecarSubtitles: true, directoryCache);
                 anySubtitle |= ed.HasSubtitle;
                 anyUncensored |= ed.IsUncensored;
                 anyCracked |= ed.IsCracked;
                 anyExplicitCensored |= ed.IsCensored;
             }
         } else if (!string.IsNullOrWhiteSpace(primaryFile)) {
-            FileEditionInfo ed = DetectFileEdition(primaryFile, parentFolderName, isStandardScraped: false, movieCode, genres);
+            FileEditionInfo ed = DetectFileEditionCore(primaryFile, parentFolderName, isStandardScraped: false, movieCode, genres, checkSidecarSubtitles: true, directoryCache);
             anySubtitle |= ed.HasSubtitle;
             anyUncensored |= ed.IsUncensored;
             anyCracked |= ed.IsCracked;
@@ -407,7 +443,15 @@ public sealed class FilenameSuffixTagService
         SqliteConnection connection,
         System.Data.Common.DbTransaction? transaction,
         long movieId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await ReconcileMovieEditionsAndPrimaryCoreAsync(connection, transaction, movieId, cancellationToken, directoryCache: null);
+
+    private static async Task<bool> ReconcileMovieEditionsAndPrimaryCoreAsync(
+        SqliteConnection connection,
+        System.Data.Common.DbTransaction? transaction,
+        long movieId,
+        CancellationToken cancellationToken,
+        Dictionary<string, string[]?>? directoryCache)
     {
         if (movieId <= 0) return false;
         if (!await ColumnExistsAsync(connection, transaction, "MediaFiles", "Edition", cancellationToken)) return false;
@@ -431,7 +475,7 @@ public sealed class FilenameSuffixTagService
         foreach (var file in files) {
             string pathOrName = string.IsNullOrWhiteSpace(file.FilePath) ? file.FileName : file.FilePath;
             string? folder = ExtractDedicatedFolderHint(file.FilePath);
-            FileEditionInfo ed = DetectFileEdition(pathOrName, folder, isScraped && isStandardLibrary, movieCode, genres);
+            FileEditionInfo ed = DetectFileEditionCore(pathOrName, folder, isScraped && isStandardLibrary, movieCode, genres, checkSidecarSubtitles: true, directoryCache);
             int tier = ed.IsUncensored ? 3 : ed.IsCracked ? 2 : ed.IsCensored ? 1 : 0;
             ranked.Add((file, tier, ed.HasSubtitle, ed.PriorityRank));
             if (!string.Equals(file.Edition ?? string.Empty, ed.EditionLabel ?? string.Empty, StringComparison.Ordinal)) {
@@ -453,10 +497,11 @@ public sealed class FilenameSuffixTagService
                     .ThenBy(x => x.Row.Id)
                     .First();
                 var currentPrimary = ranked.FirstOrDefault(x => x.Row.IsPrimary);
-                if (winner.Priority > 0 && (currentPrimary.Row.Id == 0 || currentPrimary.Row.Id != winner.Row.Id)) {
+                if ((winner.Priority > 0 && (currentPrimary.Row is null || currentPrimary.Row.Id != winner.Row.Id))
+                    || (currentPrimary.Row is null && winner.Row is not null)) {
                     await ExecuteNonQueryAsync(connection, transaction,
                         "UPDATE MediaFiles SET IsPrimary=CASE WHEN Id=$id THEN 1 ELSE 0 END, UpdatedAt=$at WHERE MovieId=$movie AND MediaType='Video'",
-                        cancellationToken, ("$id", winner.Row.Id), ("$at", at), ("$movie", movieId));
+                        cancellationToken, ("$id", winner.Row!.Id), ("$at", at), ("$movie", movieId));
                     changed = true;
                 }
             }
@@ -485,6 +530,7 @@ public sealed class FilenameSuffixTagService
                 SELECT DISTINCT f.MovieId
                   FROM MediaFiles f
                  WHERE f.MediaType='Video'
+                   AND f.MovieId IS NOT NULL
                    AND COALESCE(f.ExistsState,'')<>'Missing'
                    AND ($library IS NULL OR f.LibraryId=$library)
                  ORDER BY f.MovieId
@@ -492,21 +538,22 @@ public sealed class FilenameSuffixTagService
             read.Parameters.AddWithValue("$library", libraryId.HasValue ? libraryId.Value : DBNull.Value);
             await using SqliteDataReader reader = await read.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
-                movieIds.Add(reader.GetInt64(0));
+                if (!reader.IsDBNull(0)) movieIds.Add(reader.GetInt64(0));
         }
 
         int checkedMovies = 0;
         int updatedMovies = 0;
         int tagsAdded = 0;
         int editionChanges = 0;
+        var directoryCache = new Dictionary<string, string[]?>(StringComparer.OrdinalIgnoreCase);
 
         foreach (long movieId in movieIds) {
             cancellationToken.ThrowIfCancellationRequested();
             checkedMovies++;
 
             await using var tx = await connection.BeginTransactionAsync(cancellationToken);
-            bool editionUpdated = await ReconcileMovieEditionsAndPrimaryAsync(connection, tx, movieId, cancellationToken);
-            int movieAdded = await ApplyForMovieAsync(connection, tx, movieId, null, null, cancellationToken, inferStandardScrapedCensored: true);
+            bool editionUpdated = await ReconcileMovieEditionsAndPrimaryCoreAsync(connection, tx, movieId, cancellationToken, directoryCache);
+            int movieAdded = await ApplyForMovieCoreAsync(connection, tx, movieId, null, null, cancellationToken, inferStandardScrapedCensored: true, directoryCache);
             await tx.CommitAsync(cancellationToken);
 
             if (editionUpdated) editionChanges++;
@@ -545,6 +592,7 @@ public sealed class FilenameSuffixTagService
                 """;
             await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
             while (await r.ReadAsync(token)) {
+                if (r.IsDBNull(0) || r.IsDBNull(1)) continue;
                 string name = r.GetString(1).Trim();
                 if (!string.IsNullOrEmpty(name) && !existingTags.ContainsKey(name))
                     existingTags[name] = r.GetInt64(0);
@@ -555,7 +603,7 @@ public sealed class FilenameSuffixTagService
         var matchedIds = new List<long>();
         foreach ((string tagName, HashSet<string> keywords) in ObjectiveGenreToCustomTagMap) {
             if (!existingTags.TryGetValue(tagName, out long tagId)) continue;
-            if (genres.Any(g => keywords.Contains(g.Trim())))
+            if (genres.Any(g => !string.IsNullOrWhiteSpace(g) && keywords.Contains(g.Trim())))
                 matchedIds.Add(tagId);
         }
         return matchedIds;
@@ -601,7 +649,7 @@ public sealed class FilenameSuffixTagService
         cmd.CommandText = "SELECT g.Name FROM MovieGenres mg JOIN Genres g ON g.Id=mg.GenreId WHERE mg.MovieId=$id";
         cmd.Parameters.AddWithValue("$id", movieId);
         await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
-        while (await r.ReadAsync(token)) list.Add(r.GetString(0));
+        while (await r.ReadAsync(token)) if (!r.IsDBNull(0)) list.Add(r.GetString(0));
         return list;
     }
 
@@ -644,7 +692,7 @@ public sealed class FilenameSuffixTagService
         cmd.CommandText = "SELECT t.Name FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=$id";
         cmd.Parameters.AddWithValue("$id", movieId);
         await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
-        while (await r.ReadAsync(token)) names.Add(r.GetString(0).Trim());
+        while (await r.ReadAsync(token)) if (!r.IsDBNull(0)) names.Add(r.GetString(0).Trim());
         return names;
     }
 
@@ -807,6 +855,7 @@ public sealed class FilenameSuffixTagService
         cmd.Transaction = tx as SqliteTransaction;
         cmd.CommandText = sql;
         foreach ((string k, object? v) in parameters) cmd.Parameters.AddWithValue(k, v ?? DBNull.Value);
-        return Convert.ToInt64(await cmd.ExecuteScalarAsync(token) ?? 0L);
+        object? raw = await cmd.ExecuteScalarAsync(token);
+        return raw is null or DBNull ? 0L : Convert.ToInt64(raw);
     }
 }

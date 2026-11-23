@@ -54,7 +54,7 @@ public sealed record NamedDto(long Id, string Name);
 public sealed record MediaFileDto(long Id, string Path, string FileName, string? Extension, long FileSize,
     string SourceType, string ExistsState, bool Primary, string? FileHash = null, bool RenamedByLmm = false,
     string? OriginalFileName = null, string? ManagedFileName = null, int? PartIndex = null,
-    string? Edition = null, string? FolderRelativePath = null, int ResolutionWidth = 0, int ResolutionHeight = 0);
+    string? Edition = null, string? FolderRelativePath = null, int ResolutionWidth = 0, int ResolutionHeight = 0, long DurationSeconds = 0);
 public sealed record MovieDetailDto(long Id, string? Code, string? Title, string? OriginalTitle, string? ReleaseDate,
     long DurationSeconds, string? Description, double ProviderRating, bool Scraped, string ScrapeStatus,
     string? NfoPath, string? ImportedAt, string UpdatedAt, bool Favorite, double UserRating, bool UserRatingSet, long PlayCount,
@@ -648,7 +648,8 @@ public static class ProductReader
                        COALESCE(f.FilePath,''),COALESCE(s.UserRating,0),CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,
                        COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),
                        EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id),
-                       {MetadataColumnsSql(hasDirectors, hasNfoDocuments, allowNetworkAccess: false)}
+                       {MetadataColumnsSql(hasDirectors, hasNfoDocuments, allowNetworkAccess: false)},
+                       COALESCE((SELECT MAX(i.Id) FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL),0)
                   FROM Movies m
                   LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
                   LEFT JOIN UserMovieState s ON s.MovieId=m.Id
@@ -657,7 +658,7 @@ public static class ProductReader
                 """;
             command.Parameters.AddWithValue("$matchedIds", JsonSerializer.Serialize(matchedIds));
             await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync()) movies.Add(Card(reader, bridgeUrl, "poster"));
+            while (await reader.ReadAsync()) movies.Add(Card(reader, bridgeUrl, "poster", coverRevisionColumn: 9 + 14));
             var orderIndex = new Dictionary<long, int>(matchedIds.Count);
             for (int i = 0; i < matchedIds.Count; i++) orderIndex[matchedIds[i]] = i;
             movies.Sort((left, right) => orderIndex[left.DataId].CompareTo(orderIndex[right.DataId]));
@@ -1411,7 +1412,7 @@ public static class ProductReader
         } else {
             if (fileStatus == "missing")
                 conditions.Add(libraryId.HasValue ? "f.ExistsState='Missing'" : "COALESCE(f.ExistsState,'Missing')='Missing'");
-            else if (fileStatus != "include-missing")
+            else if (fileStatus != "include-missing" && metadataStatus != "missing-media")
                 conditions.Add("f.ExistsState<>'Missing'");
             if (libraryId.HasValue) { conditions.Add("f.LibraryId=$library"); parameters.Add(("$library", libraryId.Value)); }
         }
@@ -1851,20 +1852,20 @@ public static class ProductReader
         string detailImageSource = await ReadImageSourceSettingAsync(connection, databasePath, "movieWall.detailImageSource", "fanart");
         bool hasDirectors = await TableExistsCachedAsync(connection, databasePath, "Directors") && await TableExistsCachedAsync(connection, databasePath, "MovieDirectors");
         bool hasNfoDocuments = await TableExistsCachedAsync(connection, databasePath, "NfoDocuments");
-        (long Id,string? Code,string? Title,string? Original,string? Release,long Duration,string? Description,double Provider,bool Scraped,string Status,string? Nfo,string? Imported,string Updated,bool Favorite,double Rating,bool RatingSet,long Plays,string? LastPlayed,long Position,string? Notes,bool HasCover)? movie = null;
+        (long Id,string? Code,string? Title,string? Original,string? Release,long Duration,string? Description,double Provider,bool Scraped,string Status,string? Nfo,string? Imported,string Updated,bool Favorite,double Rating,bool RatingSet,long Plays,string? LastPlayed,long Position,string? Notes,long CoverRevision)? movie = null;
         MetadataStatusDto? metadataStatus = null;
         await using (var command = connection.CreateCommand()) {
             command.CommandText = $"""
                 SELECT m.Id,m.Code,m.Title,m.OriginalTitle,m.ReleaseDate,m.DurationSeconds,m.Description,COALESCE(m.ProviderRating,0),m.IsScraped,m.ScrapeStatus,m.NfoPath,m.ImportedAt,m.UpdatedAt,
                        CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,COALESCE(s.UserRating,0),COALESCE(s.HasUserRating,0),COALESCE(s.PlayCount,0),s.LastPlayedAt,COALESCE(s.LastPositionSeconds,0),s.Notes,
-                       EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id),
+                       COALESCE((SELECT MAX(i.Id) FROM Images i WHERE i.MovieId=m.Id),0),
                        {MetadataColumnsSql(hasDirectors, hasNfoDocuments)}
                   FROM Movies m LEFT JOIN UserMovieState s ON s.MovieId=m.Id WHERE m.Id=$id
                 """;
             command.Parameters.AddWithValue("$id", movieId);
             await using var reader = await command.ExecuteReaderAsync();
             if (await reader.ReadAsync()) {
-                movie = (reader.GetInt64(0),Text(reader,1),Text(reader,2),Text(reader,3),Text(reader,4),reader.GetInt64(5),Text(reader,6),reader.GetDouble(7),reader.GetInt64(8)==1,reader.GetString(9),Text(reader,10),Text(reader,11),reader.GetString(12),reader.GetInt64(13)==1,reader.GetDouble(14),reader.GetInt64(15)==1,reader.GetInt64(16),Text(reader,17),reader.GetInt64(18),Text(reader,19),reader.GetInt64(20)==1);
+                movie = (reader.GetInt64(0),Text(reader,1),Text(reader,2),Text(reader,3),Text(reader,4),reader.GetInt64(5),Text(reader,6),reader.GetDouble(7),reader.GetInt64(8)==1,reader.GetString(9),Text(reader,10),Text(reader,11),reader.GetString(12),reader.GetInt64(13)==1,reader.GetDouble(14),reader.GetInt64(15)==1,reader.GetInt64(16),Text(reader,17),reader.GetInt64(18),Text(reader,19),reader.GetInt64(20));
                 metadataStatus = MetadataStatusFromReader(reader, 21);
             }
         }
@@ -1892,7 +1893,7 @@ public static class ProductReader
             string folderSelect = hasIsFolder ? ",COALESCE(l.IsFolder,0)" : ",0";
             string libraryJoin = (hasLibraryType || hasIsFolder) ? " LEFT JOIN Libraries l ON l.Id=f.LibraryId" : "";
             string partOrder = hasPartIndex ? "COALESCE(f.PartIndex,2147483647)" : "CASE WHEN 1=1 THEN 2147483647 END";
-            command.CommandText = $"SELECT f.Id,f.FilePath,f.FileName,f.Extension,f.FileSize{resolutionSelect},f.SourceType,f.ExistsState,f.IsPrimary{identitySelect}{partSelect}{editionSelect}{relativeSelect}{librarySelect}{folderSelect} FROM MediaFiles f{libraryJoin} WHERE f.MovieId=$id ORDER BY f.IsPrimary DESC,{partOrder},f.Id";
+            command.CommandText = $"SELECT f.Id,f.FilePath,f.FileName,f.Extension,f.FileSize{resolutionSelect},f.SourceType,f.ExistsState,f.IsPrimary{identitySelect}{partSelect}{editionSelect}{relativeSelect}{librarySelect}{folderSelect},COALESCE(f.DurationSeconds,0) FROM MediaFiles f{libraryJoin} WHERE f.MovieId=$id ORDER BY f.IsPrimary DESC,{partOrder},f.Id";
             command.Parameters.AddWithValue("$id", movieId);
             await using var reader = await command.ExecuteReaderAsync();
             while (await reader.ReadAsync()) {
@@ -1901,7 +1902,7 @@ public static class ProductReader
                     primaryLibraryType = Text(reader, 17);
                     primaryIsFolder = reader.GetInt64(18) == 1;
                 }
-                files.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),Text(reader,3),reader.GetInt64(4),reader.GetString(7),reader.GetString(8),isPrimary,Text(reader,10),reader.GetInt64(11)==1,Text(reader,12),Text(reader,13),reader.IsDBNull(14) ? null : Convert.ToInt32(reader.GetInt64(14)),Text(reader,15),Text(reader,16),reader.GetInt32(5),reader.GetInt32(6)));
+                files.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),Text(reader,3),reader.GetInt64(4),reader.GetString(7),reader.GetString(8),isPrimary,Text(reader,10),reader.GetInt64(11)==1,Text(reader,12),Text(reader,13),reader.IsDBNull(14) ? null : Convert.ToInt32(reader.GetInt64(14)),Text(reader,15),Text(reader,16),reader.GetInt32(5),reader.GetInt32(6),reader.GetInt64(19)));
             }
         }
         string resolvedLibraryType = primaryIsFolder || string.Equals(primaryLibraryType, "Folder", StringComparison.OrdinalIgnoreCase)
@@ -1945,7 +1946,7 @@ public static class ProductReader
             }
         }
 
-        return new(value.Id,value.Code,value.Title,value.Original,value.Release,value.Duration,value.Description,value.Provider,value.Scraped,value.Status,value.Nfo,value.Imported,value.Updated,value.Favorite,value.Rating,value.RatingSet,value.Plays,value.LastPlayed,value.Position,value.Notes,value.HasCover?$"{bridgeUrl}/api/images/{movieId}/primary?source={detailImageSource}":null,
+        return new(value.Id,value.Code,value.Title,value.Original,value.Release,value.Duration,value.Description,value.Provider,value.Scraped,value.Status,value.Nfo,value.Imported,value.Updated,value.Favorite,value.Rating,value.RatingSet,value.Plays,value.LastPlayed,value.Position,value.Notes,value.CoverRevision > 0?$"{bridgeUrl}/api/images/{movieId}/primary?source={detailImageSource}&v={value.CoverRevision}":null,
             sourceUrl,metadataStatus!,files,actors,directors,tags,genres,studios,series,recognition,resolvedLibraryType);
     }
 
@@ -2170,11 +2171,12 @@ public static class ProductReader
         command.CommandText=$"""
             SELECT m.Id,COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(m.Title,''),COALESCE(f.FilePath,''),
                    COALESCE(s.UserRating,0),CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),{displayCover},
-                   {metadataColumns}
+                   {metadataColumns},
+                   COALESCE((SELECT MAX(i.Id) FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL),0)
               FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id
              WHERE f.ExistsState<>'Missing' AND {(playedOnly ? "COALESCE(s.PlayCount,0)>0" : "1=1")} ORDER BY {orderBy} LIMIT $limit
             """; command.Parameters.AddWithValue("$limit",limit);
-        var items=new List<MediaCardDto>(); await using var reader=await command.ExecuteReaderAsync(token); while(await reader.ReadAsync(token)) items.Add(Card(reader,bridgeUrl,"poster")); return items;
+        var items=new List<MediaCardDto>(); await using var reader=await command.ExecuteReaderAsync(token); while(await reader.ReadAsync(token)) items.Add(Card(reader,bridgeUrl,"poster", coverRevisionColumn: 9 + 14)); return items;
     }
     private static bool ReferencesAlias(string sql, string alias)
     {
@@ -2275,7 +2277,8 @@ public static class ProductReader
                    COALESCE(s.UserRating,0),CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),{displayCover},
                    {metadataColumns},
                    {mediaCountsColumns},
-                   {coverCropColumns}
+                   {coverCropColumns},
+                   COALESCE((SELECT MAX(i.Id) FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL),0)
               FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id{coverCropJoin}{mediaCountsJoin}
               WHERE {pageCondition} GROUP BY m.Id{pageOrderClause}
             """;
@@ -2304,7 +2307,7 @@ public static class ProductReader
             bool hasRow = firstRowReturned;
             while (hasRow) {
                 long mapStarted = measurePhases ? Stopwatch.GetTimestamp() : 0;
-                items.Add(Card(reader, bridgeUrl, cardImageSource, 9 + 14, globalCoverCropMode));
+                items.Add(Card(reader, bridgeUrl, cardImageSource, 9 + 14, globalCoverCropMode, coverRevisionColumn: 9 + 14 + 5));
                 if (measurePhases) cardMappingElapsedMs += Stopwatch.GetElapsedTime(mapStarted).TotalMilliseconds;
                 if (measurePhases) sqlStarted = Stopwatch.GetTimestamp();
                 hasRow = await reader.ReadAsync(token);
@@ -2332,9 +2335,11 @@ public static class ProductReader
         }
         return new(items, total, limit, offset);
     }
-    private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource, int aggregateStart = -1, string globalCoverCropMode = "AutoFace")
+    private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource, int aggregateStart = -1, string globalCoverCropMode = "AutoFace", int coverRevisionColumn = -1)
     {
-        MediaCardDto card = new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{reader.GetInt64(0)}/primary?variant=thumbnail&source={imageSource}&v=wall-thumbnail-v5":null,MetadataStatusFromReader(reader,9));
+        long coverRevision = coverRevisionColumn >= 0 && !reader.IsDBNull(coverRevisionColumn) ? reader.GetInt64(coverRevisionColumn) : 0;
+        string wallVersionTag = coverRevision > 0 ? $"wall-v5-{coverRevision}" : "wall-thumbnail-v5";
+        MediaCardDto card = new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{reader.GetInt64(0)}/primary?variant=thumbnail&source={imageSource}&v={wallVersionTag}":null,MetadataStatusFromReader(reader,9));
         if (aggregateStart >= 0) {
             CoverCropDto? crop = null;
             int modeIndex = aggregateStart + 2;

@@ -250,6 +250,31 @@ public sealed class SmartTaggingAndRecommendationsTests : IAsyncLifetime
         return c;
     }
 
+    [Fact]
+    public async Task FilenameSuffixBackfillHandlesMultiFileMovieWithoutPrimaryWithoutNre()
+    {
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await OpenWriteAsync()) {
+            await ExecuteAsync(db, "INSERT INTO Libraries(Id,Name,LibraryType,IsFolder,IsEnabled,SortOrder,CreatedAt,UpdatedAt) VALUES(1,'Std','Standard',0,1,0,$at,$at)", ("$at", at));
+            await ExecuteAsync(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+                VALUES (1,'SNOS-359','SNOS-359',0,0,'pending','Test',$at,$at,$at)
+                """, ("$at", at));
+            await ExecuteAsync(db, """
+                INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES (1,1,'/m/SNOS-359.mp4','/m/snos-359.mp4','SNOS-359.mp4',10,'Video','Local',0,'Present',$at,$at),
+                       (1,1,'/m/SNOS-359-C.mp4','/m/snos-359-c.mp4','SNOS-359-C.mp4',12,'Video','Local',0,'Present',$at,$at),
+                       (1,1,'/m/SNOS-359-UC.mp4','/m/snos-359-uc.mp4','SNOS-359-UC.mp4',15,'Video','Local',0,'Missing',$at,$at)
+                """, ("$at", at));
+        }
+
+        FilenameSuffixBackfillResult result = await FilenameSuffixTagService.BackfillAllMoviesAsync(Database);
+        Assert.True(result.CheckedMovies >= 1);
+        await using var verify = await OpenWriteAsync();
+        Assert.Equal(1L, await ScalarLongAsync(verify, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=1 AND IsPrimary=1"));
+        Assert.True(await ScalarLongAsync(verify, "SELECT COUNT(*) FROM MovieTags WHERE MovieId=1") >= 1);
+    }
+
     private static string FindRulesPath()
     {
         string? dir = AppContext.BaseDirectory;

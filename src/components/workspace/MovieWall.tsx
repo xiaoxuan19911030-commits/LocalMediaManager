@@ -110,6 +110,7 @@ type MenuKind = 'sort' | 'rating' | 'metadata' | 'image' | 'library'
 
 const sortOptions = [
   { value: 'newest', label: '最新导入' },
+  { value: 'recent7', label: '最近 7 天新增' },
   { value: 'code', label: '番号' },
   { value: 'title', label: '标题' },
   { value: 'release', label: '发行日期' },
@@ -139,6 +140,7 @@ const metadataOptions = [
   { value: 'complete', label: '已同步' },
   { value: 'incomplete', label: '缺少信息' },
   { value: 'unscraped', label: '未同步' },
+  { value: 'missing-media', label: '仅看缺失文件' },
   { value: 'missing-nfo', label: '缺 NFO' },
   { value: 'missing-actors', label: '缺演员' },
   { value: 'missing-tags', label: '缺 Provider 标签' },
@@ -260,12 +262,12 @@ export function MovieWall({
     setQuery(normalizedInitialSearch)
     setPage(1)
   }, [initialSearch, normalizedInitialSearch])
-  const [sort, setSort] = useState(canReuseSavedState ? saved.sort ?? 'newest' : 'newest')
+  const defaultSort = defaults.recentDays === 7 ? 'recent7' : 'newest'
+  const [sort, setSort] = useState(defaults.recentDays === 7 ? 'recent7' : (canReuseSavedState ? saved.sort ?? 'newest' : 'newest'))
   const [rating, setRating] = useState(canReuseSavedState ? saved.rating ?? 'all' : 'all')
   const [metadataStatus, setMetadataStatus] = useState(defaults.metadataStatus
     ?? (canReuseSavedState ? saved.metadataStatus ?? 'all' : 'all'))
   const [imageStatus, setImageStatus] = useState(canReuseSavedState ? saved.imageStatus ?? 'all' : 'all')
-  const [recentDays, setRecentDays] = useState(defaults.recentDays ?? (canReuseSavedState ? saved.recentDays ?? 0 : 0))
   const [libraryId, setLibraryId] = useState(canReuseSavedState ? saved.libraryId ?? 0 : defaults.libraryId ?? 0)
   const [folderPath, setFolderPath] = useState(canReuseSavedState ? saved.folderPath ?? '' : '')
   const [folderNames, setFolderNames] = useState<{ name: string; itemCount: number }[]>([])
@@ -304,36 +306,39 @@ export function MovieWall({
   const [fileChoice, setFileChoice] = useState<{ item: MediaItem; movie: MovieDetail }>()
   const movieActions = useMovieActions({ onNotice: setNotice, onChooseFile: (item, movie) => setFileChoice({ item, movie }) })
 
-  const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, recentDays, libraryId, folderPath, view }), [defaultsSignature, folderPath, imageStatus, libraryId, metadataStatus, page, query, rating, recentDays, sort, view])
+  const folderMode = libraries.find(library => library.id === libraryId)?.libraryType === 'Folder'
+  const effectiveRecentDays = !folderMode && sortBase(sort) === 'recent7' ? 7 : (defaults.recentDays && defaults.recentDays !== 7 ? defaults.recentDays : undefined)
+  const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view }), [defaultsSignature, folderPath, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
   deleteView.current = { items, signature: stateSignature }
   const [visibleCoverCropScope, setVisibleCoverCropScope] = useState<CoverCropBatchScope>(() => createCoverCropScope())
   const coverCropScopeRef = useRef(visibleCoverCropScope)
   const imageProgressTimerRef = useRef<number | undefined>(undefined)
   const shouldRestoreScroll = useRef(saved.restoreScroll === true && saved.restoreSignature === stateSignature)
   const pendingScrollY = useRef(typeof saved.scrollY === 'number' ? saved.scrollY : 0)
-  const savedStateSnapshotRef = useRef<SavedMovieWallState>({ page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, recentDays, libraryId, folderPath, view, defaultsSignature })
-  savedStateSnapshotRef.current = { page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, recentDays, libraryId, folderPath, view, defaultsSignature }
+  const savedStateSnapshotRef = useRef<SavedMovieWallState>({ page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature })
+  savedStateSnapshotRef.current = { page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature }
   const buildSavedState = useCallback((): SavedMovieWallState => savedStateSnapshotRef.current, [])
-  const filterDirty = rating !== 'all' || metadataStatus !== 'all' || imageStatus !== 'all' || recentDays !== (defaults.recentDays ?? 0) || libraryId !== (defaults.libraryId ?? 0)
-  const activeFilterCount = (query ? 1 : 0) + (sort !== 'newest' ? 1 : 0) + (filterDirty ? 1 : 0)
+  const filterDirty = rating !== 'all' || metadataStatus !== (defaults.metadataStatus ?? 'all') || imageStatus !== 'all' || libraryId !== (defaults.libraryId ?? 0)
+  const activeFilterCount = (query ? 1 : 0) + (sort !== defaultSort ? 1 : 0) + (filterDirty ? 1 : 0)
   const effectivePageSize = view === 'grid' ? adaptivePageSize : pageSize
   const totalPages = Math.max(1, Math.ceil(total / effectivePageSize))
-  const folderMode = libraries.find(library => library.id === libraryId)?.libraryType === 'Folder'
 
   const buildSearchFilters = useCallback((nextLimit = effectivePageSize, nextOffset = (page - 1) * effectivePageSize): AdvancedSearchFilters => {
+    const querySort = sortBase(sort) === 'recent7' ? (sort.includes(':') ? `newest:${sortDirection(sort)}` : 'newest') : sort
     return {
       query,
       ...defaults,
       ratingFilter: rating,
       metadataStatus,
+      fileStatus: metadataStatus === 'missing-media' ? 'missing' : defaults.fileStatus,
       imageStatus: imageStatus !== 'all' ? imageStatus : undefined,
-      recentDays: recentDays > 0 ? recentDays : undefined,
+      recentDays: effectiveRecentDays,
       libraryId: libraryId || undefined,
-      sort,
+      sort: querySort,
       limit: nextLimit,
       offset: nextOffset,
     }
-  }, [defaults, effectivePageSize, imageStatus, libraryId, metadataStatus, page, query, rating, recentDays, sort])
+  }, [defaults, effectivePageSize, effectiveRecentDays, imageStatus, libraryId, metadataStatus, page, query, rating, sort])
 
   const deletionFilters = useRef<AdvancedSearchFilters>(buildSearchFilters())
   deletionFilters.current = buildSearchFilters()
@@ -617,6 +622,17 @@ export function MovieWall({
     }, 8000)
     return stop
   }, [missingCoverIdsKey])
+  useEffect(() => {
+    const onCoverUpdated = (event: Event) => {
+      const targetId = (event as CustomEvent<number>).detail
+      if (typeof targetId === 'number' && targetId > 0) {
+        if (!deleteView.current.items.some(item => item.dataId === targetId)) return
+      }
+      loadRef.current()
+    }
+    window.addEventListener('lmm:cover-display-updated', onCoverUpdated)
+    return () => window.removeEventListener('lmm:cover-display-updated', onCoverUpdated)
+  }, [])
   useEffect(() => () => { loadSeq.current += 1; loadAbortController.current?.abort() }, [])
   useEffect(() => {
     if (!performanceDiagnosticsEnabled()) return
@@ -854,11 +870,10 @@ export function MovieWall({
     pendingPerformanceAction.current = 'FilterClear'
     setSearch('')
     setQuery('')
-    setSort('newest')
+    setSort(defaultSort)
     setRating('all')
     setMetadataStatus(defaults.metadataStatus ?? 'all')
     setImageStatus('all')
-    setRecentDays(defaults.recentDays ?? 0)
     setLibraryId(defaults.libraryId ?? 0)
     setFolderPath('')
     setPage(1)
@@ -913,11 +928,6 @@ export function MovieWall({
     else { setLibraryId(Number(value)); setFolderPath('') }
     closeMenu()
   }
-  const toggleRecentSevenDays = () => {
-    pendingPerformanceAction.current = 'Filter'
-    setPage(1)
-    setRecentDays((current) => (current === 7 ? 0 : 7))
-  }
 
   const headerSearch = <UnifiedSearchField
     value={search}
@@ -929,15 +939,6 @@ export function MovieWall({
   />
 
   const filters = <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: { xs: 'nowrap', md: 'wrap' }, overflowX: { xs: 'auto', md: 'visible' }, pb: { xs: .5, md: 0 }, maxWidth: '100%', WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, minWidth: 0 }}>
-    {!folderMode && <Box sx={{ flex: '0 0 auto', pt: .35 }}>
-      <Button size="small" variant={recentDays === 7 ? 'contained' : 'outlined'} color={recentDays === 7 ? 'primary' : 'inherit'} aria-pressed={recentDays === 7}
-        onClick={toggleRecentSevenDays}
-        sx={recentDays === 7
-          ? { height: 40, borderRadius: 1.25, px: { xs: 1.1, md: 1.25 }, fontWeight: 750, whiteSpace: 'nowrap' }
-          : { ...controlSx, height: 40, px: { xs: 1.1, md: 1.25 }, fontWeight: 750 }}>
-        最近 7 天新增
-      </Button>
-    </Box>}
     {[
       { key: 'rating', caption: '评分', value: labelForRating(rating) },
       { key: 'metadata', caption: '资料状态', value: labelForMetadata(metadataStatus) },

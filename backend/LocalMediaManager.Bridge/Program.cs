@@ -166,7 +166,8 @@ builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequired
 builder.Services.AddSingleton(serviceProvider => new ImageWorkflowService(
     databasePath,
     imageRoot,
-    serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
+    serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
+    serviceProvider.GetRequiredService<ResourceAccessTicketService>()));
 builder.Services.AddSingleton(new DataSafetyService(databasePath, configDatabasePath, imageRoot));
 builder.Services.AddSingleton(new LogMaintenanceService(Path.Combine(nextDataRoot, "logs")));
 builder.Services.AddSingleton(new PerformanceDiagnosticsService(nextDataRoot, databasePath));
@@ -271,7 +272,8 @@ builder.Services.AddSingleton(serviceProvider => new ImageGenerationTaskService(
     serviceProvider.GetRequiredService<TaskLogService>(),
     serviceProvider.GetRequiredService<FfmpegLocator>(),
     serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
-    serviceProvider.GetRequiredService<IPersonDetectionService>()));
+    serviceProvider.GetRequiredService<IPersonDetectionService>(),
+    serviceProvider.GetService<IFaceDetectionService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ImageGenerationTaskService>());
 builder.Services.AddSingleton(serviceProvider => new FileOrganizerService(
     databasePath, serviceProvider.GetRequiredService<TaskLogService>()));
@@ -298,10 +300,11 @@ builder.Services.AddSingleton(serviceProvider => new MetadataCompletionWorkflow(
     actorImageImporter: serviceProvider.GetRequiredService<MovieImageImporter>(),
     coverCrops: serviceProvider.GetRequiredService<CoverCropService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataCompletionWorkflow>());
+IPermanentFileDeletion? permanentFiles = PermanentFileDeletion.FromEnvironment();
 builder.Services.AddSingleton(serviceProvider => new SafeDeleteWorkflowService(
     databasePath,
     serviceProvider.GetRequiredService<ProductWriter>(),
-    serviceProvider.GetRequiredService<TaskLogService>(), permanentFiles: PermanentFileDeletion.FromEnvironment(), orphanImageRoot: imageRoot));
+    serviceProvider.GetRequiredService<TaskLogService>(), permanentFiles: permanentFiles, orphanImageRoot: imageRoot));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<SafeDeleteWorkflowService>());
 builder.Services.AddSingleton(serviceProvider => new DuplicateOrganizerWorkflowService(
     databasePath,
@@ -382,7 +385,10 @@ app.Use(async (context, next) => {
     bool isBackgroundFriendlyPoll = (HttpMethods.IsGet(context.Request.Method) && (
             context.Request.Path.Equals("/api/tasks", StringComparison.OrdinalIgnoreCase)
             || context.Request.Path.Equals("/api/tasks/page", StringComparison.OrdinalIgnoreCase)
-            || (context.Request.Path.StartsWithSegments("/api/tasks") && path.EndsWith("/logs", StringComparison.OrdinalIgnoreCase))))
+            || (context.Request.Path.StartsWithSegments("/api/tasks") && path.EndsWith("/logs", StringComparison.OrdinalIgnoreCase))
+            || context.Request.Path.StartsWithSegments("/api/orphan-resources/tasks")
+            || context.Request.Path.Equals("/api/delete/tasks/active", StringComparison.OrdinalIgnoreCase)
+            || (context.Request.Path.StartsWithSegments("/api/delete/tasks") && path.EndsWith("/state", StringComparison.OrdinalIgnoreCase))))
         || context.Request.Path.Equals("/api/videos/batch/sync/progress", StringComparison.OrdinalIgnoreCase)
         || context.Request.Path.Equals("/api/videos/stream-ticket-state", StringComparison.OrdinalIgnoreCase)
         || context.Request.Path.Equals("/api/health-check/run", StringComparison.OrdinalIgnoreCase)
@@ -604,7 +610,10 @@ app.MapPost("/api/remote-auth/devices/{deviceId}/revoke", async (string deviceId
 
 app.MapGet("/api/server-info", () => Results.Ok(new ServerInfoDto(
     "Local Media Manager", ProductVersion.Current, "v1", RuntimeInformation.OSDescription, 21,
-    new Dictionary<string, bool> { ["scan"] = true, ["metadata"] = true, ["ffmpeg"] = true, ["ai"] = true, ["image"] = true, ["stream"] = true })));
+    new Dictionary<string, bool> {
+        ["scan"] = true, ["metadata"] = true, ["ffmpeg"] = true, ["ai"] = true, ["image"] = true, ["stream"] = true,
+        ["recycleBin"] = OperatingSystem.IsWindows(), ["permanentDelete"] = permanentFiles is not null,
+    })));
 
 app.MapGet("/api/runtime/storage", () => Results.Ok(
     RuntimeStorageInfo.FromEnvironment(nextDataRoot, imageRoot, fnosHostDataPath)));
@@ -1059,6 +1068,10 @@ app.MapGet("/api/videos/{movieId:long}", async (long movieId, IMovieNumberExtrac
     MovieDetailDto? detail = await ProductReader.ReadMovieAsync(databasePath, bridgeUrl, movieId, extractor);
     return detail is null ? Results.NotFound() : Results.Ok(detail);
 });
+app.MapPost("/api/videos/{movieId:long}/probe-media-files", async (long movieId, ImageGenerationTaskService generator, CancellationToken token) => {
+    if (!File.Exists(databasePath)) return Results.NotFound();
+    return Results.Ok(await generator.ProbeMovieMediaFilesAsync(movieId, token));
+});
 
 app.MapGet("/api/movie-groups", async (long? movieId, MovieGroupingWorkflowService service) =>
     Results.Ok(await service.ReadAsync(movieId)));
@@ -1088,7 +1101,7 @@ app.MapPost("/api/maintenance/number-repair/execute", async (BatchNumberRepairEx
     Results.Ok(await service.ExecuteBatchRepairAsync(command, token)));
 app.MapPost("/api/tags/apply-filename-suffixes", async (long? libraryId, HttpRequest request, CancellationToken token) => {
     long? effectiveLibraryId = libraryId;
-    if (effectiveLibraryId is null && request.ContentLength is > 0 && request.ContentType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true) {
+    if (effectiveLibraryId is null && request.ContentType?.Contains("json", StringComparison.OrdinalIgnoreCase) == true) {
         try {
             FilenameSuffixBackfillCommand? body = await JsonSerializer.DeserializeAsync<FilenameSuffixBackfillCommand>(request.Body, webJsonOptions, token);
             if (body?.LibraryId is > 0) effectiveLibraryId = body.LibraryId;
