@@ -307,7 +307,8 @@ export function MovieWall({
   const [fileChoice, setFileChoice] = useState<{ item: MediaItem; movie: MovieDetail }>()
   const movieActions = useMovieActions({ onNotice: setNotice, onChooseFile: (item, movie) => setFileChoice({ item, movie }) })
 
-  const folderMode = libraries.find(library => library.id === libraryId)?.libraryType === 'Folder'
+  const hasEntityScope = Boolean(defaults.actorId || defaults.directorId || defaults.seriesId || defaults.studioId || defaults.genreId || defaults.customTagId || defaults.movieTagId)
+  const folderMode = !hasEntityScope && libraries.find(library => library.id === libraryId)?.libraryType === 'Folder'
   const effectiveRecentDays = !folderMode && sortBase(sort) === 'recent7' ? 7 : (defaults.recentDays && defaults.recentDays !== 7 ? defaults.recentDays : undefined)
   const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view }), [defaultsSignature, folderPath, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
   deleteView.current = { items, signature: stateSignature }
@@ -688,7 +689,7 @@ export function MovieWall({
         return anyChanged ? display : current
       })
       if (reloadForContentChange) window.setTimeout(() => loadRef.current(), 0)
-      if (!canReuseSavedState && settings.search?.defaultSort && !saved.sort) {
+      if (!canReuseSavedState && settings.search?.defaultSort && !saved.sort && !(hasEntityScope && settings.search.defaultSort === 'recent7')) {
         setSort(settings.search.defaultSort)
       }
       if (!canReuseSavedState && (settings.movieWallDisplay?.defaultViewMode === 'grid' || settings.movieWallDisplay?.defaultViewMode === 'list') && !saved.view) {

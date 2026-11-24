@@ -35,14 +35,43 @@ public static partial class UncodedTitleCleaner
         "v", "p", "sp", "screen", "idm", "图片", "视频", "合集", "合集2", "合集3",
         "文件夹类型", "国产及短片", "短视频", "非常规影片", "source", "downloads",
         "download", "temp", "tmp", "misc", "other", "其他", "未分类", "成人",
-        "av", "movie", "movies", "video", "videos", "1080p", "4k", "fhd"
+        "av", "movie", "movies", "video", "videos", "1080p", "4k", "fhd",
+        "日常视频", "国产", "国产网红", "欧美", "日韩", "日本", "韩国", "无码", "有码",
+        "探花", "网红", "主播", "福利姬", "自拍", "偷拍", "短片", "收藏", "待整理",
+        "新片", "精品", "私拍", "露出", "cos", "asmr", "默认", "未命名", "新建文件夹"
     ], StringComparer.OrdinalIgnoreCase);
 
-    private static readonly string[] NonCreatorHints = [
-        "内射", "4P", "3P", "2P", "潮吹", "口交", "中出", "爆操", "人妻", "妻子",
-        "粉丝", "福利", "最新", "事件", "门事件", "原创", "求档", "大神", "国产",
-        "颜射", "无码", "合集", "调教", "偷拍", "自拍", "换脸", "高颜值", "黑丝",
-        "白虎", "无毛", "完整", "高清", "首发", "献祭", "重磅", "肉丝", "蜜穴"
+    private static readonly HashSet<string> ExactNonCreatorWords = new([
+        "水印", "无水印", "泄密", "流出", "黑料", "吃瓜", "原创", "首发", "重磅", "独家",
+        "高清", "原版", "原档", "完整", "完整版", "未删减", "中字", "中文字幕", "字幕",
+        "国语", "粤语", "无码", "有码", "国产", "欧美", "日韩", "台湾", "韩国", "日本",
+        "探花", "自拍", "偷拍", "私拍", "精选", "推荐", "精品", "热瓜", "福利", "会员",
+        "定制", "付费", "剧情", "实拍", "日常", "日常视频", "合集", "全集", "极品", "网红",
+        "主播", "女神", "名器", "少妇", "熟女", "人妻", "母狗", "萝莉", "学生", "校花",
+        "御姐", "巨乳", "大奶", "黑丝", "白丝", "丝袜", "反差", "纯欲", "清纯", "后入",
+        "翘臀", "双飞", "群p", "换妻", "绿帽", "乱伦", "调教", "露出", "颜射", "口交",
+        "足交", "内射", "中出", "潮吹", "白虎", "无毛"
+    ], StringComparer.OrdinalIgnoreCase);
+
+    private static readonly string[] NonCreatorContainsHints = [
+        "极品", "名器", "水印", "泄密", "流出", "后入", "翘臀", "细腰",
+        "内射", "潮吹", "口交", "中出", "爆操", "颜射", "调教", "偷拍",
+        "自拍", "换脸", "高颜值", "完整", "高清", "首发", "重磅", "门事件",
+        "求档", "福利", "黑料", "吃瓜", "未删减", "中文字幕", "粉丝", "献祭",
+        "无水印", "原版", "定制", "大尺度", "私拍", "嫩鲍", "美穴", "蝴蝶逼",
+        "肉丝", "黑丝", "白丝", "4P", "3P", "2P", "纪录片", "武术", "建筑"
+    ];
+
+    private static readonly string[] WeakBracketOnlyHints = [
+        "白虎", "萝莉", "人妻", "少妇", "网红", "主播", "女神"
+    ];
+
+    private static readonly string[] DialoguePhrases = [
+        "别说", "求求", "不要", "好爽", "快点", "不行", "受不了", "饶了我"
+    ];
+
+    private static readonly char[] SentencePunctuationChars = [
+        '！', '!', '？', '?', '。', '，', ',', '；', ';', '：', ':', '…', '~', '～'
     ];
 
     private static readonly HashSet<string> TrailingEnglishStopWords = new([
@@ -55,6 +84,28 @@ public static partial class UncodedTitleCleaner
     private static readonly (char Open, char Close)[] BracketPairs = [
         ('【', '】'), ('「', '」'), ('『', '』'), ('〖', '〗'), ('《', '》'), ('(', ')'), ('[', ']')
     ];
+
+    internal static bool IsGenericOrCodeFolder(string? rawName)
+    {
+        string name = rawName?.Trim() ?? string.Empty;
+        if (name.Length < 2) return true;
+        if (GenericFolders.Contains(name)) return true;
+        if (GenericShortCodeFolderRegex().IsMatch(name)) return true;
+        if (YearFolderRegex().IsMatch(name)) return true;
+        if (AlphaNumericCodeFolderRegex().IsMatch(name)) return true;
+        return false;
+    }
+
+    private static bool IsRejectedCreatorCandidate(string candidate, bool isWeakBracket = false)
+    {
+        if (string.IsNullOrWhiteSpace(candidate)) return true;
+        if (ExactNonCreatorWords.Contains(candidate)) return true;
+        if (candidate.IndexOfAny(SentencePunctuationChars) >= 0) return true;
+        if (DialoguePhrases.Any(p => candidate.Contains(p, StringComparison.OrdinalIgnoreCase))) return true;
+        if (NonCreatorContainsHints.Any(hint => candidate.Contains(hint, StringComparison.OrdinalIgnoreCase))) return true;
+        if (isWeakBracket && WeakBracketOnlyHints.Any(hint => candidate.Contains(hint, StringComparison.OrdinalIgnoreCase))) return true;
+        return false;
+    }
 
     public static string? ExtractFolderCreator(string? filePath, string? libraryRoot, string? libraryType = null)
     {
@@ -85,12 +136,15 @@ public static partial class UncodedTitleCleaner
                 candidates.Add(immediate);
         }
 
-        foreach (string rawPart in candidates) {
-            string trimmed = rawPart.Trim();
-            if (trimmed.Length == 0 || GenericFolders.Contains(trimmed)) continue;
+        for (int i = candidates.Count - 1; i >= 0; i--) {
+            string trimmed = candidates[i].Trim();
+            if (IsGenericOrCodeFolder(trimmed)) continue;
             string cleaned = CleanFolderCreatorName(trimmed);
-            if (cleaned.Length >= 2 && !GenericFolders.Contains(cleaned) && DisplayWidth(cleaned) <= 28)
-                return cleaned;
+            if (cleaned.Length < 2 || IsGenericOrCodeFolder(cleaned)) continue;
+            if (IsRejectedCreatorCandidate(cleaned)) continue;
+            int cjkCount = CjkCharRegex().Count(cleaned);
+            if (cjkCount > 8 || DisplayWidth(cleaned) > 24) continue;
+            return cleaned;
         }
         return null;
     }
@@ -98,6 +152,8 @@ public static partial class UncodedTitleCleaner
     internal static string CleanFolderCreatorName(string rawFolder)
     {
         string name = rawFolder.Trim();
+        if (name.Length == 0) return string.Empty;
+
         name = FolderPornhubSuffixRegex().Replace(name, string.Empty);
         name = FolderQualitySuffixRegex().Replace(name, string.Empty);
         name = FolderBracketPrefixRegex().Replace(name, string.Empty);
@@ -105,7 +161,26 @@ public static partial class UncodedTitleCleaner
         name = DomainPrefixRegex().Replace(name, string.Empty);
         name = FolderTrailingCollectionRegex().Replace(name, string.Empty);
         name = TrailingDuplicateNumberRegex().Replace(name, string.Empty);
-        return name.Trim(' ', '-', '_');
+        name = name.Trim(' ', '-', '_', '·');
+
+        for (int pass = 0; pass < 2; pass++) {
+            string candidate = FolderSeparatedNoisePrefixRegex().Replace(name, string.Empty).Trim(' ', '-', '_', '·');
+            if (candidate.Length >= 2) name = candidate;
+
+            candidate = FolderAttachedNoisePrefixRegex().Replace(name, string.Empty).Trim(' ', '-', '_', '·');
+            if (candidate.Length >= 2) name = candidate;
+
+            candidate = FolderNoisyTrailingSuffixRegex().Replace(name, string.Empty).Trim(' ', '-', '_', '·');
+            if (candidate.Length >= 2) name = candidate;
+
+            candidate = FolderTrailingCjkDigitsRegex().Replace(name, string.Empty).Trim(' ', '-', '_', '·');
+            if (candidate.Length >= 2) name = candidate;
+
+            candidate = FolderTrailingAsciiDigitsRegex().Replace(name, string.Empty).Trim(' ', '-', '_', '·');
+            if (candidate.Length >= 2) name = candidate;
+        }
+
+        return name.Trim(' ', '-', '_', '·');
     }
 
     public static bool TryDetectGibberish(string stem, out string reason)
@@ -157,28 +232,77 @@ public static partial class UncodedTitleCleaner
     public static (string Candidate, string RemainingBody)? ExtractBracketedProtagonistCandidate(string rawText)
     {
         if (string.IsNullOrWhiteSpace(rawText)) return null;
-        foreach (Match m in BracketCandidateRegex().Matches(rawText)) {
-            char open = m.Groups[1].Value[0];
-            string cand = m.Groups[2].Value.Trim();
-            if (cand.Length < 2) continue;
-            if (NonCreatorHints.Any(hint => cand.Contains(hint, StringComparison.OrdinalIgnoreCase))) continue;
-            if (DateOrCountBracketRegex().IsMatch(cand)) continue;
-            bool isStrong = open is '『' or '「' or '〖';
-            if (!isStrong && (cand.Length > 5 || cand.Any(char.IsAsciiDigit))) continue;
 
-            string before = rawText[..m.Index].Trim();
-            string after = rawText[(m.Index + m.Length)..].Trim();
-            string afterClean = LeadingTrackNumberRegex().Replace(after, string.Empty).Trim();
-            string body;
-            if (DisplayWidth(afterClean) >= 8 && !afterClean.StartsWith("色情又高级", StringComparison.Ordinal))
-                body = afterClean;
-            else if (DisplayWidth(before) >= 6)
-                body = before;
-            else
-                body = $"{before} {afterClean}".Trim();
-            return (cand, body);
+        (int Tier, int Index, int Length, string Candidate)? best = null;
+        void Consider(int tier, int index, int length, string candidate)
+        {
+            if (best is null || tier < best.Value.Tier || (tier == best.Value.Tier && index < best.Value.Index))
+                best = (tier, index, length, candidate);
         }
-        return null;
+
+        // Tier 0 (strongest): 『...』 / 「...」 / 〖...〗
+        foreach (Match m in StrongBracketCandidateRegex().Matches(rawText)) {
+            string cand = m.Groups[1].Value.Trim();
+            if (cand.Length is < 2 or > 10) continue;
+            if (DateOrCountBracketRegex().IsMatch(cand)) continue;
+            if (IsRejectedCreatorCandidate(cand, isWeakBracket: false)) continue;
+            Consider(0, m.Index, m.Length, cand);
+        }
+
+        // Tier 1: leading [...] like [Diana Rider]
+        Match leadSq = LeadingSquareBracketRegex().Match(rawText);
+        if (leadSq.Success) {
+            string cand = leadSq.Groups[1].Value.Trim();
+            if (IsValidLeadingSquareCreator(cand))
+                Consider(1, leadSq.Index, leadSq.Length, cand);
+        }
+
+        // Tier 2 (weak): 【...】 (exclude trailing tags like "... 【水印】", non-creator words, digits except leading 91)
+        foreach (Match m in WeakBracketCandidateRegex().Matches(rawText)) {
+            string cand = m.Groups[1].Value.Trim();
+            if (cand.Length is < 2 or > 6) continue;
+            if (DateOrCountBracketRegex().IsMatch(cand)) continue;
+            if (!Leading91OnlyLettersOrCjkRegex().IsMatch(cand)) continue;
+            string after = rawText[(m.Index + m.Length)..].Trim();
+            if (after.Length == 0) continue;
+            if (IsRejectedCreatorCandidate(cand, isWeakBracket: true)) continue;
+            Consider(2, m.Index, m.Length, cand);
+        }
+
+        if (best is null) return null;
+
+        string before = rawText[..best.Value.Index].Trim();
+        string afterRaw = rawText[(best.Value.Index + best.Value.Length)..].Trim();
+        string afterClean = LeadingTrackNumberRegex().Replace(afterRaw, string.Empty).Trim(' ', '-', '_');
+        string body;
+        if (DisplayWidth(afterClean) >= 8 && !afterClean.StartsWith("色情又高级", StringComparison.Ordinal))
+            body = afterClean;
+        else if (DisplayWidth(before) >= 6)
+            body = before;
+        else
+            body = $"{before} {afterClean}".Trim();
+        return (best.Value.Candidate, body);
+    }
+
+    private static bool IsValidLeadingSquareCreator(string cand)
+    {
+        if (cand.Length is < 2 or > 30) return false;
+        if (DateOrCountBracketRegex().IsMatch(cand)) return false;
+        if (SquareBracketDomainOrResRegex().IsMatch(cand)) return false;
+        if (TrailingHexTagRegex().IsMatch($" [{cand}]")) return false;
+        if (IsRejectedCreatorCandidate(cand, isWeakBracket: false)) return false;
+
+        string[] words = cand.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length is >= 2 and <= 3) {
+            return words.All(w => w.All(char.IsAsciiLetter));
+        }
+        if (words.Length == 1) {
+            if (cand.All(ch => ch < 128))
+                return cand.Length <= 20 && cand.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-');
+            int cjkLen = CjkCharRegex().Count(cand);
+            return cjkLen >= 2 && cand.Length <= 6 && !cand.Any(char.IsAsciiDigit);
+        }
+        return false;
     }
 
     public static string? ExtractWesternActorCandidate(string rawStem)
@@ -190,7 +314,7 @@ public static partial class UncodedTitleCleaner
         string actorSegment = m.Groups[1].Value.Trim();
         // Exclude phrases containing common non-name words or excessive commas
         if (actorSegment.Contains(',') || actorSegment.Length is < 5 or > 28) return null;
-        if (NonCreatorHints.Any(h => actorSegment.Contains(h, StringComparison.OrdinalIgnoreCase))) return null;
+        if (IsRejectedCreatorCandidate(actorSegment, isWeakBracket: false)) return null;
         string[] words = actorSegment.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (words.Length is < 2 or > 3) return null;
         if (words.All(w => char.IsAsciiLetterUpper(w[0]) && w.All(ch => char.IsAsciiLetter(ch))))
@@ -541,6 +665,20 @@ public static partial class UncodedTitleCleaner
         return s;
     }
 
+    internal static bool MatchesActorToken(string text, string rawToken)
+    {
+        if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(rawToken)) return false;
+        string token = rawToken.Trim();
+        if (token.Length < 2) return false;
+        if (token.All(ch => ch < 128)) {
+            string pattern = token.Length <= 5
+                ? $@"(?<![A-Za-z0-9]){Regex.Escape(token)}(?![A-Za-z0-9])"
+                : $@"(?<![A-Za-z]){Regex.Escape(token)}(?![A-Za-z])";
+            return Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase);
+        }
+        return text.Contains(token, StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static CustomActorMatchInfo? FindBestActorMatch(string text, IReadOnlyList<CustomActorMatchInfo> candidates)
     {
         if (string.IsNullOrWhiteSpace(text) || candidates.Count == 0) return null;
@@ -551,14 +689,7 @@ public static partial class UncodedTitleCleaner
             IEnumerable<string> tokens = new[] { actor.Name }.Concat(actor.Aliases);
             foreach (string rawToken in tokens) {
                 string token = rawToken.Trim();
-                if (token.Length < 2) continue;
-                bool matched;
-                if (token.All(ch => ch < 128) && token.Length <= 5) {
-                    matched = Regex.IsMatch(text, $@"(?<![A-Za-z0-9]){Regex.Escape(token)}(?![A-Za-z0-9])", RegexOptions.IgnoreCase);
-                } else {
-                    matched = text.Contains(token, StringComparison.OrdinalIgnoreCase);
-                }
-                if (matched && token.Length > bestLength) {
+                if (MatchesActorToken(text, token) && token.Length > bestLength) {
                     bestLength = token.Length;
                     bestActor = actor;
                 }
@@ -761,8 +892,44 @@ public static partial class UncodedTitleCleaner
     [GeneratedRegex(@"^([A-Za-z0-9_-]{12,36})(?:_source)?(?:\s*\(\d+\))?$")]
     private static partial Regex RandomTokenRegex();
 
-    [GeneratedRegex(@"([『「〖【])([^』」〗】]{2,7})[』」〗】]")]
-    private static partial Regex BracketCandidateRegex();
+    [GeneratedRegex(@"^(?:[vpVP]\d+)$")]
+    private static partial Regex GenericShortCodeFolderRegex();
+
+    [GeneratedRegex(@"^(?:19|20)\d{2}年?$")]
+    private static partial Regex YearFolderRegex();
+
+    [GeneratedRegex(@"^[A-Za-z]{1,4}\d+(?:\.\d+)?$")]
+    private static partial Regex AlphaNumericCodeFolderRegex();
+
+    [GeneratedRegex(@"^(?:福利姬|极品网红|极品主播|极品女神|极品警花|极品|警花|网红|超可爱|推特(?:性爱大师|大神|网红|博主)?|模特)[\s_\-·]+")]
+    private static partial Regex FolderSeparatedNoisePrefixRegex();
+
+    [GeneratedRegex(@"^(?:福利姬|超可爱|模特)(?=[\u4e00-\u9fa5]{2,})")]
+    private static partial Regex FolderAttachedNoisePrefixRegex();
+
+    [GeneratedRegex(@"(?:全集|合集|合辑|精选|作品集?|系列|复出|星选|的?日常|近期.*)$")]
+    private static partial Regex FolderNoisyTrailingSuffixRegex();
+
+    [GeneratedRegex(@"(?<=[\u4e00-\u9fa5]{2,})\d{1,2}$")]
+    private static partial Regex FolderTrailingCjkDigitsRegex();
+
+    [GeneratedRegex(@"(?<=[A-Za-z]{4,})[\s_-]+\d{1,2}$")]
+    private static partial Regex FolderTrailingAsciiDigitsRegex();
+
+    [GeneratedRegex(@"[『「〖]([^』」〗]{2,12})[』」〗]")]
+    private static partial Regex StrongBracketCandidateRegex();
+
+    [GeneratedRegex(@"【([^】]{2,10})】")]
+    private static partial Regex WeakBracketCandidateRegex();
+
+    [GeneratedRegex(@"^\s*\[([^\[\]]{2,30})\]")]
+    private static partial Regex LeadingSquareBracketRegex();
+
+    [GeneratedRegex(@"(?:www\.|\.(?:com|cc|vip|la|net|tv|xyz|top|me|bi|org|cn|info|club|live)\b|^\d{2,4}[-./]\d{1,2}|^(?:4K|FHD|HD|SD|1080P|720P|2160P|VR)$)", RegexOptions.IgnoreCase)]
+    private static partial Regex SquareBracketDomainOrResRegex();
+
+    [GeneratedRegex(@"^(?:91)?\D+$")]
+    private static partial Regex Leading91OnlyLettersOrCjkRegex();
 
     [GeneratedRegex(@"^\d+[月日年PpVv]*$")]
     private static partial Regex DateOrCountBracketRegex();

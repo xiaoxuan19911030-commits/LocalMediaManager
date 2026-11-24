@@ -1,14 +1,17 @@
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
+import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
-import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
+import LinkRoundedIcon from '@mui/icons-material/LinkRounded'
 import {
   Alert,
   Box,
   Button,
   Card,
+  CardActionArea,
+  CardActions,
   CardContent,
   Checkbox,
   Dialog,
@@ -20,41 +23,67 @@ import {
   IconButton,
   MenuItem,
   Paper,
+  Snackbar,
   Stack,
   TextField,
   Tooltip,
   Typography,
 } from '@mui/material'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { EmptyState } from '@/components/ProductComponents'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
-import { prefetchActorImageTickets } from '@/services/imageResources'
-import type { ActorCategory, ActorRecommendation, CustomActorOption } from '@/types/media'
+import { actorAvatarUrl, prefetchActorImageTickets } from '@/services/imageResources'
+import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
+import type { ActorDuplicateGroup, ActorRecommendation, CustomActorOption } from '@/types/media'
+
+const CUSTOM_ACTORS_BROWSE_KEY = 'lmm:custom-actors-browse-state'
+type CustomActorsBrowseState = { input?: string; query?: string; sort?: 'count' | 'name'; scrollY?: number; restoreScroll?: boolean }
+const readCustomActorsBrowseState = (): CustomActorsBrowseState => {
+  try { return JSON.parse(window.sessionStorage.getItem(CUSTOM_ACTORS_BROWSE_KEY) ?? '{}') as CustomActorsBrowseState }
+  catch { return {} }
+}
 
 const readable = (value: string) => value && !value.includes('\uFFFD') ? value : '名称待修复'
+const normalizeActorKey = (value: string) => value.normalize('NFKC').trim().toLocaleLowerCase().replace(/[\s_.\-·'’]+/g, '')
+const cleanAliasesForDisplay = (name?: string, alias?: string) => {
+  if (!alias?.trim()) return ''
+  const primaryKey = name ? normalizeActorKey(name) : ''
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const part of alias.split(/[,，/／]/).map(s => s.trim()).filter(Boolean)) {
+    const key = normalizeActorKey(part)
+    if (!key || (primaryKey && key === primaryKey) || seen.has(key)) continue
+    seen.add(key)
+    result.push(part)
+  }
+  return result.join(', ')
+}
+const recKey = (item: ActorRecommendation) => item.existingActorId ? `existing:${item.existingActorId}` : `cand:${item.name}`
 
 export default function CustomActorsPage() {
   const navigate = useNavigate()
-  const [categories, setCategories] = useState<ActorCategory[]>([])
+  const savedBrowse = useMemo(() => readCustomActorsBrowseState(), [])
+  const shouldRestoreScroll = useRef(Boolean(savedBrowse.restoreScroll && (savedBrowse.scrollY ?? 0) > 0))
+  const savedScrollY = useRef(savedBrowse.scrollY ?? 0)
+  const [actors, setActors] = useState<CustomActorOption[]>([])
+  const [duplicateGroups, setDuplicateGroups] = useState<ActorDuplicateGroup[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [input, setInput] = useState('')
-  const [query, setQuery] = useState('')
+  const [snack, setSnack] = useState('')
+  const [input, setInput] = useState(savedBrowse.input ?? '')
+  const [query, setQuery] = useState(savedBrowse.query ?? '')
+  const [sort, setSort] = useState<'count' | 'name'>(savedBrowse.sort === 'name' ? 'name' : 'count')
 
-  // Selection for merge & drag-and-drop state
+  // Multi-select for manual merge
   const [batchActorIds, setBatchActorIds] = useState<number[]>([])
-  const [dragCategoryId, setDragCategoryId] = useState<number>()
-  const [dragActorId, setDragActorId] = useState<number>()
-  const [dragOverCategoryId, setDragOverCategoryId] = useState<number>()
-
-  // Inline category rename state
-  const [categoryEditId, setCategoryEditId] = useState<number>()
-  const [categoryName, setCategoryName] = useState('')
+  const [linkingActorId, setLinkingActorId] = useState<number>()
+  const [linkingAll, setLinkingAll] = useState(false)
 
   // Create / edit custom actor dialog state
   const [editActor, setEditActor] = useState<CustomActorOption | null>(null)
@@ -63,16 +92,24 @@ export default function CustomActorsPage() {
   const [actorAlias, setActorAlias] = useState('')
   const [actorGender, setActorGender] = useState('')
   const [actorDescription, setActorDescription] = useState('')
-  const [actorCategoryId, setActorCategoryId] = useState<number | '' | 'new'>('')
-  const [newCategoryName, setNewCategoryName] = useState('')
+  const [autoLinkOnSave, setAutoLinkOnSave] = useState(true)
+  const [savingEditor, setSavingEditor] = useState(false)
 
-  // Merge dialog state
+  // Manual merge dialog state
   const [mergeOpen, setMergeOpen] = useState(false)
   const [mergeTargetName, setMergeTargetName] = useState('')
-  const [mergeCategoryId, setMergeCategoryId] = useState<number | ''>('')
+  const [mergeBusy, setMergeBusy] = useState(false)
+
+  // Duplicate cleanup dialog state
+  const [dupOpen, setDupOpen] = useState(false)
+  const [dupLoading, setDupLoading] = useState(false)
+  const [dupSelectedKeys, setDupSelectedKeys] = useState<Set<string>>(new Set())
+  const [dupTargetNames, setDupTargetNames] = useState<Record<string, string>>({})
+  const [dupBusy, setDupBusy] = useState(false)
 
   // Safe delete dialog state
   const [deletePreview, setDeletePreview] = useState<{ actor: CustomActorOption; token: string; count: number } | null>(null)
+  const [deleteUnlinkChecked, setDeleteUnlinkChecked] = useState(false)
   const [deleteFeedback, setDeleteFeedback] = useState<{ title: string; message: string } | null>(null)
   const [deletePending, setDeletePending] = useState(false)
 
@@ -81,10 +118,10 @@ export default function CustomActorsPage() {
   const [recLoading, setRecLoading] = useState(false)
   const [recommendations, setRecommendations] = useState<ActorRecommendation[]>([])
   const [recSearch, setRecSearch] = useState('')
-  const [recSourceFilter, setRecSourceFilter] = useState<'all' | 'folder' | 'title_bracket' | 'western_pattern'>('all')
+  const [recSourceFilter, setRecSourceFilter] = useState<'all' | 'existing_match' | 'folder' | 'title_bracket' | 'western_pattern'>('all')
   const [recSelected, setRecSelected] = useState<Set<string>>(new Set())
-  const [recCategoryByName, setRecCategoryByName] = useState<Record<string, number>>({})
-  const [recAliasByName, setRecAliasByName] = useState<Record<string, string>>({})
+  const [recNameByKey, setRecNameByKey] = useState<Record<string, string>>({})
+  const [recAliasByKey, setRecAliasByKey] = useState<Record<string, string>>({})
   const [recLinkMovies, setRecLinkMovies] = useState(true)
   const [recBusy, setRecBusy] = useState(false)
 
@@ -93,11 +130,22 @@ export default function CustomActorsPage() {
     const seq = ++loadSeqRef.current
     setLoading(true)
     setError('')
-    bridge.actorGroups()
-      .then((groups) => {
+    Promise.all([
+      bridge.actorGroups(),
+      bridge.actorDuplicates().catch(() => [] as ActorDuplicateGroup[]),
+    ])
+      .then(([groups, dups]) => {
         if (seq !== loadSeqRef.current) return
-        setCategories(groups)
-        const ids = groups.flatMap(g => g.actors.map(a => a.id))
+        const byId = new Map<number, CustomActorOption>()
+        for (const group of groups) {
+          for (const actor of group.actors) {
+            if (!byId.has(actor.id)) byId.set(actor.id, actor)
+          }
+        }
+        const list = Array.from(byId.values())
+        setActors(list)
+        setDuplicateGroups(dups)
+        const ids = list.map(a => a.id)
         if (ids.length) void prefetchActorImageTickets(ids)
       })
       .catch((reason: Error) => { if (seq === loadSeqRef.current) setError(reason.message) })
@@ -106,160 +154,151 @@ export default function CustomActorsPage() {
 
   useEffect(load, [load])
 
-  const totalActors = useMemo(() => {
+  const filteredActors = useMemo(() => {
     const q = query.trim().toLocaleLowerCase()
-    return categories
-      .flatMap(c => c.actors)
-      .filter(a => !q || a.name.toLocaleLowerCase().includes(q) || (a.alias ?? '').toLocaleLowerCase().includes(q))
-      .length
-  }, [categories, query])
+    const list = actors.filter((a) => {
+      if (!q) return true
+      const alias = cleanAliasesForDisplay(a.name, a.alias)
+      return a.name.toLocaleLowerCase().includes(q) || alias.toLocaleLowerCase().includes(q)
+    })
+    return list.sort((a, b) => sort === 'name'
+      ? a.name.localeCompare(b.name, 'zh-Hans-CN') || b.movieCount - a.movieCount
+      : b.movieCount - a.movieCount || a.name.localeCompare(b.name, 'zh-Hans-CN'))
+  }, [actors, query, sort])
 
-  const resolveDefaultCategoryId = useCallback((suggestedName?: string) => {
-    if (suggestedName) {
-      const exact = categories.find(c => c.name === suggestedName)
-      if (exact) return exact.id
-    }
-    return categories[0]?.id ?? 0
-  }, [categories])
+  useEffect(() => {
+    window.sessionStorage.setItem(CUSTOM_ACTORS_BROWSE_KEY, JSON.stringify({
+      input,
+      query,
+      sort,
+      ...(shouldRestoreScroll.current ? { scrollY: savedScrollY.current, restoreScroll: true } : {}),
+    }))
+  }, [input, query, sort])
+
+  useLayoutEffect(() => {
+    if (loading || !filteredActors.length || !shouldRestoreScroll.current) return
+    shouldRestoreScroll.current = false
+    const target = savedScrollY.current
+    savedScrollY.current = 0
+    scrollMainTo(target, 'auto')
+    window.sessionStorage.setItem(CUSTOM_ACTORS_BROWSE_KEY, JSON.stringify({ input, query, sort }))
+  }, [filteredActors.length, input, loading, query, sort])
+
+  const openActorDetail = (actorId: number) => {
+    window.sessionStorage.setItem(CUSTOM_ACTORS_BROWSE_KEY, JSON.stringify({
+      input,
+      query,
+      sort,
+      scrollY: getMainScrollTop(),
+      restoreScroll: true,
+    }))
+    navigate(`/actors/${actorId}`)
+  }
 
   const openCreate = () => {
     setCreating(true)
-    setEditActor({ id: 0, name: '', movieCount: 0, categoryId: resolveDefaultCategoryId() })
+    setEditActor({ id: 0, name: '', movieCount: 0, categoryId: 0 })
     setActorName('')
     setActorAlias('')
     setActorGender('')
     setActorDescription('')
-    setNewCategoryName('')
-    setActorCategoryId(categories[0]?.id ?? 'new')
+    setAutoLinkOnSave(true)
   }
 
   const openEdit = (actor: CustomActorOption) => {
     setCreating(false)
     setEditActor(actor)
     setActorName(readable(actor.name))
-    setActorAlias(actor.alias ?? '')
-    setActorCategoryId(actor.categoryId)
-    setNewCategoryName('')
+    setActorAlias(cleanAliasesForDisplay(actor.name, actor.alias))
+    setActorGender('')
+    setActorDescription('')
+    setAutoLinkOnSave(false)
     bridge.actor(actor.id)
       .then((detail) => {
         setActorName(detail.name)
-        setActorAlias(detail.alias ?? '')
-        setActorGender(detail.gender === undefined ? '' : String(detail.gender))
+        setActorAlias(cleanAliasesForDisplay(detail.name, detail.alias))
+        setActorGender(detail.gender === undefined || detail.gender === null ? '' : String(detail.gender))
         setActorDescription(detail.description ?? '')
       })
       .catch((reason: Error) => setError(reason.message))
   }
 
   const closeEditor = () => {
+    if (savingEditor) return
     setEditActor(null)
     setCreating(false)
-    setNewCategoryName('')
-    setActorCategoryId('')
   }
 
   const saveEditor = async () => {
     const trimmedName = actorName.trim()
-    if (!trimmedName) return
+    if (!trimmedName || savingEditor) return
+    setSavingEditor(true)
     try {
-      let targetCategoryId: number | undefined
-      if (creating && actorCategoryId === 'new') {
-        const catName = newCategoryName.trim()
-        if (!catName) {
-          setError('请输入新的分类名称。')
-          return
-        }
-        const catResult = await bridge.createActorCategory(catName)
-        targetCategoryId = catResult.id
-      } else if (typeof actorCategoryId === 'number') {
-        targetCategoryId = actorCategoryId
-      }
-
+      const cleanedAlias = cleanAliasesForDisplay(trimmedName, actorAlias)
       if (creating) {
         const res = await bridge.createActor({
           name: trimmedName,
-          alias: actorAlias.trim() || undefined,
+          alias: cleanedAlias || undefined,
           gender: actorGender === '' ? undefined : Number(actorGender),
           description: actorDescription.trim() || undefined,
-          categoryId: targetCategoryId,
+          autoLinkMatchedMovies: autoLinkOnSave,
         })
         setNotice(res.message)
       } else if (editActor) {
         const res = await bridge.updateActor(editActor.id, {
           name: trimmedName,
-          alias: actorAlias.trim(),
+          alias: cleanedAlias,
           gender: actorGender === '' ? undefined : Number(actorGender),
           description: actorDescription.trim(),
         })
-        if (targetCategoryId && targetCategoryId !== editActor.categoryId) {
-          await bridge.moveActorCategory(editActor.id, targetCategoryId)
+        if (autoLinkOnSave) {
+          const linkRes = await bridge.linkActorMatchedMovies(editActor.id)
+          setNotice(`${res.message} ${linkRes.message}`)
+        } else {
+          setNotice(res.message)
         }
-        setNotice(res.message)
       }
-      closeEditor()
+      setEditActor(null)
+      setCreating(false)
       load()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '保存失败。')
+    } finally {
+      setSavingEditor(false)
     }
   }
 
-  const saveCategoryName = () => {
-    const value = categoryName.trim()
-    if (!value || !categoryEditId) return
-    bridge.updateActorCategory(categoryEditId, value)
-      .then((result) => {
-        setNotice(result.message)
-        setCategories(prev => prev.map(c => c.id === categoryEditId ? { ...c, name: value } : c))
-        setCategoryEditId(undefined)
-        setCategoryName('')
-      })
-      .catch((reason: Error) => setError(reason.message))
+  const linkActorMatched = async (actor: CustomActorOption) => {
+    if (linkingActorId) return
+    setLinkingActorId(actor.id)
+    try {
+      const result = await bridge.linkActorMatchedMovies(actor.id)
+      setSnack(result.message)
+      if (result.linkedCount > 0) load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '扫描关联失败。')
+    } finally {
+      setLinkingActorId(undefined)
+    }
   }
 
-  const reorderCategory = (sourceCategoryId: number) => {
-    const from = categories.findIndex(c => c.id === sourceCategoryId)
-    const to = categories.findIndex(c => c.id === dragOverCategoryId)
-    if (from < 0 || to < 0 || from === to) return
-    bridge.reorderActorCategory(sourceCategoryId, to)
-      .then((result) => {
-        setNotice(result.message)
-        const next = [...categories]
-        const [moved] = next.splice(from, 1)
-        next.splice(to, 0, moved)
-        setCategories(next.map((c, index) => ({ ...c, sortOrder: index })))
-      })
-      .catch((reason: Error) => setError(reason.message))
-  }
-
-  const moveActorToCategory = (actorId: number, categoryId: number) => {
-    const sourceCat = categories.find(c => c.actors.some(a => a.id === actorId))
-    if (!sourceCat || sourceCat.id === categoryId) return
-    bridge.moveActorCategory(actorId, categoryId)
-      .then((result) => {
-        setNotice(result.message)
-        setDragActorId(undefined)
-        setDragOverCategoryId(undefined)
-        const actor = categories.flatMap(c => c.actors).find(a => a.id === actorId)
-        if (!actor) { load(); return }
-        setCategories(prev => prev.map(c => {
-          if (c.id === categoryId) {
-            return {
-              ...c,
-              actors: [...c.actors, { ...actor, categoryId }]
-                .sort((a, b) => b.movieCount - a.movieCount || a.name.localeCompare(b.name)),
-            }
-          }
-          return { ...c, actors: c.actors.filter(a => a.id !== actorId) }
-        }))
-      })
-      .catch((reason: Error) => {
-        setError(reason.message)
-        setDragActorId(undefined)
-        setDragOverCategoryId(undefined)
-      })
+  const linkAllActorsMatched = async () => {
+    if (linkingAll) return
+    setLinkingAll(true)
+    try {
+      const result = await bridge.linkAllCustomActorsMatchedMovies()
+      setNotice(result.message)
+      if (result.linkedRelations > 0) load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '批量关联失败。')
+    } finally {
+      setLinkingAll(false)
+    }
   }
 
   const requestDeleteActor = (actor: CustomActorOption) => {
     setDeleteFeedback(null)
+    setDeleteUnlinkChecked(false)
     bridge.previewDeleteActor(actor.id)
       .then((preview) => setDeletePreview({ actor, token: preview.confirmationToken, count: preview.affectedMovies }))
       .catch((reason: Error) => setDeleteFeedback({ title: '无法删除演员', message: reason.message }))
@@ -267,14 +306,18 @@ export default function CustomActorsPage() {
 
   const confirmDeleteActor = () => {
     if (!deletePreview || deletePending) return
+    const unlinkMovies = deletePreview.count > 0 && deleteUnlinkChecked
+    if (deletePreview.count > 0 && !unlinkMovies) return
     setDeletePending(true)
     const target = deletePreview
-    bridge.deleteActor(target.actor.id, target.token)
+    bridge.deleteActor(target.actor.id, target.token, unlinkMovies)
       .then((result) => {
         setNotice(result.message)
         setDeletePreview(null)
+        setDeleteUnlinkChecked(false)
         setBatchActorIds(ids => ids.filter(id => id !== target.actor.id))
-        setCategories(prev => prev.map(c => ({ ...c, actors: c.actors.filter(a => a.id !== target.actor.id) })))
+        setActors(prev => prev.filter(a => a.id !== target.actor.id))
+        bridge.actorDuplicates().then(setDuplicateGroups).catch(() => undefined)
       })
       .catch((reason: Error) => {
         setDeletePreview(null)
@@ -284,36 +327,95 @@ export default function CustomActorsPage() {
   }
 
   const openMerge = () => {
-    const selectedActors = categories.flatMap(c => c.actors).filter(a => batchActorIds.includes(a.id))
-    setMergeTargetName(selectedActors[0]?.name ?? '')
-    setMergeCategoryId(selectedActors[0]?.categoryId ?? categories[0]?.id ?? '')
+    const selectedActors = actors.filter(a => batchActorIds.includes(a.id))
+    const sorted = [...selectedActors].sort((a, b) => b.movieCount - a.movieCount || a.name.length - b.name.length)
+    setMergeTargetName(sorted[0]?.name ?? '')
     setMergeOpen(true)
   }
 
-  const confirmMerge = () => {
-    if (batchActorIds.length < 2 || !mergeTargetName.trim() || mergeCategoryId === '') return
-    bridge.mergeActors(batchActorIds, mergeTargetName.trim(), mergeCategoryId)
-      .then((result) => {
-        setNotice(result.message)
-        setMergeOpen(false)
-        setBatchActorIds([])
-        load()
+  const confirmMerge = async () => {
+    if (batchActorIds.length < 2 || !mergeTargetName.trim() || mergeBusy) return
+    setMergeBusy(true)
+    try {
+      const result = await bridge.mergeActors(batchActorIds, mergeTargetName.trim())
+      setNotice(result.message)
+      setMergeOpen(false)
+      setBatchActorIds([])
+      load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '合并失败。')
+    } finally {
+      setMergeBusy(false)
+    }
+  }
+
+  const initDuplicateDialogState = (list: ActorDuplicateGroup[]) => {
+    const selected = new Set<string>()
+    const names: Record<string, string> = {}
+    for (const group of list) {
+      if (group.highConfidence) selected.add(group.groupKey)
+      names[group.groupKey] = group.suggestedTargetName
+    }
+    setDupSelectedKeys(selected)
+    setDupTargetNames(names)
+  }
+
+  const openDuplicates = () => {
+    setDupOpen(true)
+    setDupLoading(true)
+    bridge.actorDuplicates()
+      .then((list) => {
+        setDuplicateGroups(list)
+        initDuplicateDialogState(list)
       })
       .catch((reason: Error) => setError(reason.message))
+      .finally(() => setDupLoading(false))
+  }
+
+  const mergeDuplicateGroups = async (groups: ActorDuplicateGroup[]) => {
+    if (!groups.length || dupBusy) return
+    setDupBusy(true)
+    let mergedGroups = 0
+    try {
+      for (const group of groups) {
+        const targetName = (dupTargetNames[group.groupKey] ?? group.suggestedTargetName).trim()
+        if (!targetName || group.actors.length < 2) continue
+        await bridge.mergeActors(group.actors.map(a => a.id), targetName)
+        mergedGroups++
+      }
+      setNotice(`已完成 ${mergedGroups} 组重复演员合并，已保留全部别名并去重关联影片。`)
+      const refreshed = await bridge.actorDuplicates().catch(() => [] as ActorDuplicateGroup[])
+      setDuplicateGroups(refreshed)
+      initDuplicateDialogState(refreshed)
+      if (refreshed.length === 0) setDupOpen(false)
+      load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '合并重复演员失败。')
+    } finally {
+      setDupBusy(false)
+    }
+  }
+
+  const initRecEditorMaps = (list: ActorRecommendation[]) => {
+    const nameMap: Record<string, string> = {}
+    const aliasMap: Record<string, string> = {}
+    for (const item of list) {
+      const key = recKey(item)
+      nameMap[key] = item.name
+      aliasMap[key] = (item.suggestedAliases ?? []).join(', ')
+    }
+    setRecNameByKey(nameMap)
+    setRecAliasByKey(aliasMap)
   }
 
   const openRecommendations = () => {
     setRecOpen(true)
     setRecLoading(true)
     setRecSelected(new Set())
-    bridge.actorRecommendations(undefined, 100)
+    bridge.actorRecommendations(undefined, 120)
       .then((list) => {
         setRecommendations(list)
-        const catMap: Record<string, number> = {}
-        for (const item of list) {
-          catMap[item.name] = resolveDefaultCategoryId(item.suggestedCategory)
-        }
-        setRecCategoryByName(catMap)
+        initRecEditorMaps(list)
       })
       .catch((reason: Error) => setError(reason.message))
       .finally(() => setRecLoading(false))
@@ -324,29 +426,38 @@ export default function CustomActorsPage() {
     return recommendations.filter((item) => {
       if (recSourceFilter !== 'all' && item.source !== recSourceFilter) return false
       if (!q) return true
-      return item.name.toLocaleLowerCase().includes(q)
+      const key = recKey(item)
+      const editedName = (recNameByKey[key] ?? item.name).toLocaleLowerCase()
+      return editedName.includes(q)
+        || item.name.toLocaleLowerCase().includes(q)
+        || (item.suggestedAliases ?? []).some(a => a.toLocaleLowerCase().includes(q))
         || item.sampleTitles.some(t => t.toLocaleLowerCase().includes(q))
     })
-  }, [recSearch, recSourceFilter, recommendations])
+  }, [recNameByKey, recSearch, recSourceFilter, recommendations])
 
   const adoptItems = async (targets: ActorRecommendation[]) => {
     if (!targets.length || recBusy) return
     setRecBusy(true)
     try {
-      const payload = targets.map((item) => ({
-        name: item.name,
-        alias: (recAliasByName[item.name] ?? '').trim() || undefined,
-        categoryId: recCategoryByName[item.name] || resolveDefaultCategoryId(item.suggestedCategory),
-        linkMatchedMovies: recLinkMovies,
-        movieIds: recLinkMovies ? item.movieIds : undefined,
-      }))
+      const payload = targets.map((item) => {
+        const key = recKey(item)
+        const targetName = (recNameByKey[key] ?? item.name).trim() || item.name
+        const aliasVal = (recAliasByKey[key] ?? '').trim()
+        return {
+          name: targetName,
+          alias: aliasVal || undefined,
+          originalName: item.name,
+          linkMatchedMovies: recLinkMovies,
+          movieIds: recLinkMovies ? item.movieIds : undefined,
+        }
+      })
       const result = await bridge.adoptActorRecommendations(payload)
       setNotice(result.message)
-      const adoptedSet = new Set(targets.map(t => t.name))
-      setRecommendations(prev => prev.filter(item => !adoptedSet.has(item.name)))
+      const adoptedKeys = new Set(targets.map(recKey))
+      setRecommendations(prev => prev.filter(item => !adoptedKeys.has(recKey(item))))
       setRecSelected(prev => {
         const next = new Set(prev)
-        for (const name of adoptedSet) next.delete(name)
+        for (const k of adoptedKeys) next.delete(k)
         return next
       })
       load()
@@ -357,13 +468,14 @@ export default function CustomActorsPage() {
     }
   }
 
-  const ignoreRecommendation = async (name: string) => {
+  const ignoreRecommendation = async (item: ActorRecommendation) => {
+    const key = recKey(item)
     try {
-      await bridge.ignoreActorRecommendations([name])
-      setRecommendations(prev => prev.filter(item => item.name !== name))
+      await bridge.ignoreActorRecommendations([item.name])
+      setRecommendations(prev => prev.filter(r => recKey(r) !== key))
       setRecSelected(prev => {
         const next = new Set(prev)
-        next.delete(name)
+        next.delete(key)
         return next
       })
     } catch (reason) {
@@ -374,32 +486,21 @@ export default function CustomActorsPage() {
   const clearIgnoredRecommendations = () => {
     setRecLoading(true)
     bridge.clearIgnoredActorRecommendations()
-      .then(() => bridge.actorRecommendations(undefined, 100))
+      .then(() => bridge.actorRecommendations(undefined, 120))
       .then((list) => {
         setRecommendations(list)
-        const catMap: Record<string, number> = {}
-        for (const item of list) catMap[item.name] = resolveDefaultCategoryId(item.suggestedCategory)
-        setRecCategoryByName(catMap)
+        initRecEditorMaps(list)
         setNotice('已恢复全部已忽略的候选演员。')
       })
       .catch((reason: Error) => setError(reason.message))
       .finally(() => setRecLoading(false))
   }
 
-  const allCustomActors = useMemo(() => categories.flatMap(c => c.actors), [categories])
-
   return (
     <WorkspacePage
-      listToolbar={false}
-      title="自定义演员分类"
-      description="按个人习惯分组管理网红、博主、探花与欧美演员，支持别名识别与重命名自动前置。"
-      stats={
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          <StatusBadge tone="info" label={`${totalActors} 位自定义演员`} />
-          <StatusBadge tone="neutral" label={`${categories.length} 个分类`} />
-          {query && <StatusBadge tone="warning" label={`搜索：${query}`} />}
-        </Stack>
-      }
+      listToolbar
+      title="自定义演员"
+      description={`共 ${filteredActors.length} 位自定义演员 · 支持别名识别、去重合并与无番号影片自动前置`}
       headerSearch={
         <UnifiedSearchField
           value={input}
@@ -410,12 +511,35 @@ export default function CustomActorsPage() {
           sx={{ width: 'min(600px, 100%)', maxWidth: '100%' }}
         />
       }
+      filters={
+        <TextField
+          select
+          size="small"
+          label="排序"
+          value={sort}
+          onChange={(e) => setSort(e.target.value as 'count' | 'name')}
+          sx={{ width: 132, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}
+        >
+          <MenuItem value="count">作品数量</MenuItem>
+          <MenuItem value="name">名称排序</MenuItem>
+        </TextField>
+      }
+      activeFilterCount={(query ? 1 : 0) + (sort !== 'count' ? 1 : 0)}
+      onClearFilters={() => { setInput(''); setQuery(''); setSort('count') }}
       loading={loading}
       error={error}
       primaryActions={[
         { key: 'create', label: '新建演员', icon: <AddRoundedIcon />, variant: 'contained', onClick: openCreate },
         { key: 'recommend', label: '库内识别推荐', icon: <AutoAwesomeRoundedIcon />, variant: 'outlined', onClick: openRecommendations },
-        { key: 'merge', label: '合并演员', icon: <GroupsRoundedIcon />, variant: 'outlined', disabled: batchActorIds.length < 2, onClick: openMerge },
+        { key: 'link-all', label: linkingAll ? '批量关联中…' : '一键补全关联', icon: <LinkRoundedIcon />, variant: 'outlined', disabled: linkingAll || actors.length === 0, onClick: () => void linkAllActorsMatched() },
+        {
+          key: 'dedup',
+          label: duplicateGroups.length > 0 ? `整理重复 (${duplicateGroups.length})` : '整理重复',
+          icon: <AutoFixHighRoundedIcon />,
+          variant: 'outlined',
+          onClick: openDuplicates,
+        },
+        { key: 'merge', label: batchActorIds.length >= 2 ? `合并已选 (${batchActorIds.length})` : '合并已选', icon: <GroupsRoundedIcon />, variant: 'outlined', disabled: batchActorIds.length < 2, onClick: openMerge },
       ]}
       secondaryActions={[
         { key: 'all-actors', label: '返回全部演员', variant: 'outlined', onClick: () => navigate('/actors') },
@@ -423,150 +547,101 @@ export default function CustomActorsPage() {
       ]}
     >
       {notice && <Alert severity="info" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
+      {duplicateGroups.length > 0 && (
+        <Alert
+          severity="warning"
+          sx={{ mb: 2 }}
+          action={<Button color="inherit" size="small" onClick={openDuplicates}>立即查看并合并</Button>}
+        >
+          检测到 {duplicateGroups.length} 组疑似重复自定义演员（含别名重合、序号后缀或系列后缀差异）。
+        </Alert>
+      )}
       {batchActorIds.length > 0 && (
         <Alert severity="info" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => setBatchActorIds([])}>清除选择</Button>}>
-          已选择 {batchActorIds.length} 位自定义演员。点击“合并演员”可合并重复人名并自动保留全部别名与关联影片。
+          已勾选 {batchActorIds.length} 位演员。点击上方“合并已选”可合并人名并保留全部别名与关联影片。
         </Alert>
       )}
 
-      <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'flex-start', overflowX: 'auto', pb: 1, mb: 2 }}>
-        {categories.map((category) => {
-          const q = query.trim().toLocaleLowerCase()
-          const actors = category.actors.filter(a => !q || a.name.toLocaleLowerCase().includes(q) || (a.alias ?? '').toLocaleLowerCase().includes(q))
-          return (
-            <Card
-              key={category.id}
-              onDragOver={(event) => { event.preventDefault(); setDragOverCategoryId(curr => curr === category.id ? curr : category.id) }}
-              onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOverCategoryId(undefined) }}
-              onDrop={(event) => {
-                event.preventDefault()
-                if (dragActorId) moveActorToCategory(dragActorId, category.id)
-                else if (dragCategoryId) reorderCategory(dragCategoryId)
-                setDragCategoryId(undefined)
-                setDragOverCategoryId(undefined)
-              }}
-              sx={{
-                width: 265,
-                flex: '0 0 265px',
-                minWidth: 265,
-                border: dragOverCategoryId === category.id ? 2 : 1,
-                borderColor: dragOverCategoryId === category.id ? 'primary.main' : 'divider',
-                transition: 'border-color .15s',
-              }}
-            >
-              <CardContent sx={{ p: 1, '&:last-child': { pb: 1 } }}>
-                <Box
-                  draggable={categoryEditId !== category.id}
-                  onDragStart={() => setDragCategoryId(category.id)}
-                  onDragEnd={() => { setDragCategoryId(undefined); setDragOverCategoryId(undefined) }}
-                  sx={{ cursor: categoryEditId === category.id ? 'default' : 'grab', p: 1, mb: 1, borderRadius: 1.5, bgcolor: 'action.hover', '&:active': { cursor: 'grabbing' } }}
-                >
-                  {categoryEditId === category.id ? (
-                    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-                      <TextField autoFocus size="small" value={categoryName} onChange={(e) => setCategoryName(e.target.value)} error={!categoryName.trim()} sx={{ flex: 1 }} />
-                      <Button size="small" disabled={!categoryName.trim()} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); saveCategoryName() }}>保存</Button>
-                      <Button size="small" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setCategoryEditId(undefined); setCategoryName('') }}>取消</Button>
-                    </Stack>
-                  ) : (
-                    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-                      <Box sx={{ flex: 1, minWidth: 0 }}>
-                        <Typography noWrap sx={{ fontWeight: 900 }} title={category.name}>{category.name}</Typography>
-                        <Typography variant="caption" color="text.secondary">{category.actors.length} 位 · 拖动标题排序</Typography>
-                      </Box>
-                      <Tooltip title="分类改名">
-                        <IconButton size="small" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setCategoryEditId(category.id); setCategoryName(category.name) }}>
-                          <EditRoundedIcon sx={{ fontSize: 16 }} />
-                        </IconButton>
-                      </Tooltip>
-                      {category.actors.length === 0 && (
-                        <Tooltip title="删除空分类">
-                          <IconButton
-                            size="small"
-                            color="error"
-                            onMouseDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              bridge.deleteActorCategory(category.id)
-                                .then((result) => {
-                                  setNotice(result.message)
-                                  setCategories(prev => prev.filter(item => item.id !== category.id))
-                                })
-                                .catch((reason: Error) => setDeleteFeedback({ title: '无法删除分类', message: reason.message }))
-                            }}
-                          >
-                            <DeleteOutlineRoundedIcon sx={{ fontSize: 16 }} />
-                          </IconButton>
-                        </Tooltip>
+      {filteredActors.length > 0 ? (
+        <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(min(100%,155px),1fr))', gap: 1.25 }}>
+          {filteredActors.map((actor) => {
+            const selected = batchActorIds.includes(actor.id)
+            const cleanAlias = cleanAliasesForDisplay(actor.name, actor.alias)
+            return (
+              <Card
+                key={actor.id}
+                sx={{
+                  position: 'relative',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  borderColor: selected ? 'primary.main' : undefined,
+                  boxShadow: selected ? (theme) => `0 0 0 1px ${theme.palette.primary.main}` : undefined,
+                }}
+              >
+                <Checkbox
+                  size="small"
+                  checked={selected}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={() => setBatchActorIds(curr => curr.includes(actor.id) ? curr.filter(id => id !== actor.id) : [...curr, actor.id])}
+                  sx={{ position: 'absolute', top: 4, left: 4, zIndex: 1, p: 0.5 }}
+                />
+                <CardActionArea onClick={() => openActorDetail(actor.id)} sx={{ flex: 1 }}>
+                  <CardContent sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 1, textAlign: 'center', pt: 2.5, pb: 1 }}>
+                    <ResourceAvatar
+                      src={actorAvatarUrl(actor.id)}
+                      alt={readable(actor.name)}
+                      sx={{ width: 82, height: 82, bgcolor: 'action.selected', fontSize: 28, fontWeight: 800 }}
+                    >
+                      {readable(actor.name).slice(0, 1)}
+                    </ResourceAvatar>
+                    <Box sx={{ minWidth: 0, width: '100%' }}>
+                      <Typography noWrap title={readable(actor.name)} sx={{ fontWeight: 800 }}>
+                        {readable(actor.name)}
+                      </Typography>
+                      {cleanAlias && (
+                        <Typography noWrap variant="caption" color="text.secondary" title={cleanAlias} sx={{ display: 'block' }}>
+                          别名：{cleanAlias}
+                        </Typography>
                       )}
-                    </Stack>
-                  )}
-                </Box>
-
-                <Stack spacing={0.5}>
-                  {actors.map((actor) => {
-                    const selected = batchActorIds.includes(actor.id)
-                    return (
-                      <Box
-                        key={actor.id}
-                        draggable
-                        onDragStart={(e) => { e.stopPropagation(); setDragActorId(actor.id) }}
-                        onDragEnd={() => { setDragActorId(undefined); setDragOverCategoryId(undefined) }}
-                        onClick={() => setBatchActorIds(curr => curr.includes(actor.id) ? curr.filter(id => id !== actor.id) : [...curr, actor.id])}
-                        sx={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 0.75,
-                          minHeight: 42,
-                          px: 0.75,
-                          py: 0.35,
-                          borderRadius: 1,
-                          border: 1,
-                          borderColor: selected ? 'primary.main' : 'divider',
-                          bgcolor: selected ? 'action.selected' : 'background.paper',
-                          cursor: 'grab',
-                          userSelect: 'none',
-                          '&:hover': { bgcolor: 'action.hover' },
-                        }}
+                      <Typography variant="body2" color="text.secondary">
+                        {actor.movieCount} 部影片
+                      </Typography>
+                    </Box>
+                  </CardContent>
+                </CardActionArea>
+                <CardActions sx={{ justifyContent: 'flex-end', pt: 0, px: 1, pb: 0.75 }}>
+                  <Tooltip title="扫描关联匹配影片">
+                    <span>
+                      <IconButton
+                        size="small"
+                        disabled={linkingActorId === actor.id}
+                        onClick={() => void linkActorMatched(actor)}
                       >
-                        <ResourceAvatar src={actor.imageUrl} alt={readable(actor.name)} sx={{ width: 26, height: 26, fontSize: '.75rem', bgcolor: 'action.hover' }}>
-                          {readable(actor.name).slice(0, 1)}
-                        </ResourceAvatar>
-                        <Box sx={{ flex: 1, minWidth: 0 }}>
-                          <Typography noWrap title={readable(actor.name)} sx={{ fontWeight: 700, fontSize: '.86rem' }}>
-                            {readable(actor.name)}
-                          </Typography>
-                          {actor.alias && (
-                            <Typography noWrap variant="caption" color="text.secondary" title={actor.alias} sx={{ display: 'block', lineHeight: 1.2 }}>
-                              别名：{actor.alias}
-                            </Typography>
-                          )}
-                        </Box>
-                        <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>{actor.movieCount}</Typography>
-                        <Tooltip title="查看演员作品">
-                          <IconButton size="small" sx={{ p: 0.3 }} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); navigate(`/actors/${actor.id}`) }}>
-                            <OpenInNewRoundedIcon sx={{ fontSize: 15 }} />
-                          </IconButton>
-                        </Tooltip>
-                        <Tooltip title="编辑">
-                          <IconButton size="small" sx={{ p: 0.3 }} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); openEdit(actor) }}>
-                            <EditRoundedIcon sx={{ fontSize: 15 }} />
-                          </IconButton>
-                        </Tooltip>
-                        <Tooltip title="删除">
-                          <IconButton size="small" color="error" sx={{ p: 0.3 }} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); requestDeleteActor(actor) }}>
-                            <DeleteOutlineRoundedIcon sx={{ fontSize: 15 }} />
-                          </IconButton>
-                        </Tooltip>
-                      </Box>
-                    )
-                  })}
-                  {!actors.length && <Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>暂无匹配演员</Typography>}
-                </Stack>
-              </CardContent>
-            </Card>
-          )
-        })}
-      </Box>
+                        <LinkRoundedIcon fontSize="small" />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                  <Tooltip title="编辑">
+                    <IconButton size="small" onClick={() => openEdit(actor)}>
+                      <EditRoundedIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  <Tooltip title="删除">
+                    <IconButton size="small" color="error" onClick={() => requestDeleteActor(actor)}>
+                      <DeleteOutlineRoundedIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                </CardActions>
+              </Card>
+            )
+          })}
+        </Box>
+      ) : (
+        <EmptyState
+          title="暂无自定义演员"
+          description={query ? '尝试清除搜索条件，或新建演员。' : '点击上方“新建演员”或“库内识别推荐”开始建档。'}
+        />
+      )}
 
       {/* Create / Edit Custom Actor Dialog */}
       <Dialog open={Boolean(editActor)} onClose={closeEditor} fullWidth maxWidth="sm">
@@ -582,45 +657,28 @@ export default function CustomActorsPage() {
               slotProps={{ htmlInput: { maxLength: 100 } }}
               helperText="重命名无番号影片时将以此主名称前置，例如「玩偶姐姐」「热带鱼」。"
             />
-            <TextField
-              fullWidth
-              label="别名 / 原站名（多个用逗号或斜杠分隔）"
-              value={actorAlias}
-              onChange={(e) => setActorAlias(e.target.value)}
-              placeholder="例如：HongKongDoll, 玩偶姐姐系列"
-              helperText="重命名、搜索与推荐匹配时会自动识别这些别名并统一归并到主名称。"
-            />
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 160px' }, gap: 1.5 }}>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
               <TextField
-                select
-                label="所属分类"
-                value={actorCategoryId}
-                onChange={(e) => setActorCategoryId(e.target.value === 'new' ? 'new' : Number(e.target.value))}
-              >
-                {categories.map(c => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
-                {creating && <MenuItem value="new">＋ 新建主分类</MenuItem>}
-              </TextField>
+                fullWidth
+                label="别名 / 原站名（多个用逗号或斜杠分隔）"
+                value={actorAlias}
+                onChange={(e) => setActorAlias(e.target.value)}
+                placeholder="例如：HongKongDoll, 玩偶姐姐系列"
+                helperText="重命名、搜索与去重匹配会自动归并这些别名（不会重复保存主名）。"
+              />
               <TextField
                 select
                 label="性别"
                 value={actorGender}
                 onChange={(e) => setActorGender(e.target.value)}
+                sx={{ width: { xs: '100%', sm: 150 }, flexShrink: 0 }}
               >
                 <MenuItem value="">未设置</MenuItem>
                 <MenuItem value="0">未知</MenuItem>
                 <MenuItem value="1">男</MenuItem>
                 <MenuItem value="2">女</MenuItem>
               </TextField>
-            </Box>
-            {creating && actorCategoryId === 'new' && (
-              <TextField
-                fullWidth
-                label="新分类名称"
-                value={newCategoryName}
-                onChange={(e) => setNewCategoryName(e.target.value)}
-                slotProps={{ htmlInput: { maxLength: 100 } }}
-              />
-            )}
+            </Stack>
             <TextField
               fullWidth
               label="备注 / 简介"
@@ -629,50 +687,154 @@ export default function CustomActorsPage() {
               value={actorDescription}
               onChange={(e) => setActorDescription(e.target.value)}
             />
+            <FormControlLabel
+              control={<Checkbox size="small" checked={autoLinkOnSave} onChange={(e) => setAutoLinkOnSave(e.target.checked)} />}
+              label={<Typography variant="body2">{creating ? '创建后自动扫描并关联库内匹配影片' : '保存后自动扫描并关联库内匹配影片'}</Typography>}
+            />
           </Stack>
         </DialogContent>
         <DialogActions>
-          <Button onClick={closeEditor}>取消</Button>
-          <Button variant="contained" disabled={!actorName.trim() || (creating && actorCategoryId === 'new' && !newCategoryName.trim())} onClick={() => void saveEditor()}>保存</Button>
+          <Button disabled={savingEditor} onClick={closeEditor}>取消</Button>
+          <Button variant="contained" disabled={!actorName.trim() || savingEditor} onClick={() => void saveEditor()}>
+            {savingEditor ? '保存中…' : '保存'}
+          </Button>
         </DialogActions>
       </Dialog>
 
-      {/* Merge Actors Dialog */}
-      <Dialog open={mergeOpen} onClose={() => setMergeOpen(false)} fullWidth maxWidth="xs">
+      {/* Manual Merge Actors Dialog */}
+      <Dialog open={mergeOpen} onClose={() => !mergeBusy && setMergeOpen(false)} fullWidth maxWidth="xs">
         <DialogTitle>合并自定义演员</DialogTitle>
         <DialogContent dividers>
           <Typography variant="body2" color="text.secondary" sx={{ mb: 0.75 }}>已选择 {batchActorIds.length} 位演员</Typography>
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mb: 1.5 }}>
             {batchActorIds.map((id) => {
-              const actor = allCustomActors.find(a => a.id === id)
+              const actor = actors.find(a => a.id === id)
               return actor ? <Box key={actor.id} sx={{ px: 1, py: 0.4, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'action.hover' }}>{actor.name}</Box> : null
             })}
           </Box>
-          <TextField autoFocus fullWidth size="small" label="合并后的主名称" value={mergeTargetName} onChange={(e) => setMergeTargetName(e.target.value)} sx={{ mb: 1.5 }} />
-          <TextField select fullWidth size="small" label="合并后所属分类" value={mergeCategoryId} onChange={(e) => setMergeCategoryId(Number(e.target.value))}>
-            {categories.map(c => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
-          </TextField>
+          <TextField autoFocus fullWidth size="small" label="合并后的主名称" value={mergeTargetName} onChange={(e) => setMergeTargetName(e.target.value)} />
           <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
             原演员名称会自动保留为别名，全部关联影片关系合并并去重。
           </Typography>
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setMergeOpen(false)}>取消</Button>
-          <Button variant="contained" disabled={batchActorIds.length < 2 || !mergeTargetName.trim() || mergeCategoryId === ''} onClick={confirmMerge}>确认合并</Button>
+          <Button disabled={mergeBusy} onClick={() => setMergeOpen(false)}>取消</Button>
+          <Button variant="contained" disabled={batchActorIds.length < 2 || !mergeTargetName.trim() || mergeBusy} onClick={() => void confirmMerge()}>
+            {mergeBusy ? '合并中…' : '确认合并'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Smart Duplicate Cleanup Dialog */}
+      <Dialog open={dupOpen} onClose={() => !dupBusy && setDupOpen(false)} fullWidth maxWidth="md">
+        <DialogTitle>整理疑似重复演员</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={1.5}>
+            <Typography variant="body2" color="text.secondary">
+              系统按“别名重叠 / 去除数字与系列后缀后核心名相同 / 名称前缀相似”分组检测。高置信度分组已默认勾选；前缀相似项请核对后再勾选合并。
+            </Typography>
+            {dupLoading ? (
+              <Typography variant="body2" color="text.secondary" sx={{ py: 3, textAlign: 'center' }}>正在扫描自定义演员列表…</Typography>
+            ) : duplicateGroups.length === 0 ? (
+              <Alert severity="success">当前没有检测到重复自定义演员。</Alert>
+            ) : (
+              <Stack spacing={1} sx={{ maxHeight: '55vh', overflowY: 'auto', pr: 0.5 }}>
+                {duplicateGroups.map((group) => {
+                  const checked = dupSelectedKeys.has(group.groupKey)
+                  const targetName = dupTargetNames[group.groupKey] ?? group.suggestedTargetName
+                  return (
+                    <Paper key={group.groupKey} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+                      <Stack spacing={1}>
+                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
+                          <FormControlLabel
+                            control={
+                              <Checkbox
+                                size="small"
+                                checked={checked}
+                                onChange={(e) => setDupSelectedKeys((prev) => {
+                                  const next = new Set(prev)
+                                  if (e.target.checked) next.add(group.groupKey)
+                                  else next.delete(group.groupKey)
+                                  return next
+                                })}
+                              />
+                            }
+                            label={
+                              <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                                <StatusBadge tone={group.highConfidence ? 'warning' : 'info'} label={group.highConfidence ? '高置信度重复' : '前缀相似待确认'} />
+                                <Typography variant="caption" color="text.secondary">{group.reason}</Typography>
+                              </Stack>
+                            }
+                            sx={{ flex: 1, m: 0 }}
+                          />
+                          <TextField
+                            size="small"
+                            label="合并后主名称"
+                            value={targetName}
+                            onChange={(e) => setDupTargetNames(prev => ({ ...prev, [group.groupKey]: e.target.value }))}
+                            sx={{ width: { xs: '100%', sm: 200 } }}
+                          />
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            disabled={dupBusy || !targetName.trim()}
+                            onClick={() => void mergeDuplicateGroups([group])}
+                            sx={{ flexShrink: 0 }}
+                          >
+                            仅合并此组
+                          </Button>
+                        </Stack>
+                        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, pl: { sm: 3.5 } }}>
+                          {group.actors.map((member) => {
+                            const memberAlias = cleanAliasesForDisplay(member.name, member.alias)
+                            return (
+                              <Tooltip key={member.id} title={memberAlias ? `别名：${memberAlias}` : '无别名'}>
+                                <Box sx={{ px: 1, py: 0.35, borderRadius: 1.5, border: 1, borderColor: 'divider', bgcolor: 'action.hover', fontSize: '.82rem' }}>
+                                  <strong>{member.name}</strong> · {member.movieCount} 部
+                                  {memberAlias ? ` (${memberAlias})` : ''}
+                                </Box>
+                              </Tooltip>
+                            )
+                          })}
+                        </Box>
+                      </Stack>
+                    </Paper>
+                  )
+                })}
+              </Stack>
+            )}
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={dupBusy} onClick={() => setDupOpen(false)}>关闭</Button>
+          <Button
+            variant="contained"
+            disabled={dupBusy || dupSelectedKeys.size === 0}
+            onClick={() => void mergeDuplicateGroups(duplicateGroups.filter(g => dupSelectedKeys.has(g.groupKey)))}
+          >
+            {dupBusy ? '合并中…' : `合并已选分组 (${dupSelectedKeys.size})`}
+          </Button>
         </DialogActions>
       </Dialog>
 
       {/* Safe Delete Dialog */}
       <Dialog open={Boolean(deletePreview || deleteFeedback)} onClose={() => { if (deletePending) return; setDeletePreview(null); setDeleteFeedback(null) }} fullWidth maxWidth="xs">
-        <DialogTitle>{deleteFeedback?.title ?? (deletePreview && deletePreview.count > 0 ? '无法删除自定义演员' : '确认删除自定义演员')}</DialogTitle>
+        <DialogTitle>{deleteFeedback?.title ?? (deletePreview && deletePreview.count > 0 ? '删除自定义演员' : '确认删除自定义演员')}</DialogTitle>
         <DialogContent dividers>
           <DialogContentText>
             {deletePending
               ? '正在处理，请稍候…'
               : deleteFeedback?.message ?? (deletePreview && deletePreview.count > 0
-                ? `演员“${deletePreview.actor.name}”当前关联 ${deletePreview.count} 部影片，请先解除影片关联或使用“合并演员”。`
+                ? `演员“${deletePreview.actor.name}”当前关联 ${deletePreview.count} 部影片。如需直接删除，可勾选下方选项同时解除关联（仅移除演员标签关系，不会删除影片或磁盘文件）。`
                 : `确定删除自定义演员“${deletePreview?.actor.name ?? ''}”吗？当前没有关联影片。`)}
           </DialogContentText>
+          {!deletePending && !deleteFeedback && deletePreview && deletePreview.count > 0 && (
+            <FormControlLabel
+              sx={{ mt: 1.5, alignItems: 'flex-start' }}
+              control={<Checkbox size="small" checked={deleteUnlinkChecked} onChange={(e) => setDeleteUnlinkChecked(e.target.checked)} sx={{ pt: 0.25 }} />}
+              label={<Typography variant="body2">同时解除这 {deletePreview.count} 部影片的演员关联并删除</Typography>}
+            />
+          )}
         </DialogContent>
         <DialogActions>
           {deleteFeedback ? (
@@ -680,11 +842,17 @@ export default function CustomActorsPage() {
           ) : (
             <>
               <Button disabled={deletePending} onClick={() => setDeletePreview(null)}>取消</Button>
-              {deletePreview && deletePreview.count > 0 ? (
-                <Button variant="contained" onClick={() => { const id = deletePreview.actor.id; setDeletePreview(null); navigate(`/actors/${id}`) }}>查看关联影片</Button>
-              ) : (
-                <Button color="error" variant="contained" disabled={deletePending} onClick={confirmDeleteActor}>{deletePending ? '删除中…' : '确认删除'}</Button>
+              {deletePreview && deletePreview.count > 0 && (
+                <Button variant="outlined" disabled={deletePending} onClick={() => { const id = deletePreview.actor.id; setDeletePreview(null); openActorDetail(id) }}>查看关联影片</Button>
               )}
+              <Button
+                color="error"
+                variant="contained"
+                disabled={deletePending || Boolean(deletePreview && deletePreview.count > 0 && !deleteUnlinkChecked)}
+                onClick={confirmDeleteActor}
+              >
+                {deletePending ? '删除中…' : (deletePreview && deletePreview.count > 0 ? '解除关联并删除' : '确认删除')}
+              </Button>
             </>
           )}
         </DialogActions>
@@ -692,7 +860,7 @@ export default function CustomActorsPage() {
 
       {/* In-DB Smart Recommendations Dialog */}
       <Dialog open={recOpen} onClose={() => !recBusy && setRecOpen(false)} fullWidth maxWidth="md">
-        <DialogTitle>库内识别推荐演员（基于文件夹与标题提取）</DialogTitle>
+        <DialogTitle>库内识别推荐演员（支持直接改主名与别名防重归并）</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={1.5}>
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
@@ -712,11 +880,12 @@ export default function CustomActorsPage() {
                 sx={{ width: { xs: '100%', sm: 170 }, flexShrink: 0 }}
               >
                 <MenuItem value="all">全部来源</MenuItem>
+                <MenuItem value="existing_match">匹配已有演员</MenuItem>
                 <MenuItem value="folder">文件夹名识别</MenuItem>
-                <MenuItem value="title_bracket">标题括号识别</MenuItem>
+                <MenuItem value="title_bracket">标题主角识别</MenuItem>
                 <MenuItem value="western_pattern">欧美片名识别</MenuItem>
               </TextField>
-              <Button size="small" variant="outlined" onClick={() => setRecSelected(new Set(filteredRecommendations.map(r => r.name)))} sx={{ flexShrink: 0 }}>
+              <Button size="small" variant="outlined" onClick={() => setRecSelected(new Set(filteredRecommendations.map(recKey)))} sx={{ flexShrink: 0 }}>
                 全选当前
               </Button>
               <Button size="small" variant="text" onClick={clearIgnoredRecommendations} sx={{ flexShrink: 0 }}>
@@ -731,10 +900,12 @@ export default function CustomActorsPage() {
             ) : (
               <Stack spacing={1} sx={{ maxHeight: '52vh', overflowY: 'auto', pr: 0.5 }}>
                 {filteredRecommendations.map((item) => {
-                  const checked = recSelected.has(item.name)
-                  const selectedCatId = recCategoryByName[item.name] ?? resolveDefaultCategoryId(item.suggestedCategory)
+                  const key = recKey(item)
+                  const checked = recSelected.has(key)
+                  const nameValue = recNameByKey[key] ?? item.name
+                  const aliasValue = recAliasByKey[key] ?? ''
                   return (
-                    <Paper key={item.name} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+                    <Paper key={key} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
                       <Stack spacing={0.75}>
                         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
                           <FormControlLabel
@@ -744,41 +915,45 @@ export default function CustomActorsPage() {
                                 checked={checked}
                                 onChange={(e) => setRecSelected((prev) => {
                                   const next = new Set(prev)
-                                  if (e.target.checked) next.add(item.name)
-                                  else next.delete(item.name)
+                                  if (e.target.checked) next.add(key)
+                                  else next.delete(key)
                                   return next
                                 })}
                               />
                             }
                             label={
                               <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                                <Typography sx={{ fontWeight: 800 }}>{item.name}</Typography>
-                                <StatusBadge tone="info" label={item.sourceLabel} />
-                                <StatusBadge tone="neutral" label={`${item.movieCount} 部匹配影片`} />
+                                <StatusBadge tone={item.existingActorId ? 'success' : 'info'} label={item.existingActorId ? '归并到已有演员' : item.sourceLabel} />
+                                <StatusBadge tone="neutral" label={`${item.movieCount} 部待关联`} />
                               </Stack>
                             }
                             sx={{ flex: 1, m: 0 }}
                           />
                           <TextField
-                            select
                             size="small"
-                            label="放入分类"
-                            value={selectedCatId || ''}
-                            onChange={(e) => setRecCategoryByName(prev => ({ ...prev, [item.name]: Number(e.target.value) }))}
-                            sx={{ width: { xs: '100%', sm: 165 } }}
-                          >
-                            {categories.map(c => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
-                          </TextField>
+                            label="主名称（可修改）"
+                            value={nameValue}
+                            disabled={Boolean(item.existingActorId)}
+                            onChange={(e) => setRecNameByKey(prev => ({ ...prev, [key]: e.target.value }))}
+                            sx={{ width: { xs: '100%', sm: 175 } }}
+                          />
                           <TextField
                             size="small"
                             label="补充别名(可选)"
-                            value={recAliasByName[item.name] ?? ''}
-                            onChange={(e) => setRecAliasByName(prev => ({ ...prev, [item.name]: e.target.value }))}
-                            sx={{ width: { xs: '100%', sm: 160 } }}
+                            value={aliasValue}
+                            onChange={(e) => setRecAliasByKey(prev => ({ ...prev, [key]: e.target.value }))}
+                            sx={{ width: { xs: '100%', sm: 175 } }}
                           />
                           <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
-                            <Button size="small" variant="contained" disabled={recBusy} onClick={() => void adoptItems([item])}>添加</Button>
-                            <Button size="small" color="inherit" disabled={recBusy} onClick={() => void ignoreRecommendation(item.name)}>忽略</Button>
+                            <Button
+                              size="small"
+                              variant="contained"
+                              disabled={recBusy || !nameValue.trim()}
+                              onClick={() => void adoptItems([item])}
+                            >
+                              {item.existingActorId ? '归并关联' : '添加'}
+                            </Button>
+                            <Button size="small" color="inherit" disabled={recBusy} onClick={() => void ignoreRecommendation(item)}>忽略</Button>
                           </Stack>
                         </Stack>
                         {item.sampleTitles.length > 0 && (
@@ -795,7 +970,7 @@ export default function CustomActorsPage() {
 
             <FormControlLabel
               control={<Checkbox size="small" checked={recLinkMovies} onChange={(e) => setRecLinkMovies(e.target.checked)} />}
-              label={<Typography variant="body2">添加时自动关联匹配到的影片</Typography>}
+              label={<Typography variant="body2">添加或归并时自动关联全部匹配到的影片</Typography>}
             />
           </Stack>
         </DialogContent>
@@ -804,12 +979,14 @@ export default function CustomActorsPage() {
           <Button
             variant="contained"
             disabled={recBusy || recSelected.size === 0}
-            onClick={() => void adoptItems(recommendations.filter(r => recSelected.has(r.name)))}
+            onClick={() => void adoptItems(recommendations.filter(r => recSelected.has(recKey(r))))}
           >
-            {recBusy ? '添加中…' : `批量添加已选 (${recSelected.size})`}
+            {recBusy ? '处理中…' : `批量添加/归并已选 (${recSelected.size})`}
           </Button>
         </DialogActions>
       </Dialog>
+
+      <Snackbar open={Boolean(snack)} autoHideDuration={3000} onClose={() => setSnack('')} message={snack} />
     </WorkspacePage>
   )
 }

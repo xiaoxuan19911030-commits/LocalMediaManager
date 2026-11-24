@@ -1424,7 +1424,7 @@ public static class ProductReader
             } else {
                 var pfPredicates = new List<string>(4) { "pf.MovieId=m.Id", "pf.IsPrimary=1", "pf.MediaType='Video'" };
                 if (fileStatus == "missing") pfPredicates.Add("pf.ExistsState='Missing'");
-                else if (fileStatus != "include-missing") pfPredicates.Add("pf.ExistsState<>'Missing'");
+                else if (fileStatus != "include-missing") pfPredicates.Add("COALESCE(pf.ExistsState,'')<>'Missing'");
                 if (libraryId.HasValue) { pfPredicates.Add("pf.LibraryId=$library"); parameters.Add(("$library", libraryId.Value)); }
                 if (pfPredicates.Count > 3)
                     conditions.Add($"EXISTS(SELECT 1 FROM MediaFiles pf WHERE {string.Join(" AND ", pfPredicates)})");
@@ -1433,7 +1433,7 @@ public static class ProductReader
             if (fileStatus == "missing")
                 conditions.Add(libraryId.HasValue ? "f.ExistsState='Missing'" : "COALESCE(f.ExistsState,'Missing')='Missing'");
             else if (fileStatus != "include-missing" && metadataStatus != "missing-media")
-                conditions.Add("f.ExistsState<>'Missing'");
+                conditions.Add("COALESCE(f.ExistsState,'')<>'Missing'");
             if (libraryId.HasValue) { conditions.Add("f.LibraryId=$library"); parameters.Add(("$library", libraryId.Value)); }
         }
         string order = MovieSortOrderSql(sort);

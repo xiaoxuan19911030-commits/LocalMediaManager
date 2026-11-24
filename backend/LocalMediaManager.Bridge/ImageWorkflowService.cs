@@ -10,6 +10,7 @@ using SkiaSharp;
 namespace LocalMediaManager.Bridge;
 
 public sealed record ImageReplaceCommand(string Path);
+public sealed record ActorAvatarFromMovieCommand(long MovieId);
 public sealed record ImageCropCommand(long? SourceImageId, double AspectRatio, string? Anchor);
 public sealed record ImageDisplaySelectionCommand(bool Confirmed = false, string Target = "both");
 public sealed record ImageDisplaySelectionResult(bool Changed, bool RequiresConfirmation, string Message);
@@ -78,6 +79,145 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             }
             throw;
         }
+    }
+
+    public async Task<ImageMutationResult> ReplaceActorAvatarAsync(long actorId, string sourcePath,
+        CancellationToken cancellationToken = default)
+    {
+        if (actorId <= 0) throw new ArgumentException("演员 ID 无效。", nameof(actorId));
+        string fullSource = Path.GetFullPath(sourcePath ?? "");
+        if (!File.Exists(fullSource)) throw new KeyNotFoundException($"图片文件不存在：{fullSource}");
+
+        ImageValidationResult validation = await ImageFileValidator.ValidateAsync(fullSource, null, cancellationToken);
+        if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "图片校验失败。");
+
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
+        string? actorName;
+        await using (SqliteCommand nameQuery = connection.CreateCommand()) {
+            nameQuery.CommandText = "SELECT Name FROM Actors WHERE Id=$id AND Id>0";
+            nameQuery.Parameters.AddWithValue("$id", actorId);
+            actorName = Convert.ToString(await nameQuery.ExecuteScalarAsync(cancellationToken));
+        }
+        if (string.IsNullOrWhiteSpace(actorName))
+            throw new KeyNotFoundException("演员不存在。");
+
+        string suffix = $"user-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..6]}";
+        string target = (await pathResolver.ResolveForActorAvatarAsync(
+            actorId, actorName, Extension(validation.ContentType), suffix, cancellationToken)).FullPath;
+        pathResolver.EnsureDirectoryForWrite(target);
+        // Copy outside SQLite write transaction so slow storage I/O never holds the DB write lock.
+        File.Copy(fullSource, target, false);
+
+        bool committed = false;
+        var oldUserAvatarPaths = new List<string>();
+        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        using var diagnostics = SqliteLockDiagnostics.Begin("ImageWorkflow", nameof(ReplaceActorAvatarAsync), null, null, transaction);
+        try {
+            await using (SqliteCommand oldQuery = connection.CreateCommand()) {
+                oldQuery.Transaction = transaction;
+                oldQuery.CommandText = "SELECT FilePath FROM Images WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar' AND Ownership='User' AND FilePath IS NOT NULL";
+                oldQuery.Parameters.AddWithValue("$actor", actorId);
+                await using SqliteDataReader reader = await oldQuery.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                    oldUserAvatarPaths.Add(reader.GetString(0));
+            }
+            string at = Now();
+            await ExecuteAsync(connection, transaction,
+                "UPDATE Images SET IsPrimary=0,IsLocked=0,UpdatedAt=$at WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar'",
+                cancellationToken, ("$at", at), ("$actor", actorId));
+            await ExecuteAsync(connection, transaction, """
+                INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,Width,Height,FileSize,FileHash,IsPrimary,SourceProvider,
+                    DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt)
+                VALUES(NULL,$actor,'ActorAvatar',$path,$width,$height,$size,$hash,1,'LocalReplace',
+                    $at,$at,$at,'User',1,0,$content,'Valid',$at)
+                """, cancellationToken, ("$actor", actorId), ("$path", target), ("$width", validation.Width),
+                ("$height", validation.Height), ("$size", validation.FileSize), ("$hash", validation.Sha256),
+                ("$at", at), ("$content", validation.ContentType));
+            await transaction.CommitAsync(cancellationToken);
+            committed = true;
+            diagnostics?.Complete("commit");
+
+            foreach (string oldPath in oldUserAvatarPaths.Distinct(StringComparer.OrdinalIgnoreCase)) {
+                if (!string.Equals(oldPath, target, StringComparison.OrdinalIgnoreCase)
+                    && await pathResolver.IsInsideMediaStorageAsync(oldPath, cancellationToken))
+                    TryDelete(oldPath);
+            }
+            TryDeleteActorThumbnailCache(actorId);
+            LibraryCacheVersion.BumpMetadata(databasePath);
+            return new(true, "演员头像已更新并锁定。");
+        } catch {
+            if (!committed) {
+                try { await transaction.RollbackAsync(CancellationToken.None); } catch { }
+                diagnostics?.Complete("rollback");
+                TryDelete(target);
+            }
+            throw;
+        }
+    }
+
+    public async Task<ImageMutationResult> SetActorAvatarFromMovieAsync(long actorId, long movieId,
+        CancellationToken cancellationToken = default)
+    {
+        if (actorId <= 0) throw new ArgumentException("演员 ID 无效。", nameof(actorId));
+        if (movieId <= 0) throw new ArgumentException("影片 ID 无效。", nameof(movieId));
+
+        string? resolvedPath = null;
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken)) {
+            if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Actors WHERE Id=$id AND Id>0", cancellationToken, ("$id", actorId)) == 0)
+                throw new KeyNotFoundException("演员不存在。");
+            if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", cancellationToken, ("$id", movieId)) == 0)
+                throw new KeyNotFoundException("影片不存在。");
+
+            var candidates = new List<string>();
+            await using (SqliteCommand cmd = connection.CreateCommand()) {
+                cmd.CommandText = """
+                    SELECT FilePath
+                      FROM Images
+                     WHERE MovieId=$movie AND FilePath IS NOT NULL AND trim(FilePath)<>''
+                     ORDER BY CASE ImageType
+                                  WHEN 'GeneratedCard' THEN 0
+                                  WHEN 'Poster' THEN 1
+                                  WHEN 'Thumbnail' THEN 2
+                                  WHEN 'Fanart' THEN 3
+                                  WHEN 'Screenshot' THEN 4
+                                  ELSE 5
+                              END,
+                              IsLocked DESC, IsPrimary DESC, Id DESC
+                    """;
+                cmd.Parameters.AddWithValue("$movie", movieId);
+                await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                    candidates.Add(reader.GetString(0));
+            }
+            if (await SqlitePriority.TableExistsAsync(connection, "GeneratedCoverInfo", token: cancellationToken)) {
+                await using SqliteCommand coverCmd = connection.CreateCommand();
+                coverCmd.CommandText = "SELECT GeneratedCoverPath FROM GeneratedCoverInfo WHERE MovieId=$movie AND trim(COALESCE(GeneratedCoverPath,''))<>'' LIMIT 1";
+                coverCmd.Parameters.AddWithValue("$movie", movieId);
+                string? gen = Convert.ToString(await coverCmd.ExecuteScalarAsync(cancellationToken));
+                if (!string.IsNullOrWhiteSpace(gen)) candidates.Add(gen);
+            }
+            foreach (string rawPath in candidates) {
+                string? existing = MediaStoragePathCompatibility.ResolveExistingPath(rawPath, imageRoot);
+                if (!string.IsNullOrWhiteSpace(existing)) {
+                    resolvedPath = existing;
+                    break;
+                }
+            }
+        }
+        if (string.IsNullOrWhiteSpace(resolvedPath))
+            throw new KeyNotFoundException("该影片暂无可用封面或截图文件。");
+
+        return await ReplaceActorAvatarAsync(actorId, resolvedPath, cancellationToken);
+    }
+
+    private void TryDeleteActorThumbnailCache(long actorId)
+    {
+        try {
+            string cacheDir = Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "actor-thumbnails"));
+            if (!Directory.Exists(cacheDir)) return;
+            foreach (string file in Directory.EnumerateFiles(cacheDir, $"actor-{actorId}-*", SearchOption.TopDirectoryOnly))
+                TryDelete(file);
+        } catch { }
     }
 
     public async Task<ImageMutationResult> CropCardAsync(long movieId, ImageCropCommand command,

@@ -91,6 +91,21 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         return new(normalizedType, movieFolder, movieFolder, fileName, fullPath);
     }
 
+    public async Task<MediaStorageResourcePath> ResolveForActorAvatarAsync(
+        long actorId,
+        string actorName,
+        string extension,
+        string? uniqueSuffix = null,
+        CancellationToken cancellationToken = default)
+    {
+        MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
+        string safeName = SafePathSegment(actorName);
+        string suffix = string.IsNullOrWhiteSpace(uniqueSuffix) ? "" : "-" + SafePathSegment(uniqueSuffix);
+        string fileName = $"{actorId}_{safeName}{suffix}{NormalizeExtension(extension)}";
+        string fullPath = Path.Combine(settings.RootPath, "Actresses", fileName);
+        return new("ActorAvatar", "Actresses", "Actresses", fileName, fullPath);
+    }
+
     public void EnsureDirectoryForWrite(string resourcePath)
     {
         string? directory = Path.GetDirectoryName(resourcePath);

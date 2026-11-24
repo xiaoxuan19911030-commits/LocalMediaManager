@@ -107,6 +107,7 @@ export async function prefetchAssetImageTickets(ids: number[]) {
 }
 
 const movieThumbnailRevisions = new Map<number, number>()
+const actorAvatarRevisions = new Map<number, number>()
 
 export function movieThumbnailUrl(movieId: number) {
   const rev = movieThumbnailRevisions.get(movieId) ?? 0
@@ -114,7 +115,8 @@ export function movieThumbnailUrl(movieId: number) {
 }
 
 export function actorAvatarUrl(actorId: number) {
-  return `${serverOrigin()}/api/actors/${actorId}/image?variant=thumbnail`
+  const rev = actorAvatarRevisions.get(actorId) ?? 0
+  return `${serverOrigin()}/api/actors/${actorId}/image?variant=thumbnail${rev > 0 ? `&rv=${rev}` : ''}`
 }
 
 export function peekResolvedImageResource(src?: string): string | undefined {
@@ -215,13 +217,19 @@ export function invalidateImageResource(resource: ImageResource) {
     cache.deleteMatching?.(`:actor:${resource.id}:`)
   }
 }
+export function invalidateActorAvatar(actorId: number) {
+  actorAvatarRevisions.set(actorId, (actorAvatarRevisions.get(actorId) ?? 0) + 1)
+  noImageActors.delete(actorNoImageKey(actorId))
+  prefetchedTickets.delete(ticketPrefetchKey('actor', actorId))
+  cache.deleteMatching?.(`:actor:${actorId}:`)
+}
 export function invalidateMovieImages(movieId: number) {
   movieThumbnailRevisions.set(movieId, (movieThumbnailRevisions.get(movieId) ?? 0) + 1)
   prefetchedTickets.delete(ticketPrefetchKey('movie', movieId))
   const marker = `:movie:${movieId}:`
   cache.deleteMatching?.(marker)
 }
-function clearImageResourceCache() { cache.clear(); prefetchedTickets.clear(); noImageActors.clear(); movieThumbnailRevisions.clear() }
+function clearImageResourceCache() { cache.clear(); prefetchedTickets.clear(); noImageActors.clear(); movieThumbnailRevisions.clear(); actorAvatarRevisions.clear() }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('lmm:runtime-changed', clearImageResourceCache)

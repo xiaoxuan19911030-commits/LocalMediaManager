@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { bridge, currentClientRuntime } from '@/services/bridge'
-import { invalidateMovieImages } from '@/services/imageResources'
+import { invalidateActorAvatar, invalidateMovieImages } from '@/services/imageResources'
 import { clearImageMemoryCacheForMovie } from '@/components/SmartImage'
 import { isDesktopClient } from '@/services/clientPlatform'
 import { selectFile } from '@/services/pathPicker'
@@ -30,5 +30,27 @@ export async function chooseAndReplaceMovieImage(movieId: number, type: string) 
   }
   invalidateMovieImages(movieId)
   clearImageMemoryCacheForMovie(movieId)
+  return result
+}
+
+export async function chooseAndReplaceActorAvatar(actorId: number) {
+  const selected = await selectFile('image', '.jpg,.jpeg,.png,.webp,.gif')
+  if (!selected) return undefined
+  let result
+  if (selected.file) {
+    result = await bridge.uploadActorAvatar(actorId, selected.file, selected.file.name)
+  } else {
+    const selectedPath = selected.path ?? null
+    if (!selectedPath) return undefined
+    if (isDesktopClient() && currentClientRuntime()?.serverMode === 'Remote') {
+      const raw = await invoke<ArrayBuffer | number[]>('read_image_file', { path: selectedPath })
+      const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw)
+      const fileName = pathBaseName(selectedPath, `avatar-${Date.now()}.jpg`)
+      result = await bridge.uploadActorAvatar(actorId, new Blob([bytes], { type: mimeFor(selectedPath) }), fileName)
+    } else if (isDesktopClient()) {
+      result = await bridge.replaceActorAvatar(actorId, selectedPath)
+    }
+  }
+  if (result) invalidateActorAvatar(actorId)
   return result
 }

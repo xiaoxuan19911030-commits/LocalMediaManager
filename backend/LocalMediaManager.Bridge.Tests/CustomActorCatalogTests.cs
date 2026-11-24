@@ -137,6 +137,252 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
         Assert.Equal("热带鱼", aliasSearch.Items[0].Name);
     }
 
+    [Fact]
+    public async Task DeduplicationClusteringAutoLinkDuplicateGroupsAndIncludeMissingSearchWork()
+    {
+        string libRoot = Path.Combine(root, "uncoded");
+        string ranDir3 = Path.Combine(libRoot, "冉冉学姐3");
+        string ranDir4 = Path.Combine(libRoot, "冉冉学姐4");
+        string mengDir = Path.Combine(libRoot, "萌白酱复出");
+        Directory.CreateDirectory(ranDir3);
+        Directory.CreateDirectory(ranDir4);
+        Directory.CreateDirectory(mengDir);
+
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'国产短片',1,0,$at,$at,'Local',1)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$normRoot,1,$at,$at)",
+                ("$root", libRoot), ("$normRoot", libRoot.ToUpperInvariant()), ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,ReleaseDate,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'','校园日记','',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,ReleaseDate,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'','周末出游','',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,ReleaseDate,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(3,'','萌白酱-11小魅魔','',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,ReleaseDate,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(4,'','小宝寻花-离线影片','',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+
+            string p1 = Path.Combine(ranDir3, "校园日记.mp4");
+            string p2 = Path.Combine(ranDir4, "周末出游.mp4");
+            string p3 = Path.Combine(mengDir, "萌白酱-11小魅魔.mp4");
+            string p4 = Path.Combine(libRoot, "小宝寻花-离线影片.mp4");
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(1,1,1,$p,$n,'校园日记.mp4','.mp4',10,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", p1), ("$n", p1.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(2,2,1,$p,$n,'周末出游.mp4','.mp4',10,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", p2), ("$n", p2.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(3,3,1,$p,$n,'萌白酱-11小魅魔.mp4','.mp4',10,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", p3), ("$n", p3.ToUpperInvariant()), ("$at", at));
+            // ExistsState='Missing' primary file for movie 4
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(4,4,1,$p,$n,'小宝寻花-离线影片.mp4','.mp4',10,'Video','Local',1,'Missing',0,$at,$at)",
+                ("$p", p4), ("$n", p4.ToUpperInvariant()), ("$at", at));
+
+            // Legacy duplicate User actors seeded directly in DB for ReadDuplicateGroupsAsync test
+            long fallbackCat = Convert.ToInt64(await new SqliteCommand("SELECT Id FROM ActorCategories ORDER BY SortOrder LIMIT 1", conn).ExecuteScalarAsync());
+            await ExecuteAsync(conn, "INSERT INTO Actors(Id,Name,NormalizedName,Alias,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(501,'桶主任','桶主任',NULL,'User',$cat,$at,$at)", ("$cat", fallbackCat), ("$at", at));
+            await ExecuteAsync(conn, "INSERT INTO Actors(Id,Name,NormalizedName,Alias,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(502,'桶主任的日常','桶主任的日常','桶主任','User',$cat,$at,$at)", ("$cat", fallbackCat), ("$at", at));
+            await ExecuteAsync(conn, "INSERT INTO Actors(Id,Name,NormalizedName,Alias,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(503,'完具','完具',NULL,'User',$cat,$at,$at)", ("$cat", fallbackCat), ("$at", at));
+            await ExecuteAsync(conn, "INSERT INTO Actors(Id,Name,NormalizedName,Alias,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(504,'完具酱酱m','完具酱酱m',NULL,'User',$cat,$at,$at)", ("$cat", fallbackCat), ("$at", at));
+        }
+
+        // 1. Creating actor strips self-alias and AutoLinkMatchedMovies links matching present movies
+        var (baoId, _, _, _) = await catalog.CreateCustomActorAsync(new("小宝寻花", Alias: "小宝寻花, Xiaobao", LinkMovieIds: [4]));
+        ActorDetailDto? bao = await ProductReader.ReadActorAsync(Database, baoId);
+        Assert.NotNull(bao);
+        Assert.Equal("Xiaobao", bao!.Alias);
+
+        // Missing ExistsState movie 4 is still visible on ActorDetailPage when include-missing is passed
+        MediaPageDto actorMovies = await ProductReader.AdvancedSearchAsync(Database, "", "", baoId, null, null, null, null, null, null, null, 0, "all", "all", "include-missing", "all", null, "newest", 48, 0);
+        Assert.Equal(1, actorMovies.Total);
+        Assert.Equal(4, actorMovies.Items[0].DataId);
+
+        var (mengId, _, mengLinked, _) = await catalog.CreateCustomActorAsync(new("萌白酱", AutoLinkMatchedMovies: true));
+        Assert.Equal(1, mengLinked);
+
+        // 2. Duplicate creation blocked by alias / core name match
+        await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.CreateCustomActorAsync(new("Xiaobao")));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.CreateCustomActorAsync(new("萌白酱复出")));
+
+        // 3. Global recommendations cluster 冉冉学姐3 + 冉冉学姐4 into single "冉冉学姐" bucket (MovieCount=2)
+        IReadOnlyList<ActorRecommendationDto> recs = await catalog.ReadRecommendationsAsync();
+        ActorRecommendationDto ranRec = Assert.Single(recs, r => r.Name == "冉冉学姐");
+        Assert.Equal(2, ranRec.MovieCount);
+
+        // Adopting with edited name + null CategoryId creates cleanly and links both movies
+        ActorRecommendationAdoptResult adoptRes = await catalog.AdoptRecommendationsAsync(new([
+            new("冉冉学姐主名", null, null, true, ranRec.MovieIds, OriginalName: ranRec.Name)
+        ]));
+        Assert.Equal(1, adoptRes.CreatedCount);
+        Assert.Equal(2, adoptRes.LinkedRelations);
+
+        // Re-adopting the alias merges into existing User actor without creating a duplicate
+        ActorRecommendationAdoptResult reAdopt = await catalog.AdoptRecommendationsAsync(new([
+            new("冉冉学姐", null, null, true, [1, 2])
+        ]));
+        Assert.Equal(0, reAdopt.CreatedCount);
+        Assert.Equal(1, reAdopt.MergedCount);
+
+        // 4. Duplicate groups detect high-confidence ("桶主任"+"桶主任的日常") & prefix-only ("完具"+"完具酱酱m")
+        IReadOnlyList<ActorDuplicateGroupDto> dupGroups = await catalog.ReadDuplicateGroupsAsync();
+        ActorDuplicateGroupDto bucketGroup = Assert.Single(dupGroups, g => g.Actors.Any(a => a.Id == 501) && g.Actors.Any(a => a.Id == 502));
+        Assert.True(bucketGroup.HighConfidence);
+        Assert.Equal("桶主任", bucketGroup.SuggestedTargetName);
+
+        ActorDuplicateGroupDto prefixGroup = Assert.Single(dupGroups, g => g.Actors.Any(a => a.Id == 503) && g.Actors.Any(a => a.Id == 504));
+        Assert.False(prefixGroup.HighConfidence);
+
+        // Merging without CategoryId succeeds and strips self-alias
+        ActorMergeMutationResult mergeNullCat = await catalog.MergeAsync(new([501, 502], "桶主任"));
+        Assert.True(mergeNullCat.Changed);
+        ActorDetailDto? mergedBucket = await ProductReader.ReadActorAsync(Database, mergeNullCat.TargetId);
+        Assert.NotNull(mergedBucket);
+        Assert.DoesNotContain("桶主任,", mergedBucket!.Alias ?? string.Empty);
+
+        // 5. Explicitly calling LinkMatchedMoviesAsync for a user actor works
+        ActorLinkMatchedResult linkCheck = await catalog.LinkMatchedMoviesAsync(mengId);
+        Assert.Equal(1, linkCheck.TotalMovies);
+    }
+
+    [Fact]
+    public async Task NestedFolderSegmentsBatchLinkAndFolderLibrarySearchWork()
+    {
+        string libRoot = Path.Combine(root, "folder-lib");
+        string huanNested = Path.Combine(libRoot, "焕儿", "日常视频");
+        string milaNested = Path.Combine(libRoot, "MilaGrace", "Season 1");
+        Directory.CreateDirectory(huanNested);
+        Directory.CreateDirectory(milaNested);
+
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'文件夹库',1,0,$at,$at,'Local',1)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$normRoot,1,$at,$at)",
+                ("$root", libRoot), ("$normRoot", libRoot.ToUpperInvariant()), ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,ReleaseDate,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'','001','',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,ReleaseDate,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'','002','',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+
+            string p1 = Path.Combine(huanNested, "001.mp4");
+            string p2 = Path.Combine(milaNested, "002.mp4");
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(1,1,1,$p,$n,'001.mp4','.mp4',10,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", p1), ("$n", p1.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(2,2,1,$p,$n,'002.mp4','.mp4',10,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", p2), ("$n", p2.ToUpperInvariant()), ("$at", at));
+        }
+
+        var (huanId, _, _, _) = await catalog.CreateCustomActorAsync(new("焕儿", AutoLinkMatchedMovies: false));
+        var (milaId, _, _, _) = await catalog.CreateCustomActorAsync(new("MilaGrace", AutoLinkMatchedMovies: false));
+
+        ActorLinkAllMatchedResult batchResult = await catalog.LinkAllCustomActorsMatchedMoviesAsync();
+        Assert.Equal(2, batchResult.ScannedActors);
+        Assert.Equal(2, batchResult.UpdatedActors);
+        Assert.Equal(2, batchResult.LinkedRelations);
+
+        ActorLinkAllMatchedResult secondPass = await catalog.LinkAllCustomActorsMatchedMoviesAsync();
+        Assert.Equal(0, secondPass.LinkedRelations);
+
+        MediaPageDto huanMovies = await ProductReader.AdvancedSearchAsync(
+            Database, "", "", huanId, null, null, null, null, null, null, null, 0,
+            "all", "all", "include-missing", "all", 1L, "newest", 48, 0);
+        Assert.Equal(1, huanMovies.Total);
+        Assert.Equal(1, huanMovies.Items[0].DataId);
+
+        MediaPageDto milaMovies = await ProductReader.AdvancedSearchAsync(
+            Database, "", "", milaId, null, null, null, null, null, null, null, 0,
+            "all", "all", "include-missing", "all", 1L, "newest", 48, 0);
+        Assert.Equal(1, milaMovies.Total);
+        Assert.Equal(2, milaMovies.Items[0].DataId);
+    }
+
+    [Fact]
+    public async Task UnlinkMoviesOnDeleteAndActorAvatarUploadOrFromMovieWork()
+    {
+        await SeedSampleMoviesAsync();
+
+        // 1. UnlinkMovies=false refuses while linked; UnlinkMovies=true unlinks MovieActors, deletes Actor, keeps Movies row
+        var (actorId, _, linked, _) = await catalog.CreateCustomActorAsync(new("临时误建演员", LinkMovieIds: [1]));
+        Assert.Equal(1, linked);
+        ImpactPreview preview = await catalog.PreviewDeleteAsync(actorId);
+        Assert.Equal(1, preview.AffectedMovies);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => catalog.DeleteAsync(actorId, new(preview.ConfirmationToken, UnlinkMovies: false)));
+
+        ImpactPreview preview2 = await catalog.PreviewDeleteAsync(actorId);
+        MutationResult unlinkedDelete = await catalog.DeleteAsync(actorId, new(preview2.ConfirmationToken, UnlinkMovies: true));
+        Assert.True(unlinkedDelete.Changed);
+        Assert.Null(await ProductReader.ReadActorAsync(Database, actorId));
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            long movieCount = Convert.ToInt64(await new SqliteCommand("SELECT COUNT(*) FROM Movies WHERE Id=1", conn).ExecuteScalarAsync());
+            long linkCount = Convert.ToInt64(await new SqliteCommand($"SELECT COUNT(*) FROM MovieActors WHERE ActorId={actorId}", conn).ExecuteScalarAsync());
+            Assert.Equal(1L, movieCount);
+            Assert.Equal(0L, linkCount);
+        }
+
+        // 2. ReplaceActorAvatarAsync stores locked User avatar under MediaStorage/Actresses and serves latest on subsequent upload
+        string mediaStorageRoot = Path.Combine(root, "data", "MediaStorage");
+        Directory.CreateDirectory(mediaStorageRoot);
+        var resolver = new MediaStoragePathResolver(Database, root, mediaStorageRoot);
+        var workflow = new ImageWorkflowService(Database, mediaStorageRoot, resolver);
+        await using var assetService = new ImageAssetService(Database, mediaStorageRoot);
+
+        byte[] png1 = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+        byte[] png2 = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mP8z8AARAwMjDAGACwBA/9fJ2+DAAAAAElFTkSuQmCC");
+        string uploadFile1 = Path.Combine(root, "avatar1.png");
+        string uploadFile2 = Path.Combine(root, "avatar2.png");
+        await File.WriteAllBytesAsync(uploadFile1, png1);
+        await File.WriteAllBytesAsync(uploadFile2, png2);
+
+        var (customId, _, _, _) = await catalog.CreateCustomActorAsync(new("有头像网红", LinkMovieIds: [1]));
+        ImageMutationResult firstRes = await workflow.ReplaceActorAvatarAsync(customId, uploadFile1);
+        Assert.True(firstRes.Changed);
+        ImageAssetContent? served1 = await assetService.ResolveActorAsync(customId, "thumbnail");
+        Assert.NotNull(served1);
+
+        ImageMutationResult secondRes = await workflow.ReplaceActorAvatarAsync(customId, uploadFile2);
+        Assert.True(secondRes.Changed);
+        ImageAssetContent? served2 = await assetService.ResolveActorAsync(customId, null);
+        Assert.NotNull(served2);
+        Assert.Equal(png2.LongLength, new FileInfo(served2!.Path).Length);
+
+        // 3. SetActorAvatarFromMovieAsync picks a linked movie's existing cover image
+        string moviePoster = Path.Combine(root, "movie1-poster.png");
+        await File.WriteAllBytesAsync(moviePoster, png1);
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,Width,Height,FileSize,IsPrimary,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt,CreatedAt,UpdatedAt) VALUES(1,NULL,'Poster',$p,1,1,$sz,1,'User',0,0,'image/png','Valid',$at,$at,$at)",
+                ("$p", moviePoster), ("$sz", png1.LongLength), ("$at", at));
+        }
+
+        ImageMutationResult fromMovieRes = await workflow.SetActorAvatarFromMovieAsync(customId, 1);
+        Assert.True(fromMovieRes.Changed);
+        ImageAssetContent? served3 = await assetService.ResolveActorAsync(customId, null);
+        Assert.NotNull(served3);
+        Assert.Equal(png1.LongLength, new FileInfo(served3!.Path).Length);
+    }
+
     private async Task SeedSampleMoviesAsync()
     {
         string libRoot = Path.Combine(root, "media");

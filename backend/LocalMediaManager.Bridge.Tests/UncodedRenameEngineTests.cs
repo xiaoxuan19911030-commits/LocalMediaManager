@@ -299,6 +299,38 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
         Assert.Contains(settingsAfter.CustomAliasRules!, a => a.From == "HongKongDoll" && a.To == "玩偶姐姐");
     }
 
+    [Fact]
+    public void FolderCreatorAndBracketExtractionHandleRealWorldNoiseAndPriority()
+    {
+        string libRoot = Path.Combine(root, "media");
+
+        Assert.Equal("玩偶姐姐", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "国产网红", "玩偶姐姐", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("跳跳羊", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "跳跳羊", "v", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("冉冉学姐", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "冉冉学姐3", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("桶主任", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "桶主任的日常", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("桶主任", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "桶主任日常", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("萌白酱", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "福利姬 萌白酱", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("萌白酱", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "萌白酱复出", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("MickLiter", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "MickLiter 2", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("可可幂", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "可可幂全集", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("樱花妹", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "超可爱樱花妹", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("小雨", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "模特小雨", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("小陈头", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "小陈头星选", "01.mp4"), libRoot, "Folder"));
+        Assert.Equal("91猫先生", UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, "91猫先生", "01.mp4"), libRoot, "Folder"));
+
+        foreach (string noiseFolder in new[] { "日常视频", "V3", "CJP9.5", "后入极品细腰翘臀", "强身健体之民间武术B区", "世界优秀巨型建筑纪录片", "2024" }) {
+            Assert.Null(UncodedTitleCleaner.ExtractFolderCreator(Path.Combine(libRoot, noiseFolder, "01.mp4"), libRoot, "Folder"));
+        }
+
+        Assert.Null(UncodedTitleCleaner.ExtractBracketedProtagonistCandidate("【极品主播】神仙颜值人气小仙女"));
+        Assert.Equal("白虎萝莉酱", UncodedTitleCleaner.ExtractBracketedProtagonistCandidate("【极品名器】见识真正的极品名器美穴『白虎萝莉酱』内射蝴蝶逼")?.Candidate);
+        Assert.Equal("露西宝宝", UncodedTitleCleaner.ExtractBracketedProtagonistCandidate("【极品网红】抖音超火『露西宝宝』首次大尺度")?.Candidate);
+        Assert.Equal("桥本香菜", UncodedTitleCleaner.ExtractBracketedProtagonistCandidate("糖心Vlog【桥本香菜】被鸽的周年庆")?.Candidate);
+        Assert.Null(UncodedTitleCleaner.ExtractBracketedProtagonistCandidate("性爱大战 美腿身材 硬邦邦美女【水印】"));
+        Assert.Equal("Diana Rider", UncodedTitleCleaner.ExtractBracketedProtagonistCandidate("[Diana Rider] p站- 「求求你别说！」继兄答应了")?.Candidate);
+        Assert.Null(UncodedTitleCleaner.ExtractBracketedProtagonistCandidate("【泄密】吉林少妇沈某家中"));
+    }
+
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)
     {
         await using var cmd = conn.CreateCommand();

@@ -345,8 +345,12 @@ public sealed class ProductWriter(string databasePath)
         string now = Now();
         string sources = ActorProfileService.MarkUserEdited((string?)before.ProfileFieldSourcesJson,
             new[] { "Alias", "Gender", "BirthDate", "Description", "HeightCm", "Cup", "BirthPlace", "ActivityPeriod" }, now);
+        string? sanitizedAlias = ActorCatalogService.MergeAliasStrings(
+            input.Alias is null ? (string?)before.Alias : input.Alias,
+            null,
+            name);
         await ExecuteAsync(connection, transaction, "UPDATE Actors SET Name=$name,NormalizedName=$normalized,Alias=$alias,Gender=$gender,BirthDate=$birth,Description=$description,HeightCm=$height,Cup=$cup,BirthPlace=$place,ActivityPeriod=$period,ProfileFieldSourcesJson=$sources,UpdatedAt=$at WHERE Id=$id",
-            ("$name", name), ("$normalized", Normalize(name)), ("$alias", input.Alias?.Trim() ?? before.Alias), ("$gender", input.Gender ?? before.Gender),
+            ("$name", name), ("$normalized", Normalize(name)), ("$alias", sanitizedAlias), ("$gender", input.Gender ?? before.Gender),
             ("$birth", input.BirthDate?.Trim() ?? before.BirthDate), ("$description", input.Description?.Trim() ?? before.Description),
             ("$height", input.HeightCm ?? before.HeightCm), ("$cup", input.Cup?.Trim() ?? before.Cup), ("$place", input.BirthPlace?.Trim() ?? before.BirthPlace),
             ("$period", input.ActivityPeriod?.Trim() ?? before.ActivityPeriod), ("$sources", sources), ("$at", now), ("$id", actorId));

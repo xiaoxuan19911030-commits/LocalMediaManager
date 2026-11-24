@@ -5,7 +5,7 @@ import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import HandymanRoundedIcon from '@mui/icons-material/HandymanRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, MenuItem, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
@@ -15,10 +15,10 @@ import { FloatingPagination } from '@/components/workspace/FloatingPagination'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { useAdaptiveGridPageSize } from '@/components/workspace/useAdaptiveGridPageSize'
 import { bridge } from '@/services/bridge'
-import { prefetchActorImageTickets } from '@/services/imageResources'
+import { prefetchActorImageTickets, actorAvatarUrl } from '@/services/imageResources'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
-import type { ActorCategory, ActorRepairPreview, EntityCard, MediaLibrary, TagCategory } from '@/types/media'
+import type { ActorRepairPreview, EntityCard, MediaLibrary, TagCategory } from '@/types/media'
 
 const defaultPageSize = 48
 const readable = (value: string) => value && !value.includes('\uFFFD') ? value : '名称待修复'
@@ -58,8 +58,9 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [query, setQuery] = useState(savedBrowseState.query ?? '')
   const [sort, setSort] = useState(savedBrowseState.sort ?? 'count')
   const [libraryId, setLibraryId] = useState(actorMode ? (savedBrowseState.libraryId ?? 0) : 0)
-  const [actorCategoryId, setActorCategoryId] = useState(actorMode ? (savedBrowseState.actorCategoryId ?? 0) : 0)
-  const [actorCategories, setActorCategories] = useState<ActorCategory[]>([])
+  const [actorCategoryId, setActorCategoryId] = useState(
+    actorMode && savedBrowseState.actorCategoryId === -1 ? -1 : 0,
+  )
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -133,7 +134,6 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   useEffect(() => {
     if (!actorMode) return
     bridge.libraries().then(setLibraries).catch(() => undefined)
-    bridge.actorGroups().then(setActorCategories).catch(() => undefined)
   }, [actorMode])
   useEffect(() => {
     if (!customTagMode) return
@@ -315,10 +315,13 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   }
 
   const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={meta.searchPlaceholder} sx={customTagMode ? { width: 'min(600px, 100%)', maxWidth: '100%' } : { width: '100%', minWidth: 0, maxWidth: '100%' }}/>
-  const filters = <Box sx={{ display: 'flex', gap: customTagMode ? 1.25 : .75, flexWrap: customTagMode ? 'wrap' : 'nowrap', minWidth: 0, overflowX: 'visible' }}>
-    {actorMode && <TextField select size="small" label="演员分类" value={actorCategoryId} onChange={(event) => { setPage(1); setActorCategoryId(Number(event.target.value)) }} sx={{ width: 156, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}><MenuItem value={0}>全部演员</MenuItem><MenuItem value={-1}>仅自定义演员</MenuItem><MenuItem value={-2}>仅刮削演员</MenuItem>{actorCategories.map((cat) => <MenuItem key={cat.id} value={cat.id}>{cat.name}（{cat.actors.length}）</MenuItem>)}</TextField>}
+  const filters = <Box sx={{ display: 'flex', alignItems: 'center', gap: customTagMode ? 1.25 : .75, flexWrap: customTagMode ? 'wrap' : 'nowrap', minWidth: 0, overflowX: 'visible' }}>
     {actorMode && <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ width: 156, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}><MenuItem value={0}>全部媒体库</MenuItem>{libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}</TextField>}
     <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value) }} sx={customTagMode ? { width: 150 } : { width: 132, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}><MenuItem value="count">作品数量</MenuItem><MenuItem value="name">名称排序</MenuItem></TextField>
+    {actorMode && <ToggleButtonGroup exclusive size="small" value={actorCategoryId} onChange={(_, next) => { if (next === null) return; setPage(1); setActorCategoryId(next as number) }} sx={{ flexWrap: 'nowrap', flex: '0 0 auto', gap: .75, '& .MuiToggleButtonGroup-grouped': { mx: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'nowrap', px: 1, height: 36 } }}>
+      <ToggleButton value={0}>全部</ToggleButton>
+      <ToggleButton value={-1}>自定义</ToggleButton>
+    </ToggleButtonGroup>}
   </Box>
 
   const stats = customTagMode ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
@@ -373,7 +376,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       <Dialog open={mergeDialogOpen} onClose={() => setMergeDialogOpen(false)} fullWidth maxWidth="xs"><DialogTitle>合并标签</DialogTitle><DialogContent dividers><Typography variant="body2" color="text.secondary" sx={{ mb: .75 }}>已选择 {mergeTagIds.length} 个标签</Typography><Box sx={{ display: 'flex', flexWrap: 'wrap', gap: .75, mb: 1.5 }}>{mergeTagIds.map(id => { const tag = tagCategories.flatMap(category => category.tags).find(item => item.id === id); return tag ? <Box key={tag.id} sx={{ px: 1, py: .4, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'action.hover' }}>{tag.name}</Box> : null })}</Box><TextField autoFocus fullWidth size="small" label="合并后的新名称" value={mergeName} onChange={(event) => setMergeName(event.target.value)} sx={{ mb: 1.5 }} /><TextField select fullWidth size="small" label="合并后所属分类" value={mergeCategoryId} onChange={(event) => setMergeCategoryId(Number(event.target.value))}>{tagCategories.filter(category => !category.isSystem).map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}</TextField><Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>将保留来源标签的全部影片关联，并自动去重。</Typography></DialogContent><DialogActions><Button onClick={() => setMergeDialogOpen(false)}>取消</Button><Button variant="contained" disabled={mergeTagIds.length < 2 || !mergeName.trim() || mergeCategoryId === ''} onClick={mergeTags}>保存</Button></DialogActions></Dialog>
     </>}    {!customTagMode && (items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: actorMode ? 'repeat(auto-fill,minmax(min(100%,150px),1fr))' : 'repeat(auto-fill,minmax(min(100%,155px),1fr))', gap: 1.25, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
       {items.map((item) => <Card key={item.id} sx={{ display: 'flex', flexDirection: 'column' }}><CardActionArea onClick={() => open(item)} sx={{ flex: 1 }}><CardContent sx={{ display: 'flex', flexDirection: actorMode ? 'column' : 'row', alignItems: 'center', gap: 1.25, textAlign: actorMode ? 'center' : 'left' }}>
-        {actorMode ? <ResourceAvatar src={item.imageUrl} alt={readable(item.name)} sx={{ width: 82, height: 82, bgcolor: 'action.selected' }}>{icon}</ResourceAvatar> : <Box sx={{ width: 38, height: 38, borderRadius: 2, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center' }}>{icon}</Box>}
+        {actorMode ? <ResourceAvatar src={actorAvatarUrl(item.id)} alt={readable(item.name)} sx={{ width: 82, height: 82, bgcolor: 'action.selected' }}>{icon}</ResourceAvatar> : <Box sx={{ width: 38, height: 38, borderRadius: 2, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center' }}>{icon}</Box>}
         <Box sx={{ minWidth: 0, flex: 1 }}><Typography noWrap sx={{ fontWeight: 800 }}>{readable(item.name)}</Typography><Typography variant="body2" color="text.secondary">{item.movieCount} 部影片</Typography></Box>
       </CardContent></CardActionArea>{(actorMode || customTagMode) && <CardActions sx={{ justifyContent: 'flex-end', pt: 0 }}><Tooltip title="编辑"><IconButton size="small" onClick={() => startEdit(item)}><EditRoundedIcon fontSize="small"/></IconButton></Tooltip>{customTagMode && <Tooltip title="删除"><IconButton size="small" color="error" onClick={() => requestDelete(item)}><DeleteOutlineRoundedIcon fontSize="small"/></IconButton></Tooltip>}</CardActions>}</Card>)}
     </Box> : <EmptyState title="没有匹配内容" description="尝试清除搜索条件。"/>)}

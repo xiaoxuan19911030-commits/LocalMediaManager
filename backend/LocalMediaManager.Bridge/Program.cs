@@ -1164,11 +1164,17 @@ app.MapPut("/api/actors/{actorId:long}", async (long actorId, ActorCommand comma
     Results.Ok(await writer.UpdateActorAsync(actorId, command)));
 app.MapPut("/api/actors/{actorId:long}/category", async (long actorId, ActorCategoryAssignmentCommand command, ActorCatalogService catalog) =>
     Results.Ok(await catalog.AssignCategoryAsync(actorId, command)));
+app.MapGet("/api/actors/duplicates", async (ActorCatalogService catalog) =>
+    Results.Ok(await catalog.ReadDuplicateGroupsAsync(bridgeUrl)));
+app.MapPost("/api/actors/{actorId:long}/link-matched", async (long actorId, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.LinkMatchedMoviesAsync(actorId)));
+app.MapPost("/api/actors/link-matched-all", async (ActorCatalogService catalog) =>
+    Results.Ok(await catalog.LinkAllCustomActorsMatchedMoviesAsync()));
 app.MapPost("/api/actors/merge", async (ActorMergeCommand command, ActorCatalogService catalog) =>
     Results.Ok(await catalog.MergeAsync(command)));
 app.MapGet("/api/actors/{actorId:long}/delete-preview", async (long actorId, ActorCatalogService catalog) =>
     Results.Ok(await catalog.PreviewDeleteAsync(actorId)));
-app.MapPost("/api/actors/{actorId:long}/delete", async (long actorId, ConfirmCommand command, ActorCatalogService catalog) =>
+app.MapPost("/api/actors/{actorId:long}/delete", async (long actorId, ActorDeleteCommand command, ActorCatalogService catalog) =>
     Results.Ok(await catalog.DeleteAsync(actorId, command)));
 app.MapGet("/api/actors/recommendations", async (long? movieId, int? limit, ActorCatalogService catalog) =>
     Results.Ok(await catalog.ReadRecommendationsAsync(movieId, limit ?? 80)));
@@ -1352,6 +1358,22 @@ app.MapGet("/api/actors/{actorId:long}/image", async (long actorId, string? vari
     ImageAssetContent? content = await images.ResolveActorAsync(actorId, variant, token);
     return content is null ? Results.NotFound() : CachedImageResult(context, content);
 });
+
+app.MapPost("/api/actors/{actorId:long}/image/replace", async (long actorId, ImageReplaceCommand command, ImageWorkflowService service, CancellationToken token) =>
+    Results.Ok(await service.ReplaceActorAvatarAsync(actorId, command.Path, token)));
+
+app.MapPost("/api/actors/{actorId:long}/image/upload", async (long actorId, HttpRequest request, ImageWorkflowService service, CancellationToken token) => {
+    IHttpMaxRequestBodySizeFeature? requestSize = request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+    if (requestSize is { IsReadOnly: false }) requestSize.MaxRequestBodySize = 65L * 1024 * 1024;
+    if (!request.HasFormContentType) return Results.BadRequest("必须使用 multipart/form-data。");
+    IFormFile? file = (await request.ReadFormAsync(token)).Files.GetFile("file");
+    if (file is null) return Results.BadRequest("图片文件缺失。");
+    await using StagedImageUpload staged = await ImageUploadStaging.StageAsync(file, token);
+    return Results.Ok(await service.ReplaceActorAvatarAsync(actorId, staged.Path, token));
+}).DisableAntiforgery();
+
+app.MapPost("/api/actors/{actorId:long}/image/from-movie", async (long actorId, ActorAvatarFromMovieCommand command, ImageWorkflowService service, CancellationToken token) =>
+    Results.Ok(await service.SetActorAvatarFromMovieAsync(actorId, command.MovieId, token)));
 
 app.MapGet("/api/actors/{actorId:long}", async (long actorId) => {
     if (!File.Exists(databasePath)) return Results.NotFound();

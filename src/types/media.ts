@@ -327,9 +327,13 @@ export interface ActorRecommendation {
   sampleTitles: string[]
   existingActorId?: number
   alreadyLinked?: boolean
+  suggestedAliases?: string[]
 }
-export interface ActorRecommendationAdoptItem { name: string; alias?: string; categoryId: number; linkMatchedMovies: boolean; movieIds?: number[] }
-export interface ActorRecommendationAdoptResult { createdCount: number; promotedCount: number; linkedRelations: number; message: string }
+export interface ActorRecommendationAdoptItem { name: string; alias?: string; categoryId?: number; linkMatchedMovies: boolean; movieIds?: number[]; originalName?: string }
+export interface ActorRecommendationAdoptResult { createdCount: number; promotedCount: number; linkedRelations: number; message: string; mergedCount?: number }
+export interface ActorDuplicateGroup { groupKey: string; suggestedTargetName: string; reason: string; highConfidence: boolean; actors: CustomActorOption[] }
+export interface ActorLinkMatchedResult { actorId: number; linkedCount: number; totalMovies: number; message: string }
+export interface ActorLinkAllMatchedResult { scannedActors: number; updatedActors: number; linkedRelations: number; message: string }
 export interface ActorMergeResult { changed: boolean; auditId: number; message: string; targetId: number; movieCount: number }
 export interface EntityPageResult { items: EntityCard[]; total: number; limit: number; offset: number }
 export interface AllEntitiesPageResult { items: TypedEntityCard[]; total: number; limit: number; offset: number }

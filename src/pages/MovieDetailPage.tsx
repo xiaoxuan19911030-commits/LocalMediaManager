@@ -64,7 +64,7 @@ import { actorAvatarUrl, invalidateMovieImages, prefetchActorImageTickets, prefe
 import { clientCapabilities } from '@/services/clientPlatform'
 import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
-import type { ActorCategory, ActorRecommendation, AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem } from '@/types/media'
+import type { ActorRecommendation, AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 
@@ -554,8 +554,6 @@ export default function MovieDetailPage() {
   const [selectedActors, setSelectedActors] = useState<NamedItem[]>([])
   const [actorSearch, setActorSearch] = useState('')
   const [movieActorRecs, setMovieActorRecs] = useState<ActorRecommendation[]>([])
-  const [actorCategories, setActorCategories] = useState<ActorCategory[]>([])
-  const [quickActorCategoryId, setQuickActorCategoryId] = useState<number | ''>('')
   const [creatingInlineActor, setCreatingInlineActor] = useState(false)
 
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
@@ -1175,16 +1173,11 @@ export default function MovieDetailPage() {
     setActorSearch('')
     setMovieActorRecs([])
     setActorDialog(true)
-    void Promise.all([
-      bridge.actorRecommendations(movie.id, 12).catch(() => []),
-      bridge.actorGroups().catch(() => []),
-    ]).then(([recs, groups]) => {
-      setMovieActorRecs(recs)
-      setActorCategories(groups)
-      if (groups.length > 0) setQuickActorCategoryId(groups[0].id)
-    })
+    void bridge.actorRecommendations(movie.id, 12)
+      .catch(() => [])
+      .then((recs) => setMovieActorRecs(recs))
   }
-  const addQuickActor = async (name: string, existingId?: number, suggestedCategory?: string) => {
+  const addQuickActor = async (name: string, existingId?: number) => {
     const cleanName = name.trim()
     if (!cleanName || creatingInlineActor) return
     if (existingId) {
@@ -1196,11 +1189,7 @@ export default function MovieDetailPage() {
     }
     setCreatingInlineActor(true)
     try {
-      const targetCatId = (suggestedCategory
-        ? actorCategories.find(c => c.name === suggestedCategory)?.id
-        : undefined)
-        ?? (typeof quickActorCategoryId === 'number' ? quickActorCategoryId : actorCategories[0]?.id)
-      const created = await bridge.createActor({ name: cleanName, categoryId: targetCatId })
+      const created = await bridge.createActor({ name: cleanName, autoLinkMatchedMovies: true })
       const next = { id: created.id, name: cleanName }
       setSelectedActors(curr => curr.some(a => a.id === created.id) ? curr : [...curr, next])
       setActorOptions(curr => curr.some(a => a.id === created.id) ? curr : [next, ...curr])
@@ -1946,7 +1935,7 @@ export default function MovieDetailPage() {
                         variant="outlined"
                         disabled={creatingInlineActor}
                         label={rec.existingActorId ? `＋ 关联已有：${rec.name}` : `＋ 推荐新建并添加：${rec.name}`}
-                        onClick={() => void addQuickActor(rec.name, rec.existingActorId, rec.suggestedCategory)}
+                        onClick={() => void addQuickActor(rec.name, rec.existingActorId)}
                       />
                     </Tooltip>
                   ))}
@@ -1966,19 +1955,7 @@ export default function MovieDetailPage() {
             renderInput={(params) => <TextField {...params} autoFocus label="搜索并选择演员（支持输入新演员名）" margin="dense"/>}
           />
           {actorSearch.trim().length >= 2 && !actorOptions.some(o => o.name.toLowerCase() === actorSearch.trim().toLowerCase()) && (
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
-              {actorCategories.length > 0 && (
-                <TextField
-                  select
-                  size="small"
-                  label="归属分类"
-                  value={quickActorCategoryId}
-                  onChange={(e) => setQuickActorCategoryId(Number(e.target.value))}
-                  sx={{ minWidth: 165 }}
-                >
-                  {actorCategories.map(c => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
-                </TextField>
-              )}
+            <Box>
               <Button
                 variant="outlined"
                 size="small"
@@ -1988,7 +1965,7 @@ export default function MovieDetailPage() {
               >
                 {creatingInlineActor ? '创建中…' : `新建自定义演员「${actorSearch.trim()}」`}
               </Button>
-            </Stack>
+            </Box>
           )}
         </Stack>
       </DialogContent>

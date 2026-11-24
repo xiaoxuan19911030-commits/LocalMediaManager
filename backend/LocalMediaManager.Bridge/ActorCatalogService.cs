@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
@@ -14,10 +15,11 @@ public sealed record CustomActorCreateCommand(
     string? BirthDate = null,
     string? Description = null,
     long? CategoryId = null,
-    IReadOnlyList<long>? LinkMovieIds = null);
+    IReadOnlyList<long>? LinkMovieIds = null,
+    bool AutoLinkMatchedMovies = false);
 public sealed record CustomActorOptionDto(long Id, string Name, string? Alias, long MovieCount, long CategoryId, string? ImageUrl);
 public sealed record ActorCategoryDto(long Id, string Name, int SortOrder, bool IsSystem, IReadOnlyList<CustomActorOptionDto> Actors);
-public sealed record ActorMergeCommand(IReadOnlyList<long> SourceActorIds, string TargetName, long CategoryId);
+public sealed record ActorMergeCommand(IReadOnlyList<long> SourceActorIds, string TargetName, long? CategoryId = null);
 public sealed record ActorMergeMutationResult(bool Changed, long AuditId, string Message, long TargetId, long MovieCount);
 public sealed record ActorRecommendationDto(
     string Name,
@@ -28,16 +30,27 @@ public sealed record ActorRecommendationDto(
     IReadOnlyList<long> MovieIds,
     IReadOnlyList<string> SampleTitles,
     long? ExistingActorId = null,
-    bool AlreadyLinked = false);
+    bool AlreadyLinked = false,
+    IReadOnlyList<string>? SuggestedAliases = null);
 public sealed record ActorRecommendationAdoptItem(
     string Name,
     string? Alias,
-    long CategoryId,
+    long? CategoryId,
     bool LinkMatchedMovies,
-    IReadOnlyList<long>? MovieIds = null);
+    IReadOnlyList<long>? MovieIds = null,
+    string? OriginalName = null);
 public sealed record ActorRecommendationAdoptCommand(IReadOnlyList<ActorRecommendationAdoptItem> Items);
 public sealed record ActorRecommendationIgnoreCommand(IReadOnlyList<string> Names);
-public sealed record ActorRecommendationAdoptResult(int CreatedCount, int PromotedCount, int LinkedRelations, string Message);
+public sealed record ActorRecommendationAdoptResult(int CreatedCount, int PromotedCount, int LinkedRelations, string Message, int MergedCount = 0);
+public sealed record ActorDuplicateGroupDto(
+    string GroupKey,
+    string SuggestedTargetName,
+    string Reason,
+    bool HighConfidence,
+    IReadOnlyList<CustomActorOptionDto> Actors);
+public sealed record ActorLinkMatchedResult(long ActorId, int LinkedCount, long TotalMovies, string Message);
+public sealed record ActorLinkAllMatchedResult(int ScannedActors, int UpdatedActors, int LinkedRelations, string Message);
+public sealed record ActorDeleteCommand(string ConfirmationToken, bool UnlinkMovies = false);
 
 public sealed class ActorCatalogService(string databasePath)
 {
@@ -71,9 +84,10 @@ public sealed class ActorCatalogService(string databasePath)
         string prefix = string.IsNullOrWhiteSpace(bridgeUrl) ? string.Empty : bridgeUrl.TrimEnd('/');
         await using (var command = connection.CreateCommand()) {
             command.CommandText = """
-                SELECT a.Id, a.Name, a.Alias, a.CategoryId, COUNT(DISTINCT ma.MovieId) AS MovieCount
+                SELECT a.Id, a.Name, a.Alias, a.CategoryId, COUNT(DISTINCT m.Id) AS MovieCount
                   FROM Actors a
                   LEFT JOIN MovieActors ma ON ma.ActorId=a.Id
+                  LEFT JOIN Movies m ON m.Id=ma.MovieId
                  WHERE a.Id>0 AND a.Source='User'
                  GROUP BY a.Id, a.Name, a.Alias, a.CategoryId
                 """;
@@ -81,7 +95,8 @@ public sealed class ActorCatalogService(string databasePath)
             while (await reader.ReadAsync()) {
                 long id = reader.GetInt64(0);
                 string name = reader.GetString(1);
-                string? alias = reader.IsDBNull(2) ? null : reader.GetString(2);
+                string? rawAlias = reader.IsDBNull(2) ? null : reader.GetString(2);
+                string? alias = MergeAliasStrings(rawAlias, null, name);
                 long categoryId = reader.IsDBNull(3) ? fallbackCategoryId : reader.GetInt64(3);
                 long movieCount = reader.GetInt64(4);
                 if (!actorsByCategory.TryGetValue(categoryId, out var list))
@@ -186,27 +201,33 @@ public sealed class ActorCatalogService(string databasePath)
     {
         string name = ValidateName(input.Name, "演员");
         string normalized = Normalize(name);
-        string? alias = string.IsNullOrWhiteSpace(input.Alias) ? null : input.Alias.Trim();
+        string? alias = MergeAliasStrings(input.Alias, null, name);
         string? birthDate = string.IsNullOrWhiteSpace(input.BirthDate) ? null : input.BirthDate.Trim();
         string? description = string.IsNullOrWhiteSpace(input.Description) ? null : input.Description.Trim();
-        long[] movieIds = (input.LinkMovieIds ?? []).Where(id => id > 0).Distinct().ToArray();
+        long[] explicitMovieIds = (input.LinkMovieIds ?? []).Where(id => id > 0).Distinct().ToArray();
 
         await using var connection = await OpenAsync();
         await EnsureSchemaReadyAsync(connection);
         await using var tx = await connection.BeginTransactionAsync();
         long categoryId = await ResolveCategoryIdAsync(connection, (SqliteTransaction)tx, input.CategoryId);
 
-        (long existingId, string? existingSource, string? existingAlias) = await FindActorByNormalizedNameAsync(connection, (SqliteTransaction)tx, normalized);
+        (long existingId, string? existingName, string? existingSource, string? existingAlias) =
+            await FindMatchingActorAsync(connection, (SqliteTransaction)tx, name, alias);
         string now = Now();
         long actorId;
         bool promoted = false;
         long auditId;
+        string finalName;
+        string? finalAlias;
         if (existingId > 0) {
             if (string.Equals(existingSource, "User", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("同名自定义演员已存在。");
+                throw new InvalidOperationException($"已存在相同或别名冲突的自定义演员「{existingName}」，请直接编辑或合并。");
 
             promoted = true;
-            string? mergedAlias = MergeAliasStrings(existingAlias, alias);
+            finalName = string.IsNullOrWhiteSpace(existingName) ? name : existingName;
+            string? extraAlias = !string.Equals(CanonicalKey(finalName), CanonicalKey(name), StringComparison.Ordinal) ? name : null;
+            string? incomingAliases = MergeAliasStrings(alias, extraAlias, finalName);
+            finalAlias = MergeAliasStrings(existingAlias, incomingAliases, finalName);
             await ExecuteAsync(connection, tx, """
                 UPDATE Actors
                    SET Source='User',
@@ -217,27 +238,35 @@ public sealed class ActorCatalogService(string databasePath)
                        Description=COALESCE($desc, Description),
                        UpdatedAt=$at
                  WHERE Id=$id
-                """, ("$category", categoryId), ("$alias", mergedAlias), ("$gender", input.Gender),
+                """, ("$category", categoryId), ("$alias", finalAlias), ("$gender", input.Gender),
                 ("$birth", birthDate), ("$desc", description), ("$at", now), ("$id", existingId));
             actorId = existingId;
             auditId = await AuditAsync(connection, tx, "ActorPromoteCustom", "Actor", actorId,
                 new { Source = existingSource, Alias = existingAlias },
-                new { Name = name, CategoryId = categoryId, Alias = mergedAlias });
+                new { Name = finalName, CategoryId = categoryId, Alias = finalAlias });
         } else {
+            finalName = name;
+            finalAlias = alias;
             actorId = await ScalarAsync(connection, tx, """
                 INSERT INTO Actors(Name,NormalizedName,SortName,Alias,Gender,BirthDate,Description,ExternalId,LegacySource,LegacyId,Source,CategoryId,CreatedAt,UpdatedAt)
                 VALUES($name,$normalized,$name,$alias,$gender,$birth,$desc,NULL,'User',NULL,'User',$category,$at,$at);
                 SELECT last_insert_rowid();
-                """, ("$name", name), ("$normalized", normalized), ("$alias", alias), ("$gender", input.Gender),
+                """, ("$name", name), ("$normalized", normalized), ("$alias", finalAlias), ("$gender", input.Gender),
                 ("$birth", birthDate), ("$desc", description), ("$category", categoryId), ("$at", now));
             auditId = await AuditAsync(connection, tx, "ActorCreate", "Actor", actorId, null,
-                new { Id = actorId, Name = name, Alias = alias, CategoryId = categoryId });
+                new { Id = actorId, Name = name, Alias = finalAlias, CategoryId = categoryId });
         }
 
-        int linked = await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, movieIds, now);
+        IEnumerable<long> targetMovieIds = explicitMovieIds;
+        if (input.AutoLinkMatchedMovies) {
+            IReadOnlyList<long> matchedMovieIds = await FindMatchedMovieIdsForActorAsync(
+                connection, (SqliteTransaction)tx, finalName, SplitAliases(finalAlias));
+            targetMovieIds = explicitMovieIds.Concat(matchedMovieIds).Distinct().ToArray();
+        }
+        int linked = await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, targetMovieIds, now);
         await tx.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
-        string msg = promoted ? $"已将「{name}」纳入自定义演员分类。" : "自定义演员已创建。";
+        string msg = promoted ? $"已将「{finalName}」纳入自定义演员。" : "自定义演员已创建。";
         if (linked > 0) msg += $" 并关联 {linked} 部影片。";
         return (actorId, promoted, linked, new(true, auditId, msg));
     }
@@ -271,8 +300,7 @@ public sealed class ActorCatalogService(string databasePath)
         await using var connection = await OpenAsync();
         await EnsureSchemaReadyAsync(connection);
         await using var tx = await connection.BeginTransactionAsync();
-        if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM ActorCategories WHERE Id=$id", ("$id", input.CategoryId)) == 0)
-            throw new KeyNotFoundException("合并目标分类不存在。");
+        long targetCategoryId = await ResolveCategoryIdAsync(connection, (SqliteTransaction)tx, input.CategoryId);
 
         var sourceRows = new List<(long Id, string Name, string? Alias)>();
         foreach (long id in sources) {
@@ -288,9 +316,9 @@ public sealed class ActorCatalogService(string databasePath)
 
         string? mergedAliases = null;
         foreach (var row in sourceRows) {
-            if (!string.Equals(row.Name, name, StringComparison.OrdinalIgnoreCase))
-                mergedAliases = MergeAliasStrings(mergedAliases, row.Name);
-            mergedAliases = MergeAliasStrings(mergedAliases, row.Alias);
+            if (!string.Equals(CanonicalKey(row.Name), CanonicalKey(name), StringComparison.Ordinal))
+                mergedAliases = MergeAliasStrings(mergedAliases, row.Name, name);
+            mergedAliases = MergeAliasStrings(mergedAliases, row.Alias, name);
         }
 
         string now = Now();
@@ -303,13 +331,13 @@ public sealed class ActorCatalogService(string databasePath)
                 VALUES($name,$normalized,$name,$alias,NULL,'User',NULL,'User',$category,$at,$at);
                 SELECT last_insert_rowid();
                 """, ("$name", name), ("$normalized", normalized), ("$alias", mergedAliases),
-                ("$category", input.CategoryId), ("$at", now));
+                ("$category", targetCategoryId), ("$at", now));
         } else {
             string? targetAlias = await ScalarStringAsync(connection, tx, "SELECT COALESCE(Alias,'') FROM Actors WHERE Id=$id", ("$id", targetId));
-            string? combinedAlias = MergeAliasStrings(targetAlias, mergedAliases);
+            string? combinedAlias = MergeAliasStrings(targetAlias, mergedAliases, name);
             await ExecuteAsync(connection, tx,
                 "UPDATE Actors SET Name=$name,NormalizedName=$normalized,Alias=$alias,Source='User',CategoryId=$category,UpdatedAt=$at WHERE Id=$id",
-                ("$name", name), ("$normalized", normalized), ("$alias", combinedAlias), ("$category", input.CategoryId), ("$at", now), ("$id", targetId));
+                ("$name", name), ("$normalized", normalized), ("$alias", combinedAlias), ("$category", targetCategoryId), ("$at", now), ("$id", targetId));
         }
 
         foreach (long sourceId in sources) {
@@ -325,7 +353,7 @@ public sealed class ActorCatalogService(string databasePath)
         long movieCount = await ScalarAsync(connection, tx, "SELECT COUNT(DISTINCT MovieId) FROM MovieActors WHERE ActorId=$id", ("$id", targetId));
         long audit = await AuditAsync(connection, tx, "ActorMerge", "Actor", targetId,
             new { SourceActorIds = sources, Names = sourceRows.Select(s => s.Name).ToArray() },
-            new { TargetId = targetId, Name = name, Alias = mergedAliases, CategoryId = input.CategoryId });
+            new { TargetId = targetId, Name = name, Alias = mergedAliases, CategoryId = targetCategoryId });
         await tx.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
         return new(true, audit, $"已合并为「{name}」，保留 {movieCount} 部关联影片并汇总别名。", targetId, movieCount);
@@ -348,10 +376,10 @@ public sealed class ActorCatalogService(string databasePath)
         long count = await ScalarAsync(connection, null, "SELECT COUNT(DISTINCT MovieId) FROM MovieActors WHERE ActorId=$id", ("$id", actorId));
         string token = GrantDelete(actorId);
         return new("DeleteCustomActor", actorId, name, count, token,
-            count > 0 ? [$"该自定义演员当前关联 {count} 部影片，请先取消关联或合并后再删除。"] : []);
+            count > 0 ? [$"该自定义演员当前关联 {count} 部影片；若要删除，可勾选「解除全部影片关联并删除」（仅移除演员关联，不会删除影片与磁盘文件）。"] : []);
     }
 
-    public async Task<MutationResult> DeleteAsync(long actorId, ConfirmCommand input)
+    public async Task<MutationResult> DeleteAsync(long actorId, ActorDeleteCommand input)
     {
         ConsumeDelete(input.ConfirmationToken, actorId);
         await using var connection = await OpenAsync();
@@ -366,16 +394,32 @@ public sealed class ActorCatalogService(string databasePath)
         await r.DisposeAsync();
         if (!string.Equals(source, "User", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("仅支持删除自定义演员。");
-        long relationCount = await ScalarAsync(connection, null, "SELECT COUNT(*) FROM MovieActors WHERE ActorId=$id", ("$id", actorId));
-        if (relationCount > 0)
-            throw new InvalidOperationException($"演员“{name}”仍关联 {relationCount} 部影片，请先移除关联或使用合并；不会强制删除。");
+        long relationCount = await ScalarAsync(connection, null, "SELECT COUNT(DISTINCT MovieId) FROM MovieActors WHERE ActorId=$id", ("$id", actorId));
+        if (relationCount > 0 && !input.UnlinkMovies)
+            throw new InvalidOperationException($"演员“{name}”仍关联 {relationCount} 部影片，请先移除关联、合并或勾选解除关联后删除。");
 
         await using var tx = await connection.BeginTransactionAsync();
+        var unlinkedMovieIds = new List<long>();
+        if (relationCount > 0) {
+            await using (var q = connection.CreateCommand()) {
+                q.Transaction = (SqliteTransaction)tx;
+                q.CommandText = "SELECT DISTINCT MovieId FROM MovieActors WHERE ActorId=$id ORDER BY MovieId";
+                q.Parameters.AddWithValue("$id", actorId);
+                await using var mr = await q.ExecuteReaderAsync();
+                while (await mr.ReadAsync()) unlinkedMovieIds.Add(mr.GetInt64(0));
+            }
+            await ExecuteAsync(connection, tx, "DELETE FROM MovieActors WHERE ActorId=$id", ("$id", actorId));
+        }
         await ExecuteAsync(connection, tx, "DELETE FROM Actors WHERE Id=$id", ("$id", actorId));
-        long audit = await AuditAsync(connection, tx, "CustomActorDelete", "Actor", actorId, new { Id = actorId, Name = name }, new { });
+        long audit = await AuditAsync(connection, tx, "CustomActorDelete", "Actor", actorId,
+            new { Id = actorId, Name = name, UnlinkedMovieIds = unlinkedMovieIds },
+            new { UnlinkedMovieCount = unlinkedMovieIds.Count });
         await tx.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
-        return new(true, audit, $"已删除自定义演员「{name}」。");
+        string message = unlinkedMovieIds.Count > 0
+            ? $"已解除 {unlinkedMovieIds.Count} 部影片关联并删除自定义演员「{name}」。"
+            : $"已删除自定义演员「{name}」。";
+        return new(true, audit, message);
     }
 
     public async Task<IReadOnlyList<ActorRecommendationDto>> ReadRecommendationsAsync(long? movieId = null, int limit = 80)
@@ -384,13 +428,15 @@ public sealed class ActorCatalogService(string databasePath)
         await using var connection = await OpenAsync(SqliteOpenMode.ReadOnly);
         bool hasActorSource = await ColumnExistsAsync(connection, "Actors", "Source");
         HashSet<string> ignored = await ReadIgnoredAsync(connection);
+        HashSet<string> ignoredCanon = new(ignored.Select(CanonicalKey).Where(k => k.Length > 0), StringComparer.Ordinal);
 
         var knownNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var customActors = new List<CustomActorMatchInfo>();
+        var existingActors = new List<ExistingActorEntry>();
         await using (var actorCmd = connection.CreateCommand()) {
             actorCmd.CommandText = hasActorSource
-                ? "SELECT Id, Name, COALESCE(Alias,''), COALESCE(Source,'Scraper') FROM Actors WHERE Id>0"
-                : "SELECT Id, Name, COALESCE(Alias,''), 'Scraper' FROM Actors WHERE Id>0";
+                ? "SELECT Id, Name, COALESCE(Alias,''), COALESCE(Source,'Scraper') FROM Actors WHERE Id>0 ORDER BY CASE WHEN Source='User' THEN 0 ELSE 1 END, Id"
+                : "SELECT Id, Name, COALESCE(Alias,''), 'Scraper' FROM Actors WHERE Id>0 ORDER BY Id";
             await using var r = await actorCmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) {
                 long id = r.GetInt64(0);
@@ -400,11 +446,20 @@ public sealed class ActorCatalogService(string databasePath)
                 if (!string.IsNullOrEmpty(name)) knownNames.Add(name);
                 foreach (string alias in aliases) knownNames.Add(alias);
                 if (isUser) customActors.Add(new(id, name, aliases, true));
+                var aliasCanon = new HashSet<string>(aliases.Select(CanonicalKey).Where(k => k.Length > 0), StringComparer.Ordinal);
+                existingActors.Add(new(id, name, aliases, isUser, CanonicalKey(name), CoreKey(name), aliasCanon));
             }
         }
 
         if (movieId.HasValue) {
             return await ReadSingleMovieRecommendationsAsync(connection, movieId.Value, knownNames, customActors, ignored, limit);
+        }
+
+        var existingLinks = new HashSet<(long ActorId, long MovieId)>();
+        await using (var linkCmd = connection.CreateCommand()) {
+            linkCmd.CommandText = "SELECT ActorId, MovieId FROM MovieActors";
+            await using var r = await linkCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) existingLinks.Add((r.GetInt64(0), r.GetInt64(1)));
         }
 
         var foldersByLibrary = await LoadLibraryFoldersAsync(connection);
@@ -414,8 +469,9 @@ public sealed class ActorCatalogService(string databasePath)
             ? (hasLibType ? "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE COALESCE(l.LibraryType,'Standard') END" : "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE 'Standard' END")
             : (hasLibType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'");
 
-        // Global catalog scan across uncoded movies & Folder-type/Local library movies
-        var buckets = new Dictionary<string, RecommendationBucket>(StringComparer.OrdinalIgnoreCase);
+        // Global catalog scan across present uncoded movies & Folder-type/Local library movies
+        var buckets = new Dictionary<string, RecommendationBucket>(StringComparer.Ordinal);
+        var existingMatchBuckets = new Dictionary<long, RecommendationBucket>();
         await using (var movieCmd = connection.CreateCommand()) {
             movieCmd.CommandText = $"""
                 SELECT m.Id, COALESCE(m.Title,''), COALESCE(m.Code,''), COALESCE(f.FilePath,''),
@@ -423,8 +479,8 @@ public sealed class ActorCatalogService(string databasePath)
                   FROM Movies m
                   LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
                   LEFT JOIN Libraries l ON l.Id=f.LibraryId
-                 WHERE trim(COALESCE(m.Code,''))=''
-                    OR {libTypeExpr} IN ('Folder','Local')
+                 WHERE (f.Id IS NULL OR COALESCE(f.ExistsState,'')<>'Missing')
+                   AND (trim(COALESCE(m.Code,''))='' OR {libTypeExpr} IN ('Folder','Local'))
                 """;
             await using var r = await movieCmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) {
@@ -438,33 +494,56 @@ public sealed class ActorCatalogService(string databasePath)
                     ? Path.GetFileNameWithoutExtension(filePath)
                     : title;
 
-                string? folderCand = UncodedTitleCleaner.ExtractFolderCreator(filePath, libRoot, libType);
-                if (!string.IsNullOrWhiteSpace(folderCand))
-                    AddCandidate(buckets, knownNames, ignored, folderCand, "folder", mId, stem);
+                void ProcessCandidate(string? rawCand, string source)
+                {
+                    if (string.IsNullOrWhiteSpace(rawCand)) return;
+                    string cand = rawCand.Trim();
+                    if (cand.Length is < 2 or > 40) return;
+                    ExistingActorEntry? matched = MatchExistingActor(cand, existingActors);
+                    if (matched is not null) {
+                        if (existingLinks.Contains((matched.Id, mId))) return;
+                        if (ignored.Contains(matched.Name) || ignoredCanon.Contains(matched.NameCanon) || ignoredCanon.Contains(CanonicalKey(cand))) return;
+                        if (!existingMatchBuckets.TryGetValue(matched.Id, out RecommendationBucket? existingBucket)) {
+                            existingBucket = new RecommendationBucket(matched.Name, "existing_match", matched.Id);
+                            existingMatchBuckets[matched.Id] = existingBucket;
+                        }
+                        existingBucket.Add(mId, "existing_match", stem, cand);
+                        return;
+                    }
+                    AddClusteredCandidate(buckets, knownNames, ignored, ignoredCanon, cand, source, mId, stem);
+                }
 
+                ProcessCandidate(UncodedTitleCleaner.ExtractFolderCreator(filePath, libRoot, libType), "folder");
                 var bracketCand = UncodedTitleCleaner.ExtractBracketedProtagonistCandidate(stem);
                 if (bracketCand is not null)
-                    AddCandidate(buckets, knownNames, ignored, bracketCand.Value.Candidate, "title_bracket", mId, stem);
-
-                string? westernCand = UncodedTitleCleaner.ExtractWesternActorCandidate(stem);
-                if (!string.IsNullOrWhiteSpace(westernCand))
-                    AddCandidate(buckets, knownNames, ignored, westernCand, "western_pattern", mId, stem);
+                    ProcessCandidate(bracketCand.Value.Candidate, "title_bracket");
+                ProcessCandidate(UncodedTitleCleaner.ExtractWesternActorCandidate(stem), "western_pattern");
             }
         }
 
-        return buckets.Values
+        return existingMatchBuckets.Values
+            .Concat(buckets.Values)
             .OrderByDescending(b => b.MovieIds.Count)
             .ThenBy(b => SourcePriority(b.BestSource))
             .ThenBy(b => b.DisplayName, StringComparer.OrdinalIgnoreCase)
             .Take(limit)
-            .Select(b => new ActorRecommendationDto(
-                b.DisplayName,
-                b.BestSource,
-                SourceLabel(b.BestSource),
-                SuggestCategory(b.DisplayName),
-                b.MovieIds.Count,
-                b.MovieIds.Take(500).ToArray(),
-                b.SampleTitles.ToArray()))
+            .Select(b => {
+                string[] suggestedAliases = b.Variants
+                    .Where(v => !string.Equals(CanonicalKey(v), CanonicalKey(b.DisplayName), StringComparison.Ordinal))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                return new ActorRecommendationDto(
+                    b.DisplayName,
+                    b.BestSource,
+                    SourceLabel(b.BestSource),
+                    SuggestCategory(b.DisplayName),
+                    b.MovieIds.Count,
+                    b.MovieIds.ToArray(),
+                    b.SampleTitles.ToArray(),
+                    ExistingActorId: b.ExistingActorId,
+                    AlreadyLinked: false,
+                    SuggestedAliases: suggestedAliases.Length > 0 ? suggestedAliases : null);
+            })
             .ToArray();
     }
 
@@ -476,42 +555,342 @@ public sealed class ActorCatalogService(string databasePath)
         await using var connection = await OpenAsync();
         await EnsureSchemaReadyAsync(connection);
         await using var tx = await connection.BeginTransactionAsync();
-        int created = 0, promoted = 0, linked = 0;
+        int created = 0, promoted = 0, merged = 0, linked = 0;
         string now = Now();
 
         foreach (ActorRecommendationAdoptItem item in input.Items) {
             string name = ValidateName(item.Name, "演员");
             string normalized = Normalize(name);
-            string? alias = string.IsNullOrWhiteSpace(item.Alias) ? null : item.Alias.Trim();
+            string? alias = MergeAliasStrings(item.Alias, null, name);
+            if (!string.IsNullOrWhiteSpace(item.OriginalName)) {
+                string orig = item.OriginalName.Trim();
+                if (!UncodedTitleCleaner.IsGenericOrCodeFolder(orig)
+                    && !string.Equals(CanonicalKey(orig), CanonicalKey(name), StringComparison.Ordinal)) {
+                    alias = MergeAliasStrings(alias, orig, name);
+                }
+            }
             long categoryId = await ResolveCategoryIdAsync(connection, (SqliteTransaction)tx, item.CategoryId);
 
-            (long existingId, string? existingSource, string? existingAlias) = await FindActorByNormalizedNameAsync(connection, (SqliteTransaction)tx, normalized);
+            (long existingId, string? existingName, string? existingSource, string? existingAlias) =
+                await FindMatchingActorAsync(connection, (SqliteTransaction)tx, name, alias);
             long actorId;
+            string finalName;
+            string? finalAlias;
             if (existingId > 0) {
                 actorId = existingId;
-                string? mergedAlias = MergeAliasStrings(existingAlias, alias);
+                finalName = string.IsNullOrWhiteSpace(existingName) ? name : existingName;
+                string? extraNameAlias = !string.Equals(CanonicalKey(finalName), CanonicalKey(name), StringComparison.Ordinal) ? name : null;
+                string? incomingAliases = MergeAliasStrings(alias, extraNameAlias, finalName);
+                finalAlias = MergeAliasStrings(existingAlias, incomingAliases, finalName);
                 await ExecuteAsync(connection, tx,
-                    "UPDATE Actors SET Source='User', CategoryId=$category, Alias=COALESCE($alias, Alias), UpdatedAt=$at WHERE Id=$id",
-                    ("$category", categoryId), ("$alias", mergedAlias), ("$at", now), ("$id", actorId));
-                if (!string.Equals(existingSource, "User", StringComparison.OrdinalIgnoreCase))
+                    "UPDATE Actors SET Source='User', CategoryId=COALESCE(CategoryId, $category), Alias=$alias, UpdatedAt=$at WHERE Id=$id",
+                    ("$category", categoryId), ("$alias", finalAlias), ("$at", now), ("$id", actorId));
+                if (string.Equals(existingSource, "User", StringComparison.OrdinalIgnoreCase))
+                    merged++;
+                else
                     promoted++;
             } else {
+                finalName = name;
+                finalAlias = alias;
                 actorId = await ScalarAsync(connection, tx, """
                     INSERT INTO Actors(Name,NormalizedName,SortName,Alias,ExternalId,LegacySource,LegacyId,Source,CategoryId,CreatedAt,UpdatedAt)
                     VALUES($name,$normalized,$name,$alias,NULL,'User',NULL,'User',$category,$at,$at);
                     SELECT last_insert_rowid();
-                    """, ("$name", name), ("$normalized", normalized), ("$alias", alias), ("$category", categoryId), ("$at", now));
+                    """, ("$name", name), ("$normalized", normalized), ("$alias", finalAlias), ("$category", categoryId), ("$at", now));
                 created++;
             }
 
-            if (item.LinkMatchedMovies && item.MovieIds is { Count: > 0 }) {
-                linked += await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, item.MovieIds.Distinct().Where(id => id > 0), now);
+            if (item.LinkMatchedMovies) {
+                IReadOnlyList<long> autoMatched = await FindMatchedMovieIdsForActorAsync(
+                    connection, (SqliteTransaction)tx, finalName, SplitAliases(finalAlias));
+                IEnumerable<long> toLink = (item.MovieIds ?? [])
+                    .Concat(autoMatched)
+                    .Where(id => id > 0)
+                    .Distinct();
+                linked += await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, toLink, now);
             }
         }
 
         await tx.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
-        return new(created, promoted, linked, $"已添加 {created + promoted} 位自定义演员，关联 {linked} 条影片关系。");
+        var parts = new List<string>(3);
+        if (created > 0) parts.Add($"新建 {created} 位");
+        if (promoted > 0) parts.Add($"晋升 {promoted} 位");
+        if (merged > 0) parts.Add($"归并到已有 {merged} 位");
+        string summary = parts.Count > 0 ? string.Join("、", parts) : $"处理 {created + promoted + merged} 位";
+        return new(created, promoted, linked, $"已添加自定义演员（{summary}），关联 {linked} 条影片关系。", merged);
+    }
+
+    public async Task<IReadOnlyList<ActorDuplicateGroupDto>> ReadDuplicateGroupsAsync(string bridgeUrl = "")
+    {
+        await using var connection = await OpenAsync(SqliteOpenMode.ReadOnly);
+        if (!await ColumnExistsAsync(connection, "Actors", "Source"))
+            return [];
+
+        bool hasImageAssets = await SqlitePriority.TableExistsAsync(connection, "ImageAssets");
+        string prefix = string.IsNullOrWhiteSpace(bridgeUrl) ? string.Empty : bridgeUrl.TrimEnd('/');
+        var actors = new List<DuplicateActorNode>();
+        await using (var cmd = connection.CreateCommand()) {
+            cmd.CommandText = """
+                SELECT a.Id, a.Name, COALESCE(a.Alias,''), COALESCE(a.CategoryId,0), COUNT(DISTINCT m.Id) AS MovieCount
+                  FROM Actors a
+                  LEFT JOIN MovieActors ma ON ma.ActorId=a.Id
+                  LEFT JOIN Movies m ON m.Id=ma.MovieId
+                 WHERE a.Id>0 AND a.Source='User'
+                 GROUP BY a.Id, a.Name, a.Alias, a.CategoryId
+                 ORDER BY MovieCount DESC, a.Id ASC
+                """;
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) {
+                long id = r.GetInt64(0);
+                string name = r.GetString(1).Trim();
+                string? cleanAlias = MergeAliasStrings(r.GetString(2), null, name);
+                long categoryId = r.GetInt64(3);
+                long count = r.GetInt64(4);
+                string[] aliases = SplitAliases(cleanAlias);
+                var aliasCanon = new HashSet<string>(aliases.Select(CanonicalKey).Where(k => k.Length >= 2), StringComparer.Ordinal);
+                string? imageUrl = hasImageAssets || !string.IsNullOrEmpty(prefix)
+                    ? $"{prefix}/api/actors/{id}/image?variant=thumbnail"
+                    : null;
+                actors.Add(new(id, name, cleanAlias, count, categoryId, imageUrl, CanonicalKey(name), CoreKey(name), aliasCanon));
+            }
+        }
+
+        int n = actors.Count;
+        if (n < 2) return [];
+
+        int[] parent = Enumerable.Range(0, n).ToArray();
+        int Find(int x) => parent[x] == x ? x : (parent[x] = Find(parent[x]));
+        void Union(int a, int b)
+        {
+            int ra = Find(a), rb = Find(b);
+            if (ra != rb) parent[rb] = ra;
+        }
+
+        var edgeReasons = new Dictionary<int, HashSet<string>>();
+        var edgeHighConfidence = new Dictionary<int, bool>();
+        void AddEdge(int i, int j, string reason, bool high)
+        {
+            Union(i, j);
+            int key = Math.Min(i, j) * n + Math.Max(i, j);
+            if (!edgeReasons.TryGetValue(key, out var set)) edgeReasons[key] = set = new(StringComparer.Ordinal);
+            set.Add(reason);
+            edgeHighConfidence[key] = edgeHighConfidence.GetValueOrDefault(key) || high;
+        }
+
+        for (int i = 0; i < n; i++) {
+            for (int j = i + 1; j < n; j++) {
+                DuplicateActorNode a = actors[i];
+                DuplicateActorNode b = actors[j];
+                bool aliasPointsToOther = (b.NameCanon.Length >= 2 && a.AliasCanonSet.Contains(b.NameCanon))
+                    || (a.NameCanon.Length >= 2 && b.AliasCanonSet.Contains(a.NameCanon));
+                if (aliasPointsToOther)
+                    AddEdge(i, j, "别名指向同名演员", true);
+
+                bool exactOrAliasOverlap = (a.NameCanon.Length >= 2 && a.NameCanon == b.NameCanon)
+                    || a.AliasCanonSet.Overlaps(b.AliasCanonSet);
+                if (exactOrAliasOverlap)
+                    AddEdge(i, j, "规范化名称或别名重叠", true);
+
+                bool sameCore = a.CoreKey.Length >= 2 && a.CoreKey == b.CoreKey;
+                if (sameCore)
+                    AddEdge(i, j, "去除系列/数字后缀后核心名相同", true);
+
+                if (!aliasPointsToOther && !exactOrAliasOverlap && !sameCore
+                    && IsSignificantPrefixPair(a.CoreKey, b.CoreKey)) {
+                    AddEdge(i, j, "名称前缀高度相似", false);
+                }
+            }
+        }
+
+        var components = new Dictionary<int, List<int>>();
+        for (int i = 0; i < n; i++) {
+            int rootId = Find(i);
+            if (!components.TryGetValue(rootId, out var list)) components[rootId] = list = [];
+            list.Add(i);
+        }
+
+        var groups = new List<ActorDuplicateGroupDto>();
+        foreach (List<int> indices in components.Values) {
+            if (indices.Count < 2) continue;
+            bool high = false;
+            var reasons = new List<string>();
+            for (int a = 0; a < indices.Count; a++) {
+                for (int b = a + 1; b < indices.Count; b++) {
+                    int i = Math.Min(indices[a], indices[b]);
+                    int j = Math.Max(indices[a], indices[b]);
+                    int key = i * n + j;
+                    if (edgeHighConfidence.GetValueOrDefault(key)) high = true;
+                    if (edgeReasons.TryGetValue(key, out var set)) {
+                        foreach (string r in set)
+                            if (!reasons.Contains(r)) reasons.Add(r);
+                    }
+                }
+            }
+
+            List<DuplicateActorNode> members = indices.Select(idx => actors[idx]).ToList();
+            DuplicateActorNode suggested = members
+                .OrderByDescending(candidate => members.Count(other => other.Id != candidate.Id && candidate.NameCanon.Length >= 2 && other.AliasCanonSet.Contains(candidate.NameCanon)))
+                .ThenBy(candidate => UncodedTitleCleaner.CleanFolderCreatorName(candidate.Name).Length)
+                .ThenByDescending(candidate => candidate.MovieCount)
+                .ThenBy(candidate => candidate.Id)
+                .First();
+
+            CustomActorOptionDto[] orderedMembers = members
+                .OrderByDescending(m => m.MovieCount)
+                .ThenBy(m => m.Id)
+                .Select(m => new CustomActorOptionDto(m.Id, m.Name, m.Alias, m.MovieCount, m.CategoryId, m.ImageUrl))
+                .ToArray();
+
+            groups.Add(new(
+                string.Join(',', orderedMembers.Select(m => m.Id)),
+                suggested.Name,
+                reasons.Count > 0 ? string.Join("；", reasons) : "疑似重复演员",
+                high,
+                orderedMembers));
+        }
+
+        return groups
+            .OrderByDescending(g => g.HighConfidence)
+            .ThenByDescending(g => g.Actors.Sum(a => a.MovieCount))
+            .ThenBy(g => g.SuggestedTargetName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public async Task<ActorLinkMatchedResult> LinkMatchedMoviesAsync(long actorId)
+    {
+        await using var connection = await OpenAsync();
+        await EnsureSchemaReadyAsync(connection);
+        string? name = null;
+        string? alias = null;
+        await using (var cmd = connection.CreateCommand()) {
+            cmd.CommandText = "SELECT Name, COALESCE(Alias,'') FROM Actors WHERE Id=$id AND Id>0";
+            cmd.Parameters.AddWithValue("$id", actorId);
+            await using var r = await cmd.ExecuteReaderAsync();
+            if (await r.ReadAsync()) {
+                name = r.GetString(0).Trim();
+                alias = r.GetString(1);
+            }
+        }
+        if (string.IsNullOrWhiteSpace(name))
+            throw new KeyNotFoundException("演员不存在。");
+
+        await using var tx = await connection.BeginTransactionAsync();
+        IReadOnlyList<long> matchedIds = await FindMatchedMovieIdsForActorAsync(
+            connection, (SqliteTransaction)tx, name, SplitAliases(alias));
+        int linked = await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, matchedIds, Now());
+        long totalMovies = await ScalarAsync(connection, tx, "SELECT COUNT(DISTINCT MovieId) FROM MovieActors WHERE ActorId=$id", ("$id", actorId));
+        await tx.CommitAsync();
+        if (linked > 0)
+            LibraryCacheVersion.BumpMetadata(databasePath);
+
+        string message = linked > 0
+            ? $"已为「{name}」新关联 {linked} 部匹配影片（当前共 {totalMovies} 部）。"
+            : $"「{name}」暂无新增可自动关联的影片（当前共 {totalMovies} 部）。";
+        return new(actorId, linked, totalMovies, message);
+    }
+
+    public async Task<ActorLinkAllMatchedResult> LinkAllCustomActorsMatchedMoviesAsync()
+    {
+        await using var connection = await OpenAsync();
+        await EnsureSchemaReadyAsync(connection);
+
+        var actors = new List<(long Id, string Name, string[] Tokens, HashSet<string> TokenCores)>();
+        await using (var cmd = connection.CreateCommand()) {
+            cmd.CommandText = "SELECT Id, Name, COALESCE(Alias,'') FROM Actors WHERE Id>0 AND Source='User' ORDER BY Id";
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) {
+                long id = r.GetInt64(0);
+                string actorName = r.GetString(1).Trim();
+                string[] aliases = SplitAliases(r.GetString(2));
+                string[] tokens = new[] { actorName }
+                    .Concat(aliases)
+                    .Select(t => t.Trim())
+                    .Where(t => t.Length >= 2)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                if (tokens.Length == 0) continue;
+                var tokenCores = new HashSet<string>(
+                    tokens.Select(CoreKey).Where(k => k.Length >= 2),
+                    StringComparer.Ordinal);
+                actors.Add((id, actorName, tokens, tokenCores));
+            }
+        }
+
+        if (actors.Count == 0)
+            return new(0, 0, 0, "当前没有自定义演员需要扫描。");
+
+        var existingLinks = new HashSet<(long ActorId, long MovieId)>();
+        await using (var linkCmd = connection.CreateCommand()) {
+            linkCmd.CommandText = "SELECT ActorId, MovieId FROM MovieActors";
+            await using var r = await linkCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) existingLinks.Add((r.GetInt64(0), r.GetInt64(1)));
+        }
+
+        var foldersByLibrary = await LoadLibraryFoldersAsync(connection);
+        bool hasIsFolder = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
+        bool hasLibType = await ColumnExistsAsync(connection, "Libraries", "LibraryType");
+        string libTypeExpr = hasIsFolder
+            ? (hasLibType ? "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE COALESCE(l.LibraryType,'Standard') END" : "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE 'Standard' END")
+            : (hasLibType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'");
+
+        var pendingByActor = new Dictionary<long, List<long>>();
+        await using (var movieCmd = connection.CreateCommand()) {
+            movieCmd.CommandText = $"""
+                SELECT m.Id, COALESCE(m.Title,''), COALESCE(f.FilePath,''), COALESCE(f.LibraryId,0), {libTypeExpr}
+                  FROM Movies m
+                  LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                  LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                 WHERE (f.Id IS NULL OR COALESCE(f.ExistsState,'')<>'Missing')
+                   AND (trim(COALESCE(m.Code,''))='' OR {libTypeExpr} IN ('Folder','Local'))
+                """;
+            await using var r = await movieCmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) {
+                long mId = r.GetInt64(0);
+                string title = r.GetString(1).Trim();
+                string filePath = r.GetString(2);
+                long libId = r.GetInt64(3);
+                string libType = r.GetString(4);
+                string fileStem = string.IsNullOrWhiteSpace(filePath) ? string.Empty : Path.GetFileNameWithoutExtension(filePath);
+                string stem = string.IsNullOrWhiteSpace(title) ? fileStem : title;
+                string libRoot = ResolveLibraryRootForFile(filePath, libId, foldersByLibrary);
+                string? folderCand = UncodedTitleCleaner.ExtractFolderCreator(filePath, libRoot, libType);
+                string[] dirSegments = ExtractRelativeDirectorySegments(filePath, libRoot);
+
+                foreach (var actor in actors) {
+                    if (existingLinks.Contains((actor.Id, mId))) continue;
+                    if (!MatchesMovieForActor(stem, fileStem, folderCand, dirSegments, actor.Tokens, actor.TokenCores)) continue;
+                    if (!pendingByActor.TryGetValue(actor.Id, out List<long>? movieList)) {
+                        movieList = [];
+                        pendingByActor[actor.Id] = movieList;
+                    }
+                    movieList.Add(mId);
+                }
+            }
+        }
+
+        if (pendingByActor.Count == 0)
+            return new(actors.Count, 0, 0, $"已扫描 {actors.Count} 位自定义演员，当前均已关联全部匹配影片。");
+
+        string now = Now();
+        int updatedActors = 0;
+        int totalLinked = 0;
+        await using var tx = await connection.BeginTransactionAsync();
+        foreach ((long actorId, List<long> movieIds) in pendingByActor) {
+            int linked = await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, movieIds.Distinct(), now);
+            if (linked > 0) {
+                updatedActors++;
+                totalLinked += linked;
+            }
+        }
+        await tx.CommitAsync();
+        if (totalLinked > 0)
+            LibraryCacheVersion.BumpMetadata(databasePath);
+
+        string message = totalLinked > 0
+            ? $"已扫描 {actors.Count} 位自定义演员：为 {updatedActors} 位新关联了 {totalLinked} 部匹配影片。"
+            : $"已扫描 {actors.Count} 位自定义演员，当前均已关联全部匹配影片。";
+        return new(actors.Count, updatedActors, totalLinked, message);
     }
 
     public async Task<MutationResult> IgnoreRecommendationsAsync(ActorRecommendationIgnoreCommand input)
@@ -591,8 +970,8 @@ public sealed class ActorCatalogService(string databasePath)
             if (linkedIds.Contains(actor.Id)) continue;
             bool hit = new[] { actor.Name }.Concat(actor.Aliases)
                 .Where(t => t.Length >= 2)
-                .Any(t => stem.Contains(t, StringComparison.OrdinalIgnoreCase)
-                       || (!string.IsNullOrWhiteSpace(folderCand) && folderCand.Contains(t, StringComparison.OrdinalIgnoreCase)));
+                .Any(t => UncodedTitleCleaner.MatchesActorToken(stem, t)
+                       || (!string.IsNullOrWhiteSpace(folderCand) && UncodedTitleCleaner.MatchesActorToken(folderCand, t)));
             if (hit) {
                 results.Add(new(actor.Name, "existing_custom", "已有自定义演员", SuggestCategory(actor.Name),
                     1, [movieId], [stem], ExistingActorId: actor.Id, AlreadyLinked: false));
@@ -600,15 +979,16 @@ public sealed class ActorCatalogService(string databasePath)
         }
 
         // 2. Unregistered candidates
-        var buckets = new Dictionary<string, RecommendationBucket>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> ignoredCanon = new(ignored.Select(CanonicalKey).Where(k => k.Length > 0), StringComparer.Ordinal);
+        var buckets = new Dictionary<string, RecommendationBucket>(StringComparer.Ordinal);
         if (!string.IsNullOrWhiteSpace(folderCand))
-            AddCandidate(buckets, knownNames, ignored, folderCand, "folder", movieId, stem);
+            AddClusteredCandidate(buckets, knownNames, ignored, ignoredCanon, folderCand, "folder", movieId, stem);
         var bracket = UncodedTitleCleaner.ExtractBracketedProtagonistCandidate(stem);
         if (bracket is not null)
-            AddCandidate(buckets, knownNames, ignored, bracket.Value.Candidate, "title_bracket", movieId, stem);
+            AddClusteredCandidate(buckets, knownNames, ignored, ignoredCanon, bracket.Value.Candidate, "title_bracket", movieId, stem);
         string? western = UncodedTitleCleaner.ExtractWesternActorCandidate(stem);
         if (!string.IsNullOrWhiteSpace(western))
-            AddCandidate(buckets, knownNames, ignored, western, "western_pattern", movieId, stem);
+            AddClusteredCandidate(buckets, knownNames, ignored, ignoredCanon, western, "western_pattern", movieId, stem);
 
         foreach (var b in buckets.Values) {
             results.Add(new(b.DisplayName, b.BestSource, SourceLabel(b.BestSource),
@@ -618,10 +998,32 @@ public sealed class ActorCatalogService(string databasePath)
         return results.Take(limit).ToArray();
     }
 
-    private static void AddCandidate(
+    private static ExistingActorEntry? MatchExistingActor(string candidate, IReadOnlyList<ExistingActorEntry> existingActors)
+    {
+        string candCanon = CanonicalKey(candidate);
+        if (candCanon.Length == 0) return null;
+        string candCore = CoreKey(candidate);
+
+        ExistingActorEntry? byExactName = existingActors.FirstOrDefault(a => a.NameCanon == candCanon);
+        if (byExactName is not null) return byExactName;
+
+        ExistingActorEntry? byAlias = existingActors.FirstOrDefault(a => a.AliasCanonSet.Contains(candCanon));
+        if (byAlias is not null) return byAlias;
+
+        if (candCore.Length >= 2) {
+            ExistingActorEntry? byUserCore = existingActors.FirstOrDefault(a => a.IsUser && a.CoreKey == candCore);
+            if (byUserCore is not null) return byUserCore;
+            ExistingActorEntry? byAnyCore = existingActors.FirstOrDefault(a => a.CoreKey == candCore);
+            if (byAnyCore is not null) return byAnyCore;
+        }
+        return null;
+    }
+
+    private static void AddClusteredCandidate(
         Dictionary<string, RecommendationBucket> buckets,
         HashSet<string> knownNames,
         HashSet<string> ignored,
+        HashSet<string> ignoredCanon,
         string rawName,
         string source,
         long movieId,
@@ -629,22 +1031,40 @@ public sealed class ActorCatalogService(string databasePath)
     {
         string name = rawName.Trim();
         if (name.Length is < 2 or > 40) return;
-        if (knownNames.Contains(name) || ignored.Contains(name)) return;
-        if (!buckets.TryGetValue(name, out RecommendationBucket? bucket)) {
-            bucket = new RecommendationBucket(name, source);
-            buckets[name] = bucket;
+        string cleanDisplay = UncodedTitleCleaner.CleanFolderCreatorName(name);
+        if (cleanDisplay.Length < 2 || UncodedTitleCleaner.IsGenericOrCodeFolder(cleanDisplay))
+            cleanDisplay = name;
+
+        string canon = CanonicalKey(name);
+        string cleanCanon = CanonicalKey(cleanDisplay);
+        string clusterKey = CoreKey(cleanDisplay);
+        if (clusterKey.Length < 2) clusterKey = cleanCanon.Length > 0 ? cleanCanon : canon;
+        if (clusterKey.Length == 0) return;
+
+        if (knownNames.Contains(name) || knownNames.Contains(cleanDisplay)) return;
+        if (ignored.Contains(name) || ignored.Contains(cleanDisplay)
+            || ignoredCanon.Contains(canon) || ignoredCanon.Contains(cleanCanon) || ignoredCanon.Contains(clusterKey))
+            return;
+
+        if (!buckets.TryGetValue(clusterKey, out RecommendationBucket? bucket)) {
+            bucket = new RecommendationBucket(cleanDisplay, source);
+            buckets[clusterKey] = bucket;
+        } else if (cleanDisplay.Length < bucket.DisplayName.Length && !cleanDisplay.Any(char.IsDigit)) {
+            bucket.PromoteDisplayName(cleanDisplay);
         }
-        bucket.Add(movieId, source, sampleTitle);
+        bucket.Add(movieId, source, sampleTitle, name);
     }
 
     private static int SourcePriority(string source) => source switch {
-        "folder" => 0,
-        "title_bracket" => 1,
-        "western_pattern" => 2,
-        _ => 3,
+        "existing_match" => 0,
+        "folder" => 1,
+        "title_bracket" => 2,
+        "western_pattern" => 3,
+        _ => 4,
     };
 
     private static string SourceLabel(string source) => source switch {
+        "existing_match" => "匹配已有演员",
         "folder" => "文件夹名识别",
         "title_bracket" => "标题主角识别",
         "western_pattern" => "欧美片名识别",
@@ -675,16 +1095,163 @@ public sealed class ActorCatalogService(string databasePath)
         return fallback;
     }
 
-    private static async Task<(long Id, string? Source, string? Alias)> FindActorByNormalizedNameAsync(SqliteConnection connection, SqliteTransaction tx, string normalizedName)
+    private static async Task<(long Id, string? Name, string? Source, string? Alias)> FindMatchingActorAsync(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        string name,
+        string? alias = null)
     {
+        string nameCanon = CanonicalKey(name);
+        string nameCore = CoreKey(name);
+        string[] incomingAliasCanons = SplitAliases(alias)
+            .Select(CanonicalKey)
+            .Where(k => k.Length >= 2 && k != nameCanon)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        var rows = new List<(long Id, string Name, string Source, string? Alias, string NameCanon, string Core, HashSet<string> AliasCanons)>();
+        await using (var cmd = connection.CreateCommand()) {
+            cmd.Transaction = tx;
+            cmd.CommandText = "SELECT Id, Name, COALESCE(Source,'Scraper'), Alias FROM Actors WHERE Id>0 ORDER BY CASE WHEN Source='User' THEN 0 ELSE 1 END, Id";
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) {
+                long id = r.GetInt64(0);
+                string rowName = r.GetString(1);
+                string source = r.GetString(2);
+                string? rowAlias = r.IsDBNull(3) ? null : r.GetString(3);
+                var aliasSet = new HashSet<string>(
+                    SplitAliases(rowAlias).Select(CanonicalKey).Where(k => k.Length > 0),
+                    StringComparer.Ordinal);
+                rows.Add((id, rowName, source, rowAlias, CanonicalKey(rowName), CoreKey(rowName), aliasSet));
+            }
+        }
+
+        // 1. Exact canonical primary name match (already ordered User-first)
+        var exact = rows.FirstOrDefault(x => x.NameCanon == nameCanon);
+        if (exact.Id > 0) return (exact.Id, exact.Name, exact.Source, exact.Alias);
+
+        // 2. Incoming name matches an existing actor's alias
+        if (nameCanon.Length >= 2) {
+            var byExistingAlias = rows.FirstOrDefault(x => x.AliasCanons.Contains(nameCanon));
+            if (byExistingAlias.Id > 0) return (byExistingAlias.Id, byExistingAlias.Name, byExistingAlias.Source, byExistingAlias.Alias);
+        }
+
+        // 3. Any incoming alias points to an existing actor's primary name
+        if (incomingAliasCanons.Length > 0) {
+            var byIncomingAlias = rows.FirstOrDefault(x => incomingAliasCanons.Contains(x.NameCanon));
+            if (byIncomingAlias.Id > 0) return (byIncomingAlias.Id, byIncomingAlias.Name, byIncomingAlias.Source, byIncomingAlias.Alias);
+        }
+
+        // 4. Normalized suffix-stripped core name matches an existing User actor
+        if (nameCore.Length >= 2) {
+            var byUserCore = rows.FirstOrDefault(x => string.Equals(x.Source, "User", StringComparison.OrdinalIgnoreCase) && x.Core == nameCore);
+            if (byUserCore.Id > 0) return (byUserCore.Id, byUserCore.Name, byUserCore.Source, byUserCore.Alias);
+        }
+
+        return (0, null, null, null);
+    }
+
+    private static async Task<IReadOnlyList<long>> FindMatchedMovieIdsForActorAsync(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        string actorName,
+        IReadOnlyList<string> aliases)
+    {
+        string[] tokens = new[] { actorName }
+            .Concat(aliases)
+            .Select(t => t.Trim())
+            .Where(t => t.Length >= 2)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (tokens.Length == 0) return [];
+
+        var tokenCores = new HashSet<string>(
+            tokens.Select(CoreKey).Where(k => k.Length >= 2),
+            StringComparer.Ordinal);
+        var foldersByLibrary = await LoadLibraryFoldersAsync(connection, tx);
+        bool hasIsFolder = await ColumnExistsAsync(connection, "Libraries", "IsFolder", tx);
+        bool hasLibType = await ColumnExistsAsync(connection, "Libraries", "LibraryType", tx);
+        string libTypeExpr = hasIsFolder
+            ? (hasLibType ? "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE COALESCE(l.LibraryType,'Standard') END" : "CASE WHEN COALESCE(l.IsFolder,0)=1 THEN 'Folder' ELSE 'Standard' END")
+            : (hasLibType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'");
+
+        var matched = new List<long>();
         await using var cmd = connection.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "SELECT Id, COALESCE(Source,'Scraper'), Alias FROM Actors WHERE Id>0 AND NormalizedName=$name ORDER BY CASE WHEN Source='User' THEN 0 ELSE 1 END, Id LIMIT 1";
-        cmd.Parameters.AddWithValue("$name", normalizedName);
+        cmd.CommandText = $"""
+            SELECT m.Id, COALESCE(m.Title,''), COALESCE(f.FilePath,''), COALESCE(f.LibraryId,0), {libTypeExpr}
+              FROM Movies m
+              LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+              LEFT JOIN Libraries l ON l.Id=f.LibraryId
+             WHERE (f.Id IS NULL OR COALESCE(f.ExistsState,'')<>'Missing')
+               AND (trim(COALESCE(m.Code,''))='' OR {libTypeExpr} IN ('Folder','Local'))
+            """;
         await using var r = await cmd.ExecuteReaderAsync();
-        return await r.ReadAsync()
-            ? (r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2))
-            : (0, null, null);
+        while (await r.ReadAsync()) {
+            long mId = r.GetInt64(0);
+            string title = r.GetString(1).Trim();
+            string filePath = r.GetString(2);
+            long libId = r.GetInt64(3);
+            string libType = r.GetString(4);
+            string fileStem = string.IsNullOrWhiteSpace(filePath) ? string.Empty : Path.GetFileNameWithoutExtension(filePath);
+            string stem = string.IsNullOrWhiteSpace(title) ? fileStem : title;
+            string libRoot = ResolveLibraryRootForFile(filePath, libId, foldersByLibrary);
+            string? folderCand = UncodedTitleCleaner.ExtractFolderCreator(filePath, libRoot, libType);
+            string[] dirSegments = ExtractRelativeDirectorySegments(filePath, libRoot);
+
+            if (MatchesMovieForActor(stem, fileStem, folderCand, dirSegments, tokens, tokenCores))
+                matched.Add(mId);
+        }
+        return matched;
+    }
+
+    private static string[] ExtractRelativeDirectorySegments(string filePath, string libRoot)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return [];
+        char[] separators = ['\\', '/'];
+        string normalizedFile = filePath.Trim();
+        int lastSep = normalizedFile.LastIndexOfAny(separators);
+        if (lastSep <= 0) return [];
+        string dirPart = normalizedFile[..lastSep];
+
+        if (!string.IsNullOrWhiteSpace(libRoot)) {
+            string cleanRoot = libRoot.Trim().TrimEnd(separators);
+            if (cleanRoot.Length > 0
+                && dirPart.StartsWith(cleanRoot, StringComparison.OrdinalIgnoreCase)
+                && (dirPart.Length == cleanRoot.Length || dirPart[cleanRoot.Length] is '\\' or '/')) {
+                string relative = dirPart[cleanRoot.Length..].TrimStart(separators);
+                if (relative.Length == 0) return [];
+                return relative.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            }
+        }
+
+        string[] allSegments = dirPart.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (allSegments.Length == 0) return [];
+        int start = Math.Max(0, allSegments.Length - 3);
+        return allSegments[start..];
+    }
+
+    private static bool MatchesMovieForActor(
+        string stem,
+        string fileStem,
+        string? folderCand,
+        IReadOnlyList<string> dirSegments,
+        IReadOnlyList<string> tokens,
+        HashSet<string> tokenCores)
+    {
+        if (tokens.Any(token =>
+            UncodedTitleCleaner.MatchesActorToken(stem, token)
+            || (!string.IsNullOrEmpty(fileStem) && !string.Equals(fileStem, stem, StringComparison.OrdinalIgnoreCase) && UncodedTitleCleaner.MatchesActorToken(fileStem, token))
+            || (!string.IsNullOrWhiteSpace(folderCand) && UncodedTitleCleaner.MatchesActorToken(folderCand, token))
+            || dirSegments.Any(seg => UncodedTitleCleaner.MatchesActorToken(seg, token)))) {
+            return true;
+        }
+
+        if (tokenCores.Count == 0) return false;
+        if (!string.IsNullOrWhiteSpace(folderCand) && CoreKey(folderCand) is { Length: >= 2 } fcCore && tokenCores.Contains(fcCore))
+            return true;
+
+        return dirSegments.Any(seg => CoreKey(seg) is { Length: >= 2 } segCore && tokenCores.Contains(segCore));
     }
 
     private static async Task<int> LinkMoviesToActorAsync(SqliteConnection connection, SqliteTransaction tx, long actorId, IEnumerable<long> movieIds, string now)
@@ -710,17 +1277,51 @@ public sealed class ActorCatalogService(string databasePath)
         return linked;
     }
 
+    internal static string CanonicalKey(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        string nfkc = value.Normalize(NormalizationForm.FormKC).Trim().ToLowerInvariant();
+        var sb = new StringBuilder(nfkc.Length);
+        foreach (char ch in nfkc) {
+            if (char.IsWhiteSpace(ch) || ch is '_' or '-' or '.' or '·' or '\'' or '’') continue;
+            sb.Append(ch);
+        }
+        return sb.ToString();
+    }
+
+    internal static string CoreKey(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        string cleaned = UncodedTitleCleaner.CleanFolderCreatorName(value);
+        string core = CanonicalKey(cleaned);
+        return core.Length > 0 ? core : CanonicalKey(value);
+    }
+
+    private static bool IsSignificantPrefixPair(string firstCore, string secondCore)
+    {
+        if (firstCore.Length < 2 || secondCore.Length < 2 || firstCore == secondCore) return false;
+        string shorter = firstCore.Length <= secondCore.Length ? firstCore : secondCore;
+        string longer = firstCore.Length <= secondCore.Length ? secondCore : firstCore;
+        if (!longer.StartsWith(shorter, StringComparison.Ordinal)) return false;
+        int cjkCount = shorter.Count(ch => ch >= 0x4E00 && ch <= 0x9FA5);
+        return cjkCount >= 2 || (shorter.All(ch => ch < 128) && shorter.Length >= 4);
+    }
+
     internal static string[] SplitAliases(string? raw) =>
         string.IsNullOrWhiteSpace(raw)
             ? []
             : raw.Split([',', '，', '/', '／'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
-    internal static string? MergeAliasStrings(string? first, string? second)
+    internal static string? MergeAliasStrings(string? first, string? second, string? excludePrimaryName = null)
     {
+        string excludeCanon = CanonicalKey(excludePrimaryName);
         var list = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (string item in SplitAliases(first).Concat(SplitAliases(second))) {
-            if (seen.Add(item)) list.Add(item);
+            string canon = CanonicalKey(item);
+            if (canon.Length == 0) continue;
+            if (excludeCanon.Length > 0 && canon == excludeCanon) continue;
+            if (seen.Add(canon)) list.Add(item);
         }
         return list.Count == 0 ? null : string.Join(", ", list);
     }
@@ -773,12 +1374,13 @@ public sealed class ActorCatalogService(string databasePath)
             throw new InvalidOperationException("数据库尚未升级到包含自定义演员分类的版本 (0040)。");
     }
 
-    private static async Task<Dictionary<long, List<string>>> LoadLibraryFoldersAsync(SqliteConnection connection)
+    private static async Task<Dictionary<long, List<string>>> LoadLibraryFoldersAsync(SqliteConnection connection, SqliteTransaction? tx = null)
     {
         var map = new Dictionary<long, List<string>>();
-        if (!await SqlitePriority.TableExistsAsync(connection, "LibraryFolders"))
+        if (!await SqlitePriority.TableExistsAsync(connection, "LibraryFolders", transaction: tx))
             return map;
         await using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = "SELECT LibraryId, FolderPath FROM LibraryFolders";
         await using var r = await cmd.ExecuteReaderAsync();
         while (await r.ReadAsync()) {
@@ -803,9 +1405,10 @@ public sealed class ActorCatalogService(string databasePath)
             .FirstOrDefault() ?? string.Empty;
     }
 
-    private static async Task<bool> ColumnExistsAsync(SqliteConnection connection, string table, string column)
+    private static async Task<bool> ColumnExistsAsync(SqliteConnection connection, string table, string column, SqliteTransaction? tx = null)
     {
         await using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name=$col";
         cmd.Parameters.AddWithValue("$col", column);
         return Convert.ToInt64(await cmd.ExecuteScalarAsync() ?? 0L) > 0;
@@ -863,22 +1466,50 @@ public sealed class ActorCatalogService(string databasePath)
     }
 
     private sealed record PreviewGrant(long ActorId, DateTimeOffset ExpiresAt);
+    private sealed record ExistingActorEntry(
+        long Id,
+        string Name,
+        string[] Aliases,
+        bool IsUser,
+        string NameCanon,
+        string CoreKey,
+        HashSet<string> AliasCanonSet);
+    private sealed record DuplicateActorNode(
+        long Id,
+        string Name,
+        string? Alias,
+        long MovieCount,
+        long CategoryId,
+        string? ImageUrl,
+        string NameCanon,
+        string CoreKey,
+        HashSet<string> AliasCanonSet);
 
-    private sealed class RecommendationBucket(string displayName, string bestSource)
+    private sealed class RecommendationBucket(string displayName, string bestSource, long? existingActorId = null)
     {
-        public string DisplayName { get; } = displayName;
+        public string DisplayName { get; private set; } = displayName;
         public string BestSource { get; private set; } = bestSource;
+        public long? ExistingActorId { get; } = existingActorId;
         public List<long> MovieIds { get; } = [];
         private readonly HashSet<long> movieSet = [];
         public List<string> SampleTitles { get; } = [];
+        public List<string> Variants { get; } = [];
 
-        public void Add(long movieId, string source, string sampleTitle)
+        public void PromoteDisplayName(string candidate)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate))
+                DisplayName = candidate;
+        }
+
+        public void Add(long movieId, string source, string sampleTitle, string? variantName = null)
         {
             if (movieSet.Add(movieId)) {
                 MovieIds.Add(movieId);
                 if (SampleTitles.Count < 3 && !string.IsNullOrWhiteSpace(sampleTitle) && !SampleTitles.Contains(sampleTitle))
                     SampleTitles.Add(sampleTitle);
             }
+            if (!string.IsNullOrWhiteSpace(variantName) && !Variants.Contains(variantName, StringComparer.OrdinalIgnoreCase))
+                Variants.Add(variantName);
             if (SourcePriority(source) < SourcePriority(BestSource))
                 BestSource = source;
         }

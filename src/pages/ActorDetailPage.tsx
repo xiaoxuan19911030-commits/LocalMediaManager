@@ -1,23 +1,42 @@
+import AddAPhotoRoundedIcon from '@mui/icons-material/AddAPhotoRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import BadgeRoundedIcon from '@mui/icons-material/BadgeRounded'
 import CakeRoundedIcon from '@mui/icons-material/CakeRounded'
+import CollectionsRoundedIcon from '@mui/icons-material/CollectionsRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import FitnessCenterRoundedIcon from '@mui/icons-material/FitnessCenterRounded'
+import LinkRoundedIcon from '@mui/icons-material/LinkRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import PlaceRoundedIcon from '@mui/icons-material/PlaceRounded'
-import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { MovieWall } from '@/components/workspace/MovieWall'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
+import { SmartImage } from '@/components/SmartImage'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge } from '@/services/bridge'
-import { actorAvatarUrl, invalidateImageResource } from '@/services/imageResources'
-import type { ActorDetail, ActorProfileCandidate } from '@/types/media'
+import { chooseAndReplaceActorAvatar } from '@/services/imageReplacement'
+import { actorAvatarUrl, invalidateActorAvatar, invalidateImageResource, prefetchMovieImageTickets } from '@/services/imageResources'
+import type { ActorDetail, ActorProfileCandidate, MediaItem } from '@/types/media'
 
 const genderText = (value?: number) => value === 1 ? '男' : value === 2 ? '女' : value === 0 ? '未知' : '暂无'
+const normalizeActorKey = (value: string) => value.normalize('NFKC').trim().toLocaleLowerCase().replace(/[\s_.\-·'’]+/g, '')
+const cleanAliasesForDisplay = (name?: string, alias?: string) => {
+  if (!alias?.trim()) return ''
+  const primaryKey = name ? normalizeActorKey(name) : ''
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const part of alias.split(/[,，/／]/).map(s => s.trim()).filter(Boolean)) {
+    const key = normalizeActorKey(part)
+    if (!key || (primaryKey && key === primaryKey) || seen.has(key)) continue
+    seen.add(key)
+    result.push(part)
+  }
+  return result.join(', ')
+}
 
 function ActorEditDialog({
   actor,
@@ -29,7 +48,7 @@ function ActorEditDialog({
   actor?: ActorDetail
   open: boolean
   onClose: () => void
-  onSaved: (updated: ActorDetail) => void
+  onSaved: (updated: ActorDetail, linkedMessage?: string, linkedCount?: number) => void
   onError: (message: string) => void
 }) {
   const [editName, setEditName] = useState('')
@@ -37,15 +56,17 @@ function ActorEditDialog({
   const [editGender, setEditGender] = useState('')
   const [editBirthDate, setEditBirthDate] = useState('')
   const [editDescription, setEditDescription] = useState('')
+  const [autoLinkMatched, setAutoLinkMatched] = useState(false)
   const [savingEdit, setSavingEdit] = useState(false)
 
   useEffect(() => {
     if (!open || !actor) return
     setEditName(actor.name)
-    setEditAlias(actor.alias || '')
+    setEditAlias(cleanAliasesForDisplay(actor.name, actor.alias))
     setEditGender(actor.gender === undefined || actor.gender === null ? '' : String(actor.gender))
     setEditBirthDate(actor.birthDate || '')
     setEditDescription(actor.description || '')
+    setAutoLinkMatched(false)
   }, [actor, open])
 
   const saveEdit = async () => {
@@ -61,9 +82,16 @@ function ActorEditDialog({
         birthDate: editBirthDate,
         description: editDescription,
       })
+      let linkedMessage: string | undefined
+      let linkedCount = 0
+      if (autoLinkMatched) {
+        const linkRes = await bridge.linkActorMatchedMovies(actor.id)
+        linkedMessage = linkRes.message
+        linkedCount = linkRes.linkedCount
+      }
       const refreshed = await bridge.actor(actor.id)
       onClose()
-      onSaved(refreshed)
+      onSaved(refreshed, linkedMessage, linkedCount)
     } catch (reason) {
       onError((reason as Error).message)
     } finally {
@@ -87,6 +115,10 @@ function ActorEditDialog({
           <TextField label="生日" type="date" value={editBirthDate.slice(0, 10)} onChange={(e) => setEditBirthDate(e.target.value)} slotProps={{ inputLabel: { shrink: true } }} />
         </Box>
         <TextField label="简介" multiline minRows={3} value={editDescription} onChange={(e) => setEditDescription(e.target.value)} />
+        <FormControlLabel
+          control={<Checkbox size="small" checked={autoLinkMatched} onChange={(e) => setAutoLinkMatched(e.target.checked)} />}
+          label={<Typography variant="body2">保存后自动扫描并关联库内匹配影片</Typography>}
+        />
       </Stack>
     </DialogContent>
     <DialogActions>
@@ -111,10 +143,16 @@ export default function ActorDetailPage() {
   const [candidateDialog, setCandidateDialog] = useState<ActorProfileCandidate[]>()
   const [editOpen, setEditOpen] = useState(false)
   const [notice, setNotice] = useState('')
+  const [linkingMatched, setLinkingMatched] = useState(false)
+  const [uploadingAvatar, setUploadingAvatar] = useState(false)
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false)
+  const [coverPickerLoading, setCoverPickerLoading] = useState(false)
+  const [coverCandidates, setCoverCandidates] = useState<MediaItem[]>([])
+  const [wallReloadSignal, setWallReloadSignal] = useState(0)
   const loadSeq = useRef(0)
 
   useEffect(() => {
-    if (editOpen || Boolean(candidateDialog)) return
+    if (editOpen || Boolean(candidateDialog) || coverPickerOpen) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.key !== 'Escape') return
       if (document.querySelector('.MuiModal-root, .MuiPopover-root')) return
@@ -125,7 +163,7 @@ export default function ActorDetailPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [candidateDialog, editOpen, navigate])
+  }, [candidateDialog, coverPickerOpen, editOpen, navigate])
 
   const copyActorName = (value: string) => {
     if (!value) return
@@ -155,8 +193,9 @@ export default function ActorDetailPage() {
 
   const fields = useMemo(() => {
     if (!actor) return []
+    const displayAlias = cleanAliasesForDisplay(actor.name, actor.alias)
     const all = [
-      { label: '别名', value: actor.alias?.trim() || '', icon: <BadgeRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.alias?.trim()) },
+      { label: '别名', value: displayAlias, icon: <BadgeRoundedIcon fontSize="small"/>, hasValue: Boolean(displayAlias) },
       { label: '生日', value: actor.birthDate?.slice(0, 10) || '', icon: <CakeRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.birthDate?.trim()) },
       { label: '身高', value: actor.heightCm ? `${actor.heightCm} cm` : '', icon: <FitnessCenterRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.heightCm) },
       { label: '罩杯', value: actor.cup?.trim() || '', icon: <LocalOfferRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.cup?.trim()) },
@@ -167,7 +206,7 @@ export default function ActorDetailPage() {
     return all.filter(item => item.hasValue)
   }, [actor])
 
-  const movieWallDefaults = useMemo(() => ({ actorId: validActorId ? actorId : 0 }), [actorId, validActorId])
+  const movieWallDefaults = useMemo(() => ({ actorId: validActorId ? actorId : 0, fileStatus: 'include-missing' as const }), [actorId, validActorId])
 
   if (!validActorId || (!loading && (error || !actor))) {
     return <Alert severity="error" action={<Stack direction="row" spacing={.75}>
@@ -184,6 +223,89 @@ export default function ActorDetailPage() {
   }
 
   const avatarUrl = actorAvatarUrl(actorId)
+  const isCustomActor = actor?.source === 'User'
+
+  const uploadAvatar = async () => {
+    if (!actor || uploadingAvatar) return
+    setUploadingAvatar(true)
+    setCompletionMessage('')
+    try {
+      const result = await chooseAndReplaceActorAvatar(actor.id)
+      if (!result) return
+      setAvatarVersion(value => value + 1)
+      setCompletionTone('info')
+      setCompletionMessage(result.message)
+      setNotice('头像已更新')
+    } catch (reason) {
+      setCompletionTone('error')
+      setCompletionMessage((reason as Error).message)
+    } finally {
+      setUploadingAvatar(false)
+    }
+  }
+
+  const openCoverAvatarPicker = async () => {
+    if (!actor) return
+    setCoverPickerOpen(true)
+    setCoverPickerLoading(true)
+    setCoverCandidates([])
+    try {
+      const page = await bridge.advancedSearch({
+        query: '',
+        actorId: actor.id,
+        fileStatus: 'include-missing',
+        sort: 'newest',
+        limit: 48,
+        offset: 0,
+      })
+      const withCovers = page.items.filter(item => Boolean(item.coverUrl))
+      if (withCovers.length > 0) void prefetchMovieImageTickets(withCovers.map(item => item.dataId))
+      setCoverCandidates(withCovers)
+    } catch (reason) {
+      setCompletionTone('error')
+      setCompletionMessage((reason as Error).message)
+      setCoverPickerOpen(false)
+    } finally {
+      setCoverPickerLoading(false)
+    }
+  }
+
+  const pickMovieCoverAsAvatar = async (movie: MediaItem) => {
+    if (!actor || uploadingAvatar) return
+    setUploadingAvatar(true)
+    try {
+      const result = await bridge.setActorAvatarFromMovie(actor.id, movie.dataId)
+      invalidateActorAvatar(actor.id)
+      setAvatarVersion(value => value + 1)
+      setCoverPickerOpen(false)
+      setCompletionTone('info')
+      setCompletionMessage(result.message)
+      setNotice('已将所选作品封面设为头像')
+    } catch (reason) {
+      setCompletionTone('error')
+      setCompletionMessage((reason as Error).message)
+    } finally {
+      setUploadingAvatar(false)
+    }
+  }
+
+  const scanAndLinkMatched = async () => {
+    if (!actor || linkingMatched) return
+    setLinkingMatched(true)
+    setCompletionMessage('')
+    setCompletionTone('info')
+    try {
+      const result = await bridge.linkActorMatchedMovies(actor.id)
+      setCompletionTone('info')
+      setCompletionMessage(result.message)
+      if (result.linkedCount > 0) setWallReloadSignal(value => value + 1)
+    } catch (reason) {
+      setCompletionTone('error')
+      setCompletionMessage((reason as Error).message)
+    } finally {
+      setLinkingMatched(false)
+    }
+  }
 
   const applyCandidate = async (candidate: ActorProfileCandidate) => {
     if (!actor) return
@@ -192,6 +314,7 @@ export default function ActorDetailPage() {
     try {
       const result = await bridge.applyActorProfile(actor.id, candidate)
       invalidateImageResource({ type: 'actor', id: actor.id, path: `/api/actors/${actor.id}/image?variant=thumbnail` })
+      invalidateActorAvatar(actor.id)
       setAvatarVersion(value => value + 1)
       const message = result.updatedFields.length
         ? `已补充：${result.updatedFields.join('、')}`
@@ -236,24 +359,92 @@ export default function ActorDetailPage() {
   return <Stack spacing={2.25}>
     <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
       <Tooltip title="返回 (Esc)"><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button></Tooltip>
-      <Button variant="contained" startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
-        {completing ? '正在检查来源…' : '补全缺失资料与头像'}
-      </Button>
-      <Button variant="outlined" startIcon={<EditRoundedIcon/>} disabled={!actor} onClick={() => setEditOpen(true)}>编辑资料</Button>
+      {isCustomActor ? (
+        <>
+          <Button variant="contained" startIcon={<AddAPhotoRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void uploadAvatar()}>
+            {uploadingAvatar ? '上传中…' : '上传头像'}
+          </Button>
+          <Button variant="outlined" startIcon={<CollectionsRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void openCoverAvatarPicker()}>
+            从作品选头像
+          </Button>
+          <Button variant="outlined" startIcon={<LinkRoundedIcon/>} disabled={linkingMatched || !actor} onClick={() => void scanAndLinkMatched()}>
+            {linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}
+          </Button>
+          <Button variant="outlined" startIcon={<EditRoundedIcon/>} disabled={!actor} onClick={() => setEditOpen(true)}>编辑资料</Button>
+          <Button variant="outlined" color="inherit" startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
+            {completing ? '正在检查来源…' : '联网补全日系资料'}
+          </Button>
+        </>
+      ) : (
+        <>
+          <Button variant="contained" startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
+            {completing ? '正在检查来源…' : '补全缺失资料与头像'}
+          </Button>
+          <Button variant="outlined" startIcon={<AddAPhotoRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void uploadAvatar()}>
+            {uploadingAvatar ? '上传中…' : '上传头像'}
+          </Button>
+          <Button variant="outlined" startIcon={<CollectionsRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void openCoverAvatarPicker()}>
+            从作品选头像
+          </Button>
+          <Button variant="outlined" startIcon={<LinkRoundedIcon/>} disabled={linkingMatched || !actor} onClick={() => void scanAndLinkMatched()}>
+            {linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}
+          </Button>
+          <Button variant="outlined" startIcon={<EditRoundedIcon/>} disabled={!actor} onClick={() => setEditOpen(true)}>编辑资料</Button>
+        </>
+      )}
     </Stack>
 
     {completionMessage && <Alert severity={completionTone} onClose={() => setCompletionMessage('')}>{completionMessage}</Alert>}
 
     <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.5 }, borderRadius: 1 }}>
       {actor ? <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '132px minmax(0,1fr)' }, gap: 2.25, alignItems: 'start' }}>
-        <ResourceAvatar
-          key={avatarVersion}
-          src={avatarUrl}
-          alt={actor.name}
-          sx={{ width: 116, height: 116, bgcolor: 'action.selected', color: 'text.secondary', border: 1, borderColor: 'divider', mx: { xs: 'auto', md: 0 }, fontSize: 42, fontWeight: 850 }}
-        >
-          {actor.name.slice(0, 1)}
-        </ResourceAvatar>
+        <Tooltip title="点击上传自定义头像">
+          <Box
+            role="button"
+            tabIndex={0}
+            aria-label="点击上传自定义头像"
+            onClick={() => void uploadAvatar()}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void uploadAvatar() } }}
+            sx={{
+              position: 'relative',
+              width: 116,
+              height: 116,
+              mx: { xs: 'auto', md: 0 },
+              borderRadius: '50%',
+              cursor: uploadingAvatar ? 'progress' : 'pointer',
+              '&:hover .avatar-upload-badge, &:focus-visible .avatar-upload-badge': { opacity: 1 },
+            }}
+          >
+            <ResourceAvatar
+              key={avatarVersion}
+              src={avatarUrl}
+              alt={actor.name}
+              sx={{ width: 116, height: 116, bgcolor: 'action.selected', color: 'text.secondary', border: 1, borderColor: 'divider', fontSize: 42, fontWeight: 850 }}
+            >
+              {actor.name.slice(0, 1)}
+            </ResourceAvatar>
+            <Box
+              className="avatar-upload-badge"
+              sx={{
+                position: 'absolute',
+                inset: 0,
+                borderRadius: '50%',
+                bgcolor: 'rgba(0,0,0,.45)',
+                color: '#fff',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: .25,
+                opacity: 0,
+                transition: 'opacity .15s',
+              }}
+            >
+              <AddAPhotoRoundedIcon fontSize="small"/>
+              <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '.7rem' }}>更换头像</Typography>
+            </Box>
+          </Box>
+        </Tooltip>
         <Stack spacing={1.5} sx={{ minWidth: 0 }}>
           <Box sx={{ minWidth: 0 }}>
             <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', minWidth: 0 }}>
@@ -284,13 +475,15 @@ export default function ActorDetailPage() {
     </Paper>
 
     <MovieWall
+      key={actorId}
       title="该演员所有影片"
       description={(total) => `共 ${total} 部影片`}
       stateKey={`lmm.actor.${actorId}.movies`}
       defaults={movieWallDefaults}
       defaultLabel={actor ? <StatusBadge tone="info" label={`演员：${actor.name}`}/> : undefined}
       emptyTitle="暂无关联影片"
-      emptyDescription="当前没有关联到该演员的影片。"
+      emptyDescription="当前没有关联到该演员的影片，可点击上方“扫描关联匹配影片”自动从库内匹配。"
+      reloadSignal={wallReloadSignal}
     />
 
     <Dialog open={Boolean(candidateDialog)} onClose={() => setCandidateDialog(undefined)} fullWidth maxWidth="sm">
@@ -311,11 +504,45 @@ export default function ActorDetailPage() {
       <DialogActions><Button onClick={() => setCandidateDialog(undefined)}>取消</Button></DialogActions>
     </Dialog>
 
+    <Dialog open={coverPickerOpen} onClose={() => !uploadingAvatar && setCoverPickerOpen(false)} fullWidth maxWidth="md">
+      <DialogTitle>从关联作品封面选用头像</DialogTitle>
+      <DialogContent dividers>
+        {coverPickerLoading ? (
+          <Box sx={{ minHeight: 160, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>
+        ) : coverCandidates.length === 0 ? (
+          <Alert severity="info">该演员关联的影片暂无可用封面或截图，请直接点击“上传头像”选择本地图片。</Alert>
+        ) : (
+          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 1.25 }}>
+            {coverCandidates.map((item) => (
+              <Card key={item.dataId} variant="outlined">
+                <CardActionArea disabled={uploadingAvatar} onClick={() => void pickMovieCoverAsAvatar(item)}>
+                  <Box sx={{ width: '100%', aspectRatio: '16 / 10', overflow: 'hidden', bgcolor: 'action.hover' }}>
+                    <SmartImage src={item.coverUrl} alt={item.title || item.code} fit="cover"/>
+                  </Box>
+                  <CardContent sx={{ p: 1, '&:last-child': { pb: 1 } }}>
+                    <Typography noWrap variant="caption" sx={{ fontWeight: 700, display: 'block' }} title={item.title || item.code}>
+                      {item.title || item.code || `#${item.dataId}`}
+                    </Typography>
+                  </CardContent>
+                </CardActionArea>
+              </Card>
+            ))}
+          </Box>
+        )}
+      </DialogContent>
+      <DialogActions><Button disabled={uploadingAvatar} onClick={() => setCoverPickerOpen(false)}>关闭</Button></DialogActions>
+    </Dialog>
+
     <ActorEditDialog
       actor={actor}
       open={editOpen}
       onClose={() => setEditOpen(false)}
-      onSaved={(updated) => { setActor(updated); setCompletionTone('info'); setCompletionMessage('演员资料已保存。') }}
+      onSaved={(updated, linkedMessage, linkedCount) => {
+        setActor(updated)
+        setCompletionTone('info')
+        setCompletionMessage(linkedMessage ? `演员资料已保存；${linkedMessage}` : '演员资料已保存。')
+        if ((linkedCount ?? 0) > 0) setWallReloadSignal(value => value + 1)
+      }}
       onError={(message) => { setCompletionTone('error'); setCompletionMessage(message) }}
     />
     <Snackbar open={Boolean(notice)} autoHideDuration={2500} onClose={() => setNotice('')} message={notice}/>
