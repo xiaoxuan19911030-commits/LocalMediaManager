@@ -242,6 +242,39 @@ export interface LibraryMissingCleanupResult {
   auditId: number
   message: string
 }
+export interface MissingMoviesPurgePreviewCommand {
+  query?: string
+  libraryId?: number
+  actorId?: number
+  ratingFilter?: string
+  protectRatedOrFavorite?: boolean
+}
+export interface MissingMoviesLibraryBreakdown {
+  libraryId?: number
+  libraryName: string
+  count: number
+}
+export interface MissingMoviesPurgePreview {
+  totalMissingMovies: number
+  targetDeleteCount: number
+  protectedRatedCount: number
+  protectRatedOrFavorite: boolean
+  byLibrary: MissingMoviesLibraryBreakdown[]
+  samplePaths: string[]
+  confirmationToken: string
+  warnings: string[]
+}
+export interface MissingMoviesPurgeExecuteCommand extends MissingMoviesPurgePreviewCommand {
+  protectRatedOrFavorite: boolean
+  confirmationToken: string
+  expectedCount: number
+}
+export interface MissingMoviesPurgeResult {
+  deletedMovies: number
+  remainingMissingMovies: number
+  auditId: number
+  message: string
+}
 export interface ScanLaunchResult { taskId: number; status: string; message: string }
 
 export interface NamedItem { id: number; name: string }

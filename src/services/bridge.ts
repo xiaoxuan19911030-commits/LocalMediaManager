@@ -581,6 +581,13 @@ export const bridge = {
   probeMovieMediaFiles: (movieId: number) => request<{ updated: number; files: Array<{ id: number; durationSeconds: number }> }>(`/api/videos/${movieId}/probe-media-files`, { method: 'POST' }, true, 60_000),
   executeSafeDelete: (preview: SafeDeletePreviewCommand, confirmationToken: string, confirmOriginalMedia = false) =>
     request<SafeDeleteLaunchResult>('/api/delete/execute', { method: 'POST', body: JSON.stringify({ ...preview, confirmationToken, confirmOriginalMedia, allowPermanentDelete: preview.mode === 'permanent' && confirmOriginalMedia, confirmCount: new Set(preview.movieIds).size }) }),
+  previewMissingMoviesPurge: (value: import('@/types/media').MissingMoviesPurgePreviewCommand) =>
+    request<import('@/types/media').MissingMoviesPurgePreview>('/api/delete/missing-movies/preview', { method: 'POST', body: JSON.stringify(value) }, true, 120_000),
+  executeMissingMoviesPurge: async (value: import('@/types/media').MissingMoviesPurgeExecuteCommand) => {
+    const result = await request<import('@/types/media').MissingMoviesPurgeResult>('/api/delete/missing-movies/execute', { method: 'POST', body: JSON.stringify(value) }, true, 180_000)
+    invalidateBridgeCache()
+    return result
+  },
   tagGroups: () => cachedGet('/api/tags/groups', 30_000, () => request<import('@/types/media').TagCategory[]>('/api/tags/groups')),
   createTagCategory: (name: string) => request<MutationResult & { id: number }>('/api/tag-categories', { method: 'POST', body: JSON.stringify({ name }) }),
   updateTagCategory: (id: number, name: string) => request<MutationResult>(`/api/tag-categories/${id}`, { method: 'PUT', body: JSON.stringify({ name }) }),

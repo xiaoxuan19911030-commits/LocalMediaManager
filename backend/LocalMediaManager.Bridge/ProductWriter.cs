@@ -305,7 +305,7 @@ public sealed class ProductWriter(string databasePath)
         return new(true, audit, $"已更新 {movies.Length} 部影片的标签关系。");
     }
 
-    private static async Task DetachMovieFromGroupsAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId)
+    internal static async Task DetachMovieFromGroupsAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId)
     {
         try {
             var memberships = new List<(long GroupId, long SortOrder)>();

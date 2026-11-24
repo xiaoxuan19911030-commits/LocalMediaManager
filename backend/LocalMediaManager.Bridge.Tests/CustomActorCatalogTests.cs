@@ -197,13 +197,23 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
             await ExecuteAsync(conn, "INSERT INTO Actors(Id,Name,NormalizedName,Alias,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(504,'完具酱酱m','完具酱酱m',NULL,'User',$cat,$at,$at)", ("$cat", fallbackCat), ("$at", at));
         }
 
-        // 1. Creating actor strips self-alias and AutoLinkMatchedMovies links matching present movies
+        // 1. Creating actor strips self-alias and actor movie counts exclude Missing movies
         var (baoId, _, _, _) = await catalog.CreateCustomActorAsync(new("小宝寻花", Alias: "小宝寻花, Xiaobao", LinkMovieIds: [4]));
         ActorDetailDto? bao = await ProductReader.ReadActorAsync(Database, baoId);
         Assert.NotNull(bao);
         Assert.Equal("Xiaobao", bao!.Alias);
 
-        // Missing ExistsState movie 4 is still visible on ActorDetailPage when include-missing is passed
+        // Movie 4 has ExistsState='Missing': actor badge counts across ReadGroupsAsync / ReadDuplicateGroupsAsync / ReadEntitiesPageAsync must all report 0
+        IReadOnlyList<ActorCategoryDto> customGroups = await catalog.ReadGroupsAsync();
+        CustomActorOptionDto baoOption = customGroups.SelectMany(g => g.Actors).Single(a => a.Id == baoId);
+        Assert.Equal(0, baoOption.MovieCount);
+
+        EntityPageDto entityActors = await ProductReader.ReadEntitiesPageAsync(Database, "", "actors", "小宝寻花", "count", 24, 0, categoryId: -1);
+        Assert.Equal(0, Assert.Single(entityActors.Items, a => a.Id == baoId).MovieCount);
+
+        // Default ActorDetailPage search excludes Missing movie 4; explicit include-missing still finds it
+        MediaPageDto defaultActorMovies = await ProductReader.AdvancedSearchAsync(Database, "", "", baoId, null, null, null, null, null, null, null, 0, "all", "all", "all", "all", null, "newest", 48, 0);
+        Assert.Equal(0, defaultActorMovies.Total);
         MediaPageDto actorMovies = await ProductReader.AdvancedSearchAsync(Database, "", "", baoId, null, null, null, null, null, null, null, 0, "all", "all", "include-missing", "all", null, "newest", 48, 0);
         Assert.Equal(1, actorMovies.Total);
         Assert.Equal(4, actorMovies.Items[0].DataId);

@@ -62,6 +62,9 @@ public static class SmartOrganizationReader
     internal static int BuildCountForTests(string databasePath) =>
         Cache.TryGetValue(Path.GetFullPath(databasePath), out CacheEntry? entry) ? entry.BuildCount : 0;
 
+    public static void Invalidate(string databasePath) =>
+        Cache.TryRemove(Path.GetFullPath(databasePath), out _);
+
     private static async Task<SmartOrganizationReportDto> AwaitReportAsync(Task<SmartOrganizationReportDto> task,
         string? category, int limit, CancellationToken cancellationToken)
     {
@@ -297,13 +300,9 @@ public static class SmartOrganizationReader
         foreach (var movie in report.Groups.SelectMany(group => group.Items).GroupBy(item => item.MovieId))
             Add(groups, movieIndex, new("duplicates", "warning", "发现重复影片", "符合重复影片处理页的番号、路径或 hash 规则。", movie.Key, null));
     }
-    private static async Task AddMissingMediaAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups, Dictionary<(string Category, long MovieId), int> movieIndex)
-    {
-        bool hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
-        string folderFilter = MetadataHealthDefinition.NonFolderLibrary("l", hasFolderColumn);
-        await AddMoviesAsync(connection, groups, movieIndex, "missing-media", "error", "媒体文件不存在", "数据库有视频文件记录，但扫描状态为 Missing。",
-            $"SELECT DISTINCT m.Id FROM Movies m JOIN MediaFiles f ON f.MovieId=m.Id LEFT JOIN Libraries l ON l.Id=f.LibraryId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' AND {folderFilter}");
-    }
+    private static Task AddMissingMediaAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups, Dictionary<(string Category, long MovieId), int> movieIndex) =>
+        AddMoviesAsync(connection, groups, movieIndex, "missing-media", "error", "媒体文件不存在", "数据库中已无磁盘现存的主视频文件（已删除、移动或标记为 Missing）。",
+            "SELECT m.Id FROM Movies m WHERE NOT EXISTS(SELECT 1 FROM MediaFiles pf WHERE pf.MovieId=m.Id AND pf.IsPrimary=1 AND pf.MediaType='Video' AND COALESCE(pf.ExistsState,'')<>'Missing')");
 
     public static async Task<long[]> ReadImageIssueIdsAsync(string path, CancellationToken token = default)
     {

@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { appAlert } from '@/components/AppConfirmDialog'
 import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
+import { MissingMoviesCleanupDialog } from '@/components/MissingMoviesCleanupDialog'
 import { EmptyState, HealthMeter, StatCard } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
@@ -20,7 +21,7 @@ import { serialPoll } from '@/services/serialPoll'
 import { isWebClient } from '@/services/clientPlatform'
 import { describeFolder, selectFolder } from '@/services/pathPicker'
 import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT } from '@/services/mediaLibraryDirectory'
-import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, LibraryMissingCleanupPreview, MediaLibrary, TaskItem } from '@/types/media'
+import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, MediaLibrary, TaskItem } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
 const blankFolder = (path = ''): LibraryFolderInput => ({ path, includeSubfolders: true, enabled: true, scanMode: 'normal', excludePatterns: [] })
@@ -35,7 +36,7 @@ export default function LibrariesPage() {
   const [editor, setEditor] = useState<{ id?: number; value: LibraryInput }>()
   const [editorError, setEditorError] = useState('')
   const [deleting, setDeleting] = useState<LibraryDeletePreview>()
-  const [cleaningMissing, setCleaningMissing] = useState<LibraryMissingCleanupPreview>()
+  const [purgeMissingLibrary, setPurgeMissingLibrary] = useState<{ id: number; name: string }>()
   const [busy, setBusy] = useState(false)
   const [scanning, setScanning] = useState<number>()
   const [activeScans, setActiveScans] = useState<TaskItem[]>([])
@@ -115,21 +116,6 @@ export default function LibrariesPage() {
     catch (reason) { setError((reason as Error).message) }
     finally { setBusy(false) }
   }
-  const previewMissingCleanup = async (libraryId: number) => {
-    setError('')
-    try { setCleaningMissing(await bridge.previewLibraryMissingCleanup(libraryId)) }
-    catch (reason) { setError((reason as Error).message) }
-  }
-  const confirmMissingCleanup = async () => {
-    if (!cleaningMissing) return
-    setBusy(true); setError(''); setNotice('')
-    try {
-      const result = await bridge.cleanupLibraryMissing(cleaningMissing.libraryId, cleaningMissing.confirmationToken)
-      setNotice(result.message); setCleaningMissing(undefined); await load()
-    }
-    catch (reason) { setError((reason as Error).message) }
-    finally { setBusy(false) }
-  }
 
   const stats = libraries && <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(190px,1fr))', gap: 1.5 }}>
     <StatCard label="媒体库" value={libraries.length} icon={<StorageRoundedIcon/>}/>
@@ -153,9 +139,9 @@ export default function LibrariesPage() {
             <StatusBadge tone={library.enabled ? 'success' : 'neutral'} label={library.enabled ? '已启用' : '已停用'}/>
             <StatusBadge tone={online ? 'success' : 'warning'} label={online ? '在线' : '离线'}/>
             <Button size="small" variant="outlined" onClick={() => navigate(`/media?libraryId=${library.id}&libraryName=${encodeURIComponent(library.name)}`)}>查看影片</Button>
-            <Tooltip title="仅扫描新增与变更文件（速度更快）"><span><Button size="small" variant="contained" startIcon={<RefreshRoundedIcon/>} disabled={!library.enabled || scanBusy} onClick={() => void scan(library.id, false)}>{activeScan ? '扫描中…' : '增量扫描'}</Button></span></Tooltip>
+            <Tooltip title="扫描新增、变更与已删除/移动文件（跳过未变化文件指纹，速度更快）"><span><Button size="small" variant="contained" startIcon={<RefreshRoundedIcon/>} disabled={!library.enabled || scanBusy} onClick={() => void scan(library.id, false)}>{activeScan ? '扫描中…' : '增量扫描'}</Button></span></Tooltip>
             <Tooltip title="重新校验所有文件与缺失状态"><span><Button size="small" variant="outlined" disabled={!library.enabled || scanBusy} onClick={() => void scan(library.id, true)}>全量扫描</Button></span></Tooltip>
-            <Button size="small" variant="outlined" color="warning" startIcon={<DeleteSweepRoundedIcon/>} disabled={library.missingCount === 0 || busy} onClick={() => void previewMissingCleanup(library.id)}>清理缺失记录</Button>
+            <Button size="small" variant="outlined" color="warning" startIcon={<DeleteSweepRoundedIcon/>} disabled={library.missingCount === 0 || busy} onClick={() => setPurgeMissingLibrary({ id: library.id, name: library.name })}>清理缺失记录</Button>
             <Tooltip title="编辑媒体库"><IconButton aria-label="编辑媒体库" onClick={() => openEdit(library)}><EditRoundedIcon/></IconButton></Tooltip>
             <Tooltip title="删除媒体库定义"><IconButton aria-label="删除媒体库定义" color="error" onClick={() => void previewDelete(library.id)}><DeleteOutlineRoundedIcon/></IconButton></Tooltip>
           </Stack>
@@ -179,17 +165,16 @@ export default function LibrariesPage() {
       {deleting && <DialogContent dividers><Alert severity="warning" sx={{ mb: 2 }}>将删除“{deleting.name}”及其 {deleting.folderCount} 个来源定义。</Alert><Stack spacing={1}>{deleting.warnings.map(warning => <Typography key={warning} variant="body2">• {warning}</Typography>)}</Stack></DialogContent>}
       <DialogActions><Button onClick={() => setDeleting(undefined)} disabled={busy}>取消</Button><Button color="error" variant="contained" onClick={() => void confirmDelete()} disabled={busy}>{busy ? '删除中…' : '删除媒体库定义'}</Button></DialogActions>
     </Dialog>
-    <Dialog open={Boolean(cleaningMissing)} onClose={busy ? undefined : () => setCleaningMissing(undefined)} fullWidth maxWidth="sm">
-      <DialogTitle>清理缺失文件记录</DialogTitle>
-      {cleaningMissing && <DialogContent dividers>
-        <Alert severity="warning" sx={{ mb: 2 }}>“{cleaningMissing.name}”中有 {cleaningMissing.missingFileCount} 条缺失文件记录，涉及 {cleaningMissing.affectedMovies} 部影片。</Alert>
-        <Stack spacing={1}>{cleaningMissing.warnings.map(warning => <Typography key={warning} variant="body2">• {warning}</Typography>)}</Stack>
-      </DialogContent>}
-      <DialogActions>
-        <Button onClick={() => setCleaningMissing(undefined)} disabled={busy}>取消</Button>
-        <Button color="error" variant="contained" onClick={() => void confirmMissingCleanup()} disabled={busy || !cleaningMissing?.missingFileCount}>{busy ? '清理中…' : '确认清理记录'}</Button>
-      </DialogActions>
-    </Dialog>
+    <MissingMoviesCleanupDialog
+      open={Boolean(purgeMissingLibrary)}
+      scope={purgeMissingLibrary ? { libraryId: purgeMissingLibrary.id, libraryName: purgeMissingLibrary.name } : undefined}
+      onClose={() => setPurgeMissingLibrary(undefined)}
+      onCompleted={(result) => {
+        setPurgeMissingLibrary(undefined)
+        setNotice(result.message)
+        void load()
+      }}
+    />
   </WorkspacePage>
 }
 

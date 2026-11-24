@@ -206,7 +206,7 @@ export default function ActorDetailPage() {
     return all.filter(item => item.hasValue)
   }, [actor])
 
-  const movieWallDefaults = useMemo(() => ({ actorId: validActorId ? actorId : 0, fileStatus: 'include-missing' as const }), [actorId, validActorId])
+  const movieWallDefaults = useMemo(() => ({ actorId: validActorId ? actorId : 0 }), [actorId, validActorId])
 
   if (!validActorId || (!loading && (error || !actor))) {
     return <Alert severity="error" action={<Stack direction="row" spacing={.75}>
@@ -253,7 +253,6 @@ export default function ActorDetailPage() {
       const page = await bridge.advancedSearch({
         query: '',
         actorId: actor.id,
-        fileStatus: 'include-missing',
         sort: 'newest',
         limit: 48,
         offset: 0,

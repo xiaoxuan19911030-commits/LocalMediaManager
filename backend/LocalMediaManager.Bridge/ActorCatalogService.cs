@@ -55,6 +55,8 @@ public sealed record ActorDeleteCommand(string ConfirmationToken, bool UnlinkMov
 public sealed class ActorCatalogService(string databasePath)
 {
     private const string IgnoredRecommendationsKey = "actor.recommendations.ignored";
+    private const string ActiveMovieExistsSql =
+        "EXISTS(SELECT 1 FROM MediaFiles mf WHERE mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video' AND COALESCE(mf.ExistsState,'')<>'Missing')";
     private readonly ConcurrentDictionary<string, PreviewGrant> deleteGrants = new(StringComparer.Ordinal);
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
     private static string Normalize(string value) => value.Trim().ToLowerInvariant();
@@ -83,8 +85,8 @@ public sealed class ActorCatalogService(string databasePath)
         bool hasImageAssets = await SqlitePriority.TableExistsAsync(connection, "ImageAssets");
         string prefix = string.IsNullOrWhiteSpace(bridgeUrl) ? string.Empty : bridgeUrl.TrimEnd('/');
         await using (var command = connection.CreateCommand()) {
-            command.CommandText = """
-                SELECT a.Id, a.Name, a.Alias, a.CategoryId, COUNT(DISTINCT m.Id) AS MovieCount
+            command.CommandText = $"""
+                SELECT a.Id, a.Name, a.Alias, a.CategoryId, COUNT(DISTINCT CASE WHEN {ActiveMovieExistsSql} THEN m.Id END) AS MovieCount
                   FROM Actors a
                   LEFT JOIN MovieActors ma ON ma.ActorId=a.Id
                   LEFT JOIN Movies m ON m.Id=ma.MovieId
@@ -631,8 +633,8 @@ public sealed class ActorCatalogService(string databasePath)
         string prefix = string.IsNullOrWhiteSpace(bridgeUrl) ? string.Empty : bridgeUrl.TrimEnd('/');
         var actors = new List<DuplicateActorNode>();
         await using (var cmd = connection.CreateCommand()) {
-            cmd.CommandText = """
-                SELECT a.Id, a.Name, COALESCE(a.Alias,''), COALESCE(a.CategoryId,0), COUNT(DISTINCT m.Id) AS MovieCount
+            cmd.CommandText = $"""
+                SELECT a.Id, a.Name, COALESCE(a.Alias,''), COALESCE(a.CategoryId,0), COUNT(DISTINCT CASE WHEN {ActiveMovieExistsSql} THEN m.Id END) AS MovieCount
                   FROM Actors a
                   LEFT JOIN MovieActors ma ON ma.ActorId=a.Id
                   LEFT JOIN Movies m ON m.Id=ma.MovieId
@@ -779,7 +781,9 @@ public sealed class ActorCatalogService(string databasePath)
         IReadOnlyList<long> matchedIds = await FindMatchedMovieIdsForActorAsync(
             connection, (SqliteTransaction)tx, name, SplitAliases(alias));
         int linked = await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, matchedIds, Now());
-        long totalMovies = await ScalarAsync(connection, tx, "SELECT COUNT(DISTINCT MovieId) FROM MovieActors WHERE ActorId=$id", ("$id", actorId));
+        long totalMovies = await ScalarAsync(connection, tx,
+            $"SELECT COUNT(DISTINCT m.Id) FROM MovieActors ma JOIN Movies m ON m.Id=ma.MovieId WHERE ma.ActorId=$id AND {ActiveMovieExistsSql}",
+            ("$id", actorId));
         await tx.CommitAsync();
         if (linked > 0)
             LibraryCacheVersion.BumpMetadata(databasePath);

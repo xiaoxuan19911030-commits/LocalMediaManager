@@ -885,6 +885,10 @@ app.MapPost("/api/orphan-resources/execute", async (OrphanCleanConfirm command,S
 app.MapPost("/api/orphan-resources/clean-missing", async (OrphanMissingCleanCommand command, SafeDeleteWorkflowService service, CancellationToken token) => Results.Ok(await service.CleanMissingOrphanHistoryAsync(command, token)));
 
 app.MapPost("/api/delete/wall-count", async (DeleteWallCountCommand command, CancellationToken ct) => Results.Ok(new { total = await ProductReader.ReadDeleteWallCountAsync(databasePath, command.Filters, command.ExcludedMovieIds, ct) }));
+app.MapPost("/api/delete/missing-movies/preview", async (MissingMoviesPurgePreviewCommand command, LibraryWorkflowService service, CancellationToken token) =>
+    Results.Ok(await service.PreviewMissingMoviesPurgeAsync(command, token)));
+app.MapPost("/api/delete/missing-movies/execute", async (MissingMoviesPurgeExecuteCommand command, LibraryWorkflowService service, CancellationToken token) =>
+    Results.Ok(await service.ExecuteMissingMoviesPurgeAsync(command, token)));
 app.MapGet("/api/delete/tasks/active", async (SafeDeleteWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.ActiveDeleteStatesAsync(token)));
 app.MapGet("/api/delete/tasks/{id:long}/state", async (long id, SafeDeleteWorkflowService service, CancellationToken token) =>

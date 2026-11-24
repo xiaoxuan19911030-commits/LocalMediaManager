@@ -89,7 +89,7 @@ public sealed class ProductReaderMovieDataTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task MissingFileCountsExcludeFolderLibraries()
+    public async Task MissingFileCountsIncludeFolderLibraries()
     {
         await using var db = new SqliteConnection($"Data Source={Database}");
         await db.OpenAsync();
@@ -104,9 +104,13 @@ public sealed class ProductReaderMovieDataTests : IAsyncLifetime
 
         MetadataOverviewDto overview = await ProductReader.ReadMetadataOverviewAsync(Database);
         DiagnosticsDto diagnostics = await ProductReader.ReadDiagnosticsAsync(Database);
+        IReadOnlyList<LibraryDto> libraries = await ProductReader.ReadLibrariesAsync(Database);
+        SmartOrganizationReportDto orgReport = await SmartOrganizationReader.ReadAsync(Database, null, 200, forceRefresh: true);
 
-        Assert.Equal(0, overview.MissingFiles);
-        Assert.Equal(0, diagnostics.Items.Single(item => item.Code == "MISSING_FILE").Count);
+        Assert.Equal(1, overview.MissingFiles);
+        Assert.Equal(1, diagnostics.Items.Single(item => item.Code == "MISSING_FILE").Count);
+        Assert.Equal(1, libraries.Single(l => l.Id == 2).MissingCount);
+        Assert.Equal(1, orgReport.Categories.Single(c => c.Key == "missing-media").Count);
     }
 
     [Fact]

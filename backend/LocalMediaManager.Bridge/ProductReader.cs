@@ -127,11 +127,7 @@ public static class ProductReader
         // 元数据健康快照可能仍在后台刷新；入口数量必须读取当前影片集合。
         var scope = await ReadDashboardScopeAsync(connection, token);
         var (favorites, played) = await ReadDashboardUserStateCountsAsync(connection, token);
-        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
-        string missingFolderFilter = hasFolderColumn
-            ? " AND NOT EXISTS (SELECT 1 FROM Libraries lf WHERE lf.Id=MediaFiles.LibraryId AND (COALESCE(lf.IsFolder,0)=1 OR COALESCE(lf.LibraryType,'Standard')='Folder'))"
-            : " AND NOT EXISTS (SELECT 1 FROM Libraries lf WHERE lf.Id=MediaFiles.LibraryId AND COALESCE(lf.LibraryType,'Standard')='Folder')";
-        long missing = await ScalarAsync(connection, $"SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'{missingFolderFilter.Replace("MediaFiles.", "f.", StringComparison.Ordinal)}");
+        long missing = await ScalarAsync(connection, "SELECT COUNT(*) FROM Movies m WHERE NOT EXISTS(SELECT 1 FROM MediaFiles pf WHERE pf.MovieId=m.Id AND pf.IsPrimary=1 AND pf.MediaType='Video' AND COALESCE(pf.ExistsState,'')<>'Missing')");
         long libraries = await ScalarAsync(connection, "SELECT COUNT(*) FROM Libraries WHERE IsEnabled=1");
         // Keep the dashboard's "active" count aligned with the task center.
         // PreviewReady dry runs await a decision; they are not executing tasks.
@@ -679,9 +675,7 @@ public static class ProductReader
             await using (var command = connection.CreateCommand()) {
                 string folderProjection = hasFolderColumn ? "COALESCE(l.IsFolder,0)" : "0";
                 string movieProjection = "COUNT(DISTINCT CASE WHEN f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' THEN f.MovieId END)";
-                string missingMovieProjection = hasFolderColumn
-                    ? "COUNT(DISTINCT CASE WHEN COALESCE(l.IsFolder,0)=0 AND l.LibraryType<>'Folder' AND f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' THEN f.MovieId END)"
-                    : "COUNT(DISTINCT CASE WHEN f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' THEN f.MovieId END)";
+                string missingMovieProjection = "COUNT(DISTINCT CASE WHEN f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' THEN f.MovieId END)";
                 command.CommandText = $"""
                     SELECT l.Id,l.Name,l.Description,l.IsEnabled,
                            {movieProjection},
@@ -1043,11 +1037,12 @@ public static class ProductReader
         string searchClause = isActors
             ? "($search='' OR e.Name LIKE $like ESCAPE '\\' OR COALESCE(e.Alias,'') LIKE $like ESCAPE '\\')"
             : "($search='' OR e.Name LIKE $like ESCAPE '\\')";
+        string activeMoviePredicate = ActivePrimaryVideoExistsSql("r.MovieId");
         long total;
         await using (var count = connection.CreateCommand()) {
             count.CommandText = libraryId.HasValue
                 ? $"""
-                  WITH lib_movies AS (SELECT DISTINCT MovieId FROM MediaFiles WHERE LibraryId=$library)
+                  WITH lib_movies AS (SELECT DISTINCT MovieId FROM MediaFiles WHERE LibraryId=$library AND IsPrimary=1 AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing')
                   SELECT COUNT(*)
                     FROM {config.Table} e
                    WHERE {searchClause}{entityCondition}
@@ -1063,7 +1058,7 @@ public static class ProductReader
         await using var command = connection.CreateCommand();
         command.CommandText = libraryId.HasValue
             ? $"""
-              WITH lib_movies AS (SELECT DISTINCT MovieId FROM MediaFiles WHERE LibraryId=$library),
+              WITH lib_movies AS (SELECT DISTINCT MovieId FROM MediaFiles WHERE LibraryId=$library AND IsPrimary=1 AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing'),
                    lib_rel AS (SELECT r.{config.Key} AS EntityId, r.MovieId FROM {config.Relation} r JOIN lib_movies lm ON lm.MovieId=r.MovieId)
               SELECT e.Id,e.Name,COUNT(DISTINCT lr.MovieId) AS MovieCount
                 FROM {config.Table} e JOIN lib_rel lr ON lr.EntityId=e.Id
@@ -1078,12 +1073,12 @@ public static class ProductReader
                    WHERE {searchClause}{entityCondition}
                    ORDER BY {orderBy} LIMIT $limit OFFSET $offset
               )
-              SELECT p.Id, p.Name, (SELECT COUNT(DISTINCT r.MovieId) FROM {config.Relation} r WHERE r.{config.Key}=p.Id) AS MovieCount
+              SELECT p.Id, p.Name, (SELECT COUNT(DISTINCT r.MovieId) FROM {config.Relation} r WHERE r.{config.Key}=p.Id AND {activeMoviePredicate}) AS MovieCount
                 FROM page p
                ORDER BY {(sort.Equals("name-desc", StringComparison.OrdinalIgnoreCase) ? "p.Name COLLATE NOCASE DESC" : "p.Name COLLATE NOCASE")}
               """
             : $"""
-              SELECT e.Id,e.Name,COUNT(DISTINCT r.MovieId) AS MovieCount
+              SELECT e.Id,e.Name,COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) AS MovieCount
                 FROM {config.Table} e LEFT JOIN {config.Relation} r ON r.{config.Key}=e.Id
                WHERE {searchClause}{entityCondition}
                GROUP BY e.Id ORDER BY {orderBy} LIMIT $limit OFFSET $offset
@@ -1132,6 +1127,7 @@ public static class ProductReader
         }
         if (active.Count == 0) return new([], 0, limit, offset);
 
+        string activeMoviePredicate = ActivePrimaryVideoExistsSql("r.MovieId");
         var countParts = new List<string>(active.Count);
         var pageParts = new List<string>(active.Count);
         foreach (var (type, cfg) in active) {
@@ -1153,14 +1149,14 @@ public static class ProductReader
             } else {
                 countParts.Add($"SELECT COUNT(*) FROM {cfg.Table} e WHERE ($search='' OR e.Name LIKE $like ESCAPE '\\'){entityCond}");
                 pageParts.Add($"""
-                    SELECT '{type}' AS EntityType, e.Id, e.Name, COUNT(DISTINCT r.MovieId) AS MovieCount
+                    SELECT '{type}' AS EntityType, e.Id, e.Name, COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) AS MovieCount
                       FROM {cfg.Table} e LEFT JOIN {cfg.Relation} r ON r.{cfg.Key}=e.Id
                      WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCond}
                      GROUP BY e.Id
                     """);
             }
         }
-        string withPrefix = libraryId.HasValue ? "WITH lib_movies AS (SELECT DISTINCT MovieId FROM MediaFiles WHERE LibraryId=$library) " : "";
+        string withPrefix = libraryId.HasValue ? "WITH lib_movies AS (SELECT DISTINCT MovieId FROM MediaFiles WHERE LibraryId=$library AND IsPrimary=1 AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing') " : "";
         long total;
         await using (var countCmd = connection.CreateCommand()) {
             countCmd.CommandText = $"{withPrefix}SELECT {string.Join(" + ", countParts.Select(part => $"({part})"))}";
@@ -1334,7 +1330,10 @@ public static class ProductReader
         return new(ordered.FirstOrDefault(), ordered, total, safeLimit);
     }
 
-    private static async Task<AdvancedSearchPlan> BuildAdvancedSearchPlanAsync(string databasePath,
+    private static string ActivePrimaryVideoExistsSql(string movieIdExpr) =>
+        $"EXISTS(SELECT 1 FROM MediaFiles pf WHERE pf.MovieId={movieIdExpr} AND pf.IsPrimary=1 AND pf.MediaType='Video' AND COALESCE(pf.ExistsState,'')<>'Missing')";
+
+    internal static async Task<AdvancedSearchPlan> BuildAdvancedSearchPlanAsync(string databasePath,
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
         string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null,
         SqliteConnection? existingConnection = null, string imageStatus = "all", int? recentDays = null)
@@ -1612,8 +1611,6 @@ public static class ProductReader
         await using var connection = await OpenAsync(databasePath);
         bool hasDirectors = await HasDirectorsAsync(connection);
         bool hasNfoDocuments = await TableExistsAsync(connection, "NfoDocuments");
-        bool hasFolderColumn = await ColumnExistsAsync(connection, "Libraries", "IsFolder");
-        string missingFolderFilter = $" AND (f.LibraryId IS NULL OR {MetadataHealthDefinition.NonFolderLibrary("l", hasFolderColumn)})";
         string standard = MetadataHealthDefinition.StandardMovie("m");
         string sourceEvidence = MetadataSourceEvidenceSql("m", hasNfoDocuments);
         string completeCondition = MetadataHealthDefinition.Complete("m", hasNfoDocuments);
@@ -1673,7 +1670,7 @@ public static class ProductReader
             }
         }
 
-        long missingVideo = await ScalarAsync(connection, $"SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries l ON l.Id=f.LibraryId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'{missingFolderFilter}");
+        long missingVideo = await ScalarAsync(connection, "SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'");
         return new(
             total, scraped, complete, pending, unscraped,
             missingTitle, missingCover, missingFanart, missingPreview,
@@ -1685,14 +1682,12 @@ public static class ProductReader
     public static async Task<DiagnosticsDto> ReadDiagnosticsAsync(string databasePath, bool deep = false)
     {
         await using var connection = await OpenAsync(databasePath);
-        bool hasFolderColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
-        string missingFolderFilter = $" AND (f.LibraryId IS NULL OR {MetadataHealthDefinition.NonFolderLibrary("l", hasFolderColumn)})";
         await using var integrityCommand = connection.CreateCommand();
         integrityCommand.CommandText = deep ? "PRAGMA integrity_check" : "PRAGMA quick_check(1)";
         string integrity = Convert.ToString(await integrityCommand.ExecuteScalarAsync()) ?? "unknown";
         long foreignKeys = deep ? await CountRowsAsync(connection, "PRAGMA foreign_key_check") : 0;
         var items = new List<DiagnosticItemDto> {
-            new("error","MISSING_FILE","缺失媒体文件","数据库记录存在，但对应文件当前不可用。",await ScalarAsync(connection,$"SELECT COUNT(*) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries l ON l.Id=f.LibraryId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'{missingFolderFilter}")),
+            new("error","MISSING_FILE","缺失媒体文件","数据库记录存在，但对应文件当前不可用。",await ScalarAsync(connection,"SELECT COUNT(*) FROM MediaFiles f JOIN Movies m ON m.Id=f.MovieId WHERE f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing'")),
             new("warning","DUPLICATE_CODE","重复番号","多个影片使用相同的非空番号。",await ScalarAsync(connection,"SELECT COUNT(*) FROM (SELECT lower(trim(Code)) c FROM Movies WHERE trim(COALESCE(Code,''))<>'' GROUP BY c HAVING COUNT(*)>1)")),
             new("warning","CORRUPT_TEXT","损坏文本","标题、演员或标签包含 Unicode 替换字符。",await ScalarAsync(connection,"SELECT (SELECT COUNT(*) FROM Movies WHERE instr(COALESCE(Title,''),'�')>0)+(SELECT COUNT(*) FROM Actors WHERE instr(Name,'�')>0)+(SELECT COUNT(*) FROM Tags WHERE instr(Name,'�')>0)")),
             new("warning","MIGRATION_WARNING","迁移警告","旧数据迁移时保留的兼容性警告。",await ScalarAsync(connection,"SELECT COUNT(*) FROM MigrationWarnings")),
@@ -2385,7 +2380,8 @@ public static class ProductReader
         return card;
     }
     private static async Task<IReadOnlyList<SearchEntityDto>> ReadEntitiesAsync(SqliteConnection connection,string table,string relation,string key,string like,int limit){
-        await using var command=connection.CreateCommand();command.CommandText=$"SELECT e.Id,e.Name,COUNT(r.MovieId) FROM {table} e LEFT JOIN {relation} r ON r.{key}=e.Id WHERE e.Name LIKE $like ESCAPE '\\' GROUP BY e.Id ORDER BY COUNT(r.MovieId) DESC,e.Name LIMIT $limit";command.Parameters.AddWithValue("$like",like);command.Parameters.AddWithValue("$limit",limit);
+        string activeMoviePredicate = ActivePrimaryVideoExistsSql("r.MovieId");
+        await using var command=connection.CreateCommand();command.CommandText=$"SELECT e.Id,e.Name,COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) FROM {table} e LEFT JOIN {relation} r ON r.{key}=e.Id WHERE e.Name LIKE $like ESCAPE '\\' GROUP BY e.Id ORDER BY COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) DESC,e.Name LIMIT $limit";command.Parameters.AddWithValue("$like",like);command.Parameters.AddWithValue("$limit",limit);
         var result=new List<SearchEntityDto>();await using var reader=await command.ExecuteReaderAsync();while(await reader.ReadAsync())result.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetInt64(2)));return result;
     }
     private static async Task<long> CountDuplicateMovieIdsAsync(SqliteConnection connection)
@@ -2501,9 +2497,10 @@ public static class ProductReader
     private static async Task<IReadOnlyList<DashboardEntityDto>> ReadTopEntitiesAsync(SqliteConnection connection, string table, string relation, string key)
     {
         if (!await TableExistsAsync(connection, table) || !await TableExistsAsync(connection, relation)) return [];
+        string activeMoviePredicate = ActivePrimaryVideoExistsSql("r.MovieId");
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT e.Id,e.Name,COUNT(DISTINCT r.MovieId) AS MovieCount
+            SELECT e.Id,e.Name,COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) AS MovieCount
               FROM {table} e LEFT JOIN {relation} r ON r.{key}=e.Id
              GROUP BY e.Id,e.Name ORDER BY MovieCount DESC,e.Name LIMIT 10
             """;

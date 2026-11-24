@@ -842,6 +842,166 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         throw new FileNotFoundException("movie-number-rules.json");
     }
 
+    [Fact]
+    public async Task IncrementalScanMarksDeletedFilesMissingAndRestoresWhenPresent()
+    {
+        string path = Path.Combine(MediaRoot, "INC-001.mp4");
+        await File.WriteAllBytesAsync(path, [1, 2, 3, 4]);
+        LibraryMutationResult library = await service.CreateLibraryAsync(new(
+            "Incremental Library", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
+        ScanLaunchResult initial = await service.StartScanAsync(library.Id, new(FullScan: false, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(initial.TaskId));
+        Assert.Equal("Completed", await WaitForTask(initial.TaskId));
+
+        File.Delete(path);
+        ScanLaunchResult afterDelete = await service.StartScanAsync(library.Id, new(FullScan: false, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(afterDelete.TaskId));
+        Assert.Equal("Completed", await WaitForTask(afterDelete.TaskId));
+
+        await using (var db = await Open())
+            Assert.Equal("Missing", await TextScalar(db, "SELECT ExistsState FROM MediaFiles WHERE LibraryId=$id", ("$id", library.Id)));
+
+        await File.WriteAllBytesAsync(path, [1, 2, 3, 4]);
+        ScanLaunchResult restored = await service.StartScanAsync(library.Id, new(FullScan: false, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(restored.TaskId));
+        Assert.Equal("Completed", await WaitForTask(restored.TaskId));
+
+        await using (var db = await Open())
+            Assert.Equal("Present", await TextScalar(db, "SELECT ExistsState FROM MediaFiles WHERE LibraryId=$id", ("$id", library.Id)));
+    }
+
+    [Fact]
+    public async Task FolderLibraryRelinksUniqueMovedFileWithoutCreatingDuplicateOrMissingGhost()
+    {
+        string dirA = Path.Combine(MediaRoot, "合集A");
+        string dirB = Path.Combine(MediaRoot, "合集B");
+        Directory.CreateDirectory(dirA);
+        Directory.CreateDirectory(dirB);
+        string originalPath = Path.Combine(dirA, "clip.mp4");
+        string movedPath = Path.Combine(dirB, "clip-renamed.mp4");
+        await File.WriteAllBytesAsync(originalPath, Enumerable.Range(0, 4096).Select(i => (byte)(i % 241)).ToArray());
+
+        LibraryMutationResult library = await service.CreateLibraryAsync(new(
+            "文件夹测试库", null, true, [new(MediaRoot)], nameof(LibraryType.Folder)));
+        ScanLaunchResult scan1 = await service.StartScanAsync(library.Id, new(FullScan: false, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(scan1.TaskId));
+        long originalMovieId;
+        long originalFileId;
+        await using (var db = await Open()) {
+            originalMovieId = await Scalar(db, "SELECT Id FROM Movies LIMIT 1");
+            originalFileId = await Scalar(db, "SELECT Id FROM MediaFiles LIMIT 1");
+        }
+
+        File.Move(originalPath, movedPath);
+        ScanLaunchResult scan2 = await service.StartScanAsync(library.Id, new(FullScan: false, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(scan2.TaskId));
+        Assert.Equal("Completed", await WaitForTask(scan2.TaskId));
+
+        await using var verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE LibraryId=$id", ("$id", library.Id)));
+        Assert.Equal(originalMovieId, await Scalar(verify, "SELECT MovieId FROM MediaFiles WHERE Id=$id", ("$id", originalFileId)));
+        Assert.Equal("Present", await TextScalar(verify, "SELECT ExistsState FROM MediaFiles WHERE Id=$id", ("$id", originalFileId)));
+        Assert.Equal("合集B/clip-renamed.mp4", await TextScalar(verify, "SELECT FolderRelativePath FROM MediaFiles WHERE Id=$id", ("$id", originalFileId)));
+    }
+
+    [Fact]
+    public async Task FolderLibraryMissingCleanupAndMissingMoviesPurgeWorkSafely()
+    {
+        await using (var schemaConn = await Open()) {
+            await Execute(schemaConn, await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", "0032_ManualMovieGroups.sql")));
+        }
+
+        string alivePath = Path.Combine(MediaRoot, "alive.mp4");
+        string secondaryAlivePath = Path.Combine(MediaRoot, "secondary-alive.mp4");
+        await File.WriteAllBytesAsync(alivePath, [1, 2, 3]);
+        await File.WriteAllBytesAsync(secondaryAlivePath, [4, 5, 6]);
+
+        LibraryMutationResult stdLib = await service.CreateLibraryAsync(new("标准库", null, true, [new(Path.Combine(root, "std"))], nameof(LibraryType.Standard)));
+        Directory.CreateDirectory(Path.Combine(root, "std"));
+        LibraryMutationResult folderLib = await service.CreateLibraryAsync(new("文件夹库", null, true, [new(MediaRoot)], nameof(LibraryType.Folder)));
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var seed = await Open()) {
+            // Movie 1: missing unrated in Folder library
+            // Movie 2: missing rated in Folder library
+            // Movie 3: alive in Folder library
+            // Movie 4: missing primary in Standard library, but has Present secondary file -> MUST NEVER be purged
+            // Movie 5: missing unrated in Standard library + in MovieGroup with Movie 3
+            await Execute(seed, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,CreatedAt,UpdatedAt)
+                VALUES (1,'','缺失未评分',0,0,'pending',$at,$at),
+                       (2,'','缺失已评分',0,0,'pending',$at,$at),
+                       (3,'','正常存在',0,0,'pending',$at,$at),
+                       (4,'STD-4','主缺次在',0,0,'pending',$at,$at),
+                       (5,'STD-5','标准库缺失且在聚合组',0,0,'pending',$at,$at);
+                INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES (1,$folder,'/f/m1.mp4','/f/m1.mp4','m1.mp4','Video',1,'Missing',$at,$at),
+                       (2,$folder,'/f/m2.mp4','/f/m2.mp4','m2.mp4','Video',1,'Missing',$at,$at),
+                       (3,$folder,$alive,$aliveNorm,'alive.mp4','Video',1,'Present',$at,$at),
+                       (4,$std,'/s/m4-miss.mp4','/s/m4-miss.mp4','m4-miss.mp4','Video',1,'Missing',$at,$at),
+                       (4,$std,$sec,$secNorm,'secondary-alive.mp4','Video',0,'Present',$at,$at),
+                       (5,$std,'/s/m5.mp4','/s/m5.mp4','m5.mp4','Video',1,'Missing',$at,$at);
+                INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,UpdatedAt) VALUES(2,1,4.5,1,$at);
+                INSERT INTO Actors(Id,Name,NormalizedName,CreatedAt,UpdatedAt) VALUES(10,'测试演员','测试演员',$at,$at);
+                INSERT INTO MovieActors(MovieId,ActorId,SortOrder) VALUES(1,10,0),(2,10,0),(5,10,0);
+                INSERT INTO MovieGroups(Id,CanonicalMovieId,CreatedAt,UpdatedAt) VALUES(1,5,$at,$at);
+                INSERT INTO MovieGroupMembers(GroupId,MovieId,SortOrder,CreatedAt) VALUES(1,5,0,$at),(1,3,1,$at);
+                """,
+                ("$folder", folderLib.Id),
+                ("$std", stdLib.Id),
+                ("$alive", alivePath), ("$aliveNorm", alivePath.ToLowerInvariant()),
+                ("$sec", secondaryAlivePath), ("$secNorm", secondaryAlivePath.ToLowerInvariant()),
+                ("$at", at));
+        }
+
+        // Folder library now supports missing cleanup preview cleanly without throwing
+        LibraryMissingCleanupPreview libPreview = await service.PreviewMissingCleanupAsync(folderLib.Id);
+        Assert.Equal(2, libPreview.MissingFileCount);
+
+        // Preview purge across all libraries with rated protection enabled:
+        // Movie 1 and 5 are targeted, Movie 2 is protected, Movie 4 is excluded by Present secondary file.
+        MissingMoviesPurgePreview protectedPreview = await service.PreviewMissingMoviesPurgeAsync(new(ProtectRatedOrFavorite: true));
+        Assert.Equal(3, protectedPreview.TotalMissingMovies);
+        Assert.Equal(1, protectedPreview.ProtectedRatedCount);
+        Assert.Equal(2, protectedPreview.TargetDeleteCount);
+        Assert.Equal(2, protectedPreview.ByLibrary.Count);
+
+        // Execute with rated protection first -> deletes Movie 1 and 5, keeps Movie 2 (rated), Movie 3 (present), Movie 4 (secondary present), detaches group cleanly
+        MissingMoviesPurgeResult purge1 = await service.ExecuteMissingMoviesPurgeAsync(
+            new(null, null, null, null, true, protectedPreview.ConfirmationToken, protectedPreview.TargetDeleteCount));
+        Assert.Equal(2, purge1.DeletedMovies);
+        Assert.Equal(2, purge1.RemainingMissingMovies); // Movie 2 + Movie 4 still have missing primary
+        Assert.True(purge1.AuditId > 0);
+
+        await using (var mid = await Open()) {
+            Assert.Equal(0, await Scalar(mid, "SELECT COUNT(*) FROM Movies WHERE Id IN (1,5)"));
+            Assert.Equal(1, await Scalar(mid, "SELECT COUNT(*) FROM Movies WHERE Id=2"));
+            Assert.Equal(1, await Scalar(mid, "SELECT COUNT(*) FROM Movies WHERE Id=3"));
+            Assert.Equal(1, await Scalar(mid, "SELECT COUNT(*) FROM Movies WHERE Id=4"));
+            Assert.Equal(1, await Scalar(mid, "SELECT COUNT(*) FROM MovieActors WHERE ActorId=10")); // only Movie 2 left
+            Assert.Equal(0, await Scalar(mid, "SELECT COUNT(*) FROM MovieGroups"));
+        }
+
+        // Now purge without rated protection scoped to folderLib -> removes remaining Movie 2
+        MissingMoviesPurgePreview unprotectedPreview = await service.PreviewMissingMoviesPurgeAsync(
+            new(LibraryId: folderLib.Id, ProtectRatedOrFavorite: false));
+        Assert.Equal(1, unprotectedPreview.TargetDeleteCount);
+        MissingMoviesPurgeResult purge2 = await service.ExecuteMissingMoviesPurgeAsync(
+            new(null, folderLib.Id, null, null, false, unprotectedPreview.ConfirmationToken, 1));
+        Assert.Equal(1, purge2.DeletedMovies);
+
+        await using (var after = await Open()) {
+            Assert.Equal(0, await Scalar(after, "SELECT COUNT(*) FROM Movies WHERE Id=2"));
+            Assert.Equal(0, await Scalar(after, "SELECT COUNT(*) FROM MovieActors WHERE ActorId=10"));
+            Assert.Equal(2, await Scalar(after, "SELECT COUNT(*) FROM OperationAudit WHERE OperationType='MissingMoviesPurge'"));
+            Assert.True(File.Exists(alivePath));
+            Assert.True(File.Exists(secondaryAlivePath));
+            string operations = Path.Combine(root, "backups", "operations");
+            Assert.True(Directory.Exists(operations) && Directory.GetFiles(operations, "missing-movies-purge-*.db", SearchOption.AllDirectories).Length >= 1);
+        }
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

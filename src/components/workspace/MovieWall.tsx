@@ -1,3 +1,4 @@
+import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
 import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
@@ -6,6 +7,7 @@ import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import { Box, Button, Breadcrumbs, Link, Menu, MenuItem, Paper, Snackbar, Stack, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { appConfirm } from '@/components/AppConfirmDialog'
+import { MissingMoviesCleanupDialog } from '@/components/MissingMoviesCleanupDialog'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
 import { MovieResultContainer, useMovieActions } from '@/components/workspace/MovieResults'
@@ -296,6 +298,7 @@ export function MovieWall({
   const [notice, setNotice] = useState('')
   const [randomLoading, setRandomLoading] = useState(false)
   const [screenshotLoading, setScreenshotLoading] = useState(false)
+  const [missingCleanupOpen, setMissingCleanupOpen] = useState(false)
   const ratingSaveChains = useRef(new Map<number, Promise<unknown>>())
   const ratingSaveSequence = useRef(new Map<number, number>())
   const [pageInputFocusSignal, setPageInputFocusSignal] = useState(0)
@@ -883,7 +886,9 @@ export function MovieWall({
   const context = { total, items, loading, query, filters: buildSearchFilters(1, 0), reload: load, folderMode } satisfies MovieWallRenderContext
   const stats = defaultLabel || renderStats ? <Stack spacing={1}>{defaultLabel}{renderStats?.(context)}</Stack> : undefined
 
+  const showingMissingOnly = metadataStatus === 'missing-media' || defaults.fileStatus === 'missing'
   const actionItems: WorkspaceAction[] = [
+    ...(showingMissingOnly && total > 0 ? [{ key: 'purge-missing', label: '一键清理缺失影片', icon: <DeleteSweepRoundedIcon/>, variant: 'contained' as const, color: 'error' as const, onClick: () => setMissingCleanupOpen(true) }] : []),
     ...(primaryActions?.(context) ?? []),
     ...(title === '影片墙' ? [{ key: 'filtered-screenshot', label: screenshotLoading ? '创建截图中' : '生成截图', icon: <PhotoCameraRoundedIcon/>, variant: 'outlined' as const, disabled: screenshotLoading, onClick: () => void createFilteredScreenshots() }] : []),
     { key: 'random', label: '随机', icon: <ShuffleRoundedIcon/>, variant: 'outlined', disabled: randomLoading, onClick: openRandomMovie },
@@ -987,6 +992,23 @@ export function MovieWall({
     </Box>
     {total > effectivePageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={goToPage} focusSignal={pageInputFocusSignal} enableKeyboardShortcuts={false}/>}
     {childrenAfterResults?.(context)}
+    <MissingMoviesCleanupDialog
+      open={missingCleanupOpen}
+      scope={{
+        query: query || undefined,
+        libraryId: libraryId || undefined,
+        actorId: defaults.actorId,
+        ratingFilter: rating !== 'all' ? rating : undefined,
+        libraryName: libraryId ? labelForLibrary(libraryId, libraries) : undefined,
+      }}
+      onClose={() => setMissingCleanupOpen(false)}
+      onCompleted={(result) => {
+        setMissingCleanupOpen(false)
+        setNotice(result.message)
+        setPage(1)
+        load()
+      }}
+    />
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
     <Dialog open={Boolean(fileChoice)} onClose={() => setFileChoice(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>选择播放文件</DialogTitle>

@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Enumeration;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Hosting;
@@ -43,6 +45,35 @@ public sealed record LibraryMissingCleanupResult(long LibraryId, long RemovedFil
 public sealed record ScanLibraryCommand(bool FullScan = false, bool AutoSync = true);
 public sealed record ScanLaunchResult(long TaskId, string Status, string Message);
 public sealed record TaskMutationResult(long TaskId, string Status, string Message);
+public sealed record MissingMoviesPurgePreviewCommand(
+    string? Query = null,
+    long? LibraryId = null,
+    long? ActorId = null,
+    string? RatingFilter = null,
+    bool ProtectRatedOrFavorite = true);
+public sealed record MissingMoviesPurgeExecuteCommand(
+    string? Query,
+    long? LibraryId,
+    long? ActorId,
+    string? RatingFilter,
+    bool ProtectRatedOrFavorite,
+    string ConfirmationToken,
+    int ExpectedCount);
+public sealed record MissingMoviesLibraryBreakdown(long? LibraryId, string LibraryName, long Count);
+public sealed record MissingMoviesPurgePreview(
+    int TotalMissingMovies,
+    int TargetDeleteCount,
+    int ProtectedRatedCount,
+    bool ProtectRatedOrFavorite,
+    IReadOnlyList<MissingMoviesLibraryBreakdown> ByLibrary,
+    IReadOnlyList<string> SamplePaths,
+    string ConfirmationToken,
+    IReadOnlyList<string> Warnings);
+public sealed record MissingMoviesPurgeResult(
+    int DeletedMovies,
+    int RemainingMissingMovies,
+    long AuditId,
+    string Message);
 
 public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtractor? movieNumberExtractor = null,
     MetadataProviderSettingsService? metadataSettings = null,
@@ -63,6 +94,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     private sealed record ExistingMediaFile(long MovieId, long? LibraryId, string? FileHash, long FileSize, string? ExistsState);
 
     private readonly ConcurrentDictionary<string, PreviewGrant> grants = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, MissingPurgeGrant> missingPurgeGrants = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<long, ScanControl> scanControls = new();
     internal bool IsExecuting(long id) => scanControls.ContainsKey(id);
     internal Task SignalCancellation(long id) => scanControls.TryGetValue(id, out var control) ? control.Cancellation.CancelAsync() : Task.CompletedTask;
@@ -164,19 +196,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         return new(libraryId, true, auditId, "媒体库定义已删除；影片记录和媒体文件未删除。");
     }
 
-    private async Task EnsureNotFolderLibraryAsync(SqliteConnection connection, long libraryId)
-    {
-        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
-        string folderPredicate = MetadataHealthDefinition.NonFolderLibrary("Libraries", hasFolderColumn);
-        long folder = await ScalarLongAsync(connection, null,
-            $"SELECT COUNT(*) FROM Libraries WHERE Id=$id AND NOT ({folderPredicate})", ("$id", libraryId));
-        if (folder > 0) throw new InvalidOperationException("文件夹媒体库不参与缺失文件统计和清理。");
-    }
-
     public async Task<LibraryMissingCleanupPreview> PreviewMissingCleanupAsync(long libraryId)
     {
         await using var connection = await OpenAsync();
-        await EnsureNotFolderLibraryAsync(connection, libraryId);
         string? name = await ScalarTextAsync(connection, null, "SELECT Name FROM Libraries WHERE Id=$id", ("$id", libraryId));
         if (name is null) throw new KeyNotFoundException("媒体库不存在。");
         long missingFiles = await ScalarLongAsync(connection, null,
@@ -195,7 +217,6 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     {
         Consume(input.ConfirmationToken, "LibraryMissingCleanup", libraryId);
         await using var connection = await OpenAsync();
-        await EnsureNotFolderLibraryAsync(connection, libraryId);
         await using var transaction = await connection.BeginTransactionAsync();
         long affectedMovies = await ScalarLongAsync(connection, transaction,
             "SELECT COUNT(DISTINCT MovieId) FROM MediaFiles WHERE LibraryId=$id AND IsPrimary=1 AND MediaType='Video' AND ExistsState='Missing'", ("$id", libraryId));
@@ -206,7 +227,234 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         long auditId = await AuditAsync(connection, transaction, "LibraryMissingCleanup", "Library", libraryId,
             new { MissingFiles = missingFiles, AffectedMovies = affectedMovies }, new { RemovedFiles = missingFiles });
         await transaction.CommitAsync();
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         return new(libraryId, missingFiles, affectedMovies, auditId, $"已清理 {missingFiles} 条缺失文件记录，涉及 {affectedMovies} 部影片。");
+    }
+
+    public async Task<MissingMoviesPurgePreview> PreviewMissingMoviesPurgeAsync(
+        MissingMoviesPurgePreviewCommand input,
+        CancellationToken token = default)
+    {
+        await using var connection = await OpenAsync();
+        List<MissingMovieCandidate> candidates = await QueryMissingPurgeCandidatesAsync(
+            connection, input.Query, input.LibraryId, input.ActorId, input.RatingFilter, token);
+        int protectedRated = candidates.Count(c => c.ProtectedByState);
+        MissingMovieCandidate[] targets = input.ProtectRatedOrFavorite
+            ? candidates.Where(c => !c.ProtectedByState).ToArray()
+            : candidates.ToArray();
+
+        MissingMoviesLibraryBreakdown[] byLibrary = candidates
+            .GroupBy(c => (c.LibraryId, c.LibraryName))
+            .Select(g => new MissingMoviesLibraryBreakdown(g.Key.LibraryId, g.Key.LibraryName, g.Count()))
+            .OrderByDescending(g => g.Count)
+            .ThenBy(g => g.LibraryName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        string[] samplePaths = targets
+            .Select(c => c.SampleLabel)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Take(6)
+            .ToArray();
+
+        string fingerprint = ComputePurgeScopeFingerprint(targets.Select(t => t.MovieId));
+        var now = DateTimeOffset.UtcNow;
+        foreach (var stale in missingPurgeGrants.Where(pair => pair.Value.ExpiresAt < now).ToArray())
+            missingPurgeGrants.TryRemove(stale.Key, out _);
+        if (missingPurgeGrants.Count >= 100)
+            foreach (var stale in missingPurgeGrants.OrderBy(pair => pair.Value.ExpiresAt).Take(20).ToArray())
+                missingPurgeGrants.TryRemove(stale.Key, out _);
+
+        string confirmationToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        missingPurgeGrants[confirmationToken] = new(fingerprint, targets.Length, now.AddMinutes(15));
+
+        var warnings = new List<string> {
+            "仅清理数据库中已无磁盘现存视频文件的残余影片记录，绝不删除磁盘上任何现存影片文件。",
+            "执行前会自动备份当前数据库（保留最近 10 次清理操作备份）。"
+        };
+        if (input.ProtectRatedOrFavorite && protectedRated > 0)
+            warnings.Add($"已启用保护：将保留 {protectedRated} 部已评分或已收藏影片记录，只清理其余 {targets.Length} 部。");
+        else if (!input.ProtectRatedOrFavorite && protectedRated > 0)
+            warnings.Add($"注意：本次未启用保护，将一并删除 {protectedRated} 部已评分或已收藏的缺失影片记录。");
+
+        return new(
+            candidates.Count,
+            targets.Length,
+            protectedRated,
+            input.ProtectRatedOrFavorite,
+            byLibrary,
+            samplePaths,
+            confirmationToken,
+            warnings);
+    }
+
+    public async Task<MissingMoviesPurgeResult> ExecuteMissingMoviesPurgeAsync(
+        MissingMoviesPurgeExecuteCommand input,
+        CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(input.ConfirmationToken)
+            || !missingPurgeGrants.TryGetValue(input.ConfirmationToken, out MissingPurgeGrant? grant)
+            || grant.ExpiresAt < DateTimeOffset.UtcNow)
+            throw new UnauthorizedAccessException("清理确认已失效，请重新预检。");
+        if (input.ExpectedCount != grant.ExpectedCount)
+            throw new UnauthorizedAccessException("待清理数量与预检不一致，请重新预检。");
+
+        await using var connection = await OpenAsync();
+        await ExecuteAsync(connection, null, "PRAGMA foreign_keys = ON;", token);
+        List<MissingMovieCandidate> candidates = await QueryMissingPurgeCandidatesAsync(
+            connection, input.Query, input.LibraryId, input.ActorId, input.RatingFilter, token);
+        MissingMovieCandidate[] targets = input.ProtectRatedOrFavorite
+            ? candidates.Where(c => !c.ProtectedByState).ToArray()
+            : candidates.ToArray();
+
+        string currentFingerprint = ComputePurgeScopeFingerprint(targets.Select(t => t.MovieId));
+        if (targets.Length != grant.ExpectedCount || !string.Equals(currentFingerprint, grant.ScopeFingerprint, StringComparison.Ordinal))
+            throw new UnauthorizedAccessException("清理范围已发生变化，请重新预检。");
+        if (!missingPurgeGrants.TryRemove(input.ConfirmationToken, out _))
+            throw new UnauthorizedAccessException("该清理确认已被使用，请勿重复提交。");
+
+        if (targets.Length == 0)
+            return new(0, candidates.Count, 0, "当前范围内没有可清理的缺失影片记录。");
+
+        string backupPath = await BackupDatabaseAsync("missing-movies-purge");
+        string? databaseDir = Path.GetDirectoryName(databasePath);
+        if (!string.IsNullOrWhiteSpace(databaseDir))
+            ProductWriter.PruneOperationBackups(Path.Combine(databaseDir, "backups", "operations"), "missing-movies-purge", 10);
+
+        bool hasMovieGroupMembers = await SqlitePriority.TableExistsAsync(connection, "MovieGroupMembers", token);
+        bool hasMovieGroups = await SqlitePriority.TableExistsAsync(connection, "MovieGroups", token);
+        const int batchSize = 250;
+        long[] targetIds = targets.Select(t => t.MovieId).ToArray();
+        int deleted = 0;
+
+        for (int offset = 0; offset < targetIds.Length; offset += batchSize)
+        {
+            token.ThrowIfCancellationRequested();
+            if (offset > 0)
+                await SqlitePriority.WaitForBackgroundTurnAsync(token);
+
+            long[] batch = targetIds.Skip(offset).Take(batchSize).ToArray();
+            string idsJson = JsonSerializer.Serialize(batch);
+            await using var transaction = await connection.BeginTransactionAsync(token);
+            if (hasMovieGroupMembers || hasMovieGroups)
+            {
+                var groupedIds = new HashSet<long>();
+                if (hasMovieGroupMembers)
+                {
+                    await using var gm = connection.CreateCommand();
+                    gm.Transaction = (SqliteTransaction)transaction;
+                    gm.CommandText = "SELECT DISTINCT MovieId FROM MovieGroupMembers WHERE MovieId IN (SELECT value FROM json_each($ids))";
+                    gm.Parameters.AddWithValue("$ids", idsJson);
+                    await using var r = await gm.ExecuteReaderAsync(token);
+                    while (await r.ReadAsync(token)) groupedIds.Add(r.GetInt64(0));
+                }
+                if (hasMovieGroups)
+                {
+                    await using var gg = connection.CreateCommand();
+                    gg.Transaction = (SqliteTransaction)transaction;
+                    gg.CommandText = "SELECT DISTINCT CanonicalMovieId FROM MovieGroups WHERE CanonicalMovieId IN (SELECT value FROM json_each($ids))";
+                    gg.Parameters.AddWithValue("$ids", idsJson);
+                    await using var r = await gg.ExecuteReaderAsync(token);
+                    while (await r.ReadAsync(token)) groupedIds.Add(r.GetInt64(0));
+                }
+                foreach (long groupedId in groupedIds)
+                    await ProductWriter.DetachMovieFromGroupsAsync(connection, transaction, groupedId);
+            }
+
+            await using (var del = connection.CreateCommand())
+            {
+                del.Transaction = (SqliteTransaction)transaction;
+                del.CommandText = "DELETE FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
+                del.Parameters.AddWithValue("$ids", idsJson);
+                deleted += await del.ExecuteNonQueryAsync(token);
+            }
+            await transaction.CommitAsync(token);
+        }
+
+        long auditId;
+        await using (var auditTx = await connection.BeginTransactionAsync(token))
+        {
+            auditId = await AuditAsync(connection, auditTx, "MissingMoviesPurge", "Library", input.LibraryId,
+                new {
+                    BackupPath = backupPath,
+                    TotalMatched = candidates.Count,
+                    TargetCount = targets.Length,
+                    ProtectedRated = input.ProtectRatedOrFavorite,
+                    SamplePaths = targets.Select(t => t.SampleLabel).Take(10).ToArray()
+                },
+                new { DeletedMovies = deleted });
+            await auditTx.CommitAsync(token);
+        }
+
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
+
+        long remaining = await ScalarLongAsync(connection, null,
+            "SELECT COUNT(*) FROM Movies m WHERE NOT EXISTS(SELECT 1 FROM MediaFiles pf WHERE pf.MovieId=m.Id AND pf.IsPrimary=1 AND pf.MediaType='Video' AND COALESCE(pf.ExistsState,'')<>'Missing')");
+
+        return new(deleted, (int)remaining, auditId,
+            deleted > 0 ? $"已清理 {deleted} 条缺失影片记录（已自动备份数据库）。" : "未删除任何缺失影片记录。");
+    }
+
+    private async Task<List<MissingMovieCandidate>> QueryMissingPurgeCandidatesAsync(
+        SqliteConnection connection,
+        string? query,
+        long? libraryId,
+        long? actorId,
+        string? ratingFilter,
+        CancellationToken token)
+    {
+        AdvancedSearchPlan plan = await ProductReader.BuildAdvancedSearchPlanAsync(
+            databasePath,
+            query ?? string.Empty,
+            actorId,
+            null, null, null, null, null, null, null,
+            0,
+            string.IsNullOrWhiteSpace(ratingFilter) ? "all" : ratingFilter,
+            "all",
+            "missing",
+            "missing-media",
+            libraryId,
+            "newest",
+            existingConnection: connection);
+
+        var items = new List<MissingMovieCandidate>();
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = $"""
+            SELECT m.Id,
+                   f.LibraryId,
+                   COALESCE(l.Name, '未归属媒体库 / 残余记录') AS LibraryName,
+                   COALESCE(NULLIF(f.FilePath,''), NULLIF(m.Title,''), NULLIF(m.Code,''), CAST(m.Id AS TEXT)) AS SampleLabel,
+                   CASE WHEN COALESCE(s.IsFavorite,0)=1 OR (COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>0) THEN 1 ELSE 0 END AS IsProtected
+              FROM Movies m
+              LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+              LEFT JOIN Libraries l ON l.Id=f.LibraryId
+              LEFT JOIN UserMovieState s ON s.MovieId=m.Id
+             WHERE ({plan.Condition})
+               AND NOT EXISTS(SELECT 1 FROM MediaFiles pf WHERE pf.MovieId=m.Id AND pf.MediaType='Video' AND COALESCE(pf.ExistsState,'')<>'Missing')
+             GROUP BY m.Id
+             ORDER BY m.Id
+            """;
+        foreach ((string paramName, object paramValue) in plan.Parameters)
+            cmd.Parameters.AddWithValue(paramName, paramValue);
+
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token))
+        {
+            items.Add(new(
+                reader.GetInt64(0),
+                reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                reader.GetString(2),
+                reader.GetString(3),
+                reader.GetInt64(4) == 1));
+        }
+        return items;
+    }
+
+    private static string ComputePurgeScopeFingerprint(IEnumerable<long> movieIds)
+    {
+        string joined = string.Join(',', movieIds.OrderBy(id => id));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(joined)));
     }
 
     public async Task<ScanLaunchResult> StartScanAsync(long libraryId, ScanLibraryCommand input)
@@ -620,7 +868,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
 
             int missing = 0;
             using (scanMetrics.Measure("POST_PROCESSING"))
-                if (input.FullScan && folderErrors.Count == 0)
+                if (folderErrors.Count == 0)
                     missing = await RefreshMissingStatesAsync(connection, libraryId, candidates.Keys, scanMetrics);
 
             control.Cancellation.Token.ThrowIfCancellationRequested();
@@ -637,8 +885,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                                  ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id
                 """, ("$status", status), ("$completed", completed), ("$result", result),
                 ("$error", errorMessage), ("$at", finished), ("$id", taskId));
+            LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
             await LogAsync(connection, null, taskId, status == "Completed" ? "Info" : "Warning",
-                $"扫描结束：新增 {imported}，跳过 {skipped}，失败 {failed}，恢复评分 {restored}。");
+                $"扫描结束：新增 {imported}，跳过 {skipped}，失败 {failed}，恢复评分 {restored}，缺失 {missing}。");
         } catch (OperationCanceledException) {
             try {
                 await using var connection = await OpenAsync();
@@ -762,13 +1012,21 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         string code = extraction?.NormalizedNumber ?? (movieNumberExtractor is null && libraryType == LibraryType.Standard ? title : string.Empty);
         bool numberAllowsSync = extraction is null || (extraction.Confidence >= (movieNumberExtractor?.MinimumAutoSyncConfidence ?? 1)
             && !string.IsNullOrWhiteSpace(extraction.NormalizedNumber));
-        // Folder libraries are a directory view, not an identity-import library.
-        // Every discovered path is an independent item, even when two files have
-        // the same name, number, or bytes.  Exact-path reconciliation above is
-        // still retained so rescanning the same file updates its existing row.
+        // Folder libraries are a directory view rather than a global deduplicating identity library.
+        // Co-existing identical files remain independent items, while a uniquely missing file
+        // moved within the same Folder library is relinked to preserve tags, actor links, and state.
         IReadOnlyList<MediaIdentityCandidate> identityCandidates = [];
         if (!isFolderLibrary)
+        {
             using (scanMetrics.Measure("DUPLICATE_CHECK")) identityCandidates = await FindIdentityCandidatesAsync(connection, transaction, fingerprint);
+        }
+        else
+        {
+            using (scanMetrics.Measure("DUPLICATE_CHECK"))
+                identityCandidates = (await FindIdentityCandidatesAsync(connection, transaction, fingerprint))
+                    .Where(candidate => candidate.LibraryId == libraryId)
+                    .ToArray();
+        }
         MediaIdentityCandidate[] missingCandidates;
         using (scanMetrics.Measure("EXISTENCE_CHECK")) missingCandidates = identityCandidates.Where(candidate => !File.Exists(candidate.Path)).ToArray();
         if (!isFolderLibrary && identityCandidates.Count == 0)
@@ -781,7 +1039,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 using (scanMetrics.Measure("EXISTENCE_CHECK")) missingCandidates = managedMatches.Where(candidate => !File.Exists(candidate.Path)).ToArray();
             }
         }
-        if (!isFolderLibrary && identityCandidates.Count == 1 && missingCandidates.Length == 1) {
+        if (identityCandidates.Count == 1 && missingCandidates.Length == 1) {
             MediaIdentityCandidate match = missingCandidates[0];
             string relinkSourceType = path.StartsWith("\\\\", StringComparison.Ordinal) ? "NAS" : "Local";
             string relinkAt = Now();
@@ -929,10 +1187,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         var result = new List<MediaIdentityCandidate>();
         await using var command = connection.CreateCommand();
         command.Transaction = transaction as SqliteTransaction;
-        command.CommandText = "SELECT Id,MovieId,FilePath FROM MediaFiles WHERE FileHash=$hash AND MediaType='Video'";
+        command.CommandText = "SELECT Id,MovieId,FilePath,LibraryId FROM MediaFiles WHERE FileHash=$hash AND MediaType='Video'";
         command.Parameters.AddWithValue("$hash", fingerprint);
         await using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync()) result.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2)));
+        while (await reader.ReadAsync()) result.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetInt64(3)));
         return result;
     }
 
@@ -942,12 +1200,12 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         var result = new List<MediaIdentityCandidate>();
         await using SqliteCommand command = connection.CreateCommand();
         command.Transaction = transaction as SqliteTransaction;
-        command.CommandText = "SELECT Id,MovieId,FilePath FROM MediaFiles WHERE ManagedFileName=$name COLLATE NOCASE AND MediaType='Video'";
+        command.CommandText = "SELECT Id,MovieId,FilePath,LibraryId FROM MediaFiles WHERE ManagedFileName=$name COLLATE NOCASE AND MediaType='Video'";
         command.Parameters.AddWithValue("$name", fileName);
         try
         {
             await using SqliteDataReader reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync()) result.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2)));
+            while (await reader.ReadAsync()) result.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetInt64(3)));
         }
         catch (SqliteException error) when (error.SqliteErrorCode == 1)
         {
@@ -1389,10 +1647,12 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     }
 
     private sealed record PreviewGrant(string Operation, long EntityId, DateTimeOffset ExpiresAt);
+    private sealed record MissingPurgeGrant(string ScopeFingerprint, int ExpectedCount, DateTimeOffset ExpiresAt);
+    private sealed record MissingMovieCandidate(long MovieId, long? LibraryId, string LibraryName, string SampleLabel, bool ProtectedByState);
     private sealed record ScanFolder(long Id, string Path, bool IncludeSubfolders, IReadOnlyList<string> ExcludePatterns);
     private sealed record ScanTaskPayload(long LibraryId, bool FullScan, bool AutoSync);
     private sealed record ImportOutcome(bool Imported, bool RatingRestored);
-    private sealed record MediaIdentityCandidate(long Id, long MovieId, string Path);
+    private sealed record MediaIdentityCandidate(long Id, long MovieId, string Path, long? LibraryId);
     private sealed class ScanControl
     {
         public CancellationTokenSource Cancellation { get; } = new();
