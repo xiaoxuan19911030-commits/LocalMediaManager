@@ -646,8 +646,31 @@ public sealed class SettingsSaveCoordinator(
         if (before.DataBackup != after.DataBackup) changed.Add("dataBackup");
         if (before.Scan != after.Scan) changed.Add("scan");
         if (before.System != after.System) changed.Add("system");
-        if (before.Rename != after.Rename) changed.Add("rename");
+        if (RenameChanged(before.Rename, after.Rename)) changed.Add("rename");
         return changed;
+    }
+
+    private static bool RenameChanged(RenameSettingsDto? before, RenameSettingsDto? after)
+    {
+        if (before is null || after is null) return before != after;
+        return before.TrimTitle != after.TrimTitle ||
+            before.RenameAfterFavorite != after.RenameAfterFavorite ||
+            before.InformationSeparator != after.InformationSeparator ||
+            before.ListSeparator != after.ListSeparator ||
+            before.Template != after.Template ||
+            before.UncodedTemplate != after.UncodedTemplate ||
+            before.SkipUncodedMovies != after.SkipUncodedMovies ||
+            before.CleanNoiseWords != after.CleanNoiseWords ||
+            before.StripMeaninglessSymbols != after.StripMeaninglessSymbols ||
+            before.EnableGibberishNumbering != after.EnableGibberishNumbering ||
+            before.GibberishPrefix != after.GibberishPrefix ||
+            before.GibberishDigits != after.GibberishDigits ||
+            before.PrependFolderForFolderLibrary != after.PrependFolderForFolderLibrary ||
+            before.MaxTitleWidth != after.MaxTitleWidth ||
+            before.SyncEditedTitleOnRename != after.SyncEditedTitleOnRename ||
+            before.AutoLinkDetectedActorsOnRename != after.AutoLinkDetectedActorsOnRename ||
+            !SequenceEqual(before.CustomNoiseWords, after.CustomNoiseWords) ||
+            !(before.CustomAliasRules ?? []).SequenceEqual(after.CustomAliasRules ?? []);
     }
 
     private async Task<RenameSettingsDto> ReadRenameAsync(CancellationToken token)

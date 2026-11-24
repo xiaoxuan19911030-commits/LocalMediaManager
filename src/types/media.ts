@@ -314,7 +314,23 @@ export interface MovieNumberUpdateResult { changed: boolean; message: string; re
 
 export interface EntityCard { id: number; name: string; movieCount: number; imageUrl?: string }
 export interface TypedEntityCard extends EntityCard { entityType: string }
-export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string }
+export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; source?: string; categoryId?: number }
+export interface CustomActorOption { id: number; name: string; alias?: string; movieCount: number; categoryId: number; imageUrl?: string }
+export interface ActorCategory { id: number; name: string; sortOrder: number; isSystem: boolean; actors: CustomActorOption[] }
+export interface ActorRecommendation {
+  name: string
+  source: string
+  sourceLabel: string
+  suggestedCategory: string
+  movieCount: number
+  movieIds: number[]
+  sampleTitles: string[]
+  existingActorId?: number
+  alreadyLinked?: boolean
+}
+export interface ActorRecommendationAdoptItem { name: string; alias?: string; categoryId: number; linkMatchedMovies: boolean; movieIds?: number[] }
+export interface ActorRecommendationAdoptResult { createdCount: number; promotedCount: number; linkedRelations: number; message: string }
+export interface ActorMergeResult { changed: boolean; auditId: number; message: string; targetId: number; movieCount: number }
 export interface EntityPageResult { items: EntityCard[]; total: number; limit: number; offset: number }
 export interface AllEntitiesPageResult { items: TypedEntityCard[]; total: number; limit: number; offset: number }
 export interface RandomMovieResult { item?: MediaItem; items: MediaItem[]; total: number; limit: number }
@@ -608,7 +624,23 @@ export interface NfoPreview {
   confirmationToken: string; changes: string[]; conflicts: string[]; warnings: string[]; data: NfoData
 }
 export interface NfoMutationResult { changed: boolean; path: string; ownership: string; locked: boolean; message: string }
-export interface OrganizerItem { movieId: number; mediaFileId: number; sourcePath: string; destinationPath: string; operation: string; valid: boolean; conflict?: string; fileSize: number }
+export interface OrganizerLearnRule { kind: 'noise' | 'alias'; from: string; to?: string }
+export interface OrganizerItem {
+  movieId: number
+  mediaFileId: number
+  sourcePath: string
+  destinationPath: string
+  operation: string
+  valid: boolean
+  conflict?: string
+  fileSize: number
+  ruleKind?: string
+  reason?: string
+  suggestedCleanTitle?: string
+  detectedActorId?: number
+  detectedActorName?: string
+  needsManualAttention?: boolean
+}
 export interface OrganizerPreview { taskId: number; status: string; confirmationToken: string; items: OrganizerItem[]; warnings: string[]; validItems: number; conflictItems: number }
 export interface OrganizerLaunchResult { taskId: number; status: string; totalItems: number; message: string }
 

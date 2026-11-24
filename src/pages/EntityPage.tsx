@@ -18,12 +18,12 @@ import { bridge } from '@/services/bridge'
 import { prefetchActorImageTickets } from '@/services/imageResources'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
-import type { ActorRepairPreview, EntityCard, MediaLibrary, TagCategory } from '@/types/media'
+import type { ActorCategory, ActorRepairPreview, EntityCard, MediaLibrary, TagCategory } from '@/types/media'
 
 const defaultPageSize = 48
 const readable = (value: string) => value && !value.includes('\uFFFD') ? value : '名称待修复'
 type EntityPageType = 'actors' | 'directors' | 'series' | 'studios' | 'genres' | 'tags' | 'movie-tags'
-type EntityBrowseState = { input?: string; query?: string; sort?: string; page?: number; libraryId?: number; scrollY?: number; restoreScroll?: boolean }
+type EntityBrowseState = { input?: string; query?: string; sort?: string; page?: number; libraryId?: number; actorCategoryId?: number; scrollY?: number; restoreScroll?: boolean }
 const entityBrowseStateKey = (type: EntityPageType) => type === 'movie-tags' ? 'lmm:movie-tag-browse-state' : `lmm:entity-browse-state:${type}`
 const readEntityBrowseState = (type: EntityPageType): EntityBrowseState => {
   try { return JSON.parse(sessionStorage.getItem(entityBrowseStateKey(type)) ?? '{}') as EntityBrowseState }
@@ -58,6 +58,8 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [query, setQuery] = useState(savedBrowseState.query ?? '')
   const [sort, setSort] = useState(savedBrowseState.sort ?? 'count')
   const [libraryId, setLibraryId] = useState(actorMode ? (savedBrowseState.libraryId ?? 0) : 0)
+  const [actorCategoryId, setActorCategoryId] = useState(actorMode ? (savedBrowseState.actorCategoryId ?? 0) : 0)
+  const [actorCategories, setActorCategories] = useState<ActorCategory[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -101,11 +103,11 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         .finally(() => { if (seq === loadSeqRef.current) setLoading(false) })
       return
     }
-    bridge.entities(type, query, sort, pageSize, (page - 1) * pageSize, actorMode && libraryId ? libraryId : undefined, undefined)
+    bridge.entities(type, query, sort, pageSize, (page - 1) * pageSize, actorMode && libraryId ? libraryId : undefined, actorMode && actorCategoryId ? actorCategoryId : undefined)
       .then((result) => { if (seq !== loadSeqRef.current) return; if (actorMode) void prefetchActorImageTickets(result.items.map(item => item.id)); setItems(result.items); setTotal(result.total) })
       .catch((reason: Error) => { if (seq === loadSeqRef.current) setError(reason.message) })
       .finally(() => { if (seq === loadSeqRef.current) setLoading(false) })
-  }, [actorMode, customTagMode, libraryId, page, pageSize, query, sort, type])
+  }, [actorCategoryId, actorMode, customTagMode, libraryId, page, pageSize, query, sort, type])
   useEffect(load, [load])
   useEffect(() => {
     if (customTagMode) return
@@ -115,19 +117,24 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       sort,
       page,
       libraryId,
+      actorCategoryId,
       scrollY: shouldRestoreScroll.current ? savedScrollY.current : undefined,
       restoreScroll: shouldRestoreScroll.current || undefined,
     }))
-  }, [browseStateKey, customTagMode, input, libraryId, page, query, sort])
+  }, [actorCategoryId, browseStateKey, customTagMode, input, libraryId, page, query, sort])
   useLayoutEffect(() => {
     if (customTagMode || loading || !items.length || !shouldRestoreScroll.current) return
     shouldRestoreScroll.current = false
     const target = savedScrollY.current
     savedScrollY.current = 0
     scrollMainTo(target)
-    sessionStorage.setItem(browseStateKey, JSON.stringify({ input, query, sort, page, libraryId }))
-  }, [browseStateKey, customTagMode, input, items.length, libraryId, loading, page, query, sort])
-  useEffect(() => { if (actorMode) bridge.libraries().then(setLibraries).catch(() => undefined) }, [actorMode])
+    sessionStorage.setItem(browseStateKey, JSON.stringify({ input, query, sort, page, libraryId, actorCategoryId }))
+  }, [actorCategoryId, browseStateKey, customTagMode, input, items.length, libraryId, loading, page, query, sort])
+  useEffect(() => {
+    if (!actorMode) return
+    bridge.libraries().then(setLibraries).catch(() => undefined)
+    bridge.actorGroups().then(setActorCategories).catch(() => undefined)
+  }, [actorMode])
   useEffect(() => {
     if (!customTagMode) return
     const q = query.trim().toLocaleLowerCase()
@@ -139,7 +146,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
 
   const open = (item: EntityCard) => {
     if (!customTagMode) {
-      sessionStorage.setItem(browseStateKey, JSON.stringify({ input, query, sort, page, libraryId, scrollY: getMainScrollTop(), restoreScroll: true }))
+      sessionStorage.setItem(browseStateKey, JSON.stringify({ input, query, sort, page, libraryId, actorCategoryId, scrollY: getMainScrollTop(), restoreScroll: true }))
     }
     if (actorMode) {
       navigate(`/actors/${item.id}`)
@@ -149,7 +156,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
     navigate(`/media?${target.toString()}`)
   }
   const clearSearch = () => { setInput(''); setQuery(''); setPage(1) }
-  const clearFilters = () => { clearSearch(); setSort('count'); setLibraryId(0); setBatchTagIds([]) }
+  const clearFilters = () => { clearSearch(); setSort('count'); setLibraryId(0); setActorCategoryId(0); setBatchTagIds([]) }
   const matchesCustomQuery = (name: string) => !query.trim() || name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
   const startCreate = () => { setCreating(true); setEditItem({ id: 0, name: '', movieCount: 0 }); setEditName(''); setTagCategoryId(tagCategories.find(category => !category.isSystem)?.id ?? '') }
   const saveCategory = () => {
@@ -309,6 +316,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
 
   const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={meta.searchPlaceholder} sx={customTagMode ? { width: 'min(600px, 100%)', maxWidth: '100%' } : { width: '100%', minWidth: 0, maxWidth: '100%' }}/>
   const filters = <Box sx={{ display: 'flex', gap: customTagMode ? 1.25 : .75, flexWrap: customTagMode ? 'wrap' : 'nowrap', minWidth: 0, overflowX: 'visible' }}>
+    {actorMode && <TextField select size="small" label="演员分类" value={actorCategoryId} onChange={(event) => { setPage(1); setActorCategoryId(Number(event.target.value)) }} sx={{ width: 156, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}><MenuItem value={0}>全部演员</MenuItem><MenuItem value={-1}>仅自定义演员</MenuItem><MenuItem value={-2}>仅刮削演员</MenuItem>{actorCategories.map((cat) => <MenuItem key={cat.id} value={cat.id}>{cat.name}（{cat.actors.length}）</MenuItem>)}</TextField>}
     {actorMode && <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ width: 156, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}><MenuItem value={0}>全部媒体库</MenuItem>{libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}</TextField>}
     <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value) }} sx={customTagMode ? { width: 150 } : { width: 132, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}><MenuItem value="count">作品数量</MenuItem><MenuItem value="name">名称排序</MenuItem></TextField>
   </Box>
@@ -321,6 +329,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const icon = actorMode ? <GroupsRoundedIcon/> : <LocalOfferRoundedIcon/>
   const primaryActions = actorMode
     ? [
+      { key: 'custom-actors', label: '自定义演员管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'contained' as const, onClick: () => navigate('/actors/custom') },
       { key: 'repair', label: '检查关系', icon: <HandymanRoundedIcon/>, variant: 'outlined' as const, onClick: repairActors },
       { key: 'complete-profiles', label: profileCompleting ? '创建中' : '补全全部演员', icon: <GroupsRoundedIcon/>, variant: 'outlined' as const, disabled: profileCompleting, onClick: completeActorProfiles },
     ]
@@ -335,7 +344,7 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
       : undefined
 
   return <WorkspacePage listToolbar={!customTagMode} title={meta.title} description={description} stats={stats} headerSearch={headerSearch}
-    filters={filters} activeFilterCount={(query ? 1 : 0) + (sort !== 'count' ? 1 : 0) + (libraryId ? 1 : 0)} onClearFilters={clearFilters} loading={loading} error={error}
+    filters={filters} activeFilterCount={(query ? 1 : 0) + (sort !== 'count' ? 1 : 0) + (libraryId ? 1 : 0) + (actorCategoryId ? 1 : 0)} onClearFilters={clearFilters} loading={loading} error={error}
     primaryActions={primaryActions}
     secondaryActions={[refreshAction(load)]}>
     {notice && <Alert severity="info" onClose={() => setNotice('')} action={undoAudit ? <Button color="inherit" size="small" onClick={undoDelete}>撤销</Button> : undefined} sx={{ mb: 2 }}>{notice}</Alert>}

@@ -1473,6 +1473,7 @@ const renameTokens = [
   { token: '{Label}', label: '标签' },
   { token: '{ActorNames}', label: '演员' },
   { token: '{Title}', label: '标题' },
+  { token: '{Folder}', label: '文件夹名' },
   { token: '{VideoType}', label: '视频类型' },
   { token: '{Year}', label: '年份' },
   { token: '{Runtime}', label: '时长' },
@@ -1501,36 +1502,227 @@ function renameTemplateValue(display: string) {
   return renameTokens.reduce((text, item) => text.replaceAll(item.label, item.token), display)
 }
 
+function renderRenamePreview(template: string, separator: string, sampleOverrides: Record<string, string>) {
+  const tokens: Record<string, string> = {
+    '{VID}': 'SONE-454',
+    '{Label}': '五星',
+    '{ActorNames}': `演员甲${separator}演员乙`,
+    '{Title}': '示例标题',
+    '{Folder}': '作者目录',
+    '{VideoType}': 'MP4',
+    '{Year}': '2026',
+    '{Runtime}': '120min',
+    '{Country}': '日本',
+    '{Director}': '导演甲',
+    '{Series}': '系列甲',
+    '{Category}': '类别甲',
+    '{Publisher}': '发行商甲',
+    '{Rating}': '8.5',
+    '{ReleaseDate}': '2026-07-23',
+    ...sampleOverrides,
+  }
+  let text = renameTemplateWithImplicitSeparators(template, separator)
+  for (const [k, v] of Object.entries(tokens)) text = text.replaceAll(k, v)
+  if (separator === '+') {
+    text = text.replace(/\s*\+\s*/g, '+').replace(/\+{2,}/g, '+')
+  } else {
+    text = text.replace(/\s*\+\s*/g, separator).replace(/(?:\s+-\s+){2,}/g, separator)
+  }
+  return text.replace(/^[+\-\s]+|[+\-\s]+$/g, '').trim()
+}
+
 function RenameSettingsSection({ value, setValue }: { value: RenameSettings; setValue: (value: RenameSettings) => void }) {
-  const inputRef = useRef<HTMLInputElement>(null)
-  const toggleToken = (token: string) => {
+  const codedInputRef = useRef<HTMLInputElement>(null)
+  const uncodedInputRef = useRef<HTMLInputElement>(null)
+  const [newNoiseWord, setNewNoiseWord] = useState('')
+  const [newAliasFrom, setNewAliasFrom] = useState('')
+  const [newAliasTo, setNewAliasTo] = useState('')
+
+  const uncodedTemplate = value.uncodedTemplate || '{Title}+{Label}'
+  const customNoiseWords = value.customNoiseWords ?? []
+  const customAliasRules = value.customAliasRules ?? []
+
+  const toggleCodedToken = (token: string) => {
     const template = toggleRenameToken(value.template, token, value.informationSeparator)
     setValue({ ...value, template })
-    requestAnimationFrame(() => { inputRef.current?.focus(); const end = renameTemplateDisplay(template, value.informationSeparator).length; inputRef.current?.setSelectionRange(end, end) })
+    requestAnimationFrame(() => {
+      codedInputRef.current?.focus()
+      const end = renameTemplateDisplay(template, value.informationSeparator).length
+      codedInputRef.current?.setSelectionRange(end, end)
+    })
   }
-  const preview = renameTemplateWithImplicitSeparators(value.template, value.informationSeparator)
-    .replaceAll('{VID}', 'SONE-454').replaceAll('{Label}', '收藏').replaceAll('{ActorNames}', `演员甲${value.informationSeparator}演员乙`)
-    .replaceAll('{Title}', '示例标题').replaceAll('{VideoType}', 'MP4').replaceAll('{Year}', '2026')
-    .replaceAll('{Runtime}', '120min').replaceAll('{Country}', '日本').replaceAll('{Director}', '导演甲')
-    .replaceAll('{Series}', '系列甲').replaceAll('{Category}', '类别甲').replaceAll('{Publisher}', '发行商甲')
-    .replaceAll('{Rating}', '8.5').replaceAll('{ReleaseDate}', '2026-07-23')
-    .replace(/\s*\+\s*/g, value.informationSeparator).replace(/(?:\s+-\s+){2,}/g, value.informationSeparator).trim()
+  const toggleUncodedToken = (token: string) => {
+    const next = toggleRenameToken(uncodedTemplate, token, value.informationSeparator)
+    setValue({ ...value, uncodedTemplate: next })
+    requestAnimationFrame(() => {
+      uncodedInputRef.current?.focus()
+      const end = renameTemplateDisplay(next, value.informationSeparator).length
+      uncodedInputRef.current?.setSelectionRange(end, end)
+    })
+  }
+
+  const addNoiseWord = () => {
+    const word = newNoiseWord.trim()
+    if (!word) return
+    if (customNoiseWords.some(item => item.toLowerCase() === word.toLowerCase())) {
+      setNewNoiseWord('')
+      return
+    }
+    setValue({ ...value, customNoiseWords: [...customNoiseWords, word] })
+    setNewNoiseWord('')
+  }
+
+  const addAliasRule = () => {
+    const from = newAliasFrom.trim()
+    const to = newAliasTo.trim()
+    if (!from) return
+    const next = customAliasRules.filter(r => r.from.toLowerCase() !== from.toLowerCase())
+    next.push({ from, to })
+    setValue({ ...value, customAliasRules: next })
+    setNewAliasFrom('')
+    setNewAliasTo('')
+  }
+
+  const codedPreview = renderRenamePreview(value.template, value.informationSeparator, {})
+  const uncodedPreview = renderRenamePreview(uncodedTemplate, value.informationSeparator, {
+    '{VID}': '',
+    '{Title}': '热带鱼-徐州极品鲍鱼小妹',
+    '{Label}': '四星',
+    '{ActorNames}': '',
+  })
+
   return <Stack spacing={2}>
-    <SurfaceSection title="基础" description="重命名继续使用 Dry Run、冲突预检和确认执行。">
+    <SurfaceSection title="基础" description="重命名继续使用 Dry Run 预检、直接改名与确认执行。">
       <Stack spacing={1}>
         <SettingRow label="去除标题两边空格" description="自动清理标题首尾空格。" control={<SettingSwitch checked={value.trimTitle} onChange={event => setValue({ ...value, trimTitle: event.target.checked })}/>}/>
         <SettingRow label="添加已收藏标签后自动重命名" description="收藏标签变化后按当前规则重命名。" control={<SettingSwitch checked={value.renameAfterFavorite} onChange={event => setValue({ ...value, renameAfterFavorite: event.target.checked })}/>}/>
+        <SettingRow label="确认重命名后同步干净标题" description="重命名弹窗中默认勾选：把精简或手改后的标题写回影片资料。" control={<SettingSwitch checked={value.syncEditedTitleOnRename ?? true} onChange={event => setValue({ ...value, syncEditedTitleOnRename: event.target.checked })}/>}/>
+        <SettingRow label="重命名时自动关联自定义演员" description="从标题或文件夹匹配到未关联的自定义演员时，确认弹窗默认勾选关联。" control={<SettingSwitch checked={value.autoLinkDetectedActorsOnRename ?? true} onChange={event => setValue({ ...value, autoLinkDetectedActorsOnRename: event.target.checked })}/>}/>
+        <SettingRow label="分隔符" description="统一用于字段之间以及标签、演员列表内容之间（+ / - / 空格均完整生效）。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={renameSeparatorChoices.some(item => item.value === value.informationSeparator) ? value.informationSeparator : ' - '} options={renameSeparatorChoices.map(item => ({ value: item.value, label: item.label }))} onChange={separator => setValue({ ...value, informationSeparator: separator, listSeparator: separator })}/></Box>}/>
       </Stack>
     </SurfaceSection>
-    <SurfaceSection title="规则" description="Standard 的 VID 使用标准大写番号；Local 的 VID 为空并自动清理多余分隔符。">
+
+    <SurfaceSection title="有番号影片规则" description="识别出标准番号的影片使用本规则；VID 使用标准大写番号。">
       <Stack spacing={1.5}>
-        <TextField label="重命名规则" value={renameTemplateDisplay(value.template, value.informationSeparator)} inputRef={inputRef} onChange={event => setValue({ ...value, template: renameTemplateValue(event.target.value) })}/>
-        <SettingRow label="分隔符" description="统一用于字段之间以及标签、演员、类别列表内容之间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={renameSeparatorChoices.some(item => item.value === value.informationSeparator) ? value.informationSeparator : ' - '} options={renameSeparatorChoices.map(item => ({ value: item.value, label: item.label }))} onChange={separator => setValue({ ...value, informationSeparator: separator, listSeparator: separator })}/></Box>}/>
+        <TextField label="有番号重命名规则" value={renameTemplateDisplay(value.template, value.informationSeparator)} inputRef={codedInputRef} onChange={event => setValue({ ...value, template: renameTemplateValue(event.target.value) })}/>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{renameTokens.map(item => {
           const selected = value.template.includes(item.token)
-          return <Button size="small" variant="outlined" color={selected ? 'primary' : 'inherit'} sx={selected ? { fontWeight: 800, borderWidth: 2 } : undefined} key={item.token} onClick={() => toggleToken(item.token)}>{item.label}</Button>
+          return <Button size="small" variant="outlined" color={selected ? 'primary' : 'inherit'} sx={selected ? { fontWeight: 800, borderWidth: 2 } : undefined} key={`coded-${item.token}`} onClick={() => toggleCodedToken(item.token)}>{item.label}</Button>
         })}</Stack>
-        <TextField label="改名预览" value={`${preview}.mp4`} slotProps={{ input: { readOnly: true } }}/>
+        <TextField label="有番号改名预览" value={`${codedPreview || 'SONE-454'}.mp4`} slotProps={{ input: { readOnly: true } }}/>
+      </Stack>
+    </SurfaceSection>
+
+    <SurfaceSection title="无番号影片规则（国产 / 欧美 / 文件夹库）" description="无有效番号的影片自动走本规则，避免只剩标签导致丢失片名或撞名冲突；最终文件名强制限制在 240 UTF-8 字节内兼容 NAS。">
+      <Stack spacing={1.5}>
+        <SettingRow label="批量整理跳过无番号影片" description="开启后，批量重命名只处理有番号影片（单部详情页手动点击重命名仍允许改名）。" control={<SettingSwitch checked={value.skipUncodedMovies ?? false} onChange={event => setValue({ ...value, skipUncodedMovies: event.target.checked })}/>}/>
+        <TextField label="无番号重命名规则" value={renameTemplateDisplay(uncodedTemplate, value.informationSeparator)} inputRef={uncodedInputRef} onChange={event => setValue({ ...value, uncodedTemplate: renameTemplateValue(event.target.value) })}/>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{renameTokens.map(item => {
+          const selected = uncodedTemplate.includes(item.token)
+          return <Button size="small" variant="outlined" color={selected ? 'primary' : 'inherit'} sx={selected ? { fontWeight: 800, borderWidth: 2 } : undefined} key={`uncoded-${item.token}`} onClick={() => toggleUncodedToken(item.token)}>{item.label}</Button>
+        })}</Stack>
+        <TextField label="无番号改名预览" value={`${uncodedPreview || '热带鱼-徐州极品鲍鱼小妹'}.mp4`} slotProps={{ input: { readOnly: true } }}/>
+        <Divider />
+        <SettingRow label="清理站点水印与画质尾巴" description="自动剥离域名前缀、好色/XVIDEOS/Pornhub/Beeg 等来源后缀及 1080p/2160p 标签，保留欧美点号日期命名。" control={<SettingSwitch checked={value.cleanNoiseWords ?? true} onChange={event => setValue({ ...value, cleanNoiseWords: event.target.checked })}/>}/>
+        <SettingRow label="去除无意义标点与装饰符号" description="提炼完主角后清除 【】「」『』！，以及 Emoji 等无用符号。" control={<SettingSwitch checked={value.stripMeaninglessSymbols ?? true} onChange={event => setValue({ ...value, stripMeaninglessSymbols: event.target.checked })}/>}/>
+        <SettingRow label="文件夹库自动前置作者文件夹名" description="按作者/系列文件夹整理的无番号影片自动前置文件夹名（已含同名或已匹配自定义演员时自动去重）。" control={<SettingSwitch checked={value.prependFolderForFolderLibrary ?? true} onChange={event => setValue({ ...value, prependFolderForFolderLibrary: event.target.checked })}/>}/>
+        <SettingRow
+          label="标题主体柔和截断上限"
+          description="超长国产/欧美片名按词句柔和截断并保护末尾分集号，只影响文件名不改动数据库原标题。"
+          control={
+            <TextField
+              select
+              size="small"
+              value={value.maxTitleWidth ?? 40}
+              onChange={event => setValue({ ...value, maxTitleWidth: Number(event.target.value) })}
+              sx={{ width: 170 }}
+            >
+              <MenuItem value={0}>不限制</MenuItem>
+              <MenuItem value={28}>约 14 汉字</MenuItem>
+              <MenuItem value={32}>约 16 汉字</MenuItem>
+              <MenuItem value={40}>约 20 汉字（推荐）</MenuItem>
+              <MenuItem value={50}>约 25 汉字</MenuItem>
+              <MenuItem value={60}>约 30 汉字</MenuItem>
+            </TextField>
+          }
+        />
+        <SettingRow label="纯乱码 / 短序号自动编号" description="将 UUID、哈希、随机串及 1–3 位纯数字序号自动编为统一序号，防止撞名。" control={<SettingSwitch checked={value.enableGibberishNumbering ?? true} onChange={event => setValue({ ...value, enableGibberishNumbering: event.target.checked })}/>}/>
+        {(value.enableGibberishNumbering ?? true) && (
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25}>
+            <TextField
+              size="small"
+              label="默认乱码前缀（无作者目录时）"
+              value={value.gibberishPrefix ?? '短视频'}
+              onChange={event => setValue({ ...value, gibberishPrefix: event.target.value })}
+              sx={{ flex: 1 }}
+            />
+            <TextField
+              select
+              size="small"
+              label="自动编号位数"
+              value={value.gibberishDigits ?? 4}
+              onChange={event => setValue({ ...value, gibberishDigits: Number(event.target.value) })}
+              sx={{ width: { xs: '100%', sm: 170 } }}
+            >
+              <MenuItem value={3}>3 位（001）</MenuItem>
+              <MenuItem value={4}>4 位（0001）</MenuItem>
+              <MenuItem value={5}>5 位（00001）</MenuItem>
+              <MenuItem value={6}>6 位（000001）</MenuItem>
+            </TextField>
+          </Stack>
+        )}
+      </Stack>
+    </SurfaceSection>
+
+    <SurfaceSection title="本地学习词表与简称替换" description="在重命名确认弹窗勾选记住的规则会自动保存在这里，也可随时手动增删。">
+      <Stack spacing={1.5}>
+        <Box>
+          <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 0.75 }}>自动去掉的干扰词 / 套话</Typography>
+          <Stack direction="row" spacing={1} sx={{ mb: 1 }}>
+            <TextField
+              size="small"
+              fullWidth
+              placeholder="输入想自动去掉的词或括号，例如：最新流出"
+              value={newNoiseWord}
+              onChange={event => setNewNoiseWord(event.target.value)}
+              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addNoiseWord() } }}
+            />
+            <Button variant="outlined" onClick={addNoiseWord} disabled={!newNoiseWord.trim()} sx={{ flexShrink: 0 }}>添加清理词</Button>
+          </Stack>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+            {customNoiseWords.map(word => (
+              <Chip
+                key={word}
+                size="small"
+                label={word}
+                onDelete={() => setValue({ ...value, customNoiseWords: customNoiseWords.filter(item => item !== word) })}
+              />
+            ))}
+            {customNoiseWords.length === 0 && <Typography variant="caption" color="text.secondary">暂无自定义清理词</Typography>}
+          </Box>
+        </Box>
+        <Divider />
+        <Box>
+          <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 0.75 }}>系列 / 主播简称替换表</Typography>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ mb: 1 }}>
+            <TextField size="small" label="原名称（例如：太子极品探花）" value={newAliasFrom} onChange={event => setNewAliasFrom(event.target.value)} sx={{ flex: 1 }}/>
+            <TextField size="small" label="替换为简称（例如：太子探花）" value={newAliasTo} onChange={event => setNewAliasTo(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addAliasRule() } }} sx={{ flex: 1 }}/>
+            <Button variant="outlined" onClick={addAliasRule} disabled={!newAliasFrom.trim()} sx={{ flexShrink: 0 }}>添加替换</Button>
+          </Stack>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+            {customAliasRules.map(rule => (
+              <Chip
+                key={rule.from}
+                size="small"
+                color="primary"
+                variant="outlined"
+                label={`${rule.from} → ${rule.to || '(删除)'}`}
+                onDelete={() => setValue({ ...value, customAliasRules: customAliasRules.filter(item => item.from !== rule.from) })}
+              />
+            ))}
+            {customAliasRules.length === 0 && <Typography variant="caption" color="text.secondary">暂无自定义简称替换规则</Typography>}
+          </Box>
+        </Box>
       </Stack>
     </SurfaceSection>
   </Stack>

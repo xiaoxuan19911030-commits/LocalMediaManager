@@ -10,6 +10,7 @@ const MovieDetailPage = deferred(() => import('@/pages/MovieDetailPage'))
 const SearchPage = deferred(() => import('@/pages/SearchPage'))
 const TasksPage = deferred(() => import('@/pages/TasksPage'))
 const EntityPage = deferred(() => import('@/pages/EntityPage'))
+const CustomActorsPage = deferred(() => import('@/pages/CustomActorsPage'))
 const ActorDetailPage = deferred(() => import('@/pages/ActorDetailPage'))
 const TagCategoriesPage = deferred(() => import('@/pages/TagCategoriesPage'))
 const CollectionPage = deferred(() => import('@/pages/CollectionPage'))
@@ -70,6 +71,7 @@ export const router = createHashRouter([{ path: '/', Component: AppShell, childr
   { path: 'tags/series', element: <EntityPage key="series" type="series" /> },
   { path: 'tags/studios', element: <EntityPage key="studios" type="studios" /> },
   { path: 'actors', element: <EntityPage key="actors" type="actors" /> },
+  { path: 'actors/custom', Component: CustomActorsPage },
   { path: 'actors/:id', Component: ActorDetailPage },
   { path: 'favorites', element: <CollectionPage key="favorites" kind="favorites" /> },
   { path: 'history', element: <CollectionPage key="history" kind="history" /> },

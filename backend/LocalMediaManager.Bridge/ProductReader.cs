@@ -64,7 +64,7 @@ public sealed record MovieDetailDto(long Id, string? Code, string? Title, string
     MovieNumberExtractionResult? NumberRecognition, string LibraryType = "Standard");
 public sealed record EntityCardDto(long Id, string Name, long MovieCount, string? ImageUrl);
 public sealed record ActorDetailDto(long Id, string Name, string? Alias, int? Gender, string? BirthDate, string? Description,
-    int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod);
+    int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod, string? Source = null, long? CategoryId = null);
 public sealed record EntityPageDto(IReadOnlyList<EntityCardDto> Items, long Total, int Limit, int Offset);
 public sealed record TypedEntityCardDto(string EntityType, long Id, string Name, long MovieCount, string? ImageUrl);
 public sealed record AllEntitiesPageDto(IReadOnlyList<TypedEntityCardDto> Items, long Total, int Limit, int Offset);
@@ -1022,7 +1022,27 @@ public static class ProductReader
         if (!await TableExistsCachedAsync(connection, databasePath, config.Table) || !await TableExistsCachedAsync(connection, databasePath, config.Relation))
             return new([], 0, limit, offset);
         string entityCondition = string.IsNullOrWhiteSpace(config.EntityCondition) ? "" : $" AND {config.EntityCondition}";
-        if (categoryId.HasValue && (entityType is "tags" or "custom-tags")) entityCondition += " AND e.CategoryId=$category";
+        bool isActors = entityType.Equals("actors", StringComparison.OrdinalIgnoreCase);
+        bool hasActorCategories = isActors
+            && await HasColumnCachedAsync(connection, databasePath, "Actors", "CategoryId")
+            && await HasColumnCachedAsync(connection, databasePath, "Actors", "Source");
+        bool bindCategoryParam = false;
+        if (categoryId.HasValue && (entityType is "tags" or "custom-tags")) {
+            entityCondition += " AND e.CategoryId=$category";
+            bindCategoryParam = true;
+        } else if (categoryId.HasValue && isActors && hasActorCategories) {
+            if (categoryId.Value > 0) {
+                entityCondition += " AND e.Source='User' AND e.CategoryId=$category";
+                bindCategoryParam = true;
+            } else if (categoryId.Value == -1) {
+                entityCondition += " AND e.Source='User'";
+            } else if (categoryId.Value == -2) {
+                entityCondition += " AND COALESCE(e.Source,'Scraper')<>'User'";
+            }
+        }
+        string searchClause = isActors
+            ? "($search='' OR e.Name LIKE $like ESCAPE '\\' OR COALESCE(e.Alias,'') LIKE $like ESCAPE '\\')"
+            : "($search='' OR e.Name LIKE $like ESCAPE '\\')";
         long total;
         await using (var count = connection.CreateCommand()) {
             count.CommandText = libraryId.HasValue
@@ -1030,13 +1050,13 @@ public static class ProductReader
                   WITH lib_movies AS (SELECT DISTINCT MovieId FROM MediaFiles WHERE LibraryId=$library)
                   SELECT COUNT(*)
                     FROM {config.Table} e
-                   WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCondition}
+                   WHERE {searchClause}{entityCondition}
                      AND EXISTS(SELECT 1 FROM {config.Relation} lr JOIN lib_movies lm ON lm.MovieId=lr.MovieId WHERE lr.{config.Key}=e.Id)
                   """
-                : $"SELECT COUNT(*) FROM {config.Table} e WHERE ($search='' OR e.Name LIKE $like ESCAPE '\\'){entityCondition}";
+                : $"SELECT COUNT(*) FROM {config.Table} e WHERE {searchClause}{entityCondition}";
             count.Parameters.AddWithValue("$search", search.Trim()); count.Parameters.AddWithValue("$like", like);
             if (libraryId.HasValue) count.Parameters.AddWithValue("$library", libraryId.Value);
-            if (categoryId.HasValue && (entityType is "tags" or "custom-tags")) count.Parameters.AddWithValue("$category", categoryId.Value);
+            if (bindCategoryParam) count.Parameters.AddWithValue("$category", categoryId!.Value);
             total = Convert.ToInt64(await count.ExecuteScalarAsync() ?? 0L);
         }
         bool paginateBeforeCount = !libraryId.HasValue && sort.ToLowerInvariant() is "name" or "name-asc" or "name-desc";
@@ -1047,7 +1067,7 @@ public static class ProductReader
                    lib_rel AS (SELECT r.{config.Key} AS EntityId, r.MovieId FROM {config.Relation} r JOIN lib_movies lm ON lm.MovieId=r.MovieId)
               SELECT e.Id,e.Name,COUNT(DISTINCT lr.MovieId) AS MovieCount
                 FROM {config.Table} e JOIN lib_rel lr ON lr.EntityId=e.Id
-               WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCondition}
+               WHERE {searchClause}{entityCondition}
                GROUP BY e.Id ORDER BY {orderBy} LIMIT $limit OFFSET $offset
               """
             : paginateBeforeCount
@@ -1055,7 +1075,7 @@ public static class ProductReader
               WITH page AS (
                   SELECT e.Id, e.Name
                     FROM {config.Table} e
-                   WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCondition}
+                   WHERE {searchClause}{entityCondition}
                    ORDER BY {orderBy} LIMIT $limit OFFSET $offset
               )
               SELECT p.Id, p.Name, (SELECT COUNT(DISTINCT r.MovieId) FROM {config.Relation} r WHERE r.{config.Key}=p.Id) AS MovieCount
@@ -1065,13 +1085,13 @@ public static class ProductReader
             : $"""
               SELECT e.Id,e.Name,COUNT(DISTINCT r.MovieId) AS MovieCount
                 FROM {config.Table} e LEFT JOIN {config.Relation} r ON r.{config.Key}=e.Id
-               WHERE ($search='' OR e.Name LIKE $like ESCAPE '\'){entityCondition}
+               WHERE {searchClause}{entityCondition}
                GROUP BY e.Id ORDER BY {orderBy} LIMIT $limit OFFSET $offset
               """;
         command.Parameters.AddWithValue("$search", search.Trim()); command.Parameters.AddWithValue("$like", like);
         command.Parameters.AddWithValue("$limit", limit); command.Parameters.AddWithValue("$offset", offset);
         if (libraryId.HasValue) command.Parameters.AddWithValue("$library", libraryId.Value);
-        if (categoryId.HasValue && (entityType is "tags" or "custom-tags")) command.Parameters.AddWithValue("$category", categoryId.Value);
+        if (bindCategoryParam) command.Parameters.AddWithValue("$category", categoryId!.Value);
         var items = new List<EntityCardDto>();
         await using var reader = await command.ExecuteReaderAsync();
         while (await reader.ReadAsync()) {
@@ -2002,14 +2022,19 @@ public static class ProductReader
     public static async Task<ActorDetailDto?> ReadActorAsync(string databasePath, long actorId)
     {
         await using var connection = await OpenAsync(databasePath);
+        bool hasCategory = await HasColumnCachedAsync(connection, databasePath, "Actors", "CategoryId")
+            && await HasColumnCachedAsync(connection, databasePath, "Actors", "Source");
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod FROM Actors WHERE Id=$id";
+        command.CommandText = hasCategory
+            ? "SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod,Source,CategoryId FROM Actors WHERE Id=$id"
+            : "SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod FROM Actors WHERE Id=$id";
         command.Parameters.AddWithValue("$id", actorId);
         await using var reader = await command.ExecuteReaderAsync();
-        return await reader.ReadAsync()
-            ? new(reader.GetInt64(0), reader.GetString(1), Text(reader, 2), reader.IsDBNull(3) ? null : reader.GetInt32(3), Text(reader, 4), Text(reader, 5),
-                reader.IsDBNull(6) ? null : reader.GetInt32(6), Text(reader, 7), Text(reader, 8), Text(reader, 9))
-            : null;
+        if (!await reader.ReadAsync()) return null;
+        return new(reader.GetInt64(0), reader.GetString(1), Text(reader, 2), reader.IsDBNull(3) ? null : reader.GetInt32(3), Text(reader, 4), Text(reader, 5),
+            reader.IsDBNull(6) ? null : reader.GetInt32(6), Text(reader, 7), Text(reader, 8), Text(reader, 9),
+            hasCategory ? Text(reader, 10) : null,
+            hasCategory && !reader.IsDBNull(11) ? reader.GetInt64(11) : null);
     }
 
     public static async Task<NeighborsDto> ReadNeighborsAsync(string databasePath, long movieId, string search, string sort)

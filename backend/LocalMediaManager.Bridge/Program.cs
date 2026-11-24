@@ -91,6 +91,7 @@ builder.Services.AddSingleton(serviceProvider => new MovieNumberManagementServic
 builder.Services.AddSingleton(new ProductWriter(databasePath));
 builder.Services.AddSingleton(new MovieGroupingWorkflowService(databasePath));
 builder.Services.AddSingleton(new TagCatalogService(databasePath));
+builder.Services.AddSingleton(new ActorCatalogService(databasePath));
 builder.Services.AddSingleton(new PlaybackSettingsService(databasePath, configDatabasePath));
 builder.Services.AddHttpClient("MetadataImages")
     .ConfigurePrimaryHttpMessageHandler(() => ExternalImageHttpClient.CreateSocketsHandler(
@@ -1144,8 +1145,39 @@ app.MapPatch("/api/videos/{movieId:long}/tags", async (long movieId, MovieTagsCo
 app.MapPost("/api/videos/batch/tags", async (BatchTagsCommand command, ProductWriter writer) =>
     Results.Ok(await writer.UpdateBatchTagsAsync(command)));
 
+app.MapGet("/api/actors/groups", async (ActorCatalogService catalog) => Results.Ok(await catalog.ReadGroupsAsync(bridgeUrl)));
+app.MapPost("/api/actor-categories", async (ActorCategoryCommand command, ActorCatalogService catalog) => {
+    var result = await catalog.CreateCategoryAsync(command);
+    return Results.Ok(new { id = result.Id, result.Result.Changed, result.Result.AuditId, result.Result.Message });
+});
+app.MapPut("/api/actor-categories/{categoryId:long}", async (long categoryId, ActorCategoryCommand command, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.UpdateCategoryAsync(categoryId, command)));
+app.MapPut("/api/actor-categories/{categoryId:long}/order", async (long categoryId, ActorCategoryOrderCommand command, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.ReorderCategoryAsync(categoryId, command)));
+app.MapDelete("/api/actor-categories/{categoryId:long}", async (long categoryId, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.DeleteCategoryAsync(categoryId)));
+app.MapPost("/api/actors", async (CustomActorCreateCommand command, ActorCatalogService catalog) => {
+    var result = await catalog.CreateCustomActorAsync(command);
+    return Results.Ok(new { id = result.Id, promoted = result.Promoted, linkedMovies = result.LinkedMovies, result.Result.Changed, result.Result.AuditId, result.Result.Message });
+});
 app.MapPut("/api/actors/{actorId:long}", async (long actorId, ActorCommand command, ProductWriter writer) =>
     Results.Ok(await writer.UpdateActorAsync(actorId, command)));
+app.MapPut("/api/actors/{actorId:long}/category", async (long actorId, ActorCategoryAssignmentCommand command, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.AssignCategoryAsync(actorId, command)));
+app.MapPost("/api/actors/merge", async (ActorMergeCommand command, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.MergeAsync(command)));
+app.MapGet("/api/actors/{actorId:long}/delete-preview", async (long actorId, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.PreviewDeleteAsync(actorId)));
+app.MapPost("/api/actors/{actorId:long}/delete", async (long actorId, ConfirmCommand command, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.DeleteAsync(actorId, command)));
+app.MapGet("/api/actors/recommendations", async (long? movieId, int? limit, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.ReadRecommendationsAsync(movieId, limit ?? 80)));
+app.MapPost("/api/actors/recommendations/adopt", async (ActorRecommendationAdoptCommand command, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.AdoptRecommendationsAsync(command)));
+app.MapPost("/api/actors/recommendations/ignore", async (ActorRecommendationIgnoreCommand command, ActorCatalogService catalog) =>
+    Results.Ok(await catalog.IgnoreRecommendationsAsync(command)));
+app.MapDelete("/api/actors/recommendations/ignore", async (ActorCatalogService catalog) =>
+    Results.Ok(await catalog.ClearIgnoredRecommendationsAsync()));
 app.MapPut("/api/videos/{movieId:long}/actors", async (long movieId, MovieActorsCommand command, ProductWriter writer) =>
     Results.Ok(await writer.SetMovieActorsAsync(movieId, command)));
 app.MapPut("/api/videos/{movieId:long}/media-files/{mediaFileId:long}/primary", async (long movieId, long mediaFileId, ProductWriter writer) =>
@@ -1226,7 +1258,7 @@ app.MapPost("/api/organizer/dry-run", async (OrganizerPlanCommand command, FileO
 app.MapGet("/api/organizer/{taskId:long}/preview", async (long taskId, FileOrganizerService organizer, CancellationToken token) =>
     Results.Ok(await organizer.PreviewAsync(taskId, token)));
 app.MapPost("/api/organizer/{taskId:long}/execute", async (long taskId, OrganizerExecuteCommand command, FileOrganizerService organizer, CancellationToken token) =>
-    Results.Ok(await organizer.ExecuteConfirmedAsync(taskId, command.ConfirmationToken, token)));
+    Results.Ok(await organizer.ExecuteConfirmedAsync(taskId, command, token)));
 app.MapPost("/api/metadata/repair/dry-run", async (MetadataRepairScanCommand command, MetadataRepairWorkflow repair, CancellationToken token) =>
     Results.Ok(await repair.StartDryRunAsync(command, token)));
 app.MapGet("/api/metadata/repair/{taskId:long}", async (long taskId, MetadataRepairWorkflow repair, CancellationToken token) =>

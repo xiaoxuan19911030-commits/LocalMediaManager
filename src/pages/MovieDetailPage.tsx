@@ -26,6 +26,7 @@ import {
   Autocomplete,
   Box,
   Button,
+  Chip,
   CircularProgress,
   Collapse,
   Dialog,
@@ -51,6 +52,7 @@ import { alpha } from '@mui/material/styles'
 import type { ReactNode, WheelEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
+import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { SmartImage, clearImageMemoryCacheForMovie, prefetchSmartImage } from '@/components/SmartImage'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
@@ -60,9 +62,9 @@ import { LMM_ACTIVE_PLAYBACK_EVENT, getActivePlayback, playMovie, playMovieFile,
 import { invalidateCoverCrop } from '@/services/coverCropBatch'
 import { actorAvatarUrl, invalidateMovieImages, prefetchActorImageTickets, prefetchAssetImageTickets, useResolvedImageResource } from '@/services/imageResources'
 import { clientCapabilities } from '@/services/clientPlatform'
-import { formatBytes, pathBaseName } from '@/utils/format'
+import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
-import type { AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem } from '@/types/media'
+import type { ActorCategory, ActorRecommendation, AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 
@@ -551,6 +553,10 @@ export default function MovieDetailPage() {
   const [actorOptions, setActorOptions] = useState<NamedItem[]>([])
   const [selectedActors, setSelectedActors] = useState<NamedItem[]>([])
   const [actorSearch, setActorSearch] = useState('')
+  const [movieActorRecs, setMovieActorRecs] = useState<ActorRecommendation[]>([])
+  const [actorCategories, setActorCategories] = useState<ActorCategory[]>([])
+  const [quickActorCategoryId, setQuickActorCategoryId] = useState<number | ''>('')
+  const [creatingInlineActor, setCreatingInlineActor] = useState(false)
 
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
   const [serverDeleteCaps, setServerDeleteCaps] = useState<{ permanentDelete: boolean; recycleBin: boolean }>({ permanentDelete: !capabilities.canRevealLocalFile, recycleBin: capabilities.canRevealLocalFile })
@@ -1087,29 +1093,22 @@ export default function MovieDetailPage() {
     void bridge.renameSettings()
       .then((settings) => {
         setRenameRule(settings)
-        return bridge.organizerDryRun([targetId], settings.template, undefined, settings)
+        return bridge.organizerDryRun([targetId], settings.template, undefined, settings, {
+          useRenameSettings: true,
+          uncodedTemplate: settings.uncodedTemplate,
+          skipUncodedMovies: false,
+        })
       })
       .then((preview) => setRenamePreview(preview))
       .catch((reason: Error) => setRenameError(reason.message))
       .finally(() => setRenameLoading(false))
   }
-  const confirmRename = () => {
-    if (!movie || !renamePreview) return
-    const targetId = movie.id
-    setBusy(true)
-    renameTargetMovieIdRef.current = targetId
-    bridge.executeOrganizer(renamePreview.taskId, renamePreview.confirmationToken)
-      .then((result) => {
-        setRenameDialogOpen(false)
-        setRenamePreview(undefined)
-        observeRename(result.taskId)
-        setNotice(`${result.message} 完成后将自动刷新文件路径。`)
-      })
-      .catch((reason: Error) => {
-        renameTargetMovieIdRef.current = undefined
-        setRenameError(reason.message)
-      })
-      .finally(() => setBusy(false))
+  const handleRenameExecuted = (result: OrganizerLaunchResult) => {
+    if (movie) renameTargetMovieIdRef.current = movie.id
+    setRenameDialogOpen(false)
+    setRenamePreview(undefined)
+    observeRename(result.taskId)
+    setNotice(`${result.message} 完成后将自动刷新文件路径。`)
   }
   const copyText = (value: string | undefined, successMessage: string) => {
     if (!value) return
@@ -1173,7 +1172,46 @@ export default function MovieDetailPage() {
     if (!movie) return
     setSelectedActors(movie.actors ?? [])
     setActorOptions(movie.actors ?? [])
+    setActorSearch('')
+    setMovieActorRecs([])
     setActorDialog(true)
+    void Promise.all([
+      bridge.actorRecommendations(movie.id, 12).catch(() => []),
+      bridge.actorGroups().catch(() => []),
+    ]).then(([recs, groups]) => {
+      setMovieActorRecs(recs)
+      setActorCategories(groups)
+      if (groups.length > 0) setQuickActorCategoryId(groups[0].id)
+    })
+  }
+  const addQuickActor = async (name: string, existingId?: number, suggestedCategory?: string) => {
+    const cleanName = name.trim()
+    if (!cleanName || creatingInlineActor) return
+    if (existingId) {
+      const next = { id: existingId, name: cleanName }
+      setSelectedActors(curr => curr.some(a => a.id === existingId) ? curr : [...curr, next])
+      setActorOptions(curr => curr.some(a => a.id === existingId) ? curr : [next, ...curr])
+      setMovieActorRecs(curr => curr.filter(r => r.name !== name))
+      return
+    }
+    setCreatingInlineActor(true)
+    try {
+      const targetCatId = (suggestedCategory
+        ? actorCategories.find(c => c.name === suggestedCategory)?.id
+        : undefined)
+        ?? (typeof quickActorCategoryId === 'number' ? quickActorCategoryId : actorCategories[0]?.id)
+      const created = await bridge.createActor({ name: cleanName, categoryId: targetCatId })
+      const next = { id: created.id, name: cleanName }
+      setSelectedActors(curr => curr.some(a => a.id === created.id) ? curr : [...curr, next])
+      setActorOptions(curr => curr.some(a => a.id === created.id) ? curr : [next, ...curr])
+      setMovieActorRecs(curr => curr.filter(r => r.name.toLowerCase() !== cleanName.toLowerCase()))
+      if (actorSearch.trim().toLowerCase() === cleanName.toLowerCase()) setActorSearch('')
+      setNotice(created.message)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '新建演员失败。')
+    } finally {
+      setCreatingInlineActor(false)
+    }
   }
   const saveActors = () => {
     if (!movie) return
@@ -1819,53 +1857,20 @@ export default function MovieDetailPage() {
       <DialogActions><Button onClick={() => setNumberDialog(false)}>取消</Button><Button variant="contained" disabled={busy || !manualNumber.trim()} onClick={saveManualNumber}>保存番号</Button></DialogActions>
     </Dialog>
 
-    <Dialog open={renameDialogOpen} onClose={() => !busy && setRenameDialogOpen(false)} fullWidth maxWidth="sm">
-      <DialogTitle>按规则重命名文件</DialogTitle>
-      <DialogContent dividers>
-        <Stack spacing={1.5}>
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-            <Typography variant="body2" color="text.secondary">
-              当前规则模板：<Box component="code" sx={{ px: .75, py: .2, borderRadius: .75, bgcolor: 'action.hover', fontFamily: 'monospace' }}>{renameRule?.template || '读取中…'}</Box>
-            </Typography>
-            <Button size="small" variant="text" onClick={() => { setRenameDialogOpen(false); navigate('/settings') }}>前往设置修改规则</Button>
-          </Stack>
-          {renameLoading && <Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>}
-          {renameError && <Alert severity="error">{renameError}</Alert>}
-          {renamePreview && <>
-            <Alert severity={renamePreview.conflictItems > 0 ? 'error' : renamePreview.validItems > 0 ? 'info' : 'warning'}>
-              {`预览完成：${renamePreview.validItems} 项可执行，${renamePreview.conflictItems} 项冲突。确认前不会修改磁盘文件。`}
-            </Alert>
-            {renamePreview.warnings.map((warning) => <Alert key={warning} severity="info">{warning}</Alert>)}
-            {renamePreview.items.map((item) => <Paper key={item.mediaFileId} variant="outlined" sx={{ p: 1.25, borderRadius: 1.5 }}>
-              <Tooltip title={item.sourcePath}>
-                <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
-                  <strong>原文件名：</strong>{pathBaseName(item.sourcePath)}
-                </Typography>
-              </Tooltip>
-              <Tooltip title={item.destinationPath}>
-                <Typography variant="body2" sx={{ mt: .5, fontWeight: 700, overflowWrap: 'anywhere' }}>
-                  <strong>新文件名：</strong>{pathBaseName(item.destinationPath)}
-                </Typography>
-              </Tooltip>
-              {item.conflict && <Alert severity="error" sx={{ mt: 1 }}>{item.conflict}</Alert>}
-            </Paper>)}
-            {renamePreview.items.length > 1 && (
-              <Alert severity="info">多文件影片会按规则统一追加 -part1 / -part2 后缀，请核对目标名称后再确认。</Alert>
-            )}
-          </>}
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button disabled={busy} onClick={() => setRenameDialogOpen(false)}>取消</Button>
-        <Button
-          variant="contained"
-          disabled={busy || renameLoading || !renamePreview || renamePreview.validItems === 0 || renamePreview.conflictItems > 0}
-          onClick={confirmRename}
-        >
-          确认重命名
-        </Button>
-      </DialogActions>
-    </Dialog>
+    <RenamePreviewDialog
+      open={renameDialogOpen}
+      mode="single"
+      movieIds={movie ? [movie.id] : []}
+      preview={renamePreview}
+      renameSettings={renameRule}
+      loading={renameLoading}
+      busy={busy}
+      error={renameError}
+      skipUncodedOverride={false}
+      onPreviewUpdate={(next) => setRenamePreview(next)}
+      onExecuted={handleRenameExecuted}
+      onClose={() => setRenameDialogOpen(false)}
+    />
 
     <Dialog open={tagDialog} onClose={() => setTagDialog(false)} maxWidth={false} sx={{ '& .MuiDialog-container': { alignItems: 'flex-start', justifyContent: 'flex-start' } }} slotProps={{ paper: { sx: { m: 0, position: 'fixed', top: tagDialogLayout?.top ?? 8, left: tagDialogLayout?.left ?? 8, width: tagDialogLayout?.width ?? 'calc(100vw - 16px)', height: tagDialogLayout?.height ?? 'calc(100vh - 16px)', maxHeight: 'calc(100vh - 16px)', display: 'flex', flexDirection: 'column' } } }}>
       <DialogTitle>选择我的标签</DialogTitle>
@@ -1922,10 +1927,76 @@ export default function MovieDetailPage() {
 
     <Dialog open={actorDialog} onClose={() => setActorDialog(false)} fullWidth maxWidth="sm">
       <DialogTitle>编辑演员关系</DialogTitle>
-      <DialogContent>
-        <Autocomplete multiple filterOptions={(options) => options} options={actorOptions} value={selectedActors} isOptionEqualToValue={(a, b) => a.id === b.id} getOptionLabel={(option) => option.name} onInputChange={(_, value) => setActorSearch(value)} onChange={(_, value) => setSelectedActors(value)} renderInput={(params) => <TextField {...params} autoFocus label="搜索并选择演员" margin="normal"/>}/>
+      <DialogContent dividers>
+        <Stack spacing={1.25}>
+          {movieActorRecs.filter(rec => !selectedActors.some(a => a.id === rec.existingActorId || a.name.toLowerCase() === rec.name.toLowerCase())).length > 0 && (
+            <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontWeight: 800, mb: 0.75 }}>
+                库内识别推荐（点击一键关联或新建自定义演员）
+              </Typography>
+              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                {movieActorRecs
+                  .filter(rec => !selectedActors.some(a => a.id === rec.existingActorId || a.name.toLowerCase() === rec.name.toLowerCase()))
+                  .map(rec => (
+                    <Tooltip key={`${rec.source}:${rec.name}`} title={rec.sourceLabel}>
+                      <Chip
+                        size="small"
+                        clickable
+                        color={rec.existingActorId ? 'success' : 'primary'}
+                        variant="outlined"
+                        disabled={creatingInlineActor}
+                        label={rec.existingActorId ? `＋ 关联已有：${rec.name}` : `＋ 推荐新建并添加：${rec.name}`}
+                        onClick={() => void addQuickActor(rec.name, rec.existingActorId, rec.suggestedCategory)}
+                      />
+                    </Tooltip>
+                  ))}
+              </Box>
+            </Paper>
+          )}
+          <Autocomplete
+            multiple
+            filterOptions={(options) => options}
+            options={actorOptions}
+            value={selectedActors}
+            isOptionEqualToValue={(a, b) => a.id === b.id}
+            getOptionLabel={(option) => option.name}
+            inputValue={actorSearch}
+            onInputChange={(_, value) => setActorSearch(value)}
+            onChange={(_, value) => setSelectedActors(value)}
+            renderInput={(params) => <TextField {...params} autoFocus label="搜索并选择演员（支持输入新演员名）" margin="dense"/>}
+          />
+          {actorSearch.trim().length >= 2 && !actorOptions.some(o => o.name.toLowerCase() === actorSearch.trim().toLowerCase()) && (
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
+              {actorCategories.length > 0 && (
+                <TextField
+                  select
+                  size="small"
+                  label="归属分类"
+                  value={quickActorCategoryId}
+                  onChange={(e) => setQuickActorCategoryId(Number(e.target.value))}
+                  sx={{ minWidth: 165 }}
+                >
+                  {actorCategories.map(c => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
+                </TextField>
+              )}
+              <Button
+                variant="outlined"
+                size="small"
+                startIcon={<AddRoundedIcon />}
+                disabled={creatingInlineActor}
+                onClick={() => void addQuickActor(actorSearch)}
+              >
+                {creatingInlineActor ? '创建中…' : `新建自定义演员「${actorSearch.trim()}」`}
+              </Button>
+            </Stack>
+          )}
+        </Stack>
       </DialogContent>
-      <DialogActions><Button onClick={() => setActorDialog(false)}>取消</Button><Button variant="contained" onClick={saveActors}>保存</Button></DialogActions>
+      <DialogActions>
+        <Button sx={{ mr: 'auto' }} onClick={() => { setActorDialog(false); navigate('/actors/custom') }}>自定义演员管理</Button>
+        <Button onClick={() => setActorDialog(false)}>取消</Button>
+        <Button variant="contained" onClick={saveActors}>保存</Button>
+      </DialogActions>
     </Dialog>
 
     <SafeDeleteDialog command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>

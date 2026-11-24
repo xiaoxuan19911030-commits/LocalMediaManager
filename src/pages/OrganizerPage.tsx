@@ -12,6 +12,7 @@ import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Chip, Co
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
+import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SmartImage } from '@/components/SmartImage'
 import { MovieWall, type MovieWallRenderContext } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
@@ -20,7 +21,7 @@ import { bridge } from '@/services/bridge'
 import { movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
 import { selectFolder } from '@/services/pathPicker'
 import { formatBytes, pathBaseName } from '@/utils/format'
-import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaItem, NamedItem, OrganizerPreview } from '@/types/media'
+import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaItem, NamedItem, OrganizerLaunchResult, OrganizerPreview } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
 
 type DuplicateRule = 'all' | 'code' | 'path' | 'hash'
@@ -277,7 +278,8 @@ function BatchOrganizerView({ initialSelection = [], autoOpenRename = false }: {
   const [ratingDialog, setRatingDialog] = useState(false)
   const [tagDialog, setTagDialog] = useState(false)
   const [organizerDialog, setOrganizerDialog] = useState<BatchOrganizerKind>()
-  const [organizerTemplate, setOrganizerTemplate] = useState('{Code}')
+  const [organizerTemplate, setOrganizerTemplate] = useState('{VID}+{Label}+{ActorNames}')
+  const [organizerUncodedTemplate, setOrganizerUncodedTemplate] = useState('{Title}+{Label}')
   const [renameSettings, setRenameSettings] = useState<RenameSettings>()
   const [organizerDestination, setOrganizerDestination] = useState('')
   const chooseOrganizerDestination = async () => {
@@ -302,26 +304,57 @@ function BatchOrganizerView({ initialSelection = [], autoOpenRename = false }: {
     bridge.renameSettings().then(settings => {
       setRenameSettings(settings)
       setOrganizerTemplate(settings.template)
-      if (autoOpenRename && initialSelection.length) setOrganizerDialog('rename')
+      setOrganizerUncodedTemplate(settings.uncodedTemplate || '{Title}+{Label}')
+      if (autoOpenRename && initialSelection.length) {
+        setOrganizerDialog('rename')
+        setBusy('organizer-preview')
+        void bridge.organizerDryRun(initialSelection, settings.template, undefined, settings, {
+          useRenameSettings: true,
+          uncodedTemplate: settings.uncodedTemplate,
+          skipUncodedMovies: settings.skipUncodedMovies,
+        })
+          .then(setOrganizerPreview)
+          .catch((reason: Error) => setNotice(reason.message))
+          .finally(() => setBusy(''))
+      }
     }).catch((reason: Error) => setNotice(`读取重命名设置失败：${reason.message}`))
   }, [])
-  const openOrganizer = (kind: BatchOrganizerKind) => { setOrganizerDialog(kind); setOrganizerPreview(undefined); setOrganizerTemplate(renameSettings?.template || '{VID}+{Label}+{ActorNames}'); setOrganizerDestination('') }
+  const openOrganizer = (kind: BatchOrganizerKind) => {
+    const nextCoded = renameSettings?.template || '{VID}+{Label}+{ActorNames}'
+    const nextUncoded = renameSettings?.uncodedTemplate || '{Title}+{Label}'
+    setOrganizerDialog(kind)
+    setOrganizerPreview(undefined)
+    setOrganizerTemplate(nextCoded)
+    setOrganizerUncodedTemplate(nextUncoded)
+    setOrganizerDestination('')
+    if (kind === 'rename' && selected.length > 0) {
+      setBusy('organizer-preview')
+      void bridge.organizerDryRun(selected, nextCoded, undefined, renameSettings, {
+        useRenameSettings: true,
+        uncodedTemplate: nextUncoded,
+        skipUncodedMovies: renameSettings?.skipUncodedMovies,
+      })
+        .then(setOrganizerPreview)
+        .catch((reason: Error) => setNotice(reason.message))
+        .finally(() => setBusy(''))
+    }
+  }
   const dryRunOrganizer = () => {
     if (!selected.length || busy || !organizerDialog) return
     if (organizerDialog === 'move' && !organizerDestination.trim()) { setNotice('请选择目标目录'); return }
     setBusy('organizer-preview')
-    bridge.organizerDryRun(selected, organizerTemplate, organizerDialog === 'move' ? organizerDestination : undefined, renameSettings).then(setOrganizerPreview).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
+    bridge.organizerDryRun(selected, organizerTemplate, organizerDialog === 'move' ? organizerDestination : undefined, renameSettings, {
+      useRenameSettings: true,
+      uncodedTemplate: organizerUncodedTemplate,
+      skipUncodedMovies: renameSettings?.skipUncodedMovies,
+    }).then(setOrganizerPreview).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
   }
-  const executeOrganizer = () => {
-    if (!organizerPreview || busy) return
-    setBusy('organizer-execute')
-    bridge.executeOrganizer(organizerPreview.taskId, organizerPreview.confirmationToken).then((result) => {
-      setNotice(result.message)
-      setOrganizerDialog(undefined)
-      setOrganizerPreview(undefined)
-      clearSelection()
-      refresh()
-    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
+  const handleOrganizerExecuted = (result: OrganizerLaunchResult) => {
+    setNotice(result.message)
+    setOrganizerDialog(undefined)
+    setOrganizerPreview(undefined)
+    clearSelection()
+    refresh()
   }
 
   return <>
@@ -335,46 +368,28 @@ function BatchOrganizerView({ initialSelection = [], autoOpenRename = false }: {
       emptyTitle="暂无可整理影片" emptyDescription="当前筛选条件下没有可用于批量整理的影片。"/>
     <Dialog open={ratingDialog} onClose={() => !busy && setRatingDialog(false)} fullWidth maxWidth="xs"><DialogTitle>批量评分</DialogTitle><DialogContent><TextField select fullWidth margin="normal" label="评分" value={rating} onChange={(event) => setRating(event.target.value)}><MenuItem value="">清除评分</MenuItem>{[1, 2, 3, 4, 5].map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}</TextField></DialogContent><DialogActions><Button disabled={Boolean(busy)} onClick={() => setRatingDialog(false)}>取消</Button><Button variant="contained" disabled={Boolean(busy) || selected.length === 0} onClick={applyRating}>应用到 {selected.length} 部影片</Button></DialogActions></Dialog>
     <Dialog open={tagDialog} onClose={() => !busy && setTagDialog(false)} fullWidth maxWidth="sm"><DialogTitle>批量标签</DialogTitle><DialogContent><Autocomplete multiple options={tags.filter((tag) => !removeTags.some((item) => item.id === tag.id))} value={addTags} isOptionEqualToValue={(a, b) => a.id === b.id} getOptionLabel={(option) => option.name} onChange={(_, value) => setAddTags(value)} renderInput={(params) => <TextField {...params} label="添加标签" margin="normal"/>}/><Autocomplete multiple options={tags.filter((tag) => !addTags.some((item) => item.id === tag.id))} value={removeTags} isOptionEqualToValue={(a, b) => a.id === b.id} getOptionLabel={(option) => option.name} onChange={(_, value) => setRemoveTags(value)} renderInput={(params) => <TextField {...params} label="移除标签" margin="normal" helperText="只解除关系，不删除标签。"/>}/></DialogContent><DialogActions><Button disabled={Boolean(busy)} onClick={() => setTagDialog(false)}>取消</Button><Button variant="contained" disabled={Boolean(busy) || selected.length === 0 || (!addTags.length && !removeTags.length)} onClick={applyTags}>应用到 {selected.length} 部影片</Button></DialogActions></Dialog>
-    <OrganizerPreviewDialog kind={organizerDialog} selectedCount={selected.length} template={organizerTemplate} destination={organizerDestination} preview={organizerPreview} busy={Boolean(busy)}
-      onTemplate={setOrganizerTemplate} onDestination={setOrganizerDestination} onChooseDestination={chooseOrganizerDestination} onPreview={dryRunOrganizer} onExecute={executeOrganizer} onClose={() => { setOrganizerDialog(undefined); setOrganizerPreview(undefined) }}/>
+    <RenamePreviewDialog
+      open={Boolean(organizerDialog)}
+      mode="batch"
+      kind={organizerDialog ?? 'rename'}
+      movieIds={selected}
+      preview={organizerPreview}
+      renameSettings={renameSettings}
+      loading={busy === 'organizer-preview'}
+      busy={Boolean(busy)}
+      template={organizerTemplate}
+      uncodedTemplate={organizerUncodedTemplate}
+      destination={organizerDestination}
+      onTemplateChange={(val) => { setOrganizerTemplate(val); setOrganizerPreview(undefined) }}
+      onUncodedTemplateChange={(val) => { setOrganizerUncodedTemplate(val); setOrganizerPreview(undefined) }}
+      onChooseDestination={() => void chooseOrganizerDestination()}
+      onGeneratePreview={dryRunOrganizer}
+      onPreviewUpdate={setOrganizerPreview}
+      onExecuted={handleOrganizerExecuted}
+      onClose={() => { setOrganizerDialog(undefined); setOrganizerPreview(undefined) }}
+    />
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </>
-}
-
-function OrganizerPreviewDialog({ kind, selectedCount, template, destination, preview, busy, onTemplate, onDestination, onChooseDestination, onPreview, onExecute, onClose }: {
-  kind?: BatchOrganizerKind
-  selectedCount: number
-  template: string
-  destination: string
-  preview?: OrganizerPreview
-  busy: boolean
-  onTemplate: (value: string) => void
-  onDestination: (value: string) => void
-  onChooseDestination: () => void
-  onPreview: () => void
-  onExecute: () => void
-  onClose: () => void
-}) {
-  return <Dialog open={Boolean(kind)} onClose={busy ? undefined : onClose} maxWidth="md" fullWidth>
-    <DialogTitle>{kind === 'move' ? '批量移动预览' : '批量重命名预览'}</DialogTitle>
-    <DialogContent dividers><Stack spacing={1.5}>
-      <Typography variant="body2" color="text.secondary">已选择 {selectedCount} 部影片。执行前会检查源文件、目标冲突和文件指纹；目标存在时不会覆盖。</Typography>
-      <TextField label="命名模板" value={template} onChange={(event) => { onTemplate(event.target.value); }} helperText="支持 {Code}、{Title}、{Year}、{Actors}，不会修改扩展名。"/>
-      {kind === 'move' && <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}><TextField fullWidth label="目标文件夹" value={pathBaseName(destination, '尚未选择')} slotProps={{ input: { readOnly: true } }} helperText="选择已授权的目标文件夹；不存在的末级目录会在执行时创建。"/><Button variant="outlined" onClick={() => void onChooseDestination()}>选择文件夹</Button></Stack>}
-      {preview && <Stack spacing={1}>
-        <Alert severity={preview.conflictItems ? 'error' : 'success'}>预览完成：{preview.validItems} 项可执行，{preview.conflictItems} 项冲突。尚未修改文件。</Alert>
-        {preview.warnings.map((warning) => <Alert key={warning} severity="info">{warning}</Alert>)}
-        {preview.items.map((item) => <Paper key={item.mediaFileId} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
-          <Typography variant="caption" color="text.secondary">原路径</Typography>
-          <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.sourcePath}</Typography>
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>目标路径</Typography>
-          <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.destinationPath}</Typography>
-          {item.conflict && <Alert severity="error" sx={{ mt: 1 }}>{item.conflict}</Alert>}
-        </Paper>)}
-      </Stack>}
-    </Stack></DialogContent>
-    <DialogActions><Button disabled={busy} onClick={onClose}>取消</Button><Button variant="outlined" disabled={busy || selectedCount === 0} onClick={onPreview}>生成预览</Button><Button variant="contained" disabled={busy || !preview || preview.validItems === 0 || preview.conflictItems > 0} onClick={onExecute}>确认并进入任务</Button></DialogActions>
-  </Dialog>
 }
 
 function BatchActionBar({ context, selected, busy, onSelectPage, onClear, onTags, onRating, onSync, onMove, onRename }: {

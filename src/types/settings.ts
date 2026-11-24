@@ -170,12 +170,30 @@ export interface FfmpegPluginSettings {
   settingsVersion?: number
 }
 export interface PersonDetectionStatus { available: boolean; unavailableReason?: string }
+export interface RenameAliasRule {
+  from: string
+  to: string
+}
+
 export interface RenameSettings {
   trimTitle: boolean
   renameAfterFavorite: boolean
   informationSeparator: string
   listSeparator: string
   template: string
+  uncodedTemplate?: string
+  skipUncodedMovies?: boolean
+  cleanNoiseWords?: boolean
+  stripMeaninglessSymbols?: boolean
+  enableGibberishNumbering?: boolean
+  gibberishPrefix?: string
+  gibberishDigits?: number
+  prependFolderForFolderLibrary?: boolean
+  maxTitleWidth?: number
+  syncEditedTitleOnRename?: boolean
+  autoLinkDetectedActorsOnRename?: boolean
+  customNoiseWords?: string[]
+  customAliasRules?: RenameAliasRule[]
 }
 
 export interface AmaneToolStatus extends ProviderConnectionResult {}

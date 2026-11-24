@@ -71,6 +71,50 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SplitRenameRulesCustomNoiseAliasesAndLearnRulesPersistThroughUnifiedSave()
+    {
+        UnifiedSettingsDto current = await coordinator.ReadAsync();
+        RenameSettingsDto updated = current.Rename! with {
+            UncodedTemplate = "{Title}+{Label}",
+            SkipUncodedMovies = true,
+            CleanNoiseWords = true,
+            StripMeaninglessSymbols = false,
+            EnableGibberishNumbering = true,
+            GibberishPrefix = "短片",
+            GibberishDigits = 4,
+            PrependFolderForFolderLibrary = true,
+            MaxTitleWidth = 36,
+            SyncEditedTitleOnRename = true,
+            AutoLinkDetectedActorsOnRename = false,
+            CustomNoiseWords = ["推特极品", "【最新】"],
+            CustomAliasRules = [new("太子极品探花", "太子探花")]
+        };
+
+        UnifiedSettingsSaveResult result = await coordinator.SaveAsync(current with { Rename = updated });
+        UnifiedSettingsDto loaded = await coordinator.ReadAsync();
+
+        Assert.Contains("rename", result.ChangedFields);
+        Assert.Equal("{Title}+{Label}", loaded.Rename!.UncodedTemplate);
+        Assert.True(loaded.Rename.SkipUncodedMovies);
+        Assert.False(loaded.Rename.StripMeaninglessSymbols);
+        Assert.Equal("短片", loaded.Rename.GibberishPrefix);
+        Assert.Equal(4, loaded.Rename.GibberishDigits);
+        Assert.Equal(36, loaded.Rename.MaxTitleWidth);
+        Assert.False(loaded.Rename.AutoLinkDetectedActorsOnRename);
+        Assert.Equal(["推特极品", "【最新】"], loaded.Rename.CustomNoiseWords);
+        Assert.Equal([new RenameAliasRuleDto("太子极品探花", "太子探花")], loaded.Rename.CustomAliasRules);
+
+        var renameService = new RenameSettingsService(Database);
+        RenameSettingsDto learned = await renameService.LearnRulesAsync([
+            new("noise", "自制广告"),
+            new("noise", "推特极品"), // duplicate, should not add twice
+            new("alias", "欧美厂牌精选", "欧美精选")
+        ]);
+        Assert.Equal(["推特极品", "【最新】", "自制广告"], learned.CustomNoiseWords);
+        Assert.Equal([new("太子极品探花", "太子探花"), new("欧美厂牌精选", "欧美精选")], learned.CustomAliasRules);
+    }
+
+    [Fact]
     public async Task MultipleCategoriesSaveInSingleCoordinatorCall()
     {
         string nfoDir = Path.Combine(root, "nfo");
