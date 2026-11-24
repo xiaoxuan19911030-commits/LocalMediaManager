@@ -183,26 +183,26 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         if (string.IsNullOrWhiteSpace(code)) return null;
         string? releaseDate = NormalizeDate(NullableString(movie, "release_date"));
         int? runtimeMinutes = NullableInt(movie, "runtime");
+        string evidenceSource = $"MetaTube/{result.Provider}";
         string? directCover = FirstUrl(movie, "big_cover_url", "cover_url", "big_thumb_url", "thumb_url");
         string? fanart = FirstUrl(movie, "backdrop_url", "fanart_url", "background_url", "landscape_url")
             ?? FirstUrl(movie, "big_cover_url", "cover_url");
+        MetadataImage[] previewImages = movie.TryGetProperty("preview_images", out JsonElement previews) && previews.ValueKind == JsonValueKind.Array
+            ? previews.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String)
+                .Select(value => value.GetString()).Where(IsHttpUrl).Select(value => new MetadataImage("Preview", StripFragment(value!), evidenceSource)).Take(30).ToArray()
+            : [];
         string? primary = null;
-        if (!string.IsNullOrWhiteSpace(directCover) || !string.IsNullOrWhiteSpace(fanart)) {
+        if (!string.IsNullOrWhiteSpace(directCover) || !string.IsNullOrWhiteSpace(fanart) || previewImages.Length > 0) {
             primary = !string.IsNullOrWhiteSpace(result.Provider) && !string.IsNullOrWhiteSpace(result.ExternalId)
                 ? new Uri(new Uri(settings.BaseUrl), $"v1/images/primary/{Uri.EscapeDataString(result.Provider)}/{Uri.EscapeDataString(result.ExternalId)}").ToString()
                 : directCover;
         }
         var images = new List<MetadataImage>();
-        string evidenceSource = $"MetaTube/{result.Provider}";
         if (!string.IsNullOrWhiteSpace(primary)) images.Add(new("Poster", StripFragment(primary), evidenceSource));
         MetadataImage[] fallbackImages = !string.IsNullOrWhiteSpace(directCover)
             && !string.Equals(StripFragment(directCover), StripFragment(primary ?? ""), StringComparison.OrdinalIgnoreCase)
                 ? [new("Poster", StripFragment(directCover), evidenceSource)] : [];
         if (!string.IsNullOrWhiteSpace(fanart)) images.Add(new("Fanart", StripFragment(fanart), evidenceSource));
-        MetadataImage[] previewImages = movie.TryGetProperty("preview_images", out JsonElement previews) && previews.ValueKind == JsonValueKind.Array
-            ? previews.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String)
-                .Select(value => value.GetString()).Where(IsHttpUrl).Select(value => new MetadataImage("Preview", StripFragment(value!), evidenceSource)).Take(30).ToArray()
-            : [];
         if (string.IsNullOrWhiteSpace(fanart)) {
             string? fallbackFanart = previewImages.FirstOrDefault()?.Url ?? primary;
             if (!string.IsNullOrWhiteSpace(fallbackFanart)) images.Add(new("Fanart", fallbackFanart, evidenceSource));
