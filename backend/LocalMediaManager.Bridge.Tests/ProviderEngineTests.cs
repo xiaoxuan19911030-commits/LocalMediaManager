@@ -183,6 +183,53 @@ public sealed class ProviderEngineTests
         Assert.Contains(result.Images, value => value.Type == "Preview" && value.Url == "https://example.test/samples/preview.jpg");
     }
 
+    [Fact]
+    public void JavBusSampleParserHandlesReversedAttributesAndEmptySampleBoxWithoutCapturingCategoryLink()
+    {
+        const string html = """
+            <a class="bigImage" href="https://example.test/cover.jpg">cover</a>
+            <a href="/samples/ok.jpg" class="sample-box">sample1</a>
+            <a class="sample-box" title="empty"><span>no href</span></a>
+            <a href="/genre/wrong-category">Wrong Category</a>
+            """;
+        ProviderMetadata result = JavBusParser.Parse(html, "https://example.test/IPX-403", "IPX-403");
+        var previews = result.Images.Where(i => i.Type == "Preview").Select(i => i.Url).ToArray();
+        Assert.Equal(["https://example.test/samples/ok.jpg"], previews);
+    }
+
+    [Fact]
+    public async Task MetaTubeWithoutCoverFieldsOmitsPosterAndJavBusNotFoundMirrorDoesNotMaskWithTimeout()
+    {
+        var metatube = new MetaTubeProvider(new InlineFactory((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+            Content = new StringContent("""{"data":{"provider":"DMM","id":"m1","number":"IPX-403","title":"Title Without Cover","summary":"Plot"}}""", System.Text.Encoding.UTF8, "application/json")
+        })));
+        ProviderMetadata? mtMeta = await metatube.GetMetadataAsync(new("DMM", "m1", "IPX-403", "Title Without Cover"), Context(), CancellationToken.None);
+        Assert.NotNull(mtMeta);
+        Assert.DoesNotContain(mtMeta!.Images, i => i.Type == "Poster");
+
+        var javbus = new JavBusProvider(new InlineFactory((req, _) => {
+            if (req.RequestUri!.Host == "slow.mirror.test")
+                throw new TaskCanceledException("simulated timeout");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }));
+        var jbContext = new MetadataProviderContext(
+            SettingsDefaults.Unified.MetaTube with { Enabled = false },
+            new JavBusSettingsDto(true, 1, "https://slow.mirror.test/", 1, 0, "", false, false, ["https://fast.mirror.test/"]));
+        IReadOnlyList<MetadataSearchResult> results = await javbus.SearchAsync("IPX-403", jbContext, CancellationToken.None);
+        Assert.Empty(results);
+    }
+
+    private sealed class InlineFactory(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(new InlineHandler(handler));
+    }
+
+    private sealed class InlineHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
+    }
+
     public static IEnumerable<object[]> ParserCases() => Enumerable.Range(1, 50)
         .Select(index => new object[] { $"TST-{index:000}" });
 

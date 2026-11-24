@@ -149,7 +149,7 @@ export default function DataCenterPage() {
     </Paper>
     {tab === 'overview' && <OverviewTab query={query} onOpenIssue={openIssue} onOpenDuplicates={openDuplicates}/>}
     {tab === 'problems' && <ProblemsTab query={query} initialType={normalizeProblemType(params.get('type'))} onClearQuery={() => setQuery('')}/>}
-    {tab === 'duplicates' && <OrganizerPage search={query}/>}
+    {tab === 'duplicates' && <OrganizerPage search={query} embedded/>}
   </WorkspacePage>
 }
 
@@ -157,13 +157,21 @@ function OverviewTab({ query, onOpenIssue, onOpenDuplicates }: { query: string; 
   const [overview, setOverview] = useState<MetadataOverview>()
   const [maintenance, setMaintenance] = useState<MaintenanceReport>()
   const [error, setError] = useState('')
+  const loadSeqRef = useRef(0)
   const load = useCallback(() => {
+    const seq = ++loadSeqRef.current
     setError('')
     Promise.all([bridge.metadataOverview(), bridge.maintenanceReport(200, 0)])
-      .then(([metadata, report]) => { setOverview(metadata); setMaintenance(report) })
-      .catch((reason: Error) => setError(reason.message))
+      .then(([metadata, report]) => {
+        if (seq !== loadSeqRef.current) return
+        setOverview(metadata); setMaintenance(report)
+      })
+      .catch((reason: Error) => { if (seq === loadSeqRef.current) setError(reason.message) })
   }, [])
-  useEffect(load, [load])
+  useEffect(() => {
+    load()
+    return () => { loadSeqRef.current += 1 }
+  }, [load])
   if (error) return <Alert severity="error">{error}</Alert>
   if (!overview || !maintenance) return <Box sx={{ minHeight: 280, display: 'grid', placeItems: 'center' }}><Typography color="text.secondary">正在加载数据中心...</Typography></Box>
 
@@ -627,9 +635,32 @@ function unsupportedActionsFor(type: ProblemType): UnsupportedProblemAction[] {
   return [{ label: '忽略问题', reason: '暂不支持：忽略状态尚未进入已验证的任务闭环。' }]
 }
 
+function fallbackCopyText(text: string): boolean {
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const copied = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    return copied
+  } catch {
+    return false
+  }
+}
+
 function copyPath(path: string | undefined, setNotice: (value: string) => void) {
   if (!path) { setNotice('没有可复制的路径'); return }
-  navigator.clipboard.writeText(path).then(() => setNotice('已复制路径')).catch(() => setNotice('复制路径失败'))
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(path)
+      .then(() => setNotice('已复制路径'))
+      .catch(() => setNotice(fallbackCopyText(path) ? '已复制路径' : '复制路径失败'))
+  } else {
+    setNotice(fallbackCopyText(path) ? '已复制路径' : '复制路径失败')
+  }
 }
 
 function problemSelectionKey(item: Pick<ProblemItem, 'movieId' | 'actorId' | 'type'>) {

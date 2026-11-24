@@ -195,6 +195,7 @@ export interface TaskItem {
   retryCount: number
   currentMovieId?: number
   resultSummary?: string
+  libraryId?: number
 }
 export interface TaskLogItem { id: number; level: string; message: string; createdAt: string }
 export interface TaskMutationResult { taskId: number; status: string; message: string }

@@ -157,6 +157,42 @@ public sealed class MovieNumberExtractorTests
         Assert.False(extractor.AreEquivalent("MD-0221", "UMD-221", "125umd221"));
     }
 
+    [Theory]
+    [InlineData("[SSIS-123] 标题.mp4", "SSIS-123", null)]
+    [InlineData("【ABP-456】中文标题.mp4", "ABP-456", null)]
+    [InlineData("[forum-99] ABP-123.mp4", "ABP-123", null)]
+    [InlineData("site.com.SSIS-123.XXX.mp4", "SSIS-123", null)]
+    [InlineData("SSIS-2024-UNCENSORED.mp4", "SSIS-2024", null)]
+    [InlineData("SSIS-123-2024.mp4", "SSIS-123", null)]
+    [InlineData("SSIS-123-1080.mp4", "SSIS-123", null)]
+    public void HandlesBracketsDomainsYearsAndResolutionNumbersWithoutFalsePartOrDrop(string source, string expected, int? expectedPart)
+    {
+        MovieNumberExtractionResult result = Create().Extract(source);
+        Assert.Equal(expected, result.NormalizedNumber);
+        Assert.Equal(expectedPart, result.PartIndex);
+        Assert.DoesNotContain(result.Warnings, w => w.StartsWith("MultipleCandidates", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Studio-2024-Title.mp4")]
+    [InlineData("Vlog2024.mp4")]
+    [InlineData("Studio2024.mp4")]
+    public void RejectsStudioAndYearFalsePositives(string source)
+    {
+        MovieNumberExtractionResult result = Create().Extract(source);
+        Assert.Null(result.NormalizedNumber);
+    }
+
+    [Theory]
+    [InlineData("FC2-PPV-123456", "FC2-PPV-123456")]
+    [InlineData("fc2_ppv_7654321", "FC2-PPV-7654321")]
+    [InlineData("300MIUM-001", "300MIUM-001")]
+    [InlineData("259LUXU-1234", "259LUXU-1234")]
+    public void NormalizerPreservesFc2PpvAndNumericStudioPrefixes(string input, string expected)
+    {
+        Assert.Equal(expected, MovieCodeNormalizer.Normalize(input));
+    }
+
     private static MovieNumberExtractor Create() => new(FindRuleFile());
 
     private static string FindRuleFile()

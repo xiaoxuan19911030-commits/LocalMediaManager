@@ -577,6 +577,8 @@ export default function SettingsPage() {
     const next = clone(defaults)
     if (draft?.mediaStorage?.rootPath) next.mediaStorage.rootPath = draft.mediaStorage.rootPath
     if (draft?.dataBackup?.backupDirectory) next.dataBackup.backupDirectory = draft.dataBackup.backupDirectory
+    setError('')
+    setSaveState('idle')
     setDraft(next)
     setMode(next.appearance.themeMode)
     setRestoreDefaultsOpen(false)
@@ -930,10 +932,10 @@ function PluginRow({ title, description, status, tone, enabled, onEnabledChange,
         </Stack>
       </Stack>
     </Box>
-    {showSettingsButton && <Dialog open={expanded} onClose={onToggle} fullWidth maxWidth={false} sx={{ '& .MuiDialog-container': { alignItems: 'center', justifyContent: 'flex-start' }, '& .MuiDialog-paper': { ml: { xs: 'calc(220px + 16px)', md: 'calc(220px + 24px)', lg: 'calc(220px + 24px + 230px + 16px)' }, mr: { xs: 1, md: 3 }, width: { xs: 'calc(100vw - 220px - 32px)', md: 'min(900px, calc(100vw - 220px - 48px))', lg: 'min(900px, calc(100vw - 220px - 230px - 24px - 16px - 48px))' }, maxWidth: 'none' } }}>
+    {showSettingsButton && <Dialog open={expanded} onClose={onToggle} fullWidth maxWidth={false} sx={{ '& .MuiDialog-container': { alignItems: 'center', justifyContent: { xs: 'center', md: 'flex-start' } }, '& .MuiDialog-paper': { ml: { xs: 1.5, md: 'calc(220px + 24px)', lg: 'calc(220px + 24px + 230px + 16px)' }, mr: { xs: 1.5, md: 3 }, width: { xs: 'calc(100vw - 24px)', md: 'min(900px, calc(100vw - 220px - 48px))', lg: 'min(900px, calc(100vw - 220px - 230px - 24px - 16px - 48px))' }, maxWidth: 'none' } }}>
       <DialogTitle>{title} 设置</DialogTitle>
       <DialogContent dividers><Stack spacing={1.5}>{children}</Stack></DialogContent>
-      <DialogActions><Button onClick={onToggle}>关闭</Button>{onSave && <Button variant="contained" onClick={async () => { const saved = await onSave(); if (saved) onToggle() }}>保存插件设置</Button>}</DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={onToggle}>关闭</Button>{onSave && <Button variant="contained" onClick={async () => { const saved = await onSave(); if (saved) onToggle() }}>保存插件设置</Button>}</DialogActions>
     </Dialog>}
   </Paper>
 }

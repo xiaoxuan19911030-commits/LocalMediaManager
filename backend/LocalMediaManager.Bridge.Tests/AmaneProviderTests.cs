@@ -123,6 +123,33 @@ public sealed class AmaneProviderTests
         Assert.Contains(logs, line => line.Contains("恢复查询先前 Amane 任务") && line.Contains("TaskId=73"));
     }
 
+    [Fact]
+    public async Task StaleAmaneTaskIdIsClearedOnPolling404AndTerminalMismatch()
+    {
+        long? savedTaskId = 88;
+        int clearCalls = 0;
+        var logs = new List<string>();
+        var provider = new AmaneProvider(new Factory((request, _) => {
+            if (request.RequestUri!.AbsolutePath == "/api/tasks/88") {
+                return Task.FromResult(Json("""{"id":88,"type":"scrape","status":"done","payload":{"number":"ABP-933"},"result":{"type":"scrape","metadata_id":900,"outcomes":[{"site":"dmm","outcome":"ok","reason":null,"http_status":null}]}}"""));
+            }
+            if (request.RequestUri.AbsolutePath == "/api/metadata/900") {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+            throw new InvalidOperationException("Unexpected request: " + request.RequestUri);
+        }));
+        MetadataProviderContext context = Context(logs, timeoutSeconds: 5) with {
+            ReadAmaneRemoteTaskId = (_, _) => Task.FromResult(savedTaskId),
+            SaveAmaneRemoteTaskId = (_, id, _) => { savedTaskId = id; return Task.CompletedTask; },
+            ClearAmaneRemoteTaskId = _ => { savedTaskId = null; clearCalls++; return Task.CompletedTask; },
+        };
+        MetadataSearchResult candidate = Assert.Single(await provider.SearchAsync("ABP-933", context, default));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => provider.GetMetadataAsync(candidate, context, default));
+        Assert.Null(savedTaskId);
+        Assert.Equal(1, clearCalls);
+    }
+
     private static MetadataProviderContext Context(List<string> logs, int timeoutSeconds) => new(
         new MetaTubeSettingsDto(false, "http://metatube.test", 10, false, false, false, false),
         new JavBusSettingsDto(false, 0, "https://javbus.test", 10, 0, "", false, false)) {

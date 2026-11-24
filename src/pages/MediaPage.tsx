@@ -1,13 +1,13 @@
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, MenuItem, Paper, Rating, Snackbar, Stack, Typography } from '@mui/material'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
 import { MovieWall, type MovieWallDefaults } from '@/components/workspace/MovieWall'
 import { MovieWallContextOverlay, useMovieWallBatchControls } from '@/components/workspace/MovieWallBatchControls'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
-import { bridge, invalidateBridgeCache } from '@/services/bridge'
+import { bridge, invalidateBridgeCache, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
 import { clearCoverCropCache } from '@/services/coverCropBatch'
 import { serialPoll } from '@/services/serialPoll'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
@@ -58,7 +58,19 @@ export default function MediaPage() {
   const [batchRemoveTagIds, setBatchRemoveTagIds] = useState<number[]>([])
   const [batchBusy, setBatchBusy] = useState(false)
   const [groupDialog, setGroupDialog] = useState<{ group?: MovieGroup; busy: boolean }>()
-  const refresh = () => { invalidateBridgeCache('/api/search/advanced'); setReloadSignal((value) => value + 1) }
+  const refresh = useCallback(() => {
+    invalidateBridgeCache('/api/search/advanced')
+    setReloadSignal((value) => value + 1)
+  }, [])
+  useEffect(() => {
+    const onDataChanged = (event: Event) => {
+      const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
+      if (path.includes('/user-state') || path.includes('/playback')) return
+      refresh()
+    }
+    window.addEventListener(LMM_DATA_CHANGED_EVENT, onDataChanged)
+    return () => window.removeEventListener(LMM_DATA_CHANGED_EVENT, onDataChanged)
+  }, [refresh])
   const trackSyncTasks = (taskIds?: number[]) => {
     if (taskIds?.length) setSyncTaskIds((current) => Array.from(new Set([...current, ...taskIds])))
   }

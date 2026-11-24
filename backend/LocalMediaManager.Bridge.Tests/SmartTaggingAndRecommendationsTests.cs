@@ -275,6 +275,57 @@ public sealed class SmartTaggingAndRecommendationsTests : IAsyncLifetime
         Assert.True(await ScalarLongAsync(verify, "SELECT COUNT(*) FROM MovieTags WHERE MovieId=1") >= 1);
     }
 
+    [Fact]
+    public void SuffixDetectionRejectsCodecAndBrandSingleLetterFalsePositivesWhileKeepingRealTokens()
+    {
+        Assert.Empty(FilenameSuffixTagService.DetectTags("SSIS-123-ch264.mp4"));
+        Assert.Empty(FilenameSuffixTagService.DetectTags("SSIS-123 Studio C.mp4"));
+        Assert.Empty(FilenameSuffixTagService.DetectTags("SSIS-123 Cカップ.mp4"));
+        Assert.Empty(FilenameSuffixTagService.DetectTags("SSIS-123 U-NEXT.mp4"));
+
+        Assert.Contains(FilenameSuffixTagService.DetectTags("SSIS-123-C.mp4"), t => t.Tag == "字幕");
+        Assert.Contains(FilenameSuffixTagService.DetectTags("SSIS-123 [C].mp4"), t => t.Tag == "字幕");
+        var uncensoredSub = FilenameSuffixTagService.DetectTags("SSIS-123-U-CH.mp4");
+        Assert.Contains(uncensoredSub, t => t.Tag == "无码");
+        Assert.Contains(uncensoredSub, t => t.Tag == "字幕");
+    }
+
+    [Fact]
+    public async Task BatchNumberRepairCollisionScopeMatchesBetweenPreviewAndExecute()
+    {
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await OpenWriteAsync()) {
+            await ExecuteAsync(db, """
+                INSERT INTO Libraries(Id,Name,LibraryType,IsFolder,IsEnabled,AvailabilityStatus,SortOrder,CreatedAt,UpdatedAt)
+                VALUES (1,'OnlineStd','Standard',0,1,'Online',0,$at,$at),
+                       (2,'DisabledStd','Standard',0,0,'Online',1,$at,$at),
+                       (3,'OfflineStd','Standard',0,1,'Offline',2,$at,$at)
+                """, ("$at", at));
+            await ExecuteAsync(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+                VALUES (1,'WRONG-001','Target',0,0,'pending','Test',$at,$at,$at),
+                       (2,'SONE-104','DisabledDup',0,0,'pending','Test',$at,$at,$at),
+                       (3,'SONE-104','OfflineDup',0,0,'pending','Test',$at,$at,$at),
+                       (4,'SONE-104','MissingDup',0,0,'pending','Test',$at,$at,$at)
+                """, ("$at", at));
+            await ExecuteAsync(db, """
+                INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES (1,1,'/m/SONE-104.mp4','/m/sone-104.mp4','SONE-104.mp4',10,'Video','Local',1,'Present',$at,$at),
+                       (2,2,'/d/SONE-104.mp4','/d/sone-104.mp4','SONE-104.mp4',10,'Video','Local',1,'Present',$at,$at),
+                       (3,3,'/o/SONE-104.mp4','/o/sone-104.mp4','SONE-104.mp4',10,'Video','Local',1,'Present',$at,$at),
+                       (4,1,'/x/SONE-104.mp4','/x/sone-104.mp4','SONE-104.mp4',10,'Video','Local',1,'Missing',$at,$at)
+                """, ("$at", at));
+        }
+
+        var service = new MovieNumberManagementService(Database, Extractor);
+        BatchNumberRepairPreviewResult preview = await service.PreviewBatchRepairAsync(new BatchNumberRepairPreviewCommand(LibraryId: 1));
+        Assert.Equal(1, preview.SafeUpdateCount);
+        Assert.Equal(0, preview.ConflictCount);
+
+        BatchNumberRepairExecuteResult executed = await service.ExecuteBatchRepairAsync(new BatchNumberRepairExecuteCommand(preview.ConfirmationToken));
+        Assert.Equal(1, executed.UpdatedMovies);
+    }
+
     private static string FindRulesPath()
     {
         string? dir = AppContext.BaseDirectory;

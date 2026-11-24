@@ -53,6 +53,7 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         "ONLYFANS", "FANSLY", "MANYVIDS", "PATREON", "JUSTFORFANS", "LOYALFANS", "PORNHUB", "XVIDEOS", "XNXX", "CHATURBATE",
         "PORN", "XXX", "HEVC", "X264", "X265", "H264", "H265",
         "PART", "DISC", "SCENE", "VIDEO", "MOVIE", "EPISODE", "SEASON", "VERSION", "CLIP", "SAMPLE", "TRAILER",
+        "VLOG", "STUDIO",
         "P2P", "KTR", "KLEENEX",
         "BLACKED", "BLACKEDRAW", "TUSHY", "TUSHYRAW", "VIXEN", "DEEPER", "SLAYED", "BRAZZERS", "BANGBROS",
         "NAUGHTYAMERICA", "REALITYKINGS", "MOFOS", "NUBILES", "NUBILEFILMS", "KELLYMADISON", "EVILANGEL", "JULESJORDAN",
@@ -89,6 +90,16 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
 
     private static readonly Regex DotWordContinuationRegex = new(
         @"^\.[A-Za-z]{2,}(?=$|[^A-Za-z0-9])",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex HyphenWordContinuationRegex = new(
+        @"^[-_][A-Za-z]{2,}(?=$|[^A-Za-z0-9])",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex BracketDelimiterRegex = new(
+        @"[\[\]【】()（）]",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(250));
 
@@ -171,42 +182,34 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
     public MovieNumberExtractionResult Extract(string fileName)
     {
         string original = ExtractFileNameCrossPlatform(fileName ?? string.Empty);
-        string source = StripKnownMediaExtension(original);
-        bool isWesternOrCreator = IsLikelyWesternOrCreatorRelease(source);
+        string rawStem = StripKnownMediaExtension(original);
+        string westernCheckSource = rawStem;
+        foreach (CompiledTextRule rule in noise) {
+            if (rule.Id.Equals("DomainPrefix", StringComparison.OrdinalIgnoreCase)
+                || rule.Id.Equals("ForumTagNoise", StringComparison.OrdinalIgnoreCase))
+                westernCheckSource = rule.Regex.Replace(westernCheckSource, rule.Replacement);
+        }
+        bool isWesternOrCreator = IsLikelyWesternOrCreatorRelease(westernCheckSource);
         var warnings = new List<string>();
+
+        string source = rawStem;
         foreach (CompiledTextRule rule in noise) source = rule.Regex.Replace(source, rule.Replacement);
-        // LMM-managed filenames use '+' to separate the number from user labels.
-        // A label may itself look like another number; it must not become a competing candidate.
-        int labelSeparator = source.IndexOf('+');
-        if (labelSeparator >= 0) source = source[..labelSeparator].Trim();
+        source = TrimUserLabelSeparator(source);
 
-        var matches = new List<CandidateMatch>();
-        foreach (CompiledCandidateRule rule in candidates)
-            foreach (Match match in rule.Regex.Matches(source)) {
-                if (isWesternOrCreator && rule.Rule.Priority < 91) continue;
-                string normalized = NormalizeCandidateValue(rule.Rule.Id, match, match.Result(rule.Rule.Replacement));
-                string prefix = match.Groups["prefix"].Success ? match.Groups["prefix"].Value : string.Empty;
-                if (!string.IsNullOrEmpty(prefix) && BlockedPrefixes.Contains(prefix)) continue;
-                if (rule.Rule.Id.Equals("StandardSeparated", StringComparison.OrdinalIgnoreCase)) {
-                    string digits = match.Groups["number"].Value;
-                    string afterMatch = source[(match.Index + match.Length)..];
-                    bool isTwoDigitOrYear = digits.Length == 2
-                        || (digits.Length == 4 && (digits.StartsWith("19", StringComparison.Ordinal) || digits.StartsWith("20", StringComparison.Ordinal)));
-                    if (isTwoDigitOrYear && (DotDateContinuationRegex.IsMatch(afterMatch) || HyphenDateContinuationRegex.IsMatch(afterMatch)))
-                        continue;
-                    if (match.Value.Contains('.', StringComparison.Ordinal)
-                        && digits.Length == 4
-                        && (digits.StartsWith("19", StringComparison.Ordinal) || digits.StartsWith("20", StringComparison.Ordinal))
-                        && DotWordContinuationRegex.IsMatch(afterMatch))
-                        continue;
-                }
-                matches.Add(new(rule, match, normalized));
+        CandidateMatch[] distinct = FindCandidates(source, isWesternOrCreator);
+        if (distinct.Length == 0) {
+            string bracketSource = BracketDelimiterRegex.Replace(rawStem, " ");
+            foreach (CompiledTextRule rule in noise) {
+                if (!rule.Id.Equals("BracketNoise", StringComparison.OrdinalIgnoreCase))
+                    bracketSource = rule.Regex.Replace(bracketSource, rule.Replacement);
             }
-
-        CandidateMatch[] distinct = matches
-            .GroupBy(value => value.Normalized, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.OrderByDescending(value => value.Rule.Rule.Priority).First())
-            .OrderByDescending(value => value.Rule.Rule.Priority).ThenBy(value => value.Match.Index).ToArray();
+            bracketSource = TrimUserLabelSeparator(bracketSource);
+            CandidateMatch[] fallbackDistinct = FindCandidates(bracketSource, isWesternOrCreator);
+            if (fallbackDistinct.Length > 0) {
+                distinct = fallbackDistinct;
+                source = bracketSource;
+            }
+        }
         if (distinct.Length == 0)
             return new(original, null, null, null, 0, null, ["NoCandidate"]);
 
@@ -238,6 +241,62 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         if (confidence < rules.MinimumAutoSyncConfidence) warnings.Add("BelowAutoSyncThreshold");
         return new(original, selected.Match.Value.ToUpperInvariant(), selected.Normalized,
             string.Join(" + ", matchedRules), Math.Round(confidence, 2), partIndex, warnings);
+    }
+
+    private static string TrimUserLabelSeparator(string source)
+    {
+        // LMM-managed filenames use '+' to separate the number from user labels.
+        // A label may itself look like another number; it must not become a competing candidate.
+        int labelSeparator = source.IndexOf('+');
+        return labelSeparator >= 0 ? source[..labelSeparator].Trim() : source;
+    }
+
+    private CandidateMatch[] FindCandidates(string source, bool isWesternOrCreator)
+    {
+        var matches = new List<CandidateMatch>();
+        foreach (CompiledCandidateRule rule in candidates)
+            foreach (Match match in rule.Regex.Matches(source)) {
+                if (isWesternOrCreator && rule.Rule.Priority < 91) continue;
+                string normalized = NormalizeCandidateValue(rule.Rule.Id, match, match.Result(rule.Rule.Replacement));
+                string prefix = match.Groups["prefix"].Success ? match.Groups["prefix"].Value : string.Empty;
+                if (!string.IsNullOrEmpty(prefix) && BlockedPrefixes.Contains(prefix)) continue;
+                if (rule.Rule.Id.Equals("StandardSeparated", StringComparison.OrdinalIgnoreCase)) {
+                    string digits = match.Groups["number"].Value;
+                    string afterMatch = source[(match.Index + match.Length)..];
+                    bool isYear = digits.Length == 4
+                        && (digits.StartsWith("19", StringComparison.Ordinal) || digits.StartsWith("20", StringComparison.Ordinal));
+                    bool isTwoDigitOrYear = digits.Length == 2 || isYear;
+                    if (isTwoDigitOrYear && (DotDateContinuationRegex.IsMatch(afterMatch) || HyphenDateContinuationRegex.IsMatch(afterMatch)))
+                        continue;
+                    if (match.Value.Contains('.', StringComparison.Ordinal)
+                        && isYear
+                        && DotWordContinuationRegex.IsMatch(afterMatch))
+                        continue;
+                    if ((match.Value.Contains('-', StringComparison.Ordinal)
+                            || match.Value.Contains('_', StringComparison.Ordinal)
+                            || match.Value.Contains(' ', StringComparison.Ordinal))
+                        && isYear
+                        && HyphenWordContinuationRegex.IsMatch(afterMatch)
+                        && !StartsWithKnownSuffixOrPart(afterMatch))
+                        continue;
+                }
+                matches.Add(new(rule, match, normalized));
+            }
+
+        return matches
+            .GroupBy(value => value.Normalized, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.OrderByDescending(value => value.Rule.Rule.Priority).First())
+            .OrderByDescending(value => value.Rule.Rule.Priority).ThenBy(value => value.Match.Index).ToArray();
+    }
+
+    private bool StartsWithKnownSuffixOrPart(string tail)
+    {
+        foreach (CompiledTextRule rule in suffixes.Concat(parts)) {
+            Match match = rule.Regex.Match(tail);
+            if (match.Success && match.Index == 0 && match.Length > 0)
+                return true;
+        }
+        return false;
     }
 
     private static Regex Compile(string pattern) => new(pattern, RegexOptions.CultureInvariant | RegexOptions.Compiled,
@@ -380,33 +439,34 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
         await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadOnly, cancellationToken);
 
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder", cancellationToken);
-        string folderCond = hasFolderColumn ? " AND COALESCE(l.IsFolder,0)=0" : string.Empty;
+        bool hasAvailabilityColumn = await HasColumnAsync(connection, "Libraries", "AvailabilityStatus", cancellationToken);
+        string activeStandardScope = ActiveStandardScopeSql(hasFolderColumn, hasAvailabilityColumn);
 
-        var rows = new List<(long MovieId, string CurrentCode, bool IsScraped, string FileName, string FilePath)>();
+        var rows = new List<(long MovieId, string CurrentCode, long LibraryId, bool IsScraped, string FileName, string FilePath)>();
         var existingByCode = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
 
         await using (var read = connection.CreateCommand()) {
             read.CommandText = $"""
-                SELECT m.Id, COALESCE(m.Code,''), COALESCE(m.IsScraped,0), COALESCE(f.FileName,''), COALESCE(f.FilePath,'')
+                SELECT m.Id, COALESCE(m.Code,''), f.LibraryId, COALESCE(m.IsScraped,0), COALESCE(f.FileName,''), COALESCE(f.FilePath,'')
                   FROM Movies m
                   JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
-                  JOIN Libraries l ON l.Id=f.LibraryId AND l.LibraryType='Standard'{folderCond} AND l.IsEnabled=1
-                 WHERE ($library IS NULL OR f.LibraryId=$library)
+                  JOIN Libraries l ON l.Id=f.LibraryId AND {activeStandardScope}
                  ORDER BY m.Id
                 """;
-            read.Parameters.AddWithValue("$library", command.LibraryId.HasValue ? command.LibraryId.Value : DBNull.Value);
             await using var reader = await read.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) {
                 long id = reader.GetInt64(0);
                 string code = reader.GetString(1).Trim();
-                bool isScraped = reader.GetInt64(2) != 0;
-                string fn = reader.GetString(3);
-                string fp = reader.GetString(4);
-                rows.Add((id, code, isScraped, fn, fp));
+                long libraryId = reader.GetInt64(2);
+                bool isScraped = reader.GetInt64(3) != 0;
+                string fn = reader.GetString(4);
+                string fp = reader.GetString(5);
                 if (!string.IsNullOrWhiteSpace(code)) {
                     if (!existingByCode.TryGetValue(code, out var list)) existingByCode[code] = list = [];
                     list.Add(id);
                 }
+                if (!command.LibraryId.HasValue || libraryId == command.LibraryId.Value)
+                    rows.Add((id, code, libraryId, isScraped, fn, fp));
             }
         }
 
@@ -480,6 +540,9 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
         var appliedSummary = new List<object>();
 
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder", cancellationToken, tx);
+        bool hasAvailabilityColumn = await HasColumnAsync(connection, "Libraries", "AvailabilityStatus", cancellationToken, tx);
+        string activeStandardScope = ActiveStandardScopeSql(hasFolderColumn, hasAvailabilityColumn);
         HashSet<long> manuallyEditedCodeIds = await ReadManualCodeEditIdsAsync(connection, tx, cancellationToken);
         foreach (BatchNumberRepairCandidate item in toApply) {
             cancellationToken.ThrowIfCancellationRequested();
@@ -487,11 +550,17 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
                 skipped++;
                 continue;
             }
-            // Double-check duplicate collision right before writing.
+            // Double-check duplicate collision right before writing using the same scope as preview.
             long collision = 0;
             await using (var check = connection.CreateCommand()) {
                 check.Transaction = (SqliteTransaction)tx;
-                check.CommandText = "SELECT COALESCE(MAX(Id),0) FROM Movies WHERE lower(Code)=lower($code) AND Id<>$id";
+                check.CommandText = $"""
+                    SELECT COALESCE(MAX(m.Id),0)
+                      FROM Movies m
+                      JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
+                      JOIN Libraries l ON l.Id=f.LibraryId AND {activeStandardScope}
+                     WHERE lower(m.Code)=lower($code) AND m.Id<>$id
+                    """;
                 check.Parameters.AddWithValue("$code", item.ProposedCode);
                 check.Parameters.AddWithValue("$id", item.MovieId);
                 collision = Convert.ToInt64(await check.ExecuteScalarAsync(cancellationToken) ?? 0L);
@@ -590,9 +659,12 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
         return ids;
     }
 
+    private static string ActiveStandardScopeSql(bool hasFolderColumn, bool hasAvailabilityColumn) =>
+        $"l.LibraryType='Standard'{(hasFolderColumn ? " AND COALESCE(l.IsFolder,0)=0" : string.Empty)}{(hasAvailabilityColumn ? " AND COALESCE(l.AvailabilityStatus,'Online')<>'Offline'" : string.Empty)} AND l.IsEnabled=1";
+
     private static Task<bool> TableExistsAsync(SqliteConnection c, System.Data.Common.DbTransaction? tx, string table, CancellationToken token) =>
         SqlitePriority.TableExistsAsync(c, table, token, tx as SqliteTransaction);
 
-    private static Task<bool> HasColumnAsync(SqliteConnection c, string table, string column, CancellationToken token) =>
-        SqlitePriority.ColumnExistsAsync(c, table, column, token);
+    private static Task<bool> HasColumnAsync(SqliteConnection c, string table, string column, CancellationToken token, System.Data.Common.DbTransaction? tx = null) =>
+        SqlitePriority.ColumnExistsAsync(c, table, column, token, tx as SqliteTransaction);
 }

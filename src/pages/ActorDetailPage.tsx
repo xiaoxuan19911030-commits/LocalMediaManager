@@ -121,7 +121,7 @@ function ActorEditDialog({
         />
       </Stack>
     </DialogContent>
-    <DialogActions>
+    <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
       <Button onClick={onClose} disabled={savingEdit}>取消</Button>
       <Button variant="contained" disabled={!editName.trim() || savingEdit} onClick={() => void saveEdit()}>{savingEdit ? '保存中…' : '保存'}</Button>
     </DialogActions>
@@ -165,18 +165,38 @@ export default function ActorDetailPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [candidateDialog, coverPickerOpen, editOpen, navigate])
 
+  const fallbackCopy = (value: string) => {
+    try {
+      const textarea = document.createElement('textarea')
+      textarea.value = value
+      textarea.setAttribute('readonly', '')
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      textarea.select()
+      const copied = document.execCommand('copy')
+      document.body.removeChild(textarea)
+      return copied
+    } catch {
+      return false
+    }
+  }
+
   const copyActorName = (value: string) => {
     if (!value) return
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(value)
         .then(() => setNotice('已复制演员姓名'))
-        .catch(() => setNotice('复制失败，请手动选中复制。'))
+        .catch(() => setNotice(fallbackCopy(value) ? '已复制演员姓名' : '复制失败，请手动选中复制。'))
     } else {
-      setNotice('当前环境不支持自动复制，请手动复制。')
+      setNotice(fallbackCopy(value) ? '已复制演员姓名' : '当前环境不支持自动复制，请手动复制。')
     }
   }
 
   useEffect(() => {
+    setEditOpen(false)
+    setCandidateDialog(undefined)
+    setCoverPickerOpen(false)
     if (!validActorId) {
       setError('演员不存在。')
       setLoading(false)
@@ -188,7 +208,8 @@ export default function ActorDetailPage() {
     bridge.actor(actorId)
       .then((value) => { if (seq === loadSeq.current) setActor(value) })
       .catch((reason: Error) => { if (seq === loadSeq.current) setError(reason.message) })
-      .finally(() => setLoading(false))
+      .finally(() => { if (seq === loadSeq.current) setLoading(false) })
+    return () => { loadSeq.current += 1 }
   }, [actorId, validActorId])
 
   const fields = useMemo(() => {
@@ -500,7 +521,7 @@ export default function ActorDetailPage() {
           ))}
         </List>
       </DialogContent>
-      <DialogActions><Button onClick={() => setCandidateDialog(undefined)}>取消</Button></DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={() => setCandidateDialog(undefined)}>取消</Button></DialogActions>
     </Dialog>
 
     <Dialog open={coverPickerOpen} onClose={() => !uploadingAvatar && setCoverPickerOpen(false)} fullWidth maxWidth="md">
@@ -529,7 +550,7 @@ export default function ActorDetailPage() {
           </Box>
         )}
       </DialogContent>
-      <DialogActions><Button disabled={uploadingAvatar} onClick={() => setCoverPickerOpen(false)}>关闭</Button></DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button disabled={uploadingAvatar} onClick={() => setCoverPickerOpen(false)}>关闭</Button></DialogActions>
     </Dialog>
 
     <ActorEditDialog

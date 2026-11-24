@@ -131,7 +131,7 @@ export default function LibrariesPage() {
       const remoteServerMode = isWebClient() || clientCapabilities().isRemoteServer
       const sourceLabel = library.sourceType === 'RemoteMount' ? '远程挂载' : remoteServerMode ? 'NAS 本地' : '本机本地'
       const online = library.availabilityStatus !== 'Offline'
-      const activeScan = activeScans.find(task => task.name.includes(library.name))
+      const activeScan = activeScans.find(task => task.libraryId !== undefined ? task.libraryId === library.id : task.name === library.name)
       const scanBusy = scanning === library.id || Boolean(activeScan)
       return <Card key={library.id}><CardContent>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', gap: 2, mb: 2, flexWrap: 'wrap' }}>
@@ -164,7 +164,7 @@ export default function LibrariesPage() {
     <Dialog open={Boolean(deleting)} onClose={busy ? undefined : () => setDeleting(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>删除媒体库定义</DialogTitle>
       {deleting && <DialogContent dividers><Alert severity="warning" sx={{ mb: 2 }}>将删除“{deleting.name}”及其 {deleting.folderCount} 个来源定义。</Alert><Stack spacing={1}>{deleting.warnings.map(warning => <Typography key={warning} variant="body2">• {warning}</Typography>)}</Stack></DialogContent>}
-      <DialogActions><Button onClick={() => setDeleting(undefined)} disabled={busy}>取消</Button><Button color="error" variant="contained" onClick={() => void confirmDelete()} disabled={busy}>{busy ? '删除中…' : '删除媒体库定义'}</Button></DialogActions>
+      <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={() => setDeleting(undefined)} disabled={busy}>取消</Button><Button color="error" variant="contained" onClick={() => void confirmDelete()} disabled={busy}>{busy ? '删除中…' : '删除媒体库定义'}</Button></DialogActions>
     </Dialog>
     <MissingMoviesCleanupDialog
       open={Boolean(purgeMissingLibrary)}
@@ -313,7 +313,7 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
       <Button variant="outlined" startIcon={<PlaylistAddRoundedIcon/>} disabled={editor.value.folders.length >= maxSourceFolders} onClick={() => void chooseFolder()}>添加来源</Button>
       {editor.value.folders.length >= maxSourceFolders && <Typography variant="caption" color="text.secondary">一个媒体库最多只能添加 3 个来源文件夹。</Typography>}
     </Stack></DialogContent>}
-    <DialogActions><Button onClick={() => setEditor(undefined)} disabled={busy}>取消</Button><Button variant="contained" onClick={() => void save()} disabled={busy}>{busy ? '保存中…' : '保存'}</Button></DialogActions>
+    <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={() => setEditor(undefined)} disabled={busy}>取消</Button><Button variant="contained" onClick={() => void save()} disabled={busy}>{busy ? '保存中…' : '保存'}</Button></DialogActions>
   </Dialog>
   <AuthorizedDirectoryDialog open={Boolean(directoryPicker)} title="选择媒体文件夹" initialListing={directoryPicker?.listing} onClose={() => setDirectoryPicker(undefined)} onSelect={selectCurrentDirectory}/>
   </>

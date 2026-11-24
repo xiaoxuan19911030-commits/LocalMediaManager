@@ -676,6 +676,11 @@ public static partial class UncodedTitleCleaner
                 : $@"(?<![A-Za-z]){Regex.Escape(token)}(?![A-Za-z])";
             return Regex.IsMatch(text, pattern, RegexOptions.IgnoreCase);
         }
+        if (token.Length <= 2) {
+            string boundaryPattern =
+                $@"(?<![\p{{IsCJKUnifiedIdeographs}}\p{{IsHiragana}}\p{{IsKatakana}}A-Za-z0-9]){Regex.Escape(token)}(?:系列)?(?![\p{{IsCJKUnifiedIdeographs}}\p{{IsHiragana}}\p{{IsKatakana}}A-Za-z0-9])";
+            return Regex.IsMatch(text, boundaryPattern, RegexOptions.IgnoreCase);
+        }
         return text.Contains(token, StringComparison.OrdinalIgnoreCase);
     }
 

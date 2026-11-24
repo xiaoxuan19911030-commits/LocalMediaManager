@@ -398,6 +398,75 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public void ShortTwoCharCjkActorRequiresBoundariesAndMultiPartGibberishSharesSingleSequenceWithFolderAliasDedup()
+    {
+        Assert.False(UncodedTitleCleaner.MatchesActorToken("今天买小桃子汁真甜", "小桃"));
+        Assert.True(UncodedTitleCleaner.MatchesActorToken("[小桃] 今天甜美陪玩", "小桃"));
+        Assert.True(UncodedTitleCleaner.MatchesActorToken("小桃 - 甜美陪玩", "小桃"));
+    }
+
+    [Fact]
+    public async Task OrganizerSharesGibberishSequenceAcrossMultiPartMovieAndDedupsFolderActorAlias()
+    {
+        string dirA = Path.Combine(root, "libA", "桃桃子");
+        Directory.CreateDirectory(dirA);
+        string p1 = Path.Combine(dirA, "a1b2c3d4e5f6a1b2c3d4e5f6.mp4");
+        string p2 = Path.Combine(dirA, "f6e5d4c3b2a1f6e5d4c3b2a1.mp4");
+        await File.WriteAllBytesAsync(p1, [1, 2, 3, 4]);
+        await File.WriteAllBytesAsync(p2, [5, 6, 7, 8]);
+
+        string dirB = Path.Combine(root, "libB", "桃桃子");
+        Directory.CreateDirectory(dirB);
+        string singleFile = Path.Combine(dirB, "甜美日常.mp4");
+        await File.WriteAllBytesAsync(singleFile, [1, 2, 3, 4]);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,LibraryType,IsFolder,IsEnabled,SortOrder,CreatedAt,UpdatedAt) VALUES(1,'FolderLib','Local',1,1,0,$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Actors(Id,Name,NormalizedName,Alias,Source,CreatedAt,UpdatedAt) VALUES(10,'小桃','小桃','桃桃子','User',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(1,'','a1b2c3d4e5f6a1b2c3d4e5f6',0,0,'pending','Test',$at,$at,$at),(2,'','甜美日常',0,0,'pending','Test',$at,$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES(2,10,'',0)");
+            await ExecuteAsync(conn,
+                """
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,PartIndex,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES (1,1,1,$p1,$n1,'a1b2c3d4e5f6a1b2c3d4e5f6.mp4','.mp4',4,'Video','Local',1,1,'Present',0,$at,$at),
+                       (2,1,1,$p2,$n2,'f6e5d4c3b2a1f6e5d4c3b2a1.mp4','.mp4',4,'Video','Local',0,2,'Present',0,$at,$at),
+                       (3,2,1,$p3,$n3,'甜美日常.mp4','.mp4',4,'Video','Local',1,NULL,'Present',0,$at,$at)
+                """,
+                ("$p1", p1), ("$n1", p1.ToUpperInvariant()),
+                ("$p2", p2), ("$n2", p2.ToUpperInvariant()),
+                ("$p3", singleFile), ("$n3", singleFile.ToUpperInvariant()),
+                ("$at", at));
+        }
+
+        var organizer = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await organizer.DryRunAsync(new([1, 2], "{VID}", null,
+            InformationSeparator: "+", ListSeparator: "+", UncodedTemplate: "{Folder}+{Title}",
+            UseRenameSettings: true));
+
+        var part1 = Assert.Single(preview.Items, i => i.MediaFileId == 1);
+        var part2 = Assert.Single(preview.Items, i => i.MediaFileId == 2);
+        string stem1 = Path.GetFileNameWithoutExtension(part1.DestinationPath);
+        string stem2 = Path.GetFileNameWithoutExtension(part2.DestinationPath);
+        Assert.EndsWith("0001-part1", stem1, StringComparison.Ordinal);
+        Assert.EndsWith("0001-part2", stem2, StringComparison.Ordinal);
+        Assert.Equal(stem1[..^"-part1".Length], stem2[..^"-part2".Length]);
+
+        var movie2Item = Assert.Single(preview.Items, i => i.MediaFileId == 3);
+        string movie2Name = Path.GetFileNameWithoutExtension(movie2Item.DestinationPath);
+        Assert.StartsWith("小桃-甜美日常", movie2Name, StringComparison.Ordinal);
+        Assert.DoesNotContain("桃桃子+", movie2Name, StringComparison.Ordinal);
+    }
+
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)
     {
         await using var cmd = conn.CreateCommand();

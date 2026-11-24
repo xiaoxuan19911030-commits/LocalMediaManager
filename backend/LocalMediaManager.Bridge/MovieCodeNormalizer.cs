@@ -17,6 +17,19 @@ public static partial class MovieCodeNormalizer
         cleaned = GluedFpsPattern().Replace(cleaned, " ");
         string upper = cleaned.ToUpperInvariant().Replace('_', '-');
 
+        Match fc2 = Fc2PpvPattern().Match(upper);
+        if (fc2.Success)
+            return $"FC2-PPV-{fc2.Groups["number"].Value}";
+
+        Match numericStudio = NumericStudioPattern().Match(upper);
+        if (numericStudio.Success && !BlockedPrefixes.Contains(numericStudio.Groups["prefix"].Value)) {
+            string number = numericStudio.Groups["number"].Value;
+            bool compact = !numericStudio.Groups["sep"].Success;
+            if (compact) number = NormalizeCompactDmmDigits(number);
+            else if (number.Length == 5 && number.StartsWith("00", StringComparison.Ordinal)) number = number[2..];
+            return $"{numericStudio.Groups["studio"].Value}{numericStudio.Groups["prefix"].Value}-{number}";
+        }
+
         Match subSeries = SubSeriesPattern().Match(upper);
         if (subSeries.Success && !BlockedPrefixes.Contains(subSeries.Groups["prefix"].Value))
             return $"{subSeries.Groups["prefix"].Value}-{subSeries.Groups["series"].Value}{subSeries.Groups["number"].Value}";
@@ -47,6 +60,12 @@ public static partial class MovieCodeNormalizer
 
     [GeneratedRegex(@"(?i)(?<=\d{3})(?:4K)?(?:60|120)FPS(?=$|[^A-Z0-9])", RegexOptions.CultureInvariant)]
     private static partial Regex GluedFpsPattern();
+
+    [GeneratedRegex(@"(?<![A-Z0-9])FC2[-\s]*(?:PPV[-\s]*)?(?<number>\d{5,9})(?!\d)", RegexOptions.CultureInvariant)]
+    private static partial Regex Fc2PpvPattern();
+
+    [GeneratedRegex(@"(?<![A-Z0-9])(?<studio>\d{2,4})(?<prefix>[A-Z]{2,10})(?<sep>[-\s]+)?(?<number>\d{2,6})(?:[-\s]*(?:C|CH|UC|U|UN|4K|HD|FHD|UHD|SD|HHB|HH|J|S|H|F))?(?![A-Z0-9])", RegexOptions.CultureInvariant)]
+    private static partial Regex NumericStudioPattern();
 
     [GeneratedRegex(@"(?<![A-Z0-9])(?<prefix>[A-Z]{2,8})[-\s]+(?<series>[A-Z])(?<number>\d{2,4})(?![A-Z0-9])", RegexOptions.CultureInvariant)]
     private static partial Regex SubSeriesPattern();

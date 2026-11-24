@@ -76,11 +76,19 @@ public sealed class FilenameSuffixTagService
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex TailSubtitlePattern = new(
-        @"(?:^|(?<=\d)|[-_. \[\]【】()（）+])(?:CH|CHS|CHT|SUB)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?:^|(?<=\d)|[-_. \[\]【】()（）+])C(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])",
+        @"(?:^|(?<=\d)|[-_. \[\]【】()（）+])(?:CH|CHS|CHT|SUB)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?:(?:^|[-_. \[\]【】()（）+]|(?<=\d))(?<![A-Za-z]\s+)C|[\[\【\(（]C[\]\】\)）])(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])(?!\s*(?:カップ|罩杯|cup(?![A-Za-z])))",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex TailUncensoredPattern = new(
-        @"(?:^|(?<=\d)|[-_. \[\]【】()（）+])(?:UN|UNC|LEAK|WM)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?:^|[-_. \[\]【】()（）+])U(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])",
+        @"(?:^|(?<=\d)|[-_. \[\]【】()（）+])(?:UN|UNC|LEAK|WM)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?:(?:^|[-_.+]|(?<=\d))(?<![A-Za-z]\s+)U|[\[\【\(（]U[\]\】\)）])(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])(?!-(?!(?:C|CH|CHS|CHT|SUB|UC|CU|UN|UNC|LEAK|WM|HD|FHD|UHD|SD|4K|2K|8K|VR|AI|CD|PART|DISC|LTX|UMR|PJ)(?=$|[^A-Z0-9]))[A-Za-z]{2,})",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex CodecSpanNoisePattern = new(
+        @"^(?:c?h\.?26[45]|x26[45]|hevc\d*|av1\d*|mp4\d*|aac\d*|ac3\d*)$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex TailCodecStripPattern = new(
+        @"(?<![A-Z0-9])(?:c?h\.?26[45]|x26[45]|hevc)(?![A-Z0-9])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex TailCrackedPattern = new(
@@ -243,17 +251,20 @@ public sealed class FilenameSuffixTagService
             Match? chosen = null;
             for (int i = codeMatches.Count - 1; i >= 0; i--) {
                 Match candidate = codeMatches[i];
+                if (CodecSpanNoisePattern.IsMatch(candidate.Value)) continue;
                 if (candidate.Index > 0 && text[candidate.Index - 1] == '.') continue;
                 chosen = candidate;
                 break;
             }
-            chosen ??= codeMatches[^1];
-            tail = text[(chosen.Index + chosen.Length)..];
+            chosen ??= codeMatches.Cast<Match>().LastOrDefault(m => !CodecSpanNoisePattern.IsMatch(m.Value));
+            if (chosen is not null)
+                tail = text[(chosen.Index + chosen.Length)..];
         }
 
         if (tail.Length > 0) {
             int plusIndex = tail.IndexOf('+');
             string asciiTail = plusIndex >= 0 ? tail[..plusIndex] : tail;
+            asciiTail = TailCodecStripPattern.Replace(asciiTail, " ");
 
             if (TailBothUcPattern.IsMatch(asciiTail)) {
                 isUncensored = true;

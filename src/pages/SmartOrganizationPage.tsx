@@ -11,7 +11,7 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { HelpTip } from '@/components/HelpTip'
 import { EmptyState } from '@/components/ProductComponents'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
-import { bridge } from '@/services/bridge'
+import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { scrollMainTo } from '@/utils/mainScroll'
 import type { BatchNumberRepairPreview, MetadataRepairPreview, MetadataRepairScanCommand, OrphanResourceSummary, SmartImageRepairBreakdown, SmartImageRepairTask, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
@@ -127,6 +127,19 @@ export default function SmartOrganizationPage() {
   useEffect(() => {
     void load()
     return () => abortController.current?.abort()
+  }, [load])
+  useEffect(() => {
+    const reloadOnChange = (event: Event) => {
+      const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
+      if (path.includes('/user-state') || path.includes('/playback')) return
+      void load(true)
+    }
+    window.addEventListener(LMM_DATA_CHANGED_EVENT, reloadOnChange)
+    window.addEventListener(LMM_DELETION_CHANGED_EVENT, reloadOnChange)
+    return () => {
+      window.removeEventListener(LMM_DATA_CHANGED_EVENT, reloadOnChange)
+      window.removeEventListener(LMM_DELETION_CHANGED_EVENT, reloadOnChange)
+    }
   }, [load])
   const loadOrphanSummary = useCallback(() => {
     void bridge.orphanSummary().then(setOrphanSummary).catch(() => undefined)

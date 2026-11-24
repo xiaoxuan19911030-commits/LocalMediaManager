@@ -1477,6 +1477,34 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.NotNull(before);
     }
 
+    [Fact]
+    public async Task OldestSortOrdersAscendingAndTaskPagePopulatesLibraryId()
+    {
+        await using (var db = await Open()) {
+            await Execute(db, """
+                UPDATE Movies SET ImportedAt='2025-01-01T00:00:00Z' WHERE Id=1;
+                UPDATE Movies SET ImportedAt='2025-02-01T00:00:00Z' WHERE Id=2;
+                UPDATE Movies SET ImportedAt='2025-03-01T00:00:00Z' WHERE Id=3;
+                INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
+                VALUES (900,'Scan','Running','Running',10,10,1,'{"LibraryId":1}',$at,$at);
+                """, ("$at", At));
+        }
+
+        MediaPageDto oldestPage = await ProductReader.AdvancedSearchAsync(
+            Database, "http://localhost", "", null, null, null, null, null, null, null, null, 0, "all",
+            "all", "all", "all", null, "oldest", 24, 0);
+        Assert.Equal([1L, 2L, 3L], oldestPage.Items.Select(x => x.DataId).ToArray());
+
+        MediaPageDto newestPage = await ProductReader.AdvancedSearchAsync(
+            Database, "http://localhost", "", null, null, null, null, null, null, null, null, 0, "all",
+            "all", "all", "all", null, "newest", 24, 0);
+        Assert.Equal([3L, 2L, 1L], newestPage.Items.Select(x => x.DataId).ToArray());
+
+        TaskPageDto tasks = await ProductReader.ReadTasksPageAsync(Database, 20, 0, "active", "Scan");
+        TaskDto scanTask = Assert.Single(tasks.Items, t => t.Id == 900);
+        Assert.Equal(1L, scanTask.LibraryId);
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

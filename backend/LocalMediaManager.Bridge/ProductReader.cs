@@ -48,7 +48,7 @@ public sealed record TaskStatusCountDto(string Type, string Status, long Count);
 public sealed record TaskPageDto(IReadOnlyList<TaskDto> Items, long Total, int Limit, int Offset, IReadOnlyList<TaskStatusCountDto> Counts);
 public sealed record TaskDto(long Id, string Type, string Status, string Name, double Progress, long TotalItems,
     long CompletedItems, string? ErrorMessage, string CreatedAt, string? StartedAt, string? CompletedAt,
-    string? Stage, string? Provider, long RetryCount, long? CurrentMovieId, string? ResultSummary);
+    string? Stage, string? Provider, long RetryCount, long? CurrentMovieId, string? ResultSummary, long? LibraryId = null);
 public sealed record TaskLogDto(long Id, string Level, string Message, string CreatedAt);
 public sealed record NamedDto(long Id, string Name);
 public sealed record MediaFileDto(long Id, string Path, string FileName, string? Extension, long FileSize,
@@ -944,7 +944,10 @@ public static class ProductReader
             FROM Movies m LEFT JOIN MediaFiles mf ON mf.MovieId=m.Id AND mf.IsPrimary=1 AND mf.MediaType='Video'
             WHERE m.Id IN (SELECT value FROM json_each($ids))
             """, movieIds, cancellationToken);
-        return tasks.Select(task => task with { Name = TaskName(task.Type, payloads[task.Id], libraryNames, movieNames, task.CurrentMovieId) }).ToArray();
+        return tasks.Select(task => task with {
+            Name = TaskName(task.Type, payloads[task.Id], libraryNames, movieNames, task.CurrentMovieId),
+            LibraryId = TaskLibraryId(payloads[task.Id]),
+        }).ToArray();
     }
 
 
@@ -980,6 +983,17 @@ public static class ProductReader
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) result.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3)));
         result.Reverse(); return result;
+    }
+
+    private static long? TaskLibraryId(string? payload)
+    {
+        if (string.IsNullOrWhiteSpace(payload)) return null;
+        try {
+            using var json = System.Text.Json.JsonDocument.Parse(payload);
+            if (json.RootElement.TryGetProperty("LibraryId", out var library) && library.TryGetInt64(out long libraryId))
+                return libraryId;
+        } catch (System.Text.Json.JsonException) { }
+        return null;
     }
 
     private static string TaskName(string type, string? payload, IReadOnlyDictionary<long, string> libraryNames,
@@ -1450,7 +1464,7 @@ public static class ProductReader
         string rawSort = (sort ?? "newest").ToLowerInvariant();
         string sortKey = rawSort.Split(':', 2)[0];
         bool ascending = rawSort.EndsWith(":asc", StringComparison.Ordinal)
-            || (!rawSort.EndsWith(":desc", StringComparison.Ordinal) && sortKey is "code" or "title");
+            || (!rawSort.EndsWith(":desc", StringComparison.Ordinal) && sortKey is "code" or "title" or "oldest");
         string direction = ascending ? "ASC" : "DESC";
         // Movie identity spans multiple files. Unknown totals remain last in both directions.
         const string movieSize = "(SELECT SUM(sf.FileSize) FROM MediaFiles sf WHERE sf.MovieId=m.Id AND sf.MediaType='Video' AND sf.ExistsState<>'Missing' AND sf.FileSize>0)";

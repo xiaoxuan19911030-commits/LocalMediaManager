@@ -244,7 +244,10 @@ public sealed class AmaneApiClient
         // metadata.number is the submitted number in Amane's upsert; inspect source identities too.
         if (metadata.TryGetProperty("raw", out JsonElement raw) && raw.ValueKind == JsonValueKind.Object) {
             foreach (JsonProperty site in raw.EnumerateObject()) {
-                if (Text(site.Value, "number") is string sourceNumber && !SameNumber(sourceNumber, task.Number))
+                if (site.Value.ValueKind != JsonValueKind.Object) continue;
+                string? sourceNumber = Text(site.Value, "number");
+                if (string.IsNullOrWhiteSpace(sourceNumber)) continue;
+                if (TryNormalizeNumber(sourceNumber, out _) && !SameNumber(sourceNumber, task.Number))
                     throw new InvalidOperationException("Amane 来源快照中的番号不匹配，已拒绝关联。");
             }
         }
@@ -310,6 +313,17 @@ public sealed class AmaneApiClient
         RequireId(taskId);
         await SendAsync(HttpMethod.Post, "api/tasks/batch", new { action = "cancel", task_ids = new[] { taskId } }, cancellationToken);
         // Amane represents cancellation as failed. The orchestrator must read the final state.
+    }
+
+    private static bool TryNormalizeNumber(string? number, out string normalized)
+    {
+        try {
+            normalized = NormalizeNumber(number ?? "");
+            return true;
+        } catch (ArgumentException) {
+            normalized = "";
+            return false;
+        }
     }
 
     public static string NormalizeNumber(string number)

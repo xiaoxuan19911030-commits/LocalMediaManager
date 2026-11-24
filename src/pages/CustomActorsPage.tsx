@@ -152,7 +152,10 @@ export default function CustomActorsPage() {
       .finally(() => { if (seq === loadSeqRef.current) setLoading(false) })
   }, [])
 
-  useEffect(load, [load])
+  useEffect(() => {
+    load()
+    return () => { loadSeqRef.current += 1 }
+  }, [load])
 
   const filteredActors = useMemo(() => {
     const q = query.trim().toLocaleLowerCase()

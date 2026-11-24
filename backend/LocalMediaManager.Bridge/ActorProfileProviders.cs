@@ -430,7 +430,8 @@ public sealed class ActorProfileProviderService(string databasePath, MetadataPro
 public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, MetadataProviderSettingsService? settingsService = null) : IActorProfileProvider
 {
     private const int ActorTaskBudgetSeconds = 35;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> pendingTasks = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan PendingTaskTtl = TimeSpan.FromMinutes(15);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long TaskId, DateTimeOffset SavedAt)> pendingTasks = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (ActorProfileCandidate Candidate, DateTimeOffset Expires)> recent = new(StringComparer.OrdinalIgnoreCase);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> actorGates = new(StringComparer.OrdinalIgnoreCase);
     public string Name => "Amane";
@@ -486,15 +487,33 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, Metada
 
                 AmaneActorScrapeTask task;
                 try {
-                    if (pendingTasks.TryGetValue(key, out long pendingId)) task = await api.ReadActorScrapeTaskAsync(pendingId, match.Id, deadline.Token);
-                    else {
+                    if (pendingTasks.TryGetValue(key, out var pendingEntry)) {
+                        if (DateTimeOffset.UtcNow - pendingEntry.SavedAt <= PendingTaskTtl) {
+                            try {
+                                task = await api.ReadActorScrapeTaskAsync(pendingEntry.TaskId, match.Id, deadline.Token);
+                            } catch (HttpRequestException err) when (err.StatusCode == HttpStatusCode.NotFound) {
+                                pendingTasks.TryRemove(key, out _);
+                                stage = "actor task submission";
+                                task = await api.SubmitActorScrapeAsync(match.Id, deadline.Token);
+                                pendingTasks[key] = (task.Id, DateTimeOffset.UtcNow);
+                            }
+                        } else {
+                            pendingTasks.TryRemove(key, out _);
+                            stage = "actor task submission";
+                            task = await api.SubmitActorScrapeAsync(match.Id, deadline.Token);
+                            pendingTasks[key] = (task.Id, DateTimeOffset.UtcNow);
+                        }
+                    } else {
                         stage = "actor task submission";
                         task = await api.SubmitActorScrapeAsync(match.Id, deadline.Token);
-                        pendingTasks[key] = task.Id;
+                        pendingTasks[key] = (task.Id, DateTimeOffset.UtcNow);
                     }
                     stage = "actor task polling and detail";
                     TimeSpan remaining = TimeSpan.FromSeconds(ActorTaskBudgetSeconds) - total.Elapsed;
-                    if (remaining <= TimeSpan.Zero) throw new TimeoutException($"等待 Amane 演员任务超时；TaskId={task.Id}；status={task.Status}；已保留远端 ID。");
+                    if (remaining <= TimeSpan.Zero) {
+                        pendingTasks.TryRemove(key, out _);
+                        throw new TimeoutException($"等待 Amane 演员任务超时；TaskId={task.Id}；status={task.Status}；已清理超时任务引用。");
+                    }
                     (task, JsonElement? actorResult, long elapsed) = await api.WaitForActorScrapeAsync(task,
                         remaining, TimeSpan.FromMilliseconds(500), deadline.Token);
                     if (task.Status != "done" || actorResult is not JsonElement actor) {
@@ -518,6 +537,12 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, Metada
                     PruneCachesIfNeeded();
                     return [candidate];
                 } catch (Exception scrapeError) when (scrapeError is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+                    if (scrapeError is HttpRequestException { StatusCode: HttpStatusCode.NotFound }
+                        || scrapeError is InvalidOperationException
+                        || scrapeError is TimeoutException
+                        || scrapeError is OperationCanceledException) {
+                        pendingTasks.TryRemove(key, out _);
+                    }
                     if (existingCandidate is not null && HasAnyUsefulProfile(existingCandidate.Profile))
                         return [existingCandidate with { Diagnostic = $"Amane 异步刮削失败/超时，已回退复用已有演员资料/头像：{scrapeError.Message}" }];
                     throw;
@@ -601,6 +626,9 @@ public sealed class AmaneActorProfileProvider(IHttpClientFactory clients, Metada
                 if (entry.Value.CurrentCount == 1 && !pendingTasks.ContainsKey(entry.Key))
                     actorGates.TryRemove(entry.Key, out _);
         }
+        foreach (var entry in pendingTasks)
+            if (now - entry.Value.SavedAt > PendingTaskTtl)
+                pendingTasks.TryRemove(entry.Key, out _);
     }
     public Task<ProviderConnectionResult> TestConnectionAsync(WebMetadataSettingsDto settings, CancellationToken cancellationToken) =>
         TestAsync(settings, cancellationToken);
@@ -1005,16 +1033,25 @@ public sealed class MinnanoActorProfileProvider(IHttpClientFactory clients, Meta
     {
         ProviderNetworkSettingsDto network = settingsService is null ? ProviderNetworkSettingsDto.Default : await settingsService.ReadNetworkAsync();
         using HttpClient client = ActorHttp(clients, Name, settings, network);
-        Uri search = new(new Uri(settings.BaseUrl), $"search_result.php?search_word={Uri.EscapeDataString(name)}");
-        string html = await GetTextAsync(client, search, settings, cancellationToken);
         var names = new[] { name }.Concat(aliases).Select(NormalizeName).Where(value => value.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var searchTerms = new[] { name }.Concat(aliases)
+            .Select(term => term?.Trim() ?? "")
+            .Where(term => term.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(4)
+            .ToArray();
         var candidates = new List<ActorProfileCandidate>();
-        foreach ((string url, string candidateName) in MinnanoParser.Results(html, search)) {
-            if (!names.Contains(NormalizeName(candidateName))) continue;
-            string detail = await GetTextAsync(client, new Uri(url), settings, cancellationToken);
-            ActorProfileData profile = MinnanoParser.Profile(detail);
-            candidates.Add(new(Name, candidateName, url, NormalizeName(candidateName) == NormalizeName(name) ? 0.98 : 0.9, profile));
-            if (candidates.Count >= 3) break;
+        foreach (string term in searchTerms) {
+            Uri search = new(new Uri(settings.BaseUrl), $"search_result.php?search_word={Uri.EscapeDataString(term)}");
+            string html = await GetTextAsync(client, search, settings, cancellationToken);
+            foreach ((string url, string candidateName) in MinnanoParser.Results(html, search)) {
+                if (!names.Contains(NormalizeName(candidateName))) continue;
+                string detail = await GetTextAsync(client, new Uri(url), settings, cancellationToken);
+                ActorProfileData profile = MinnanoParser.Profile(detail);
+                candidates.Add(new(Name, candidateName, url, NormalizeName(candidateName) == NormalizeName(name) ? 0.98 : 0.9, profile));
+                if (candidates.Count >= 3) break;
+            }
+            if (candidates.Count > 0) break;
         }
         return candidates;
     }
@@ -1091,7 +1128,7 @@ internal static class MinnanoParser
     {
         string? birthday = ProviderParsing.Date(ProviderParsing.Labeled(html, "生年月日", "誕生日"));
         int? height = Number(ProviderParsing.Labeled(html, "身長"));
-        string? cup = Regex.Match(ProviderParsing.Labeled(html, "カップ", "罩杯") ?? "", @"\b([A-N])\b", RegexOptions.IgnoreCase) is { Success: true } match ? match.Groups[1].Value.ToUpperInvariant() : null;
+        string? cup = Regex.Match(ProviderParsing.Labeled(html, "カップ", "罩杯") ?? "", @"(?<![A-Za-z])([A-N])(?=\s*(?:カップ|罩杯)|(?![A-Za-z]))", RegexOptions.IgnoreCase) is { Success: true } match ? match.Groups[1].Value.ToUpperInvariant() : null;
         string[] aliases = ProviderParsing.Links(html, "alias", "actress").Take(12).ToArray();
         string? avatar = ProviderParsing.Meta(html, "og:image");
         return new(birthday, height, cup, null, ProviderParsing.Labeled(html, "デビュー", "活動期間"), null, aliases, avatar);

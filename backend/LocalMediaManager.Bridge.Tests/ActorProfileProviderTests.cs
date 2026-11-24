@@ -152,6 +152,63 @@ public sealed class ActorProfileProviderTests
         Assert.Empty(await provider.SearchAsync("架空花子", [], SettingsDefaults.WikipediaJp with { Enabled = true }, CancellationToken.None));
     }
 
+    [Fact]
+    public async Task MinnanoExtractsJapaneseCupWithoutWordBoundaryBugAndFallsBackToAliases()
+    {
+        var requests = new List<string>();
+        var provider = new MinnanoActorProfileProvider(Factory(request => {
+            string path = request.RequestUri!.PathAndQuery;
+            requests.Add(path);
+            if (path.Contains("search_word=PrimaryOnly", StringComparison.Ordinal))
+                return Ok("<html><body>No match</body></html>");
+            if (path.Contains("search_word=AliasName", StringComparison.Ordinal))
+                return Ok("""<a href="/actress/profile/777">AliasName</a>""");
+            if (path == "/actress/profile/777")
+                return Ok("""<table><tr><th>カップ</th><td>Dカップ</td></tr></table>""");
+            throw new InvalidOperationException("Unexpected Minnano request: " + path);
+        }));
+
+        IReadOnlyList<ActorProfileCandidate> results = await provider.SearchAsync(
+            "PrimaryOnly", ["AliasName"], SettingsDefaults.Minnano with { Enabled = true }, CancellationToken.None);
+
+        ActorProfileCandidate only = Assert.Single(results);
+        Assert.Equal("D", only.Profile.Cup);
+        Assert.Contains(requests, r => r.Contains("PrimaryOnly", StringComparison.Ordinal));
+        Assert.Contains(requests, r => r.Contains("AliasName", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AmaneActorProviderClearsStuckPendingTaskOn404AndResubmits()
+    {
+        int submitCount = 0;
+        var provider = new AmaneActorProfileProvider(Factory(request => {
+            string path = request.RequestUri!.PathAndQuery;
+            if (path.StartsWith("/api/actors?search=", StringComparison.Ordinal))
+                return Ok("""{"items":[{"id":25,"name":"架空花子","aliases":[]}],"total":1}""", "application/json");
+            if (path == "/api/actors/25")
+                return Ok("""{"id":25,"name":"架空花子","aliases":[],"image_urls":[],"source_urls":{}}""", "application/json");
+            if (path == "/api/tasks/batch/submit") {
+                submitCount++;
+                return Ok(submitCount == 1
+                    ? """{"submitted":1,"missing":0,"skipped":0,"task_ids":[101]}"""
+                    : """{"submitted":1,"missing":0,"skipped":0,"task_ids":[102]}""", "application/json");
+            }
+            if (path == "/api/tasks/101")
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            if (path == "/api/tasks/102")
+                return Ok("""{"id":102,"type":"actor_scrape","status":"done","payload":{"actor_id":25},"result":{"type":"actor_scrape","field_sources":{},"outcomes":[{"site":"minnano","outcome":"success","reason":"ok"}]}}""", "application/json");
+            throw new InvalidOperationException("Unexpected Amane actor path: " + path);
+        }));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => provider.SearchAsync(
+            "架空花子", [], new(true, 1, "http://amane.test/", 35, 0, "token", true, true), CancellationToken.None));
+
+        var recovered = await provider.SearchAsync(
+            "架空花子", [], new(true, 1, "http://amane.test/", 35, 0, "token", true, true), CancellationToken.None);
+        Assert.Single(recovered);
+        Assert.Equal(2, submitCount);
+    }
+
     private static FakeFactory Factory(Func<HttpRequestMessage, HttpResponseMessage> handler) => new(handler);
     private static HttpResponseMessage Ok(string value, string mediaType = "text/html") => new(HttpStatusCode.OK) { Content = new StringContent(value, Encoding.UTF8, mediaType) };
     private sealed class FakeFactory(Func<HttpRequestMessage, HttpResponseMessage> handler) : IHttpClientFactory

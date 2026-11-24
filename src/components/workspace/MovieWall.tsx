@@ -113,6 +113,7 @@ type MenuKind = 'sort' | 'rating' | 'metadata' | 'image' | 'library'
 
 const sortOptions = [
   { value: 'newest', label: '最新导入' },
+  { value: 'oldest', label: '最早导入' },
   { value: 'recent7', label: '最近 7 天新增' },
   { value: 'code', label: '番号' },
   { value: 'title', label: '标题' },
@@ -175,7 +176,7 @@ function labelForSort(value: string, folder = false) {
 
 function sortBase(value: string) { return value.split(':', 1)[0] }
 function sortDirection(value: string) { return value.endsWith(':asc') ? 'asc' : value.endsWith(':desc') ? 'desc' : defaultSortDirection(sortBase(value)) }
-function defaultSortDirection(value: string) { return value === 'code' || value === 'title' ? 'asc' : 'desc' }
+function defaultSortDirection(value: string) { return value === 'code' || value === 'title' || value === 'oldest' ? 'asc' : 'desc' }
 
 function labelForRating(value: string) {
   return ratingOptions.find((item) => item.value === value)?.label ?? '全部评分'
@@ -267,6 +268,7 @@ export function MovieWall({
     setPage(1)
   }, [initialSearch, normalizedInitialSearch])
   const defaultSort = defaults.recentDays === 7 ? 'recent7' : 'newest'
+  const [configuredDefaultSort, setConfiguredDefaultSort] = useState(defaultSort)
   const [sort, setSort] = useState(defaults.recentDays === 7 ? 'recent7' : (canReuseSavedState ? saved.sort ?? 'newest' : 'newest'))
   const [rating, setRating] = useState(canReuseSavedState ? saved.rating ?? 'all' : 'all')
   const [metadataStatus, setMetadataStatus] = useState(defaults.metadataStatus
@@ -307,6 +309,7 @@ export function MovieWall({
   const [menuKind, setMenuKind] = useState<MenuKind>()
   const loadSeq = useRef(0)
   const loadAbortController = useRef<AbortController | undefined>(undefined)
+  const randomAbortController = useRef<AbortController | undefined>(undefined)
   const pendingPerformanceAction = useRef('Open')
   const [fileChoice, setFileChoice] = useState<{ item: MediaItem; movie: MovieDetail }>()
   const movieActions = useMovieActions({ onNotice: setNotice, onChooseFile: (item, movie) => setFileChoice({ item, movie }) })
@@ -324,10 +327,20 @@ export function MovieWall({
   const savedStateSnapshotRef = useRef<SavedMovieWallState>({ page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature })
   savedStateSnapshotRef.current = { page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature }
   const buildSavedState = useCallback((): SavedMovieWallState => savedStateSnapshotRef.current, [])
+  const effectiveDefaultSort = folderMode ? 'folderNameAsc' : (defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
   const filterDirty = rating !== 'all' || metadataStatus !== (defaults.metadataStatus ?? 'all') || imageStatus !== 'all' || libraryId !== (defaults.libraryId ?? 0)
-  const activeFilterCount = (query ? 1 : 0) + (sort !== defaultSort ? 1 : 0) + (filterDirty ? 1 : 0)
+  const activeFilterCount = (query ? 1 : 0) + (sort !== effectiveDefaultSort ? 1 : 0) + (filterDirty ? 1 : 0)
   const effectivePageSize = view === 'grid' ? adaptivePageSize : pageSize
   const totalPages = Math.max(1, Math.ceil(total / effectivePageSize))
+
+  useEffect(() => {
+    if (libraries.length === 0) return
+    if (folderMode && !folderSortOptions.some(item => item.value === sortBase(sort))) {
+      setSort('folderNameAsc')
+    } else if (!folderMode && !sortOptions.some(item => item.value === sortBase(sort))) {
+      setSort(defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
+    }
+  }, [libraries.length, folderMode, sort, defaults.recentDays, configuredDefaultSort])
 
   const buildSearchFilters = useCallback((nextLimit = effectivePageSize, nextOffset = (page - 1) * effectivePageSize): AdvancedSearchFilters => {
     const querySort = sortBase(sort) === 'recent7' ? (sort.includes(':') ? `newest:${sortDirection(sort)}` : 'newest') : sort
@@ -639,7 +652,7 @@ export function MovieWall({
     window.addEventListener('lmm:cover-display-updated', onCoverUpdated)
     return () => window.removeEventListener('lmm:cover-display-updated', onCoverUpdated)
   }, [])
-  useEffect(() => () => { loadSeq.current += 1; loadAbortController.current?.abort() }, [])
+  useEffect(() => () => { loadSeq.current += 1; loadAbortController.current?.abort(); randomAbortController.current?.abort() }, [])
   useEffect(() => {
     if (!performanceDiagnosticsEnabled()) return
     const target: EventTarget = getMainScrollContainer() ?? window
@@ -693,8 +706,11 @@ export function MovieWall({
         return anyChanged ? display : current
       })
       if (reloadForContentChange) window.setTimeout(() => loadRef.current(), 0)
-      if (!canReuseSavedState && settings.search?.defaultSort && !saved.sort && !(hasEntityScope && settings.search.defaultSort === 'recent7')) {
-        setSort(settings.search.defaultSort)
+      if (settings.search?.defaultSort && !(hasEntityScope && settings.search.defaultSort === 'recent7')) {
+        setConfiguredDefaultSort(settings.search.defaultSort)
+        if (!canReuseSavedState && !saved.sort && defaults.recentDays !== 7) {
+          setSort(settings.search.defaultSort)
+        }
       }
       if (!canReuseSavedState && (settings.movieWallDisplay?.defaultViewMode === 'grid' || settings.movieWallDisplay?.defaultViewMode === 'list') && !saved.view) {
         setView(settings.movieWallDisplay.defaultViewMode)
@@ -819,9 +835,13 @@ export function MovieWall({
   }, [buildSearchFilters, movieActions, rememberScrollForDetail])
   const openRandomMovie = () => {
     if (randomLoading) return
+    randomAbortController.current?.abort()
+    const controller = new AbortController()
+    randomAbortController.current = controller
     setRandomLoading(true)
     bridge.randomMovie(buildSearchFilters(effectivePageSize, 0))
       .then((result) => {
+        if (controller.signal.aborted) return
         if (result.items.length === 0) {
           setNotice('当前条件下没有可随机的影片。')
           return
@@ -835,8 +855,8 @@ export function MovieWall({
         const first = result.items[0]
         setNotice(`已随机显示 ${result.items.length} 部影片${first ? `，首部：${first.code || first.title || first.dataId}` : ''}`)
       })
-      .catch((reason: Error) => setNotice(reason.message))
-      .finally(() => setRandomLoading(false))
+      .catch((reason: Error) => { if (!controller.signal.aborted) setNotice(reason.message) })
+      .finally(() => { if (!controller.signal.aborted) setRandomLoading(false) })
   }
   const createFilteredScreenshots = async () => {
     if (screenshotLoading) return
@@ -874,13 +894,16 @@ export function MovieWall({
   const clearSearch = () => { pendingPerformanceAction.current = 'SearchClear'; setSearch(''); setQuery(''); setPage(1) }
   const clearAllFilters = () => {
     pendingPerformanceAction.current = 'FilterClear'
+    const resetLibraryId = defaults.libraryId ?? 0
+    const resetFolderMode = !hasEntityScope && libraries.find(library => library.id === resetLibraryId)?.libraryType === 'Folder'
+    const resetSort = resetFolderMode ? 'folderNameAsc' : (defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
     setSearch('')
     setQuery('')
-    setSort(defaultSort)
+    setSort(resetSort)
     setRating('all')
     setMetadataStatus(defaults.metadataStatus ?? 'all')
     setImageStatus('all')
-    setLibraryId(defaults.libraryId ?? 0)
+    setLibraryId(resetLibraryId)
     setFolderPath('')
     setPage(1)
   }
@@ -933,7 +956,17 @@ export function MovieWall({
     else if (kind === 'rating') setRating(value)
     else if (kind === 'metadata') setMetadataStatus(value)
     else if (kind === 'image') setImageStatus(value)
-    else { setLibraryId(Number(value)); setFolderPath('') }
+    else {
+      const nextLibraryId = Number(value)
+      const nextFolderMode = !hasEntityScope && libraries.find(library => library.id === nextLibraryId)?.libraryType === 'Folder'
+      setLibraryId(nextLibraryId)
+      setFolderPath('')
+      if (nextFolderMode && !folderSortOptions.some(item => item.value === sortBase(sort))) {
+        setSort('folderNameAsc')
+      } else if (!nextFolderMode && !sortOptions.some(item => item.value === sortBase(sort))) {
+        setSort(defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
+      }
+    }
     closeMenu()
   }
 

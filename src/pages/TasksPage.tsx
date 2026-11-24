@@ -347,7 +347,9 @@ export default function TasksPage() {
     } catch (reason) { setError((reason as Error).message) }
     finally { setBusy(undefined) }
   }
-  const retryableCount = countStatus(['Failed', 'Blocked', 'NoResult', 'CompletedWithErrors'])
+  const retryableCount = counts
+    .filter(item => ['Failed', 'Blocked', 'NoResult'].includes(item.status) && (!selectedTypes || selectedTypes.split(',').includes(item.type)))
+    .reduce((sum, item) => sum + item.count, 0)
   const retryFailed = async () => {
     if (retryableCount === 0) return
     setBusy(-5); setError(''); setNotice('')

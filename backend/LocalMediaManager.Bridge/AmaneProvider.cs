@@ -67,6 +67,11 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
                 await LogAsync(settings, $"先前保存的 Amane TaskId={pendingTaskId.Value} 已不存在（HTTP 404）；本次不自动重提，后续手动重试可重新提交。", cancellationToken);
                 throw;
             }
+            catch (InvalidOperationException) {
+                if (settings.ClearAmaneRemoteTaskId is not null)
+                    await settings.ClearAmaneRemoteTaskId(CancellationToken.None);
+                throw;
+            }
             resume.Stop();
             await LogAsync(settings,
                 $"恢复查询先前 Amane 任务：TaskId={task.Id}；当前状态={task.Status}；读取耗时={resume.ElapsedMilliseconds}ms；不重复提交 POST。",
@@ -112,6 +117,10 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         }
         catch (Exception error) when (error is not OperationCanceledException) {
             total.Stop();
+            if ((error is InvalidOperationException || error is HttpRequestException { StatusCode: HttpStatusCode.NotFound })
+                && settings.ClearAmaneRemoteTaskId is not null) {
+                await settings.ClearAmaneRemoteTaskId(CancellationToken.None);
+            }
             await LogAsync(settings,
                 $"远端任务查询或详情读取失败：TaskId={task.Id}；初始状态={task.Status}；总耗时={total.ElapsedMilliseconds}ms；{DescribeError(error, settings.Amane.ApiToken)}；未自动重提。",
                 CancellationToken.None);
@@ -119,7 +128,8 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         }
         total.Stop();
 
-        if ((completed.LastKnownTaskStatus is "done" or "failed") && settings.ClearAmaneRemoteTaskId is not null)
+        if ((completed.Status is "done" or "no_result" or "failed" || completed.LastKnownTaskStatus is "done" or "failed")
+            && settings.ClearAmaneRemoteTaskId is not null)
             await settings.ClearAmaneRemoteTaskId(cancellationToken);
 
         long? metadataId = ReadLong(completed.Evidence, "metadata_id");

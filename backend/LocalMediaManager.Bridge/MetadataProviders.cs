@@ -183,19 +183,21 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
         if (string.IsNullOrWhiteSpace(code)) return null;
         string? releaseDate = NormalizeDate(NullableString(movie, "release_date"));
         int? runtimeMinutes = NullableInt(movie, "runtime");
+        string? directCover = FirstUrl(movie, "big_cover_url", "cover_url", "big_thumb_url", "thumb_url");
+        string? fanart = FirstUrl(movie, "backdrop_url", "fanart_url", "background_url", "landscape_url")
+            ?? FirstUrl(movie, "big_cover_url", "cover_url");
         string? primary = null;
-        if (!string.IsNullOrWhiteSpace(result.Provider) && !string.IsNullOrWhiteSpace(result.ExternalId))
-            primary = new Uri(new Uri(settings.BaseUrl), $"v1/images/primary/{Uri.EscapeDataString(result.Provider)}/{Uri.EscapeDataString(result.ExternalId)}").ToString();
-        primary ??= FirstUrl(movie, "big_cover_url", "cover_url", "big_thumb_url", "thumb_url");
+        if (!string.IsNullOrWhiteSpace(directCover) || !string.IsNullOrWhiteSpace(fanart)) {
+            primary = !string.IsNullOrWhiteSpace(result.Provider) && !string.IsNullOrWhiteSpace(result.ExternalId)
+                ? new Uri(new Uri(settings.BaseUrl), $"v1/images/primary/{Uri.EscapeDataString(result.Provider)}/{Uri.EscapeDataString(result.ExternalId)}").ToString()
+                : directCover;
+        }
         var images = new List<MetadataImage>();
         string evidenceSource = $"MetaTube/{result.Provider}";
         if (!string.IsNullOrWhiteSpace(primary)) images.Add(new("Poster", StripFragment(primary), evidenceSource));
-        string? directCover = FirstUrl(movie, "big_cover_url", "cover_url", "big_thumb_url", "thumb_url");
         MetadataImage[] fallbackImages = !string.IsNullOrWhiteSpace(directCover)
             && !string.Equals(StripFragment(directCover), StripFragment(primary ?? ""), StringComparison.OrdinalIgnoreCase)
                 ? [new("Poster", StripFragment(directCover), evidenceSource)] : [];
-        string? fanart = FirstUrl(movie, "backdrop_url", "fanart_url", "background_url", "landscape_url")
-            ?? FirstUrl(movie, "big_cover_url", "cover_url");
         if (!string.IsNullOrWhiteSpace(fanart)) images.Add(new("Fanart", StripFragment(fanart), evidenceSource));
         MetadataImage[] previewImages = movie.TryGetProperty("preview_images", out JsonElement previews) && previews.ValueKind == JsonValueKind.Array
             ? previews.EnumerateArray().Where(value => value.ValueKind == JsonValueKind.String)
@@ -843,7 +845,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
     private const int MaximumPageCacheEntries = 64;
     private static readonly TimeSpan PageCacheTtl = TimeSpan.FromMinutes(2);
     private readonly ConcurrentDictionary<string, CachedPage> pageCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly SemaphoreSlim requestPacer = new(2, 2);
+    private readonly SemaphoreSlim requestPacer = new(1, 1);
     private long lastNetworkRequestEndTicks;
     private int lastRequestWasRealNetwork;
     public const string DefaultBaseUrl = "https://www.javbus.com/";
@@ -857,6 +859,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         JavBusSettingsDto settings = context.JavBus;
         string urlCode = Uri.EscapeDataString(normalized);
         Exception? last = null;
+        bool sawDefinitiveNotFound = false;
         foreach (JavBusSettingsDto candidate in Candidates(settings)) {
             try {
                 Uri uri = new(new Uri(candidate.BaseUrl), urlCode);
@@ -864,7 +867,10 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
                 string html = await GetHtmlAsync(client, uri, candidate, context.NetworkSettings, cancellationToken);
                 if (context.ResponseCapture is not null && !string.IsNullOrWhiteSpace(html))
                     await context.ResponseCapture(Name, "html", html, cancellationToken);
-                if (string.IsNullOrWhiteSpace(html)) continue;
+                if (string.IsNullOrWhiteSpace(html)) {
+                    sawDefinitiveNotFound = true;
+                    continue;
+                }
                 JavBusPageGuard.EnsureMoviePage(html);
                 string? parsedCode = JavBusParser.Code(html);
                 if (!string.IsNullOrWhiteSpace(parsedCode) && Comparable(parsedCode) == Comparable(normalized)) {
@@ -875,7 +881,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
                 last = error;
             }
         }
-        if (last is not null) throw last;
+        if (last is not null && !sawDefinitiveNotFound) throw last;
         return [];
     }
 
@@ -1020,7 +1026,7 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
     }
 
     private static bool HasUsefulMetadata(ProviderMetadata value) => ProviderMetadataEvidence.HasUsefulMetadata(value);
-    private static string Comparable(string value) => value.Replace("-", "").Replace("_", "").Replace(" ", "").Trim();
+    private static string Comparable(string value) => value.Replace("-", "").Replace("_", "").Replace(" ", "").Trim().ToUpperInvariant();
 
     private void StorePage(Uri uri, JavBusSettingsDto settings, string html)
     {
@@ -1086,7 +1092,7 @@ internal static class JavBusParser
 {
     private static readonly Regex H3 = new(@"<h3[^>]*>(.*?)</h3>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex BigImage = new(@"class\s*=\s*[""'][^""']*bigImage[^""']*[""'][^>]*href\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex Sample = new(@"class\s*=\s*[""'][^""']*sample-box[^""']*[""'][\s\S]*?href\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Sample = new(@"<a\b(?=(?:[^>]*?\bclass\s*=\s*[""'][^""']*\bsample-box\b[^""']*[""']))(?=(?:[^>]*?\bhref\s*=\s*[""']([^""']+)[""']))[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex Genre = new(@"href\s*=\s*[""'][^""']*/genre/[^""']+[""'][^>]*>(.*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex Actor = new(@"href\s*=\s*[""'][^""']*/star/[^""']+[""'][^>]*>(.*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex ActorLink = new(@"<a\b[^>]*href\s*=\s*[""'][^""']*/star/[^""']+[""'][^>]*>(.*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);

@@ -677,6 +677,7 @@ public sealed class FileOrganizerService(
             List<CustomActorMatchInfo> linkedActors = linkedActorsByMovie.TryGetValue(movieId, out var foundLinked)
                 ? foundLinked
                 : [];
+            UncodedCleanResult? movieGibberishClean = null;
 
             for (int index = 0; index < files.Count; index++) {
                 MediaFileRow file = files[index];
@@ -752,33 +753,40 @@ public sealed class FileOrganizerService(
                         dirStemsCache[targetDir] = existingStems;
                     }
 
-                    var cleanContext = new UncodedCleanContext {
-                        Settings = settings,
-                        CustomActors = customActors,
-                        LinkedActors = linkedActors,
-                        LibraryType = file.LibraryType,
-                        LibraryRoot = file.LibraryRoot,
-                        SourcePath = file.Path,
-                        ExistingStemsInTargetDir = existingStems,
-                    };
-                    foreach (var kvp in batchNumberCounters)
-                        cleanContext.BatchNumberCounters[kvp.Key] = kvp.Value;
+                    UncodedCleanResult clean;
+                    if (movieGibberishClean is not null) {
+                        clean = movieGibberishClean;
+                    } else {
+                        var cleanContext = new UncodedCleanContext {
+                            Settings = settings,
+                            CustomActors = customActors,
+                            LinkedActors = linkedActors,
+                            LibraryType = file.LibraryType,
+                            LibraryRoot = file.LibraryRoot,
+                            SourcePath = file.Path,
+                            ExistingStemsInTargetDir = existingStems,
+                        };
+                        foreach (var kvp in batchNumberCounters)
+                            cleanContext.BatchNumberCounters[kvp.Key] = kvp.Value;
 
-                    string inputStem = !string.IsNullOrWhiteSpace(values.Title)
-                        ? values.Title
-                        : Path.GetFileNameWithoutExtension(file.Path);
-                    UncodedCleanResult clean = UncodedTitleCleaner.Clean(inputStem, ext, cleanContext);
+                        string inputStem = !string.IsNullOrWhiteSpace(values.Title)
+                            ? values.Title
+                            : Path.GetFileNameWithoutExtension(file.Path);
+                        clean = UncodedTitleCleaner.Clean(inputStem, ext, cleanContext);
 
-                    foreach (var kvp in cleanContext.BatchNumberCounters)
-                        batchNumberCounters[kvp.Key] = kvp.Value;
+                        foreach (var kvp in cleanContext.BatchNumberCounters)
+                            batchNumberCounters[kvp.Key] = kvp.Value;
+
+                        if (clean.IsGibberish)
+                            movieGibberishClean = clean;
+                    }
 
                     if (clean.NeedsManualAttention) anyManualAttention = true;
 
                     // Deduplicate labels & actor names already represented in CleanStem
                     string filteredLabels = FilterRedundantLabels(values.Labels, clean.CleanStem);
                     string filteredActors = FilterRedundantActors(values.Actors, clean.CleanStem, clean.DetectedActorName, linkedActors);
-                    string? effectiveFolder = !string.IsNullOrWhiteSpace(folderCreator)
-                        && clean.CleanStem.Contains(folderCreator, StringComparison.OrdinalIgnoreCase)
+                    string? effectiveFolder = IsFolderRedundantWithActor(folderCreator, clean, linkedActors, customActors)
                         ? string.Empty
                         : folderCreator;
 
@@ -962,6 +970,37 @@ public sealed class FileOrganizerService(
             keep.Add(actor);
         }
         return string.Join(" - ", keep);
+    }
+
+    private static bool IsFolderRedundantWithActor(
+        string? folderCreator,
+        UncodedCleanResult clean,
+        IReadOnlyList<CustomActorMatchInfo> linkedActors,
+        IReadOnlyList<CustomActorMatchInfo> customActors)
+    {
+        if (string.IsNullOrWhiteSpace(folderCreator)) return false;
+        if (clean.CleanStem.Contains(folderCreator, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        IEnumerable<CustomActorMatchInfo> representedActors = linkedActors
+            .Concat(customActors.Where(a =>
+                (clean.DetectedActorId.HasValue && a.Id == clean.DetectedActorId.Value)
+                || (!string.IsNullOrWhiteSpace(clean.DetectedActorName) && a.Name.Equals(clean.DetectedActorName, StringComparison.OrdinalIgnoreCase))));
+
+        foreach (CustomActorMatchInfo actor in representedActors) {
+            bool stemHasActor = (!string.IsNullOrWhiteSpace(clean.DetectedActorName) && actor.Name.Equals(clean.DetectedActorName, StringComparison.OrdinalIgnoreCase))
+                || clean.CleanStem.Equals(actor.Name, StringComparison.OrdinalIgnoreCase)
+                || clean.CleanStem.StartsWith(actor.Name + "-", StringComparison.OrdinalIgnoreCase)
+                || clean.CleanStem.StartsWith(actor.Name + "0", StringComparison.OrdinalIgnoreCase)
+                || clean.CleanStem.Contains(actor.Name, StringComparison.OrdinalIgnoreCase);
+            if (!stemHasActor) continue;
+            if (actor.Name.Equals(folderCreator, StringComparison.OrdinalIgnoreCase)
+                || actor.Aliases.Any(alias => alias.Equals(folderCreator, StringComparison.OrdinalIgnoreCase)
+                    || UncodedTitleCleaner.MatchesActorToken(folderCreator, alias))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static string? DeriveCleanTitleFromCustomStem(string stem, string rawLabels, string partSuffix)

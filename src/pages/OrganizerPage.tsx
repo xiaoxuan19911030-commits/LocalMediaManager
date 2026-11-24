@@ -9,7 +9,7 @@ import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Radio, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
@@ -17,7 +17,7 @@ import { SmartImage } from '@/components/SmartImage'
 import { MovieWall, type MovieWallRenderContext } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
-import { bridge } from '@/services/bridge'
+import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
 import { selectFolder } from '@/services/pathPicker'
 import { formatBytes, pathBaseName } from '@/utils/format'
@@ -27,7 +27,7 @@ import type { RenameSettings } from '@/types/settings'
 type DuplicateRule = 'all' | 'code' | 'path' | 'hash'
 type BatchOrganizerKind = 'move' | 'rename'
 
-export default function OrganizerPage({ search = '' }: { search?: string }) {
+export default function OrganizerPage({ search = '', embedded = false }: { search?: string; embedded?: boolean }) {
   const location = useLocation()
   const navigate = useNavigate()
   const [renameRequest] = useState(() => parseOrganizerRenameRequest(location.state))
@@ -36,7 +36,7 @@ export default function OrganizerPage({ search = '' }: { search?: string }) {
   }, [])
   if (renameRequest) return <BatchOrganizerView initialSelection={renameRequest.movieIds} autoOpenRename/>
   if (location.pathname === '/organizer') return <Navigate to="/data-center?tab=duplicates" replace/>
-  return <DuplicateOrganizerView search={search}/>
+  return <DuplicateOrganizerView search={search} embedded={embedded}/>
 }
 
 function parseOrganizerRenameRequest(value: unknown): { movieIds: number[] } | undefined {
@@ -60,10 +60,13 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   const [deletePreview, setDeletePreview] = useState<DuplicateDeletePreview>()
   const [deletePlan, setDeletePlan] = useState<DuplicateDeleteGroupCommand[]>([])
 
+  const loadSeqRef = useRef(0)
   const load = useCallback(() => {
+    const seq = ++loadSeqRef.current
     setData(undefined)
     setError('')
     bridge.duplicates(rule).then((result) => {
+      if (seq !== loadSeqRef.current) return
       void prefetchMovieImageTickets(result.groups.flatMap((group) => group.items.map((item) => item.movieId)))
       setData(result)
       setExpanded((current) => {
@@ -79,9 +82,21 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
         }
         return next
       })
-    }).catch((reason: Error) => setError(reason.message))
+    }).catch((reason: Error) => { if (seq === loadSeqRef.current) setError(reason.message) })
   }, [rule])
-  useEffect(load, [load])
+  useEffect(() => {
+    load()
+    return () => { loadSeqRef.current += 1 }
+  }, [load])
+  useEffect(() => {
+    const refresh = () => load()
+    window.addEventListener(LMM_DELETION_CHANGED_EVENT, refresh)
+    window.addEventListener(LMM_DATA_CHANGED_EVENT, refresh)
+    return () => {
+      window.removeEventListener(LMM_DELETION_CHANGED_EVENT, refresh)
+      window.removeEventListener(LMM_DATA_CHANGED_EVENT, refresh)
+    }
+  }, [load])
 
   const groupsByKey = useMemo(() => new Map((data?.groups ?? []).map((group) => [groupKey(group), group])), [data])
   const visibleGroups = useMemo(() => filterDuplicateGroups(data?.groups ?? [], search), [data, search])
@@ -223,6 +238,13 @@ function DuplicateMovieRow({ item, rule, keep, onKeep, onOpen }: { item: Duplica
           {editionParts.map((part) => <Chip key={part} size="small" variant="outlined" color={editionChipColor(part)} label={part}/>)}
         </Stack>
         <Typography variant="caption" color="text.secondary" noWrap>{item.fileName || pathBaseName(item.filePath) || '无文件名'}</Typography>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ display: { xs: 'flex', md: 'none' }, flexWrap: 'wrap' }}>
+          <Typography variant="caption" color="text.secondary">{formatBytes(item.fileSize, { decimals: 1 })}</Typography>
+          <Typography variant="caption" color="text.secondary">{resolutionText(item.resolutionWidth, item.resolutionHeight)}</Typography>
+          <Typography variant="caption" color="text.secondary">{ratingText(item)}</Typography>
+          {item.favorite && <Typography variant="caption" color="warning.main">已收藏</Typography>}
+          <Typography variant="caption" color="text.secondary" noWrap>{item.libraryName || item.sourceType || '未归属'}</Typography>
+        </Stack>
       </Stack>
       <Stack sx={{ minWidth: 0, display: { xs: 'none', md: 'flex' } }}>
         <Typography variant="body2">大小：{formatBytes(item.fileSize, { decimals: 1 })}</Typography>
@@ -257,7 +279,7 @@ function DuplicateDeleteDialog({ preview, busy, onClose, onExecute }: {
         <Typography variant="body2" color="text.secondary">已检查 {preview.merges.length} 个重复组。点击确认后会在任务中心一次性执行，不需要分批操作。</Typography>
       </Stack>}
     </DialogContent>
-    <DialogActions><Button onClick={onClose} disabled={busy}>取消</Button><Button color="error" variant="contained" disabled={!canExecute || busy} onClick={onExecute}>确认删除全部未保留影片</Button></DialogActions>
+    <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={onClose} disabled={busy}>取消</Button><Button color="error" variant="contained" disabled={!canExecute || busy} onClick={onExecute}>确认删除全部未保留影片</Button></DialogActions>
   </Dialog>
 }
 

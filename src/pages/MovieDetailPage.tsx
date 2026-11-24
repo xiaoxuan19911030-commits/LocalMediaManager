@@ -135,6 +135,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   window.addEventListener(LMM_DATA_CHANGED_EVENT, clearDetailCache)
   window.addEventListener('lmm:deletion-changed', clearDetailCache)
   window.addEventListener('lmm:cover-display-updated', clearDetailCache)
+  window.addEventListener('lmm:user-state-updated', clearDetailCache)
 }
 
 type PlaybackFile = {
@@ -649,6 +650,17 @@ export default function MovieDetailPage() {
     setPosterFailed(false)
     setHeroOverrideUrl(undefined)
     setDescriptionExpanded(false)
+    setRescrapeDialogOpen(false)
+    setNumberDialog(false)
+    setRecognitionOpen(false)
+    setRenameDialogOpen(false)
+    setTagDialog(false)
+    setActorDialog(false)
+    setDeleteCommand(undefined)
+    setDisplayConfirmation(undefined)
+    setScreenshotContext(undefined)
+    setMediaFileContext(undefined)
+    setViewerItems([])
     setError('')
     if (cached) {
       setSwitching(false)
