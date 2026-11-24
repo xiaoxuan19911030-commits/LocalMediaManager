@@ -50,7 +50,52 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         "COM", "NET", "ORG", "XYZ", "VIP", "TOP", "CC", "ME", "TV", "CN", "JP", "TW", "HK",
         "IO", "CO", "LA", "PW", "GG", "TO", "SX", "INFO", "SITE", "APP", "CLUB", "PRO", "ONE",
         "WWW", "HTTP", "HTTPS", "MP4", "MKV", "AVI", "WMV", "MOV",
+        "ONLYFANS", "FANSLY", "MANYVIDS", "PATREON", "JUSTFORFANS", "LOYALFANS", "PORNHUB", "XVIDEOS", "XNXX", "CHATURBATE",
+        "PORN", "XXX", "HEVC", "X264", "X265", "H264", "H265",
+        "PART", "DISC", "SCENE", "VIDEO", "MOVIE", "EPISODE", "SEASON", "VERSION", "CLIP", "SAMPLE", "TRAILER",
+        "P2P", "KTR", "KLEENEX",
+        "BLACKED", "BLACKEDRAW", "TUSHY", "TUSHYRAW", "VIXEN", "DEEPER", "SLAYED", "BRAZZERS", "BANGBROS",
+        "NAUGHTYAMERICA", "REALITYKINGS", "MOFOS", "NUBILES", "NUBILEFILMS", "KELLYMADISON", "EVILANGEL", "JULESJORDAN",
+        "TWISTYS", "BABES", "METART", "XART", "SEXART", "PLAYBOY", "PENTHOUSE", "DIGITALPLAYGROUND", "MARCDORCEL",
+        "TEAMSKEET", "MYLF", "PURETABOO", "ADULTTIME", "FAKEHOSTEL", "FAKETAXI", "PUBLICAGENT", "CZECHCASTING",
+        "WOWGIRLS", "JOYMII", "NEWSENSATIONS", "SWEETHEARTVIDEO", "GIRLFRIENDSFILMS", "LESBIANX", "HARDX", "DARKX",
+        "DEVILSFILM", "LEGALPORNO",
     };
+
+    private static readonly Regex WesternDotDateReleaseRegex = new(
+        @"(?i)(?:^|[\s._-])[A-Z][A-Z0-9-]{1,28}\.(?:(?:19|20)\d{2}|\d{2})\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12]\d|3[01])\.[A-Z]",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex WesternDotXxxReleaseRegex = new(
+        @"(?i)(?:[A-Z][A-Z0-9-]+\.){3,}XXX(?:\.|$|[^A-Z0-9])",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex WesternCreatorPlatformPrefixRegex = new(
+        @"(?i)^(?:OnlyFans|Fansly|ManyVids|Patreon|JustForFans|LoyalFans|Pornhub|XVideos|XNXX|Chaturbate|MyFreeCams|CamSoda|BongaCams)(?:[\s._-]+|$)",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex DotDateContinuationRegex = new(
+        @"^\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12]\d|3[01])(?=$|[^0-9])",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex HyphenDateContinuationRegex = new(
+        @"^-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?=$|[^0-9])",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex DotWordContinuationRegex = new(
+        @"^\.[A-Za-z]{2,}(?=$|[^A-Za-z0-9])",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static bool IsLikelyWesternOrCreatorRelease(string rawStem) =>
+        WesternDotDateReleaseRegex.IsMatch(rawStem)
+        || WesternDotXxxReleaseRegex.IsMatch(rawStem)
+        || WesternCreatorPlatformPrefixRegex.IsMatch(rawStem.TrimStart());
 
     public double MinimumAutoSyncConfidence => rules.MinimumAutoSyncConfidence;
 
@@ -127,6 +172,7 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
     {
         string original = ExtractFileNameCrossPlatform(fileName ?? string.Empty);
         string source = StripKnownMediaExtension(original);
+        bool isWesternOrCreator = IsLikelyWesternOrCreatorRelease(source);
         var warnings = new List<string>();
         foreach (CompiledTextRule rule in noise) source = rule.Regex.Replace(source, rule.Replacement);
         // LMM-managed filenames use '+' to separate the number from user labels.
@@ -137,9 +183,23 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         var matches = new List<CandidateMatch>();
         foreach (CompiledCandidateRule rule in candidates)
             foreach (Match match in rule.Regex.Matches(source)) {
+                if (isWesternOrCreator && rule.Rule.Priority < 91) continue;
                 string normalized = NormalizeCandidateValue(rule.Rule.Id, match, match.Result(rule.Rule.Replacement));
                 string prefix = match.Groups["prefix"].Success ? match.Groups["prefix"].Value : string.Empty;
                 if (!string.IsNullOrEmpty(prefix) && BlockedPrefixes.Contains(prefix)) continue;
+                if (rule.Rule.Id.Equals("StandardSeparated", StringComparison.OrdinalIgnoreCase)) {
+                    string digits = match.Groups["number"].Value;
+                    string afterMatch = source[(match.Index + match.Length)..];
+                    bool isTwoDigitOrYear = digits.Length == 2
+                        || (digits.Length == 4 && (digits.StartsWith("19", StringComparison.Ordinal) || digits.StartsWith("20", StringComparison.Ordinal)));
+                    if (isTwoDigitOrYear && (DotDateContinuationRegex.IsMatch(afterMatch) || HyphenDateContinuationRegex.IsMatch(afterMatch)))
+                        continue;
+                    if (match.Value.Contains('.', StringComparison.Ordinal)
+                        && digits.Length == 4
+                        && (digits.StartsWith("19", StringComparison.Ordinal) || digits.StartsWith("20", StringComparison.Ordinal))
+                        && DotWordContinuationRegex.IsMatch(afterMatch))
+                        continue;
+                }
                 matches.Add(new(rule, match, normalized));
             }
 

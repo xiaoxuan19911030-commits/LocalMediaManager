@@ -77,6 +77,14 @@ public sealed class MovieNumberExtractorTests
     [InlineData("Manhandled 4 (CD1).mp4")]
     [InlineData("NYAP-2P+四星.mp4")]
     [InlineData("AAAAAAAAAASTARS-638+五星.mp4")]
+    [InlineData("OnlyFans - spacetrain76 (TRAIN37554).mp4")]
+    [InlineData("OnlyFans.2023.Hope.Ryan.My.First.Big.Black.Cock.XXX.720p.HEVC.x265.PRT.mkv")]
+    [InlineData("OnlyFans.24.01.27.ClarkandMartha.Messy.Creampie.Video.With.TribalBBC.XXX..MP4-P2P[XC].mp4")]
+    [InlineData("Nubiles-Porn.16.06.09.Lucy.Doll.Naughty.Teen.Punished.XXX..MP4-KTR.mp4")]
+    [InlineData("Blacked.19.09.02.Jia.Lissa.And.Stacy.Cruz.XXX.2160p.MP4-KTR.mp4")]
+    [InlineData("KellyMadison.18.10.26.Samantha.Rone.Bum.Luck.XXX.SD.MP4-KLEENEX.mp4")]
+    [InlineData("UnknownStudio.22.05.14.Jane.Doe.Title.1080p.mp4")]
+    [InlineData("IndieBrand.2024.Summer.Special.1080p.mp4")]
     public void LeavesNonNumbersUnrecognized(string source)
     {
         MovieNumberExtractionResult result = Create().Extract(source);

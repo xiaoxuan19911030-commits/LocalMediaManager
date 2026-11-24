@@ -1415,6 +1415,33 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.Fail("Dashboard snapshot was not refreshed after restart.");
     }
 
+    [Fact]
+    public async Task ImageStatusMissingScreenshotFiltersMoviesWithoutPhysicalScreenshot()
+    {
+        string aliveShot = Path.Combine(root, "m1-shot.png");
+        string deadShot = Path.Combine(root, "m2-missing-shot.png");
+        string alivePoster = Path.Combine(root, "m3-poster.png");
+        await File.WriteAllBytesAsync(aliveShot, [0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4]);
+        await File.WriteAllBytesAsync(alivePoster, [0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4]);
+
+        await using (var db = new SqliteConnection($"Data Source={Database}")) {
+            await db.OpenAsync();
+            await Execute(db, """
+                INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,ValidationStatus,CreatedAt,UpdatedAt)
+                VALUES (1,'Screenshot',$aliveShot,1,'Valid',$at,$at),
+                       (2,'Screenshot',$deadShot,1,'Missing',$at,$at),
+                       (3,'Poster',$alivePoster,1,'Valid',$at,$at)
+                """, ("$aliveShot", aliveShot), ("$deadShot", deadShot), ("$alivePoster", alivePoster), ("$at", At));
+        }
+
+        MediaPageDto missingShots = await ProductReader.AdvancedSearchAsync(
+            Database, "http://localhost", "", null, null, null, null, null, null, null, null, 0, "all",
+            "all", "all", "all", null, "newest", 24, 0, imageStatus: "missing-screenshot");
+
+        long[] matched = missingShots.Items.Select(item => item.DataId).Order().ToArray();
+        Assert.Equal([2L, 3L], matched);
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

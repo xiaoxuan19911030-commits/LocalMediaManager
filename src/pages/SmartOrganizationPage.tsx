@@ -55,6 +55,7 @@ export default function SmartOrganizationPage() {
   const [health, setHealth] = useState<Awaited<ReturnType<typeof bridge.healthCheckLatest>>>(null)
   const [healthRunning, setHealthRunning] = useState(false)
   const [numberRepairPreview, setNumberRepairPreview] = useState<BatchNumberRepairPreview>()
+  const [selectedNumberRepairIds, setSelectedNumberRepairIds] = useState<number[]>([])
   const [numberRepairBusy, setNumberRepairBusy] = useState(false)
   const [suffixTagBusy, setSuffixTagBusy] = useState(false)
   const [toolNotice, setToolNotice] = useState('')
@@ -147,6 +148,7 @@ export default function SmartOrganizationPage() {
     try {
       const preview = await bridge.previewBatchNumberRepair(undefined, false)
       setNumberRepairPreview(preview)
+      setSelectedNumberRepairIds(preview.candidates.filter(c => c.status === 'SafeUpdate').map(c => c.movieId))
     } catch (reason) {
       setError((reason as Error).message)
     } finally {
@@ -154,11 +156,12 @@ export default function SmartOrganizationPage() {
     }
   }
   const executeNumberRepair = async () => {
-    if (!numberRepairPreview?.confirmationToken) return
+    if (!numberRepairPreview?.confirmationToken || selectedNumberRepairIds.length === 0) return
     setNumberRepairBusy(true); setError('')
     try {
-      const result = await bridge.executeBatchNumberRepair(numberRepairPreview.confirmationToken, undefined, true)
+      const result = await bridge.executeBatchNumberRepair(numberRepairPreview.confirmationToken, selectedNumberRepairIds, true)
       setNumberRepairPreview(undefined)
+      setSelectedNumberRepairIds([])
       setToolNotice(result.message)
       await load(true)
     } catch (reason) {
@@ -167,6 +170,13 @@ export default function SmartOrganizationPage() {
       setNumberRepairBusy(false)
     }
   }
+  const safeRepairCandidates = useMemo(
+    () => (numberRepairPreview?.candidates ?? []).filter(c => c.status === 'SafeUpdate'),
+    [numberRepairPreview],
+  )
+  const selectedNumberRepairSet = useMemo(() => new Set(selectedNumberRepairIds), [selectedNumberRepairIds])
+  const allSafeRepairSelected = safeRepairCandidates.length > 0 && safeRepairCandidates.every(c => selectedNumberRepairSet.has(c.movieId))
+  const someSafeRepairSelected = selectedNumberRepairIds.length > 0 && !allSafeRepairSelected
   const runSuffixTagBackfill = async () => {
     setSuffixTagBusy(true); setError(''); setToolNotice('')
     try {
@@ -275,6 +285,16 @@ export default function SmartOrganizationPage() {
               <Table size="small" stickyHeader>
                 <TableHead>
                   <TableRow>
+                    <TableCell padding="checkbox">
+                      <Checkbox
+                        size="small"
+                        disabled={safeRepairCandidates.length === 0 || numberRepairBusy}
+                        checked={allSafeRepairSelected}
+                        indeterminate={someSafeRepairSelected}
+                        onChange={(_, checked) => setSelectedNumberRepairIds(checked ? safeRepairCandidates.map(c => c.movieId) : [])}
+                        slotProps={{ input: { 'aria-label': '全选可安全修复项' } }}
+                      />
+                    </TableCell>
                     <TableCell>文件名</TableCell>
                     <TableCell>原番号</TableCell>
                     <TableCell>新番号</TableCell>
@@ -283,8 +303,20 @@ export default function SmartOrganizationPage() {
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {numberRepairPreview.candidates.slice(0, 200).map(item => (
-                    <TableRow key={item.movieId}>
+                  {numberRepairPreview.candidates.slice(0, 200).map(item => {
+                    const isSafe = item.status === 'SafeUpdate'
+                    const checked = isSafe && selectedNumberRepairSet.has(item.movieId)
+                    return (
+                    <TableRow key={item.movieId} hover={isSafe}>
+                      <TableCell padding="checkbox">
+                        <Checkbox
+                          size="small"
+                          disabled={!isSafe || numberRepairBusy}
+                          checked={checked}
+                          onChange={() => setSelectedNumberRepairIds(current => current.includes(item.movieId) ? current.filter(id => id !== item.movieId) : [...current, item.movieId])}
+                          slotProps={{ input: { 'aria-label': `选择修复 ${item.fileName}` } }}
+                        />
+                      </TableCell>
                       <TableCell sx={{ maxWidth: 260, overflowWrap: 'anywhere' }}>{item.fileName}</TableCell>
                       <TableCell>{item.currentCode || '—'}</TableCell>
                       <TableCell sx={{ fontWeight: 700 }}>{item.proposedCode}</TableCell>
@@ -297,7 +329,8 @@ export default function SmartOrganizationPage() {
                         />
                       </TableCell>
                     </TableRow>
-                  ))}
+                    )
+                  })}
                 </TableBody>
               </Table>
             </TableContainer>
@@ -306,8 +339,8 @@ export default function SmartOrganizationPage() {
       </DialogContent>
       <DialogActions>
         <Button onClick={() => setNumberRepairPreview(undefined)} disabled={numberRepairBusy}>关闭</Button>
-        <Button variant="contained" disabled={numberRepairBusy || !numberRepairPreview?.safeUpdateCount} onClick={() => void executeNumberRepair()}>
-          {numberRepairBusy ? '修复中…' : `确认修复 ${numberRepairPreview?.safeUpdateCount ?? 0} 部`}
+        <Button variant="contained" disabled={numberRepairBusy || selectedNumberRepairIds.length === 0} onClick={() => void executeNumberRepair()}>
+          {numberRepairBusy ? '修复中…' : `确认修复 ${selectedNumberRepairIds.length} 部`}
         </Button>
       </DialogActions>
     </Dialog>

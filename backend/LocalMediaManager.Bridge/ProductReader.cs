@@ -1396,7 +1396,9 @@ public static class ProductReader
         if (metadata == "complete") conditions.Add("m.IsScraped=1"); else if (metadata == "missing") conditions.Add("m.IsScraped=0");
         AddMetadataStatusCondition(conditions, metadataStatus, hasDirectors, hasNfoDocuments);
         string normalizedImageStatus = (imageStatus ?? "all").Trim().ToLowerInvariant();
-        if (normalizedImageStatus is "missing" or "normal") {
+        if (normalizedImageStatus == "missing-screenshot") {
+            conditions.Add($"NOT ({MetadataHealthDefinition.ImagePhysical("m", "Screenshot")})");
+        } else if (normalizedImageStatus is "missing" or "normal") {
             bool hasFolderColumn;
             if (existingConnection is not null) {
                 hasFolderColumn = await HasColumnCachedAsync(existingConnection, databasePath, "Libraries", "IsFolder");

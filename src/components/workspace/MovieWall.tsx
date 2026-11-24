@@ -153,6 +153,7 @@ const metadataOptions = [
 const imageOptions = [
   { value: 'all', label: '全部图片' },
   { value: 'missing', label: '缺少图片' },
+  { value: 'missing-screenshot', label: '缺少截图' },
   { value: 'normal', label: '图片正常' },
 ]
 
