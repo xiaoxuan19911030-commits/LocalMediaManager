@@ -342,8 +342,60 @@ public sealed class ActorCatalogService(string databasePath)
                 ("$name", name), ("$normalized", normalized), ("$alias", combinedAlias), ("$category", targetCategoryId), ("$at", now), ("$id", targetId));
         }
 
+        bool targetHasPrimaryAvatar = await ScalarAsync(connection, tx,
+            "SELECT COUNT(*) FROM Images WHERE MovieId IS NULL AND ActorId=$target AND ImageType='ActorAvatar' AND IsPrimary=1",
+            ("$target", targetId)) > 0;
+        bool hasExtendedActorProfile = await SqlitePriority.ColumnExistsAsync(connection, "Actors", "HeightCm", transaction: tx as SqliteTransaction);
         foreach (long sourceId in sources) {
             if (sourceId == targetId) continue;
+            // Coalesce non-empty bio fields from source actor into blank target fields before deletion.
+            string bioSql = hasExtendedActorProfile
+                ? """
+                  UPDATE Actors
+                     SET Gender = COALESCE(Gender, (SELECT Gender FROM Actors WHERE Id=$source)),
+                         BirthDate = COALESCE(NULLIF(trim(BirthDate),''), (SELECT NULLIF(trim(BirthDate),'') FROM Actors WHERE Id=$source)),
+                         HeightCm = COALESCE(HeightCm, (SELECT HeightCm FROM Actors WHERE Id=$source)),
+                         Cup = COALESCE(NULLIF(trim(Cup),''), (SELECT NULLIF(trim(Cup),'') FROM Actors WHERE Id=$source)),
+                         BirthPlace = COALESCE(NULLIF(trim(BirthPlace),''), (SELECT NULLIF(trim(BirthPlace),'') FROM Actors WHERE Id=$source)),
+                         ActivityPeriod = COALESCE(NULLIF(trim(ActivityPeriod),''), (SELECT NULLIF(trim(ActivityPeriod),'') FROM Actors WHERE Id=$source)),
+                         Description = COALESCE(NULLIF(trim(Description),''), (SELECT NULLIF(trim(Description),'') FROM Actors WHERE Id=$source)),
+                         ProfileFieldSourcesJson = COALESCE(NULLIF(trim(ProfileFieldSourcesJson),''), (SELECT NULLIF(trim(ProfileFieldSourcesJson),'') FROM Actors WHERE Id=$source)),
+                         UpdatedAt = $at
+                   WHERE Id=$target
+                  """
+                : """
+                  UPDATE Actors
+                     SET Gender = COALESCE(Gender, (SELECT Gender FROM Actors WHERE Id=$source)),
+                         BirthDate = COALESCE(NULLIF(trim(BirthDate),''), (SELECT NULLIF(trim(BirthDate),'') FROM Actors WHERE Id=$source)),
+                         Description = COALESCE(NULLIF(trim(Description),''), (SELECT NULLIF(trim(Description),'') FROM Actors WHERE Id=$source)),
+                         UpdatedAt = $at
+                   WHERE Id=$target
+                  """;
+            await ExecuteAsync(connection, tx, bioSql, ("$target", targetId), ("$source", sourceId), ("$at", now));
+            // Migrate Images (ActorId) before DELETE FROM Actors so ON DELETE CASCADE never drops avatars.
+            if (targetHasPrimaryAvatar) {
+                await ExecuteAsync(connection, tx,
+                    "UPDATE Images SET ActorId=$target, IsPrimary=0, UpdatedAt=$at WHERE ActorId=$source",
+                    ("$target", targetId), ("$source", sourceId), ("$at", now));
+            } else {
+                await ExecuteAsync(connection, tx,
+                    "UPDATE Images SET ActorId=$target, UpdatedAt=$at WHERE ActorId=$source",
+                    ("$target", targetId), ("$source", sourceId), ("$at", now));
+                targetHasPrimaryAvatar = await ScalarAsync(connection, tx,
+                    "SELECT COUNT(*) FROM Images WHERE MovieId IS NULL AND ActorId=$target AND ImageType='ActorAvatar' AND IsPrimary=1",
+                    ("$target", targetId)) > 0;
+            }
+            if (await SqlitePriority.TableExistsAsync(connection, "ExternalIds", transaction: tx as SqliteTransaction)) {
+                await ExecuteAsync(connection, tx, """
+                    INSERT OR IGNORE INTO ExternalIds(EntityType, EntityId, Provider, ExternalId)
+                    SELECT EntityType, $target, Provider, ExternalId
+                      FROM ExternalIds
+                     WHERE EntityType='Actor' AND EntityId=$source
+                    """, ("$target", targetId), ("$source", sourceId));
+                await ExecuteAsync(connection, tx,
+                    "DELETE FROM ExternalIds WHERE EntityType='Actor' AND EntityId=$source",
+                    ("$source", sourceId));
+            }
             await ExecuteAsync(connection, tx, """
                 INSERT OR IGNORE INTO MovieActors(MovieId, ActorId, RoleName, SortOrder)
                 SELECT MovieId, $target, RoleName, SortOrder FROM MovieActors WHERE ActorId=$source
@@ -358,6 +410,7 @@ public sealed class ActorCatalogService(string databasePath)
             new { TargetId = targetId, Name = name, Alias = mergedAliases, CategoryId = targetCategoryId });
         await tx.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         return new(true, audit, $"已合并为「{name}」，保留 {movieCount} 部关联影片并汇总别名。", targetId, movieCount);
     }
 

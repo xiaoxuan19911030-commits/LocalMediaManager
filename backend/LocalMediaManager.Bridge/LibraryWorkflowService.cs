@@ -491,14 +491,6 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             """, ("$at", Now()), ("$id", taskId));
         await LogAsync(persistentConnection, null, taskId, "Info", "任务已暂停。");
         return new(taskId, "Paused", "任务已暂停。");
-
-        if (!scanControls.TryGetValue(taskId, out ScanControl? control))
-            throw new InvalidOperationException("该任务不在当前会话中运行，无法暂停。");
-        control.Paused = true;
-        await using var connection = await OpenAsync();
-        await ExecuteAsync(connection, null, "UPDATE Tasks SET Status='Paused' WHERE Id=$id AND Status IN ('Pending','Running')", ("$id", taskId));
-        await LogAsync(connection, null, taskId, "Info", "任务已暂停。");
-        return new(taskId, "Paused", "任务已暂停。");
     }
 
     public async Task<TaskMutationResult> ResumeTaskAsync(long taskId)
@@ -515,14 +507,6 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         await LogAsync(persistentConnection, null, taskId, "Info", "任务已继续。");
         TaskQueueWakeup.Signal(TaskQueueWakeup.LibraryScan);
         return new(taskId, "Pending", "任务已继续。");
-
-        if (!scanControls.TryGetValue(taskId, out ScanControl? control))
-            throw new InvalidOperationException("该任务不在当前会话中运行，无法继续。");
-        control.Paused = false;
-        await using var connection = await OpenAsync();
-        await ExecuteAsync(connection, null, "UPDATE Tasks SET Status='Running' WHERE Id=$id AND Status='Paused'", ("$id", taskId));
-        await LogAsync(connection, null, taskId, "Info", "任务已继续。");
-        return new(taskId, "Running", "任务已继续。");
     }
 
     public async Task<TaskMutationResult> CancelTaskAsync(long taskId)
@@ -538,15 +522,6 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
              WHERE Id=$id
             """, ("$at", Now()), ("$id", taskId));
         await LogAsync(persistentConnection, null, taskId, "Warning", "任务已由用户取消。");
-        return new(taskId, "Cancelled", "任务已取消；已经提交的单项导入不会回滚。");
-
-        await using var connection = await OpenAsync();
-        string? status = await ScalarTextAsync(connection, null, "SELECT Status FROM Tasks WHERE Id=$id", ("$id", taskId));
-        if (status is null) throw new KeyNotFoundException("任务不存在。");
-        if (status is "Completed" or "Failed" or "Cancelled") throw new InvalidOperationException("该任务已经结束。");
-        if (scanControls.TryGetValue(taskId, out ScanControl? control)) control.Cancellation.Cancel();
-        await ExecuteAsync(connection, null, "UPDATE Tasks SET Status='Cancelled',CompletedAt=$at WHERE Id=$id", ("$at", Now()), ("$id", taskId));
-        await LogAsync(connection, null, taskId, "Warning", "任务已由用户取消。");
         return new(taskId, "Cancelled", "任务已取消；已经提交的单项导入不会回滚。");
     }
 
@@ -874,17 +849,21 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             control.Cancellation.Token.ThrowIfCancellationRequested();
 
             string finished = Now();
-            foreach (ScanFolder folder in folders)
-                await ExecuteAsync(connection, null, "UPDATE LibraryFolders SET LastScannedAt=$at,UpdatedAt=$at WHERE Id=$id",
-                    ("$at", finished), ("$id", folder.Id));
             string result = JsonSerializer.Serialize(new { Imported = imported, Skipped = skipped, Failed = failed, RatingRestored = restored, Missing = missing, FolderErrors = folderErrors.Count });
             string status = failed > 0 || folderErrors.Count > 0 ? "Failed" : "Completed";
             string? errorMessage = status == "Failed" ? $"{failed + folderErrors.Count} 项失败；其余项目已安全完成。" : null;
-            await ExecuteAsync(connection, null, """
-                UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedItems=$completed,ResultJson=$result,
-                                 ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id
-                """, ("$status", status), ("$completed", completed), ("$result", result),
-                ("$error", errorMessage), ("$at", finished), ("$id", taskId));
+            await SqliteBusyRetry.ExecuteAsync(async ct => {
+                await using var finalTx = await connection.BeginTransactionAsync(ct);
+                foreach (ScanFolder folder in folders)
+                    await ExecuteAsync(connection, finalTx, "UPDATE LibraryFolders SET LastScannedAt=$at,UpdatedAt=$at WHERE Id=$id",
+                        ("$at", finished), ("$id", folder.Id));
+                await ExecuteAsync(connection, finalTx, """
+                    UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedItems=$completed,ResultJson=$result,
+                                     ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id
+                    """, ("$status", status), ("$completed", completed), ("$result", result),
+                    ("$error", errorMessage), ("$at", finished), ("$id", taskId));
+                await finalTx.CommitAsync(ct);
+            }, CancellationToken.None, maxAttempts: 4);
             LibraryCacheVersion.BumpMetadata(databasePath);
             SmartOrganizationReader.Invalidate(databasePath);
             await LogAsync(connection, null, taskId, status == "Completed" ? "Info" : "Warning",

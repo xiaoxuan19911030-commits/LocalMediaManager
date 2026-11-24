@@ -165,7 +165,7 @@ public static class ProductReader
         // after all SQL reads have completed so the shared connection is not
         // retained while the filesystem is slow.
         phaseStarted = Stopwatch.GetTimestamp();
-        long duplicateMovieIds = await CountDuplicateMovieIdsAsync(connection);
+        long duplicateMovieIds = await CountDuplicateMovieIdsAsync(connection, databasePath);
         long? invalidCacheRows = deferCacheFileCheck ? null : await CountInvalidCacheRowsAsync(connection, token);
         RecordPhase("CACHE_FILES", phaseStarted);
         var maintenance = new DashboardMaintenanceDto(
@@ -449,24 +449,27 @@ public static class ProductReader
         if (ranked.Count == 0) return [];
 
         // 6. Verify candidate eligibility (present primary video, no code/hash duplicate) in small batches.
+        bool hasAvailabilityColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "AvailabilityStatus");
         int targetPool = Math.Max(clampedLimit * 4, 48);
         var eligible = new List<ScoredCandidate>(targetPool);
         for (int offset = 0; offset < ranked.Count && eligible.Count < targetPool; offset += 150) {
             var slice = ranked.Skip(offset).Take(150).ToList();
             var allowed = new HashSet<long>();
             await using var checkCmd = connection.CreateCommand();
-            checkCmd.CommandText = """
+            checkCmd.CommandText = $"""
                 SELECT DISTINCT m.Id
                   FROM Movies m
-                  JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState<>'Missing'
+                  JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'
+                  LEFT JOIN Libraries l ON l.Id=f.LibraryId
                  WHERE m.Id IN (SELECT value FROM json_each($ids))
+                   AND (l.Id IS NULL OR (l.IsEnabled=1{(hasAvailabilityColumn ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty)}))
                    AND NOT EXISTS(
-                       SELECT 1 FROM Movies dm JOIN MediaFiles df ON df.MovieId=dm.Id AND df.IsPrimary=1 AND df.MediaType='Video' AND df.ExistsState<>'Missing'
+                       SELECT 1 FROM Movies dm JOIN MediaFiles df ON df.MovieId=dm.Id AND df.IsPrimary=1 AND df.MediaType='Video' AND COALESCE(df.ExistsState,'')<>'Missing'
                         WHERE dm.Id<>m.Id AND trim(COALESCE(m.Code,''))<>''
                           AND lower(trim(dm.Code))=lower(trim(m.Code)))
                    AND NOT EXISTS(
                        SELECT 1 FROM MediaFiles df
-                        WHERE df.MovieId<>m.Id AND df.IsPrimary=1 AND df.MediaType='Video' AND df.ExistsState<>'Missing'
+                        WHERE df.MovieId<>m.Id AND df.IsPrimary=1 AND df.MediaType='Video' AND COALESCE(df.ExistsState,'')<>'Missing'
                           AND trim(COALESCE(f.FileHash,''))<>'' AND lower(trim(df.FileHash))=lower(trim(f.FileHash)))
                 """;
             checkCmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(slice.Select(s => s.MovieId).ToArray()));
@@ -2386,26 +2389,43 @@ public static class ProductReader
         await using var command=connection.CreateCommand();command.CommandText=$"SELECT e.Id,e.Name,COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) FROM {table} e LEFT JOIN {relation} r ON r.{key}=e.Id WHERE e.Name LIKE $like ESCAPE '\\' GROUP BY e.Id ORDER BY COUNT(DISTINCT CASE WHEN {activeMoviePredicate} THEN r.MovieId END) DESC,e.Name LIMIT $limit";command.Parameters.AddWithValue("$like",like);command.Parameters.AddWithValue("$limit",limit);
         var result=new List<SearchEntityDto>();await using var reader=await command.ExecuteReaderAsync();while(await reader.ReadAsync())result.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetInt64(2)));return result;
     }
-    private static async Task<long> CountDuplicateMovieIdsAsync(SqliteConnection connection)
+    private static async Task<long> CountDuplicateMovieIdsAsync(SqliteConnection connection, string databasePath)
     {
+        bool hasAvailabilityColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "AvailabilityStatus");
         await using var command = connection.CreateCommand();
-        command.CommandText = """
-            WITH
+        command.CommandText = $"""
+            WITH active_files AS (
+                SELECT f.MovieId, f.NormalizedPath, f.FileHash, m.Code
+                  FROM MediaFiles f
+                  JOIN Movies m ON m.Id=f.MovieId
+                  LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                 WHERE f.MediaType='Video'
+                   AND COALESCE(f.ExistsState,'')<>'Missing'
+                   AND (l.Id IS NULL OR (l.IsEnabled=1{(hasAvailabilityColumn ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty)}))
+            ),
             duplicate_codes AS (
-                SELECT lower(trim(Code)) AS Key FROM Movies WHERE trim(COALESCE(Code,''))<>'' GROUP BY Key HAVING COUNT(*)>1
+                SELECT lower(trim(Code)) AS Key
+                  FROM (SELECT DISTINCT MovieId, Code FROM active_files WHERE trim(COALESCE(Code,''))<>'')
+                 GROUP BY Key HAVING COUNT(*)>1
             ),
             duplicate_paths AS (
-                SELECT lower(trim(NormalizedPath)) AS Key FROM MediaFiles WHERE trim(COALESCE(NormalizedPath,''))<>'' GROUP BY Key HAVING COUNT(DISTINCT MovieId)>1
+                SELECT lower(trim(NormalizedPath)) AS Key
+                  FROM active_files
+                 WHERE trim(COALESCE(NormalizedPath,''))<>''
+                 GROUP BY Key HAVING COUNT(DISTINCT MovieId)>1
             ),
             duplicate_hashes AS (
-                SELECT lower(trim(FileHash)) AS Key FROM MediaFiles WHERE trim(COALESCE(FileHash,''))<>'' GROUP BY Key HAVING COUNT(DISTINCT MovieId)>1
+                SELECT lower(trim(FileHash)) AS Key
+                  FROM active_files
+                 WHERE trim(COALESCE(FileHash,''))<>''
+                 GROUP BY Key HAVING COUNT(DISTINCT MovieId)>1
             )
             SELECT COUNT(DISTINCT MovieId) FROM (
-                SELECT m.Id AS MovieId FROM Movies m JOIN duplicate_codes d ON lower(trim(m.Code))=d.Key
+                SELECT af.MovieId FROM active_files af JOIN duplicate_codes d ON lower(trim(af.Code))=d.Key
                 UNION ALL
-                SELECT f.MovieId FROM MediaFiles f JOIN duplicate_paths d ON lower(trim(f.NormalizedPath))=d.Key
+                SELECT af.MovieId FROM active_files af JOIN duplicate_paths d ON lower(trim(af.NormalizedPath))=d.Key
                 UNION ALL
-                SELECT f.MovieId FROM MediaFiles f JOIN duplicate_hashes d ON lower(trim(f.FileHash))=d.Key
+                SELECT af.MovieId FROM active_files af JOIN duplicate_hashes d ON lower(trim(af.FileHash))=d.Key
             )
             """;
         return Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L);

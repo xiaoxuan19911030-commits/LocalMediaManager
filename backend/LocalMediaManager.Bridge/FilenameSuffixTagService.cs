@@ -512,7 +512,8 @@ public sealed class FilenameSuffixTagService
     public static async Task<FilenameSuffixBackfillResult> BackfillAllMoviesAsync(
         string databasePath,
         long? libraryId = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool background = false)
     {
         await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource = databasePath,
@@ -520,7 +521,10 @@ public sealed class FilenameSuffixTagService
             Cache = SqliteCacheMode.Private,
         }.ToString());
         await connection.OpenAsync(cancellationToken);
-        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadWrite, cancellationToken);
+        if (background)
+            await SqlitePriority.ConfigureConnectionAsync(connection, SqliteOpenMode.ReadWrite, cancellationToken);
+        else
+            await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadWrite, cancellationToken);
 
         int mergedCategories = await ReconcileDuplicateSlashCategoriesAsync(connection, cancellationToken);
 
@@ -529,9 +533,11 @@ public sealed class FilenameSuffixTagService
             read.CommandText = """
                 SELECT DISTINCT f.MovieId
                   FROM MediaFiles f
+                  JOIN Libraries l ON l.Id=f.LibraryId
                  WHERE f.MediaType='Video'
                    AND f.MovieId IS NOT NULL
                    AND COALESCE(f.ExistsState,'')<>'Missing'
+                   AND l.IsEnabled=1
                    AND ($library IS NULL OR f.LibraryId=$library)
                  ORDER BY f.MovieId
                 """;
@@ -545,24 +551,34 @@ public sealed class FilenameSuffixTagService
         int updatedMovies = 0;
         int tagsAdded = 0;
         int editionChanges = 0;
-        var directoryCache = new Dictionary<string, string[]?>(StringComparer.OrdinalIgnoreCase);
+        var directoryCache = new Dictionary<string, string[]?>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         foreach (long movieId in movieIds) {
             cancellationToken.ThrowIfCancellationRequested();
+            if (background) {
+                await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
+                if (checkedMovies > 0 && checkedMovies % 32 == 0)
+                    await Task.Yield();
+            }
             checkedMovies++;
 
-            await using var tx = await connection.BeginTransactionAsync(cancellationToken);
-            bool editionUpdated = await ReconcileMovieEditionsAndPrimaryCoreAsync(connection, tx, movieId, cancellationToken, directoryCache);
-            int movieAdded = await ApplyForMovieCoreAsync(connection, tx, movieId, null, null, cancellationToken, inferStandardScrapedCensored: true, directoryCache);
-            await tx.CommitAsync(cancellationToken);
+            (bool editionUpdated, int movieAdded) = await SqliteBusyRetry.ExecuteAsync(async ct => {
+                await using var tx = await connection.BeginTransactionAsync(ct);
+                bool ed = await ReconcileMovieEditionsAndPrimaryCoreAsync(connection, tx, movieId, ct, directoryCache);
+                int added = await ApplyForMovieCoreAsync(connection, tx, movieId, null, null, ct, inferStandardScrapedCensored: true, directoryCache);
+                await tx.CommitAsync(ct);
+                return (ed, added);
+            }, cancellationToken, maxAttempts: 4);
 
             if (editionUpdated) editionChanges++;
             if (movieAdded > 0 || editionUpdated) updatedMovies++;
             tagsAdded += movieAdded;
         }
 
-        if (tagsAdded > 0 || mergedCategories > 0 || editionChanges > 0)
+        if (tagsAdded > 0 || mergedCategories > 0 || editionChanges > 0) {
             LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
+        }
 
         return new(
             checkedMovies,
@@ -696,26 +712,15 @@ public sealed class FilenameSuffixTagService
         return names;
     }
 
-    private static async Task<HashSet<long>> ReadExcludedTagIdsAsync(
-        SqliteConnection c, System.Data.Common.DbTransaction? tx, long movieId, CancellationToken token)
-    {
-        var excluded = new HashSet<long>();
-        await using SqliteCommand cmd = c.CreateCommand();
-        cmd.Transaction = tx as SqliteTransaction;
-        cmd.CommandText = "SELECT TagId FROM MovieTagExclusions WHERE MovieId=$id";
-        cmd.Parameters.AddWithValue("$id", movieId);
-        await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
-        while (await r.ReadAsync(token)) excluded.Add(r.GetInt64(0));
-        return excluded;
-    }
+    private static Task<HashSet<long>> ReadExcludedTagIdsAsync(
+        SqliteConnection c, System.Data.Common.DbTransaction? tx, long movieId, CancellationToken token) =>
+        MovieManualEditLocks.ReadExcludedTagIdsAsync(c, tx, movieId, token);
 
     private static async Task<bool> IsFieldManuallyLockedAsync(
         SqliteConnection c, System.Data.Common.DbTransaction? tx, long movieId, string fieldName, CancellationToken token)
     {
-        if (!await TableExistsAsync(c, tx, "MovieManualEdits", token)) return false;
-        return await ScalarLongAsync(c, tx,
-            "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=$id AND FieldName=$field",
-            token, ("$id", movieId), ("$field", fieldName)) > 0;
+        HashSet<string> locked = await MovieManualEditLocks.ReadLockedFieldsAsync(c, tx, movieId, token);
+        return MovieManualEditLocks.IsLocked(locked, fieldName);
     }
 
     private static async Task<int> ReconcileDuplicateSlashCategoriesAsync(SqliteConnection connection, CancellationToken token)

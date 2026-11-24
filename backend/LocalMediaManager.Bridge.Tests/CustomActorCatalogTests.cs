@@ -436,6 +436,62 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
             ("$at", at));
     }
 
+    [Fact]
+    public async Task MergePreservesSourceActorImagesBioFieldsAndExternalIds()
+    {
+        var service = new ActorCatalogService(Database);
+        string avatar1 = Path.Combine(root, "avatar1.jpg");
+        string avatar2 = Path.Combine(root, "avatar2.jpg");
+        await File.WriteAllBytesAsync(avatar1, [1, 2, 3]);
+        await File.WriteAllBytesAsync(avatar2, [4, 5, 6]);
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            await ExecuteAsync(conn, """
+                INSERT INTO Actors(Id,Name,NormalizedName,Gender,BirthDate,HeightCm,Cup,Description,Source,CreatedAt,UpdatedAt)
+                VALUES (201,'主演员','主演员',2,NULL,NULL,NULL,NULL,'User',$at,$at),
+                       (202,'别名演员','别名演员',2,'1995-05-05',162,'D','源简介','Scraper',$at,$at)
+                """, ("$at", at));
+            await ExecuteAsync(conn, """
+                INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,IsDerived,ValidationStatus,CreatedAt,UpdatedAt)
+                VALUES (NULL,201,'ActorAvatar',$a1,1,'Manual','User',1,0,'Valid',$at,$at),
+                       (NULL,202,'ActorAvatar',$a2,1,'JavBus','Provider',0,0,'Valid',$at,$at)
+                """, ("$a1", avatar1), ("$a2", avatar2), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO ExternalIds(EntityType,EntityId,Provider,ExternalId) VALUES('Actor',202,'JavBus','star-202')",
+                ("$at", at));
+        }
+
+        var merged = await service.MergeAsync(new([201, 202], "主演员", null));
+        Assert.True(merged.Changed);
+
+        await using var verify = new SqliteConnection($"Data Source={Database}");
+        await verify.OpenAsync();
+        await using (var cmd = verify.CreateCommand()) {
+            cmd.CommandText = "SELECT BirthDate, HeightCm, Cup, Description FROM Actors WHERE Id=$id";
+            cmd.Parameters.AddWithValue("$id", merged.TargetId);
+            await using var r = await cmd.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            Assert.Equal("1995-05-05", r.GetString(0));
+            Assert.Equal(162, r.GetInt32(1));
+            Assert.Equal("D", r.GetString(2));
+            Assert.Equal("源简介", r.GetString(3));
+        }
+        await using (var imgCmd = verify.CreateCommand()) {
+            imgCmd.CommandText = "SELECT COUNT(*), SUM(CASE WHEN IsPrimary=1 THEN 1 ELSE 0 END) FROM Images WHERE ActorId=$id AND ImageType='ActorAvatar'";
+            imgCmd.Parameters.AddWithValue("$id", merged.TargetId);
+            await using var r = await imgCmd.ExecuteReaderAsync();
+            Assert.True(await r.ReadAsync());
+            Assert.Equal(2, r.GetInt64(0));
+            Assert.Equal(1, r.GetInt64(1));
+        }
+        await using (var extCmd = verify.CreateCommand()) {
+            extCmd.CommandText = "SELECT COUNT(*) FROM ExternalIds WHERE EntityType='Actor' AND EntityId=$id AND Provider='JavBus' AND ExternalId='star-202'";
+            extCmd.Parameters.AddWithValue("$id", merged.TargetId);
+            Assert.Equal(1L, Convert.ToInt64(await extCmd.ExecuteScalarAsync()));
+        }
+    }
+
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)
     {
         await using var cmd = conn.CreateCommand();

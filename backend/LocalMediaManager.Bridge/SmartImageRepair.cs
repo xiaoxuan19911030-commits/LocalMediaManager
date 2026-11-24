@@ -41,13 +41,20 @@ public sealed partial class MetadataSyncExecutor
         if (ids.Length > 10000) throw new ArgumentException("单批最多修复10000部影片。");
         await using var db = await OpenAsync();
         await using var tx = db.BeginTransaction(deferred: false);
+        bool hasAvailabilityColumn = await SqlitePriority.ColumnExistsAsync(db, "Libraries", "AvailabilityStatus", token, tx);
         string queuedAt = Now();
         await using var insert = db.CreateCommand(); insert.Transaction = tx;
-        insert.CommandText = """
+        insert.CommandText = $"""
             INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
             SELECT 'Sync','Pending','Pending',0,1,0,json_object('MovieId',m.Id,'Trigger','ImageRepair','Overwrite',json('false'),'TargetFields',json('["Poster","Fanart"]')),$at,$at,m.Id
             FROM Movies m WHERE m.Id IN (SELECT value FROM json_each($ids))
             AND NULLIF(TRIM(COALESCE(m.Code,'')),'') IS NOT NULL
+            AND EXISTS(
+                SELECT 1 FROM MediaFiles f LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                 WHERE f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                   AND COALESCE(f.ExistsState,'')<>'Missing'
+                   AND (l.Id IS NULL OR (l.IsEnabled=1{(hasAvailabilityColumn ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty)}))
+            )
             AND NOT EXISTS(SELECT 1 FROM Tasks t WHERE t.TaskType='Sync' AND t.CurrentMovieId=m.Id AND t.Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled'))
             """;
         insert.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids)); insert.Parameters.AddWithValue("$at", queuedAt);
@@ -237,6 +244,8 @@ public sealed partial class MetadataSyncExecutor
                 ("$status", status), ("$summary", message), ("$error", status == "Completed" ? null : message), ("$at", Now()), ("$id", taskId));
             await logs.WriteAsync(taskId, status == "Completed" ? "Info" : "Warning", message, operation);
             health?.Invalidate();
+            SmartOrganizationReader.Invalidate(databasePath);
+            LibraryCacheVersion.BumpMetadata(databasePath);
         } catch (OperationCanceledException) {
             await using var db = await OpenAsync();
             string? state = await ScalarTextAsync(db, "SELECT Status FROM Tasks WHERE Id=$id", ("$id", taskId));

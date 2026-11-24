@@ -86,6 +86,38 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RecycleBinDeleteWithSiblingFileMissingPersistsReceiptAndUpdatesDb()
+    {
+        string extraPresent = Path.Combine(root, "extra-present.mp4");
+        string missingSibling = Path.Combine(root, "already-missing.mp4");
+        await File.WriteAllBytesAsync(extraPresent, [1, 2, 3, 4]);
+        await using (SqliteConnection db = await Open()) {
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(db, """
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES (2,1,$extra,$extra,'extra-present.mp4',4,'Video','Local',0,'Present',$at,$at),
+                       (3,1,$missing,$missing,'already-missing.mp4',0,'Video','Local',0,'Missing',$at,$at)
+                """, ("$extra", extraPresent), ("$missing", missingSibling), ("$at", at));
+        }
+
+        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database));
+        var preview = await service.PreviewAsync(new([1], "media", PreserveMovies: true, MediaFileIds: [2, 3]));
+        var launched = await service.ExecuteAsync(
+            new SafeDeletePreviewCommand([1], "media", PreserveMovies: true, MediaFileIds: [2, 3]),
+            new(preview.ConfirmationToken, true, 1, true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitDelete(launched.TaskId));
+            Assert.False(File.Exists(extraPresent));
+            Assert.True(File.Exists(media));
+            await using SqliteConnection verify = await Open();
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=1 AND MediaType='Video'"));
+            Assert.Equal(media, await Text(verify, "SELECT FilePath FROM MediaFiles WHERE MovieId=1 AND IsPrimary=1"));
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
     public async Task RestrictForeignKeyFailureRollsBackMovieDeleteAndPreservesAssociations()
     {
         await using(var db=await Open()) {

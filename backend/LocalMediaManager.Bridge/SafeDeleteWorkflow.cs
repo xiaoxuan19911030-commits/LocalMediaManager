@@ -351,7 +351,7 @@ public sealed partial class SafeDeleteWorkflowService(
                         payload.DuplicateMerges?.FirstOrDefault(plan => plan.SourceMovieId == item.MovieId), payload.DuplicateMerges, payload.PreserveMovies, payload.MediaFileIds, itemToken)
                     : payload.Mode == "media"
                     ? await DeleteMediaItemAsync(taskId, item, payload.DeleteDatabaseInfo, payload.PreserveMovies,
-                        previous?.Items.FirstOrDefault(result => result.MovieId == item.MovieId), metrics, itemToken)
+                        payload.MediaFileIds, previous?.Items.FirstOrDefault(result => result.MovieId == item.MovieId), metrics, itemToken)
                     : await DeleteMetadataItemAsync(item, metrics, itemToken);
                 lock (resultsGate) results.Add(result);
                 int done = Interlocked.Increment(ref completed);
@@ -435,6 +435,7 @@ public sealed partial class SafeDeleteWorkflowService(
             await SaveBatchMovieReceiptsAsync(taskId, chunkResults, token, db, tx);
             await tx.CommitAsync(token);
             LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
             metrics.TaskProgressWriteMs += progTimer.ElapsedMilliseconds;
             foreach (SafeDeleteMovieResult res in chunkResults)
                 await logs.EnqueueDetachedAsync(taskId, res.Status == "Success" ? "Info" : "Error", $"{res.Code}: {res.Message}", token);
@@ -1311,7 +1312,7 @@ public sealed partial class SafeDeleteWorkflowService(
     }
 
     private async Task<SafeDeleteMovieResult> DeleteMediaItemAsync(long taskId, SafeDeleteMoviePreview item, bool deleteDatabaseInfo, bool preserveMovie,
-        SafeDeleteMovieResult? previousReceipt, DeletePerformanceMetrics metrics, CancellationToken token)
+        IReadOnlyList<long>? mediaFileIds, SafeDeleteMovieResult? previousReceipt, DeletePerformanceMetrics metrics, CancellationToken token)
     {
         if (deleteDatabaseInfo && !preserveMovie && previousReceipt?.Status == "FilesDeletedPendingDatabase"
             && !await MovieExistsAsync(item.MovieId, token))
@@ -1321,9 +1322,11 @@ public sealed partial class SafeDeleteWorkflowService(
         if (preserveMovie)
         {
             // Duplicate-organizer preview orders the primary video first. Keep that representative
-            // when a Movie has multiple MediaFiles; a single-file candidate is still deletable.
+            // when a Movie has multiple MediaFiles; when specific MediaFileIds were chosen by the
+            // caller, BuildMoviePreviewAsync already scoped item.Files to those selections.
             List<SafeDeletePathPreview> videos = item.Files.Where(file => file.WillDelete && file.Kind == "Video").ToList();
-            filesToDelete = videos.Count > 1 ? videos.Skip(1) : videos;
+            bool explicitSelection = mediaFileIds is { Count: > 0 };
+            filesToDelete = !explicitSelection && videos.Count > 1 ? videos.Skip(1) : videos;
         }
         else filesToDelete = item.Files.Where(file => file.WillDelete);
         foreach (SafeDeletePathPreview file in filesToDelete) {
@@ -1360,16 +1363,22 @@ public sealed partial class SafeDeleteWorkflowService(
             }
         }
 
-        bool originalFailed = fileResults.Any(result => result.Kind == "Video" && result.Status != "Success");
+        bool hasRecycledVideo = fileResults.Any(result => result.Kind == "Video" && result.Status == "Success");
+        bool hasRealVideoFailure = fileResults.Any(result => result.Kind == "Video" && result.Status is "InUse" or "AccessDenied" or "DeleteFailed");
+        bool allVideosMissing = fileResults.Where(result => result.Kind == "Video").All(result => result.Status == "FileMissing");
+        bool originalFailed = hasRealVideoFailure || (allVideosMissing && !hasRecycledVideo);
         bool anyFailed = fileResults.Any(result => result.Status is "AccessDenied" or "InUse" or "DeleteFailed");
         if (originalFailed || anyFailed)
             return new(item.MovieId, item.Code, originalFailed ? "DeleteFailed" : "CompletedWithErrors",
-                "部分文件未删除，数据库记录已保留。", fileResults, null);
+                hasRecycledVideo
+                    ? "部分文件移入回收站后遇到占用或权限错误；已停步并保留当前数据库记录。"
+                    : "部分文件未删除，数据库记录已保留。",
+                fileResults, null);
 
         // Persist the physical result before touching database rows. If the
         // process stops between these two systems, recovery can safely replay
         // only the database phase from this receipt.
-        if (deleteDatabaseInfo && fileResults.Any(result => result.Kind == "Video" && result.Status == "Success"))
+        if (deleteDatabaseInfo && hasRecycledVideo)
             await SaveMovieReceiptAsync(taskId,
                 new(item.MovieId, item.Code, "FilesDeletedPendingDatabase", "文件已移入回收站，等待数据库更新。", fileResults, null),
                 CancellationToken.None);
@@ -1377,27 +1386,35 @@ public sealed partial class SafeDeleteWorkflowService(
         long? auditId = null;
         string message = "影片文件已移入回收站。";
         if (deleteDatabaseInfo && preserveMovie) {
-            await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-            var queryTimer = Stopwatch.StartNew();
-            long videoCount = await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video'", token, ("$movie", item.MovieId));
-            metrics.MediaFileQueryMs += queryTimer.ElapsedMilliseconds;
-            foreach (SafeDeleteFileResult deletedFile in fileResults.Where(result => result.Kind == "Video" && result.Status == "Success"))
-            {
-                if (videoCount == 1) {
-                    var writeTimer = Stopwatch.StartNew();
-                    await ExecuteAsync(connection, "UPDATE MediaFiles SET ExistsState='Missing',UpdatedAt=$at WHERE MovieId=$movie AND FilePath=$path", token,
-                        ("$movie", item.MovieId), ("$path", deletedFile.Path), ("$at", Now()));
-                    metrics.DatabaseWriteMs += writeTimer.ElapsedMilliseconds;
+            using var preservePermit = await MediaMutationGuard.EnterAsync(databasePath, item.MovieId,
+                fileResults.Where(r => r.Kind == "Video").Select(r => r.Path).ToArray(), token);
+            await SqliteBusyRetry.ExecuteAsync(async ct => {
+                await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, ct);
+                await using var tx = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
+                var queryTimer = Stopwatch.StartNew();
+                long videoCount = await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video'", ct, tx, ("$movie", item.MovieId));
+                metrics.MediaFileQueryMs += queryTimer.ElapsedMilliseconds;
+                foreach (SafeDeleteFileResult handledVideo in fileResults.Where(result => result.Kind == "Video" && result.Status is "Success" or "FileMissing"))
+                {
+                    if (videoCount == 1) {
+                        var writeTimer = Stopwatch.StartNew();
+                        await ExecuteAsync(connection, tx, "UPDATE MediaFiles SET ExistsState='Missing',UpdatedAt=$at WHERE MovieId=$movie AND FilePath=$path", ct,
+                            ("$movie", item.MovieId), ("$path", handledVideo.Path), ("$at", Now()));
+                        metrics.DatabaseWriteMs += writeTimer.ElapsedMilliseconds;
+                    }
+                    else {
+                        var writeTimer = Stopwatch.StartNew();
+                        await ExecuteAsync(connection, tx, "DELETE FROM MediaFiles WHERE MovieId=$movie AND FilePath=$path", ct,
+                            ("$movie", item.MovieId), ("$path", handledVideo.Path));
+                        metrics.DatabaseWriteMs += writeTimer.ElapsedMilliseconds;
+                        videoCount = await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video'", ct, tx, ("$movie", item.MovieId));
+                    }
                 }
-                else {
-                    var writeTimer = Stopwatch.StartNew();
-                    await ExecuteAsync(connection, "DELETE FROM MediaFiles WHERE MovieId=$movie AND FilePath=$path", token,
-                        ("$movie", item.MovieId), ("$path", deletedFile.Path));
-                    await EnsurePrimaryMediaFileExistsAsync(connection, null, item.MovieId, token);
-                    metrics.DatabaseWriteMs += writeTimer.ElapsedMilliseconds;
-                }
-            }
+                await EnsurePrimaryMediaFileExistsAsync(connection, tx, item.MovieId, ct);
+                await tx.CommitAsync(ct);
+            }, token, maxAttempts: 4);
             LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
             message = "重复媒体文件已移入回收站，影片及评分、收藏、标签和元数据已保留。";
         }
         else if (deleteDatabaseInfo) {
@@ -1406,6 +1423,7 @@ public sealed partial class SafeDeleteWorkflowService(
             MutationResult deleted = await writer.DeleteMovieAsync(item.MovieId, new(preview.ConfirmationToken), null, (ms, bytes) => { metrics.DatabaseBackupMs += ms; metrics.DatabaseBackupBytes += bytes; });
             metrics.DatabaseWriteMs += writeTimer.ElapsedMilliseconds;
             auditId = deleted.AuditId;
+            SmartOrganizationReader.Invalidate(databasePath);
             message = "影片文件已移入回收站，数据库记录已删除。";
         }
         return new(item.MovieId, item.Code, "Success", message, fileResults, auditId);

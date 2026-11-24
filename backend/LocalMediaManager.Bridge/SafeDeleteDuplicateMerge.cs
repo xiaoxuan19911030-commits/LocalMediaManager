@@ -32,7 +32,8 @@ public sealed partial class SafeDeleteWorkflowService
             command.Transaction = tx;
             command.CommandText = """
                 SELECT m.Id,COALESCE(s.IsFavorite,0),COALESCE(s.UserRating,0),
-                       COALESCE(s.HasUserRating,0),COALESCE(s.PlayCount,0),s.LastPlayedAt,s.Notes
+                       COALESCE(s.HasUserRating,CASE WHEN COALESCE(s.UserRating,0)>0 THEN 1 ELSE 0 END),
+                       COALESCE(s.PlayCount,0),s.LastPlayedAt,s.Notes
                 FROM Movies m LEFT JOIN UserMovieState s ON s.MovieId=m.Id
                 WHERE m.Id IN ($keep,$source)
                 """;

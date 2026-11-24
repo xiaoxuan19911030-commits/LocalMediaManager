@@ -272,8 +272,13 @@ public sealed partial class MetadataCompletionWorkflow
                     continue;
                 }
                 string[] fields = ManualWritableFields(row, current);
+                await using (SqliteConnection lockConn = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+                    HashSet<string> lockedFields = await MovieManualEditLocks.ReadLockedFieldsAsync(lockConn, null, row.MovieId, token);
+                    if (lockedFields.Count > 0)
+                        fields = fields.Where(f => !MovieManualEditLocks.IsLocked(lockedFields, f)).ToArray();
+                }
                 if (fields.Length == 0) {
-                    results.Add(new(row.MovieId, row.Number, "Skipped", [], "缺失字段已由其他任务补齐。"));
+                    results.Add(new(row.MovieId, row.Number, "Skipped", [], "缺失字段已由其他任务补齐或已手工锁定。"));
                     continue;
                 }
                 importTaskId = await CreateManualImportTaskAsync(row.MovieId, token);

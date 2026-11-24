@@ -229,6 +229,44 @@ public sealed class AutomationSchedulerContractTests
         Assert.Equal("DUPLICATE_OCCURRENCE", sameDay.Reason);
     }
 
+    [Fact]
+    public async Task SchedulerMarksSundayIncrementalSkippedByFullAndSurvivesHandlerException()
+    {
+        await WithFreshDatabaseAsync(async c =>
+        {
+            await Execute(c, "UPDATE AutomationPlans SET IsEnabled=1 WHERE PlanKey='library_scan'");
+            await Execute(c, "UPDATE AutomationPlanSchedules SET IsEnabled=1, ScheduleKind='daily', RunAt='00:01', DaysOfWeekMask=127 WHERE PlanId=(SELECT Id FROM AutomationPlans WHERE PlanKey='library_scan')");
+            var store = new AutomationPlanStore(c.DataSource);
+            var scheduler = new UnifiedAutomationScheduler(store, TimeSpan.FromMinutes(10));
+            var executedSchedules = new List<string>();
+            bool fullThrewOnce = false;
+            scheduler.RegisterHandler("LibraryScan", (_, schedule, _) => {
+                executedSchedules.Add(schedule.ScheduleKey);
+                if (!fullThrewOnce && schedule.ScheduleKey == "full") {
+                    fullThrewOnce = true;
+                    throw new InvalidOperationException("simulated transient handler error");
+                }
+                return Task.FromResult<long?>(null);
+            });
+
+            // First tick: full fails cleanly without throwing out of RunOnceAsync.
+            await scheduler.RunOnceAsync(CancellationToken.None);
+            Assert.True(fullThrewOnce);
+            // Reset both schedules and prior run records so second tick runs full cleanly and marks incremental SkippedByFull.
+            executedSchedules.Clear();
+            await Execute(c, "DELETE FROM AutomationPlanRuns WHERE PlanId=(SELECT Id FROM AutomationPlans WHERE PlanKey='library_scan')");
+            await Execute(c, "UPDATE AutomationPlanSchedules SET LastOccurrenceKey=NULL, LastRunAt=NULL, LastStatus=NULL WHERE PlanId=(SELECT Id FROM AutomationPlans WHERE PlanKey='library_scan')");
+            await scheduler.RunOnceAsync(CancellationToken.None);
+            // Third tick must NOT trigger incremental again on the same day.
+            await scheduler.RunOnceAsync(CancellationToken.None);
+
+            Assert.Contains("full", executedSchedules);
+            Assert.DoesNotContain("incremental", executedSchedules);
+            string? incStatus = await ScalarText(c, "SELECT LastStatus FROM AutomationPlanSchedules WHERE PlanId=(SELECT Id FROM AutomationPlans WHERE PlanKey='library_scan') AND ScheduleKey='incremental'");
+            Assert.Equal("SkippedByFull", incStatus);
+        });
+    }
+
     private static async Task WithFreshDatabaseAsync(Func<SqliteConnection, Task> action)
     {
         string root = Path.Combine(Path.GetTempPath(), "lmm-automation-contract-tests", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);

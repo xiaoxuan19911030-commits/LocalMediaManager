@@ -1529,6 +1529,77 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         Assert.Equal(1, await Scalar(verify, $"SELECT COUNT(*) FROM TaskLogs WHERE TaskId={launch.TaskId} AND Message='数据库合并成功。'"));
     }
 
+    [Fact]
+    public async Task OverwriteAndNonOverwriteSyncRespectLockedUserImages()
+    {
+        string userPoster = Path.Combine(root, "user-locked-poster.png");
+        await File.WriteAllBytesAsync(userPoster, CreatePng(20, 20, SKColors.Blue));
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await InsertMovie(db, 1, "LOCK-IMG-001");
+            await Execute(db, """
+                INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,Width,Height,FileSize,IsPrimary,SourceProvider,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt,CreatedAt,UpdatedAt)
+                VALUES(1,NULL,'Poster',$path,20,20,100,1,'ManualUpload','User',1,0,'image/png','Valid',$at,$at,$at)
+                """, ("$path", userPoster), ("$at", at));
+            await Execute(db, "INSERT INTO Tasks(Id,TaskType,Status,Progress,TotalItems,CompletedItems,CreatedAt,CurrentMovieId) VALUES(1,'Sync','DownloadingImages',50,1,0,$at,1)", ("$at", at));
+        }
+
+        int networkHits = 0;
+        byte[] providerBytes = CreatePng(30, 30, SKColors.Red);
+        var factory = new FakeHttpClientFactory(_ => {
+            Interlocked.Increment(ref networkHits);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(providerBytes) };
+        });
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var downloader = new ImageDownloadService(factory);
+        var batch = await downloader.DownloadBatchAsync(resolver, new(1, "LOCK-IMG-001", "Locked"),
+            [new MetadataImage("Poster", "http://127.0.0.1/poster.jpg", "Test")], 15, overwriteExisting: true, CancellationToken.None);
+
+        Assert.Equal(0, networkHits);
+        Assert.Empty(batch.Images);
+
+        // Even if a SavedImage somehow reaches ApplyAsync (non-User), the DB writer must not hijack IsPrimary or overwrite locked user posters.
+        string extraPath = Path.Combine(root, "competing-provider.png");
+        await File.WriteAllBytesAsync(extraPath, providerBytes);
+        var metadata = new ProviderMetadata("Test", "lock-img-001", "LOCK-IMG-001", "Title", null, null, null, null, null, null, null, null, [], [], []);
+        await new MetadataWriteService(Database).ApplyAsync(1, new(1, "LOCK-IMG-001", "Title", null, null, 0, null, null),
+            metadata, new([new("Poster", extraPath, "http://127.0.0.1/poster.jpg", providerBytes.Length, true, 30, 30, "image/png", "sha", "Provider", false, "Test")], null, [extraPath]),
+            overwrite: true, CancellationToken.None);
+
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Poster'"));
+        Assert.Equal(userPoster, await Text(verify, "SELECT FilePath FROM Images WHERE MovieId=1 AND ImageType='Poster' AND IsPrimary=1"));
+    }
+
+    [Fact]
+    public async Task ManualFieldLocksAndTargetedOverwriteRetainLockedFieldsAndRelations()
+    {
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, "CREATE TABLE IF NOT EXISTS MovieManualEdits(MovieId INTEGER NOT NULL, FieldName TEXT NOT NULL, UpdatedAt TEXT NOT NULL, PRIMARY KEY(MovieId, FieldName));");
+            await Execute(db, "INSERT INTO Movies(Id,Code,Title,Description,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'LOCK-META-001','Manual Title','Manual Desc',0,0,'pending','Test',$at,$at)", ("$at", at));
+            await Execute(db, "INSERT INTO Genres(Id,Name,NormalizedName) VALUES(1,'KeepGenre','KEEPGENRE'); INSERT INTO MovieGenres(MovieId,GenreId) VALUES(1,1);");
+            await Execute(db, "INSERT INTO Studios(Id,Name,NormalizedName) VALUES(1,'KeepStudio','KEEPSTUDIO'); INSERT INTO MovieStudios(MovieId,StudioId,RelationType) VALUES(1,1,'Studio');");
+            await Execute(db, "INSERT INTO Actors(Id,Name,NormalizedName,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'KeepActor','KEEPACTOR','Test',$at,$at); INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES(1,1,'',0);", ("$at", at));
+            await Execute(db, "INSERT INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES(1,'Title',$at),(1,'Description',$at),(1,'Actors',$at)", ("$at", at));
+            await Execute(db, "INSERT INTO Tasks(Id,TaskType,Status,Progress,TotalItems,CompletedItems,CreatedAt,CurrentMovieId) VALUES(1,'Sync','WritingMetadata',80,1,0,$at,1)", ("$at", at));
+        }
+
+        // Simulate RestrictToTargets(["Poster"]) when overwrite=true: Title/Description/Actors locked + Genres/Studio empty in restricted DTO.
+        var restricted = new ProviderMetadata("Test", "lock-meta-001", "LOCK-META-001", "Provider Overwrite Title", null,
+            null, null, null, null, null, null, "Provider Overwrite Desc", [], [], [], FieldSources: new Dictionary<string, string> { ["Title"] = "Test" });
+
+        await new MetadataWriteService(Database).ApplyAsync(1, new(1, "LOCK-META-001", "Manual Title", "Manual Desc", null, 0, null, null),
+            restricted, new([], null, []), overwrite: true, CancellationToken.None);
+
+        await using SqliteConnection verify = await Open();
+        Assert.Equal("Manual Title", await Text(verify, "SELECT Title FROM Movies WHERE Id=1"));
+        Assert.Equal("Manual Desc", await Text(verify, "SELECT Description FROM Movies WHERE Id=1"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MovieGenres WHERE MovieId=1 AND GenreId=1"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MovieStudios WHERE MovieId=1 AND StudioId=1"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MovieActors WHERE MovieId=1 AND ActorId=1"));
+    }
+
     public Task DisposeAsync() { try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
     private MetadataSyncExecutor CreateExecutor()
     {

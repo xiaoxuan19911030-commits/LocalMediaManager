@@ -65,6 +65,8 @@ public sealed class MovieGroupingWorkflowService(string databasePath)
         }
         long audit = await AuditAsync(connection, transaction, "MovieGroupRemove", groupId, new { groupId, movieId });
         await transaction.CommitAsync();
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         return new(true, groupId, audit, count <= 2 ? "影片分组已解除。影片和文件均保留。" : "影片已从分组中解除。影片和文件均保留。");
     }
 
@@ -77,6 +79,8 @@ public sealed class MovieGroupingWorkflowService(string databasePath)
         await ExecuteAsync(connection, transaction, "DELETE FROM MovieGroups WHERE Id=$group", ("$group", groupId));
         long audit = await AuditAsync(connection, transaction, "MovieGroupDelete", groupId, new { groupId, count });
         await transaction.CommitAsync();
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         return new(true, groupId, audit, "影片分组已删除；影片和实体文件均保留。");
     }
 
@@ -107,6 +111,8 @@ public sealed class MovieGroupingWorkflowService(string databasePath)
         await ExecuteAsync(connection, transaction, "UPDATE MovieGroups SET UpdatedAt=$at WHERE Id=$group", ("$at", Now()), ("$group", target));
         long audit = await AuditAsync(connection, transaction, append ? "MovieGroupAdd" : "MovieGroupCreate", target, new { GroupId = target, MovieIds = movies, CanonicalMovieId = canonical });
         await transaction.CommitAsync();
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         return new(true, target, audit, append ? "影片已加入分组；原影片和文件均保留。" : "影片分组已创建；原影片和文件均保留。");
     }
 
@@ -115,11 +121,21 @@ public sealed class MovieGroupingWorkflowService(string databasePath)
         foreach (long movie in movieIds) {
             await using SqliteCommand command = connection.CreateCommand(); command.Transaction = transaction;
             command.CommandText = """
-                SELECT COUNT(*) FROM Movies m WHERE m.Id=$movie AND EXISTS(SELECT 1 FROM MediaFiles f WHERE f.MovieId=m.Id)
-                  AND NOT EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=m.Id AND COALESCE(l.IsFolder,0)=1)
+                SELECT COUNT(*) FROM Movies m
+                 WHERE m.Id=$movie
+                   AND EXISTS(
+                       SELECT 1 FROM MediaFiles f
+                       JOIN Libraries l ON l.Id=f.LibraryId
+                      WHERE f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                        AND COALESCE(f.ExistsState,'')<>'Missing' AND l.IsEnabled=1
+                        AND l.LibraryType='Standard' AND COALESCE(l.IsFolder,0)=0)
+                   AND NOT EXISTS(
+                       SELECT 1 FROM MediaFiles f
+                       JOIN Libraries l ON l.Id=f.LibraryId
+                      WHERE f.MovieId=m.Id AND (COALESCE(l.IsFolder,0)=1 OR l.LibraryType<>'Standard'))
                 """;
             command.Parameters.AddWithValue("$movie", movie);
-            if (Convert.ToInt64(await command.ExecuteScalarAsync()) != 1) throw new InvalidOperationException("文件夹媒体库影片不能参与手动聚合，或影片不存在。");
+            if (Convert.ToInt64(await command.ExecuteScalarAsync()) != 1) throw new InvalidOperationException("仅启用中的标准在库影片可以参与手动聚合（缺失或文件夹媒体库影片不可加入）。");
         }
     }
 

@@ -210,6 +210,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         int imageParallelism = ImagePipelineValidationDiagnostics.IsEnabled ? 1 : Math.Min(4, Math.Max(1, images.Count));
         int completed = 0;
         MediaStorageSettingsDto storageSettings = await pathResolver.GetSettingsAsync(cancellationToken);
+        HashSet<string> protectedTypes = await MovieManualEditLocks.ReadProtectedMovieImageTypesAsync(pathResolver.DatabasePath, movie.Id, cancellationToken);
         string temporaryRoot = Path.Combine(storageSettings.RootPath, ".lmm-temp", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temporaryRoot);
         try {
@@ -218,6 +219,8 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
                 int? index = entry.Index;
                 cancellationToken.ThrowIfCancellationRequested();
                 string normalizedType = MediaStoragePathResolver.NormalizeResourceType(image.Type);
+                if (protectedTypes.Contains(normalizedType))
+                    return;
                 ImageDownloadOptions? imageOptions = optionsForImage?.Invoke(image) ?? options;
                 int retryCount = 0;
                 try {
@@ -564,28 +567,38 @@ public sealed class MetadataWriteService(string databasePath)
             VALUES($task,$movie,$provider,$before,$at); SELECT last_insert_rowid();
             """, ("$task", taskId), ("$movie", movie.Id), ("$provider", metadata.Provider), ("$before", before), ("$at", Now()));
 
-        bool codeManuallyLocked = await IsFieldManuallyLockedAsync(connection, transaction, movie.Id, "Code");
-        bool actorsManuallyLocked = await IsFieldManuallyLockedAsync(connection, transaction, movie.Id, "Actors");
+        HashSet<string> manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(connection, transaction, movie.Id, cancellationToken);
+        bool codeManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Code");
+        bool actorsManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Actors");
+        bool titleManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Title");
+        bool originalTitleManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "OriginalTitle");
+        bool descriptionManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Description");
+        bool releaseDateManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "ReleaseDate");
+        bool durationManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "DurationSeconds");
+        bool ratingManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "ProviderRating");
         using (WriterDiagnostics.BeginStage("MW_MOVIE_WRITE", taskId.ToString(), "Movies"))
             await ExecuteAsync(connection, transaction, """
             UPDATE Movies SET
               Code=CASE WHEN $codeLocked=1 THEN Code WHEN $overwrite=1 THEN COALESCE($code,Code) WHEN trim(ifnull(Code,''))='' OR $normalizeCode=1 THEN $code ELSE Code END,
-              Title=CASE WHEN $overwrite=1 THEN COALESCE($title,Title) WHEN trim(ifnull(Title,''))='' OR Title=Code THEN COALESCE($title,Title) ELSE Title END,
-              OriginalTitle=CASE WHEN $overwrite=1 THEN COALESCE($original,OriginalTitle) WHEN trim(ifnull(OriginalTitle,''))='' THEN $original ELSE OriginalTitle END,
-              SortTitle=CASE WHEN $overwrite=1 THEN COALESCE($title,SortTitle) WHEN trim(ifnull(SortTitle,''))='' OR SortTitle=Code THEN COALESCE($title,SortTitle) ELSE SortTitle END,
-              Description=CASE WHEN $overwrite=1 THEN COALESCE($description,Description) WHEN trim(ifnull(Description,''))='' THEN $description ELSE Description END,
-              ReleaseDate=CASE WHEN $overwrite=1 THEN COALESCE($release,ReleaseDate) WHEN trim(ifnull(ReleaseDate,''))='' THEN $release ELSE ReleaseDate END,
-              DurationSeconds=CASE WHEN $overwrite=1 THEN COALESCE($duration,DurationSeconds) WHEN DurationSeconds=0 THEN COALESCE($duration,0) ELSE DurationSeconds END,
-              ProviderRating=CASE WHEN $overwrite=1 THEN COALESCE($rating,ProviderRating) WHEN ProviderRating IS NULL OR ProviderRating=0 THEN $rating ELSE ProviderRating END,
+              Title=CASE WHEN $titleLocked=1 THEN Title WHEN $overwrite=1 THEN COALESCE($title,Title) WHEN trim(ifnull(Title,''))='' OR Title=Code THEN COALESCE($title,Title) ELSE Title END,
+              OriginalTitle=CASE WHEN $originalLocked=1 THEN OriginalTitle WHEN $overwrite=1 THEN COALESCE($original,OriginalTitle) WHEN trim(ifnull(OriginalTitle,''))='' THEN $original ELSE OriginalTitle END,
+              SortTitle=CASE WHEN $titleLocked=1 THEN SortTitle WHEN $overwrite=1 THEN COALESCE($title,SortTitle) WHEN trim(ifnull(SortTitle,''))='' OR SortTitle=Code THEN COALESCE($title,SortTitle) ELSE SortTitle END,
+              Description=CASE WHEN $descriptionLocked=1 THEN Description WHEN $overwrite=1 THEN COALESCE($description,Description) WHEN trim(ifnull(Description,''))='' THEN $description ELSE Description END,
+              ReleaseDate=CASE WHEN $releaseLocked=1 THEN ReleaseDate WHEN $overwrite=1 THEN COALESCE($release,ReleaseDate) WHEN trim(ifnull(ReleaseDate,''))='' THEN $release ELSE ReleaseDate END,
+              DurationSeconds=CASE WHEN $durationLocked=1 THEN DurationSeconds WHEN $overwrite=1 THEN COALESCE($duration,DurationSeconds) WHEN DurationSeconds=0 THEN COALESCE($duration,0) ELSE DurationSeconds END,
+              ProviderRating=CASE WHEN $ratingLocked=1 THEN ProviderRating WHEN $overwrite=1 THEN COALESCE($rating,ProviderRating) WHEN ProviderRating IS NULL OR ProviderRating=0 THEN $rating ELSE ProviderRating END,
               NfoPath=CASE WHEN $overwrite=1 THEN COALESCE($nfo,NfoPath) WHEN trim(ifnull(NfoPath,''))='' THEN $nfo ELSE NfoPath END,
               IsScraped=CASE WHEN $markScraped=1 THEN 1 ELSE IsScraped END,
               ScrapeStatus=CASE WHEN $markScraped=1 THEN 'complete' ELSE ScrapeStatus END,UpdatedAt=$at
             WHERE Id=$movie
             """, ("$code", metadata.Code), ("$title", metadata.Title), ("$description", metadata.Description),
             ("$original", metadata.OriginalTitle), ("$release", metadata.ReleaseDate), ("$duration", metadata.DurationSeconds),
-            ("$rating", metadata.Rating), ("$nfo", files.NfoPath), ("$overwrite", overwrite ? 1 : 0), ("$codeLocked", codeManuallyLocked ? 1 : 0),
-            ("$normalizeCode", normalizeEquivalentCode ? 1 : 0), ("$markScraped", markScraped ? 1 : 0),
-             ("$at", Now()), ("$movie", movie.Id));
+            ("$rating", metadata.Rating), ("$nfo", files.NfoPath), ("$overwrite", overwrite ? 1 : 0),
+            ("$codeLocked", codeManuallyLocked ? 1 : 0), ("$titleLocked", titleManuallyLocked ? 1 : 0),
+            ("$originalLocked", originalTitleManuallyLocked ? 1 : 0), ("$descriptionLocked", descriptionManuallyLocked ? 1 : 0),
+            ("$releaseLocked", releaseDateManuallyLocked ? 1 : 0), ("$durationLocked", durationManuallyLocked ? 1 : 0),
+            ("$ratingLocked", ratingManuallyLocked ? 1 : 0), ("$normalizeCode", normalizeEquivalentCode ? 1 : 0),
+            ("$markScraped", markScraped ? 1 : 0), ("$at", Now()), ("$movie", movie.Id));
         using (WriterDiagnostics.BeginStage("MW_EXTERNAL_IDS", taskId.ToString(), "ExternalIds"))
             await ExecuteAsync(connection, transaction,
             "INSERT OR IGNORE INTO ExternalIds(EntityType,EntityId,Provider,ExternalId) VALUES('Movie',$movie,$provider,$external)",
@@ -597,14 +610,19 @@ public sealed class MetadataWriteService(string databasePath)
         bool writeSeries = SourceProvided(metadata, "Series", metadata.Series);
         bool replaceDirector = overwrite && writeDirector;
         bool replaceSeries = overwrite && writeSeries;
+        bool replaceGenres = overwrite && metadata.Genres.Count > 0;
+        bool replaceStudios = overwrite && (!string.IsNullOrWhiteSpace(metadata.Studio) || !string.IsNullOrWhiteSpace(metadata.Publisher));
+        bool replaceActors = overwrite && !actorsManuallyLocked && metadata.Actors.Count > 0;
         using (WriterDiagnostics.BeginStage("MW_GENRES", taskId.ToString(), "Genres"))
         {
         if (overwrite) {
-            await ExecuteAsync(connection, transaction, "DELETE FROM MovieGenres WHERE MovieId=$movie", ("$movie", movie.Id));
+            if (replaceGenres)
+                await ExecuteAsync(connection, transaction, "DELETE FROM MovieGenres WHERE MovieId=$movie", ("$movie", movie.Id));
             if (replaceSeries)
                 await ExecuteAsync(connection, transaction, "DELETE FROM MovieSeries WHERE MovieId=$movie", ("$movie", movie.Id));
-            await ExecuteAsync(connection, transaction, "DELETE FROM MovieStudios WHERE MovieId=$movie", ("$movie", movie.Id));
-            if (!actorsManuallyLocked)
+            if (replaceStudios)
+                await ExecuteAsync(connection, transaction, "DELETE FROM MovieStudios WHERE MovieId=$movie", ("$movie", movie.Id));
+            if (replaceActors)
                 await ExecuteAsync(connection, transaction, "DELETE FROM MovieActors WHERE MovieId=$movie", ("$movie", movie.Id));
             if (replaceDirector && await TableExistsAsync(connection, transaction, "MovieDirectors"))
                 await ExecuteAsync(connection, transaction, "DELETE FROM MovieDirectors WHERE MovieId=$movie", ("$movie", movie.Id));
@@ -650,7 +668,19 @@ public sealed class MetadataWriteService(string databasePath)
         }
         using (WriterDiagnostics.BeginStage("MW_IMAGES", taskId.ToString(), "Images"))
         {
-        foreach (SavedImage image in files.Images)
+        foreach (SavedImage image in files.Images) {
+            bool isProvider = !string.Equals(image.Ownership, "User", StringComparison.OrdinalIgnoreCase);
+            if (isProvider) {
+                long lockedOrUserCount = await ScalarLongAsync(connection, transaction,
+                    "SELECT COUNT(*) FROM Images WHERE MovieId=$movie AND ActorId IS NULL AND ImageType=$type AND (IsLocked=1 OR Ownership='User')",
+                    ("$movie", movie.Id), ("$type", image.Type));
+                if (lockedOrUserCount > 0) continue;
+            }
+            long lockedPrimaryPoster = image.Type == "Poster"
+                ? await ScalarLongAsync(connection, transaction,
+                    "SELECT COUNT(*) FROM Images WHERE MovieId=$movie AND ActorId IS NULL AND ImageType='Poster' AND IsPrimary=1 AND (IsLocked=1 OR Ownership='User')",
+                    ("$movie", movie.Id))
+                : 0;
             await ExecuteAsync(connection, transaction, """
                 INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,SourceUrl,Width,Height,FileSize,FileHash,
                     IsPrimary,SourceProvider,DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt)
@@ -662,9 +692,10 @@ public sealed class MetadataWriteService(string databasePath)
                        AND lower(FilePath)=lower($path))
                 """, ("$movie", movie.Id), ("$type", image.Type), ("$path", image.Path), ("$url", image.SourceUrl),
                 ("$width", image.Width), ("$height", image.Height), ("$size", image.Size), ("$hash", image.FileHash),
-                ("$primary", image.Type == "Poster" ? 1 : 0), ("$provider", image.SourceProvider ?? metadata.Provider),
+                ("$primary", image.Type == "Poster" && lockedPrimaryPoster == 0 ? 1 : 0), ("$provider", image.SourceProvider ?? metadata.Provider),
                 ("$ownership", image.Ownership), ("$derived", image.IsDerived ? 1 : 0),
                 ("$content", image.ContentType), ("$at", Now()));
+        }
         }
         string applied = JsonSerializer.Serialize(new { metadata.Provider, metadata.ExternalId, metadata.Code, metadata.Title, metadata.OriginalTitle, metadata.Rating,
             metadata.Confidence, metadata.FieldSources, metadata.RawResponseHash,
@@ -676,6 +707,8 @@ public sealed class MetadataWriteService(string databasePath)
                 ("$applied", applied), ("$at", Now()), ("$id", snapshotId));
         using (WriterDiagnostics.BeginStage("MW_COMMIT", taskId.ToString(), "Commit"))
             await transaction.CommitAsync(cancellationToken);
+        SmartOrganizationReader.Invalidate(databasePath);
+        LibraryCacheVersion.BumpMetadata(databasePath);
         diagnostics?.Complete("commit");
         return applied;
     }
@@ -738,12 +771,6 @@ public sealed class MetadataWriteService(string databasePath)
     {
         await FilenameSuffixTagService.ReconcileMovieEditionsAndPrimaryAsync(c, tx, movieId);
         await FilenameSuffixTagService.ApplyForMovieAsync(c, tx, movieId, primaryFile, FilenameSuffixTagService.ExtractDedicatedFolderHint(primaryFile));
-    }
-
-    private static async Task<bool> IsFieldManuallyLockedAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, long movieId, string fieldName)
-    {
-        if (!await TableExistsAsync(c, tx, "MovieManualEdits")) return false;
-        return await ScalarLongAsync(c, tx, "SELECT COUNT(*) FROM MovieManualEdits WHERE MovieId=$id AND FieldName=$field", ("$id", movieId), ("$field", fieldName)) > 0;
     }
     private static async Task<long> EnsureActorAsync(SqliteConnection c, System.Data.Common.DbTransaction tx, string value, string source) {
         string name = value.Trim(); string normalized = Normalize(name);
@@ -971,6 +998,14 @@ public sealed partial class MetadataSyncExecutor(
         var taskIds = new List<long>(ids.Count);
         var batchCandidates = new List<(long LocalTaskId, long MovieId, string Code)>();
         var issues = new List<SyncBatchItemIssue>();
+        var skippedAutoSyncIds = new HashSet<long>();
+        if (IsAutomaticTrigger(trigger) && autoSyncFailures is not null) {
+            foreach (long id in ids) {
+                token.ThrowIfCancellationRequested();
+                if (await autoSyncFailures.ShouldSkipAsync(id, token))
+                    skippedAutoSyncIds.Add(id);
+            }
+        }
         await using SqliteConnection connection = await OpenAsync();
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder", transaction);
@@ -1009,6 +1044,10 @@ public sealed partial class MetadataSyncExecutor(
                     continue;
                 }
                 if (facts.ExistingTaskId > 0) { reused++; taskIds.Add(facts.ExistingTaskId); continue; }
+                if (skippedAutoSyncIds.Contains(movieId)) {
+                    skipped++; issues.Add(new(movieId, "该影片已连续 3 次因相同番号或资源问题自动同步失败，已跳过；手动同步仍可执行。"));
+                    continue;
+                }
                 long taskId = await InsertIdAsync(connection, transaction, "INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId) VALUES('Sync','Pending','Pending',$provider,0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();", ("$provider", "Auto"), ("$payload", JsonSerializer.Serialize(new { MovieId=movieId, Trigger=trigger, Overwrite=false, Source=(string?)null, TargetFields=targetFields })), ("$at", Now()), ("$movie", movieId));
                 created++; taskIds.Add(taskId); batchCandidates.Add((taskId, movieId, facts.Code));
             } catch (Exception error) when (error is KeyNotFoundException or InvalidOperationException or ArgumentException) {
@@ -1402,10 +1441,17 @@ public sealed partial class MetadataSyncExecutor(
             SyncMovie writeMovie = movie with { BaseUpdatedAt = currentUpdatedAt };
             string summary = await ApplyLocalMetadataAsync(taskId, writeMovie, metadata,
                 new(savedImages, nfoPath, createdPaths), overwrite, cancellationToken);
+            if (summary.StartsWith("后台结果已过期", StringComparison.Ordinal)) {
+                await SafeDeleteAsync(createdPaths);
+                await logs.EnqueueDetachedAsync(taskId, "Warning", summary, cancellationToken);
+                await FinishWithoutWriteAsync(taskId, "Blocked", "后台结果已过期，已保留最新数据", summary);
+                return;
+            }
             await logs.EnqueueDetachedAsync(taskId, "Info", $"数据库合并：{summary}", cancellationToken);
             await logs.EnqueueDetachedAsync(taskId, "Info", "数据库合并成功。", cancellationToken);
             await ImportMovieActorImagesBestEffortAsync(taskId, metadata, settings, targets, cancellationToken);
             health?.Invalidate();
+            SmartOrganizationReader.Invalidate(databasePath);
             await CompleteAsync(taskId, summary, partialFailures, cancellationToken);
             await SelectCoverFallbackAsync(movie.Id, automatic, cancellationToken);
             if (automatic && autoSyncFailures is not null)

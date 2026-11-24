@@ -848,6 +848,23 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
         return await service.GetAsync(launch.TaskId);
     }
 
+    [Fact]
+    public async Task DryRunExcludesManuallyLockedMovieManualEditsFieldsFromActionablePool()
+    {
+        await ExecuteAsync("CREATE TABLE IF NOT EXISTS MovieManualEdits(MovieId INTEGER NOT NULL, FieldName TEXT NOT NULL, UpdatedAt TEXT NOT NULL, PRIMARY KEY(MovieId, FieldName));");
+        await ExecuteAsync("UPDATE Movies SET Description=NULL WHERE Id=1; DELETE FROM MovieActors WHERE MovieId=1;");
+        await ExecuteAsync("INSERT INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES(1,'Actors',$at),(1,'Description',$at)", ("$at", Now()));
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(DefaultMetadata("MetaTube", "SONE-001", "Provider Desc", ["Provider Actor"])));
+
+        MetadataCompletionPreview preview = await ScanAsync(service, new(
+            Actors: true, Genres: false, Poster: false, Fanart: false, Nfo: false,
+            Description: true, Series: false, Director: false, Studio: false, ReleaseDate: false));
+
+        Assert.Equal("NoResult", preview.Status);
+        Assert.Equal(1, preview.Counts.ExcludedLocked);
+        Assert.Equal(0, preview.Counts.PlannedNetworkMovies);
+    }
+
     private async Task<MetadataCompletionPreview> ExecuteAsync(MetadataCompletionWorkflow service, MetadataCompletionScanCommand options)
     {
         MetadataCompletionPreview preview = await ScanAsync(service, options);

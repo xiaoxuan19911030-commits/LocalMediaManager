@@ -331,6 +331,73 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
         Assert.Null(UncodedTitleCleaner.ExtractBracketedProtagonistCandidate("【泄密】吉林少妇沈某家中"));
     }
 
+    [Fact]
+    public async Task ExecuteRespectsMovieManualEditsOnTitleAndActors()
+    {
+        string libRoot = Path.Combine(root, "media");
+        string file1 = Path.Combine(libRoot, "play.mp4");
+        Directory.CreateDirectory(libRoot);
+        await File.WriteAllBytesAsync(file1, [1, 2, 3, 4]);
+        var (actorId, _, _, _) = await new ActorCatalogService(Database).CreateCustomActorAsync(new("玩偶姐姐", "HongKongDoll"));
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'国产库',1,0,$at,$at,'Local',0)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$normRoot,1,$at,$at)",
+                ("$root", libRoot), ("$normRoot", libRoot.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,SortTitle,ReleaseDate,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'','用户人工标题','用户人工标题','',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(1,1,1,$p,$n,'play.mp4','.mp4',4,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", file1), ("$n", file1.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES(1,'Title',$at),(1,'Actors',$at)",
+                ("$at", at));
+        }
+
+        var organizer = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await organizer.DryRunAsync(new([1], "{VID}", null,
+            InformationSeparator: "+", ListSeparator: "+", UncodedTemplate: "{Title}",
+            UseRenameSettings: true,
+            CustomFileNames: new Dictionary<long, string> { [1] = "HongKongDoll 甜美陪玩.mp4" }));
+        Assert.Equal(1, preview.ValidItems);
+        Assert.Equal(actorId, preview.Items[0].DetectedActorId);
+
+        OrganizerLaunchResult launch = await organizer.ExecuteConfirmedAsync(preview.TaskId, new OrganizerExecuteCommand(
+            preview.ConfirmationToken,
+            SyncCleanTitles: true,
+            LinkDetectedActors: true));
+        await organizer.StartAsync(CancellationToken.None);
+        string? status = null;
+        for (int i = 0; i < 60 && status != "Completed"; i++) {
+            await Task.Delay(50);
+            await using var conn = new SqliteConnection($"Data Source={Database};Mode=ReadOnly");
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT Status FROM Tasks WHERE Id=$id";
+            cmd.Parameters.AddWithValue("$id", launch.TaskId);
+            status = Convert.ToString(await cmd.ExecuteScalarAsync());
+        }
+        await organizer.StopAsync(CancellationToken.None);
+
+        Assert.Equal("Completed", status);
+        await using var verify = new SqliteConnection($"Data Source={Database};Mode=ReadOnly");
+        await verify.OpenAsync();
+        await using (var t = verify.CreateCommand()) {
+            t.CommandText = "SELECT Title FROM Movies WHERE Id=1";
+            Assert.Equal("用户人工标题", Convert.ToString(await t.ExecuteScalarAsync()));
+        }
+        await using (var ma = verify.CreateCommand()) {
+            ma.CommandText = "SELECT COUNT(*) FROM MovieActors WHERE MovieId=1 AND ActorId=$actor";
+            ma.Parameters.AddWithValue("$actor", actorId);
+            Assert.Equal(0L, Convert.ToInt64(await ma.ExecuteScalarAsync()));
+        }
+    }
+
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)
     {
         await using var cmd = conn.CreateCommand();

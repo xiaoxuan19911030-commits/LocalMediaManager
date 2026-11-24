@@ -541,8 +541,10 @@ public sealed class MovieNumberManagementService(string databasePath, IMovieNumb
             await audit.ExecuteNonQueryAsync(cancellationToken);
         }
         await tx.CommitAsync(cancellationToken);
-        if (updated > 0 || suffixTagsAdded > 0)
+        if (updated > 0 || suffixTagsAdded > 0) {
             LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
+        }
         return new(updated, skipped, suffixTagsAdded,
             $"已批量修正 {updated} 部影片的标准番号（跳过 {skipped} 项），并补打 {suffixTagsAdded} 个自定义标签。");
     }

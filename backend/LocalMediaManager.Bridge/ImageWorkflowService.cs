@@ -263,9 +263,17 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, "image/jpeg", cancellationToken);
             if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "裁切图片校验失败。");
             File.Move(temporary, target, false);
-            await RegisterImageAsync(connection, movieId, "GeneratedCard", target, validation, "Generated", true, true, "ManualCrop", cancellationToken);
-            await ClearAutoFaceCoverCropAsync(connection, null, movieId, cancellationToken);
+            try {
+                await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+                await RegisterImageAsync(connection, movieId, "GeneratedCard", target, validation, "Generated", true, true, "ManualCrop", cancellationToken, transaction);
+                await ClearAutoFaceCoverCropAsync(connection, transaction, movieId, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            } catch {
+                TryDelete(target);
+                throw;
+            }
             LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
             await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
             return new(true, "卡图已裁切并保存到 WallCrops，缓存已刷新。");
         } catch {
@@ -411,9 +419,17 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         ImageRow row = await ReadImageRowAsync(connection, imageId, cancellationToken);
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, row.MovieId, [row.Path], cancellationToken);
-        await ExecuteAsync(connection, "DELETE FROM Images WHERE Id=$id", cancellationToken, ("$id", imageId));
-        if (preview.FileWillBeDeleted && row.Path is not null && File.Exists(row.Path)) File.Delete(row.Path);
+        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        try {
+            await ExecuteAsync(connection, transaction, "DELETE FROM Images WHERE Id=$id", cancellationToken, ("$id", imageId));
+            if (preview.FileWillBeDeleted && row.Path is not null && File.Exists(row.Path)) File.Delete(row.Path);
+            await transaction.CommitAsync(cancellationToken);
+        } catch {
+            try { await transaction.RollbackAsync(CancellationToken.None); } catch { }
+            throw;
+        }
         LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         if (row.MovieId.HasValue) await InvalidateMovieCacheAsync(connection, row.MovieId.Value, cancellationToken);
         return new(true, $"{Label(row.Type)} 已删除，缓存已刷新。");
     }
@@ -487,16 +503,19 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         }
 
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
-        await ExecuteAsync(connection,
+        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await ExecuteAsync(connection, transaction,
             "DELETE FROM Images WHERE MovieId=$movie AND ImageType='Screenshot' AND SourceProvider='GeneratedCover'",
             cancellationToken, ("$movie", movieId));
         foreach ((string path, ImageValidationResult validation) in validated)
         {
             bool primary = string.Equals(path, primaryPath, StringComparison.OrdinalIgnoreCase);
             await RegisterImageAsync(connection, movieId, "Screenshot", path, validation, "Generated", true, primary,
-                "GeneratedCover", cancellationToken);
+                "GeneratedCover", cancellationToken, transaction);
         }
+        await transaction.CommitAsync(cancellationToken);
         LibraryCacheVersion.BumpMetadata(databasePath);
+        SmartOrganizationReader.Invalidate(databasePath);
         await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
     }
 
@@ -540,7 +559,9 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         if (standardWithCode == 0) return false;
         return await ScalarLongAsync(connection, """
             SELECT COUNT(*) FROM Images
-             WHERE MovieId=$movie AND Ownership='Provider' AND FilePath IS NOT NULL
+             WHERE MovieId=$movie
+               AND (Ownership IN ('Provider','User') OR IsLocked=1)
+               AND FilePath IS NOT NULL
             """, cancellationToken, ("$movie", movieId)) > 0;
     }
 
@@ -653,7 +674,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
     private async Task<bool> IsInsideControlledImageRootAsync(string path, CancellationToken cancellationToken)
     {
         string full = Path.GetFullPath(path);
-        string root = Path.GetFullPath(imageRoot);
+        string root = Path.GetFullPath(imageRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         return full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
             || await pathResolver.IsInsideMediaStorageAsync(path, cancellationToken);
     }
@@ -661,7 +682,8 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
     private bool IsInsideCache(string path)
     {
         string full = Path.GetFullPath(path);
-        return full.StartsWith(CacheRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        string cache = Path.GetFullPath(CacheRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return full.StartsWith(cache + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string DeleteToken(ImageRow row, bool fileWillBeDeleted)
@@ -906,7 +928,7 @@ public sealed class ImageGenerationTaskService(
                   FROM Movies m
                   JOIN MediaFiles f ON f.MovieId=m.Id AND f.MediaType='Video' AND f.IsPrimary=1 AND COALESCE(f.ExistsState,'')<>'Missing'
                   LEFT JOIN Libraries l ON l.Id=f.LibraryId
-                 WHERE 1=1{onlineFilter}
+                 WHERE COALESCE(l.IsEnabled,1)=1{onlineFilter}
                    AND NOT EXISTS (
                        SELECT 1 FROM Images i
                         WHERE i.MovieId=m.Id AND i.ImageType='Screenshot' AND NULLIF(TRIM(COALESCE(i.FilePath,'')),'') IS NOT NULL
@@ -1114,7 +1136,7 @@ public sealed class ImageGenerationTaskService(
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
         return await ScalarTextAsync(connection,
-            "SELECT FilePath FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' ORDER BY IsPrimary DESC,Id LIMIT 1",
+            "SELECT FilePath FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' AND COALESCE(ExistsState,'')<>'Missing' ORDER BY IsPrimary DESC,Id LIMIT 1",
             token, ("$movie", movieId));
     }
 

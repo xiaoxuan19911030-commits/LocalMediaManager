@@ -55,7 +55,7 @@ public sealed partial class SafeDeleteWorkflowService
         var results=new List<OrphanCleanupItem>();
         await using(var db=await OpenAsync(SqliteOpenMode.ReadOnly,token)) {
             string? json=await ScalarTextAsync(db,"SELECT ResultJson FROM Tasks WHERE Id=$id",token,("$id",taskId));
-            if(!string.IsNullOrWhiteSpace(json)) results.AddRange(JsonSerializer.Deserialize<OrphanCleanupResult>(json)!.Items.Where(i=>i.Status=="Success"));
+            if(!string.IsNullOrWhiteSpace(json)) results.AddRange(JsonSerializer.Deserialize<OrphanCleanupResult>(json)!.Items.Where(i=>i.Status is "Success" or "Superseded"));
         }
         var doneSet = results.Select(r => r.ResourceId).ToHashSet();
         OrphanResourceItem[] pendingItems = payload.Items.Where(i => !doneSet.Contains(i.Id)).ToArray();

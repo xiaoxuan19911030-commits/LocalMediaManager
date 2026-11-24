@@ -62,6 +62,7 @@ public sealed class MovieImageImporter(
         bool overwrite, CancellationToken cancellationToken, string? bearerToken = null, string? restrictedOrigin = null,
         string? cookie = null, ProviderNetworkSettingsDto? network = null, IReadOnlyList<string>? fallbackUrls = null)
     {
+        if (await HasProtectedActorAvatarAsync(actorId, cancellationToken)) return false;
         if (!overwrite && await HasActiveActorImageAsync(actorId, cancellationToken)) return false;
 
         using HttpClient client = network is null || network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
@@ -165,6 +166,12 @@ public sealed class MovieImageImporter(
         return ids.Count == 1 ? ids[0] : 0;
     }
 
+    private async Task<bool> HasProtectedActorAvatarAsync(long actorId, CancellationToken cancellationToken)
+    {
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);
+        return await MovieManualEditLocks.HasProtectedActorAvatarAsync(connection, null, actorId, cancellationToken);
+    }
+
     private async Task<bool> HasActiveActorImageAsync(long actorId, CancellationToken cancellationToken)
     {
         var candidates = new List<(string Path, string? ValidationStatus, long FileSize)>();
@@ -196,10 +203,12 @@ public sealed class MovieImageImporter(
         ImageValidationResult validation, bool overwrite, CancellationToken cancellationToken)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
+        if (await MovieManualEditLocks.HasProtectedActorAvatarAsync(connection, null, actorId, cancellationToken))
+            return;
         string at = DateTimeOffset.UtcNow.ToString("O");
         if (overwrite) {
             await using SqliteCommand demote = connection.CreateCommand();
-            demote.CommandText = "UPDATE Images SET IsPrimary=0, UpdatedAt=$at WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar' AND lower(FilePath)<>lower($path)";
+            demote.CommandText = "UPDATE Images SET IsPrimary=0, UpdatedAt=$at WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar' AND IsLocked=0 AND COALESCE(Ownership,'')<>'User' AND lower(FilePath)<>lower($path)";
             demote.Parameters.AddWithValue("$actor", actorId);
             demote.Parameters.AddWithValue("$path", path);
             demote.Parameters.AddWithValue("$at", at);
@@ -209,7 +218,9 @@ public sealed class MovieImageImporter(
         command.CommandText = """
             INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,SourceUrl,Width,Height,FileSize,FileHash,
                 IsPrimary,SourceProvider,DownloadedAt,CreatedAt,UpdatedAt,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt)
-            SELECT NULL,$actor,'ActorAvatar',$path,$url,$width,$height,$size,$hash,1,$provider,$at,$at,$at,
+            SELECT NULL,$actor,'ActorAvatar',$path,$url,$width,$height,$size,$hash,
+                CASE WHEN EXISTS(SELECT 1 FROM Images WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar' AND IsPrimary=1 AND (IsLocked=1 OR Ownership='User')) THEN 0 ELSE 1 END,
+                $provider,$at,$at,$at,
                 'Provider',0,0,$content,'Valid',$at
             WHERE NOT EXISTS (
                 SELECT 1 FROM Images
@@ -217,9 +228,11 @@ public sealed class MovieImageImporter(
                    AND lower(FilePath)=lower($path));
             UPDATE Images
                SET SourceUrl=$url,Width=$width,Height=$height,FileSize=$size,FileHash=$hash,
-                   IsPrimary=1,SourceProvider=$provider,DownloadedAt=$at,UpdatedAt=$at,
+                   IsPrimary=CASE WHEN EXISTS(SELECT 1 FROM Images WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar' AND IsPrimary=1 AND (IsLocked=1 OR Ownership='User')) THEN 0 ELSE 1 END,
+                   SourceProvider=$provider,DownloadedAt=$at,UpdatedAt=$at,
                    ContentType=$content,ValidationStatus='Valid',ValidatedAt=$at
              WHERE MovieId IS NULL AND ActorId=$actor AND ImageType='ActorAvatar'
+               AND IsLocked=0 AND COALESCE(Ownership,'')<>'User'
                AND lower(FilePath)=lower($path);
             """;
         command.Parameters.AddWithValue("$actor", actorId);

@@ -356,7 +356,9 @@ public sealed class FileOrganizerService(
                 if (await update.ExecuteNonQueryAsync(token) != 1) throw new InvalidOperationException("数据库路径在预览后发生变化，文件已恢复原路径。");
             }
 
-            if (syncCleanTitles && !string.IsNullOrWhiteSpace(meta?.SuggestedCleanTitle)) {
+            HashSet<string> manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(connection, transaction, row.MovieId, token);
+            if (syncCleanTitles && !string.IsNullOrWhiteSpace(meta?.SuggestedCleanTitle)
+                && !MovieManualEditLocks.IsLocked(manualLocks, "Title")) {
                 string cleanTitle = meta.SuggestedCleanTitle.Trim();
                 await ExecuteAsync(connection, transaction,
                     "UPDATE Movies SET Title=$title, SortTitle=$title, UpdatedAt=$at WHERE Id=$movie",
@@ -368,7 +370,8 @@ public sealed class FileOrganizerService(
                 metadataUpdated = true;
             }
 
-            if (linkDetectedActors && meta?.DetectedActorId is > 0) {
+            if (linkDetectedActors && meta?.DetectedActorId is > 0
+                && !MovieManualEditLocks.IsLocked(manualLocks, "Actors")) {
                 long nextOrder = await ScalarLongTxAsync(connection, transaction,
                     "SELECT COALESCE(MAX(SortOrder),-1)+1 FROM MovieActors WHERE MovieId=$movie",
                     ("$movie", row.MovieId));

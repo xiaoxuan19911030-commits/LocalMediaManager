@@ -233,6 +233,8 @@ public sealed class MetadataRepairWorkflow(
             """, cancellationToken, ("$summary", $"已回滚 {audits.Count} 个元数据修复项目。"), ("$at", at), ("$id", taskId));
         await transaction.CommitAsync(cancellationToken);
         health.Invalidate();
+        SmartOrganizationReader.Invalidate(databasePath);
+        LibraryCacheVersion.BumpMetadata(databasePath);
         await logs.WriteAsync(taskId, "Warning", $"元数据修复会话已回滚：{audits.Count} 项。", cancellationToken);
         return new(taskId, "Completed", $"已回滚 {audits.Count} 个修复项目。");
     }
@@ -331,6 +333,28 @@ public sealed class MetadataRepairWorkflow(
             }
         }
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
+        // Precompute existing resource paths for all target movies BEFORE beginning the write transaction
+        // so SQLite write locks never stall on filesystem probes via lmm_file_exists.
+        var precheckedExisting = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        if (safe.Length > 0) {
+            var pathsToProbe = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            foreach (MetadataRepairCandidate item in safe) {
+                if (!string.IsNullOrWhiteSpace(item.CurrentDatabasePath)) pathsToProbe.Add(item.CurrentDatabasePath);
+            }
+            string movieIdsJson = JsonSerializer.Serialize(safe.Select(i => i.MovieId).Distinct().ToArray());
+            await using (SqliteCommand q = connection.CreateCommand()) {
+                q.CommandText = "SELECT FilePath FROM Images WHERE MovieId IN (SELECT value FROM json_each($mids)) AND FilePath IS NOT NULL UNION ALL SELECT NfoPath FROM Movies WHERE Id IN (SELECT value FROM json_each($mids)) AND NfoPath IS NOT NULL";
+                q.Parameters.AddWithValue("$mids", movieIdsJson);
+                await using SqliteDataReader r = await q.ExecuteReaderAsync(token);
+                while (await r.ReadAsync(token)) {
+                    if (!r.IsDBNull(0)) pathsToProbe.Add(r.GetString(0));
+                }
+            }
+            foreach (string probePath in pathsToProbe) {
+                token.ThrowIfCancellationRequested();
+                if (FileExists(probePath)) precheckedExisting.Add(probePath);
+            }
+        }
         RepairPlanDocument committedPlan;
         string summary;
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
@@ -340,7 +364,7 @@ public sealed class MetadataRepairWorkflow(
                 token.ThrowIfCancellationRequested();
                 if (!await IsMovieStillEligibleDbAsync(connection, transaction, item, token))
                     throw new InvalidOperationException($"影片 {item.Number} 在预览后发生变化，请重新 Dry Run。");
-                ApplyResult result = await ApplyItemAsync(connection, transaction, taskId, rollbackToken, item, precheckedSizes, precheckedDirAvailable, token);
+                ApplyResult result = await ApplyItemAsync(connection, transaction, taskId, rollbackToken, item, precheckedSizes, precheckedDirAvailable, precheckedExisting, token);
                 int itemIndex = itemIndexes[item.ItemId];
                 if (result.Applied) {
                     applied++;
@@ -375,6 +399,8 @@ public sealed class MetadataRepairWorkflow(
         }
 
         health.Invalidate();
+        SmartOrganizationReader.Invalidate(databasePath);
+        LibraryCacheVersion.BumpMetadata(databasePath);
         MetadataRepairProjection? after = null;
         string? analysisError = null;
         try { after = Projection(await RunFullHealthAnalysisAsync()); }
@@ -846,12 +872,16 @@ public sealed class MetadataRepairWorkflow(
 
     private static async Task<List<MovieRow>> ReadStandardMoviesAsync(SqliteConnection connection, CancellationToken token)
     {
+        bool hasFolder = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "IsFolder", token);
+        bool hasAvailability = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "AvailabilityStatus", token);
+        string folderFilter = hasFolder ? " AND COALESCE(l.IsFolder,0)=0" : string.Empty;
+        string onlineFilter = hasAvailability ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty;
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT m.Id,COALESCE(m.Code,''),f.Id,f.FilePath,f.FileName
               FROM Movies m
               JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
-              JOIN Libraries l ON l.Id=f.LibraryId AND l.IsEnabled=1 AND l.LibraryType='Standard'
+              JOIN Libraries l ON l.Id=f.LibraryId AND l.IsEnabled=1 AND l.LibraryType='Standard'{folderFilter}{onlineFilter}
              WHERE COALESCE(f.ExistsState,'')<>'Missing'
                AND f.Id=(SELECT f2.Id FROM MediaFiles f2 WHERE f2.MovieId=m.Id AND f2.IsPrimary=1 AND f2.MediaType='Video' ORDER BY f2.Id LIMIT 1)
              ORDER BY m.Id
@@ -1009,14 +1039,15 @@ public sealed class MetadataRepairWorkflow(
         MetadataRepairCandidate item,
         IReadOnlyDictionary<string, long> precheckedSizes,
         IReadOnlyDictionary<string, bool> precheckedDirAvailable,
+        IReadOnlySet<string> precheckedExisting,
         CancellationToken token)
     {
         MutationSnapshot before = await CaptureSnapshotAsync(connection, transaction, item, token);
         bool applied = item.Action switch {
-            "RegisterImage" => await RegisterImageAsync(connection, transaction, item, precheckedSizes, token),
-            "RepairImagePath" => await RepairImagePathAsync(connection, transaction, item, precheckedSizes, token),
-            "MarkMissing" => await MarkMissingAsync(connection, transaction, item, precheckedDirAvailable, token),
-            "LinkNfo" or "RepairNfoPath" => await LinkNfoAsync(connection, transaction, item, token),
+            "RegisterImage" => await RegisterImageAsync(connection, transaction, item, precheckedSizes, precheckedExisting, token),
+            "RepairImagePath" => await RepairImagePathAsync(connection, transaction, item, precheckedSizes, precheckedExisting, token),
+            "MarkMissing" => await MarkMissingAsync(connection, transaction, item, precheckedDirAvailable, precheckedExisting, token),
+            "LinkNfo" or "RepairNfoPath" => await LinkNfoAsync(connection, transaction, item, precheckedExisting, token),
             _ => false,
         };
         if (!applied) return new(false);
@@ -1030,11 +1061,11 @@ public sealed class MetadataRepairWorkflow(
     }
 
     private static async Task<bool> RegisterImageAsync(SqliteConnection connection, SqliteTransaction transaction, MetadataRepairCandidate item,
-        IReadOnlyDictionary<string, long> precheckedSizes, CancellationToken token)
+        IReadOnlyDictionary<string, long> precheckedSizes, IReadOnlySet<string> precheckedExisting, CancellationToken token)
     {
         if (item.CandidatePath is null) return false;
         if (item.ResourceType is "Poster" or "Fanart"
-            && await HasValidResourceAsync(connection, transaction, item.MovieId, item.ResourceType, token)) return false;
+            && await HasValidResourceAsync(connection, transaction, item.MovieId, item.ResourceType, precheckedExisting, token)) return false;
         if (await ExactImagePathExistsAsync(connection, transaction, item.MovieId, item.ResourceType, item.CandidatePath, token)) return false;
         if (await PathOwnedByOtherMovieAsync(connection, transaction, item.MovieId, item.CandidatePath, token))
             throw new InvalidOperationException($"候选图片已关联其他影片：{item.CandidatePath}");
@@ -1048,36 +1079,39 @@ public sealed class MetadataRepairWorkflow(
     }
 
     private static async Task<bool> RepairImagePathAsync(SqliteConnection connection, SqliteTransaction transaction, MetadataRepairCandidate item,
-        IReadOnlyDictionary<string, long> precheckedSizes, CancellationToken token)
+        IReadOnlyDictionary<string, long> precheckedSizes, IReadOnlySet<string> precheckedExisting, CancellationToken token)
     {
         if (item.ExistingRecordId is null || item.CandidatePath is null) return false;
-        if (await HasValidResourceAsync(connection, transaction, item.MovieId, item.ResourceType, token)) return false;
+        if (item.CurrentDatabasePath is not null && precheckedExisting.Contains(item.CurrentDatabasePath)) return false;
+        if (await HasValidResourceAsync(connection, transaction, item.MovieId, item.ResourceType, precheckedExisting, token)) return false;
         if (await PathOwnedByOtherMovieAsync(connection, transaction, item.MovieId, item.CandidatePath, token))
             throw new InvalidOperationException($"候选图片已关联其他影片：{item.CandidatePath}");
         long fileSize = precheckedSizes.TryGetValue(item.ItemId, out long cachedSize) ? cachedSize : new FileInfo(item.CandidatePath).Length;
         return await ExecuteAsync(connection, transaction, """
             UPDATE Images SET FilePath=$path,FileSize=$size,ValidationStatus='Valid',ValidatedAt=$at,UpdatedAt=$at
-             WHERE Id=$id AND MovieId=$movie AND (FilePath=$before OR (FilePath IS NULL AND $before IS NULL))
-               AND lmm_file_exists(FilePath)=0
+             WHERE Id=$id AND MovieId=$movie AND IsLocked=0 AND COALESCE(Ownership,'')<>'User'
+               AND (FilePath=$before OR (FilePath IS NULL AND $before IS NULL))
             """, token, ("$path", item.CandidatePath), ("$size", fileSize), ("$at", Now()),
             ("$id", item.ExistingRecordId), ("$movie", item.MovieId), ("$before", item.CurrentDatabasePath)) == 1;
     }
 
     private static async Task<bool> MarkMissingAsync(SqliteConnection connection, SqliteTransaction transaction, MetadataRepairCandidate item,
-        IReadOnlyDictionary<string, bool> precheckedDirAvailable, CancellationToken token)
+        IReadOnlyDictionary<string, bool> precheckedDirAvailable, IReadOnlySet<string> precheckedExisting, CancellationToken token)
     {
         string dir = Path.GetDirectoryName(FullPath(item.CurrentDatabasePath ?? string.Empty)) ?? string.Empty;
         bool dirAvailable = precheckedDirAvailable.TryGetValue(dir, out bool cached) ? cached : DirectoryAvailable(dir);
         if (item.ExistingRecordId is null || !dirAvailable) return false;
+        if (item.CurrentDatabasePath is not null && precheckedExisting.Contains(item.CurrentDatabasePath)) return false;
         return await ExecuteAsync(connection, transaction, """
             UPDATE Images SET ValidationStatus='Missing',ValidatedAt=$at,UpdatedAt=$at
              WHERE Id=$id AND MovieId=$movie AND (FilePath=$before OR (FilePath IS NULL AND $before IS NULL))
-               AND lmm_file_exists(FilePath)=0 AND ValidationStatus<>'Missing'
+               AND ValidationStatus<>'Missing'
             """, token, ("$at", Now()), ("$id", item.ExistingRecordId), ("$movie", item.MovieId),
             ("$before", item.CurrentDatabasePath)) == 1;
     }
 
-    private static async Task<bool> LinkNfoAsync(SqliteConnection connection, SqliteTransaction transaction, MetadataRepairCandidate item, CancellationToken token)
+    private static async Task<bool> LinkNfoAsync(SqliteConnection connection, SqliteTransaction transaction, MetadataRepairCandidate item,
+        IReadOnlySet<string> precheckedExisting, CancellationToken token)
     {
         if (item.CandidatePath is null) return false;
         await using SqliteCommand current = connection.CreateCommand();
@@ -1085,7 +1119,7 @@ public sealed class MetadataRepairWorkflow(
         current.CommandText = "SELECT NfoPath FROM Movies WHERE Id=$movie";
         current.Parameters.AddWithValue("$movie", item.MovieId);
         string? existing = (await current.ExecuteScalarAsync(token))?.ToString();
-        if (MetadataHealthDefinition.FileExists(existing)) return false;
+        if (!string.IsNullOrWhiteSpace(existing) && precheckedExisting.Contains(existing)) return false;
         string at = Now();
         await ExecuteAsync(connection, transaction, "UPDATE Movies SET NfoPath=$path,UpdatedAt=$at WHERE Id=$movie",
             token, ("$path", item.CandidatePath), ("$at", at), ("$movie", item.MovieId));
@@ -1099,21 +1133,26 @@ public sealed class MetadataRepairWorkflow(
 
     private static async Task<bool> IsMovieStillEligibleDbAsync(SqliteConnection connection, SqliteTransaction transaction, MetadataRepairCandidate item, CancellationToken token)
     {
+        bool hasFolder = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "IsFolder", token, transaction);
+        bool hasAvailability = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "AvailabilityStatus", token, transaction);
+        string folderFilter = hasFolder ? " AND COALESCE(l.IsFolder,0)=0" : string.Empty;
+        string onlineFilter = hasAvailability ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty;
         await using SqliteCommand command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
+        command.CommandText = $"""
             SELECT COUNT(*) FROM Movies m
              WHERE m.Id=$movie AND upper(trim(COALESCE(m.Code,'')))=$code
                AND EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId
                    WHERE f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' AND l.IsEnabled=1
-                     AND l.LibraryType='Standard' AND COALESCE(f.ExistsState,'')<>'Missing')
+                     AND l.LibraryType='Standard'{folderFilter}{onlineFilter} AND COALESCE(f.ExistsState,'')<>'Missing')
             """;
         command.Parameters.AddWithValue("$movie", item.MovieId);
         command.Parameters.AddWithValue("$code", item.Number);
         return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0L) == 1;
     }
 
-    private static async Task<bool> HasValidResourceAsync(SqliteConnection connection, SqliteTransaction transaction, long movieId, string type, CancellationToken token)
+    private static async Task<bool> HasValidResourceAsync(SqliteConnection connection, SqliteTransaction transaction, long movieId, string type,
+        IReadOnlySet<string> precheckedExisting, CancellationToken token)
     {
         string condition = type switch {
             "Fanart" => "ImageType IN ('Fanart','BigPic')",
@@ -1122,10 +1161,15 @@ public sealed class MetadataRepairWorkflow(
         };
         await using SqliteCommand command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = $"SELECT COUNT(*) FROM Images WHERE MovieId=$movie AND {condition} AND lmm_file_exists(FilePath)=1";
+        command.CommandText = $"SELECT FilePath FROM Images WHERE MovieId=$movie AND {condition} AND FilePath IS NOT NULL";
         command.Parameters.AddWithValue("$movie", movieId);
         command.Parameters.AddWithValue("$type", type);
-        return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0L) > 0;
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) {
+            if (!reader.IsDBNull(0) && precheckedExisting.Contains(reader.GetString(0)))
+                return true;
+        }
+        return false;
     }
 
     private static async Task<bool> ExactImagePathExistsAsync(SqliteConnection connection, SqliteTransaction transaction, long movieId, string type, string path, CancellationToken token)

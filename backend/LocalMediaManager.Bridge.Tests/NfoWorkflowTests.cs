@@ -221,6 +221,47 @@ public sealed class NfoWorkflowTests : IAsyncLifetime
         Assert.Equal("this path is a file", await File.ReadAllTextAsync(blockedOutput));
     }
 
+    [Fact]
+    public async Task ImportRespectsMovieManualEditsAndTagExclusions()
+    {
+        string path = Path.ChangeExtension(Video, ".nfo");
+        await File.WriteAllTextAsync(path, """
+            <movie>
+              <id>SPECIAL-001</id>
+              <title>NFO New Title</title>
+              <plot>NFO New Plot</plot>
+              <actor><name>NFO Actor</name></actor>
+              <tag>ExcludedTag</tag>
+              <tag>AllowedTag</tag>
+            </movie>
+            """);
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, """
+                CREATE TABLE IF NOT EXISTS MovieManualEdits(MovieId INTEGER NOT NULL, FieldName TEXT NOT NULL, UpdatedAt TEXT NOT NULL, PRIMARY KEY(MovieId, FieldName));
+                CREATE TABLE IF NOT EXISTS MovieTagExclusions(MovieId INTEGER NOT NULL, TagId INTEGER NOT NULL, CreatedAt TEXT NOT NULL, PRIMARY KEY(MovieId, TagId));
+                """);
+            await Execute(connection, "UPDATE Movies SET Title='User Title',Description='User Plot' WHERE Id=1");
+            await Execute(connection, "INSERT INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES(50,'ExcludedTag','EXCLUDEDTAG','User',$at,$at)", ("$at", at));
+            await Execute(connection, "INSERT INTO MovieTagExclusions(MovieId,TagId,CreatedAt) VALUES(1,50,$at)", ("$at", at));
+            await Execute(connection, "INSERT INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES(1,'Title',$at),(1,'Description',$at),(1,'Actors',$at)", ("$at", at));
+            await Execute(connection, "UPDATE AppSettings SET ValueJson='false' WHERE Key='nfo.import.fillEmptyOnly'");
+        }
+
+        var service = Service();
+        NfoPreview preview = await service.PreviewImportAsync(1);
+        NfoMutationResult imported = await service.ImportAsync(1, preview.ConfirmationToken);
+
+        Assert.True(imported.Changed);
+        await using SqliteConnection verify = await Open();
+        Assert.Equal("User Title", await Text(verify, "SELECT Title FROM Movies WHERE Id=1"));
+        Assert.Equal("User Plot", await Text(verify, "SELECT Description FROM Movies WHERE Id=1"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MovieActors WHERE MovieId=1"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MovieActors ma JOIN Actors a ON a.Id=ma.ActorId WHERE ma.MovieId=1 AND a.Name='NFO Actor'"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MovieTags WHERE MovieId=1 AND TagId=50"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=1 AND t.Name='AllowedTag'"));
+    }
+
     public Task DisposeAsync() { try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
     private NfoService Service() => new(Database, new MediaStoragePathResolver(Database, InstallRoot));
     private async Task<SqliteConnection> Open() { var connection = new SqliteConnection($"Data Source={Database}"); await connection.OpenAsync(); return connection; }

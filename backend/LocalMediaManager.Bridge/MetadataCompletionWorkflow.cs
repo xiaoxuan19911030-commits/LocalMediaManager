@@ -276,7 +276,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                 if (taskId is null) { await TaskQueueWakeup.WaitAsync(TaskQueueWakeup.MetadataCompletion, wakeVersion, TimeSpan.FromSeconds(3), stoppingToken); continue; }
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
                 cancellations[taskId.Value] = linked;
-                try { await ProcessClaimedTaskAsync(taskId.Value, linked.Token); }
+                try { await ProcessClaimedTaskAsync(taskId.Value, linked.Token, stoppingToken); }
                 finally { cancellations.TryRemove(taskId.Value, out _); }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
@@ -511,7 +511,7 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         if (taskId is not null) await ProcessClaimedTaskAsync(taskId.Value, cancellationToken);
     }
 
-    private async Task ProcessClaimedTaskAsync(long taskId, CancellationToken token)
+    private async Task ProcessClaimedTaskAsync(long taskId, CancellationToken token, CancellationToken stoppingToken = default)
     {
         try {
             await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
@@ -519,6 +519,9 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             if (task.Stage == "Analyze") await RunAnalyzeAsync(taskId, task, token);
             else if (task.Stage == "Execute") await RunExecuteAsync(taskId, task, token);
             else throw new InvalidOperationException($"未知补全阶段：{task.Stage}");
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) {
+            await MarkHostInterruptedAsync(taskId);
         }
         catch (OperationCanceledException) { await MarkPausedAsync(taskId); }
         catch (Exception error) { await MarkFailedAsync(taskId, error); }
@@ -612,6 +615,8 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             });
 
         health.Invalidate();
+        SmartOrganizationReader.Invalidate(databasePath);
+        LibraryCacheVersion.BumpMetadata(databasePath);
         MetadataHealthSummary after = await health.GetAsync(token);
         CompletionPlanDocument completedPlan = initial with {
             Items = items,
@@ -1025,6 +1030,18 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         bool hasDirectors = await TableExistsAsync(connection, "MovieDirectors", token)
             && await TableExistsAsync(connection, "Directors", token);
         List<CompletionMovieState> movies = await ReadMovieStatesAsync(connection, hasDirectors, token);
+        var manualLocksByMovie = new Dictionary<long, HashSet<string>>();
+        if (await TableExistsAsync(connection, "MovieManualEdits", token)) {
+            await using SqliteCommand lockQuery = connection.CreateCommand();
+            lockQuery.CommandText = "SELECT MovieId, FieldName FROM MovieManualEdits";
+            await using SqliteDataReader lockReader = await lockQuery.ExecuteReaderAsync(token);
+            while (await lockReader.ReadAsync(token)) {
+                long lockedMovieId = lockReader.GetInt64(0);
+                if (!manualLocksByMovie.TryGetValue(lockedMovieId, out HashSet<string>? set))
+                    manualLocksByMovie[lockedMovieId] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (!lockReader.IsDBNull(1)) set.Add(lockReader.GetString(1));
+            }
+        }
         var eligibleItems = new List<MetadataCompletionItem>();
         Dictionary<string, long> missing = KnownFields.ToDictionary(field => field, _ => 0L, StringComparer.OrdinalIgnoreCase);
         Dictionary<string, long> requests = CapabilityCatalog.ToDictionary(value => value.Provider, _ => 0L, StringComparer.OrdinalIgnoreCase);
@@ -1040,7 +1057,10 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
                 ?? MovieCodeNormalizer.Normalize(movie.Code)
                 ?? movie.Code.Trim().ToUpperInvariant();
             IReadOnlyList<string> requiredMissing = RequiredMissingFields(movie);
-            IReadOnlyList<string> protectedFields = ProtectedFields(movie).Where(selectedMissing.Contains).ToArray();
+            IReadOnlyList<string> protectedFields = ProtectedFields(
+                movie,
+                manualLocksByMovie.TryGetValue(movie.MovieId, out HashSet<string>? movieLocks) ? movieLocks : null)
+                .Where(selectedMissing.Contains).ToArray();
 
             if (!File.Exists(movie.VideoPath)) {
                 missingMedia++;
@@ -1172,12 +1192,18 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
         return result;
     }
 
-    private static IReadOnlyList<string> ProtectedFields(CompletionMovieState movie)
+    private static IReadOnlyList<string> ProtectedFields(CompletionMovieState movie, IReadOnlySet<string>? manualLocks = null)
     {
         var result = new List<string>();
         if (movie.PosterProtected) result.Add("Poster");
         if (movie.FanartProtected) result.Add("Fanart");
         if (movie.NfoProtected) result.Add("NFO");
+        if (manualLocks is { Count: > 0 }) {
+            foreach (string field in new[] { "Actors", "Genres", "Description", "Series", "Director", "Studio", "ReleaseDate" }) {
+                if (MovieManualEditLocks.IsLocked(manualLocks, field) && !result.Contains(field, StringComparer.OrdinalIgnoreCase))
+                    result.Add(field);
+            }
+        }
         return result;
     }
 
@@ -1700,6 +1726,19 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             await ExecuteSqlAsync(connection, null, """
                 UPDATE Tasks SET Status='Paused',CancellationRequested=1,
                     ResultSummary='任务已暂停，断点已保留。',UpdatedAt=$at
+                 WHERE Id=$id AND TaskType='MetadataCompletion' AND Status IN ('Pending','Running')
+                """, CancellationToken.None, ("$at", Now()), ("$id", taskId));
+        }
+        catch (Exception error) { Console.Error.WriteLine(error); }
+    }
+
+    private async Task MarkHostInterruptedAsync(long taskId)
+    {
+        try {
+            await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, CancellationToken.None);
+            await ExecuteSqlAsync(connection, null, """
+                UPDATE Tasks SET Status='Paused',CancellationRequested=0,
+                    ResultSummary='应用退出时任务中断；可从已保存断点继续。',UpdatedAt=$at
                  WHERE Id=$id AND TaskType='MetadataCompletion' AND Status IN ('Pending','Running')
                 """, CancellationToken.None, ("$at", Now()), ("$id", taskId));
         }

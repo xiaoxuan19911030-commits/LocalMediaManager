@@ -47,7 +47,13 @@ public sealed partial class SafeDeleteWorkflowService
                     lastRunnableCheck=System.Diagnostics.Stopwatch.GetTimestamp();
                 }
                 string directory=stack.Pop();
-                foreach(var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos()) {
+                IEnumerable<FileSystemInfo> entries;
+                try {
+                    entries=new DirectoryInfo(directory).EnumerateFileSystemInfos();
+                } catch(Exception ex) when (ex is UnauthorizedAccessException or DirectoryNotFoundException or IOException) {
+                    continue;
+                }
+                foreach(var entry in entries) {
                     token.ThrowIfCancellationRequested();
                     if(entry.Name.StartsWith(".lmm-delete",StringComparison.Ordinal)) continue;
                     if((entry.Attributes&FileAttributes.ReparsePoint)!=0) continue;

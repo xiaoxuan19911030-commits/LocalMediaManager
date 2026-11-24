@@ -16,7 +16,31 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await TickAsync(stoppingToken); using PeriodicTimer timer = new(pollInterval); while (await timer.WaitForNextTickAsync(stoppingToken)) await TickAsync(stoppingToken);
+        using PeriodicTimer timer = new(pollInterval);
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await TickAsync(stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"AUTOMATION_SCHEDULER_TICK_FAILED: {error.Message}");
+            }
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(stoppingToken))
+                    break;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
+        }
     }
 
     private async Task TickAsync(CancellationToken token)
@@ -31,6 +55,9 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
             AutomationSchedule? fullSchedule = hasFullIncrementalPair
                 ? plan.Schedules.FirstOrDefault(s => s.ScheduleKey.Equals(AutomationSchedulerCore.FullScanScheduleKey, StringComparison.OrdinalIgnoreCase))
                 : null;
+            AutomationSchedule? incrementalSchedule = hasFullIncrementalPair
+                ? plan.Schedules.FirstOrDefault(s => s.ScheduleKey.Equals(AutomationSchedulerCore.IncrementalScanScheduleKey, StringComparison.OrdinalIgnoreCase))
+                : null;
             IEnumerable<AutomationSchedule> schedules = hasFullIncrementalPair
                 ? plan.Schedules.OrderByDescending(s => s.ScheduleKey.Equals(AutomationSchedulerCore.FullScanScheduleKey, StringComparison.OrdinalIgnoreCase))
                 : plan.Schedules;
@@ -40,11 +67,22 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
                 AutomationScheduleDefinition definition = ToDefinition(plan, schedule);
                 if (fullSchedule is not null && schedule.ScheduleKey.Equals(AutomationSchedulerCore.IncrementalScanScheduleKey, StringComparison.OrdinalIgnoreCase))
                 {
-                    AutomationTriggerDecision fullDecision = AutomationSchedulerCore.Evaluate(ToDefinition(plan, fullSchedule), new(plan.PlanKey, fullSchedule.ScheduleKey, plan.IsEnabled && fullSchedule.IsEnabled, fullSchedule.LastOccurrenceKey, fullSchedule.LastRunAt), DateTimeOffset.UtcNow);
+                    AutomationScheduleDefinition fullDefinition = ToDefinition(plan, fullSchedule);
+                    AutomationTriggerDecision fullDecision = AutomationSchedulerCore.Evaluate(fullDefinition, new(plan.PlanKey, fullSchedule.ScheduleKey, plan.IsEnabled && fullSchedule.IsEnabled, fullSchedule.LastOccurrenceKey, fullSchedule.LastRunAt), DateTimeOffset.UtcNow);
                     if (fullDecision.ShouldTrigger) continue;
                 }
                 AutomationPlanState state = new(plan.PlanKey, schedule.ScheduleKey, plan.IsEnabled && schedule.IsEnabled, schedule.LastOccurrenceKey, schedule.LastRunAt);
                 AutomationTriggerDecision decision = AutomationSchedulerCore.Evaluate(definition, state, DateTimeOffset.UtcNow);
+                if (fullSchedule is not null
+                    && fullSchedule.IsEnabled
+                    && schedule.ScheduleKey.Equals(AutomationSchedulerCore.IncrementalScanScheduleKey, StringComparison.OrdinalIgnoreCase)
+                    && decision.ShouldTrigger
+                    && decision.ScheduledForUtc is { } incDue
+                    && fullSchedule.LastRunAt is { } fullRanAt
+                    && TimeZoneInfo.ConvertTime(fullRanAt, TimeZoneInfo.Local).Date == TimeZoneInfo.ConvertTime(incDue, TimeZoneInfo.Local).Date)
+                {
+                    continue;
+                }
                 if (!decision.ShouldTrigger || !await store.TryAcquireLeaseAsync(plan.Id, schedule.Id, owner, TimeSpan.FromMinutes(2), token)) continue;
                 long runId = 0;
                 try
@@ -58,14 +96,34 @@ public sealed class UnifiedAutomationScheduler : BackgroundService
                     DateTimeOffset? next = AutomationSchedulerCore.GetNextOccurrence(definition, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
                     await store.FinishRunAsync(runId, "Completed", taskId, token: token);
                     await store.MarkScheduleDueAsync(schedule.Id, decision.OccurrenceKey, next, "Completed", taskId, token);
+                    if (hasFullIncrementalPair
+                        && schedule.ScheduleKey.Equals(AutomationSchedulerCore.FullScanScheduleKey, StringComparison.OrdinalIgnoreCase)
+                        && incrementalSchedule is not null)
+                    {
+                        AutomationScheduleDefinition incDef = ToDefinition(plan, incrementalSchedule);
+                        DateTimeOffset now = DateTimeOffset.UtcNow;
+                        AutomationTriggerDecision incDecision = AutomationSchedulerCore.Evaluate(incDef, new(plan.PlanKey, incrementalSchedule.ScheduleKey, true, incrementalSchedule.LastOccurrenceKey, incrementalSchedule.LastRunAt), now);
+                        DateTimeOffset? incNext = AutomationSchedulerCore.GetNextOccurrence(incDef, now, now);
+                        if (!string.IsNullOrEmpty(incDecision.OccurrenceKey))
+                            await store.MarkScheduleDueAsync(incrementalSchedule.Id, incDecision.OccurrenceKey, incNext, "SkippedByFull", taskId, token);
+                    }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                 catch (Exception ex)
                 {
-                    if (runId != 0) await store.FinishRunAsync(runId, "Failed", error: ex.Message, token: token);
-                    await store.MarkScheduleDueAsync(schedule.Id, decision.OccurrenceKey, AutomationSchedulerCore.GetNextOccurrence(definition, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow), "Failed", token: token);
+                    try {
+                        if (runId != 0) await store.FinishRunAsync(runId, "Failed", error: ex.Message, token: token);
+                        await store.MarkScheduleDueAsync(schedule.Id, decision.OccurrenceKey, AutomationSchedulerCore.GetNextOccurrence(definition, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow), "Failed", token: token);
+                    } catch (Exception persistError) when (persistError is SqliteException or IOException) {
+                        Console.Error.WriteLine($"AUTOMATION_SCHEDULER_PERSIST_FAILED: {persistError.Message}");
+                    }
                 }
-                finally { await store.ReleaseLeaseAsync(schedule.Id, owner, token); }
+                finally
+                {
+                    using CancellationTokenSource releaseTimeout = new(TimeSpan.FromSeconds(3));
+                    try { await store.ReleaseLeaseAsync(schedule.Id, owner, releaseTimeout.Token); }
+                    catch (Exception releaseError) { Console.Error.WriteLine($"AUTOMATION_LEASE_RELEASE_FAILED: {releaseError.Message}"); }
+                }
                 if (hasFullIncrementalPair && schedule.ScheduleKey.Equals(AutomationSchedulerCore.FullScanScheduleKey, StringComparison.OrdinalIgnoreCase)) break;
             }
         }

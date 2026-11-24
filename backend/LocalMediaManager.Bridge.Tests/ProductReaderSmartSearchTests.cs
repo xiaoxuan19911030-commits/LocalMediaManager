@@ -1442,6 +1442,41 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.Equal([2L, 3L], matched);
     }
 
+    [Fact]
+    public async Task DuplicateCountAndRecommendationsExcludeDisabledOfflineAndMissingLibraries()
+    {
+        await using (var db = new SqliteConnection($"Data Source={Database}")) {
+            await db.OpenAsync();
+            // Create two extra libraries: one disabled (#20), one offline (#30), plus movie 4 & 5 duplicating code of movie 1 ('SONE-104').
+            await Execute(db, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,SourceType,AvailabilityStatus,CreatedAt,UpdatedAt) VALUES(20,'DisabledLib',0,1,'Standard','LocalStorage','Online',$at,$at),(30,'OfflineLib',1,2,'Standard','RemoteMount','Offline',$at,$at)", ("$at", At));
+            await Execute(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(4,'SONE-104','DisabledDup',120,1,'complete','Test',$at,$at,$at),(5,'SONE-104','MissingDup',120,1,'complete','Test',$at,$at,$at)", ("$at", At));
+            await Execute(db, """
+                INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES (4,20,'C:\\disabled\\dup.mp4','c:\\disabled\\dup.mp4','dup.mp4',1,'Video','Local',1,'Present',0,$at,$at),
+                       (5,1,'C:\\missing\\dup.mp4','c:\\missing\\dup.mp4','dup.mp4',1,'Video','Local',1,'Missing',0,$at,$at)
+                """, ("$at", At));
+        }
+
+        DashboardDto dashboard = await ProductReader.ReadDashboardAsync(Database, "http://localhost", null);
+        Assert.Equal(0, dashboard.Maintenance.DuplicateMovies);
+
+        IReadOnlyList<PersonalRecommendationDto> recs = await ProductReader.ReadPersonalRecommendationsAsync(Database, "http://localhost", 12);
+        Assert.DoesNotContain(recs, rec => rec.Item.DataId is 4 or 5);
+
+        // Verify SmartOrganizationReader.Invalidate clears the 60s cache window immediately.
+        SmartOrganizationReportDto before = await SmartOrganizationReader.ReadAsync(Database, "all", 50);
+        Assert.Equal(1, SmartOrganizationReader.BuildCountForTests(Database));
+        SmartOrganizationReportDto cached = await SmartOrganizationReader.ReadAsync(Database, "all", 50);
+        Assert.Equal(1, SmartOrganizationReader.BuildCountForTests(Database));
+        SmartOrganizationReader.Invalidate(Database);
+        Assert.Equal(0, SmartOrganizationReader.BuildCountForTests(Database));
+        SmartOrganizationReportDto after = await SmartOrganizationReader.ReadAsync(Database, "all", 50);
+        Assert.Equal(1, SmartOrganizationReader.BuildCountForTests(Database));
+        Assert.NotNull(cached);
+        Assert.NotNull(after);
+        Assert.NotNull(before);
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();
