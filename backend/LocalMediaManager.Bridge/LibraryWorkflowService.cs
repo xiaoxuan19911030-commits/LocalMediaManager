@@ -679,7 +679,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             if (folders.Count == 0) throw new InvalidOperationException("媒体库没有启用的来源文件夹。");
             long minimumFileSizeBytes = await ReadMinimumFileSizeBytesAsync(connection);
 
-            var candidates = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            var candidates = new Dictionary<string, long>(PathComparer);
             var folderErrors = new List<string>();
             if (sourceType == LibrarySourceType.RemoteMount) {
                 foreach (ScanFolder folder in folders) {
@@ -769,7 +769,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             Dictionary<string, List<long>> normalizedCodeIndex = libraryType != LibraryType.Folder && filesNeedingFingerprint.Count > 0
                 ? await LoadMovieCodeIndexAsync(connection)
                 : new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
-            var precomputedFingerprints = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var precomputedFingerprints = new ConcurrentDictionary<string, string>(PathComparer);
             if (filesNeedingFingerprint.Count >= 4) {
                 using (scanMetrics.Measure("MEDIA_PROBE")) {
                     await Parallel.ForEachAsync(filesNeedingFingerprint,
@@ -808,7 +808,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                             : null;
                     precomputedFingerprints.TryGetValue(path, out string? precomputedFingerprint);
                     using (scanMetrics.Measure("MOVIE_IDENTIFICATION"))
-                        outcome = await ImportFileAsync(connection, taskId, libraryId, path, fileLength, precomputedFingerprint, folderRelativePath, autoSync, autoScreenshotAfterLocalImport, libraryType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, control.Cancellation.Token);
+                        outcome = await ImportFileAsync(connection, taskId, libraryId, path, fileLength, precomputedFingerprint, folderRelativePath, autoSync, autoScreenshotAfterLocalImport, libraryType, sourceType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, control.Cancellation.Token);
                     imported += outcome.Imported ? 1 : 0;
                     skipped += outcome.Imported ? 0 : 1;
                     restored += outcome.RatingRestored ? 1 : 0;
@@ -928,7 +928,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
 
     private async Task<ImportOutcome> ImportFileAsync(SqliteConnection connection, long scanTaskId, long libraryId, string path, long fileLength,
         string? precomputedFingerprint, string? folderRelativePath, bool autoSync,
-        bool autoScreenshotAfterLocalImport, LibraryType libraryType, PerformanceStageAggregation scanMetrics,
+        bool autoScreenshotAfterLocalImport, LibraryType libraryType, LibrarySourceType librarySourceType, PerformanceStageAggregation scanMetrics,
         Dictionary<string, List<long>> normalizedCodeIndex, IReadOnlyDictionary<string, ExistingMediaFile[]> existingMediaFilesByPath,
         CancellationToken cancellationToken)
     {
@@ -1020,7 +1020,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         }
         if (identityCandidates.Count == 1 && missingCandidates.Length == 1) {
             MediaIdentityCandidate match = missingCandidates[0];
-            string relinkSourceType = path.StartsWith("\\\\", StringComparison.Ordinal) ? "NAS" : "Local";
+            string relinkSourceType = ResolveMediaSourceType(path, librarySourceType);
             string relinkAt = Now();
             string? edition = FilenameSuffixTagService.DetectFileEdition(path, FilenameSuffixTagService.ExtractDedicatedFolderHint(path), isStandardScraped: false, movieCode: code).EditionLabel;
             using (scanMetrics.Measure("DB_UPDATE"))
@@ -1065,7 +1065,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 await LogAsync(connection, transaction, scanTaskId, numberAllowsSync ? "Info" : "Warning",
                     $"影片番号识别：原始文件名：{extraction.OriginalFileName}；匹配规则：{extraction.MatchedRule ?? "无"}；识别结果：{extraction.DetectedNumber ?? "无"}；标准番号：{extraction.NormalizedNumber ?? "无"}；置信度：{extraction.Confidence:0.00}；分集：{extraction.PartIndex?.ToString() ?? "无"}；提示：{extractionWarnings}");
             }
-            string copySourceType = path.StartsWith("\\\\", StringComparison.Ordinal) ? "NAS" : "Local";
+            string copySourceType = ResolveMediaSourceType(path, librarySourceType);
             long[] missingForMovie;
             using (scanMetrics.Measure("DB_LOOKUP")) missingForMovie = await FindMissingMediaFileIdsAsync(connection, transaction, matchedMovieId);
             string? edition = FilenameSuffixTagService.DetectFileEdition(path, FilenameSuffixTagService.ExtractDedicatedFolderHint(path), isStandardScraped: false, movieCode: code).EditionLabel;
@@ -1108,7 +1108,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 VALUES($code,$title,$title,0,0,'pending','LMM.Scan',$at,$at,$at);
                 SELECT last_insert_rowid();
                 """, ("$code", code), ("$title", title), ("$at", at));
-        string sourceType = path.StartsWith("\\\\", StringComparison.Ordinal) ? "NAS" : "Local";
+        string sourceType = ResolveMediaSourceType(path, librarySourceType);
         string? newEdition = FilenameSuffixTagService.DetectFileEdition(path, FilenameSuffixTagService.ExtractDedicatedFolderHint(path), isStandardScraped: false, movieCode: code).EditionLabel;
         using (scanMetrics.Measure("DB_INSERT"))
             await ExecuteAsync(connection, transaction, """
@@ -1219,8 +1219,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         SqliteConnection connection, IEnumerable<string> candidatePaths, CancellationToken cancellationToken)
     {
         const int pathsPerQuery = 400;
-        string[] paths = candidatePaths.Select(NormalizePath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var rowsByPath = new Dictionary<string, List<ExistingMediaFile>>(StringComparer.OrdinalIgnoreCase);
+        string[] paths = candidatePaths.Select(NormalizePath).Distinct(PathComparer).ToArray();
+        var rowsByPath = new Dictionary<string, List<ExistingMediaFile>>(PathComparer);
         for (int offset = 0; offset < paths.Length; offset += pathsPerQuery)
         {
             string[] batch = paths.Skip(offset).Take(pathsPerQuery).ToArray();
@@ -1240,7 +1240,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     reader.IsDBNull(5) ? null : reader.GetString(5)));
             }
         }
-        return rowsByPath.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), StringComparer.OrdinalIgnoreCase);
+        return rowsByPath.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), PathComparer);
     }
 
     private static async Task<Dictionary<string, List<long>>> LoadMovieCodeIndexAsync(SqliteConnection connection)
@@ -1274,7 +1274,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     {
         var discoveredNormalized = new HashSet<string>(
             discoveredPaths.Select(NormalizePath),
-            StringComparer.OrdinalIgnoreCase);
+            PathComparer);
         var files = new List<(long Id, string Path, string? ExistsState)>();
         await using (var command = connection.CreateCommand()) {
             command.CommandText = "SELECT Id,FilePath,ExistsState FROM MediaFiles WHERE LibraryId=$library AND MediaType='Video'";
@@ -1284,7 +1284,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         }
         int missing = 0;
         var updates = new List<(long Id, string DesiredState)>();
-        var directoryExistsCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var directoryExistsCache = new Dictionary<string, bool>(PathComparer);
         foreach ((long id, string path, string? currentState) in files) {
             bool exists;
             if (discoveredNormalized.Contains(NormalizePath(path)))
@@ -1419,7 +1419,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         if (name.Length is < 1 or > 100) throw new ArgumentException("媒体库名称长度必须为 1 到 100 个字符。");
         if (input.Folders is null || input.Folders.Count is 0) throw new ArgumentException("媒体库至少需要一个来源文件夹。");
         if (input.Folders.Count > 64) throw new ArgumentException("单个媒体库最多支持 64 个来源文件夹。");
-        var normalized = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var normalized = new HashSet<string>(PathComparer);
         var folders = new List<LibraryFolderCommand>();
         foreach (LibraryFolderCommand folder in input.Folders) {
             string path = folder.Path?.Trim() ?? string.Empty;
@@ -1474,7 +1474,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     private static async Task ReplaceFoldersAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction,
         long libraryId, IReadOnlyList<LibraryFolderCommand> folders)
     {
-        var existing = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var existing = new Dictionary<string, long>(PathComparer);
         await using (var read = connection.CreateCommand()) {
             read.Transaction = (SqliteTransaction)transaction;
             read.CommandText = "SELECT Id,NormalizedPath FROM LibraryFolders WHERE LibraryId=$library";
@@ -1565,7 +1565,18 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             throw new UnauthorizedAccessException("确认令牌无效或已过期，请重新预览影响范围。");
     }
 
-    private static string NormalizePath(string path) => Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToLowerInvariant();
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private static string ResolveMediaSourceType(string path, LibrarySourceType librarySourceType) =>
+        librarySourceType == LibrarySourceType.RemoteMount || path.StartsWith("\\\\", StringComparison.Ordinal)
+            ? "NAS"
+            : "Local";
+
+    private static string NormalizePath(string path)
+    {
+        string normalized = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return OperatingSystem.IsWindows() ? normalized.ToLowerInvariant() : normalized;
+    }
     private static async Task LogAsync(SqliteConnection connection, System.Data.Common.DbTransaction? transaction, long taskId, string level, string message) =>
         await ExecuteAsync(connection, transaction, "INSERT INTO TaskLogs(TaskId,Level,Message,CreatedAt) VALUES($task,$level,$message,$at)",
             ("$task", taskId), ("$level", level), ("$message", message), ("$at", Now()));

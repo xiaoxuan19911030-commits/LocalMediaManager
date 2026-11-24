@@ -320,6 +320,8 @@ def _compose_source(path):
 def _storage_source_candidate(selection, paths):
     if not selection or not selection.startswith(MEDIA_CONTAINER_ROOT + '/'):
         return None
+    if any(ord(c) < 32 or ord(c) == 127 for c in selection):
+        raise SyncError('invalid-storage-selection')
     parts = selection[len(MEDIA_CONTAINER_ROOT) + 1:].split('/')
     if not parts[0] or any(part in ('', '.', '..') for part in parts[1:]):
         raise SyncError('invalid-storage-selection')
@@ -371,7 +373,7 @@ def render(template, paths, storage=None):
         escaped = _compose_source(path)
         volumes.append("      - type: bind\n        source: '" + escaped + "'\n        target: " + target + "\n        read_only: false\n        bind:\n          create_host_path: false")
         roots.append(target)
-    mounts = json.dumps(dict(zip(paths, roots)), separators=(',', ':')).replace("'", "''") if paths else ''
+    mounts = json.dumps(dict(zip(paths, roots)), separators=(',', ':')).replace('$', '$$').replace("'", "''") if paths else ''
     storage = storage or {}
     storage_volumes = []
     if storage.get('media_source'):
@@ -486,8 +488,20 @@ class Controller:
 
     def storage_settings(self):
         database = self.var + '/data/data/LocalMediaManager.db'
-        if not os.path.isfile(database):
+        try:
+            db_stat = os.stat(database)
+        except OSError:
+            self._storage_cache = None
             return {'media': '', 'backup': ''}
+        try:
+            wal_stat = os.stat(database + '-wal')
+            wal_sig = (wal_stat.st_mtime_ns, wal_stat.st_size)
+        except OSError:
+            wal_sig = None
+        cache_key = (database, db_stat.st_mtime_ns, db_stat.st_size, wal_sig)
+        cached = getattr(self, '_storage_cache', None)
+        if cached and cached[0] == cache_key:
+            return dict(cached[1])
         values = {'media': '', 'backup': ''}
         try:
             connection = sqlite3.connect('file:' + database + '?mode=ro', uri=True, timeout=3)
@@ -504,11 +518,44 @@ class Controller:
                     if not isinstance(value, str):
                         raise SyncError('invalid-storage-setting')
                     values[name] = value.strip()
+            self._storage_cache = (cache_key, dict(values))
             return values
         except SyncError:
             raise
         except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
             raise SyncError('storage-settings-unavailable') from exc
+
+    @contextlib.contextmanager
+    def _reconcile_lock(self, timeout=30):
+        lock_path = os.path.join(self.var, 'run', 'reconcile.lock')
+        os.makedirs(os.path.dirname(lock_path), mode=0o755, exist_ok=True)
+        fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        try:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise SyncError('synchronizer-busy')
+                    time.sleep(0.1)
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
+
+    def _clear_pending_storage_marker(self):
+        marker = os.path.join(self.var, 'run', 'storage-settings-change')
+        try:
+            os.unlink(marker)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
 
     def storage_mounts(self, paths, verify_host=True):
         settings = self.storage_settings()
@@ -581,7 +628,13 @@ class Controller:
                 stage('PRIVILEGED_RECONCILE')
                 self.status('privileged-reconciling')
                 try:
-                    self.reconcile()
+                    self.reconcile(lock_timeout=0)
+                except SyncError as exc:
+                    if str(exc) == 'synchronizer-busy':
+                        self.status('staged-awaiting-platform-start')
+                        return False
+                    self.status('synchronization-failed-privileged-reconcile')
+                    raise
                 except Exception:
                     self.status('synchronization-failed-privileged-reconcile')
                     raise
@@ -617,7 +670,11 @@ class Controller:
         if expected != actual:
             raise SyncError('non-media-mount-change-refused')
 
-    def reconcile(self, allowed=lambda: True, steady_poll=False):
+    def reconcile(self, allowed=lambda: True, steady_poll=False, lock_timeout=30):
+        with self._reconcile_lock(timeout=lock_timeout):
+            self._reconcile_unlocked(allowed=allowed, steady_poll=steady_poll)
+
+    def _reconcile_unlocked(self, allowed=lambda: True, steady_poll=False):
         stage('LOAD_CONTEXT')
         query_error = False
         try:
@@ -646,9 +703,15 @@ class Controller:
             data = [m for m in server['Mounts'] if m['Destination'] == '/data']
             if len(data) != 1 or not self.data_mount_allowed(data[0]['Source']) or data[0]['Type'] != 'bind':
                 raise SyncError('persistent-data-mount-mismatch')
+        if query_error:
+            # Never replace active container mounts or compose definitions with empty
+            # mounts when the authorization query transiently fails or times out.
+            diagnostic('authorization-query-failed=preserving-existing-mounts')
+            self.status('authorization-query-failed')
+            return
         stage('RESOLVE_PATHS')
         pending_storage_change = os.path.exists(os.path.join(self.var, 'run', 'storage-settings-change'))
-        if (steady_poll and not query_error and own_running and allowed()
+        if (steady_poll and own_running and allowed()
                 and self.sync_state() == 'synchronized' and not pending_storage_change):
             try:
                 candidate_storage = self.storage_mounts(paths, verify_host=False)
@@ -661,7 +724,7 @@ class Controller:
                 atomic_if_changed(self.app + '/docker/docker-compose.yaml', document)
                 self.status('synchronized')
                 return
-        storage = self.storage_mounts([] if query_error else paths, verify_host=True)
+        storage = self.storage_mounts(paths, verify_host=True)
         document = render(self.template, paths, storage)
         stage('PREPARE_COMPOSE')
         if server and own_running and not self.matches(server, paths, storage):
@@ -681,7 +744,9 @@ class Controller:
             self.status('staged-docker-unavailable' if docker_unavailable else 'staged-awaiting-platform-start')
             return
         if self.matches(server, paths, storage):
-            self.status('authorization-query-failed' if query_error else 'synchronized')
+            if pending_storage_change:
+                self._clear_pending_storage_marker()
+            self.status('synchronized')
             return
         gateway = self.container(GATEWAY)
         if gateway and gateway['Config']['Image'] not in self.gateway_images:
@@ -735,7 +800,9 @@ class Controller:
                 if attempt == 9:
                     raise SyncError('gateway-reconnect-failed')
                 time.sleep(0.5)
-        self.status('authorization-query-failed' if query_error else 'synchronized')
+        if pending_storage_change:
+            self._clear_pending_storage_marker()
+        self.status('synchronized')
 
 
 def server_running(controller):

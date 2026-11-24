@@ -626,7 +626,7 @@ class ControllerTests(unittest.TestCase):
             self.c.reconcile(steady_poll=True)
         self.assertIn(str(media), probed_realpath)
         self.assertIn(str(media.resolve()), probed_isdir)
-        marker.unlink()
+        self.assertFalse(marker.exists())
 
         # 3. Updating DB setting to another valid directory validates and recreates Server + Gateway.
         conn = sqlite3.connect(database)
@@ -816,12 +816,41 @@ class ControllerTests(unittest.TestCase):
         cache.write_text('/one\n')
         self.c.paths = ['/one']
         self.c.reconcile()
+        ops_before = len(self.c.operations)
         self.c.paths = []
         with patch.object(self.c, 'current_paths', side_effect=m.SyncError('missing-current-api-token')):
             self.c.reconcile()
-        self.assertTrue(self.c.matches(self.c.server, []))
+        self.assertTrue(self.c.matches(self.c.server, ['/one']))
+        self.assertEqual(len(self.c.operations), ops_before)
         self.assertEqual(cache.read_text(), '/one\n')
         self.assertEqual(self.c.states[-1], 'authorization-query-failed')
+
+    def test_dollar_mount_is_escaped_and_control_char_selection_rejected(self):
+        rendered = m.render(TEMPLATE, ['/vol1/Media$One'])
+        self.assertIn("'/vol1/Media$$One'", rendered)
+        self.assertIn('Media$$One', rendered)
+        with self.assertRaisesRegex(m.SyncError, 'invalid-storage-selection'):
+            m._storage_source_candidate('/media-roots/abc123def456/bad\x01dir', ['/vol1'])
+
+    def test_reconcile_clears_pending_storage_marker_and_caches_storage_settings(self):
+        marker = self.root / 'state/run/storage-settings-change'
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('1\n')
+        db_dir = self.root / 'state/data/data'
+        db_dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(db_dir / 'LocalMediaManager.db')
+        try:
+            conn.execute('CREATE TABLE AppSettings(Key TEXT PRIMARY KEY, ValueJson TEXT)')
+            conn.commit()
+        finally:
+            conn.close()
+        first = self.c.storage_settings()
+        with patch.object(m.sqlite3, 'connect', side_effect=AssertionError('should use mtime cache')):
+            second = self.c.storage_settings()
+        self.assertEqual(first, second)
+        self.c.paths = ['/one']
+        self.c.reconcile()
+        self.assertFalse(marker.exists())
 
     def test_reconcile_never_writes_or_clears_authorization_state(self):
         cache = self.root / 'state/run/fnos-authorized-media-paths'

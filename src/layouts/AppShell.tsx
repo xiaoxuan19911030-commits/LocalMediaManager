@@ -19,7 +19,6 @@ import Replay10RoundedIcon from '@mui/icons-material/Replay10Rounded'
 import { Alert, BottomNavigation, BottomNavigationAction, Box, Button, Divider, Drawer, IconButton, InputAdornment, List, ListItemButton, ListItemIcon, ListItemText, OutlinedInput, Paper, Typography, useMediaQuery } from '@mui/material'
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
-import { appConfirm } from '@/components/AppConfirmDialog'
 import { BrandMark } from '@/components/BrandMark'
 import { buildInfo } from '@/buildInfo'
 import { bridge } from '@/services/bridge'
@@ -27,6 +26,7 @@ import { clearActivePlayback } from '@/services/desktopPlayback'
 import type { BridgeHealth } from '@/types/media'
 import type { PlaybackSettings } from '@/types/settings'
 import { clientCapabilities } from '@/services/clientPlatform'
+import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
 import { preloadRoute } from '@/app/router'
 
 const defaultPlaybackSettings: PlaybackSettings = { playerPath: '', useSystemDefault: true, rememberPosition: true, rememberSize: true, defaultMode: 'floating', seekForwardSeconds: 30, seekBackwardSeconds: 5, rememberProgress: true, playbackRate: 1, autoPlayNext: false, rememberVolume: true, defaultMuted: false, volume: 1, windowX: 0, windowY: 0, windowWidth: 960, windowHeight: 600 }
@@ -337,26 +337,3 @@ function isShortcutBlocked(event: KeyboardEvent) {
   return tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(target.closest('[contenteditable="true"], input, textarea, select'))
 }
 
-async function confirmExitIfTasksRunning() {
-  try {
-    const activeTasks = await bridge.tasksPage(1, 0, 'active')
-    if (activeTasks.total === 0) return true
-    return await appConfirm({ title: '仍有任务正在运行', message: `仍有 ${activeTasks.total} 个任务未完成，退出后会中断当前任务。确定退出吗？`, confirmText: '确认退出', tone: 'warning' })
-  } catch {
-    return true
-  }
-}
-
-async function runAutoBackupIfDue() {
-  try {
-    const [settings, overview] = await Promise.all([bridge.allSettings(), bridge.dataSafetyOverview()])
-    if (!settings.dataBackup?.enabled) return
-    const last = overview.lastBackupAt ? new Date(overview.lastBackupAt).getTime() : 0
-    const interval = Math.max(1, settings.dataBackup.frequencyDays) * 24 * 60 * 60 * 1000
-    if (!last || Date.now() - last >= interval) {
-      await bridge.createBackup({ includeConfig: true, includeGeneratedCache: false })
-    }
-  } catch {
-    // 退出备份失败不能阻塞用户关闭应用；失败详情保留在 Bridge 日志中。
-  }
-}

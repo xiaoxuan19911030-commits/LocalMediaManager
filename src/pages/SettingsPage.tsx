@@ -45,6 +45,7 @@ import { clientCapabilities, clientPlatform, SERVER_MEDIA_STORAGE_ROOT } from '@
 import { flushPerformanceEvents, performanceDiagnosticsEnabled, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
 import { describeFolder, selectFile, selectFolder } from '@/services/pathPicker'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
+import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
 import { useColorMode } from '@/themes/ThemeContext'
 import { formatBytes, pathBaseName } from '@/utils/format'
 import { toggleRenameToken } from '@/utils/renameTemplate'
@@ -350,15 +351,6 @@ function AutomationSection() {
     </Box>}</Stack></DialogContent><DialogActions><Button onClick={closeEditor}>取消</Button><Button variant="contained" onClick={() => void save()} disabled={busyKeys.length > 0}>保存</Button></DialogActions></Dialog>
   </Stack>
 }
-async function confirmExitIfTasksRunning() {
-  try {
-    const activeTasks = await bridge.tasksPage(1, 0, 'active')
-    if (activeTasks.total === 0) return true
-    return await appConfirm({ title: '仍有后台任务运行中', message: `当前仍有 ${activeTasks.total} 个后台任务未结束。退出会中断正在运行的任务，确定退出吗？`, confirmText: '确认退出', tone: 'warning' })
-  } catch {
-    return true
-  }
-}
 
 export default function SettingsPage() {
   const [searchParams] = useSearchParams()
@@ -418,11 +410,19 @@ export default function SettingsPage() {
 
   const load = useCallback(() => {
     setError('')
-    return Promise.all([bridge.allSettings(), bridge.defaultSettings()])
-      .then(([all, defaultValues]) => {
-        setOriginal(clone(all)); setDraft(clone(all)); setDefaults(defaultValues); autoSaveReadyRef.current = true; setSaveState('idle')
-        setMode(all.appearance.themeMode)
-        if (clientCapabilities().isDesktop && all.mediaStorage.usingFallbackDefault && window.localStorage.getItem(mediaStorageFallbackNoticeKey) !== 'shown') {
+    const capabilities = clientCapabilities()
+    return Promise.all([
+      bridge.allSettings(),
+      bridge.defaultSettings(),
+      capabilities.isDesktop ? bridge.clientPlaybackSettings().catch(() => undefined) : Promise.resolve(undefined),
+    ])
+      .then(([all, defaultValues, clientPlayback]) => {
+        const synced = clientPlayback
+          ? { ...all, playback: { ...all.playback, useSystemDefault: clientPlayback.useSystemDefault, playerPath: clientPlayback.playerPath } }
+          : all
+        setOriginal(clone(synced)); setDraft(clone(synced)); setDefaults(defaultValues); autoSaveReadyRef.current = true; setSaveState('idle')
+        setMode(synced.appearance.themeMode)
+        if (capabilities.canOpenLocalFolder && synced.mediaStorage.usingFallbackDefault && window.localStorage.getItem(mediaStorageFallbackNoticeKey) !== 'shown') {
           setNotice('检测到软件安装在 Windows 受保护目录。媒体资源默认保存到：我的文档\\Local Media Manager\\MediaStorage。你可以随时在：设置 → 媒体存储 修改保存位置。')
           window.localStorage.setItem(mediaStorageFallbackNoticeKey, 'shown')
         }
@@ -481,6 +481,7 @@ export default function SettingsPage() {
         const canExit = await confirmExitIfTasksRunning()
         if (!canExit) return
         closingAppRef.current = true
+        await runAutoBackupIfDue()
         await closeDesktopApp()
         return
       }
@@ -509,17 +510,28 @@ export default function SettingsPage() {
       // runtime default made both media and backup directory selection look
       // like no-ops and prevented the lifecycle controller from remounting
       // the selected host directory.
-      const preparedDraft = clientCapabilities().isWeb
+      const capabilities = clientCapabilities()
+      const remoteServerMode = capabilities.isWeb || capabilities.isRemoteServer
+      const preparedDraft = remoteServerMode
         ? { ...draft, mediaStorage: { ...draft.mediaStorage, usingFallbackDefault: false } }
         : draft
+      if (capabilities.isDesktop) {
+        await bridge.saveClientPlaybackSettings({
+          useSystemDefault: preparedDraft.playback.useSystemDefault,
+          playerPath: preparedDraft.playback.playerPath,
+        })
+      }
       const result = await bridge.saveAllSettings(preparedDraft, createMissingMediaStorageRoot)
-      setOriginal(clone(result.settings))
-      window.dispatchEvent(new CustomEvent('lmm:playback-settings-updated', { detail: result.settings.playback }))
-      window.dispatchEvent(new CustomEvent('lmm:movie-wall-display-updated', { detail: result.settings.movieWallDisplay }))
-      window.dispatchEvent(new CustomEvent('lmm:settings-updated', { detail: result.settings }))
+      const nextSettings = capabilities.isDesktop
+        ? { ...result.settings, playback: { ...result.settings.playback, useSystemDefault: preparedDraft.playback.useSystemDefault, playerPath: preparedDraft.playback.playerPath } }
+        : result.settings
+      setOriginal(clone(nextSettings))
+      window.dispatchEvent(new CustomEvent('lmm:playback-settings-updated', { detail: nextSettings.playback }))
+      window.dispatchEvent(new CustomEvent('lmm:movie-wall-display-updated', { detail: nextSettings.movieWallDisplay }))
+      window.dispatchEvent(new CustomEvent('lmm:settings-updated', { detail: nextSettings }))
       if (stable(draftRef.current) === stable(draftAtStart)) {
-        setDraft(clone(result.settings))
-        setMode(result.settings.appearance.themeMode)
+        setDraft(clone(nextSettings))
+        setMode(nextSettings.appearance.themeMode)
       }
       setCreateMediaRootOpen(false)
       setNotice('设置已保存')
@@ -594,6 +606,7 @@ export default function SettingsPage() {
       leaveIntentRef.current = 'none'
       closingAppRef.current = true
       allowWindowCloseRef.current = true
+      await runAutoBackupIfDue()
       try {
         await closeDesktopApp()
       } catch {
@@ -960,25 +973,26 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
   const [visibleRootPath, setVisibleRootPath] = useState('')
   const [authorizedRoots, setAuthorizedRoots] = useState<MediaDirectoryListing>()
   const capabilities = clientCapabilities()
+  const remoteServerMode = capabilities.isWeb || capabilities.isRemoteServer
   useEffect(() => {
-    if (!capabilities.isWeb) return
+    if (!remoteServerMode) return
     let active = true
     void bridge.mediaDirectories('/media-roots').then(value => { if (active) setAuthorizedRoots(value) }).catch(() => { if (active) setAuthorizedRoots(undefined) })
     return () => { active = false }
-  }, [capabilities.isWeb])
+  }, [remoteServerMode])
   useEffect(() => {
-    if (!capabilities.isWeb || !mediaStorage.rootPath) {
+    if (!remoteServerMode || !mediaStorage.rootPath) {
       setVisibleRootPath('')
       return
     }
     let active = true
     void describeFolder(mediaStorage.rootPath).then(value => { if (active) setVisibleRootPath(value) }).catch(() => undefined)
     return () => { active = false }
-  }, [capabilities.isWeb, mediaStorage.rootPath])
+  }, [remoteServerMode, mediaStorage.rootPath])
   const [pickerOpen, setPickerOpen] = useState(false)
   const chooseRoot = async () => {
     try {
-      if (capabilities.isWeb) { setPickerOpen(true); return }
+      if (remoteServerMode) { setPickerOpen(true); return }
       const selected = await selectFolder({ purpose: 'local-directory', title: '选择媒体资源存储文件夹' })
       if (selected) setMediaStorage({ ...mediaStorage, rootPath: selected.path })
     } catch (reason) {
@@ -994,7 +1008,7 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
   }
   return <Stack spacing={2}>
     <AuthorizedDirectoryDialog open={pickerOpen} title="选择媒体文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setMediaStorage({ ...mediaStorage, rootPath: path })}/>
-    {capabilities.isWeb && <SurfaceSection title="媒体目录授权" description="fnOS 已授权的存储根目录会显示在这里；根目录挂载后，其下新增子目录无需再次授权或重建。" action={<HelpTip title="媒体访问权限只能由 fnOS 用户在应用设置中授予，LMM 不会自行提升文件权限。建议授权存储空间根目录，而不是逐个添加子文件夹。" />}>
+    {remoteServerMode && <SurfaceSection title="媒体目录授权" description="fnOS 已授权的存储根目录会显示在这里；根目录挂载后，其下新增子目录无需再次授权或重建。" action={<HelpTip title="媒体访问权限只能由 fnOS 用户在应用设置中授予，LMM 不会自行提升文件权限。建议授权存储空间根目录，而不是逐个添加子文件夹。" />}>
       <Stack spacing={1}>
         {authorizedRoots?.available
           ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{authorizedRoots.directories.map(item => <Chip key={item.path} label={item.name}/>)}</Stack>
@@ -1002,17 +1016,17 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
       </Stack>
     </SurfaceSection>}
     <MetadataSection metaTube={metaTube} setMetaTube={setMetaTube}/>
-    {capabilities.isDesktop && mediaStorage.usingFallbackDefault && <Typography variant="caption" color="text.secondary">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Typography>}
-    <SurfaceSection title={capabilities.isWeb ? '媒体资源存储目录' : '媒体资源根目录'} description={capabilities.isWeb ? '由 Docker 持久卷提供，用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。' : '用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。修改后不会自动移动现有文件。'} action={capabilities.isWeb ? <HelpTip title="保存后会迁移软件生成的图片、NFO 和缓存资源，并保持影片目录结构；电影原始视频文件不会移动。fnOS 会把上面的 NAS 目录挂载到 /media-storage。" /> : undefined}>
+    {capabilities.canOpenLocalFolder && mediaStorage.usingFallbackDefault && <Typography variant="caption" color="text.secondary">检测到默认数据目录不可写，当前默认使用“我的文档\Local Media Manager\MediaStorage”。</Typography>}
+    <SurfaceSection title={remoteServerMode ? '媒体资源存储目录' : '媒体资源根目录'} description={remoteServerMode ? '由 Docker 持久卷提供，用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。' : '用于保存海报、缩略图、背景图、预览图、截图、GIF 和 NFO。修改后不会自动移动现有文件。'} action={remoteServerMode ? <HelpTip title="保存后会迁移软件生成的图片、NFO 和缓存资源，并保持影片目录结构；电影原始视频文件不会移动。fnOS 会把上面的 NAS 目录挂载到 /media-storage。" /> : undefined}>
       <Stack spacing={1.5}>
-        {capabilities.isWeb && <SettingRow label="已选择 NAS 目录" description="这里显示 fnOS 返回的实际可见目录；后台保存的挂载标识不会展示给用户。" control={<TextField size="small" fullWidth label="已选择 NAS 目录" value={visibleRootPath || (mediaStorage.rootPath ? '正在读取目录名称…' : '未选择')} slotProps={{ input: { readOnly: true } }}/>}/>}
-        <SettingRow label="容器实际路径" description={capabilities.isWeb ? 'Server 在容器内始终使用固定路径；fnOS 会把上面的 NAS 目录挂载到这里。' : '使用“更换文件夹”选择位置，不需要手工填写路径。'} control={<TextField size="small" fullWidth label="容器实际路径" value={capabilities.isWeb ? (runtimeStorage?.mediaStorageContainerPath || SERVER_MEDIA_STORAGE_ROOT) : (mediaStorage.rootPath || '默认位置')} slotProps={{ input: { readOnly: true } }}/>}/>
+        {remoteServerMode && <SettingRow label="已选择 NAS 目录" description="这里显示 fnOS 返回的实际可见目录；后台保存的挂载标识不会展示给用户。" control={<TextField size="small" fullWidth label="已选择 NAS 目录" value={visibleRootPath || (mediaStorage.rootPath ? '正在读取目录名称…' : '未选择')} slotProps={{ input: { readOnly: true } }}/>}/>}
+        <SettingRow label={remoteServerMode ? '容器实际路径' : '当前位置'} description={remoteServerMode ? 'Server 在容器内始终使用固定路径；fnOS 会把上面的 NAS 目录挂载到这里。' : '使用“更换文件夹”选择位置，不需要手工填写路径。'} control={<TextField size="small" fullWidth label={remoteServerMode ? '容器实际路径' : '当前位置'} value={remoteServerMode ? (runtimeStorage?.mediaStorageContainerPath || SERVER_MEDIA_STORAGE_ROOT) : (mediaStorage.rootPath || '默认位置')} slotProps={{ input: { readOnly: true } }}/>}/>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          <Button variant="outlined" onClick={chooseRoot}>{capabilities.isWeb ? '选择 NAS 目录' : '更换文件夹'}</Button>
-          {capabilities.isDesktop && <Button variant="outlined" onClick={openRoot}>打开文件夹</Button>}
-          <Button variant="text" onClick={() => setMediaStorage({ ...mediaStorage, rootPath: capabilities.isWeb ? SERVER_MEDIA_STORAGE_ROOT : defaults.rootPath })}>使用默认路径</Button>
+          <Button variant="outlined" onClick={chooseRoot}>{remoteServerMode ? '选择 NAS 目录' : '更换文件夹'}</Button>
+          {capabilities.canOpenLocalFolder && <Button variant="outlined" onClick={openRoot}>打开文件夹</Button>}
+          <Button variant="text" onClick={() => setMediaStorage({ ...mediaStorage, rootPath: remoteServerMode ? SERVER_MEDIA_STORAGE_ROOT : defaults.rootPath })}>使用默认路径</Button>
         </Stack>
-        {capabilities.isDesktop && mediaStorage.rootPath && <Box component="details"><Typography component="summary" variant="caption" color="text.secondary" sx={{ cursor: 'pointer' }}>高级信息</Typography><Typography variant="caption" color="text.secondary">本机路径：{mediaStorage.rootPath}</Typography></Box>}
+        {capabilities.canOpenLocalFolder && mediaStorage.rootPath && <Box component="details"><Typography component="summary" variant="caption" color="text.secondary" sx={{ cursor: 'pointer' }}>高级信息</Typography><Typography variant="caption" color="text.secondary">本机路径：{mediaStorage.rootPath}</Typography></Box>}
       </Stack>
     </SurfaceSection>
     <SurfaceSection title="资源目录结构" description="所有软件生成的资源统一放在同一部影片的目录中，目录规则固定，避免维护两套结构。">
@@ -1046,7 +1060,7 @@ function PlaybackSection({ playback, setPlayback }: { playback: PlaybackSettings
     <SettingRow label="记住播放进度" control={<SettingSwitch checked={playback.rememberProgress} onChange={event => setPlayback({ ...playback, rememberProgress: event.target.checked })}/>}/>
     <SettingRow label="记住播放音量" control={<SettingSwitch checked={playback.rememberVolume} onChange={event => setPlayback({ ...playback, rememberVolume: event.target.checked })}/>}/>
     <SettingRow label="默认静音播放" control={<SettingSwitch checked={playback.defaultMuted} onChange={event => setPlayback({ ...playback, defaultMuted: event.target.checked })}/>}/>
-    {!capabilities.isWeb && <><Divider/><FormControlLabel control={<SettingSwitch checked={playback.useSystemDefault} onChange={event => setPlayback({ ...playback, useSystemDefault: event.target.checked })}/>} label="跟随 Windows 默认播放器"/>
+    {capabilities.canUseExternalPlayer && <><Divider/><FormControlLabel control={<SettingSwitch checked={playback.useSystemDefault} onChange={event => setPlayback({ ...playback, useSystemDefault: event.target.checked })}/>} label="跟随 Windows 默认播放器"/>
     {!playback.useSystemDefault && <><TextField size="small" label="指定播放器" value={playerName} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={() => void choosePlayer()}>选择播放器</Button></>}</>}
     {pickerError && <Alert severity="warning">{pickerError}</Alert>}
   </Stack></SurfaceSection>
@@ -1240,9 +1254,10 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
       setNotice((reason as Error).message)
     }
   }
+  const remoteServerMode = clientCapabilities().isWeb || clientCapabilities().isRemoteServer
   const chooseBackupDirectory = async () => {
     try {
-      if (clientCapabilities().isWeb) { setPickerOpen(true); return }
+      if (remoteServerMode) { setPickerOpen(true); return }
       const selected = await selectFolder({ purpose: 'local-directory', title: '选择备份目录' })
       if (selected) setDataBackup({ ...dataBackup, backupDirectory: selected.path })
     } catch (reason) {
@@ -1252,7 +1267,7 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
   const backupDirectory = dataBackup.backupDirectory || overview.backupDirectory
   useEffect(() => {
     if (!backupDirectory) { setVisibleBackupDirectory(''); return }
-    if (!clientCapabilities().isWeb) { setVisibleBackupDirectory(backupDirectory); return }
+    if (!remoteServerMode) { setVisibleBackupDirectory(backupDirectory); return }
     if (backupDirectory.startsWith('/media-roots/')) {
       let active = true
       void describeFolder(backupDirectory).then(value => { if (active) setVisibleBackupDirectory(value) }).catch(() => { if (active) setVisibleBackupDirectory('') })
@@ -1263,7 +1278,7 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
       return
     }
     setVisibleBackupDirectory(backupDirectory.replace(/\/media-roots\/[^/]+/i, '当前已授权媒体目录'))
-  }, [backupDirectory])
+  }, [backupDirectory, remoteServerMode])
   return <Stack spacing={2}>
     <AuthorizedDirectoryDialog open={pickerOpen} title="选择备份文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setDataBackup({ ...dataBackup, backupDirectory: path })}/>
     <SurfaceSection title="自动备份" description="退出时备份和定时备份共用同一套安全备份能力，彼此独立保存。">
@@ -1272,7 +1287,7 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
         {backupSchedule && <SettingRow label="定时自动备份" description={`每天按设定时间执行，自动备份最多保留最近 ${dataBackup.retentionCount} 份有效备份。`} control={<Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><SettingSwitch checked={backupPlanEnabled && backupSchedule.isEnabled} disabled={backupScheduleBusy} onChange={(_, value) => void toggleScheduledBackup(value)}/><Button size="small" onClick={() => { setBackupRunAt(backupSchedule.runAt || '10:00'); setBackupScheduleOpen(true) }}>配置</Button></Stack>}/>}
         <SettingRow label="备份频率" description="自动备份数据库和配置的间隔。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.frequencyDays)} options={[{ value: '1', label: '每天' }, { value: '3', label: '每 3 天' }, { value: '7', label: '每 7 天' }]} onChange={next => setDataBackup({ ...dataBackup, frequencyDays: Number(next) as DataBackupSettings['frequencyDays'] })}/></Box>}/>
         <SettingRow label="保留数量" description="自动备份最多保留的份数。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.retentionCount)} options={[5, 10, 20].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setDataBackup({ ...dataBackup, retentionCount: Number(next) as DataBackupSettings['retentionCount'] })}/></Box>}/>
-        <SettingRow label="备份目录" description={clientCapabilities().isDesktop ? '新创建的备份保存到此目录；已有备份保持原位置不移动。' : '选择后保存，fnOS 会由应用中心更新 `/backup-storage` 挂载；已有备份不会自动搬迁。'} control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={visibleBackupDirectory || (backupDirectory ? '正在读取目录名称…' : '未返回')} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}/>
+        <SettingRow label="备份目录" description={remoteServerMode ? '选择后保存，fnOS 会由应用中心更新 `/backup-storage` 挂载；已有备份不会自动搬迁。' : '新创建的备份保存到此目录；已有备份保持原位置不移动。'} control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={visibleBackupDirectory || (backupDirectory ? '正在读取目录名称…' : '未返回')} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}/>
         <Typography variant="body2" color="text.secondary">已有备份文件：{overview.backupCount ?? 0} 个　最近备份：{overview.lastBackupAt ? new Date(overview.lastBackupAt).toLocaleString() : '暂无'}</Typography>
       </Stack>
     </SurfaceSection>
@@ -1345,7 +1360,7 @@ function PerformanceDiagnosticsSection() {
         <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>最近诊断文件：{status?.recentDiagnosticFile || '无'}</Typography>
         <SettingRow label="导出时隐藏媒体文件名" description="诊断包中不包含原始媒体文件名。" control={<SettingSwitch checked={hideMediaFileNames} onChange={event => setHideMediaFileNames(event.target.checked)}/>}/>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          <Button variant="outlined" startIcon={<FolderRoundedIcon/>} disabled={busy} onClick={() => void run(() => bridge.openPerformanceDiagnosticsDirectory(), '已打开日志目录')}>打开日志目录</Button>
+          {clientCapabilities().canOpenLocalFolder && <Button variant="outlined" startIcon={<FolderRoundedIcon/>} disabled={busy} onClick={() => void run(() => bridge.openPerformanceDiagnosticsDirectory(), '已打开日志目录')}>打开日志目录</Button>}
           <Button variant="outlined" disabled={busy || !status?.enabled} onClick={() => void run(() => bridge.generatePerformanceSummary(), '诊断摘要已生成')}>生成诊断摘要</Button>
           <Button variant="contained" startIcon={<CloudDownloadRoundedIcon/>} disabled={busy || !status?.sessionId} onClick={() => void run(() => bridge.exportPerformanceDiagnostics(hideMediaFileNames), '诊断包已导出')}>导出诊断包</Button>
           <Button color="error" variant="outlined" disabled={busy} onClick={() => {
@@ -1437,8 +1452,8 @@ function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSav
     <DialogTitle>FFmpeg 插件设置</DialogTitle>
     <DialogContent dividers>
       {!value ? <Typography color="text.secondary">正在加载...</Typography> : <Stack spacing={2}>
-        {capabilities.isWeb
-          ? <Typography variant="body2" color="text.secondary">FFmpeg 由 Server 容器自动检测和管理，Web 页面不暴露 Docker 内部路径。</Typography>
+        {(capabilities.isWeb || capabilities.isRemoteServer)
+          ? <Typography variant="body2" color="text.secondary">FFmpeg 由 Server 容器自动检测和管理，Web/远程模式不暴露服务器内部路径。</Typography>
           : <Stack spacing={1}><TextField label="FFmpeg" value={pathBaseName(value.executablePath, '自动检测')} slotProps={{ input: { readOnly: true } }} helperText="默认自动检测；只有需要覆盖时才指定 FFmpeg.exe。"/><Stack direction="row" spacing={1}><Button variant="outlined" onClick={() => void chooseExecutable()}>选择 FFmpeg.exe</Button><Button variant="text" onClick={() => set('executablePath', '')}>恢复自动检测</Button></Stack></Stack>}
         <Divider/><Typography variant="subtitle2">截图</Typography>
         <TextField type="number" label="截图任务并行数量" value={value.parallelCount} onChange={event => set('parallelCount', Number(event.target.value))} slotProps={{ htmlInput: { min: 1, max: 5, step: 1 } }} helperText="默认 1，范围 1–5；FFmpeg 自动管理单个任务的线程。"/>

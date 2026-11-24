@@ -132,7 +132,8 @@ export default function MetadataCompletionPage({ embedded = false }: { embedded?
     if (!preview?.items.length) return
     setBusy(true); setError('')
     try {
-      if (clientCapabilities().isWeb) {
+      const capabilities = clientCapabilities()
+      if (capabilities.isWeb || capabilities.isRemoteServer) {
         await bridge.downloadMetadataCompletion(preview.taskId)
         setNotice('补全报告已下载。')
         return

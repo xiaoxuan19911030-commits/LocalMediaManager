@@ -214,9 +214,21 @@ public sealed class SettingsSaveCoordinator(
         bool useSystemDefault = input.Playback.UseSystemDefault || string.IsNullOrWhiteSpace(input.Playback.PlayerPath);
         if (!useSystemDefault)
         {
-            player = Path.GetFullPath(input.Playback.PlayerPath.Trim());
-            if (!File.Exists(player) || !player.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("播放器路径必须指向现有的 Windows 可执行文件。", nameof(input.Playback.PlayerPath));
+            string trimmedPlayer = input.Playback.PlayerPath.Trim();
+            if (OperatingSystem.IsWindows())
+            {
+                player = Path.GetFullPath(trimmedPlayer);
+                if (!File.Exists(player) || !player.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("播放器路径必须指向现有的 Windows 可执行文件。", nameof(input.Playback.PlayerPath));
+            }
+            else
+            {
+                // Linux/fnOS servers may receive synced settings from a Windows Desktop Remote client;
+                // client-side external playback is persisted locally via Tauri save_client_playback.
+                if (!trimmedPlayer.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("播放器路径必须指向 Windows 可执行文件。", nameof(input.Playback.PlayerPath));
+                player = trimmedPlayer;
+            }
         }
         string theme = string.Equals(input.Appearance.ThemeMode, "light", StringComparison.OrdinalIgnoreCase) ? "light" : "dark";
         MovieWallDisplaySettingsDto movieWallInput = input.MovieWallDisplay ?? SettingsDefaults.Unified.MovieWallDisplay;

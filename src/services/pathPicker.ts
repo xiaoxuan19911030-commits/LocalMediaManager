@@ -1,5 +1,5 @@
 import type { TrimApp } from '@trimjs/web-app'
-import { bridge, currentClientRuntime } from '@/services/bridge'
+import { bridge } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { selectLocalFile, selectLocalFolder, type DesktopFileKind } from '@/services/desktopFileDialogs'
 import { pathBaseName } from '@/utils/format'
@@ -49,15 +49,13 @@ async function withHostBridgeTimeout<T>(operation: Promise<T>, label: string): P
   }
 }
 
-function desktopIsRemote() {
-  return currentClientRuntime()?.serverMode === 'Remote'
-}
-
 export async function selectFolder(options: FolderPickerOptions): Promise<FolderSelection | null> {
   const capabilities = clientCapabilities()
   if (capabilities.isDesktop) {
-    if ((options.purpose === 'media-library' || options.purpose === 'storage-directory') && desktopIsRemote())
-      throw new Error('远程 Server 的 NAS 目录必须在 fnOS Web 中选择；Windows Desktop 不能把本机目录当作 NAS 目录。')
+    if ((options.purpose === 'media-library' || options.purpose === 'storage-directory') && capabilities.isRemoteServer)
+      throw new Error('远程 Server 的 NAS 目录必须在授权目录列表中选择；Windows Desktop 不能把本机目录当作 NAS 目录。')
+    if (options.purpose === 'local-directory' && capabilities.isRemoteServer)
+      throw new Error('远程 Server 不支持从 Windows 选择服务器本机目录。')
     const path = await selectLocalFolder()
     return path ? { path, displayName: pathBaseName(path, path), platform: 'desktop' } : null
   }
@@ -87,7 +85,7 @@ export async function selectFolder(options: FolderPickerOptions): Promise<Folder
 }
 
 export async function describeFolder(path: string): Promise<string> {
-  if (clientCapabilities().isDesktop) return pathBaseName(path, path)
+  if (clientCapabilities().canBrowseServerLocalDirectory) return pathBaseName(path, path)
   try {
     const result = await bridge.describeFnosMediaFolder(path)
     return result.displayPath
@@ -98,7 +96,8 @@ export async function describeFolder(path: string): Promise<string> {
 }
 
 export async function selectFile(fileKind: DesktopFileKind = 'any', accept?: string, defaultDirectory?: string): Promise<FileSelection | null> {
-  if (clientCapabilities().isDesktop) {
+  const capabilities = clientCapabilities()
+  if (capabilities.isDesktop && !(capabilities.isRemoteServer && fileKind === 'backup')) {
     const path = await selectLocalFile(fileKind, defaultDirectory)
     return path ? { path, displayName: pathBaseName(path, path), platform: 'desktop' } : null
   }

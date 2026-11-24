@@ -1,7 +1,18 @@
 export type ClientPlatformKind = 'desktop' | 'web'
+export type ClientServerMode = 'Local' | 'Remote'
 const WEB_GATEWAY_PREFIX = '/app/localmediamanager'
 export const SERVER_DATA_ROOT = '/data'
 export const SERVER_MEDIA_STORAGE_ROOT = `${SERVER_DATA_ROOT}/MediaStorage`
+
+let activeServerMode: ClientServerMode = 'Local'
+
+export function setClientServerMode(mode: ClientServerMode) {
+  activeServerMode = mode
+}
+
+export function currentClientServerMode(): ClientServerMode {
+  return isDesktopClient() ? activeServerMode : 'Remote'
+}
 
 export function isDesktopClient(): boolean {
   if (typeof window === 'undefined') return false
@@ -35,30 +46,39 @@ export function isWebClient(): boolean { return !isDesktopClient() }
 // The local preview can opt into the existing Remote pairing UI without
 // changing the capabilities of production Web/Gateway deployments.
 export function isLocalPreviewPairingEnabled(): boolean {
-  return import.meta.env.VITE_LMM_LOCAL_PREVIEW_PAIRING === '1'
+  return (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_LMM_LOCAL_PREVIEW_PAIRING === '1'
 }
 
 export interface ClientCapabilities {
   isDesktop: boolean
   isWeb: boolean
+  isRemoteServer: boolean
   canSelectLocalFolder: boolean
   canSelectLocalFile: boolean
   canOpenLocalFolder: boolean
   canRevealLocalFile: boolean
+  canBrowseServerLocalDirectory: boolean
+  canOpenServerLocalDirectory: boolean
   canUseExternalPlayer: boolean
   canConfigureRuntime: boolean
   canConfigureWindowsPathMappings: boolean
 }
 
-export function clientCapabilities(): ClientCapabilities {
-  const isDesktop = isDesktopClient()
+export function clientCapabilities(override?: { isDesktop?: boolean; serverMode?: ClientServerMode }): ClientCapabilities {
+  const isDesktop = override?.isDesktop ?? isDesktopClient()
+  const serverMode = override?.serverMode ?? (isDesktop ? activeServerMode : 'Remote')
+  const isRemoteServer = isDesktop && serverMode === 'Remote'
+  const isLocalServer = isDesktop && !isRemoteServer
   return {
     isDesktop,
     isWeb: !isDesktop,
+    isRemoteServer,
     canSelectLocalFolder: isDesktop,
     canSelectLocalFile: isDesktop,
-    canOpenLocalFolder: isDesktop,
-    canRevealLocalFile: isDesktop,
+    canOpenLocalFolder: isLocalServer,
+    canRevealLocalFile: isLocalServer,
+    canBrowseServerLocalDirectory: isLocalServer,
+    canOpenServerLocalDirectory: isLocalServer,
     canUseExternalPlayer: isDesktop,
     canConfigureRuntime: isDesktop || isLocalPreviewPairingEnabled(),
     canConfigureWindowsPathMappings: isDesktop,

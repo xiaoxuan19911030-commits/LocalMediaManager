@@ -18,7 +18,7 @@ import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { HelpTip } from '@/components/HelpTip'
 import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
-import { isWebClient } from '@/services/clientPlatform'
+import { isWebClient, clientCapabilities } from '@/services/clientPlatform'
 import { describeFolder, selectFolder } from '@/services/pathPicker'
 import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT } from '@/services/mediaLibraryDirectory'
 import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, MediaLibrary, TaskItem } from '@/types/media'
@@ -128,7 +128,8 @@ export default function LibrariesPage() {
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
     {libraries && (libraries.length ? <Stack spacing={1.5}>{libraries.map(library => {
       const health = Math.round((library.movieCount - library.missingCount) / Math.max(1, library.movieCount) * 100)
-      const sourceLabel = library.sourceType === 'RemoteMount' ? '远程挂载' : isWebClient() ? 'NAS 本地' : '本机本地'
+      const remoteServerMode = isWebClient() || clientCapabilities().isRemoteServer
+      const sourceLabel = library.sourceType === 'RemoteMount' ? '远程挂载' : remoteServerMode ? 'NAS 本地' : '本机本地'
       const online = library.availabilityStatus !== 'Offline'
       const activeScan = activeScans.find(task => task.name.includes(library.name))
       const scanBusy = scanning === library.id || Boolean(activeScan)
@@ -202,7 +203,7 @@ function normalizeLibraryInput(input: LibraryInput): LibraryInput {
 }
 
 function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, updateFolder, save }: { editor?: { id?: number; value: LibraryInput }; editorError?: string; busy: boolean; setEditor: (value?: { id?: number; value: LibraryInput }) => void; updateEditor: (value: Partial<LibraryInput>) => void; updateFolder: (index: number, value: Partial<LibraryFolderInput>) => void; save: () => void }) {
-  const webClient = isWebClient()
+  const webClient = isWebClient() || clientCapabilities().isRemoteServer
   const [folderLabels, setFolderLabels] = useState<Record<number, string>>({})
   const [pickerError, setPickerError] = useState('')
   const [directoryPicker, setDirectoryPicker] = useState<{ index?: number; listing: MediaDirectoryListing }>()

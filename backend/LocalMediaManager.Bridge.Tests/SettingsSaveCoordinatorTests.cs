@@ -587,6 +587,22 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
         Assert.Equal(defaults.PostersDirectory, endpointDefaults.MediaStorage.PostersDirectory);
     }
 
+    [Fact]
+    public async Task PlaybackNonDefaultRejectsMissingExecutableAndUseSystemDefaultClearsValidation()
+    {
+        UnifiedSettingsDto current = await coordinator.ReadAsync();
+        UnifiedSettingsDto invalid = current with {
+            Playback = current.Playback with { UseSystemDefault = false, PlayerPath = Path.Combine(root, "missing-player.exe") },
+        };
+        await Assert.ThrowsAsync<ArgumentException>(() => coordinator.SaveAsync(invalid));
+
+        UnifiedSettingsDto reset = current with {
+            Playback = current.Playback with { UseSystemDefault = true, PlayerPath = "" },
+        };
+        UnifiedSettingsSaveResult ok = await coordinator.SaveAsync(reset);
+        Assert.True(ok.Settings.Playback.UseSystemDefault);
+    }
+
     public Task DisposeAsync()
     {
         try { Directory.Delete(root, true); } catch { }

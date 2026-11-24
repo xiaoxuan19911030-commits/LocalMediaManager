@@ -124,6 +124,76 @@ public sealed class FileOrganizerWorkflowTests : IAsyncLifetime
         Assert.EndsWith(Path.Combine("organized", "ORG-001_Organizer title.mp4"), preview.Items.Single().DestinationPath);
     }
 
+    [Fact]
+    public async Task CaseOnlyRenameMovesCompanionSubtitlesSafely()
+    {
+        string srt = Path.Combine(Path.GetDirectoryName(Source)!, "old-name.srt");
+        string ass = Path.Combine(Path.GetDirectoryName(Source)!, "old-name.chs.ass");
+        await File.WriteAllTextAsync(srt, "1\n00:00:01,000 --> 00:00:02,000\nhi\n");
+        await File.WriteAllTextAsync(ass, "[Script Info]");
+        await using (SqliteConnection db = await Open())
+            await Execute(db, "UPDATE Movies SET Code='OLD-NAME' WHERE Id=1");
+
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await service.DryRunAsync(new([1], "{Code}", null));
+        Assert.Equal("PreviewReady", preview.Status);
+        Assert.Equal(1, preview.ValidItems);
+        Assert.EndsWith("OLD-NAME.mp4", preview.Items[0].DestinationPath, StringComparison.Ordinal);
+
+        OrganizerLaunchResult launch = await service.ExecuteConfirmedAsync(preview.TaskId, preview.ConfirmationToken);
+        await service.StartAsync(CancellationToken.None);
+        string? status = null;
+        for (int i = 0; i < 60 && status != "Completed"; i++) {
+            await Task.Delay(50);
+            await using SqliteConnection check = await Open();
+            status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.Equal("Completed", status);
+        string dir = Path.GetDirectoryName(Source)!;
+        Assert.True(File.Exists(Path.Combine(dir, "OLD-NAME.srt")));
+        Assert.True(File.Exists(Path.Combine(dir, "OLD-NAME.chs.ass")));
+        Assert.Contains("OLD-NAME.mp4", Directory.GetFiles(dir, "*.mp4").Select(Path.GetFileName)!);
+    }
+
+    [Fact]
+    public async Task DbFailureRollsBackVideoAndSubtitlesAndSkipsRecoveryRequiredRows()
+    {
+        string srt = Path.Combine(Path.GetDirectoryName(Source)!, "old-name.srt");
+        await File.WriteAllTextAsync(srt, "sub");
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await service.DryRunAsync(new([1], "{Code}", Destination));
+        await service.ExecuteConfirmedAsync(preview.TaskId, preview.ConfirmationToken);
+
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, "CREATE TRIGGER block_mf_update BEFORE UPDATE ON MediaFiles BEGIN SELECT RAISE(ABORT, 'simulated db failure'); END;");
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(db,
+                "INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,CreatedAt,UpdatedAt) VALUES($task,1,1,'Z:\\missing-old.mp4','Z:\\moved-new.mp4','MoveAndRename','RecoveryRequired','0:0',$at,$at)",
+                ("$task", preview.TaskId), ("$at", at));
+        }
+
+        await service.StartAsync(CancellationToken.None);
+        string? status = null;
+        for (int i = 0; i < 60 && status is null or "Pending" or "Preparing" or "Running"; i++) {
+            await Task.Delay(50);
+            await using SqliteConnection check = await Open();
+            status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={preview.TaskId}");
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.Equal("Failed", status);
+        Assert.True(File.Exists(Source));
+        Assert.True(File.Exists(srt));
+        Assert.False(File.Exists(Path.Combine(Destination, "ORG-001.mp4")));
+        Assert.False(File.Exists(Path.Combine(Destination, "ORG-001.srt")));
+
+        await using SqliteConnection verify = await Open();
+        Assert.Equal("RolledBack", await Text(verify, $"SELECT Status FROM FileOperationJournal WHERE TaskId={preview.TaskId} AND MediaFileId=1 AND DestinationPath<>'Z:\\moved-new.mp4'"));
+        Assert.Equal("RecoveryRequired", await Text(verify, $"SELECT Status FROM FileOperationJournal WHERE TaskId={preview.TaskId} AND DestinationPath='Z:\\moved-new.mp4'"));
+    }
+
     public Task DisposeAsync(){try{Directory.Delete(root,true);}catch{}return Task.CompletedTask;}
     private async Task<SqliteConnection> Open(){var c=new SqliteConnection($"Data Source={Database}");await c.OpenAsync();return c;}
     private static async Task Execute(SqliteConnection c,string sql,params(string,object?)[] p){await using var x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);await x.ExecuteNonQueryAsync();}

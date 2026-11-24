@@ -1,4 +1,6 @@
 use std::{
+    collections::HashSet,
+    ffi::OsString,
     fs::{self, OpenOptions},
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
@@ -18,11 +20,126 @@ use tauri::{
 use uuid::Uuid;
 
 #[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
 struct BridgeProcess(Mutex<Option<Child>>);
 struct BridgeSessionToken(Mutex<String>);
 struct BridgeLifecycle(Mutex<()>);
+
+struct BridgeJobObject {
+    #[cfg(windows)]
+    raw_handle: Mutex<Option<isize>>,
+    #[cfg(not(windows))]
+    _marker: (),
+}
+
+impl BridgeJobObject {
+    fn create() -> Self {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::JobObjects::{
+                CreateJobObjectW, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JobObjectExtendedLimitInformation,
+                SetInformationJobObject,
+            };
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return Self { raw_handle: Mutex::new(None) };
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const _,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == 0 {
+                    windows_sys::Win32::Foundation::CloseHandle(job);
+                    return Self { raw_handle: Mutex::new(None) };
+                }
+                Self { raw_handle: Mutex::new(Some(job as isize)) }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self { _marker: () }
+        }
+    }
+
+    fn assign(&self, child: &Child) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::HANDLE;
+            use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+            let guard = self.raw_handle.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(raw) = *guard {
+                unsafe {
+                    let _ = AssignProcessToJobObject(raw as HANDLE, child.as_raw_handle() as HANDLE);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = child;
+    }
+}
+
+impl Drop for BridgeJobObject {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+            let mut guard = self.raw_handle.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(raw) = guard.take() {
+                unsafe {
+                    let _ = CloseHandle(raw as HANDLE);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ApprovedDialogPaths {
+    read: Mutex<HashSet<String>>,
+    write: Mutex<HashSet<String>>,
+}
+
+impl ApprovedDialogPaths {
+    fn approve_read(&self, path: &Path) {
+        self.read.lock().unwrap_or_else(|p| p.into_inner()).insert(normalize_dialog_path_key(path));
+    }
+
+    fn approve_write(&self, path: &Path) {
+        self.write.lock().unwrap_or_else(|p| p.into_inner()).insert(normalize_dialog_path_key(path));
+    }
+
+    fn is_read_approved(&self, path: &Path) -> bool {
+        self.read.lock().unwrap_or_else(|p| p.into_inner()).contains(&normalize_dialog_path_key(path))
+    }
+
+    fn is_write_approved(&self, path: &Path) -> bool {
+        self.write.lock().unwrap_or_else(|p| p.into_inner()).contains(&normalize_dialog_path_key(path))
+    }
+}
+
+fn normalize_dialog_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let stripped = raw.strip_prefix("\\\\?\\").unwrap_or(&raw);
+    let trimmed = if stripped.len() > 3 {
+        stripped.trim_end_matches('\\')
+    } else {
+        stripped
+    };
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +174,12 @@ fn runtime_root(app: &AppHandle) -> PathBuf {
 }
 
 fn read_runtime(app: &AppHandle) -> ClientRuntimeSettings {
+    if let Some(env_url) = std::env::var("LMM_REMOTE_SERVER_URL").ok().map(|v| v.trim().trim_end_matches('/').to_string()).filter(|v| !v.is_empty()) {
+        return ClientRuntimeSettings {
+            server_mode: "Remote".into(),
+            server_url: env_url,
+        };
+    }
     let path = runtime_root(app).join("client-runtime.json");
     let Ok(bytes) = fs::read(&path) else { return ClientRuntimeSettings::default() };
     serde_json::from_slice(&bytes).unwrap_or_default()
@@ -174,18 +297,16 @@ fn wait_for_local_bridge(process: &BridgeProcess, timeout: Duration) -> Result<(
         if bridge_port_state() == BridgePortState::LocalMediaManager {
             return Ok(());
         }
-        if let Ok(mut guard) = process.0.lock() {
-            if let Some(child) = guard.as_mut() {
-                if let Ok(Some(status)) = child.try_wait() {
-                    *guard = None;
-                    return Err(format!("Bridge 启动后退出：{status}"));
-                }
-            } else {
-                return Err("本地 Bridge 未运行。".into());
+        let mut guard = process.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(child) = guard.as_mut() {
+            if let Ok(Some(status)) = child.try_wait() {
+                *guard = None;
+                return Err(format!("Bridge 启动后退出：{status}"));
             }
         } else {
-            return Err("无法检查本地 Bridge 状态。".into());
+            return Err("本地 Bridge 未运行。".into());
         }
+        drop(guard);
         if Instant::now() >= deadline {
             return Err("等待本地 Bridge 健康超时，请查看 bridge.log。".into());
         }
@@ -213,9 +334,12 @@ fn request_bridge_graceful_shutdown(session_token: &str) {
 
 fn stop_managed_bridge(process: &BridgeProcess, token: Option<&BridgeSessionToken>) {
     let session_token = token
-        .and_then(|t| t.0.lock().ok().map(|mut guard| std::mem::take(&mut *guard)))
+        .map(|t| {
+            let mut guard = t.0.lock().unwrap_or_else(|poison| poison.into_inner());
+            std::mem::take(&mut *guard)
+        })
         .unwrap_or_default();
-    let child_opt = process.0.lock().ok().and_then(|mut guard| guard.take());
+    let child_opt = process.0.lock().unwrap_or_else(|poison| poison.into_inner()).take();
     let Some(mut child) = child_opt else {
         return;
     };
@@ -241,13 +365,15 @@ async fn save_client_runtime(app: AppHandle, settings: ClientRuntimeSettings) ->
         let lifecycle = app.state::<BridgeLifecycle>();
         let process = app.state::<BridgeProcess>();
         let token = app.state::<BridgeSessionToken>();
-        let _transition = lifecycle.0.lock().map_err(|_| "运行时切换锁不可用。".to_string())?;
+        let job = app.state::<BridgeJobObject>();
+        let _transition = lifecycle.0.lock().unwrap_or_else(|poison| poison.into_inner());
         let current = read_runtime(&app);
         let mut started_here = false;
-        if value.server_mode == "Local" && current.server_mode.eq_ignore_ascii_case("Remote") {
+        if value.server_mode == "Local" {
             let root = data_root(&app)?;
             ensure_data_root(&root)?;
-            let managed_running = if let Ok(mut guard) = process.0.lock() {
+            let managed_running = {
+                let mut guard = process.0.lock().unwrap_or_else(|poison| poison.into_inner());
                 if let Some(child) = guard.as_mut() {
                     match child.try_wait() {
                         Ok(None) => true,
@@ -259,8 +385,6 @@ async fn save_client_runtime(app: AppHandle, settings: ClientRuntimeSettings) ->
                 } else {
                     false
                 }
-            } else {
-                return Err("无法检查本地 Bridge 状态。".into());
             };
             if !managed_running {
                 match bridge_port_state() {
@@ -273,17 +397,9 @@ async fn save_client_runtime(app: AppHandle, settings: ClientRuntimeSettings) ->
                     BridgePortState::Available => {
                         run_local_migration(&app, &root)?;
                         let (child, new_token) = spawn_local_bridge(&app, &root)?;
-                        if let Ok(mut guard) = process.0.lock() {
-                            *guard = Some(child);
-                        } else {
-                            return Err("无法保存本地 Bridge 状态。".into());
-                        }
-                        if let Ok(mut tok) = token.0.lock() {
-                            *tok = new_token;
-                        } else {
-                            stop_managed_bridge(&process, None);
-                            return Err("无法保存本地 Bridge 会话。".into());
-                        }
+                        job.assign(&child);
+                        *process.0.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(child);
+                        *token.0.lock().unwrap_or_else(|poison| poison.into_inner()) = new_token;
                         started_here = true;
                     }
                 }
@@ -339,7 +455,7 @@ fn save_client_playback(app: AppHandle, settings: ClientPlaybackSettings) -> Res
 
 #[tauri::command]
 fn bridge_session_token(token: tauri::State<'_, BridgeSessionToken>) -> String {
-    token.0.lock().map(|value| value.clone()).unwrap_or_default()
+    token.0.lock().unwrap_or_else(|poison| poison.into_inner()).clone()
 }
 
 #[tauri::command]
@@ -585,10 +701,10 @@ async fn choose_directory() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-async fn choose_file(file_kind: Option<String>, default_directory: Option<String>) -> Result<Option<String>, String> {
+async fn choose_file(app: AppHandle, file_kind: Option<String>, default_directory: Option<String>) -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(move || {
+        let selected = tauri::async_runtime::spawn_blocking(move || {
             let filters: &[(&str, &str)] = match file_kind.as_deref() {
                 Some("backup") => &[("Local Media Manager backup (*.zip)", "*.zip"), ("All files (*.*)", "*.*")],
                 Some("image") => &[("Image files", "*.jpg;*.jpeg;*.png;*.webp;*.gif;*.bmp"), ("All files (*.*)", "*.*")],
@@ -601,26 +717,34 @@ async fn choose_file(file_kind: Option<String>, default_directory: Option<String
             win_dialogs::pick_open_file(filters, default_directory.as_deref())
         })
         .await
-        .map_err(|error| format!("文件选择器任务异常：{error}"))?
+        .map_err(|error| format!("文件选择器任务异常：{error}"))??;
+        if let Some(ref path) = selected {
+            app.state::<ApprovedDialogPaths>().approve_read(Path::new(path));
+        }
+        Ok(selected)
     }
     #[cfg(not(windows))]
     {
-        let _ = (file_kind, default_directory);
+        let _ = (app, file_kind, default_directory);
         Err("当前平台不支持本地文件选择器。".into())
     }
 }
 
 #[tauri::command]
-async fn choose_save_file(suggested_name: String) -> Result<Option<String>, String> {
+async fn choose_save_file(app: AppHandle, suggested_name: String) -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(move || win_dialogs::pick_save_file(&suggested_name))
+        let selected = tauri::async_runtime::spawn_blocking(move || win_dialogs::pick_save_file(&suggested_name))
             .await
-            .map_err(|error| format!("保存位置选择器任务异常：{error}"))?
+            .map_err(|error| format!("保存位置选择器任务异常：{error}"))??;
+        if let Some(ref path) = selected {
+            app.state::<ApprovedDialogPaths>().approve_write(Path::new(path));
+        }
+        Ok(selected)
     }
     #[cfg(not(windows))]
     {
-        let _ = suggested_name;
+        let _ = (app, suggested_name);
         Err("当前平台不支持本地保存选择器。".into())
     }
 }
@@ -653,7 +777,7 @@ struct LegacyWriteDownloadPayload {
 }
 
 #[tauri::command]
-async fn write_download_file(request: Request<'_>) -> Result<(), String> {
+async fn write_download_file(app: AppHandle, request: Request<'_>) -> Result<(), String> {
     let (target_path, payload): (String, Vec<u8>) = match request.body() {
         InvokeBody::Raw(raw) => {
             let encoded = request
@@ -669,11 +793,14 @@ async fn write_download_file(request: Request<'_>) -> Result<(), String> {
             (parsed.path, parsed.bytes)
         }
     };
+    let target = PathBuf::from(&target_path);
+    if !target.is_absolute() {
+        return Err("保存位置必须是绝对路径。".to_string());
+    }
+    if !app.state::<ApprovedDialogPaths>().is_write_approved(&target) {
+        return Err("拒绝写入未经用户保存对话框确认的路径。".to_string());
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        let target = PathBuf::from(target_path);
-        if !target.is_absolute() {
-            return Err("保存位置必须是绝对路径。".to_string());
-        }
         std::fs::write(target, payload).map_err(|error| format!("保存文件失败：{error}"))
     })
     .await
@@ -681,28 +808,40 @@ async fn write_download_file(request: Request<'_>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn choose_image_file() -> Result<Option<String>, String> {
+async fn choose_image_file(app: AppHandle) -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(|| {
+        let selected = tauri::async_runtime::spawn_blocking(|| {
             win_dialogs::pick_open_file(
                 &[("Images (*.jpg;*.jpeg;*.png;*.webp;*.gif)", "*.jpg;*.jpeg;*.png;*.webp;*.gif")],
                 None,
             )
         })
         .await
-        .map_err(|error| format!("图片选择器任务异常：{error}"))?
+        .map_err(|error| format!("图片选择器任务异常：{error}"))??;
+        if let Some(ref path) = selected {
+            app.state::<ApprovedDialogPaths>().approve_read(Path::new(path));
+        }
+        Ok(selected)
     }
     #[cfg(not(windows))]
     {
+        let _ = app;
         Err("当前平台不支持本地图片选择器。".into())
     }
 }
 
 #[tauri::command]
-async fn read_image_file(path: String) -> Result<Response, String> {
+async fn read_image_file(app: AppHandle, path: String) -> Result<Response, String> {
+    let candidate = PathBuf::from(&path);
+    if !candidate.is_absolute() {
+        return Err("图片路径必须是绝对路径。".into());
+    }
+    if !app.state::<ApprovedDialogPaths>().is_read_approved(&candidate) {
+        return Err("拒绝读取未经用户文件对话框选中的本地文件。".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        let path = PathBuf::from(path);
+        let path = candidate;
         let extension = path
             .extension()
             .and_then(|value| value.to_str())
@@ -722,60 +861,57 @@ async fn read_image_file(path: String) -> Result<Response, String> {
     .map_err(|error| format!("读取图片任务异常：{error}"))?
 }
 
-fn bridge_candidates_from(app: &impl Manager<tauri::Wry>) -> Vec<PathBuf> {
+fn build_binary_candidates(
+    env_override: Option<OsString>,
+    resource_dir: Option<PathBuf>,
+    include_dev_fallbacks: bool,
+    folder: &str,
+    exe: &str,
+) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os("LMM_BRIDGE_PATH") {
+    if let Some(path) = env_override {
         candidates.push(PathBuf::from(path));
     }
-    if let Ok(resources) = app.path().resource_dir() {
-        candidates.push(resources.join("bridge").join("LocalMediaManager.Bridge.exe"));
-        candidates.push(resources.join("resources").join("bridge").join("LocalMediaManager.Bridge.exe"));
+    if let Some(resources) = resource_dir {
+        candidates.push(resources.join(folder).join(exe));
+        candidates.push(resources.join("resources").join(folder).join(exe));
     }
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
-            .join("bridge")
-            .join("LocalMediaManager.Bridge.exe"),
-    );
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("backend")
-            .join("LocalMediaManager.Bridge")
-            .join("bin")
-            .join("Debug")
-            .join("net8.0")
-            .join("LocalMediaManager.Bridge.exe"),
-    );
+    if include_dev_fallbacks {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        candidates.push(manifest_dir.join("resources").join(folder).join(exe));
+        let project = if folder == "bridge" { "LocalMediaManager.Bridge" } else { "LocalMediaManager.Migration" };
+        candidates.push(
+            manifest_dir
+                .join("..")
+                .join("backend")
+                .join(project)
+                .join("bin")
+                .join("Debug")
+                .join("net8.0")
+                .join(exe),
+        );
+    }
     candidates
 }
 
+fn bridge_candidates_from(app: &impl Manager<tauri::Wry>) -> Vec<PathBuf> {
+    build_binary_candidates(
+        std::env::var_os("LMM_BRIDGE_PATH"),
+        app.path().resource_dir().ok(),
+        cfg!(debug_assertions),
+        "bridge",
+        "LocalMediaManager.Bridge.exe",
+    )
+}
+
 fn migration_candidates_from(app: &impl Manager<tauri::Wry>) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os("LMM_MIGRATION_PATH") {
-        candidates.push(PathBuf::from(path));
-    }
-    if let Ok(resources) = app.path().resource_dir() {
-        candidates.push(resources.join("migration").join("LocalMediaManager.Migration.exe"));
-        candidates.push(resources.join("resources").join("migration").join("LocalMediaManager.Migration.exe"));
-    }
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
-            .join("migration")
-            .join("LocalMediaManager.Migration.exe"),
-    );
-    candidates.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("backend")
-            .join("LocalMediaManager.Migration")
-            .join("bin")
-            .join("Debug")
-            .join("net8.0")
-            .join("LocalMediaManager.Migration.exe"),
-    );
-    candidates
+    build_binary_candidates(
+        std::env::var_os("LMM_MIGRATION_PATH"),
+        app.path().resource_dir().ok(),
+        cfg!(debug_assertions),
+        "migration",
+        "LocalMediaManager.Migration.exe",
+    )
 }
 
 fn configure_release_process(command: &mut Command, log_path: &Path) -> std::io::Result<()> {
@@ -844,6 +980,11 @@ async fn open_directory_local(path: String) -> Result<String, String> {
     }
 }
 
+#[cfg(windows)]
+fn format_reveal_argument(path: &Path) -> String {
+    format!("/select,\"{}\"", path.display())
+}
+
 #[tauri::command]
 async fn reveal_file_local(path: String) -> Result<String, String> {
     #[cfg(windows)]
@@ -860,9 +1001,9 @@ async fn reveal_file_local(path: String) -> Result<String, String> {
             if !file.is_file() {
                 return Err("文件不存在或不可访问。".into());
             }
-            let argument = format!("/select,{}", file.display());
+            let argument = format_reveal_argument(&file);
             Command::new("explorer.exe")
-                .arg(argument)
+                .raw_arg(argument)
                 .spawn()
                 .map_err(|_| "无法启动 Windows 文件资源管理器。".to_string())?;
             Ok("已定位文件。".into())
@@ -922,11 +1063,21 @@ async fn open_url_local(url: String) -> Result<String, String> {
     }
 }
 
+fn normalize_media_extension(extension: &str) -> String {
+    let trimmed = extension.trim().trim_start_matches('.');
+    if !trimmed.is_empty() && trimmed.len() <= 12 && trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
+        format!(".{}", trimmed.to_ascii_lowercase())
+    } else {
+        ".mp4".to_string()
+    }
+}
+
 #[tauri::command]
 async fn open_media(player_path: String, source: String, extension: String, remote: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(move || {
+            let normalized_extension = normalize_media_extension(&extension);
             if remote && !(source.starts_with("http://") || source.starts_with("https://")) {
                 return Err("远程播放地址无效。".into());
             }
@@ -935,20 +1086,20 @@ async fn open_media(player_path: String, source: String, extension: String, remo
             }
             let (path, arguments) = if !player_path.trim().is_empty() {
                 let path = PathBuf::from(player_path.trim());
-                let arguments = if default_player_for_extension(&extension).is_some_and(|associated| {
+                let arguments = if default_player_for_extension(&normalized_extension).is_some_and(|associated| {
                     associated.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy())
                 }) {
-                    default_player_arguments(&extension, &source, remote)
+                    default_player_arguments(&normalized_extension, &source, remote)
                 } else {
                     vec![source.clone()]
                 };
                 (path, arguments)
             } else {
-                match default_player_for_extension(&extension) {
-                    Some(path) => (path, default_player_arguments(&extension, &source, remote)),
+                match default_player_for_extension(&normalized_extension) {
+                    Some(path) => (path, default_player_arguments(&normalized_extension, &source, remote)),
                     None => {
                         use windows_sys::Win32::UI::Shell::{OAIF_ALLOW_REGISTRATION, OPENASINFO, SHOpenWithDialog};
-                        let chooser_file = format!("LMM playback{}", extension);
+                        let chooser_file = format!("LMM playback{}", normalized_extension);
                         let chooser_wide: Vec<u16> = chooser_file.encode_utf16().chain(std::iter::once(0)).collect();
                         let info = OPENASINFO {
                             pcszFile: chooser_wide.as_ptr(),
@@ -1210,6 +1361,8 @@ pub fn run() {
             app.manage(BridgeProcess(Mutex::new(None)));
             app.manage(BridgeSessionToken(Mutex::new(String::new())));
             app.manage(BridgeLifecycle(Mutex::new(())));
+            app.manage(BridgeJobObject::create());
+            app.manage(ApprovedDialogPaths::default());
             // Always create the system tray icon in both Local and Remote modes so
             // minimizing/closing to tray can always be restored or exited cleanly.
             init_tray(app)?;
@@ -1237,6 +1390,7 @@ pub fn run() {
             }
             let process = app.state::<BridgeProcess>();
             let token_state = app.state::<BridgeSessionToken>();
+            let job = app.state::<BridgeJobObject>();
             let data_root = match data_root(&app.handle()) {
                 Ok(root) => root,
                 Err(error) => return Err(error.into()),
@@ -1251,8 +1405,9 @@ pub fn run() {
                 Ok(value) => value,
                 Err(error) => return Err(error.into()),
             };
-            *process.0.lock().map_err(|_| "无法保存本地 Bridge 状态。")? = Some(child);
-            *token_state.0.lock().map_err(|_| "无法保存本地 Bridge 会话。")? = token;
+            job.assign(&child);
+            *process.0.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(child);
+            *token_state.0.lock().unwrap_or_else(|poison| poison.into_inner()) = token;
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -1270,14 +1425,65 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_percent_utf8, is_local_media_manager_health, rotate_log};
+    use super::{
+        ApprovedDialogPaths, build_binary_candidates, decode_percent_utf8,
+        is_local_media_manager_health, normalize_media_extension, rotate_log,
+    };
     #[cfg(windows)]
-    use super::expand_player_arguments;
+    use super::{expand_player_arguments, format_reveal_argument};
     use std::{
         fs::{self, OpenOptions},
-        path::PathBuf,
+        path::{Path, PathBuf},
     };
     use uuid::Uuid;
+
+    #[test]
+    fn approved_dialog_paths_block_arbitrary_read_write_and_allow_selected_paths() {
+        let approved = ApprovedDialogPaths::default();
+        let read_file = Path::new("C:\\Users\\Alice\\Pictures\\poster.jpg");
+        let write_file = Path::new("C:\\Users\\Alice\\Downloads\\report.csv");
+        let unapproved = Path::new("C:\\Windows\\System32\\drivers\\etc\\hosts");
+
+        assert!(!approved.is_read_approved(read_file));
+        assert!(!approved.is_write_approved(write_file));
+        assert!(!approved.is_read_approved(unapproved));
+
+        approved.approve_read(read_file);
+        approved.approve_write(write_file);
+
+        assert!(approved.is_read_approved(Path::new("C:/Users/Alice/Pictures/poster.jpg")));
+        assert!(!approved.is_write_approved(read_file));
+        assert!(approved.is_write_approved(write_file));
+        assert!(!approved.is_read_approved(write_file));
+        assert!(!approved.is_read_approved(unapproved));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reveal_argument_quotes_paths_containing_spaces_and_commas() {
+        let arg = format_reveal_argument(Path::new("D:\\Media Library\\SONE, 001\\video 1.mp4"));
+        assert_eq!(arg, "/select,\"D:\\Media Library\\SONE, 001\\video 1.mp4\"");
+    }
+
+    #[test]
+    fn release_binary_candidates_exclude_debug_source_paths() {
+        let res = PathBuf::from("C:\\Program Files\\LMM\\resources");
+        let release = build_binary_candidates(None, Some(res.clone()), false, "bridge", "LocalMediaManager.Bridge.exe");
+        assert!(release.iter().all(|p| p.starts_with(&res)));
+        assert!(!release.iter().any(|p| p.to_string_lossy().contains("bin\\Debug")));
+
+        let debug = build_binary_candidates(None, Some(res), true, "bridge", "LocalMediaManager.Bridge.exe");
+        assert!(debug.iter().any(|p| p.to_string_lossy().ends_with("LocalMediaManager.Bridge.exe") && p.to_string_lossy().contains("Debug")));
+    }
+
+    #[test]
+    fn media_extension_normalization_enforces_safe_dot_prefix() {
+        assert_eq!(normalize_media_extension("mp4"), ".mp4");
+        assert_eq!(normalize_media_extension(".MKV"), ".mkv");
+        assert_eq!(normalize_media_extension("..ts"), ".ts");
+        assert_eq!(normalize_media_extension(""), ".mp4");
+        assert_eq!(normalize_media_extension("mp4 & calc"), ".mp4");
+    }
 
     #[test]
     fn oversized_release_log_is_rotated_without_deleting_evidence() {

@@ -80,8 +80,10 @@ echo "LMM data identity verified: $identity"
 
 if [ ! -s "$TOKEN_FILE" ]; then
   umask 077
-  od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$TOKEN_FILE"
-  chmod 600 "$TOKEN_FILE"
+  TOKEN_TMP="$TOKEN_FILE.tmp.$$"
+  od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$TOKEN_TMP"
+  chmod 600 "$TOKEN_TMP"
+  mv -f "$TOKEN_TMP" "$TOKEN_FILE"
 fi
 LMM_BRIDGE_TOKEN=$(cat "$TOKEN_FILE")
 if [ -z "$LMM_BRIDGE_TOKEN" ]; then

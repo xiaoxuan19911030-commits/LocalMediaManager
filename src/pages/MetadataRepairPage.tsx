@@ -137,7 +137,8 @@ export default function MetadataRepairPage() {
     if (!preview?.items.length) return
     setBusy(true); setError('')
     try {
-      if (clientCapabilities().isWeb) {
+      const capabilities = clientCapabilities()
+      if (capabilities.isWeb || capabilities.isRemoteServer) {
         await bridge.downloadMetadataRepair(preview.taskId)
         setNotice('修复报告已下载。')
         return

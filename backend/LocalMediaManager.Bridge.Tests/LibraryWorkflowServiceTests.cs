@@ -1002,6 +1002,21 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task RemoteMountLibraryRecordsNasSourceTypeEvenOnNonUncPaths()
+    {
+        string video = Path.Combine(MediaRoot, "SONE-301.mp4");
+        await File.WriteAllBytesAsync(video, Enumerable.Range(0, 4096).Select(i => (byte)(i % 251)).ToArray());
+
+        LibraryMutationResult library = await service.CreateLibraryAsync(new(
+            "NAS Mounted", null, true, [new(MediaRoot)], nameof(LibraryType.Standard), nameof(LibrarySourceType.RemoteMount)));
+        ScanLaunchResult scan = await service.StartScanAsync(library.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(scan.TaskId));
+
+        await using SqliteConnection verify = await Open();
+        Assert.Equal("NAS", await TextScalar(verify, "SELECT SourceType FROM MediaFiles WHERE LibraryId=$id", ("$id", library.Id)));
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

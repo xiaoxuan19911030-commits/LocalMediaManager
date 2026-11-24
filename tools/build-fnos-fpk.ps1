@@ -31,6 +31,7 @@ if (-not (Test-Path (Join-Path $webSource 'index.html'))) { throw "Web source mi
 $webBuildOutput = Join-Path (Get-Location) ("tmp\fnos-web-release-{0}-{1}" -f $Version, (Get-Date -Format 'yyyyMMddHHmmssfff'))
 if (Test-Path -LiteralPath $webBuildOutput) { throw "Web build output already exists: $webBuildOutput" }
 New-Item -ItemType Directory -Path (Split-Path -Parent $webBuildOutput) -Force | Out-Null
+try {
 Push-Location $sourceWorktree
 try {
   & pnpm.cmd exec tsc --noEmit
@@ -228,3 +229,9 @@ finally {
 $packageVerified = $true
 try { & $maintenance -Action CompleteTemp -TempPath $staging } catch { Write-Warning ("FPK_TEMP_CLEANUP_RECORD_MISSING: " + $_.Exception.Message); if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force } }
 Write-Output "FINAL_FPK=$output"
+}
+finally {
+  if (Test-Path -LiteralPath $webBuildOutput) {
+    Remove-Item -LiteralPath $webBuildOutput -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}

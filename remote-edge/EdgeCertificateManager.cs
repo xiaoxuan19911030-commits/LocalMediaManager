@@ -17,9 +17,11 @@ public static class EdgeRequestPolicy
         if (string.IsNullOrWhiteSpace(path)) return DefaultMaxBodyBytes;
         if (path.Equals("/api/settings/data-safety/backup/upload", StringComparison.OrdinalIgnoreCase))
             return BackupUploadMaxBodyBytes;
-        if (path.StartsWith("/api/videos/", StringComparison.OrdinalIgnoreCase)
-            && path.Contains("/images/", StringComparison.OrdinalIgnoreCase)
-            && path.EndsWith("/upload", StringComparison.OrdinalIgnoreCase))
+        if ((path.StartsWith("/api/videos/", StringComparison.OrdinalIgnoreCase)
+                && path.Contains("/images/", StringComparison.OrdinalIgnoreCase)
+                && path.EndsWith("/upload", StringComparison.OrdinalIgnoreCase))
+            || (path.StartsWith("/api/actors/", StringComparison.OrdinalIgnoreCase)
+                && path.EndsWith("/image/upload", StringComparison.OrdinalIgnoreCase)))
             return ImageUploadMaxBodyBytes;
         return DefaultMaxBodyBytes;
     }

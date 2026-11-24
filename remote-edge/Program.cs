@@ -112,7 +112,7 @@ app.Use(async (context, next) =>
             decision.Category, pathValue, decision.Count, decision.Limit, decision.Window.TotalSeconds);
         context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
         context.Response.Headers.RetryAfter = Math.Max(1, Math.Ceiling(decision.RetryAfter.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        await context.Response.WriteAsJsonAsync(new { code = "EDGE_RATE_LIMIT" });
+        await context.Response.WriteAsJsonAsync(new { code = "EDGE_RATE_LIMIT", message = "请求过于频繁，请稍后重试。" });
         return;
     }
     long maxBodyBytes = EdgeRequestPolicy.MaxBodyBytesForPath(pathValue);
@@ -121,6 +121,7 @@ app.Use(async (context, next) =>
     if (context.Request.ContentLength is long contentLength && contentLength > maxBodyBytes)
     {
         context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+        await context.Response.WriteAsJsonAsync(new { code = "PAYLOAD_TOO_LARGE", message = "请求体超过大小限制。" });
         return;
     }
     // Paused video players stall TCP reads for minutes; do not let Kestrel abort the stream after 5s.
@@ -156,7 +157,10 @@ app.Run(async context =>
         return;
     }
     var client = context.RequestServices.GetRequiredService<IHttpClientFactory>().CreateClient("upstream");
-    using var request = new HttpRequestMessage(new HttpMethod(context.Request.Method), context.Request.PathBase + context.Request.Path + context.Request.QueryString);
+    string encodedPathAndQuery = context.Request.PathBase.ToUriComponent()
+        + context.Request.Path.ToUriComponent()
+        + context.Request.QueryString.ToUriComponent();
+    using var request = new HttpRequestMessage(new HttpMethod(context.Request.Method), encodedPathAndQuery);
     bool canHaveBody = context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody ?? false;
     if (canHaveBody || context.Request.ContentLength is > 0 || context.Request.Headers.ContainsKey("Transfer-Encoding"))
         request.Content = new StreamContent(context.Request.Body, 65536);
@@ -173,7 +177,8 @@ app.Run(async context =>
         if (!request.Headers.TryAddWithoutValidation(pair.Key, pair.Value.ToArray()) && request.Content is not null)
             request.Content.Headers.TryAddWithoutValidation(pair.Key, pair.Value.ToArray());
     }
-    request.Headers.TryAddWithoutValidation("X-LMM-LAN-ACCESS", "1");
+    if (lanOnly || EdgeLanAccess.IsAllowed(context.Connection.RemoteIpAddress))
+        request.Headers.TryAddWithoutValidation("X-LMM-LAN-ACCESS", "1");
     TimeSpan? upstreamTimeout = UpstreamTimeoutForPath(context.Request.Path.Value);
     using CancellationTokenSource? timeoutCts = upstreamTimeout is { } limit
         ? CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted)
@@ -190,8 +195,10 @@ app.Run(async context =>
             if (IsHopByHopHeader(pair.Key)) continue;
             context.Response.Headers[pair.Key] = pair.Value.ToArray();
         }
+        bool isHeadRequest = HttpMethods.IsHead(context.Request.Method);
         bool clientAcceptsCompression = ClientAcceptsCompression(context.Request.Headers.AcceptEncoding.ToString());
-        bool responseCompressible = clientAcceptsCompression
+        bool responseCompressible = !isHeadRequest
+            && clientAcceptsCompression
             && !response.Content.Headers.ContentEncoding.Any()
             && IsCompressibleContentType(response.Content.Headers.ContentType?.MediaType);
         foreach (var pair in response.Content.Headers)
@@ -201,7 +208,7 @@ app.Run(async context =>
             if (responseCompressible && pair.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
             context.Response.Headers[pair.Key] = pair.Value.ToArray();
         }
-        if (context.Request.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase)) return;
+        if (isHeadRequest) return;
         await response.Content.CopyToAsync(context.Response.Body, upstreamToken);
     }
     catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)

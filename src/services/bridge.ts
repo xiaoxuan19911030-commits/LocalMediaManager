@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { isDesktopClient, webServerOrigin } from '@/services/clientPlatform'
+import { isDesktopClient, setClientServerMode, webServerOrigin } from '@/services/clientPlatform'
 import { selectLocalSaveLocation, writeLocalDownload } from '@/services/desktopFileDialogs'
 import { readSuccessfulJson } from '@/services/bridgeResponse'
 import { configurePerformanceEventSink, performanceDiagnosticsEnabled, performanceOperationHeaders, recordPerformanceEvent, type PerformanceEvent } from '@/services/performanceDiagnostics'
@@ -22,6 +22,7 @@ export async function initializeClientRuntime() {
       && window.location.hostname === '127.0.0.1'
       && window.location.port === '1423'
     clientRuntime = { serverMode: localPreview ? 'Local' : 'Remote', serverUrl: configuredServerOrigin }
+    setClientServerMode(clientRuntime.serverMode)
     return clientRuntime
   }
   try {
@@ -32,6 +33,7 @@ export async function initializeClientRuntime() {
     configuredServerOrigin = import.meta.env.VITE_LMM_SERVER_ORIGIN?.trim().replace(/\/$/, '') || DEFAULT_SERVER_ORIGIN
     clientRuntime = { serverMode: 'Local', serverUrl: DEFAULT_SERVER_ORIGIN }
   }
+  setClientServerMode(clientRuntime.serverMode)
   return clientRuntime
 }
 
@@ -49,6 +51,7 @@ async function saveClientRuntime(settings: ClientRuntimeSettings) {
     : { serverMode: 'Remote', serverUrl: normalizeRuntimeUrl(settings.serverUrl) }
   const saved = isDesktopClient() ? await invoke<ClientRuntimeSettings>('save_client_runtime', { settings: next }) : next
   clientRuntime = saved
+  setClientServerMode(saved.serverMode)
   configuredServerOrigin = saved.serverMode === 'Remote' ? saved.serverUrl : DEFAULT_SERVER_ORIGIN
   tokenPromise = undefined
   invalidateBridgeCache()
@@ -554,6 +557,7 @@ export const bridge = {
   streamTicketState: (token: string, resourceId: number) => request<{ requested: boolean }>('/api/videos/stream-ticket-state',
     { method: 'POST', body: JSON.stringify({ token, resourceId }) }, true, 5000, undefined, false, 0),
   clientPlaybackSettings: () => invoke<ClientPlaybackSettings>('get_client_playback'),
+  saveClientPlaybackSettings: (settings: ClientPlaybackSettings) => invoke<ClientPlaybackSettings>('save_client_playback', { settings }),
   savePlaybackSettings: (settings: UnifiedSettings['playback']) => request<UnifiedSettings['playback']>('/api/settings/playback/preferences', { method: 'PUT', body: JSON.stringify(settings) }),
   saveClientRuntime,
   openMedia: (playerPath: string, source: string, extension = '.mp4', remote = false) => invoke<void>('open_media', { playerPath, source, extension, remote }),

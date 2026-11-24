@@ -262,6 +262,27 @@ public sealed class NfoWorkflowTests : IAsyncLifetime
         Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=1 AND t.Name='AllowedTag'"));
     }
 
+    [Fact]
+    public async Task PreviewExportAppliesConfiguredOutputDirectoryConsistentlyWithExport()
+    {
+        string exportDir = Path.Combine(root, "exported-nfos");
+        Directory.CreateDirectory(exportDir);
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection,
+                "INSERT OR REPLACE INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt) VALUES('nfo.export.outputDirectory',$dir,'String',$at)",
+                ("$dir", System.Text.Json.JsonSerializer.Serialize(exportDir)), ("$at", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
+        var exporter = Service();
+        NfoPreview preview = await exporter.PreviewExportAsync(1);
+        Assert.StartsWith(exportDir, preview.Path, StringComparison.OrdinalIgnoreCase);
+
+        NfoMutationResult result = await exporter.ExportAsync(1, preview.ConfirmationToken);
+        Assert.True(result.Changed);
+        Assert.Equal(preview.Path, result.Path);
+        Assert.True(File.Exists(preview.Path));
+    }
+
     public Task DisposeAsync() { try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
     private NfoService Service() => new(Database, new MediaStoragePathResolver(Database, InstallRoot));
     private async Task<SqliteConnection> Open() { var connection = new SqliteConnection($"Data Source={Database}"); await connection.OpenAsync(); return connection; }

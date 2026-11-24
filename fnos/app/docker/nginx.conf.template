@@ -5,6 +5,7 @@ upstream lmm_server {
 
 server {
   listen unix:/app/target/app.sock;
+  absolute_redirect off;
   gzip on;
   gzip_proxied any;
   gzip_vary on;
@@ -53,8 +54,8 @@ server {
     rewrite ^/app/localmediamanager(/.*)$ $1 break;
     proxy_pass http://lmm_server;
   }
-  # Allow high-resolution poster/fanart uploads up to 65 MiB (Bridge enforces 64 MiB).
-  location ~ ^/app/localmediamanager/api/videos/[0-9]+/images/[^/]+/upload$ {
+  # Allow high-resolution poster/fanart/actor uploads up to 65 MiB (Bridge enforces 64 MiB).
+  location ~ ^/app/localmediamanager/api/(?:videos/[0-9]+/images/[^/]+/upload|actors/[0-9]+/image/upload)$ {
     client_max_body_size 65m;
     proxy_request_buffering off;
     proxy_read_timeout 180s;

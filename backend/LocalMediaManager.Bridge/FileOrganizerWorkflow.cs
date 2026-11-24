@@ -305,7 +305,9 @@ public sealed class FileOrganizerService(
                     await ExecuteItemAsync(connection, taskId, row, meta, payload?.SyncCleanTitles ?? false, payload?.LinkDetectedActors ?? false, token);
                 } catch (Exception error) {
                     failed++;
-                    await MarkJournalAsync(connection, row.Id, "Failed", error.Message, token);
+                    string? currentJournalStatus = await ScalarTextAsync(connection, "SELECT Status FROM FileOperationJournal WHERE Id=$id", token, ("$id", row.Id));
+                    if (currentJournalStatus is not ("RecoveryRequired" or "RolledBack"))
+                        await MarkJournalAsync(connection, row.Id, "Failed", error.Message, token);
                     await logs.WriteAsync(taskId, "Error", $"整理失败：{row.SourcePath} → {row.DestinationPath}；{error.Message}", token);
                 }
                 completed++; double progress = rows.Count == 0 ? 100 : completed * 100d / rows.Count;
@@ -317,6 +319,10 @@ public sealed class FileOrganizerService(
         } catch (OperationCanceledException) { await using SqliteConnection c = await OpenAsync(SqliteOpenMode.ReadWrite); await ExecutePlainAsync(c, "UPDATE Tasks SET Status='Cancelled',Stage='Cancelled',CompletedAt=$at,UpdatedAt=$at WHERE Id=$id", CancellationToken.None, ("$at", Now()), ("$id", taskId)); }
         catch (Exception error) { await using SqliteConnection c = await OpenAsync(SqliteOpenMode.ReadWrite); await ExecutePlainAsync(c, "UPDATE Tasks SET Status='Failed',Stage='Failed',ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id", CancellationToken.None, ("$error", error.Message), ("$at", Now()), ("$id", taskId)); await logs.WriteAsync(taskId, "Error", error.Message); }
     }
+
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    private static readonly string[] SubtitleExtensions = [".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"];
 
     private async Task ExecuteItemAsync(
         SqliteConnection connection,
@@ -331,8 +337,37 @@ public sealed class FileOrganizerService(
 
         string? conflict = ValidateCurrent(row.SourcePath, row.DestinationPath); if (conflict is not null) throw new IOException(conflict);
         if (Fingerprint(row.SourcePath) != row.SourceFingerprint) throw new IOException("源文件在预览后发生变化，请重新 Dry Run。");
+        string normalizedDest = NormalizePath(row.DestinationPath);
+        long dbConflict = await ScalarLongAsync(connection,
+            "SELECT COUNT(*) FROM MediaFiles WHERE Id<>$file AND NormalizedPath=$normalized",
+            token, ("$file", row.MediaFileId), ("$normalized", normalizedDest));
+        if (dbConflict > 0) throw new IOException("数据库中已有相同目标路径，禁止覆盖。");
+
         Directory.CreateDirectory(Path.GetDirectoryName(row.DestinationPath)!);
-        File.Move(row.SourcePath, row.DestinationPath, false);
+        var movedSubtitles = new List<(string Source, string Destination)>();
+        bool isCaseOnlyRename = IsCaseOnlyRename(row.SourcePath, row.DestinationPath);
+        List<(string Source, string Destination)> companionSubtitles = FindCompanionSubtitles(row.SourcePath, row.DestinationPath);
+        MoveFileWithCaseSafety(row.SourcePath, row.DestinationPath);
+        foreach ((string subSource, string subDest) in companionSubtitles) {
+            try {
+                bool subCaseRename = IsCaseOnlyRename(subSource, subDest);
+                if (!subCaseRename && File.Exists(subDest)) continue;
+                MoveFileWithCaseSafety(subSource, subDest);
+                movedSubtitles.Add((subSource, subDest));
+            } catch (Exception) {
+                foreach ((string movedSrc, string movedDst) in movedSubtitles) {
+                    try {
+                        if (IsCaseOnlyRename(movedSrc, movedDst) || (File.Exists(movedDst) && !File.Exists(movedSrc)))
+                            MoveFileWithCaseSafety(movedDst, movedSrc);
+                    } catch { /* best-effort subtitle rollback before aborting */ }
+                }
+                try {
+                    if (isCaseOnlyRename || (File.Exists(row.DestinationPath) && !File.Exists(row.SourcePath)))
+                        MoveFileWithCaseSafety(row.DestinationPath, row.SourcePath);
+                } catch { /* primary rollback failure handled below if needed */ }
+                throw;
+            }
+        }
         await MarkJournalAsync(connection, row.Id, "Moved", null, token);
         bool metadataUpdated = false;
         try {
@@ -346,14 +381,14 @@ public sealed class FileOrganizerService(
                     ? "UPDATE MediaFiles SET FilePath=$path,NormalizedPath=$normalized,FileName=$name,RenamedByLmm=1,OriginalFileName=COALESCE(NULLIF(OriginalFileName,''),$original),ManagedFileName=$managed,UpdatedAt=$at WHERE Id=$id AND FilePath=$source"
                     : "UPDATE MediaFiles SET FilePath=$path,NormalizedPath=$normalized,FileName=$name,UpdatedAt=$at WHERE Id=$id AND FilePath=$source";
                 update.Parameters.AddWithValue("$path", row.DestinationPath);
-                update.Parameters.AddWithValue("$normalized", NormalizePath(row.DestinationPath));
+                update.Parameters.AddWithValue("$normalized", normalizedDest);
                 update.Parameters.AddWithValue("$name", Path.GetFileName(row.DestinationPath));
                 update.Parameters.AddWithValue("$original", Path.GetFileName(row.SourcePath));
                 update.Parameters.AddWithValue("$managed", Path.GetFileName(row.DestinationPath));
                 update.Parameters.AddWithValue("$at", now);
                 update.Parameters.AddWithValue("$id", row.MediaFileId);
                 update.Parameters.AddWithValue("$source", row.SourcePath);
-                if (await update.ExecuteNonQueryAsync(token) != 1) throw new InvalidOperationException("数据库路径在预览后发生变化，文件已恢复原路径。");
+                if (await update.ExecuteNonQueryAsync(token) != 1) throw new InvalidOperationException("数据库路径在预览后发生变化，已触发回滚。");
             }
 
             HashSet<string> manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(connection, transaction, row.MovieId, token);
@@ -396,10 +431,79 @@ public sealed class FileOrganizerService(
             if (metadataUpdated)
                 LibraryCacheVersion.BumpMetadata(databasePath);
         } catch {
-            if (File.Exists(row.DestinationPath) && !File.Exists(row.SourcePath)) File.Move(row.DestinationPath, row.SourcePath, false);
-            await MarkJournalAsync(connection, row.Id, "RolledBack", "数据库更新失败，文件已恢复原路径。", CancellationToken.None);
+            var rollbackFailures = new List<string>();
+            foreach ((string subSource, string subDest) in movedSubtitles) {
+                try {
+                    if (IsCaseOnlyRename(subSource, subDest) || (File.Exists(subDest) && !File.Exists(subSource)))
+                        MoveFileWithCaseSafety(subDest, subSource);
+                } catch (Exception rollbackError) {
+                    rollbackFailures.Add(rollbackError.Message);
+                }
+            }
+            try {
+                if (isCaseOnlyRename || (File.Exists(row.DestinationPath) && !File.Exists(row.SourcePath)))
+                    MoveFileWithCaseSafety(row.DestinationPath, row.SourcePath);
+            } catch (Exception rollbackError) {
+                rollbackFailures.Add(rollbackError.Message);
+            }
+            if (rollbackFailures.Count > 0) {
+                await MarkJournalAsync(connection, row.Id, "RecoveryRequired",
+                    $"数据库更新失败且文件回滚失败，请核对新路径 {row.DestinationPath}：{string.Join("；", rollbackFailures)}",
+                    CancellationToken.None);
+            } else {
+                await MarkJournalAsync(connection, row.Id, "RolledBack", "数据库更新失败，文件已恢复原路径。", CancellationToken.None);
+            }
             throw;
         }
+    }
+
+    private static bool IsCaseOnlyRename(string source, string destination) =>
+        OperatingSystem.IsWindows()
+        && string.Equals(Path.GetFullPath(source), Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(Path.GetFullPath(source), Path.GetFullPath(destination), StringComparison.Ordinal);
+
+    private static void MoveFileWithCaseSafety(string source, string destination)
+    {
+        if (!IsCaseOnlyRename(source, destination)) {
+            File.Move(source, destination, false);
+            return;
+        }
+        string dir = Path.GetDirectoryName(Path.GetFullPath(destination))!;
+        string temp = Path.Combine(dir, $".lmm-case-{Guid.NewGuid():N}{Path.GetExtension(destination)}");
+        File.Move(source, temp, false);
+        try {
+            File.Move(temp, destination, false);
+        } catch {
+            try { if (File.Exists(temp) && !File.Exists(source)) File.Move(temp, source, false); } catch { }
+            throw;
+        }
+    }
+
+    private static List<(string Source, string Destination)> FindCompanionSubtitles(string sourceVideo, string destinationVideo)
+    {
+        var result = new List<(string, string)>();
+        string? sourceDir = Path.GetDirectoryName(sourceVideo);
+        string? destDir = Path.GetDirectoryName(destinationVideo);
+        string sourceStem = Path.GetFileNameWithoutExtension(sourceVideo);
+        string destStem = Path.GetFileNameWithoutExtension(destinationVideo);
+        if (string.IsNullOrWhiteSpace(sourceDir) || string.IsNullOrWhiteSpace(destDir)
+            || string.IsNullOrWhiteSpace(sourceStem) || string.IsNullOrWhiteSpace(destStem)
+            || !Directory.Exists(sourceDir))
+            return result;
+
+        foreach (string candidate in Directory.EnumerateFiles(sourceDir)) {
+            string ext = Path.GetExtension(candidate);
+            if (!SubtitleExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase)) continue;
+            string nameWithoutExt = Path.GetFileNameWithoutExtension(candidate);
+            if (string.Equals(nameWithoutExt, sourceStem, PathComparison)) {
+                result.Add((candidate, Path.Combine(destDir, destStem + ext)));
+            } else if (nameWithoutExt.Length > sourceStem.Length + 1
+                       && nameWithoutExt.StartsWith(sourceStem + ".", PathComparison)) {
+                string langSuffix = nameWithoutExt[sourceStem.Length..];
+                result.Add((candidate, Path.Combine(destDir, destStem + langSuffix + ext)));
+            }
+        }
+        return result;
     }
 
     private async Task RecoverInterruptedAsync(CancellationToken token)
@@ -707,13 +811,13 @@ public sealed class FileOrganizerService(
             }
         }
 
-        var existingPaths = new Dictionary<string, HashSet<long>>(StringComparer.OrdinalIgnoreCase);
-        var batchTargetCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var existingPaths = new Dictionary<string, HashSet<long>>(PathComparer);
+        var batchTargetCounts = new Dictionary<string, int>(PathComparer);
         if (drafts.Count > 0) {
             foreach (DraftItem draft in drafts) {
                 batchTargetCounts[draft.NormalizedTarget] = batchTargetCounts.GetValueOrDefault(draft.NormalizedTarget, 0) + 1;
             }
-            string[] normalizedTargets = drafts.Select(d => d.NormalizedTarget).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            string[] normalizedTargets = drafts.Select(d => d.NormalizedTarget).Distinct(PathComparer).ToArray();
             await using SqliteCommand dupCmd = c.CreateCommand();
             dupCmd.CommandText = "SELECT NormalizedPath,Id FROM MediaFiles WHERE NormalizedPath IN (SELECT value FROM json_each($targets))";
             dupCmd.Parameters.AddWithValue("$targets", JsonSerializer.Serialize(normalizedTargets));
@@ -920,8 +1024,11 @@ public sealed class FileOrganizerService(
     private static string? ValidateCurrent(string source, string destination)
     {
         if (!File.Exists(source)) return "源文件不存在或磁盘不可用。";
-        if (string.Equals(Path.GetFullPath(source), Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase)) return "源路径与目标路径相同。";
-        if (File.Exists(destination) || Directory.Exists(destination)) return "目标已存在，禁止覆盖。";
+        string fullSource = Path.GetFullPath(source);
+        string fullDest = Path.GetFullPath(destination);
+        bool isCaseOnlyRename = IsCaseOnlyRename(fullSource, fullDest);
+        if (string.Equals(fullSource, fullDest, StringComparison.Ordinal)) return "源路径与目标路径相同。";
+        if (!isCaseOnlyRename && (File.Exists(destination) || Directory.Exists(destination))) return "目标已存在，禁止覆盖。";
         string? root = Path.GetPathRoot(destination);
         if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return "目标磁盘或共享路径不可用。";
         return null;
@@ -994,8 +1101,8 @@ public sealed class FileOrganizerService(
             string fullFile = Path.GetFullPath(filePath);
             string? matched = roots
                 .Select(r => Path.GetFullPath(r).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-                .Where(r => fullFile.StartsWith(r + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-                         || fullFile.StartsWith(r + Path.AltDirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                .Where(r => fullFile.StartsWith(r + Path.DirectorySeparatorChar, PathComparison)
+                         || fullFile.StartsWith(r + Path.AltDirectorySeparatorChar, PathComparison))
                 .OrderByDescending(r => r.Length)
                 .FirstOrDefault();
             if (!string.IsNullOrEmpty(matched)) return matched;
@@ -1003,17 +1110,23 @@ public sealed class FileOrganizerService(
         if (!string.IsNullOrWhiteSpace(folderRelativePath)) {
             // FolderRelativePath is relative to library root (e.g. "黑椒盖饭/01.mp4") -> derive library root if possible
             string? dir = Path.GetDirectoryName(filePath);
-            string? relDir = Path.GetDirectoryName(folderRelativePath);
+            string? relDir = Path.GetDirectoryName(folderRelativePath)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (!string.IsNullOrWhiteSpace(dir) && !string.IsNullOrWhiteSpace(relDir)
-                && dir.EndsWith(relDir, StringComparison.OrdinalIgnoreCase)
-                && dir.Length > relDir.Length) {
+                && dir.Length > relDir.Length
+                && (dir[dir.Length - relDir.Length - 1] == Path.DirectorySeparatorChar
+                    || dir[dir.Length - relDir.Length - 1] == Path.AltDirectorySeparatorChar)
+                && dir.EndsWith(relDir, PathComparison)) {
                 return dir[..^(relDir.Length)].TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             }
         }
         return string.Empty;
     }
 
-    private static string NormalizePath(string path) => Path.GetFullPath(path).Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar).TrimEnd(Path.DirectorySeparatorChar).ToUpperInvariant();
+    private static string NormalizePath(string path)
+    {
+        string normalized = Path.GetFullPath(path).Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar).TrimEnd(Path.DirectorySeparatorChar);
+        return OperatingSystem.IsWindows() ? normalized.ToUpperInvariant() : normalized;
+    }
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
 
     private sealed record MediaFileRow(long Id, string Path, long Size, string LibraryType, string LibraryRoot);
