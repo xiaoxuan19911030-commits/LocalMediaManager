@@ -288,7 +288,7 @@ def query():
         if not cache:
             return
         if paths:
-            atomic(cache, ''.join(path + '\n' for path in paths), 0o600)
+            atomic_if_changed(cache, ''.join(path + '\n' for path in paths), 0o600)
         else:
             remove(cache)
 
@@ -317,7 +317,7 @@ def _compose_source(path):
     return path.replace('$', '$$').replace("'", "''")
 
 
-def _storage_source(selection, paths):
+def _storage_source_candidate(selection, paths):
     if not selection or not selection.startswith(MEDIA_CONTAINER_ROOT + '/'):
         return None
     parts = selection[len(MEDIA_CONTAINER_ROOT) + 1:].split('/')
@@ -328,14 +328,24 @@ def _storage_source(selection, paths):
         if hashlib.sha256(root.encode('utf-8')).hexdigest()[:12] != stable_id:
             continue
         source = os.path.join(root, *parts[1:]) if len(parts) > 1 else root
-        real_root = os.path.realpath(root)
-        real_source = os.path.realpath(source)
-        if real_source != real_root and not real_source.startswith(real_root + os.sep):
-            raise SyncError('invalid-storage-selection')
-        if not os.path.isdir(real_source):
-            raise SyncError('storage-directory-unavailable')
-        return real_source
+        return root, source
     raise SyncError('storage-path-not-authorized')
+
+
+def _storage_source(selection, paths, verify_host=True):
+    candidate = _storage_source_candidate(selection, paths)
+    if candidate is None:
+        return None
+    root, source = candidate
+    if not verify_host:
+        return source
+    real_root = os.path.realpath(root)
+    real_source = os.path.realpath(source)
+    if real_source != real_root and not real_source.startswith(real_root + os.sep):
+        raise SyncError('invalid-storage-selection')
+    if not os.path.isdir(real_source):
+        raise SyncError('storage-directory-unavailable')
+    return real_source
 
 
 def template_service_image(template, service):
@@ -500,10 +510,10 @@ class Controller:
         except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
             raise SyncError('storage-settings-unavailable') from exc
 
-    def storage_mounts(self, paths):
+    def storage_mounts(self, paths, verify_host=True):
         settings = self.storage_settings()
-        media_source = _storage_source(settings['media'], paths)
-        backup_source = _storage_source(settings['backup'], paths)
+        media_source = _storage_source(settings['media'], paths, verify_host=verify_host)
+        backup_source = _storage_source(settings['backup'], paths, verify_host=verify_host)
         return {
             'media_source': media_source,
             'backup_source': backup_source,
@@ -607,7 +617,7 @@ class Controller:
         if expected != actual:
             raise SyncError('non-media-mount-change-refused')
 
-    def reconcile(self, allowed=lambda: True):
+    def reconcile(self, allowed=lambda: True, steady_poll=False):
         stage('LOAD_CONTEXT')
         query_error = False
         try:
@@ -615,12 +625,6 @@ class Controller:
             paths = self.current_paths()
         except (SyncError, subprocess.TimeoutExpired, ValueError):
             paths, query_error = [], True
-            storage = self.storage_mounts([])
-        else:
-            storage = self.storage_mounts(paths)
-        stage('RESOLVE_PATHS')
-        document = render(self.template, paths, storage)
-        stage('PREPARE_COMPOSE')
         # fnOS App Center owns the project: it creates, starts and recreates
         # every service from the packaged Compose. This controller only keeps
         # the Server's media mounts in line with the persisted authorization.
@@ -642,8 +646,26 @@ class Controller:
             data = [m for m in server['Mounts'] if m['Destination'] == '/data']
             if len(data) != 1 or not self.data_mount_allowed(data[0]['Source']) or data[0]['Type'] != 'bind':
                 raise SyncError('persistent-data-mount-mismatch')
-            if own_running and not self.matches(server, paths, storage):
-                self.protect_existing_mounts(server, document)
+        stage('RESOLVE_PATHS')
+        pending_storage_change = os.path.exists(os.path.join(self.var, 'run', 'storage-settings-change'))
+        if (steady_poll and not query_error and own_running and allowed()
+                and self.sync_state() == 'synchronized' and not pending_storage_change):
+            try:
+                candidate_storage = self.storage_mounts(paths, verify_host=False)
+            except SyncError:
+                candidate_storage = None
+            if candidate_storage is not None and self.matches(server, paths, candidate_storage):
+                document = render(self.template, paths, candidate_storage)
+                stage('PREPARE_COMPOSE')
+                stage('COMPOSE_CONFIG')
+                atomic_if_changed(self.app + '/docker/docker-compose.yaml', document)
+                self.status('synchronized')
+                return
+        storage = self.storage_mounts([] if query_error else paths, verify_host=True)
+        document = render(self.template, paths, storage)
+        stage('PREPARE_COMPOSE')
+        if server and own_running and not self.matches(server, paths, storage):
+            self.protect_existing_mounts(server, document)
         stage('COMPOSE_CONFIG')
         # Publish the rendered document where App Center reads the project
         # (resource path "docker"), skipping disk writes/fsync when unchanged
@@ -804,15 +826,18 @@ def run(mode):
             except (OSError, ValueError):
                 pass
         with lock('worker.lock'):
+            poll_index = 0
             while not stop_requested and generation() == current:
                 try:
-                    controller.reconcile(lambda: not stop_requested and generation() == current)
+                    controller.reconcile(lambda: not stop_requested and generation() == current,
+                                         steady_poll=poll_index > 0)
                 except Exception:
                     diagnostic('stage=%s traceback=\n%s' % (STAGE, traceback.format_exc()))
                     # An update failure is terminal for this worker. No automatic
                     # rollback or retry loop that repeatedly recreates containers.
                     controller.status('synchronization-failed-restart-required')
                     return 1
+                poll_index += 1
                 for _ in range(POLL_SECONDS):
                     if stop_requested or generation() != current:
                         return 0

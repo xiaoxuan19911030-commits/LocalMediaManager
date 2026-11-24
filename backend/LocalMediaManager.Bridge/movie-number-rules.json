@@ -17,14 +17,18 @@
     { "id": "NumericStudioCompact", "priority": 91, "pattern": "(?i)(?<![A-Z0-9])(?<studio>\\d{2,4})(?<prefix>[A-Z]{2,10})(?<number>\\d{2,7})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${studio}${prefix}-${number}", "confidence": 0.90 },
     { "id": "SubSeriesSeparated", "priority": 85, "pattern": "(?i)(?<![A-Z0-9])(?<prefix>[A-Z]{2,8})[-_. ]+(?<series>[A-Z])(?<number>\\d{2,4})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}-${series}${number}", "confidence": 0.95 },
     { "id": "StandardSeparated", "priority": 80, "pattern": "(?i)(?<![A-Z0-9])(?<prefix>[A-Z]{2,12})[-_. ]+(?<number>\\d{2,12})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}-${number}", "confidence": 0.97 },
-    { "id": "StandardCompact", "priority": 70, "pattern": "(?i)(?<![A-Z0-9])(?<prefix>[A-Z]{2,12})(?<number>\\d{2,12})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}-${number}", "confidence": 0.9 }
+    { "id": "UncensoredDateThreeDigit", "priority": 76, "pattern": "(?i)(?<![A-Z0-9])(?<date>(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{2})(?<sep>[_-])(?<sequence>\\d{3})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${date}${sep}${sequence}", "confidence": 0.90 },
+    { "id": "UncensoredDateTwoDigit", "priority": 75, "pattern": "(?i)(?<![A-Z0-9])(?<date>(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])\\d{2})_(?<sequence>\\d{2})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${date}_${sequence}", "confidence": 0.86 },
+    { "id": "TokyoHot", "priority": 74, "pattern": "(?i)(?<![A-Z0-9])(?<prefix>[NK])(?<number>\\d{4})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}${number}", "confidence": 0.90 },
+    { "id": "StandardCompact", "priority": 70, "pattern": "(?i)(?<![A-Z0-9])(?<prefix>[A-Z]{2,12})(?<number>\\d{2,12})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}-${number}", "confidence": 0.9 },
+    { "id": "SingleLetterSeparated", "priority": 65, "pattern": "(?i)(?<![A-Z0-9-])(?<prefix>[A-Z])-(?<number>(?!19\\d{2}|20\\d{2})\\d{4})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}-${number}", "confidence": 0.88 }
   ],
   "suffixRules": [
     { "id": "UncensoredSuffix", "pattern": "(?i)^[\\s._-]*(?:UNCENSORED|UNCUT|LEAKED|LEAK|UC|UN|U|WM|无码|流出)(?=$|[^A-Z0-9])" },
     { "id": "SubtitleSuffix", "pattern": "(?i)^[\\s._-]*(?:中文字幕|中字|CHS|CHT|CH|SUB)(?=$|[^A-Z0-9])" },
     { "id": "AiCrackedSuffix", "pattern": "(?i)^[\\s._-]*(?:CRACKED|LTX(?:MAX)?|LXT|UMR|PJ|破解)(?=$|[^A-Z0-9])" },
     { "id": "QualitySuffix", "pattern": "(?i)^[\\s._-]*(?:AI4K|AI|UPSCALE|2160P|1080P|HDR|REMASTER|RESTORED|FINAL|FIX|HHB|HH|FHD|UHD|HD|SD|4KS|8K|4K|2K|1K|VR)(?=$|[^A-Z0-9])" },
-    { "id": "EditionSuffix", "pattern": "(?i)^[\\s._-]*(?:J|A|B|C|S)(?=$|[^A-Z0-9])" }
+    { "id": "EditionSuffix", "pattern": "(?i)^[\\s._-]*(?:J|A|B|C|S|H|F)(?=$|[^A-Z0-9])" }
   ],
   "partRules": [
     { "id": "NumericPart", "pattern": "(?i)^[\\s._-]+(?<part>\\d{1,4})(?=$|[^A-Z0-9])" },

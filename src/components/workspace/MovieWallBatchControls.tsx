@@ -5,6 +5,7 @@ import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import { Divider, MenuItem, MenuList, Paper } from '@mui/material'
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
+import { appConfirm } from '@/components/AppConfirmDialog'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import type { MovieWallRenderContext } from '@/components/workspace/MovieWall'
 import type { WorkspaceAction } from '@/components/workspace/Workspace'
@@ -192,7 +193,7 @@ export function useMovieWallBatchControls({
     try {
       const preview = await bridge.previewFilteredSync(filters)
       if (preview.count === 0) { onNotice('当前筛选结果没有匹配影片。'); return }
-      if (!window.confirm(confirmFilteredSyncMessage(preview.count))) return
+      if (!(await appConfirm({ title: '确认批量同步', message: confirmFilteredSyncMessage(preview.count), confirmText: '开始同步' }))) return
       const result = await bridge.createFilteredSync(filters)
       if (onFilteredSyncLaunched) onFilteredSyncLaunched(preview.count, result)
       else onNotice(result.message)

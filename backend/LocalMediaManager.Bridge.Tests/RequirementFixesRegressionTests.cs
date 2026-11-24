@@ -51,6 +51,11 @@ public sealed class RequirementFixesRegressionTests : IDisposable
     [InlineData("SONE955C.mp4", "SONE-955")]
     [InlineData("SNOS-141ch.mp4", "SNOS-141")]
     [InlineData("dccdom.com@CAWD797C.mp4", "CAWD-797")]
+    [InlineData("shkd00775hhb.mp4", "SHKD-775")]
+    [InlineData("@cawb00012hhb_rfdertr-v6LTXmax.mp4", "CAWB-012")]
+    [InlineData("061315_097+三星+无码.mp4", "061315_097")]
+    [InlineData("062620-001+四星+无码+紧身裤.mp4", "062620-001")]
+    [InlineData("072315_120+三星+无码.mp4", "072315_120")]
     public void MovieNumberExtractorHandlesRealWorldNasFilenames(string fileName, string expected)
     {
         var extractor = new MovieNumberExtractor(FindRulesPath());

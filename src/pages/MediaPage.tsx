@@ -3,6 +3,7 @@ import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, MenuItem, Paper, Rating, Snackbar, Stack, Typography } from '@mui/material'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
+import { appConfirm } from '@/components/AppConfirmDialog'
 import { MovieWall, type MovieWallDefaults } from '@/components/workspace/MovieWall'
 import { MovieWallContextOverlay, useMovieWallBatchControls } from '@/components/workspace/MovieWallBatchControls'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
@@ -164,7 +165,7 @@ export default function MediaPage() {
     }
   }
   const createMovieGroup = async () => {
-    if (selected.length < 2 || !window.confirm(`将 ${selected.length} 部影片创建为聚合组？原影片和实体文件都会保留。`)) return
+    if (selected.length < 2 || !(await appConfirm({ title: '创建影片聚合组', message: `将 ${selected.length} 部影片创建为聚合组？原影片和实体文件都会保留。`, confirmText: '创建聚合组' }))) return
     try {
       const result = await bridge.createMovieGroup(selected, selected[0])
       setNotice(result.message); setSelected([]); setEditMode(false); refresh()
@@ -180,7 +181,7 @@ export default function MediaPage() {
     } catch (reason) { setNotice((reason as Error).message) }
   }
   const appendMovieGroup = async () => {
-    if (selected.length < 2 || !window.confirm('将所选影片追加到已有聚合组？原影片和实体文件都会保留。')) return
+    if (selected.length < 2 || !(await appConfirm({ title: '追加到已有聚合组', message: '将所选影片追加到已有聚合组？原影片和实体文件都会保留。', confirmText: '确认追加' }))) return
     try {
       const groups = await bridge.movieGroups(selected[0])
       if (!groups.length) { setNotice('所选第一部影片尚未加入聚合组，请先创建聚合。'); return }
@@ -189,7 +190,7 @@ export default function MediaPage() {
     } catch (reason) { setNotice((reason as Error).message) }
   }
   const removeGroupMember = async (group: MovieGroup, movieId: number) => {
-    if (!window.confirm('解除后不会删除影片或实体文件，确定继续吗？')) return
+    if (!(await appConfirm({ title: '移出聚合组', message: '解除后不会删除影片或实体文件，确定继续吗？', confirmText: '确认解除', tone: 'warning' }))) return
     setGroupDialog({ group, busy: true })
     try {
       const result = await bridge.removeMovieGroupMember(group.id, movieId)

@@ -2,11 +2,12 @@ import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import BadgeRoundedIcon from '@mui/icons-material/BadgeRounded'
 import CakeRoundedIcon from '@mui/icons-material/CakeRounded'
+import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import FitnessCenterRoundedIcon from '@mui/icons-material/FitnessCenterRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import PlaceRoundedIcon from '@mui/icons-material/PlaceRounded'
-import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, List, ListItemButton, ListItemText, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { MovieWall } from '@/components/workspace/MovieWall'
@@ -16,7 +17,6 @@ import { bridge } from '@/services/bridge'
 import { actorAvatarUrl, invalidateImageResource } from '@/services/imageResources'
 import type { ActorDetail, ActorProfileCandidate } from '@/types/media'
 
-const fallbackText = (value?: string | number) => value === undefined || value === null || value === '' ? '暂无' : String(value)
 const genderText = (value?: number) => value === 1 ? '男' : value === 2 ? '女' : value === 0 ? '未知' : '暂无'
 
 function ActorEditDialog({
@@ -76,7 +76,7 @@ function ActorEditDialog({
     <DialogContent dividers>
       <Stack spacing={1.5} sx={{ pt: .5 }}>
         <TextField autoFocus fullWidth label="名称" value={editName} onChange={(e) => setEditName(e.target.value)} />
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 160px' }, gap: 1.5 }}>
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 130px 160px' }, gap: 1.5 }}>
           <TextField label="别名" value={editAlias} onChange={(e) => setEditAlias(e.target.value)} />
           <TextField select label="性别" value={editGender} onChange={(e) => setEditGender(e.target.value)}>
             <MenuItem value="">未设置</MenuItem>
@@ -110,7 +110,33 @@ export default function ActorDetailPage() {
   const [avatarVersion, setAvatarVersion] = useState(0)
   const [candidateDialog, setCandidateDialog] = useState<ActorProfileCandidate[]>()
   const [editOpen, setEditOpen] = useState(false)
+  const [notice, setNotice] = useState('')
   const loadSeq = useRef(0)
+
+  useEffect(() => {
+    if (editOpen || Boolean(candidateDialog)) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.key !== 'Escape') return
+      if (document.querySelector('.MuiModal-root, .MuiPopover-root')) return
+      const target = event.target
+      if (target instanceof HTMLElement && (target.isContentEditable || /^(input|textarea|select)$/.test(target.tagName.toLowerCase()))) return
+      event.preventDefault()
+      navigate(-1)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [candidateDialog, editOpen, navigate])
+
+  const copyActorName = (value: string) => {
+    if (!value) return
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(value)
+        .then(() => setNotice('已复制演员姓名'))
+        .catch(() => setNotice('复制失败，请手动选中复制。'))
+    } else {
+      setNotice('当前环境不支持自动复制，请手动复制。')
+    }
+  }
 
   useEffect(() => {
     if (!validActorId) {
@@ -127,15 +153,19 @@ export default function ActorDetailPage() {
       .finally(() => setLoading(false))
   }, [actorId, validActorId])
 
-  const fields = useMemo(() => actor ? [
-    { label: '别名', value: fallbackText(actor.alias), icon: <BadgeRoundedIcon fontSize="small"/> },
-    { label: '生日', value: fallbackText(actor.birthDate?.slice(0, 10)), icon: <CakeRoundedIcon fontSize="small"/> },
-    { label: '身高', value: actor.heightCm ? `${actor.heightCm} cm` : '暂无', icon: <FitnessCenterRoundedIcon fontSize="small"/> },
-    { label: '罩杯', value: fallbackText(actor.cup), icon: <LocalOfferRoundedIcon fontSize="small"/> },
-    { label: '出生地', value: fallbackText(actor.birthPlace), icon: <PlaceRoundedIcon fontSize="small"/> },
-    { label: '性别', value: genderText(actor.gender), icon: <BadgeRoundedIcon fontSize="small"/> },
-    { label: '活动时期', value: fallbackText(actor.activityPeriod), icon: <BadgeRoundedIcon fontSize="small"/> },
-  ] : [], [actor])
+  const fields = useMemo(() => {
+    if (!actor) return []
+    const all = [
+      { label: '别名', value: actor.alias?.trim() || '', icon: <BadgeRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.alias?.trim()) },
+      { label: '生日', value: actor.birthDate?.slice(0, 10) || '', icon: <CakeRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.birthDate?.trim()) },
+      { label: '身高', value: actor.heightCm ? `${actor.heightCm} cm` : '', icon: <FitnessCenterRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.heightCm) },
+      { label: '罩杯', value: actor.cup?.trim() || '', icon: <LocalOfferRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.cup?.trim()) },
+      { label: '出生地', value: actor.birthPlace?.trim() || '', icon: <PlaceRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.birthPlace?.trim()) },
+      { label: '性别', value: genderText(actor.gender), icon: <BadgeRoundedIcon fontSize="small"/>, hasValue: actor.gender === 1 || actor.gender === 2 },
+      { label: '活动时期', value: actor.activityPeriod?.trim() || '', icon: <BadgeRoundedIcon fontSize="small"/>, hasValue: Boolean(actor.activityPeriod?.trim()) },
+    ]
+    return all.filter(item => item.hasValue)
+  }, [actor])
 
   const movieWallDefaults = useMemo(() => ({ actorId: validActorId ? actorId : 0 }), [actorId, validActorId])
 
@@ -205,8 +235,8 @@ export default function ActorDetailPage() {
 
   return <Stack spacing={2.25}>
     <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-      <Button color="inherit" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button>
-      <Button startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
+      <Tooltip title="返回 (Esc)"><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button></Tooltip>
+      <Button variant="contained" startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
         {completing ? '正在检查来源…' : '补全缺失资料与头像'}
       </Button>
       <Button variant="outlined" startIcon={<EditRoundedIcon/>} disabled={!actor} onClick={() => setEditOpen(true)}>编辑资料</Button>
@@ -226,18 +256,29 @@ export default function ActorDetailPage() {
         </ResourceAvatar>
         <Stack spacing={1.5} sx={{ minWidth: 0 }}>
           <Box sx={{ minWidth: 0 }}>
-            <Typography variant="h5" sx={{ fontWeight: 850, overflowWrap: 'anywhere' }}>{actor.name}</Typography>
+            <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+              <Typography variant="h5" sx={{ fontWeight: 850, minWidth: 0, overflowWrap: 'anywhere' }}>{actor.name}</Typography>
+              <Tooltip title="复制姓名">
+                <IconButton size="small" aria-label="复制姓名" onClick={() => copyActorName(actor.name)} sx={{ color: 'text.secondary' }}>
+                  <ContentCopyRoundedIcon sx={{ fontSize: 16 }}/>
+                </IconButton>
+              </Tooltip>
+            </Stack>
             {actor.description && <Typography variant="body2" color="text.secondary" sx={{ mt: .75, lineHeight: 1.7, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{actor.description}</Typography>}
           </Box>
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2,minmax(0,1fr))', lg: 'repeat(4,minmax(0,1fr))' }, gap: 1 }}>
-            {fields.map((item) => <Paper key={item.label} variant="outlined" sx={{ p: 1.25, borderRadius: 1, minWidth: 0 }}>
-              <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', color: 'primary.main', mb: .5 }}>
-                {item.icon}
-                <Typography variant="caption" sx={{ fontWeight: 800 }}>{item.label}</Typography>
-              </Stack>
-              <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.value}</Typography>
-            </Paper>)}
-          </Box>
+          {fields.length ? (
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(auto-fit, minmax(170px, 1fr))' }, gap: 1 }}>
+              {fields.map((item) => <Paper key={item.label} variant="outlined" sx={{ p: 1.25, borderRadius: 1, minWidth: 0 }}>
+                <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', color: 'primary.main', mb: .5 }}>
+                  {item.icon}
+                  <Typography variant="caption" sx={{ fontWeight: 800 }}>{item.label}</Typography>
+                </Stack>
+                <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.value}</Typography>
+              </Paper>)}
+            </Box>
+          ) : (
+            <Typography variant="body2" color="text.secondary">暂无更多资料，可点击上方“补全缺失资料与头像”或“编辑资料”补充。</Typography>
+          )}
         </Stack>
       </Box> : <Box sx={{ minHeight: 132, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>}
     </Paper>
@@ -277,5 +318,6 @@ export default function ActorDetailPage() {
       onSaved={(updated) => { setActor(updated); setCompletionTone('info'); setCompletionMessage('演员资料已保存。') }}
       onError={(message) => { setCompletionTone('error'); setCompletionMessage(message) }}
     />
+    <Snackbar open={Boolean(notice)} autoHideDuration={2500} onClose={() => setNotice('')} message={notice}/>
   </Stack>
 }

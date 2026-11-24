@@ -2,11 +2,80 @@ import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
 import { Button, IconButton, Paper, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
+import { bridge } from '@/services/bridge'
 
-export function FloatingPagination({ page, totalPages, onPageChange, focusSignal = 0 }: { page: number; totalPages: number; onPageChange: (page: number) => void; focusSignal?: number }) {
+function isPaginationShortcutBlocked(event: KeyboardEvent) {
+  if (document.querySelector('.MuiModal-root, .MuiPopover-root')) return true
+  const target = event.target
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  const tag = target.tagName.toLowerCase()
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true
+  const role = target.getAttribute('role')
+  if (role === 'textbox' || role === 'combobox' || role === 'spinbutton') return true
+  return Boolean(target.closest('[contenteditable="true"], input, textarea, select, [role="textbox"], [role="combobox"], [role="spinbutton"]'))
+}
+
+export function FloatingPagination({
+  page,
+  totalPages,
+  onPageChange,
+  focusSignal = 0,
+  enableKeyboardShortcuts = true,
+}: {
+  page: number
+  totalPages: number
+  onPageChange: (page: number) => void
+  focusSignal?: number
+  enableKeyboardShortcuts?: boolean
+}) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(String(page))
+  const [shortcutsEnabled, setShortcutsEnabled] = useState(true)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const onPageChangeRef = useRef(onPageChange)
+  onPageChangeRef.current = onPageChange
+
+  useEffect(() => {
+    if (!enableKeyboardShortcuts) return
+    let active = true
+    void bridge.allSettings()
+      .then((settings) => {
+        if (active) setShortcutsEnabled(settings.system?.globalShortcutsEnabled ?? true)
+      })
+      .catch(() => undefined)
+    const onSettingsUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ system?: { globalShortcutsEnabled?: boolean } }>).detail
+      if (detail?.system !== undefined) setShortcutsEnabled(detail.system.globalShortcutsEnabled ?? true)
+    }
+    window.addEventListener('lmm:settings-updated', onSettingsUpdated)
+    return () => {
+      active = false
+      window.removeEventListener('lmm:settings-updated', onSettingsUpdated)
+    }
+  }, [enableKeyboardShortcuts])
+
+  useEffect(() => {
+    if (!enableKeyboardShortcuts || !shortcutsEnabled || editing) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isPaginationShortcutBlocked(event)) return
+      if (event.ctrlKey && event.key.toLowerCase() === 'g') {
+        event.preventDefault()
+        setEditing(true)
+        return
+      }
+      if (event.ctrlKey || event.altKey || event.metaKey) return
+      if (event.key === 'ArrowLeft' && page > 1) {
+        event.preventDefault()
+        onPageChangeRef.current(page - 1)
+      } else if (event.key === 'ArrowRight' && page < totalPages) {
+        event.preventDefault()
+        onPageChangeRef.current(page + 1)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [editing, enableKeyboardShortcuts, page, shortcutsEnabled, totalPages])
 
   useEffect(() => {
     if (!editing) setDraft(String(page))
@@ -29,6 +98,7 @@ export function FloatingPagination({ page, totalPages, onPageChange, focusSignal
     setEditing(false)
     setDraft(String(page))
   }
+  const showShortcutHints = !enableKeyboardShortcuts || shortcutsEnabled
 
   return <Paper elevation={8} sx={{
     position: 'fixed',
@@ -44,7 +114,7 @@ export function FloatingPagination({ page, totalPages, onPageChange, focusSignal
     backdropFilter: 'blur(14px)',
   }}>
     <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-      <Tooltip title="上一页">
+      <Tooltip title={showShortcutHints ? '上一页 (←)' : '上一页'}>
         <span><IconButton size="small" disabled={page <= 1} onClick={() => onPageChange(page - 1)}><NavigateBeforeRoundedIcon fontSize="small"/></IconButton></span>
       </Tooltip>
       {editing ? (
@@ -69,7 +139,7 @@ export function FloatingPagination({ page, totalPages, onPageChange, focusSignal
           </Button>
         </Tooltip>
       )}
-      <Tooltip title="下一页">
+      <Tooltip title={showShortcutHints ? '下一页 (→)' : '下一页'}>
         <span><IconButton size="small" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}><NavigateNextRoundedIcon fontSize="small"/></IconButton></span>
       </Tooltip>
     </Stack>

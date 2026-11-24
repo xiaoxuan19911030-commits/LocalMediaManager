@@ -27,6 +27,7 @@ public static partial class MovieCodeNormalizer
             string number = match.Groups["number"].Value;
             bool compact = !match.Groups["sep"].Success;
             if (compact) number = NormalizeCompactDmmDigits(number);
+            else if (number.Length == 5 && number.StartsWith("00", StringComparison.Ordinal)) number = number[2..];
             return $"{prefix}-{number}";
         }
         return null;
@@ -50,6 +51,6 @@ public static partial class MovieCodeNormalizer
     [GeneratedRegex(@"(?<![A-Z0-9])(?<prefix>[A-Z]{2,8})[-\s]+(?<series>[A-Z])(?<number>\d{2,4})(?![A-Z0-9])", RegexOptions.CultureInvariant)]
     private static partial Regex SubSeriesPattern();
 
-    [GeneratedRegex(@"(?<![A-Z0-9])(?<prefix>[A-Z]{2,10})(?<sep>[-\s]+)?(?<number>\d{2,6})(?:[-\s]*(?:C|CH|UC|U|UN|4K|HD|FHD|UHD|SD|HHB|HH|J|S))?(?![A-Z0-9])", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<![A-Z0-9])(?<prefix>[A-Z]{2,10})(?<sep>[-\s]+)?(?<number>\d{2,6})(?:[-\s]*(?:C|CH|UC|U|UN|4K|HD|FHD|UHD|SD|HHB|HH|J|S|H|F))?(?![A-Z0-9])", RegexOptions.CultureInvariant)]
     private static partial Regex CodePattern();
 }

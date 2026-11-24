@@ -9,6 +9,7 @@ import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, LinearProgress, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { appAlert } from '@/components/AppConfirmDialog'
 import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
 import { EmptyState, HealthMeter, StatCard } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
@@ -234,7 +235,7 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
   const chooseFolder = async (index?: number) => {
     if (!editor) return
     if (index === undefined && editor.value.folders.length >= maxSourceFolders) {
-      window.alert('一个媒体库最多只能添加 3 个来源文件夹。')
+      await appAlert({ title: '文件夹数量已达上限', message: '一个媒体库最多只能添加 3 个来源文件夹。' })
       return
     }
     try {

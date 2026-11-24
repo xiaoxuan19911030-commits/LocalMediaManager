@@ -1,16 +1,24 @@
 import { useTaskResult } from '@/services/useTaskResult'
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
+import ArrowDropDownRoundedIcon from '@mui/icons-material/ArrowDropDownRounded'
 import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
+import CheckRoundedIcon from '@mui/icons-material/CheckRounded'
+import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
+import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
+import EditRoundedIcon from '@mui/icons-material/EditRounded'
+import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
+import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
+import HelpOutlineRoundedIcon from '@mui/icons-material/HelpOutlineRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
-import SellRoundedIcon from '@mui/icons-material/SellRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
+import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import ZoomInRoundedIcon from '@mui/icons-material/ZoomInRounded'
 import ZoomOutRoundedIcon from '@mui/icons-material/ZoomOutRounded'
 import {
@@ -19,12 +27,14 @@ import {
   Box,
   Button,
   CircularProgress,
+  Collapse,
   Dialog,
   DialogActions,
   DialogContent,
   DialogContentText,
   DialogTitle,
   Divider,
+  IconButton,
   Menu,
   MenuItem,
   Paper,
@@ -37,6 +47,7 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import type { ReactNode, WheelEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
@@ -48,12 +59,11 @@ import { desktopPlatform } from '@/services/desktopPlatform'
 import { LMM_ACTIVE_PLAYBACK_EVENT, getActivePlayback, playMovie, playMovieFile, type ActivePlaybackState } from '@/services/desktopPlayback'
 import { invalidateCoverCrop } from '@/services/coverCropBatch'
 import { actorAvatarUrl, invalidateMovieImages, prefetchActorImageTickets, prefetchAssetImageTickets, useResolvedImageResource } from '@/services/imageResources'
-import { chooseAndReplaceMovieImage } from '@/services/imageReplacement'
 import { clientCapabilities } from '@/services/clientPlatform'
-import { selectFolder } from '@/services/pathPicker'
 import { formatBytes, pathBaseName } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
-import type { AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, NfoPreview, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem } from '@/types/media'
+import type { AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem } from '@/types/media'
+import type { RenameSettings } from '@/types/settings'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 
 const date = (value?: string) => value?.slice(0, 10) || '未知'
@@ -186,20 +196,65 @@ const horizontalScrollSx = {
   '&::-webkit-scrollbar': { display: 'none' },
 }
 
-function DetailActorRail({ actors, onOpen }: { actors: NamedItem[]; onOpen: (actorId: number) => void }) {
-  return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 2, overflowX: 'auto', pb: .25, ...horizontalScrollSx }}>
+function DetailActorRail({ actors, onOpen, onEdit }: { actors: NamedItem[]; onOpen: (actorId: number) => void; onEdit?: () => void }) {
+  return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 2, overflowX: 'auto', pb: .25, alignItems: 'flex-start', ...horizontalScrollSx }}>
     {actors.length ? actors.map(actor => <Box key={actor.id} onClick={() => onOpen(actor.id)} sx={{ flex: '0 0 84px', textAlign: 'center', cursor: 'pointer', color: 'primary.main', '&:hover': { color: 'primary.light' } }}>
       <ResourceAvatar src={actorAvatarUrl(actor.id)} alt={actor.name} sx={{ width: 64, height: 64, mx: 'auto', mb: .75, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
       <Typography variant="body2" noWrap sx={{ fontWeight: 750 }}>{actor.name}</Typography>
-    </Box>) : <Typography variant="body2" color="text.secondary">暂无演员信息</Typography>}
+    </Box>) : <Typography variant="body2" color="text.secondary" sx={{ alignSelf: 'center' }}>暂无演员信息</Typography>}
+    {onEdit && (
+      <Tooltip title="编辑演员">
+        <Box
+          component="button"
+          type="button"
+          onClick={onEdit}
+          sx={{
+            flex: '0 0 64px',
+            appearance: 'none',
+            border: 0,
+            bgcolor: 'transparent',
+            p: 0,
+            textAlign: 'center',
+            cursor: 'pointer',
+            color: 'primary.main',
+            font: 'inherit',
+            '&:hover .actor-edit-circle': {
+              bgcolor: 'action.selected',
+              borderColor: 'primary.main',
+            },
+          }}
+        >
+          <Box
+            className="actor-edit-circle"
+            sx={{
+              width: 64,
+              height: 64,
+              mx: 'auto',
+              mb: .75,
+              borderRadius: '50%',
+              border: '1px dashed',
+              borderColor: 'divider',
+              bgcolor: 'action.hover',
+              display: 'grid',
+              placeItems: 'center',
+              transition: theme => theme.transitions.create(['background-color', 'border-color'], { duration: theme.transitions.duration.shortest }),
+            }}
+          >
+            <EditRoundedIcon fontSize="small"/>
+          </Box>
+          <Typography variant="caption" sx={{ display: 'block', fontWeight: 750 }}>编辑</Typography>
+        </Box>
+      </Tooltip>
+    )}
   </Box>
 }
 
-function DetailImageRail({ imageTab, displayedImages, heroOverrideUrl, onImageTabChange, onSelect, onOpenViewer, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
+function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedImages, activeImageUrl, onImageTabChange, onSelect, onOpenViewer, onScreenshotContextMenu, onSetScreenshotTarget, busy }: {
   imageTab: 'stills' | 'screenshots'
+  stillsCount: number
+  screenshotsCount: number
   displayedImages: ImageAsset[]
-  heroImageUrl?: string
-  heroOverrideUrl?: string
+  activeImageUrl?: string
   onImageTabChange: (_: unknown, value: 'stills' | 'screenshots' | null) => void
   onSelect: (asset: ImageAsset) => void
   onOpenViewer: (index: number) => void
@@ -207,19 +262,104 @@ function DetailImageRail({ imageTab, displayedImages, heroOverrideUrl, onImageTa
   onSetScreenshotTarget?: (asset: ImageAsset, target: 'wall' | 'detail' | 'both') => void
   busy?: boolean
 }) {
+  const railRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const active = railRef.current?.querySelector<HTMLElement>('[data-active-thumb="true"]')
+    active?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
+  }, [activeImageUrl, imageTab])
+
   return <Box>
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', mb: .5, flexWrap: 'wrap' }}>
-      <ToggleButtonGroup exclusive size="small" value={imageTab} onChange={onImageTabChange} sx={{ alignSelf: 'flex-start', '& .MuiToggleButton-root': { minHeight: 31, px: 1.25, py: 0.25 } }}>
-        <ToggleButton value="stills">剧照</ToggleButton>
-        <ToggleButton value="screenshots">截图</ToggleButton>
+      <ToggleButtonGroup
+        exclusive
+        size="small"
+        value={imageTab}
+        onChange={onImageTabChange}
+        sx={{
+          alignSelf: 'flex-start',
+          '& .MuiToggleButton-root': {
+            minHeight: 31,
+            minWidth: 96,
+            px: 2,
+            py: 0.25,
+            fontWeight: 600,
+            whiteSpace: 'nowrap',
+            '&.Mui-selected': {
+              bgcolor: 'primary.main',
+              color: 'primary.contrastText',
+              borderColor: 'primary.main',
+              '&:hover': {
+                bgcolor: 'primary.dark',
+              },
+            },
+          },
+        }}
+      >
+        <ToggleButton value="stills">{`剧照 (${stillsCount})`}</ToggleButton>
+        <ToggleButton value="screenshots">{`截图 (${screenshotsCount})`}</ToggleButton>
       </ToggleButtonGroup>
       {imageTab === 'screenshots' && displayedImages.length > 0 && (
         <Typography variant="caption" color="text.secondary">悬停或右键截图可直接设为影片墙封面或详情封面</Typography>
       )}
     </Stack>
-    <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 1.25, overflowX: 'auto', pb: .5, minHeight: 185, ...horizontalScrollSx }}>
-      {displayedImages.length ? displayedImages.map((asset, index) => <Box key={`${asset.type}-${asset.id}`} onClick={() => onSelect(asset)} onDoubleClick={() => onOpenViewer(index)} onContextMenu={(event) => { if (asset.type === 'Screenshot') onScreenshotContextMenu?.(event, asset) }} sx={{ position: 'relative', flex: '0 0 189px', height: 180, bgcolor: 'background.default', border: 1, borderColor: heroOverrideUrl === asset.url ? 'primary.main' : 'divider', borderRadius: 1, overflow: 'hidden', cursor: 'pointer', '&:hover .shot-cover-actions, &:focus-within .shot-cover-actions': { opacity: 1 } }}>
+    <Box ref={railRef} onWheel={horizontalWheel} sx={{ display: 'flex', gap: 1.25, overflowX: 'auto', pb: 0, minHeight: 180, ...horizontalScrollSx }}>
+      {displayedImages.length ? displayedImages.map((asset, index) => {
+        const isActive = Boolean(activeImageUrl && asset.url === activeImageUrl)
+        return <Box
+          key={`${asset.type}-${asset.id}`}
+          data-active-thumb={isActive ? 'true' : undefined}
+          onClick={() => onSelect(asset)}
+          onDoubleClick={() => onOpenViewer(index)}
+          onContextMenu={(event) => { if (asset.type === 'Screenshot') onScreenshotContextMenu?.(event, asset) }}
+          sx={{
+            position: 'relative',
+            flex: '0 0 189px',
+            height: 180,
+            bgcolor: 'background.default',
+            border: 1,
+            borderColor: isActive ? 'primary.main' : 'divider',
+            borderRadius: 1,
+            overflow: 'hidden',
+            cursor: 'pointer',
+            ...(!isActive ? { '&:hover': { borderColor: 'primary.light' } } : {
+              '&::after': {
+                content: '""',
+                position: 'absolute',
+                inset: 0,
+                borderRadius: 'inherit',
+                border: '3px solid',
+                borderColor: 'primary.main',
+                boxShadow: (theme) => `inset 0 0 0 2px ${alpha(theme.palette.common.white, 0.85)}`,
+                pointerEvents: 'none',
+                zIndex: 2,
+              },
+            }),
+            '&:hover .shot-cover-actions, &:focus-within .shot-cover-actions': { opacity: 1 },
+          }}
+        >
         <SmartImage src={asset.thumbnailUrl || asset.url} alt={asset.type}/>
+        {isActive && (
+          <Box
+            aria-label="当前展示"
+            sx={{
+              position: 'absolute',
+              top: 6,
+              right: 6,
+              zIndex: 3,
+              width: 22,
+              height: 22,
+              borderRadius: '50%',
+              bgcolor: 'primary.main',
+              color: 'primary.contrastText',
+              display: 'grid',
+              placeItems: 'center',
+              boxShadow: 2,
+              pointerEvents: 'none',
+            }}
+          >
+            <CheckRoundedIcon sx={{ fontSize: 14 }}/>
+          </Box>
+        )}
         {asset.type === 'Screenshot' && onSetScreenshotTarget && (
           <Stack
             className="shot-cover-actions"
@@ -242,7 +382,8 @@ function DetailImageRail({ imageTab, displayedImages, heroOverrideUrl, onImageTa
             <Button size="small" variant="contained" color="secondary" disabled={busy} onClick={() => onSetScreenshotTarget(asset, 'detail')} sx={{ minWidth: 0, px: 0.8, py: 0.2, fontSize: '0.7rem', lineHeight: 1.4 }}>详情图</Button>
           </Stack>
         )}
-      </Box>) : <Box sx={{ width: '100%', minHeight: 128, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
+      </Box>
+      }) : <Box sx={{ width: '100%', minHeight: 180, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
         <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : '暂无截图'}</Typography>
       </Box>}
     </Box>
@@ -282,18 +423,38 @@ function LinkText({ children, onClick }: { children: ReactNode; onClick: () => v
   }}>{children}</Typography>
 }
 
-function DetailField({ label, children }: { label: string; children: ReactNode }) {
+function DetailField({ label, children, compact = false, noBorder = false }: { label: string; children: ReactNode; compact?: boolean; noBorder?: boolean }) {
   return <Box sx={{
     display: 'grid',
-    gridTemplateColumns: { xs: '82px minmax(0,1fr)', sm: '96px minmax(0,1fr)' },
-    columnGap: 1.5,
+    gridTemplateColumns: compact
+      ? { xs: '76px minmax(0,1fr)', sm: '60px minmax(0,1fr)' }
+      : { xs: '76px minmax(0,1fr)', sm: '80px minmax(0,1fr)' },
+    columnGap: compact ? { xs: 1.5, sm: 1 } : 1.5,
     alignItems: 'start',
     py: .5,
-    borderBottom: 1,
+    borderBottom: noBorder ? 0 : 1,
     borderColor: 'divider',
   }}>
     <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 800, lineHeight: 1.7 }}>{label}</Typography>
     <Box sx={{ minHeight: 24, minWidth: 0 }}>{children}</Box>
+  </Box>
+}
+
+function DetailFieldPair({ leftLabel, left, rightLabel, right }: { leftLabel: string; left: ReactNode; rightLabel: string; right: ReactNode }) {
+  return <Box sx={{
+    display: 'grid',
+    gridTemplateColumns: { xs: '1fr', sm: 'minmax(0,1fr) minmax(0,1fr)' },
+    columnGap: 2,
+    borderBottomStyle: 'solid',
+    borderBottomWidth: { xs: 0, sm: 1 },
+    borderBottomColor: 'divider',
+  }}>
+    <Box sx={{ borderBottomStyle: 'solid', borderBottomWidth: { xs: 1, sm: 0 }, borderBottomColor: 'divider' }}>
+      <DetailField label={leftLabel} noBorder>{left}</DetailField>
+    </Box>
+    <Box sx={{ borderBottomStyle: 'solid', borderBottomWidth: { xs: 1, sm: 0 }, borderBottomColor: 'divider' }}>
+      <DetailField label={rightLabel} compact noBorder>{right}</DetailField>
+    </Box>
   </Box>
 }
 
@@ -324,16 +485,17 @@ function SourceLink({ value, onOpen }: { value?: string; onOpen: (value: string)
   </Typography>
 }
 
-function InlineEntityList({ items, empty = '暂无', onOpen }: { items: NamedItem[]; empty?: string; onOpen: (item: NamedItem) => void }) {
+function InlineEntityList({ items, empty = '暂无', onOpen, trailing }: { items: NamedItem[]; empty?: string; onOpen: (item: NamedItem) => void; trailing?: ReactNode }) {
   const seen = new Set<number>()
   const readable = (items ?? []).filter((item) => {
     if (!item.name || item.name.includes('\uFFFD') || seen.has(item.id)) return false
     seen.add(item.id)
     return true
   })
-  if (!readable.length) return <Typography variant="body2" color="text.disabled">{empty}</Typography>
+  if (!readable.length && !trailing) return <Typography variant="body2" color="text.disabled">{empty}</Typography>
   return <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
     {readable.map((item) => <LinkText key={item.id} onClick={() => onOpen(item)}>{item.name}</LinkText>)}
+    {trailing}
   </Stack>
 }
 
@@ -352,11 +514,16 @@ export default function MovieDetailPage() {
   const [syncMenuAnchor, setSyncMenuAnchor] = useState<HTMLElement | null>(null)
   const [syncTask, setSyncTask] = useState<TaskItem>()
   const syncTargetMovieIdRef = useRef<number | undefined>(undefined)
+  const [rescrapeDialogOpen, setRescrapeDialogOpen] = useState(false)
+  const [screenshotTask, setScreenshotTask] = useState<TaskItem>()
+  const screenshotTargetMovieIdRef = useRef<number | undefined>(undefined)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [posterFailed, setPosterFailed] = useState(false)
   const [descriptionExpanded, setDescriptionExpanded] = useState(false)
+  const [descriptionOverflow, setDescriptionOverflow] = useState(false)
+  const descriptionRef = useRef<HTMLDivElement | null>(null)
   const [imageTab, setImageTab] = useState<'stills' | 'screenshots'>('stills')
   const [heroOverrideUrl, setHeroOverrideUrl] = useState<string>()
   const [screenshotContext, setScreenshotContext] = useState<{ asset: ImageAsset; x: number; y: number }>()
@@ -364,6 +531,13 @@ export default function MovieDetailPage() {
   const [displayConfirmation, setDisplayConfirmation] = useState<{ asset: ImageAsset; target: 'wall' | 'detail' | 'both' }>()
   const [numberDialog, setNumberDialog] = useState(false)
   const [manualNumber, setManualNumber] = useState('')
+  const [recognitionOpen, setRecognitionOpen] = useState(false)
+  const [renameDialogOpen, setRenameDialogOpen] = useState(false)
+  const [renameLoading, setRenameLoading] = useState(false)
+  const [renameError, setRenameError] = useState('')
+  const [renameRule, setRenameRule] = useState<RenameSettings>()
+  const [renamePreview, setRenamePreview] = useState<OrganizerPreview>()
+  const renameTargetMovieIdRef = useRef<number | undefined>(undefined)
   const ratingSaveChain = useRef<Promise<unknown>>(Promise.resolve())
   const ratingSaveSequence = useRef(0)
 
@@ -383,19 +557,6 @@ export default function MovieDetailPage() {
   const [activePlayback, setActivePlayback] = useState<ActivePlaybackState | undefined>(() => getActivePlayback())
   const probedMediaMovieIds = useRef(new Set<number>())
   const singleFileDeleteMovieIdRef = useRef<number | undefined>(undefined)
-  const [nfoPreview, setNfoPreview] = useState<NfoPreview>()
-  const [nfoMode, setNfoMode] = useState<'import' | 'export'>('export')
-  const [organizerOpen, setOrganizerOpen] = useState(false)
-  const [organizerPreview, setOrganizerPreview] = useState<OrganizerPreview>()
-  const [organizerTemplate, setOrganizerTemplate] = useState('{Code}')
-  const [organizerDestination, setOrganizerDestination] = useState('')
-
-  const chooseOrganizerDestination = async () => {
-    try {
-      const selected = await selectFolder({ purpose: 'media-library', title: '选择整理目标文件夹' })
-      if (selected) { setOrganizerDestination(selected.path); setOrganizerPreview(undefined) }
-    } catch (reason) { setNotice((reason as Error).message) }
-  }
 
   const [viewerItems, setViewerItems] = useState<ImageAsset[]>([])
   const [viewerIndex, setViewerIndex] = useState(0)
@@ -403,7 +564,10 @@ export default function MovieDetailPage() {
   const viewerImageRef = useRef<HTMLImageElement | null>(null)
   const viewerContentRef = useRef<HTMLDivElement | null>(null)
   const heroGridRef = useRef<HTMLDivElement | null>(null)
+  const leftHeroRef = useRef<HTMLDivElement | null>(null)
+  const actionBarRef = useRef<HTMLDivElement | null>(null)
   const [preservedHeroHeight, setPreservedHeroHeight] = useState<number>()
+  const [leftColumnHeight, setLeftColumnHeight] = useState<number>()
   const currentViewer = viewerItems[viewerIndex]
   const currentViewerImage = useResolvedImageResource(currentViewer?.url)
 
@@ -603,7 +767,7 @@ export default function MovieDetailPage() {
   }, [])
 
   useEffect(() => {
-    if (currentViewer || tagDialog || actorDialog || numberDialog || organizerOpen || Boolean(deleteCommand) || Boolean(nfoPreview) || Boolean(displayConfirmation)) return
+    if (currentViewer || tagDialog || actorDialog || numberDialog || renameDialogOpen || rescrapeDialogOpen || Boolean(deleteCommand) || Boolean(displayConfirmation)) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return
       const target = event.target
@@ -634,7 +798,7 @@ export default function MovieDetailPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [actorDialog, context, currentViewer, deleteCommand, displayConfirmation, navigate, neighbors.nextId, neighbors.previousId, nfoPreview, numberDialog, organizerOpen, shortcutsEnabled, tagDialog])
+  }, [actorDialog, context, currentViewer, deleteCommand, displayConfirmation, navigate, neighbors.nextId, neighbors.previousId, numberDialog, renameDialogOpen, rescrapeDialogOpen, shortcutsEnabled, tagDialog])
 
   const stills = useMemo(() => imageAssets.filter(asset => asset.type === 'Preview' && asset.url), [imageAssets])
   const screenshots = useMemo(() => imageAssets.filter(asset => asset.type === 'Screenshot' && asset.url), [imageAssets])
@@ -806,7 +970,11 @@ export default function MovieDetailPage() {
   const rescrapeMetadata = () => {
     setSyncMenuAnchor(null)
     if (!movie) return
-    if (!window.confirm('强制覆盖重刮会重新拉取元数据并覆盖现有同步资料（个人评分与自定义标签仍受保护）。继续？')) return
+    setRescrapeDialogOpen(true)
+  }
+  const confirmRescrapeMetadata = () => {
+    setRescrapeDialogOpen(false)
+    if (!movie) return
     const targetId = movie.id
     syncTargetMovieIdRef.current = targetId
     bridge.rescrapeMovie(targetId).then(result => { observeSync(result.taskId); setNotice(`${result.message} 可在任务中心查看进度。`) }).catch((reason: Error) => { syncTargetMovieIdRef.current = undefined; setNotice(reason.message) })
@@ -820,17 +988,6 @@ export default function MovieDetailPage() {
       .then(() => setNumberDialog(false))
       .catch((reason: Error) => setNotice(reason.message))
       .finally(() => setBusy(false))
-  }
-  const refreshStatus = () => movie && loadMovie(movie.id).then(() => setNotice('状态已刷新')).catch((reason: Error) => setNotice(reason.message))
-  const refreshImages = () => {
-    if (!movie) return
-    invalidateMovieImages(movie.id)
-    clearImageMemoryCacheForMovie(movie.id)
-    loadMovie(movie.id).then(() => setNotice('图片状态已刷新')).catch((reason: Error) => setNotice(reason.message))
-  }
-  const rebuildCache = () => {
-    if (!window.confirm('重新生成缓存会为整个媒体库重建缩略图缓存（可能需要数分钟）。确定继续？')) return
-    bridge.rebuildImageCache().then(result => setNotice(`${result.message}，${result.totalItems} 部影片`)).catch((reason: Error) => setNotice(reason.message))
   }
   const setScreenshotAsDisplay = async (asset: ImageAsset, target: 'wall' | 'detail' | 'both' = 'both', confirmed = false) => {
     if (!movie) return
@@ -856,33 +1013,115 @@ export default function MovieDetailPage() {
       setBusy(false)
     }
   }
+  const observeScreenshots = useTaskResult(
+    () => {
+      const targetId = screenshotTargetMovieIdRef.current
+      screenshotTargetMovieIdRef.current = undefined
+      setScreenshotTask(undefined)
+      if (targetId) {
+        invalidateCoverCrop(targetId)
+        invalidateMovieImages(targetId)
+        clearImageMemoryCacheForMovie(targetId)
+        invalidateMovieDetailCache(targetId)
+        if (movieRef.current?.id === targetId) void loadMovie(targetId)
+        window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: targetId }))
+      }
+      setNotice('截图已生成，图片与资料状态已刷新。')
+    },
+    (message) => {
+      screenshotTargetMovieIdRef.current = undefined
+      setScreenshotTask(undefined)
+      setNotice(message)
+    },
+    (task) => setScreenshotTask(task),
+  )
+  const isGeneratingScreenshots = Boolean(screenshotTask && screenshotTargetMovieIdRef.current === movie?.id)
   const generateScreenshots = () => {
-    if (!movie) return
-    setBusy(true)
-    bridge.generateMovieImage(movie.id, 'Screenshot')
-      .then((result) => setNotice(`${result.message} 可在任务中心查看进度。`))
-      .catch((reason: Error) => setNotice(reason.message))
-      .finally(() => setBusy(false))
-  }
-  const replaceImageByType = (imageType: 'Poster' | 'Fanart') => {
-    if (!movie) return
+    if (!movie || isGeneratingScreenshots) return
     const targetId = movie.id
     setBusy(true)
-    chooseAndReplaceMovieImage(targetId, imageType).then(result => {
-      if (!result) return
-      invalidateCoverCrop(targetId)
-      invalidateMovieImages(targetId)
-      clearImageMemoryCacheForMovie(targetId)
-      invalidateMovieDetailCache(targetId)
-      setHeroOverrideUrl(undefined)
-      return loadMovie(targetId).then(() => {
-        window.dispatchEvent(new CustomEvent('lmm:cover-display-updated', { detail: targetId }))
-        setNotice(result.message)
+    screenshotTargetMovieIdRef.current = targetId
+    bridge.generateMovieImage(targetId, 'Screenshot')
+      .then((result) => {
+        if (result.taskId > 0) {
+          observeScreenshots(result.taskId)
+          setNotice(`${result.message} 完成后将自动刷新。`)
+        } else {
+          screenshotTargetMovieIdRef.current = undefined
+          invalidateCoverCrop(targetId)
+          invalidateMovieImages(targetId)
+          clearImageMemoryCacheForMovie(targetId)
+          invalidateMovieDetailCache(targetId)
+          if (movieRef.current?.id === targetId) void loadMovie(targetId)
+          setNotice(result.message)
+        }
       })
-    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
+      .catch((reason: Error) => {
+        screenshotTargetMovieIdRef.current = undefined
+        setNotice(reason.message)
+      })
+      .finally(() => setBusy(false))
   }
-  const replacePoster = () => replaceImageByType('Poster')
-  const replaceFanart = () => replaceImageByType('Fanart')
+  const observeRename = useTaskResult(
+    () => {
+      const targetId = renameTargetMovieIdRef.current
+      renameTargetMovieIdRef.current = undefined
+      if (targetId) {
+        invalidateMovieDetailCache(targetId)
+        if (movieRef.current?.id === targetId) void loadMovie(targetId)
+      }
+      setNotice('重命名已完成，文件路径已刷新。')
+    },
+    (message) => {
+      renameTargetMovieIdRef.current = undefined
+      setNotice(message)
+    },
+  )
+  const openRenameDialog = () => {
+    if (!movie) return
+    const targetId = movie.id
+    setRenameDialogOpen(true)
+    setRenameLoading(true)
+    setRenameError('')
+    setRenamePreview(undefined)
+    void bridge.renameSettings()
+      .then((settings) => {
+        setRenameRule(settings)
+        return bridge.organizerDryRun([targetId], settings.template, undefined, settings)
+      })
+      .then((preview) => setRenamePreview(preview))
+      .catch((reason: Error) => setRenameError(reason.message))
+      .finally(() => setRenameLoading(false))
+  }
+  const confirmRename = () => {
+    if (!movie || !renamePreview) return
+    const targetId = movie.id
+    setBusy(true)
+    renameTargetMovieIdRef.current = targetId
+    bridge.executeOrganizer(renamePreview.taskId, renamePreview.confirmationToken)
+      .then((result) => {
+        setRenameDialogOpen(false)
+        setRenamePreview(undefined)
+        observeRename(result.taskId)
+        setNotice(`${result.message} 完成后将自动刷新文件路径。`)
+      })
+      .catch((reason: Error) => {
+        renameTargetMovieIdRef.current = undefined
+        setRenameError(reason.message)
+      })
+      .finally(() => setBusy(false))
+  }
+  const copyText = (value: string | undefined, successMessage: string) => {
+    if (!value) return
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(value)
+        .then(() => setNotice(successMessage))
+        .catch(() => setNotice('复制失败，请手动选中复制。'))
+    } else {
+      setNotice('当前环境不支持自动复制，请手动复制。')
+    }
+  }
+  const copyFilePath = () => copyText(primaryFile?.path, '已复制文件路径')
   const openMovieFolder = () => {
     if (!capabilities.canRevealLocalFile) {
       setNotice('远程媒体无法直接打开文件位置。')
@@ -988,41 +1227,6 @@ export default function MovieDetailPage() {
     navigate('/media', { replace: true })
     window.setTimeout(() => setNotice(`${result.message} 可在任务中心查看结果。`), 0)
   }
-  const previewNfo = (mode: 'import' | 'export') => {
-    if (!movie) return
-    setBusy(true)
-    setNfoMode(mode)
-    ;(mode === 'import' ? bridge.previewNfoImport(movie.id) : bridge.previewNfoExport(movie.id))
-      .then(setNfoPreview)
-      .catch((reason: Error) => setNotice(reason.message))
-      .finally(() => setBusy(false))
-  }
-  const confirmNfo = (separateWhenLocked = false) => {
-    if (!movie || !nfoPreview) return
-    setBusy(true)
-    const action = nfoMode === 'import'
-      ? bridge.importNfo(movie.id, nfoPreview.confirmationToken)
-      : bridge.exportNfo(movie.id, nfoPreview.confirmationToken, separateWhenLocked)
-    action.then(result => {
-      setNfoPreview(undefined)
-      setNotice(result.message)
-      return loadMovie(movie.id)
-    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
-  }
-  const dryRunOrganizer = () => {
-    if (!movie) return
-    setBusy(true)
-    bridge.organizerDryRun([movie.id], organizerTemplate, organizerDestination).then(setOrganizerPreview).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
-  }
-  const executeOrganizer = () => {
-    if (!organizerPreview) return
-    setBusy(true)
-    bridge.executeOrganizer(organizerPreview.taskId, organizerPreview.confirmationToken).then(result => {
-      setOrganizerOpen(false)
-      setOrganizerPreview(undefined)
-      setNotice(`${result.message} 可在任务中心查看进度。`)
-    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(false))
-  }
   const openViewer = (items: ImageAsset[], index: number) => {
     setViewerItems(items)
     setViewerIndex(index)
@@ -1052,7 +1256,8 @@ export default function MovieDetailPage() {
       // Keep the tag picker above the detail action bar so it does not cover
       // the return/play/sync/navigation controls at the bottom of the panel.
       const top = Math.max(8, Math.min(rect.top + 12, window.innerHeight - 360))
-      const height = Math.max(280, Math.min(rect.height - 132, window.innerHeight - top - 8))
+      const actionBarHeight = actionBarRef.current?.offsetHeight ?? 68
+      const height = Math.max(280, Math.min(rect.height - actionBarHeight - 20, window.innerHeight - top - 8))
       setTagDialogLayout({ top, left, width, height })
     }
     const onScroll = (event: Event) => {
@@ -1064,19 +1269,57 @@ export default function MovieDetailPage() {
     window.addEventListener('scroll', onScroll, true)
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', onScroll, true) }
   }, [tagDialog])
+  const hasMovie = Boolean(movie)
   useEffect(() => {
     const element = heroGridRef.current
+    const leftElement = leftHeroRef.current
     if (!element) return
-    const updateHeight = () => setPreservedHeroHeight(Math.round(Math.max(320, (element.clientWidth - 652) * 9 / 16)))
+    const updateHeight = () => {
+      setPreservedHeroHeight(Math.round(Math.max(320, (element.clientWidth - 652) * 9 / 16)))
+      if (leftElement) {
+        const measured = Math.round(leftElement.getBoundingClientRect().height)
+        if (measured > 0) setLeftColumnHeight(measured)
+      }
+    }
     updateHeight()
     const observer = new ResizeObserver(updateHeight)
     observer.observe(element)
+    if (leftElement) observer.observe(leftElement)
     return () => observer.disconnect()
-  }, [movie?.id])
+  }, [hasMovie])
   const heroColumns = { xs: '1fr', xl: 'minmax(0, 1fr) 640px' }
-  const syncButtonLabel = syncTask && syncTargetMovieIdRef.current === movie?.id
-    ? (syncTask.stage || (syncTask.progress > 0 ? `同步中 ${Math.round(syncTask.progress)}%` : '同步中…'))
+  const isSyncing = Boolean(syncTask && syncTargetMovieIdRef.current === movie?.id)
+  const syncButtonLabel = isSyncing
+    ? (syncTask && syncTask.progress > 0 ? `同步 ${Math.round(syncTask.progress)}%` : '同步中…')
     : '重新同步'
+  const syncStageTooltip = isSyncing && syncTask?.stage ? `当前同步阶段：${syncTask.stage}` : ''
+  const screenshotButtonLabel = isGeneratingScreenshots
+    ? (screenshotTask && screenshotTask.progress > 0 ? `截图中 ${Math.round(screenshotTask.progress)}%` : '截图中…')
+    : '生成截图'
+  useEffect(() => {
+    if (!movie?.description) {
+      setDescriptionOverflow(false)
+      return
+    }
+    if (descriptionExpanded) return
+    const textEl = descriptionRef.current?.firstElementChild
+    if (textEl instanceof HTMLElement) {
+      setDescriptionOverflow(textEl.scrollWidth > textEl.clientWidth + 1)
+    }
+  }, [movie?.id, movie?.description, descriptionExpanded, leftColumnHeight])
+  const currentHeroIndex = displayedImages.findIndex((asset) => asset.url === displayedHeroImageUrl)
+  const stepHeroImage = (delta: -1 | 1) => {
+    if (displayedImages.length <= 1) return
+    const startIndex = currentHeroIndex >= 0 ? currentHeroIndex : 0
+    const nextIndex = (startIndex + delta + displayedImages.length) % displayedImages.length
+    const nextAsset = displayedImages[nextIndex]
+    if (!nextAsset?.url) return
+    setHeroOverrideUrl(nextAsset.id === 0 || nextAsset.url === heroImageUrl ? undefined : nextAsset.url)
+    setPosterFailed(false)
+  }
+  const headerSubtitle = movie
+    ? (isNonStandardLibrary ? (primaryFile?.fileName || movie.title || '') : (movie.title || movie.originalTitle || movie.code || `影片 ${movie.id}`))
+    : ''
 
   return <Box sx={{ '@keyframes detailIn': { from: { opacity: 0, transform: 'translateY(10px)' }, to: { opacity: 1, transform: 'translateY(0)' } } }}>
     {error && <Alert severity="error" sx={{ mb: 1.5 }} action={<Stack direction="row" spacing={.75}>
@@ -1085,7 +1328,7 @@ export default function MovieDetailPage() {
     </Stack>}>{error}</Alert>}
     {!movie && !error ? <Box sx={{ minHeight: 420, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : movie && <Stack spacing={1.75} sx={{ minWidth: 0, opacity: switching ? .65 : 1, transition: 'opacity .15s ease', animation: 'detailIn .24s ease both', '@media (prefers-reduced-motion: reduce)': { animation: 'none', transition: 'none' } }}>
       <Box ref={heroGridRef} sx={{ display: 'grid', gridTemplateColumns: heroColumns, gap: 1.5, minWidth: 0, alignItems: 'start' }}>
-        <Stack spacing={1.75} sx={{ minWidth: 0 }}>
+        <Stack ref={leftHeroRef} spacing={1.75} sx={{ minWidth: 0 }}>
           <Tooltip title={displayedHeroImageUrl && !posterFailed ? '点击查看大图' : ''} placement="bottom">
             <Box
               onClick={() => {
@@ -1094,78 +1337,322 @@ export default function MovieDetailPage() {
                 const index = Math.max(0, list.findIndex((asset) => asset.url === displayedHeroImageUrl))
                 if (list.length) openViewer(list, index)
               }}
-              sx={{ aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 200, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default' }}
+              sx={{ position: 'relative', aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 200, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default', '&:hover .hero-nav-btn, &:focus-within .hero-nav-btn': { opacity: 1 } }}
             >
               {displayedHeroImageUrl && !posterFailed ? <SmartImage src={displayedHeroImageUrl} alt={movie.code || movie.title || ''} fit="contain" eager fetchPriority="high" bgcolor="background.default" onError={() => setPosterFailed(true)}/> : <Typography color="text.disabled">{posterFailed ? '图片损坏或不可用' : '暂无图片'}</Typography>}
+              {heroOverrideUrl && (
+                <Button
+                  size="small"
+                  variant="contained"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setHeroOverrideUrl(undefined)
+                    setPosterFailed(false)
+                  }}
+                  sx={(theme) => ({
+                    position: 'absolute',
+                    top: 10,
+                    left: 10,
+                    zIndex: 2,
+                    minHeight: 28,
+                    px: 1.25,
+                    py: .25,
+                    borderRadius: 999,
+                    bgcolor: alpha(theme.palette.common.black, 0.65),
+                    color: theme.palette.common.white,
+                    backdropFilter: 'blur(4px)',
+                    '&:hover': { bgcolor: alpha(theme.palette.common.black, 0.82) },
+                  })}
+                >
+                  返回封面
+                </Button>
+              )}
+              {displayedImages.length > 1 && !posterFailed && <>
+                <IconButton
+                  className="hero-nav-btn"
+                  aria-label="上一张预览图"
+                  size="small"
+                  onClick={(event) => { event.stopPropagation(); stepHeroImage(-1) }}
+                  sx={(theme) => ({
+                    position: 'absolute',
+                    left: 10,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    zIndex: 2,
+                    opacity: { xs: 0.85, md: 0 },
+                    transition: 'opacity .15s ease',
+                    bgcolor: alpha(theme.palette.common.black, 0.52),
+                    color: theme.palette.common.white,
+                    '&:hover': { bgcolor: alpha(theme.palette.common.black, 0.78) },
+                  })}
+                >
+                  <NavigateBeforeRoundedIcon/>
+                </IconButton>
+                <IconButton
+                  className="hero-nav-btn"
+                  aria-label="下一张预览图"
+                  size="small"
+                  onClick={(event) => { event.stopPropagation(); stepHeroImage(1) }}
+                  sx={(theme) => ({
+                    position: 'absolute',
+                    right: 10,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    zIndex: 2,
+                    opacity: { xs: 0.85, md: 0 },
+                    transition: 'opacity .15s ease',
+                    bgcolor: alpha(theme.palette.common.black, 0.52),
+                    color: theme.palette.common.white,
+                    '&:hover': { bgcolor: alpha(theme.palette.common.black, 0.78) },
+                  })}
+                >
+                  <NavigateNextRoundedIcon/>
+                </IconButton>
+              </>}
+              {displayedImages.length > 1 && currentHeroIndex >= 0 && !posterFailed && (
+                <Typography
+                  variant="caption"
+                  sx={(theme) => ({
+                    position: 'absolute',
+                    bottom: 10,
+                    right: 10,
+                    zIndex: 2,
+                    px: 1,
+                    py: .25,
+                    borderRadius: 999,
+                    pointerEvents: 'none',
+                    bgcolor: alpha(theme.palette.common.black, 0.62),
+                    color: theme.palette.common.white,
+                    backdropFilter: 'blur(4px)',
+                    fontWeight: 700,
+                    lineHeight: 1.4,
+                  })}
+                >
+                  {`${currentHeroIndex + 1} / ${displayedImages.length}`}
+                </Typography>
+              )}
             </Box>
           </Tooltip>
-          <DetailImageRail imageTab={imageTab} displayedImages={displayedImages} heroImageUrl={heroImageUrl} heroOverrideUrl={heroOverrideUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
+          <DetailImageRail imageTab={imageTab} stillsCount={stills.length} screenshotsCount={screenshots.length} displayedImages={displayedImages} activeImageUrl={displayedHeroImageUrl} onImageTabChange={onImageTabChange} onSelect={(asset) => { setHeroOverrideUrl(asset.id === 0 || asset.url === heroImageUrl ? undefined : asset.url); setPosterFailed(false) }} onOpenViewer={(index) => openViewer(displayedImages, index)} onScreenshotContextMenu={(event, asset) => { event.preventDefault(); event.stopPropagation(); setScreenshotContext({ asset, x: event.clientX, y: event.clientY }) }} onSetScreenshotTarget={(asset, target) => void setScreenshotAsDisplay(asset, target)} busy={busy}/>
         </Stack>
-        <Stack ref={detailInfoRef} spacing={.75} sx={{ minWidth: 0, p: { xs: 1.5, md: 2.5 }, border: 1, borderColor: 'divider', borderRadius: 1 }}>
-          <Box sx={{ minWidth: 0 }}>
-            <Typography variant="h5" sx={{ fontWeight: 850 }}>{isNonStandardLibrary ? (movie.title || movie.originalTitle || primaryFile?.fileName || `影片 ${movie.id}`) : (movie.code || '番号未知')}</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: .75, lineHeight: 1.7, overflowWrap: 'anywhere' }}>{isNonStandardLibrary ? (primaryFile?.fileName || movie.title || '') : (movie.title || movie.originalTitle || movie.code || `影片 ${movie.id}`)}</Typography>
-          </Box>
-          <DetailField label="演员"><DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)}/></DetailField>
-          <DetailField label="发行日期"><Typography variant="body2">{date(movie.releaseDate)}</Typography></DetailField>
-          <DetailField label="简介">
-            <Typography
-              component={movie.description ? 'button' : 'p'}
-              type={movie.description ? 'button' : undefined}
-              onClick={() => movie.description && setDescriptionExpanded(value => !value)}
-              color="text.secondary"
-              sx={{
-                appearance: 'none',
-                border: 0,
-                bgcolor: 'transparent',
-                color: 'text.secondary',
-                cursor: movie.description ? 'pointer' : 'default',
-                font: 'inherit',
-                lineHeight: 1.7,
-                p: 0,
-                textAlign: 'left',
-                whiteSpace: descriptionExpanded ? 'pre-wrap' : 'nowrap',
-                overflow: 'hidden',
-                textOverflow: descriptionExpanded ? 'clip' : 'ellipsis',
-                width: '100%',
-              }}
-            >{movie.description || '暂无简介'}</Typography>
-          </DetailField>
-          <DetailField label="时长"><Typography variant="body2">{formatDuration(movie.durationSeconds)}</Typography></DetailField>
-          <DetailField label="文件大小"><Typography variant="body2">{formatBytes(primaryFile?.fileSize)}</Typography></DetailField>
-          {movie.numberRecognition && <>
-            <DetailField label="原始文件名"><Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{movie.numberRecognition.originalFileName}</Typography></DetailField>
-            <DetailField label="识别番号"><Typography variant="body2">{movie.numberRecognition.detectedNumber || '未识别'}</Typography></DetailField>
-            <DetailField label="标准番号"><Typography variant="body2">{movie.numberRecognition.normalizedNumber || '未识别'}</Typography></DetailField>
-            <DetailField label="识别规则"><Typography variant="body2">{movie.numberRecognition.matchedRule || '无匹配规则'}</Typography></DetailField>
-            <DetailField label="识别置信度"><Typography variant="body2">{Math.round(movie.numberRecognition.confidence * 100)}%</Typography></DetailField>
-          </>}
-          <DetailField label="厂商"><InlineEntityList items={movie.studios} onOpen={(item) => openFilteredWall('studioId', 'studioName', item)}/></DetailField>
-          <DetailField label="导演"><InlineEntityList items={movie.directors} onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}/></DetailField>
-          <DetailField label="系列"><InlineEntityList items={movie.series} onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}/></DetailField>
-          <DetailField label="标签"><InlineEntityList items={movie.genres} onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}/></DetailField>
-          <DetailField label="来源页"><SourceLink value={movie.sourceUrl} onOpen={(url) => capabilities.isWeb ? window.open(url, '_blank', 'noopener,noreferrer') : desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))}/></DetailField>
-          <DetailField label="评分">
-            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-              <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={1} size="large" onChange={(_, value) => saveRating(value)} sx={{ '& .MuiRating-icon': { p: .25 } }}/>
-              <Button size="small" disabled={!movie.userRatingSet} onClick={() => saveRating(null)}>清除评分</Button>
-              {shortcutsEnabled && <Typography variant="caption" color="text.secondary">快捷键 1–5 评分/收藏，0 清除</Typography>}
-            </Stack>
-          </DetailField>
-          <DetailField label="我的标签">
-            <Stack spacing={.75}>
-              <InlineEntityList items={movie.tags} onOpen={(item) => openFilteredWall('customTagId', 'customTagName', item)}/>
-              <Button size="small" variant="text" startIcon={<AddRoundedIcon/>} onClick={openTags} sx={{ alignSelf: 'flex-start', px: 0 }}>添加标签</Button>
-            </Stack>
-          </DetailField>
-          <Box sx={{ position: 'sticky', bottom: 0, zIndex: 1, mt: 'auto', mx: { xs: -1.5, md: 0 }, px: { xs: 1.5, md: 0 }, pt: 1, pb: .5, bgcolor: 'background.paper', borderTop: 1, borderColor: 'divider' }}>
+        <Box
+          ref={detailInfoRef}
+          sx={{
+            minWidth: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            height: { xl: leftColumnHeight ? `${leftColumnHeight}px` : undefined },
+            overflow: { xl: 'hidden' },
+            border: 1,
+            borderColor: 'divider',
+            borderRadius: 1,
+            bgcolor: 'background.paper',
+          }}
+        >
+          <Stack
+            spacing={.75}
+            sx={{
+              minWidth: 0,
+              flex: { xl: '1 1 auto' },
+              minHeight: 0,
+              overflowY: { xl: 'auto' },
+              px: { xs: 1.5, md: 2.5 },
+              pt: { xs: 1.5, md: 2.5 },
+              pb: 1.5,
+              scrollbarWidth: 'thin',
+            }}
+          >
+            <Box sx={{ minWidth: 0 }}>
+              <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+                <Typography variant="h5" sx={{ fontWeight: 850, minWidth: 0, overflowWrap: 'anywhere' }}>{isNonStandardLibrary ? (movie.title || movie.originalTitle || primaryFile?.fileName || `影片 ${movie.id}`) : (movie.code || '番号未知')}</Typography>
+                {!isNonStandardLibrary && movie.code && (
+                  <Tooltip title="复制番号">
+                    <IconButton size="small" aria-label="复制番号" onClick={() => copyText(movie.code, '已复制番号')} sx={{ color: 'text.secondary' }}>
+                      <ContentCopyRoundedIcon sx={{ fontSize: 16 }}/>
+                    </IconButton>
+                  </Tooltip>
+                )}
+                {movie.playCount > 0 && (
+                  <Typography variant="caption" color="text.secondary" sx={{ ml: 'auto', flexShrink: 0, px: 1, py: .25, borderRadius: 999, bgcolor: 'action.hover', fontWeight: 700 }}>
+                    {`已播 ${movie.playCount} 次`}
+                  </Typography>
+                )}
+              </Stack>
+              <Stack direction="row" spacing={.5} sx={{ mt: .75, alignItems: 'flex-start', minWidth: 0 }}>
+                <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.7, overflowWrap: 'anywhere', minWidth: 0, flex: '0 1 auto' }}>
+                  {headerSubtitle}
+                </Typography>
+                {headerSubtitle && (
+                  <Tooltip title={isNonStandardLibrary ? '复制文件名' : '复制片名'}>
+                    <IconButton
+                      size="small"
+                      aria-label={isNonStandardLibrary ? '复制文件名' : '复制片名'}
+                      onClick={() => copyText(headerSubtitle, isNonStandardLibrary ? '已复制文件名' : '已复制片名')}
+                      sx={{ color: 'text.secondary', p: .3, mt: '2px', flexShrink: 0 }}
+                    >
+                      <ContentCopyRoundedIcon sx={{ fontSize: 15 }}/>
+                    </IconButton>
+                  </Tooltip>
+                )}
+              </Stack>
+            </Box>
+            <DetailField label="演员">
+              <DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)} onEdit={openActors}/>
+            </DetailField>
+            <DetailFieldPair
+              leftLabel="发行日期"
+              left={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{date(movie.releaseDate)}</Typography>}
+              rightLabel="时长"
+              right={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{formatDuration(movie.durationSeconds)}</Typography>}
+            />
+            <DetailFieldPair
+              leftLabel="文件大小"
+              left={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{formatBytes(primaryFile?.fileSize)}{playableFiles.length > 1 ? ` · 共 ${playableFiles.length} 个文件` : ''}</Typography>}
+              rightLabel="分辨率"
+              right={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{primaryFile?.resolutionWidth && primaryFile?.resolutionHeight ? `${primaryFile.resolutionWidth} × ${primaryFile.resolutionHeight}` : (primaryFile?.extension ? primaryFile.extension.replace(/^\./, '').toUpperCase() : '未读取')}</Typography>}
+            />
+            <DetailField label="简介">
+              <Stack direction="row" spacing={.75} sx={{ alignItems: 'flex-start', minWidth: 0 }}>
+                <Box ref={descriptionRef} sx={{ flex: '1 1 auto', minWidth: 0 }}>
+                  <Typography
+                    component={movie.description && (descriptionOverflow || descriptionExpanded) ? 'button' : 'p'}
+                    type={movie.description && (descriptionOverflow || descriptionExpanded) ? 'button' : undefined}
+                    onClick={() => movie.description && (descriptionOverflow || descriptionExpanded) && setDescriptionExpanded(value => !value)}
+                    color="text.secondary"
+                    sx={{
+                      appearance: 'none',
+                      border: 0,
+                      bgcolor: 'transparent',
+                      color: 'text.secondary',
+                      cursor: movie.description && (descriptionOverflow || descriptionExpanded) ? 'pointer' : 'default',
+                      font: 'inherit',
+                      lineHeight: 1.7,
+                      p: 0,
+                      textAlign: 'left',
+                      whiteSpace: descriptionExpanded ? 'pre-wrap' : 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: descriptionExpanded ? 'clip' : 'ellipsis',
+                      width: '100%',
+                      display: 'block',
+                    }}
+                  >{movie.description || '暂无简介'}</Typography>
+                </Box>
+                {movie.description && (descriptionOverflow || descriptionExpanded) && (
+                  <Button
+                    size="small"
+                    variant="text"
+                    onClick={() => setDescriptionExpanded(value => !value)}
+                    sx={{ flexShrink: 0, minWidth: 0, px: .75, py: 0, lineHeight: 1.7 }}
+                  >
+                    {descriptionExpanded ? '收起' : '展开'}
+                  </Button>
+                )}
+              </Stack>
+            </DetailField>
+            <DetailFieldPair
+              leftLabel="厂商"
+              left={<InlineEntityList items={movie.studios} onOpen={(item) => openFilteredWall('studioId', 'studioName', item)}/>}
+              rightLabel="导演"
+              right={<InlineEntityList items={movie.directors} onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}/>}
+            />
+            <DetailField label="系列"><InlineEntityList items={movie.series} onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}/></DetailField>
+            <DetailField label="标签"><InlineEntityList items={movie.genres} onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}/></DetailField>
+            <DetailField label="来源页"><SourceLink value={movie.sourceUrl} onOpen={(url) => capabilities.isWeb ? window.open(url, '_blank', 'noopener,noreferrer') : desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))}/></DetailField>
+            <DetailField label="评分">
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={1} size="large" onChange={(_, value) => saveRating(value)} sx={{ '& .MuiRating-icon': { p: .25 } }}/>
+                <Button size="small" disabled={!movie.userRatingSet} onClick={() => saveRating(null)}>清除评分</Button>
+                {shortcutsEnabled && (
+                  <Tooltip title="快捷键：按 1–5 评分/收藏，按 0 清除评分">
+                    <HelpOutlineRoundedIcon sx={{ fontSize: 17, color: 'text.secondary', cursor: 'help' }}/>
+                  </Tooltip>
+                )}
+              </Stack>
+            </DetailField>
+            <DetailField label="我的标签">
+              <InlineEntityList
+                items={movie.tags}
+                onOpen={(item) => openFilteredWall('customTagId', 'customTagName', item)}
+                trailing={
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<AddRoundedIcon sx={{ fontSize: 16 }}/>}
+                    onClick={openTags}
+                    sx={{ borderStyle: 'dashed', borderRadius: 1, minHeight: 28, px: 1, py: .2, fontWeight: 700 }}
+                  >
+                    {movie.tags.length ? '添加' : '添加标签'}
+                  </Button>
+                }
+              />
+            </DetailField>
+            {playableFiles.length > 1 && <Box sx={{ minWidth: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1 }}>
+              <SectionTitle icon={<FolderRoundedIcon/>} title="关联文件"/>
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 76px), 1fr))', maxWidth: 568, gap: .75, minWidth: 0 }}>
+                {playableFiles.map((file) => {
+                  const isPlaying = Boolean(activePlayback && activePlayback.movieId === movie.id && (activePlayback.mediaFileId === file.id || (activePlayback.mediaFileId === 0 && file.primary)))
+                  return <Tooltip key={file.id} title={playbackFileTooltip(file, isPlaying)} placement="top" arrow>
+                    <Button
+                      variant={isPlaying || file.primary ? 'contained' : 'outlined'}
+                      color={isPlaying ? 'success' : 'primary'}
+                      onClick={() => playSelectedFile(file.id)}
+                      onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setMediaFileContext({ file, x: event.clientX, y: event.clientY }) }}
+                      sx={{
+                        minWidth: 0, minHeight: 58, px: .5, py: .5, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+                        textTransform: 'none', overflow: 'hidden', lineHeight: 1.2,
+                        ...(isPlaying ? { boxShadow: (theme) => `0 0 0 2px ${theme.palette.success.light}` } : {}),
+                      }}
+                    >
+                      <Typography component="span" variant="caption" sx={{ fontWeight: 800, lineHeight: 1.25, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-flex', alignItems: 'center', gap: .25 }}>
+                        {isPlaying && <PlayArrowRoundedIcon sx={{ fontSize: 13 }}/>}
+                        {isPlaying ? `播放中 · ${playbackFileLabel(file)}` : playbackFileLabel(file)}
+                      </Typography>
+                      <Typography component="span" variant="caption" sx={{ opacity: .78, maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{playbackFileName(file)}</Typography>
+                    </Button>
+                  </Tooltip>
+                })}
+              </Box>
+            </Box>}
+          </Stack>
+          <Box
+            ref={actionBarRef}
+            sx={{
+              position: { xs: 'sticky', xl: 'static' },
+              bottom: 0,
+              zIndex: 1,
+              flexShrink: 0,
+              px: { xs: 1.5, md: 2.5 },
+              py: 1.25,
+              bgcolor: 'background.paper',
+              borderTop: 1,
+              borderColor: 'divider',
+            }}
+          >
             <Stack direction="row" spacing={{ xs: .75, md: 1.25 }} useFlexGap sx={{ flexWrap: 'wrap' }}>
-              <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button></Tooltip>
-              <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play}>播放影片</Button></Tooltip>
+              <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ whiteSpace: 'nowrap' }}>返回</Button></Tooltip>
+              <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ whiteSpace: 'nowrap' }}>播放影片</Button></Tooltip>
               {!isNonStandardLibrary && <>
-                <Button variant="outlined" startIcon={<SyncRoundedIcon/>} disabled={Boolean(syncTask && syncTargetMovieIdRef.current === movie.id)} onClick={() => syncMetadata()}>{syncButtonLabel}</Button>
-                <Button variant="outlined" size="small" aria-label="更多同步选项" disabled={Boolean(syncTask && syncTargetMovieIdRef.current === movie.id)} onClick={(event) => setSyncMenuAnchor(event.currentTarget)} sx={{ minWidth: 36, px: 1 }}>▾</Button>
-                <Menu anchorEl={syncMenuAnchor} open={Boolean(syncMenuAnchor)} onClose={() => setSyncMenuAnchor(null)}>
+                <Tooltip title={syncStageTooltip}>
+                  <span>
+                    <Button
+                      variant="outlined"
+                      startIcon={<SyncRoundedIcon/>}
+                      endIcon={!isSyncing ? <ArrowDropDownRoundedIcon/> : undefined}
+                      disabled={isSyncing}
+                      onClick={(event) => setSyncMenuAnchor(event.currentTarget)}
+                      sx={{ whiteSpace: 'nowrap', minWidth: 118 }}
+                    >
+                      {syncButtonLabel}
+                    </Button>
+                  </span>
+                </Tooltip>
+                <Menu
+                  anchorEl={syncMenuAnchor}
+                  open={Boolean(syncMenuAnchor)}
+                  onClose={() => setSyncMenuAnchor(null)}
+                  anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+                  transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+                >
                   <MenuItem onClick={() => syncMetadata()}>自动多源同步（补缺）</MenuItem>
                   <MenuItem onClick={() => syncMetadata('Amane')}>仅使用 Amane 同步</MenuItem>
                   <MenuItem onClick={() => syncMetadata('MetaTube')}>仅使用 MetaTube 同步</MenuItem>
@@ -1174,92 +1661,210 @@ export default function MovieDetailPage() {
                   <MenuItem onClick={rescrapeMetadata} sx={{ color: 'warning.main' }}>强制覆盖重刮</MenuItem>
                 </Menu>
               </>}
-              <Tooltip title={shortcutsEnabled ? '上一部 (←)' : ''}><span><Button variant="outlined" startIcon={<NavigateBeforeRoundedIcon/>} disabled={!neighbors.previousId} onClick={() => go(neighbors.previousId)}>上一部</Button></span></Tooltip>
-              <Tooltip title={shortcutsEnabled ? '下一部 (→)' : ''}><span><Button variant="outlined" endIcon={<NavigateNextRoundedIcon/>} disabled={!neighbors.nextId} onClick={() => go(neighbors.nextId)}>下一部</Button></span></Tooltip>
+              <Tooltip title={shortcutsEnabled ? '上一部 (←)' : ''}><span><Button variant="outlined" startIcon={<NavigateBeforeRoundedIcon/>} disabled={!neighbors.previousId} onClick={() => go(neighbors.previousId)} sx={{ whiteSpace: 'nowrap' }}>上一部</Button></span></Tooltip>
+              <Tooltip title={shortcutsEnabled ? '下一部 (→)' : ''}><span><Button variant="outlined" endIcon={<NavigateNextRoundedIcon/>} disabled={!neighbors.nextId} onClick={() => go(neighbors.nextId)} sx={{ whiteSpace: 'nowrap' }}>下一部</Button></span></Tooltip>
             </Stack>
           </Box>
-          {playableFiles.length > 1 && <Box sx={{ minWidth: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1 }}>
-            <SectionTitle icon={<FolderRoundedIcon/>} title="关联文件"/>
-            <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 76px), 1fr))', maxWidth: 568, gap: .75, minWidth: 0 }}>
-              {playableFiles.map((file) => {
-                const isPlaying = Boolean(activePlayback && activePlayback.movieId === movie.id && (activePlayback.mediaFileId === file.id || (activePlayback.mediaFileId === 0 && file.primary)))
-                return <Tooltip key={file.id} title={playbackFileTooltip(file, isPlaying)} placement="top" arrow>
-                  <Button
-                    variant={isPlaying || file.primary ? 'contained' : 'outlined'}
-                    color={isPlaying ? 'success' : 'primary'}
-                    onClick={() => playSelectedFile(file.id)}
-                    onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setMediaFileContext({ file, x: event.clientX, y: event.clientY }) }}
-                    sx={{
-                      minWidth: 0, minHeight: 58, px: .5, py: .5, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-                      textTransform: 'none', overflow: 'hidden', lineHeight: 1.2,
-                      ...(isPlaying ? { boxShadow: (theme) => `0 0 0 2px ${theme.palette.success.light}` } : {}),
-                    }}
-                  >
-                    <Typography component="span" variant="caption" sx={{ fontWeight: 800, lineHeight: 1.25, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-flex', alignItems: 'center', gap: .25 }}>
-                      {isPlaying && <PlayArrowRoundedIcon sx={{ fontSize: 13 }}/>}
-                      {isPlaying ? `播放中 · ${playbackFileLabel(file)}` : playbackFileLabel(file)}
-                    </Typography>
-                    <Typography component="span" variant="caption" sx={{ opacity: .78, maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{playbackFileName(file)}</Typography>
-                  </Button>
-                </Tooltip>
-              })}
-            </Box>
-          </Box>}
-        </Stack>
-      </Box>
-
-      <Divider/>
-
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0,1fr) minmax(0,1fr)' }, gap: 2, alignItems: 'start' }}>
-      <Box sx={{ minWidth: 0 }}>
-        <SectionTitle icon={<FolderRoundedIcon/>} title="文件信息"/>
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px minmax(0,1fr)' }, gap: 1 }}>
-          <Typography color="text.secondary">文件名：</Typography><Typography sx={{ overflowWrap: 'anywhere' }}>{primaryFile?.fileName || '暂无'}</Typography>
-          <Typography color="text.secondary">分辨率：</Typography><Typography>{primaryFile?.resolutionWidth && primaryFile?.resolutionHeight ? `${primaryFile.resolutionWidth} × ${primaryFile.resolutionHeight}` : '未读取'}</Typography>
-          <Typography color="text.secondary">视频编码：</Typography><Typography>未读取</Typography>
-          <Typography color="text.secondary">音频编码：</Typography><Typography>未读取</Typography>
-          <Typography color="text.secondary">大小：</Typography><Typography>{formatBytes(primaryFile?.fileSize)}</Typography>
-          <Typography color="text.secondary">时长：</Typography><Typography>{formatDuration(movie.durationSeconds)}</Typography>
-          <Typography color="text.secondary">路径：</Typography><Typography sx={{ overflowWrap: 'anywhere' }}>{primaryFile?.path || '暂无'}</Typography>
         </Box>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mt: 2 }}>
-          {capabilities.canRevealLocalFile && <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={openMovieFolder}>打开目录</Button>}
-          <Button variant="outlined" disabled={busy} onClick={() => previewNfo('import')}>导入 NFO</Button>
-          <Button variant="outlined" disabled={busy} onClick={() => previewNfo('export')}>导出 NFO</Button>
-          <Button variant="outlined" disabled={busy} onClick={() => { setOrganizerOpen(true); setOrganizerPreview(undefined) }}>整理文件</Button>
-          <Button variant="outlined" startIcon={<SellRoundedIcon/>} onClick={openTags}>编辑我的标签</Button>
-          <Button variant="outlined" onClick={openActors}>编辑演员</Button>
-          <Button variant="text" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete}>永久删除原始影片</Button>
-        </Stack>
       </Box>
 
-      <Box sx={{ minWidth: 0 }}>
-        <SectionTitle icon={<InfoOutlinedIcon/>} title="元数据状态"/>
-        <Stack spacing={1} sx={{ maxWidth: 360 }}>
-          {statusRows.map(item => <Box key={item.label} sx={{ display: 'flex', justifyContent: 'space-between', gap: 2 }}>
-            <Typography>{item.label}：</Typography>
-            <Typography color={item.complete ? 'success.main' : 'warning.main'} sx={{ fontWeight: 850 }}>{item.complete ? '✓' : '缺失'}</Typography>
-          </Box>)}
+      <Box sx={{ minWidth: 0, p: { xs: 1.5, md: 2 }, border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'background.paper' }}>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', mr: .5 }}>
+            <Box sx={{ color: 'primary.main', display: 'flex' }}><InfoOutlinedIcon fontSize="small"/></Box>
+            <Typography variant="subtitle2" sx={{ fontWeight: 850 }}>资料状态</Typography>
+          </Stack>
+          {statusRows.map(item => {
+            const pillDisabled = item.label === '截图' && (busy || isGeneratingScreenshots)
+            const clickable = !item.complete && !pillDisabled && (item.label === '截图' || item.label === '演员')
+            const tip = !item.complete
+              ? (item.label === '截图' ? (isGeneratingScreenshots ? '正在生成截图…' : '点击生成截图') : item.label === '演员' ? '点击编辑演员' : '')
+              : ''
+            const onPillClick = !item.complete && !pillDisabled
+              ? (item.label === '截图' ? generateScreenshots : item.label === '演员' ? openActors : undefined)
+              : undefined
+            const pill = <Box
+              component={clickable ? 'button' : 'span'}
+              type={clickable ? 'button' : undefined}
+              onClick={onPillClick}
+              sx={(theme) => ({
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: .5,
+                px: 1,
+                py: .35,
+                borderRadius: 999,
+                border: 1,
+                borderColor: item.complete ? alpha(theme.palette.success.main, 0.35) : alpha(theme.palette.warning.main, 0.45),
+                bgcolor: item.complete ? alpha(theme.palette.success.main, 0.1) : alpha(theme.palette.warning.main, 0.12),
+                color: item.complete ? 'success.main' : 'warning.main',
+                font: 'inherit',
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                lineHeight: 1.3,
+                cursor: clickable ? 'pointer' : 'default',
+                appearance: 'none',
+                transition: theme.transitions.create(['background-color', 'border-color'], { duration: theme.transitions.duration.shortest }),
+                ...(clickable ? {
+                  '&:hover': {
+                    bgcolor: alpha(theme.palette.warning.main, 0.2),
+                    borderColor: 'warning.main',
+                  },
+                } : {}),
+              })}
+            >
+              {item.complete ? <CheckRoundedIcon sx={{ fontSize: 14 }}/> : <WarningAmberRoundedIcon sx={{ fontSize: 14 }}/>}
+              <span>{item.complete ? item.label : `${item.label} 缺失`}</span>
+            </Box>
+            return tip ? <Tooltip key={item.label} title={tip}>{pill}</Tooltip> : <Box key={item.label} sx={{ display: 'inline-flex' }}>{pill}</Box>
+          })}
+          <Divider orientation="vertical" flexItem sx={{ mx: .25, my: .25, display: { xs: 'none', sm: 'block' } }}/>
+          <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} disabled={busy || isGeneratingScreenshots} onClick={generateScreenshots}>{screenshotButtonLabel}</Button>
+          <Button variant="outlined" size="small" startIcon={<DriveFileRenameOutlineRoundedIcon/>} disabled={busy || playableFiles.length === 0} onClick={openRenameDialog}>重命名</Button>
+          {capabilities.canRevealLocalFile && <Button variant="outlined" size="small" startIcon={<FolderRoundedIcon/>} onClick={openMovieFolder}>打开目录</Button>}
+          {capabilities.canOpenLocalFolder && <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>}
+          {movie.numberRecognition && <Button variant="outlined" size="small" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
+          {movie.numberRecognition && <Button variant="outlined" size="small" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>手动修改番号</Button>}
+          <Button variant="text" size="small" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete} sx={{ ml: 'auto' }}>永久删除原始影片</Button>
         </Stack>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', mt: 2 }}>
-          <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={refreshStatus}>刷新状态</Button>
-          <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={refreshImages}>刷新图片</Button>
-          <Button variant="outlined" startIcon={<CameraAltRoundedIcon/>} disabled={busy} onClick={generateScreenshots}>生成截图</Button>
-          <Button variant="outlined" disabled={busy} onClick={replacePoster}>{isNonStandardLibrary ? '替换影片墙封面' : '替换 Poster'}</Button>
-          <Button variant="outlined" disabled={busy} onClick={replaceFanart}>{isNonStandardLibrary ? '替换详情封面' : '替换 Fanart'}</Button>
-          <Button variant="outlined" onClick={rebuildCache}>重新生成缓存</Button>
-          {capabilities.canOpenLocalFolder && <Button variant="outlined" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>}
-          {movie.numberRecognition && <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
-          {movie.numberRecognition && <Button variant="outlined" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>手动修改番号</Button>}
+
+        <Stack spacing={.75} sx={{ mt: 1.5, pt: 1.25, borderTop: 1, borderColor: 'divider', minWidth: 0 }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'center', minWidth: 0 }}>
+            <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750 }}>文件名</Typography>
+            <Stack direction="row" spacing={.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+              <Tooltip title={primaryFile?.fileName || ''}>
+                <Typography variant="body2" noWrap sx={{ minWidth: 0, flex: '0 1 auto' }}>{primaryFile?.fileName || '暂无'}</Typography>
+              </Tooltip>
+              {primaryFile?.fileName && (
+                <Tooltip title="复制文件名">
+                  <IconButton size="small" aria-label="复制文件名" onClick={() => copyText(primaryFile.fileName, '已复制文件名')} sx={{ color: 'text.secondary', p: .35, flexShrink: 0 }}>
+                    <ContentCopyRoundedIcon sx={{ fontSize: 15 }}/>
+                  </IconButton>
+                </Tooltip>
+              )}
+              {movie.numberRecognition && (
+                <Button
+                  size="small"
+                  variant="text"
+                  endIcon={recognitionOpen ? <ExpandLessRoundedIcon sx={{ fontSize: 16 }}/> : <ExpandMoreRoundedIcon sx={{ fontSize: 16 }}/>}
+                  onClick={() => setRecognitionOpen(value => !value)}
+                  sx={{ ml: 'auto', flexShrink: 0, minWidth: 0, px: 1, py: .2 }}
+                >
+                  识别详情
+                </Button>
+              )}
+            </Stack>
+          </Box>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'center', minWidth: 0 }}>
+            <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750 }}>路径</Typography>
+            <Stack direction="row" spacing={.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+              <Tooltip title={primaryFile?.path || ''}>
+                <Typography variant="body2" color="text.secondary" noWrap sx={{ minWidth: 0, flex: '0 1 auto' }}>{primaryFile?.path || '暂无'}</Typography>
+              </Tooltip>
+              {primaryFile?.path && (
+                <Tooltip title="复制路径">
+                  <IconButton size="small" aria-label="复制路径" onClick={copyFilePath} sx={{ color: 'text.secondary', p: .35, flexShrink: 0 }}>
+                    <ContentCopyRoundedIcon sx={{ fontSize: 15 }}/>
+                  </IconButton>
+                </Tooltip>
+              )}
+            </Stack>
+          </Box>
+          {movie.numberRecognition && (
+            <Collapse in={recognitionOpen}>
+              <Box sx={{ mt: .5, p: 1.25, borderRadius: 1, bgcolor: 'action.hover', border: 1, borderColor: 'divider' }}>
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}>
+                  <Typography variant="caption" color="text.secondary" sx={{ gridColumn: { md: '1 / -1' }, overflowWrap: 'anywhere' }}>
+                    <strong>原始文件名：</strong>{movie.numberRecognition.originalFileName}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    <strong>识别番号：</strong>{movie.numberRecognition.detectedNumber || '未识别'}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    <strong>标准番号：</strong>{movie.numberRecognition.normalizedNumber || '未识别'}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    <strong>识别规则：</strong>{movie.numberRecognition.matchedRule || '无匹配规则'}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    <strong>识别置信度：</strong>{Math.round(movie.numberRecognition.confidence * 100)}%
+                  </Typography>
+                </Box>
+              </Box>
+            </Collapse>
+          )}
         </Stack>
-      </Box>
       </Box>
     </Stack>}
 
     <Dialog open={numberDialog} onClose={() => !busy && setNumberDialog(false)} fullWidth maxWidth="xs">
       <DialogTitle>手动修改番号</DialogTitle>
-      <DialogContent><TextField autoFocus fullWidth margin="normal" label="番号" value={manualNumber} onChange={event => setManualNumber(event.target.value)} helperText="只更新数据库标准番号，不修改原始文件名或路径。"/></DialogContent>
+      <DialogContent>
+        <TextField
+          autoFocus
+          fullWidth
+          margin="normal"
+          label="番号"
+          value={manualNumber}
+          onChange={event => setManualNumber(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !busy && manualNumber.trim()) {
+              event.preventDefault()
+              saveManualNumber()
+            }
+          }}
+          helperText="只更新数据库标准番号，不修改原始文件名或路径。"
+        />
+      </DialogContent>
       <DialogActions><Button onClick={() => setNumberDialog(false)}>取消</Button><Button variant="contained" disabled={busy || !manualNumber.trim()} onClick={saveManualNumber}>保存番号</Button></DialogActions>
+    </Dialog>
+
+    <Dialog open={renameDialogOpen} onClose={() => !busy && setRenameDialogOpen(false)} fullWidth maxWidth="sm">
+      <DialogTitle>按规则重命名文件</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.5}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+            <Typography variant="body2" color="text.secondary">
+              当前规则模板：<Box component="code" sx={{ px: .75, py: .2, borderRadius: .75, bgcolor: 'action.hover', fontFamily: 'monospace' }}>{renameRule?.template || '读取中…'}</Box>
+            </Typography>
+            <Button size="small" variant="text" onClick={() => { setRenameDialogOpen(false); navigate('/settings') }}>前往设置修改规则</Button>
+          </Stack>
+          {renameLoading && <Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>}
+          {renameError && <Alert severity="error">{renameError}</Alert>}
+          {renamePreview && <>
+            <Alert severity={renamePreview.conflictItems > 0 ? 'error' : renamePreview.validItems > 0 ? 'info' : 'warning'}>
+              {`预览完成：${renamePreview.validItems} 项可执行，${renamePreview.conflictItems} 项冲突。确认前不会修改磁盘文件。`}
+            </Alert>
+            {renamePreview.warnings.map((warning) => <Alert key={warning} severity="info">{warning}</Alert>)}
+            {renamePreview.items.map((item) => <Paper key={item.mediaFileId} variant="outlined" sx={{ p: 1.25, borderRadius: 1.5 }}>
+              <Tooltip title={item.sourcePath}>
+                <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                  <strong>原文件名：</strong>{pathBaseName(item.sourcePath)}
+                </Typography>
+              </Tooltip>
+              <Tooltip title={item.destinationPath}>
+                <Typography variant="body2" sx={{ mt: .5, fontWeight: 700, overflowWrap: 'anywhere' }}>
+                  <strong>新文件名：</strong>{pathBaseName(item.destinationPath)}
+                </Typography>
+              </Tooltip>
+              {item.conflict && <Alert severity="error" sx={{ mt: 1 }}>{item.conflict}</Alert>}
+            </Paper>)}
+            {renamePreview.items.length > 1 && (
+              <Alert severity="info">多文件影片会按规则统一追加 -part1 / -part2 后缀，请核对目标名称后再确认。</Alert>
+            )}
+          </>}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={busy} onClick={() => setRenameDialogOpen(false)}>取消</Button>
+        <Button
+          variant="contained"
+          disabled={busy || renameLoading || !renamePreview || renamePreview.validItems === 0 || renamePreview.conflictItems > 0}
+          onClick={confirmRename}
+        >
+          确认重命名
+        </Button>
+      </DialogActions>
     </Dialog>
 
     <Dialog open={tagDialog} onClose={() => setTagDialog(false)} maxWidth={false} sx={{ '& .MuiDialog-container': { alignItems: 'flex-start', justifyContent: 'flex-start' } }} slotProps={{ paper: { sx: { m: 0, position: 'fixed', top: tagDialogLayout?.top ?? 8, left: tagDialogLayout?.left ?? 8, width: tagDialogLayout?.width ?? 'calc(100vw - 16px)', height: tagDialogLayout?.height ?? 'calc(100vh - 16px)', maxHeight: 'calc(100vh - 16px)', display: 'flex', flexDirection: 'column' } } }}>
@@ -1284,7 +1889,24 @@ export default function MovieDetailPage() {
                   const selected = selectedTagIds.has(tag.id)
                   const suggestion = !selected && tagSuggestions.find(item => item.id === tag.id)
                   return <Tooltip key={tag.id} title={suggestion ? `智能提示：${suggestion.reason}` : ''}>
-                    <Button size="small" variant={selected ? 'contained' : 'outlined'} color={selected ? 'primary' : 'inherit'} onClick={() => toggleSelectedTag(item)} sx={{ borderRadius: 999, minWidth: 0, px: 1.25, py: .45, textTransform: 'none', ...(suggestion ? { borderColor: 'warning.main', color: 'warning.light', backgroundColor: 'rgba(255,183,77,.10)' } : {}) }}>
+                    <Button
+                      size="small"
+                      variant={selected ? 'contained' : 'outlined'}
+                      color={selected ? 'primary' : 'inherit'}
+                      onClick={() => toggleSelectedTag(item)}
+                      sx={(theme) => ({
+                        borderRadius: 999,
+                        minWidth: 0,
+                        px: 1.25,
+                        py: .45,
+                        textTransform: 'none',
+                        ...(suggestion ? {
+                          borderColor: 'warning.main',
+                          color: 'warning.main',
+                          backgroundColor: alpha(theme.palette.warning.main, 0.12),
+                        } : {}),
+                      })}
+                    >
                       {selected ? `✓ ${tag.name}` : tag.name}
                     </Button>
                   </Tooltip>
@@ -1329,6 +1951,17 @@ export default function MovieDetailPage() {
       <MenuItem onClick={() => mediaFileContext && previewDeleteMediaFile(mediaFileContext.file)}>删除此文件</MenuItem>
     </Menu>
 
+    <Dialog open={rescrapeDialogOpen} onClose={() => !busy && setRescrapeDialogOpen(false)} maxWidth="sm" fullWidth>
+      <DialogTitle>确认强制覆盖重刮</DialogTitle>
+      <DialogContent>
+        <DialogContentText>强制覆盖重刮会重新拉取元数据并覆盖现有同步资料（个人评分与自定义标签仍受保护）。是否继续？</DialogContentText>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setRescrapeDialogOpen(false)} disabled={busy}>取消</Button>
+        <Button variant="contained" color="warning" disabled={busy} onClick={confirmRescrapeMetadata}>确认重刮</Button>
+      </DialogActions>
+    </Dialog>
+
     <Dialog open={Boolean(displayConfirmation)} onClose={() => !busy && setDisplayConfirmation(undefined)} maxWidth="sm" fullWidth>
       <DialogTitle>确认替换展示图</DialogTitle>
       <DialogContent>
@@ -1338,46 +1971,6 @@ export default function MovieDetailPage() {
         <Button onClick={() => setDisplayConfirmation(undefined)} disabled={busy}>取消</Button>
         <Button variant="contained" color="warning" disabled={busy || !displayConfirmation} onClick={() => { const item = displayConfirmation; setDisplayConfirmation(undefined); if (item) void setScreenshotAsDisplay(item.asset, item.target, true) }}>确认设置</Button>
       </DialogActions>
-    </Dialog>
-
-    <Dialog open={Boolean(nfoPreview)} onClose={() => setNfoPreview(undefined)} maxWidth="sm" fullWidth>
-      <DialogTitle>{nfoMode === 'import' ? '导入 NFO 预览' : '导出 NFO 预览'}</DialogTitle>
-      <DialogContent>
-        <DialogContentText sx={{ overflowWrap: 'anywhere' }}>{nfoPreview?.path}</DialogContentText>
-        {nfoPreview?.changes.length ? <Alert severity="info" sx={{ mt: 2 }}>将处理：{nfoPreview.changes.join('、')}</Alert> : null}
-        {nfoPreview?.conflicts.length ? <Alert severity="warning" sx={{ mt: 1 }}>冲突字段保持原值：{nfoPreview.conflicts.join('、')}</Alert> : null}
-        {nfoPreview?.warnings.map((warning) => <Alert key={warning} severity="warning" sx={{ mt: 1 }}>{warning}</Alert>)}
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={() => setNfoPreview(undefined)}>取消</Button>
-        {nfoMode === 'export' && nfoPreview && !nfoPreview.canApply && <Button variant="outlined" onClick={() => confirmNfo(true)}>另存为 .lmm.nfo</Button>}
-        <Button variant="contained" disabled={busy || Boolean(nfoPreview && !nfoPreview.canApply)} onClick={() => confirmNfo()}>{nfoMode === 'import' ? '确认导入' : '确认导出'}</Button>
-      </DialogActions>
-    </Dialog>
-
-    <Dialog open={organizerOpen} onClose={() => !busy && setOrganizerOpen(false)} maxWidth="md" fullWidth>
-      <DialogTitle>整理文件</DialogTitle>
-      <DialogContent>
-        <Stack spacing={2} sx={{ mt: 1 }}>
-          <TextField label="文件名模板" value={organizerTemplate} onChange={event => { setOrganizerTemplate(event.target.value); setOrganizerPreview(undefined) }} helperText="支持 {Code}、{Title}、{Year}、{Actors}"/>
-          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-            <TextField fullWidth label="目标文件夹" value={organizerDestination ? pathBaseName(organizerDestination) : '原文件夹（仅重命名）'} slotProps={{ input: { readOnly: true } }} helperText="不会覆盖任何已有目标。"/>
-            <Button variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => void chooseOrganizerDestination()}>选择文件夹</Button>
-            {organizerDestination && <Button variant="text" onClick={() => { setOrganizerDestination(''); setOrganizerPreview(undefined) }}>使用原文件夹</Button>}
-          </Stack>
-          {organizerPreview && <>
-            <Alert severity={organizerPreview.conflictItems ? 'error' : 'success'}>Dry Run：{organizerPreview.validItems} 项可执行，{organizerPreview.conflictItems} 项冲突。尚未修改文件。</Alert>
-            {organizerPreview.items.map(item => <Paper key={item.mediaFileId} variant="outlined" sx={{ p: 1.5 }}>
-              <Typography variant="caption" color="text.secondary">原路径</Typography>
-              <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.sourcePath}</Typography>
-              <Typography variant="caption" color="text.secondary">目标路径</Typography>
-              <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.destinationPath}</Typography>
-              {item.conflict && <Alert severity="error" sx={{ mt: 1 }}>{item.conflict}</Alert>}
-            </Paper>)}
-          </>}
-        </Stack>
-      </DialogContent>
-      <DialogActions><Button onClick={() => setOrganizerOpen(false)}>取消</Button><Button variant="outlined" disabled={busy} onClick={dryRunOrganizer}>Dry Run</Button><Button variant="contained" disabled={busy || !organizerPreview || organizerPreview.conflictItems > 0} onClick={executeOrganizer}>确认并进入任务</Button></DialogActions>
     </Dialog>
 
     <Dialog open={Boolean(currentViewer)} onClose={() => setViewerItems([])} maxWidth="lg" fullWidth>

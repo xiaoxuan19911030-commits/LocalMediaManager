@@ -114,6 +114,12 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
             string digits = MovieCodeNormalizer.NormalizeCompactDmmDigits(match.Groups["number"].Value);
             return $"{prefix}-{digits}";
         }
+        if (ruleId.Equals("StandardSeparated", StringComparison.OrdinalIgnoreCase)) {
+            string prefix = match.Groups["prefix"].Value.ToUpperInvariant();
+            string digits = match.Groups["number"].Value;
+            if (digits.Length == 5 && digits.StartsWith("00", StringComparison.Ordinal)) digits = digits[2..];
+            return $"{prefix}-{digits}";
+        }
         return rawNormalized.ToUpperInvariant();
     }
 

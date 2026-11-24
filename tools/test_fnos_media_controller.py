@@ -59,7 +59,9 @@ class FakeController(m.Controller):
         if args[0] == 'compose' and 'config' in args:
             return json.dumps({'services': {m.SERVER: {'volumes': [
                 {'type': v['Type'], 'source': v['Source'], 'target': v['Destination'], 'read_only': not v['RW']}
-                for v in self.server['Mounts'] if not v['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')]}}})
+                for v in self.server['Mounts']
+                if not v['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')
+                and v['Destination'] not in (m.MEDIA_STORAGE_CONTAINER_ROOT, m.BACKUP_STORAGE_CONTAINER_ROOT)]}}})
         self.operations.append((args, document))
         if args[0] == 'compose' and m.GATEWAY in args:
             self.gateway['Id'] = 'gateway-updated'
@@ -70,7 +72,11 @@ class FakeController(m.Controller):
                     'Config': {'Image': self.image, 'Env': ['LMM_IMAGE_ROOT=/data/MediaStorage', 'LMM_BACKUP_ROOT=/data/data/backups']}}
             self.server['Id'] = 'server-updated'
             self.server['State']['Running'] = True
-            self.server['Mounts'] = [v for v in self.server['Mounts'] if not v['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')]
+            self.server['Mounts'] = [
+                v for v in self.server['Mounts']
+                if not v['Destination'].startswith(m.MEDIA_CONTAINER_ROOT + '/')
+                and v['Destination'] not in (m.MEDIA_STORAGE_CONTAINER_ROOT, m.BACKUP_STORAGE_CONTAINER_ROOT)
+            ]
             roots = []
             mapping = {}
             for path in self.paths:
@@ -78,11 +84,28 @@ class FakeController(m.Controller):
                 roots.append(target)
                 mapping[path] = target
                 self.server['Mounts'].append({'Type': 'bind', 'Source': path, 'Destination': target, 'RW': True})
+            image_root = '/data/MediaStorage'
+            backup_root = '/data/data/backups'
+            if document:
+                for custom_target in (m.MEDIA_STORAGE_CONTAINER_ROOT, m.BACKUP_STORAGE_CONTAINER_ROOT):
+                    match = re.search(
+                        r"      - type: bind\n        source: '([^\n]*)'\n        target: " + re.escape(custom_target) + r"\n",
+                        document,
+                    )
+                    if match:
+                        unescaped = match.group(1).replace("''", "'").replace('$$', '$')
+                        self.server['Mounts'].append({'Type': 'bind', 'Source': unescaped, 'Destination': custom_target, 'RW': True})
+                image_match = re.search(r'^      LMM_IMAGE_ROOT: ([^\n]+)$', document, re.M)
+                backup_match = re.search(r'^      LMM_BACKUP_ROOT: ([^\n]+)$', document, re.M)
+                if image_match:
+                    image_root = image_match.group(1).strip()
+                if backup_match:
+                    backup_root = backup_match.group(1).strip()
             self.server['Config']['Env'] = ['LMM_MEDIA_AUTHORIZED=' + ('1' if self.paths else '0'),
                                             'LMM_LIBRARY_ROOTS=' + ','.join(roots),
                                             'LMM_FNOS_MEDIA_MOUNTS=' + (json.dumps(mapping, separators=(',', ':')) if mapping else ''),
-                                            'LMM_IMAGE_ROOT=/data/MediaStorage',
-                                            'LMM_BACKUP_ROOT=/data/data/backups']
+                                            'LMM_IMAGE_ROOT=' + image_root,
+                                            'LMM_BACKUP_ROOT=' + backup_root]
         return ''
 
     def status(self, state):
@@ -494,6 +517,198 @@ class ControllerTests(unittest.TestCase):
               patch.object(m, 'unix_request', return_value=(200, self.response([str(new)]).encode()))):
             self.assertEqual(m.query(), [str(new)])
         self.assertEqual(cache.read_text(), str(new) + '\n')
+
+    def test_query_skips_cache_rewrite_when_authorized_paths_unchanged(self):
+        authorized = self.root / 'authorized'
+        changed = self.root / 'changed'
+        authorized.mkdir()
+        changed.mkdir()
+        state = self.root / 'state'
+        cache = state / 'run/fnos-authorized-media-paths'
+        with patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state), 'TRIM_API_TOKEN': 'token'}, clear=False):
+            with patch.object(m, 'unix_request', return_value=(200, self.response([str(authorized)]).encode())):
+                self.assertEqual(m.query(), [str(authorized)])
+            with (patch.object(m, 'unix_request', return_value=(200, self.response([str(authorized)]).encode())),
+                  patch.object(m, 'atomic', wraps=m.atomic) as atomic_write):
+                self.assertEqual(m.query(), [str(authorized)])
+                self.assertEqual(atomic_write.call_count, 0)
+            with (patch.object(m, 'unix_request', return_value=(200, self.response([str(changed)]).encode())),
+                  patch.object(m, 'atomic', wraps=m.atomic) as atomic_write):
+                self.assertEqual(m.query(), [str(changed)])
+                self.assertEqual(atomic_write.call_count, 1)
+            with patch.object(m, 'unix_request', return_value=(200, self.response([]).encode())):
+                self.assertEqual(m.query(), [])
+            self.assertFalse(cache.exists())
+
+    def _setup_synchronized_custom_storage(self):
+        authorized = self.root / 'authorized'
+        media = authorized / 'resources'
+        media_next = authorized / 'resources-next'
+        backup = authorized / 'backups'
+        other = self.root / 'authorized-two'
+        media.mkdir(parents=True)
+        media_next.mkdir(parents=True)
+        backup.mkdir()
+        other.mkdir()
+        host = str(authorized)
+        stable = m.hashlib.sha256(host.encode('utf-8')).hexdigest()[:12]
+        database = Path(self.c.var) / 'data' / 'data' / 'LocalMediaManager.db'
+        database.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(database)
+        try:
+            connection.execute('CREATE TABLE IF NOT EXISTS AppSettings(Key TEXT PRIMARY KEY, ValueJson TEXT NOT NULL)')
+            connection.executemany(
+                'INSERT OR REPLACE INTO AppSettings(Key,ValueJson) VALUES(?,?)',
+                [
+                    ('mediaStorage.rootPath', json.dumps('/media-roots/' + stable + '/resources')),
+                    ('dataBackup.backupDirectory', json.dumps('/media-roots/' + stable + '/backups')),
+                ],
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        self.c.paths = [host]
+        self.c.reconcile()
+        self.c.operations.clear()
+        return host, stable, database, media, media_next, backup, str(other)
+
+    def test_steady_poll_reconcile_skips_host_storage_probing_when_already_synchronized(self):
+        host, _stable, _db, media, _media_next, backup, _other = self._setup_synchronized_custom_storage()
+        probed_realpath = []
+        probed_isdir = []
+        real_realpath = os.path.realpath
+        real_isdir = os.path.isdir
+
+        def spy_realpath(path):
+            probed_realpath.append(str(path))
+            return real_realpath(path)
+
+        def spy_isdir(path):
+            probed_isdir.append(str(path))
+            return real_isdir(path)
+
+        with (patch.object(m.os.path, 'realpath', side_effect=spy_realpath),
+              patch.object(m.os.path, 'isdir', side_effect=spy_isdir),
+              patch.object(m, 'atomic', wraps=m.atomic) as atomic_write):
+            self.c.reconcile(steady_poll=True)
+
+        hdd_paths = {host, str(media), str(backup), str(media.resolve()), str(backup.resolve())}
+        self.assertEqual([p for p in probed_realpath if p in hdd_paths], [])
+        self.assertEqual([p for p in probed_isdir if p in hdd_paths], [])
+        self.assertEqual([c.args[0] for c in atomic_write.call_args_list if 'docker-compose.yaml' in c.args[0]], [])
+        with patch.object(m, 'atomic', wraps=m.atomic) as status_atomic:
+            m.Controller.status(self.c, 'synchronized')
+            self.assertEqual(status_atomic.call_count, 0)
+        self.assertEqual(self.c.operations, [])
+        self.assertEqual(self.c.sync_state(), 'synchronized')
+
+    def test_steady_poll_reconcile_validates_on_marker_setting_path_or_non_steady(self):
+        host, stable, database, media, media_next, backup, other = self._setup_synchronized_custom_storage()
+        real_realpath = os.path.realpath
+        real_isdir = os.path.isdir
+
+        # 1. Non-steady reconcile always validates custom host paths via realpath + isdir.
+        probed_realpath, probed_isdir = [], []
+        with (patch.object(m.os.path, 'realpath', side_effect=lambda p: probed_realpath.append(str(p)) or real_realpath(p)),
+              patch.object(m.os.path, 'isdir', side_effect=lambda p: probed_isdir.append(str(p)) or real_isdir(p))):
+            self.c.reconcile(steady_poll=False)
+        self.assertIn(str(media), probed_realpath)
+        self.assertIn(str(media.resolve()), probed_isdir)
+        self.assertIn(str(backup.resolve()), probed_isdir)
+
+        # 2. Pending storage-settings-change marker forces full validation even on steady_poll=True.
+        marker = Path(self.c.var) / 'run' / 'storage-settings-change'
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text('pending\n')
+        probed_realpath, probed_isdir = [], []
+        with (patch.object(m.os.path, 'realpath', side_effect=lambda p: probed_realpath.append(str(p)) or real_realpath(p)),
+              patch.object(m.os.path, 'isdir', side_effect=lambda p: probed_isdir.append(str(p)) or real_isdir(p))):
+            self.c.reconcile(steady_poll=True)
+        self.assertIn(str(media), probed_realpath)
+        self.assertIn(str(media.resolve()), probed_isdir)
+        marker.unlink()
+
+        # 3. Updating DB setting to another valid directory validates and recreates Server + Gateway.
+        conn = sqlite3.connect(database)
+        try:
+            conn.execute('UPDATE AppSettings SET ValueJson = ? WHERE Key = ?',
+                         (json.dumps('/media-roots/' + stable + '/resources-next'), 'mediaStorage.rootPath'))
+            conn.commit()
+        finally:
+            conn.close()
+        self.c.operations.clear()
+        probed_realpath, probed_isdir = [], []
+        with (patch.object(m.os.path, 'realpath', side_effect=lambda p: probed_realpath.append(str(p)) or real_realpath(p)),
+              patch.object(m.os.path, 'isdir', side_effect=lambda p: probed_isdir.append(str(p)) or real_isdir(p))):
+            self.c.reconcile(steady_poll=True)
+        self.assertIn(str(media_next), probed_realpath)
+        self.assertIn(str(media_next.resolve()), probed_isdir)
+        self.assertEqual([op[0][-1] for op in self.c.operations if op[0][0] == 'compose'], [m.SERVER, m.GATEWAY])
+        self.assertTrue(any(mt['Destination'] == m.MEDIA_STORAGE_CONTAINER_ROOT and mt['Source'] == str(media_next.resolve())
+                            for mt in self.c.server['Mounts']))
+
+        # 4. Updating DB setting to a non-existent directory fails existence check cleanly.
+        conn = sqlite3.connect(database)
+        try:
+            conn.execute('UPDATE AppSettings SET ValueJson = ? WHERE Key = ?',
+                         (json.dumps('/media-roots/' + stable + '/missing-dir'), 'mediaStorage.rootPath'))
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaisesRegex(m.SyncError, '^storage-directory-unavailable$'):
+            self.c.reconcile(steady_poll=True)
+
+        # Restore valid setting and confirm synchronized.
+        conn = sqlite3.connect(database)
+        try:
+            conn.execute('UPDATE AppSettings SET ValueJson = ? WHERE Key = ?',
+                         (json.dumps('/media-roots/' + stable + '/resources-next'), 'mediaStorage.rootPath'))
+            conn.commit()
+        finally:
+            conn.close()
+
+        # 5. Changing authorized paths forces full validation + Server/Gateway recreation.
+        self.c.operations.clear()
+        self.c.paths = sorted([host, other])
+        probed_realpath, probed_isdir = [], []
+        with (patch.object(m.os.path, 'realpath', side_effect=lambda p: probed_realpath.append(str(p)) or real_realpath(p)),
+              patch.object(m.os.path, 'isdir', side_effect=lambda p: probed_isdir.append(str(p)) or real_isdir(p))):
+            self.c.reconcile(steady_poll=True)
+        self.assertIn(str(media_next), probed_realpath)
+        self.assertIn(str(media_next.resolve()), probed_isdir)
+        self.assertEqual([op[0][-1] for op in self.c.operations if op[0][0] == 'compose'], [m.SERVER, m.GATEWAY])
+
+    def test_daemon_passes_steady_poll_after_initial_reconcile(self):
+        (self.root / 'enabled').write_text('generation-one')
+        seen = []
+
+        def fake_reconcile(allowed=lambda: True, steady_poll=False):
+            seen.append(steady_poll)
+            if len(seen) >= 2:
+                (self.root / 'enabled').unlink()
+
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.dict(os.environ, {'LMM_MEDIA_GENERATION': 'generation-one'}),
+              patch.object(m, 'POLL_SECONDS', 1),
+              patch.object(m.time, 'sleep'),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(self.c, 'reconcile', side_effect=fake_reconcile)):
+            self.assertEqual(m.run('daemon'), 0)
+        self.assertEqual(seen, [False, True])
+
+    def test_compose_sets_shanghai_timezone_for_core_services(self):
+        for path in (ROOT / 'fnos/app/docker/docker-compose.yaml', ROOT / 'fnos/cmd/media-auth.compose.yaml'):
+            text = path.read_text()
+            blocks = re.findall(
+                r'(?ms)^  ([A-Za-z0-9_-]+):\s*\n(.*?)(?=^  [A-Za-z0-9_-]+:\s*$|^networks:\s*$|\Z)',
+                text,
+            )
+            by_service = {name: body for name, body in blocks}
+            for service in ('localmediamanager-server', 'localmediamanager-gateway-proxy', 'localmediamanager-remote-edge'):
+                with self.subTest(path=path.name, service=service):
+                    self.assertIn(service, by_service)
+                    self.assertRegex(by_service[service], r'(?m)^      TZ: Asia/Shanghai\s*$')
 
     def test_ambiguous_service_rejected(self):
         with patch.object(self.c, 'docker', return_value='one\ntwo\n'), self.assertRaises(m.SyncError):

@@ -5,6 +5,7 @@ import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import { Box, Button, Breadcrumbs, Link, Menu, MenuItem, Paper, Snackbar, Stack, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { appConfirm } from '@/components/AppConfirmDialog'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
 import { MovieResultContainer, useMovieActions } from '@/components/workspace/MovieResults'
@@ -832,10 +833,10 @@ export function MovieWall({
       .catch((reason: Error) => setNotice(reason.message))
       .finally(() => setRandomLoading(false))
   }
-  const createFilteredScreenshots = () => {
+  const createFilteredScreenshots = async () => {
     if (screenshotLoading) return
     if (total === 0) { setNotice('当前筛选结果没有可生成截图的影片。'); return }
-    if (!window.confirm(`将为当前筛选结果的 ${total} 部影片创建截图任务。任务会在后台按顺序执行。`)) return
+    if (!(await appConfirm({ title: '批量生成截图', message: `将为当前筛选结果的 ${total} 部影片创建截图任务。任务会在后台按顺序执行。`, confirmText: '开始生成' }))) return
     setScreenshotLoading(true)
     bridge.createFilteredScreenshots(buildSearchFilters(1, 0))
       .then((result) => setNotice(result.message))
@@ -883,7 +884,7 @@ export function MovieWall({
 
   const actionItems: WorkspaceAction[] = [
     ...(primaryActions?.(context) ?? []),
-    ...(title === '影片墙' ? [{ key: 'filtered-screenshot', label: screenshotLoading ? '创建截图中' : '生成截图', icon: <PhotoCameraRoundedIcon/>, variant: 'outlined' as const, disabled: screenshotLoading, onClick: createFilteredScreenshots }] : []),
+    ...(title === '影片墙' ? [{ key: 'filtered-screenshot', label: screenshotLoading ? '创建截图中' : '生成截图', icon: <PhotoCameraRoundedIcon/>, variant: 'outlined' as const, disabled: screenshotLoading, onClick: () => void createFilteredScreenshots() }] : []),
     { key: 'random', label: '随机', icon: <ShuffleRoundedIcon/>, variant: 'outlined', disabled: randomLoading, onClick: openRandomMovie },
     refreshAction(load, '刷新'),
   ]
@@ -983,7 +984,7 @@ export function MovieWall({
     </Box>}
     <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} coverCropScope={visibleCoverCropScope} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
     </Box>
-    {total > effectivePageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={goToPage} focusSignal={pageInputFocusSignal}/>}
+    {total > effectivePageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={goToPage} focusSignal={pageInputFocusSignal} enableKeyboardShortcuts={false}/>}
     {childrenAfterResults?.(context)}
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
     <Dialog open={Boolean(fileChoice)} onClose={() => setFileChoice(undefined)} fullWidth maxWidth="sm">

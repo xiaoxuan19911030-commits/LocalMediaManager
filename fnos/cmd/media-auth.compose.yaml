@@ -50,6 +50,7 @@ services:
       DOTNET_GCDynamicAdaptationMode: "1"
       DOTNET_GCConserveMemory: "5"
       LMM_SQLITE_MMAP_BYTES: "268435456"
+      TZ: Asia/Shanghai
     volumes:
       # LMM_MEDIA_VOLUME
       # LMM_STORAGE_VOLUMES
@@ -86,6 +87,7 @@ services:
       - ${TRIM_PKGVAR:?TRIM_PKGVAR is required}/run:/run/localmediamanager
     environment:
       NGINX_ENVSUBST_VARS: LMM_BRIDGE_TOKEN
+      TZ: Asia/Shanghai
     healthcheck:
       test: ["CMD-SHELL", "test -S /app/target/app.sock"]
       interval: 45s
@@ -124,6 +126,7 @@ services:
       LMM_EDGE_LAN_ONLY: "1"
       DOTNET_gcServer: "0"
       DOTNET_GCConserveMemory: "5"
+      TZ: Asia/Shanghai
     volumes:
       - ${TRIM_PKGVAR:?TRIM_PKGVAR is required}/tls:/certs
     healthcheck:

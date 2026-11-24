@@ -8,6 +8,7 @@ import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
 import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography, type SwitchProps } from '@mui/material'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useBlocker, useNavigate, useSearchParams } from 'react-router'
+import { appConfirm } from '@/components/AppConfirmDialog'
 import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
 import { BrandMark } from '@/components/BrandMark'
 import { HelpTip } from '@/components/HelpTip'
@@ -233,7 +234,11 @@ function AutomationSection() {
     catch (reason) { setMessage(`保存失败：${(reason as Error).message}`) } finally { setBusy(key, false) }
   }
   const save = editing?.customId === 0 ? createOrUpdateCustom : saveDraft
-  const closeEditor = () => { if (stable(draft) !== draftBaseline && !window.confirm('配置尚未保存，确定放弃修改吗？')) return; setEditing(null) }
+  const closeEditor = () => {
+    if (stable(draft) === draftBaseline) { setEditing(null); return }
+    void appConfirm({ title: '放弃未保存修改', message: '配置尚未保存，确定放弃修改吗？', confirmText: '放弃修改', tone: 'warning' })
+      .then((confirmed) => { if (confirmed) setEditing(null) })
+  }
   const editingPlan = editing?.planId ? plans.find(plan => plan.id === editing.planId) : undefined
   const explanation = editingPlan?.planKey === 'health_check'
     ? (draft.name.includes('增量') ? '仅执行数据库关联、路径与任务状态轻量检查，扫描只记录问题，不自动修改任何数据。' : '执行完整只读健康检查并刷新快照，按媒体库类型区分检查口径，不自动修复或删除数据。')
@@ -280,7 +285,7 @@ function AutomationSection() {
     {message && <Alert severity={message.startsWith('保存失败') ? 'error' : 'info'} onClose={() => setMessage('')}>{message}</Alert>}
     <Stack direction="row" spacing={1}><Button variant={tab === 'builtIn' ? 'contained' : 'outlined'} onClick={() => setTab('builtIn')}>内置计划</Button><Button variant={tab === 'custom' ? 'contained' : 'outlined'} onClick={() => setTab('custom')}>自定义计划</Button><Button variant={tab === 'runs' ? 'contained' : 'outlined'} onClick={() => setTab('runs')}>执行记录</Button></Stack>
     {tab === 'builtIn' && <TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{plans.flatMap(row)}</TableBody></Table></TableContainer>}
-    {tab === 'custom' && <Stack spacing={1}><Box sx={{ display: 'flex', justifyContent: 'flex-end' }}><Button variant="contained" onClick={createCustom}>新建计划</Button></Box><TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{custom.map(plan => <TableRow key={plan.id}><TableCell sx={{ fontWeight: 700 }}>{plan.name}</TableCell><TableCell>{automationKindLabel(plan.schedule.scheduleKind)}</TableCell><TableCell>{automationScheduleLabel(plan.schedule)}</TableCell><TableCell>{automationStatusLabel(plan.schedule.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled && plan.schedule.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value, true)}/></TableCell><TableCell>{plan.isEnabled && plan.schedule.isEnabled && plan.schedule.nextRunAt ? new Date(plan.schedule.nextRunAt).toLocaleString() : '未安排'}</TableCell><TableCell><Button size="small" onClick={() => openCustom(plan)}>配置</Button><Button size="small" color="error" onClick={() => window.confirm('删除此自定义计划？') && void bridge.deleteCustomAutomationPlan(plan.id).then(load)}>删除</Button></TableCell></TableRow>)}</TableBody></Table></TableContainer></Stack>}
+    {tab === 'custom' && <Stack spacing={1}><Box sx={{ display: 'flex', justifyContent: 'flex-end' }}><Button variant="contained" onClick={createCustom}>新建计划</Button></Box><TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{custom.map(plan => <TableRow key={plan.id}><TableCell sx={{ fontWeight: 700 }}>{plan.name}</TableCell><TableCell>{automationKindLabel(plan.schedule.scheduleKind)}</TableCell><TableCell>{automationScheduleLabel(plan.schedule)}</TableCell><TableCell>{automationStatusLabel(plan.schedule.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled && plan.schedule.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value, true)}/></TableCell><TableCell>{plan.isEnabled && plan.schedule.isEnabled && plan.schedule.nextRunAt ? new Date(plan.schedule.nextRunAt).toLocaleString() : '未安排'}</TableCell><TableCell><Button size="small" onClick={() => openCustom(plan)}>配置</Button><Button size="small" color="error" onClick={() => void appConfirm({ title: '删除自定义计划', message: `确定删除自定义计划“${plan.name}”吗？`, confirmText: '确认删除', tone: 'error' }).then((confirmed) => { if (confirmed) void bridge.deleteCustomAutomationPlan(plan.id).then(load) })}>删除</Button></TableCell></TableRow>)}</TableBody></Table></TableContainer></Stack>}
     {tab === 'runs' && <Stack spacing={1.25}>
       <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
         <TextField select size="small" label="计划" value={runPlanFilter} onChange={e => { setRunPlanFilter(e.target.value); setRunPage(0) }} sx={{ minWidth: 180 }}>
@@ -349,7 +354,7 @@ async function confirmExitIfTasksRunning() {
   try {
     const activeTasks = await bridge.tasksPage(1, 0, 'active')
     if (activeTasks.total === 0) return true
-    return window.confirm(`当前仍有 ${activeTasks.total} 个后台任务未结束。退出会中断正在运行的任务，确定退出吗？`)
+    return await appConfirm({ title: '仍有后台任务运行中', message: `当前仍有 ${activeTasks.total} 个后台任务未结束。退出会中断正在运行的任务，确定退出吗？`, confirmText: '确认退出', tone: 'warning' })
   } catch {
     return true
   }
@@ -723,21 +728,12 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
 }
 
 function GeneralSection({ system, setSystem, search, setSearch }: { system: SystemSettings; setSystem: (value: SystemSettings) => void; search: SearchSettings; setSearch: (value: SearchSettings) => void }) {
-  const [previewSwitchWidth, setPreviewSwitchWidth] = useState(45)
-  const [previewSwitchHeight, setPreviewSwitchHeight] = useState(27)
-  const previewSwitchThumb = Math.max(12, previewSwitchHeight - 8)
-  const previewSwitchTranslate = Math.max(0, previewSwitchWidth - 8 - previewSwitchThumb)
   return <Stack spacing={2}>
     <SurfaceSection title="系统" description="应用界面语言与窗口关闭行为。语言设置只影响 Local Media Manager 界面，不影响同步、元数据或字幕语言。">
       <Stack spacing={1.5}>
         <SettingRow label="应用语言" description="设置界面使用的语言。" control={<Box sx={{ width: { xs: '100%', sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.language} options={[{ value: 'system', label: '跟随系统' }, { value: 'zh-CN', label: '简体中文' }]} onChange={language => setSystem({ ...system, language })}/></Box>}/>
         <SettingRow label="关闭主窗口时" description="关闭窗口后的处理方式。" control={<Box sx={{ width: { xs: '100%', sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.closeBehavior} options={[{ value: 'exit', label: '退出应用' }, { value: 'minimizeToTray', label: '最小化到托盘' }]} onChange={closeBehavior => setSystem({ ...system, closeBehavior })}/></Box>}/>
-        <SettingRow label="启动后最小化到托盘" description="保存后下次启动生效。" control={<SettingSwitch checked={system.startMinimizedToTray} onChange={event => setSystem({ ...system, startMinimizedToTray: event.target.checked })} sx={{ width: previewSwitchWidth, height: previewSwitchHeight, p: 0.5, '& .MuiSwitch-switchBase': { p: 0.5, '&.Mui-checked': { transform: `translateX(${previewSwitchTranslate}px)`, color: '#fff', '& + .MuiSwitch-track': { backgroundColor: 'primary.main', opacity: 1 } } }, '& .MuiSwitch-thumb': { width: previewSwitchThumb, height: previewSwitchThumb, boxShadow: 1 }, '& .MuiSwitch-track': { borderRadius: previewSwitchHeight / 2, backgroundColor: 'grey.400', opacity: 1 } }}/>}/>
-        {import.meta.env.DEV && <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', pl: { xs: 0, sm: 18 } }}>
-          <Typography variant="caption" color="text.secondary">临时预览尺寸</Typography>
-          <TextField size="small" type="number" label="长度" value={previewSwitchWidth} onChange={event => setPreviewSwitchWidth(Number(event.target.value) || 0)} sx={{ width: 96 }} slotProps={{ htmlInput: { min: 20, max: 200 } }}/>
-          <TextField size="small" type="number" label="高度" value={previewSwitchHeight} onChange={event => setPreviewSwitchHeight(Number(event.target.value) || 0)} sx={{ width: 96 }} slotProps={{ htmlInput: { min: 16, max: 100 } }}/>
-        </Box>}
+        <SettingRow label="启动后最小化到托盘" description="保存后下次启动生效。" control={<SettingSwitch checked={system.startMinimizedToTray} onChange={event => setSystem({ ...system, startMinimizedToTray: event.target.checked })}/>}/>
         <Typography variant="body2" color="text.secondary">托盘菜单包含显示主窗口、隐藏主窗口和退出。退出会结束主程序及 Bridge 子进程。</Typography>
       </Stack>
     </SurfaceSection>
@@ -1353,8 +1349,8 @@ function PerformanceDiagnosticsSection() {
           <Button variant="outlined" disabled={busy || !status?.enabled} onClick={() => void run(() => bridge.generatePerformanceSummary(), '诊断摘要已生成')}>生成诊断摘要</Button>
           <Button variant="contained" startIcon={<CloudDownloadRoundedIcon/>} disabled={busy || !status?.sessionId} onClick={() => void run(() => bridge.exportPerformanceDiagnostics(hideMediaFileNames), '诊断包已导出')}>导出诊断包</Button>
           <Button color="error" variant="outlined" disabled={busy} onClick={() => {
-            if (window.confirm('只会清理旧的性能诊断 Session，不会删除数据库、普通日志或媒体文件。确定继续吗？'))
-              void run(() => bridge.cleanupPerformanceDiagnostics(), '旧性能诊断日志已清理')
+            void appConfirm({ title: '清理旧诊断日志', message: '只会清理旧的性能诊断 Session，不会删除数据库、普通日志或媒体文件。确定继续吗？', confirmText: '确认清理', tone: 'error' })
+              .then((confirmed) => { if (confirmed) void run(() => bridge.cleanupPerformanceDiagnostics(), '旧性能诊断日志已清理') })
           }}>清理旧诊断日志</Button>
         </Stack>
         <Typography variant="caption" color="text.secondary">单文件 10 MB 滚动，总容量 100 MB，最多保留最近 3 个 Session。诊断包不包含数据库、Token、Cookie、密码、私钥、原始影片或图片。</Typography>

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router'
 import { router } from '@/app/router'
 import { LmmThemeProvider } from '@/themes/ThemeContext'
+import { AppConfirmDialogHost } from '@/components/AppConfirmDialog'
 import { BrandSplash } from '@/components/BrandSplash'
 import { bridge, initializeClientRuntime } from '@/services/bridge'
 import { clientPlatform, isWebClient } from '@/services/clientPlatform'
@@ -37,6 +38,7 @@ const renderApp = () => {
         <BootErrorBoundary>
           <LmmThemeProvider>
             <BrandSplash />
+            <AppConfirmDialogHost />
             <RouterProvider router={router} />
           </LmmThemeProvider>
         </BootErrorBoundary>

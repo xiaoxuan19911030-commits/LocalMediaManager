@@ -39,6 +39,21 @@ public sealed class MovieNumberExtractorTests
         ["ABF-017+四星+高颜值.mp4", "ABF-017", "StandardSeparated", null],
         ["WAAA-448 - 五星 - 小坂七香.mp4", "WAAA-448", "StandardSeparated", null],
         ["WAAA-448_五星_小坂七香.mp4", "WAAA-448", "StandardSeparated", null],
+        ["030416_512+四星+无码.mp4", "030416_512", "UncensoredDateThreeDigit", null],
+        ["042018-644-四星+无码.mp4", "042018-644", "UncensoredDateThreeDigit", null],
+        ["052615_086+三星+无码+白虎.mp4", "052615_086", "UncensoredDateThreeDigit", null],
+        ["052615-885+四星+无码.mp4", "052615-885", "UncensoredDateThreeDigit", null],
+        ["123014_01+0+四星+无码+白虎.mp4", "123014_01", "UncensoredDateTwoDigit", null],
+        ["K1169+五星+无码.mp4", "K1169", "TokyoHot", null],
+        ["N1424+0+四星+无码.mp4", "N1424", "TokyoHot", null],
+        ["n0442.mp4", "N0442", "TokyoHot", null],
+        ["C-2237.mp4", "C-2237", "SingleLetterSeparated", null],
+        ["C-2258.mp4", "C-2258", "SingleLetterSeparated", null],
+        ["ABF-089H+五星+娇小可爱清纯+高颜值.mp4", "ABF-089", "EditionSuffix", null],
+        ["EBOD-00615H+四星+紧身裤.mp4", "EBOD-615", "EditionSuffix", null],
+        ["KUF13045F.mp4", "KUF-13045", "EditionSuffix", null],
+        ["SDMT506F.mp4", "SDMT-506", "EditionSuffix", null],
+        ["1pondo-052615_086.mp4", "1PONDO-052615_086", "OnePondo", null],
     ];
 
     [Theory]
@@ -57,7 +72,10 @@ public sealed class MovieNumberExtractorTests
     [Theory]
     [InlineData("普通中文标题.mp4")]
     [InlineData("2026-07-23-test-video.mp4")]
-    [InlineData("ABF-089H+五星+娇小可爱清纯+高颜值.mp4")]
+    [InlineData("20260723_001.mp4")]
+    [InlineData("V-2024.mp4")]
+    [InlineData("Manhandled 4 (CD1).mp4")]
+    [InlineData("NYAP-2P+四星.mp4")]
     [InlineData("AAAAAAAAAASTARS-638+五星.mp4")]
     public void LeavesNonNumbersUnrecognized(string source)
     {

@@ -19,6 +19,7 @@ import Replay10RoundedIcon from '@mui/icons-material/Replay10Rounded'
 import { Alert, BottomNavigation, BottomNavigationAction, Box, Button, Divider, Drawer, IconButton, InputAdornment, List, ListItemButton, ListItemIcon, ListItemText, OutlinedInput, Paper, Typography, useMediaQuery } from '@mui/material'
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
+import { appConfirm } from '@/components/AppConfirmDialog'
 import { BrandMark } from '@/components/BrandMark'
 import { buildInfo } from '@/buildInfo'
 import { bridge } from '@/services/bridge'
@@ -340,7 +341,7 @@ async function confirmExitIfTasksRunning() {
   try {
     const activeTasks = await bridge.tasksPage(1, 0, 'active')
     if (activeTasks.total === 0) return true
-    return window.confirm(`仍有 ${activeTasks.total} 个任务未完成，退出后会中断当前任务。确定退出吗？`)
+    return await appConfirm({ title: '仍有任务正在运行', message: `仍有 ${activeTasks.total} 个任务未完成，退出后会中断当前任务。确定退出吗？`, confirmText: '确认退出', tone: 'warning' })
   } catch {
     return true
   }
