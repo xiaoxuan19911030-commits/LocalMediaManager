@@ -678,8 +678,11 @@ public sealed partial class MetadataCompletionWorkflow : BackgroundService
             if (!extraction.NormalizedNumber.Equals(item.Number, StringComparison.OrdinalIgnoreCase))
                 return Complete("Conflict", "番号在 Dry Run 后发生变化，禁止执行。", "CodeConflict", []);
 
+            HashSet<string> manualLocks;
+            await using (SqliteConnection lockConnection = await OpenAsync(SqliteOpenMode.ReadOnly, token))
+                manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(lockConnection, null, item.MovieId, token);
             HashSet<string> remaining = MissingFields(current, options).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (string protectedField in ProtectedFields(current)) remaining.Remove(protectedField);
+            foreach (string protectedField in ProtectedFields(current, manualLocks)) remaining.Remove(protectedField);
             if (remaining.Count == 0)
                 return Complete("Skipped", "缺失字段已被其他任务补齐，或当前字段受用户保护。", "ExistingProtected", []);
 

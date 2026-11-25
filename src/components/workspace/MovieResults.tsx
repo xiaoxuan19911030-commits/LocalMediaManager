@@ -12,6 +12,7 @@ import type { WorkspaceViewMode } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
 import { playMovie } from '@/services/desktopPlayback'
 import { movieWallDiagnostic } from '@/components/workspace/movieWallDiagnostics'
+import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import type { CoverCropBatchScope } from '@/services/coverCropBatch'
 
 export function useMovieActions({
@@ -103,6 +104,7 @@ export const MovieResultContainer = memo(function MovieResultContainer({
 })
 
 function MovieList({ items, selectable, selectedSet, onSelect, onPlay, onOpen, onContextMenu, onRatingClick }: { items: MediaItem[]; selectable?: boolean; selectedSet?: Set<number>; onSelect?: (item: MediaItem, selected: boolean) => void; onPlay: (item: MediaItem) => void; onOpen: (item: MediaItem) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; onRatingClick?: (item: MediaItem, value: number | null) => void }) {
+  useVisiblePathMappings()
   return <Stack spacing={1}>
     {items.map(item => {
       const title = item.title || item.code || `#${item.dataId}`
@@ -120,7 +122,7 @@ function MovieList({ items, selectable, selectedSet, onSelect, onPlay, onOpen, o
             <Button size="small" startIcon={<OpenInNewRoundedIcon/>} onClick={(event) => { event.stopPropagation(); onOpen(item) }}>详情</Button>
           </Stack>
         </Box>
-        {item.path && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: .75, overflowWrap: 'anywhere' }}>{item.path}</Typography>}
+        {item.path && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: .75, overflowWrap: 'anywhere' }}>{formatVisiblePath(item.path)}</Typography>}
       </CardContent></Card>
     })}
   </Stack>

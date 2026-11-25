@@ -376,16 +376,21 @@ def render(template, paths, storage=None):
     mounts = json.dumps(dict(zip(paths, roots)), separators=(',', ':')).replace('$', '$$').replace("'", "''") if paths else ''
     storage = storage or {}
     storage_volumes = []
+    storage_mount_map = {}
     if storage.get('media_source'):
         storage_volumes.append("      - type: bind\n        source: '" + _compose_source(storage['media_source']) + "'\n        target: " + MEDIA_STORAGE_CONTAINER_ROOT + "\n        read_only: false\n        bind:\n          create_host_path: false")
+        storage_mount_map[storage['media_source']] = MEDIA_STORAGE_CONTAINER_ROOT
     if storage.get('backup_source'):
         storage_volumes.append("      - type: bind\n        source: '" + _compose_source(storage['backup_source']) + "'\n        target: " + BACKUP_STORAGE_CONTAINER_ROOT + "\n        read_only: false\n        bind:\n          create_host_path: false")
+        storage_mount_map[storage['backup_source']] = BACKUP_STORAGE_CONTAINER_ROOT
+    storage_mounts = json.dumps(storage_mount_map, separators=(',', ':')).replace('$', '$$').replace("'", "''") if storage_mount_map else ''
     image_root = storage.get('image_root', '/data/MediaStorage')
     backup_root = storage.get('backup_root', '/data/data/backups')
     rendered = (template.replace('      # LMM_MEDIA_VOLUME', '\n'.join(volumes))
             .replace('      # LMM_STORAGE_VOLUMES', '\n'.join(storage_volumes))
             .replace('      LMM_LIBRARY_ROOTS: ""', "      LMM_LIBRARY_ROOTS: '" + ','.join(roots) + "'")
             .replace('      LMM_FNOS_MEDIA_MOUNTS: ""', "      LMM_FNOS_MEDIA_MOUNTS: '" + mounts + "'")
+            .replace('      LMM_FNOS_STORAGE_MOUNTS: ""', "      LMM_FNOS_STORAGE_MOUNTS: '" + storage_mounts + "'")
             .replace('LMM_MEDIA_AUTHORIZED: "0"', 'LMM_MEDIA_AUTHORIZED: "' + ('1' if paths else '0') + '"')
             .replace('      LMM_IMAGE_ROOT: /data/MediaStorage', '      LMM_IMAGE_ROOT: ' + image_root)
             .replace('      LMM_BACKUP_ROOT: /data/data/backups', '      LMM_BACKUP_ROOT: ' + backup_root))
@@ -586,8 +591,10 @@ class Controller:
         correct = actual == expected and actual_custom == custom_mounts
         roots = ','.join(expected)
         mapping = json.dumps({path: target for target, path in expected.items()}, separators=(',', ':')) if paths else ''
+        storage_mapping = json.dumps({source: target for target, source in custom_mounts.items()}, separators=(',', ':')) if custom_mounts else ''
         return (correct and ('LMM_MEDIA_AUTHORIZED=' + ('1' if paths else '0')) in env
                 and ('LMM_LIBRARY_ROOTS=' + roots) in env and ('LMM_FNOS_MEDIA_MOUNTS=' + mapping) in env
+                and ('LMM_FNOS_STORAGE_MOUNTS=' + storage_mapping) in env
                 and ('LMM_IMAGE_ROOT=' + storage.get('image_root', '/data/MediaStorage')) in env
                 and ('LMM_BACKUP_ROOT=' + storage.get('backup_root', '/data/data/backups')) in env)
 

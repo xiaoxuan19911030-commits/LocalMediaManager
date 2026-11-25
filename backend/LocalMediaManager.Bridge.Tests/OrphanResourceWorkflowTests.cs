@@ -1,5 +1,6 @@
 using LocalMediaManager.Bridge;
 using Microsoft.Data.Sqlite;
+using SkiaSharp;
 using System.Security.Cryptography;
 using System.Text;
 using Xunit;
@@ -324,6 +325,184 @@ public sealed partial class SafeDeleteWorkflowTests
         } finally { await service.StopAsync(default); }
     }
 
+    [Fact]
+    public async Task MissingPurgeDeleteMovieAndScreenshotReplaceManageProvenanceCleanly()
+    {
+        string mediaStorage = Path.Combine(root, "MediaStorage");
+        Directory.CreateDirectory(Path.Combine(mediaStorage, "MOVIE-77"));
+        string purgedPoster = Path.Combine(mediaStorage, "MOVIE-77", "MOVIE-77-poster.jpg");
+        string deletedPoster = Path.Combine(mediaStorage, "MOVIE-88", "MOVIE-88-poster.jpg");
+        string oldShot = Path.Combine(mediaStorage, "MOVIE-99", "MOVIE-99-screenshot-01-generated-20261122074858991.jpg");
+        string newShot = Path.Combine(mediaStorage, "MOVIE-99", "MOVIE-99-screenshot-01-generated-20261125074858991.jpg");
+        WriteOrphanTestJpeg(purgedPoster);
+        WriteOrphanTestJpeg(deletedPoster);
+        WriteOrphanTestJpeg(oldShot);
+        WriteOrphanTestJpeg(newShot);
+        string liveVideo = Path.Combine(root, "live-99.mp4");
+        await File.WriteAllBytesAsync(liveVideo, [1, 2, 3, 4]);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(77,'MOVIE-77','Purged Missing',0,0,'pending','Test',$at,$at),
+                      (88,'MOVIE-88','Direct Delete',0,0,'pending','Test',$at,$at),
+                      (99,'MOVIE-99','Alive Shot',0,0,'pending','Test',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES(77,77,NULL,'/gone/77.mp4','/gone/77.mp4','77.mp4','.mp4',4,'Video','Local',1,'Missing',$at,$at),
+                      (88,88,NULL,'/gone/88.mp4','/gone/88.mp4','88.mp4','.mp4',4,'Video','Local',1,'Missing',$at,$at),
+                      (99,99,NULL,$live,$live,'live-99.mp4','.mp4',4,'Video','Local',1,'Present',$at,$at);
+                INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,ValidationStatus,ValidatedAt,CreatedAt,UpdatedAt)
+                VALUES(77,'Poster',$p77,1,'Provider','Provider',0,'Valid',$at,$at,$at),
+                      (88,'Poster',$p88,1,'Provider','Provider',0,'Valid',$at,$at,$at),
+                      (99,'Screenshot',$oldShot,1,'GeneratedCover','Generated',0,'Valid',$at,$at,$at);
+                """, ("$live", liveVideo), ("$p77", purgedPoster), ("$p88", deletedPoster), ("$oldShot", oldShot), ("$at", at));
+        }
+
+        // 1. DeleteMovieAsync via ProductWriter retains MOVIE-88 resources with OriginalMovieId=88
+        MovieDeletePreview delPreview = await writer.PreviewDeleteMovieAsync(88);
+        await writer.DeleteMovieAsync(88, new(delPreview.ConfirmationToken));
+
+        // 2. ExecuteMissingMoviesPurgeAsync retains MOVIE-77 resources with OriginalMovieId=77
+        var libService = new LibraryWorkflowService(Database);
+        MissingMoviesPurgePreview purgePreview = await libService.PreviewMissingMoviesPurgeAsync(new(ProtectRatedOrFavorite: false));
+        Assert.Contains(purgePreview.Warnings, w => w.Contains("移动了位置"));
+        await libService.ExecuteMissingMoviesPurgeAsync(new(null, null, null, null, false, purgePreview.ConfirmationToken, purgePreview.TargetDeleteCount));
+
+        // 3. ReplaceGeneratedScreenshotsAsync removes replaced GeneratedCover file from disk
+        var resolver = new MediaStoragePathResolver(Database, root, mediaStorage);
+        var imgWorkflow = new ImageWorkflowService(Database, mediaStorage, resolver);
+        await imgWorkflow.ReplaceGeneratedScreenshotsAsync(99, [newShot], newShot);
+        Assert.False(File.Exists(oldShot));
+        Assert.True(File.Exists(newShot));
+
+        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), permanentFiles: new OutOfRootBoundaryFiles(), orphanImageRoot: mediaStorage);
+        await service.StartAsync(default);
+        try {
+            var scan = await service.StartOrphanScanAsync();
+            Assert.Equal("Completed", await AwaitDelete(scan.TaskId));
+            var confirmed = await service.OrphanPageAsync(null, "Confirmed", 100, 0);
+            Assert.Contains(confirmed.Items, i => i.Path == purgedPoster && i.OriginalMovieId == 77);
+            Assert.Contains(confirmed.Items, i => i.Path == deletedPoster && i.OriginalMovieId == 88);
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task SoftwareGeneratedLeftoversAutoConfirmWhileControlledPossibleAndUnknownCleanupWorkSafely()
+    {
+        string mediaStorage = Path.Combine(root, "MediaStorage");
+        Directory.CreateDirectory(Path.Combine(mediaStorage, "MOVIE-77"));
+        string generatedLeftover = Path.Combine(mediaStorage, "MOVIE-77", "MOVIE-77-screenshot-08-generated-20261122074858991.jpg");
+        string controlledUnknown = Path.Combine(mediaStorage, "mystery-user-file.jpg");
+        string outsideRoot = Path.Combine(root, "outside", "outside.jpg");
+        string outOfRootHistory = "/data/MediaStorage/Previews/259LUXU-1624/01.jpg";
+        string protectedOutOfRoot = "/data/MediaStorage/Previews/259LUXU-1624/02.jpg";
+        await File.WriteAllTextAsync(generatedLeftover, "generated");
+        await File.WriteAllTextAsync(controlledUnknown, "controlled-possible");
+        Directory.CreateDirectory(Path.GetDirectoryName(outsideRoot)!);
+        await File.WriteAllTextAsync(outsideRoot, "outside");
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await Open()) {
+            await Execute(db, """
+                INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt)
+                VALUES(6001,NULL,'Image',$outPath,$outPath,$at),
+                      (6002,NULL,'Preview',$unknown1,$unknown1,$at),
+                      (6003,NULL,'Preview',$unknown2,$unknown2,$at);
+                INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
+                VALUES(88200,'DeleteResources','Failed','Failed',0,1,0,'{}',$at,$at);
+                INSERT INTO DeleteProtections(ProtectionKey,ResourceId,TaskId,PlanJson,BackupPath,CreatedAt)
+                VALUES('resource:6003',6003,88200,'{}','',$at);
+                """, ("$outPath", outsideRoot), ("$unknown1", outOfRootHistory), ("$unknown2", protectedOutOfRoot), ("$at", at));
+        }
+
+        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), permanentFiles: new OutOfRootBoundaryFiles(), orphanImageRoot: mediaStorage);
+        await service.StartAsync(default);
+        try {
+            var scan = await service.StartOrphanScanAsync();
+            Assert.Equal("Completed", await AwaitDelete(scan.TaskId));
+
+            // Generated leftover is auto-classified Confirmed even without OriginalMovieId
+            var confirmed = await service.OrphanPageAsync(null, "Confirmed", 100, 0);
+            Assert.Contains(confirmed.Items, i => i.Path == generatedLeftover);
+
+            // Arbitrary unknown file stays Possible
+            var possible = await service.OrphanPageAsync(null, "Possible", 100, 0);
+            long insidePossibleId = possible.Items.Single(i => i.Path == controlledUnknown).Id;
+            long outsidePossibleId = possible.Items.Single(i => i.Path == outsideRoot).Id;
+
+            // Default preview still rejects Possible; AllowControlledPossible allows inside root only
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.PreviewOrphanCleanAsync(new([insidePossibleId])));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => service.PreviewOrphanCleanAsync(new([outsidePossibleId], AllowControlledPossible: true)));
+
+            OrphanCleanPreview controlledPreview = await service.PreviewOrphanCleanAsync(new([insidePossibleId], AllowControlledPossible: true));
+            Assert.Single(controlledPreview.Items);
+            SafeDeleteLaunchResult cleanTask = await service.ExecuteOrphanCleanAsync(new(controlledPreview.ConfirmationToken, controlledPreview.Items.Count));
+            Assert.Equal("Completed", await AwaitDelete(cleanTask.TaskId));
+            Assert.False(File.Exists(controlledUnknown));
+            Assert.True(File.Exists(outsideRoot));
+
+            // Out-of-root Unknown history rows can be cleaned from DB safely while respecting DeleteProtections
+            var unknownBefore = await service.OrphanPageAsync(null, "Unknown", 100, 0);
+            Assert.Contains(unknownBefore.Items, i => i.Id == 6002);
+            OrphanMissingCleanResult unknownClean = await service.CleanMissingOrphanHistoryAsync(new([6002, 6003], Classification: "Unknown"));
+            Assert.Equal(1, unknownClean.Cleaned);
+            Assert.Equal(1, unknownClean.Skipped);
+            var unknownAfter = await service.OrphanPageAsync(null, "Unknown", 100, 0);
+            Assert.DoesNotContain(unknownAfter.Items, i => i.Id == 6002);
+            Assert.Contains(unknownAfter.Items, i => i.Id == 6003);
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task OrphanScanIgnoresDanglingChildRowsAndShowsLiveReferenceProvenance()
+    {
+        string mediaStorage = Path.Combine(root, "MediaStorage");
+        Directory.CreateDirectory(mediaStorage);
+        string danglingShot = Path.Combine(mediaStorage, "dangling.jpg");
+        string sharedNfo = Path.Combine(mediaStorage, "SHARED-001.nfo");
+        await File.WriteAllTextAsync(danglingShot, "dangling");
+        await File.WriteAllTextAsync(sharedNfo, "<movie/>");
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await Open()) {
+            await Execute(db, "PRAGMA foreign_keys = OFF;");
+            await Execute(db, """
+                INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,ValidationStatus,ValidatedAt,CreatedAt,UpdatedAt)
+                VALUES(999888,'Poster',$dangling,1,'Legacy','Legacy',0,'Valid',$at,$at,$at);
+                UPDATE Movies SET Code='KEEP-SHARED', NfoPath=$shared WHERE Id=1;
+                INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt)
+                VALUES(7001,NULL,'NFO',$shared,$shared,$at);
+                """, ("$dangling", danglingShot), ("$shared", sharedNfo), ("$at", at));
+        }
+
+        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), permanentFiles: new OutOfRootBoundaryFiles(), orphanImageRoot: mediaStorage);
+        await service.StartAsync(default);
+        try {
+            var scan = await service.StartOrphanScanAsync();
+            Assert.Equal("Completed", await AwaitDelete(scan.TaskId));
+
+            var possible = await service.OrphanPageAsync(null, "Possible", 100, 0);
+            Assert.Contains(possible.Items, i => i.Path == danglingShot);
+
+            var referenced = await service.OrphanPageAsync(null, "Referenced", 100, 0);
+            OrphanResourceItem sharedItem = Assert.Single(referenced.Items, i => i.Path == sharedNfo);
+            Assert.Contains("KEEP-SHARED", sharedItem.Reason);
+            Assert.Contains("NFO路径", sharedItem.Reason);
+        } finally { await service.StopAsync(default); }
+    }
+
+    private static void WriteOrphanTestJpeg(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var bitmap = new SKBitmap(64, 64);
+        using var canvas = new SKCanvas(bitmap);
+        canvas.Clear(SKColors.SteelBlue);
+        using SKImage img = SKImage.FromBitmap(bitmap);
+        using SKData data = img.Encode(SKEncodedImageFormat.Jpeg, 90);
+        File.WriteAllBytes(path, data.ToArray());
+    }
+
     private sealed class ContentIdentityFiles : IPermanentFileDeletion
     {
         public bool HasStagedFile;
@@ -336,5 +515,19 @@ public sealed partial class SafeDeleteWorkflowTests
         }
         public Task<PermanentFileDeleteState> InspectDeleteStateAsync(string path,string ticket,long taskId,CancellationToken token) =>
             Task.FromResult(new PermanentFileDeleteState(true,HasStagedFile?"staged":null,HasStagedFile));
+    }
+
+    private sealed class OutOfRootBoundaryFiles : IPermanentFileDeletion
+    {
+        private readonly TestPermanentFiles inner = new();
+        private static bool IsOutOfRoot(string path) => path.StartsWith("/data/", StringComparison.OrdinalIgnoreCase);
+        public Task<PermanentFileIdentity> InspectAsync(string path, long movieId, CancellationToken token) =>
+            IsOutOfRoot(path)
+                ? Task.FromException<PermanentFileIdentity>(new UnauthorizedAccessException("文件不属于已授权媒体目录或应用图片目录。"))
+                : inner.InspectAsync(path, movieId, token);
+        public Task DeleteAsync(string path, string ticket, long taskId, long movieId, CancellationToken token) =>
+            IsOutOfRoot(path)
+                ? Task.FromException(new UnauthorizedAccessException("文件不属于已授权媒体目录或应用图片目录。"))
+                : inner.DeleteAsync(path, ticket, taskId, movieId, token);
     }
 }

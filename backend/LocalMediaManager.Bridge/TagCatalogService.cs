@@ -386,9 +386,19 @@ public sealed class TagCatalogService(string databasePath)
             if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM Tags WHERE Id=$id AND Source IN ('User','LegacyLabel') AND Name NOT IN ('已收藏','我的收藏','新加入','五星','四星','三星','二星','一星')", ("$id", target)) == 0) throw new InvalidOperationException("不能将合并结果覆盖到受保护的系统标签。");
             await ExecuteAsync(connection, tx, "UPDATE Tags SET CategoryId=$category,UpdatedAt=$at WHERE Id=$id", ("$category", input.CategoryId), ("$at", Now()), ("$id", target));
         }
+        bool hasExclusions = await SqlitePriority.TableExistsAsync(connection, "MovieTagExclusions", transaction: (SqliteTransaction)tx);
+        string insertMergedSql = hasExclusions
+            ? """
+                INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt)
+                SELECT mt.MovieId,$target,$at
+                  FROM MovieTags mt
+                 WHERE mt.TagId=$source
+                   AND NOT EXISTS(SELECT 1 FROM MovieTagExclusions e WHERE e.MovieId=mt.MovieId AND e.TagId=$target)
+                """
+            : "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) SELECT MovieId,$target,$at FROM MovieTags WHERE TagId=$source";
         foreach (long source in sources)
         {
-            await ExecuteAsync(connection, tx, "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) SELECT MovieId,$target,$at FROM MovieTags WHERE TagId=$source", ("$target", target), ("$source", source), ("$at", Now()));
+            await ExecuteAsync(connection, tx, insertMergedSql, ("$target", target), ("$source", source), ("$at", Now()));
             if (source != target) await ExecuteAsync(connection, tx, "DELETE FROM Tags WHERE Id=$id", ("$id", source));
         }
         long movieCount = await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM MovieTags WHERE TagId=$id", ("$id", target));

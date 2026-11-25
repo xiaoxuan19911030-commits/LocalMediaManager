@@ -263,6 +263,40 @@ public sealed class NfoWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ImportRespectsMovieManualEditsOnGenresDirectorSeriesAndStudio()
+    {
+        string path = Path.ChangeExtension(Video, ".nfo");
+        await File.WriteAllTextAsync(path, """
+            <movie>
+              <id>SPECIAL-001</id>
+              <genre>NFO Genre</genre>
+              <director>NFO Director</director>
+              <set>NFO Series</set>
+              <studio>NFO Studio</studio>
+            </movie>
+            """);
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection connection = await Open()) {
+            await Execute(connection, """
+                CREATE TABLE IF NOT EXISTS MovieManualEdits(MovieId INTEGER NOT NULL, FieldName TEXT NOT NULL, UpdatedAt TEXT NOT NULL, PRIMARY KEY(MovieId, FieldName));
+                CREATE TABLE IF NOT EXISTS MovieTagExclusions(MovieId INTEGER NOT NULL, TagId INTEGER NOT NULL, CreatedAt TEXT NOT NULL, PRIMARY KEY(MovieId, TagId));
+                """);
+            await Execute(connection, "INSERT INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES(1,'Genres',$at),(1,'Director',$at),(1,'Series',$at),(1,'Studio',$at)", ("$at", at));
+        }
+
+        var service = Service();
+        NfoPreview preview = await service.PreviewImportAsync(1);
+        NfoMutationResult imported = await service.ImportAsync(1, preview.ConfirmationToken);
+
+        Assert.True(imported.Changed);
+        await using SqliteConnection verify = await Open();
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MovieGenres mg JOIN Genres g ON g.Id=mg.GenreId WHERE mg.MovieId=1 AND g.Name='NFO Genre'"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MovieDirectors WHERE MovieId=1"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MovieSeries ms JOIN Series s ON s.Id=ms.SeriesId WHERE ms.MovieId=1 AND s.Name='NFO Series'"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MovieStudios ms JOIN Studios s ON s.Id=ms.StudioId WHERE ms.MovieId=1 AND s.Name='NFO Studio'"));
+    }
+
+    [Fact]
     public async Task PreviewExportAppliesConfiguredOutputDirectoryConsistentlyWithExport()
     {
         string exportDir = Path.Combine(root, "exported-nfos");

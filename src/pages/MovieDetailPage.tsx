@@ -1,4 +1,5 @@
 import { useTaskResult } from '@/services/useTaskResult'
+import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import ArrowDropDownRoundedIcon from '@mui/icons-material/ArrowDropDownRounded'
@@ -545,6 +546,7 @@ export default function MovieDetailPage() {
   const ratingSaveSequence = useRef(0)
 
   const [tagDialog, setTagDialog] = useState(false)
+  useVisiblePathMappings()
   const [tagDialogLayout, setTagDialogLayout] = useState<{ top: number; left: number; width: number; height: number }>()
   const detailInfoRef = useRef<HTMLDivElement | null>(null)
   const [tagGroups, setTagGroups] = useState<TagCategory[]>([])
@@ -1130,7 +1132,7 @@ export default function MovieDetailPage() {
       setNotice('当前环境不支持自动复制，请手动复制。')
     }
   }
-  const copyFilePath = () => copyText(primaryFile?.path, '已复制文件路径')
+  const copyFilePath = () => copyText(primaryFile?.path ? formatVisiblePath(primaryFile.path) : undefined, '已复制文件路径')
   const openMovieFolder = () => {
     if (!capabilities.canRevealLocalFile) {
       setNotice('远程媒体无法直接打开文件位置。')
@@ -1797,8 +1799,8 @@ export default function MovieDetailPage() {
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'center', minWidth: 0 }}>
             <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750 }}>路径</Typography>
             <Stack direction="row" spacing={.5} sx={{ alignItems: 'center', minWidth: 0 }}>
-              <Tooltip title={primaryFile?.path || ''}>
-                <Typography variant="body2" color="text.secondary" noWrap sx={{ minWidth: 0, flex: '0 1 auto' }}>{primaryFile?.path || '暂无'}</Typography>
+              <Tooltip title={primaryFile?.path ? formatVisiblePath(primaryFile.path) : ''}>
+                <Typography variant="body2" color="text.secondary" noWrap sx={{ minWidth: 0, flex: '0 1 auto' }}>{primaryFile?.path ? formatVisiblePath(primaryFile.path) : '暂无'}</Typography>
               </Tooltip>
               {primaryFile?.path && (
                 <Tooltip title="复制路径">

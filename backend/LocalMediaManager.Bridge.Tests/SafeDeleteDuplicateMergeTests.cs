@@ -285,6 +285,35 @@ public sealed partial class SafeDeleteWorkflowTests
         Assert.True(File.Exists(media));
     }
 
+    [Fact]
+    public async Task DuplicateMergeRespectsMovieTagExclusions()
+    {
+        await AddDuplicateKeeperAsync();
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await Open()) {
+            await Execute(db, "UPDATE UserMovieState SET UserRating=0, HasUserRating=0, Notes=NULL WHERE MovieId=1");
+            await Execute(db, """
+                CREATE TABLE IF NOT EXISTS MovieTagExclusions(MovieId INTEGER NOT NULL, TagId INTEGER NOT NULL, CreatedAt TEXT NOT NULL, PRIMARY KEY(MovieId, TagId));
+                INSERT INTO Tags(Id,Name,NormalizedName,CreatedAt,UpdatedAt) VALUES(201,'ExcludedForKeeper','excludedforkeeper',$at,$at),(202,'AllowedTag','allowedtag',$at,$at);
+                INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(1,201,$at),(1,202,$at);
+                INSERT INTO MovieTagExclusions(MovieId,TagId,CreatedAt) VALUES(2,201,$at);
+                """, ("$at", at));
+        }
+
+        using var service = PermanentService(new TestPermanentFiles());
+        var organizer = new DuplicateOrganizerWorkflowService(Database, service);
+        var groups = new[] { new DuplicateDeleteGroupCommand("code:SONE-104", 2, [1, 2]) };
+        var preview = await organizer.PreviewAsync(new(groups, "permanent"));
+        var launch = await organizer.ExecuteAsync(new(groups, "permanent", true, preview.ConfirmationToken, true, 1));
+        await service.StartAsync(default);
+        try { Assert.Equal("Completed", await AwaitDelete(launch.TaskId)); }
+        finally { await service.StopAsync(default); }
+
+        await using var verify = await Open();
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MovieTags WHERE MovieId=2 AND TagId=201"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MovieTags WHERE MovieId=2 AND TagId=202"));
+    }
+
     private sealed class RejectingTaskLogSink : ITaskLogSink
     {
         public Task WriteAsync(TaskLogEntry entry, CancellationToken token) => throw new IOException("isolated log sink failure");

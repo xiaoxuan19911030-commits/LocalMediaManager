@@ -178,6 +178,10 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         bool lockRuntime = MovieManualEditLocks.IsLocked(manualLocks, "DurationSeconds");
         bool lockRating = MovieManualEditLocks.IsLocked(manualLocks, "ProviderRating");
         bool lockActors = MovieManualEditLocks.IsLocked(manualLocks, "Actors");
+        bool lockGenres = MovieManualEditLocks.IsLocked(manualLocks, "Genres");
+        bool lockDirector = MovieManualEditLocks.IsLocked(manualLocks, "Director");
+        bool lockSeries = MovieManualEditLocks.IsLocked(manualLocks, "Series");
+        bool lockStudio = MovieManualEditLocks.IsLocked(manualLocks, "Studio");
         string before = JsonSerializer.Serialize(await ReadMovieAsync(connection, movieId, cancellationToken));
         string codeAssignment = lockCode ? "Code=Code" : settings.FillEmptyOnly ? "Code=CASE WHEN trim(ifnull(Code,''))='' THEN $code ELSE Code END" : "Code=COALESCE($code,Code)";
         string titleAssignment = lockTitle ? "Title=Title" : settings.FillEmptyOnly ? "Title=CASE WHEN trim(ifnull(Title,''))='' OR Title=Code THEN COALESCE($title,Title) ELSE Title END" : "Title=COALESCE($title,Title)";
@@ -203,10 +207,12 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         if (!lockActors)
             foreach (string value in preview.Data.Actors) await AddRelationAsync(connection, transaction, movieId, "Actors", "MovieActors", "ActorId", value, cancellationToken);
         foreach (string value in preview.Data.Tags) await AddRelationAsync(connection, transaction, movieId, "Tags", "MovieTags", "TagId", value, cancellationToken, excludedTagIds);
-        foreach (string value in preview.Data.Genres) await AddRelationAsync(connection, transaction, movieId, "Genres", "MovieGenres", "GenreId", value, cancellationToken);
-        if (!string.IsNullOrWhiteSpace(preview.Data.Director)) await AddRelationAsync(connection, transaction, movieId, "Directors", "MovieDirectors", "DirectorId", preview.Data.Director!, cancellationToken);
-        foreach (string value in preview.Data.Series) await AddRelationAsync(connection, transaction, movieId, "Series", "MovieSeries", "SeriesId", value, cancellationToken);
-        if (!string.IsNullOrWhiteSpace(preview.Data.Studio)) await AddRelationAsync(connection, transaction, movieId, "Studios", "MovieStudios", "StudioId", preview.Data.Studio!, cancellationToken);
+        if (!lockGenres)
+            foreach (string value in preview.Data.Genres) await AddRelationAsync(connection, transaction, movieId, "Genres", "MovieGenres", "GenreId", value, cancellationToken);
+        if (!lockDirector && !string.IsNullOrWhiteSpace(preview.Data.Director)) await AddRelationAsync(connection, transaction, movieId, "Directors", "MovieDirectors", "DirectorId", preview.Data.Director!, cancellationToken);
+        if (!lockSeries)
+            foreach (string value in preview.Data.Series) await AddRelationAsync(connection, transaction, movieId, "Series", "MovieSeries", "SeriesId", value, cancellationToken);
+        if (!lockStudio && !string.IsNullOrWhiteSpace(preview.Data.Studio)) await AddRelationAsync(connection, transaction, movieId, "Studios", "MovieStudios", "StudioId", preview.Data.Studio!, cancellationToken);
         await UpsertDocumentAsync(connection, transaction, movieId, preview.Path, "User", true,
             importedHash, preview.Data.Source, false, cancellationToken);
         string after = JsonSerializer.Serialize(await ReadMovieAsync(connection, movieId, cancellationToken));

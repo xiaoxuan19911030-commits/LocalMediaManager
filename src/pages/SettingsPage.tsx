@@ -44,6 +44,7 @@ import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities, clientPlatform, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
 import { flushPerformanceEvents, performanceDiagnosticsEnabled, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
 import { describeFolder, selectFile, selectFolder } from '@/services/pathPicker'
+import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
 import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
 import { useColorMode } from '@/themes/ThemeContext'
@@ -974,6 +975,7 @@ function ImagesSection({ cachePreview, setCachePreview, onClean, onThumbs }: { c
 function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, runtimeStorage, setMediaStorage, setNotice }: { metaTube: MetaTubeSettings; setMetaTube: (value: MetaTubeSettings) => void; mediaStorage: MediaStorageSettings; defaults: MediaStorageSettings; runtimeStorage?: RuntimeStorageInfo; setMediaStorage: (v: MediaStorageSettings) => void; setNotice: (v: string) => void }) {
   const [visibleRootPath, setVisibleRootPath] = useState('')
   const [authorizedRoots, setAuthorizedRoots] = useState<MediaDirectoryListing>()
+  const mappingsVersion = useVisiblePathMappings()
   const capabilities = clientCapabilities()
   const remoteServerMode = capabilities.isWeb || capabilities.isRemoteServer
   useEffect(() => {
@@ -987,10 +989,15 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
       setVisibleRootPath('')
       return
     }
+    const localFormatted = formatVisiblePath(mediaStorage.rootPath)
+    if (localFormatted && localFormatted !== mediaStorage.rootPath) {
+      setVisibleRootPath(localFormatted)
+      return
+    }
     let active = true
     void describeFolder(mediaStorage.rootPath).then(value => { if (active) setVisibleRootPath(value) }).catch(() => undefined)
     return () => { active = false }
-  }, [remoteServerMode, mediaStorage.rootPath])
+  }, [remoteServerMode, mediaStorage.rootPath, mappingsVersion])
   const [pickerOpen, setPickerOpen] = useState(false)
   const chooseRoot = async () => {
     try {
@@ -1033,7 +1040,7 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     </SurfaceSection>
     <SurfaceSection title="资源目录结构" description="所有软件生成的资源统一放在同一部影片的目录中，目录规则固定，避免维护两套结构。">
       <Stack spacing={1}>
-        <Typography variant="body2" color="text.secondary">{mediaStorage.rootPath || 'MediaStorage'}/&lt;影片编号&gt;/</Typography>
+        <Typography variant="body2" color="text.secondary">{remoteServerMode ? `${visibleRootPath || formatVisiblePath(mediaStorage.rootPath || '/media-storage')} > <影片编号>` : `${mediaStorage.rootPath || 'MediaStorage'}/<影片编号>/`}</Typography>
         <Box component="ul" sx={{ m: 0, pl: 3, color: 'text.secondary' }}>
           {['&lt;影片编号&gt;-poster.jpg（海报）', '&lt;影片编号&gt;-thumb.jpg（缩略图）', '&lt;影片编号&gt;-fanart.jpg（背景图）', '&lt;影片编号&gt;-wallcrop.jpg（影片墙裁切图）', '&lt;影片编号&gt;-preview-01.jpg（预览图）', '&lt;影片编号&gt;-screenshot-01.jpg（截图）', '&lt;影片编号&gt;.gif（GIF）', '&lt;影片编号&gt;.nfo（NFO 元数据）'].map(item => <Typography component="li" variant="body2" key={item} dangerouslySetInnerHTML={{ __html: item }} />)}
         </Box>
@@ -1266,10 +1273,13 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
       setNotice((reason as Error).message)
     }
   }
+  const backupMappingsVersion = useVisiblePathMappings()
   const backupDirectory = dataBackup.backupDirectory || overview.backupDirectory
   useEffect(() => {
     if (!backupDirectory) { setVisibleBackupDirectory(''); return }
     if (!remoteServerMode) { setVisibleBackupDirectory(backupDirectory); return }
+    const mapped = formatVisiblePath(backupDirectory)
+    if (mapped && mapped !== backupDirectory) { setVisibleBackupDirectory(mapped); return }
     if (backupDirectory.startsWith('/media-roots/')) {
       let active = true
       void describeFolder(backupDirectory).then(value => { if (active) setVisibleBackupDirectory(value) }).catch(() => { if (active) setVisibleBackupDirectory('') })
@@ -1280,7 +1290,7 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
       return
     }
     setVisibleBackupDirectory(backupDirectory.replace(/\/media-roots\/[^/]+/i, '当前已授权媒体目录'))
-  }, [backupDirectory, remoteServerMode])
+  }, [backupDirectory, remoteServerMode, backupMappingsVersion])
   return <Stack spacing={2}>
     <AuthorizedDirectoryDialog open={pickerOpen} title="选择备份文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setDataBackup({ ...dataBackup, backupDirectory: path })}/>
     <SurfaceSection title="自动备份" description="退出时备份和定时备份共用同一套安全备份能力，彼此独立保存。">

@@ -9,11 +9,11 @@ public sealed record OrphanResourceSummary(string Status,long? TaskId,string? Co
 public sealed record OrphanResourceItem(long Id,long? OriginalMovieId,string Kind,string? Path,long Size,string Classification,string Reason,string? IdentityTicket,string? MetadataJson);
 public sealed record OrphanResourcePage(IReadOnlyList<OrphanResourceItem> Items,long Total,int Limit,int Offset);
 public sealed record OrphanCleanCommand(IReadOnlyList<long> ResourceIds, bool AllMatching = false,
-    string? Kind = null, IReadOnlyList<long>? ExcludedIds = null);
+    string? Kind = null, IReadOnlyList<long>? ExcludedIds = null, bool AllowControlledPossible = false);
 public sealed record OrphanCleanConfirm(string ConfirmationToken,int ConfirmCount);
 public sealed record OrphanCleanPreview(string ConfirmationToken,long EstimatedBytes,IReadOnlyList<OrphanResourceItem> Items);
 public sealed record OrphanMissingCleanCommand(IReadOnlyList<long> ResourceIds, bool AllMatching = false,
-    string? Kind = null, IReadOnlyList<long>? ExcludedIds = null);
+    string? Kind = null, IReadOnlyList<long>? ExcludedIds = null, string? Classification = null);
 public sealed record OrphanMissingCleanResult(int Cleaned, int Skipped, string Message);
 internal sealed record OrphanTaskPayload(string Mode,IReadOnlyList<OrphanResourceItem> Items);
 
@@ -90,19 +90,27 @@ public sealed partial class SafeDeleteWorkflowService
         if(command.AllMatching) {
             if(command.ResourceIds.Count>0) throw new ArgumentException("全选当前结果时不能同时提交单独选择的资源。");
             long[] excluded=(command.ExcludedIds??[]).Distinct().Where(id=>id>0).ToArray();
+            string targetClass = command.AllowControlledPossible ? "Possible" : "Confirmed";
             await using var all=db.CreateCommand();
-            all.CommandText="SELECT r.Id FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=(SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1) AND s.Classification='Confirmed' AND r.Classification<>'Deleted' AND ($kind='' OR r.Kind=$kind) AND r.Id NOT IN (SELECT value FROM json_each($excluded)) ORDER BY r.Id";
+            all.CommandText="SELECT r.Id,r.Path FROM OrphanResourceScanItems s JOIN RetainedResources r ON r.Id=s.ResourceId WHERE s.ScanTaskId=(SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1) AND s.Classification=$targetClass AND r.Classification<>'Deleted' AND ($kind='' OR r.Kind=$kind) AND r.Id NOT IN (SELECT value FROM json_each($excluded)) ORDER BY r.Id";
+            all.Parameters.AddWithValue("$targetClass", targetClass);
             all.Parameters.AddWithValue("$kind",command.Kind??"");
             all.Parameters.AddWithValue("$excluded",JsonSerializer.Serialize(excluded));
             var matching=new List<long>();
             await using var rows=await all.ExecuteReaderAsync(token);
-            while(await rows.ReadAsync(token)) matching.Add(rows.GetInt64(0));
+            while(await rows.ReadAsync(token)) {
+                if (command.AllowControlledPossible) {
+                    string? candidatePath = rows.IsDBNull(1) ? null : rows.GetString(1);
+                    if (!IsPathInsideOrphanImageRoot(candidatePath)) continue;
+                }
+                matching.Add(rows.GetInt64(0));
+            }
             ids=matching.ToArray();
         } else {
             ids=command.ResourceIds.Distinct().Where(id=>id>0).ToArray();
             if(ids.Length>500) throw new ArgumentException("单独选择最多 500 项；全选当前结果可覆盖全部已确认资源。");
         }
-        if(ids.Length==0) throw new ArgumentException("请选择至少 1 项已确认孤立资源。");
+        if(ids.Length==0) throw new ArgumentException(command.AllowControlledPossible ? "当前筛选下没有位于受控图片目录内的可能孤立资源。" : "请选择至少 1 项已确认孤立资源。");
         string idsJson=JsonSerializer.Serialize(ids);
         var byId=new Dictionary<long,OrphanResourceItem>(ids.Length);
         await using(var q=db.CreateCommand()) {
@@ -124,7 +132,11 @@ public sealed partial class SafeDeleteWorkflowService
         var unprotectedItems = new List<OrphanResourceItem>(ids.Length);
         foreach (long id in ids) {
             if (!byId.TryGetValue(id, out var item)) throw new InvalidOperationException("资源结果已改变，请重新扫描。");
-            if (item.Classification != "Confirmed") throw new InvalidOperationException("可能孤立或无法确认归属的资源不能自动清理。");
+            bool allowedControlledPossible = command.AllowControlledPossible
+                && item.Classification == "Possible"
+                && IsPathInsideOrphanImageRoot(item.Path);
+            if (item.Classification != "Confirmed" && !allowedControlledPossible)
+                throw new InvalidOperationException("可能孤立或无法确认归属的资源不能自动清理。");
             if (protectedIds.Contains(id)) { plans.Add(item); continue; }
             unprotectedItems.Add(item);
         }
@@ -185,9 +197,10 @@ public sealed partial class SafeDeleteWorkflowService
             existing.CommandText="SELECT PayloadJson,ResultJson FROM Tasks WHERE TaskType='DeleteResources' AND Status IN ('Pending','Running','Paused','Failed','Cancelled','CompletedWithErrors') ORDER BY Id";
             await using var rows=await existing.ExecuteReaderAsync(token);
             while(await rows.ReadAsync(token)) {
-                var original=JsonSerializer.Deserialize<OrphanTaskPayload>(rows.GetString(0))!;
-                var succeeded=rows.IsDBNull(1)?[]:JsonSerializer.Deserialize<OrphanCleanupResult>(rows.GetString(1))!.Items.Where(item=>item.Status is "Success" or "Superseded").Select(item=>item.ResourceId).ToHashSet();
-                var remaining=original.Items.Where(item=>!succeeded.Contains(item.Id)).ToArray();
+                var original=JsonSerializer.Deserialize<OrphanTaskPayload>(rows.GetString(0));
+                var parsedResult=rows.IsDBNull(1)?null:JsonSerializer.Deserialize<OrphanCleanupResult>(rows.GetString(1));
+                var succeeded=(parsedResult?.Items??[]).Where(item=>item.Status is "Success" or "Superseded").Select(item=>item.ResourceId).ToHashSet();
+                var remaining=(original?.Items??[]).Where(item=>!succeeded.Contains(item.Id)).ToArray();
                 if(!remaining.Any(item=>plannedIds.Contains(item.Id))) continue;
                 foreach(var item in remaining) if(plannedIds.Add(item.Id)) plans.Add(item);
             }
@@ -223,9 +236,10 @@ public sealed partial class SafeDeleteWorkflowService
         var candidates=new List<(long Id,string Status,OrphanTaskPayload Plan,HashSet<long> Remaining)>();
         await using(var rows=await q.ExecuteReaderAsync(token)) {
             while(await rows.ReadAsync(token)) {
-                var plan=JsonSerializer.Deserialize<OrphanTaskPayload>(rows.GetString(2))!;
-                var succeeded=rows.IsDBNull(3)?[]:JsonSerializer.Deserialize<OrphanCleanupResult>(rows.GetString(3))!.Items.Where(item=>item.Status is "Success" or "Superseded").Select(item=>item.ResourceId).ToHashSet();
-                candidates.Add((rows.GetInt64(0),rows.GetString(1),plan,plan.Items.Select(item=>item.Id).Where(id=>!succeeded.Contains(id)).ToHashSet()));
+                var plan=JsonSerializer.Deserialize<OrphanTaskPayload>(rows.GetString(2))??new("Execute",[]);
+                var parsedResult=rows.IsDBNull(3)?null:JsonSerializer.Deserialize<OrphanCleanupResult>(rows.GetString(3));
+                var succeeded=(parsedResult?.Items??[]).Where(item=>item.Status is "Success" or "Superseded").Select(item=>item.ResourceId).ToHashSet();
+                candidates.Add((rows.GetInt64(0),rows.GetString(1),plan,(plan.Items??[]).Select(item=>item.Id).Where(id=>!succeeded.Contains(id)).ToHashSet()));
             }
         }
         var reused=new List<long>();
@@ -260,6 +274,13 @@ public sealed partial class SafeDeleteWorkflowService
 
     public async Task<OrphanMissingCleanResult> CleanMissingOrphanHistoryAsync(OrphanMissingCleanCommand command, CancellationToken token = default)
     {
+        string targetClassification = string.IsNullOrWhiteSpace(command.Classification)
+            ? "Missing"
+            : command.Classification.Trim();
+        if (targetClassification is not ("Missing" or "Unknown"))
+            throw new ArgumentException("历史记录清理仅支持“缺失或离线”或“无法确认归属”状态。");
+        string label = targetClassification == "Unknown" ? "无法确认归属历史记录" : "缺失历史记录";
+
         var summary = await OrphanSummaryAsync(token);
         if (summary.CompletedAt is null)
             throw new InvalidOperationException("扫描结果需要更新，请先完成一次资源扫描。");
@@ -279,12 +300,13 @@ public sealed partial class SafeDeleteWorkflowService
                   FROM OrphanResourceScanItems s
                   JOIN RetainedResources r ON r.Id = s.ResourceId
                  WHERE s.ScanTaskId = (SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id = 1)
-                   AND s.Classification = 'Missing'
+                   AND s.Classification = $targetClass
                    AND r.Classification <> 'Deleted'
                    AND ($kind = '' OR r.Kind = $kind)
                    AND r.Id NOT IN (SELECT value FROM json_each($excluded))
                  ORDER BY r.Id
                 """;
+            q.Parameters.AddWithValue("$targetClass", targetClassification);
             q.Parameters.AddWithValue("$kind", command.Kind ?? "");
             q.Parameters.AddWithValue("$excluded", JsonSerializer.Serialize(excluded));
             await using var rows = await q.ExecuteReaderAsync(token);
@@ -293,8 +315,8 @@ public sealed partial class SafeDeleteWorkflowService
             }
         } else {
             long[] ids = command.ResourceIds.Distinct().Where(id => id > 0).ToArray();
-            if (ids.Length == 0) throw new ArgumentException("请选择至少 1 项缺失或离线历史记录。");
-            if (ids.Length > 500) throw new ArgumentException("单独选择最多 500 项；全选当前结果可覆盖全部缺失历史记录。");
+            if (ids.Length == 0) throw new ArgumentException($"请选择至少 1 项{label}。");
+            if (ids.Length > 500) throw new ArgumentException($"单独选择最多 500 项；全选当前结果可覆盖全部{label}。");
             var byId = new Dictionary<long, (long Id, long? OriginalMovieId, string? Path)>(ids.Length);
             await using var q = db.CreateCommand();
             q.Transaction = tx;
@@ -303,10 +325,11 @@ public sealed partial class SafeDeleteWorkflowService
                   FROM OrphanResourceScanItems s
                   JOIN RetainedResources r ON r.Id = s.ResourceId
                  WHERE s.ScanTaskId = (SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id = 1)
-                   AND s.Classification = 'Missing'
+                   AND s.Classification = $targetClass
                    AND r.Classification <> 'Deleted'
                    AND r.Id IN (SELECT value FROM json_each($ids))
                 """;
+            q.Parameters.AddWithValue("$targetClass", targetClassification);
             q.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(ids));
             await using var rows = await q.ExecuteReaderAsync(token);
             while (await rows.ReadAsync(token)) {
@@ -315,14 +338,14 @@ public sealed partial class SafeDeleteWorkflowService
             }
             foreach (long id in ids) {
                 if (!byId.TryGetValue(id, out var entry))
-                    throw new InvalidOperationException("所选记录不再处于缺失状态，请刷新后重试。");
+                    throw new InvalidOperationException($"所选记录不再处于可清理历史状态（{label}），请刷新后重试。");
                 candidates.Add(entry);
             }
         }
 
         if (candidates.Count == 0) {
             await tx.CommitAsync(token);
-            return new(0, 0, "当前没有可清理的缺失历史记录。");
+            return new(0, 0, $"当前没有可清理的{label}。");
         }
 
         long[] candidateIds = candidates.Select(c => c.Id).ToArray();
@@ -411,8 +434,8 @@ public sealed partial class SafeDeleteWorkflowService
 
         await tx.CommitAsync(token);
         string msg = skipped == 0
-            ? $"已清理 {cleanIds.Count} 条缺失历史记录（仅清理数据库失效登记，未触碰任何磁盘文件）。"
-            : $"已清理 {cleanIds.Count} 条缺失历史记录，跳过 {skipped} 条受保护或仍有引用的记录（未触碰任何磁盘文件）。";
+            ? $"已清理 {cleanIds.Count} 条{label}（仅清理数据库失效登记，未触碰任何磁盘文件）。"
+            : $"已清理 {cleanIds.Count} 条{label}，跳过 {skipped} 条受保护或仍有引用的记录（未触碰任何磁盘文件）。";
         return new(cleanIds.Count, skipped, msg);
     }
 

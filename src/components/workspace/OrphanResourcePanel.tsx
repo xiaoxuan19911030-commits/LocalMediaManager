@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { bridge, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
+import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
 import type { OrphanCleanPreview, OrphanResourcePage, OrphanResourceSummary, TaskItem } from '@/types/media'
@@ -14,6 +15,7 @@ const pageSize = 50
 
 export default function OrphanResourcePanel() {
   const navigate = useNavigate()
+  useVisiblePathMappings()
   const [summary, setSummary] = useState<OrphanResourceSummary>()
   const [data, setData] = useState<OrphanResourcePage>()
   const [classification, setClassification] = useState('Confirmed')
@@ -66,8 +68,11 @@ export default function OrphanResourcePanel() {
     try { await run() } catch (e) { setError((e as Error).message) } finally { setBusy(false) }
   }
   const isConfirmedTab = classification === 'Confirmed'
+  const isPossibleTab = classification === 'Possible'
   const isMissingTab = classification === 'Missing'
-  const canSelectTab = isConfirmedTab || isMissingTab
+  const isUnknownTab = classification === 'Unknown'
+  const isHistoryCleanTab = isMissingTab || isUnknownTab
+  const canSelectTab = isConfirmedTab || isPossibleTab || isHistoryCleanTab
   const selectedCount = allMatching ? Math.max(0, (data?.total ?? 0) - excluded.length) : selected.length
 
   return <Stack spacing={2}>
@@ -95,36 +100,46 @@ export default function OrphanResourcePanel() {
       <TextField select label="分类" size="small" value={kind} onChange={e => { setPage(1); setKind(e.target.value) }} sx={{ minWidth: 140 }}>
         <MenuItem value="">全部</MenuItem>{Object.entries(kinds).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
       </TextField>
-      {isMissingTab ? (
-        <Button disabled={busy || !selectedCount} color="warning" onClick={() => setConfirmMissingOpen(true)}>清理缺失记录 {selectedCount} 项…</Button>
+      {isHistoryCleanTab ? (
+        <Button disabled={busy || !selectedCount} color="warning" onClick={() => setConfirmMissingOpen(true)}>
+          {isUnknownTab ? `清理历史登记 ${selectedCount} 项…` : `清理缺失记录 ${selectedCount} 项…`}
+        </Button>
       ) : (
-        <Button disabled={busy || !selectedCount} color="error" onClick={() => void action(async () => { setPreview(await bridge.previewOrphanCleanup(allMatching ? [] : selected, allMatching, kind, excluded)) })}>清理所选 {selectedCount} 项…</Button>
+        <Button disabled={busy || !selectedCount} color="error" onClick={() => void action(async () => { setPreview(await bridge.previewOrphanCleanup(allMatching ? [] : selected, allMatching, kind, excluded, isPossibleTab)) })}>
+          {isPossibleTab ? `手工清理所选 ${selectedCount} 项…` : `清理所选 ${selectedCount} 项…`}
+        </Button>
       )}
     </Stack>
+    {isUnknownTab && <Alert severity="info">「无法确认归属」多为历史迁移前的旧目录登记。可在此仅移除数据库历史登记（绝不删除或触碰任何磁盘文件）。</Alert>}
+    {isPossibleTab && <Alert severity="warning">「可能孤立」缺少原影片归属登记，禁止自动清理；如需清理受控图片目录内冗余文件，请核对路径后再手工勾选清理。</Alert>}
     <FormControlLabel
       label={isMissingTab
         ? `全选当前筛选下全部缺失历史记录（${data?.total ?? 0} 项）`
-        : `全选当前筛选下全部已确认资源（${isConfirmedTab ? data?.total ?? 0 : 0} 项）`}
+        : isUnknownTab
+          ? `全选当前筛选下全部无法确认归属历史登记（${data?.total ?? 0} 项）`
+          : isPossibleTab
+            ? `全选当前筛选下全部受控目录可能孤立资源（${data?.total ?? 0} 项）`
+            : `全选当前筛选下全部已确认资源（${isConfirmedTab ? data?.total ?? 0 : 0} 项）`}
       control={<Checkbox disabled={busy || !canSelectTab || !data?.total} checked={allMatching} onChange={(_, checked) => { setAllMatching(checked); setSelected([]); setExcluded([]) }}/>}
     />
-    {!data?.items.length ? <EmptyState title="暂无对应资源" description="尚未扫描时请手动发起扫描。未确认的资源不能清理。"/> : data.items.map(item => <Stack key={item.id} direction="row" spacing={1}>
-      <Checkbox checked={allMatching ? !excluded.includes(item.id) : selected.includes(item.id)} disabled={(item.classification !== 'Confirmed' && item.classification !== 'Missing') || busy} onChange={(_, checked) => allMatching
+    {!data?.items.length ? <EmptyState title="暂无对应资源" description="尚未扫描时请手动发起扫描。仍有引用的资源不能清理。"/> : data.items.map(item => <Stack key={item.id} direction="row" spacing={1}>
+      <Checkbox checked={allMatching ? !excluded.includes(item.id) : selected.includes(item.id)} disabled={item.classification === 'Referenced' || busy} onChange={(_, checked) => allMatching
         ? setExcluded(ids => checked ? ids.filter(id => id !== item.id) : [...ids, item.id])
         : setSelected(ids => checked ? [...ids, item.id] : ids.filter(id => id !== item.id))}/>
-      <Stack sx={{ minWidth: 0 }}><Typography sx={{ overflowWrap: 'anywhere' }}>{item.path || `影片 ${item.originalMovieId} 的元数据存档`}</Typography><Typography variant="body2" color="text.secondary">{kinds[item.kind] || item.kind} · {formatBytes(item.size, { empty: '0 MB' })} · {item.reason}</Typography></Stack>
+      <Stack sx={{ minWidth: 0 }}><Typography sx={{ overflowWrap: 'anywhere' }}>{item.path ? formatVisiblePath(item.path) : `影片 ${item.originalMovieId} 的元数据存档`}</Typography><Typography variant="body2" color="text.secondary">{kinds[item.kind] || item.kind} · {formatBytes(item.size, { empty: '0 MB' })} · {item.reason}</Typography></Stack>
     </Stack>)}
     {data && <Pagination count={Math.max(1, Math.ceil(data.total / pageSize))} page={page} onChange={(_, value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
     <Dialog open={Boolean(preview)} onClose={busy ? undefined : () => setPreview(undefined)} fullWidth maxWidth="sm">
-      <DialogTitle>永久清理孤立资源？</DialogTitle><DialogContent dividers><Stack spacing={1}>
-        <Typography>确定永久清理本次选中的 {preview?.items.length ?? 0} 项孤立资源吗？预计释放 {formatBytes(preview?.estimatedBytes ?? 0, { empty: '0 MB' })}。此操作不可撤销。</Typography>
+      <DialogTitle>{isPossibleTab ? '确认手工清理受控目录资源？' : '永久清理孤立资源？'}</DialogTitle><DialogContent dividers><Stack spacing={1}>
+        <Typography>确定永久清理本次选中的 {preview?.items.length ?? 0} 项{isPossibleTab ? '受控图片目录内' : '孤立'}资源吗？预计释放 {formatBytes(preview?.estimatedBytes ?? 0, { empty: '0 MB' })}。{isPossibleTab ? '清理前仍会核对是否被任何有效影片、演员或进行中任务引用，一旦删除不可撤销。' : '此操作不可撤销。'}</Typography>
         {error && <Alert severity="error">{error}</Alert>}
       </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setPreview(undefined)}>取消</Button><Button color="error" disabled={busy || !preview} onClick={() => void action(async () => { if (!preview) return; const result = await bridge.executeOrphanCleanup(preview.confirmationToken, preview.items.length); setTrackedIds(result.taskId > 0 ? result.taskIds ?? [result.taskId] : []); setTask(result.taskId > 0 ? await bridge.orphanTask(result.taskId) : undefined); setNotice(result.message); setPreview(undefined); setSelected([]); setAllMatching(false); setExcluded([]); await load() })}>确认清理</Button></DialogActions>
     </Dialog>
     <Dialog open={confirmMissingOpen} onClose={busy ? undefined : () => setConfirmMissingOpen(false)} fullWidth maxWidth="sm">
-      <DialogTitle>清理缺失历史记录？</DialogTitle><DialogContent dividers><Stack spacing={1}>
-        <Typography>确定从列表中移除本次选中的 {selectedCount} 条缺失或离线历史记录吗？此操作仅清理数据库中的失效登记，不会删除或触碰任何磁盘文件。</Typography>
+      <DialogTitle>{isUnknownTab ? '清理无法确认归属的历史登记？' : '清理缺失历史记录？'}</DialogTitle><DialogContent dividers><Stack spacing={1}>
+        <Typography>确定从列表中移除本次选中的 {selectedCount} 条{isUnknownTab ? '无法确认归属历史登记' : '缺失或离线历史记录'}吗？此操作仅清理数据库中的失效登记，不会删除或触碰任何磁盘文件。</Typography>
         {error && <Alert severity="error">{error}</Alert>}
-      </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setConfirmMissingOpen(false)}>取消</Button><Button color="warning" disabled={busy || !selectedCount} onClick={() => void action(async () => { const result = await bridge.cleanMissingOrphanHistory(allMatching ? [] : selected, allMatching, kind, excluded); setNotice(result.message); setConfirmMissingOpen(false); setSelected([]); setAllMatching(false); setExcluded([]); await load() })}>确认清理记录</Button></DialogActions>
+      </Stack></DialogContent><DialogActions><Button disabled={busy} onClick={() => setConfirmMissingOpen(false)}>取消</Button><Button color="warning" disabled={busy || !selectedCount} onClick={() => void action(async () => { const result = await bridge.cleanMissingOrphanHistory(allMatching ? [] : selected, allMatching, kind, excluded, isUnknownTab ? 'Unknown' : 'Missing'); setNotice(result.message); setConfirmMissingOpen(false); setSelected([]); setAllMatching(false); setExcluded([]); await load() })}>{isUnknownTab ? '确认清理登记' : '确认清理记录'}</Button></DialogActions>
     </Dialog>
   </Stack>
 }

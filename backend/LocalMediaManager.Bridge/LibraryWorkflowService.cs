@@ -270,6 +270,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
 
         var warnings = new List<string> {
             "仅清理数据库中已无磁盘现存视频文件的残余影片记录，绝不删除磁盘上任何现存影片文件。",
+            "如果影片只是在外部移动了位置或修改了文件名，请先对新目录执行扫描让系统按指纹自动承接原截图、资料、标签和评分，不要先点清理缺失。",
             "执行前会自动备份当前数据库（保留最近 10 次清理操作备份）。"
         };
         if (input.ProtectRatedOrFavorite && protectedRated > 0)
@@ -361,6 +362,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                     await ProductWriter.DetachMovieFromGroupsAsync(connection, transaction, groupedId);
             }
 
+            foreach (long purgeMovieId in batch)
+                await SafeDeleteWorkflowService.RetainMovieResourcesAsync(
+                    connection, (SqliteTransaction)transaction, null, purgeMovieId, token, includeMetadataSnapshot: false);
+
             await using (var del = connection.CreateCommand())
             {
                 del.Transaction = (SqliteTransaction)transaction;
@@ -368,6 +373,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
                 del.Parameters.AddWithValue("$ids", idsJson);
                 deleted += await del.ExecuteNonQueryAsync(token);
             }
+            await SafeDeleteWorkflowService.MarkOrphanScanStaleAsync(connection, (SqliteTransaction)transaction, token);
             await transaction.CommitAsync(token);
         }
 
@@ -991,9 +997,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         string code = extraction?.NormalizedNumber ?? (movieNumberExtractor is null && libraryType == LibraryType.Standard ? title : string.Empty);
         bool numberAllowsSync = extraction is null || (extraction.Confidence >= (movieNumberExtractor?.MinimumAutoSyncConfidence ?? 1)
             && !string.IsNullOrWhiteSpace(extraction.NormalizedNumber));
-        // Folder libraries are a directory view rather than a global deduplicating identity library.
-        // Co-existing identical files remain independent items, while a uniquely missing file
-        // moved within the same Folder library is relinked to preserve tags, actor links, and state.
+        // Folder libraries remain independent when co-existing identical files exist
+        // on disk, while a uniquely missing file moved within the same library OR
+        // relocated from another library relinks cleanly to preserve tags, actors,
+        // screenshots and user state.
         IReadOnlyList<MediaIdentityCandidate> identityCandidates = [];
         if (!isFolderLibrary)
         {
@@ -1001,10 +1008,16 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         }
         else
         {
+            IReadOnlyList<MediaIdentityCandidate> allIdentityCandidates;
             using (scanMetrics.Measure("DUPLICATE_CHECK"))
-                identityCandidates = (await FindIdentityCandidatesAsync(connection, transaction, fingerprint))
-                    .Where(candidate => candidate.LibraryId == libraryId)
-                    .ToArray();
+                allIdentityCandidates = await FindIdentityCandidatesAsync(connection, transaction, fingerprint);
+            MediaIdentityCandidate[] sameLibraryCandidates = allIdentityCandidates
+                .Where(candidate => candidate.LibraryId == libraryId)
+                .ToArray();
+            if (sameLibraryCandidates.Length > 0)
+                identityCandidates = sameLibraryCandidates;
+            else if (allIdentityCandidates.Count == 1 && !File.Exists(allIdentityCandidates[0].Path))
+                identityCandidates = allIdentityCandidates;
         }
         MediaIdentityCandidate[] missingCandidates;
         using (scanMetrics.Measure("EXISTENCE_CHECK")) missingCandidates = identityCandidates.Where(candidate => !File.Exists(candidate.Path)).ToArray();
@@ -1016,6 +1029,16 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             {
                 identityCandidates = managedMatches;
                 using (scanMetrics.Measure("EXISTENCE_CHECK")) missingCandidates = managedMatches.Where(candidate => !File.Exists(candidate.Path)).ToArray();
+            }
+        }
+        if (identityCandidates.Count == 0 && fileLength >= 10L * 1024 * 1024)
+        {
+            IReadOnlyList<MediaIdentityCandidate> sizeMatches;
+            using (scanMetrics.Measure("DUPLICATE_CHECK")) sizeMatches = await FindUnfingerprintedSizeCandidatesAsync(connection, transaction, fileLength);
+            if (sizeMatches.Count == 1 && !File.Exists(sizeMatches[0].Path))
+            {
+                identityCandidates = sizeMatches;
+                missingCandidates = [sizeMatches[0]];
             }
         }
         if (identityCandidates.Count == 1 && missingCandidates.Length == 1) {
@@ -1193,16 +1216,43 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         return result;
     }
 
+    private static async Task<IReadOnlyList<MediaIdentityCandidate>> FindUnfingerprintedSizeCandidatesAsync(SqliteConnection connection,
+        System.Data.Common.DbTransaction transaction, long fileSize)
+    {
+        var result = new List<MediaIdentityCandidate>();
+        await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction as SqliteTransaction;
+        command.CommandText = """
+            SELECT Id,MovieId,FilePath,LibraryId
+              FROM MediaFiles
+             WHERE MediaType='Video'
+               AND FileSize=$size
+               AND (FileHash IS NULL OR trim(FileHash)='' OR FileHash NOT LIKE 'sample-v1:%')
+            """;
+        command.Parameters.AddWithValue("$size", fileSize);
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) result.Add(new(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetInt64(3)));
+        return result;
+    }
+
     private static async Task<long[]> FindMissingMediaFileIdsAsync(SqliteConnection connection,
         System.Data.Common.DbTransaction transaction, long movieId)
     {
         var ids = new List<long>();
         await using SqliteCommand command = connection.CreateCommand();
         command.Transaction = transaction as SqliteTransaction;
-        command.CommandText = "SELECT Id FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' AND ExistsState='Missing' ORDER BY Id";
+        command.CommandText = "SELECT Id,FilePath,ExistsState FROM MediaFiles WHERE MovieId=$movie AND MediaType='Video' ORDER BY Id";
         command.Parameters.AddWithValue("$movie", movieId);
         await using SqliteDataReader reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync()) ids.Add(reader.GetInt64(0));
+        while (await reader.ReadAsync()) {
+            long id = reader.GetInt64(0);
+            string filePath = reader.GetString(1);
+            string? state = reader.IsDBNull(2) ? null : reader.GetString(2);
+            if (string.Equals(state, "Missing", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(filePath)
+                || !File.Exists(filePath))
+                ids.Add(id);
+        }
         return ids.ToArray();
     }
 

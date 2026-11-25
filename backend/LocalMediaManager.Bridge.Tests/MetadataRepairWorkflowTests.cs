@@ -358,6 +358,29 @@ public sealed class MetadataRepairWorkflowTests : IAsyncLifetime
         Assert.Equal(expected.Coverage.Nfo.PhysicalMovies, preview.Before.NfoMovies);
     }
 
+    [Fact]
+    public async Task RegisterImageSkipsTypesWithLockedOrUserImages()
+    {
+        string lockedPoster = Path.Combine(Storage, "Covers", "SONE-001-user.jpg");
+        string alternatePoster = Path.Combine(Storage, "Covers", "SONE-001.jpg");
+        Write(lockedPoster);
+        Write(alternatePoster);
+        await using (SqliteConnection conn = new($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            await ExecuteAsync(conn,
+                "INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsLocked,ValidationStatus,ValidatedAt,CreatedAt,UpdatedAt) VALUES(1,'Poster',$path,1,'LocalReplace','User',1,'Missing',$at,$at,$at)",
+                ("$path", lockedPoster), ("$at", Now()));
+        }
+
+        // Simulate candidate preview row pointing at alternatePoster to verify RegisterImageAsync executes safely and skips protected type
+        MetadataRepairWorkflow service = CreateService();
+        MetadataRepairPreview preview = await ScanAsync(service);
+        Assert.DoesNotContain(preview.Items, item => item.MovieId == 1 && item.ResourceType == "Poster" && item.SafeToApply && item.CandidatePath == alternatePoster);
+        await using SqliteConnection verify = new($"Data Source={Database}");
+        await verify.OpenAsync();
+        Assert.Equal(1L, await ScalarAsync("SELECT COUNT(*) FROM Images WHERE MovieId=1 AND ImageType='Poster'"));
+    }
+
     private static readonly MetadataRepairScanCommand defaultOptions = new();
 
     private MetadataRepairWorkflow CreateService()

@@ -26,6 +26,7 @@ import { bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { invalidateImageResource, movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
+import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { pathBaseName } from '@/utils/format'
 import type { MaintenanceIssue, MaintenanceReport, MetadataOverview, OrphanResourceSummary, SmartOrganizationReport } from '@/types/media'
 
@@ -370,6 +371,7 @@ function ProblemsTab({ query, initialType, onClearQuery }: { query: string; init
 }
 
 function ProblemCard({ item, selected, onSelect, onOpen, onRepair, onProfile, onCopyPath, onOpenPath }: { item: ProblemItem; selected: boolean; onSelect: (checked: boolean) => void; onOpen: () => void; onRepair: (source?: 'JavBus') => void; onProfile: () => void; onCopyPath: () => void; onOpenPath: () => void }) {
+  useVisiblePathMappings()
   return <Card variant="outlined" sx={{ borderRadius: 2, borderLeft: 4, borderLeftColor: `${item.reasonTone}.main` }}>
     <CardContent sx={{ p: 1.25, '&:last-child': { pb: 1.25 } }}>
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'auto minmax(0,1fr)', md: '58px minmax(170px,.75fr) minmax(0,1.4fr) minmax(220px,1fr) minmax(210px,.8fr)' }, gap: 1.25, alignItems: 'center' }}>
@@ -394,7 +396,7 @@ function ProblemCard({ item, selected, onSelect, onOpen, onRepair, onProfile, on
           <InfoLine label="原因" value={item.reason}/>
           <InfoLine label="状态" value={item.stateDescription}/>
           <InfoLine label="来源" value={item.source}/>
-          {item.path && <InfoLine label="路径" value={item.path} mono/>}
+          {item.path && <InfoLine label="路径" value={formatVisiblePath(item.path)} mono/>}
         </Stack>
         <Stack spacing={.35} sx={{ minWidth: 0 }}>
           <Typography variant="body2" sx={{ fontWeight: 850 }}>建议</Typography>
@@ -654,12 +656,13 @@ function fallbackCopyText(text: string): boolean {
 
 function copyPath(path: string | undefined, setNotice: (value: string) => void) {
   if (!path) { setNotice('没有可复制的路径'); return }
+  const visible = formatVisiblePath(path)
   if (navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(path)
+    navigator.clipboard.writeText(visible)
       .then(() => setNotice('已复制路径'))
-      .catch(() => setNotice(fallbackCopyText(path) ? '已复制路径' : '复制路径失败'))
+      .catch(() => setNotice(fallbackCopyText(visible) ? '已复制路径' : '复制路径失败'))
   } else {
-    setNotice(fallbackCopyText(path) ? '已复制路径' : '复制路径失败')
+    setNotice(fallbackCopyText(visible) ? '已复制路径' : '复制路径失败')
   }
 }
 

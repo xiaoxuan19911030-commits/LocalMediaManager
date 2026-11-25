@@ -1,6 +1,7 @@
 import { Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Paper, Stack, Typography } from '@mui/material'
 import { useEffect, useState } from 'react'
 import { bridge } from '@/services/bridge'
+import { formatVisiblePathsInText, useVisiblePathMappings } from '@/services/visiblePath'
 import type { MissingMoviesPurgePreview, MissingMoviesPurgeResult } from '@/types/media'
 
 export interface MissingMoviesCleanupScope {
@@ -23,6 +24,7 @@ export function MissingMoviesCleanupDialog({
   onCompleted: (result: MissingMoviesPurgeResult) => void
 }) {
   const [protectRated, setProtectRated] = useState(true)
+  useVisiblePathMappings()
   const [preview, setPreview] = useState<MissingMoviesPurgePreview>()
   const [loading, setLoading] = useState(false)
   const [executing, setExecuting] = useState(false)
@@ -114,7 +116,7 @@ export function MissingMoviesCleanupDialog({
             <Paper variant="outlined" sx={{ p: 1, borderRadius: 1.5, bgcolor: 'action.hover' }}>
               <Stack spacing={.5}>
                 {preview.samplePaths.map((sample, index) => (
-                  <Typography key={`${index}-${sample}`} variant="caption" sx={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{sample}</Typography>
+                  <Typography key={`${index}-${sample}`} variant="caption" sx={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{formatVisiblePathsInText(sample)}</Typography>
                 ))}
               </Stack>
             </Paper>

@@ -14,6 +14,7 @@ services:
       LMM_LIBRARY_ROOTS: ""
       LMM_MODEL_ROOT: /models
       LMM_FNOS_MEDIA_MOUNTS: ""
+      LMM_FNOS_STORAGE_MOUNTS: ""
       LMM_MEDIA_AUTHORIZED: "0"
     volumes:
       # LMM_MEDIA_VOLUME

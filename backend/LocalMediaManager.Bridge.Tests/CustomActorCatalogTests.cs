@@ -492,6 +492,73 @@ public sealed class CustomActorCatalogTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task AutoLinkRespectsManualActorsLockAllowsCoStarsAndTracksProfileFieldSources()
+    {
+        string libRoot = Path.Combine(root, "co-stars-lib");
+        string duoDir = Path.Combine(libRoot, "双人合集");
+        Directory.CreateDirectory(duoDir);
+        string lockedVideo = Path.Combine(duoDir, "[Alice] & [Bob] locked.mp4");
+        string unlockedVideo = Path.Combine(duoDir, "[Alice] & [Bob] unlocked.mp4");
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'双人库',1,0,$at,$at,'Local',1)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$normRoot,1,$at,$at)",
+                ("$root", libRoot), ("$normRoot", libRoot.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(10,'','[Alice] & [Bob] locked',0,0,'pending','Test',$at,$at),(11,'','[Alice] & [Bob] unlocked',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(10,10,1,$p1,$n1,'locked.mp4','.mp4',10,'Video','Local',1,'Present',0,$at,$at),(11,11,1,$p2,$n2,'unlocked.mp4','.mp4',10,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p1", lockedVideo), ("$n1", lockedVideo.ToUpperInvariant()), ("$p2", unlockedVideo), ("$n2", unlockedVideo.ToUpperInvariant()), ("$at", at));
+            // User manually removed actors from Movie 10 -> Actors lock set
+            await ExecuteAsync(conn, "INSERT INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES(10,'Actors',$at)", ("$at", at));
+            // Scraped actor "Charlie" ready to be promoted
+            await ExecuteAsync(conn, "INSERT INTO Actors(Id,Name,NormalizedName,LegacySource,CreatedAt,UpdatedAt) VALUES(301,'Charlie','CHARLIE','MetaTube',$at,$at)", ("$at", at));
+        }
+
+        // Auto-link Alice & Bob -> unlocked Movie 11 gets BOTH (auto-link doesn't self-lock Actors), locked Movie 10 stays empty!
+        var (aliceId, _, aliceLinked, _) = await catalog.CreateCustomActorAsync(new("Alice", "Alis", Description: "Bio", AutoLinkMatchedMovies: true));
+        Assert.Equal(1, aliceLinked);
+        var (bobId, _, bobLinked, _) = await catalog.CreateCustomActorAsync(new("Bob", AutoLinkMatchedMovies: true));
+        Assert.Equal(1, bobLinked);
+
+        // Explicitly linking Movie 10 overrides lock and marks Actors lock
+        await catalog.CreateCustomActorAsync(new("Charlie", Alias: "Chaz", LinkMovieIds: [10], AutoLinkMatchedMovies: false));
+        // Batch auto-link must still skip locked Movie 10
+        await catalog.LinkAllCustomActorsMatchedMoviesAsync();
+
+        await using var verify = new SqliteConnection($"Data Source={Database}");
+        await verify.OpenAsync();
+        await using (var cmd = verify.CreateCommand()) {
+            cmd.CommandText = "SELECT ActorId FROM MovieActors WHERE MovieId=11 ORDER BY ActorId";
+            var linked11 = new List<long>();
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) linked11.Add(r.GetInt64(0));
+            Assert.Equal([aliceId, bobId], linked11);
+        }
+        await using (var cmd = verify.CreateCommand()) {
+            cmd.CommandText = "SELECT COUNT(*) FROM MovieActors WHERE MovieId=10 AND ActorId IN ($a,$b)";
+            cmd.Parameters.AddWithValue("$a", aliceId);
+            cmd.Parameters.AddWithValue("$b", bobId);
+            Assert.Equal(0L, Convert.ToInt64(await cmd.ExecuteScalarAsync()));
+        }
+
+        // Verify ProfileFieldSourcesJson tracked user edits on both created & promoted custom actors
+        var profileService = new ActorProfileService(Database);
+        ActorProfileMergeResult createMerge = await profileService.MergeAsync(aliceId, new("Minnano", "Alice", "https://example.test", 0.99, new(Description: "Remote Bio", Aliases: ["Other"])), CancellationToken.None);
+        Assert.Contains("Description:userEdited", createMerge.Conflicts);
+        Assert.Contains("Alias:userEdited", createMerge.Conflicts);
+
+        ActorProfileMergeResult promoteMerge = await profileService.MergeAsync(301, new("Minnano", "Charlie", "https://example.test", 0.99, new(Aliases: ["RemoteAlias"])), CancellationToken.None);
+        Assert.Contains("Alias:userEdited", promoteMerge.Conflicts);
+    }
+
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)
     {
         await using var cmd = conn.CreateCommand();

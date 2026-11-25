@@ -39,6 +39,7 @@ services:
       LMM_LIBRARY_ROOTS: ""
       LMM_FNOS_DATA_HOST_PATH: ${TRIM_PKGVAR:?TRIM_PKGVAR is required}/data
       LMM_FNOS_MEDIA_MOUNTS: ""
+      LMM_FNOS_STORAGE_MOUNTS: ""
       LMM_MEDIA_AUTHORIZED: "0"
       TRIM_API_TOKEN: ${TRIM_API_TOKEN:-}
       LMM_LEGACY_ROOT: /data

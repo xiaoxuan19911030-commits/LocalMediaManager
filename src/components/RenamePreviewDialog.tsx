@@ -22,6 +22,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { bridge, invalidateBridgeCache } from '@/services/bridge'
+import { formatVisibleDir, formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { pathBaseName } from '@/utils/format'
 import { suggestLearnRules } from '@/utils/renameLearning'
 import type { OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview } from '@/types/media'
@@ -48,11 +49,6 @@ export interface RenamePreviewDialogProps {
   onPreviewUpdate: (next: OrganizerPreview) => void
   onExecuted: (result: OrganizerLaunchResult) => void
   onClose: () => void
-}
-
-function parentDir(fullPath: string): string {
-  const idx = Math.max(fullPath.lastIndexOf('\\'), fullPath.lastIndexOf('/'))
-  return idx > 0 ? fullPath.slice(0, idx) : ''
 }
 
 function learnRuleKey(rule: OrganizerLearnRule): string {
@@ -89,6 +85,7 @@ export function RenamePreviewDialog({
   const [linkDetectedActors, setLinkDetectedActors] = useState(true)
   const [selectedLearnKeys, setSelectedLearnKeys] = useState<Set<string>>(new Set())
   const [localError, setLocalError] = useState('')
+  useVisiblePathMappings()
   const [submitting, setSubmitting] = useState(false)
   const sessionInitializedRef = useRef(false)
 
@@ -296,7 +293,7 @@ export function RenamePreviewDialog({
                     fullWidth
                     size="small"
                     label="目标文件夹"
-                    value={destination || '尚未选择'}
+                    value={destination ? formatVisiblePath(destination) : '尚未选择'}
                     slotProps={{ input: { readOnly: true } }}
                     helperText="选择已授权的目标文件夹；不存在的末级目录会在执行时创建。"
                   />
@@ -349,7 +346,7 @@ export function RenamePreviewDialog({
                         {item.needsManualAttention && <StatusBadge tone="warning" label="建议手动微调" />}
                         {modified && <StatusBadge tone="info" label={itemDirty ? '已修改（待校验）' : '已手动定制'} />}
                       </Stack>
-                      <Tooltip title={item.sourcePath}>
+                      <Tooltip title={formatVisiblePath(item.sourcePath)}>
                         <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
                           <strong>原文件名：</strong>{pathBaseName(item.sourcePath)}
                         </Typography>
@@ -385,7 +382,7 @@ export function RenamePreviewDialog({
                           {item.reason ? `规则：${item.reason}` : '按当前模板生成'}
                         </Typography>
                         <Typography variant="caption" color="text.disabled" sx={{ overflowWrap: 'anywhere' }}>
-                          目录：{parentDir(item.destinationPath)}
+                          目录：{formatVisibleDir(item.destinationPath)}
                         </Typography>
                       </Stack>
                       {item.conflict && <Alert severity="error">{item.conflict}</Alert>}

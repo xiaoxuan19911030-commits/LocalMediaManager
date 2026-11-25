@@ -20,6 +20,7 @@ import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
+import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import type { MetadataCompletionItem, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataManualImportPreview } from '@/types/media'
 
 const taskStorageKey = 'lmm.metadataCompletionTaskId.v1'
@@ -371,8 +372,9 @@ export default function MetadataCompletionPage({ embedded = false }: { embedded?
 }
 
 function CompletionRow({ item, onDetails }: { item: MetadataCompletionItem; onDetails: () => void }) {
+  useVisiblePathMappings()
   return <TableRow hover>
-    <TableCell sx={{ minWidth: 220, maxWidth: 330 }}><Typography variant="body2" sx={{ fontWeight: 850 }}>{item.number}</Typography><Typography variant="caption" color="text.secondary">MovieId {item.movieId}</Typography><Typography variant="caption" sx={{ display: 'block', overflowWrap: 'anywhere' }}>{item.videoPath}</Typography></TableCell>
+    <TableCell sx={{ minWidth: 220, maxWidth: 330 }}><Typography variant="body2" sx={{ fontWeight: 850 }}>{item.number}</Typography><Typography variant="caption" color="text.secondary">MovieId {item.movieId}</Typography><Typography variant="caption" sx={{ display: 'block', overflowWrap: 'anywhere' }}>{formatVisiblePath(item.videoPath)}</Typography></TableCell>
     <TableCell sx={{ minWidth: 180 }}><TokenList values={item.missingFields.map(fieldLabel)}/></TableCell>
     <TableCell><TokenList values={item.protectedFields.map(fieldLabel)} empty="无"/></TableCell>
     <TableCell sx={{ minWidth: 170 }}>{item.providerPlan.length ? item.providerPlan.join(' → ') : '不联网'}</TableCell>

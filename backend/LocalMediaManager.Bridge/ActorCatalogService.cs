@@ -213,6 +213,7 @@ public sealed class ActorCatalogService(string databasePath)
         await using var tx = await connection.BeginTransactionAsync();
         long categoryId = await ResolveCategoryIdAsync(connection, (SqliteTransaction)tx, input.CategoryId);
 
+        bool hasFieldSources = await ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson", (SqliteTransaction)tx);
         (long existingId, string? existingName, string? existingSource, string? existingAlias) =
             await FindMatchingActorAsync(connection, (SqliteTransaction)tx, name, alias);
         string now = Now();
@@ -230,18 +231,44 @@ public sealed class ActorCatalogService(string databasePath)
             string? extraAlias = !string.Equals(CanonicalKey(finalName), CanonicalKey(name), StringComparison.Ordinal) ? name : null;
             string? incomingAliases = MergeAliasStrings(alias, extraAlias, finalName);
             finalAlias = MergeAliasStrings(existingAlias, incomingAliases, finalName);
-            await ExecuteAsync(connection, tx, """
-                UPDATE Actors
-                   SET Source='User',
-                       CategoryId=$category,
-                       Alias=COALESCE($alias, Alias),
-                       Gender=COALESCE($gender, Gender),
-                       BirthDate=COALESCE($birth, BirthDate),
-                       Description=COALESCE($desc, Description),
-                       UpdatedAt=$at
-                 WHERE Id=$id
-                """, ("$category", categoryId), ("$alias", finalAlias), ("$gender", input.Gender),
-                ("$birth", birthDate), ("$desc", description), ("$at", now), ("$id", existingId));
+            if (hasFieldSources) {
+                string? existingSourcesJson = await ReadActorFieldSourcesJsonAsync(connection, (SqliteTransaction)tx, existingId);
+                var editedFields = new List<string>(4);
+                if (!string.IsNullOrWhiteSpace(finalAlias) && !string.Equals(finalAlias, existingAlias, StringComparison.Ordinal))
+                    editedFields.Add("Alias");
+                if (input.Gender.HasValue) editedFields.Add("Gender");
+                if (!string.IsNullOrWhiteSpace(birthDate)) editedFields.Add("BirthDate");
+                if (!string.IsNullOrWhiteSpace(description)) editedFields.Add("Description");
+                string? updatedSources = editedFields.Count > 0
+                    ? ActorProfileService.MarkUserEdited(existingSourcesJson, editedFields, now)
+                    : existingSourcesJson;
+                await ExecuteAsync(connection, tx, """
+                    UPDATE Actors
+                       SET Source='User',
+                           CategoryId=$category,
+                           Alias=COALESCE($alias, Alias),
+                           Gender=COALESCE($gender, Gender),
+                           BirthDate=COALESCE($birth, BirthDate),
+                           Description=COALESCE($desc, Description),
+                           ProfileFieldSourcesJson=COALESCE($sources, ProfileFieldSourcesJson),
+                           UpdatedAt=$at
+                     WHERE Id=$id
+                    """, ("$category", categoryId), ("$alias", finalAlias), ("$gender", input.Gender),
+                    ("$birth", birthDate), ("$desc", description), ("$sources", updatedSources), ("$at", now), ("$id", existingId));
+            } else {
+                await ExecuteAsync(connection, tx, """
+                    UPDATE Actors
+                       SET Source='User',
+                           CategoryId=$category,
+                           Alias=COALESCE($alias, Alias),
+                           Gender=COALESCE($gender, Gender),
+                           BirthDate=COALESCE($birth, BirthDate),
+                           Description=COALESCE($desc, Description),
+                           UpdatedAt=$at
+                     WHERE Id=$id
+                    """, ("$category", categoryId), ("$alias", finalAlias), ("$gender", input.Gender),
+                    ("$birth", birthDate), ("$desc", description), ("$at", now), ("$id", existingId));
+            }
             actorId = existingId;
             auditId = await AuditAsync(connection, tx, "ActorPromoteCustom", "Actor", actorId,
                 new { Source = existingSource, Alias = existingAlias },
@@ -249,23 +276,42 @@ public sealed class ActorCatalogService(string databasePath)
         } else {
             finalName = name;
             finalAlias = alias;
-            actorId = await ScalarAsync(connection, tx, """
-                INSERT INTO Actors(Name,NormalizedName,SortName,Alias,Gender,BirthDate,Description,ExternalId,LegacySource,LegacyId,Source,CategoryId,CreatedAt,UpdatedAt)
-                VALUES($name,$normalized,$name,$alias,$gender,$birth,$desc,NULL,'User',NULL,'User',$category,$at,$at);
-                SELECT last_insert_rowid();
-                """, ("$name", name), ("$normalized", normalized), ("$alias", finalAlias), ("$gender", input.Gender),
-                ("$birth", birthDate), ("$desc", description), ("$category", categoryId), ("$at", now));
+            if (hasFieldSources) {
+                var suppliedFields = new List<string>(4);
+                if (!string.IsNullOrWhiteSpace(finalAlias)) suppliedFields.Add("Alias");
+                if (input.Gender.HasValue) suppliedFields.Add("Gender");
+                if (!string.IsNullOrWhiteSpace(birthDate)) suppliedFields.Add("BirthDate");
+                if (!string.IsNullOrWhiteSpace(description)) suppliedFields.Add("Description");
+                string sourcesJson = ActorProfileService.MarkUserEdited(null, suppliedFields, now);
+                actorId = await ScalarAsync(connection, tx, """
+                    INSERT INTO Actors(Name,NormalizedName,SortName,Alias,Gender,BirthDate,Description,ExternalId,LegacySource,LegacyId,Source,CategoryId,ProfileFieldSourcesJson,CreatedAt,UpdatedAt)
+                    VALUES($name,$normalized,$name,$alias,$gender,$birth,$desc,NULL,'User',NULL,'User',$category,$sources,$at,$at);
+                    SELECT last_insert_rowid();
+                    """, ("$name", name), ("$normalized", normalized), ("$alias", finalAlias), ("$gender", input.Gender),
+                    ("$birth", birthDate), ("$desc", description), ("$category", categoryId), ("$sources", sourcesJson), ("$at", now));
+            } else {
+                actorId = await ScalarAsync(connection, tx, """
+                    INSERT INTO Actors(Name,NormalizedName,SortName,Alias,Gender,BirthDate,Description,ExternalId,LegacySource,LegacyId,Source,CategoryId,CreatedAt,UpdatedAt)
+                    VALUES($name,$normalized,$name,$alias,$gender,$birth,$desc,NULL,'User',NULL,'User',$category,$at,$at);
+                    SELECT last_insert_rowid();
+                    """, ("$name", name), ("$normalized", normalized), ("$alias", finalAlias), ("$gender", input.Gender),
+                    ("$birth", birthDate), ("$desc", description), ("$category", categoryId), ("$at", now));
+            }
             auditId = await AuditAsync(connection, tx, "ActorCreate", "Actor", actorId, null,
                 new { Id = actorId, Name = name, Alias = finalAlias, CategoryId = categoryId });
         }
 
-        IEnumerable<long> targetMovieIds = explicitMovieIds;
+        int linked = await LinkMoviesToActorAsync(
+            connection, (SqliteTransaction)tx, actorId, explicitMovieIds, now,
+            respectManualActorsLock: false, markManualLock: true);
         if (input.AutoLinkMatchedMovies) {
             IReadOnlyList<long> matchedMovieIds = await FindMatchedMovieIdsForActorAsync(
                 connection, (SqliteTransaction)tx, finalName, SplitAliases(finalAlias));
-            targetMovieIds = explicitMovieIds.Concat(matchedMovieIds).Distinct().ToArray();
+            long[] autoOnly = matchedMovieIds.Except(explicitMovieIds).Distinct().ToArray();
+            linked += await LinkMoviesToActorAsync(
+                connection, (SqliteTransaction)tx, actorId, autoOnly, now,
+                respectManualActorsLock: true, markManualLock: false);
         }
-        int linked = await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, targetMovieIds, now);
         await tx.CommitAsync();
         LibraryCacheVersion.BumpMetadata(databasePath);
         string msg = promoted ? $"已将「{finalName}」纳入自定义演员。" : "自定义演员已创建。";
@@ -613,6 +659,7 @@ public sealed class ActorCatalogService(string databasePath)
         int created = 0, promoted = 0, merged = 0, linked = 0;
         string now = Now();
 
+        bool hasFieldSources = await ColumnExistsAsync(connection, "Actors", "ProfileFieldSourcesJson", (SqliteTransaction)tx);
         foreach (ActorRecommendationAdoptItem item in input.Items) {
             string name = ValidateName(item.Name, "演员");
             string normalized = Normalize(name);
@@ -637,9 +684,17 @@ public sealed class ActorCatalogService(string databasePath)
                 string? extraNameAlias = !string.Equals(CanonicalKey(finalName), CanonicalKey(name), StringComparison.Ordinal) ? name : null;
                 string? incomingAliases = MergeAliasStrings(alias, extraNameAlias, finalName);
                 finalAlias = MergeAliasStrings(existingAlias, incomingAliases, finalName);
-                await ExecuteAsync(connection, tx,
-                    "UPDATE Actors SET Source='User', CategoryId=COALESCE(CategoryId, $category), Alias=$alias, UpdatedAt=$at WHERE Id=$id",
-                    ("$category", categoryId), ("$alias", finalAlias), ("$at", now), ("$id", actorId));
+                if (hasFieldSources && !string.IsNullOrWhiteSpace(finalAlias) && !string.Equals(finalAlias, existingAlias, StringComparison.Ordinal)) {
+                    string? existingSourcesJson = await ReadActorFieldSourcesJsonAsync(connection, (SqliteTransaction)tx, actorId);
+                    string updatedSources = ActorProfileService.MarkUserEdited(existingSourcesJson, ["Alias"], now);
+                    await ExecuteAsync(connection, tx,
+                        "UPDATE Actors SET Source='User', CategoryId=COALESCE(CategoryId, $category), Alias=$alias, ProfileFieldSourcesJson=$sources, UpdatedAt=$at WHERE Id=$id",
+                        ("$category", categoryId), ("$alias", finalAlias), ("$sources", updatedSources), ("$at", now), ("$id", actorId));
+                } else {
+                    await ExecuteAsync(connection, tx,
+                        "UPDATE Actors SET Source='User', CategoryId=COALESCE(CategoryId, $category), Alias=$alias, UpdatedAt=$at WHERE Id=$id",
+                        ("$category", categoryId), ("$alias", finalAlias), ("$at", now), ("$id", actorId));
+                }
                 if (string.Equals(existingSource, "User", StringComparison.OrdinalIgnoreCase))
                     merged++;
                 else
@@ -647,11 +702,20 @@ public sealed class ActorCatalogService(string databasePath)
             } else {
                 finalName = name;
                 finalAlias = alias;
-                actorId = await ScalarAsync(connection, tx, """
-                    INSERT INTO Actors(Name,NormalizedName,SortName,Alias,ExternalId,LegacySource,LegacyId,Source,CategoryId,CreatedAt,UpdatedAt)
-                    VALUES($name,$normalized,$name,$alias,NULL,'User',NULL,'User',$category,$at,$at);
-                    SELECT last_insert_rowid();
-                    """, ("$name", name), ("$normalized", normalized), ("$alias", finalAlias), ("$category", categoryId), ("$at", now));
+                if (hasFieldSources) {
+                    string sourcesJson = ActorProfileService.MarkUserEdited(null, string.IsNullOrWhiteSpace(finalAlias) ? Array.Empty<string>() : ["Alias"], now);
+                    actorId = await ScalarAsync(connection, tx, """
+                        INSERT INTO Actors(Name,NormalizedName,SortName,Alias,ExternalId,LegacySource,LegacyId,Source,CategoryId,ProfileFieldSourcesJson,CreatedAt,UpdatedAt)
+                        VALUES($name,$normalized,$name,$alias,NULL,'User',NULL,'User',$category,$sources,$at,$at);
+                        SELECT last_insert_rowid();
+                        """, ("$name", name), ("$normalized", normalized), ("$alias", finalAlias), ("$category", categoryId), ("$sources", sourcesJson), ("$at", now));
+                } else {
+                    actorId = await ScalarAsync(connection, tx, """
+                        INSERT INTO Actors(Name,NormalizedName,SortName,Alias,ExternalId,LegacySource,LegacyId,Source,CategoryId,CreatedAt,UpdatedAt)
+                        VALUES($name,$normalized,$name,$alias,NULL,'User',NULL,'User',$category,$at,$at);
+                        SELECT last_insert_rowid();
+                        """, ("$name", name), ("$normalized", normalized), ("$alias", finalAlias), ("$category", categoryId), ("$at", now));
+                }
                 created++;
             }
 
@@ -662,7 +726,9 @@ public sealed class ActorCatalogService(string databasePath)
                     .Concat(autoMatched)
                     .Where(id => id > 0)
                     .Distinct();
-                linked += await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, toLink, now);
+                linked += await LinkMoviesToActorAsync(
+                    connection, (SqliteTransaction)tx, actorId, toLink, now,
+                    respectManualActorsLock: true, markManualLock: false);
             }
         }
 
@@ -833,7 +899,9 @@ public sealed class ActorCatalogService(string databasePath)
         await using var tx = await connection.BeginTransactionAsync();
         IReadOnlyList<long> matchedIds = await FindMatchedMovieIdsForActorAsync(
             connection, (SqliteTransaction)tx, name, SplitAliases(alias));
-        int linked = await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, matchedIds, Now());
+        int linked = await LinkMoviesToActorAsync(
+            connection, (SqliteTransaction)tx, actorId, matchedIds, Now(),
+            respectManualActorsLock: true, markManualLock: false);
         long totalMovies = await ScalarAsync(connection, tx,
             $"SELECT COUNT(DISTINCT m.Id) FROM MovieActors ma JOIN Movies m ON m.Id=ma.MovieId WHERE ma.ActorId=$id AND {ActiveMovieExistsSql}",
             ("$id", actorId));
@@ -934,7 +1002,9 @@ public sealed class ActorCatalogService(string databasePath)
         int totalLinked = 0;
         await using var tx = await connection.BeginTransactionAsync();
         foreach ((long actorId, List<long> movieIds) in pendingByActor) {
-            int linked = await LinkMoviesToActorAsync(connection, (SqliteTransaction)tx, actorId, movieIds.Distinct(), now);
+            int linked = await LinkMoviesToActorAsync(
+                connection, (SqliteTransaction)tx, actorId, movieIds.Distinct(), now,
+                respectManualActorsLock: true, markManualLock: false);
             if (linked > 0) {
                 updatedActors++;
                 totalLinked += linked;
@@ -1311,12 +1381,23 @@ public sealed class ActorCatalogService(string databasePath)
         return dirSegments.Any(seg => CoreKey(seg) is { Length: >= 2 } segCore && tokenCores.Contains(segCore));
     }
 
-    private static async Task<int> LinkMoviesToActorAsync(SqliteConnection connection, SqliteTransaction tx, long actorId, IEnumerable<long> movieIds, string now)
+    private static async Task<int> LinkMoviesToActorAsync(
+        SqliteConnection connection,
+        SqliteTransaction tx,
+        long actorId,
+        IEnumerable<long> movieIds,
+        string now,
+        bool respectManualActorsLock = true,
+        bool markManualLock = false)
     {
         bool hasManualEdits = await SqlitePriority.TableExistsAsync(connection, "MovieManualEdits", transaction: tx);
         int linked = 0;
         foreach (long movieId in movieIds) {
             if (await ScalarAsync(connection, tx, "SELECT COUNT(*) FROM Movies WHERE Id=$id", ("$id", movieId)) == 0) continue;
+            if (respectManualActorsLock && hasManualEdits) {
+                HashSet<string> lockedFields = await MovieManualEditLocks.ReadLockedFieldsAsync(connection, tx, movieId);
+                if (MovieManualEditLocks.IsLocked(lockedFields, "Actors")) continue;
+            }
             long nextOrder = await ScalarAsync(connection, tx, "SELECT COALESCE(MAX(SortOrder),-1)+1 FROM MovieActors WHERE MovieId=$m", ("$m", movieId));
             await using var cmd = connection.CreateCommand();
             cmd.Transaction = tx;
@@ -1327,11 +1408,21 @@ public sealed class ActorCatalogService(string databasePath)
             int rows = await cmd.ExecuteNonQueryAsync();
             if (rows > 0) {
                 linked++;
-                if (hasManualEdits)
+                if (markManualLock && hasManualEdits)
                     await ExecuteAsync(connection, tx, "INSERT OR REPLACE INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES($m,'Actors',$at)", ("$m", movieId), ("$at", now));
             }
         }
         return linked;
+    }
+
+    private static async Task<string?> ReadActorFieldSourcesJsonAsync(SqliteConnection connection, SqliteTransaction tx, long actorId)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT ProfileFieldSourcesJson FROM Actors WHERE Id=$id";
+        cmd.Parameters.AddWithValue("$id", actorId);
+        object? value = await cmd.ExecuteScalarAsync();
+        return value is null or DBNull ? null : Convert.ToString(value);
     }
 
     internal static string CanonicalKey(string? value)

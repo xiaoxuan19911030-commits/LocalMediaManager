@@ -1017,6 +1017,120 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.Equal("NAS", await TextScalar(verify, "SELECT SourceType FROM MediaFiles WHERE LibraryId=$id", ("$id", library.Id)));
     }
 
+    [Fact]
+    public async Task CrossLibraryMoveAndRenameIntoFolderLibraryRelinksWithoutDuplicateSyncOrScreenshot()
+    {
+        string localRoot = Path.Combine(root, "local-src");
+        string folderRoot = Path.Combine(root, "folder-dst");
+        Directory.CreateDirectory(localRoot);
+        Directory.CreateDirectory(folderRoot);
+
+        byte[] content = Enumerable.Range(0, 8192).Select(i => (byte)(i % 239)).ToArray();
+        string originalPath = Path.Combine(localRoot, "original-clip.mp4");
+        string movedPath = Path.Combine(folderRoot, "作者A", "renamed-clip.mp4");
+        await File.WriteAllBytesAsync(originalPath, content);
+
+        LibraryMutationResult localLib = await service.CreateLibraryAsync(new("LocalSrc", null, true, [new(localRoot)], nameof(LibraryType.Local)));
+        LibraryMutationResult folderLib = await service.CreateLibraryAsync(new("FolderDst", null, true, [new(folderRoot)], nameof(LibraryType.Folder)));
+
+        ScanLaunchResult scan1 = await service.StartScanAsync(localLib.Id, new(FullScan: true, AutoSync: true));
+        Assert.True(await service.RunQueuedScanForTestsAsync(scan1.TaskId));
+        long movieId;
+        await using (var db = await Open()) {
+            movieId = await Scalar(db, "SELECT Id FROM Movies LIMIT 1");
+            await Execute(db, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,UpdatedAt) VALUES($m,1,5,1,$at)",
+                ("$m", movieId), ("$at", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(movedPath)!);
+        File.Move(originalPath, movedPath);
+
+        ScanLaunchResult scan2 = await service.StartScanAsync(folderLib.Id, new(FullScan: false, AutoSync: true));
+        Assert.True(await service.RunQueuedScanForTestsAsync(scan2.TaskId));
+
+        await using var verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles"));
+        Assert.Equal(movieId, await Scalar(verify, "SELECT MovieId FROM MediaFiles LIMIT 1"));
+        Assert.Equal(folderLib.Id, await Scalar(verify, "SELECT LibraryId FROM MediaFiles LIMIT 1"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Sync'"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Screenshot'"));
+        Assert.Equal(5, await Scalar(verify, "SELECT UserRating FROM UserMovieState WHERE MovieId=$m", ("$m", movieId)));
+    }
+
+    [Fact]
+    public async Task ScanNewDirectoryBeforeOldDirectoryRelinksMissingVideoWithoutDuplicateRow()
+    {
+        string oldRoot = Path.Combine(root, "std-old");
+        string newRoot = Path.Combine(root, "std-new");
+        Directory.CreateDirectory(oldRoot);
+        Directory.CreateDirectory(newRoot);
+
+        string oldVideo = Path.Combine(oldRoot, "SONE-555.mp4");
+        string newVideo = Path.Combine(newRoot, "SONE-555-UC.mp4");
+        await File.WriteAllBytesAsync(oldVideo, Enumerable.Range(0, 4096).Select(i => (byte)(i % 199)).ToArray());
+
+        var extractorService = new LibraryWorkflowService(Database, new MovieNumberExtractor(FindMovieNumberRules()));
+        LibraryMutationResult oldLib = await extractorService.CreateLibraryAsync(new("OldStd", null, true, [new(oldRoot)], nameof(LibraryType.Standard)));
+        LibraryMutationResult newLib = await extractorService.CreateLibraryAsync(new("NewStd", null, true, [new(newRoot)], nameof(LibraryType.Standard)));
+
+        ScanLaunchResult scanOld = await extractorService.StartScanAsync(oldLib.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await extractorService.RunQueuedScanForTestsAsync(scanOld.TaskId));
+        long movieId;
+        await using (var db = await Open()) movieId = await Scalar(db, "SELECT Id FROM Movies LIMIT 1");
+
+        // Re-encode / slightly alter file bytes and move+rename to newLib WITHOUT scanning oldLib first (old row still ExistsState='Present')
+        await File.WriteAllBytesAsync(newVideo, Enumerable.Range(0, 5000).Select(i => (byte)((i + 17) % 211)).ToArray());
+        File.Delete(oldVideo);
+
+        ScanLaunchResult scanNew = await extractorService.StartScanAsync(newLib.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await extractorService.RunQueuedScanForTestsAsync(scanNew.TaskId));
+
+        await using var verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$m", ("$m", movieId)));
+        Assert.Equal(newLib.Id, await Scalar(verify, "SELECT LibraryId FROM MediaFiles WHERE MovieId=$m", ("$m", movieId)));
+        Assert.Equal(Path.GetFullPath(newVideo), await TextScalar(verify, "SELECT FilePath FROM MediaFiles WHERE MovieId=$m", ("$m", movieId)));
+    }
+
+    [Fact]
+    public async Task LegacyUnfingerprintedLargeVideoMoveAndRenameRelinksByUniqueSizeAndUpgradesFingerprint()
+    {
+        string video = Path.Combine(MediaRoot, "old-legacy-name.mp4");
+        string moved = Path.Combine(MediaRoot, "sub", "renamed-legacy.mp4");
+        const long sizeBytes = 10L * 1024 * 1024 + 12345;
+        await using (var fs = new FileStream(video, FileMode.Create, FileAccess.Write)) {
+            fs.SetLength(sizeBytes);
+            fs.Position = 0;
+            fs.Write([0xAA, 0xBB, 0xCC, 0xDD]);
+        }
+
+        LibraryMutationResult lib = await service.CreateLibraryAsync(new("LegacyLocal", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(42,'','old-legacy-name',0,0,'pending','Legacy',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,FileHash,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES(42,42,$lib,$p,$p,'old-legacy-name.mp4','.mp4',$sz,'','Video','Local',1,'Present',$at,$at);
+                """, ("$lib", lib.Id), ("$p", Path.GetFullPath(video)), ("$sz", sizeBytes), ("$at", at));
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+        File.Move(video, moved);
+
+        ScanLaunchResult rescan = await service.StartScanAsync(lib.Id, new(FullScan: false, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(rescan.TaskId));
+
+        await using var verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(42, await Scalar(verify, "SELECT MovieId FROM MediaFiles LIMIT 1"));
+        Assert.Equal(Path.GetFullPath(moved), await TextScalar(verify, "SELECT FilePath FROM MediaFiles WHERE Id=42"));
+        string? upgradedHash = await TextScalar(verify, "SELECT FileHash FROM MediaFiles WHERE Id=42");
+        Assert.NotNull(upgradedHash);
+        Assert.StartsWith("sample-v1:", upgradedHash);
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

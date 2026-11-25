@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -14,6 +15,8 @@ public sealed record FnosMediaPathSelectionDto(
     string Message);
 
 public sealed record FnosMediaPathCommand(string Path);
+public sealed record FnosPathDisplayMappingItemDto(string ContainerPrefix, string DisplayPrefix);
+public sealed record FnosPathDisplayMappingsDto(bool Enabled, IReadOnlyList<FnosPathDisplayMappingItemDto> Mappings);
 
 /// <summary>
 /// Converts fnOS host paths into their stable, independently mounted container roots.
@@ -37,8 +40,13 @@ public sealed class FnosPathSelectionService
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
     }, LazyThreadSafetyMode.ExecutionAndPublication);
     private readonly IReadOnlyDictionary<string, string> mediaHostRoots;
+    private readonly IReadOnlyDictionary<string, string> containerToHostRoots;
+    private readonly ConcurrentDictionary<string, string> resolvedRootDisplays = new(StringComparer.Ordinal);
 
-    public FnosPathSelectionService(string? configuredMediaHostPaths)
+    public FnosPathSelectionService(
+        string? configuredMediaHostPaths,
+        string? configuredStorageHostPaths = null,
+        string? configuredHostDataPath = null)
     {
         try
         {
@@ -48,6 +56,26 @@ public sealed class FnosPathSelectionService
                 ?? new Dictionary<string, string>(StringComparer.Ordinal);
         }
         catch { mediaHostRoots = new Dictionary<string, string>(StringComparer.Ordinal); }
+
+        var reverse = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach ((string hostPath, string containerPath) in mediaHostRoots)
+            reverse[containerPath] = hostPath;
+        try
+        {
+            Dictionary<string, string>? storageMap = JsonSerializer.Deserialize<Dictionary<string, string>>(configuredStorageHostPaths ?? "");
+            if (storageMap is not null) {
+                foreach ((string hostRaw, string targetRaw) in storageMap) {
+                    string? host = NormalizePosixPath(hostRaw);
+                    string? target = NormalizePosixPath(targetRaw);
+                    if (host is not null && target is ("/media-storage" or "/backup-storage"))
+                        reverse[target] = host;
+                }
+            }
+        }
+        catch { }
+        if (NormalizePosixPath(configuredHostDataPath) is string normalizedHostData)
+            reverse["/data"] = normalizedHostData;
+        containerToHostRoots = reverse;
     }
 
     public async Task<FnosMediaPathSelectionDto> ResolveSelectedHostPathAsync(string path, CancellationToken token)
@@ -70,15 +98,50 @@ public sealed class FnosPathSelectionService
     public async Task<FnosMediaPathSelectionDto> DescribeServerPathAsync(string path, CancellationToken token)
     {
         string? serverPath = NormalizePosixPath(path);
-        if (serverPath is null || !IsInside(serverPath, MediaContainerRoot))
-            return Unsupported("服务器媒体路径必须位于媒体挂载内。", "无效媒体目录");
-        string? root = mediaHostRoots.Values.FirstOrDefault(value => IsInside(serverPath, value));
-        if (root is null)
+        if (serverPath is null)
+            return Unsupported("服务器媒体路径必须位于有效目录内。", "无效媒体目录");
+        string? root = containerToHostRoots.Keys
+            .Where(candidate => IsInside(serverPath, candidate))
+            .OrderByDescending(candidate => candidate.Length)
+            .FirstOrDefault();
+        if (root is null) {
+            if (!IsInside(serverPath, MediaContainerRoot))
+                return Unsupported("服务器媒体路径必须位于已挂载目录内。", serverPath);
             return new(mediaHostRoots.Count > 0, true, false, serverPath, FriendlyServerPath(serverPath), "当前目录可由服务器访问；fnOS 语义位置需在应用设置中确认。");
+        }
         string relative = serverPath.Length == root.Length ? "" : serverPath[(root.Length + 1)..];
-        string hostPath = relative.Length == 0 ? mediaHostRoots.First(item => item.Value == root).Key : $"{mediaHostRoots.First(item => item.Value == root).Key}/{relative}";
-        string display = await SemanticPathAsync(hostPath, token) ?? FriendlyFallback(hostPath);
+        string hostRoot = containerToHostRoots[root];
+        string hostPath = relative.Length == 0 ? hostRoot : $"{hostRoot}/{relative}";
+        string rootDisplay = await ResolveRootDisplayAsync(root, hostRoot, token);
+        string display = relative.Length == 0
+            ? rootDisplay
+            : $"{rootDisplay} > {string.Join(" > ", relative.Split('/', StringSplitOptions.RemoveEmptyEntries))}";
+        if (relative.Length > 0 && await SemanticPathAsync(hostPath, token) is string exactDisplay)
+            display = exactDisplay;
         return new(true, true, false, serverPath, display, "当前服务器媒体目录。");
+    }
+
+    public async Task<FnosPathDisplayMappingsDto> GetPathDisplayMappingsAsync(CancellationToken token)
+    {
+        if (containerToHostRoots.Count == 0)
+            return new(false, Array.Empty<FnosPathDisplayMappingItemDto>());
+        var items = new List<FnosPathDisplayMappingItemDto>(containerToHostRoots.Count);
+        foreach ((string containerPrefix, string hostRoot) in containerToHostRoots
+            .OrderByDescending(pair => pair.Key.Length)
+            .ThenBy(pair => pair.Key, StringComparer.Ordinal)) {
+            string displayPrefix = await ResolveRootDisplayAsync(containerPrefix, hostRoot, token);
+            items.Add(new(containerPrefix, displayPrefix));
+        }
+        return new(items.Count > 0, items);
+    }
+
+    private async Task<string> ResolveRootDisplayAsync(string containerRoot, string hostRoot, CancellationToken token)
+    {
+        if (resolvedRootDisplays.TryGetValue(containerRoot, out string? cached))
+            return cached;
+        string display = await SemanticPathAsync(hostRoot, token) ?? FriendlyFallback(hostRoot);
+        resolvedRootDisplays.TryAdd(containerRoot, display);
+        return display;
     }
 
     internal static string? NormalizePosixPath(string? value)

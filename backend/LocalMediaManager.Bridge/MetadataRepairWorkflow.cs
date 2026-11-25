@@ -1064,6 +1064,8 @@ public sealed class MetadataRepairWorkflow(
         IReadOnlyDictionary<string, long> precheckedSizes, IReadOnlySet<string> precheckedExisting, CancellationToken token)
     {
         if (item.CandidatePath is null) return false;
+        HashSet<string> protectedTypes = await MovieManualEditLocks.ReadProtectedMovieImageTypesAsync(connection, transaction, item.MovieId, token);
+        if (protectedTypes.Contains(MediaStoragePathResolver.NormalizeResourceType(item.ResourceType))) return false;
         if (item.ResourceType is "Poster" or "Fanart"
             && await HasValidResourceAsync(connection, transaction, item.MovieId, item.ResourceType, precheckedExisting, token)) return false;
         if (await ExactImagePathExistsAsync(connection, transaction, item.MovieId, item.ResourceType, item.CandidatePath, token)) return false;

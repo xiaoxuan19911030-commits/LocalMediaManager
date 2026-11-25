@@ -716,14 +716,16 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             if (path is null) continue;
             ImageValidationResult validation = await ImageFileValidator.ValidateAsync(path, null, cancellationToken, readValidationMemo);
             if (!validation.Valid) continue;
+            bool hasProtectedAvatar = await MovieManualEditLocks.HasProtectedActorAvatarAsync(connection, null, actorId, cancellationToken);
             await using SqliteCommand insert = connection.CreateCommand();
             insert.CommandText = """
                 INSERT OR IGNORE INTO Images(MovieId,ActorId,ImageType,FilePath,Width,Height,FileSize,FileHash,IsPrimary,SourceProvider,Ownership,IsLocked,IsDerived,ContentType,ValidationStatus,ValidatedAt,CreatedAt,UpdatedAt)
-                VALUES(NULL,$actor,'ActorAvatar',$path,$width,$height,$size,$hash,1,'LegacyFile','Legacy',0,0,$content,'Valid',$at,$at,$at)
+                VALUES(NULL,$actor,'ActorAvatar',$path,$width,$height,$size,$hash,$primary,'LegacyFile','Legacy',0,0,$content,'Valid',$at,$at,$at)
                 """;
             insert.Parameters.AddWithValue("$actor", actorId); insert.Parameters.AddWithValue("$path", path);
             insert.Parameters.AddWithValue("$width", validation.Width); insert.Parameters.AddWithValue("$height", validation.Height);
             insert.Parameters.AddWithValue("$size", validation.FileSize); insert.Parameters.AddWithValue("$hash", validation.Sha256 ?? "");
+            insert.Parameters.AddWithValue("$primary", hasProtectedAvatar ? 0 : 1);
             insert.Parameters.AddWithValue("$content", validation.ContentType ?? "application/octet-stream"); insert.Parameters.AddWithValue("$at", Now());
             imported += await insert.ExecuteNonQueryAsync(cancellationToken);
         }

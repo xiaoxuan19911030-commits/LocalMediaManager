@@ -865,6 +865,28 @@ public sealed class MetadataCompletionWorkflowTests : IAsyncLifetime
         Assert.Equal(0, preview.Counts.PlannedNetworkMovies);
     }
 
+    [Fact]
+    public async Task ExecutionRespectsMovieManualEditsAddedAfterDryRun()
+    {
+        await ExecuteAsync("CREATE TABLE IF NOT EXISTS MovieManualEdits(MovieId INTEGER NOT NULL, FieldName TEXT NOT NULL, UpdatedAt TEXT NOT NULL, PRIMARY KEY(MovieId, FieldName));");
+        await ExecuteAsync("UPDATE Movies SET Description=NULL WHERE Id=1;");
+        MetadataCompletionWorkflow service = CreateService(new FakeProviderClient(DefaultMetadata("MetaTube", "SONE-001", "Provider Desc")));
+
+        MetadataCompletionPreview preview = await ScanAsync(service, Only("Description"));
+        Assert.Equal("PreviewReady", preview.Status);
+
+        // User manually edits & locks Description AFTER DryRun but BEFORE Execute
+        await ExecuteAsync("UPDATE Movies SET Description='User Final Desc' WHERE Id=1;");
+        await ExecuteAsync("INSERT INTO MovieManualEdits(MovieId,FieldName,UpdatedAt) VALUES(1,'Description',$at)", ("$at", Now()));
+
+        await service.ExecuteConfirmedAsync(preview.TaskId, preview.ConfirmationToken);
+        await service.ProcessPendingOnceAsync();
+        MetadataCompletionPreview result = await service.GetAsync(preview.TaskId);
+
+        Assert.Equal("User Final Desc", await TextAsync("SELECT Description FROM Movies WHERE Id=1"));
+        Assert.Equal("Skipped", Assert.Single(result.Items).Status);
+    }
+
     private async Task<MetadataCompletionPreview> ExecuteAsync(MetadataCompletionWorkflow service, MetadataCompletionScanCommand options)
     {
         MetadataCompletionPreview preview = await ScanAsync(service, options);

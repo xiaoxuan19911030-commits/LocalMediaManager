@@ -29,16 +29,31 @@ public sealed partial class SafeDeleteWorkflowService
         var hitKeys = new HashSet<string>(StringComparer.Ordinal);
         if (aliasToKey.Count == 0) return hitKeys;
 
+        bool hasActors = await HasTableAsync(db, "Actors", token, tx);
+        var clauses = new List<string>(6);
+        foreach (var (table, column, owner) in new[] {
+            ("Movies", "NfoPath", "Id"),
+            ("MediaFiles", "FilePath", "MovieId"),
+            ("Images", "FilePath", "MovieId"),
+            ("NfoDocuments", "FilePath", "MovieId"),
+            ("ImageCacheEntries", "CachePath", "MovieId"),
+            ("ImageCacheEntries", "SourceImagePath", "MovieId"),
+        }) {
+            if (!await HasTableAsync(db, table, token, tx)) continue;
+            string liveOwnerFilter = table switch {
+                "Movies" => string.Empty,
+                "Images" or "ImageCacheEntries" => hasActors
+                    ? $" AND (({table}.{owner} IS NOT NULL AND EXISTS(SELECT 1 FROM Movies m WHERE m.Id={table}.{owner})) OR ({table}.{owner} IS NULL AND {table}.ActorId IS NOT NULL AND EXISTS(SELECT 1 FROM Actors a WHERE a.Id={table}.ActorId)))"
+                    : $" AND ({table}.{owner} IS NOT NULL AND EXISTS(SELECT 1 FROM Movies m WHERE m.Id={table}.{owner}))",
+                _ => $" AND {table}.{owner} IS NOT NULL AND EXISTS(SELECT 1 FROM Movies m WHERE m.Id={table}.{owner})",
+            };
+            clauses.Add($"SELECT {column} FROM {table} WHERE {column} IN (SELECT value FROM json_each($paths)){liveOwnerFilter}");
+        }
+        if (clauses.Count == 0) return hitKeys;
+
         await using var q = db.CreateCommand();
         q.Transaction = tx;
-        q.CommandText = string.Join(" UNION ALL ", new[] {
-            ("Movies", "NfoPath"),
-            ("MediaFiles", "FilePath"),
-            ("Images", "FilePath"),
-            ("NfoDocuments", "FilePath"),
-            ("ImageCacheEntries", "CachePath"),
-            ("ImageCacheEntries", "SourceImagePath"),
-        }.Select(p => $"SELECT {p.Item2} FROM {p.Item1} WHERE {p.Item2} IN (SELECT value FROM json_each($paths))"));
+        q.CommandText = string.Join(" UNION ALL ", clauses);
         q.Parameters.AddWithValue("$paths", JsonSerializer.Serialize(aliasToKey.Keys.ToArray()));
         await using var rows = await q.ExecuteReaderAsync(token);
         while (await rows.ReadAsync(token)) {

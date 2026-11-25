@@ -20,6 +20,7 @@ import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
 import { selectFolder } from '@/services/pathPicker'
+import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { formatBytes, pathBaseName } from '@/utils/format'
 import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaItem, NamedItem, OrganizerLaunchResult, OrganizerPreview } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
@@ -226,7 +227,9 @@ function editionChipColor(part: string): 'success' | 'secondary' | 'info' | 'def
 }
 
 function DuplicateMovieRow({ item, rule, keep, onKeep, onOpen }: { item: DuplicateMovie; rule: DuplicateGroup['rule']; keep: boolean; onKeep: () => void; onOpen: () => void }) {
+  useVisiblePathMappings()
   const editionParts = (item.edition || '').split('·').map((part) => part.trim()).filter(Boolean)
+  const visiblePath = item.filePath ? formatVisiblePath(item.filePath) : '无文件路径'
   return <Paper variant="outlined" sx={{ p: 1, borderRadius: 2, bgcolor: keep ? 'action.selected' : 'background.paper' }}>
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'auto 76px minmax(0,1fr)', md: 'auto 88px minmax(210px,1.1fr) minmax(220px,1fr) minmax(260px,1.2fr) auto' }, gap: 1.25, alignItems: 'center' }}>
       <Radio checked={keep} onChange={onKeep} slotProps={{ input: { 'aria-label': `保留 ${item.code || item.title || item.movieId}` } }}/>
@@ -254,7 +257,7 @@ function DuplicateMovieRow({ item, rule, keep, onKeep, onOpen }: { item: Duplica
       </Stack>
       <Stack sx={{ minWidth: 0, display: { xs: 'none', md: 'flex' } }}>
         <Typography variant="body2" noWrap>媒体库：{item.libraryName || item.sourceType || '未归属'}</Typography>
-        <Tooltip title={item.filePath || '无文件路径'}><Typography variant="body2" color="text.secondary" noWrap>路径：{item.filePath || '无文件路径'}</Typography></Tooltip>
+        <Tooltip title={visiblePath}><Typography variant="body2" color="text.secondary" noWrap>路径：{visiblePath}</Typography></Tooltip>
         <Typography variant="body2" color="text.secondary">重复原因：{duplicateReasonLabel(rule)}</Typography>
       </Stack>
       <Button size="small" variant="outlined" startIcon={<OpenInNewRoundedIcon/>} onClick={onOpen} sx={{ gridColumn: { xs: '2 / 4', md: 'auto' }, justifySelf: { xs: 'start', md: 'end' } }}>详情</Button>

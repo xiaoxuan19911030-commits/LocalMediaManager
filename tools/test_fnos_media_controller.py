@@ -46,7 +46,7 @@ class FakeController(m.Controller):
         self.paths, self.operations, self.states = [], [], []
         self.server = {'Id': 'server-old', 'State': {'Running': True}, 'Mounts': [
             {'Type': 'bind', 'Source': self.var + '/data', 'Destination': '/data', 'RW': True}],
-            'Config': {'Image': self.image, 'Env': ['LMM_MEDIA_AUTHORIZED=0', 'LMM_LIBRARY_ROOTS=', 'LMM_FNOS_MEDIA_MOUNTS=', 'LMM_IMAGE_ROOT=/data/MediaStorage', 'LMM_BACKUP_ROOT=/data/data/backups']}}
+            'Config': {'Image': self.image, 'Env': ['LMM_MEDIA_AUTHORIZED=0', 'LMM_LIBRARY_ROOTS=', 'LMM_FNOS_MEDIA_MOUNTS=', 'LMM_FNOS_STORAGE_MOUNTS=', 'LMM_IMAGE_ROOT=/data/MediaStorage', 'LMM_BACKUP_ROOT=/data/data/backups']}}
         self.gateway = {'Id': 'gateway-fixed', 'State': {'Running': True}, 'Config': {'Image': 'nginx:1.27-alpine'}}
 
     def current_paths(self):
@@ -69,7 +69,7 @@ class FakeController(m.Controller):
             if self.server is None:
                 self.server = {'Id': 'server-created', 'State': {'Running': True}, 'Mounts': [
                     {'Type': 'bind', 'Source': self.var + '/data', 'Destination': '/data', 'RW': True}],
-                    'Config': {'Image': self.image, 'Env': ['LMM_IMAGE_ROOT=/data/MediaStorage', 'LMM_BACKUP_ROOT=/data/data/backups']}}
+                    'Config': {'Image': self.image, 'Env': ['LMM_FNOS_STORAGE_MOUNTS=', 'LMM_IMAGE_ROOT=/data/MediaStorage', 'LMM_BACKUP_ROOT=/data/data/backups']}}
             self.server['Id'] = 'server-updated'
             self.server['State']['Running'] = True
             self.server['Mounts'] = [
@@ -86,6 +86,7 @@ class FakeController(m.Controller):
                 self.server['Mounts'].append({'Type': 'bind', 'Source': path, 'Destination': target, 'RW': True})
             image_root = '/data/MediaStorage'
             backup_root = '/data/data/backups'
+            storage_mapping = {}
             if document:
                 for custom_target in (m.MEDIA_STORAGE_CONTAINER_ROOT, m.BACKUP_STORAGE_CONTAINER_ROOT):
                     match = re.search(
@@ -95,6 +96,7 @@ class FakeController(m.Controller):
                     if match:
                         unescaped = match.group(1).replace("''", "'").replace('$$', '$')
                         self.server['Mounts'].append({'Type': 'bind', 'Source': unescaped, 'Destination': custom_target, 'RW': True})
+                        storage_mapping[unescaped] = custom_target
                 image_match = re.search(r'^      LMM_IMAGE_ROOT: ([^\n]+)$', document, re.M)
                 backup_match = re.search(r'^      LMM_BACKUP_ROOT: ([^\n]+)$', document, re.M)
                 if image_match:
@@ -104,6 +106,7 @@ class FakeController(m.Controller):
             self.server['Config']['Env'] = ['LMM_MEDIA_AUTHORIZED=' + ('1' if self.paths else '0'),
                                             'LMM_LIBRARY_ROOTS=' + ','.join(roots),
                                             'LMM_FNOS_MEDIA_MOUNTS=' + (json.dumps(mapping, separators=(',', ':')) if mapping else ''),
+                                            'LMM_FNOS_STORAGE_MOUNTS=' + (json.dumps(storage_mapping, separators=(',', ':')) if storage_mapping else ''),
                                             'LMM_IMAGE_ROOT=' + image_root,
                                             'LMM_BACKUP_ROOT=' + backup_root]
         return ''
@@ -221,8 +224,16 @@ class ControllerTests(unittest.TestCase):
         self.assertIn('target: /backup-storage', rendered)
         self.assertIn('LMM_IMAGE_ROOT: /media-storage', rendered)
         self.assertIn('LMM_BACKUP_ROOT: /backup-storage', rendered)
+        expected_storage_mounts = json.dumps({
+            str(media.resolve()): '/media-storage',
+            str(backup.resolve()): '/backup-storage',
+        }, separators=(',', ':'))
+        self.assertIn("LMM_FNOS_STORAGE_MOUNTS: '" + expected_storage_mounts + "'", rendered)
         self.assertIn('read_only: false', rendered)
         self.assertIn('create_host_path: false', rendered)
+        self.c.paths = [host]
+        self.c.reconcile()
+        self.assertTrue(self.c.matches(self.c.server, self.c.paths, storage))
 
     def test_custom_storage_mounts_allow_authorized_root_itself(self):
         authorized = Path(self.root / 'authorized-root')

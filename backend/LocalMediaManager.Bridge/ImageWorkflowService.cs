@@ -502,8 +502,24 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             validated.Add((path, validation));
         }
 
+        var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var incomingPathSet = new HashSet<string>(validated.Select(v => v.Path), pathComparer);
+        var replacedRows = new List<(string Path, string? Hash, long Size)>();
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await using (SqliteCommand oldQuery = connection.CreateCommand())
+        {
+            oldQuery.Transaction = transaction;
+            oldQuery.CommandText = "SELECT FilePath,FileHash,COALESCE(FileSize,0) FROM Images WHERE MovieId=$movie AND ImageType='Screenshot' AND SourceProvider='GeneratedCover' AND FilePath IS NOT NULL";
+            oldQuery.Parameters.AddWithValue("$movie", movieId);
+            await using SqliteDataReader reader = await oldQuery.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                string oldPath = reader.GetString(0);
+                if (!incomingPathSet.Contains(oldPath))
+                    replacedRows.Add((oldPath, reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetInt64(2)));
+            }
+        }
         await ExecuteAsync(connection, transaction,
             "DELETE FROM Images WHERE MovieId=$movie AND ImageType='Screenshot' AND SourceProvider='GeneratedCover'",
             cancellationToken, ("$movie", movieId));
@@ -514,6 +530,24 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                 "GeneratedCover", cancellationToken, transaction);
         }
         await transaction.CommitAsync(cancellationToken);
+        foreach ((string oldPath, string? oldHash, long oldSize) in replacedRows.DistinctBy(r => r.Path, pathComparer))
+        {
+            long refCount = await ScalarLongAsync(connection, null,
+                OperatingSystem.IsWindows()
+                    ? "SELECT COUNT(*) FROM Images WHERE lower(FilePath)=lower($path)"
+                    : "SELECT COUNT(*) FROM Images WHERE FilePath=$path",
+                cancellationToken, ("$path", oldPath));
+            if (refCount > 0) continue;
+            if (await IsInsideControlledImageRootAsync(oldPath, cancellationToken))
+            {
+                TryDelete(oldPath);
+                if (File.Exists(oldPath))
+                {
+                    await SafeDeleteWorkflowService.RetainFileResourceAsync(connection, null, movieId, "Screenshot", oldPath, oldHash, oldSize, cancellationToken);
+                    await SafeDeleteWorkflowService.MarkOrphanScanStaleAsync(connection, null, cancellationToken);
+                }
+            }
+        }
         LibraryCacheVersion.BumpMetadata(databasePath);
         SmartOrganizationReader.Invalidate(databasePath);
         await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
@@ -530,7 +564,16 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         CancellationToken cancellationToken, SqliteTransaction? transaction = null)
     {
         string at = Now();
-        if (primary) await ExecuteAsync(connection, transaction, "UPDATE Images SET IsPrimary=0,UpdatedAt=$at WHERE MovieId=$movie AND ImageType=$type AND IsLocked=0",
+        bool effectivePrimary = primary;
+        bool isUser = string.Equals(ownership, "User", StringComparison.OrdinalIgnoreCase);
+        if (effectivePrimary && !isUser) {
+            long protectedPrimaryCount = await ScalarLongAsync(connection, transaction,
+                "SELECT COUNT(*) FROM Images WHERE MovieId=$movie AND ActorId IS NULL AND ImageType=$type AND IsPrimary=1 AND (IsLocked=1 OR Ownership='User')",
+                cancellationToken, ("$movie", movieId), ("$type", type));
+            if (protectedPrimaryCount > 0)
+                effectivePrimary = false;
+        }
+        if (effectivePrimary) await ExecuteAsync(connection, transaction, "UPDATE Images SET IsPrimary=0,UpdatedAt=$at WHERE MovieId=$movie AND ImageType=$type AND IsLocked=0 AND COALESCE(Ownership,'')<>'User'",
             cancellationToken, ("$at", at), ("$movie", movieId), ("$type", type));
         await ExecuteAsync(connection, transaction, """
             INSERT INTO Images(MovieId,ActorId,ImageType,FilePath,Width,Height,FileSize,FileHash,IsPrimary,SourceProvider,
@@ -539,7 +582,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                 CASE WHEN $ownership='User' THEN 1 ELSE 0 END,$derived,$content,'Valid',$at)
             """, cancellationToken, ("$movie", movieId), ("$type", type), ("$path", path), ("$width", validation.Width),
             ("$height", validation.Height), ("$size", validation.FileSize), ("$hash", validation.Sha256),
-            ("$primary", primary ? 1 : 0), ("$provider", provider), ("$at", at), ("$ownership", ownership),
+            ("$primary", effectivePrimary ? 1 : 0), ("$provider", provider), ("$at", at), ("$ownership", ownership),
             ("$derived", derived ? 1 : 0), ("$content", validation.ContentType));
     }
 
@@ -744,9 +787,14 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
     }
 
     private static async Task<long> ScalarLongAsync(SqliteConnection connection, string sql, CancellationToken token,
-        params (string Name, object? Value)[] parameters)
+        params (string Name, object? Value)[] parameters) =>
+        await ScalarLongAsync(connection, null, sql, token, parameters);
+
+    private static async Task<long> ScalarLongAsync(SqliteConnection connection, SqliteTransaction? transaction, string sql,
+        CancellationToken token, params (string Name, object? Value)[] parameters)
     {
         await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = sql;
         foreach ((string name, object? value) in parameters) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
         return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0L);
@@ -1385,12 +1433,15 @@ public sealed class ImageGenerationTaskService(
     {
         // Automatic screenshots are a fallback only. A manual or formal
         // poster must remain the effective cover and must not be demoted.
+        HashSet<string> protectedTypes = await MovieManualEditLocks.ReadProtectedMovieImageTypesAsync(databasePath, movieId, token);
+        if (protectedTypes.Contains("Poster") || protectedTypes.Contains("GeneratedCard") || protectedTypes.Contains("Screenshot"))
+            return false;
         ResolvedCover? existing = await new CoverResolver(databasePath).ResolveAsync(movieId, token);
         if (existing is not null && existing.Source is "Manual" or "Provider" or "NFO")
             return false;
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
         await ExecuteAsync(connection,
-            "UPDATE Images SET IsPrimary=CASE WHEN lower(FilePath)=lower($path) THEN 1 ELSE 0 END,UpdatedAt=$at WHERE MovieId=$movie AND ImageType='Screenshot'",
+            "UPDATE Images SET IsPrimary=CASE WHEN lower(FilePath)=lower($path) THEN 1 ELSE 0 END,UpdatedAt=$at WHERE MovieId=$movie AND ImageType='Screenshot' AND IsLocked=0 AND COALESCE(Ownership,'')<>'User'",
             token, ("$path", recommendedPath), ("$at", Now()), ("$movie", movieId));
         await ExecuteAsync(connection,
             "UPDATE Movies SET CoverSource='Screenshot',ScreenshotStatus='Completed',UpdatedAt=$at WHERE Id=$movie",
@@ -1704,9 +1755,14 @@ public sealed class ImageGenerationTaskService(
     }
 
     private static async Task<long> ScalarLongAsync(SqliteConnection connection, string sql, CancellationToken token,
-        params (string Name, object? Value)[] parameters)
+        params (string Name, object? Value)[] parameters) =>
+        await ScalarLongAsync(connection, null, sql, token, parameters);
+
+    private static async Task<long> ScalarLongAsync(SqliteConnection connection, SqliteTransaction? transaction, string sql,
+        CancellationToken token, params (string Name, object? Value)[] parameters)
     {
         await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = sql;
         foreach ((string name, object? value) in parameters) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
         return Convert.ToInt64(await command.ExecuteScalarAsync(token) ?? 0L);

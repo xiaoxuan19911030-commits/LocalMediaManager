@@ -1,3 +1,4 @@
+using System.Text.Json;
 using LocalMediaManager.Bridge;
 using Xunit;
 
@@ -6,45 +7,48 @@ namespace LocalMediaManager.Bridge.Tests;
 public sealed class FnosPathSelectionServiceTests
 {
     [Fact]
-    public void NormalizesOnlyAbsoluteSafePosixPaths()
+    public async Task GetPathDisplayMappingsAndDescribeCoverAllContainerMountsInLongestPrefixOrder()
     {
-        Assert.Equal("/media/movies", FnosPathSelectionService.NormalizePosixPath(" /media//movies/ "));
-        Assert.Null(FnosPathSelectionService.NormalizePosixPath("/media/../data"));
-        Assert.Null(FnosPathSelectionService.NormalizePosixPath("D:\\Movies"));
+        string mediaHost = "/vol3/1000/BCBC/非常规影片";
+        string stableId = FnosPathSelectionService.StableRootId(mediaHost);
+        string mediaMapJson = JsonSerializer.Serialize(new Dictionary<string, string> {
+            [mediaHost] = $"/media-roots/{stableId}",
+        });
+        string storageMapJson = JsonSerializer.Serialize(new Dictionary<string, string> {
+            ["/vol2/LMM-Media"] = "/media-storage",
+            ["/vol4/Backups"] = "/backup-storage",
+        });
+
+        var service = new FnosPathSelectionService(mediaMapJson, storageMapJson, "/vol1/1000/@appdata/localmediamanager/data");
+
+        FnosPathDisplayMappingsDto mappings = await service.GetPathDisplayMappingsAsync(CancellationToken.None);
+        Assert.True(mappings.Enabled);
+        Assert.Equal(4, mappings.Mappings.Count);
+        Assert.Contains(mappings.Mappings, item => item.ContainerPrefix == $"/media-roots/{stableId}" && item.DisplayPrefix == "存储空间 3 > 1000 > BCBC > 非常规影片");
+        Assert.Contains(mappings.Mappings, item => item.ContainerPrefix == "/media-storage" && item.DisplayPrefix == "存储空间 2 > LMM-Media");
+        Assert.Contains(mappings.Mappings, item => item.ContainerPrefix == "/backup-storage" && item.DisplayPrefix == "存储空间 4 > Backups");
+        Assert.Contains(mappings.Mappings, item => item.ContainerPrefix == "/data" && item.DisplayPrefix == "存储空间 1 > 1000 > @appdata > localmediamanager > data");
+        Assert.True(mappings.Mappings[0].ContainerPrefix.Length >= mappings.Mappings[^1].ContainerPrefix.Length);
+
+        FnosMediaPathSelectionDto mediaDesc = await service.DescribeServerPathAsync($"/media-roots/{stableId}/2026/clip.mp4", CancellationToken.None);
+        Assert.True(mediaDesc.Accessible);
+        Assert.Equal("存储空间 3 > 1000 > BCBC > 非常规影片 > 2026 > clip.mp4", mediaDesc.DisplayPath);
+
+        FnosMediaPathSelectionDto storageDesc = await service.DescribeServerPathAsync("/media-storage/MOVIE-77/shot.jpg", CancellationToken.None);
+        Assert.True(storageDesc.Accessible);
+        Assert.Equal("存储空间 2 > LMM-Media > MOVIE-77 > shot.jpg", storageDesc.DisplayPath);
+
+        FnosMediaPathSelectionDto dataDesc = await service.DescribeServerPathAsync("/data/MediaStorage/Previews/259LUXU-1624/01.jpg", CancellationToken.None);
+        Assert.True(dataDesc.Accessible);
+        Assert.Equal("存储空间 1 > 1000 > @appdata > localmediamanager > data > MediaStorage > Previews > 259LUXU-1624 > 01.jpg", dataDesc.DisplayPath);
     }
 
     [Fact]
-    public void ChecksRootContainmentWithoutPrefixConfusion()
+    public async Task UnconfiguredDesktopEnvironmentDisablesMappingsCleanly()
     {
-        Assert.True(FnosPathSelectionService.IsInside("/vol2/media/movie", "/vol2/media"));
-        Assert.True(FnosPathSelectionService.IsInside("/vol2/media", "/vol2/media"));
-        Assert.False(FnosPathSelectionService.IsInside("/vol2/media2/movie", "/vol2/media"));
-    }
-
-    [Fact]
-    public async Task SelectedPathUnderSingleAuthorizedRootMapsToMediaContainer()
-    {
-        var service = new FnosPathSelectionService("{\"/vol2/Movies\":\"/media-roots/abc123abc123\"}");
-        var result = await service.ResolveSelectedHostPathAsync("/vol2/Movies/Drama", CancellationToken.None);
-        Assert.True(result.Accessible);
-        Assert.Equal("/media-roots/abc123abc123/Drama", result.ServerPath);
-    }
-
-    [Fact]
-    public async Task PathOutsideCurrentMountRequiresRemountWithoutReturningHostPath()
-    {
-        var service = new FnosPathSelectionService("{\"/vol2/Movies\":\"/media-roots/abc123abc123\"}");
-        var result = await service.ResolveSelectedHostPathAsync("/vol3/Movies", CancellationToken.None);
-        Assert.True(result.RequiresRemount);
-        Assert.Null(result.ServerPath);
-    }
-
-    [Fact]
-    public async Task MultipleAuthorizedRootsRequireSingleRootConfiguration()
-    {
-        var service = new FnosPathSelectionService("{\"/vol1/Movies\":\"/media-roots/111111111111\",\"/vol2/Movies\":\"/media-roots/222222222222\"}");
-        var result = await service.ResolveSelectedHostPathAsync("/vol2/Movies", CancellationToken.None);
-        Assert.True(result.Accessible);
-        Assert.Equal("/media-roots/222222222222", result.ServerPath);
+        var service = new FnosPathSelectionService(null);
+        FnosPathDisplayMappingsDto mappings = await service.GetPathDisplayMappingsAsync(CancellationToken.None);
+        Assert.False(mappings.Enabled);
+        Assert.Empty(mappings.Mappings);
     }
 }

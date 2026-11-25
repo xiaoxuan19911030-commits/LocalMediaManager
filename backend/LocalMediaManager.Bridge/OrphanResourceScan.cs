@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 
 namespace LocalMediaManager.Bridge;
@@ -8,6 +9,70 @@ namespace LocalMediaManager.Bridge;
 public sealed partial class SafeDeleteWorkflowService
 {
     private string OrphanImageRoot => Path.GetFullPath(orphanImageRoot ?? Environment.GetEnvironmentVariable("LMM_IMAGE_ROOT") ?? Path.Combine(Path.GetDirectoryName(databasePath)!,"MediaStorage"));
+
+    private bool IsPathInsideOrphanImageRoot(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try {
+            string full = Path.GetFullPath(path);
+            string root = OrphanImageRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return full.StartsWith(root + Path.DirectorySeparatorChar, cmp)
+                || (Path.AltDirectorySeparatorChar != Path.DirectorySeparatorChar && full.StartsWith(root + Path.AltDirectorySeparatorChar, cmp));
+        } catch {
+            return false;
+        }
+    }
+
+    [GeneratedRegex(@"^(?<folder>[^/]+)/\k<folder>-(?:screenshot|poster|fanart|preview|wallcrop|card|generatedcard|gif)(?:-[^/]*)?-(?:generated|crop-[a-z0-9_-]+)-\d{14,17}\.(?:jpg|jpeg|png|webp|gif)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex GeneratedAssetRelPathRegex();
+
+    [GeneratedRegex(@"^WallCrops/(?<folder>[^/]+)-(?:card|generatedcard|crop)-[^/]*-crop-[a-z0-9_-]+-\d{14,17}\.(?:jpg|jpeg|png|webp)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex GeneratedWallCropRelPathRegex();
+
+    private bool TryClassifySoftwareGeneratedAsset(
+        string? fullPath,
+        HashSet<long> pendingMovies,
+        HashSet<long> existingMovies,
+        IReadOnlyDictionary<string, List<long>> movieIdsByCode,
+        out string classification,
+        out string reason)
+    {
+        classification = string.Empty;
+        reason = string.Empty;
+        if (string.IsNullOrWhiteSpace(fullPath) || !IsPathInsideOrphanImageRoot(fullPath)) return false;
+
+        string relative = Path.GetRelativePath(OrphanImageRoot, Path.GetFullPath(fullPath)).Replace('\\', '/');
+        Match match = GeneratedAssetRelPathRegex().Match(relative);
+        if (!match.Success) match = GeneratedWallCropRelPathRegex().Match(relative);
+        if (!match.Success) return false;
+
+        string folderToken = match.Groups["folder"].Value;
+        long? parsedMovieId = null;
+        if (folderToken.StartsWith("MOVIE-", StringComparison.OrdinalIgnoreCase)
+            && long.TryParse(folderToken.AsSpan(6), out long prefixedId) && prefixedId > 0)
+            parsedMovieId = prefixedId;
+        else if (long.TryParse(folderToken, out long numericId) && numericId > 0)
+            parsedMovieId = numericId;
+
+        if (parsedMovieId.HasValue && pendingMovies.Contains(parsedMovieId.Value)) {
+            classification = "Possible";
+            reason = "未完成任务仍可能使用此资源，请在任务结束后重新扫描。";
+            return true;
+        }
+        if (movieIdsByCode.TryGetValue(folderToken, out List<long>? codeMatches)
+            && codeMatches.Any(pendingMovies.Contains)) {
+            classification = "Possible";
+            reason = "未完成任务仍可能使用此资源，请在任务结束后重新扫描。";
+            return true;
+        }
+
+        classification = "Confirmed";
+        reason = parsedMovieId.HasValue && !existingMovies.Contains(parsedMovieId.Value)
+            ? $"受控图片目录内软件生成的派生资源（原影片 #{parsedMovieId.Value} 已不存在），当前无有效引用。"
+            : "受控图片目录内已被替换或失去登记的软件生成派生资源，当前无有效引用或进行中任务。";
+        return true;
+    }
 
     private async Task RunOrphanScanAsync(long taskId,CancellationToken token)
     {
@@ -79,12 +144,31 @@ public sealed partial class SafeDeleteWorkflowService
             while(await rows.ReadAsync(token)) known.Add(ReadOrphan(rows));
         }
         var existingMovies=new HashSet<long>();
+        var movieIdsByCode = new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
         await using(var mq=db.CreateCommand()) {
-            mq.CommandText="SELECT Id FROM Movies";
+            mq.CommandText="SELECT Id,COALESCE(Code,'') FROM Movies";
             await using var mrows=await mq.ExecuteReaderAsync(token);
-            while(await mrows.ReadAsync(token)) existingMovies.Add(mrows.GetInt64(0));
+            while(await mrows.ReadAsync(token)) {
+                long mid = mrows.GetInt64(0);
+                existingMovies.Add(mid);
+                string mcode = mrows.GetString(1).Trim();
+                if (!string.IsNullOrWhiteSpace(mcode)) {
+                    if (!movieIdsByCode.TryGetValue(mcode, out List<long>? list))
+                        movieIdsByCode[mcode] = list = [];
+                    list.Add(mid);
+                }
+            }
         }
         var references=await SharedPathsAsync(db,-1,token);
+        var referencedPathsToResolve = known
+            .Where(item => item.Path is not null && references.Contains(ReferenceKey(item.Path))
+                && !(item.OriginalMovieId.HasValue && existingMovies.Contains(item.OriginalMovieId.Value)))
+            .Select(item => item.Path!)
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+            .ToArray();
+        var referenceProvenance = referencedPathsToResolve.Length > 0
+            ? await ResolveReferenceProvenanceBatchAsync(db, referencedPathsToResolve, token)
+            : new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var pendingMovies=await PendingResourceMoviesAsync(db,taskId,token);
         var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var protectedPaths = new Dictionary<string, (long TaskId, string TaskType, string TaskStatus, long? ResourceId)>(pathComparer);
@@ -131,7 +215,14 @@ public sealed partial class SafeDeleteWorkflowService
                         string idTicket=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(item.MetadataJson)));
                         long mdSize=Encoding.UTF8.GetByteCount(item.MetadataJson);
                         resolvedChunk[item.Id]=("Confirmed","已删除影片的独立元数据存档，无有效影片关联。",mdSize,idTicket);
-                    } else if(item.Path is not null && references.Contains(ReferenceKey(item.Path))) { resolvedChunk[item.Id]=("Referenced","有效影片、演员或共享资源仍登记引用，保留。",0,null); }
+                    } else if(item.Path is not null && references.Contains(ReferenceKey(item.Path))) {
+                        string refKey = ReferenceKey(item.Path);
+                        bool existsOnDisk = SafeFileExists(item.Path);
+                        string refReason = referenceProvenance.TryGetValue(refKey, out List<string>? owners) && owners.Count > 0
+                            ? $"仍被引用：{string.Join("、", owners.Take(3))}{(owners.Count > 3 ? $" 等 {owners.Count} 处" : "")}。{(existsOnDisk ? "保留。" : "（磁盘文件不存在，可能是历史/失效登记）")}"
+                            : (existsOnDisk ? "有效影片、演员或共享资源仍登记引用，保留。" : "有效影片、演员或共享资源仍登记引用（磁盘文件不存在，可能是历史/失效登记）。");
+                        resolvedChunk[item.Id]=("Referenced",refReason,0,null);
+                    }
                     else if(item.Path is not null) {
                         if (TryGetFence(item.Path, out var fence)) {
                             if (fence.TaskStatus is "Pending" or "Running" or "Paused") {
@@ -180,7 +271,10 @@ public sealed partial class SafeDeleteWorkflowService
                                     : "来自已删除影片的持久资源清单，当前无有效引用或使用任务。";
                                 resolvedChunk[item.Id]=("Confirmed",confirmedReason,sz,idTicket);
                             }
-                            else resolvedChunk[item.Id]=("Possible","未发现登记引用，但缺少可靠归属记录，禁止自动清理。",sz,idTicket);
+                            else if(TryClassifySoftwareGeneratedAsset(item.Path, pendingMovies, existingMovies, movieIdsByCode, out string generatedClass, out string generatedReason)) {
+                                resolvedChunk[item.Id]=(generatedClass,generatedReason,sz,idTicket);
+                            }
+                            else resolvedChunk[item.Id]=("Possible","未发现登记引用，但缺少可靠归属记录，禁止自动清理。如确认不再使用，可在确认后手工清理受控目录内文件。",sz,idTicket);
                         } else {
                             resolvedChunk[item.Id]=("Unknown",entry.Error?.Message ?? "无法证明归属，保留待确认。",0,null);
                         }

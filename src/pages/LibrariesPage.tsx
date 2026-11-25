@@ -20,6 +20,7 @@ import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { isWebClient, clientCapabilities } from '@/services/clientPlatform'
 import { describeFolder, selectFolder } from '@/services/pathPicker'
+import { useVisiblePathMappings } from '@/services/visiblePath'
 import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT } from '@/services/mediaLibraryDirectory'
 import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, MediaLibrary, TaskItem } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
@@ -204,6 +205,7 @@ function normalizeLibraryInput(input: LibraryInput): LibraryInput {
 
 function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, updateFolder, save }: { editor?: { id?: number; value: LibraryInput }; editorError?: string; busy: boolean; setEditor: (value?: { id?: number; value: LibraryInput }) => void; updateEditor: (value: Partial<LibraryInput>) => void; updateFolder: (index: number, value: Partial<LibraryFolderInput>) => void; save: () => void }) {
   const webClient = isWebClient() || clientCapabilities().isRemoteServer
+  const mappingsVersion = useVisiblePathMappings()
   const [folderLabels, setFolderLabels] = useState<Record<number, string>>({})
   const [pickerError, setPickerError] = useState('')
   const [directoryPicker, setDirectoryPicker] = useState<{ index?: number; listing: MediaDirectoryListing }>()
@@ -217,7 +219,7 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
     void Promise.all(folders.map(async (folder, index) => [index, folder.path ? await describeFolder(folder.path) : '尚未选择'] as const))
       .then(entries => { if (active) setFolderLabels(Object.fromEntries(entries)) })
     return () => { active = false }
-  }, [folderPathsKey])
+  }, [folderPathsKey, mappingsVersion])
   const chooseFolder = async (index?: number) => {
     if (!editor) return
     if (index === undefined && editor.value.folders.length >= maxSourceFolders) {

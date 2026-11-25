@@ -18,6 +18,7 @@ import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities } from '@/services/clientPlatform'
+import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import type { MetadataRepairCandidate, MetadataRepairPreview, MetadataRepairProjection, MetadataRepairScanCommand } from '@/types/media'
 
 const taskStorageKey = 'lmm.metadataRepairTaskId.v1'
@@ -285,8 +286,9 @@ export default function MetadataRepairPage() {
 }
 
 function CandidateRow({ item }: { item: MetadataRepairCandidate }) {
+  useVisiblePathMappings()
   return <TableRow hover>
-    <TableCell sx={{ minWidth: 220, maxWidth: 340 }}><Typography variant="body2" sx={{ fontWeight: 800 }}>{item.number}</Typography><Typography variant="caption" color="text.secondary">MovieId {item.movieId}</Typography><Typography variant="caption" sx={{ display: 'block', overflowWrap: 'anywhere' }}>{item.videoPath}</Typography></TableCell>
+    <TableCell sx={{ minWidth: 220, maxWidth: 340 }}><Typography variant="body2" sx={{ fontWeight: 800 }}>{item.number}</Typography><Typography variant="caption" color="text.secondary">MovieId {item.movieId}</Typography><Typography variant="caption" sx={{ display: 'block', overflowWrap: 'anywhere' }}>{formatVisiblePath(item.videoPath)}</Typography></TableCell>
     <TableCell>{item.resourceType}</TableCell>
     <PathCell value={item.currentDatabasePath}/><PathCell value={item.candidatePath}/>
     <TableCell sx={{ minWidth: 210 }}><Typography variant="body2">{item.evidence}</Typography><Typography variant="caption" color="text.secondary">{item.reason}</Typography></TableCell>
@@ -298,7 +300,7 @@ function CandidateRow({ item }: { item: MetadataRepairCandidate }) {
 }
 
 function PathCell({ value }: { value?: string }) {
-  return <TableCell sx={{ minWidth: 230, maxWidth: 360 }}><Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>{value || '—'}</Typography></TableCell>
+  return <TableCell sx={{ minWidth: 230, maxWidth: 360 }}><Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>{value ? formatVisiblePath(value) : '—'}</Typography></TableCell>
 }
 
 function Metric({ label, value, tone }: { label: string; value: number; tone?: 'success' | 'warning' | 'error' }) {

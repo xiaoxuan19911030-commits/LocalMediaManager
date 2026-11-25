@@ -570,6 +570,10 @@ public sealed class MetadataWriteService(string databasePath)
         HashSet<string> manualLocks = await MovieManualEditLocks.ReadLockedFieldsAsync(connection, transaction, movie.Id, cancellationToken);
         bool codeManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Code");
         bool actorsManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Actors");
+        bool genresManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Genres");
+        bool seriesManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Series");
+        bool directorManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Director");
+        bool studioManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Studio");
         bool titleManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Title");
         bool originalTitleManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "OriginalTitle");
         bool descriptionManuallyLocked = MovieManualEditLocks.IsLocked(manualLocks, "Description");
@@ -606,12 +610,12 @@ public sealed class MetadataWriteService(string databasePath)
 
         // Optional relations are replaced only when the provider supplied a value. A missing
         // optional field is not an instruction to discard a previously stored relation.
-        bool writeDirector = SourceProvided(metadata, "Director", metadata.Director);
-        bool writeSeries = SourceProvided(metadata, "Series", metadata.Series);
+        bool writeDirector = !directorManuallyLocked && SourceProvided(metadata, "Director", metadata.Director);
+        bool writeSeries = !seriesManuallyLocked && SourceProvided(metadata, "Series", metadata.Series);
         bool replaceDirector = overwrite && writeDirector;
         bool replaceSeries = overwrite && writeSeries;
-        bool replaceGenres = overwrite && metadata.Genres.Count > 0;
-        bool replaceStudios = overwrite && (!string.IsNullOrWhiteSpace(metadata.Studio) || !string.IsNullOrWhiteSpace(metadata.Publisher));
+        bool replaceGenres = overwrite && !genresManuallyLocked && metadata.Genres.Count > 0;
+        bool replaceStudios = overwrite && !studioManuallyLocked && (!string.IsNullOrWhiteSpace(metadata.Studio) || !string.IsNullOrWhiteSpace(metadata.Publisher));
         bool replaceActors = overwrite && !actorsManuallyLocked && metadata.Actors.Count > 0;
         using (WriterDiagnostics.BeginStage("MW_GENRES", taskId.ToString(), "Genres"))
         {
@@ -627,9 +631,11 @@ public sealed class MetadataWriteService(string databasePath)
             if (replaceDirector && await TableExistsAsync(connection, transaction, "MovieDirectors"))
                 await ExecuteAsync(connection, transaction, "DELETE FROM MovieDirectors WHERE MovieId=$movie", ("$movie", movie.Id));
         }
-        foreach (string genre in metadata.Genres) {
-            long id = await EnsureNamedAsync(connection, transaction, "Genres", genre);
-            await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieGenres(MovieId,GenreId) VALUES($movie,$id)", ("$movie", movie.Id), ("$id", id));
+        if (!genresManuallyLocked) {
+            foreach (string genre in metadata.Genres) {
+                long id = await EnsureNamedAsync(connection, transaction, "Genres", genre);
+                await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieGenres(MovieId,GenreId) VALUES($movie,$id)", ("$movie", movie.Id), ("$id", id));
+            }
         }
         }
         using (WriterDiagnostics.BeginStage("MW_ACTORS", taskId.ToString(), "Actors"))
@@ -653,10 +659,12 @@ public sealed class MetadataWriteService(string databasePath)
         }
         using (WriterDiagnostics.BeginStage("MW_STUDIOS", taskId.ToString(), "Studios"))
         {
-        foreach ((string? name, string relation) in new[] { (metadata.Studio, "Studio"), (metadata.Publisher, "Publisher") }) {
-            if (string.IsNullOrWhiteSpace(name)) continue;
-            long id = await EnsureNamedAsync(connection, transaction, "Studios", name);
-            await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieStudios(MovieId,StudioId,RelationType) VALUES($movie,$id,$type)", ("$movie", movie.Id), ("$id", id), ("$type", relation));
+        if (!studioManuallyLocked) {
+            foreach ((string? name, string relation) in new[] { (metadata.Studio, "Studio"), (metadata.Publisher, "Publisher") }) {
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                long id = await EnsureNamedAsync(connection, transaction, "Studios", name);
+                await ExecuteAsync(connection, transaction, "INSERT OR IGNORE INTO MovieStudios(MovieId,StudioId,RelationType) VALUES($movie,$id,$type)", ("$movie", movie.Id), ("$id", id), ("$type", relation));
+            }
         }
         }
         using (WriterDiagnostics.BeginStage("MW_SERIES", taskId.ToString(), "Series"))

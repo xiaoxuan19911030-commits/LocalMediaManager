@@ -2,6 +2,7 @@ import type { TrimApp } from '@trimjs/web-app'
 import { bridge } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { selectLocalFile, selectLocalFolder, type DesktopFileKind } from '@/services/desktopFileDialogs'
+import { formatVisiblePath } from '@/services/visiblePath'
 import { pathBaseName } from '@/utils/format'
 
 export type FolderPurpose = 'media-library' | 'local-directory' | 'storage-directory'
@@ -86,6 +87,8 @@ export async function selectFolder(options: FolderPickerOptions): Promise<Folder
 
 export async function describeFolder(path: string): Promise<string> {
   if (clientCapabilities().canBrowseServerLocalDirectory) return pathBaseName(path, path)
+  const formatted = formatVisiblePath(path)
+  if (formatted && formatted !== path) return formatted
   try {
     const result = await bridge.describeFnosMediaFolder(path)
     return result.displayPath

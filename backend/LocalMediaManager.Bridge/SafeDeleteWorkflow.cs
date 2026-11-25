@@ -925,12 +925,20 @@ public sealed partial class SafeDeleteWorkflowService(
             : candidates.SelectMany(MediaMutationGuard.Aliases).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
         if (targets is { Length: 0 }) return paths;
         string? targetsJson = targets is null ? null : JsonSerializer.Serialize(OperatingSystem.IsWindows() ? targets.Select(t => t.ToLowerInvariant()).ToArray() : targets);
+        bool hasActors = await HasTableAsync(db, "Actors", token, tx);
         foreach (var (table, column, owner) in new[] { ("Movies", "NfoPath", "Id"), ("MediaFiles", "FilePath", "MovieId"), ("Images", "FilePath", "MovieId"),
             ("NfoDocuments", "FilePath", "MovieId"), ("ImageCacheEntries", "CachePath", "MovieId"), ("ImageCacheEntries", "SourceImagePath", "MovieId") }) {
             if (!await HasTableAsync(db, table, token, tx)) continue;
             await using var query = db.CreateCommand();
             query.Transaction = tx;
-            query.CommandText = $"SELECT {column} FROM {table} WHERE {column} IS NOT NULL AND ({owner} IS NULL OR {owner}<>$id)";
+            string liveOwnerFilter = table switch {
+                "Movies" => string.Empty,
+                "Images" or "ImageCacheEntries" => hasActors
+                    ? $" AND (({table}.{owner} IS NOT NULL AND EXISTS(SELECT 1 FROM Movies m WHERE m.Id={table}.{owner})) OR ({table}.{owner} IS NULL AND {table}.ActorId IS NOT NULL AND EXISTS(SELECT 1 FROM Actors a WHERE a.Id={table}.ActorId)))"
+                    : $" AND ({table}.{owner} IS NOT NULL AND EXISTS(SELECT 1 FROM Movies m WHERE m.Id={table}.{owner}))",
+                _ => $" AND {table}.{owner} IS NOT NULL AND EXISTS(SELECT 1 FROM Movies m WHERE m.Id={table}.{owner})",
+            };
+            query.CommandText = $"SELECT {column} FROM {table} WHERE {column} IS NOT NULL AND ({owner} IS NULL OR {owner}<>$id){liveOwnerFilter}";
             if (targetsJson is not null) {
                 query.CommandText += OperatingSystem.IsWindows()
                     ? $" AND lower({column}) IN (SELECT value FROM json_each($targets))"
@@ -942,6 +950,92 @@ public sealed partial class SafeDeleteWorkflowService(
             while (await reader.ReadAsync(token)) if (!string.IsNullOrWhiteSpace(reader.GetString(0))) paths.Add(ReferenceKey(reader.GetString(0)));
         }
         return paths;
+    }
+
+    private static async Task<Dictionary<string, List<string>>> ResolveReferenceProvenanceBatchAsync(
+        SqliteConnection db, IEnumerable<string> candidates, CancellationToken token)
+    {
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var ownersByKey = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        var aliasToKey = new Dictionary<string, string>(comparer);
+        foreach (string path in candidates) {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            string key = ReferenceKey(path);
+            foreach (string alias in MediaMutationGuard.Aliases(path))
+                aliasToKey.TryAdd(alias, key);
+        }
+        if (aliasToKey.Count == 0) return ownersByKey;
+
+        static string Predicate(string col) => OperatingSystem.IsWindows()
+            ? $"lower({col}) IN (SELECT value FROM json_each($targets))"
+            : $"{col} IN (SELECT value FROM json_each($targets))";
+
+        bool hasActors = await HasTableAsync(db, "Actors", token);
+        bool hasMediaFiles = await HasTableAsync(db, "MediaFiles", token);
+        bool hasImages = await HasTableAsync(db, "Images", token);
+        bool hasNfoDocs = await HasTableAsync(db, "NfoDocuments", token);
+        bool hasCache = await HasTableAsync(db, "ImageCacheEntries", token);
+        string[] rawTargets = OperatingSystem.IsWindows()
+            ? aliasToKey.Keys.Select(a => a.ToLowerInvariant()).Distinct(StringComparer.Ordinal).ToArray()
+            : aliasToKey.Keys.ToArray();
+
+        static string FormatMovieLabel(long id, string? code, string? title, string role)
+        {
+            string label = !string.IsNullOrWhiteSpace(code) ? code.Trim()
+                : !string.IsNullOrWhiteSpace(title) ? title.Trim()
+                : $"#{id}";
+            return $"影片 {label} (#{id}, {role})";
+        }
+        void AddOwner(string rawPath, string ownerLabel)
+        {
+            if (!aliasToKey.TryGetValue(rawPath, out string? key))
+                key = ReferenceKey(rawPath);
+            if (!ownersByKey.TryGetValue(key, out List<string>? list))
+                ownersByKey[key] = list = [];
+            if (!list.Contains(ownerLabel, StringComparer.Ordinal))
+                list.Add(ownerLabel);
+        }
+
+        foreach (string[] chunk in rawTargets.Chunk(400)) {
+            string json = JsonSerializer.Serialize(chunk);
+            var clauses = new List<string>(8) {
+                $"SELECT m.NfoPath, m.Id, COALESCE(m.Code,''), COALESCE(m.Title,''), NULL, '', 'NFO路径' FROM Movies m WHERE m.NfoPath IS NOT NULL AND {Predicate("m.NfoPath")}"
+            };
+            if (hasMediaFiles)
+                clauses.Add($"SELECT mf.FilePath, m.Id, COALESCE(m.Code,''), COALESCE(m.Title,''), NULL, '', COALESCE(mf.MediaType,'媒体文件') FROM MediaFiles mf JOIN Movies m ON m.Id=mf.MovieId WHERE mf.FilePath IS NOT NULL AND {Predicate("mf.FilePath")}");
+            if (hasNfoDocs)
+                clauses.Add($"SELECT nd.FilePath, m.Id, COALESCE(m.Code,''), COALESCE(m.Title,''), NULL, '', 'NFO文档' FROM NfoDocuments nd JOIN Movies m ON m.Id=nd.MovieId WHERE nd.FilePath IS NOT NULL AND {Predicate("nd.FilePath")}");
+            if (hasImages) {
+                clauses.Add($"SELECT i.FilePath, m.Id, COALESCE(m.Code,''), COALESCE(m.Title,''), NULL, '', COALESCE(i.ImageType,'图片') FROM Images i JOIN Movies m ON m.Id=i.MovieId WHERE i.FilePath IS NOT NULL AND {Predicate("i.FilePath")}");
+                if (hasActors)
+                    clauses.Add($"SELECT i.FilePath, NULL, '', '', a.Id, COALESCE(a.Name,''), '演员头像' FROM Images i JOIN Actors a ON a.Id=i.ActorId WHERE i.MovieId IS NULL AND i.FilePath IS NOT NULL AND {Predicate("i.FilePath")}");
+            }
+            if (hasCache) {
+                clauses.Add($"SELECT c.CachePath, m.Id, COALESCE(m.Code,''), COALESCE(m.Title,''), NULL, '', '缩略图缓存' FROM ImageCacheEntries c JOIN Movies m ON m.Id=c.MovieId WHERE c.CachePath IS NOT NULL AND {Predicate("c.CachePath")}");
+                clauses.Add($"SELECT c.SourceImagePath, m.Id, COALESCE(m.Code,''), COALESCE(m.Title,''), NULL, '', '缓存源图' FROM ImageCacheEntries c JOIN Movies m ON m.Id=c.MovieId WHERE c.SourceImagePath IS NOT NULL AND {Predicate("c.SourceImagePath")}");
+                if (hasActors) {
+                    clauses.Add($"SELECT c.CachePath, NULL, '', '', a.Id, COALESCE(a.Name,''), '演员头像缓存' FROM ImageCacheEntries c JOIN Actors a ON a.Id=c.ActorId WHERE c.MovieId IS NULL AND c.CachePath IS NOT NULL AND {Predicate("c.CachePath")}");
+                    clauses.Add($"SELECT c.SourceImagePath, NULL, '', '', a.Id, COALESCE(a.Name,''), '演员缓存源图' FROM ImageCacheEntries c JOIN Actors a ON a.Id=c.ActorId WHERE c.MovieId IS NULL AND c.SourceImagePath IS NOT NULL AND {Predicate("c.SourceImagePath")}");
+                }
+            }
+            await using var cmd = db.CreateCommand();
+            cmd.CommandText = string.Join(" UNION ALL ", clauses);
+            cmd.Parameters.AddWithValue("$targets", json);
+            await using var rows = await cmd.ExecuteReaderAsync(token);
+            while (await rows.ReadAsync(token)) {
+                if (rows.IsDBNull(0)) continue;
+                string rawPath = rows.GetString(0);
+                string role = rows.GetString(6);
+                if (!rows.IsDBNull(1)) {
+                    AddOwner(rawPath, FormatMovieLabel(rows.GetInt64(1), rows.GetString(2), rows.GetString(3), role));
+                } else if (!rows.IsDBNull(4)) {
+                    long actorId = rows.GetInt64(4);
+                    string actorName = rows.GetString(5);
+                    AddOwner(rawPath, $"演员 {(string.IsNullOrWhiteSpace(actorName) ? $"#{actorId}" : actorName.Trim())} (#{actorId}, {role})");
+                }
+            }
+        }
+        return ownersByKey;
     }
 
     private static async Task<Dictionary<string, HashSet<long>>> SharedPathOwnersBatchAsync(

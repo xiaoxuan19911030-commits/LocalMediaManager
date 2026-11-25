@@ -106,7 +106,10 @@ public sealed class ProductWriter(string databasePath)
         string code = reader.GetString(0); string fileName = reader.GetString(1); double rating = reader.GetDouble(2); bool hasRating = reader.GetInt64(3) == 1;
         await reader.DisposeAsync();
         await DetachMovieFromGroupsAsync(connection, transaction, movieId);
+        await SafeDeleteWorkflowService.RetainMovieResourcesAsync(
+            connection, transaction, null, movieId, CancellationToken.None, includeMetadataSnapshot: false);
         await ExecuteAsync(connection, transaction, "DELETE FROM Movies WHERE Id=$id", ("$id", movieId));
+        await SafeDeleteWorkflowService.MarkOrphanScanStaleAsync(connection, transaction, CancellationToken.None);
         long audit = await AuditAsync(connection, transaction, "MovieDelete", "Movie", movieId,
             new { Code = code, FileName = fileName, Rating = hasRating ? rating : (double?)null }, new { BackupPath = backupPath });
         return new(true, audit, "影片记录已移除。媒体文件未删除。");

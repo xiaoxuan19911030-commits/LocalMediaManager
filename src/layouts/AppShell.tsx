@@ -28,6 +28,7 @@ import type { PlaybackSettings } from '@/types/settings'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
 import { preloadRoute } from '@/app/router'
+import { ensureVisiblePathMappings } from '@/services/visiblePath'
 
 const defaultPlaybackSettings: PlaybackSettings = { playerPath: '', useSystemDefault: true, rememberPosition: true, rememberSize: true, defaultMode: 'floating', seekForwardSeconds: 30, seekBackwardSeconds: 5, rememberProgress: true, playbackRate: 1, autoPlayNext: false, rememberVolume: true, defaultMuted: false, volume: 1, windowX: 0, windowY: 0, windowWidth: 960, windowHeight: 600 }
 function clampPlayerRect(rect:{x:number;y:number;width:number;height:number}) { const minWidth=Math.min(480,Math.max(240,window.innerWidth-16));const minHeight=Math.min(320,Math.max(180,window.innerHeight-16));const width=Math.min(Math.max(rect.width,minWidth),Math.max(minWidth,window.innerWidth-16));const height=Math.min(Math.max(rect.height,minHeight),Math.max(minHeight,window.innerHeight-16));return {x:Math.min(Math.max(8,rect.x),Math.max(8,window.innerWidth-width-8)),y:Math.min(Math.max(8,rect.y),Math.max(8,window.innerHeight-height-8)),width,height} }
@@ -86,6 +87,7 @@ export default function AppShell(){
     }
     document.addEventListener('visibilitychange',onVisibility)
     void check()
+    void ensureVisiblePathMappings()
     return()=>{active=false;document.removeEventListener('visibilitychange',onVisibility);if(timer!==undefined)window.clearTimeout(timer)}
   },[])
   useEffect(()=>{

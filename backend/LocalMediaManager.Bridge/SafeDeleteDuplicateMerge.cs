@@ -60,12 +60,21 @@ public sealed partial class SafeDeleteWorkflowService
     {
         var (keep, source) = await ValidateDuplicateMergeStateAsync(db, tx, taskId, plan, token);
         string now = DateTimeOffset.UtcNow.ToString("O");
+        bool hasExclusions = await SqlitePriority.TableExistsAsync(db, "MovieTagExclusions", token, tx);
         await using (var tags = db.CreateCommand()) {
             tags.Transaction = tx;
-            tags.CommandText = """
-                INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt)
-                SELECT $keep,TagId,$at FROM MovieTags WHERE MovieId=$source
-                """;
+            tags.CommandText = hasExclusions
+                ? """
+                    INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt)
+                    SELECT $keep,mt.TagId,$at
+                      FROM MovieTags mt
+                     WHERE mt.MovieId=$source
+                       AND NOT EXISTS(SELECT 1 FROM MovieTagExclusions e WHERE e.MovieId=$keep AND e.TagId=mt.TagId)
+                    """
+                : """
+                    INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt)
+                    SELECT $keep,TagId,$at FROM MovieTags WHERE MovieId=$source
+                    """;
             tags.Parameters.AddWithValue("$keep", plan.KeepMovieId);
             tags.Parameters.AddWithValue("$source", plan.SourceMovieId);
             tags.Parameters.AddWithValue("$at", now);

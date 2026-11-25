@@ -35,6 +35,7 @@ string? allowedLibraryRoot = Environment.GetEnvironmentVariable("LMM_LIBRARY_ROO
 string? fnosHostDataPath = Environment.GetEnvironmentVariable("LMM_FNOS_DATA_HOST_PATH");
 string? fnosMediaHostPaths = Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_MOUNTS")
     ?? Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_HOST_PATH");
+string? fnosStorageHostPaths = Environment.GetEnvironmentVariable("LMM_FNOS_STORAGE_MOUNTS");
 
 // A restore plan is intentionally consumed before any hosted service or
 // SQLite writer opens the live files. This prevents the UI's planned restore
@@ -178,7 +179,7 @@ builder.Services.AddSingleton(serviceProvider => new SqliteDiagnosticScanService
     serviceProvider.GetRequiredService<PerformanceDiagnosticsService>()));
 builder.Services.AddSingleton(serviceProvider => new UpdateCheckService(serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient(), databasePath));
 builder.Services.AddSingleton<PlatformCommandService>();
-builder.Services.AddSingleton(new FnosPathSelectionService(fnosMediaHostPaths));
+builder.Services.AddSingleton(new FnosPathSelectionService(fnosMediaHostPaths, fnosStorageHostPaths, fnosHostDataPath));
 builder.Services.AddSingleton(new MediaDirectoryBrowser(fnosMediaHostPaths));
 builder.Services.AddSingleton<ImageDownloadService>();
 builder.Services.AddSingleton(serviceProvider => new NfoService(
@@ -620,6 +621,8 @@ app.MapGet("/api/runtime/storage", () => Results.Ok(
     RuntimeStorageInfo.FromEnvironment(nextDataRoot, imageRoot, fnosHostDataPath)));
 app.MapGet("/api/platform/fnos/media-folder", async (string path, FnosPathSelectionService service, CancellationToken token) =>
     Results.Ok(await service.DescribeServerPathAsync(path, token)));
+app.MapGet("/api/platform/fnos/path-mappings", async (FnosPathSelectionService service, CancellationToken token) =>
+    Results.Ok(await service.GetPathDisplayMappingsAsync(token)));
 app.MapGet("/api/media-directories", (string? path, MediaDirectoryBrowser browser) =>
 {
     try

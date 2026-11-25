@@ -102,6 +102,14 @@ export interface FnosMediaPathSelection {
   displayPath: string
   message: string
 }
+export interface FnosPathDisplayMappingItem {
+  containerPrefix: string
+  displayPrefix: string
+}
+export interface FnosPathDisplayMappings {
+  enabled: boolean
+  mappings: FnosPathDisplayMappingItem[]
+}
 export interface MediaDirectoryItem { name: string; path: string }
 export interface MediaDirectoryListing { available: boolean; path: string; name: string; directories: MediaDirectoryItem[]; message?: string }
 export interface UnifiedSettingsSaveResult { settings: UnifiedSettings; changedFields: string[]; message: string }
