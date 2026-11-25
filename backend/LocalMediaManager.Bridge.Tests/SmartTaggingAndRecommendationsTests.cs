@@ -180,12 +180,15 @@ public sealed class SmartTaggingAndRecommendationsTests : IAsyncLifetime
         Assert.Contains(plans, p => p.PlanKey == AutomationSchedulerCore.OrphanResourceScanPlanKey && !p.IsEnabled);
         Assert.Contains(plans, p => p.PlanKey == AutomationSchedulerCore.MissingScreenshotBackfillPlanKey && !p.IsEnabled);
 
+        string existingShot = Path.Combine(root, "images", "s3.png");
+        Directory.CreateDirectory(Path.GetDirectoryName(existingShot)!);
+        await File.WriteAllBytesAsync(existingShot, [1, 2, 3, 4]);
         string at = DateTimeOffset.UtcNow.ToString("O");
         await using (var db = await OpenWriteAsync()) {
-            await ExecuteAsync(db, "INSERT INTO Libraries(Id,Name,LibraryType,IsFolder,IsEnabled,SortOrder,AvailabilityStatus,CreatedAt,UpdatedAt) VALUES(1,'Std','Standard',0,1,0,'Online',$at,$at),(2,'Local','Local',0,1,1,'Online',$at,$at)", ("$at", at));
-            await ExecuteAsync(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(1,'STD-1','Std No Shot',0,1,'complete','Test',$at,$at,$at),(2,'','Local No Shot',0,0,'pending','Test',$at,$at,$at),(3,'STD-3','Std Has Shot',0,1,'complete','Test',$at,$at,$at)", ("$at", at));
-            await ExecuteAsync(db, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(1,1,'/s/1.mp4','/s/1.mp4','1.mp4',10,'Video','Local',1,'Present',$at,$at),(2,2,'/l/2.mp4','/l/2.mp4','2.mp4',10,'Video','Local',1,'Present',$at,$at),(3,1,'/s/3.mp4','/s/3.mp4','3.mp4',10,'Video','Local',1,'Present',$at,$at)", ("$at", at));
-            await ExecuteAsync(db, "INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt) VALUES(3,'Screenshot','/img/s3.png',1,$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO Libraries(Id,Name,LibraryType,IsFolder,IsEnabled,SortOrder,AvailabilityStatus,CreatedAt,UpdatedAt) VALUES(1,'Std','Standard',0,1,0,'Online',$at,$at),(2,'Local','Local',0,1,1,'Online',$at,$at),(3,'Fold','Local',1,1,2,'Online',$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt) VALUES(1,'STD-1','Std No Shot',0,1,'complete','Test',$at,$at,$at),(2,'','Local No Shot',0,0,'pending','Test',$at,$at,$at),(3,'STD-3','Std Has Shot',0,1,'complete','Test',$at,$at,$at),(4,'','Folder No Shot',0,0,'pending','Test',$at,$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(1,1,'/s/1.mp4','/s/1.mp4','1.mp4',10,'Video','Local',1,'Present',$at,$at),(2,2,'/l/2.mp4','/l/2.mp4','2.mp4',10,'Video','Local',1,'Present',$at,$at),(3,1,'/s/3.mp4','/s/3.mp4','3.mp4',10,'Video','Local',1,'Present',$at,$at),(4,3,'/f/4.mp4','/f/4.mp4','4.mp4',10,'Video','Local',1,'Present',$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt) VALUES(3,'Screenshot',$shot,1,$at,$at)", ("$shot", existingShot), ("$at", at));
         }
 
         var pathResolver = new MediaStoragePathResolver(Database, root);
@@ -194,10 +197,84 @@ public sealed class SmartTaggingAndRecommendationsTests : IAsyncLifetime
         var gen = new ImageGenerationTaskService(Database, pathResolver, imageWorkflow, logs, new FfmpegLocator(Database, root));
         IReadOnlyList<long> created = await gen.EnqueueMissingScreenshotsBatchAsync(batchLimit: 10);
 
-        Assert.Equal(2, created.Count);
+        Assert.Equal(3, created.Count);
         await using var verify = await OpenWriteAsync();
-        Assert.Equal(2, await ScalarLongAsync(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Screenshot' AND Status='Pending'"));
+        Assert.Equal(3, await ScalarLongAsync(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Screenshot' AND Status='Pending'"));
         Assert.Equal(0, await ScalarLongAsync(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Screenshot' AND CurrentMovieId=3"));
+    }
+
+    [Fact]
+    public async Task MissingScreenshotBackfillPrioritizesNeverFailedCoolsDownFailuresExceedsTwentyAndVerifiesDiskFiles()
+    {
+        string imagesRoot = Path.Combine(root, "MediaStorage");
+        Directory.CreateDirectory(imagesRoot);
+        string realShot = Path.Combine(imagesRoot, "REAL-1", "REAL-1-screenshot-01.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(realShot)!);
+        await File.WriteAllBytesAsync(realShot, [1, 2, 3, 4]);
+        string hollowShot = Path.Combine(imagesRoot, "HOLLOW-1", "HOLLOW-1-screenshot-01.jpg"); // Does NOT exist on disk
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        string olderAt = now.AddDays(-1).ToString("O");
+        string newerAt = now.ToString("O");
+        string recentFailAt = now.AddHours(-2).ToString("O");
+        string expiredFailAt = now.AddDays(-10).ToString("O");
+
+        await using (var db = await OpenWriteAsync()) {
+            await ExecuteAsync(db, "INSERT INTO Libraries(Id,Name,LibraryType,IsFolder,IsEnabled,SortOrder,AvailabilityStatus,CreatedAt,UpdatedAt) VALUES(1,'Std','Standard',0,1,0,'Online',$at,$at)", ("$at", olderAt));
+            // 1: never attempted & hollow DB image -> MUST be picked before newer recent failure!
+            // 2: valid physical screenshot on disk -> MUST be skipped!
+            // 3: newer ImportedAt, failed 2h ago (inside 7-day cooldown) -> MUST be skipped!
+            // 4: failed 10d ago (cooldown expired) -> picked only after never-failed movies!
+            // 5..34: 30 more never-failed movies -> tests default batch > 20!
+            await ExecuteAsync(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+                VALUES (1,'HOLLOW-1','Hollow',0,1,'complete','Test',$older,$older,$older),
+                       (2,'REAL-1','Real',0,1,'complete','Test',$newer,$newer,$newer),
+                       (3,'FAIL-RECENT','RecentFail',0,1,'complete','Test',$newer,$newer,$newer),
+                       (4,'FAIL-OLD','OldFail',0,1,'complete','Test',$older,$older,$older)
+                """, ("$older", olderAt), ("$newer", newerAt));
+            for (int id = 5; id <= 34; id++) {
+                await ExecuteAsync(db, """
+                    INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+                    VALUES ($id,$code,$code,0,1,'complete','Test',$older,$older,$older)
+                    """, ("$id", id), ("$code", $"BULK-{id:000}"), ("$older", olderAt));
+            }
+            await ExecuteAsync(db, """
+                INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                SELECT Id,1,'/s/'||Id||'.mp4','/s/'||Id||'.mp4',Id||'.mp4',10,'Video','Local',1,'Present',$older,$older FROM Movies
+                """, ("$older", olderAt));
+            await ExecuteAsync(db, """
+                INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt)
+                VALUES (1,'Screenshot',$hollow,1,$older,$older),
+                       (2,'Screenshot',$real,1,$older,$older)
+                """, ("$hollow", hollowShot), ("$real", realShot), ("$older", olderAt));
+            await ExecuteAsync(db, """
+                INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CompletedAt,CurrentMovieId)
+                VALUES ('Screenshot','Failed','Failed',0,1,0,'{}',$recent,$recent,$recent,3),
+                       ('Screenshot','Failed','Failed',0,1,0,'{}',$expired,$expired,$expired,4)
+                """, ("$recent", recentFailAt), ("$expired", expiredFailAt));
+        }
+
+        var pathResolver = new MediaStoragePathResolver(Database, root, imagesRoot);
+        var imageWorkflow = new ImageWorkflowService(Database, imagesRoot, pathResolver);
+        await using var logs = new TaskLogService(Database);
+        var gen = new ImageGenerationTaskService(Database, pathResolver, imageWorkflow, logs, new FfmpegLocator(Database, root));
+
+        Assert.False(await gen.HasGeneratedScreenshotsAsync(1, CancellationToken.None));
+        Assert.True(await gen.HasGeneratedScreenshotsAsync(2, CancellationToken.None));
+
+        IReadOnlyList<long> created = await gen.EnqueueMissingScreenshotsBatchAsync(cancellationToken: CancellationToken.None);
+        Assert.Equal(32, created.Count); // 1 (hollow) + 5..34 (30 bulk) + 4 (expired fail) = 32 > 20!
+
+        await using var verify = await OpenWriteAsync();
+        Assert.Equal(1, await ScalarLongAsync(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Screenshot' AND Status='Pending' AND CurrentMovieId=1"));
+        Assert.Equal(0, await ScalarLongAsync(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Screenshot' AND Status='Pending' AND CurrentMovieId=2"));
+        Assert.Equal(0, await ScalarLongAsync(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Screenshot' AND Status='Pending' AND CurrentMovieId=3"));
+        Assert.Equal(1, await ScalarLongAsync(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='Screenshot' AND Status='Pending' AND CurrentMovieId=4"));
+        long firstPendingMovie = await ScalarLongAsync(verify, $"SELECT CurrentMovieId FROM Tasks WHERE Id={created[0]}");
+        long lastPendingMovie = await ScalarLongAsync(verify, $"SELECT CurrentMovieId FROM Tasks WHERE Id={created[^1]}");
+        Assert.NotEqual(4, firstPendingMovie); // never-failed always before expired failures
+        Assert.Equal(4, lastPendingMovie);
     }
 
     [Fact]

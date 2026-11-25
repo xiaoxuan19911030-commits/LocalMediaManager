@@ -341,7 +341,7 @@ var app = builder.Build();
     scheduler.RegisterHandler("ActorProfileComplete", async (_, _, token) =>
         (await actorComplete.EnqueueAsync(new ActorProfileCompleteCommand("", 24, AllActors: true), token)).TaskId);
     scheduler.RegisterHandler("SmartAutoTag", async (_, _, token) => {
-        await FilenameSuffixTagService.BackfillAllMoviesAsync(databasePath, null, token);
+        await FilenameSuffixTagService.BackfillAllMoviesAsync(databasePath, null, token, background: true);
         return null;
     });
     SafeDeleteWorkflowService safeDelete = app.Services.GetRequiredService<SafeDeleteWorkflowService>();
@@ -351,7 +351,8 @@ var app = builder.Build();
     });
     ImageGenerationTaskService imageGeneration = app.Services.GetRequiredService<ImageGenerationTaskService>();
     scheduler.RegisterHandler("MissingScreenshotBackfill", async (_, _, token) => {
-        IReadOnlyList<long> taskIds = await imageGeneration.EnqueueMissingScreenshotsBatchAsync(20, token);
+        IReadOnlyList<long> taskIds = await imageGeneration.EnqueueMissingScreenshotsBatchAsync(
+            ImageGenerationTaskService.DefaultMissingScreenshotBatchLimit, token);
         return taskIds.Count > 0 ? taskIds[0] : null;
     });
 }

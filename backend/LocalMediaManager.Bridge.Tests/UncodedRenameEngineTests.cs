@@ -467,6 +467,38 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
         Assert.DoesNotContain("桃桃子+", movie2Name, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ApplyTemplateInsertsSeparatorBetweenAdjacentLegacyPlaceholders()
+    {
+        var values = new FileOrganizerService.RenameValues(
+            Code: "ipzz-354",
+            Title: "Sample Title",
+            ReleaseDate: "2026-07-23",
+            DurationSeconds: 7200,
+            Rating: 8.5,
+            Actors: "RARA",
+            Labels: "高颜值 - 五星 - 有码",
+            Directors: "",
+            Series: "",
+            Categories: "",
+            Publishers: "");
+
+        Assert.Equal(
+            "IPZZ-354+高颜值+五星+有码+RARA",
+            FileOrganizerService.ApplyTemplate("{VID}+{Label}{ActorNames}", values, "+", "+"));
+        Assert.Equal(
+            "IPZZ-354 - 高颜值 - 五星 - 有码 - RARA",
+            FileOrganizerService.ApplyTemplate("{VID}{Label}{ActorNames}", values, " - ", " - "));
+        Assert.Equal(
+            "IPZZ-354 高颜值 五星 有码 RARA",
+            FileOrganizerService.ApplyTemplate("{VID}{Label}{ActorNames}", values, " ", " "));
+
+        var noLabelValues = values with { Labels = "" };
+        Assert.Equal(
+            "IPZZ-354+RARA",
+            FileOrganizerService.ApplyTemplate("{VID}+{Label}{ActorNames}", noLabelValues, "+", "+"));
+    }
+
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)
     {
         await using var cmd = conn.CreateCommand();

@@ -1725,13 +1725,20 @@ public static class ProductReader
         return new(integrity, foreignKeys, items);
     }
 
-    public static async Task<DuplicateResultsDto> ReadDuplicateResultsAsync(string databasePath, string rule, int limit)
+    public static async Task<DuplicateResultsDto> ReadDuplicateResultsAsync(string databasePath, string rule, int limit, string? imageRoot = null)
     {
         string normalizedRule = rule.ToLowerInvariant();
         if (normalizedRule is not ("all" or "code" or "path" or "hash")) normalizedRule = "all";
         var rawGroups = new List<(string Rule, string Key, long Count, List<DuplicateRawCandidate> Items)>();
+        var imagePathsByMovie = new Dictionary<long, List<string>>();
+        string? resolvedImageRoot = !string.IsNullOrWhiteSpace(imageRoot)
+            ? imageRoot
+            : Environment.GetEnvironmentVariable("LMM_IMAGE_ROOT");
 
         await using (var connection = await OpenAsync(databasePath)) {
+            if (string.IsNullOrWhiteSpace(resolvedImageRoot)) {
+                resolvedImageRoot = ReadImageRootSetting(connection);
+            }
             bool hasAvailabilityColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "AvailabilityStatus");
             bool hasIdentityColumns = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "RenamedByLmm");
             bool hasEditionColumn = await HasColumnCachedAsync(connection, databasePath, "MediaFiles", "Edition");
@@ -1743,27 +1750,121 @@ public static class ProductReader
                 rawGroups.AddRange(await ReadDuplicateGroupsRawAsync(connection, "path", "lower(trim(f.NormalizedPath))", "MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries dl ON dl.Id=f.LibraryId", $"f.MediaType='Video' AND f.ExistsState<>'Missing' AND {onlineOuterCondition} AND trim(COALESCE(f.NormalizedPath,''))<>''", "f.MovieId", limit, hasIdentityColumns, hasAvailabilityColumn, hasEditionColumn));
             if (normalizedRule is "all" or "hash")
                 rawGroups.AddRange(await ReadDuplicateGroupsRawAsync(connection, "hash", "lower(trim(f.FileHash))", "MediaFiles f JOIN Movies m ON m.Id=f.MovieId LEFT JOIN Libraries dl ON dl.Id=f.LibraryId", $"f.MediaType='Video' AND f.ExistsState<>'Missing' AND {onlineOuterCondition} AND trim(COALESCE(f.FileHash,''))<>''", "f.MovieId", limit, hasIdentityColumns, hasAvailabilityColumn, hasEditionColumn));
+
+            long[] movieIds = rawGroups.SelectMany(g => g.Items.Select(i => i.Item.MovieId)).Distinct().ToArray();
+            if (movieIds.Length > 0) {
+                await using var imgCmd = connection.CreateCommand();
+                imgCmd.CommandText = """
+                    SELECT MovieId, FilePath
+                      FROM Images
+                     WHERE MovieId IN (SELECT value FROM json_each($ids))
+                       AND ImageType IN ('Poster','Fanart','BigPic','Thumbnail','SmallPic','GeneratedCard','Screenshot','Preview','ExtraPic')
+                       AND NULLIF(TRIM(COALESCE(FilePath,'')),'') IS NOT NULL
+                    """;
+                imgCmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(movieIds));
+                await using var imgReader = await imgCmd.ExecuteReaderAsync();
+                while (await imgReader.ReadAsync()) {
+                    long movieId = imgReader.GetInt64(0);
+                    string path = imgReader.GetString(1);
+                    if (!imagePathsByMovie.TryGetValue(movieId, out List<string>? list))
+                        imagePathsByMovie[movieId] = list = [];
+                    list.Add(path);
+                }
+            }
         }
 
-        // Batch-check file existence after closing the SQLite connection.
+        // Batch-check file and physical cover/screenshot existence after closing the SQLite connection.
         var allPaths = rawGroups.SelectMany(g => g.Items.Select(i => i.Item.FilePath)).Where(p => !string.IsNullOrWhiteSpace(p));
         Dictionary<string, bool> existsMap = MaintenanceReader.CheckPathsBatch(allPaths, null, CancellationToken.None);
+        var allImagePaths = imagePathsByMovie.Values.SelectMany(list => list).Where(p => !string.IsNullOrWhiteSpace(p));
+        Dictionary<string, bool> imageExistsMap = MaintenanceReader.CheckPathsBatch(allImagePaths, resolvedImageRoot, CancellationToken.None);
+        var perMovieDirCache = new Dictionary<string, IReadOnlyList<string>?>(StringComparer.OrdinalIgnoreCase);
+        Func<string, IReadOnlyList<string>?> dirLookup = dir => {
+            if (perMovieDirCache.TryGetValue(dir, out IReadOnlyList<string>? cached)) return cached;
+            IReadOnlyList<string>? files = null;
+            try { if (Directory.Exists(dir)) files = Directory.GetFiles(dir); }
+            catch { files = null; }
+            perMovieDirCache[dir] = files;
+            return files;
+        };
+        var moviesWithValidVisual = new HashSet<long>();
+        foreach ((long movieId, List<string> paths) in imagePathsByMovie) {
+            foreach (string path in paths) {
+                if (imageExistsMap.GetValueOrDefault(path)
+                    || MediaStoragePathCompatibility.ResolveExistingPath(path, resolvedImageRoot, perMovieDirectoryFiles: dirLookup) is not null) {
+                    moviesWithValidVisual.Add(movieId);
+                    break;
+                }
+            }
+        }
 
+        StringComparer pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var groups = new List<DuplicateGroupDto>(rawGroups.Count);
         foreach ((string groupRule, string rawKey, long count, List<DuplicateRawCandidate> rawItems) in rawGroups) {
-            var candidates = rawItems.Select(item => (item.Item, item.Favorite, item.Rating, item.Size, item.Plays, item.LastPlayed,
-                item.Pixels, item.MetadataScore, item.RenamedByLmm,
-                FilePresent: !string.IsNullOrWhiteSpace(item.Item.FilePath) && existsMap.GetValueOrDefault(item.Item.FilePath))).ToList();
-            long keepId = candidates.OrderByDescending(item => item.RenamedByLmm).ThenByDescending(item => item.FilePresent).ThenByDescending(item => item.Favorite).ThenByDescending(item => item.Rating)
-                .ThenByDescending(item => item.Pixels).ThenByDescending(item => item.Size).ThenByDescending(item => item.MetadataScore).ThenByDescending(item => item.Plays)
-                .ThenByDescending(item => item.LastPlayed, StringComparer.Ordinal).FirstOrDefault().Item?.MovieId ?? 0;
+            var candidates = rawItems.Select(item => {
+                bool hasValidVisual = moviesWithValidVisual.Contains(item.Item.MovieId);
+                int effectiveMetadata = item.MetadataScore + (hasValidVisual ? 1 : 0);
+                DuplicateMovieDto dto = item.Item with { MetadataScore = effectiveMetadata };
+                bool filePresent = !string.IsNullOrWhiteSpace(dto.FilePath) && existsMap.GetValueOrDefault(dto.FilePath);
+                return (
+                    Item: dto,
+                    item.Favorite,
+                    item.Rating,
+                    item.Size,
+                    item.Plays,
+                    item.LastPlayed,
+                    item.Pixels,
+                    MetadataScore: effectiveMetadata,
+                    item.RenamedByLmm,
+                    FilePresent: filePresent,
+                    HasValidVisual: hasValidVisual,
+                    item.TagCount);
+            }).ToList();
+
+            bool samePhysicalMedia = groupRule is "path" or "hash"
+                || (candidates.Count > 1
+                    && candidates.All(c => c.FilePresent && !string.IsNullOrWhiteSpace(c.Item.FilePath))
+                    && candidates.Select(c => c.Item.FilePath).Distinct(pathComparer).Count() == 1)
+                || (candidates.Count > 1
+                    && candidates.All(c => !string.IsNullOrWhiteSpace(c.Item.FileHash))
+                    && candidates.Select(c => c.Item.FileHash!).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1);
+
+            IOrderedEnumerable<(DuplicateMovieDto Item, long Favorite, double Rating, long Size, long Plays, string LastPlayed, int Pixels, int MetadataScore, bool RenamedByLmm, bool FilePresent, bool HasValidVisual, int TagCount)> ordered =
+                samePhysicalMedia
+                    ? candidates
+                        .OrderByDescending(item => item.RenamedByLmm)
+                        .ThenByDescending(item => item.FilePresent)
+                        .ThenByDescending(item => item.HasValidVisual)
+                        .ThenByDescending(item => item.Favorite)
+                        .ThenByDescending(item => item.Rating)
+                        .ThenByDescending(item => item.MetadataScore)
+                        .ThenByDescending(item => item.TagCount)
+                        .ThenByDescending(item => item.Plays)
+                        .ThenByDescending(item => item.Pixels)
+                        .ThenByDescending(item => item.Size)
+                        .ThenByDescending(item => item.LastPlayed, StringComparer.Ordinal)
+                    : candidates
+                        .OrderByDescending(item => item.RenamedByLmm)
+                        .ThenByDescending(item => item.FilePresent)
+                        .ThenByDescending(item => item.Favorite)
+                        .ThenByDescending(item => item.Rating)
+                        .ThenByDescending(item => item.HasValidVisual)
+                        .ThenByDescending(item => item.Pixels)
+                        .ThenByDescending(item => item.Size)
+                        .ThenByDescending(item => item.MetadataScore)
+                        .ThenByDescending(item => item.TagCount)
+                        .ThenByDescending(item => item.Plays)
+                        .ThenByDescending(item => item.LastPlayed, StringComparer.Ordinal);
+
+            long keepId = ordered.FirstOrDefault().Item?.MovieId ?? 0;
             int maxPixels = candidates.Count == 0 ? 0 : candidates.Max(item => item.Pixels);
             long maxSize = candidates.Count == 0 ? 0 : candidates.Max(item => item.Size);
             int maxMetadata = candidates.Count == 0 ? 0 : candidates.Max(item => item.MetadataScore);
+            int maxTagCount = candidates.Count == 0 ? 0 : candidates.Max(item => item.TagCount);
             var items = candidates.Select(candidate => candidate.Item with {
                 Recommendation = candidate.Item.MovieId == keepId ? "建议保留" : "待选择",
                 RecommendationReasons = candidate.Item.MovieId == keepId
-                    ? DuplicateRecommendationReasons(candidate, maxPixels, maxSize, maxMetadata)
+                    ? DuplicateRecommendationReasons(candidate, maxPixels, maxSize, maxMetadata, maxTagCount)
                     : Array.Empty<string>()
             }).ToList();
             string displayKey = groupRule == "code" ? rawKey.ToUpperInvariant() : rawKey;
@@ -1778,8 +1879,22 @@ public static class ProductReader
             groups);
     }
 
+    private static string? ReadImageRootSetting(SqliteConnection connection)
+    {
+        try {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key='mediaStorage.rootPath'";
+            string? raw = Convert.ToString(cmd.ExecuteScalar());
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            try { return JsonSerializer.Deserialize<string>(raw); }
+            catch (JsonException) { return raw.Trim().Trim('"'); }
+        } catch {
+            return null;
+        }
+    }
+
     private sealed record DuplicateRawCandidate(DuplicateMovieDto Item, long Favorite, double Rating, long Size, long Plays,
-        string LastPlayed, int Pixels, int MetadataScore, bool RenamedByLmm);
+        string LastPlayed, int Pixels, int MetadataScore, bool RenamedByLmm, int TagCount);
 
     private static async Task<List<(string Rule, string Key, long Count, List<DuplicateRawCandidate> Items)>> ReadDuplicateGroupsRawAsync(
         SqliteConnection connection, string rule, string keyExpression, string from, string where, string movieIdExpression,
@@ -1826,10 +1941,11 @@ public static class ProductReader
                         CASE WHEN trim(COALESCE(m.ReleaseDate,''))<>'' THEN 1 ELSE 0 END+
                         CASE WHEN trim(COALESCE(m.Description,''))<>'' THEN 1 ELSE 0 END+
                         CASE WHEN EXISTS(SELECT 1 FROM MovieActors ma WHERE ma.MovieId=m.Id) THEN 1 ELSE 0 END+
-                        CASE WHEN EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id) THEN 1 ELSE 0 END) AS MetadataScore,
+                        CASE WHEN EXISTS(SELECT 1 FROM MovieTags mt WHERE mt.MovieId=m.Id) THEN 1 ELSE 0 END) AS MetadataScore,
                        {renamedExpression} AS RenamedByLmm,
                        {editionExpression} AS Edition,
-                       COALESCE(m.IsScraped,0) AS IsScraped
+                       COALESCE(m.IsScraped,0) AS IsScraped,
+                       COALESCE((SELECT COUNT(*) FROM MovieTags mt WHERE mt.MovieId=m.Id),0) AS TagCount
                   FROM Movies m
                   LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.MediaType='Video' AND f.ExistsState<>'Missing' AND (f.IsPrimary=1 OR $rule<>'code')
                   LEFT JOIN Libraries l ON l.Id=f.LibraryId
@@ -1853,6 +1969,7 @@ public static class ProductReader
                 string fileName = reader.GetString(12);
                 string code = reader.GetString(2);
                 bool isScraped = reader.GetInt64(21) == 1;
+                int tagCount = reader.GetInt32(22);
                 string rawEdition = reader.GetString(20).Trim();
                 string? edition = !string.IsNullOrWhiteSpace(rawEdition)
                     ? rawEdition
@@ -1865,25 +1982,28 @@ public static class ProductReader
                     "待选择", Array.Empty<string>(), fileName, reader.GetInt64(9), width, height, reader.GetInt64(7) == 1,
                     reader.GetDouble(8), reader.GetInt64(15) == 1, reader.GetString(16), reader.GetString(17), metadataScore, renamedByLmm, edition);
                 if (!itemsByKey.TryGetValue(groupKey, out var list)) itemsByKey[groupKey] = list = [];
-                list.Add(new DuplicateRawCandidate(dto, reader.GetInt64(7), reader.GetDouble(8), reader.GetInt64(9), reader.GetInt64(10), reader.GetString(11), width * height, metadataScore, renamedByLmm));
+                list.Add(new DuplicateRawCandidate(dto, reader.GetInt64(7), reader.GetDouble(8), reader.GetInt64(9), reader.GetInt64(10), reader.GetString(11), width * height, metadataScore, renamedByLmm, tagCount));
             }
         }
         return keys.Select(entry => (rule, entry.Key, entry.Count, itemsByKey.GetValueOrDefault(entry.Key) ?? [])).ToList();
     }
 
     private static IReadOnlyList<string> DuplicateRecommendationReasons(
-        (DuplicateMovieDto Item, long Favorite, double Rating, long Size, long Plays, string LastPlayed, int Pixels, int MetadataScore, bool RenamedByLmm, bool FilePresent) candidate,
+        (DuplicateMovieDto Item, long Favorite, double Rating, long Size, long Plays, string LastPlayed, int Pixels, int MetadataScore, bool RenamedByLmm, bool FilePresent, bool HasValidVisual, int TagCount) candidate,
         int maxPixels,
         long maxSize,
-        int maxMetadata)
+        int maxMetadata,
+        int maxTagCount)
     {
         var reasons = new List<string>();
         if (candidate.RenamedByLmm) reasons.Add("已由 LMM 重命名/整理");
         if (candidate.FilePresent) reasons.Add("文件当前可访问");
+        if (candidate.HasValidVisual) reasons.Add("有封面/截图");
         if (candidate.Pixels > 0 && candidate.Pixels == maxPixels) reasons.Add("分辨率最高");
         if (candidate.Size > 0 && candidate.Size == maxSize) reasons.Add("文件最大");
         if (candidate.Favorite == 1) reasons.Add("收藏");
         if (candidate.Item.UserRatingSet) reasons.Add("已评分");
+        if (candidate.TagCount > 0 && candidate.TagCount == maxTagCount) reasons.Add("标签更完整");
         if (candidate.MetadataScore > 0 && candidate.MetadataScore == maxMetadata) reasons.Add("元数据更完整");
         return reasons.Count == 0 ? new[] { "排序优先" } : reasons;
     }

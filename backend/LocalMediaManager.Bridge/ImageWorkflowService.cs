@@ -819,6 +819,9 @@ public sealed class ImageGenerationTaskService(
     IFaceDetectionService? faceDetection = null) : BackgroundService
 {
     private const int MaxConcurrentTasks = 5;
+    public const int DefaultMissingScreenshotBatchLimit = 200;
+    public const int MaxMissingScreenshotBatchLimit = 500;
+    public static readonly TimeSpan FailedScreenshotCooldown = TimeSpan.FromDays(7);
     private static readonly HashSet<string> Types = new(StringComparer.OrdinalIgnoreCase) { "Poster", "Preview", "Screenshot", "GIF" };
     private readonly ConcurrentDictionary<long, CancellationTokenSource> cancellations = new();
     private readonly SemaphoreSlim claimGate = new(1, 1);
@@ -963,44 +966,121 @@ public sealed class ImageGenerationTaskService(
             reused, 0, 0, taskIds.Distinct().ToArray(), []);
     }
 
-    public async Task<IReadOnlyList<long>> EnqueueMissingScreenshotsBatchAsync(int batchLimit = 20, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<long>> EnqueueMissingScreenshotsBatchAsync(
+        int batchLimit = DefaultMissingScreenshotBatchLimit,
+        CancellationToken cancellationToken = default,
+        TimeSpan? failedCooldown = null)
     {
-        int take = Math.Clamp(batchLimit, 1, 200);
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
-        bool hasAvailability = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "AvailabilityStatus", cancellationToken);
-        string onlineFilter = hasAvailability ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty;
-        var candidateIds = new List<long>(take);
-        await using (SqliteCommand find = connection.CreateCommand()) {
+        await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
+        FfmpegPluginSettingsDto settings = await pluginSettings.ReadAsync(cancellationToken);
+        if (!settings.Enabled) return [];
+
+        int take = Math.Clamp(batchLimit, 1, MaxMissingScreenshotBatchLimit);
+        string imageRoot = (await pathResolver.GetSettingsAsync(cancellationToken)).RootPath;
+        DateTimeOffset cooldownCutoff = DateTimeOffset.UtcNow - (failedCooldown ?? FailedScreenshotCooldown);
+
+        var activeMovies = new HashSet<long>();
+        var latestFailedByMovie = new Dictionary<long, DateTimeOffset>();
+        var screenshotsByMovie = new Dictionary<long, List<string>>();
+        var eligibleMovies = new List<long>();
+
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken)) {
+            await using (SqliteCommand taskCmd = connection.CreateCommand()) {
+                taskCmd.CommandText = """
+                    SELECT CurrentMovieId, Status, COALESCE(NULLIF(CompletedAt,''), NULLIF(UpdatedAt,''), CreatedAt)
+                      FROM Tasks
+                     WHERE TaskType='Screenshot' AND CurrentMovieId IS NOT NULL
+                    """;
+                await using SqliteDataReader reader = await taskCmd.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken)) {
+                    long movieId = reader.GetInt64(0);
+                    string status = reader.GetString(1);
+                    if (status is not ("Completed" or "Failed" or "Cancelled")) {
+                        activeMovies.Add(movieId);
+                        continue;
+                    }
+                    if (string.Equals(status, "Failed", StringComparison.OrdinalIgnoreCase)
+                        && !reader.IsDBNull(2)
+                        && DateTimeOffset.TryParse(reader.GetString(2), System.Globalization.CultureInfo.InvariantCulture,
+                            System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                            out DateTimeOffset failedAt)) {
+                        if (!latestFailedByMovie.TryGetValue(movieId, out DateTimeOffset existing) || failedAt > existing)
+                            latestFailedByMovie[movieId] = failedAt;
+                    }
+                }
+            }
+
+            int remainingCapacity = Math.Max(0, MaxMissingScreenshotBatchLimit - activeMovies.Count);
+            take = Math.Min(take, remainingCapacity);
+            if (take == 0) return [];
+
+            await using (SqliteCommand imageCmd = connection.CreateCommand()) {
+                imageCmd.CommandText = """
+                    SELECT MovieId, FilePath
+                      FROM Images
+                     WHERE MovieId IS NOT NULL AND ImageType='Screenshot' AND NULLIF(TRIM(COALESCE(FilePath,'')),'') IS NOT NULL
+                    """;
+                await using SqliteDataReader reader = await imageCmd.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken)) {
+                    long movieId = reader.GetInt64(0);
+                    if (!screenshotsByMovie.TryGetValue(movieId, out List<string>? list))
+                        screenshotsByMovie[movieId] = list = [];
+                    list.Add(reader.GetString(1));
+                }
+            }
+
+            bool hasAvailability = await SqlitePriority.ColumnExistsAsync(connection, "Libraries", "AvailabilityStatus", cancellationToken);
+            string onlineFilter = hasAvailability ? " AND COALESCE(l.AvailabilityStatus,'Online')='Online'" : string.Empty;
+            await using SqliteCommand find = connection.CreateCommand();
             find.CommandText = $"""
                 SELECT DISTINCT m.Id
                   FROM Movies m
                   JOIN MediaFiles f ON f.MovieId=m.Id AND f.MediaType='Video' AND f.IsPrimary=1 AND COALESCE(f.ExistsState,'')<>'Missing'
                   LEFT JOIN Libraries l ON l.Id=f.LibraryId
                  WHERE COALESCE(l.IsEnabled,1)=1{onlineFilter}
-                   AND NOT EXISTS (
-                       SELECT 1 FROM Images i
-                        WHERE i.MovieId=m.Id AND i.ImageType='Screenshot' AND NULLIF(TRIM(COALESCE(i.FilePath,'')),'') IS NOT NULL
-                   )
-                   AND NOT EXISTS (
-                       SELECT 1 FROM Tasks t
-                        WHERE t.TaskType='Screenshot' AND t.CurrentMovieId=m.Id AND t.Status NOT IN ('Completed','Failed','Cancelled')
-                   )
-                 ORDER BY m.ImportedAt DESC, m.Id DESC
-                 LIMIT $limit
+                 ORDER BY COALESCE(NULLIF(m.ImportedAt,''), m.CreatedAt) DESC, m.Id DESC
                 """;
-            find.Parameters.AddWithValue("$limit", take);
-            await using SqliteDataReader reader = await find.ExecuteReaderAsync(cancellationToken);
-            while (await reader.ReadAsync(cancellationToken))
-                candidateIds.Add(reader.GetInt64(0));
+            await using SqliteDataReader movieReader = await find.ExecuteReaderAsync(cancellationToken);
+            while (await movieReader.ReadAsync(cancellationToken))
+                eligibleMovies.Add(movieReader.GetInt64(0));
+        }
+
+        // Partition candidates before filesystem probes: never-failed movies always come first,
+        // recently failed movies wait out the cooldown, and expired failures retry oldest-first.
+        var neverFailed = new List<long>(eligibleMovies.Count);
+        var cooldownExpired = new List<(long MovieId, DateTimeOffset LastFailed)>();
+        foreach (long movieId in eligibleMovies) {
+            if (activeMovies.Contains(movieId)) continue;
+            if (latestFailedByMovie.TryGetValue(movieId, out DateTimeOffset lastFailed)) {
+                if (lastFailed < cooldownCutoff)
+                    cooldownExpired.Add((movieId, lastFailed));
+                continue;
+            }
+            neverFailed.Add(movieId);
+        }
+
+        var candidateIds = new List<long>(take);
+        var perMovieDirCache = new Dictionary<string, IReadOnlyList<string>?>(StringComparer.OrdinalIgnoreCase);
+        IEnumerable<long> prioritized = neverFailed.Concat(
+            cooldownExpired.OrderBy(entry => entry.LastFailed).ThenByDescending(entry => entry.MovieId).Select(entry => entry.MovieId));
+        foreach (long movieId in prioritized) {
+            if (candidateIds.Count >= take) break;
+            if (screenshotsByMovie.TryGetValue(movieId, out List<string>? paths)
+                && HasPhysicalScreenshot(paths, imageRoot, perMovieDirCache)) {
+                continue;
+            }
+            candidateIds.Add(movieId);
         }
         if (candidateIds.Count == 0) return [];
 
+        await SqlitePriority.WaitForBackgroundTurnAsync(cancellationToken);
+        await using SqliteConnection writeConnection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         var createdTaskIds = new List<long>(candidateIds.Count);
         string at = Now();
-        await using SqliteTransaction tx = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await using SqliteTransaction tx = (SqliteTransaction)await writeConnection.BeginTransactionAsync(cancellationToken);
         foreach (long movieId in candidateIds) {
             cancellationToken.ThrowIfCancellationRequested();
-            await using SqliteCommand insert = connection.CreateCommand();
+            await using SqliteCommand insert = writeConnection.CreateCommand();
             insert.Transaction = tx;
             insert.CommandText = """
                 INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
@@ -1576,12 +1656,47 @@ public sealed class ImageGenerationTaskService(
         if (!File.Exists(target)) throw new InvalidOperationException("FFmpeg 未生成候选截图文件。");
     }
 
-    private async Task<bool> HasGeneratedScreenshotsAsync(long movieId, CancellationToken token)
+    internal async Task<bool> HasGeneratedScreenshotsAsync(long movieId, CancellationToken token)
     {
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
-        return await ScalarLongAsync(connection,
-            "SELECT COUNT(*) FROM Images WHERE MovieId=$movie AND ImageType='Screenshot' AND FilePath IS NOT NULL",
-            token, ("$movie", movieId)) > 0;
+        var paths = new List<string>();
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+            await using SqliteCommand cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                SELECT FilePath
+                  FROM Images
+                 WHERE MovieId=$movie AND ImageType='Screenshot' AND NULLIF(TRIM(COALESCE(FilePath,'')),'') IS NOT NULL
+                """;
+            cmd.Parameters.AddWithValue("$movie", movieId);
+            await using SqliteDataReader reader = await cmd.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+                paths.Add(reader.GetString(0));
+        }
+        if (paths.Count == 0) return false;
+        string imageRoot = (await pathResolver.GetSettingsAsync(token)).RootPath;
+        return HasPhysicalScreenshot(paths, imageRoot);
+    }
+
+    private static bool HasPhysicalScreenshot(
+        IEnumerable<string> paths,
+        string? imageRoot,
+        Dictionary<string, IReadOnlyList<string>?>? perMovieDirCache = null)
+    {
+        Func<string, IReadOnlyList<string>?>? dirLookup = perMovieDirCache is null
+            ? null
+            : dir => {
+                if (perMovieDirCache.TryGetValue(dir, out IReadOnlyList<string>? cached)) return cached;
+                IReadOnlyList<string>? files = null;
+                try {
+                    if (Directory.Exists(dir)) files = Directory.GetFiles(dir);
+                } catch { files = null; }
+                perMovieDirCache[dir] = files;
+                return files;
+            };
+        foreach (string path in paths) {
+            if (MediaStoragePathCompatibility.ResolveExistingPath(path, imageRoot, perMovieDirectoryFiles: dirLookup) is not null)
+                return true;
+        }
+        return false;
     }
 
     private static string? LocateProbe(string ffmpeg, string? fallback)

@@ -49,7 +49,14 @@ import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopClos
 import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
 import { useColorMode } from '@/themes/ThemeContext'
 import { formatBytes, pathBaseName } from '@/utils/format'
-import { toggleRenameToken } from '@/utils/renameTemplate'
+import {
+  RENAME_SEPARATOR_CHOICES as renameSeparatorChoices,
+  RENAME_TOKENS as renameTokens,
+  renameTemplateDisplay,
+  renameTemplateValue,
+  renameTemplateWithImplicitSeparators,
+  toggleRenameToken,
+} from '@/utils/renameTemplate'
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
 import { serialPoll } from '@/services/serialPoll'
 import type { BridgeHealth } from '@/types/media'
@@ -1493,40 +1500,6 @@ function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSav
     </DialogContent>
     <DialogActions><Button onClick={onClose}>取消</Button><Button variant="contained" disabled={!value} onClick={onSave}>保存插件设置</Button></DialogActions>
   </Dialog>
-}
-
-const renameTokens = [
-  { token: '{VID}', label: '识别码' },
-  { token: '{Label}', label: '标签' },
-  { token: '{ActorNames}', label: '演员' },
-  { token: '{Title}', label: '标题' },
-  { token: '{Folder}', label: '文件夹名' },
-  { token: '{VideoType}', label: '视频类型' },
-  { token: '{Year}', label: '年份' },
-  { token: '{Runtime}', label: '时长' },
-  { token: '{Country}', label: '国家' },
-  { token: '{Director}', label: '导演' },
-  { token: '{Series}', label: '系列' },
-  { token: '{Category}', label: '类别' },
-  { token: '{Publisher}', label: '发行商' },
-  { token: '{Rating}', label: '评分' },
-  { token: '{ReleaseDate}', label: '发行日期' },
-]
-const renameSeparatorChoices = [
-  { value: '+', label: '加号' },
-  { value: ' - ', label: '减号' },
-  { value: ' ', label: '空格' },
-] as const
-function renameTemplateDisplay(template: string, separator: string) {
-  return renameTokens.reduce((text, item) => text.replaceAll(item.token, item.label), renameTemplateWithImplicitSeparators(template, separator))
-}
-
-function renameTemplateWithImplicitSeparators(template: string, separator: string) {
-  return template.replace(/(\{[^}]+\})(?=\{[^}]+\})/g, `$1${separator}`)
-}
-
-function renameTemplateValue(display: string) {
-  return renameTokens.reduce((text, item) => text.replaceAll(item.label, item.token), display)
 }
 
 function renderRenamePreview(template: string, separator: string, sampleOverrides: Record<string, string>) {

@@ -919,7 +919,7 @@ public sealed class FileOrganizerService(
             { "{ReleaseDate}", v.ReleaseDate },
         };
 
-        string value = template;
+        string value = Regex.Replace(template, @"\{[^}]+\}(?=\{[^}]+\})", m => m.Value + informationSeparator);
         foreach (var field in fields) value = value.Replace(field.Key, field.Value, StringComparison.OrdinalIgnoreCase);
 
         if (informationSeparator == "+") {

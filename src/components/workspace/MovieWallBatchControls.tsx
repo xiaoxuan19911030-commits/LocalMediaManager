@@ -4,15 +4,16 @@ import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRigh
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import { Divider, MenuItem, MenuList, Paper } from '@mui/material'
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
-import { useNavigate } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
+import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import type { MovieWallRenderContext } from '@/components/workspace/MovieWall'
 import type { WorkspaceAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { desktopPlatform } from '@/services/desktopPlatform'
-import type { AdvancedSearchFilters, FilteredMovieSyncResult, MediaItem, SafeDeletePreviewCommand } from '@/types/media'
+import type { AdvancedSearchFilters, FilteredMovieSyncResult, MediaItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand } from '@/types/media'
+import type { RenameSettings } from '@/types/settings'
 
 export type CropMode = 'AutoFace' | 'Left' | 'Center' | 'Right'
 
@@ -26,6 +27,24 @@ export interface UseMovieWallBatchControlsOptions {
   confirmFilteredSyncMessage?: (count: number) => string
 }
 
+interface InPlaceRenameState {
+  open: boolean
+  mode: 'single' | 'batch'
+  movieIds: number[]
+  preview?: OrganizerPreview
+  renameSettings?: RenameSettings
+  loading: boolean
+  error: string
+}
+
+const INITIAL_RENAME_STATE: InPlaceRenameState = {
+  open: false,
+  mode: 'single',
+  movieIds: [],
+  loading: false,
+  error: '',
+}
+
 export function useMovieWallBatchControls({
   resetKey,
   onNotice,
@@ -35,15 +54,16 @@ export function useMovieWallBatchControls({
   onFilteredSyncLaunched,
   confirmFilteredSyncMessage = (count) => `将同步当前筛选结果，共 ${count} 部影片。`,
 }: UseMovieWallBatchControlsOptions) {
-  const navigate = useNavigate()
   const [selected, setSelected] = useState<number[]>([])
   const [editMode, setEditMode] = useState(false)
   const [syncAllBusy, setSyncAllBusy] = useState(false)
   const [contextMenu, setContextMenu] = useState<{ mouseX: number; mouseY: number; item: MediaItem; cropMode: CropMode }>()
   const [cropSubmenuOpen, setCropSubmenuOpen] = useState(false)
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
+  const [renameState, setRenameState] = useState<InPlaceRenameState>(INITIAL_RENAME_STATE)
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const cropSubmenuRef = useRef<HTMLDivElement>(null)
+  const renameRequestSeqRef = useRef(0)
 
   useEffect(() => {
     if (resetKey === undefined) return
@@ -51,6 +71,8 @@ export function useMovieWallBatchControls({
     setSelected([])
     setContextMenu(undefined)
     setCropSubmenuOpen(false)
+    renameRequestSeqRef.current += 1
+    setRenameState(INITIAL_RENAME_STATE)
   }, [resetKey])
 
   const closeContextMenu = useCallback(() => {
@@ -105,14 +127,14 @@ export function useMovieWallBatchControls({
   useEffect(() => {
     if (!enableEditEscape || !editMode) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || contextMenu || deleteCommand || hasBlockingModal) return
+      if (event.key !== 'Escape' || contextMenu || deleteCommand || renameState.open || hasBlockingModal) return
       if (document.querySelector('.MuiModal-root, .MuiPopover-root')) return
       event.preventDefault()
       exitEditMode()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [contextMenu, deleteCommand, editMode, enableEditEscape, exitEditMode, hasBlockingModal])
+  }, [contextMenu, deleteCommand, editMode, enableEditEscape, exitEditMode, hasBlockingModal, renameState.open])
 
   const toggleSelectPage = (items: MediaItem[]) => {
     const pageIds = items.map((item) => item.dataId)
@@ -169,10 +191,64 @@ export function useMovieWallBatchControls({
 
   const openContextRename = () => {
     const movieIds = editMode && selected.length > 0
-      ? selected
+      ? [...selected]
       : contextMenu?.item ? [contextMenu.item.dataId] : []
     closeContextMenu()
-    if (movieIds.length) navigate('/organizer', { state: { lmmOrganizerRequest: { action: 'rename', movieIds } } })
+    if (!movieIds.length) return
+    const seq = ++renameRequestSeqRef.current
+    const mode: 'single' | 'batch' = movieIds.length > 1 ? 'batch' : 'single'
+    setRenameState({
+      open: true,
+      mode,
+      movieIds,
+      preview: undefined,
+      renameSettings: undefined,
+      loading: true,
+      error: '',
+    })
+    void bridge.renameSettings()
+      .then(async (renameRule) => {
+        const codedTemplate = (renameRule?.template ?? '{VID}+{Label}+{ActorNames}').trim()
+        const uncodedTemplate = (renameRule?.uncodedTemplate ?? '{Title}+{Label}').trim()
+        const preview = await bridge.organizerDryRun(movieIds, codedTemplate, undefined, renameRule, {
+          useRenameSettings: true,
+          uncodedTemplate,
+          skipUncodedMovies: movieIds.length === 1 ? false : (renameRule?.skipUncodedMovies ?? false),
+        })
+        if (renameRequestSeqRef.current !== seq) return
+        setRenameState({
+          open: true,
+          mode,
+          movieIds,
+          preview,
+          renameSettings: renameRule,
+          loading: false,
+          error: '',
+        })
+      })
+      .catch((reason: Error) => {
+        if (renameRequestSeqRef.current !== seq) return
+        setRenameState((current) => ({
+          ...current,
+          loading: false,
+          error: reason.message || '生成重命名预览失败。',
+        }))
+      })
+  }
+
+  const closeRenameDialog = () => {
+    renameRequestSeqRef.current += 1
+    setRenameState(INITIAL_RENAME_STATE)
+  }
+
+  const handleRenamePreviewUpdate = (next: OrganizerPreview) => {
+    setRenameState((current) => ({ ...current, preview: next, error: '' }))
+  }
+
+  const handleRenameExecuted = (result: OrganizerLaunchResult) => {
+    closeRenameDialog()
+    setSelected([])
+    onNotice(result.message.includes('任务') ? result.message : `${result.message} 可在任务中心查看进度。`)
   }
 
   const openSafeDelete = (movieIds: number[]) => {
@@ -272,6 +348,7 @@ export function useMovieWallBatchControls({
     cropSubmenuOpen,
     setCropSubmenuOpen,
     deleteCommand,
+    renameState,
     contextMenuRef,
     cropSubmenuRef,
     closeContextMenu,
@@ -283,6 +360,9 @@ export function useMovieWallBatchControls({
     generateContextImage,
     openContextLocation,
     openContextRename,
+    closeRenameDialog,
+    handleRenamePreviewUpdate,
+    handleRenameExecuted,
     openSafeDelete,
     closeDeleteDialog,
     handleDeleteLaunched,
@@ -325,8 +405,12 @@ export function MovieWallContextOverlay({
     generateContextImage,
     openContextLocation,
     deleteCommand,
+    renameState,
     closeDeleteDialog,
     handleDeleteLaunched,
+    closeRenameDialog,
+    handleRenamePreviewUpdate,
+    handleRenameExecuted,
   } = controls
 
   return <>
@@ -360,5 +444,18 @@ export function MovieWallContextOverlay({
       </MenuList>
     </Paper>}
     <SafeDeleteDialog command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>
+    <RenamePreviewDialog
+      open={renameState.open}
+      mode={renameState.mode}
+      movieIds={renameState.movieIds}
+      preview={renameState.preview}
+      renameSettings={renameState.renameSettings}
+      loading={renameState.loading}
+      error={renameState.error}
+      skipUncodedOverride={renameState.movieIds.length === 1 ? false : undefined}
+      onPreviewUpdate={handleRenamePreviewUpdate}
+      onExecuted={handleRenameExecuted}
+      onClose={closeRenameDialog}
+    />
   </>
 }

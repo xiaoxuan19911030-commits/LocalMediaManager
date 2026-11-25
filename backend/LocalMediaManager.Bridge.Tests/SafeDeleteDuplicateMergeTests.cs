@@ -237,7 +237,15 @@ public sealed partial class SafeDeleteWorkflowTests
             await Execute(db, "UPDATE UserMovieState SET Notes=NULL,UserRating=4 WHERE MovieId=2");
             await Execute(db, "INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(4,2,$path,$path,'shared.mp4','.mp4',4,'Video','Test',0,'Present',$at,$at)", ("$path", media), ("$at", at));
         }
-        await Assert.ThrowsAsync<InvalidOperationException>(() => organizer.PreviewAsync(new(groups, "permanent")));
+        // Non-duplicate permanent delete still strictly rejects shared video paths.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.PreviewAsync(new([1], "permanent")));
+        // Duplicate organizer retains the shared disk file instead of blocking, setting WillDelete=false and Status='Shared'.
+        DuplicateDeletePreview sharedPreview = await organizer.PreviewAsync(new(groups, "permanent"));
+        Assert.True(sharedPreview.CanExecute);
+        Assert.Equal(0, sharedPreview.SafeDelete.EstimatedBytes);
+        SafeDeletePathPreview sharedVideo = Assert.Single(Assert.Single(sharedPreview.SafeDelete.Items).Files, f => f.Kind == "Video");
+        Assert.False(sharedVideo.WillDelete);
+        Assert.Equal("Shared", sharedVideo.Status);
         await using (var verify = await Open()) {
             Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Tasks WHERE TaskType='DeleteMedia'"));
             Assert.True(File.Exists(media));

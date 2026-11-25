@@ -1052,6 +1052,55 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DuplicateRecommendationSamePathOrHashPrefersRealCoverAndTagsOverHollowHigherResShell()
+    {
+        string imagesRoot = Path.Combine(root, "dup-visual-storage");
+        string realPoster = Path.Combine(imagesRoot, "DUP-003", "DUP-003-poster.jpg");
+        Directory.CreateDirectory(Path.GetDirectoryName(realPoster)!);
+        await File.WriteAllBytesAsync(realPoster, [1, 2, 3, 4]);
+        string hollowShot = Path.Combine(imagesRoot, "DUP-003-SHELL", "missing.jpg"); // does not exist on disk
+
+        string sharedVideo = Path.Combine(root, "dup-shared.mp4");
+        await File.WriteAllBytesAsync(sharedVideo, [9, 8, 7, 6]);
+        string normVideo = Path.GetFullPath(sharedVideo);
+        string at = DateTimeOffset.UtcNow.ToString("O");
+
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "INSERT INTO Libraries(Id,Name,LibraryType,IsFolder,IsEnabled,SortOrder,CreatedAt,UpdatedAt) VALUES(10,'DupLib','Local',1,1,10,$at,$at)", ("$at", at));
+            // 100: older entry with real physical cover & custom tag (0x0 pixels)
+            // 101: newer hollow shell with 1920x1080 pixels and broken image DB row pointing to missing file
+            await Execute(connection, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+                VALUES (100,'DUP-003','Real Cover Movie',0,1,'complete','Test',$at,$at,$at),
+                       (101,'DUP-003','Hollow Shell Movie',0,0,'pending','Test',$at,$at,$at)
+                """, ("$at", at));
+            await Execute(connection, """
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,ResolutionWidth,ResolutionHeight,FileHash,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES (100,100,10,$vp,$vn,'dup-shared.mp4',4096,0,0,'samehash','Video','Local',1,'Present',$at,$at),
+                       (101,101,10,$vp,$vn,'dup-shared.mp4',4096,1920,1080,'samehash','Video','Local',1,'Present',$at,$at)
+                """, ("$vp", sharedVideo), ("$vn", normVideo), ("$at", at));
+            await Execute(connection, """
+                INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt)
+                VALUES (100,'Poster',$real,1,$at,$at),
+                       (101,'Screenshot',$hollow,1,$at,$at)
+                """, ("$real", realPoster), ("$hollow", hollowShot), ("$at", at));
+            await Execute(connection, "INSERT INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES(90,'精挑','精挑','User',$at,$at)", ("$at", at));
+            await Execute(connection, "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(100,90,$at)", ("$at", at));
+        }
+
+        DuplicateResultsDto pathResult = await ProductReader.ReadDuplicateResultsAsync(Database, "path", 10, imagesRoot);
+        DuplicateGroupDto pathGroup = Assert.Single(pathResult.Groups, g => g.Items.Any(i => i.MovieId == 100));
+        DuplicateMovieDto keepMovie = Assert.Single(pathGroup.Items, i => i.MovieId == 100);
+        DuplicateMovieDto hollowMovie = Assert.Single(pathGroup.Items, i => i.MovieId == 101);
+        Assert.Equal("建议保留", keepMovie.Recommendation);
+        Assert.Contains("有封面/截图", keepMovie.RecommendationReasons);
+        Assert.Contains("标签更完整", keepMovie.RecommendationReasons);
+        Assert.Equal("待选择", hollowMovie.Recommendation);
+        Assert.True(keepMovie.MetadataScore > hollowMovie.MetadataScore);
+    }
+
+    [Fact]
     public async Task RandomMovieUsesCurrentQueryScope()
     {
         await AssertRandomInSet(await RandomMovie(), [1, 2, 3]);

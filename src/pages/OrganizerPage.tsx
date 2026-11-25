@@ -278,16 +278,35 @@ function DuplicateDeleteDialog({ preview, busy, onClose, onExecute }: {
 }) {
   const safe = preview?.safeDelete
   const canExecute = Boolean(preview?.canExecute && safe)
+  const videoFiles = safe?.items.flatMap((item) => item.files.filter((file) => file.kind === 'Video')) ?? []
+  const willDeleteVideoCount = videoFiles.filter((file) => file.willDelete).length
+  const sharedVideoCount = videoFiles.filter((file) => !file.willDelete && file.status === 'Shared').length
+  const dbOnlySharedMode = sharedVideoCount > 0 && willDeleteVideoCount === 0
   return <Dialog open={Boolean(preview)} onClose={busy ? undefined : onClose} maxWidth="md" fullWidth>
-    <DialogTitle>确认删除重复影片</DialogTitle>
+    <DialogTitle>{dbOnlySharedMode ? '确认合并并清理多余重复记录' : '确认删除重复影片'}</DialogTitle>
     <DialogContent dividers>
       {preview && safe && <Stack spacing={1.5}>
-        <Alert severity={preview.canExecute ? 'warning' : 'error'}>将一次性删除 {safe.movieCount} 部未保留影片及其视频文件。每组保留项不会删除，收藏、评分、标签和播放记录会按现有规则合并。此操作不可恢复。</Alert>
+        <Alert severity={!preview.canExecute ? 'error' : dbOnlySharedMode ? 'info' : 'warning'}>
+          {dbOnlySharedMode
+            ? `同路径重复去重（${safe.movieCount} 条多余记录，${sharedVideoCount} 个共享视频路径）：不会删除物理视频文件，仅清理多余资料库记录，并将收藏、评分、标签和播放记录合并到每组保留影片。`
+            : sharedVideoCount > 0
+              ? `将永久删除 ${willDeleteVideoCount} 个独立视频文件并清理 ${safe.movieCount} 条未保留影片记录；其中 ${sharedVideoCount} 个与保留影片共享路径的视频不会删除物理视频文件，仅清理多余资料库记录。`
+              : `将一次性删除 ${safe.movieCount} 部未保留影片及其视频文件。每组保留项不会删除，收藏、评分、标签和播放记录会按现有规则合并。此操作不可恢复。`}
+        </Alert>
         {preview.blockers.map((blocker) => <Alert key={blocker} severity="error">{blocker}</Alert>)}
-        <Typography variant="body2" color="text.secondary">已检查 {preview.merges.length} 个重复组。点击确认后会在任务中心一次性执行，不需要分批操作。</Typography>
+        <Typography variant="body2" color="text.secondary">
+          {dbOnlySharedMode
+            ? `已检查 ${preview.merges.length} 个重复组。磁盘原视频文件会完整保留；点击确认后在同一事务中合并用户数据并清理多余记录。`
+            : `已检查 ${preview.merges.length} 个重复组。点击确认后会在任务中心一次性执行，不需要分批操作。`}
+        </Typography>
       </Stack>}
     </DialogContent>
-    <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={onClose} disabled={busy}>取消</Button><Button color="error" variant="contained" disabled={!canExecute || busy} onClick={onExecute}>确认删除全部未保留影片</Button></DialogActions>
+    <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
+      <Button onClick={onClose} disabled={busy}>取消</Button>
+      <Button color={dbOnlySharedMode ? 'primary' : 'error'} variant="contained" disabled={!canExecute || busy} onClick={onExecute}>
+        {dbOnlySharedMode ? '确认合并并清理多余记录' : '确认删除全部未保留影片'}
+      </Button>
+    </DialogActions>
   </Dialog>
 }
 

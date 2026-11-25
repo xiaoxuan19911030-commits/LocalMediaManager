@@ -54,7 +54,10 @@ public sealed partial class SafeDeleteWorkflowService(
     internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
     private readonly ConcurrentDictionary<long, long> taskCreateTimings = new();
 
-    public async Task<SafeDeletePreview> PreviewAsync(SafeDeletePreviewCommand command, CancellationToken token = default)
+    public Task<SafeDeletePreview> PreviewAsync(SafeDeletePreviewCommand command, CancellationToken token = default) =>
+        PreviewAsync(command, allowSharedVideoRetention: false, token);
+
+    internal async Task<SafeDeletePreview> PreviewAsync(SafeDeletePreviewCommand command, bool allowSharedVideoRetention, CancellationToken token = default)
     {
         string mode = NormalizeMode(command.Mode);
         EnsureMediaDeleteSupported(mode);
@@ -76,14 +79,20 @@ public sealed partial class SafeDeleteWorkflowService(
 
         if (mode == "permanent") {
             if ((command.PreserveMovies && mediaFileIds is null) || !command.DeleteDatabaseInfo) throw new ArgumentException("永久删除必须清理所选影片，不支持隐式重复合并模式。");
-            await PreparePermanentBatchAsync(connection, items, token);
+            await PreparePermanentBatchAsync(connection, items, allowSharedVideoRetention, token);
         }
         long bytes = items.SelectMany(item => item.Files).Where(file => file.WillDelete).DistinctBy(file => file.Path).Sum(file => file.Size);
         bool deletesOriginal = mode != "metadata";
+        int willDeleteVideoCount = items.SelectMany(item => item.Files).Count(file => file.Kind == "Video" && file.WillDelete);
+        int sharedVideoCount = items.SelectMany(item => item.Files).Count(file => file.Kind == "Video" && !file.WillDelete && file.Status == "Shared");
         var warnings = new List<string> {
             mode == "metadata"
                 ? "删除信息只移除数据库中的影片记录与关联关系，不删除原始媒体文件。"
-                : mode == "permanent" ? "删除选中影片的全部视频和资料库记录；图片、NFO、缓存及元数据存档保留供孤立资源检查。" : "此操作将删除原始影片文件，默认移动到系统回收站。",
+                : mode == "permanent"
+                    ? (sharedVideoCount > 0 && willDeleteVideoCount == 0
+                        ? "不会删除物理视频文件，仅清理多余资料库记录；共享同一路径的原视频文件完整保留。"
+                        : "删除选中影片的全部视频和资料库记录；图片、NFO、缓存及元数据存档保留供孤立资源检查。")
+                    : "此操作将删除原始影片文件，默认移动到系统回收站。",
             "只删除数据库已登记且可明确归属当前影片的文件；无法确认归属的附近文件不会被删除。"
         };
         if (mode == "media" && command.DeleteDatabaseInfo)
@@ -655,7 +664,9 @@ public sealed partial class SafeDeleteWorkflowService(
                             if (!file.WillDelete) {
                                 fileResults.Add(file.Kind == "Video" && file.Status == "Missing"
                                     ? new(file.Path, file.Kind, "Missing", "历史失效或不在当前授权目录，已跳过磁盘删除并清理资料库记录。")
-                                    : new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", "资源已保留，后续通过孤立资源检查。"));
+                                    : file.Kind == "Video" && file.Status == "Shared"
+                                        ? new(file.Path, file.Kind, "Shared", file.Reason ?? "与保留影片指向同一磁盘文件：保留磁盘原文件不动，仅合并用户数据并清理多余数据库记录。")
+                                        : new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", "资源已保留，后续通过孤立资源检查。"));
                                 continue;
                             }
                             if (deleteErrors.TryGetValue(file.Path, out Exception? err) && err is not null) {
@@ -731,9 +742,12 @@ public sealed partial class SafeDeleteWorkflowService(
                                         MutationResult delRes = await writer.DeleteMovieInTransactionAsync(entry.Item.MovieId, "", final, commit);
                                         if (entry.Merge is not null) releasedKeepers.Add(entry.Merge.KeepMovieId);
                                         int willDeleteCount = entry.Item.Files.Count(f => f.WillDelete);
+                                        bool hasSharedVideo = entry.Item.Files.Any(f => f.Kind == "Video" && f.Status == "Shared");
                                         attemptResults[entry.Item.MovieId] = new(entry.Item.MovieId, entry.Item.Code, "Success",
                                             willDeleteCount == 0
-                                                ? "所选影片已无现存视频文件，资料库记录已清理。"
+                                                ? (hasSharedVideo
+                                                    ? "与保留影片共享同一磁盘视频文件，已保留原文件不动并合并清理多余资料库记录。"
+                                                    : "所选影片已无现存视频文件，资料库记录已清理。")
                                                 : "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。",
                                             entry.Files, delRes.AuditId);
                                     }
@@ -806,7 +820,7 @@ public sealed partial class SafeDeleteWorkflowService(
         }
     }
 
-    private async Task<SafeDeleteMoviePreview> PreparePermanentAsync(SqliteConnection db, SafeDeleteMoviePreview item, CancellationToken token)
+    private async Task<SafeDeleteMoviePreview> PreparePermanentAsync(SqliteConnection db, SafeDeleteMoviePreview item, bool allowSharedVideoRetention, CancellationToken token)
     {
         var files = await RegisteredFilesAsync(db, item, token);
         string[] videoPaths = files.Where(file => file.Kind == "Video").Select(file => file.Path).ToArray();
@@ -826,6 +840,18 @@ public sealed partial class SafeDeleteWorkflowService(
             bool shared = sharedPaths.Contains(ReferenceKey(file.Path));
             if (file.Kind != "Video") {
                 planned.Add(file with { IdentityTicket = null, WillDelete = false, Status = shared ? "Shared" : "Retained", Reason = shared ? "保留共享资源。" : "本次保留，后续通过孤立资源检查。" });
+                continue;
+            }
+            if (shared && allowSharedVideoRetention) {
+                bool exists = SafeFileExists(file.Path);
+                planned.Add(file with {
+                    IdentityTicket = null,
+                    Exists = exists,
+                    Status = "Shared",
+                    Reason = "与保留影片指向同一磁盘文件：保留磁盘原文件不动，仅合并用户数据并清理多余数据库记录。",
+                    Size = exists ? SafeSize(file.Path, file.Size) : file.Size,
+                    WillDelete = false,
+                });
                 continue;
             }
             try {
@@ -856,9 +882,12 @@ public sealed partial class SafeDeleteWorkflowService(
             }
         }
         bool primaryExists = planned.Any(file => file.Kind == "Video" && file.Exists);
+        bool hasSharedVideo = planned.Any(file => file.Kind == "Video" && file.Status == "Shared");
         var warnings = item.Warnings.ToList();
         if (videoPaths.Length == 0)
             warnings.Add("所选影片没有已登记的视频文件，确认后将仅彻底清理资料库记录（含评分、标签与历史）。");
+        else if (hasSharedVideo && planned.All(file => !file.WillDelete))
+            warnings.Add("所选影片与保留影片共享同一磁盘视频文件，不会删除物理视频文件，仅合并用户数据并清理多余资料库记录。");
         else if (!primaryExists)
             warnings.Add("所选影片无现存视频文件，确认后仅清理资料库记录，不触碰磁盘。");
         return item with { PrimaryExists = primaryExists, Files = planned, EstimatedBytes = planned.Where(file => file.WillDelete).Sum(file => file.Size), Warnings = warnings };
@@ -1167,7 +1196,9 @@ public sealed partial class SafeDeleteWorkflowService(
                 if (!file.WillDelete) {
                     files.Add(file.Kind == "Video" && file.Status == "Missing"
                         ? new(file.Path, file.Kind, "Missing", "历史失效或不在当前授权目录，已跳过磁盘删除并清理资料库记录。")
-                        : new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", "资源已保留，后续通过孤立资源检查。"));
+                        : file.Kind == "Video" && file.Status == "Shared"
+                            ? new(file.Path, file.Kind, "Shared", file.Reason ?? "与保留影片指向同一磁盘文件：保留磁盘原文件不动，仅合并用户数据并清理多余数据库记录。")
+                            : new(file.Path, file.Kind, file.Status == "Shared" ? "Shared" : "Retained", "资源已保留，后续通过孤立资源检查。"));
                     continue;
                 }
                 if (filesDeletedSoFar > 0) await EnsureRunnableAsync(taskId, token);
@@ -1236,9 +1267,12 @@ public sealed partial class SafeDeleteWorkflowService(
                 if (duplicateMerge is not null)
                     await ReleaseDuplicateKeeperIfFinishedAsync(final, commit, taskId, duplicateMerge.KeepMovieId,
                         allMerges!, token);
+                bool hasSharedVideo = item.Files.Any(f => f.Kind == "Video" && f.Status == "Shared");
                 success = new SafeDeleteMovieResult(item.MovieId, item.Code, "Success",
                     filesToDeleteCount == 0
-                        ? "所选影片已无现存视频文件，资料库记录已清理。"
+                        ? (hasSharedVideo
+                            ? "与保留影片共享同一磁盘视频文件，已保留原文件不动并合并清理多余资料库记录。"
+                            : "所选影片已无现存视频文件，资料库记录已清理。")
                         : "所选影片的视频及资料库记录已删除；图片、NFO 和元数据存档保留待孤立资源检查。",
                     files.ToArray(), result.AuditId);
             }
@@ -1625,10 +1659,10 @@ public sealed partial class SafeDeleteWorkflowService(
         return result;
     }
 
-    private async Task PreparePermanentBatchAsync(SqliteConnection db, List<SafeDeleteMoviePreview> items, CancellationToken token)
+    private async Task PreparePermanentBatchAsync(SqliteConnection db, List<SafeDeleteMoviePreview> items, bool allowSharedVideoRetention, CancellationToken token)
     {
         if (items.Count == 1) {
-            items[0] = await PreparePermanentAsync(db, items[0], token);
+            items[0] = await PreparePermanentAsync(db, items[0], allowSharedVideoRetention, token);
             return;
         }
         long[] movieIds = items.Select(i => i.MovieId).ToArray();
@@ -1665,7 +1699,10 @@ public sealed partial class SafeDeleteWorkflowService(
         Dictionary<string, HashSet<long>> pathOwners = await SharedPathOwnersBatchAsync(db, allVideoPaths, token);
 
         var toInspect = items
-            .SelectMany(i => i.Files.Where(f => f.Kind == "Video").DistinctBy(f => ReferenceKey(f.Path)).Select(f => (Path: f.Path, MovieId: i.MovieId)))
+            .SelectMany(i => i.Files
+                .Where(f => f.Kind == "Video" && !(allowSharedVideoRetention && pathOwners.TryGetValue(ReferenceKey(f.Path), out var owners) && owners.Any(o => o != i.MovieId)))
+                .DistinctBy(f => ReferenceKey(f.Path))
+                .Select(f => (Path: f.Path, MovieId: i.MovieId)))
             .ToArray();
         IReadOnlyDictionary<string, (PermanentFileIdentity? Identity, Exception? Error)> inspected = toInspect.Length > 0
             ? await permanentFiles!.InspectBatchAsync(toInspect, token)
@@ -1680,6 +1717,18 @@ public sealed partial class SafeDeleteWorkflowService(
                 bool shared = pathOwners.TryGetValue(ReferenceKey(file.Path), out var owners) && owners.Any(o => o != item.MovieId);
                 if (file.Kind != "Video") {
                     planned.Add(file with { IdentityTicket = null, WillDelete = false, Status = shared ? "Shared" : "Retained", Reason = shared ? "保留共享资源。" : "本次保留，后续通过孤立资源检查。" });
+                    continue;
+                }
+                if (shared && allowSharedVideoRetention) {
+                    bool existsShared = SafeFileExists(file.Path);
+                    planned.Add(file with {
+                        IdentityTicket = null,
+                        Exists = existsShared,
+                        Status = "Shared",
+                        Reason = "与保留影片指向同一磁盘文件：保留磁盘原文件不动，仅合并用户数据并清理多余数据库记录。",
+                        Size = existsShared ? SafeSize(file.Path, file.Size) : file.Size,
+                        WillDelete = false,
+                    });
                     continue;
                 }
                 var (identity, error) = inspected[file.Path];
@@ -1712,10 +1761,13 @@ public sealed partial class SafeDeleteWorkflowService(
                 });
             }
             bool primaryExists = planned.Any(f => f.Kind == "Video" && f.Exists);
+            bool hasSharedVideo = planned.Any(f => f.Kind == "Video" && f.Status == "Shared");
             var warnings = item.Warnings.ToList();
             bool hasVideo = item.Files.Any(f => f.Kind == "Video");
             if (!hasVideo)
                 warnings.Add("所选影片没有已登记的视频文件，确认后将仅彻底清理资料库记录（含评分、标签与历史）。");
+            else if (hasSharedVideo && planned.All(f => !f.WillDelete))
+                warnings.Add("所选影片与保留影片共享同一磁盘视频文件，不会删除物理视频文件，仅合并用户数据并清理多余资料库记录。");
             else if (!primaryExists)
                 warnings.Add("所选影片无现存视频文件，确认后仅清理资料库记录，不触碰磁盘。");
             items[idx] = item with { PrimaryExists = primaryExists, Files = planned, EstimatedBytes = planned.Where(f => f.WillDelete).Sum(f => f.Size), Warnings = warnings };

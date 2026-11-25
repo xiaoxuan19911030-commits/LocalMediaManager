@@ -30,7 +30,7 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
         DuplicateDeleteGroupCommand[] groups = NormalizeGroups(command.Groups);
         long[] deleteIds = groups.SelectMany(group => group.CandidateMovieIds.Where(id => id != group.KeepMovieId)).Distinct().Order().ToArray();
         if (deleteIds.Length == 0) throw new ArgumentException("请选择至少 1 部待处理重复影片。");
-        SafeDeletePreview safePreview = await safeDelete.PreviewAsync(new(deleteIds, "permanent", true), token);
+        SafeDeletePreview safePreview = await safeDelete.PreviewAsync(new(deleteIds, "permanent", true), allowSharedVideoRetention: true, token);
 
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
         List<DuplicateMergePreview> merges = await BuildMergePreviewsAsync(connection, groups, token);
@@ -46,8 +46,16 @@ public sealed class DuplicateOrganizerWorkflowService(string databasePath, SafeD
             }
         }
 
+        int willDeleteVideoCount = safePreview.Items.SelectMany(item => item.Files).Count(file => file.Kind == "Video" && file.WillDelete);
+        int sharedVideoCount = safePreview.Items.SelectMany(item => item.Files).Count(file => file.Kind == "Video" && !file.WillDelete && file.Status == "Shared");
+        string primaryWarning = sharedVideoCount > 0 && willDeleteVideoCount == 0
+            ? "不会删除物理视频文件，仅清理多余资料库记录；保留磁盘原文件不动，并将收藏、评分、标签、播放记录与无冲突备注合并到保留影片。"
+            : sharedVideoCount > 0
+                ? $"确认后永久删除 {willDeleteVideoCount} 个独立视频文件；其余 {sharedVideoCount} 个与保留影片共享路径的条目不会删除物理视频文件，仅清理多余资料库记录。"
+                : "确认后永久删除候选影片的全部已登记视频；图片、NFO 和缓存保留待孤立资源检查。";
+
         var warnings = new List<string> {
-            "确认后永久删除候选影片的全部已登记视频；图片、NFO 和缓存保留待孤立资源检查。",
+            primaryWarning,
             "执行前会校验一次性确认计划；重复范围或用户资料变化时需重新预览。",
             "每个成功删除的候选会在同一数据库事务中合并收藏、评分、标签、播放次数、最后播放时间和无冲突备注；冲突时保留候选资料等待处理。"
         };
