@@ -1,11 +1,15 @@
 import BackupRoundedIcon from '@mui/icons-material/BackupRounded'
+import ChevronLeftRoundedIcon from '@mui/icons-material/ChevronLeftRounded'
+import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded'
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import CloudDownloadRoundedIcon from '@mui/icons-material/CloudDownloadRounded'
 import DarkModeRoundedIcon from '@mui/icons-material/DarkModeRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import LightModeRoundedIcon from '@mui/icons-material/LightModeRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
-import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography, type SwitchProps } from '@mui/material'
+import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useBlocker, useNavigate, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
@@ -50,11 +54,15 @@ import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/deskto
 import { useColorMode } from '@/themes/ThemeContext'
 import { formatBytes, pathBaseName } from '@/utils/format'
 import {
+  CODED_RENAME_TOKENS as codedRenameTokens,
   RENAME_SEPARATOR_CHOICES as renameSeparatorChoices,
-  RENAME_TOKENS as renameTokens,
+  UNCODED_RENAME_TOKENS as uncodedRenameTokens,
+  extractOrderedRenameTokens,
+  moveRenameToken,
   renameTemplateDisplay,
   renameTemplateValue,
   renameTemplateWithImplicitSeparators,
+  reorderRenameTokens,
   toggleRenameToken,
 } from '@/utils/renameTemplate'
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
@@ -1503,21 +1511,20 @@ function FfmpegSettingsDialog({ open, value, detection, onChange, onClose, onSav
 }
 
 function renderRenamePreview(template: string, separator: string, sampleOverrides: Record<string, string>) {
+  const hasRating = template.includes('{Rating}')
   const tokens: Record<string, string> = {
-    '{VID}': 'SONE-454',
-    '{Label}': '五星',
-    '{ActorNames}': `演员甲${separator}演员乙`,
+    '{VID}': 'IPZZ-354',
+    '{Rating}': '五星',
+    '{Label}': hasRating
+      ? `高颜值${separator}制服${separator}有码`
+      : `五星${separator}高颜值${separator}制服`,
+    '{ActorNames}': `RARA${separator}演员乙`,
     '{Title}': '示例标题',
-    '{Folder}': '作者目录',
-    '{VideoType}': 'MP4',
     '{Year}': '2026',
-    '{Runtime}': '120min',
-    '{Country}': '日本',
     '{Director}': '导演甲',
     '{Series}': '系列甲',
     '{Category}': '类别甲',
     '{Publisher}': '发行商甲',
-    '{Rating}': '8.5',
     '{ReleaseDate}': '2026-07-23',
     ...sampleOverrides,
   }
@@ -1531,6 +1538,228 @@ function renderRenamePreview(template: string, separator: string, sampleOverride
   return text.replace(/^[+\-\s]+|[+\-\s]+$/g, '').trim()
 }
 
+function RenameTemplateEditor({
+  label,
+  template,
+  separator,
+  tokens,
+  inputRef,
+  onChange,
+  previewLabel,
+  previewValue,
+}: {
+  label: string
+  template: string
+  separator: string
+  tokens: ReadonlyArray<{ readonly token: string; readonly label: string }>
+  inputRef: React.RefObject<HTMLInputElement | null>
+  onChange: (nextTemplate: string) => void
+  previewLabel: string
+  previewValue: string
+}) {
+  const [dragIndex, setDragIndex] = useState<number | null>(null)
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null)
+  const orderedTokens = useMemo(() => extractOrderedRenameTokens(template), [template])
+  const tokenLabelMap = useMemo(() => new Map<string, string>(tokens.map((item) => [item.token, item.label])), [tokens])
+  const separatorDisplay = separator === ' ' ? '空格' : separator.trim()
+
+  const toggleToken = (token: string) => {
+    const next = toggleRenameToken(template, token, separator)
+    onChange(next)
+    requestAnimationFrame(() => {
+      inputRef.current?.focus()
+      const end = renameTemplateDisplay(next, separator).length
+      inputRef.current?.setSelectionRange(end, end)
+    })
+  }
+
+  const labelForToken = (token: string) =>
+    tokenLabelMap.get(token) ?? renameTemplateDisplay(token, separator)
+
+  return (
+    <Stack spacing={1.25}>
+      <Box
+        sx={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: 0.75,
+          px: 1.25,
+          py: 0.9,
+          minHeight: 42,
+          borderRadius: 1.5,
+          border: 1,
+          borderColor: 'divider',
+          bgcolor: 'action.hover',
+        }}
+      >
+        {orderedTokens.length === 0 ? (
+          <Typography variant="caption" color="text.secondary">
+            未选任何字段，请点击下方按钮按需要依次添加
+          </Typography>
+        ) : (
+          orderedTokens.map((token, idx) => {
+            const isOver = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx
+            return (
+              <Stack key={`${token}-${idx}`} direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                {idx > 0 && (
+                  <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, px: 0.25 }}>
+                    {separatorDisplay}
+                  </Typography>
+                )}
+                <Box
+                  draggable
+                  onDragStart={(event) => {
+                    setDragIndex(idx)
+                    event.dataTransfer.effectAllowed = 'move'
+                  }}
+                  onDragOver={(event) => {
+                    if (dragIndex === null) return
+                    event.preventDefault()
+                    setDragOverIndex(idx)
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverIndex === idx) setDragOverIndex(null)
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault()
+                    if (dragIndex !== null && dragIndex !== idx) {
+                      onChange(reorderRenameTokens(template, dragIndex, idx, separator))
+                    }
+                    setDragIndex(null)
+                    setDragOverIndex(null)
+                  }}
+                  onDragEnd={() => {
+                    setDragIndex(null)
+                    setDragOverIndex(null)
+                  }}
+                  sx={(theme) => ({
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 0.35,
+                    px: 0.75,
+                    py: 0.25,
+                    borderRadius: 1.25,
+                    cursor: 'grab',
+                    userSelect: 'none',
+                    border: `1px solid ${alpha(theme.palette.primary.main, isOver ? 0.9 : 0.38)}`,
+                    bgcolor: alpha(theme.palette.primary.main, isOver ? 0.18 : 0.1),
+                    color: 'primary.main',
+                  })}
+                >
+                  <Box
+                    component="span"
+                    sx={{
+                      width: 17,
+                      height: 17,
+                      borderRadius: '50%',
+                      bgcolor: 'primary.main',
+                      color: 'primary.contrastText',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      display: 'inline-grid',
+                      placeItems: 'center',
+                      lineHeight: 1,
+                    }}
+                  >
+                    {idx + 1}
+                  </Box>
+                  <Tooltip title="左移">
+                    <span>
+                      <IconButton
+                        size="small"
+                        aria-label={`左移 ${labelForToken(token)}`}
+                        disabled={idx === 0}
+                        onClick={() => onChange(moveRenameToken(template, idx, -1, separator))}
+                        sx={{ p: 0.15, color: 'inherit' }}
+                      >
+                        <ChevronLeftRoundedIcon sx={{ fontSize: 16 }} />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                  <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.primary' }}>
+                    {labelForToken(token)}
+                  </Typography>
+                  <Tooltip title="右移">
+                    <span>
+                      <IconButton
+                        size="small"
+                        aria-label={`右移 ${labelForToken(token)}`}
+                        disabled={idx === orderedTokens.length - 1}
+                        onClick={() => onChange(moveRenameToken(template, idx, 1, separator))}
+                        sx={{ p: 0.15, color: 'inherit' }}
+                      >
+                        <ChevronRightRoundedIcon sx={{ fontSize: 16 }} />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                  <Tooltip title="移除">
+                    <IconButton
+                      size="small"
+                      aria-label={`移除 ${labelForToken(token)}`}
+                      onClick={() => onChange(toggleRenameToken(template, token, separator))}
+                      sx={{ p: 0.15, color: 'text.secondary', '&:hover': { color: 'error.main' } }}
+                    >
+                      <CloseRoundedIcon sx={{ fontSize: 14 }} />
+                    </IconButton>
+                  </Tooltip>
+                </Box>
+              </Stack>
+            )
+          })
+        )}
+      </Box>
+
+      <TextField
+        label={label}
+        value={renameTemplateDisplay(template, separator)}
+        inputRef={inputRef}
+        onChange={(event) => onChange(renameTemplateValue(event.target.value))}
+      />
+
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+        {tokens.map((item) => {
+          const orderIndex = orderedTokens.indexOf(item.token)
+          const selected = orderIndex >= 0
+          return (
+            <Button
+              key={item.token}
+              size="small"
+              variant="outlined"
+              color={selected ? 'primary' : 'inherit'}
+              sx={selected ? { fontWeight: 800, borderWidth: 2, gap: 0.75 } : undefined}
+              onClick={() => toggleToken(item.token)}
+            >
+              {selected && (
+                <Box
+                  component="span"
+                  sx={{
+                    width: 17,
+                    height: 17,
+                    borderRadius: '50%',
+                    bgcolor: 'primary.main',
+                    color: 'primary.contrastText',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    display: 'inline-grid',
+                    placeItems: 'center',
+                    lineHeight: 1,
+                  }}
+                >
+                  {orderIndex + 1}
+                </Box>
+              )}
+              <span>{item.label}</span>
+            </Button>
+          )
+        })}
+      </Stack>
+
+      <TextField label={previewLabel} value={previewValue} slotProps={{ input: { readOnly: true } }} />
+    </Stack>
+  )
+}
+
 function RenameSettingsSection({ value, setValue }: { value: RenameSettings; setValue: (value: RenameSettings) => void }) {
   const codedInputRef = useRef<HTMLInputElement>(null)
   const uncodedInputRef = useRef<HTMLInputElement>(null)
@@ -1538,28 +1767,9 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
   const [newAliasFrom, setNewAliasFrom] = useState('')
   const [newAliasTo, setNewAliasTo] = useState('')
 
-  const uncodedTemplate = value.uncodedTemplate || '{Title}+{Label}'
+  const uncodedTemplate = value.uncodedTemplate ?? '{Title}+{Label}'
   const customNoiseWords = value.customNoiseWords ?? []
   const customAliasRules = value.customAliasRules ?? []
-
-  const toggleCodedToken = (token: string) => {
-    const template = toggleRenameToken(value.template, token, value.informationSeparator)
-    setValue({ ...value, template })
-    requestAnimationFrame(() => {
-      codedInputRef.current?.focus()
-      const end = renameTemplateDisplay(template, value.informationSeparator).length
-      codedInputRef.current?.setSelectionRange(end, end)
-    })
-  }
-  const toggleUncodedToken = (token: string) => {
-    const next = toggleRenameToken(uncodedTemplate, token, value.informationSeparator)
-    setValue({ ...value, uncodedTemplate: next })
-    requestAnimationFrame(() => {
-      uncodedInputRef.current?.focus()
-      const end = renameTemplateDisplay(next, value.informationSeparator).length
-      uncodedInputRef.current?.setSelectionRange(end, end)
-    })
-  }
 
   const addNoiseWord = () => {
     const word = newNoiseWord.trim()
@@ -1583,48 +1793,53 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
     setNewAliasTo('')
   }
 
-  const codedPreview = renderRenamePreview(value.template, value.informationSeparator, {})
-  const uncodedPreview = renderRenamePreview(uncodedTemplate, value.informationSeparator, {
+  const sep = value.informationSeparator || '+'
+  const codedPreview = renderRenamePreview(value.template, sep, {})
+  const uncodedHasRating = uncodedTemplate.includes('{Rating}')
+  const uncodedPreview = renderRenamePreview(uncodedTemplate, sep, {
     '{VID}': '',
     '{Title}': '热带鱼-徐州极品鲍鱼小妹',
-    '{Label}': '四星',
-    '{ActorNames}': '',
+    '{Rating}': '四星',
+    '{Label}': uncodedHasRating ? `丝袜${sep}制服` : `四星${sep}丝袜`,
+    '{ActorNames}': '玩偶姐姐',
   })
 
   return <Stack spacing={2}>
-    <SurfaceSection title="基础" description="重命名继续使用 Dry Run 预检、直接改名与确认执行。">
+    <SurfaceSection title="基础" description="重命名继续使用 Dry Run 预检、直接改名与确认执行；标题首尾空格清理、同步干净标题和关联自定义演员默认开启。">
       <Stack spacing={1}>
-        <SettingRow label="去除标题两边空格" description="自动清理标题首尾空格。" control={<SettingSwitch checked={value.trimTitle} onChange={event => setValue({ ...value, trimTitle: event.target.checked })}/>}/>
         <SettingRow label="添加已收藏标签后自动重命名" description="收藏标签变化后按当前规则重命名。" control={<SettingSwitch checked={value.renameAfterFavorite} onChange={event => setValue({ ...value, renameAfterFavorite: event.target.checked })}/>}/>
-        <SettingRow label="确认重命名后同步干净标题" description="重命名弹窗中默认勾选：把精简或手改后的标题写回影片资料。" control={<SettingSwitch checked={value.syncEditedTitleOnRename ?? true} onChange={event => setValue({ ...value, syncEditedTitleOnRename: event.target.checked })}/>}/>
-        <SettingRow label="重命名时自动关联自定义演员" description="从标题或文件夹匹配到未关联的自定义演员时，确认弹窗默认勾选关联。" control={<SettingSwitch checked={value.autoLinkDetectedActorsOnRename ?? true} onChange={event => setValue({ ...value, autoLinkDetectedActorsOnRename: event.target.checked })}/>}/>
         <SettingRow label="分隔符" description="统一用于字段之间以及标签、演员列表内容之间（+ / - / 空格均完整生效）。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={renameSeparatorChoices.some(item => item.value === value.informationSeparator) ? value.informationSeparator : ' - '} options={renameSeparatorChoices.map(item => ({ value: item.value, label: item.label }))} onChange={separator => setValue({ ...value, informationSeparator: separator, listSeparator: separator })}/></Box>}/>
       </Stack>
     </SurfaceSection>
 
-    <SurfaceSection title="有番号影片规则" description="识别出标准番号的影片使用本规则；VID 使用标准大写番号。">
-      <Stack spacing={1.5}>
-        <TextField label="有番号重命名规则" value={renameTemplateDisplay(value.template, value.informationSeparator)} inputRef={codedInputRef} onChange={event => setValue({ ...value, template: renameTemplateValue(event.target.value) })}/>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{renameTokens.map(item => {
-          const selected = value.template.includes(item.token)
-          return <Button size="small" variant="outlined" color={selected ? 'primary' : 'inherit'} sx={selected ? { fontWeight: 800, borderWidth: 2 } : undefined} key={`coded-${item.token}`} onClick={() => toggleCodedToken(item.token)}>{item.label}</Button>
-        })}</Stack>
-        <TextField label="有番号改名预览" value={`${codedPreview || 'SONE-454'}.mp4`} slotProps={{ input: { readOnly: true } }}/>
-      </Stack>
+    <SurfaceSection title="有番号影片规则" description="识别出标准番号的影片使用本规则；可通过拖动芯片或点左右箭头自由调整顺序。">
+      <RenameTemplateEditor
+        label="有番号重命名规则"
+        template={value.template}
+        separator={sep}
+        tokens={codedRenameTokens}
+        inputRef={codedInputRef}
+        onChange={(template) => setValue({ ...value, template })}
+        previewLabel="有番号改名预览"
+        previewValue={`${codedPreview || 'IPZZ-354'}.mp4`}
+      />
     </SurfaceSection>
 
-    <SurfaceSection title="无番号影片规则（国产 / 欧美 / 文件夹库）" description="无有效番号的影片自动走本规则，避免只剩标签导致丢失片名或撞名冲突；最终文件名强制限制在 240 UTF-8 字节内兼容 NAS。">
+    <SurfaceSection title="无番号影片规则（国产 / 欧美 / 文件夹库）" description="无有效番号的影片自动走本规则；支持清空重排与自由调整字段顺序，最终文件名限制在 240 UTF-8 字节内兼容 NAS。">
       <Stack spacing={1.5}>
         <SettingRow label="批量整理跳过无番号影片" description="开启后，批量重命名只处理有番号影片（单部详情页手动点击重命名仍允许改名）。" control={<SettingSwitch checked={value.skipUncodedMovies ?? false} onChange={event => setValue({ ...value, skipUncodedMovies: event.target.checked })}/>}/>
-        <TextField label="无番号重命名规则" value={renameTemplateDisplay(uncodedTemplate, value.informationSeparator)} inputRef={uncodedInputRef} onChange={event => setValue({ ...value, uncodedTemplate: renameTemplateValue(event.target.value) })}/>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{renameTokens.map(item => {
-          const selected = uncodedTemplate.includes(item.token)
-          return <Button size="small" variant="outlined" color={selected ? 'primary' : 'inherit'} sx={selected ? { fontWeight: 800, borderWidth: 2 } : undefined} key={`uncoded-${item.token}`} onClick={() => toggleUncodedToken(item.token)}>{item.label}</Button>
-        })}</Stack>
-        <TextField label="无番号改名预览" value={`${uncodedPreview || '热带鱼-徐州极品鲍鱼小妹'}.mp4`} slotProps={{ input: { readOnly: true } }}/>
+        <RenameTemplateEditor
+          label="无番号重命名规则"
+          template={uncodedTemplate}
+          separator={sep}
+          tokens={uncodedRenameTokens}
+          inputRef={uncodedInputRef}
+          onChange={(next) => setValue({ ...value, uncodedTemplate: next })}
+          previewLabel="无番号改名预览"
+          previewValue={`${uncodedPreview || '热带鱼-徐州极品鲍鱼小妹'}.mp4`}
+        />
         <Divider />
-        <SettingRow label="清理站点水印与画质尾巴" description="自动剥离域名前缀、好色/XVIDEOS/Pornhub/Beeg 等来源后缀及 1080p/2160p 标签，保留欧美点号日期命名。" control={<SettingSwitch checked={value.cleanNoiseWords ?? true} onChange={event => setValue({ ...value, cleanNoiseWords: event.target.checked })}/>}/>
-        <SettingRow label="去除无意义标点与装饰符号" description="提炼完主角后清除 【】「」『』！，以及 Emoji 等无用符号。" control={<SettingSwitch checked={value.stripMeaninglessSymbols ?? true} onChange={event => setValue({ ...value, stripMeaninglessSymbols: event.target.checked })}/>}/>
+        <SettingRow label="自动清理片名杂质" description="自动剥离域名前缀、好色/XVIDEOS/Pornhub/Beeg 等站点水印与画质尾巴，并清除【】「」『』！，和 Emoji 等无用符号（保留欧美点号日期命名）。" control={<SettingSwitch checked={(value.cleanNoiseWords ?? true) || (value.stripMeaninglessSymbols ?? true)} onChange={event => setValue({ ...value, cleanNoiseWords: event.target.checked, stripMeaninglessSymbols: event.target.checked })}/>}/>
         <SettingRow label="文件夹库自动前置作者文件夹名" description="按作者/系列文件夹整理的无番号影片自动前置文件夹名（已含同名或已匹配自定义演员时自动去重）。" control={<SettingSwitch checked={value.prependFolderForFolderLibrary ?? true} onChange={event => setValue({ ...value, prependFolderForFolderLibrary: event.target.checked })}/>}/>
         <SettingRow
           label="标题主体柔和截断上限"

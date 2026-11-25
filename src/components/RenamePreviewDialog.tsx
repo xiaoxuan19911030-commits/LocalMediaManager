@@ -126,12 +126,12 @@ export function RenamePreviewDialog({
       setEditingDraft('')
       return
     }
-    setSyncCleanTitles(renameSettings?.syncEditedTitleOnRename ?? true)
-    setLinkDetectedActors(renameSettings?.autoLinkDetectedActorsOnRename ?? true)
+    setSyncCleanTitles(true)
+    setLinkDetectedActors(true)
     setRulesOpen(kind === 'move' && !preview)
     setDraftCodedTemplate(effectiveCodedTemplate)
     setDraftUncodedTemplate(effectiveUncodedTemplate)
-  }, [open, kind, renameSettings?.autoLinkDetectedActorsOnRename, renameSettings?.syncEditedTitleOnRename])
+  }, [open, kind])
 
   useEffect(() => {
     if (!open) return

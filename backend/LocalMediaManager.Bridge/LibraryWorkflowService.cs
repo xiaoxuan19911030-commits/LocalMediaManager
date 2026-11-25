@@ -992,8 +992,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         using (scanMetrics.Measure("DB_LOOKUP")) {
             await using SqliteCommand existingLookup = connection.CreateCommand();
             existingLookup.Transaction = (SqliteTransaction)transaction;
-            existingLookup.CommandText = "SELECT Id,FilePath,NormalizedPath FROM MediaFiles WHERE NormalizedPath=$path ORDER BY Id";
+            existingLookup.CommandText = "SELECT Id,FilePath,NormalizedPath FROM MediaFiles WHERE NormalizedPath=$path OR FilePath=$rawPath ORDER BY Id";
             existingLookup.Parameters.AddWithValue("$path", normalized);
+            existingLookup.Parameters.AddWithValue("$rawPath", path);
             await using SqliteDataReader existingReader = await existingLookup.ExecuteReaderAsync(cancellationToken);
             while (await existingReader.ReadAsync(cancellationToken)) {
                 string dbFilePath = existingReader.IsDBNull(1) ? string.Empty : existingReader.GetString(1);
@@ -1511,6 +1512,8 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             if (roots.Length > 0 && !roots.Any(root => IsWithinRoot(full, root)))
                 throw new ArgumentException($"服务器媒体库目录必须位于已授权的媒体根目录下：{full}");
             if (!normalized.Add(NormalizePath(full))) throw new ArgumentException($"来源文件夹重复：{full}");
+            if (folders.Any(other => IsOverlappingFolder(full, other.Path)))
+                throw new ArgumentException($"同一媒体库的来源文件夹存在父子包含重叠，请只保留外层或互不重叠的目录：{full}");
             string scanMode = folder.ScanMode?.Trim().ToLowerInvariant() ?? "normal";
             if (scanMode is not ("normal" or "watch" or "manual")) throw new ArgumentException("扫描模式只支持 normal、watch 或 manual。");
             string[] exclusions = (folder.ExcludePatterns ?? []).Select(value => value.Trim()).Where(value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(100).ToArray();
@@ -1530,6 +1533,17 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         if (Path.IsPathRooted(relative) || relative == "..") return false;
         return !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
             && !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
+    internal static bool IsOverlappingFolder(string firstPath, string secondPath)
+    {
+        if (string.IsNullOrWhiteSpace(firstPath) || string.IsNullOrWhiteSpace(secondPath))
+            return false;
+        string firstFull = Path.GetFullPath(firstPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string secondFull = Path.GetFullPath(secondPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (PathComparer.Equals(NormalizePath(firstFull), NormalizePath(secondFull)))
+            return true;
+        return IsWithinRoot(firstFull, secondFull) || IsWithinRoot(secondFull, firstFull);
     }
 
     private static async Task<long> InsertLibraryAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, LibraryCommand input)
@@ -1555,6 +1569,45 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     private static async Task ReplaceFoldersAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction,
         long libraryId, IReadOnlyList<LibraryFolderCommand> folders)
     {
+        var otherLibraryFolders = new List<(string EffectivePath, string LibraryName)>();
+        bool hasLibrariesTable = await SqlitePriority.TableExistsAsync(connection, "Libraries", transaction: (SqliteTransaction)transaction);
+        await using (var otherCmd = connection.CreateCommand()) {
+            otherCmd.Transaction = (SqliteTransaction)transaction;
+            otherCmd.CommandText = hasLibrariesTable
+                ? """
+                  SELECT lf.FolderPath, lf.NormalizedPath, COALESCE(l.Name, '')
+                    FROM LibraryFolders lf
+                    LEFT JOIN Libraries l ON l.Id = lf.LibraryId
+                   WHERE lf.LibraryId <> $library
+                  """
+                : """
+                  SELECT lf.FolderPath, lf.NormalizedPath, ''
+                    FROM LibraryFolders lf
+                   WHERE lf.LibraryId <> $library
+                  """;
+            otherCmd.Parameters.AddWithValue("$library", libraryId);
+            await using var otherReader = await otherCmd.ExecuteReaderAsync();
+            while (await otherReader.ReadAsync()) {
+                string fp = otherReader.IsDBNull(0) ? string.Empty : otherReader.GetString(0);
+                string norm = otherReader.IsDBNull(1) ? string.Empty : otherReader.GetString(1);
+                string libName = otherReader.IsDBNull(2) ? string.Empty : otherReader.GetString(2);
+                string effective = !string.IsNullOrWhiteSpace(fp) ? fp : norm;
+                if (!string.IsNullOrWhiteSpace(effective))
+                    otherLibraryFolders.Add((effective, libName));
+            }
+        }
+        foreach (LibraryFolderCommand folder in folders) {
+            string normalizedIncoming = NormalizePath(folder.Path);
+            foreach ((string otherPath, string otherName) in otherLibraryFolders) {
+                if (PathComparer.Equals(normalizedIncoming, NormalizePath(otherPath)))
+                    throw new InvalidOperationException($"来源文件夹已被其他媒体库使用：{folder.Path}");
+                if (IsOverlappingFolder(folder.Path, otherPath)) {
+                    string targetName = string.IsNullOrWhiteSpace(otherName) ? "其他媒体库" : $"媒体库「{otherName}」";
+                    throw new InvalidOperationException($"来源文件夹与{targetName}的目录存在父子包含重叠（{otherPath}），为避免重复入库请调整目录范围。");
+                }
+            }
+        }
+
         var existing = new Dictionary<string, long>(PathComparer);
         await using (var read = connection.CreateCommand()) {
             read.Transaction = (SqliteTransaction)transaction;

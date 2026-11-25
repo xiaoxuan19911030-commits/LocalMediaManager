@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import test from 'node:test'
 import {
+  CODED_RENAME_TOKENS,
+  UNCODED_RENAME_TOKENS,
+  extractOrderedRenameTokens,
+  moveRenameToken,
   renameTemplateDisplay,
   renameTemplateValue,
+  reorderRenameTokens,
   toggleRenameToken,
 } from '../src/utils/renameTemplate.ts'
 
@@ -16,19 +23,49 @@ test('toggleRenameToken adds unselected token with active separator without dupl
 })
 
 test('renameTemplateDisplay and renameTemplateValue insert implicit adjacent separators in Chinese', () => {
-  assert.equal(renameTemplateDisplay('{VID}+{Label}{ActorNames}', '+'), '识别码+标签+演员')
+  assert.equal(renameTemplateDisplay('{VID}+{Label}{ActorNames}', '+'), '识别码+自定义标签+演员')
   assert.equal(renameTemplateDisplay('{Code}{Actors}', ' - '), '识别码 - 演员')
+  assert.equal(renameTemplateValue('识别码+自定义标签+演员'), '{VID}+{Label}+{ActorNames}')
   assert.equal(renameTemplateValue('识别码+标签+演员'), '{VID}+{Label}+{ActorNames}')
 })
 
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+test('coded and uncoded token lists are streamlined and ordering helpers move/reorder tokens', () => {
+  assert.deepEqual(
+    CODED_RENAME_TOKENS.map((item) => item.token),
+    ['{VID}', '{Label}', '{Rating}', '{ActorNames}', '{Title}', '{Year}', '{Director}', '{Series}', '{Category}', '{Publisher}', '{ReleaseDate}'],
+  )
+  assert.equal(CODED_RENAME_TOKENS.some((item) => ['{Folder}', '{VideoType}', '{Runtime}', '{Country}'].includes(item.token)), false)
+  assert.deepEqual(
+    UNCODED_RENAME_TOKENS.map((item) => item.token),
+    ['{Title}', '{Rating}', '{Label}', '{ActorNames}'],
+  )
 
-test('MovieWallBatchControls opens RenamePreviewDialog in-place instead of navigating to organizer', () => {
-  const source = readFileSync(resolve('src/components/workspace/MovieWallBatchControls.tsx'), 'utf8')
-  assert.doesNotMatch(source, /navigate\(\s*['"]\/organizer['"]/)
-  assert.match(source, /RenamePreviewDialog/)
-  assert.match(source, /organizerDryRun/)
+  assert.deepEqual(extractOrderedRenameTokens('{Title}+{Label}+{Rating}'), ['{Title}', '{Label}', '{Rating}'])
+  assert.equal(moveRenameToken('{Title}+{Label}+{Rating}', 2, -1, '+'), '{Title}+{Rating}+{Label}')
+  assert.equal(moveRenameToken('{Title}+{Label}+{Rating}', 0, -1, '+'), '{Title}+{Label}+{Rating}')
+  assert.equal(reorderRenameTokens('{Title}+{Label}+{Rating}+{ActorNames}', 2, 1, '+'), '{Title}+{Rating}+{Label}+{ActorNames}')
+})
+
+test('MovieWallBatchControls opens RenamePreviewDialog in-place and OrganizerPage retires BatchOrganizerView', () => {
+  const controlsSource = readFileSync(resolve('src/components/workspace/MovieWallBatchControls.tsx'), 'utf8')
+  assert.doesNotMatch(controlsSource, /navigate\(\s*['"]\/organizer['"]/)
+  assert.match(controlsSource, /RenamePreviewDialog/)
+  assert.match(controlsSource, /organizerDryRun/)
+
+  const organizerSource = readFileSync(resolve('src/pages/OrganizerPage.tsx'), 'utf8')
+  assert.doesNotMatch(organizerSource, /BatchOrganizerView/)
+  assert.doesNotMatch(organizerSource, /lmmOrganizerRequest/)
+})
+
+test('SettingsPage streamlines rename section, merges noise switches, and preserves empty uncoded template', () => {
+  const settingsSource = readFileSync(resolve('src/pages/SettingsPage.tsx'), 'utf8')
+  assert.match(settingsSource, /value\.uncodedTemplate \?\?/)
+  assert.match(settingsSource, /自动清理片名杂质/)
+  assert.doesNotMatch(settingsSource, /去除标题两边空格/)
+  assert.doesNotMatch(settingsSource, /确认重命名后同步干净标题/)
+  assert.doesNotMatch(settingsSource, /重命名时自动关联自定义演员/)
+  assert.doesNotMatch(settingsSource, /清理站点水印与画质尾巴/)
+  assert.doesNotMatch(settingsSource, /去除无意义标点与装饰符号/)
 })
 
 test('RenamePreviewDialog groups uncoded first, keeps rules collapsible in Chinese, and supports inline editing', () => {

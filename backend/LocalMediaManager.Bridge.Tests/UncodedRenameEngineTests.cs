@@ -499,6 +499,75 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
             FileOrganizerService.ApplyTemplate("{VID}+{Label}{ActorNames}", noLabelValues, "+", "+"));
     }
 
+    [Fact]
+    public async Task RatingOutputsStarWordAndLabelOutputsOnlyUserCustomTagsWithoutDuplication()
+    {
+        string libRoot = Path.Combine(root, "star-label-media");
+        string ratedFile = Path.Combine(libRoot, "rated-uncoded.mp4");
+        string unratedFile = Path.Combine(libRoot, "unrated-uncoded.mp4");
+        Directory.CreateDirectory(libRoot);
+        await File.WriteAllBytesAsync(ratedFile, [1, 2, 3]);
+        await File.WriteAllBytesAsync(unratedFile, [4, 5, 6]);
+
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'本地库',1,0,$at,$at,'Local',0)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$root,1,$at,$at)",
+                ("$root", libRoot), ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,ProviderRating,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'','极品日常',8.5,0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,ProviderRating,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'','未评分视频',9.2,0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(1,1,1,$p,$p,'rated-uncoded.mp4','.mp4',3,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", ratedFile), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(2,2,1,$p,$p,'unrated-uncoded.mp4','.mp4',3,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", unratedFile), ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,UpdatedAt) VALUES(1,1,4,1,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                """
+                INSERT OR IGNORE INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES
+                (201,'新加入','新加入','System',$at,$at),
+                (202,'已收藏','已收藏','System',$at,$at),
+                (203,'刮削分类','刮削分类','Scraper',$at,$at),
+                (204,'丝袜','丝袜','User',$at,$at),
+                (205,'制服','制服','User',$at,$at);
+                """, ("$at", at));
+            await ExecuteAsync(conn,
+                """
+                INSERT INTO MovieTags(MovieId,TagId,CreatedAt)
+                SELECT 1, Id, $at FROM Tags WHERE Name IN ('四星','新加入','已收藏','刮削分类','丝袜','制服');
+                """, ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) SELECT 2, Id, $at FROM Tags WHERE Id IN (201,203,204)",
+                ("$at", at));
+        }
+
+        OrganizerPreview preview = await organizer.DryRunAsync(new([1, 2], "{VID}+{Rating}+{Label}", null,
+            InformationSeparator: "+", ListSeparator: "+", TrimTitle: true,
+            UncodedTemplate: "{Title}+{Rating}+{Label}", UseRenameSettings: true, SkipUncodedMovies: false));
+
+        OrganizerItem ratedItem = Assert.Single(preview.Items, item => item.MovieId == 1);
+        OrganizerItem unratedItem = Assert.Single(preview.Items, item => item.MovieId == 2);
+
+        // Position 2 outputs Chinese star rating ("四星"), custom tags exclude "新加入"/"已收藏"/"刮削分类" and do not repeat "四星".
+        Assert.Equal("极品日常+四星+丝袜+制服.mp4", Path.GetFileName(ratedItem.DestinationPath));
+        // Unrated movie ignores ProviderRating 9.2 and keeps clean separator without "++".
+        Assert.Equal("未评分视频+丝袜.mp4", Path.GetFileName(unratedItem.DestinationPath));
+    }
+
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)
     {
         await using var cmd = conn.CreateCommand();

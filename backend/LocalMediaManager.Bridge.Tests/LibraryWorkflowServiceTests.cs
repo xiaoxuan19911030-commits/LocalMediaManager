@@ -1196,6 +1196,45 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.Equal(260, await Scalar(verify, "SELECT CompletedItems FROM Tasks WHERE Id=$id", ("$id", scan.TaskId)));
     }
 
+    [Fact]
+    public async Task CreateAndUpdateLibraryRejectsOverlappingFoldersWhileAllowingSiblingPrefixes()
+    {
+        string parentDir = Path.Combine(root, "overlap-parent");
+        string childDir = Path.Combine(parentDir, "nested");
+        string siblingA = Path.Combine(root, "sib-a");
+        string siblingAb = Path.Combine(root, "sib-ab");
+        string otherParent = Path.Combine(root, "other-parent");
+        Directory.CreateDirectory(childDir);
+        Directory.CreateDirectory(siblingA);
+        Directory.CreateDirectory(siblingAb);
+        Directory.CreateDirectory(otherParent);
+
+        // Same-library parent + child overlap is rejected.
+        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateLibraryAsync(new(
+            "SameLibOverlap", null, true, [new(parentDir), new(childDir)], nameof(LibraryType.Local))));
+
+        LibraryMutationResult libParent = await service.CreateLibraryAsync(new(
+            "ParentLib", null, true, [new(parentDir)], nameof(LibraryType.Local)));
+        LibraryMutationResult libSibA = await service.CreateLibraryAsync(new(
+            "SibA", null, true, [new(siblingA)], nameof(LibraryType.Local)));
+        // Sibling path sharing a prefix ("sib-a" vs "sib-ab") must NOT be treated as overlapping.
+        LibraryMutationResult libSibAb = await service.CreateLibraryAsync(new(
+            "SibAb", null, true, [new(siblingAb)], nameof(LibraryType.Local)));
+        Assert.True(libSibA.Id > 0 && libSibAb.Id > 0);
+
+        // Cross-library child under an existing library folder is rejected.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateLibraryAsync(new(
+            "ChildLib", null, true, [new(childDir)], nameof(LibraryType.Local))));
+
+        // Cross-library parent wrapping an existing child library folder is also rejected on update.
+        string nestedLibDir = Path.Combine(otherParent, "sub");
+        Directory.CreateDirectory(nestedLibDir);
+        await service.CreateLibraryAsync(new(
+            "ExistingChild", null, true, [new(nestedLibDir)], nameof(LibraryType.Local)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateLibraryAsync(libParent.Id, new(
+            "ParentLib", null, true, [new(otherParent)], nameof(LibraryType.Local))));
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

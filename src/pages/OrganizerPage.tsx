@@ -1,51 +1,28 @@
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
-import DriveFileMoveRoundedIcon from '@mui/icons-material/DriveFileMoveRounded'
 import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
-import LabelRoundedIcon from '@mui/icons-material/LabelRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
-import StarRoundedIcon from '@mui/icons-material/StarRounded'
-import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
-import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Radio, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Radio, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
-import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SmartImage } from '@/components/SmartImage'
-import { MovieWall, type MovieWallRenderContext } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
-import { selectFolder } from '@/services/pathPicker'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { formatBytes, pathBaseName } from '@/utils/format'
-import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, MediaItem, NamedItem, OrganizerLaunchResult, OrganizerPreview } from '@/types/media'
-import type { RenameSettings } from '@/types/settings'
+import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults } from '@/types/media'
 
 type DuplicateRule = 'all' | 'code' | 'path' | 'hash'
-type BatchOrganizerKind = 'move' | 'rename'
 
 export default function OrganizerPage({ search = '', embedded = false }: { search?: string; embedded?: boolean }) {
   const location = useLocation()
-  const navigate = useNavigate()
-  const [renameRequest] = useState(() => parseOrganizerRenameRequest(location.state))
-  useEffect(() => {
-    if (renameRequest) navigate(`${location.pathname}${location.search}`, { replace: true, state: null })
-  }, [])
-  if (renameRequest) return <BatchOrganizerView initialSelection={renameRequest.movieIds} autoOpenRename/>
   if (location.pathname === '/organizer') return <Navigate to="/data-center?tab=duplicates" replace/>
   return <DuplicateOrganizerView search={search} embedded={embedded}/>
-}
-
-function parseOrganizerRenameRequest(value: unknown): { movieIds: number[] } | undefined {
-  if (!value || typeof value !== 'object') return undefined
-  const request = (value as { lmmOrganizerRequest?: { action?: unknown; movieIds?: unknown } }).lmmOrganizerRequest
-  if (request?.action !== 'rename' || !Array.isArray(request.movieIds)) return undefined
-  const movieIds = [...new Set(request.movieIds.filter((id): id is number => Number.isSafeInteger(id) && id > 0))]
-  return movieIds.length ? { movieIds } : undefined
 }
 
 export function DuplicateOrganizerView({ search = '', embedded = false }: { search?: string; embedded?: boolean }) {
@@ -318,157 +295,6 @@ function DuplicatePoster({ movieId, title }: { movieId: number; title: string })
   </Box>
 }
 
-function BatchOrganizerView({ initialSelection = [], autoOpenRename = false }: { initialSelection?: number[]; autoOpenRename?: boolean }) {
-  const [selected, setSelected] = useState<number[]>(() => unique(initialSelection))
-  const [notice, setNotice] = useState('')
-  const [busy, setBusy] = useState('')
-  const [reloadSignal, setReloadSignal] = useState(0)
-  const [rating, setRating] = useState('5')
-  const [ratingDialog, setRatingDialog] = useState(false)
-  const [tagDialog, setTagDialog] = useState(false)
-  const [organizerDialog, setOrganizerDialog] = useState<BatchOrganizerKind>()
-  const [organizerTemplate, setOrganizerTemplate] = useState('{VID}+{Label}+{ActorNames}')
-  const [organizerUncodedTemplate, setOrganizerUncodedTemplate] = useState('{Title}+{Label}')
-  const [renameSettings, setRenameSettings] = useState<RenameSettings>()
-  const [organizerDestination, setOrganizerDestination] = useState('')
-  const chooseOrganizerDestination = async () => {
-    try {
-      const selected = await selectFolder({ purpose: 'media-library', title: '选择整理目标文件夹' })
-      if (selected) { setOrganizerDestination(selected.path); setOrganizerPreview(undefined) }
-    } catch (reason) { setNotice((reason as Error).message) }
-  }
-  const [organizerPreview, setOrganizerPreview] = useState<OrganizerPreview>()
-  const [tags, setTags] = useState<NamedItem[]>([])
-  const [addTags, setAddTags] = useState<NamedItem[]>([])
-  const [removeTags, setRemoveTags] = useState<NamedItem[]>([])
-  const refresh = () => setReloadSignal((value) => value + 1)
-  const toggleSelected = (item: MediaItem, checked: boolean) => setSelected((current) => checked ? unique([...current, item.dataId]) : current.filter((id) => id !== item.dataId))
-  const clearSelection = () => setSelected([])
-  const completeMutation = (message: string) => { setNotice(message); clearSelection(); refresh() }
-  const openBatchTags = () => { setAddTags([]); setRemoveTags([]); setTagDialog(true); bridge.tagGroups().then((groups) => setTags(groups.flatMap(g => g.tags.map(t => ({ id: t.id, name: t.name }))))).catch((reason: Error) => setNotice(reason.message)) }
-  const applyRating = () => { if (!selected.length || busy) return; setBusy('rating'); bridge.setBatchRating(selected, rating === '' ? undefined : Number(rating), rating === '').then((result) => { setRatingDialog(false); completeMutation(result.message) }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy('')) }
-  const applyTags = () => { if (!selected.length || busy) return; setBusy('tags'); bridge.updateBatchTags(selected, addTags.map((item) => item.id), removeTags.map((item) => item.id)).then((result) => { setTagDialog(false); completeMutation(result.message) }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy('')) }
-  const createBatchSync = () => { if (!selected.length || busy) return; setBusy('sync'); bridge.createBatchSync(selected).then((result) => { setNotice(result.message); clearSelection() }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy('')) }
-  useEffect(() => {
-    bridge.renameSettings().then(settings => {
-      setRenameSettings(settings)
-      setOrganizerTemplate(settings.template)
-      setOrganizerUncodedTemplate(settings.uncodedTemplate || '{Title}+{Label}')
-      if (autoOpenRename && initialSelection.length) {
-        setOrganizerDialog('rename')
-        setBusy('organizer-preview')
-        void bridge.organizerDryRun(initialSelection, settings.template, undefined, settings, {
-          useRenameSettings: true,
-          uncodedTemplate: settings.uncodedTemplate,
-          skipUncodedMovies: settings.skipUncodedMovies,
-        })
-          .then(setOrganizerPreview)
-          .catch((reason: Error) => setNotice(reason.message))
-          .finally(() => setBusy(''))
-      }
-    }).catch((reason: Error) => setNotice(`读取重命名设置失败：${reason.message}`))
-  }, [])
-  const openOrganizer = (kind: BatchOrganizerKind) => {
-    const nextCoded = renameSettings?.template || '{VID}+{Label}+{ActorNames}'
-    const nextUncoded = renameSettings?.uncodedTemplate || '{Title}+{Label}'
-    setOrganizerDialog(kind)
-    setOrganizerPreview(undefined)
-    setOrganizerTemplate(nextCoded)
-    setOrganizerUncodedTemplate(nextUncoded)
-    setOrganizerDestination('')
-    if (kind === 'rename' && selected.length > 0) {
-      setBusy('organizer-preview')
-      void bridge.organizerDryRun(selected, nextCoded, undefined, renameSettings, {
-        useRenameSettings: true,
-        uncodedTemplate: nextUncoded,
-        skipUncodedMovies: renameSettings?.skipUncodedMovies,
-      })
-        .then(setOrganizerPreview)
-        .catch((reason: Error) => setNotice(reason.message))
-        .finally(() => setBusy(''))
-    }
-  }
-  const dryRunOrganizer = () => {
-    if (!selected.length || busy || !organizerDialog) return
-    if (organizerDialog === 'move' && !organizerDestination.trim()) { setNotice('请选择目标目录'); return }
-    setBusy('organizer-preview')
-    bridge.organizerDryRun(selected, organizerTemplate, organizerDialog === 'move' ? organizerDestination : undefined, renameSettings, {
-      useRenameSettings: true,
-      uncodedTemplate: organizerUncodedTemplate,
-      skipUncodedMovies: renameSettings?.skipUncodedMovies,
-    }).then(setOrganizerPreview).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
-  }
-  const handleOrganizerExecuted = (result: OrganizerLaunchResult) => {
-    setNotice(result.message)
-    setOrganizerDialog(undefined)
-    setOrganizerPreview(undefined)
-    clearSelection()
-    refresh()
-  }
-
-  return <>
-    <MovieWall title="批量整理" description={(total) => `复用 MovieWall 当前条件筛选 ${total} 部影片。移动和重命名必须先预览，再确认进入任务中心执行。`}
-      stateKey="lmm.organizer.batch" selectable selectedIds={selected} onSelect={toggleSelected} reloadSignal={reloadSignal}
-      defaultLabel={<StatusBadge tone={selected.length ? 'info' : 'neutral'} label={selected.length ? `已选择 ${selected.length} 部` : '未选择影片'}/>}
-      renderStats={(context) => <BatchActionBar context={context} selected={selected} busy={Boolean(busy)}
-        onSelectPage={(items) => setSelected((current) => unique([...current, ...items.map((item) => item.dataId)]))}
-        onClear={clearSelection} onTags={openBatchTags} onRating={() => setRatingDialog(true)} onSync={createBatchSync}
-        onMove={() => openOrganizer('move')} onRename={() => openOrganizer('rename')}/>}
-      emptyTitle="暂无可整理影片" emptyDescription="当前筛选条件下没有可用于批量整理的影片。"/>
-    <Dialog open={ratingDialog} onClose={() => !busy && setRatingDialog(false)} fullWidth maxWidth="xs"><DialogTitle>批量评分</DialogTitle><DialogContent><TextField select fullWidth margin="normal" label="评分" value={rating} onChange={(event) => setRating(event.target.value)}><MenuItem value="">清除评分</MenuItem>{[1, 2, 3, 4, 5].map((value) => <MenuItem key={value} value={value}>{value}</MenuItem>)}</TextField></DialogContent><DialogActions><Button disabled={Boolean(busy)} onClick={() => setRatingDialog(false)}>取消</Button><Button variant="contained" disabled={Boolean(busy) || selected.length === 0} onClick={applyRating}>应用到 {selected.length} 部影片</Button></DialogActions></Dialog>
-    <Dialog open={tagDialog} onClose={() => !busy && setTagDialog(false)} fullWidth maxWidth="sm"><DialogTitle>批量标签</DialogTitle><DialogContent><Autocomplete multiple options={tags.filter((tag) => !removeTags.some((item) => item.id === tag.id))} value={addTags} isOptionEqualToValue={(a, b) => a.id === b.id} getOptionLabel={(option) => option.name} onChange={(_, value) => setAddTags(value)} renderInput={(params) => <TextField {...params} label="添加标签" margin="normal"/>}/><Autocomplete multiple options={tags.filter((tag) => !addTags.some((item) => item.id === tag.id))} value={removeTags} isOptionEqualToValue={(a, b) => a.id === b.id} getOptionLabel={(option) => option.name} onChange={(_, value) => setRemoveTags(value)} renderInput={(params) => <TextField {...params} label="移除标签" margin="normal" helperText="只解除关系，不删除标签。"/>}/></DialogContent><DialogActions><Button disabled={Boolean(busy)} onClick={() => setTagDialog(false)}>取消</Button><Button variant="contained" disabled={Boolean(busy) || selected.length === 0 || (!addTags.length && !removeTags.length)} onClick={applyTags}>应用到 {selected.length} 部影片</Button></DialogActions></Dialog>
-    <RenamePreviewDialog
-      open={Boolean(organizerDialog)}
-      mode="batch"
-      kind={organizerDialog ?? 'rename'}
-      movieIds={selected}
-      preview={organizerPreview}
-      renameSettings={renameSettings}
-      loading={busy === 'organizer-preview'}
-      busy={Boolean(busy)}
-      template={organizerTemplate}
-      uncodedTemplate={organizerUncodedTemplate}
-      destination={organizerDestination}
-      onTemplateChange={(val) => { setOrganizerTemplate(val); setOrganizerPreview(undefined) }}
-      onUncodedTemplateChange={(val) => { setOrganizerUncodedTemplate(val); setOrganizerPreview(undefined) }}
-      onChooseDestination={() => void chooseOrganizerDestination()}
-      onGeneratePreview={dryRunOrganizer}
-      onPreviewUpdate={setOrganizerPreview}
-      onExecuted={handleOrganizerExecuted}
-      onClose={() => { setOrganizerDialog(undefined); setOrganizerPreview(undefined) }}
-    />
-    <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
-  </>
-}
-
-function BatchActionBar({ context, selected, busy, onSelectPage, onClear, onTags, onRating, onSync, onMove, onRename }: {
-  context: MovieWallRenderContext
-  selected: number[]
-  busy: boolean
-  onSelectPage: (items: MediaItem[]) => void
-  onClear: () => void
-  onTags: () => void
-  onRating: () => void
-  onSync: () => void
-  onMove: () => void
-  onRename: () => void
-}) {
-  const disabled = selected.length === 0 || busy
-  return <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
-    <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-      <Typography sx={{ fontWeight: 900, mr: .5 }}>批量操作</Typography>
-      <Button size="small" variant="outlined" onClick={() => onSelectPage(context.items)} disabled={context.items.length === 0 || busy}>全选</Button>
-      <Button size="small" color="inherit" variant="outlined" onClick={onClear} disabled={selected.length === 0 || busy}>取消</Button>
-      <Button size="small" variant="outlined" startIcon={<LabelRoundedIcon/>} onClick={onTags} disabled={disabled}>批量标签</Button>
-      <Button size="small" variant="outlined" startIcon={<StarRoundedIcon/>} onClick={onRating} disabled={disabled}>批量评分</Button>
-      <Button size="small" variant="outlined" startIcon={<SyncRoundedIcon/>} onClick={onSync} disabled={disabled}>批量同步</Button>
-      <Button size="small" variant="outlined" startIcon={<DriveFileMoveRoundedIcon/>} onClick={onMove} disabled={disabled}>批量移动</Button>
-      <Button size="small" variant="outlined" onClick={onRename} disabled={disabled}>批量重命名</Button>
-      <Button size="small" variant="outlined" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled>批量删除</Button>
-    </Stack>
-  </Paper>
-}
-
 function duplicateReasonLabel(rule: DuplicateGroup['rule']) {
   if (rule === 'code') return '编号重复'
   if (rule === 'path') return '文件重复'
@@ -484,7 +310,6 @@ function filterDuplicateGroups(groups: DuplicateGroup[], search: string) {
     items: group.items.filter((item) => `${group.key} ${item.code} ${item.title} ${item.fileName} ${item.filePath}`.toLowerCase().includes(query))
   })).filter((group) => group.key.toLowerCase().includes(query) || group.items.length > 0)
 }
-function unique(values: number[]) { return [...new Set(values)] }
 function uniqueStrings(values: string[]) { return [...new Set(values)] }
 function resolutionText(width: number, height: number) { return width > 0 && height > 0 ? `${width}x${height}` : '未知' }
 function ratingText(item: DuplicateMovie) { return item.userRatingSet ? `${item.userRating.toFixed(1)} / 5` : '未评分' }

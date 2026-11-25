@@ -553,23 +553,35 @@ public sealed class FileOrganizerService(
         CancellationToken token)
     {
         string idsJson = JsonSerializer.Serialize(movieIds);
+        bool hasUserMovieState = await SqlitePriority.TableExistsAsync(c, "UserMovieState", token);
+        bool hasHasUserRating = hasUserMovieState && await ColumnExistsAsync(c, "UserMovieState", "HasUserRating");
+        bool hasTagSource = await ColumnExistsAsync(c, "Tags", "Source");
+        string userRatingExpr = hasUserMovieState
+            ? $"CASE WHEN {(hasHasUserRating ? "COALESCE(ums.HasUserRating,0)=1" : "1=1")} AND COALESCE(ums.UserRating,0)>=1 THEN ums.UserRating ELSE 0 END"
+            : "0";
+        string userStateJoin = hasUserMovieState ? "LEFT JOIN UserMovieState ums ON ums.MovieId=m.Id" : string.Empty;
+        string customTagFilter = hasTagSource
+            ? "AND COALESCE(t.Source,'User') IN ('User','LegacyLabel') AND trim(COALESCE(t.Name,'')) NOT IN ('新加入','已收藏','我的收藏')"
+            : "AND trim(COALESCE(t.Name,'')) NOT IN ('新加入','已收藏','我的收藏')";
         var movieValues = new Dictionary<long, RenameValues>(movieIds.Length);
         await using (SqliteCommand movie = c.CreateCommand()) {
-            movie.CommandText = """
+            movie.CommandText = $"""
                 SELECT m.Id,COALESCE(m.Code,''),COALESCE(m.Title,''),COALESCE(m.ReleaseDate,''),COALESCE(m.DurationSeconds,0),COALESCE(m.ProviderRating,0),
                        COALESCE((SELECT group_concat(a.Name,' - ') FROM MovieActors ma JOIN Actors a ON a.Id=ma.ActorId WHERE ma.MovieId=m.Id),''),
-                       COALESCE((SELECT group_concat(t.Name,' - ') FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=m.Id),''),
+                       COALESCE((SELECT group_concat(t.Name,' - ') FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=m.Id {customTagFilter}),''),
                        COALESCE((SELECT group_concat(d.Name,' - ') FROM MovieDirectors md JOIN Directors d ON d.Id=md.DirectorId WHERE md.MovieId=m.Id),''),
                        COALESCE((SELECT group_concat(se.Name,' - ') FROM MovieSeries ms JOIN Series se ON se.Id=ms.SeriesId WHERE ms.MovieId=m.Id),''),
                        COALESCE((SELECT group_concat(g.Name,' - ') FROM MovieGenres mg JOIN Genres g ON g.Id=mg.GenreId WHERE mg.MovieId=m.Id),''),
-                       COALESCE((SELECT group_concat(st.Name,' - ') FROM MovieStudios mst JOIN Studios st ON st.Id=mst.StudioId WHERE mst.MovieId=m.Id),'')
+                       COALESCE((SELECT group_concat(st.Name,' - ') FROM MovieStudios mst JOIN Studios st ON st.Id=mst.StudioId WHERE mst.MovieId=m.Id),''),
+                       {userRatingExpr}
                   FROM Movies m
+                  {userStateJoin}
                  WHERE m.Id IN (SELECT value FROM json_each($ids))
                 """;
             movie.Parameters.AddWithValue("$ids", idsJson);
             await using SqliteDataReader r = await movie.ExecuteReaderAsync(token);
             while (await r.ReadAsync(token))
-                movieValues[r.GetInt64(0)] = new(r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4), r.GetDouble(5), r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9), r.GetString(10), r.GetString(11));
+                movieValues[r.GetInt64(0)] = new(r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4), r.GetDouble(5), r.GetString(6), r.GetString(7), r.GetString(8), r.GetString(9), r.GetString(10), r.GetString(11), r.GetDouble(12));
         }
 
         bool hasLibrariesTable = await SqlitePriority.TableExistsAsync(c, "Libraries");
@@ -886,6 +898,44 @@ public sealed class FileOrganizerService(
         return new(items, warnings);
     }
 
+    private static readonly HashSet<string> StarRatingTags = new(["五星", "四星", "三星", "二星", "一星"], StringComparer.Ordinal);
+    private static readonly HashSet<string> StatusBadgeTags = new(["新加入", "已收藏", "我的收藏"], StringComparer.Ordinal);
+
+    internal static string FormatStarRating(double userRating, string rawLabels)
+    {
+        if (userRating >= 1d) {
+            int stars = Math.Clamp((int)Math.Round(userRating, MidpointRounding.AwayFromZero), 1, 5);
+            return stars switch {
+                5 => "五星",
+                4 => "四星",
+                3 => "三星",
+                2 => "二星",
+                _ => "一星",
+            };
+        }
+        if (!string.IsNullOrWhiteSpace(rawLabels)) {
+            string[] parts = rawLabels.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (string candidate in new[] { "五星", "四星", "三星", "二星", "一星" }) {
+                if (parts.Contains(candidate, StringComparer.Ordinal))
+                    return candidate;
+            }
+        }
+        return string.Empty;
+    }
+
+    internal static string FormatLabelsForTemplate(string rawLabels, bool excludeStarTags)
+    {
+        if (string.IsNullOrWhiteSpace(rawLabels)) return string.Empty;
+        string[] parts = rawLabels.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var keep = new List<string>(parts.Length);
+        foreach (string part in parts) {
+            if (StatusBadgeTags.Contains(part)) continue;
+            if (excludeStarTags && StarRatingTags.Contains(part)) continue;
+            keep.Add(part);
+        }
+        return string.Join(" - ", keep);
+    }
+
     internal static string ApplyTemplate(
         string template,
         RenameValues v,
@@ -896,13 +946,15 @@ public sealed class FileOrganizerService(
     {
         string year = v.ReleaseDate.Length >= 4 ? v.ReleaseDate[..4] : string.Empty;
         string runtime = v.DurationSeconds > 0 ? $"{Math.Round(v.DurationSeconds / 60d)}min" : string.Empty;
-        string rating = v.Rating > 0 ? v.Rating.ToString("0.#", CultureInfo.InvariantCulture) : string.Empty;
+        bool templateHasRating = template.Contains("{Rating}", StringComparison.OrdinalIgnoreCase);
+        string rating = FormatStarRating(v.UserRating, v.Labels);
+        string effectiveLabels = FormatLabelsForTemplate(v.Labels, excludeStarTags: templateHasRating);
         string Lists(string value) => value.Replace(" - ", listSeparator, StringComparison.Ordinal);
 
         var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
             { "{VID}", MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(v.Code) },
             { "{Code}", MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(v.Code) },
-            { "{Label}", Lists(v.Labels) },
+            { "{Label}", Lists(effectiveLabels) },
             { "{ActorNames}", Lists(v.Actors) },
             { "{Actors}", Lists(v.Actors) },
             { "{Title}", trimTitle ? v.Title.Trim() : v.Title },
@@ -1215,5 +1267,5 @@ public sealed class FileOrganizerService(
         bool LinkDetectedActors = false);
 
     private sealed record JournalRow(long Id, long MovieId, long MediaFileId, string SourcePath, string DestinationPath, string SourceFingerprint);
-    internal sealed record RenameValues(string Code, string Title, string ReleaseDate, long DurationSeconds, double Rating, string Actors, string Labels, string Directors, string Series, string Categories, string Publishers);
+    internal sealed record RenameValues(string Code, string Title, string ReleaseDate, long DurationSeconds, double Rating, string Actors, string Labels, string Directors, string Series, string Categories, string Publishers, double UserRating = 0);
 }
