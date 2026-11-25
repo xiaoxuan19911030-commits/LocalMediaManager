@@ -3,6 +3,7 @@ import { isDesktopClient, setClientServerMode, webServerOrigin } from '@/service
 import { selectLocalSaveLocation, writeLocalDownload } from '@/services/desktopFileDialogs'
 import { readSuccessfulJson } from '@/services/bridgeResponse'
 import { configurePerformanceEventSink, performanceDiagnosticsEnabled, performanceOperationHeaders, recordPerformanceEvent, type PerformanceEvent } from '@/services/performanceDiagnostics'
+import { createAbortableResponseCache, isSingleMovieUserStatePath, isUserStateOrPlaybackPath } from '@/services/bridgeRequestPolicy'
 import type { ActorCategory, ActorDetail, ActorDuplicateGroup, ActorLinkAllMatchedResult, ActorLinkMatchedResult, ActorMergeResult, ActorProfileCandidate, ActorProfileCompleteLaunchResult, ActorProfilePreview, ActorRecommendation, ActorRecommendationAdoptItem, ActorRecommendationAdoptResult, ActorRepairPreview, AdvancedSearchFilters, AllEntitiesPageResult, BridgeHealth, CoverCrop, DashboardResponse, DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateResults, EntityPageResult, FilteredMovieSyncPreview, FilteredMovieSyncResult, GlobalSearchResult, ImageAsset, ImageCacheCleanupResult, ImageCachePreview, ImageCacheRebuildLaunchResult, ImageDisplaySelectionResult, ImageMutationResult, ImageTaskLaunchResult, ImpactPreview, LibraryDeletePreview, LibraryInput, LibraryMissingCleanupPreview, LibraryMissingCleanupResult, LibraryMutationResult, MaintenanceReport, MediaItem, MediaLibrary, MediaPageResult, MetadataCompletionExportResult, MetadataCompletionLaunchResult, MetadataCompletionPreview, MetadataCompletionScanCommand, MetadataOverview, MetadataRepairExportResult, MetadataRepairLaunchResult, MetadataRepairPreview, MetadataRepairScanCommand, MovieDetail, MovieNumberUpdateResult, MutationResult, NeighborResult, NfoMutationResult, NfoPreview, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview, PlatformOpenResult, PlaybackRecordCommand, PlaybackSource, RandomMovieResult, SafeDeleteLaunchResult, SafeDeletePreview, SafeDeletePreviewCommand, ScanLaunchResult, ServerInfo, SmartOrganizationCategoryKey, SmartOrganizationReport, TaskCleanupResult, TaskItem, TaskLogItem, TaskMutationResult } from '@/types/media'
 import type { SyncBatchLaunchResult, SyncBatchProgress } from '@/types/media'
 import type { JavBusSettings } from '@/types/settings'
@@ -71,13 +72,16 @@ export function serverOrigin() {
 export function currentClientRuntime() { return clientRuntime }
 
 export const LMM_DATA_CHANGED_EVENT = 'lmm:data-changed'
+export { isSingleMovieUserStatePath, isUserStateOrPlaybackPath }
 
 const bridgeRequestTimeoutMs = 15_000
 const inFlightGets = new Map<string, Promise<unknown>>()
 const responseCache = new Map<string, { value: unknown; expiresAt: number }>()
 const MAX_RESPONSE_CACHE = 96
+const abortableCache = createAbortableResponseCache(MAX_RESPONSE_CACHE)
 
 export function invalidateBridgeCache(prefix?: string) {
+  abortableCache.invalidate(prefix)
   if (!prefix) {
     responseCache.clear()
     return
@@ -89,9 +93,21 @@ export function invalidateBridgeCache(prefix?: string) {
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   const clearAll = () => invalidateBridgeCache()
-  window.addEventListener(LMM_DATA_CHANGED_EVENT, clearAll)
+  const clearUserStateViews = () => {
+    invalidateBridgeCache('/api/search/advanced')
+    invalidateBridgeCache('/api/dashboard')
+    invalidateBridgeCache('/api/collections/')
+  }
+  window.addEventListener(LMM_DATA_CHANGED_EVENT, (event: Event) => {
+    const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
+    if (isSingleMovieUserStatePath(path) || path.endsWith('/playback-record')) {
+      clearUserStateViews()
+      return
+    }
+    clearAll()
+  })
   window.addEventListener('lmm:deletion-changed', clearAll)
-  window.addEventListener('lmm:user-state-updated', clearAll)
+  window.addEventListener('lmm:user-state-updated', clearUserStateViews)
   window.addEventListener('lmm:cover-display-updated', clearAll)
   window.addEventListener('lmm:movie-wall-display-updated', clearAll)
 }
@@ -208,7 +224,7 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
       || path.endsWith('/playback-position')
       || path.endsWith('/stream-ticket-state')
     if (notifyGlobal && method !== 'GET' && !isNonDataMutation) {
-      if (path.endsWith('/playback-record')) {
+      if (path.endsWith('/playback-record') || isSingleMovieUserStatePath(path)) {
         invalidateBridgeCache('/api/search/advanced')
         invalidateBridgeCache('/api/dashboard')
         invalidateBridgeCache('/api/collections/')
@@ -520,42 +536,22 @@ export const bridge = {
   advancedSearch: (filters: AdvancedSearchFilters, signal?: AbortSignal) => {
     const path = `/api/search/advanced?${searchParams(filters)}`
     const cacheKey = `${serverOrigin()}|${path}`
-    const hit = responseCache.get(cacheKey)
-    if (hit && hit.expiresAt > Date.now() && !signal?.aborted) {
-      return Promise.resolve(hit.value as MediaPageResult)
-    }
-    return request<MediaPageResult>(path, undefined, true, bridgeRequestTimeoutMs, signal).then((result) => {
-      if (!signal?.aborted) {
-        responseCache.delete(cacheKey)
-        responseCache.set(cacheKey, { value: result, expiresAt: Date.now() + 15_000 })
-        while (responseCache.size > MAX_RESPONSE_CACHE) {
-          const oldest = responseCache.keys().next().value
-          if (oldest === undefined) break
-          responseCache.delete(oldest)
-        }
-      }
-      return result
-    })
+    return abortableCache.getOrFetch(
+      cacheKey,
+      60_000,
+      sharedSignal => request<MediaPageResult>(path, undefined, true, bridgeRequestTimeoutMs, sharedSignal),
+      signal,
+    )
   },
   folderPage: (libraryId: number, path = '', sort = 'folderNameAsc', limit = 48, offset = 0, signal?: AbortSignal) => {
     const requestPath = `/api/libraries/${libraryId}/folder-page?${new URLSearchParams({ path, sort, limit: String(limit), offset: String(offset) })}`
     const cacheKey = `${serverOrigin()}|${requestPath}`
-    const hit = responseCache.get(cacheKey)
-    if (hit && hit.expiresAt > Date.now() && !signal?.aborted) {
-      return Promise.resolve(hit.value as import('@/types/media').FolderPageResult)
-    }
-    return request<import('@/types/media').FolderPageResult>(requestPath, undefined, true, bridgeRequestTimeoutMs, signal).then((result) => {
-      if (!signal?.aborted) {
-        responseCache.delete(cacheKey)
-        responseCache.set(cacheKey, { value: result, expiresAt: Date.now() + 15_000 })
-        while (responseCache.size > MAX_RESPONSE_CACHE) {
-          const oldest = responseCache.keys().next().value
-          if (oldest === undefined) break
-          responseCache.delete(oldest)
-        }
-      }
-      return result
-    })
+    return abortableCache.getOrFetch(
+      cacheKey,
+      60_000,
+      sharedSignal => request<import('@/types/media').FolderPageResult>(requestPath, undefined, true, bridgeRequestTimeoutMs, sharedSignal),
+      signal,
+    )
   },
   randomMovie: (filters: AdvancedSearchFilters) => request<RandomMovieResult>(`/api/search/random?${searchParams(filters)}`),
   metadataOverview: () => request<MetadataOverview>('/api/metadata/overview'),

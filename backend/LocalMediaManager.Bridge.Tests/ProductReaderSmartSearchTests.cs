@@ -1533,6 +1533,117 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.Single(page.Movies.Items);
     }
 
+    [Fact]
+    public async Task LibraryFilteredAdvancedSearchUsesNonCorrelatedLibrarySubqueryWithoutAnalyze()
+    {
+        string indexedDb = Path.Combine(root, "indexed-library-plan.db");
+        await using (var db = new SqliteConnection($"Data Source={indexedDb}")) {
+            await db.OpenAsync();
+            foreach (string file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "migrations"), "*.sql").OrderBy(Path.GetFileName, StringComparer.Ordinal)) {
+                await using SqliteCommand cmd = db.CreateCommand();
+                cmd.CommandText = await File.ReadAllTextAsync(file);
+                await cmd.ExecuteNonQueryAsync();
+            }
+
+            await using var tx = await db.BeginTransactionAsync();
+            await using (var libCmd = db.CreateCommand()) {
+                libCmd.Transaction = (SqliteTransaction)tx;
+                libCmd.CommandText = """
+                    INSERT INTO Libraries(Id,Name,LibraryType,IsEnabled,SortOrder,CreatedAt,UpdatedAt)
+                    VALUES (1,'标准库','Standard',1,0,$at,$at),(2,'本地库','Local',1,1,$at,$at);
+                    """;
+                libCmd.Parameters.AddWithValue("$at", At);
+                await libCmd.ExecuteNonQueryAsync();
+            }
+            await using (var movCmd = db.CreateCommand()) {
+                movCmd.Transaction = (SqliteTransaction)tx;
+                movCmd.CommandText = "INSERT INTO Movies(Id,Code,Title,ReleaseDate,Description,IsScraped,ScrapeStatus,CreatedAt,UpdatedAt,ImportedAt) VALUES($id,$code,$title,'2025-01-01','',1,'complete',$at,$at,$imp)";
+                var pId = movCmd.Parameters.Add("$id", SqliteType.Integer);
+                var pCode = movCmd.Parameters.Add("$code", SqliteType.Text);
+                var pTitle = movCmd.Parameters.Add("$title", SqliteType.Text);
+                var pImp = movCmd.Parameters.Add("$imp", SqliteType.Text);
+                movCmd.Parameters.AddWithValue("$at", At);
+
+                await using var fileCmd = db.CreateCommand();
+                fileCmd.Transaction = (SqliteTransaction)tx;
+                fileCmd.CommandText = "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES($id,$id,$lid,$fp,$fp,$fn,$size,'Video','Local',1,$state,$at,$at)";
+                var fId = fileCmd.Parameters.Add("$id", SqliteType.Integer);
+                var fLid = fileCmd.Parameters.Add("$lid", SqliteType.Integer);
+                var fFp = fileCmd.Parameters.Add("$fp", SqliteType.Text);
+                var fFn = fileCmd.Parameters.Add("$fn", SqliteType.Text);
+                var fSize = fileCmd.Parameters.Add("$size", SqliteType.Integer);
+                var fState = fileCmd.Parameters.Add("$state", SqliteType.Text);
+                fileCmd.Parameters.AddWithValue("$at", At);
+
+                for (int i = 1; i <= 400; i++) {
+                    long libId = i <= 150 ? 1 : 2;
+                    string state = (libId == 1 && i > 140) ? "Missing" : "Present";
+                    pId.Value = i;
+                    pCode.Value = $"LIB-{i:000}";
+                    pTitle.Value = $"Movie {i}";
+                    pImp.Value = DateTimeOffset.Parse(At).AddMinutes(i).ToString("O");
+                    await movCmd.ExecuteNonQueryAsync();
+
+                    fId.Value = i;
+                    fLid.Value = libId;
+                    fFp.Value = $@"C:\lib{libId}\{i:000}.mp4";
+                    fFn.Value = $"{i:000}.mp4";
+                    fSize.Value = 1000L + i;
+                    fState.Value = state;
+                    await fileCmd.ExecuteNonQueryAsync();
+                }
+            }
+            await tx.CommitAsync();
+        }
+
+        // Verify SQL shape for all / missing / include-missing without running ANALYZE.
+        foreach (string status in new[] { "all", "missing", "include-missing" }) {
+            AdvancedSearchPlan plan = await ProductReader.BuildAdvancedSearchPlanAsync(
+                indexedDb, "", null, null, null, null, null, null, null, null, 0, "all",
+                "all", status, "all", 1, "newest");
+            Assert.Contains("m.Id IN (SELECT pf.MovieId FROM MediaFiles pf WHERE", plan.Condition, StringComparison.Ordinal);
+            Assert.DoesNotContain("EXISTS(SELECT 1 FROM MediaFiles pf WHERE", plan.Condition, StringComparison.Ordinal);
+
+            await using var checkConn = new SqliteConnection($"Data Source={indexedDb};Mode=ReadOnly");
+            await checkConn.OpenAsync();
+            foreach (string sql in new[] {
+                $"SELECT COUNT(*) FROM Movies m WHERE {plan.Condition}",
+                $"SELECT m.Id FROM Movies m WHERE {plan.Condition} ORDER BY {plan.OrderBy} LIMIT 33 OFFSET 0",
+            }) {
+                await using var explainCmd = checkConn.CreateCommand();
+                explainCmd.CommandText = "EXPLAIN QUERY PLAN " + sql;
+                foreach ((string name, object value) in plan.Parameters) explainCmd.Parameters.AddWithValue(name, value);
+                var details = new List<string>();
+                await using var reader = await explainCmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync()) details.Add(reader.GetString(3));
+                string joined = string.Join(" | ", details);
+                Assert.Contains("LIST SUBQUERY", joined, StringComparison.Ordinal);
+                Assert.Contains("IX_MediaFiles_LibraryId", joined, StringComparison.Ordinal);
+                Assert.DoesNotContain("CORRELATED SCALAR SUBQUERY", joined, StringComparison.Ordinal);
+            }
+        }
+
+        MediaPageDto present = await ProductReader.AdvancedSearchAsync(
+            indexedDb, "http://localhost", "", null, null, null, null, null, null, null, null, 0, "all",
+            "all", "all", "all", 1, "newest", 33, 33);
+        Assert.Equal(140, present.Total);
+        Assert.Equal(33, present.Items.Count);
+        Assert.All(present.Items, item => Assert.InRange(item.DataId, 1, 140));
+
+        MediaPageDto missing = await ProductReader.AdvancedSearchAsync(
+            indexedDb, "http://localhost", "", null, null, null, null, null, null, null, null, 0, "all",
+            "all", "missing", "all", 1, "newest", 33, 0);
+        Assert.Equal(10, missing.Total);
+        Assert.Equal(10, missing.Items.Count);
+        Assert.All(missing.Items, item => Assert.InRange(item.DataId, 141, 150));
+
+        MediaPageDto includeMissing = await ProductReader.AdvancedSearchAsync(
+            indexedDb, "http://localhost", "", null, null, null, null, null, null, null, null, 0, "all",
+            "all", "include-missing", "all", 1, "size", 33, 0);
+        Assert.Equal(150, includeMissing.Total);
+        Assert.Equal(33, includeMissing.Items.Count);
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

@@ -17,7 +17,7 @@ import { SmartImage } from '@/components/SmartImage'
 import { MovieWall, type MovieWallRenderContext } from '@/components/workspace/MovieWall'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
-import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
+import { bridge, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
 import { selectFolder } from '@/services/pathPicker'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
@@ -91,11 +91,16 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   }, [load])
   useEffect(() => {
     const refresh = () => load()
+    const onDataChanged = (event: Event) => {
+      const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
+      if (isUserStateOrPlaybackPath(path)) return
+      load()
+    }
     window.addEventListener(LMM_DELETION_CHANGED_EVENT, refresh)
-    window.addEventListener(LMM_DATA_CHANGED_EVENT, refresh)
+    window.addEventListener(LMM_DATA_CHANGED_EVENT, onDataChanged)
     return () => {
       window.removeEventListener(LMM_DELETION_CHANGED_EVENT, refresh)
-      window.removeEventListener(LMM_DATA_CHANGED_EVENT, refresh)
+      window.removeEventListener(LMM_DATA_CHANGED_EVENT, onDataChanged)
     }
   }, [load])
 

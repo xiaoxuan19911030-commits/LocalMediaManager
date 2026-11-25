@@ -1439,11 +1439,19 @@ public static class ProductReader
         if (useMediaSemiJoin) {
             if (fileStatus == "missing" && !libraryId.HasValue) {
                 conditions.Add("NOT EXISTS(SELECT 1 FROM MediaFiles pf WHERE pf.MovieId=m.Id AND pf.IsPrimary=1 AND pf.MediaType='Video' AND COALESCE(pf.ExistsState,'')<>'Missing')");
+            } else if (libraryId.HasValue) {
+                // Use a non-correlated list subquery when filtering by libraryId so
+                // SQLite drives from IX_MediaFiles_LibraryId once with a Bloom filter
+                // instead of falling into an O(N*M) nested-loop EXISTS before ANALYZE.
+                var pfPredicates = new List<string>(4) { "pf.LibraryId=$library", "pf.IsPrimary=1", "pf.MediaType='Video'" };
+                if (fileStatus == "missing") pfPredicates.Add("pf.ExistsState='Missing'");
+                else if (fileStatus != "include-missing") pfPredicates.Add("COALESCE(pf.ExistsState,'')<>'Missing'");
+                parameters.Add(("$library", libraryId.Value));
+                conditions.Add($"m.Id IN (SELECT pf.MovieId FROM MediaFiles pf WHERE {string.Join(" AND ", pfPredicates)})");
             } else {
                 var pfPredicates = new List<string>(4) { "pf.MovieId=m.Id", "pf.IsPrimary=1", "pf.MediaType='Video'" };
                 if (fileStatus == "missing") pfPredicates.Add("pf.ExistsState='Missing'");
                 else if (fileStatus != "include-missing") pfPredicates.Add("COALESCE(pf.ExistsState,'')<>'Missing'");
-                if (libraryId.HasValue) { pfPredicates.Add("pf.LibraryId=$library"); parameters.Add(("$library", libraryId.Value)); }
                 if (pfPredicates.Count > 3)
                     conditions.Add($"EXISTS(SELECT 1 FROM MediaFiles pf WHERE {string.Join(" AND ", pfPredicates)})");
             }
@@ -2277,8 +2285,10 @@ public static class ProductReader
             foreach (var parameter in parameters) idCommand.Parameters.AddWithValue(parameter.Name, parameter.Value);
             idCommand.Parameters.AddWithValue("$limit", limit); idCommand.Parameters.AddWithValue("$offset", offset);
             var ids = new List<long>(Math.Max(0, limit));
-            await using var idReader = await idCommand.ExecuteReaderAsync(token);
-            while (await idReader.ReadAsync(token)) ids.Add(idReader.GetInt64(0));
+            using (PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "ID_PAGE_QUERY", limit)) {
+                await using var idReader = await idCommand.ExecuteReaderAsync(token);
+                while (await idReader.ReadAsync(token)) ids.Add(idReader.GetInt64(0));
+            }
             pageIds = ids.ToArray();
             if (pageIds.Length == 0) return new([], total, limit, offset);
         }

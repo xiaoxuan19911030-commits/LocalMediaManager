@@ -11,7 +11,7 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { HelpTip } from '@/components/HelpTip'
 import { EmptyState } from '@/components/ProductComponents'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
-import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
+import { bridge, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { scrollMainTo } from '@/utils/mainScroll'
 import type { BatchNumberRepairPreview, MetadataRepairPreview, MetadataRepairScanCommand, OrphanResourceSummary, SmartImageRepairBreakdown, SmartImageRepairTask, SmartOrganizationCategoryKey, SmartOrganizationIssue, SmartOrganizationReport } from '@/types/media'
@@ -131,7 +131,7 @@ export default function SmartOrganizationPage() {
   useEffect(() => {
     const reloadOnChange = (event: Event) => {
       const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
-      if (path.includes('/user-state') || path.includes('/playback')) return
+      if (isUserStateOrPlaybackPath(path)) return
       void load(true)
     }
     window.addEventListener(LMM_DATA_CHANGED_EVENT, reloadOnChange)

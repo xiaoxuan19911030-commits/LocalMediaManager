@@ -7,7 +7,7 @@ import { appConfirm } from '@/components/AppConfirmDialog'
 import { MovieWall, type MovieWallDefaults } from '@/components/workspace/MovieWall'
 import { MovieWallContextOverlay, useMovieWallBatchControls } from '@/components/workspace/MovieWallBatchControls'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
-import { bridge, invalidateBridgeCache, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
+import { bridge, invalidateBridgeCache, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
 import { clearCoverCropCache } from '@/services/coverCropBatch'
 import { serialPoll } from '@/services/serialPoll'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
@@ -66,7 +66,7 @@ export default function MediaPage() {
   useEffect(() => {
     const onDataChanged = (event: Event) => {
       const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
-      if (path.includes('/user-state') || path.includes('/playback')) return
+      if (isUserStateOrPlaybackPath(path)) return
       refresh()
     }
     window.addEventListener(LMM_DATA_CHANGED_EVENT, onDataChanged)
