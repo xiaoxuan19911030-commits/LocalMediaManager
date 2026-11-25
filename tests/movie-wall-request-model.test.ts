@@ -61,3 +61,19 @@ test('cover-crop cancellation is generation-scoped and client aborts bypass gene
   assert.match(program, /context\.Response\.StatusCode = 499/)
   assert.match(program, /throw;/)
 })
+
+test('movie wall gives immediate feedback on page turn, caches folderPage, and prefetches next page', () => {
+  const movieWall = movieWallSource()
+  const bridge = readFileSync(resolve(root, 'src/services/bridge.ts'), 'utf8')
+  const pagination = readFileSync(resolve(root, 'src/components/workspace/FloatingPagination.tsx'), 'utf8')
+  const mediaPage = readFileSync(resolve(root, 'src/pages/MediaPage.tsx'), 'utf8')
+
+  assert.match(movieWall, /const goToPage = useCallback[\s\S]*?scrollMainTo\(0, 'auto'\)/)
+  assert.match(movieWall, /<LinearProgress/)
+  assert.match(movieWall, /loading && items\.length > 0/)
+  assert.match(movieWall, /FloatingPagination[\s\S]*?loading=\{loading && items\.length > 0\}/)
+  assert.match(movieWall, /const nextOffset = page \* effectivePageSize/)
+  assert.match(pagination, /CircularProgress/)
+  assert.match(bridge, /folderPage:[\s\S]*?responseCache\.set\(cacheKey/)
+  assert.match(mediaPage, /invalidateBridgeCache\('\/api\/libraries\/'\)/)
+})

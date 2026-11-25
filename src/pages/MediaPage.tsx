@@ -60,6 +60,7 @@ export default function MediaPage() {
   const [groupDialog, setGroupDialog] = useState<{ group?: MovieGroup; busy: boolean }>()
   const refresh = useCallback(() => {
     invalidateBridgeCache('/api/search/advanced')
+    invalidateBridgeCache('/api/libraries/')
     setReloadSignal((value) => value + 1)
   }, [])
   useEffect(() => {

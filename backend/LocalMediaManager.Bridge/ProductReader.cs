@@ -739,7 +739,7 @@ public static class ProductReader
         }
     }
 
-    public static async Task<FolderPageDto> ReadFolderPageAsync(string databasePath, string bridgeUrl, long libraryId, string? relativePath, string? sort, int limit, int offset)
+    public static async Task<FolderPageDto> ReadFolderPageAsync(string databasePath, string bridgeUrl, long libraryId, string? relativePath, string? sort, int limit, int offset, CancellationToken token = default)
     {
         await using var connection = await OpenAsync(databasePath);
         string current = (relativePath ?? string.Empty).Trim().Trim('/').Replace('\\', '/');
@@ -753,7 +753,7 @@ public static class ProductReader
         await using (var check = connection.CreateCommand()) {
             check.CommandText = $"SELECT COUNT(*) FROM Libraries l WHERE l.Id=$library AND l.IsEnabled=1 AND {libraryCheck}";
             check.Parameters.AddWithValue("$library", libraryId);
-            if (Convert.ToInt64(await check.ExecuteScalarAsync() ?? 0) == 0)
+            if (Convert.ToInt64(await check.ExecuteScalarAsync(token) ?? 0) == 0)
                 throw new InvalidOperationException("目标媒体库不是文件夹媒体库，或当前不可用。");
         }
         string prefix = current.Length == 0 ? string.Empty : current + "/";
@@ -774,8 +774,8 @@ public static class ProductReader
             command.Parameters.AddWithValue("$library", libraryId);
             command.Parameters.AddWithValue("$prefix", escapedPrefix);
             command.Parameters.AddWithValue("$start", prefix.Length + 1);
-            await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync() && !reader.IsDBNull(0)) {
+            await using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token) && !reader.IsDBNull(0)) {
                 string value = reader.GetString(0);
                 if (value.Length > 0) folderCounts[value] = Convert.ToInt32(reader.GetInt64(1));
             }
@@ -801,7 +801,7 @@ public static class ProductReader
             ? "f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND instr(COALESCE(f.FolderRelativePath,''), '/')=0"
             : "f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND f.FolderRelativePath LIKE $relativeLike || '/%' ESCAPE '\\' AND instr(substr(f.FolderRelativePath,length($relative)+2),'/')=0";
         var parameters = new List<(string Name, object Value)> { ("$library", libraryId), ("$relative", current), ("$relativeLike", EscapeLike(current)) };
-        MediaPageDto movies = await ReadFilteredCardsAsync(databasePath, bridgeUrl, directCondition, parameters, "m.Title COLLATE NOCASE ASC,m.Id ASC", limit, offset, splitPageQuery: true);
+        MediaPageDto movies = await ReadFilteredCardsAsync(databasePath, bridgeUrl, directCondition, parameters, "m.Title COLLATE NOCASE ASC,m.Id ASC", limit, offset, splitPageQuery: true, token: token);
         return new(folders, movies, current);
     }
 
@@ -2564,7 +2564,7 @@ public static class ProductReader
             Cache = SqliteCacheMode.Private,
             DefaultTimeout = 1,
         }.ToString());
-        MetadataHealthDefinition.RegisterMemoizedFileFunctions(connection);
+        MetadataHealthDefinition.RegisterMemoizedFileFunctions(connection, enableDirectorySnapshot: false);
         bool diagEnabled = PerformanceDiagnosticsRuntime.Service?.Enabled == true;
         long started = diagEnabled ? Stopwatch.GetTimestamp() : 0;
         try {

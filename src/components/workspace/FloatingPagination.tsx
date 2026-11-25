@@ -1,6 +1,6 @@
 import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
-import { Button, IconButton, Paper, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { Button, CircularProgress, IconButton, Paper, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { bridge } from '@/services/bridge'
 
@@ -22,12 +22,14 @@ export function FloatingPagination({
   onPageChange,
   focusSignal = 0,
   enableKeyboardShortcuts = true,
+  loading = false,
 }: {
   page: number
   totalPages: number
   onPageChange: (page: number) => void
   focusSignal?: number
   enableKeyboardShortcuts?: boolean
+  loading?: boolean
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(String(page))
@@ -136,6 +138,7 @@ export function FloatingPagination({
             <Typography component="span" variant="body2" sx={{ fontWeight: 850 }}>{page}</Typography>
             <Typography component="span" variant="body2" color="text.secondary" sx={{ mx: 0.5 }}>/</Typography>
             <Typography component="span" variant="body2" color="text.secondary">{totalPages}</Typography>
+            {loading && <CircularProgress size={12} thickness={5} aria-label="翻页加载中" sx={{ ml: 0.75 }}/>}
           </Button>
         </Tooltip>
       )}

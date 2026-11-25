@@ -1131,6 +1131,71 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
         Assert.StartsWith("sample-v1:", upgradedHash);
     }
 
+    [Fact]
+    public async Task LegacyLowercaseNormalizedPathScanRecognizesUnchangedAndEditsFolderWithoutDuplicates()
+    {
+        string subDir = Path.Combine(MediaRoot, "BCBC", "SubDir");
+        Directory.CreateDirectory(subDir);
+        string video = Path.Combine(subDir, "MixedCase-Video.mp4");
+        byte[] content = Enumerable.Range(0, 4096).Select(i => (byte)(i % 211)).ToArray();
+        await File.WriteAllBytesAsync(video, content);
+        string fingerprint = await MediaFileIdentity.ComputeStableFingerprintAsync(video, content.Length);
+
+        LibraryMutationResult lib = await service.CreateLibraryAsync(new(
+            "FolderCaseLib", null, true, [new(MediaRoot)], nameof(LibraryType.Folder)));
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        string fullRoot = Path.GetFullPath(MediaRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string fullVideo = Path.GetFullPath(video);
+        await using (var db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(501,'','MixedCase-Video',0,0,'pending','Legacy',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,FileHash,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES(501,501,$lib,$fp,$lowerNorm,'MixedCase-Video.mp4','.mp4',$sz,$hash,'Video','Local',1,'Present',$at,$at);
+                UPDATE LibraryFolders SET NormalizedPath=$lowerFolderNorm WHERE LibraryId=$lib;
+                """,
+                ("$lib", lib.Id),
+                ("$fp", fullVideo),
+                ("$lowerNorm", fullVideo.ToLowerInvariant()),
+                ("$lowerFolderNorm", fullRoot.ToLowerInvariant()),
+                ("$sz", content.Length),
+                ("$hash", fingerprint),
+                ("$at", at));
+        }
+
+        // Editing the library folder settings must succeed even with legacy lowercase NormalizedPath in LibraryFolders
+        await service.UpdateLibraryAsync(lib.Id, new(
+            "FolderCaseLib-Updated", null, true, [new(MediaRoot, IncludeSubfolders: true, Enabled: true, ScanMode: "watch")], nameof(LibraryType.Folder)));
+
+        ScanLaunchResult scan = await service.StartScanAsync(lib.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await service.RunQueuedScanForTestsAsync(scan.TaskId));
+
+        await using var verify = await Open();
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles"));
+        Assert.Equal(501, await Scalar(verify, "SELECT Id FROM MediaFiles LIMIT 1"));
+    }
+
+    [Fact]
+    public async Task ChunkedScanFiresProgressDuringLargeMultiFileFingerprintWork()
+    {
+        for (int i = 0; i < 260; i++) {
+            await File.WriteAllBytesAsync(Path.Combine(MediaRoot, $"clip-{i:D3}.mp4"), [(byte)(i & 0xFF), (byte)(i >> 8), 0x11, 0x22]);
+        }
+        int progressCallbacks = 0;
+        var countingService = new LibraryWorkflowService(Database, progressUpdate: () => Interlocked.Increment(ref progressCallbacks));
+        LibraryMutationResult lib = await countingService.CreateLibraryAsync(new(
+            "ChunkedLib", null, true, [new(MediaRoot)], nameof(LibraryType.Local)));
+
+        ScanLaunchResult scan = await countingService.StartScanAsync(lib.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await countingService.RunQueuedScanForTestsAsync(scan.TaskId));
+
+        Assert.True(progressCallbacks >= 2, $"Expected >=2 progress callbacks, got {progressCallbacks}");
+        await using var verify = await Open();
+        Assert.Equal(260, await Scalar(verify, "SELECT COUNT(*) FROM Movies"));
+        Assert.Equal(260, await Scalar(verify, "SELECT CompletedItems FROM Tasks WHERE Id=$id", ("$id", scan.TaskId)));
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

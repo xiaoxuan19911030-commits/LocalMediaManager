@@ -194,6 +194,29 @@ public sealed class FileOrganizerWorkflowTests : IAsyncLifetime
         Assert.Equal("RecoveryRequired", await Text(verify, $"SELECT Status FROM FileOperationJournal WHERE TaskId={preview.TaskId} AND DestinationPath='Z:\\moved-new.mp4'"));
     }
 
+    [Fact]
+    public async Task DryRunDetectsDuplicateConflictAgainstMixedCaseNormalizedPath()
+    {
+        Directory.CreateDirectory(Destination);
+        string existingTarget = Path.Combine(Destination, "ORG-001.mp4");
+        string fullTarget = Path.GetFullPath(existingTarget);
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(2,'ORG-002','Conflict Target',0,0,'pending','Test',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES(2,2,$fp,$norm,'ORG-001.mp4','.mp4',8,'Video','Local',1,'Present',$at,$at);
+                """, ("$fp", fullTarget), ("$norm", fullTarget.ToLowerInvariant()), ("$at", at));
+        }
+
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await service.DryRunAsync(new([1], "{Code}", Destination));
+        OrganizerItem item = Assert.Single(preview.Items);
+        Assert.False(item.Valid);
+        Assert.Contains("已有", item.Conflict);
+    }
+
     public Task DisposeAsync(){try{Directory.Delete(root,true);}catch{}return Task.CompletedTask;}
     private async Task<SqliteConnection> Open(){var c=new SqliteConnection($"Data Source={Database}");await c.OpenAsync();return c;}
     private static async Task Execute(SqliteConnection c,string sql,params(string,object?)[] p){await using var x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);await x.ExecuteNonQueryAsync();}

@@ -150,7 +150,7 @@ public static class MetadataHealthDefinition
         connection.CreateFunction("lmm_nfo_exists_local", (string? path) => ValidNfoPath(path) && FileExistsWithoutNetworkAccess(path) ? 1L : 0L);
     }
 
-    public static void RegisterMemoizedFileFunctions(SqliteConnection connection)
+    public static void RegisterMemoizedFileFunctions(SqliteConnection connection, bool enableDirectorySnapshot = true)
     {
         var fileExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var localFileExistsMemo = new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -159,37 +159,52 @@ public static class MetadataHealthDefinition
         // Adaptive per-connection directory entry index: on the 2nd lookup in the same
         // directory, snapshot its file names with one readdir so scanning thousands of
         // flat NAS image/NFO paths becomes O(1) in memory with zero cross-request staleness.
-        var dirHits = new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var dirEntries = new ConcurrentDictionary<string, HashSet<string>?>(StringComparer.OrdinalIgnoreCase);
+        // Disabled on interactive page reads so a single page turn never scans huge flat NAS directories.
+        var dirHits = enableDirectorySnapshot ? new ConcurrentDictionary<string, int>(StringComparer.OrdinalIgnoreCase) : null;
+        var dirEntries = enableDirectorySnapshot ? new ConcurrentDictionary<string, HashSet<string>?>(StringComparer.OrdinalIgnoreCase) : null;
+        var perMovieDirFiles = new ConcurrentDictionary<string, IReadOnlyList<string>?>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        IReadOnlyList<string>? GetPerMovieDirFiles(string dir) => perMovieDirFiles.GetOrAdd(dir, static d => {
+            try {
+                if (!Directory.Exists(d)) return null;
+                return Directory.EnumerateFiles(d, "*", SearchOption.TopDirectoryOnly).ToArray();
+            } catch { return null; }
+        });
         bool CheckWithDirectoryCache(string path, bool localOnly)
         {
             if (string.IsNullOrWhiteSpace(path)) return false;
             if (localOnly && RequiresNetworkAccess(path)) return false;
-            string? dir = null;
-            string? fileName = null;
-            try {
-                dir = Path.GetDirectoryName(path);
-                fileName = Path.GetFileName(path);
-            } catch { /* fall through */ }
-            if (!string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(fileName) && (!localOnly || !RequiresNetworkAccess(dir))) {
-                if (dirEntries.TryGetValue(dir, out HashSet<string>? cached)) {
-                    if (cached is not null && cached.Contains(fileName)) return true;
-                    // Missing from snapshot: still check compatibility fallback (e.g. legacy /MediaStorage/ remap)
-                    return localOnly ? FileExistsWithoutNetworkAccess(path) : FileExists(path);
-                }
-                if (dirHits.AddOrUpdate(dir, 1, static (_, c) => c + 1) >= 2) {
-                    HashSet<string>? listing = dirEntries.GetOrAdd(dir, static d => {
-                        try {
-                            if (!Directory.Exists(d)) return null;
-                            var set = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-                            foreach (string entry in Directory.EnumerateFiles(d)) set.Add(Path.GetFileName(entry));
-                            return set;
-                        } catch { return null; }
-                    });
-                    if (listing is not null && listing.Contains(fileName)) return true;
+            if (enableDirectorySnapshot && dirHits is not null && dirEntries is not null) {
+                string? dir = null;
+                string? fileName = null;
+                try {
+                    dir = Path.GetDirectoryName(path);
+                    fileName = Path.GetFileName(path);
+                } catch { /* fall through */ }
+                if (!string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(fileName) && (!localOnly || !RequiresNetworkAccess(dir))) {
+                    if (dirEntries.TryGetValue(dir, out HashSet<string>? cached)) {
+                        if (cached is not null && cached.Contains(fileName)) return true;
+                        // Missing from snapshot: still check compatibility fallback (e.g. legacy /MediaStorage/ remap)
+                        return localOnly
+                            ? MediaStoragePathCompatibility.ExistsWithoutNetworkAccess(path, perMovieDirectoryFiles: GetPerMovieDirFiles)
+                            : MediaStoragePathCompatibility.Exists(path, perMovieDirectoryFiles: GetPerMovieDirFiles);
+                    }
+                    if (dirHits.AddOrUpdate(dir, 1, static (_, c) => c + 1) >= 2) {
+                        HashSet<string>? listing = dirEntries.GetOrAdd(dir, static d => {
+                            try {
+                                if (!Directory.Exists(d)) return null;
+                                var set = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                                foreach (string entry in Directory.EnumerateFiles(d)) set.Add(Path.GetFileName(entry));
+                                return set;
+                            } catch { return null; }
+                        });
+                        if (listing is not null && listing.Contains(fileName)) return true;
+                    }
                 }
             }
-            return localOnly ? FileExistsWithoutNetworkAccess(path) : FileExists(path);
+            return localOnly
+                ? MediaStoragePathCompatibility.ExistsWithoutNetworkAccess(path, perMovieDirectoryFiles: GetPerMovieDirFiles)
+                : MediaStoragePathCompatibility.Exists(path, perMovieDirectoryFiles: GetPerMovieDirFiles);
         }
         connection.CreateFunction("lmm_nfo_path_valid", (string? path) => ValidNfoPath(path) ? 1L : 0L);
         connection.CreateFunction("lmm_file_exists", (string? value) =>

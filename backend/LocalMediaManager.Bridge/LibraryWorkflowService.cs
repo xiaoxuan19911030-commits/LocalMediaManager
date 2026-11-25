@@ -766,84 +766,99 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             using (scanMetrics.Measure("DB_LOOKUP"))
                 existingMediaFilesByPath = await LoadExistingMediaFilesForScanAsync(connection, candidates.Keys, control.Cancellation.Token);
 
-            // Identify files that actually require fingerprinting/DB work so unchanged scans skip code-index loading & lock creation.
-            var filesNeedingFingerprint = new List<(string Path, long Length)>();
+            // Identify whether any file requires fingerprinting/DB work so unchanged scans skip code-index loading.
+            bool anyNeedsFingerprint = false;
             foreach ((string candidatePath, long candidateLength) in candidates) {
-                if (!IsUnchangedExistingFile(NormalizePath(candidatePath), candidateLength, libraryId, existingMediaFilesByPath))
-                    filesNeedingFingerprint.Add((candidatePath, candidateLength));
-            }
-            Dictionary<string, List<long>> normalizedCodeIndex = libraryType != LibraryType.Folder && filesNeedingFingerprint.Count > 0
-                ? await LoadMovieCodeIndexAsync(connection)
-                : new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
-            var precomputedFingerprints = new ConcurrentDictionary<string, string>(PathComparer);
-            if (filesNeedingFingerprint.Count >= 4) {
-                using (scanMetrics.Measure("MEDIA_PROBE")) {
-                    await Parallel.ForEachAsync(filesNeedingFingerprint,
-                        new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = control.Cancellation.Token },
-                        async (entry, fpToken) => {
-                            try {
-                                string normalized = NormalizePath(entry.Path);
-                                if (existingMediaFilesByPath.TryGetValue(normalized, out ExistingMediaFile[]? rows)
-                                    && rows.Length > 0
-                                    && !string.IsNullOrWhiteSpace(rows[0].FileHash)
-                                    && rows[0].FileHash!.StartsWith("sample-v1:", StringComparison.OrdinalIgnoreCase)
-                                    && rows[0].FileSize == entry.Length) {
-                                    precomputedFingerprints[entry.Path] = rows[0].FileHash!;
-                                    return;
-                                }
-                                precomputedFingerprints[entry.Path] = await ComputeMediaFingerprintAsync(entry.Path, entry.Length, fpToken);
-                            } catch (OperationCanceledException) when (fpToken.IsCancellationRequested) { throw; }
-                            catch { /* Individual file errors will be reported accurately inside ImportFileAsync. */ }
-                        });
+                if (!IsUnchangedExistingFile(NormalizePath(candidatePath), candidateLength, libraryId, existingMediaFilesByPath)) {
+                    anyNeedsFingerprint = true;
+                    break;
                 }
             }
+            Dictionary<string, List<long>> normalizedCodeIndex = libraryType != LibraryType.Folder && anyNeedsFingerprint
+                ? await LoadMovieCodeIndexAsync(connection)
+                : new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
 
             int imported = 0, skipped = 0, restored = 0, failed = 0;
             int lastProgressUpdate = 0;
             long lastProgressUpdateAt = Stopwatch.GetTimestamp();
-            foreach ((string path, long fileLength) in candidates) {
+            const int scanChunkSize = 16;
+            int maxFingerprintConcurrency = OperatingSystem.IsWindows() ? 3 : 2;
+            foreach (KeyValuePair<string, long>[] chunk in candidates.Chunk(scanChunkSize)) {
                 using (scanMetrics.Measure("CONTROL_WAIT")) await WaitIfPausedAsync(connection, taskId, control);
                 control.Cancellation.Token.ThrowIfCancellationRequested();
-                try {
-                    ImportOutcome outcome;
-                    string? folderRelativePath = libraryType == LibraryType.Folder
-                            ? folders.Where(folder => IsWithinRoot(path, folder.Path))
-                                .OrderByDescending(folder => folder.Path.Length)
-                                .Select(folder => Path.GetRelativePath(folder.Path, path).Replace(Path.DirectorySeparatorChar, '/'))
-                                .FirstOrDefault()
-                            : null;
-                    precomputedFingerprints.TryGetValue(path, out string? precomputedFingerprint);
-                    using (scanMetrics.Measure("MOVIE_IDENTIFICATION"))
-                        outcome = await ImportFileAsync(connection, taskId, libraryId, path, fileLength, precomputedFingerprint, folderRelativePath, autoSync, autoScreenshotAfterLocalImport, libraryType, sourceType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, control.Cancellation.Token);
-                    imported += outcome.Imported ? 1 : 0;
-                    skipped += outcome.Imported ? 0 : 1;
-                    restored += outcome.RatingRestored ? 1 : 0;
-                } catch (OperationCanceledException) when (control.Cancellation.IsCancellationRequested) {
-                    throw;
-                } catch (Exception error) {
-                    failed++;
-                    await LogAsync(connection, null, taskId, "Error", $"导入失败：{Path.GetFileName(path)}；{error.Message}");
+
+                var chunkNeedingFingerprint = new List<(string Path, long Length)>();
+                foreach ((string candidatePath, long candidateLength) in chunk) {
+                    if (!IsUnchangedExistingFile(NormalizePath(candidatePath), candidateLength, libraryId, existingMediaFilesByPath))
+                        chunkNeedingFingerprint.Add((candidatePath, candidateLength));
                 }
-                completed++;
-                double progress = candidates.Count == 0 ? 100 : completed * 100d / candidates.Count;
-                // A progress row is a UI hint. During foreground traffic,
-                // coalesce more of these short background writes; the final
-                // result is still persisted at scan completion.
-                bool foregroundActive = SqlitePriority.ForegroundActive;
-                int progressBatchSize = foregroundActive ? ForegroundProgressUpdateBatchSize : ProgressUpdateBatchSize;
-                TimeSpan progressInterval = foregroundActive ? ForegroundProgressUpdateInterval : ProgressUpdateInterval;
-                if (completed == candidates.Count || completed - lastProgressUpdate >= progressBatchSize
-                    || Stopwatch.GetElapsedTime(lastProgressUpdateAt) >= progressInterval) {
-                    using (scanMetrics.Measure("PROGRESS_UPDATE"))
-                    {
-                        progressUpdate?.Invoke();
-                        await ExecuteAsync(connection, null,
-                            "UPDATE Tasks SET Progress=$progress,CompletedItems=$completed,UpdatedAt=$at WHERE Id=$id",
-                            control.Cancellation.Token,
-                            ("$progress", progress), ("$completed", completed), ("$at", Now()), ("$id", taskId));
+                var precomputedFingerprints = new ConcurrentDictionary<string, string>(PathComparer);
+                if (chunkNeedingFingerprint.Count >= 2) {
+                    using (scanMetrics.Measure("MEDIA_PROBE")) {
+                        await Parallel.ForEachAsync(chunkNeedingFingerprint,
+                            new ParallelOptions { MaxDegreeOfParallelism = maxFingerprintConcurrency, CancellationToken = control.Cancellation.Token },
+                            async (entry, fpToken) => {
+                                try {
+                                    string normalized = NormalizePath(entry.Path);
+                                    if (existingMediaFilesByPath.TryGetValue(normalized, out ExistingMediaFile[]? rows)
+                                        && rows.Length > 0
+                                        && !string.IsNullOrWhiteSpace(rows[0].FileHash)
+                                        && rows[0].FileHash!.StartsWith("sample-v1:", StringComparison.OrdinalIgnoreCase)
+                                        && rows[0].FileSize == entry.Length) {
+                                        precomputedFingerprints[entry.Path] = rows[0].FileHash!;
+                                        return;
+                                    }
+                                    precomputedFingerprints[entry.Path] = await ComputeMediaFingerprintAsync(entry.Path, entry.Length, fpToken);
+                                } catch (OperationCanceledException) when (fpToken.IsCancellationRequested) { throw; }
+                                catch { /* Individual file errors will be reported accurately inside ImportFileAsync. */ }
+                            });
                     }
-                    lastProgressUpdate = completed;
-                    lastProgressUpdateAt = Stopwatch.GetTimestamp();
+                }
+
+                foreach ((string path, long fileLength) in chunk) {
+                    using (scanMetrics.Measure("CONTROL_WAIT")) await WaitIfPausedAsync(connection, taskId, control);
+                    control.Cancellation.Token.ThrowIfCancellationRequested();
+                    try {
+                        ImportOutcome outcome;
+                        string? folderRelativePath = libraryType == LibraryType.Folder
+                                ? folders.Where(folder => IsWithinRoot(path, folder.Path))
+                                    .OrderByDescending(folder => folder.Path.Length)
+                                    .Select(folder => Path.GetRelativePath(folder.Path, path).Replace(Path.DirectorySeparatorChar, '/'))
+                                    .FirstOrDefault()
+                                : null;
+                        precomputedFingerprints.TryGetValue(path, out string? precomputedFingerprint);
+                        using (scanMetrics.Measure("MOVIE_IDENTIFICATION"))
+                            outcome = await ImportFileAsync(connection, taskId, libraryId, path, fileLength, precomputedFingerprint, folderRelativePath, autoSync, autoScreenshotAfterLocalImport, libraryType, sourceType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, control.Cancellation.Token);
+                        imported += outcome.Imported ? 1 : 0;
+                        skipped += outcome.Imported ? 0 : 1;
+                        restored += outcome.RatingRestored ? 1 : 0;
+                    } catch (OperationCanceledException) when (control.Cancellation.IsCancellationRequested) {
+                        throw;
+                    } catch (Exception error) {
+                        failed++;
+                        await LogAsync(connection, null, taskId, "Error", $"导入失败：{Path.GetFileName(path)}；{error.Message}");
+                    }
+                    completed++;
+                    double progress = candidates.Count == 0 ? 100 : completed * 100d / candidates.Count;
+                    // A progress row is a UI hint. During foreground traffic,
+                    // coalesce more of these short background writes; the final
+                    // result is still persisted at scan completion.
+                    bool foregroundActive = SqlitePriority.ForegroundActive;
+                    int progressBatchSize = foregroundActive ? ForegroundProgressUpdateBatchSize : ProgressUpdateBatchSize;
+                    TimeSpan progressInterval = foregroundActive ? ForegroundProgressUpdateInterval : ProgressUpdateInterval;
+                    if (completed == candidates.Count || completed - lastProgressUpdate >= progressBatchSize
+                        || Stopwatch.GetElapsedTime(lastProgressUpdateAt) >= progressInterval) {
+                        using (scanMetrics.Measure("PROGRESS_UPDATE"))
+                        {
+                            progressUpdate?.Invoke();
+                            await ExecuteAsync(connection, null,
+                                "UPDATE Tasks SET Progress=$progress,CompletedItems=$completed,UpdatedAt=$at WHERE Id=$id",
+                                control.Cancellation.Token,
+                                ("$progress", progress), ("$completed", completed), ("$at", Now()), ("$id", taskId));
+                        }
+                        lastProgressUpdate = completed;
+                        lastProgressUpdateAt = Stopwatch.GetTimestamp();
+                    }
                 }
             }
 
@@ -973,15 +988,28 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         Stopwatch transactionStopwatch = Stopwatch.StartNew();
         await using var transaction = await connection.BeginTransactionAsync();
         using var diagnostics = SqliteLockDiagnostics.Begin("Library", nameof(ImportFileAsync), scanTaskId, null, transaction);
-        long existingInTransaction;
-        using (scanMetrics.Measure("DB_LOOKUP"))
-            existingInTransaction = await ScalarLongAsync(connection, transaction,
-                "SELECT COALESCE(MAX(MovieId),0) FROM MediaFiles WHERE NormalizedPath=$path", ("$path", normalized));
-        if (existingInTransaction > 0) {
+        long existingRowId = 0;
+        using (scanMetrics.Measure("DB_LOOKUP")) {
+            await using SqliteCommand existingLookup = connection.CreateCommand();
+            existingLookup.Transaction = (SqliteTransaction)transaction;
+            existingLookup.CommandText = "SELECT Id,FilePath,NormalizedPath FROM MediaFiles WHERE NormalizedPath=$path ORDER BY Id";
+            existingLookup.Parameters.AddWithValue("$path", normalized);
+            await using SqliteDataReader existingReader = await existingLookup.ExecuteReaderAsync(cancellationToken);
+            while (await existingReader.ReadAsync(cancellationToken)) {
+                string dbFilePath = existingReader.IsDBNull(1) ? string.Empty : existingReader.GetString(1);
+                string dbNormalized = existingReader.IsDBNull(2) ? string.Empty : existingReader.GetString(2);
+                string key = !string.IsNullOrWhiteSpace(dbFilePath) ? NormalizePath(dbFilePath) : dbNormalized;
+                if (PathComparer.Equals(key, normalized)) {
+                    existingRowId = existingReader.GetInt64(0);
+                    break;
+                }
+            }
+        }
+        if (existingRowId > 0) {
             using (scanMetrics.Measure("DB_UPDATE"))
                 await ExecuteAsync(connection, transaction,
-                    "UPDATE MediaFiles SET LibraryId=$library,FileHash=$hash,FileSize=$size,FolderRelativePath=$relative,ExistsState='Present',LastSeenAt=$at,UpdatedAt=$at WHERE NormalizedPath=$path",
-                    ("$library", libraryId), ("$hash", preparedFingerprint), ("$size", Math.Max(0, fileLength)), ("$relative", folderRelativePath), ("$at", Now()), ("$path", normalized));
+                    "UPDATE MediaFiles SET LibraryId=$library,FilePath=$path,NormalizedPath=$normalized,FileHash=$hash,FileSize=$size,FolderRelativePath=$relative,ExistsState='Present',LastSeenAt=$at,UpdatedAt=$at WHERE Id=$id",
+                    ("$library", libraryId), ("$path", path), ("$normalized", normalized), ("$hash", preparedFingerprint), ("$size", Math.Max(0, fileLength)), ("$relative", folderRelativePath), ("$at", Now()), ("$id", existingRowId));
             using (scanMetrics.Measure("SAVE_CHANGES")) await CommitTransactionAsync(transaction, transactionStopwatch, transactionTiming);
             diagnostics?.Complete("commit");
             return new(false, false);
@@ -1276,18 +1304,21 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             string[] batch = paths.Skip(offset).Take(pathsPerQuery).ToArray();
             await using SqliteCommand command = connection.CreateCommand();
             string[] parameterNames = Enumerable.Range(0, batch.Length).Select(index => "$path" + index).ToArray();
-            command.CommandText = $"SELECT NormalizedPath,MovieId,LibraryId,FileHash,COALESCE(FileSize,0),ExistsState FROM MediaFiles WHERE NormalizedPath IN ({string.Join(',', parameterNames)}) ORDER BY NormalizedPath,Id";
+            command.CommandText = $"SELECT FilePath,NormalizedPath,MovieId,LibraryId,FileHash,COALESCE(FileSize,0),ExistsState FROM MediaFiles WHERE NormalizedPath IN ({string.Join(',', parameterNames)}) ORDER BY NormalizedPath,Id";
             for (int index = 0; index < batch.Length; index++)
                 command.Parameters.AddWithValue(parameterNames[index], batch[index]);
             await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                string normalizedPath = reader.GetString(0);
+                string rawFilePath = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
+                string rawNormalized = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+                string normalizedPath = !string.IsNullOrWhiteSpace(rawFilePath) ? NormalizePath(rawFilePath) : rawNormalized;
+                if (string.IsNullOrWhiteSpace(normalizedPath)) continue;
                 if (!rowsByPath.TryGetValue(normalizedPath, out List<ExistingMediaFile>? rows))
                     rowsByPath[normalizedPath] = rows = [];
-                rows.Add(new(reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),
-                    reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetInt64(4),
-                    reader.IsDBNull(5) ? null : reader.GetString(5)));
+                rows.Add(new(reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetInt64(3),
+                    reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetInt64(5),
+                    reader.IsDBNull(6) ? null : reader.GetString(6)));
             }
         }
         return rowsByPath.ToDictionary(pair => pair.Key, pair => pair.Value.ToArray(), PathComparer);
@@ -1527,10 +1558,15 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         var existing = new Dictionary<string, long>(PathComparer);
         await using (var read = connection.CreateCommand()) {
             read.Transaction = (SqliteTransaction)transaction;
-            read.CommandText = "SELECT Id,NormalizedPath FROM LibraryFolders WHERE LibraryId=$library";
+            read.CommandText = "SELECT Id,FolderPath,NormalizedPath FROM LibraryFolders WHERE LibraryId=$library";
             read.Parameters.AddWithValue("$library", libraryId);
             await using var reader = await read.ExecuteReaderAsync();
-            while (await reader.ReadAsync()) existing[reader.GetString(1)] = reader.GetInt64(0);
+            while (await reader.ReadAsync()) {
+                string fp = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+                string norm = reader.IsDBNull(2) ? string.Empty : reader.GetString(2);
+                string key = !string.IsNullOrWhiteSpace(fp) ? NormalizePath(fp) : norm;
+                if (!string.IsNullOrWhiteSpace(key)) existing[key] = reader.GetInt64(0);
+            }
         }
         foreach (LibraryFolderCommand folder in folders) {
             string at = Now();
@@ -1538,9 +1574,9 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             try {
                 if (existing.Remove(normalized, out long folderId))
                     await ExecuteAsync(connection, transaction, """
-                        UPDATE LibraryFolders SET FolderPath=$path,IncludeSubfolders=$subfolders,IsEnabled=$enabled,
+                        UPDATE LibraryFolders SET FolderPath=$path,NormalizedPath=$normalized,IncludeSubfolders=$subfolders,IsEnabled=$enabled,
                             ScanMode=$mode,ExcludePatternsJson=$exclude,UpdatedAt=$at WHERE Id=$id
-                        """, ("$path", folder.Path), ("$subfolders", folder.IncludeSubfolders ? 1 : 0),
+                        """, ("$path", folder.Path), ("$normalized", normalized), ("$subfolders", folder.IncludeSubfolders ? 1 : 0),
                         ("$enabled", folder.Enabled ? 1 : 0), ("$mode", folder.ScanMode),
                         ("$exclude", JsonSerializer.Serialize(folder.ExcludePatterns ?? [])), ("$at", at), ("$id", folderId));
                 else

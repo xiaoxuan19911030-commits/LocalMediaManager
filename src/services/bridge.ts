@@ -537,7 +537,26 @@ export const bridge = {
       return result
     })
   },
-  folderPage: (libraryId: number, path = '', sort = 'folderNameAsc', limit = 48, offset = 0, signal?: AbortSignal) => request<import('@/types/media').FolderPageResult>(`/api/libraries/${libraryId}/folder-page?${new URLSearchParams({ path, sort, limit: String(limit), offset: String(offset) })}`, undefined, true, bridgeRequestTimeoutMs, signal),
+  folderPage: (libraryId: number, path = '', sort = 'folderNameAsc', limit = 48, offset = 0, signal?: AbortSignal) => {
+    const requestPath = `/api/libraries/${libraryId}/folder-page?${new URLSearchParams({ path, sort, limit: String(limit), offset: String(offset) })}`
+    const cacheKey = `${serverOrigin()}|${requestPath}`
+    const hit = responseCache.get(cacheKey)
+    if (hit && hit.expiresAt > Date.now() && !signal?.aborted) {
+      return Promise.resolve(hit.value as import('@/types/media').FolderPageResult)
+    }
+    return request<import('@/types/media').FolderPageResult>(requestPath, undefined, true, bridgeRequestTimeoutMs, signal).then((result) => {
+      if (!signal?.aborted) {
+        responseCache.delete(cacheKey)
+        responseCache.set(cacheKey, { value: result, expiresAt: Date.now() + 15_000 })
+        while (responseCache.size > MAX_RESPONSE_CACHE) {
+          const oldest = responseCache.keys().next().value
+          if (oldest === undefined) break
+          responseCache.delete(oldest)
+        }
+      }
+      return result
+    })
+  },
   randomMovie: (filters: AdvancedSearchFilters) => request<RandomMovieResult>(`/api/search/random?${searchParams(filters)}`),
   metadataOverview: () => request<MetadataOverview>('/api/metadata/overview'),
   duplicates: (rule: 'all' | 'code' | 'path' | 'hash' = 'all', limit = 100) => request<DuplicateResults>(`/api/duplicates?${new URLSearchParams({ rule, limit: String(limit) })}`),

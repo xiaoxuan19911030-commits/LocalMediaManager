@@ -74,7 +74,12 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         TimeSpan.FromMilliseconds(250));
 
     private static readonly Regex WesternCreatorPlatformPrefixRegex = new(
-        @"(?i)^(?:OnlyFans|Fansly|ManyVids|Patreon|JustForFans|LoyalFans|Pornhub|XVideos|XNXX|Chaturbate|MyFreeCams|CamSoda|BongaCams)(?:[\s._-]+|$)",
+        @"(?i)^(?:91porn|OnlyFans|Fansly|ManyVids|Patreon|JustForFans|LoyalFans|Pornhub|XVideos|XNXX|Chaturbate|MyFreeCams|CamSoda|BongaCams)(?:[\s._@-]+|$)",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(250));
+
+    private static readonly Regex HyphenYearMonthContinuationRegex = new(
+        @"^-(?:0[1-9]|1[0-2])(?=$|[^A-Z0-9])",
         RegexOptions.CultureInvariant | RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(250));
 
@@ -198,7 +203,7 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
 
         CandidateMatch[] distinct = FindCandidates(source, isWesternOrCreator);
         if (distinct.Length == 0) {
-            string bracketSource = BracketDelimiterRegex.Replace(rawStem, " ");
+            string bracketSource = BracketDelimiterRegex.Replace(rawStem, " | ");
             foreach (CompiledTextRule rule in noise) {
                 if (!rule.Id.Equals("BracketNoise", StringComparison.OrdinalIgnoreCase))
                     bracketSource = rule.Regex.Replace(bracketSource, rule.Replacement);
@@ -268,6 +273,13 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
                     bool isTwoDigitOrYear = digits.Length == 2 || isYear;
                     if (isTwoDigitOrYear && (DotDateContinuationRegex.IsMatch(afterMatch) || HyphenDateContinuationRegex.IsMatch(afterMatch)))
                         continue;
+                    if (isYear && HyphenYearMonthContinuationRegex.IsMatch(afterMatch))
+                        continue;
+                    if (digits.Length == 2) {
+                        string separator = match.Value[prefix.Length..(match.Value.Length - digits.Length)];
+                        if (separator.Length > 0 && separator.All(char.IsWhiteSpace))
+                            continue;
+                    }
                     if (match.Value.Contains('.', StringComparison.Ordinal)
                         && isYear
                         && DotWordContinuationRegex.IsMatch(afterMatch))

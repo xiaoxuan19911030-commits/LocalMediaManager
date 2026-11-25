@@ -1505,6 +1505,34 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.Equal(1L, scanTask.LibraryId);
     }
 
+    [Fact]
+    public async Task FolderPageAcceptsCancellationTokenAndLegacyMediaStorageResolutionCachesPerMovieDir()
+    {
+        string imgRoot = Path.Combine(root, "img-root");
+        string movieDir = Path.Combine(imgRoot, "SONE-104");
+        Directory.CreateDirectory(movieDir);
+        string posterFile = Path.Combine(movieDir, "SONE-104-poster.jpg");
+        await File.WriteAllBytesAsync(posterFile, [0xFF, 0xD8, 0xFF, 0xD9]);
+        await using (var db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder)
+                VALUES(4,'文件夹库',1,3,$at,$at,'Local',1);
+                UPDATE MediaFiles SET LibraryId=4,FolderRelativePath='Sub/SONE-104.mp4' WHERE Id=1;
+                INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,CreatedAt,UpdatedAt)
+                VALUES(1,'Poster',$legacyPoster,1,$at,$at),
+                      (1,'Preview','/data/MediaStorage/Previews/SONE-104/01.jpg',0,$at,$at);
+                """, ("$legacyPoster", posterFile), ("$at", At));
+        }
+
+        string? resolved = MediaStoragePathCompatibility.ResolveExistingPath(
+            posterFile, imgRoot, perMovieDirectoryFiles: dir => Directory.Exists(dir) ? Directory.GetFiles(dir) : null);
+        Assert.Equal(posterFile, resolved);
+
+        FolderPageDto page = await ProductReader.ReadFolderPageAsync(
+            Database, "http://localhost", 4, "Sub", "folderNameAsc", 24, 0, CancellationToken.None);
+        Assert.Single(page.Movies.Items);
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

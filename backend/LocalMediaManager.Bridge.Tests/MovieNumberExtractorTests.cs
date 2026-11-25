@@ -177,10 +177,32 @@ public sealed class MovieNumberExtractorTests
     [InlineData("Studio-2024-Title.mp4")]
     [InlineData("Vlog2024.mp4")]
     [InlineData("Studio2024.mp4")]
+    [InlineData("91porn - WeiXiao-Ba (2022-01, 14m01s).mp4")]
+    [InlineData("WeiXiao-Ba-2022-01.mp4")]
+    [InlineData("fuliji.store@ww (93.mp4")]
+    [InlineData("fuliji.store@ww (94.mp4")]
+    [InlineData("fuliji.store@ww (100.mp4")]
+    [InlineData("fuliji.store@ww (102.mp4")]
+    [InlineData("fuliji.store@ww (103.mp4")]
+    [InlineData("fuliji.store@ww (104.mp4")]
+    [InlineData("fuliji.store@ww (107.mp4")]
+    [InlineData("fuliji.store@ww (93).mp4")]
+    [InlineData("fuliji.store@ww 93.mp4")]
     public void RejectsStudioAndYearFalsePositives(string source)
     {
         MovieNumberExtractionResult result = Create().Extract(source);
         Assert.Null(result.NormalizedNumber);
+    }
+
+    [Theory]
+    [InlineData("cawb035ltx.mp4", "CAWB-035")]
+    [InlineData("foo.com@[SONE-454].mp4", "SONE-454")]
+    [InlineData("91CM-001.mp4", "91CM-001")]
+    public void PreservesValidStandardCodesInsideOrNextToDomainsAndPrefixes(string source, string expected)
+    {
+        MovieNumberExtractionResult result = Create().Extract(source);
+        Assert.Equal(expected, result.NormalizedNumber);
+        Assert.True(result.Confidence >= Create().MinimumAutoSyncConfidence);
     }
 
     [Theory]

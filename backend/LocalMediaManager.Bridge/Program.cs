@@ -996,8 +996,8 @@ app.MapGet("/api/search/advanced", async (string? q, long? actorId, long? tagId,
         Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), genreId, studioId, token, imageStatus ?? "all", recentDays))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
-app.MapGet("/api/libraries/{libraryId:long}/folder-page", async (long libraryId, string? path, string? sort, int? limit, int? offset) => File.Exists(databasePath)
-    ? Results.Ok(await ProductReader.ReadFolderPageAsync(databasePath, bridgeUrl, libraryId, path, sort, Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0)))
+app.MapGet("/api/libraries/{libraryId:long}/folder-page", async (long libraryId, string? path, string? sort, int? limit, int? offset, CancellationToken token) => File.Exists(databasePath)
+    ? Results.Ok(await ProductReader.ReadFolderPageAsync(databasePath, bridgeUrl, libraryId, path, sort, Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
 app.MapGet("/api/search/random", async (string? q, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? genreId, long? seriesId, long? studioId, bool? favorite, bool? watched, double? ratingMin,

@@ -4,7 +4,7 @@ import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
-import { Box, Button, Breadcrumbs, Link, Menu, MenuItem, Paper, Snackbar, Stack, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
+import { Box, Button, Breadcrumbs, LinearProgress, Link, Menu, MenuItem, Paper, Snackbar, Stack, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { appConfirm } from '@/components/AppConfirmDialog'
 import { MissingMoviesCleanupDialog } from '@/components/MissingMoviesCleanupDialog'
@@ -620,6 +620,31 @@ export function MovieWall({
     }
     load()
   }, [load, reloadSignal])
+  useEffect(() => {
+    if (loading || error || (view === 'grid' && !initialLayoutReady) || page >= totalPages || deleteOverlays.current.size > 0) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      const nextOffset = page * effectivePageSize
+      if (folderMode) {
+        void bridge.folderPage(libraryId, folderPath, sortBase(sort), effectivePageSize, nextOffset, controller.signal)
+          .then((next) => {
+            if (!controller.signal.aborted && next.movies.items.length > 0) {
+              void prefetchMovieImageTickets(next.movies.items.map(item => item.dataId))
+            }
+          })
+          .catch(() => undefined)
+        return
+      }
+      void bridge.advancedSearch(buildSearchFilters(effectivePageSize, nextOffset), controller.signal)
+        .then((next) => {
+          if (!controller.signal.aborted && next.items.length > 0) {
+            void prefetchMovieImageTickets(next.items.map(item => item.dataId))
+          }
+        })
+        .catch(() => undefined)
+    }, 200)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [buildSearchFilters, effectivePageSize, error, folderMode, folderPath, initialLayoutReady, libraryId, loading, page, sort, totalPages, view])
   const missingCoverIdsKey = useMemo(() => items.filter(item => !item.coverUrl).map(item => item.dataId).join(','), [items])
   useEffect(() => {
     if (!missingCoverIdsKey) return
@@ -783,7 +808,7 @@ export function MovieWall({
     if (clamped === page) return
     pendingPerformanceAction.current = 'PageChange'
     setPage(clamped)
-    scrollMainTo(0, 'smooth')
+    scrollMainTo(0, 'auto')
   }, [page, totalPages])
   const updatePageCapacity = useCallback((nextCapacity: number) => {
     if (performance.now() < capacityUpdateSuppressedUntil.current) return
@@ -1000,6 +1025,20 @@ export function MovieWall({
       ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
       : undefined}>
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
+    <LinearProgress
+      aria-label="加载页面中"
+      sx={{
+        position: 'sticky',
+        top: 0,
+        zIndex: 5,
+        height: 3,
+        mb: '-3px',
+        borderRadius: 999,
+        opacity: loading && items.length > 0 ? 1 : 0,
+        pointerEvents: 'none',
+        transition: 'opacity .12s ease',
+      }}
+    />
     {folderMode && <Breadcrumbs aria-label="媒体库目录" sx={{ mb: 1.5, '& .MuiBreadcrumbs-ol': { flexWrap: 'wrap' } }}>
       <Link component="button" underline={folderPath ? 'hover' : 'none'} color={folderPath ? 'primary' : 'text.primary'} onClick={() => { if (folderPath) { setFolderPath(''); setPage(1) } }} sx={{ border: 0, bgcolor: 'transparent', cursor: folderPath ? 'pointer' : 'default', font: 'inherit', p: 0 }}>
         根目录
@@ -1022,9 +1061,11 @@ export function MovieWall({
         </Button>
       </Paper>)}
     </Box>}
-    <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} coverCropScope={visibleCoverCropScope} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
+    <Box sx={{ opacity: loading && items.length > 0 ? 0.55 : 1, transition: 'opacity .12s ease' }}>
+      <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} coverCropScope={visibleCoverCropScope} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
     </Box>
-    {total > effectivePageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={goToPage} focusSignal={pageInputFocusSignal} enableKeyboardShortcuts={false}/>}
+    </Box>
+    {total > effectivePageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={goToPage} focusSignal={pageInputFocusSignal} enableKeyboardShortcuts={false} loading={loading && items.length > 0}/>}
     {childrenAfterResults?.(context)}
     <MissingMoviesCleanupDialog
       open={missingCleanupOpen}

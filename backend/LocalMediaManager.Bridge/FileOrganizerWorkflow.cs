@@ -338,10 +338,19 @@ public sealed class FileOrganizerService(
         string? conflict = ValidateCurrent(row.SourcePath, row.DestinationPath); if (conflict is not null) throw new IOException(conflict);
         if (Fingerprint(row.SourcePath) != row.SourceFingerprint) throw new IOException("源文件在预览后发生变化，请重新 Dry Run。");
         string normalizedDest = NormalizePath(row.DestinationPath);
-        long dbConflict = await ScalarLongAsync(connection,
-            "SELECT COUNT(*) FROM MediaFiles WHERE Id<>$file AND NormalizedPath=$normalized",
-            token, ("$file", row.MediaFileId), ("$normalized", normalizedDest));
-        if (dbConflict > 0) throw new IOException("数据库中已有相同目标路径，禁止覆盖。");
+        await using (SqliteCommand conflicts = connection.CreateCommand()) {
+            conflicts.CommandText = "SELECT FilePath,NormalizedPath FROM MediaFiles WHERE Id<>$file AND NormalizedPath=$normalized";
+            conflicts.Parameters.AddWithValue("$file", row.MediaFileId);
+            conflicts.Parameters.AddWithValue("$normalized", normalizedDest);
+            await using SqliteDataReader conflictReader = await conflicts.ExecuteReaderAsync(token);
+            while (await conflictReader.ReadAsync(token)) {
+                string existingFilePath = conflictReader.IsDBNull(0) ? string.Empty : conflictReader.GetString(0);
+                string existingNormalized = conflictReader.IsDBNull(1) ? string.Empty : conflictReader.GetString(1);
+                string key = !string.IsNullOrWhiteSpace(existingFilePath) ? NormalizePath(existingFilePath) : existingNormalized;
+                if (PathComparer.Equals(key, normalizedDest))
+                    throw new IOException("数据库中已有相同目标路径，禁止覆盖。");
+            }
+        }
 
         Directory.CreateDirectory(Path.GetDirectoryName(row.DestinationPath)!);
         var movedSubtitles = new List<(string Source, string Destination)>();
@@ -827,14 +836,16 @@ public sealed class FileOrganizerService(
             }
             string[] normalizedTargets = drafts.Select(d => d.NormalizedTarget).Distinct(PathComparer).ToArray();
             await using SqliteCommand dupCmd = c.CreateCommand();
-            dupCmd.CommandText = "SELECT NormalizedPath,Id FROM MediaFiles WHERE NormalizedPath IN (SELECT value FROM json_each($targets))";
+            dupCmd.CommandText = "SELECT FilePath,NormalizedPath,Id FROM MediaFiles WHERE NormalizedPath IN (SELECT value FROM json_each($targets))";
             dupCmd.Parameters.AddWithValue("$targets", JsonSerializer.Serialize(normalizedTargets));
             await using SqliteDataReader r = await dupCmd.ExecuteReaderAsync(token);
             while (await r.ReadAsync(token)) {
-                if (r.IsDBNull(0)) continue;
-                string normalized = r.GetString(0);
+                string existingFilePath = r.IsDBNull(0) ? string.Empty : r.GetString(0);
+                string dbNormalized = r.IsDBNull(1) ? string.Empty : r.GetString(1);
+                string normalized = !string.IsNullOrWhiteSpace(existingFilePath) ? NormalizePath(existingFilePath) : dbNormalized;
+                if (string.IsNullOrWhiteSpace(normalized)) continue;
                 if (!existingPaths.TryGetValue(normalized, out var ids)) existingPaths[normalized] = ids = [];
-                ids.Add(r.GetInt64(1));
+                ids.Add(r.GetInt64(2));
             }
         }
 
@@ -1164,7 +1175,7 @@ public sealed class FileOrganizerService(
     private static string NormalizePath(string path)
     {
         string normalized = Path.GetFullPath(path).Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar).TrimEnd(Path.DirectorySeparatorChar);
-        return OperatingSystem.IsWindows() ? normalized.ToUpperInvariant() : normalized;
+        return OperatingSystem.IsWindows() ? normalized.ToLowerInvariant() : normalized;
     }
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
 

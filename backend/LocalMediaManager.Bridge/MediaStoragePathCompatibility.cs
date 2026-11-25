@@ -12,7 +12,8 @@ public static class MediaStoragePathCompatibility
         @"^(?<code>.+?)-(?:poster|fanart|thumb|wallcrop|preview-\d+|screenshot-\d+)$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
 
-    public static string? ResolveExistingPath(string? path, string? currentRoot = null, bool skipOriginalPathCheck = false)
+    public static string? ResolveExistingPath(string? path, string? currentRoot = null, bool skipOriginalPathCheck = false,
+        Func<string, IReadOnlyList<string>?>? perMovieDirectoryFiles = null)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
 
@@ -39,7 +40,7 @@ public static class MediaStoragePathCompatibility
             // genuinely exists (external/legacy roots).
             string candidate = Path.Combine(fullRoot, relative.Replace('/', Path.DirectorySeparatorChar));
             if (File.Exists(candidate)) return candidate;
-            return ResolvePerMovieLayout(fullRoot, normalized) ?? (exists ? path : null);
+            return ResolvePerMovieLayout(fullRoot, normalized, perMovieDirectoryFiles) ?? (exists ? path : null);
         }
         catch (Exception) { return exists ? path : null; }
     }
@@ -141,7 +142,8 @@ public static class MediaStoragePathCompatibility
     // point at /data/MediaStorage/Posters/<filename> or
     // /data/MediaStorage/Previews/<code>/<filename>. Derive the movie code from
     // the old path shape and find the renamed per-code file.
-    private static string? ResolvePerMovieLayout(string root, string legacyPath)
+    private static string? ResolvePerMovieLayout(string root, string legacyPath,
+        Func<string, IReadOnlyList<string>?>? perMovieDirectoryFiles = null)
     {
         int marker = legacyPath.IndexOf(LegacyDirectory, StringComparison.OrdinalIgnoreCase);
         if (marker < 0) return null;
@@ -166,11 +168,30 @@ public static class MediaStoragePathCompatibility
             || code is "." or "..") return null;
 
         string directory = Path.Combine(root, code);
-        if (!Directory.Exists(directory)) return null;
         string exact = Path.Combine(directory, file);
-        if (File.Exists(exact)) return exact;
-
         string extension = Path.GetExtension(file);
+
+        IReadOnlyList<string>? dirFiles = perMovieDirectoryFiles is not null ? perMovieDirectoryFiles(directory) : null;
+        if (perMovieDirectoryFiles is not null)
+        {
+            if (dirFiles is null || dirFiles.Count == 0) return null;
+        }
+        else
+        {
+            if (!Directory.Exists(directory)) return null;
+            if (File.Exists(exact)) return exact;
+            try
+            {
+                dirFiles = Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly).ToArray();
+            }
+            catch (Exception) { return null; }
+        }
+
+        StringComparer fileComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        string? exactMatch = dirFiles.FirstOrDefault(candidate => fileComparer.Equals(Path.GetFileName(candidate), file));
+        if (exactMatch is not null) return exactMatch;
+
+        string[] ordered = dirFiles.OrderBy(value => value, StringComparer.OrdinalIgnoreCase).ToArray();
         string[] patterns = type switch
         {
             "Preview" when IsDigits(stem) => [$"*-preview-{stem}{extension}", $"*-preview-{stem}.*"],
@@ -183,14 +204,11 @@ public static class MediaStoragePathCompatibility
         };
         foreach (string pattern in patterns)
         {
-            try
+            foreach (string candidate in ordered)
             {
-                string? match = Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly)
-                    .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
-                    .FirstOrDefault();
-                if (match is not null) return match;
+                if (System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(candidate), ignoreCase: true))
+                    return candidate;
             }
-            catch (Exception) { return null; }
         }
         return null;
     }
@@ -222,9 +240,12 @@ public static class MediaStoragePathCompatibility
         catch (Exception) { return false; }
     }
 
-    public static bool Exists(string? path, string? currentRoot = null) => ResolveExistingPath(path, currentRoot) is not null;
+    public static bool Exists(string? path, string? currentRoot = null,
+        Func<string, IReadOnlyList<string>?>? perMovieDirectoryFiles = null) =>
+        ResolveExistingPath(path, currentRoot, perMovieDirectoryFiles: perMovieDirectoryFiles) is not null;
 
-    public static bool ExistsWithoutNetworkAccess(string? path, string? currentRoot = null)
+    public static bool ExistsWithoutNetworkAccess(string? path, string? currentRoot = null,
+        Func<string, IReadOnlyList<string>?>? perMovieDirectoryFiles = null)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
         // Check network root BEFORE touching the filesystem!
@@ -237,7 +258,7 @@ public static class MediaStoragePathCompatibility
                 || path.Replace('\\', '/').IndexOf(LegacyDirectory, StringComparison.OrdinalIgnoreCase) < 0)
                 return false;
         }
-        string? resolved = ResolveExistingPath(path, currentRoot, skipOriginalPathCheck: pathIsNetwork);
+        string? resolved = ResolveExistingPath(path, currentRoot, skipOriginalPathCheck: pathIsNetwork, perMovieDirectoryFiles: perMovieDirectoryFiles);
         return resolved is not null && !MetadataHealthDefinition.RequiresNetworkAccess(resolved);
     }
 }
