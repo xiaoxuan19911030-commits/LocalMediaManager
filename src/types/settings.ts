@@ -92,7 +92,7 @@ export interface RuntimeStorageInfo {
   mediaStorageContainerPath: string
   hostDataPath?: string
   storagePool?: string
-  changeMethod: 'FnosAppStorage' | 'DesktopManaged'
+  changeMethod: 'FnosAppStorage' | 'DockerCompose' | 'DesktopManaged'
 }
 export interface FnosMediaPathSelection {
   supported: boolean

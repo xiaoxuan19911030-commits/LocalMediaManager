@@ -973,7 +973,7 @@ public static class SettingsDefaults
     public static UnifiedSettingsDto Unified => UnifiedForEnvironment(null, null);
 
     public static UnifiedSettingsDto UnifiedForEnvironment(string? installRoot, string? databasePath) => new(
-        new(true, "http://127.0.0.1:8080/", 30, true, true, true, true),
+        new(false, "http://127.0.0.1:8080/", 30, true, true, true, true),
         JavBus,
         new("SkipExisting", "", true, true),
         new("", true),

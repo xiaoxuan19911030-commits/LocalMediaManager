@@ -18,8 +18,7 @@ string listenUrl = Environment.GetEnvironmentVariable("LMM_BRIDGE_URL")
 // the browser-reachable public origin when one is configured.
 string bridgeUrl = Environment.GetEnvironmentVariable("LMM_PUBLIC_SERVER_ORIGIN")
     ?? listenUrl;
-string nextDataRoot = Environment.GetEnvironmentVariable("LMM_DATA_ROOT")
-    ?? @"D:\自用软件\部署安装目录\本地媒体管理器\数据";
+string nextDataRoot = ResolveDefaultDataRoot();
 string databasePath = Environment.GetEnvironmentVariable("LMM_DATABASE_PATH")
     ?? Path.Combine(nextDataRoot, "data", "LocalMediaManager.db");
 string installRoot = ResolveInstallRoot(AppContext.BaseDirectory);
@@ -36,6 +35,10 @@ string? fnosHostDataPath = Environment.GetEnvironmentVariable("LMM_FNOS_DATA_HOS
 string? fnosMediaHostPaths = Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_MOUNTS")
     ?? Environment.GetEnvironmentVariable("LMM_FNOS_MEDIA_HOST_PATH");
 string? fnosStorageHostPaths = Environment.GetEnvironmentVariable("LMM_FNOS_STORAGE_MOUNTS");
+bool standardDockerMode = string.Equals(
+    Environment.GetEnvironmentVariable("LMM_DEPLOY_MODE")?.Trim(),
+    "docker",
+    StringComparison.OrdinalIgnoreCase);
 
 // A restore plan is intentionally consumed before any hosted service or
 // SQLite writer opens the live files. This prevents the UI's planned restore
@@ -142,7 +145,8 @@ builder.Services.AddSingleton(serviceProvider => new AutomationMaintenanceHandle
 builder.Services.AddSingleton<UnifiedAutomationScheduler>();
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<UnifiedAutomationScheduler>());
 builder.Services.AddSingleton(new FfmpegLocator(databasePath, AppContext.BaseDirectory));
-builder.Services.AddSingleton(new FfmpegPluginSettingsService(databasePath));
+builder.Services.AddSingleton(serviceProvider => new FfmpegPluginSettingsService(
+    databasePath, serviceProvider.GetRequiredService<FfmpegLocator>()));
 builder.Services.AddSingleton(new RenameSettingsService(databasePath));
 var aiModels = new AiModelRegistry(configuredModelRoot);
 builder.Services.AddSingleton(aiModels);
@@ -180,7 +184,7 @@ builder.Services.AddSingleton(serviceProvider => new SqliteDiagnosticScanService
 builder.Services.AddSingleton(serviceProvider => new UpdateCheckService(serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient(), databasePath));
 builder.Services.AddSingleton<PlatformCommandService>();
 builder.Services.AddSingleton(new FnosPathSelectionService(fnosMediaHostPaths, fnosStorageHostPaths, fnosHostDataPath));
-builder.Services.AddSingleton(new MediaDirectoryBrowser(fnosMediaHostPaths));
+builder.Services.AddSingleton(new MediaDirectoryBrowser(fnosMediaHostPaths, standardDockerMode));
 builder.Services.AddSingleton<ImageDownloadService>();
 builder.Services.AddSingleton(serviceProvider => new NfoService(
     databasePath,
@@ -619,7 +623,7 @@ app.MapGet("/api/server-info", () => Results.Ok(new ServerInfoDto(
     })));
 
 app.MapGet("/api/runtime/storage", () => Results.Ok(
-    RuntimeStorageInfo.FromEnvironment(nextDataRoot, imageRoot, fnosHostDataPath)));
+    RuntimeStorageInfo.FromEnvironment(nextDataRoot, imageRoot, fnosHostDataPath, standardDockerMode)));
 app.MapGet("/api/platform/fnos/media-folder", async (string path, FnosPathSelectionService service, CancellationToken token) =>
     Results.Ok(await service.DescribeServerPathAsync(path, token)));
 app.MapGet("/api/platform/fnos/path-mappings", async (FnosPathSelectionService service, CancellationToken token) =>
@@ -697,8 +701,10 @@ app.MapPost("/api/actors/{actorId:long}/profile-apply", async (long actorId, Act
     Results.Ok(await service.ApplyAsync(actorId, candidate, token)));
 app.MapPost("/api/actors/profile-complete", async (ActorProfileCompleteCommand command, ActorProfileCompleteTaskService service, CancellationToken token) =>
     Results.Ok(await service.EnqueueAsync(command, token)));
-app.MapGet("/api/plugins/ffmpeg/status", (FfmpegLocator ffmpeg) =>
-    Results.Ok(ffmpeg.Status()));
+app.MapGet("/api/plugins/ffmpeg/status", async (FfmpegLocator ffmpeg, FfmpegPluginSettingsService settings, CancellationToken token) => {
+    FfmpegPluginSettingsDto current = await settings.ReadAsync(token);
+    return Results.Ok(ffmpeg.Status(current.ExecutablePath));
+});
 app.MapGet("/api/plugins/ffmpeg/settings", async (FfmpegPluginSettingsService settings, CancellationToken token) =>
     Results.Ok(await settings.ReadAsync(token)));
 app.MapGet("/api/movie-wall/generated-cover/settings", async (GeneratedCoverSettingsService settings, CancellationToken token) =>
@@ -1733,6 +1739,18 @@ static IResult CachedImageResult(HttpContext context, ImageAssetContent content)
         PerformanceDiagnosticsRuntime.Service!.Record("Image", "Response", "IMAGE_RESPONSE_PREPARE", Stopwatch.GetElapsedTime(started).TotalMilliseconds, "Success", null,
             new Dictionary<string, object?> { ["requestId"] = requestId, ["statusCode"] = 200, ["sourceBytes"] = file.Length, ["pathKey"] = pathKey, ["transportBoundary"] = "framework-file-result", ["responseBytesAvailable"] = false });
     return Results.File(content.Path, content.ContentType, enableRangeProcessing: true);
+}
+
+static string ResolveDefaultDataRoot()
+{
+    string? explicitRoot = Environment.GetEnvironmentVariable("LMM_DATA_ROOT");
+    if (!string.IsNullOrWhiteSpace(explicitRoot)) return explicitRoot.Trim();
+    string? nextRoot = Environment.GetEnvironmentVariable("LMM_NEXT_DATA_ROOT");
+    if (!string.IsNullOrWhiteSpace(nextRoot)) return nextRoot.Trim();
+    string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    if (!string.IsNullOrWhiteSpace(localAppData))
+        return Path.Combine(localAppData, "local.media.manager", "数据");
+    return Path.Combine(AppContext.BaseDirectory, "data-root");
 }
 
 static bool IsVideoFile(string path) => MediaFileExtensions.IsPlayableVideoFile(path);

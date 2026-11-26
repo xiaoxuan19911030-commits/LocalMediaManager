@@ -66,7 +66,8 @@ function Assert-LmmComposeSingleSource([string]$ComposePath, [string]$TemplatePa
   if ($text -notmatch '(?m)^      LMM_EDGE_LAN_ONLY:\s+"1"$') { throw 'COMPOSE_EDGE_LAN_ONLY: Remote Edge must retain the LAN-only gate.' }
   foreach ($forbidden in @('LMM_PERSIST_ROOT', ':-/var/', '/vol1/', '/vol2/', '/vol3/', ':latest', 'fnos-test',
                            'scraper-proxy', 'metatube', 'amane', 'xray', 'LMM_DOCKER_PROVIDER', 'LMM_EXTERNAL_IMAGE_PROXY',
-                           'LMM_JAVBUS_PROXY_URL', 'build:', 'image: nginx')) {
+                           'LMM_JAVBUS_PROXY_URL', 'build:', 'image: nginx',
+                           'nas-public-proxy-net', '192.168.10.21', 'WN-sol.local')) {
     if ($text.Contains($forbidden)) { throw "COMPOSE_FORBIDDEN_REFERENCE: $forbidden" }
   }
 }

@@ -39,6 +39,13 @@ public sealed class SettingsSaveCoordinatorTests : IAsyncLifetime
     [Fact]
     public async Task UnifiedSettingsLoadMatchesDefaultsForFreshDatabase()
     {
+        await using (var conn = new SqliteConnection($"Data Source={Database}"))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE AppSettings SET ValueJson='false' WHERE Key='metadata.metatube.enabled'";
+            await cmd.ExecuteNonQueryAsync();
+        }
         UnifiedSettingsDto defaults = SettingsSaveCoordinator.Defaults(Database, InstallRoot);
         UnifiedSettingsDto loaded = await coordinator.ReadAsync();
 

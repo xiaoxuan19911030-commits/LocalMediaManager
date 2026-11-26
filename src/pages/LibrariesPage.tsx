@@ -235,7 +235,7 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
           return
         } catch (reason) {
           if (isMediaDirectoryUnavailableError(reason)) {
-            setPickerError('媒体目录未授权，请先到 fnOS 应用设置中授权媒体目录。')
+            setPickerError((reason as Error).message || '当前媒体目录未授权，请先在 fnOS 应用设置 → 访问权限中授权整个存储空间根目录，并在应用中心重启一次应用；标准 Docker 部署请检查 Compose 中的 /media-roots 挂载。')
             return
           }
           throw reason
@@ -300,7 +300,7 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
       <FormControlLabel control={<Checkbox checked={editor.value.enabled} onChange={event => updateEditor({ enabled: event.target.checked })}/>} label="启用媒体库"/>
       <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
         <Typography variant="h6">媒体文件夹</Typography>
-        {webClient && <HelpTip title="应用会优先浏览已授权的 /media；仅在媒体挂载不可用时调用 fnOS 授权选择器。" />}
+        {webClient && <HelpTip title="Web / NAS 模式会浏览容器中已挂载的 /media-roots 目录；fnOS 请在应用设置授权存储空间根目录并重启一次应用，标准 Docker 请在 Compose 中挂载到 /media-roots/<名称>。" />}
       </Stack>
       {pickerError && <Alert severity="warning">{pickerError}</Alert>}
       {editor.value.folders.map((folder, index) => <Card key={index} variant="outlined" sx={{ p: 2 }}><Stack spacing={1.5}>

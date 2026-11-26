@@ -62,12 +62,29 @@ public sealed class PermanentFileDeletion(IEnumerable<string> authorizedMediaRoo
     {
         string? images = Environment.GetEnvironmentVariable("LMM_IMAGE_ROOT");
         if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(images)) return null;
+        bool standardDockerMode = string.Equals(
+            Environment.GetEnvironmentVariable("LMM_DEPLOY_MODE")?.Trim(),
+            "docker",
+            StringComparison.OrdinalIgnoreCase);
         string[] media = Environment.GetEnvironmentVariable("LMM_MEDIA_AUTHORIZED") == "1"
-            ? (Environment.GetEnvironmentVariable("LMM_LIBRARY_ROOTS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
+            ? (Environment.GetEnvironmentVariable("LMM_LIBRARY_ROOTS") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             : [];
-        if (media.Any(root => !System.Text.RegularExpressions.Regex.IsMatch(root, "^/media-roots/[a-f0-9]{12}$")))
+        if (media.Any(root => !IsValidMediaRoot(root, standardDockerMode)))
             throw new InvalidOperationException("授权媒体挂载路径无效，禁止永久删除。");
         return new PermanentFileDeletion(media, images);
+    }
+
+    internal static bool IsValidMediaRoot(string root, bool standardDockerMode)
+    {
+        if (string.IsNullOrWhiteSpace(root)) return false;
+        if (!standardDockerMode)
+            return System.Text.RegularExpressions.Regex.IsMatch(root, "^/media-roots/[a-f0-9]{12}$");
+        const string prefix = "/media-roots/";
+        if (!root.StartsWith(prefix, StringComparison.Ordinal)) return false;
+        string segment = root[prefix.Length..];
+        if (segment.Length == 0 || segment is "." or ".." || segment.StartsWith('.')) return false;
+        if (segment.Contains('/') || segment.Contains('\\')) return false;
+        return !segment.Any(char.IsControl);
     }
 
     private string RootFor(string path)

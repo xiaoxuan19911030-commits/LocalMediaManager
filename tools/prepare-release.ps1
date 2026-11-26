@@ -66,6 +66,7 @@ try {
     'fnos/manifest',
     'fnos/app/docker/docker-compose.yaml',
     'fnos/cmd/media-auth.compose.yaml',
+    'deploy/docker/docker-compose.yml',
     'src-tauri/Cargo.toml',
     'src-tauri/Cargo.lock',
     'src-tauri/tauri.conf.json'

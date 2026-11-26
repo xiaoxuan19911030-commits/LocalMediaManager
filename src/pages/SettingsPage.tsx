@@ -755,7 +755,7 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
     } catch (error) { setMessage(`连接失败：${error instanceof Error ? error.message : String(error)}`) }
   }
   const local = async () => { try { const saved = await bridge.saveClientRuntime({ serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' }); setRuntime(saved); setUrl(saved.serverUrl); setInfo(undefined); setMessage('已切换为本机服务，已立即生效。'); onRuntimeReady?.() } catch (error) { setMessage(`切换失败：${error instanceof Error ? error.message : String(error)}`) } }
-  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => setRuntime({ ...runtime, serverMode: 'Remote' })}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth helperText={runtime.serverMode === 'Remote' ? '建议使用稳定主机名（例如 WN-sol.local）或当前局域网地址；地址变更后可直接修改并测试连接。' : undefined}/><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button>{runtime.serverMode === 'Remote' && <Typography variant="body2" color="text.secondary">Remote 仅允许局域网访问，不使用设备配对、访问令牌或令牌刷新。</Typography>}{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('地址可达') || message.startsWith('已切换') ? 'success' : 'error'}>{message}</Alert>}</Stack></Paper>
+  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => setRuntime({ ...runtime, serverMode: 'Remote' })}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth helperText={runtime.serverMode === 'Remote' ? '建议使用稳定主机名（例如 my-nas.local）或当前局域网地址；地址变更后可直接修改并测试连接。' : undefined}/><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button>{runtime.serverMode === 'Remote' && <Typography variant="body2" color="text.secondary">Remote 仅允许局域网访问，不使用设备配对、访问令牌或令牌刷新。</Typography>}{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('地址可达') || message.startsWith('已切换') ? 'success' : 'error'}>{message}</Alert>}</Stack></Paper>
 }
 
 function GeneralSection({ system, setSystem, search, setSearch }: { system: SystemSettings; setSystem: (value: SystemSettings) => void; search: SearchSettings; setSearch: (value: SearchSettings) => void }) {
@@ -816,7 +816,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     .then(([settings, detection]) => { setFfmpegSettings(settings); setPersonDetection(detection); setFfmpegSettingsOpen(true) })
     .catch((reason: Error) => setNotice(reason.message))
   const saveFfmpegSettings = () => ffmpegSettings && bridge.saveFfmpegSettings(ffmpegSettings)
-    .then(value => { setFfmpegSettings(value); setFfmpegSettingsOpen(false); setNotice('FFmpeg 插件设置已保存') })
+    .then(value => { setFfmpegSettings(value); setFfmpegSettingsOpen(false); setNotice('FFmpeg 插件设置已保存'); void refreshFfmpeg() })
     .catch((reason: Error) => setNotice(reason.message))
   const refreshAmane = () => bridge.amaneStatus().then(setAmaneStatus).catch((reason: Error) => setAmaneStatus({ success: false, provider: 'Amane', message: reason.message, elapsedMilliseconds: 0 }))
   const refreshDiagnostics = useCallback(() => {
@@ -916,19 +916,70 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     </SurfaceSection>
     {diagnosticsError && <Alert severity="warning">{diagnosticsError}</Alert>}
     <SurfaceSection title="FFmpeg 截图工具" description="用于截图、缩略图、预览图、GIF 和视频信息读取。">
-      <PluginRow showSettingsButton={false} title="FFmpeg 截图工具" description="截图、缩略图、预览图、GIF 和视频信息读取。" status={ffmpeg?.found ? '已检测到' : '未检测到'} tone={ffmpeg?.found ? 'success' : 'warning'} enabled={ffmpegSettings?.enabled ?? true} onEnabledChange={toggleFfmpeg} expanded={false} onToggle={() => undefined} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={refreshFfmpeg}>重新检测</Button><Button size="small" variant="outlined" onClick={openFfmpegSettings}>设置</Button></>}>
-        <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{ffmpeg?.message || ffmpegError || '正在检测 FFmpeg...'}</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>插件目录：{ffmpeg?.pluginDirectory || 'plugins\\ffmpeg'}</Typography>
-        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          {capabilities.canOpenLocalFolder && <Button size="small" variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => {
-            const directory = ffmpeg?.pluginDirectory
-            if (!directory) return
-            desktopPlatform.openDirectory(directory).then(setNotice).catch((reason: Error) => setNotice(reason.message))
-          }}>打开插件目录</Button>}
-          <Button size="small" variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => window.open('https://www.gyan.dev/ffmpeg/builds/', '_blank')}>下载</Button>
-          {ffmpeg?.version && <Chip size="small" label={ffmpeg.version}/>} {ffmpeg?.probeVersion && <Chip size="small" label={ffmpeg.probeVersion}/>}
+      <Stack spacing={1.5}>
+        <PluginRow
+          showSettingsButton={false}
+          title="FFmpeg 截图工具"
+          description="截图、缩略图、预览图、GIF 和视频信息读取。"
+          status={ffmpeg?.found ? '已检测到' : (ffmpegSettings?.enabled ? '未检测到' : '未检测到（默认关闭）')}
+          tone={ffmpeg?.found ? 'success' : 'warning'}
+          enabled={ffmpegSettings?.enabled ?? false}
+          onEnabledChange={toggleFfmpeg}
+          expanded={false}
+          onToggle={() => undefined}
+          actions={<>
+            <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} onClick={() => { void refreshFfmpeg(); void bridge.ffmpegSettings().then(setFfmpegSettings).catch((reason: Error) => setNotice(reason.message)) }}>重新检测</Button>
+            <Button size="small" variant="outlined" onClick={openFfmpegSettings}>设置</Button>
+          </>}
+        >
+          <></>
+        </PluginRow>
+        {!ffmpeg?.found && (
+          <Alert severity={ffmpegSettings?.enabled ? 'warning' : 'info'}>
+            <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5 }}>
+              {ffmpegError || ffmpeg?.message || '未检测到 FFmpeg。视频自动截图、缩略图和预览图功能已默认关闭（不影响媒体库扫描、播放与刮削）。'}
+            </Typography>
+            <Typography variant="caption" color="text.secondary" component="div">
+              安装指引：1. 前往官方构建站下载 Windows 压缩包（例如 ffmpeg-release-essentials.zip），解压得到 ffmpeg.exe 与 ffprobe.exe；
+              2. 将两个文件放入插件目录，或点击上方「设置」手动选择 ffmpeg.exe；
+              3. 点击「重新检测」并开启右上角开关即可使用截图与 GIF 功能。
+            </Typography>
+          </Alert>
+        )}
+        <Stack spacing={0.5}>
+          {ffmpeg?.found && (
+            <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+              {ffmpeg.message}（来源：{ffmpeg.source}）
+            </Typography>
+          )}
+          {!capabilities.isWeb && !capabilities.isRemoteServer && (
+            <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+              插件目录：{ffmpeg?.pluginDirectory || 'plugins\\ffmpeg'}
+            </Typography>
+          )}
         </Stack>
-      </PluginRow>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          {capabilities.canOpenLocalFolder && (
+            <Button size="small" variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => {
+              const directory = ffmpeg?.pluginDirectory
+              if (!directory) return
+              desktopPlatform.openDirectory(directory).then(setNotice).catch((reason: Error) => setNotice(reason.message))
+            }}>打开插件目录</Button>
+          )}
+          {!capabilities.isWeb && !capabilities.isRemoteServer && (
+            <Button size="small" variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => {
+              const url = 'https://www.gyan.dev/ffmpeg/builds/'
+              if (capabilities.isDesktop) {
+                desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))
+              } else {
+                window.open(url, '_blank', 'noopener,noreferrer')
+              }
+            }}>下载 FFmpeg</Button>
+          )}
+          {ffmpeg?.version && <Chip size="small" label={ffmpeg.version}/>}
+          {ffmpeg?.probeVersion && <Chip size="small" label={ffmpeg.probeVersion}/>}
+        </Stack>
+      </Stack>
     </SurfaceSection>
     <FfmpegSettingsDialog open={ffmpegSettingsOpen} value={ffmpegSettings} detection={personDetection}
       onChange={setFfmpegSettings} onClose={() => setFfmpegSettingsOpen(false)} onSave={() => void saveFfmpegSettings()}/>
@@ -1032,11 +1083,20 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
   }
   return <Stack spacing={2}>
     <AuthorizedDirectoryDialog open={pickerOpen} title="选择媒体文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setMediaStorage({ ...mediaStorage, rootPath: path })}/>
-    {remoteServerMode && <SurfaceSection title="媒体目录授权" description="fnOS 已授权的存储根目录会显示在这里；根目录挂载后，其下新增子目录无需再次授权或重建。" action={<HelpTip title="媒体访问权限只能由 fnOS 用户在应用设置中授予，LMM 不会自行提升文件权限。建议授权存储空间根目录，而不是逐个添加子文件夹。" />}>
+    {remoteServerMode && <SurfaceSection
+      title={runtimeStorage?.changeMethod === 'DockerCompose' ? 'Docker 挂载媒体目录' : '媒体目录授权'}
+      description={runtimeStorage?.changeMethod === 'DockerCompose'
+        ? '标准 Docker 模式会自动识别挂载到 /media-roots/ 下的目录，增减目录请修改 Compose volumes 后重建容器。'
+        : 'fnOS 已授权的存储根目录会显示在这里；根目录授权后需在应用中心重启一次应用使挂载生效，此后其下新增子目录无需再次授权或重建。'}
+      action={<HelpTip title={runtimeStorage?.changeMethod === 'DockerCompose'
+        ? '请在 Docker Compose 的 volumes 中挂载宿主目录到 /media-roots/<名称>，例如 /volume1/movies:/media-roots/movies。'
+        : '媒体访问权限只能由 fnOS 用户在应用设置 → 访问权限中授予，建议授权整个存储空间根目录并在应用中心重启一次应用。'} />}>
       <Stack spacing={1}>
         {authorizedRoots?.available
           ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{authorizedRoots.directories.map(item => <Chip key={item.path} label={item.name}/>)}</Stack>
-          : <Typography variant="body2" color="text.secondary">{authorizedRoots?.message || '尚未读取到已授权的媒体根目录。请先在 fnOS 应用设置 → 访问权限中授权存储空间根目录（例如存储空间 1、存储空间 3）。'}</Typography>}
+          : <Typography variant="body2" color="text.secondary">{authorizedRoots?.message || (runtimeStorage?.changeMethod === 'DockerCompose'
+            ? '尚未检测到挂载到 /media-roots/ 的媒体目录。请在 Docker Compose 中配置挂载并重启容器。'
+            : '尚未读取到已授权的媒体根目录。请先在 fnOS 应用设置 → 访问权限中授权整个存储空间根目录，并在应用中心重启一次应用使授权生效。')}</Typography>}
       </Stack>
     </SurfaceSection>}
     <MetadataSection metaTube={metaTube} setMetaTube={setMetaTube}/>

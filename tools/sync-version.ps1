@@ -28,5 +28,11 @@ $trustedTemplate = Join-Path $PSScriptRoot '..\fnos\cmd\media-auth.compose.yaml'
 [IO.File]::WriteAllBytes($trustedTemplate, [IO.File]::ReadAllBytes($composeSource))
 Update-Text (Join-Path $PSScriptRoot '..\src-tauri\Cargo.toml') '(?m)^version\s*=\s*"[^"]+"' ('version = "' + $version + '"')
 Update-Text (Join-Path $PSScriptRoot '..\src-tauri\tauri.conf.json') '(?m)"version"\s*:\s*"[^"]+"' ('"version": "' + $version + '"')
+$deployCompose = Join-Path $PSScriptRoot '..\deploy\docker\docker-compose.yml'
+if (Test-Path -LiteralPath $deployCompose -PathType Leaf) {
+  Update-Text $deployCompose '(?m)(image:\s*ghcr\.io/xiaoxuan19911030-commits/localmediamanager-server:\$\{LMM_VERSION:-)[^}]+(\})' ('${1}' + $version + '${2}')
+  Update-Text $deployCompose '(?m)(image:\s*ghcr\.io/xiaoxuan19911030-commits/localmediamanager-web:\$\{LMM_VERSION:-)[^}]+(\})' ('${1}' + $version + '${2}')
+  Update-Text $deployCompose '(?m)(image:\s*ghcr\.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:\$\{LMM_VERSION:-)[^}]+(\})' ('${1}' + $version + '${2}')
+}
 
 Write-Output "VERSION_SYNC=PASS ($version)"

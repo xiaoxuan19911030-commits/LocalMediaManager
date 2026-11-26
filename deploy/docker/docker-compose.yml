@@ -1,0 +1,123 @@
+# Local Media Manager - 通用 NAS / Docker Compose 部署模板
+# 适用于：飞牛 Docker / 群晖 Container Manager / 绿联 / 威联通 / Unraid / 通用 Linux Docker
+#
+# 使用前请修改下方的持久化目录与媒体挂载路径：
+#   1. ${LMM_DATA_DIR:-./data}   -> 存放数据库、配置、图片资源与备份
+#   2. ${LMM_TLS_DIR:-./tls}     -> 存放 Remote Edge 局域网 HTTPS 证书
+#   3. /media-roots/<名称>       -> 挂载你的一个或多个电影文件夹（可自行增减多行）
+#
+# 启动后访问：
+#   - 浏览器管理界面：http://<NAS_IP>:8088 （可通过 LMM_WEB_PORT 自定义）
+#   - Windows 桌面端远程连接地址：https://<NAS_IP>:47931 （可通过 LMM_EDGE_PORT 自定义）
+
+services:
+  localmediamanager-server:
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-server:${LMM_VERSION:-3.0.5}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    expose:
+      - "47831"
+    environment:
+      LMM_DEPLOY_MODE: "docker"
+      LMM_BRIDGE_URL: http://0.0.0.0:47831
+      LMM_DATA_ROOT: /data
+      LMM_DATABASE_PATH: /data/data/LocalMediaManager.db
+      LMM_CONFIG_DATABASE_PATH: /data/config/app_configs.sqlite
+      LMM_IMAGE_ROOT: /data/MediaStorage
+      LMM_BACKUP_ROOT: /data/data/backups
+      LMM_BRIDGE_TOKEN_FILE: /run/localmediamanager/bridge-token
+      LMM_LEGACY_ROOT: /data
+      LMM_MODEL_ROOT: /models
+      LMM_REMOTE_LAN_MODE: "1"
+      TMPDIR: /cache
+      ASPNETCORE_TEMP: /cache
+      DOTNET_GCDynamicAdaptationMode: "1"
+      DOTNET_GCConserveMemory: "5"
+      LMM_SQLITE_MMAP_BYTES: "268435456"
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ${LMM_DATA_DIR:-./data}:/data
+      - ${LMM_MEDIA_DIR:-./media}:/media-roots/media
+      # 如需挂载多个媒体目录，请取消注释或按以下格式继续添加（容器内必须放在 /media-roots/ 下）：
+      # - /volume1/movies:/media-roots/movies
+      # - /volume2/videos:/media-roots/videos
+      - lmm-run:/run/localmediamanager
+      - lmm-cache:/cache
+      - lmm-models:/models
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:47831/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  localmediamanager-web:
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-web:${LMM_VERSION:-3.0.5}
+    restart: unless-stopped
+    depends_on:
+      localmediamanager-server:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    ports:
+      - "${LMM_WEB_PORT:-8088}:80"
+    environment:
+      LMM_BRIDGE_TOKEN_FILE: /run/localmediamanager/bridge-token
+      NGINX_ENVSUBST_VARS: LMM_BRIDGE_TOKEN
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - lmm-run:/run/localmediamanager:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  localmediamanager-remote-edge:
+    image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-remote-edge:${LMM_VERSION:-3.0.5}
+    restart: unless-stopped
+    stop_grace_period: 15s
+    depends_on:
+      localmediamanager-server:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    ports:
+      - "${LMM_EDGE_PORT:-47931}:47931"
+    environment:
+      LMM_EDGE_SERVER_ORIGIN: http://localmediamanager-server:47831
+      LMM_EDGE_URL: https://0.0.0.0:47931
+      LMM_EDGE_CERTIFICATE_HOSTNAMES: ${LMM_EDGE_CERTIFICATE_HOSTNAMES:-localmediamanager-remote-edge}
+      LMM_EDGE_CA_CERTIFICATE_PATH: /certs/lmm-local-ca.crt
+      LMM_EDGE_CA_CERTIFICATE_KEY_PATH: /certs/lmm-local-ca.key
+      LMM_EDGE_CERTIFICATE_PATH: /certs/edge-ca.crt
+      LMM_EDGE_CERTIFICATE_KEY_PATH: /certs/edge-ca.key
+      LMM_EDGE_LAN_ONLY: "1"
+      DOTNET_gcServer: "0"
+      DOTNET_GCConserveMemory: "5"
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ${LMM_TLS_DIR:-./tls}:/certs
+    healthcheck:
+      test: ["CMD", "curl", "--insecure", "--fail", "--silent", "--show-error", "https://127.0.0.1:47931/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+volumes:
+  lmm-run:
+  lmm-cache:
+  lmm-models:

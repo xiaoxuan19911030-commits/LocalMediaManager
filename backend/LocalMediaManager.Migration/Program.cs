@@ -1,7 +1,7 @@
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 
-string dataRoot = Environment.GetEnvironmentVariable("LMM_NEXT_DATA_ROOT") ?? @"D:\自用软件\部署安装目录\本地媒体管理器\数据";
+string dataRoot = ResolveDefaultDataRoot();
 string legacyRoot = Environment.GetEnvironmentVariable("LMM_LEGACY_ROOT") ?? dataRoot;
 string userRoot = Path.Combine(legacyRoot, "data", Environment.UserName);
 string businessDb = Environment.GetEnvironmentVariable("LMM_LEGACY_DATABASE_PATH") ?? Path.Combine(userRoot, "app_datas.sqlite");
@@ -252,3 +252,18 @@ internal sealed record TableAnalysis(string Name, long RowCount, string CreateSq
 internal sealed record ColumnAnalysis(int Ordinal, string Name, string Type, bool NotNull, string? DefaultValue, bool PrimaryKey, long NullCount, long EmptyCount);
 internal sealed record ForeignKeyAnalysis(string From, string Table, string To, string OnUpdate, string OnDelete);
 internal sealed record IndexAnalysis(string Name, bool Unique, IReadOnlyList<string> Columns);
+
+partial class Program
+{
+    static string ResolveDefaultDataRoot()
+    {
+        string? nextRoot = Environment.GetEnvironmentVariable("LMM_NEXT_DATA_ROOT");
+        if (!string.IsNullOrWhiteSpace(nextRoot)) return nextRoot.Trim();
+        string? explicitRoot = Environment.GetEnvironmentVariable("LMM_DATA_ROOT");
+        if (!string.IsNullOrWhiteSpace(explicitRoot)) return explicitRoot.Trim();
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+            return Path.Combine(localAppData, "local.media.manager", "数据");
+        return Path.Combine(AppContext.BaseDirectory, "data-root");
+    }
+}

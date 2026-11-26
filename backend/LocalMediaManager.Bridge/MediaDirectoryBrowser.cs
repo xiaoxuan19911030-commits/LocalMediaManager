@@ -13,11 +13,20 @@ public sealed record MediaDirectoryListing(
 
 public sealed class MediaDirectoryBrowser
 {
-    private const string Root = "/media-roots";
+    private const string DefaultRoot = "/media-roots";
+    private readonly string mediaRoot;
     private readonly IReadOnlyDictionary<string, string> rootLabels;
+    private readonly bool standardDockerMode;
 
-    public MediaDirectoryBrowser(string? configuredMediaMounts = null)
+    public MediaDirectoryBrowser(string? configuredMediaMounts = null, bool standardDockerMode = false)
+        : this(configuredMediaMounts, standardDockerMode, null)
     {
+    }
+
+    internal MediaDirectoryBrowser(string? configuredMediaMounts, bool standardDockerMode, string? rootOverride)
+    {
+        mediaRoot = string.IsNullOrWhiteSpace(rootOverride) ? DefaultRoot : Normalize(rootOverride, DefaultRoot) ?? ToPosix(Path.GetFullPath(rootOverride)).TrimEnd('/');
+        this.standardDockerMode = standardDockerMode;
         try
         {
             rootLabels = JsonSerializer.Deserialize<Dictionary<string, string>>(configuredMediaMounts ?? "")
@@ -29,9 +38,23 @@ public sealed class MediaDirectoryBrowser
 
     public MediaDirectoryListing List(string? requestedPath)
     {
-        string? path = Normalize(requestedPath);
+        string? path = Normalize(requestedPath, mediaRoot);
         if (path is null)
             throw new ArgumentException("媒体目录必须位于 /media-roots 下。", nameof(requestedPath));
+        string displayName = path == mediaRoot ? "媒体文件" : Path.GetFileName(path);
+        if (standardDockerMode)
+        {
+            if (!Directory.Exists(path))
+                return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
+                    "当前媒体存储尚未挂载，请在 Docker Compose 中将宿主机媒体目录挂载到 /media-roots/<名称> 后重启容器。");
+
+            var dockerDirectories = EnumerateVisibleDirectories(path, useHostLabels: false);
+            if (path == mediaRoot && dockerDirectories.Length == 0)
+                return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
+                    "当前媒体存储尚未挂载，请在 Docker Compose 中将宿主机媒体目录挂载到 /media-roots/<名称>（例如 /volume1/movies:/media-roots/movies）后重启容器。");
+
+            return new(true, path, displayName, dockerDirectories, null);
+        }
         // The environment flag is a runtime hint written into Compose. It can
         // briefly lag behind the fnOS managed authorization mount after an
         // install, restart, or lifecycle reconcile. The authoritative local
@@ -39,25 +62,44 @@ public sealed class MediaDirectoryBrowser
         // plus the actual directory mount. Do not hide an already authorized
         // folder merely because the stale flag still says "0".
         if (rootLabels.Count == 0)
-            return new(false, path, path == Root ? "媒体文件" : Path.GetFileName(path), Array.Empty<MediaDirectoryItem>(), "当前媒体目录未授权，请先在 fnOS 应用设置中授权媒体目录。");
+            return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
+                "当前媒体目录未授权，请先在 fnOS 应用设置 → 访问权限中授权整个存储空间根目录，并在应用中心重启一次应用使授权生效。");
         if (!Directory.Exists(path))
-            return new(false, path, path == Root ? "媒体文件" : Path.GetFileName(path), Array.Empty<MediaDirectoryItem>(), "当前媒体存储尚未挂载，请先在 fnOS 应用设置中配置媒体目录。");
+            return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
+                "当前媒体存储尚未挂载，请先在 fnOS 应用设置 → 访问权限中授权整个存储空间根目录，并在应用中心重启一次应用。");
 
-        var directories = Directory.EnumerateDirectories(path)
+        return new(true, path, displayName, EnumerateVisibleDirectories(path, useHostLabels: true), null);
+    }
+
+    private MediaDirectoryItem[] EnumerateVisibleDirectories(string path, bool useHostLabels) =>
+        Directory.EnumerateDirectories(path)
+            .Where(directory => !ShouldSkipDirectoryName(Path.GetFileName(directory)))
             .Select(directory => new MediaDirectoryItem(
-                path == Root && rootLabels.TryGetValue(ToPosix(directory), out string? label) ? label : Path.GetFileName(directory),
+                useHostLabels && path == mediaRoot && rootLabels.TryGetValue(ToPosix(directory), out string? label)
+                    ? label
+                    : Path.GetFileName(directory),
                 ToPosix(directory)))
             .OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
             .ToArray();
-        return new(true, path, path == Root ? "媒体文件" : Path.GetFileName(path), directories, null);
-    }
 
-    internal static string? Normalize(string? value)
+    private static bool ShouldSkipDirectoryName(string? name) =>
+        string.IsNullOrWhiteSpace(name)
+        || name.StartsWith('.')
+        || name.Equals("@eaDir", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("#recycle", StringComparison.OrdinalIgnoreCase);
+
+    internal static string? Normalize(string? value, string root = DefaultRoot)
     {
-        string input = string.IsNullOrWhiteSpace(value) ? Root : value.Trim().Replace('\\', '/');
-        if (!input.StartsWith('/') || input.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(segment => segment is "." or "..")) return null;
-        string path = "/" + string.Join('/', input.Split('/', StringSplitOptions.RemoveEmptyEntries));
-        return path == Root || path.StartsWith(Root + "/", StringComparison.Ordinal) ? path : null;
+        if (string.IsNullOrWhiteSpace(value)) return root;
+        string input = value.Trim().Replace('\\', '/');
+        if (input.Equals(DefaultRoot, StringComparison.Ordinal)) return root;
+        if (input.StartsWith(DefaultRoot + "/", StringComparison.Ordinal) && root != DefaultRoot)
+            input = root + input[DefaultRoot.Length..];
+        if (input.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(segment => segment is "." or "..")) return null;
+        string path = input.StartsWith('/')
+            ? "/" + string.Join('/', input.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            : string.Join('/', input.Split('/', StringSplitOptions.RemoveEmptyEntries));
+        return path.Equals(root, StringComparison.Ordinal) || path.StartsWith(root + "/", StringComparison.Ordinal) ? path : null;
     }
 
     private static string ToPosix(string path) => path.Replace('\\', '/');

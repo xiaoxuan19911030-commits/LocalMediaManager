@@ -20,7 +20,50 @@ esac
 mkdir -p "$LMM_DATA_ROOT/data" "$LMM_DATA_ROOT/config" "$LMM_IMAGE_ROOT" /cache /models
 # Remove orphaned temporary upload/FFmpeg staging items from prior crashes.
 find /cache -maxdepth 1 \( -name 'lmm-*' -o -name 'ASPNETCORE_*' \) -exec rm -rf -- {} + 2>/dev/null || true
-if [ "${LMM_MEDIA_AUTHORIZED:-1}" = "1" ]; then
+
+if [ -z "${LMM_BRIDGE_TOKEN:-}" ] && [ -n "${LMM_BRIDGE_TOKEN_FILE:-}" ]; then
+  token_dir=$(dirname "$LMM_BRIDGE_TOKEN_FILE")
+  mkdir -p "$token_dir"
+  if [ ! -s "$LMM_BRIDGE_TOKEN_FILE" ]; then
+    (
+      umask 077
+      token_tmp="${LMM_BRIDGE_TOKEN_FILE}.tmp.$$"
+      od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$token_tmp"
+      chmod 600 "$token_tmp"
+      mv -f "$token_tmp" "$LMM_BRIDGE_TOKEN_FILE"
+    )
+  fi
+  LMM_BRIDGE_TOKEN=$(cat "$LMM_BRIDGE_TOKEN_FILE")
+  export LMM_BRIDGE_TOKEN
+fi
+
+if [ "${LMM_DEPLOY_MODE:-}" = "docker" ]; then
+  mkdir -p /media-roots
+  if [ -z "${LMM_LIBRARY_ROOTS:-}" ]; then
+    discovered_roots=""
+    for candidate in /media-roots/*; do
+      [ -d "$candidate" ] || continue
+      base=$(basename "$candidate")
+      case "$base" in
+        .*|@eaDir|\#recycle) continue ;;
+      esac
+      if [ -z "$discovered_roots" ]; then
+        discovered_roots="$candidate"
+      else
+        discovered_roots="${discovered_roots},${candidate}"
+      fi
+    done
+    if [ -n "$discovered_roots" ]; then
+      export LMM_LIBRARY_ROOTS="$discovered_roots"
+      export LMM_MEDIA_AUTHORIZED="1"
+    else
+      export LMM_LIBRARY_ROOTS=""
+      export LMM_MEDIA_AUTHORIZED="0"
+    fi
+  else
+    export LMM_MEDIA_AUTHORIZED="${LMM_MEDIA_AUTHORIZED:-1}"
+  fi
+elif [ "${LMM_MEDIA_AUTHORIZED:-1}" = "1" ]; then
   mkdir -p /media
 fi
 touch "$LMM_CONFIG_DATABASE_PATH"

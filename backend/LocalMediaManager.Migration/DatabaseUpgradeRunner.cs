@@ -32,6 +32,17 @@ internal static class DatabaseUpgradeRunner
                 await record.ExecuteNonQueryAsync();
             }
             applied = await ApplyPendingAsync(connection, Path.Combine(AppContext.BaseDirectory, "migrations"));
+            // 0005_MetadataSyncWorkflow.sql seeds MetaTube enabled by historical convention;
+            // disable it only on brand-new installations so fresh installs never fail on an unconfigured external service.
+            await using (var freshMetaTube = connection.CreateCommand()) {
+                freshMetaTube.CommandText = """
+                    INSERT INTO AppSettings(Key,ValueJson,ValueType,UpdatedAt)
+                    VALUES('metadata.metatube.enabled','false','boolean',$at)
+                    ON CONFLICT(Key) DO UPDATE SET ValueJson='false',ValueType='boolean',UpdatedAt=excluded.UpdatedAt
+                    """;
+                freshMetaTube.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+                await freshMetaTube.ExecuteNonQueryAsync();
+            }
         }
         SqliteConnection.ClearAllPools();
         SqliteDatabaseMaintenance.EnsureWalHeader(database);

@@ -1,0 +1,119 @@
+upstream lmm_server {
+  server localmediamanager-server:47831;
+  keepalive 32;
+}
+
+server {
+  listen 80;
+  server_name _;
+  absolute_redirect off;
+  gzip on;
+  gzip_proxied any;
+  gzip_vary on;
+  gzip_types text/plain text/css application/json application/javascript text/javascript image/svg+xml;
+  gzip_min_length 1024;
+  open_file_cache max=512 inactive=60s;
+  open_file_cache_valid 60s;
+  open_file_cache_min_uses 1;
+
+  location = /health {
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass http://lmm_server/health;
+  }
+
+  location ~ ^/api/videos/[0-9]+(?:/media-files/[0-9]+)?/stream$ {
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 12h;
+    proxy_send_timeout 12h;
+    send_timeout 12h;
+    proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass http://lmm_server;
+  }
+
+  location ~ ^/api/(?:images/|image-assets/|actors/[0-9]+/image$) {
+    proxy_max_temp_file_size 0;
+    proxy_read_timeout 180s;
+    proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass http://lmm_server;
+  }
+
+  location ~ ^/api/(?:videos/[0-9]+/images/[^/]+/upload|actors/[0-9]+/image/upload)$ {
+    client_max_body_size 65m;
+    proxy_request_buffering off;
+    proxy_read_timeout 180s;
+    proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass http://lmm_server;
+  }
+
+  location = /api/health-check/run {
+    proxy_read_timeout 600s;
+    proxy_send_timeout 600s;
+    proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass http://lmm_server/api/health-check/run;
+  }
+
+  location = /api/settings/data-safety/backup/upload {
+    client_max_body_size 2g;
+    client_body_timeout 30m;
+    proxy_read_timeout 30m;
+    proxy_send_timeout 30m;
+    proxy_request_buffering off;
+    proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass http://lmm_server/api/settings/data-safety/backup/upload;
+  }
+
+  location /api/ {
+    client_max_body_size 64m;
+    proxy_read_timeout 180s;
+    proxy_set_header X-LMM-Session "${LMM_BRIDGE_TOKEN}";
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_pass http://lmm_server/api/;
+  }
+
+  location ^~ /assets/ {
+    root /usr/share/nginx/html;
+    try_files $uri =404;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+  }
+
+  location = /index.html {
+    root /usr/share/nginx/html;
+    add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
+    add_header Pragma "no-cache" always;
+    add_header Expires "0" always;
+  }
+
+  location / {
+    root /usr/share/nginx/html;
+    index index.html;
+    add_header Cache-Control "no-store, no-cache, must-revalidate, max-age=0" always;
+    try_files $uri $uri/ /index.html;
+  }
+}

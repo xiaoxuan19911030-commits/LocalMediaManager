@@ -67,9 +67,6 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
-    networks:
-      - default
-      - nas-public-proxy-net
 
   localmediamanager-gateway-proxy:
     image: ghcr.io/xiaoxuan19911030-commits/localmediamanager-gateway:3.0.5
@@ -119,7 +116,7 @@ services:
       # 20-year local private CA signs the auto-renewing leaf certificate so
       # Windows clients trust the CA once and never need manual reinstall on
       # renewal or LAN IP changes. Legacy edge-2 files remain untouched in /certs.
-      LMM_EDGE_CERTIFICATE_HOSTNAMES: ${LMM_EDGE_CERTIFICATE_HOSTNAMES:-localmediamanager-remote-edge,WN-sol.local,192.168.10.21,192.168.3.17}
+      LMM_EDGE_CERTIFICATE_HOSTNAMES: ${LMM_EDGE_CERTIFICATE_HOSTNAMES:-localmediamanager-remote-edge}
       LMM_EDGE_CA_CERTIFICATE_PATH: ${LMM_EDGE_CA_CERTIFICATE_PATH:-/certs/lmm-local-ca.crt}
       LMM_EDGE_CA_CERTIFICATE_KEY_PATH: ${LMM_EDGE_CA_CERTIFICATE_KEY_PATH:-/certs/lmm-local-ca.key}
       LMM_EDGE_CERTIFICATE_PATH: ${LMM_EDGE_CERTIFICATE_PATH:-/certs/edge-ca.crt}
@@ -137,8 +134,3 @@ services:
       retries: 10
       start_period: 20s
 
-networks:
-  # Existing fnOS-managed external provider network.
-  # App Center keeps this attachment when it recreates the LMM project.
-  nas-public-proxy-net:
-    external: true

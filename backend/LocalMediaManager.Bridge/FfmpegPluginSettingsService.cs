@@ -34,7 +34,7 @@ public sealed record FfmpegPluginSettingsDto(
         30, 12, 30, 5, "Percent", 10, "Percent", true, true, true, true, true, true, 3);
 }
 
-public sealed class FfmpegPluginSettingsService(string databasePath)
+public sealed class FfmpegPluginSettingsService(string databasePath, FfmpegLocator? ffmpegLocator = null)
 {
     private const string Key = "plugins.ffmpeg.settings";
 
@@ -45,9 +45,15 @@ public sealed class FfmpegPluginSettingsService(string databasePath)
         command.CommandText = "SELECT ValueJson FROM AppSettings WHERE Key=$key";
         command.Parameters.AddWithValue("$key", Key);
         string? raw = Convert.ToString(await command.ExecuteScalarAsync(token));
-        if (string.IsNullOrWhiteSpace(raw)) return FfmpegPluginSettingsDto.Default;
-        try { return Normalize(JsonSerializer.Deserialize<FfmpegPluginSettingsDto>(raw) ?? FfmpegPluginSettingsDto.Default); }
-        catch (JsonException) { return FfmpegPluginSettingsDto.Default; }
+        if (string.IsNullOrWhiteSpace(raw)) return UnconfiguredDefault();
+        try { return Normalize(JsonSerializer.Deserialize<FfmpegPluginSettingsDto>(raw) ?? UnconfiguredDefault()); }
+        catch (JsonException) { return UnconfiguredDefault(); }
+    }
+
+    private FfmpegPluginSettingsDto UnconfiguredDefault()
+    {
+        bool available = ffmpegLocator is null || ffmpegLocator.Locate().Found;
+        return FfmpegPluginSettingsDto.Default with { Enabled = available };
     }
 
     public async Task<FfmpegPluginSettingsDto> SaveAsync(FfmpegPluginSettingsDto input, CancellationToken token = default)

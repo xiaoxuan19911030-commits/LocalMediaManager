@@ -239,7 +239,7 @@ fn data_root(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn ensure_data_root(root: &Path) -> Result<(), String> {
-    for child in ["data", "config", "logs"] {
+    for child in ["data", "config", "logs", "MediaStorage"] {
         fs::create_dir_all(root.join(child))
             .map_err(|error| format!("无法创建本地数据目录 {}：{error}", root.join(child).display()))?;
     }
@@ -255,22 +255,37 @@ fn log_root(app: &AppHandle) -> PathBuf {
     })
 }
 
-fn run_local_migration(app: &AppHandle, root: &Path) -> Result<(), String> {
-    if !root.join("data").join("LocalMediaManager.db").is_file() {
-        return Ok(());
+fn migration_args_for_data_root(root: &Path) -> &'static [&'static str] {
+    let db = root.join("data").join("LocalMediaManager.db");
+    let has_existing_db = db.is_file()
+        && fs::metadata(&db).map(|meta| meta.len() > 0).unwrap_or(false);
+    if has_existing_db {
+        &["upgrade", "--confirm", "--skip-backup-when-up-to-date"]
+    } else {
+        &["init"]
     }
+}
+
+fn run_local_migration(app: &AppHandle, root: &Path) -> Result<(), String> {
+    let args = migration_args_for_data_root(root);
+    let is_init = args == ["init"];
     let Some(path) = migration_candidates_from(app).into_iter().find(|path| path.is_file()) else {
+        if is_init {
+            return Err("数据库初始化失败：未找到 LocalMediaManager.Migration.exe。".into());
+        }
         return Ok(());
     };
     let mut command = Command::new(path);
-    command.args(["upgrade", "--confirm", "--skip-backup-when-up-to-date"]);
+    command.args(args);
     command.env("LMM_NEXT_DATA_ROOT", root);
+    command.env("LMM_DATA_ROOT", root);
     command.env("LMM_LEGACY_ROOT", root);
+    let label = if is_init { "数据库初始化" } else { "数据库升级" };
     configure_release_process(&mut command, &log_root(app).join("migration.log"))
-        .map_err(|error| format!("数据库升级日志初始化失败：{error}"))?;
-    let status = command.status().map_err(|error| format!("数据库升级启动失败：{error}"))?;
+        .map_err(|error| format!("{label}日志初始化失败：{error}"))?;
+    let status = command.status().map_err(|error| format!("{label}启动失败：{error}"))?;
     if !status.success() {
-        return Err(format!("数据库升级失败：{status}"));
+        return Err(format!("{label}失败：{status}"));
     }
     Ok(())
 }
@@ -1427,7 +1442,8 @@ pub fn run() {
 mod tests {
     use super::{
         ApprovedDialogPaths, build_binary_candidates, decode_percent_utf8,
-        is_local_media_manager_health, normalize_media_extension, rotate_log,
+        is_local_media_manager_health, migration_args_for_data_root,
+        normalize_media_extension, rotate_log,
     };
     #[cfg(windows)]
     use super::{expand_player_arguments, format_reveal_argument};
@@ -1530,5 +1546,25 @@ mod tests {
             expand_player_arguments(&template, file, false),
             ["/play", file, "/sopenfrom", "WndExplr", "/sstartfrom", "LocalFile"]
         );
+    }
+
+    #[test]
+    fn migration_args_select_init_for_missing_or_empty_db_and_upgrade_for_existing_db() {
+        let root: PathBuf = std::env::temp_dir().join(format!("lmm-mig-args-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("data")).unwrap();
+
+        assert_eq!(migration_args_for_data_root(&root), ["init"]);
+
+        let db = root.join("data").join("LocalMediaManager.db");
+        OpenOptions::new().create(true).write(true).open(&db).unwrap();
+        assert_eq!(migration_args_for_data_root(&root), ["init"]);
+
+        fs::write(&db, b"SQLite format 3\0").unwrap();
+        assert_eq!(
+            migration_args_for_data_root(&root),
+            ["upgrade", "--confirm", "--skip-backup-when-up-to-date"]
+        );
+
+        fs::remove_dir_all(root).unwrap();
     }
 }
