@@ -78,6 +78,7 @@ export interface MovieWallDefaults {
   metadataStatus?: string
   fileStatus?: string
   recentDays?: number
+  playedWithinDays?: number
 }
 
 interface SavedMovieWallState {
@@ -114,6 +115,7 @@ type MenuKind = 'sort' | 'rating' | 'metadata' | 'image' | 'library'
 const sortOptions = [
   { value: 'newest', label: '最新导入' },
   { value: 'oldest', label: '最早导入' },
+  { value: 'played', label: '最近播放' },
   { value: 'recent7', label: '最近 7 天新增' },
   { value: 'code', label: '番号' },
   { value: 'title', label: '标题' },
@@ -267,9 +269,9 @@ export function MovieWall({
     setQuery(normalizedInitialSearch)
     setPage(1)
   }, [initialSearch, normalizedInitialSearch])
-  const defaultSort = defaults.recentDays === 7 ? 'recent7' : 'newest'
+  const defaultSort = defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : 'newest'
   const [configuredDefaultSort, setConfiguredDefaultSort] = useState(defaultSort)
-  const [sort, setSort] = useState(defaults.recentDays === 7 ? 'recent7' : (canReuseSavedState ? saved.sort ?? 'newest' : 'newest'))
+  const [sort, setSort] = useState(defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : (canReuseSavedState ? saved.sort ?? 'newest' : 'newest'))
   const [rating, setRating] = useState(canReuseSavedState ? saved.rating ?? 'all' : 'all')
   const [metadataStatus, setMetadataStatus] = useState(defaults.metadataStatus
     ?? (canReuseSavedState ? saved.metadataStatus ?? 'all' : 'all'))
@@ -327,7 +329,7 @@ export function MovieWall({
   const savedStateSnapshotRef = useRef<SavedMovieWallState>({ page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature })
   savedStateSnapshotRef.current = { page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature }
   const buildSavedState = useCallback((): SavedMovieWallState => savedStateSnapshotRef.current, [])
-  const effectiveDefaultSort = folderMode ? 'folderNameAsc' : (defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
+  const effectiveDefaultSort = folderMode ? 'folderNameAsc' : (defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
   const filterDirty = rating !== 'all' || metadataStatus !== (defaults.metadataStatus ?? 'all') || imageStatus !== 'all' || libraryId !== (defaults.libraryId ?? 0)
   const activeFilterCount = (query ? 1 : 0) + (sort !== effectiveDefaultSort ? 1 : 0) + (filterDirty ? 1 : 0)
   const effectivePageSize = view === 'grid' ? adaptivePageSize : pageSize
@@ -338,9 +340,9 @@ export function MovieWall({
     if (folderMode && !folderSortOptions.some(item => item.value === sortBase(sort))) {
       setSort('folderNameAsc')
     } else if (!folderMode && !sortOptions.some(item => item.value === sortBase(sort))) {
-      setSort(defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
+      setSort(defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
     }
-  }, [libraries.length, folderMode, sort, defaults.recentDays, configuredDefaultSort])
+  }, [libraries.length, folderMode, sort, defaults.playedWithinDays, defaults.recentDays, configuredDefaultSort])
 
   const buildSearchFilters = useCallback((nextLimit = effectivePageSize, nextOffset = (page - 1) * effectivePageSize): AdvancedSearchFilters => {
     const querySort = sortBase(sort) === 'recent7' ? (sort.includes(':') ? `newest:${sortDirection(sort)}` : 'newest') : sort
@@ -733,7 +735,7 @@ export function MovieWall({
       if (reloadForContentChange) window.setTimeout(() => loadRef.current(), 0)
       if (settings.search?.defaultSort && !(hasEntityScope && settings.search.defaultSort === 'recent7')) {
         setConfiguredDefaultSort(settings.search.defaultSort)
-        if (!canReuseSavedState && !saved.sort && defaults.recentDays !== 7) {
+        if (!canReuseSavedState && !saved.sort && defaults.recentDays !== 7 && !defaults.playedWithinDays) {
           setSort(settings.search.defaultSort)
         }
       }
@@ -921,7 +923,7 @@ export function MovieWall({
     pendingPerformanceAction.current = 'FilterClear'
     const resetLibraryId = defaults.libraryId ?? 0
     const resetFolderMode = !hasEntityScope && libraries.find(library => library.id === resetLibraryId)?.libraryType === 'Folder'
-    const resetSort = resetFolderMode ? 'folderNameAsc' : (defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
+    const resetSort = resetFolderMode ? 'folderNameAsc' : (defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
     setSearch('')
     setQuery('')
     setSort(resetSort)

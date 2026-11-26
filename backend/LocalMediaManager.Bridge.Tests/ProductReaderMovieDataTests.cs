@@ -204,6 +204,35 @@ public sealed class ProductReaderMovieDataTests : IAsyncLifetime
         Assert.Same(snapshot.MetadataHealth, refreshed.MetadataHealth);
     }
 
+    [Fact]
+    public async Task RecentPlaybackFiltersToThirtyDaysAndMissingMediaIncludesMovieLabel()
+    {
+        string recentAt = DateTimeOffset.UtcNow.AddDays(-5).ToString("O");
+        string staleAt = DateTimeOffset.UtcNow.AddDays(-35).ToString("O");
+        await using (var db = new SqliteConnection($"Data Source={Database}")) {
+            await db.OpenAsync();
+            await Execute(db, """
+                INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,PlayCount,LastPlayedAt,UpdatedAt)
+                VALUES(1,0,0,0,1,$recent,$recent),(2,0,0,0,2,$stale,$stale)
+                ON CONFLICT(MovieId) DO UPDATE SET PlayCount=excluded.PlayCount, LastPlayedAt=excluded.LastPlayedAt, UpdatedAt=excluded.UpdatedAt;
+                UPDATE MediaFiles SET ExistsState='Missing' WHERE MovieId=4;
+                """, ("$recent", (object)recentAt), ("$stale", (object)staleAt));
+        }
+
+        MediaPageDto history30 = await ProductReader.AdvancedSearchAsync(Database, "http://localhost",
+            "", null, null, null, null, null, null, null, true, 0, "all", "all", "include-missing", "all", null, "played", 48, 0, playedWithinDays: 30);
+        Assert.Single(history30.Items);
+        Assert.Equal(1, history30.Items[0].DataId);
+
+        var dashboard = await ProductReader.ReadDashboardAsync(Database, "http://localhost", StaleHealth());
+        Assert.Single(dashboard.RecentPlays);
+        Assert.Equal(1, dashboard.RecentPlays[0].DataId);
+
+        var org = await SmartOrganizationReader.ReadAsync(Database, "missing-media", 50, forceRefresh: true);
+        SmartOrganizationIssueDto missingIssue = Assert.Single(org.Issues, i => i.MovieId == 4);
+        Assert.Contains("TEST-004", missingIssue.Detail);
+    }
+
     private static MetadataHealthSummary StaleHealth() => new(99,0,99,0,[],0,"2026-01-01",
         new(99,98,97,96),
         new(0,0,0,0,0,0,0,new(0,0,0,0),new(0,0,0,0),new(0,0,0,0),new(0,0,0,0),

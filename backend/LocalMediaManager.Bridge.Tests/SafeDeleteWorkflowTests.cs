@@ -830,6 +830,65 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         } finally { await service.StopAsync(default); }
     }
 
+    [Fact]
+    public async Task PermanentDeleteCleansExclusiveManagedImagesInvalidatesSmartOrganizationAndPreservesSharedAndExternalFiles()
+    {
+        string managedRoot = Path.Combine(root, "MediaStorage");
+        Directory.CreateDirectory(managedRoot);
+        string exclusiveShot = Path.Combine(managedRoot, "SONE-104", "shot-1.jpg");
+        string sharedManagedPoster = Path.Combine(managedRoot, "shared-poster.jpg");
+        string outsidePoster = Path.Combine(root, "SONE-104-fanart.jpg");
+        string movie2Video = Path.Combine(root, "SONE-104-B.mp4");
+        Directory.CreateDirectory(Path.GetDirectoryName(exclusiveShot)!);
+        await File.WriteAllTextAsync(exclusiveShot, "shot");
+        await File.WriteAllTextAsync(sharedManagedPoster, "shared");
+        await File.WriteAllTextAsync(outsidePoster, "external");
+        await File.WriteAllBytesAsync(movie2Video, [9, 8, 7]);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await Open()) {
+            await using (var migrate = db.CreateCommand()) {
+                migrate.CommandText = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", "0015_LibraryTypesAndLocalMedia.sql"));
+                await migrate.ExecuteNonQueryAsync();
+            }
+            await Execute(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'SONE-104-B','Movie 2',0,0,'pending','Test',$at,$at)", ("$at", at));
+            await Execute(db, "INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(2,2,$p,$p,'SONE-104-B.mp4','.mp4',3,'Video','Test',1,'Present',$at,$at)", ("$p", movie2Video), ("$at", at));
+            await Execute(db, "INSERT INTO Images(MovieId,ImageType,FilePath,CreatedAt,UpdatedAt) VALUES(1,'Screenshot',$s,$at,$at),(1,'Poster',$sp,$at,$at),(1,'Fanart',$ext,$at,$at),(2,'Poster',$sp,$at,$at)",
+                ("$s", exclusiveShot), ("$sp", sharedManagedPoster), ("$ext", outsidePoster), ("$at", at));
+            await Execute(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(3,'MISS-003','Missing Movie',0,0,'pending','Test',$at,$at)", ("$at", at));
+        }
+
+        // Prime SmartOrganizationReader cache before deletion.
+        var initialOrg = await SmartOrganizationReader.ReadAsync(Database, "missing-media", 50, forceRefresh: true);
+        Assert.Contains(initialOrg.Issues, i => i.MovieId == 3);
+
+        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database),
+            permanentFiles: new TestPermanentFiles(), orphanImageRoot: managedRoot, autoCleanupManagedResources: true);
+        var preview = await service.PreviewAsync(new([1], "permanent"));
+        var task = await service.ExecuteAsync(new SafeDeletePreviewCommand([1], "permanent"), new(preview.ConfirmationToken, true, 1, true));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitDelete(task.TaskId));
+            await service.WaitForPostDeleteCleanupAsync();
+            await using var verify = await Open();
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+            Assert.False(File.Exists(media));
+            Assert.False(File.Exists(exclusiveShot));
+            Assert.True(File.Exists(sharedManagedPoster));
+            Assert.True(File.Exists(outsidePoster));
+            Assert.True(File.Exists(nfo));
+            Assert.Equal("Deleted", await Text(verify, "SELECT Classification FROM RetainedResources WHERE Path=$p", ("$p", exclusiveShot)));
+            Assert.NotEqual("Deleted", await Text(verify, "SELECT Classification FROM RetainedResources WHERE Path=$p", ("$p", sharedManagedPoster)));
+            Assert.NotEqual("Deleted", await Text(verify, "SELECT Classification FROM RetainedResources WHERE Path=$p", ("$p", outsidePoster)));
+
+            var afterOrg = await SmartOrganizationReader.ReadAsync(Database, "missing-media", 50);
+            Assert.DoesNotContain(afterOrg.Issues, i => i.MovieId == 1);
+            Assert.Contains(afterOrg.Issues, i => i.MovieId == 3 && i.Detail.Contains("MISS-003"));
+        } finally {
+            await service.StopAsync(default);
+        }
+    }
+
     private sealed class RootScopedPermanentFiles(string authorizedRoot) : IPermanentFileDeletion
     {
         private readonly object gate = new();

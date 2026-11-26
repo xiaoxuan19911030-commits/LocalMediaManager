@@ -249,6 +249,39 @@ public sealed class ProductWriterTests : IAsyncLifetime
         Assert.True(Directory.GetFiles(Path.Combine(root, "backups", "operations"), "actor-repair-*.db", SearchOption.AllDirectories).Length == 1);
     }
 
+    [Fact]
+    public async Task RecordPlaybackPrunesOldPlayHistoryAndClearPlaybackHistoryPreservesRatingsAndFavorites()
+    {
+        string oldStarted = DateTimeOffset.UtcNow.AddDays(-45).ToString("O");
+        string oldEnded = DateTimeOffset.UtcNow.AddDays(-45).AddMinutes(2).ToString("O");
+        await using (var db = await Open()) {
+            await Execute(db, $"INSERT INTO PlayHistory(MovieId,MediaFileId,StartedAt,EndedAt,Completed,PlayerName) VALUES(1,1,'{oldStarted}','{oldEnded}',1,'old-player')");
+        }
+        await writer.SetUserStateAsync(1, new(true, 5));
+        await writer.RecordPlaybackAsync(1, 1, "test-player", DateTimeOffset.UtcNow.AddMinutes(-2), DateTimeOffset.UtcNow);
+        await writer.SavePlaybackPositionAsync(1, 90);
+
+        await using (var afterRecord = await Open()) {
+            Assert.Equal(1, await Scalar(afterRecord, "SELECT COUNT(*) FROM PlayHistory"));
+            Assert.Equal(1, await Scalar(afterRecord, "SELECT PlayCount FROM UserMovieState WHERE MovieId=1"));
+        }
+
+        PlaybackHistoryClearResult cleared = await writer.ClearPlaybackHistoryAsync();
+        Assert.Equal(1, cleared.ClearedMovies);
+        Assert.Equal(1, cleared.ClearedHistoryRows);
+
+        await using (var afterClear = await Open()) {
+            Assert.Equal(0, await Scalar(afterClear, "SELECT COUNT(*) FROM PlayHistory"));
+            Assert.Equal(0, await Scalar(afterClear, "SELECT PlayCount FROM UserMovieState WHERE MovieId=1"));
+            Assert.Equal(0, await Scalar(afterClear, "SELECT LastPositionSeconds FROM UserMovieState WHERE MovieId=1"));
+            var (favorite, rating, ratingSet) = await State(1);
+            Assert.Equal((1, 5, 1), (favorite, rating, ratingSet));
+            await using var cmd = afterClear.CreateCommand();
+            cmd.CommandText = "SELECT LastPlayedAt IS NULL FROM UserMovieState WHERE MovieId=1";
+            Assert.Equal(1L, Convert.ToInt64(await cmd.ExecuteScalarAsync()));
+        }
+    }
+
     private async Task<(long Favorite, double Rating, long RatingSet)> State(long movieId)
     {
         await using var connection = await Open(); await using var command = connection.CreateCommand();

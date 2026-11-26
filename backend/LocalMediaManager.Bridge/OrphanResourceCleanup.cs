@@ -418,4 +418,148 @@ public sealed partial class SafeDeleteWorkflowService
         q.Parameters.AddWithValue("$summary",$"资源清理：{success} 成功，{failed} 失败，{Math.Max(0,total-results.Count)} 剩余；并发上限 6。");
         q.Parameters.AddWithValue("$at",Now());q.Parameters.AddWithValue("$id",taskId);await q.ExecuteNonQueryAsync(token);
     }
+
+    private static readonly HashSet<string> AutoCleanManagedVisualKinds = new(StringComparer.OrdinalIgnoreCase) {
+        "Screenshot", "Preview", "GIF", "Poster", "Fanart", "BigPic", "ExtraPic", "Thumbnail", "WallCrop", "GeneratedCover"
+    };
+
+    private void ScheduleManagedResourceCleanup(long taskId, long[] deletedMovieIds, Task? startAfter = null)
+    {
+        if (!autoCleanupManagedResources || string.IsNullOrWhiteSpace(orphanImageRoot) || deletedMovieIds.Length == 0 || postDeleteShutdown.IsCancellationRequested)
+            return;
+        Task cleanupTask = Task.Run(async () => {
+            try {
+                if (startAfter is not null) await startAfter;
+                await CleanupDeletedMovieManagedResourcesAsync(deletedMovieIds, postDeleteShutdown.Token);
+            } catch (OperationCanceledException) {
+            } catch (Exception error) {
+                Console.Error.WriteLine($"Post-delete managed cleanup failed for task {taskId}: {error.Message}");
+            }
+        });
+        postDeleteCleanups[taskId] = cleanupTask;
+        _ = cleanupTask.ContinueWith(_ => postDeleteCleanups.TryRemove(new KeyValuePair<long, Task>(taskId, cleanupTask)),
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    internal async Task CleanupDeletedMovieManagedResourcesAsync(long[] deletedMovieIds, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(orphanImageRoot) || deletedMovieIds.Length == 0) return;
+
+        var candidates = new List<(long Id, long OriginalMovieId, string Kind, string Path)>();
+        var protectedIds = new HashSet<long>();
+        var protectedPathSet = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var existingMovies = new HashSet<long>();
+        var referencedPaths = new HashSet<string>(StringComparer.Ordinal);
+
+        await using (SqliteConnection read = await OpenAsync(SqliteOpenMode.ReadOnly, token)) {
+            if (!await HasTableAsync(read, "RetainedResources", token)) return;
+            foreach (long[] idChunk in deletedMovieIds.Distinct().Where(id => id > 0).Chunk(400)) {
+                await using var q = read.CreateCommand();
+                q.CommandText = """
+                    SELECT Id, OriginalMovieId, Kind, Path
+                      FROM RetainedResources
+                     WHERE OriginalMovieId IN (SELECT value FROM json_each($movieIds))
+                       AND Classification <> 'Deleted'
+                       AND Path IS NOT NULL
+                       AND Path <> ''
+                    """;
+                q.Parameters.AddWithValue("$movieIds", JsonSerializer.Serialize(idChunk));
+                await using var rows = await q.ExecuteReaderAsync(token);
+                while (await rows.ReadAsync(token)) {
+                    if (rows.IsDBNull(1) || rows.IsDBNull(2) || rows.IsDBNull(3)) continue;
+                    string kind = rows.GetString(2);
+                    string path = rows.GetString(3);
+                    if (!AutoCleanManagedVisualKinds.Contains(kind) || !IsPathInsideOrphanImageRoot(path)) continue;
+                    candidates.Add((rows.GetInt64(0), rows.GetInt64(1), kind, path));
+                }
+            }
+            if (candidates.Count == 0) return;
+
+            foreach (long[] resChunk in candidates.Select(c => c.Id).Chunk(500)) {
+                await using var pq = read.CreateCommand();
+                pq.CommandText = "SELECT ResourceId FROM DeleteProtections WHERE ResourceId IN (SELECT value FROM json_each($ids))";
+                pq.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(resChunk));
+                await using var prows = await pq.ExecuteReaderAsync(token);
+                while (await prows.ReadAsync(token)) if (!prows.IsDBNull(0)) protectedIds.Add(prows.GetInt64(0));
+            }
+
+            if (await HasTableAsync(read, "DeleteProtectedPaths", token)) {
+                await using var dpp = read.CreateCommand();
+                dpp.CommandText = "SELECT Path FROM DeleteProtectedPaths WHERE Path IS NOT NULL";
+                await using var dprows = await dpp.ExecuteReaderAsync(token);
+                while (await dprows.ReadAsync(token)) if (!dprows.IsDBNull(0)) protectedPathSet.Add(dprows.GetString(0));
+            }
+
+            foreach (long[] movieChunk in candidates.Select(c => c.OriginalMovieId).Distinct().Chunk(500)) {
+                await using var mq = read.CreateCommand();
+                mq.CommandText = "SELECT Id FROM Movies WHERE Id IN (SELECT value FROM json_each($ids))";
+                mq.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(movieChunk));
+                await using var mrows = await mq.ExecuteReaderAsync(token);
+                while (await mrows.ReadAsync(token)) existingMovies.Add(mrows.GetInt64(0));
+            }
+
+            foreach (string[] pathChunk in candidates.Select(c => c.Path).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).Chunk(400)) {
+                foreach (string hit in await FindReferencedPathsAsync(read, null, pathChunk, token))
+                    referencedPaths.Add(hit);
+            }
+        }
+
+        var safeToDelete = new List<(long Id, string Path)>(candidates.Count);
+        foreach (var candidate in candidates) {
+            bool isProtected = protectedIds.Contains(candidate.Id)
+                || (protectedPathSet.Count > 0 && MediaMutationGuard.Aliases(candidate.Path).Any(protectedPathSet.Contains));
+            if (isProtected || existingMovies.Contains(candidate.OriginalMovieId) || referencedPaths.Contains(ReferenceKey(candidate.Path)))
+                continue;
+            safeToDelete.Add((candidate.Id, candidate.Path));
+        }
+        if (safeToDelete.Count == 0) return;
+
+        var cleaned = new List<(long Id, string Path)>(safeToDelete.Count);
+        foreach (var item in safeToDelete) {
+            token.ThrowIfCancellationRequested();
+            try {
+                if (!File.Exists(item.Path)) {
+                    cleaned.Add(item);
+                    continue;
+                }
+                var info = new FileInfo(item.Path);
+                if (info.LinkTarget is not null) continue;
+                File.Delete(item.Path);
+                cleaned.Add(item);
+            } catch (OperationCanceledException) { throw; }
+            catch {
+                // Leave row in RetainedResources for Orphan Scan fallback.
+            }
+        }
+        if (cleaned.Count == 0) return;
+
+        await SqliteBusyRetry.ExecuteAsync(async retryToken => {
+            await using SqliteConnection db = await OpenAsync(SqliteOpenMode.ReadWrite, retryToken);
+            await using SqliteTransaction tx = db.BeginTransaction(deferred: false);
+            var lateRefs = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string[] pathChunk in cleaned.Select(c => c.Path).Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).Chunk(400)) {
+                foreach (string hit in await FindReferencedPathsAsync(db, tx, pathChunk, retryToken))
+                    lateRefs.Add(hit);
+            }
+            long[] finalIds = cleaned.Where(c => !lateRefs.Contains(ReferenceKey(c.Path))).Select(c => c.Id).Distinct().ToArray();
+            if (finalIds.Length > 0) {
+                string at = Now();
+                foreach (long[] idChunk in finalIds.Chunk(500)) {
+                    await using var upd = db.CreateCommand();
+                    upd.Transaction = tx;
+                    upd.CommandText = """
+                        UPDATE RetainedResources SET Classification='Deleted', MetadataJson=NULL, UpdatedAt=$at
+                         WHERE Id IN (SELECT value FROM json_each($ids));
+                        DELETE FROM OrphanResourceScanItems
+                         WHERE ResourceId IN (SELECT value FROM json_each($ids));
+                        """;
+                    upd.Parameters.AddWithValue("$at", at);
+                    upd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(idChunk));
+                    await upd.ExecuteNonQueryAsync(retryToken);
+                }
+                await MarkOrphanScanStaleAsync(db, tx, retryToken);
+            }
+            await tx.CommitAsync(retryToken);
+        }, token, maxAttempts: 4);
+    }
 }

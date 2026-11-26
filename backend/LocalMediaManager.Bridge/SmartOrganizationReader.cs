@@ -300,9 +300,33 @@ public static class SmartOrganizationReader
         foreach (var movie in report.Groups.SelectMany(group => group.Items).GroupBy(item => item.MovieId))
             Add(groups, movieIndex, new("duplicates", "warning", "发现重复影片", "符合重复影片处理页的番号、路径或 hash 规则。", movie.Key, null));
     }
-    private static Task AddMissingMediaAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups, Dictionary<(string Category, long MovieId), int> movieIndex) =>
-        AddMoviesAsync(connection, groups, movieIndex, "missing-media", "error", "媒体文件不存在", "数据库中已无磁盘现存的主视频文件（已删除、移动或标记为 Missing）。",
-            "SELECT m.Id FROM Movies m WHERE NOT EXISTS(SELECT 1 FROM MediaFiles pf WHERE pf.MovieId=m.Id AND pf.IsPrimary=1 AND pf.MediaType='Video' AND COALESCE(pf.ExistsState,'')<>'Missing')");
+    private static async Task AddMissingMediaAsync(SqliteConnection connection, IDictionary<string, List<SmartOrganizationIssueDto>> groups, Dictionary<(string Category, long MovieId), int> movieIndex)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT m.Id,
+                   COALESCE(NULLIF(trim(m.Code), ''), ''),
+                   COALESCE(NULLIF(trim(m.Title), ''), ''),
+                   COALESCE((SELECT pf.FileName FROM MediaFiles pf WHERE pf.MovieId=m.Id AND pf.MediaType='Video' ORDER BY pf.IsPrimary DESC, pf.Id LIMIT 1), '')
+              FROM Movies m
+             WHERE NOT EXISTS(SELECT 1 FROM MediaFiles pf WHERE pf.MovieId=m.Id AND pf.IsPrimary=1 AND pf.MediaType='Video' AND COALESCE(pf.ExistsState,'')<>'Missing')
+            """;
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync()) {
+            long id = reader.GetInt64(0);
+            string code = reader.GetString(1);
+            string title = reader.GetString(2);
+            string fileName = reader.GetString(3);
+            string label = code.Length > 0 && title.Length > 0 && !string.Equals(code, title, StringComparison.OrdinalIgnoreCase)
+                ? $"{code} · {title}"
+                : code.Length > 0 ? code
+                : title.Length > 0 ? title
+                : fileName.Length > 0 ? fileName
+                : $"影片 #{id}";
+            Add(groups, movieIndex, new("missing-media", "error", "媒体文件不存在",
+                $"{label} — 数据库中已无磁盘现存的主视频文件（已删除、移动或标记为 Missing）。", id, null));
+        }
+    }
 
     public static async Task<long[]> ReadImageIssueIdsAsync(string path, CancellationToken token = default)
     {

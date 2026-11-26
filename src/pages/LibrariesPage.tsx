@@ -282,10 +282,10 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
         required
         fullWidth
         helperText={editor.value.libraryType === 'Standard'
-          ? '适用于标准番号影片，支持自动识别番号、刮削资料与 Poster/Fanart 管理。'
+          ? '适用于有标准番号的影片（如日韩番号、FC2 等）。自动识别番号并在线刮削标题、演员、系列、标签、海报（Poster/Fanart）与 NFO，支持按番号去重、智能重命名、资料补全与离线修复。'
           : editor.value.libraryType === 'Folder'
-            ? '按目录层级浏览视频，不识别番号或刮削海报；支持自动截图与独立挑选影片墙/详情封面。'
-            : '适用于无标准番号的本地视频，不识别番号或刮削海报；支持自动截图、独立挑选影片墙/详情封面、标签与评分。'}
+            ? '主要用于国产福利姬合集、按人物/主题分文件夹打包的成套资源。保留原目录层级逐级浏览，不识别番号也不在线刮削海报；支持自动截图、独立挑选影片墙/详情封面、收藏、标签与评分。'
+            : '适用于无标准番号、直接平铺浏览的散装视频（如国产单部、自拍、主播/网红或无番号单品）。不识别番号也不在线刮削海报，所有视频直接平铺在影片墙中；支持自动截图、独立挑选影片墙/详情封面、关联演员、标签、评分与无番号重命名。'}
       >
         <MenuItem value="Standard">标准影片库</MenuItem>
         <MenuItem value="Local">普通媒体库</MenuItem>

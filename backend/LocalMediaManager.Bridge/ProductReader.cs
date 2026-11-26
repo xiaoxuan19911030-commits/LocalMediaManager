@@ -1233,14 +1233,14 @@ public static class ProductReader
 
     public static async Task<MediaPageDto> AdvancedSearchAsync(string databasePath, string bridgeUrl,
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
-        string fileStatus, string metadataStatus, long? libraryId, string sort, int limit, int offset, long? genreId = null, long? studioId = null, CancellationToken token = default, string imageStatus = "all", int? recentDays = null)
+        string fileStatus, string metadataStatus, long? libraryId, string sort, int limit, int offset, long? genreId = null, long? studioId = null, CancellationToken token = default, string imageStatus = "all", int? recentDays = null, int? playedWithinDays = null)
     {
         using IDisposable totalDiagnostics = PerformanceDiagnosticsRuntime.Service?.Enabled == true
             ? PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "DATABASE_TOTAL", limit,
                 new Dictionary<string, object?> { ["limit"] = limit, ["offset"] = offset, ["pagination"] = "offset", ["countQuery"] = true })
             : PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "DATABASE_TOTAL");
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
-            ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, imageStatus: imageStatus, recentDays: recentDays);
+            ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, imageStatus: imageStatus, recentDays: recentDays, playedWithinDays: playedWithinDays);
         return await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, limit, offset, plan.FilePresenceFirst, true, token);
     }
 
@@ -1248,7 +1248,7 @@ public static class ProductReader
     {
         if(excluded.Count>5000) throw new ArgumentException("删除统计目标过多。");
         var plan=await BuildAdvancedSearchPlanAsync(databasePath,filters.Query??"",filters.ActorId,filters.TagId,filters.DirectorId,filters.MovieTagId,filters.CustomTagId,filters.SeriesId,filters.Favorite,filters.Watched,
-            filters.RatingMin??0,filters.RatingFilter??"all",filters.Metadata??"all",filters.FileStatus??"all",filters.MetadataStatus??"all",filters.LibraryId,filters.Sort??"newest",filters.GenreId,filters.StudioId,imageStatus:filters.ImageStatus??"all",recentDays:filters.RecentDays);
+            filters.RatingMin??0,filters.RatingFilter??"all",filters.Metadata??"all",filters.FileStatus??"all",filters.MetadataStatus??"all",filters.LibraryId,filters.Sort??"newest",filters.GenreId,filters.StudioId,imageStatus:filters.ImageStatus??"all",recentDays:filters.RecentDays,playedWithinDays:filters.PlayedWithinDays);
         await using var db=await OpenAsync(databasePath);
         await using var q=db.CreateCommand();
         q.CommandText=$"SELECT COUNT(DISTINCT m.Id) FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id WHERE ({plan.Condition}) AND m.Id NOT IN (SELECT value FROM json_each($deleteExcluded))";
@@ -1275,10 +1275,10 @@ public static class ProductReader
 
     public static async Task<IReadOnlyList<long>> ReadAdvancedSearchMovieIdsAsync(string databasePath,
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
-        string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null, string imageStatus = "all", int? recentDays = null)
+        string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null, string imageStatus = "all", int? recentDays = null, int? playedWithinDays = null)
     {
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
-            ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, imageStatus: imageStatus, recentDays: recentDays);
+            ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, imageStatus: imageStatus, recentDays: recentDays, playedWithinDays: playedWithinDays);
         await using var connection = await OpenAsync(databasePath);
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
@@ -1298,12 +1298,12 @@ public static class ProductReader
 
     public static async Task<RandomMovieDto> ReadRandomMovieAsync(string databasePath, string bridgeUrl,
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
-        string fileStatus, string metadataStatus, long? libraryId, string sort, int limit = 24, long? genreId = null, long? studioId = null, string imageStatus = "all", int? recentDays = null)
+        string fileStatus, string metadataStatus, long? libraryId, string sort, int limit = 24, long? genreId = null, long? studioId = null, string imageStatus = "all", int? recentDays = null, int? playedWithinDays = null)
     {
         int safeLimit = Math.Clamp(limit, 1, 96);
         await using var connection = await OpenAsync(databasePath);
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
-            ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, existingConnection: connection, imageStatus: imageStatus, recentDays: recentDays);
+            ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, existingConnection: connection, imageStatus: imageStatus, recentDays: recentDays, playedWithinDays: playedWithinDays);
         bool needsMediaJoin = plan.FilePresenceFirst || ReferencesAlias(plan.Condition, "f");
         bool needsStateJoin = ReferencesAlias(plan.Condition, "s");
         string fromClause = "FROM Movies m"
@@ -1353,7 +1353,7 @@ public static class ProductReader
     internal static async Task<AdvancedSearchPlan> BuildAdvancedSearchPlanAsync(string databasePath,
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
         string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null,
-        SqliteConnection? existingConnection = null, string imageStatus = "all", int? recentDays = null)
+        SqliteConnection? existingConnection = null, string imageStatus = "all", int? recentDays = null, int? playedWithinDays = null)
     {
         var conditions = new List<string>(); var parameters = new List<(string,object)>();
         var parsed = SearchQueryParser.Parse(query);
@@ -1435,6 +1435,11 @@ public static class ProductReader
             conditions.Add("datetime(COALESCE(NULLIF(m.ImportedAt,''), m.CreatedAt)) >= $recentSince");
             parameters.Add(("$recentSince", DateTimeOffset.UtcNow.AddDays(-clampedDays).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)));
         }
+        if (playedWithinDays is > 0) {
+            int clampedPlayedDays = Math.Clamp(playedWithinDays.Value, 1, 3650);
+            conditions.Add("s.LastPlayedAt IS NOT NULL AND datetime(s.LastPlayedAt) >= $playedSince");
+            parameters.Add(("$playedSince", DateTimeOffset.UtcNow.AddDays(-clampedPlayedDays).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)));
+        }
         bool useMediaSemiJoin = parsed.Keywords.Count == 0 && metadataStatus != "missing-media";
         if (useMediaSemiJoin) {
             if (fileStatus == "missing" && !libraryId.HasValue) {
@@ -1483,6 +1488,7 @@ public static class ProductReader
             "release" => $"m.ReleaseDate {(ascending ? "ASC" : "DESC")},m.Id {(ascending ? "ASC" : "DESC")}",
             "size" => $"{movieSize} {direction} NULLS LAST,m.Id {direction}",
             "files" or "filecount" => $"(SELECT COUNT(*) FROM MediaFiles sf WHERE sf.MovieId=m.Id AND sf.MediaType='Video' AND sf.ExistsState<>'Missing') {direction},m.Id {direction}",
+            "played" => $"COALESCE(s.LastPlayedAt,'') {direction},m.Id {direction}",
             _ => newestById ? $"m.Id {direction}" : $"m.ImportedAt {direction},m.Id {direction}"
         };
     }
@@ -2184,11 +2190,11 @@ public static class ProductReader
 
     public static async Task<NeighborsDto> ReadNeighborsAsync(string databasePath, long movieId,
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
-        string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null, string imageStatus = "all", int? recentDays = null)
+        string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null, string imageStatus = "all", int? recentDays = null, int? playedWithinDays = null)
     {
         await using var connection = await OpenAsync(databasePath);
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
-            ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, existingConnection: connection, imageStatus: imageStatus, recentDays: recentDays);
+            ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, existingConnection: connection, imageStatus: imageStatus, recentDays: recentDays, playedWithinDays: playedWithinDays);
         if (TryBuildNeighborKeyset(sort, out string keyExpr, out bool nocase, out bool numeric, out bool ascending)) {
             return await ReadNeighborsKeysetAsync(connection, movieId, plan, keyExpr, nocase, numeric, ascending);
         }
@@ -2335,14 +2341,19 @@ public static class ProductReader
             ? "(EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND g.GeneratedCoverPath IS NOT NULL))"
             : "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL)";
         await using var command=connection.CreateCommand();
+        string playedFilter = playedOnly
+            ? "COALESCE(s.PlayCount,0)>0 AND s.LastPlayedAt IS NOT NULL AND datetime(s.LastPlayedAt) >= $playedSince"
+            : "1=1";
         command.CommandText=$"""
             SELECT m.Id,COALESCE(NULLIF(m.Code,''),NULLIF(m.Title,''),CAST(m.Id AS TEXT)),COALESCE(m.Title,''),COALESCE(f.FilePath,''),
                    COALESCE(s.UserRating,0),CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END,COALESCE(m.ReleaseDate,''),COALESCE(m.ImportedAt,m.CreatedAt,''),{displayCover},
                    {metadataColumns},
                    COALESCE((SELECT MAX(i.Id) FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL),0)
               FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id
-             WHERE f.ExistsState<>'Missing' AND {(playedOnly ? "COALESCE(s.PlayCount,0)>0" : "1=1")} ORDER BY {orderBy} LIMIT $limit
-            """; command.Parameters.AddWithValue("$limit",limit);
+             WHERE f.ExistsState<>'Missing' AND {playedFilter} ORDER BY {orderBy} LIMIT $limit
+            """;
+        if (playedOnly) command.Parameters.AddWithValue("$playedSince", DateTimeOffset.UtcNow.AddDays(-30).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$limit",limit);
         var items=new List<MediaCardDto>(); await using var reader=await command.ExecuteReaderAsync(token); while(await reader.ReadAsync(token)) items.Add(Card(reader,bridgeUrl,"poster", coverRevisionColumn: 9 + 14)); return items;
     }
     private static bool ReferencesAlias(string sql, string alias)

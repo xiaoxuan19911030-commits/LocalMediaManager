@@ -10,8 +10,12 @@ export function StatCard({ label, value, icon, tone = 'primary.main' }: { label:
 }
 
 export function SectionTitle({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
-  return <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'end', gap: 2, mb: 1.5 }}>
-    <Box><Typography variant="h6" sx={{ fontWeight: 800 }}>{title}</Typography>{description && <Typography variant="body2" color="text.secondary">{description}</Typography>}</Box>{action}
+  return <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: { xs: 'wrap', sm: 'nowrap' }, gap: 2, mb: 1.5 }}>
+    <Box sx={{ minWidth: 0, flex: '1 1 auto' }}>
+      <Typography variant="h6" sx={{ fontWeight: 800 }}>{title}</Typography>
+      {description && <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 680 }}>{description}</Typography>}
+    </Box>
+    {action && <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 1, '& .MuiButton-root': { whiteSpace: 'nowrap' } }}>{action}</Box>}
   </Box>
 }
 

@@ -374,7 +374,10 @@ export interface AllEntitiesPageResult { items: TypedEntityCard[]; total: number
 export interface RandomMovieResult { item?: MediaItem; items: MediaItem[]; total: number; limit: number }
 export interface AdvancedSearchFilters {
   query: string; actorId?: number; tagId?: number; directorId?: number; movieTagId?: number; customTagId?: number; genreId?: number; seriesId?: number; studioId?: number; favorite?: boolean; watched?: boolean; ratingMin?: number; ratingFilter?: string
-  metadata?: string; fileStatus?: string; metadataStatus?: string; imageStatus?: string; recentDays?: number; libraryId?: number; sort?: string; limit?: number; offset?: number; targetFields?: string[]
+  metadata?: string; fileStatus?: string; metadataStatus?: string; imageStatus?: string; recentDays?: number; playedWithinDays?: number; libraryId?: number; sort?: string; limit?: number; offset?: number; targetFields?: string[]
+}
+export interface PlaybackHistoryClearResult {
+  clearedMovies: number; clearedHistoryRows: number; auditId: number; message: string
 }
 export interface MetadataOverview {
   totalMovies: number; scrapedMovies: number; completeMovies: number; pendingMovies: number; unscrapedMovies: number

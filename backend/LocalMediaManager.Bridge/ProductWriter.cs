@@ -89,6 +89,7 @@ public sealed class ProductWriter(string databasePath)
         if (deletionTransaction is null) {
             await transaction.CommitAsync();
             LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
         }
         return result;
     }
@@ -469,8 +470,37 @@ public sealed class ProductWriter(string databasePath)
             """, ("$movie", movieId), ("$ended", endedAt.ToString("O")));
         await ExecuteAsync(connection, transaction, "INSERT INTO PlayHistory(MovieId,MediaFileId,StartedAt,EndedAt,Completed,PlayerName) VALUES($movie,$file,$started,$ended,1,$player)",
             ("$movie", movieId), ("$file", mediaFileId), ("$started", startedAt.ToString("O")), ("$ended", endedAt.ToString("O")), ("$player", playerName));
+        await ExecuteAsync(connection, transaction,
+            "DELETE FROM PlayHistory WHERE datetime(COALESCE(NULLIF(EndedAt,''), StartedAt)) < $cutoff",
+            ("$cutoff", DateTimeOffset.UtcNow.AddDays(-30).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)));
         await transaction.CommitAsync();
         LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: true);
+    }
+
+    public async Task<PlaybackHistoryClearResult> ClearPlaybackHistoryAsync()
+    {
+        await using var connection = await OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        long clearedMovies = await ScalarAsync(connection, transaction,
+            "SELECT COUNT(*) FROM UserMovieState WHERE COALESCE(PlayCount,0)>0 OR LastPlayedAt IS NOT NULL OR COALESCE(LastPositionSeconds,0)>0");
+        if (clearedMovies > 0) {
+            await ExecuteAsync(connection, transaction,
+                "UPDATE UserMovieState SET PlayCount=0, LastPlayedAt=NULL, LastPositionSeconds=0 WHERE COALESCE(PlayCount,0)>0 OR LastPlayedAt IS NOT NULL OR COALESCE(LastPositionSeconds,0)>0");
+        }
+        long clearedHistoryRows = 0;
+        if (await TableExistsAsync(connection, transaction, "PlayHistory")) {
+            clearedHistoryRows = await ScalarAsync(connection, transaction, "SELECT COUNT(*) FROM PlayHistory");
+            if (clearedHistoryRows > 0)
+                await ExecuteAsync(connection, transaction, "DELETE FROM PlayHistory");
+        }
+        long audit = await AuditAsync(connection, transaction, "PlaybackHistoryClear", "UserMovieState", null,
+            null, new { ClearedMovies = clearedMovies, ClearedHistoryRows = clearedHistoryRows });
+        await transaction.CommitAsync();
+        LibraryCacheVersion.RecordUserStateOnlyWrite(databasePath, affectsDashboardCounts: true);
+        string message = clearedMovies == 0 && clearedHistoryRows == 0
+            ? "当前没有可清理的播放记录。"
+            : $"已清空 {clearedMovies} 部影片的播放记录（收藏、评分、标签与媒体文件均未受影响）。";
+        return new(clearedMovies, clearedHistoryRows, audit, message);
     }
 
     public async Task SavePlaybackPositionAsync(long movieId, long positionSeconds)
@@ -622,3 +652,5 @@ public sealed class ProductWriter(string databasePath)
         SqlitePriority.TableExistsAsync(c, table, transaction: tx as SqliteTransaction);
     private sealed record PreviewGrant(string Operation, long EntityId, DateTimeOffset ExpiresAt);
 }
+
+public sealed record PlaybackHistoryClearResult(long ClearedMovies, long ClearedHistoryRows, long AuditId, string Message);

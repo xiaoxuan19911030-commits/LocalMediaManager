@@ -1,29 +1,72 @@
+import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import { Snackbar } from '@mui/material'
 import { useState } from 'react'
-import { MovieWall } from '@/components/workspace/MovieWall'
+import { appConfirm } from '@/components/AppConfirmDialog'
+import { MovieWall, type MovieWallRenderContext } from '@/components/workspace/MovieWall'
 import { MovieWallContextOverlay, useMovieWallBatchControls } from '@/components/workspace/MovieWallBatchControls'
+import { bridge } from '@/services/bridge'
 
 const FAVORITES_DEFAULTS = { favorite: true, fileStatus: 'include-missing' } as const
-const HISTORY_DEFAULTS = { watched: true, fileStatus: 'include-missing' } as const
+const HISTORY_DEFAULTS = { watched: true, playedWithinDays: 30, fileStatus: 'include-missing' } as const
 
 export default function CollectionPage({ kind }: { kind: 'favorites' | 'history' }) {
   const favorite = kind === 'favorites'
   const [notice, setNotice] = useState('')
+  const [reloadSignal, setReloadSignal] = useState(0)
+  const [clearingHistory, setClearingHistory] = useState(false)
   const controls = useMovieWallBatchControls({ resetKey: kind, onNotice: setNotice })
+
+  const clearHistory = async () => {
+    if (clearingHistory) return
+    const confirmed = await appConfirm({
+      title: '清空播放记录',
+      message: '将清空最近播放列表与底层播放历史；你的收藏、评分、标签及本地媒体文件均会完整保留。',
+      confirmText: '确认清空',
+    })
+    if (!confirmed) return
+    setClearingHistory(true)
+    try {
+      const result = await bridge.clearPlaybackHistory()
+      setNotice(result.message)
+      setReloadSignal((current) => current + 1)
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    } finally {
+      setClearingHistory(false)
+    }
+  }
+
+  const buildActions = (context: MovieWallRenderContext) => {
+    const batchActions = controls.buildPrimaryActions(context)
+    if (favorite) return batchActions
+    return [
+      ...batchActions,
+      {
+        key: 'clear-history',
+        label: clearingHistory ? '清理中…' : '清空播放记录',
+        icon: <DeleteSweepRoundedIcon/>,
+        variant: 'outlined' as const,
+        color: 'error' as const,
+        disabled: clearingHistory || context.total === 0,
+        onClick: () => void clearHistory(),
+      },
+    ]
+  }
 
   return <>
     <MovieWall key={kind} title={favorite ? '我的收藏' : '最近播放'}
-      description={(total) => favorite ? `共 ${total} 部已收藏影片。` : `共 ${total} 部有播放记录的影片。`}
+      description={(total) => favorite ? `共 ${total} 部已收藏影片。` : `共 ${total} 部最近 30 天播放过的影片（超出 30 天自动隐藏）。`}
       stateKey={`lmm.movieWall.${kind}`}
       defaults={favorite ? FAVORITES_DEFAULTS : HISTORY_DEFAULTS}
       pageSize={48}
+      reloadSignal={reloadSignal}
       selectable={controls.editMode} selectedIds={controls.selected}
       onSelect={controls.handleSelectMovie}
       onOpenItem={controls.handleOpenMovie}
-      primaryActions={controls.buildPrimaryActions}
+      primaryActions={buildActions}
       onContextMenu={controls.openContextMenu}
       emptyTitle={favorite ? '暂无收藏' : '暂无播放历史'}
-      emptyDescription="数据存在时会显示在这里。"/>
+      emptyDescription={favorite ? '数据存在时会显示在这里。' : '最近 30 天有播放记录的影片会显示在这里。'}/>
     <MovieWallContextOverlay controls={controls}/>
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </>

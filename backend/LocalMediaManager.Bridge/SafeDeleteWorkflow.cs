@@ -38,7 +38,8 @@ public sealed partial class SafeDeleteWorkflowService(
     TaskLogService logs,
     Func<bool>? recycleBinAvailable = null,
     IPermanentFileDeletion? permanentFiles = null,
-    string? orphanImageRoot = null) : BackgroundService
+    string? orphanImageRoot = null,
+    bool autoCleanupManagedResources = false) : BackgroundService
 {
     private static readonly HashSet<string> Modes = new(StringComparer.OrdinalIgnoreCase) { "metadata", "media", "permanent" };
     private readonly ConcurrentDictionary<string, (string Token, DateTimeOffset Expires)> confirmations = new();
@@ -50,8 +51,11 @@ public sealed partial class SafeDeleteWorkflowService(
     // Durable receipts are read-modify-write JSON in Tasks. Serialize them even
     // when independent movie file deletions run concurrently.
     private readonly SemaphoreSlim receiptGate = new(1, 1);
+    private readonly ConcurrentDictionary<long, Task> postDeleteCleanups = new();
+    private readonly CancellationTokenSource postDeleteShutdown = new();
     internal bool IsExecuting(long id) => cancellations.ContainsKey(id);
     internal Task SignalCancellation(long id) => cancellations.TryGetValue(id, out var source) ? source.CancelAsync() : Task.CompletedTask;
+    internal Task WaitForPostDeleteCleanupAsync() => Task.WhenAll(postDeleteCleanups.Values.ToArray());
     private readonly ConcurrentDictionary<long, long> taskCreateTimings = new();
 
     public Task<SafeDeletePreview> PreviewAsync(SafeDeletePreviewCommand command, CancellationToken token = default) =>
@@ -309,6 +313,15 @@ public sealed partial class SafeDeleteWorkflowService(
             await IsDuplicateDeleteTaskAsync(id) ? "重复影片删除已重新进入队列；恢复保护将在未完成项成功后解除。" : "删除任务已重新进入队列。");
     }
 
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        try { await postDeleteShutdown.CancelAsync(); } catch { /* ignore */ }
+        try { await Task.WhenAll(postDeleteCleanups.Values.ToArray()); }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { Console.Error.WriteLine($"Post-delete cleanup stop skipped: {error.Message}"); }
+        await base.StopAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try { await RecoverInterruptedAsync(stoppingToken); }
@@ -392,7 +405,25 @@ public sealed partial class SafeDeleteWorkflowService(
                 foreach (SafeDeleteMoviePreview item in pendingItems) await ProcessItem(item, token);
             }
             var completeTimer = Stopwatch.StartNew();
-            await CompleteTaskAsync(taskId, payload.Items.Count, results, metrics, token);
+            TaskCompletionSource? cleanupGate = null;
+            if (autoCleanupManagedResources && payload.Mode == "permanent" && !(payload.PreserveMovies && payload.MediaFileIds is { Count: > 0 })) {
+                if (!string.IsNullOrWhiteSpace(orphanImageRoot)) {
+                    long[] succeededMovieIds = results
+                        .Where(item => item.Status == "Success")
+                        .Select(item => item.MovieId)
+                        .Distinct()
+                        .ToArray();
+                    if (succeededMovieIds.Length > 0) {
+                        cleanupGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        ScheduleManagedResourceCleanup(taskId, succeededMovieIds, cleanupGate.Task);
+                    }
+                }
+            }
+            try {
+                await CompleteTaskAsync(taskId, payload.Items.Count, results, metrics, token);
+            } finally {
+                cleanupGate?.TrySetResult();
+            }
             taskDiagnostic.Complete(results.All(item => item.Status == "Success") ? "Success" : "Failed");
             metrics.TaskProgressWriteMs += completeTimer.ElapsedMilliseconds;
         }
@@ -768,6 +799,7 @@ public sealed partial class SafeDeleteWorkflowService(
                                 foreach (var kv in attemptResults) chunkResults[kv.Key] = kv.Value;
                                 results.AddRange(orderedBatchResults);
                                 LibraryCacheVersion.BumpMetadata(databasePath);
+                                SmartOrganizationReader.Invalidate(databasePath);
                                 finalDiagnostic.Complete();
                                 batchFinalSucceeded = true;
                             }, token, maxAttempts: 4);
@@ -1279,6 +1311,7 @@ public sealed partial class SafeDeleteWorkflowService(
             await SaveMovieReceiptAsync(taskId, success, token, final, commit);
             await commit.CommitAsync(token);
             LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
             finalDiagnostic.Complete();
             movieDiagnostic.Complete();
             return success;
