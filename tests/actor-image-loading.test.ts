@@ -23,12 +23,15 @@ test('movie wall layout measurement is mounted outside the loading gate', () => 
   assert.match(results, /if \(measureOnly\) return <Box aria-hidden/)
 })
 
-test('stage1 treats image resource errors as non-fatal and supports dismissal', () => {
+test('stage1 treats image and media resource errors as non-fatal and supports dismissal', () => {
   const source = readFileSync(resolve(root, 'public/webview-bootstrap.js'), 'utf8')
-  assert.match(source, /type: isImage \? 'image-resource'/)
-  assert.match(source, /if \(!isImage\) show\(true\)/)
+  assert.match(source, /const isMediaTag = \(tag\) => tag === 'VIDEO' \|\| tag === 'AUDIO' \|\| tag === 'SOURCE' \|\| tag === 'TRACK'/)
+  assert.match(source, /const isNonFatalResource = isImage \|\| isMedia/)
+  assert.match(source, /MEDIA_RESOURCE_ERROR/)
+  assert.match(source, /if \(!isNonFatalResource && !bootstrapSettled\) show\(true\)/)
+  assert.match(source, /\(token\|ticket\|cookie\|authorization\|password\|secret\|key\)/)
   assert.match(source, /lmm-diag-close/)
-  assert.match(source, /if \(state\.dismissed\) return/)
+  assert.match(source, /if \(state\.dismissed \|\| bootstrapSettled\) return/)
 })
 
 test('stage1 classifies cancelled fetches without opening the fatal panel', () => {

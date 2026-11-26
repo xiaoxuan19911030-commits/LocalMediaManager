@@ -542,6 +542,7 @@ export default function MovieDetailPage() {
   const [renameRule, setRenameRule] = useState<RenameSettings>()
   const [renamePreview, setRenamePreview] = useState<OrganizerPreview>()
   const renameTargetMovieIdRef = useRef<number | undefined>(undefined)
+  const renameRequestSeqRef = useRef(0)
   const ratingSaveChain = useRef<Promise<unknown>>(Promise.resolve())
   const ratingSaveSequence = useRef(0)
 
@@ -1098,12 +1099,14 @@ export default function MovieDetailPage() {
   const openRenameDialog = () => {
     if (!movie) return
     const targetId = movie.id
+    const seq = ++renameRequestSeqRef.current
     setRenameDialogOpen(true)
     setRenameLoading(true)
     setRenameError('')
     setRenamePreview(undefined)
     void bridge.renameSettings()
       .then((settings) => {
+        if (renameRequestSeqRef.current !== seq) return undefined
         setRenameRule(settings)
         return bridge.organizerDryRun([targetId], settings.template, undefined, settings, {
           useRenameSettings: true,
@@ -1111,9 +1114,22 @@ export default function MovieDetailPage() {
           skipUncodedMovies: false,
         })
       })
-      .then((preview) => setRenamePreview(preview))
-      .catch((reason: Error) => setRenameError(reason.message))
-      .finally(() => setRenameLoading(false))
+      .then((preview) => {
+        if (!preview) return
+        if (renameRequestSeqRef.current !== seq) {
+          if (preview.taskId) void bridge.deleteTask(preview.taskId).catch(() => undefined)
+          return
+        }
+        setRenamePreview(preview)
+      })
+      .catch((reason: Error) => {
+        if (renameRequestSeqRef.current !== seq) return
+        setRenameError(reason.message)
+      })
+      .finally(() => {
+        if (renameRequestSeqRef.current !== seq) return
+        setRenameLoading(false)
+      })
   }
   const handleRenameExecuted = (result: OrganizerLaunchResult) => {
     if (movie) renameTargetMovieIdRef.current = movie.id
@@ -1872,7 +1888,7 @@ export default function MovieDetailPage() {
       skipUncodedOverride={false}
       onPreviewUpdate={(next) => setRenamePreview(next)}
       onExecuted={handleRenameExecuted}
-      onClose={() => setRenameDialogOpen(false)}
+      onClose={() => { renameRequestSeqRef.current += 1; setRenameDialogOpen(false); setRenamePreview(undefined) }}
     />
 
     <Dialog open={tagDialog} onClose={() => setTagDialog(false)} maxWidth={false} sx={{ '& .MuiDialog-container': { alignItems: 'flex-start', justifyContent: 'flex-start' } }} slotProps={{ paper: { sx: { m: 0, position: 'fixed', top: tagDialogLayout?.top ?? 8, left: tagDialogLayout?.left ?? 8, width: tagDialogLayout?.width ?? 'calc(100vw - 16px)', height: tagDialogLayout?.height ?? 'calc(100vh - 16px)', maxHeight: 'calc(100vh - 16px)', display: 'flex', flexDirection: 'column' } } }}>

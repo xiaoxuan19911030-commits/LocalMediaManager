@@ -215,7 +215,10 @@ export function useMovieWallBatchControls({
           uncodedTemplate,
           skipUncodedMovies: movieIds.length === 1 ? false : (renameRule?.skipUncodedMovies ?? false),
         })
-        if (renameRequestSeqRef.current !== seq) return
+        if (renameRequestSeqRef.current !== seq) {
+          if (preview?.taskId) void bridge.deleteTask(preview.taskId).catch(() => undefined)
+          return
+        }
         setRenameState({
           open: true,
           mode,

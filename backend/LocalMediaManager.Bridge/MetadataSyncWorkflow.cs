@@ -1932,13 +1932,13 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         if (await TableExistsAsync(connection, transaction, "DeleteProtections"))
             condition += " AND NOT EXISTS (SELECT 1 FROM DeleteProtections dp WHERE dp.TaskId=Tasks.Id)";
         if (await TableExistsAsync(connection, transaction, "FileOperationJournal"))
-            condition += " AND NOT EXISTS (SELECT 1 FROM FileOperationJournal j WHERE j.TaskId=Tasks.Id AND (j.Status IN ('Moved','RecoveryRequired','Failed') OR (j.Status='Planned' AND NOT (Tasks.TaskType='Organizer' AND Tasks.Status='NoResult'))))";
+            condition += " AND NOT EXISTS (SELECT 1 FROM FileOperationJournal j WHERE j.TaskId=Tasks.Id AND (j.Status IN ('Moved','RecoveryRequired','Failed') OR (j.Status='Planned' AND NOT (Tasks.TaskType='Organizer' AND Tasks.Status IN ('NoResult','PreviewReady')))))";
         long count = await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM Tasks WHERE {condition}", transaction, parameters.ToArray());
         if (count > 0) {
             // Pin the exact IDs: execution state may finish between statements.
             await ExecuteAsync(connection, $"CREATE TEMP TABLE CleanupTaskIds AS SELECT Id FROM Tasks WHERE {condition}", transaction, parameters.ToArray());
             if (await TableExistsAsync(connection, transaction, "FileOperationJournal"))
-                await ExecuteAsync(connection, "DELETE FROM FileOperationJournal WHERE Status='Planned' AND TaskId IN (SELECT Id FROM CleanupTaskIds WHERE Id IN (SELECT Id FROM Tasks WHERE TaskType='Organizer' AND Status='NoResult'))", transaction);
+                await ExecuteAsync(connection, "DELETE FROM FileOperationJournal WHERE Status='Planned' AND TaskId IN (SELECT Id FROM CleanupTaskIds WHERE Id IN (SELECT Id FROM Tasks WHERE TaskType='Organizer' AND Status IN ('NoResult','PreviewReady')))", transaction);
             if (await TableExistsAsync(connection, transaction, "OrphanResourceScan"))
                 await ExecuteAsync(connection, "UPDATE OrphanResourceScan SET LastTaskId=NULL WHERE LastTaskId IN (SELECT Id FROM CleanupTaskIds)", transaction);
             await ExecuteAsync(connection, "DELETE FROM TaskLogs WHERE TaskId IN (SELECT Id FROM CleanupTaskIds); DELETE FROM Tasks WHERE Id IN (SELECT Id FROM CleanupTaskIds); DROP TABLE CleanupTaskIds", transaction);

@@ -36,8 +36,8 @@
 2. 首次启动会自动初始化本地数据库与数据目录（位于 `%LOCALAPPDATA%\local.media.manager\数据`），可直接建立媒体库、扫描、播放（调用系统默认或自定义播放器）与标签管理。
 3. **可选能力说明**：
    - **FFmpeg 截图 / 预览图 / GIF**：未安装 FFmpeg 时会自动检测并**默认关闭**截图插件（不影响扫描、播放与刮削）。如需开启，可在「设置 → 插件中心 → FFmpeg 截图工具」点击「下载 FFmpeg」获取官方 Windows 构建（`ffmpeg.exe` 与 `ffprobe.exe`），放入软件的 `plugins\ffmpeg` 目录或在设置中选择 `ffmpeg.exe`，点击「重新检测」后开启即可。
-   - **外部刮削源与代理**：默认仅开启直连数据源（JavBus）；如需使用代理或外部独立服务（MetaTube / Amane），请在「设置 → 插件中心」填写代理或服务地址并按需开启。
-4. **连接 NAS Server（可选）**：可在「设置 → 数据服务器」切换为 `Docker / NAS Server`，输入 NAS 的 Remote Edge 地址（例如 `https://<NAS_IP>:47931`）实现局域网无缝访问与本地播放器直推。
+   - **外部刮削源与代理**：默认仅开启内置直连数据源（JavBus）；[Amane](https://github.com/sqzw-x/amane) / [MetaTube](https://github.com/metatube-community/metatube-sdk-go) 与代理工具均**独立运行在软件目录之外**（不要放进 LMM 安装目录或 `plugins`），部署后直接在「设置 → 插件中心」填写服务地址 / HTTP 代理（`http://` 或 `https://`）并按需开启即可。
+4. **连接 NAS Server（可选）**：可在「设置 → 数据服务器」切换为 `Docker / NAS Server`，输入 NAS 的 Remote Edge 地址（例如 `https://<NAS_IP>:47931`）实现局域网无缝访问与本地播放器直推；首次通过 HTTPS 连接时，点击页面中的 **「下载 NAS 证书」**（或浏览器访问 `https://<NAS_IP>:47931/ca.crt`）并将 `lmm-local-ca.crt` 安装到 Windows「受信任的根证书颁发机构」即可（装一次管 20 年；单机模式与 NAS 网页版不需要证书）。
 
 ### 2. 通用 NAS / 标准 Docker Compose 部署
 

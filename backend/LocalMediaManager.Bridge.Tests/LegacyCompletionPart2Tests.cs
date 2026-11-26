@@ -155,6 +155,55 @@ public sealed class LegacyCompletionPart2Tests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CleanupAllAndPendingRemoveOrganizerPreviewReadyWithOnlyPlannedJournalAndPreserveRecoveryEntries()
+    {
+        await using var connection = await Open();
+        const string at = "2026-10-25T00:00:00Z";
+        await Execute(connection, """
+            INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt,ImportedAt)
+            VALUES(1,'TEST-001','Test',0,0,'pending','Test',$at,$at,$at);
+            INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+            VALUES(1,1,'fixture.mp4','fixture.mp4','fixture.mp4','.mp4',1,'Video','Test',1,'Present',$at,$at);
+            INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,CreatedAt,UpdatedAt) VALUES
+            (50,'Organizer','PreviewReady','DryRun',0,1,0,$at,$at),
+            (51,'Organizer','PreviewReady','DryRun',0,1,0,$at,$at),
+            (52,'Organizer','PreviewReady','DryRun',0,1,0,$at,$at),
+            (53,'Sync','Completed','Completed',100,1,1,$at,$at),
+            (54,'Scan','Running','Running',50,1,0,$at,$at);
+            INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,CreatedAt,UpdatedAt)
+            VALUES(50,1,1,'fixture.mp4','future1.mp4','Move','Planned','fixture',$at,$at),
+                  (51,1,1,'fixture.mp4','future2.mp4','Move','Planned','fixture',$at,$at),
+                  (52,1,1,'fixture.mp4','recovery.mp4','Move','RecoveryRequired','fixture',$at,$at);
+            """, ("$at", at));
+        var service = new TaskCommandService(Database, null!, null!, null!, null!, null!, null!, CreateActorProfileCompleteTaskService());
+
+        TaskCleanupResult pendingResult = await service.CleanupAsync("pending");
+        Assert.Equal(2, pendingResult.Count);
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id IN (50,51)"));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM FileOperationJournal WHERE TaskId IN (50,51)"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=52"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM FileOperationJournal WHERE TaskId=52 AND Status='RecoveryRequired'"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=54"));
+
+        await Execute(connection, """
+            INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,CreatedAt,UpdatedAt)
+            VALUES(55,'Organizer','PreviewReady','DryRun',0,1,0,$at,$at);
+            INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,CreatedAt,UpdatedAt)
+            VALUES(55,1,1,'fixture.mp4','future3.mp4','Move','Planned','fixture',$at,$at);
+            """, ("$at", at));
+
+        TaskCleanupResult allResult = await service.CleanupAsync("all-tasks");
+        Assert.Equal(2, allResult.Count);
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id IN (53,55)"));
+        Assert.Equal(0, await Scalar(connection, "SELECT COUNT(*) FROM FileOperationJournal WHERE TaskId=55"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=52"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM FileOperationJournal WHERE TaskId=52 AND Status='RecoveryRequired'"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Tasks WHERE Id=54"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+        Assert.Equal(1, await Scalar(connection, "SELECT COUNT(*) FROM MediaFiles WHERE Id=1"));
+    }
+
+    [Fact]
     public async Task CleanupSkipsTerminalTasksStillHeldByDeleteProtection()
     {
         await using var connection = await Open();

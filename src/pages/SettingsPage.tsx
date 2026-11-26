@@ -739,9 +739,27 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
   const [info, setInfo] = useState<BridgeHealth & Partial<{ version: string; platform: string; databaseSchemaVersion: number }>>()
   const [message, setMessage] = useState('')
   if (!canConfigure) return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1}><Typography variant="h6">数据服务器</Typography><Typography>当前通过 fnOS Unified Gateway 连接服务器。</Typography><Typography color="text.secondary">浏览器模式不需要配置 ClientRuntime，也不会保存 NAS 访问 Token。</Typography></Stack></Paper>
+  const normalizedUrl = url.trim().replace(/\/+$/, '')
+  const isHttpsUrl = /^https:\/\/[^\s]+$/i.test(normalizedUrl)
+  const openCaCert = async () => {
+    if (!isHttpsUrl) {
+      setMessage('请先填写有效的 https:// NAS 服务器地址（例如 https://192.168.1.50:47931）。')
+      return
+    }
+    try {
+      await desktopPlatform.openUrl(`${normalizedUrl}/ca.crt`)
+      setMessage('已在浏览器打开 NAS 证书下载页。请在浏览器放行首次提示并下载 lmm-local-ca.crt，双击安装到「受信任的根证书颁发机构」后再点击「测试连接」。')
+    } catch (error) {
+      setMessage(`打开证书下载页失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   const test = async () => {
-    const normalized = url.trim().replace(/\/$/, '')
+    const normalized = normalizedUrl
     if (!/^https?:\/\/[^\s]+$/i.test(normalized)) { setMessage('请输入有效的 http/https Server 地址。'); return }
+    if (/^https?:\/\/(?:127\.0\.0\.1|localhost):47831$/i.test(normalized)) {
+      setMessage('请输入 NAS 或 Docker Server 的局域网地址（例如 https://192.168.1.50:47931），不要填写本机 Bridge 地址。')
+      return
+    }
     try {
       // Persist the candidate first so an unreachable NAS address remains
       // available for the next retry instead of silently reverting to the
@@ -752,10 +770,16 @@ function DataServerSection({ onRuntimeReady }: { onRuntimeReady?: () => void } =
       if (health.product !== 'Local Media Manager') throw new Error('Server 类型不兼容。')
       const server = await bridge.serverInfo()
       setInfo({ ...health, ...server }); setMessage('地址可达。局域网 API 已连接，无需设备配对。'); onRuntimeReady?.()
-    } catch (error) { setMessage(`连接失败：${error instanceof Error ? error.message : String(error)}`) }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      const certHint = normalized.toLowerCase().startsWith('https://') && /failed to fetch|load failed|networkerror|cert|tls|ssl/i.test(detail)
+        ? '（如果是首次通过 HTTPS 连接 NAS，请先点击「下载 NAS 证书」，在浏览器放行并下载安装到「受信任的根证书颁发机构」后再重试）'
+        : ''
+      setMessage(`连接失败：${detail}${certHint}`)
+    }
   }
   const local = async () => { try { const saved = await bridge.saveClientRuntime({ serverMode: 'Local', serverUrl: 'http://127.0.0.1:47831' }); setRuntime(saved); setUrl(saved.serverUrl); setInfo(undefined); setMessage('已切换为本机服务，已立即生效。'); onRuntimeReady?.() } catch (error) { setMessage(`切换失败：${error instanceof Error ? error.message : String(error)}`) } }
-  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => setRuntime({ ...runtime, serverMode: 'Remote' })}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth helperText={runtime.serverMode === 'Remote' ? '建议使用稳定主机名（例如 my-nas.local）或当前局域网地址；地址变更后可直接修改并测试连接。' : undefined}/><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button>{runtime.serverMode === 'Remote' && <Typography variant="body2" color="text.secondary">Remote 仅允许局域网访问，不使用设备配对、访问令牌或令牌刷新。</Typography>}{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('地址可达') || message.startsWith('已切换') ? 'success' : 'error'}>{message}</Alert>}</Stack></Paper>
+  return <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}><Stack spacing={1.5}><Typography variant="h6">数据服务器</Typography><Typography>运行方式：{runtime.serverMode === 'Remote' ? 'Docker / NAS Server' : '本机服务'}</Typography><Stack direction="row" spacing={1}><Button variant={runtime.serverMode === 'Local' ? 'contained' : 'outlined'} onClick={() => void local()}>本机服务</Button><Button variant={runtime.serverMode === 'Remote' ? 'contained' : 'outlined'} onClick={() => { setRuntime({ ...runtime, serverMode: 'Remote' }); if (/^https?:\/\/(?:127\.0\.0\.1|localhost):47831\/?$/i.test(url.trim())) setUrl('') }}>Docker / NAS Server</Button></Stack><TextField label="服务器地址" placeholder="https://192.168.1.50:47931" value={url} onChange={e => setUrl(e.target.value)} disabled={runtime.serverMode !== 'Remote'} fullWidth helperText={runtime.serverMode === 'Remote' ? '建议使用稳定主机名（例如 my-nas.local）或当前局域网地址；地址变更后可直接修改并测试连接。' : undefined}/><Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button variant="outlined" onClick={() => void test()} disabled={runtime.serverMode !== 'Remote'}>测试连接</Button><Button variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => void openCaCert()} disabled={runtime.serverMode !== 'Remote' || !isHttpsUrl}>下载 NAS 证书</Button></Stack>{runtime.serverMode === 'Remote' && <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}><Stack spacing={0.5}><Typography variant="subtitle2" sx={{ fontWeight: 700 }}>首次 HTTPS 连接证书说明（装一次管 20 年）</Typography><Typography variant="body2" color="text.secondary">1. 填写 https://&lt;NAS地址&gt;:47931 后点击「下载 NAS 证书」，在浏览器放行首次提示并下载 lmm-local-ca.crt（会同时把你的 NAS 局域网 IP 自动签入服务端证书）。</Typography><Typography variant="body2" color="text.secondary">2. 双击 lmm-local-ca.crt → 安装证书 → 将所有的证书都放入下列存储 → 受信任的根证书颁发机构 → 完成。</Typography><Typography variant="body2" color="text.secondary">3. 回到这里点击「测试连接」。后续 NAS 升级或更换局域网 IP 均无需重装证书；仅使用本机服务或 NAS 网页版时不需要安装证书。</Typography></Stack></Paper>}{runtime.serverMode === 'Remote' && <Typography variant="body2" color="text.secondary">Remote 仅允许局域网访问，不使用设备配对、访问令牌或令牌刷新。</Typography>}{info && <Typography color="success.main">已连接 · {info.version} · {info.platform} · Schema {info.databaseSchemaVersion}</Typography>}{message && <Alert severity={message.startsWith('地址可达') || message.startsWith('已切换') ? 'success' : message.startsWith('已在浏览器打开') ? 'info' : 'error'}>{message}</Alert>}</Stack></Paper>
 }
 
 function GeneralSection({ system, setSystem, search, setSearch }: { system: SystemSettings; setSystem: (value: SystemSettings) => void; search: SearchSettings; setSearch: (value: SearchSettings) => void }) {
@@ -879,25 +903,63 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
           : /timeout|timed out|超时/i.test(amaneStatus.message) ? '连接超时'
             : '连接失败'
   const amaneStatusTone: 'success' | 'info' | 'neutral' | 'error' = amaneStatusLabel === '已连接并认证' ? 'success' : amaneStatusLabel === '未启用' || amaneStatusLabel === '未检测' ? 'neutral' : 'error'
+  const openExternalLink = (rawUrl: string) => {
+    const url = rawUrl.trim()
+    if (!url) return
+    if (capabilities.isDesktop) {
+      desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  }
   return <Stack spacing={2}>
-    <SurfaceSection title="外部同步服务" description="已启用的来源参与同步。连接检测改为按需触发，打开页面不再等待网络探测；测试操作不会写入影片数据库。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
+    <SurfaceSection title="外部同步服务" description="Amane / MetaTube 为独立外部服务（无需放入软件目录，点右侧「设置」查看获取与接入说明），JavBus 为内置直连来源。连接检测按需触发，测试操作不会写入影片数据库。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
       <Stack spacing={1}>
         <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
-          <TextField size="small" fullWidth label="Amane 服务地址" value={amane.baseUrl} onChange={event => setAmane({ ...amane, baseUrl: event.target.value })}/>
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+            <Stack spacing={0.75}>
+              <Typography variant="body2" sx={{ fontWeight: 700 }}>获取与接入说明</Typography>
+              <Typography variant="caption" color="text.secondary" component="div">
+                1. Amane 是第三方独立开源服务，**不要放进 LMM 安装目录或 plugins 文件夹**；需单独部署运行（推荐 Docker 镜像 `ghcr.io/sqzw-x/amane:latest`，或按官方项目页在 Windows / NAS 启动）。<br/>
+                2. 下面填写部署后的访问地址（例如本机 `http://127.0.0.1:5800/` 或 NAS `http://&lt;NAS_IP&gt;:5800/`），并填入 Amane 数据目录中生成的 API Token。<br/>
+                3. 保存插件设置后点击「测试同步」；局域网地址会自动直连，不走代理。
+              </Typography>
+              <Button size="small" variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => openExternalLink('https://github.com/sqzw-x/amane')}>打开 Amane 项目页</Button>
+            </Stack>
+          </Paper>
+          <TextField size="small" fullWidth label="Amane 服务地址" placeholder="http://127.0.0.1:5800/" value={amane.baseUrl} onChange={event => setAmane({ ...amane, baseUrl: event.target.value })}/>
           <TextField size="small" fullWidth label="API Token" type="password" autoComplete="new-password" helperText="用于认证任务 API 和受保护图片请求。" value={amane.apiToken} onChange={event => setAmane({ ...amane, apiToken: event.target.value })}/>
         </PluginRow>
         <PluginRow title="MetaTube 同步服务" description="备用同步服务：影片搜索、演员、标签、封面和图片。" status={statusFor('MetaTube', Boolean(metaTube.baseUrl.trim()))} tone={statusTone(statusFor('MetaTube', Boolean(metaTube.baseUrl.trim())))} enabled={metaTube.enabled} onEnabledChange={enabled => setMetaTube({ ...metaTube, enabled })} expanded={expandedPlugin === 'metatube'} onToggle={() => setExpandedPlugin(expandedPlugin === 'metatube' ? '' : 'metatube')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={refreshDiagnostics}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('MetaTube', bridge.testMetaTube(metaTube))}>测试同步</Button></>}>
-          <TextField size="small" fullWidth label="服务地址" value={metaTube.baseUrl} onChange={event => setMetaTube({ ...metaTube, baseUrl: event.target.value })}/>
-          <Button size="small" variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => window.open(metaTube.baseUrl, '_blank')}>打开服务</Button>
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+            <Stack spacing={0.75}>
+              <Typography variant="body2" sx={{ fontWeight: 700 }}>获取与接入说明</Typography>
+              <Typography variant="caption" color="text.secondary" component="div">
+                1. MetaTube 是第三方独立刮削后端，**不要放进 LMM 安装目录或 plugins 文件夹**；需单独运行（推荐 Docker 镜像 `ghcr.io/metatube-community/metatube-server:latest`，或从官方 Releases 下载可执行文件启动）。<br/>
+                2. 下面填写它的 HTTP 服务地址（例如本机 `http://127.0.0.1:8080/` 或 NAS `http://&lt;NAS_IP&gt;:5801/`）。<br/>
+                3. 保存插件设置后点击「测试同步」；局域网地址会自动直连，不走代理。
+              </Typography>
+            </Stack>
+          </Paper>
+          <TextField size="small" fullWidth label="服务地址" placeholder="http://127.0.0.1:8080/" value={metaTube.baseUrl} onChange={event => setMetaTube({ ...metaTube, baseUrl: event.target.value })}/>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            <Button size="small" variant="outlined" onClick={() => openExternalLink('https://github.com/metatube-community/metatube-sdk-go')}>打开 MetaTube 项目页</Button>
+            <Button size="small" variant="outlined" disabled={!metaTube.baseUrl.trim()} onClick={() => openExternalLink(metaTube.baseUrl)}>打开服务</Button>
+          </Stack>
         </PluginRow>
         <PluginRow title="JavBus 在线数据源" description="影片标题、导演、系列、标签及封面补充。" status={statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim()))} tone={statusTone(statusFor('JavBus', Boolean((javBus.baseUrl || 'https://www.javbus.com/').trim())))} enabled={javBus.enabled} onEnabledChange={enabled => setJavBus({ ...javBus, enabled })} expanded={expandedPlugin === 'javbus'} onToggle={() => setExpandedPlugin(expandedPlugin === 'javbus' ? '' : 'javbus')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={refreshDiagnostics}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('JavBus', bridge.testJavBus(javBus))}>测试搜索</Button></>}>
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+            <Typography variant="caption" color="text.secondary" component="div">
+              内置直连来源，无需额外下载服务或放入插件目录。如国内直连超时，请在下方「来源网络」配置 HTTP 代理；若遇镜像访问或 Cloudflare 验证，可在此补充镜像域名或浏览器 Cookie。
+            </Typography>
+          </Paper>
           <TextField size="small" fullWidth label="当前域名" value={javBus.baseUrl} placeholder="https://www.javbus.com/" onChange={event => setJavBus({ ...javBus, baseUrl: event.target.value })}/>
           <TextField size="small" fullWidth type="password" label="Cookie" value={javBus.cookie} autoComplete="new-password" helperText="修改或清空后点击保存，会替换或删除已保存的 Cookie。" onChange={event => setJavBus({ ...javBus, cookie: event.target.value, cookieUpdateRequested: true })}/>
           {javBus.cookie && <Button size="small" variant="text" color="warning" sx={{ alignSelf: 'flex-start' }} onClick={() => setJavBus({ ...javBus, cookie: '', cookieUpdateRequested: true })}>清除已保存 Cookie</Button>}
           <MirrorField label="镜像域名" value={javBus.mirrorUrls} onChange={mirrorUrls => setJavBus({ ...javBus, mirrorUrls })}/>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
             <Button size="small" variant="outlined" onClick={() => setNotice('JavBus 网络配置在当前设置区域中修改后请保存设置。')}>网络配置</Button>
-            <Button size="small" variant="outlined" onClick={() => window.open(javBus.baseUrl || 'https://www.javbus.com/', '_blank')}>打开网站</Button>
+            <Button size="small" variant="outlined" onClick={() => openExternalLink(javBus.baseUrl || 'https://www.javbus.com/')}>打开网站</Button>
           </Stack>
         </PluginRow>
       </Stack>
@@ -912,6 +974,17 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
           </TextField>
           <TextField size="small" label="手动代理地址" placeholder="http://127.0.0.1:7890" value={network.proxyUrl} disabled={network.proxyMode !== 'Manual'} onChange={event => setProviderNetwork({ ...network, proxyUrl: event.target.value })}/>
         </Box>
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
+          <Stack spacing={0.5}>
+            <Typography variant="body2" sx={{ fontWeight: 700 }}>代理接入说明</Typography>
+            <Typography variant="caption" color="text.secondary" component="div">
+              • 代理工具独立运行在软件外部，无需放进 LMM 目录；此处仅支持 `http://` 或 `https://` 协议地址（不支持 `socks5://`）。<br/>
+              • Windows 本机使用：开启代理软件的系统代理后选「系统代理」，或选「手动代理」填本机 HTTP 端口（例如 `http://127.0.0.1:7890`）。<br/>
+              • NAS / Docker 使用：请开放代理容器的局域网 HTTP 端口并选「手动代理」，填 `http://&lt;NAS_IP&gt;:&lt;端口&gt;`（例如 `http://192.168.10.21:17890`）。<br/>
+              • 代理仅用于外网刮削与图片下载；局域网服务（`127.0.0.1`、`localhost`、`192.168.x.x`、`10.x.x.x` 等，如局域网部署的 Amane / MetaTube）会自动直连，不会被代理误转发。
+            </Typography>
+          </Stack>
+        </Paper>
       </Stack>
     </SurfaceSection>
     {diagnosticsError && <Alert severity="warning">{diagnosticsError}</Alert>}
@@ -967,14 +1040,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             }}>打开插件目录</Button>
           )}
           {!capabilities.isWeb && !capabilities.isRemoteServer && (
-            <Button size="small" variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => {
-              const url = 'https://www.gyan.dev/ffmpeg/builds/'
-              if (capabilities.isDesktop) {
-                desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))
-              } else {
-                window.open(url, '_blank', 'noopener,noreferrer')
-              }
-            }}>下载 FFmpeg</Button>
+            <Button size="small" variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => openExternalLink('https://www.gyan.dev/ffmpeg/builds/')}>下载 FFmpeg</Button>
           )}
           {ffmpeg?.version && <Chip size="small" label={ffmpeg.version}/>}
           {ffmpeg?.probeVersion && <Chip size="small" label={ffmpeg.probeVersion}/>}

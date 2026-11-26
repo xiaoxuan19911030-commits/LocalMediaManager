@@ -7,7 +7,7 @@
   "packageManager": "pnpm@11.3.0",
   "scripts": {
     "dev": "vite",
-    "build:web": "tsc --noEmit && vite build",
+    "build:web": "tsc --noEmit && vite build --emptyOutDir",
     "build:web:fnos": "tsc --noEmit && vite build --base /app/localmediamanager/ --outDir fnos/app/docker/web --emptyOutDir",
     "test:image-resources": "node --experimental-strip-types --test tests/image-ticket-cache.test.ts",
     "test:playback-source": "node --experimental-strip-types --test tests/playback-source.test.ts",

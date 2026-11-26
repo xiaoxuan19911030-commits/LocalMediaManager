@@ -32,6 +32,7 @@ import { bridge, invalidateBridgeCache } from '@/services/bridge'
 import { formatVisibleDir, formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { pathBaseName } from '@/utils/format'
 import { suggestLearnRules } from '@/utils/renameLearning'
+import { createRenamePreviewTaskTracker } from '@/utils/renamePreviewLifecycle'
 import { renameTemplateDisplay, renameTemplateValue } from '@/utils/renameTemplate'
 import type { OrganizerItem, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
@@ -104,6 +105,11 @@ export function RenamePreviewDialog({
   const [editingDraft, setEditingDraft] = useState('')
   const editingInputRef = useRef<HTMLInputElement>(null)
   const sessionInitializedRef = useRef(false)
+  const previewTrackerRef = useRef(
+    createRenamePreviewTaskTracker((taskId) => {
+      void bridge.deleteTask(taskId).catch(() => undefined)
+    }),
+  )
   useVisiblePathMappings()
 
   const activeSeparator = renameSettings?.informationSeparator || '+'
@@ -112,7 +118,14 @@ export function RenamePreviewDialog({
   const effectiveSkipUncoded = skipUncodedOverride ?? renameSettings?.skipUncodedMovies ?? false
 
   useEffect(() => {
+    return () => {
+      previewTrackerRef.current.resetSession()
+    }
+  }, [])
+
+  useEffect(() => {
     if (!open) {
+      previewTrackerRef.current.resetSession()
       sessionInitializedRef.current = false
       setEditedNames({})
       setInitialDrafts({})
@@ -141,6 +154,7 @@ export function RenamePreviewDialog({
 
   useEffect(() => {
     if (!open || !preview) return
+    previewTrackerRef.current.track(preview.taskId)
     const nextEdited: Record<number, string> = {}
     for (const item of preview.items) {
       nextEdited[item.mediaFileId] = pathBaseName(item.destinationPath)
@@ -295,6 +309,7 @@ export function RenamePreviewDialog({
         skipUncodedMovies: effectiveSkipUncoded,
       },
     )
+    previewTrackerRef.current.supersede(sourcePreview?.taskId ?? preview?.taskId, next.taskId)
     onPreviewUpdate(next)
     return next
   }
@@ -349,6 +364,7 @@ export function RenamePreviewDialog({
         linkDetectedActors: detectedActorCount > 0 && linkDetectedActors,
         learnRules: chosenLearnRules.length > 0 ? chosenLearnRules : undefined,
       })
+      previewTrackerRef.current.markExecuted(activePreview.taskId)
       if (chosenLearnRules.length > 0) {
         invalidateBridgeCache('/api/settings')
       }

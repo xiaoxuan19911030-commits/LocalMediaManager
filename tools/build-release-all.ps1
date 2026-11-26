@@ -141,6 +141,8 @@ try {
       node .\node_modules\typescript\bin\tsc --noEmit --noUnusedLocals
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       node --experimental-strip-types --test tests/*.test.ts
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      node tests/webview-diagnostic.test.mjs
     }
   }
 
