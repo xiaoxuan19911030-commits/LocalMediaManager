@@ -5,13 +5,20 @@
     { "id": "DomainPrefix", "pattern": "(?i)(?:https?://)?(?:www\\.)?[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.(?:com|net|org|xyz|vip|top|cc|me|tv|cn|jp|tw|hk|io|co|la|pw|gg|to|sx|info|site|app|club|pro|one|live|fun|icu|win|bid|stream|online|space|store|tech|wiki|work|moe)(?:[/@_\\-\\s.]+|(?=$))", "replacement": " " },
     { "id": "ForumTagNoise", "pattern": "(?i)(?:^|[\\s_\\-@])(?:第一[會会]所新片@)?SIS001@", "replacement": " " },
     { "id": "GluedFrameRateNoise", "pattern": "(?i)(?<=\\d{3})(?:4K)?(?:60|120)FPS(?=$|[^A-Z0-9])", "replacement": " " },
-    { "id": "CodecNoise", "pattern": "(?i)(?<![A-Z0-9])(?:H\\.?26[45]|HEVC|AV1|XVID|BLURAY|WEB[-_. ]?DL|4K60FPS|60FPS|120FPS)(?![A-Z0-9])", "replacement": " " }
+    { "id": "CodecNoise", "pattern": "(?i)(?<![A-Z0-9])(?:H\\.?26[45]|HEVC|AV1|XVID|BLURAY|WEB[-_. ]?DL|4K60FPS|60FPS|120FPS)(?![A-Z0-9])", "replacement": " " },
+    { "id": "DmmHPrefixNoise", "pattern": "(?i)(?<![A-Z0-9])h_\\d{2,4}(?=[A-Z]{2,10}[-_. ]?\\d{2,7})", "replacement": "" }
   ],
   "candidateRules": [
     { "id": "Fc2Ppv", "priority": 100, "pattern": "(?i)(?<![A-Z0-9])FC2[\\s._-]*(?:PPV[\\s._-]*)?(?<number>\\d{5,9})(?!\\d)", "replacement": "FC2-PPV-${number}", "confidence": 0.99 },
+    { "id": "FcPpvShorthand", "priority": 99, "pattern": "(?i)(?<![A-Z0-9])FC(?:[\\s._-]*PPV)?[\\s._-]*(?<number>\\d{6,8})(?!\\d)", "replacement": "FC2-PPV-${number}", "confidence": 0.97 },
     { "id": "OnePondo", "priority": 98, "pattern": "(?i)(?<![A-Z0-9])1PONDO[\\s._-]*(?<date>\\d{6})[_-](?<sequence>\\d{3})(?!\\d)", "replacement": "1PONDO-${date}_${sequence}", "confidence": 0.99 },
+    { "id": "TenMusume", "priority": 98, "pattern": "(?i)(?<![A-Z0-9])10MUSUME[\\s._-]*(?<date>\\d{6})[_-](?<sequence>\\d{2})(?!\\d)", "replacement": "10MUSUME-${date}_${sequence}", "confidence": 0.99 },
+    { "id": "Pacopacomama", "priority": 98, "pattern": "(?i)(?<![A-Z0-9])PACO(?:PACOMAMA)?[\\s._-]*(?<date>\\d{6})[_-](?<sequence>\\d{3})(?!\\d)", "replacement": "PACO-${date}_${sequence}", "confidence": 0.99 },
     { "id": "Caribbean", "priority": 97, "pattern": "(?i)(?<![A-Z0-9])CARIB[\\s._-]*(?<date>\\d{6})[-_](?<sequence>\\d{3})(?!\\d)", "replacement": "CARIB-${date}-${sequence}", "confidence": 0.99 },
     { "id": "Heydouga", "priority": 96, "pattern": "(?i)(?<![A-Z0-9])HEYDOUGA[\\s._-]*(?<site>\\d{3,5})[-_](?<number>\\d{3,5})(?!\\d)", "replacement": "HEYDOUGA-${site}-${number}", "confidence": 0.99 },
+    { "id": "Heyzo", "priority": 96, "pattern": "(?i)(?<![A-Z0-9])HEYZO[\\s._-]*(?:(?:HD|FHD|SD|4K|LT)[\\s._-]+)?(?<number>\\d{4})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "HEYZO-${number}", "confidence": 0.98 },
+    { "id": "AlphaNumericStudio", "priority": 95, "pattern": "(?i)(?<![A-Z0-9])(?:55(?=[Tt]28))?(?<prefix>T28|S2MBD|S2M|3DSVR)[-_. ]+(?<number>\\d{2,6})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}-${number}", "confidence": 0.97 },
+    { "id": "C0930Family", "priority": 95, "pattern": "(?i)(?<![A-Z0-9])(?<prefix>C0930|H0930|H4610)[-_. ]+(?<series>[A-Z]{2,5})[-_. ]?(?<number>\\d{3,6})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${prefix}-${series}${number}", "confidence": 0.97 },
     { "id": "Luxu", "priority": 94, "pattern": "(?i)(?<![A-Z0-9])(?<studio>\\d{3})LUXU[\\s._-]*(?<number>\\d{3,6})(?!\\d)", "replacement": "${studio}LUXU-${number}", "confidence": 0.98 },
     { "id": "NumericStudioSeparated", "priority": 92, "pattern": "(?i)(?<![A-Z0-9])(?<studio>\\d{2,4})(?<prefix>[A-Z]{2,10})[-_. ]+(?<number>\\d{2,7})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${studio}${prefix}-${number}", "confidence": 0.97 },
     { "id": "NumericStudioCompact", "priority": 91, "pattern": "(?i)(?<![A-Z0-9])(?<studio>\\d{2,4})(?<prefix>[A-Z]{2,10})(?<number>\\d{2,7})(?=$|[^A-Z0-9]|{{TAIL}})", "replacement": "${studio}${prefix}-${number}", "confidence": 0.90 },

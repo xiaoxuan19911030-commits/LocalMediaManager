@@ -133,6 +133,11 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                 """, cancellationToken, ("$actor", actorId), ("$path", target), ("$width", validation.Width),
                 ("$height", validation.Height), ("$size", validation.FileSize), ("$hash", validation.Sha256),
                 ("$at", at), ("$content", validation.ContentType));
+            if (await SqlitePriority.ColumnExistsAsync(connection, "Actors", "AvatarFetchStatus", cancellationToken, transaction)) {
+                await ExecuteAsync(connection, transaction,
+                    "UPDATE Actors SET AvatarFetchStatus='Ready', AvatarFetchReason=NULL, AvatarCheckedAt=$at, UpdatedAt=$at WHERE Id=$actor",
+                    cancellationToken, ("$actor", actorId), ("$at", at));
+            }
             await transaction.CommitAsync(cancellationToken);
             committed = true;
             diagnostics?.Complete("commit");

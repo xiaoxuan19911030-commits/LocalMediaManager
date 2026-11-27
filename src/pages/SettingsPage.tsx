@@ -4,11 +4,24 @@ import ChevronRightRoundedIcon from '@mui/icons-material/ChevronRightRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import CloudDownloadRoundedIcon from '@mui/icons-material/CloudDownloadRounded'
 import DarkModeRoundedIcon from '@mui/icons-material/DarkModeRounded'
+import DnsRoundedIcon from '@mui/icons-material/DnsRounded'
+import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
+import ExtensionRoundedIcon from '@mui/icons-material/ExtensionRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
+import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
+import KeyboardRoundedIcon from '@mui/icons-material/KeyboardRounded'
 import LightModeRoundedIcon from '@mui/icons-material/LightModeRounded'
+import MonitorHeartRoundedIcon from '@mui/icons-material/MonitorHeartRounded'
+import PaletteRoundedIcon from '@mui/icons-material/PaletteRounded'
+import PermMediaRoundedIcon from '@mui/icons-material/PermMediaRounded'
+import PlayCircleOutlineRoundedIcon from '@mui/icons-material/PlayCircleOutlineRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
-import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
+import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded'
+import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
+import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
+import { scrollMainTo } from '@/utils/mainScroll'
 import { alpha } from '@mui/material/styles'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useBlocker, useNavigate, useSearchParams } from 'react-router'
@@ -18,6 +31,7 @@ import { BrandMark } from '@/components/BrandMark'
 import { HelpTip } from '@/components/HelpTip'
 const ProviderPlayground = lazy(() => import('@/components/ProviderPlayground').then(m => ({ default: m.ProviderPlayground })))
 import { HealthMeter, SurfaceSection } from '@/components/ProductComponents'
+import { DiagnosticsCardWall } from '@/components/settings/DiagnosticsCardWall'
 import { DangerConfirmDialog } from '@/components/workspace/DangerConfirmDialog'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
@@ -68,7 +82,7 @@ import {
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
 import { serialPoll } from '@/services/serialPoll'
 import type { BridgeHealth } from '@/types/media'
-import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, JavBusSettings, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
+import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, JavBusMirrorBatchTestResult, JavBusSettings, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
@@ -78,6 +92,27 @@ const categories = [
 ] as const
 
 type Category = (typeof categories)[number][0]
+
+const mobileCategoryMeta: Record<Category, { subtitle: string; icon: ReactNode; color: string }> = {
+  appearance: { subtitle: '深浅主题、影片墙卡片比例', icon: <PaletteRoundedIcon fontSize="small"/>, color: '#5856D6' },
+  playback: { subtitle: '播放窗口、快进快退与进度', icon: <PlayCircleOutlineRoundedIcon fontSize="small"/>, color: '#0A84FF' },
+  general: { subtitle: '界面语言、关闭行为与默认排序', icon: <TuneRoundedIcon fontSize="small"/>, color: '#64748B' },
+  dataServer: { subtitle: '服务器连接方式与局域网模式', icon: <DnsRoundedIcon fontSize="small"/>, color: '#0EA5E9' },
+  plugins: { subtitle: 'Amane / MetaTube / JavBus / FFmpeg', icon: <ExtensionRoundedIcon fontSize="small"/>, color: '#8B5CF6' },
+  mediaStorage: { subtitle: '存储位置、自动同步与缓存清理', icon: <PermMediaRoundedIcon fontSize="small"/>, color: '#F59E0B' },
+  rename: { subtitle: '有番号/无番号命名模板与词表', icon: <DriveFileRenameOutlineRoundedIcon fontSize="small"/>, color: '#10B981' },
+  automation: { subtitle: '定时扫描、清理与运行记录', icon: <ScheduleRoundedIcon fontSize="small"/>, color: '#06B6D4' },
+  data: { subtitle: '自动备份、定时备份与恢复', icon: <BackupRoundedIcon fontSize="small"/>, color: '#22C55E' },
+  shortcuts: { subtitle: '桌面快捷键与全局热键', icon: <KeyboardRoundedIcon fontSize="small"/>, color: '#EC4899' },
+  diagnostics: { subtitle: '源连通性、性能诊断与测试', icon: <MonitorHeartRoundedIcon fontSize="small"/>, color: '#EF4444' },
+  about: { subtitle: '版本信息、数据库状态与更新', icon: <InfoOutlinedIcon fontSize="small"/>, color: '#6366F1' },
+}
+
+const mobileCategoryGroups: ReadonlyArray<{ title: string; keys: ReadonlyArray<Category> }> = [
+  { title: '观影与显示', keys: ['appearance', 'playback', 'general'] },
+  { title: '服务与媒体', keys: ['dataServer', 'plugins', 'mediaStorage', 'rename'] },
+  { title: '维护与系统', keys: ['automation', 'data', 'shortcuts', 'diagnostics', 'about'] },
+]
 type LeaveAction = 'save' | 'discard'
 type LeaveIntent = 'none' | 'route' | 'window'
 const stable = (value: unknown) => JSON.stringify(value)
@@ -97,9 +132,32 @@ const hasTextualChange = (before: unknown, after: unknown): boolean => {
   })
 }
 function SettingRow({ label, description, control }: { label: string; description?: string; control: ReactNode }) {
-  return <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0,1fr) minmax(220px, 48%)' }, gap: { xs: .75, md: 2 }, alignItems: 'center', py: .5 }}>
-    <Box sx={{ minWidth: 0 }}><Typography variant="body2" sx={{ fontWeight: 700 }}>{label}</Typography>{description && <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{description}</Typography>}</Box>
-    <Box sx={{ justifySelf: { xs: 'stretch', md: 'end' }, width: '100%', display: 'flex', justifyContent: { xs: 'stretch', md: 'flex-end' }, '& > .MuiSwitch-root, & > .MuiFormControlLabel-root': { ml: 'auto' } }}>{control}</Box>
+  return <Box sx={{
+    display: { xs: 'flex', md: 'grid' },
+    flexWrap: { xs: 'wrap', md: 'nowrap' },
+    gridTemplateColumns: { md: 'minmax(0,1fr) minmax(220px, 48%)' },
+    columnGap: { xs: 1.25, md: 2 },
+    rowGap: { xs: 0.65, md: 0 },
+    alignItems: 'center',
+    justifyContent: { xs: 'space-between', md: 'stretch' },
+    py: { xs: 0.65, md: 0.5 },
+    minWidth: 0,
+  }}>
+    <Box sx={{ flex: { xs: '1 1 165px', md: 'initial' }, minWidth: 0 }}>
+      <Typography variant="body2" sx={{ fontWeight: { xs: 600, md: 700 } }}>{label}</Typography>
+      {description && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', lineHeight: 1.35 }}>{description}</Typography>}
+    </Box>
+    <Box sx={{
+      flex: { xs: '0 0 auto', md: 'initial' },
+      maxWidth: '100%',
+      justifySelf: { md: 'end' },
+      width: { xs: 'auto', md: '100%' },
+      minWidth: 0,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'flex-end',
+      '& > .MuiSwitch-root, & > .MuiFormControlLabel-root': { ml: 'auto' },
+    }}>{control}</Box>
   </Box>
 }
 const mediaStorageFallbackNoticeKey = 'lmm.mediaStorageFallbackNotice.v1'
@@ -152,6 +210,7 @@ const automationRunLabel = (run: { scheduleId: number; scheduleKey: string }, pl
 
 function AutomationSection() {
   const navigate = useNavigate()
+  const { isMobile } = useMobileLayout()
   const [plans, setPlans] = useState<Awaited<ReturnType<typeof bridge.automationPlans>>>([])
   const [custom, setCustom] = useState<Awaited<ReturnType<typeof bridge.customAutomationPlans>>>([])
   const [tab, setTab] = useState<'builtIn' | 'custom' | 'runs'>('builtIn')
@@ -298,26 +357,88 @@ function AutomationSection() {
     if (plan.schedules.length <= 1) return scheduleRows
     return [<TableRow key={`${plan.id}-parent`}><TableCell sx={{ fontWeight: 700 }}>{plan.name}</TableCell><TableCell colSpan={2}>包含 {plan.schedules.length} 个子调度</TableCell><TableCell>{automationStatusLabel(plan.schedules.find(schedule => schedule.lastStatus)?.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value, false)}/></TableCell><TableCell>{plan.isEnabled ? '按子调度执行' : '未安排'}</TableCell><TableCell /></TableRow>, ...scheduleRows]
   }
-  return <Stack spacing={1.5}>
+  return <Stack spacing={1.5} sx={{ minWidth: 0 }}>
     {message && <Alert severity={message.startsWith('保存失败') ? 'error' : 'info'} onClose={() => setMessage('')}>{message}</Alert>}
-    <Stack direction="row" spacing={1}><Button variant={tab === 'builtIn' ? 'contained' : 'outlined'} onClick={() => setTab('builtIn')}>内置计划</Button><Button variant={tab === 'custom' ? 'contained' : 'outlined'} onClick={() => setTab('custom')}>自定义计划</Button><Button variant={tab === 'runs' ? 'contained' : 'outlined'} onClick={() => setTab('runs')}>执行记录</Button></Stack>
-    {tab === 'builtIn' && <TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{plans.flatMap(row)}</TableBody></Table></TableContainer>}
-    {tab === 'custom' && <Stack spacing={1}><Box sx={{ display: 'flex', justifyContent: 'flex-end' }}><Button variant="contained" onClick={createCustom}>新建计划</Button></Box><TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{custom.map(plan => <TableRow key={plan.id}><TableCell sx={{ fontWeight: 700 }}>{plan.name}</TableCell><TableCell>{automationKindLabel(plan.schedule.scheduleKind)}</TableCell><TableCell>{automationScheduleLabel(plan.schedule)}</TableCell><TableCell>{automationStatusLabel(plan.schedule.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled && plan.schedule.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value, true)}/></TableCell><TableCell>{plan.isEnabled && plan.schedule.isEnabled && plan.schedule.nextRunAt ? new Date(plan.schedule.nextRunAt).toLocaleString() : '未安排'}</TableCell><TableCell><Button size="small" onClick={() => openCustom(plan)}>配置</Button><Button size="small" color="error" onClick={() => void appConfirm({ title: '删除自定义计划', message: `确定删除自定义计划“${plan.name}”吗？`, confirmText: '确认删除', tone: 'error' }).then((confirmed) => { if (confirmed) void bridge.deleteCustomAutomationPlan(plan.id).then(load) })}>删除</Button></TableCell></TableRow>)}</TableBody></Table></TableContainer></Stack>}
+    <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}><Button size={isMobile ? 'small' : 'medium'} variant={tab === 'builtIn' ? 'contained' : 'outlined'} onClick={() => setTab('builtIn')}>内置计划</Button><Button size={isMobile ? 'small' : 'medium'} variant={tab === 'custom' ? 'contained' : 'outlined'} onClick={() => setTab('custom')}>自定义计划</Button><Button size={isMobile ? 'small' : 'medium'} variant={tab === 'runs' ? 'contained' : 'outlined'} onClick={() => setTab('runs')}>执行记录</Button></Stack>
+    {tab === 'builtIn' && (isMobile ? <Stack spacing={1}>
+      {plans.map(plan => <Paper key={plan.id} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+        <Stack spacing={1}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 800, minWidth: 0 }}>{plan.name}</Typography>
+            <SettingSwitch size="small" checked={plan.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value, false)}/>
+          </Stack>
+          {plan.schedules.map(schedule => <Paper key={schedule.id} variant="outlined" sx={{ p: 1, borderRadius: 1.5, bgcolor: 'action.hover' }}>
+            <Stack spacing={0.5}>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                <Typography variant="body2" sx={{ fontWeight: 700, minWidth: 0 }}>
+                  {plan.schedules.length > 1 ? (schedule.name || (schedule.scheduleKey === 'incremental' ? '增量' : schedule.scheduleKey === 'full' ? '全量' : schedule.scheduleKey)) : automationKindLabel(schedule.scheduleKind)}
+                </Typography>
+                {plan.schedules.length > 1 && <SettingSwitch size="small" checked={plan.isEnabled && schedule.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggleBuiltInSchedule(plan, schedule, value)}/>}
+              </Stack>
+              <Typography variant="caption" color="text.secondary">{automationKindLabel(schedule.scheduleKind)} · {automationScheduleLabel(schedule)} · {automationStatusLabel(schedule.lastStatus)}</Typography>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                <Typography variant="caption" color="text.secondary">下次：{plan.isEnabled && schedule.isEnabled && schedule.nextRunAt ? new Date(schedule.nextRunAt).toLocaleString() : '未安排'}</Typography>
+                <Button size="small" onClick={() => openSchedule(plan, schedule)}>配置</Button>
+              </Stack>
+            </Stack>
+          </Paper>)}
+        </Stack>
+      </Paper>)}
+    </Stack> : <TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{plans.flatMap(row)}</TableBody></Table></TableContainer>)}
+    {tab === 'custom' && <Stack spacing={1}><Box sx={{ display: 'flex', justifyContent: 'flex-end' }}><Button variant="contained" size={isMobile ? 'small' : 'medium'} onClick={createCustom}>新建计划</Button></Box>{isMobile ? <Stack spacing={1}>
+      {custom.map(plan => <Paper key={plan.id} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+        <Stack spacing={0.5}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 800, minWidth: 0 }}>{plan.name}</Typography>
+            <SettingSwitch size="small" checked={plan.isEnabled && plan.schedule.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value, true)}/>
+          </Stack>
+          <Typography variant="caption" color="text.secondary">{automationKindLabel(plan.schedule.scheduleKind)} · {automationScheduleLabel(plan.schedule)} · {automationStatusLabel(plan.schedule.lastStatus)}</Typography>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+            <Typography variant="caption" color="text.secondary">下次：{plan.isEnabled && plan.schedule.isEnabled && plan.schedule.nextRunAt ? new Date(plan.schedule.nextRunAt).toLocaleString() : '未安排'}</Typography>
+            <Stack direction="row" spacing={0.5}>
+              <Button size="small" onClick={() => openCustom(plan)}>配置</Button>
+              <Button size="small" color="error" onClick={() => void appConfirm({ title: '删除自定义计划', message: `确定删除自定义计划“${plan.name}”吗？`, confirmText: '确认删除', tone: 'error' }).then((confirmed) => { if (confirmed) void bridge.deleteCustomAutomationPlan(plan.id).then(load) })}>删除</Button>
+            </Stack>
+          </Stack>
+        </Stack>
+      </Paper>)}
+      {custom.length === 0 && <Paper variant="outlined" sx={{ p: 2, textAlign: 'center' }}><Typography variant="body2" color="text.secondary">暂无自定义计划</Typography></Paper>}
+    </Stack> : <TableContainer component={Paper} variant="outlined"><Table size="small"><TableHead><TableRow>{['计划名称', '周期', '时间／间隔', '本周期', '自动执行', '下次执行', '操作'].map(label => <TableCell key={label}>{label}</TableCell>)}</TableRow></TableHead><TableBody>{custom.map(plan => <TableRow key={plan.id}><TableCell sx={{ fontWeight: 700 }}>{plan.name}</TableCell><TableCell>{automationKindLabel(plan.schedule.scheduleKind)}</TableCell><TableCell>{automationScheduleLabel(plan.schedule)}</TableCell><TableCell>{automationStatusLabel(plan.schedule.lastStatus)}</TableCell><TableCell><SettingSwitch size="small" checked={plan.isEnabled && plan.schedule.isEnabled} disabled={busyKeys.length > 0} onChange={(_, value) => void toggle(plan.id, value, true)}/></TableCell><TableCell>{plan.isEnabled && plan.schedule.isEnabled && plan.schedule.nextRunAt ? new Date(plan.schedule.nextRunAt).toLocaleString() : '未安排'}</TableCell><TableCell><Button size="small" onClick={() => openCustom(plan)}>配置</Button><Button size="small" color="error" onClick={() => void appConfirm({ title: '删除自定义计划', message: `确定删除自定义计划“${plan.name}”吗？`, confirmText: '确认删除', tone: 'error' }).then((confirmed) => { if (confirmed) void bridge.deleteCustomAutomationPlan(plan.id).then(load) })}>删除</Button></TableCell></TableRow>)}</TableBody></Table></TableContainer>}</Stack>}
     {tab === 'runs' && <Stack spacing={1.25}>
       <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-        <TextField select size="small" label="计划" value={runPlanFilter} onChange={e => { setRunPlanFilter(e.target.value); setRunPage(0) }} sx={{ minWidth: 180 }}>
+        <TextField select size="small" label="计划" value={runPlanFilter} onChange={e => { setRunPlanFilter(e.target.value); setRunPage(0) }} sx={{ minWidth: { xs: 0, sm: 180 }, flex: { xs: '1 1 calc(50% - 4px)', sm: '0 0 auto' } }}>
           <MenuItem value="all">全部计划</MenuItem>
           {runPlanOptions.map(label => <MenuItem key={label} value={label}>{label}</MenuItem>)}
         </TextField>
-        <TextField select size="small" label="状态" value={runStatusFilter} onChange={e => { setRunStatusFilter(e.target.value); setRunPage(0) }} sx={{ minWidth: 140 }}>
+        <TextField select size="small" label="状态" value={runStatusFilter} onChange={e => { setRunStatusFilter(e.target.value); setRunPage(0) }} sx={{ minWidth: { xs: 0, sm: 140 }, flex: { xs: '1 1 calc(50% - 4px)', sm: '0 0 auto' } }}>
           <MenuItem value="all">全部状态</MenuItem>
           <MenuItem value="success">成功</MenuItem>
           <MenuItem value="failed">失败</MenuItem>
         </TextField>
-        <Box sx={{ flex: 1 }}/>
+        <Box sx={{ flex: 1, display: { xs: 'none', sm: 'block' } }}/>
         <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={runsLoading} onClick={() => void loadRuns()}>{runsLoading ? '刷新中…' : '刷新记录'}</Button>
       </Stack>
-      <TableContainer component={Paper} variant="outlined">
+      {isMobile ? <Stack spacing={1}>
+        {visibleRuns.length === 0 ? (
+          <Paper variant="outlined" sx={{ p: 2, textAlign: 'center' }}><Typography variant="body2" color="text.secondary">{runsLoading ? '正在读取执行记录…' : '暂无符合条件的执行记录'}</Typography></Paper>
+        ) : visibleRuns.map(({ run, label }) => (
+          <Paper key={run.id} variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+            <Stack spacing={0.5}>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 750, minWidth: 0 }}>{label}</Typography>
+                <StatusBadge tone={automationRunStatusTone(run.status)} label={automationRunStatusLabel(run.status)}/>
+              </Stack>
+              <Typography variant="caption" color="text.secondary">
+                {run.startedAt ? new Date(run.startedAt).toLocaleString() : '等待执行'} · 耗时 {formatRunDuration(run.startedAt, run.finishedAt)}
+              </Typography>
+              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                {run.errorMessage ? <Typography variant="caption" color="error" sx={{ overflowWrap: 'anywhere' }}>{run.errorMessage}</Typography> : <Typography variant="caption" color="text.secondary">{run.status === 'Running' ? '正在执行' : '执行正常'}</Typography>}
+                {run.taskId && <Button size="small" variant="text" onClick={() => navigate('/tasks')} sx={{ py: 0, minHeight: 24 }}>任务 #{run.taskId}</Button>}
+              </Stack>
+            </Stack>
+          </Paper>
+        ))}
+      </Stack> : <TableContainer component={Paper} variant="outlined">
         <Table size="small">
           <TableHead>
             <TableRow>
@@ -347,7 +468,7 @@ function AutomationSection() {
             ))}
           </TableBody>
         </Table>
-      </TableContainer>
+      </TableContainer>}
       {filteredRuns.length > RUNS_PAGE_SIZE && (
         <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', justifyContent: 'flex-end' }}>
           <Button size="small" disabled={safeRunPage === 0} onClick={() => setRunPage(p => Math.max(0, p - 1))}>上一页</Button>
@@ -371,7 +492,12 @@ function AutomationSection() {
 export default function SettingsPage() {
   const [searchParams] = useSearchParams()
   const { setMode } = useColorMode()
+  const { isMobile } = useMobileLayout()
   const [category, setCategory] = useState<Category>('general')
+  const [mobileSettingsLevel, setMobileSettingsLevel] = useState<'list' | 'detail'>(() => {
+    const requested = searchParams.get('section') as Category | null
+    return requested && categories.some(([key]) => key === requested) ? 'detail' : 'list'
+  })
   const [health, setHealth] = useState<BridgeHealth>()
   const [runtimeStorage, setRuntimeStorage] = useState<RuntimeStorageInfo>()
   const [overview, setOverview] = useState<DataSafetyOverview>()
@@ -391,6 +517,7 @@ export default function SettingsPage() {
   const [createMediaRootOpen, setCreateMediaRootOpen] = useState(false)
   const [restoreDefaultsOpen, setRestoreDefaultsOpen] = useState(false)
   const [leavePromptOpen, setLeavePromptOpen] = useState(false)
+  const [pendingPluginTarget, setPendingPluginTarget] = useState('')
   const allowWindowCloseRef = useRef(false)
   const closingAppRef = useRef(false)
   const hasUnsavedChangesRef = useRef(false)
@@ -408,7 +535,10 @@ export default function SettingsPage() {
 
   useEffect(() => {
     const requested = searchParams.get('section') as Category | null
-    if (requested && categories.some(([key]) => key === requested)) setCategory(requested)
+    if (requested && categories.some(([key]) => key === requested)) {
+      setCategory(requested)
+      setMobileSettingsLevel('detail')
+    }
   }, [searchParams])
 
   useEffect(() => {
@@ -649,57 +779,47 @@ export default function SettingsPage() {
     return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="设置与数据安全中心" error={error} loading={!error}/>
   }
 
-    return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="统一管理常规、外观、搜索、元数据、插件、媒体资源、快捷键、数据备份和关于信息。" error={error}>
-    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '230px minmax(0,1fr)' }, gap: 2, width: '100%', alignItems: 'stretch' }}>
-      <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: .75, lg: 1 }, alignSelf: 'stretch', height: '100%', boxSizing: 'border-box', position: { lg: 'sticky' }, top: 16 }}>
-        <List sx={{ display: 'flex', flexDirection: { xs: 'row', lg: 'column' }, overflowX: { xs: 'auto', lg: 'visible' }, gap: { xs: .5, lg: 0 }, px: { xs: .5, lg: 1 }, py: { xs: .5, lg: 1 }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>{categories.map(([key, label]) => <ListItemButton key={key} selected={category === key} onClick={() => setCategory(key)} sx={{ flexShrink: 0, width: { xs: 'auto', lg: '100%' }, borderRadius: 1.75, mb: { xs: 0, lg: .4 }, px: { xs: 1.5, lg: 2 }, justifyContent: 'center', whiteSpace: 'nowrap' }}>
-          <ListItemText primary={label} sx={{ textAlign: 'center', '& .MuiListItemText-primary': { fontSize: { xs: '.9rem', lg: '1rem' }, whiteSpace: 'nowrap' } }}/>
-        </ListItemButton>)}</List>
-      </Paper>
-      <Box sx={{ minWidth: 0, width: '100%', bgcolor: 'background.paper', borderRadius: 3, alignSelf: 'stretch' }}>
-      <Stack spacing={2} sx={{ minWidth: 0, width: '100%', maxWidth: 900, ml: 0 }}>
-        <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
-          <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
-            <Box><Typography variant="h5" sx={{ fontWeight: 900 }}>{currentTitle}</Typography><Typography color="text.secondary">{category === 'automation' ? '自动执行开关即时保存；周期及时间请在配置窗口中修改，点击保存后生效。' : '开关和选项立即保存，输入框停止编辑约 500ms 后保存；底部按钮保留用于手动重试。'}</Typography></Box>
-            {saveState === 'saving' && <StatusBadge tone="warning" label="保存中…"/>}
-            {saveState === 'error' && <StatusBadge tone="error" label="保存失败"/>}
-            {saveState === 'saved' && !hasUnsavedChanges && <StatusBadge tone="success" label="已保存"/>}
-            {saveState === 'idle' && hasUnsavedChanges && <StatusBadge tone="warning" label="有未保存更改"/>}
-            {saveState === 'idle' && !hasUnsavedChanges && <StatusBadge tone="success" label="已保存"/>}
-          </Stack>
-        </Paper>
-        {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
-        {category === 'dataServer' && <DataServerSection onRuntimeReady={() => void load()}/>}
-        {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3 }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()}/>}
-        {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
-        {category === 'mediaStorage' && <Stack spacing={2}>
-          <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
-          <ScanSection scan={draft.scan} setScan={(value) => updateDraft('scan', value)}/>
-          <ImagesSection cachePreview={cachePreview} setCachePreview={setCachePreview} onClean={() => setConfirm('cache')} onThumbs={() => setConfirm('thumbs')}/>
-        </Stack>}
-        {category === 'shortcuts' && <ShortcutSection system={draft.system} setSystem={(value) => updateDraft('system', value)}/>}
-        {category === 'appearance' && <Stack spacing={2}>
-          <AppearanceSection mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })}/>
-          <MovieWallSection value={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setValue={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>
-        </Stack>}
-        {category === 'playback' && <PlaybackSection playback={draft.playback} setPlayback={(value) => updateDraft('playback', value)}/>}
-        {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
-        {category === 'automation' && <AutomationSection/>}
-        {category === 'diagnostics' && <Stack spacing={2}>
-          <LogsSection diagnostics={diagnostics} runDiagnostics={() => { void bridge.settingsDiagnostics().then(setDiagnostics).catch((reason: Error) => setError(reason.message)) }}/>
-          <PerformanceDiagnosticsSection/>
-          <Suspense fallback={<Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={24}/></Box>}><ProviderPlayground/></Suspense>
-        </Stack>}
-        {category === 'about' && <AboutSection overview={overview ?? emptyDataSafetyOverview} health={health} system={draft.system} setSystem={(value) => updateDraft('system', value)} updateResult={updateResult} checkUpdates={checkUpdates}/>}
-    <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, zIndex: 2, px: { xs: 1.5, md: 2 }, py: 1.5, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', width: '100%' }}>
-      <Stack direction="row" spacing={1.5} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
-        <Button variant="text" onClick={() => setRestoreDefaultsOpen(true)}>恢复默认</Button>
-        <Button variant="contained" disabled={!hasUnsavedChanges || busy} onClick={() => void saveAll()}>{busy ? '正在保存...' : '保存设置'}</Button>
-      </Stack>
-    </Paper>
-      </Stack>
-      </Box>
-    </Box>
+  const saveStatusBadge = saveState === 'saving'
+    ? <StatusBadge tone="warning" label="保存中…"/>
+    : saveState === 'error'
+      ? <StatusBadge tone="error" label="保存失败"/>
+      : saveState === 'idle' && hasUnsavedChanges
+        ? <StatusBadge tone="warning" label="未保存"/>
+        : <StatusBadge tone="success" label="已保存"/>
+
+  const activeCategorySection = <>
+    {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
+    {category === 'dataServer' && <DataServerSection onRuntimeReady={() => void load()}/>}
+    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3 }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} initialConfigureKey={pendingPluginTarget} onInitialConfigureHandled={() => setPendingPluginTarget('')}/>}
+    {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
+    {category === 'mediaStorage' && <Stack spacing={2}>
+      <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
+      <ScanSection scan={draft.scan} setScan={(value) => updateDraft('scan', value)}/>
+      <ImagesSection cachePreview={cachePreview} setCachePreview={setCachePreview} onClean={() => setConfirm('cache')} onThumbs={() => setConfirm('thumbs')}/>
+    </Stack>}
+    {category === 'shortcuts' && <ShortcutSection system={draft.system} setSystem={(value) => updateDraft('system', value)}/>}
+    {category === 'appearance' && <Stack spacing={2}>
+      <AppearanceSection mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })}/>
+      <MovieWallSection value={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setValue={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>
+    </Stack>}
+    {category === 'playback' && <PlaybackSection playback={draft.playback} setPlayback={(value) => updateDraft('playback', value)}/>}
+    {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
+    {category === 'automation' && <AutomationSection/>}
+    {category === 'diagnostics' && <Stack spacing={2}>
+      <DiagnosticsCardWall onConfigure={(key) => {
+        setPendingPluginTarget(key)
+        setCategory('plugins')
+        if (isMobile) setMobileSettingsLevel('detail')
+        scrollMainTo(0, 'auto')
+      }}/>
+      <LogsSection diagnostics={diagnostics} runDiagnostics={() => { void bridge.settingsDiagnostics().then(setDiagnostics).catch((reason: Error) => setError(reason.message)) }}/>
+      <PerformanceDiagnosticsSection/>
+      <Suspense fallback={<Box sx={{ py: 3, display: 'grid', placeItems: 'center' }}><CircularProgress size={24}/></Box>}><ProviderPlayground/></Suspense>
+    </Stack>}
+    {category === 'about' && <AboutSection overview={overview ?? emptyDataSafetyOverview} health={health} system={draft.system} setSystem={(value) => updateDraft('system', value)} updateResult={updateResult} checkUpdates={checkUpdates}/>}
+  </>
+
+  const sharedDialogs = <>
     <DangerConfirmDialog open={Boolean(confirm)} title="确认危险操作" description={confirmDescription(confirm)} warnings={confirmWarnings(confirm)} confirmText={confirm === 'restore' ? 'CONFIRM' : undefined} busy={busy} onClose={() => setConfirm(undefined)} onConfirm={() => {
       if (confirm === 'backup') void run(() => bridge.createBackup({ includeConfig: true, includeGeneratedCache: false }), '备份已创建')
       if (confirm === 'cache' && cachePreview) void run(() => bridge.cleanupImageCache(cachePreview.confirmationToken), '缓存已清理')
@@ -729,6 +849,98 @@ export default function SettingsPage() {
       </DialogActions>
     </Dialog>
     <Snackbar open={Boolean(notice)} autoHideDuration={2500} onClose={() => setNotice('')} message={notice}/>
+  </>
+
+  if (isMobile) {
+    return <Box sx={{ minWidth: 0, bgcolor: 'background.paper' }}>
+      {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}
+      {mobileSettingsLevel === 'list' ? (
+        <Stack spacing={1.5} sx={{ pb: 1.5 }}>
+          <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', px: 0.5 }}>
+            <Typography variant="h5" sx={{ fontWeight: 800 }}>设置</Typography>
+            {saveStatusBadge}
+          </Stack>
+          {mobileCategoryGroups.map((group) => (
+            <Box key={group.title}>
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', px: 1, mb: 0.5, fontWeight: 700 }}>{group.title}</Typography>
+              <Paper variant="outlined" sx={{ borderRadius: 2.5, overflow: 'hidden' }}>
+                <List disablePadding>
+                  {group.keys.map((key, idx) => {
+                    const label = categories.find(([itemKey]) => itemKey === key)?.[1] ?? key
+                    const meta = mobileCategoryMeta[key]
+                    return <Box key={key}>
+                      {idx > 0 && <Divider sx={{ ml: 6 }}/>}
+                      <ListItemButton onClick={() => { setCategory(key); setMobileSettingsLevel('detail'); scrollMainTo(0, 'auto') }} sx={{ py: 0.9, px: 1.25 }}>
+                        <ListItemIcon sx={{ minWidth: 38 }}>
+                          <Box sx={{ width: 28, height: 28, borderRadius: 1.5, bgcolor: alpha(meta.color, 0.16), color: meta.color, display: 'grid', placeItems: 'center' }}>
+                            {meta.icon}
+                          </Box>
+                        </ListItemIcon>
+                        <ListItemText
+                          primary={label}
+                          secondary={meta.subtitle}
+                          slotProps={{
+                            primary: { sx: { fontSize: '0.88rem', fontWeight: 600 } },
+                            secondary: { noWrap: true, sx: { fontSize: '0.7rem' } },
+                          }}
+                        />
+                        <ChevronRightRoundedIcon fontSize="small" sx={{ color: 'text.disabled', ml: 0.5 }}/>
+                      </ListItemButton>
+                    </Box>
+                  })}
+                </List>
+              </Paper>
+            </Box>
+          ))}
+        </Stack>
+      ) : (
+        <Stack spacing={1.25} sx={{ minWidth: 0, pb: 1.5 }}>
+          <Paper square elevation={0} sx={{ position: 'sticky', top: 0, zIndex: 3, bgcolor: 'background.paper', borderBottom: 1, borderColor: 'divider', mx: -1, px: 1, py: 0.65, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+            <Button size="small" variant="text" startIcon={<ChevronLeftRoundedIcon/>} onClick={() => { setMobileSettingsLevel('list'); scrollMainTo(0, 'auto') }} sx={{ minWidth: 0, px: 0.5, flexShrink: 0 }}>
+              设置
+            </Button>
+            <Typography variant="subtitle1" noWrap sx={{ fontWeight: 750, flex: 1, textAlign: 'center', minWidth: 0 }}>{currentTitle}</Typography>
+            <Box sx={{ flexShrink: 0 }}>{saveStatusBadge}</Box>
+          </Paper>
+          {activeCategorySection}
+          <Paper elevation={2} sx={{ position: 'sticky', bottom: 0, zIndex: 2, px: 1.25, py: 0.75, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', borderRadius: 2 }}>
+            <Stack direction="row" spacing={1} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <Button size="small" variant="text" onClick={() => setRestoreDefaultsOpen(true)}>恢复默认</Button>
+              <Button size="small" variant="contained" disabled={!hasUnsavedChanges || busy} onClick={() => void saveAll()}>{busy ? '正在保存...' : '保存设置'}</Button>
+            </Stack>
+          </Paper>
+        </Stack>
+      )}
+      {sharedDialogs}
+    </Box>
+  }
+
+    return <WorkspacePage pageBackground="paper" headerMaxWidth={1146} headerAlign="left" title="设置" description="统一管理常规、外观、搜索、元数据、插件、媒体资源、快捷键、数据备份和关于信息。" error={error}>
+    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', lg: '230px minmax(0,1fr)' }, gap: 2, width: '100%', minWidth: 0, alignItems: 'stretch' }}>
+      <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: .75, lg: 1 }, minWidth: 0, maxWidth: '100%', overflow: 'hidden', alignSelf: 'stretch', height: '100%', boxSizing: 'border-box', position: { lg: 'sticky' }, top: 16 }}>
+        <List sx={{ display: 'flex', flexDirection: { xs: 'row', lg: 'column' }, overflowX: { xs: 'auto', lg: 'visible' }, gap: { xs: .5, lg: 0 }, px: { xs: .5, lg: 1 }, py: { xs: .5, lg: 1 }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>{categories.map(([key, label]) => <ListItemButton key={key} selected={category === key} onClick={() => setCategory(key)} sx={{ flexShrink: 0, width: { xs: 'auto', lg: '100%' }, borderRadius: 1.75, mb: { xs: 0, lg: .4 }, px: { xs: 1.5, lg: 2 }, justifyContent: 'center', whiteSpace: 'nowrap' }}>
+          <ListItemText primary={label} sx={{ textAlign: 'center', '& .MuiListItemText-primary': { fontSize: { xs: '.9rem', lg: '1rem' }, whiteSpace: 'nowrap' } }}/>
+        </ListItemButton>)}</List>
+      </Paper>
+      <Box sx={{ minWidth: 0, width: '100%', bgcolor: 'background.paper', borderRadius: 3, alignSelf: 'stretch' }}>
+      <Stack spacing={2} sx={{ minWidth: 0, width: '100%', maxWidth: 900, ml: 0 }}>
+        <Paper variant="outlined" sx={{ p: { xs: 1.5, md: 2 }, borderRadius: 3, minWidth: 0 }}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+            <Box sx={{ minWidth: 0, flex: '1 1 auto' }}><Typography variant="h5" sx={{ fontWeight: 900 }}>{currentTitle}</Typography><Typography variant="body2" color="text.secondary">{category === 'automation' ? '自动执行开关即时保存；周期及时间请在配置窗口中修改，点击保存后生效。' : '开关和选项立即保存，输入框停止编辑约 500ms 后保存；底部按钮保留用于手动重试。'}</Typography></Box>
+            {saveStatusBadge}
+          </Stack>
+        </Paper>
+        {activeCategorySection}
+    <Paper elevation={4} sx={{ position: 'sticky', bottom: 0, zIndex: 2, px: { xs: 1.5, md: 2 }, py: 1.25, borderTop: 1, borderColor: 'divider', bgcolor: 'background.paper', width: '100%', maxWidth: '100%', boxSizing: 'border-box', borderRadius: 2 }}>
+      <Stack direction="row" spacing={1.5} sx={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <Button variant="text" onClick={() => setRestoreDefaultsOpen(true)}>恢复默认</Button>
+        <Button variant="contained" disabled={!hasUnsavedChanges || busy} onClick={() => void saveAll()}>{busy ? '正在保存...' : '保存设置'}</Button>
+      </Stack>
+    </Paper>
+      </Stack>
+      </Box>
+    </Box>
+    {sharedDialogs}
   </WorkspacePage>
 }
 
@@ -786,8 +998,8 @@ function GeneralSection({ system, setSystem, search, setSearch }: { system: Syst
   return <Stack spacing={2}>
     <SurfaceSection title="系统" description="应用界面语言与窗口关闭行为。语言设置只影响 Local Media Manager 界面，不影响同步、元数据或字幕语言。">
       <Stack spacing={1.5}>
-        <SettingRow label="应用语言" description="设置界面使用的语言。" control={<Box sx={{ width: { xs: '100%', sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.language} options={[{ value: 'system', label: '跟随系统' }, { value: 'zh-CN', label: '简体中文' }]} onChange={language => setSystem({ ...system, language })}/></Box>}/>
-        <SettingRow label="关闭主窗口时" description="关闭窗口后的处理方式。" control={<Box sx={{ width: { xs: '100%', sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.closeBehavior} options={[{ value: 'exit', label: '退出应用' }, { value: 'minimizeToTray', label: '最小化到托盘' }]} onChange={closeBehavior => setSystem({ ...system, closeBehavior })}/></Box>}/>
+        <SettingRow label="应用语言" description="设置界面使用的语言。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 148, sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.language} options={[{ value: 'system', label: '跟随系统' }, { value: 'zh-CN', label: '简体中文' }]} onChange={language => setSystem({ ...system, language })}/></Box>}/>
+        <SettingRow label="关闭主窗口时" description="关闭窗口后的处理方式。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 148, sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={system.closeBehavior} options={[{ value: 'exit', label: '退出应用' }, { value: 'minimizeToTray', label: '最小化到托盘' }]} onChange={closeBehavior => setSystem({ ...system, closeBehavior })}/></Box>}/>
         <SettingRow label="启动后最小化到托盘" description="保存后下次启动生效。" control={<SettingSwitch checked={system.startMinimizedToTray} onChange={event => setSystem({ ...system, startMinimizedToTray: event.target.checked })}/>}/>
         <Typography variant="body2" color="text.secondary">托盘菜单包含显示主窗口、隐藏主窗口和退出。退出会结束主程序及 Bridge 子进程。</Typography>
       </Stack>
@@ -811,7 +1023,7 @@ function MetadataSection({ metaTube, setMetaTube }: { metaTube: MetaTubeSettings
   </Stack>
 }
 
-function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave }: {
+function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave, initialConfigureKey, onInitialConfigureHandled }: {
   amane: AmaneSettings
   setAmane: (value: AmaneSettings) => void
   metaTube: MetaTubeSettings
@@ -822,6 +1034,8 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   setJavBus: (value: JavBusSettings) => void
   setNotice: (value: string) => void
   onSave: () => Promise<boolean>
+  initialConfigureKey?: string
+  onInitialConfigureHandled?: () => void
 }) {
   const capabilities = clientCapabilities()
   const [ffmpeg, setFfmpeg] = useState<FfmpegToolStatus>()
@@ -834,6 +1048,11 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const [diagnosticsBusy, setDiagnosticsBusy] = useState(false)
   const [diagnosticsError, setDiagnosticsError] = useState('')
   const [expandedPlugin, setExpandedPlugin] = useState<string>('')
+  const [javBusCandidateUrl, setJavBusCandidateUrl] = useState('')
+  const [javBusUrlTestBusy, setJavBusUrlTestBusy] = useState(false)
+  const [javBusUrlTestResult, setJavBusUrlTestResult] = useState<{ success: boolean; url: string; message: string; elapsedMilliseconds: number }>()
+  const [javBusMirrorBusy, setJavBusMirrorBusy] = useState(false)
+  const [javBusMirrorResult, setJavBusMirrorResult] = useState<JavBusMirrorBatchTestResult>()
   const network = providerNetwork ?? { proxyMode: 'System', proxyUrl: '', username: '', password: '' }
   const refreshFfmpeg = () => bridge.ffmpegStatus().then(setFfmpeg).catch((reason: Error) => setFfmpegError(reason.message))
   const openFfmpegSettings = () => Promise.all([bridge.ffmpegSettings(), bridge.personDetectionStatus()])
@@ -855,6 +1074,18 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       .finally(() => setDiagnosticsBusy(false))
   }, [setNotice])
   useEffect(() => { void refreshFfmpeg(); void bridge.ffmpegSettings().then(setFfmpegSettings).catch((reason: Error) => setNotice(reason.message)) }, [])
+  useEffect(() => {
+    if (!initialConfigureKey) return
+    if (initialConfigureKey === 'Amane') setExpandedPlugin('amane')
+    else if (initialConfigureKey === 'MetaTube') setExpandedPlugin('metatube')
+    else if (initialConfigureKey === 'JavBus') setExpandedPlugin('javbus')
+    else if (initialConfigureKey === 'FFmpeg') {
+      void Promise.all([bridge.ffmpegSettings(), bridge.personDetectionStatus()])
+        .then(([settings, detection]) => { setFfmpegSettings(settings); setPersonDetection(detection); setFfmpegSettingsOpen(true) })
+        .catch((reason: Error) => setNotice(reason.message))
+    }
+    onInitialConfigureHandled?.()
+  }, [initialConfigureKey, onInitialConfigureHandled, setNotice])
   const toggleFfmpeg = (enabled: boolean) => {
     if (!ffmpegSettings) return
     const next = { ...ffmpegSettings, enabled }
@@ -912,7 +1143,49 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       window.open(url, '_blank', 'noopener,noreferrer')
     }
   }
+  const testCandidateJavBusUrl = () => {
+    const raw = javBusCandidateUrl.trim()
+    if (!raw) {
+      setJavBusUrlTestResult({ success: false, url: '', message: '请先输入要测试的新域名地址。', elapsedMilliseconds: 0 })
+      return
+    }
+    setJavBusUrlTestBusy(true)
+    bridge.testJavBusUrl({ url: raw, cookie: javBus.cookie, timeoutSeconds: javBus.timeoutSeconds, network })
+      .then((result) => {
+        setJavBusUrlTestResult({ success: result.success, url: raw, message: result.message, elapsedMilliseconds: result.elapsedMilliseconds })
+        if (result.success) {
+          const normalized = raw.replace(/\/+$/, '') + '/'
+          setJavBus({ ...javBus, baseUrl: normalized })
+          setNotice(`新域名测试通过，已更新为主域名：${normalized}`)
+        }
+      })
+      .catch((reason: Error) => setJavBusUrlTestResult({ success: false, url: raw, message: reason.message, elapsedMilliseconds: 0 }))
+      .finally(() => setJavBusUrlTestBusy(false))
+  }
+  const testAllJavBusMirrors = () => {
+    setJavBusMirrorBusy(true)
+    bridge.testJavBusMirrors({
+      baseUrl: javBus.baseUrl || 'https://www.javbus.com/',
+      mirrorUrls: javBus.mirrorUrls,
+      cookie: javBus.cookie,
+      timeoutSeconds: javBus.timeoutSeconds,
+      network,
+    })
+      .then((result) => {
+        setJavBusMirrorResult(result)
+        const okCount = result.items.filter(item => item.reachable).length
+        setNotice(`镜像池测通完成：${okCount}/${result.items.length} 个域名可用${result.recommendedBaseUrl ? `，推荐主域名：${result.recommendedBaseUrl}` : ''}。`)
+      })
+      .catch((reason: Error) => setNotice(`镜像池测试失败：${reason.message}`))
+      .finally(() => setJavBusMirrorBusy(false))
+  }
   return <Stack spacing={2}>
+    <DiagnosticsCardWall onConfigure={(key) => {
+      if (key === 'Amane') setExpandedPlugin('amane')
+      else if (key === 'MetaTube') setExpandedPlugin('metatube')
+      else if (key === 'JavBus') setExpandedPlugin('javbus')
+      else if (key === 'FFmpeg') void openFfmpegSettings()
+    }}/>
     <SurfaceSection title="外部同步服务" description="Amane / MetaTube 为独立外部服务（无需放入软件目录，点右侧「设置」查看获取与接入说明），JavBus 为内置直连来源。连接检测按需触发，测试操作不会写入影片数据库。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
       <Stack spacing={1}>
         <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
@@ -954,10 +1227,58 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             </Typography>
           </Paper>
           <TextField size="small" fullWidth label="当前域名" value={javBus.baseUrl} placeholder="https://www.javbus.com/" onChange={event => setJavBus({ ...javBus, baseUrl: event.target.value })}/>
+          <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+            <Stack spacing={1}>
+              <Typography variant="body2" sx={{ fontWeight: 700 }}>安全更换域名（测通才替换）</Typography>
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' } }}>
+                <TextField size="small" fullWidth label="测试新域名" placeholder="https://www.javbus.com/" value={javBusCandidateUrl} onChange={event => setJavBusCandidateUrl(event.target.value)}/>
+                <Button size="small" variant="contained" disabled={javBusUrlTestBusy} onClick={testCandidateJavBusUrl} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                  {javBusUrlTestBusy ? '测试中…' : '测通并应用'}
+                </Button>
+                <Button size="small" variant="text" onClick={() => { setJavBus({ ...javBus, baseUrl: 'https://www.javbus.com/' }); setJavBusUrlTestResult(undefined) }} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                  恢复默认
+                </Button>
+              </Stack>
+              {javBusUrlTestResult && (
+                <Alert severity={javBusUrlTestResult.success ? 'success' : 'warning'}>
+                  {javBusUrlTestResult.success
+                    ? `检测通过（${javBusUrlTestResult.elapsedMilliseconds}ms），已填入主域名；原镜像配置未丢失。`
+                    : `新域名未通过检测，已保留原可用域名：${javBusUrlTestResult.message}`}
+                </Alert>
+              )}
+            </Stack>
+          </Paper>
           <TextField size="small" fullWidth type="password" label="Cookie" value={javBus.cookie} autoComplete="new-password" helperText="修改或清空后点击保存，会替换或删除已保存的 Cookie。" onChange={event => setJavBus({ ...javBus, cookie: event.target.value, cookieUpdateRequested: true })}/>
+          <Typography variant="caption" color="text.secondary" component="div">
+            遇到验证页或 Cookie 失效时：1) 在电脑浏览器打开当前 JavBus 域名并完成一次人机验证；2) 按 `F12` → Network → 刷新首页 → 复制任意文档请求头中的 `Cookie` 整行值；3) 粘贴到上方保存，或补充可用镜像域名后点「批量测通镜像池」。
+          </Typography>
           {javBus.cookie && <Button size="small" variant="text" color="warning" sx={{ alignSelf: 'flex-start' }} onClick={() => setJavBus({ ...javBus, cookie: '', cookieUpdateRequested: true })}>清除已保存 Cookie</Button>}
           <MirrorField label="镜像域名" value={javBus.mirrorUrls} onChange={mirrorUrls => setJavBus({ ...javBus, mirrorUrls })}/>
+          {javBusMirrorResult && (
+            <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>
+              <Stack spacing={0.75}>
+                <Typography variant="body2" sx={{ fontWeight: 700 }}>镜像池连通性与抗拦截检测结果</Typography>
+                {javBusMirrorResult.items.map(item => (
+                  <Stack key={item.url} direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between', py: .5, borderTop: '1px solid', borderColor: 'divider' }}>
+                    <Stack spacing={0.25} sx={{ minWidth: 0, flex: 1 }}>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Typography variant="caption" sx={{ fontWeight: 700, wordBreak: 'break-all' }}>{item.url}</Typography>
+                        <StatusBadge tone={item.reachable ? 'success' : item.status === 'RateLimited' || item.status === 'Timeout' ? 'warning' : 'error'} label={`${item.statusLabel} (${item.elapsedMilliseconds}ms)`}/>
+                      </Stack>
+                      <Typography variant="caption" color="text.secondary" sx={{ wordBreak: 'break-all' }}>{item.message}</Typography>
+                    </Stack>
+                    {item.reachable && item.url !== javBus.baseUrl && (
+                      <Button size="small" variant="outlined" onClick={() => { setJavBus({ ...javBus, baseUrl: item.url }); setNotice(`已切换主域名为：${item.url}（请记得保存设置）`) }} sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                        设为主域名
+                      </Button>
+                    )}
+                  </Stack>
+                ))}
+              </Stack>
+            </Paper>
+          )}
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            <Button size="small" variant="outlined" disabled={javBusMirrorBusy} onClick={testAllJavBusMirrors}>{javBusMirrorBusy ? '测通中…' : '批量测通镜像池'}</Button>
             <Button size="small" variant="outlined" onClick={() => setNotice('JavBus 网络配置在当前设置区域中修改后请保存设置。')}>网络配置</Button>
             <Button size="small" variant="outlined" onClick={() => openExternalLink(javBus.baseUrl || 'https://www.javbus.com/')}>打开网站</Button>
           </Stack>
@@ -1204,7 +1525,7 @@ function PlaybackSection({ playback, setPlayback }: { playback: PlaybackSettings
   return <SurfaceSection title="播放器设置" description="这些偏好保存在当前 LMM 数据库中，升级时随现有设置保留。"><Stack spacing={1.5}>
     <SettingRow label="记住播放器位置" description="下次打开播放器时恢复窗口位置。" control={<SettingSwitch checked={playback.rememberPosition} onChange={event => setPlayback({ ...playback, rememberPosition: event.target.checked })}/>}/>
     <SettingRow label="记住播放器大小" description="下次打开播放器时恢复窗口尺寸。" control={<SettingSwitch checked={playback.rememberSize} onChange={event => setPlayback({ ...playback, rememberSize: event.target.checked })}/>}/>
-    <SettingRow label="默认播放模式" description="选择播放器打开时的窗口模式。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={playback.defaultMode} options={[{ value: 'floating', label: '悬浮窗口' }, { value: 'fullscreen', label: '全屏播放' }]} onChange={defaultMode => setPlayback({ ...playback, defaultMode })}/></Box>}/>
+    <SettingRow label="默认播放模式" description="选择播放器打开时的窗口模式。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 148, sm: 220 } }}><SegmentedControl label="" value={playback.defaultMode} options={[{ value: 'floating', label: '悬浮窗口' }, { value: 'fullscreen', label: '全屏播放' }]} onChange={defaultMode => setPlayback({ ...playback, defaultMode })}/></Box>}/>
     <SettingRow label="快进一次" description="右方向键或快进操作跳过的时间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(playback.seekForwardSeconds)} options={[5, 10, 20, 30, 60].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setPlayback({ ...playback, seekForwardSeconds: Number(next) })}/></Box>}/>
     <SettingRow label="快退一次" description="左方向键或快退操作返回的时间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(playback.seekBackwardSeconds)} options={[3, 5, 10, 20, 30].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setPlayback({ ...playback, seekBackwardSeconds: Number(next) })}/></Box>}/>
     <SettingRow label="记住播放进度" control={<SettingSwitch checked={playback.rememberProgress} onChange={event => setPlayback({ ...playback, rememberProgress: event.target.checked })}/>}/>
@@ -1253,15 +1574,15 @@ function SegmentedControl<T extends string>({ label, value, options, onChange, d
   const selectedIndex = Math.max(0, options.findIndex(option => option.value === value))
   return <Box sx={{ minWidth: 0 }}>
     {label && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: .35 }}>{label}</Typography>}
-    <Box sx={{ position: 'relative', display: 'grid', gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`, gap: .4, p: .35, minHeight: 36, borderRadius: 999, bgcolor: theme => disabled ? theme.palette.action.disabledBackground : theme.palette.mode === 'dark' ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.06)', opacity: disabled ? .6 : 1 }}>
+    <Box sx={{ position: 'relative', display: 'grid', gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`, gap: .4, p: .35, minHeight: { xs: 28, md: 36 }, borderRadius: 999, bgcolor: theme => disabled ? theme.palette.action.disabledBackground : theme.palette.mode === 'dark' ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.06)', opacity: disabled ? .6 : 1 }}>
       <Box aria-hidden sx={{ position: 'absolute', zIndex: 0, top: 3, bottom: 3, left: 3, width: `calc((100% - 6px - ${(options.length - 1) * 4}px) / ${options.length})`, borderRadius: 999, bgcolor: 'primary.main', transform: `translateX(calc(${selectedIndex} * (100% + 4px)))`, transition: 'transform 180ms ease, background-color 180ms ease' }}/>
-      {options.map(option => <ButtonBase key={option.value} disabled={disabled} onClick={() => onChange(option.value)} sx={{ position: 'relative', zIndex: 1, minWidth: 0, minHeight: 30, px: .75, borderRadius: 999, color: value === option.value ? 'primary.contrastText' : 'text.secondary', fontWeight: value === option.value ? 800 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{option.label}</ButtonBase>)}
+      {options.map(option => <ButtonBase key={option.value} disabled={disabled} onClick={() => onChange(option.value)} sx={{ position: 'relative', zIndex: 1, minWidth: 0, minHeight: { xs: 24, md: 30 }, px: { xs: .65, md: .75 }, fontSize: { xs: '0.74rem', md: '0.875rem' }, borderRadius: 999, color: value === option.value ? 'primary.contrastText' : 'text.secondary', fontWeight: value === option.value ? 800 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{option.label}</ButtonBase>)}
     </Box>
   </Box>
 }
 
 function VisualChoiceRow<T extends string>({ label, description, options, value, onChange }: { label: string; description: string; options: { key: T; label: string }[]; value: T; onChange: (value: T) => void }) {
-  return <SettingRow label={label} description={description} control={<Box sx={{ width: { xs: '100%', sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={value} options={options.map(option => ({ value: option.key, label: option.label }))} onChange={onChange}/></Box>}/>
+  return <SettingRow label={label} description={description} control={<Box sx={{ width: { xs: options.length > 3 ? '100%' : 'auto', sm: 220 }, minWidth: { xs: options.length > 3 ? 0 : 148, sm: 220 }, flexShrink: 0 }}><SegmentedControl label="" value={value} options={options.map(option => ({ value: option.key, label: option.label }))} onChange={onChange}/></Box>}/>
 }
 function ScanSection({ scan, setScan }: { scan: ScanSettings; setScan: (value: ScanSettings) => void }) {
   const updateMinimumSize = (value: string) => {
@@ -1342,7 +1663,7 @@ function ShortcutSection({ system, setSystem }: { system: SystemSettings; setSys
   </SurfaceSection>
 }
 function AppearanceSection({ mode, setMode }: { mode: 'light' | 'dark'; setMode: (value: 'light' | 'dark') => void }) {
-  return <SurfaceSection title="外观" description="主题预览立即生效，点击保存设置后持久化."><SettingRow label="主题" description="选择浅色或深色界面。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={mode} options={[{ value: 'light', label: <><LightModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>浅色</> }, { value: 'dark', label: <><DarkModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>深色</> }]} onChange={setMode}/></Box>}/></SurfaceSection>
+  return <SurfaceSection title="外观" description="主题预览立即生效，点击保存设置后持久化."><SettingRow label="主题" description="选择浅色或深色界面。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 140, sm: 220 } }}><SegmentedControl label="" value={mode} options={[{ value: 'light', label: <><LightModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>浅色</> }, { value: 'dark', label: <><DarkModeRoundedIcon sx={{ fontSize: 16, verticalAlign: 'middle', mr: .5 }}/>深色</> }]} onChange={setMode}/></Box>}/></SurfaceSection>
 }
 function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBackupPath, validation, setValidation, setNotice, onBackup, onRestore }: {
   overview: DataSafetyOverview
@@ -1438,8 +1759,8 @@ function DataSection({ overview, dataBackup, setDataBackup, backupPath, setBacku
       <Stack spacing={1.5}>
         <SettingRow label="退出时自动备份" description="软件退出时按保留周期创建数据库与配置备份。" control={<SettingSwitch checked={dataBackup.enabled} onChange={event => setDataBackup({ ...dataBackup, enabled: event.target.checked })}/>}/>
         {backupSchedule && <SettingRow label="定时自动备份" description={`每天按设定时间执行，自动备份最多保留最近 ${dataBackup.retentionCount} 份有效备份。`} control={<Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}><SettingSwitch checked={backupPlanEnabled && backupSchedule.isEnabled} disabled={backupScheduleBusy} onChange={(_, value) => void toggleScheduledBackup(value)}/><Button size="small" onClick={() => { setBackupRunAt(backupSchedule.runAt || '10:00'); setBackupScheduleOpen(true) }}>配置</Button></Stack>}/>}
-        <SettingRow label="备份频率" description="自动备份数据库和配置的间隔。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.frequencyDays)} options={[{ value: '1', label: '每天' }, { value: '3', label: '每 3 天' }, { value: '7', label: '每 7 天' }]} onChange={next => setDataBackup({ ...dataBackup, frequencyDays: Number(next) as DataBackupSettings['frequencyDays'] })}/></Box>}/>
-        <SettingRow label="保留数量" description="自动备份最多保留的份数。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.retentionCount)} options={[5, 10, 20].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setDataBackup({ ...dataBackup, retentionCount: Number(next) as DataBackupSettings['retentionCount'] })}/></Box>}/>
+        <SettingRow label="备份频率" description="自动备份数据库和配置的间隔。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.frequencyDays)} options={[{ value: '1', label: '每天' }, { value: '3', label: '每 3 天' }, { value: '7', label: '每 7 天' }]} onChange={next => setDataBackup({ ...dataBackup, frequencyDays: Number(next) as DataBackupSettings['frequencyDays'] })}/></Box>}/>
+        <SettingRow label="保留数量" description="自动备份最多保留的份数。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}><SegmentedControl label="" value={String(dataBackup.retentionCount)} options={[5, 10, 20].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setDataBackup({ ...dataBackup, retentionCount: Number(next) as DataBackupSettings['retentionCount'] })}/></Box>}/>
         <SettingRow label="备份目录" description={remoteServerMode ? '选择后保存，fnOS 会由应用中心更新 `/backup-storage` 挂载；已有备份不会自动搬迁。' : '新创建的备份保存到此目录；已有备份保持原位置不移动。'} control={<Stack direction="row" spacing={1} sx={{ width: { xs: '100%', sm: 420 } }}><TextField size="small" fullWidth label="备份目录" value={visibleBackupDirectory || (backupDirectory ? '正在读取目录名称…' : '未返回')} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={chooseBackupDirectory}>选择</Button><Button variant="text" onClick={() => setDataBackup({ ...dataBackup, backupDirectory: '' })}>默认</Button></Stack>}/>
         <Typography variant="body2" color="text.secondary">已有备份文件：{overview.backupCount ?? 0} 个　最近备份：{overview.lastBackupAt ? new Date(overview.lastBackupAt).toLocaleString() : '暂无'}</Typography>
       </Stack>
@@ -1934,7 +2255,7 @@ function RenameSettingsSection({ value, setValue }: { value: RenameSettings; set
     <SurfaceSection title="基础" description="重命名继续使用 Dry Run 预检、直接改名与确认执行；标题首尾空格清理、同步干净标题和关联自定义演员默认开启。">
       <Stack spacing={1}>
         <SettingRow label="添加已收藏标签后自动重命名" description="收藏标签变化后按当前规则重命名。" control={<SettingSwitch checked={value.renameAfterFavorite} onChange={event => setValue({ ...value, renameAfterFavorite: event.target.checked })}/>}/>
-        <SettingRow label="分隔符" description="统一用于字段之间以及标签、演员列表内容之间（+ / - / 空格均完整生效）。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={renameSeparatorChoices.some(item => item.value === value.informationSeparator) ? value.informationSeparator : ' - '} options={renameSeparatorChoices.map(item => ({ value: item.value, label: item.label }))} onChange={separator => setValue({ ...value, informationSeparator: separator, listSeparator: separator })}/></Box>}/>
+        <SettingRow label="分隔符" description="统一用于字段之间以及标签、演员列表内容之间（+ / - / 空格均完整生效）。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 156, sm: 220 } }}><SegmentedControl label="" value={renameSeparatorChoices.some(item => item.value === value.informationSeparator) ? value.informationSeparator : ' - '} options={renameSeparatorChoices.map(item => ({ value: item.value, label: item.label }))} onChange={separator => setValue({ ...value, informationSeparator: separator, listSeparator: separator })}/></Box>}/>
       </Stack>
     </SurfaceSection>
 

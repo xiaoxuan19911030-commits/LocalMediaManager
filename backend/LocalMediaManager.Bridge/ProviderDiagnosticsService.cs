@@ -6,6 +6,26 @@ public sealed record ProviderDiagnosticResult(string Provider, bool Reachable, s
     string Message, string TestedAt, long ElapsedMilliseconds, string Status = "Unavailable",
     string? LastSuccessfulAt = null);
 
+public sealed record ServiceDiagnosticCardDto(
+    string Key,
+    string Name,
+    string Category,
+    bool Enabled,
+    bool Reachable,
+    string Status,
+    string StatusLabel,
+    string Tone,
+    string ImpactScope,
+    string Recommendation,
+    string Message,
+    long ElapsedMilliseconds,
+    string TestedAt,
+    string? LastSuccessfulAt = null);
+
+public sealed record DiagnosticsOverviewDto(
+    string CheckedAt,
+    IReadOnlyList<ServiceDiagnosticCardDto> Items);
+
 public sealed class ProviderDiagnosticsService(
     MetadataProviderSettingsService settings,
     MetaTubeProvider metaTube,
@@ -13,10 +33,15 @@ public sealed class ProviderDiagnosticsService(
     AmaneActorProfileProvider? amaneActors = null,
     bool enableNetworkFiltering = true,
     ProviderManager? providerManager = null,
-    AmaneProvider? amaneMovie = null) : BackgroundService
+    AmaneProvider? amaneMovie = null,
+    MinnanoActorProfileProvider? minnanoActors = null,
+    WikipediaJpActorProfileProvider? wikipediaActors = null,
+    FfmpegLocator? ffmpegLocator = null,
+    FfmpegPluginSettingsService? ffmpegSettings = null) : BackgroundService
 {
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(10);
     private readonly ConcurrentDictionary<string, ProviderDiagnosticResult> cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ProviderDiagnosticResult> actorSourceCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, ProviderCooldownState> cooldowns = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, TimeoutWindowState> timeoutWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim refreshLock = new(1, 1);
@@ -42,6 +67,149 @@ public sealed class ProviderDiagnosticsService(
     {
         await RefreshAsync(cancellationToken, force: true);
         return Snapshot();
+    }
+
+    public async Task<DiagnosticsOverviewDto> GetOverviewSnapshotAsync(CancellationToken cancellationToken)
+    {
+        MetadataProviderContext context = await settings.ReadAllContextAsync(cancellationToken);
+        WebMetadataSettingsDto minnano = await settings.ReadMinnanoAsync();
+        WebMetadataSettingsDto wikipedia = await settings.ReadWikipediaJpAsync();
+        return await BuildOverviewAsync(context, minnano, wikipedia, cancellationToken);
+    }
+
+    public async Task<DiagnosticsOverviewDto> ProbeOverviewAsync(CancellationToken cancellationToken)
+    {
+        await RefreshAsync(cancellationToken, force: true);
+        MetadataProviderContext context = await settings.ReadAllContextAsync(cancellationToken);
+        WebMetadataSettingsDto minnano = await settings.ReadMinnanoAsync();
+        WebMetadataSettingsDto wikipedia = await settings.ReadWikipediaJpAsync();
+
+        var actorTasks = new List<Task>();
+        if (minnanoActors is not null && minnano.Enabled)
+            actorTasks.Add(ProbeActorSourceAsync("Minnano", "演员生日、身高、罩杯等扩展档案",
+                () => minnanoActors.TestConnectionAsync(minnano, cancellationToken)));
+        else
+            actorSourceCache.TryRemove("Minnano", out _);
+
+        if (wikipediaActors is not null && wikipedia.Enabled)
+            actorTasks.Add(ProbeActorSourceAsync("Wikipedia JP", "演员生日、身高、罩杯与简介补充",
+                () => wikipediaActors.TestConnectionAsync(wikipedia, cancellationToken)));
+        else
+            actorSourceCache.TryRemove("Wikipedia JP", out _);
+
+        if (actorTasks.Count > 0)
+            await Task.WhenAll(actorTasks);
+
+        return await BuildOverviewAsync(context, minnano, wikipedia, cancellationToken);
+    }
+
+    private async Task ProbeActorSourceAsync(string name, string scope, Func<Task<ProviderConnectionResult>> run)
+    {
+        ProviderConnectionResult result;
+        try { result = await run(); }
+        catch (Exception error) {
+            result = new(false, name, $"检测失败：{error.Message}", 0);
+        }
+        actorSourceCache[name] = ToDiagnostic(scope, result, actorSourceCache);
+    }
+
+    private async Task<DiagnosticsOverviewDto> BuildOverviewAsync(MetadataProviderContext context,
+        WebMetadataSettingsDto minnano, WebMetadataSettingsDto wikipedia, CancellationToken cancellationToken)
+    {
+        string checkedAt = DateTimeOffset.UtcNow.ToString("O");
+        var items = new List<ServiceDiagnosticCardDto>(6) {
+            BuildProviderCard("Amane", "Amane", "影片来源", context.Amane.Enabled,
+                !string.IsNullOrWhiteSpace(context.Amane.BaseUrl),
+                "影片资料、演员关系、海报与预览图", cache),
+            BuildProviderCard("MetaTube", "MetaTube", "影片来源", context.MetaTube.Enabled,
+                !string.IsNullOrWhiteSpace(context.MetaTube.BaseUrl),
+                "影片资料、候选匹配、标签与封面", cache),
+            BuildProviderCard("JavBus", "JavBus", "影片来源", context.JavBus.Enabled,
+                !string.IsNullOrWhiteSpace(context.JavBus.BaseUrl),
+                "内置直连影片标题、演员、导演、标签与封面", cache),
+            BuildProviderCard("Minnano", "Minnano", "演员来源", minnano.Enabled,
+                !string.IsNullOrWhiteSpace(minnano.BaseUrl),
+                "演员生日、身高、罩杯等扩展档案", actorSourceCache),
+            BuildProviderCard("Wikipedia JP", "Wikipedia JP", "演员来源", wikipedia.Enabled,
+                !string.IsNullOrWhiteSpace(wikipedia.BaseUrl),
+                "演员生日、身高、罩杯与简介补充", actorSourceCache),
+        };
+
+        items.Add(await BuildFfmpegCardAsync(checkedAt, cancellationToken));
+        return new(checkedAt, items);
+    }
+
+    private static ServiceDiagnosticCardDto BuildProviderCard(string key, string name, string category,
+        bool enabled, bool configured, string impactScope,
+        ConcurrentDictionary<string, ProviderDiagnosticResult> sourceCache)
+    {
+        string now = DateTimeOffset.UtcNow.ToString("O");
+        if (!enabled) {
+            return new(key, name, category, false, false, "Disabled", "未启用", "neutral",
+                impactScope, "当前已关闭；需要时可在下方开启开关", "来源未启用", 0, now);
+        }
+        if (!configured) {
+            return new(key, name, category, true, false, "ConfigurationError", "未配置地址", "warning",
+                impactScope, "请先填写服务地址后保存并测试", "未配置服务地址", 0, now);
+        }
+        if (!sourceCache.TryGetValue(key, out ProviderDiagnosticResult? cached)) {
+            return new(key, name, category, true, false, "Untested", "待检测", "neutral",
+                impactScope, "点击右上角「一键检测全部」查看当前连通状态", "尚未执行连通性检测", 0, now);
+        }
+
+        string cleanMsg = ProviderSecretRedactor.Redact(cached.Message ?? "");
+        if (cached.Reachable) {
+            return new(key, name, category, true, true, "Available", "正常可用", "success",
+                impactScope, "当前无需处理", cleanMsg, cached.ElapsedMilliseconds, cached.TestedAt, cached.LastSuccessfulAt);
+        }
+
+        bool isVerification = cleanMsg.Contains("cloudflare", StringComparison.OrdinalIgnoreCase)
+            || cleanMsg.Contains("driver-verify", StringComparison.OrdinalIgnoreCase)
+            || cleanMsg.Contains("verification", StringComparison.OrdinalIgnoreCase)
+            || cleanMsg.Contains("需要验证", StringComparison.OrdinalIgnoreCase);
+        bool isTimeout = cleanMsg.Contains("timeout", StringComparison.OrdinalIgnoreCase)
+            || cleanMsg.Contains("timed out", StringComparison.OrdinalIgnoreCase)
+            || cleanMsg.Contains("超时", StringComparison.OrdinalIgnoreCase);
+
+        (string status, string label, string tone, string advice) = isVerification
+            ? ("VerificationBlocked", "需要验证拦截", "error", "触发了站点验证，请补充有效 Cookie、更换镜像域名或切换代理节点")
+            : cached.Status == "AuthenticationRequired"
+                ? ("AuthenticationRequired", "认证失败", "error", "请核对 API Token 或 Cookie 后重新测试")
+                : cached.Status == "RateLimited"
+                    ? ("RateLimited", "请求限流", "warning", "来源正在限速，稍后重试即可")
+                    : cached.Status == "ConfigurationError"
+                        ? ("ConfigurationError", "配置错误", "warning", "请检查填写的服务地址格式是否正确")
+                        : isTimeout
+                            ? ("Timeout", "连接超时", "error", "连接超时，请检查代理配置、端口或服务是否在线")
+                            : ("Unavailable", "暂不可用", "error", "服务当前不可达，请检查服务是否启动或网络代理");
+
+        return new(key, name, category, true, false, status, label, tone,
+            impactScope, advice, cleanMsg, cached.ElapsedMilliseconds, cached.TestedAt, cached.LastSuccessfulAt);
+    }
+
+    private async Task<ServiceDiagnosticCardDto> BuildFfmpegCardAsync(string checkedAt, CancellationToken cancellationToken)
+    {
+        const string impact = "自动截图、缩略图、预览图与 GIF 生成";
+        if (ffmpegLocator is null) {
+            return new("FFmpeg", "FFmpeg", "本地工具", false, false, "Unavailable", "未接入检测", "neutral",
+                impact, "请在本地工具区查看 FFmpeg 状态", "未注入定位器", 0, checkedAt);
+        }
+        FfmpegPluginSettingsDto? pluginSettings = ffmpegSettings is null ? null : await ffmpegSettings.ReadAsync(cancellationToken);
+        FfmpegToolStatusDto status = ffmpegLocator.Status(pluginSettings?.ExecutablePath);
+        bool enabled = pluginSettings?.Enabled ?? true;
+        if (!status.Found) {
+            return new("FFmpeg", "FFmpeg", "本地工具", enabled, false, "Unavailable",
+                enabled ? "未检测到" : "未检测到（已关闭）", "warning",
+                impact, "不影响扫描、播放与刮削；需要截图时按插件指引放入 ffmpeg.exe", status.Message, 0, checkedAt);
+        }
+        if (!enabled) {
+            return new("FFmpeg", "FFmpeg", "本地工具", false, true, "Disabled", "已安装但关闭", "neutral",
+                impact, "已检测到可执行文件，开启开关即可自动截图", status.Message, 0, checkedAt, checkedAt);
+        }
+        bool hasProbe = !string.IsNullOrWhiteSpace(status.ProbePath);
+        return new("FFmpeg", "FFmpeg", "本地工具", true, true, "Available",
+            hasProbe ? "已就绪" : "部分就绪", hasProbe ? "success" : "warning",
+            impact, hasProbe ? "当前无需处理" : "未找到 ffprobe，视频时长读取会降级", status.Message, 0, checkedAt, checkedAt);
     }
 
     public async Task<MetadataProviderContext> FilterMovieProvidersAsync(MetadataProviderContext context, CancellationToken cancellationToken)
@@ -223,12 +391,14 @@ public sealed class ProviderDiagnosticsService(
         }
     }
 
-    private ProviderDiagnosticResult ToDiagnostic(string scope, ProviderConnectionResult result)
+    private ProviderDiagnosticResult ToDiagnostic(string scope, ProviderConnectionResult result,
+        ConcurrentDictionary<string, ProviderDiagnosticResult>? targetCache = null)
     {
         string status = ReadinessStatus(result);
+        var lookupCache = targetCache ?? cache;
         string? lastSuccess = result.Success
             ? DateTimeOffset.UtcNow.ToString("O")
-            : cache.TryGetValue(result.Provider, out ProviderDiagnosticResult? previous) ? previous.LastSuccessfulAt : null;
+            : lookupCache.TryGetValue(result.Provider, out ProviderDiagnosticResult? previous) ? previous.LastSuccessfulAt : null;
         string recommendation = status switch {
             "Available" => "当前无需处理",
             "AuthenticationRequired" => "需要更新认证信息；同步会暂时跳过该来源",
@@ -236,7 +406,8 @@ public sealed class ProviderDiagnosticsService(
             "ConfigurationError" => "检查 Provider 地址和配置",
             _ => "当前不可用；正式同步会暂时跳过该来源",
         };
-        providerManager?.ReportHealth(result.Provider, ToEngineStatus(status));
+        if (targetCache is null)
+            providerManager?.ReportHealth(result.Provider, ToEngineStatus(status));
         return new(result.Provider, result.Success, scope, recommendation, result.Message,
             DateTimeOffset.UtcNow.ToString("O"), result.ElapsedMilliseconds, status, lastSuccess);
     }

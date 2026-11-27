@@ -14,6 +14,7 @@ import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import HelpOutlineRoundedIcon from '@mui/icons-material/HelpOutlineRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
@@ -37,6 +38,8 @@ import {
   DialogTitle,
   Divider,
   IconButton,
+  ListItemIcon,
+  ListItemText,
   Menu,
   MenuItem,
   Paper,
@@ -49,12 +52,14 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { alpha } from '@mui/material/styles'
 import type { ReactNode, WheelEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
+import { MetadataCandidateDialog } from '@/components/workspace/MetadataCandidateDialog'
 import { SmartImage, clearImageMemoryCacheForMovie, prefetchSmartImage } from '@/components/SmartImage'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { LMM_DATA_CHANGED_EVENT, bridge } from '@/services/bridge'
@@ -201,10 +206,10 @@ const horizontalScrollSx = {
 }
 
 function DetailActorRail({ actors, onOpen, onEdit }: { actors: NamedItem[]; onOpen: (actorId: number) => void; onEdit?: () => void }) {
-  return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: 2, overflowX: 'auto', pb: .25, alignItems: 'flex-start', ...horizontalScrollSx }}>
-    {actors.length ? actors.map(actor => <Box key={actor.id} onClick={() => onOpen(actor.id)} sx={{ flex: '0 0 84px', textAlign: 'center', cursor: 'pointer', color: 'primary.main', '&:hover': { color: 'primary.light' } }}>
-      <ResourceAvatar src={actorAvatarUrl(actor.id)} alt={actor.name} sx={{ width: 64, height: 64, mx: 'auto', mb: .75, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
-      <Typography variant="body2" noWrap sx={{ fontWeight: 750 }}>{actor.name}</Typography>
+  return <Box onWheel={horizontalWheel} sx={{ display: 'flex', gap: { xs: 1.25, md: 2 }, overflowX: 'auto', pb: .25, alignItems: 'flex-start', ...horizontalScrollSx }}>
+    {actors.length ? actors.map(actor => <Box key={actor.id} onClick={() => onOpen(actor.id)} sx={{ flex: { xs: '0 0 64px', md: '0 0 84px' }, textAlign: 'center', cursor: 'pointer', color: 'primary.main', '&:hover': { color: 'primary.light' } }}>
+      <ResourceAvatar src={actorAvatarUrl(actor.id)} alt={actor.name} sx={{ width: { xs: 44, md: 64 }, height: { xs: 44, md: 64 }, mx: 'auto', mb: { xs: .4, md: .75 }, bgcolor: 'action.hover', color: 'text.secondary', border: 1, borderColor: 'divider' }}>{actor.name.slice(0, 1)}</ResourceAvatar>
+      <Typography variant="body2" noWrap sx={{ fontWeight: { xs: 700, md: 750 } }}>{actor.name}</Typography>
     </Box>) : <Typography variant="body2" color="text.secondary" sx={{ alignSelf: 'center' }}>暂无演员信息</Typography>}
     {onEdit && (
       <Tooltip title="编辑演员">
@@ -282,9 +287,9 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
         sx={{
           alignSelf: 'flex-start',
           '& .MuiToggleButton-root': {
-            minHeight: 31,
-            minWidth: 96,
-            px: 2,
+            minHeight: { xs: 26, md: 31 },
+            minWidth: { xs: 74, md: 96 },
+            px: { xs: 1.25, md: 2 },
             py: 0.25,
             fontWeight: 600,
             whiteSpace: 'nowrap',
@@ -303,10 +308,10 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
         <ToggleButton value="screenshots">{`截图 (${screenshotsCount})`}</ToggleButton>
       </ToggleButtonGroup>
       {imageTab === 'screenshots' && displayedImages.length > 0 && (
-        <Typography variant="caption" color="text.secondary">悬停或右键截图可直接设为影片墙封面或详情封面</Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', md: 'block' } }}>悬停或右键截图可直接设为影片墙封面或详情封面</Typography>
       )}
     </Stack>
-    <Box ref={railRef} onWheel={horizontalWheel} sx={{ display: 'flex', gap: 1.25, overflowX: 'auto', pb: 0, minHeight: 180, ...horizontalScrollSx }}>
+    <Box ref={railRef} onWheel={horizontalWheel} sx={{ display: 'flex', gap: { xs: 1, md: 1.25 }, overflowX: 'auto', pb: 0, minHeight: { xs: 82, md: 180 }, ...horizontalScrollSx }}>
       {displayedImages.length ? displayedImages.map((asset, index) => {
         const isActive = Boolean(activeImageUrl && asset.url === activeImageUrl)
         return <Box
@@ -317,8 +322,8 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
           onContextMenu={(event) => { if (asset.type === 'Screenshot') onScreenshotContextMenu?.(event, asset) }}
           sx={{
             position: 'relative',
-            flex: '0 0 189px',
-            height: 180,
+            flex: { xs: '0 0 124px', md: '0 0 189px' },
+            height: { xs: 78, md: 180 },
             bgcolor: 'background.default',
             border: 1,
             borderColor: isActive ? 'primary.main' : 'divider',
@@ -371,6 +376,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
             spacing={0.5}
             onClick={(event) => event.stopPropagation()}
             sx={{
+              display: { xs: 'none', md: 'flex' },
               position: 'absolute',
               left: 0,
               right: 0,
@@ -378,7 +384,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
               p: 0.5,
               justifyContent: 'center',
               background: 'linear-gradient(transparent, rgba(0,0,0,0.78))',
-              opacity: { xs: 1, md: 0 },
+              opacity: 0,
               transition: 'opacity .15s ease',
             }}
           >
@@ -387,7 +393,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
           </Stack>
         )}
       </Box>
-      }) : <Box sx={{ width: '100%', minHeight: 180, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
+      }) : <Box sx={{ width: '100%', minHeight: { xs: 82, md: 180 }, display: 'grid', placeItems: 'center', border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'action.hover' }}>
         <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : '暂无截图'}</Typography>
       </Box>}
     </Box>
@@ -505,6 +511,7 @@ function InlineEntityList({ items, empty = '暂无', onOpen, trailing }: { items
 
 export default function MovieDetailPage() {
   const capabilities = clientCapabilities()
+  const { isMobile } = useMobileLayout()
   const { id } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
@@ -516,9 +523,12 @@ export default function MovieDetailPage() {
   const [shortcutsEnabled, setShortcutsEnabled] = useState(true)
   const [detailImageSource, setDetailImageSource] = useState<MovieWallDisplaySettings['detailImageSource']>('fanart')
   const [syncMenuAnchor, setSyncMenuAnchor] = useState<HTMLElement | null>(null)
+  const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
+  const [mobileInfoOpen, setMobileInfoOpen] = useState(false)
   const [syncTask, setSyncTask] = useState<TaskItem>()
   const syncTargetMovieIdRef = useRef<number | undefined>(undefined)
   const [rescrapeDialogOpen, setRescrapeDialogOpen] = useState(false)
+  const [candidateDialogOpen, setCandidateDialogOpen] = useState(false)
   const [screenshotTask, setScreenshotTask] = useState<TaskItem>()
   const screenshotTargetMovieIdRef = useRef<number | undefined>(undefined)
   const [error, setError] = useState('')
@@ -653,7 +663,9 @@ export default function MovieDetailPage() {
     setPosterFailed(false)
     setHeroOverrideUrl(undefined)
     setDescriptionExpanded(false)
+    setMobileInfoOpen(false)
     setRescrapeDialogOpen(false)
+    setCandidateDialogOpen(false)
     setNumberDialog(false)
     setRecognitionOpen(false)
     setRenameDialogOpen(false)
@@ -781,12 +793,27 @@ export default function MovieDetailPage() {
     const onPlaybackChanged = (event: Event) => {
       setActivePlayback((event as CustomEvent<ActivePlaybackState | undefined>).detail ?? getActivePlayback())
     }
+    const onPlaybackRecorded = (event: Event) => {
+      const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
+      const currentMovieId = movieRef.current?.id
+      if (!currentMovieId || path !== `/api/videos/${currentMovieId}/playback-record`) return
+      invalidateMovieDetailCache(currentMovieId)
+      void bridge.movie(currentMovieId)
+        .then((fresh) => {
+          if (movieRef.current?.id === currentMovieId) setMovie(fresh)
+        })
+        .catch(() => undefined)
+    }
     window.addEventListener(LMM_ACTIVE_PLAYBACK_EVENT, onPlaybackChanged)
-    return () => window.removeEventListener(LMM_ACTIVE_PLAYBACK_EVENT, onPlaybackChanged)
+    window.addEventListener(LMM_DATA_CHANGED_EVENT, onPlaybackRecorded)
+    return () => {
+      window.removeEventListener(LMM_ACTIVE_PLAYBACK_EVENT, onPlaybackChanged)
+      window.removeEventListener(LMM_DATA_CHANGED_EVENT, onPlaybackRecorded)
+    }
   }, [])
 
   useEffect(() => {
-    if (currentViewer || tagDialog || actorDialog || numberDialog || renameDialogOpen || rescrapeDialogOpen || Boolean(deleteCommand) || Boolean(displayConfirmation)) return
+    if (currentViewer || tagDialog || actorDialog || numberDialog || renameDialogOpen || rescrapeDialogOpen || candidateDialogOpen || Boolean(deleteCommand) || Boolean(displayConfirmation)) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return
       const target = event.target
@@ -817,7 +844,7 @@ export default function MovieDetailPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [actorDialog, context, currentViewer, deleteCommand, displayConfirmation, navigate, neighbors.nextId, neighbors.previousId, numberDialog, renameDialogOpen, rescrapeDialogOpen, shortcutsEnabled, tagDialog])
+  }, [actorDialog, candidateDialogOpen, context, currentViewer, deleteCommand, displayConfirmation, navigate, neighbors.nextId, neighbors.previousId, numberDialog, renameDialogOpen, rescrapeDialogOpen, shortcutsEnabled, tagDialog])
 
   const stills = useMemo(() => imageAssets.filter(asset => asset.type === 'Preview' && asset.url), [imageAssets])
   const screenshots = useMemo(() => imageAssets.filter(asset => asset.type === 'Screenshot' && asset.url), [imageAssets])
@@ -973,8 +1000,13 @@ export default function MovieDetailPage() {
       setNotice('同步任务已完成，资料与图片已刷新。')
     },
     (message) => {
+      const targetId = syncTargetMovieIdRef.current
       syncTargetMovieIdRef.current = undefined
       setSyncTask(undefined)
+      if (targetId) {
+        invalidateMovieDetailCache(targetId)
+        if (movieRef.current?.id === targetId) void loadMovie(targetId)
+      }
       setNotice(message)
     },
     (task) => setSyncTask(task),
@@ -1377,6 +1409,70 @@ export default function MovieDetailPage() {
   const headerSubtitle = movie
     ? (isNonStandardLibrary ? (primaryFile?.fileName || movie.title || '') : (movie.title || movie.originalTitle || movie.code || `影片 ${movie.id}`))
     : ''
+  const mobileInfoSummary = movie
+    ? [movie.releaseDate ? date(movie.releaseDate) : '', movie.durationSeconds ? formatDuration(movie.durationSeconds) : '', primaryFile?.resolutionHeight ? `${primaryFile.resolutionHeight}P` : ''].filter(Boolean).join(' · ') || '发行日期、简介、厂商、标签'
+    : ''
+  const detailMetadataFields = movie ? <>
+    <DetailFieldPair
+      leftLabel="发行日期"
+      left={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{date(movie.releaseDate)}</Typography>}
+      rightLabel="时长"
+      right={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{formatDuration(movie.durationSeconds)}</Typography>}
+    />
+    <DetailFieldPair
+      leftLabel="文件大小"
+      left={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{formatBytes(primaryFile?.fileSize)}{playableFiles.length > 1 ? ` · 共 ${playableFiles.length} 个文件` : ''}</Typography>}
+      rightLabel="分辨率"
+      right={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{primaryFile?.resolutionWidth && primaryFile?.resolutionHeight ? `${primaryFile.resolutionWidth} × ${primaryFile.resolutionHeight}` : (primaryFile?.extension ? primaryFile.extension.replace(/^\./, '').toUpperCase() : '未读取')}</Typography>}
+    />
+    <DetailField label="简介">
+      <Stack direction="row" spacing={.75} sx={{ alignItems: 'flex-start', minWidth: 0 }}>
+        <Box ref={descriptionRef} sx={{ flex: '1 1 auto', minWidth: 0 }}>
+          <Typography
+            component={movie.description && (descriptionOverflow || descriptionExpanded) ? 'button' : 'p'}
+            type={movie.description && (descriptionOverflow || descriptionExpanded) ? 'button' : undefined}
+            onClick={() => movie.description && (descriptionOverflow || descriptionExpanded) && setDescriptionExpanded(value => !value)}
+            color="text.secondary"
+            sx={{
+              appearance: 'none',
+              border: 0,
+              bgcolor: 'transparent',
+              color: 'text.secondary',
+              cursor: movie.description && (descriptionOverflow || descriptionExpanded) ? 'pointer' : 'default',
+              font: 'inherit',
+              lineHeight: 1.7,
+              p: 0,
+              textAlign: 'left',
+              whiteSpace: descriptionExpanded ? 'pre-wrap' : 'nowrap',
+              overflow: 'hidden',
+              textOverflow: descriptionExpanded ? 'clip' : 'ellipsis',
+              width: '100%',
+              display: 'block',
+            }}
+          >{movie.description || '暂无简介'}</Typography>
+        </Box>
+        {movie.description && (descriptionOverflow || descriptionExpanded) && (
+          <Button
+            size="small"
+            variant="text"
+            onClick={() => setDescriptionExpanded(value => !value)}
+            sx={{ flexShrink: 0, minWidth: 0, px: .75, py: 0, lineHeight: 1.7 }}
+          >
+            {descriptionExpanded ? '收起' : '展开'}
+          </Button>
+        )}
+      </Stack>
+    </DetailField>
+    <DetailFieldPair
+      leftLabel="厂商"
+      left={<InlineEntityList items={movie.studios} onOpen={(item) => openFilteredWall('studioId', 'studioName', item)}/>}
+      rightLabel="导演"
+      right={<InlineEntityList items={movie.directors} onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}/>}
+    />
+    <DetailField label="系列"><InlineEntityList items={movie.series} onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}/></DetailField>
+    <DetailField label="标签"><InlineEntityList items={movie.genres} onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}/></DetailField>
+    <DetailField label="来源页"><SourceLink value={movie.sourceUrl} onOpen={(url) => capabilities.isWeb ? window.open(url, '_blank', 'noopener,noreferrer') : desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))}/></DetailField>
+  </> : null
 
   return <Box sx={{ '@keyframes detailIn': { from: { opacity: 0, transform: 'translateY(10px)' }, to: { opacity: 1, transform: 'translateY(0)' } } }}>
     {error && <Alert severity="error" sx={{ mb: 1.5 }} action={<Stack direction="row" spacing={.75}>
@@ -1384,9 +1480,62 @@ export default function MovieDetailPage() {
       <Button color="inherit" size="small" onClick={() => navigate(-1)}>返回</Button>
     </Stack>}>{error}</Alert>}
     {!movie && !error ? <Box sx={{ minHeight: 420, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : movie && <Stack spacing={1.75} sx={{ minWidth: 0, opacity: switching ? .65 : 1, transition: 'opacity .15s ease', animation: 'detailIn .24s ease both', '@media (prefers-reduced-motion: reduce)': { animation: 'none', transition: 'none' } }}>
+      {isMobile && (
+        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+          <Button size="small" variant="text" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ minWidth: 0, px: 0.75 }}>返回</Button>
+          <Box sx={{ flex: 1 }}/>
+          <IconButton size="small" aria-label="上一部" disabled={!neighbors.previousId} onClick={() => go(neighbors.previousId)}><NavigateBeforeRoundedIcon/></IconButton>
+          <IconButton size="small" aria-label="下一部" disabled={!neighbors.nextId} onClick={() => go(neighbors.nextId)}><NavigateNextRoundedIcon/></IconButton>
+          <IconButton size="small" aria-label="影片更多操作" onClick={(event) => setMobileMoreAnchor(event.currentTarget)}><MoreVertRoundedIcon/></IconButton>
+          <Menu anchorEl={mobileMoreAnchor} open={Boolean(mobileMoreAnchor)} onClose={() => setMobileMoreAnchor(null)}>
+            {!isNonStandardLibrary && [
+              <MenuItem key="sync-auto" disabled={isSyncing} onClick={() => { setMobileMoreAnchor(null); syncMetadata() }}>
+                <ListItemIcon sx={{ minWidth: 32 }}><SyncRoundedIcon fontSize="small"/></ListItemIcon>
+                <ListItemText primary="自动多源同步（补缺）"/>
+              </MenuItem>,
+              <MenuItem key="sync-candidate" onClick={() => { setMobileMoreAnchor(null); setCandidateDialogOpen(true) }}>
+                <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
+                <ListItemText primary="选择候选匹配…"/>
+              </MenuItem>,
+              <MenuItem key="sync-force" disabled={isSyncing} onClick={() => { setMobileMoreAnchor(null); rescrapeMetadata() }}>
+                <ListItemIcon sx={{ minWidth: 32 }}><WarningAmberRoundedIcon fontSize="small" color="warning"/></ListItemIcon>
+                <ListItemText primary="强制覆盖重刮" sx={{ color: 'warning.main' }}/>
+              </MenuItem>,
+              <Divider key="sync-divider"/>,
+            ]}
+            <MenuItem disabled={busy || isGeneratingScreenshots} onClick={() => { setMobileMoreAnchor(null); generateScreenshots() }}>
+              <ListItemIcon sx={{ minWidth: 32 }}><CameraAltRoundedIcon fontSize="small"/></ListItemIcon>
+              <ListItemText primary={screenshotButtonLabel}/>
+            </MenuItem>
+            <MenuItem disabled={busy || playableFiles.length === 0} onClick={() => { setMobileMoreAnchor(null); openRenameDialog() }}>
+              <ListItemIcon sx={{ minWidth: 32 }}><DriveFileRenameOutlineRoundedIcon fontSize="small"/></ListItemIcon>
+              <ListItemText primary="重命名"/>
+            </MenuItem>
+            <MenuItem disabled={busy} onClick={() => { setMobileMoreAnchor(null); openActors() }}>
+              <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
+              <ListItemText primary="编辑演员"/>
+            </MenuItem>
+            {movie.numberRecognition && [
+              <MenuItem key="reid" disabled={busy} onClick={() => { setMobileMoreAnchor(null); reidentifyNumber() }}>
+                <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
+                <ListItemText primary="重新识别番号"/>
+              </MenuItem>,
+              <MenuItem key="manual-code" disabled={busy} onClick={() => { setMobileMoreAnchor(null); setManualNumber(movie.code || ''); setNumberDialog(true) }}>
+                <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
+                <ListItemText primary="手动修改番号"/>
+              </MenuItem>,
+            ]}
+            <Divider/>
+            <MenuItem onClick={() => { setMobileMoreAnchor(null); previewDelete() }}>
+              <ListItemIcon sx={{ minWidth: 32 }}><DeleteOutlineRoundedIcon fontSize="small" color="error"/></ListItemIcon>
+              <ListItemText primary="永久删除原始影片" sx={{ color: 'error.main' }}/>
+            </MenuItem>
+          </Menu>
+        </Stack>
+      )}
       <Box ref={heroGridRef} sx={{ display: 'grid', gridTemplateColumns: heroColumns, gap: 1.5, minWidth: 0, alignItems: 'start' }}>
-        <Stack ref={leftHeroRef} spacing={1.75} sx={{ minWidth: 0 }}>
-          <Tooltip title={displayedHeroImageUrl && !posterFailed ? '点击查看大图' : ''} placement="bottom">
+        <Stack ref={leftHeroRef} spacing={{ xs: 1, md: 1.75 }} sx={{ minWidth: 0 }}>
+          <Tooltip title={isMobile ? '' : (displayedHeroImageUrl && !posterFailed ? '点击查看大图' : '')} placement="bottom">
             <Box
               onClick={() => {
                 if (!displayedHeroImageUrl || posterFailed) return
@@ -1394,7 +1543,7 @@ export default function MovieDetailPage() {
                 const index = Math.max(0, list.findIndex((asset) => asset.url === displayedHeroImageUrl))
                 if (list.length) openViewer(list, index)
               }}
-              sx={{ position: 'relative', aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 200, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default', '&:hover .hero-nav-btn, &:focus-within .hero-nav-btn': { opacity: 1 } }}
+              sx={{ position: 'relative', aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 180, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default', '&:hover .hero-nav-btn, &:focus-within .hero-nav-btn': { opacity: 1 } }}
             >
               {displayedHeroImageUrl && !posterFailed ? <SmartImage src={displayedHeroImageUrl} alt={movie.code || movie.title || ''} fit="contain" eager fetchPriority="high" bgcolor="background.default" onError={() => setPosterFailed(true)}/> : <Typography color="text.disabled">{posterFailed ? '图片损坏或不可用' : '暂无图片'}</Typography>}
               {heroOverrideUrl && (
@@ -1552,97 +1701,152 @@ export default function MovieDetailPage() {
                   </Tooltip>
                 )}
               </Stack>
+              {isMobile && (
+                <>
+                  <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+                    <Button variant="contained" fullWidth startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ minHeight: 38, fontWeight: 800 }}>播放影片</Button>
+                    {!isNonStandardLibrary && (
+                      <Button
+                        variant="outlined"
+                        startIcon={<SyncRoundedIcon/>}
+                        endIcon={!isSyncing ? <ArrowDropDownRoundedIcon/> : undefined}
+                        disabled={isSyncing}
+                        onClick={(event) => setSyncMenuAnchor(event.currentTarget)}
+                        sx={{ minHeight: 38, flexShrink: 0, whiteSpace: 'nowrap' }}
+                      >
+                        {isSyncing ? syncButtonLabel : '同步'}
+                      </Button>
+                    )}
+                  </Stack>
+                  <Box sx={{ mt: 0.85, px: 1.1, py: 0.55, borderRadius: 1.75, bgcolor: 'action.hover', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 0.75 }}>
+                    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, flexShrink: 0 }}>评分</Typography>
+                      <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={1} size="medium" onChange={(_, value) => saveRating(value)} sx={{ '& .MuiRating-icon': { p: 0.15 } }}/>
+                    </Stack>
+                    {movie.userRatingSet && (
+                      <Button size="small" variant="text" onClick={() => saveRating(null)} sx={{ minWidth: 0, px: 0.75, py: 0, minHeight: 24, fontSize: '0.72rem', flexShrink: 0 }}>清除</Button>
+                    )}
+                  </Box>
+                </>
+              )}
             </Box>
-            <DetailField label="演员">
-              <DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)} onEdit={openActors}/>
-            </DetailField>
-            <DetailFieldPair
-              leftLabel="发行日期"
-              left={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{date(movie.releaseDate)}</Typography>}
-              rightLabel="时长"
-              right={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{formatDuration(movie.durationSeconds)}</Typography>}
-            />
-            <DetailFieldPair
-              leftLabel="文件大小"
-              left={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{formatBytes(primaryFile?.fileSize)}{playableFiles.length > 1 ? ` · 共 ${playableFiles.length} 个文件` : ''}</Typography>}
-              rightLabel="分辨率"
-              right={<Typography variant="body2" sx={{ lineHeight: 1.7 }}>{primaryFile?.resolutionWidth && primaryFile?.resolutionHeight ? `${primaryFile.resolutionWidth} × ${primaryFile.resolutionHeight}` : (primaryFile?.extension ? primaryFile.extension.replace(/^\./, '').toUpperCase() : '未读取')}</Typography>}
-            />
-            <DetailField label="简介">
-              <Stack direction="row" spacing={.75} sx={{ alignItems: 'flex-start', minWidth: 0 }}>
-                <Box ref={descriptionRef} sx={{ flex: '1 1 auto', minWidth: 0 }}>
-                  <Typography
-                    component={movie.description && (descriptionOverflow || descriptionExpanded) ? 'button' : 'p'}
-                    type={movie.description && (descriptionOverflow || descriptionExpanded) ? 'button' : undefined}
-                    onClick={() => movie.description && (descriptionOverflow || descriptionExpanded) && setDescriptionExpanded(value => !value)}
-                    color="text.secondary"
-                    sx={{
-                      appearance: 'none',
-                      border: 0,
-                      bgcolor: 'transparent',
-                      color: 'text.secondary',
-                      cursor: movie.description && (descriptionOverflow || descriptionExpanded) ? 'pointer' : 'default',
-                      font: 'inherit',
-                      lineHeight: 1.7,
-                      p: 0,
-                      textAlign: 'left',
-                      whiteSpace: descriptionExpanded ? 'pre-wrap' : 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: descriptionExpanded ? 'clip' : 'ellipsis',
-                      width: '100%',
-                      display: 'block',
-                    }}
-                  >{movie.description || '暂无简介'}</Typography>
-                </Box>
-                {movie.description && (descriptionOverflow || descriptionExpanded) && (
-                  <Button
-                    size="small"
-                    variant="text"
-                    onClick={() => setDescriptionExpanded(value => !value)}
-                    sx={{ flexShrink: 0, minWidth: 0, px: .75, py: 0, lineHeight: 1.7 }}
-                  >
-                    {descriptionExpanded ? '收起' : '展开'}
-                  </Button>
-                )}
-              </Stack>
-            </DetailField>
-            <DetailFieldPair
-              leftLabel="厂商"
-              left={<InlineEntityList items={movie.studios} onOpen={(item) => openFilteredWall('studioId', 'studioName', item)}/>}
-              rightLabel="导演"
-              right={<InlineEntityList items={movie.directors} onOpen={(item) => openFilteredWall('directorId', 'directorName', item)}/>}
-            />
-            <DetailField label="系列"><InlineEntityList items={movie.series} onOpen={(item) => openFilteredWall('seriesId', 'seriesName', item)}/></DetailField>
-            <DetailField label="标签"><InlineEntityList items={movie.genres} onOpen={(item) => openFilteredWall('genreId', 'genreName', item)}/></DetailField>
-            <DetailField label="来源页"><SourceLink value={movie.sourceUrl} onOpen={(url) => capabilities.isWeb ? window.open(url, '_blank', 'noopener,noreferrer') : desktopPlatform.openUrl(url).catch((reason: Error) => setNotice(reason.message))}/></DetailField>
-            <DetailField label="评分">
-              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={1} size="large" onChange={(_, value) => saveRating(value)} sx={{ '& .MuiRating-icon': { p: .25 } }}/>
-                <Button size="small" disabled={!movie.userRatingSet} onClick={() => saveRating(null)}>清除评分</Button>
-                {shortcutsEnabled && (
-                  <Tooltip title="快捷键：按 1–5 评分/收藏，按 0 清除评分">
-                    <HelpOutlineRoundedIcon sx={{ fontSize: 17, color: 'text.secondary', cursor: 'help' }}/>
-                  </Tooltip>
-                )}
-              </Stack>
-            </DetailField>
-            <DetailField label="我的标签">
-              <InlineEntityList
-                items={movie.tags}
-                onOpen={(item) => openFilteredWall('customTagId', 'customTagName', item)}
-                trailing={
-                  <Button
-                    size="small"
-                    variant="outlined"
-                    startIcon={<AddRoundedIcon sx={{ fontSize: 16 }}/>}
-                    onClick={openTags}
-                    sx={{ borderStyle: 'dashed', borderRadius: 1, minHeight: 28, px: 1, py: .2, fontWeight: 700 }}
-                  >
-                    {movie.tags.length ? '添加' : '添加标签'}
-                  </Button>
+            {!isNonStandardLibrary && !isSyncing && movie.lastSyncFailure && (
+              <Alert
+                severity={movie.lastSyncFailure.category === 'NotFound' ? 'info' : 'warning'}
+                action={
+                  <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+                    <Button size="small" color="inherit" onClick={() => setCandidateDialogOpen(true)}>选择候选</Button>
+                    <Button size="small" color="inherit" onClick={() => syncMetadata()}>重试</Button>
+                  </Stack>
                 }
-              />
-            </DetailField>
+              >
+                <Typography variant="body2" sx={{ fontWeight: 750 }}>
+                  上次同步：{movie.lastSyncFailure.label}
+                </Typography>
+                <Typography variant="caption" component="div" color="text.secondary">
+                  {movie.lastSyncFailure.advice}
+                </Typography>
+                {movie.lastSyncFailure.detail && (
+                  <Box component="details" sx={{ mt: 0.5 }}>
+                    <Typography component="summary" variant="caption" sx={{ cursor: 'pointer', color: 'text.secondary' }}>
+                      查看技术详情
+                    </Typography>
+                    <Typography variant="caption" sx={{ display: 'block', mt: 0.25, overflowWrap: 'anywhere', color: 'text.secondary' }}>
+                      {movie.lastSyncFailure.detail}
+                    </Typography>
+                  </Box>
+                )}
+              </Alert>
+            )}
+            {isMobile ? (
+              <>
+                <DetailField label="我的标签">
+                  <InlineEntityList
+                    items={movie.tags}
+                    onOpen={(item) => openFilteredWall('customTagId', 'customTagName', item)}
+                    trailing={
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<AddRoundedIcon sx={{ fontSize: 16 }}/>}
+                        onClick={openTags}
+                        sx={{ borderStyle: 'dashed', borderRadius: 1, minHeight: 26, px: 0.85, py: .15, fontWeight: 700 }}
+                      >
+                        {movie.tags.length ? '添加' : '添加标签'}
+                      </Button>
+                    }
+                  />
+                </DetailField>
+                <Box sx={{ borderBottom: 1, borderColor: 'divider', py: 0.25 }}>
+                  <Stack
+                    component="button"
+                    type="button"
+                    direction="row"
+                    onClick={() => setMobileInfoOpen(value => !value)}
+                    sx={{
+                      appearance: 'none', border: 0, bgcolor: 'transparent', width: '100%', textAlign: 'left',
+                      py: 0.5, alignItems: 'center', justifyContent: 'space-between', gap: 1, cursor: 'pointer', color: 'inherit', font: 'inherit',
+                    }}
+                  >
+                    <Box sx={{ minWidth: 0 }}>
+                      <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>详细信息</Typography>
+                      {!mobileInfoOpen && (
+                        <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
+                          {mobileInfoSummary}
+                        </Typography>
+                      )}
+                    </Box>
+                    <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center', flexShrink: 0, color: 'text.secondary' }}>
+                      <Typography variant="caption">{mobileInfoOpen ? '收起' : '展开'}</Typography>
+                      {mobileInfoOpen ? <ExpandLessRoundedIcon fontSize="small"/> : <ExpandMoreRoundedIcon fontSize="small"/>}
+                    </Stack>
+                  </Stack>
+                  <Collapse in={mobileInfoOpen}>
+                    <Box sx={{ pt: 0.25 }}>
+                      <DetailField label="演员">
+                        <DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)}/>
+                      </DetailField>
+                      {detailMetadataFields}
+                    </Box>
+                  </Collapse>
+                </Box>
+              </>
+            ) : (
+              <>
+                <DetailField label="演员">
+                  <DetailActorRail actors={movie.actors} onOpen={(actorId) => navigate(`/actors/${actorId}`)} onEdit={openActors}/>
+                </DetailField>
+                {detailMetadataFields}
+                <DetailField label="评分">
+                  <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                    <Rating value={movie.userRatingSet ? movie.userRating : 0} precision={1} size="large" onChange={(_, value) => saveRating(value)} sx={{ '& .MuiRating-icon': { p: .25 } }}/>
+                    <Button size="small" disabled={!movie.userRatingSet} onClick={() => saveRating(null)}>清除评分</Button>
+                    {shortcutsEnabled && (
+                      <Tooltip title="快捷键：按 1–5 评分/收藏，按 0 清除评分">
+                        <HelpOutlineRoundedIcon sx={{ fontSize: 17, color: 'text.secondary', cursor: 'help' }}/>
+                      </Tooltip>
+                    )}
+                  </Stack>
+                </DetailField>
+                <DetailField label="我的标签">
+                  <InlineEntityList
+                    items={movie.tags}
+                    onOpen={(item) => openFilteredWall('customTagId', 'customTagName', item)}
+                    trailing={
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        startIcon={<AddRoundedIcon sx={{ fontSize: 16 }}/>}
+                        onClick={openTags}
+                        sx={{ borderStyle: 'dashed', borderRadius: 1, minHeight: 28, px: 1, py: .2, fontWeight: 700 }}
+                      >
+                        {movie.tags.length ? '添加' : '添加标签'}
+                      </Button>
+                    }
+                  />
+                </DetailField>
+              </>
+            )}
             {playableFiles.length > 1 && <Box sx={{ minWidth: 0, p: 1.25, border: 1, borderColor: 'divider', borderRadius: 1 }}>
               <SectionTitle icon={<FolderRoundedIcon/>} title="关联文件"/>
               <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 76px), 1fr))', maxWidth: 568, gap: .75, minWidth: 0 }}>
@@ -1674,7 +1878,8 @@ export default function MovieDetailPage() {
           <Box
             ref={actionBarRef}
             sx={{
-              position: { xs: 'sticky', xl: 'static' },
+              ...(isMobile ? { display: 'none' } : { display: { xs: 'none', md: 'block' } }),
+              position: { md: 'sticky', xl: 'static' },
               bottom: 0,
               zIndex: 1,
               flexShrink: 0,
@@ -1703,20 +1908,6 @@ export default function MovieDetailPage() {
                     </Button>
                   </span>
                 </Tooltip>
-                <Menu
-                  anchorEl={syncMenuAnchor}
-                  open={Boolean(syncMenuAnchor)}
-                  onClose={() => setSyncMenuAnchor(null)}
-                  anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
-                  transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-                >
-                  <MenuItem onClick={() => syncMetadata()}>自动多源同步（补缺）</MenuItem>
-                  <MenuItem onClick={() => syncMetadata('Amane')}>仅使用 Amane 同步</MenuItem>
-                  <MenuItem onClick={() => syncMetadata('MetaTube')}>仅使用 MetaTube 同步</MenuItem>
-                  <MenuItem onClick={() => syncMetadata('JavBus')}>仅使用 JavBus 同步</MenuItem>
-                  <Divider/>
-                  <MenuItem onClick={rescrapeMetadata} sx={{ color: 'warning.main' }}>强制覆盖重刮</MenuItem>
-                </Menu>
               </>}
               <Tooltip title={shortcutsEnabled ? '上一部 (←)' : ''}><span><Button variant="outlined" startIcon={<NavigateBeforeRoundedIcon/>} disabled={!neighbors.previousId} onClick={() => go(neighbors.previousId)} sx={{ whiteSpace: 'nowrap' }}>上一部</Button></span></Tooltip>
               <Tooltip title={shortcutsEnabled ? '下一部 (→)' : ''}><span><Button variant="outlined" endIcon={<NavigateNextRoundedIcon/>} disabled={!neighbors.nextId} onClick={() => go(neighbors.nextId)} sx={{ whiteSpace: 'nowrap' }}>下一部</Button></span></Tooltip>
@@ -1725,7 +1916,9 @@ export default function MovieDetailPage() {
         </Box>
       </Box>
 
-      <Box sx={{ minWidth: 0, p: { xs: 1.5, md: 2 }, border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'background.paper' }}>
+      {!isMobile && (
+      <Box sx={{ minWidth: 0, p: { xs: 1.25, md: 2 }, border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'background.paper' }}>
+        <Box>
         <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', mr: .5 }}>
             <Box sx={{ color: 'primary.main', display: 'flex' }}><InfoOutlinedIcon fontSize="small"/></Box>
@@ -1851,7 +2044,9 @@ export default function MovieDetailPage() {
             </Collapse>
           )}
         </Stack>
+        </Box>
       </Box>
+      )}
     </Stack>}
 
     <Dialog open={numberDialog} onClose={() => !busy && setNumberDialog(false)} fullWidth maxWidth="xs">
@@ -2008,6 +2203,24 @@ export default function MovieDetailPage() {
 
     <SafeDeleteDialog command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>
 
+    {!isNonStandardLibrary && (
+      <Menu
+        anchorEl={syncMenuAnchor}
+        open={Boolean(syncMenuAnchor)}
+        onClose={() => setSyncMenuAnchor(null)}
+        anchorOrigin={isMobile ? { vertical: 'bottom', horizontal: 'right' } : { vertical: 'top', horizontal: 'left' }}
+        transformOrigin={isMobile ? { vertical: 'top', horizontal: 'right' } : { vertical: 'bottom', horizontal: 'left' }}
+      >
+        <MenuItem onClick={() => syncMetadata()}>自动多源同步（补缺）</MenuItem>
+        <MenuItem onClick={() => syncMetadata('Amane')}>仅使用 Amane 同步</MenuItem>
+        <MenuItem onClick={() => syncMetadata('MetaTube')}>仅使用 MetaTube 同步</MenuItem>
+        <MenuItem onClick={() => syncMetadata('JavBus')}>仅使用 JavBus 同步</MenuItem>
+        <MenuItem onClick={() => { setSyncMenuAnchor(null); setCandidateDialogOpen(true) }}>选择候选匹配…</MenuItem>
+        <Divider/>
+        <MenuItem onClick={rescrapeMetadata} sx={{ color: 'warning.main' }}>强制覆盖重刮</MenuItem>
+      </Menu>
+    )}
+
     <Menu
       open={Boolean(screenshotContext)}
       onClose={() => setScreenshotContext(undefined)}
@@ -2028,6 +2241,19 @@ export default function MovieDetailPage() {
       <MenuItem disabled={!mediaFileContext || mediaFileContext.file.primary} onClick={() => mediaFileContext && setPrimaryMediaFile(mediaFileContext.file)}>设为默认播放主版本</MenuItem>
       <MenuItem onClick={() => mediaFileContext && previewDeleteMediaFile(mediaFileContext.file)}>删除此文件</MenuItem>
     </Menu>
+
+    {movie && <MetadataCandidateDialog
+      open={candidateDialogOpen}
+      movieId={movie.id}
+      initialCode={movie.code}
+      onClose={() => setCandidateDialogOpen(false)}
+      onApplied={(result) => {
+        setCandidateDialogOpen(false)
+        syncTargetMovieIdRef.current = movie.id
+        observeSync(result.taskId)
+        setNotice(`${result.message} 可在任务中心查看进度。`)
+      }}
+    />}
 
     <Dialog open={rescrapeDialogOpen} onClose={() => !busy && setRescrapeDialogOpen(false)} maxWidth="sm" fullWidth>
       <DialogTitle>确认强制覆盖重刮</DialogTitle>

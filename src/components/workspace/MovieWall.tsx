@@ -1,10 +1,15 @@
-import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
-import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
-import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
-import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
-import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
-import { Box, Button, Breadcrumbs, LinearProgress, Link, Menu, MenuItem, Paper, Snackbar, Stack, Typography, Dialog, DialogTitle, DialogContent, DialogActions } from '@mui/material'
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
+import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
+import FilterListRoundedIcon from '@mui/icons-material/FilterListRounded'
+import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
+import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
+import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
+import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
+import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
+import { Alert, Box, Breadcrumbs, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, LinearProgress, Link, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Typography } from '@mui/material'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { appConfirm } from '@/components/AppConfirmDialog'
 import { MissingMoviesCleanupDialog } from '@/components/MissingMoviesCleanupDialog'
@@ -309,6 +314,10 @@ export function MovieWall({
   const [pageInputFocusSignal, setPageInputFocusSignal] = useState(0)
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   const [menuKind, setMenuKind] = useState<MenuKind>()
+  const { isMobile } = useMobileLayout()
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(() => Boolean(initialSearch))
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false)
+  const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
   const loadSeq = useRef(0)
   const loadAbortController = useRef<AbortController | undefined>(undefined)
   const randomAbortController = useRef<AbortController | undefined>(undefined)
@@ -900,7 +909,12 @@ export function MovieWall({
   const saveRating = useCallback((item: MediaItem, value: number | null) => {
     const sequence = (ratingSaveSequence.current.get(item.dataId) ?? 0) + 1
     ratingSaveSequence.current.set(item.dataId, sequence)
-    setItems((current) => current.map((movie) => movie.dataId === item.dataId ? { ...movie, grade: value ?? 0, favorite: value !== null && value >= 1 } : movie))
+    if (defaults.favorite && value === null) {
+      setItems((current) => current.filter((movie) => movie.dataId !== item.dataId))
+      setTotal((current) => Math.max(0, current - 1))
+    } else {
+      setItems((current) => current.map((movie) => movie.dataId === item.dataId ? { ...movie, grade: value ?? 0, favorite: value !== null && value >= 1 } : movie))
+    }
     const previous = ratingSaveChains.current.get(item.dataId) ?? Promise.resolve()
     const saving = previous.catch(() => undefined).then(() => bridge.setUserState(item.dataId, value === null ? { clearRating: true } : { rating: value }))
     ratingSaveChains.current.set(item.dataId, saving)
@@ -916,7 +930,7 @@ export function MovieWall({
     }).finally(() => {
       if (ratingSaveChains.current.get(item.dataId) === saving) ratingSaveChains.current.delete(item.dataId)
     })
-  }, [])
+  }, [defaults.favorite])
   const submitSearch = () => { pendingPerformanceAction.current = 'Search'; setPage(1); setQuery(normalizeSearch(search)) }
   const clearSearch = () => { pendingPerformanceAction.current = 'SearchClear'; setSearch(''); setQuery(''); setPage(1) }
   const clearAllFilters = () => {
@@ -1022,10 +1036,7 @@ export function MovieWall({
     </Menu>
   </Stack>
 
-  return <WorkspacePage listToolbar title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearAllFilters} loading={loading && items.length === 0} error={error}
-    layoutMeasurement={displaySettingsReady && !initialLayoutReady && view === 'grid'
-      ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
-      : undefined}>
+  const wallContent = <>
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
     <LinearProgress
       aria-label="加载页面中"
@@ -1095,6 +1106,142 @@ export function MovieWall({
       </Button>)}</Stack></DialogContent>
       <DialogActions><Button onClick={() => setFileChoice(undefined)}>取消</Button></DialogActions>
     </Dialog>
+  </>
+
+  if (isMobile) {
+    const mobileFilterCount = (rating !== 'all' ? 1 : 0) + (metadataStatus !== (defaults.metadataStatus ?? 'all') ? 1 : 0) + (imageStatus !== 'all' ? 1 : 0) + (libraryId !== (defaults.libraryId ?? 0) ? 1 : 0) + (sort !== effectiveDefaultSort ? 1 : 0)
+    const layoutMeasurementNode = displaySettingsReady && !initialLayoutReady && view === 'grid'
+      ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
+      : undefined
+    return <Box sx={{ minWidth: 0 }}>
+      <Paper variant="outlined" data-list-toolbar sx={{ px: 1, py: 0.5, borderRadius: 2, mb: 0.75, width: '100%', boxSizing: 'border-box' }}>
+        <Stack spacing={0.6}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.65, minHeight: 32 }}>
+            <Typography variant="subtitle1" noWrap sx={{ fontWeight: 800, minWidth: 0 }}>{title}</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>{description?.(total) ?? `${total} 部`}</Typography>
+            <Stack direction="row" spacing={0.35} sx={{ ml: 'auto', alignItems: 'center', flexShrink: 0 }}>
+              <IconButton size="small" aria-label="页内搜索" color={mobileSearchOpen || query ? 'primary' : 'default'} onClick={() => setMobileSearchOpen(value => !value)}>
+                <SearchRoundedIcon fontSize="small"/>
+              </IconButton>
+              <Button
+                size="small"
+                variant={mobileFilterCount > 0 ? 'contained' : 'outlined'}
+                startIcon={<FilterListRoundedIcon sx={{ fontSize: 15 }}/>}
+                onClick={() => setMobileFilterOpen(true)}
+                sx={{ minHeight: 28, px: 0.85, whiteSpace: 'nowrap' }}
+              >
+                {mobileFilterCount > 0 ? `筛选(${mobileFilterCount})` : '筛选'}
+              </Button>
+              {!selectable && (
+                <IconButton size="small" aria-label="更多页面操作" onClick={(event) => setMobileMoreAnchor(event.currentTarget)}>
+                  <MoreVertRoundedIcon fontSize="small"/>
+                </IconButton>
+              )}
+            </Stack>
+          </Box>
+          {(mobileSearchOpen || Boolean(query)) && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+              <Box sx={{ flex: 1, minWidth: 0 }}>{headerSearch}</Box>
+              {!query && <IconButton size="small" aria-label="收起搜索" onClick={() => setMobileSearchOpen(false)}><CloseRoundedIcon fontSize="small"/></IconButton>}
+            </Box>
+          )}
+          {selectable && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, overflowX: 'auto', pb: 0.25, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
+              {actionItems.map((action) => (
+                <Button key={action.key} size="small" variant={action.variant ?? 'outlined'} color={action.color ?? 'primary'} startIcon={action.icon} onClick={action.onClick} disabled={action.disabled} sx={{ flexShrink: 0, whiteSpace: 'nowrap', minHeight: 32 }}>
+                  {action.label}
+                </Button>
+              ))}
+            </Box>
+          )}
+          {stats && <Box>{stats}</Box>}
+        </Stack>
+      </Paper>
+      <Menu anchorEl={mobileMoreAnchor} open={Boolean(mobileMoreAnchor)} onClose={() => setMobileMoreAnchor(null)}>
+        {actionItems.map((action) => (
+          <MenuItem key={action.key} disabled={action.disabled} onClick={() => { setMobileMoreAnchor(null); action.onClick() }}>
+            {action.icon && <ListItemIcon sx={{ minWidth: 32 }}>{action.icon}</ListItemIcon>}
+            <ListItemText primary={action.label} sx={action.color === 'error' ? { color: 'error.main' } : undefined}/>
+          </MenuItem>
+        ))}
+        {activeFilterCount > 0 && <Divider/>}
+        {activeFilterCount > 0 && <MenuItem onClick={() => { setMobileMoreAnchor(null); clearAllFilters() }}>重置筛选与排序</MenuItem>}
+      </Menu>
+      <Drawer
+        anchor="bottom"
+        open={mobileFilterOpen}
+        onClose={() => setMobileFilterOpen(false)}
+        slotProps={{ paper: { sx: { borderTopLeftRadius: 16, borderTopRightRadius: 16, maxHeight: '82dvh', pb: 'calc(16px + env(safe-area-inset-bottom))' } } }}
+      >
+        <Box sx={{ px: 2, py: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: 1, borderColor: 'divider' }}>
+          <Typography variant="subtitle1" sx={{ fontWeight: 850 }}>筛选与排序</Typography>
+          <IconButton size="small" aria-label="关闭筛选" onClick={() => setMobileFilterOpen(false)}><CloseRoundedIcon fontSize="small"/></IconButton>
+        </Box>
+        <Stack spacing={1.5} sx={{ px: 2, py: 1.5, overflowY: 'auto' }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <TextField
+              select
+              fullWidth
+              size="small"
+              label="排序方式"
+              value={folderMode ? sort : sortBase(sort)}
+              onChange={(event) => {
+                const value = event.target.value
+                pendingPerformanceAction.current = 'Sort'
+                setPage(1)
+                setSort(folderMode ? value : `${value}:${defaultSortDirection(value)}`)
+              }}
+            >
+              {(folderMode ? folderSortOptions : sortOptions).map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
+            </TextField>
+            {!folderMode && (
+              <Button
+                variant="outlined"
+                onClick={() => {
+                  const base = sortBase(sort)
+                  pendingPerformanceAction.current = 'Sort'
+                  setPage(1)
+                  setSort(`${base}:${sortDirection(sort) === 'asc' ? 'desc' : 'asc'}`)
+                }}
+                sx={{ minHeight: 40, flexShrink: 0, whiteSpace: 'nowrap' }}
+              >
+                {sortDirection(sort) === 'asc' ? '正序' : '倒序'}
+              </Button>
+            )}
+          </Stack>
+          <TextField select fullWidth size="small" label="媒体库" value={String(libraryId || 0)} onChange={(event) => { applyMenuValue('library', event.target.value) }}>
+            {libraryOptions(libraries).map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
+          </TextField>
+          <TextField select fullWidth size="small" label="评分" value={rating} onChange={(event) => { applyMenuValue('rating', event.target.value) }}>
+            {ratingOptions.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
+          </TextField>
+          <TextField select fullWidth size="small" label="资料状态" value={metadataStatus} onChange={(event) => { applyMenuValue('metadata', event.target.value) }}>
+            {metadataOptions.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
+          </TextField>
+          <TextField select fullWidth size="small" label="图片状态" value={imageStatus} onChange={(event) => { applyMenuValue('image', event.target.value) }}>
+            {imageOptions.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
+          </TextField>
+          <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', pt: 0.5 }}>
+            <Typography variant="body2" sx={{ fontWeight: 700 }}>视图模式</Typography>
+            <ViewModeToggle value={view} onChange={(next) => { setView(next); if (next === 'grid') setInitialLayoutReady(false) }}/>
+          </Stack>
+        </Stack>
+        <Stack direction="row" spacing={1.25} sx={{ px: 2, pt: 1, borderTop: 1, borderColor: 'divider' }}>
+          <Button variant="outlined" disabled={activeFilterCount === 0} onClick={() => { clearAllFilters() }} sx={{ minHeight: 42, whiteSpace: 'nowrap' }}>重置全部</Button>
+          <Button variant="contained" fullWidth onClick={() => setMobileFilterOpen(false)} sx={{ minHeight: 42 }}>完成</Button>
+        </Stack>
+      </Drawer>
+      {error && <Alert severity="error" sx={{ mb: 1.5 }}>{error}</Alert>}
+      {layoutMeasurementNode}
+      {loading && items.length === 0 ? <Box sx={{ minHeight: 280, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : wallContent}
+    </Box>
+  }
+
+  return <WorkspacePage listToolbar title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearAllFilters} loading={loading && items.length === 0} error={error}
+    layoutMeasurement={displaySettingsReady && !initialLayoutReady && view === 'grid'
+      ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
+      : undefined}>
+    {wallContent}
   </WorkspacePage>
 }
 

@@ -205,6 +205,54 @@ export interface RenameSettings {
 }
 
 export interface AmaneToolStatus extends ProviderConnectionResult {}
+
+export interface ServiceDiagnosticCard {
+  key: string
+  name: string
+  category: string
+  enabled: boolean
+  reachable: boolean
+  status: string
+  statusLabel: string
+  tone: 'success' | 'warning' | 'error' | 'neutral'
+  impactScope: string
+  recommendation: string
+  message: string
+  elapsedMilliseconds: number
+  testedAt: string
+  lastSuccessfulAt?: string
+}
+
+export interface DiagnosticsOverview {
+  checkedAt: string
+  items: ServiceDiagnosticCard[]
+}
+
+export interface MirrorHealthItem {
+  url: string
+  host: string
+  coolingDown: boolean
+  cooldownUntil?: string
+  consecutiveFailures: number
+  lastFailureKind?: string
+  lastFailureMessage?: string
+  lastLatencyMs?: number
+  lastSucceededAt?: string
+}
+
+export interface JavBusMirrorProbeItem {
+  url: string
+  reachable: boolean
+  status: string
+  statusLabel: string
+  elapsedMilliseconds: number
+  message: string
+}
+
+export interface JavBusMirrorBatchTestResult {
+  items: JavBusMirrorProbeItem[]
+  recommendedBaseUrl?: string
+}
 export type AutomationSchedule = { id: number; planId: number; scheduleKey: string; name: string; taskType: string; isEnabled: boolean; scheduleKind: string; intervalMinutes?: number | null; runAt?: string | null; daysOfWeekMask: number; nextRunAt?: string | null; lastStatus?: string | null }
 export type AutomationPlan = { id: number; planKey: string; name: string; description?: string | null; taskType: string; isBuiltIn: boolean; isEnabled: boolean; schedules: AutomationSchedule[] }
 export type CustomAutomationPlan = { id: number; planKey: string; name: string; description?: string | null; check: string; isEnabled: boolean; schedule: AutomationSchedule }

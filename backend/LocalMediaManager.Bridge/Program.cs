@@ -227,7 +227,18 @@ builder.Services.AddSingleton(serviceProvider => new ActorProfileCompleteTaskSer
     serviceProvider.GetRequiredService<ActorProfileProviderService>(),
     serviceProvider.GetRequiredService<TaskLogService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ActorProfileCompleteTaskService>());
-builder.Services.AddSingleton<ProviderDiagnosticsService>();
+builder.Services.AddSingleton(serviceProvider => new ProviderDiagnosticsService(
+    serviceProvider.GetRequiredService<MetadataProviderSettingsService>(),
+    serviceProvider.GetRequiredService<MetaTubeProvider>(),
+    serviceProvider.GetRequiredService<JavBusProvider>(),
+    serviceProvider.GetRequiredService<AmaneActorProfileProvider>(),
+    enableNetworkFiltering: true,
+    providerManager: serviceProvider.GetRequiredService<ProviderManager>(),
+    amaneMovie: serviceProvider.GetRequiredService<AmaneProvider>(),
+    minnanoActors: serviceProvider.GetRequiredService<MinnanoActorProfileProvider>(),
+    wikipediaActors: serviceProvider.GetRequiredService<WikipediaJpActorProfileProvider>(),
+    ffmpegLocator: serviceProvider.GetRequiredService<FfmpegLocator>(),
+    ffmpegSettings: serviceProvider.GetRequiredService<FfmpegPluginSettingsService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<ProviderDiagnosticsService>());
 builder.Services.AddSingleton<MetadataResourceGates>();
 builder.Services.AddSingleton<AdaptiveMetadataScheduler>();
@@ -318,6 +329,13 @@ builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequired
 builder.Services.AddSingleton(serviceProvider => new DuplicateOrganizerWorkflowService(
     databasePath,
     serviceProvider.GetRequiredService<SafeDeleteWorkflowService>()));
+builder.Services.AddSingleton(serviceProvider => new LocalSidecarImportService(
+    databasePath,
+    serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
+    serviceProvider.GetRequiredService<MetadataWriteService>(),
+    serviceProvider.GetRequiredService<MetadataHealthAnalysisService>(),
+    serviceProvider.GetRequiredService<TaskLogService>()));
+builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<LocalSidecarImportService>());
 builder.Services.AddSingleton(serviceProvider => new TaskCommandService(databasePath,
     serviceProvider.GetRequiredService<LibraryWorkflowService>(),
     serviceProvider.GetRequiredService<MetadataSyncExecutor>(),
@@ -329,7 +347,8 @@ builder.Services.AddSingleton(serviceProvider => new TaskCommandService(database
     serviceProvider.GetRequiredService<GeneratedCoverTaskService>(),
     serviceProvider.GetRequiredService<MetadataCompletionWorkflow>(),
     serviceProvider.GetRequiredService<MetadataRepairWorkflow>(),
-    serviceProvider.GetRequiredService<TaskLogService>()));
+    serviceProvider.GetRequiredService<TaskLogService>(),
+    serviceProvider.GetRequiredService<LocalSidecarImportService>()));
 
 var app = builder.Build();
 // Register business adapters only after the complete service graph exists. Disabled
@@ -688,8 +707,18 @@ app.MapPost("/api/settings/providers/metatube/test", async (MetaTubeSettingsDto 
     Results.Ok(await provider.TestConnectionAsync(new(input with { BaseUrl = input.BaseUrl.Trim().TrimEnd('/') + "/" }, await settingsService.ReadJavBusAsync(), Network: await settingsService.ReadNetworkAsync()), token)));
 app.MapPost("/api/settings/providers/javbus/test", async (JavBusSettingsDto input, JavBusProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
     Results.Ok(await provider.TestConnectionAsync(new(await settingsService.ReadMetaTubeAsync(), MetadataProviderSettingsService.NormalizeJavBus(input), Network: await settingsService.ReadNetworkAsync()), token)));
+app.MapPost("/api/settings/providers/javbus/test-url", async (JavBusUrlTestCommand command, JavBusProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
+    Results.Ok(await provider.TestSingleUrlAsync(command, command.Network ?? await settingsService.ReadNetworkAsync(), token)));
+app.MapPost("/api/settings/providers/javbus/test-mirrors", async (JavBusMirrorBatchTestCommand command, JavBusProvider provider, MetadataProviderSettingsService settingsService, CancellationToken token) =>
+    Results.Ok(await provider.TestAllMirrorsAsync(command, command.Network ?? await settingsService.ReadNetworkAsync(), token)));
+app.MapGet("/api/settings/providers/javbus/health", async (JavBusProvider provider, MetadataProviderSettingsService settingsService) =>
+    Results.Ok(provider.GetDomainHealthSnapshot(await settingsService.ReadJavBusAsync())));
 app.MapPost("/api/settings/providers/diagnostics", async (ProviderDiagnosticsService service, CancellationToken token) =>
     Results.Ok(await service.ProbeAsync(token)));
+app.MapGet("/api/settings/diagnostics/overview", async (ProviderDiagnosticsService service, CancellationToken token) =>
+    Results.Ok(await service.GetOverviewSnapshotAsync(token)));
+app.MapPost("/api/settings/diagnostics/overview", async (ProviderDiagnosticsService service, CancellationToken token) =>
+    Results.Ok(await service.ProbeOverviewAsync(token)));
 app.MapGet("/api/developer/providers", async (ProviderPlaygroundService service, CancellationToken token) =>
     Results.Ok(await service.DashboardAsync(token)));
 app.MapGet("/api/developer/providers/history", (int? limit, ProviderPlaygroundService service) =>
@@ -704,6 +733,8 @@ app.MapPost("/api/actors/{actorId:long}/profile-apply", async (long actorId, Act
     Results.Ok(await service.ApplyAsync(actorId, candidate, token)));
 app.MapPost("/api/actors/profile-complete", async (ActorProfileCompleteCommand command, ActorProfileCompleteTaskService service, CancellationToken token) =>
     Results.Ok(await service.EnqueueAsync(command, token)));
+app.MapPost("/api/actors/{actorId:long}/avatar/refresh", async (long actorId, ActorProfileProviderService service, CancellationToken token) =>
+    Results.Ok(await service.RefreshActorAvatarAsync(actorId, token)));
 app.MapGet("/api/plugins/ffmpeg/status", async (FfmpegLocator ffmpeg, FfmpegPluginSettingsService settings, CancellationToken token) => {
     FfmpegPluginSettingsDto current = await settings.ReadAsync(token);
     return Results.Ok(ffmpeg.Status(current.ExecutablePath));
@@ -876,6 +907,10 @@ app.MapPost("/api/tasks/batch/cancel", async (IReadOnlyList<long> taskIds, TaskC
 app.MapPost("/api/tasks/batch/resume", async (IReadOnlyList<long> taskIds, TaskCommandService service) => Results.Ok(await service.ResumeManyAsync(taskIds)));
 app.MapPost("/api/tasks/batch/retry", async (IReadOnlyList<long> taskIds, TaskCommandService service) => Results.Ok(await service.RetryBatchAsync(taskIds)));
 app.MapPost("/api/tasks/batch/cancel-sync", async (IReadOnlyList<long> taskIds, TaskCommandService service) => Results.Ok(await service.CancelSyncBatchAsync(taskIds)));
+app.MapGet("/api/videos/{movieId:long}/sync/candidates", async (long movieId, string? query, string? source, MetadataSyncExecutor service, CancellationToken token) =>
+    Results.Ok(await service.SearchCandidatesAsync(movieId, query, source, token)));
+app.MapPost("/api/videos/{movieId:long}/sync/candidate", async (long movieId, ApplyMetadataCandidateCommand command, MetadataSyncExecutor service, CancellationToken token) =>
+    Results.Ok(await service.EnqueueCandidateAsync(movieId, command, token)));
 app.MapPost("/api/videos/{movieId:long}/sync", async (long movieId, string? source, MetadataSyncExecutor service) =>
     Results.Ok(await service.EnqueueAsync(movieId, "Manual", overwrite: false, source)));
 app.MapPost("/api/videos/{movieId:long}/rescrape", async (long movieId, MetadataSyncExecutor service) => Results.Ok(await service.EnqueueAsync(movieId, "Rescrape", overwrite: true)));
@@ -1333,6 +1368,14 @@ app.MapPost("/api/metadata/completion/{taskId:long}/manual-import/preview", asyn
     Results.Ok(await completion.PreviewManualImportAsync(taskId, command, token)));
 app.MapPost("/api/metadata/completion/{taskId:long}/manual-import/execute", async (long taskId, MetadataManualImportCommand command, MetadataCompletionWorkflow completion, CancellationToken token) =>
     Results.Ok(await completion.ExecuteManualImportAsync(taskId, command, token)));
+app.MapPost("/api/metadata/sidecar-import/preview", async (SidecarImportOptionsCommand command, LocalSidecarImportService sidecar, CancellationToken token) =>
+    Results.Ok(await sidecar.PreviewAsync(command, token)));
+app.MapPost("/api/metadata/sidecar-import/execute", async (SidecarImportExecuteCommand command, LocalSidecarImportService sidecar, CancellationToken token) =>
+    Results.Ok(await sidecar.ExecuteConfirmedAsync(command, token)));
+app.MapGet("/api/metadata/sidecar-import/{taskId:long}", async (long taskId, LocalSidecarImportService sidecar, CancellationToken token) =>
+    Results.Ok(await sidecar.GetStatusAsync(taskId, token)));
+app.MapPost("/api/metadata/sidecar-import/{taskId:long}/cancel", async (long taskId, LocalSidecarImportService sidecar) =>
+    Results.Ok(await sidecar.CancelAsync(taskId)));
 app.MapPost("/api/organizer/duplicates/preview-delete", async (DuplicateDeletePlanCommand command, DuplicateOrganizerWorkflowService organizer, CancellationToken token) =>
     Results.Ok(await organizer.PreviewAsync(command, token)));
 app.MapPost("/api/organizer/duplicates/execute-delete", async (DuplicateDeleteExecuteRequest command, DuplicateOrganizerWorkflowService organizer, CancellationToken token) =>

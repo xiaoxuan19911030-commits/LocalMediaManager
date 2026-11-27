@@ -122,21 +122,52 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
         if (left.Equals(right, StringComparison.OrdinalIgnoreCase)) return true;
         if (AreCanonicallyEquivalent(left, right)) return true;
 
-        // Some providers keep a numeric studio prefix in their external ID but omit it
-        // from the canonical number field. Require the exact external ID as corroboration.
-        if (string.IsNullOrWhiteSpace(providerExternalId)
-            || !Comparable(expected).Equals(Comparable(providerExternalId), StringComparison.OrdinalIgnoreCase))
+        // Some providers keep a numeric studio prefix in their external ID or omit
+        // a FANZA/site numeric prefix from the canonical code. Require explicit
+        // providerExternalId corroboration for either form.
+        if (string.IsNullOrWhiteSpace(providerExternalId))
             return false;
         Match prefixed = Regex.Match(left, @"^\d{2,4}(?<canonical>[A-Z]{2,12}-\d{1,12})$",
             RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
-        return prefixed.Success
-            && (prefixed.Groups["canonical"].Value.Equals(right, StringComparison.OrdinalIgnoreCase)
-                || AreCanonicallyEquivalent(prefixed.Groups["canonical"].Value, right));
+        if (!prefixed.Success) return false;
+        string canonical = prefixed.Groups["canonical"].Value;
+        if (!canonical.Equals(right, StringComparison.OrdinalIgnoreCase)
+            && !AreCanonicallyEquivalent(canonical, right))
+            return false;
+
+        string ext = NormalizeExternalIdForComparison(providerExternalId);
+        if (Comparable(expected).Equals(Comparable(ext), StringComparison.OrdinalIgnoreCase)
+            || Comparable(canonical).Equals(Comparable(ext), StringComparison.OrdinalIgnoreCase))
+            return true;
+        string normalizedExt = ComparisonCode(ext);
+        return AreCanonicallyEquivalent(left, normalizedExt)
+            || AreCanonicallyEquivalent(canonical, normalizedExt);
+    }
+
+    private static string NormalizeExternalIdForComparison(string providerExternalId)
+    {
+        string text = providerExternalId.Trim();
+        if (Uri.TryCreate(text, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https") {
+            string? segment = uri.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            if (!string.IsNullOrWhiteSpace(segment)) text = Uri.UnescapeDataString(segment);
+        }
+        return Regex.Replace(text, @"^h[-_](?=(?:\d{2,4})?[A-Z]{2,12})", "",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
     }
 
     private static bool AreCanonicallyEquivalent(string left, string right)
     {
         if (Comparable(left).Equals(Comparable(right), StringComparison.OrdinalIgnoreCase)) return true;
+        Match leftFc2 = Regex.Match(left, @"^FC2-PPV-(?<digits>\d{5,9})$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+        if (leftFc2.Success) {
+            Match rightFc2 = Regex.Match(right, @"^(?:FC2-PPV-|FC2-|PPV-?)?(?<digits>\d{5,9})$",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
+            if (!rightFc2.Success) return false;
+            string fc2LeftDigits = leftFc2.Groups["digits"].Value.TrimStart('0');
+            string fc2RightDigits = rightFc2.Groups["digits"].Value.TrimStart('0');
+            return fc2LeftDigits.Length > 0 && fc2LeftDigits.Equals(fc2RightDigits, StringComparison.Ordinal);
+        }
         Match l = Regex.Match(left, @"^(?<prefix>(?:\d{2,4})?[A-Z]{2,12})-?(?<series>[A-Z])?(?<digits>\d{2,12})$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
         Match r = Regex.Match(right, @"^(?<prefix>(?:\d{2,4})?[A-Z]{2,12})-?(?<series>[A-Z])?(?<digits>\d{2,12})$",
@@ -332,6 +363,57 @@ public sealed class MovieNumberExtractor : IMovieNumberExtractor
     private sealed record CompiledCandidateRule(MovieNumberCandidateRule Rule, Regex Regex);
     private sealed record CompiledTextRule(string Id, Regex Regex, string Replacement);
     private sealed record CandidateMatch(CompiledCandidateRule Rule, Match Match, string Normalized);
+}
+
+public static partial class MovieNumberFallback
+{
+    public static string? StripNumericStudioPrefix(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return null;
+        string clean = code.Trim().ToUpperInvariant();
+        Match match = NumericStudioPrefixPattern().Match(clean);
+        return match.Success ? match.Groups["canonical"].Value : null;
+    }
+
+    public static string? TrimSingleLeadingZeroFiveDigit(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return null;
+        string clean = code.Trim().ToUpperInvariant();
+        Match match = FiveDigitZeroPaddedPattern().Match(clean);
+        if (!match.Success) return null;
+        string trimmed = MovieCodeNormalizer.NormalizeCompactDmmDigits(match.Groups["digits"].Value);
+        if (trimmed.Equals(match.Groups["digits"].Value, StringComparison.Ordinal)) return null;
+        return $"{match.Groups["prefix"].Value}-{trimmed}";
+    }
+
+    public static IReadOnlyList<string> QueryCandidates(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return [];
+        string primary = code.Trim();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>(3);
+        void Add(string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value) && seen.Add(value))
+                result.Add(value);
+        }
+
+        Add(primary);
+        string? stripped = StripNumericStudioPrefix(primary);
+        if (!string.IsNullOrWhiteSpace(stripped)) {
+            Add(stripped);
+            Add(TrimSingleLeadingZeroFiveDigit(stripped));
+        } else {
+            Add(TrimSingleLeadingZeroFiveDigit(primary));
+        }
+        return result;
+    }
+
+    [GeneratedRegex(@"^\d{2,4}(?<canonical>[A-Z]{2,12}-\d{2,12})$", RegexOptions.CultureInvariant)]
+    private static partial Regex NumericStudioPrefixPattern();
+
+    [GeneratedRegex(@"^(?<prefix>(?:\d{2,4})?[A-Z]{2,12})-(?<digits>0\d{4})$", RegexOptions.CultureInvariant)]
+    private static partial Regex FiveDigitZeroPaddedPattern();
 }
 
 public sealed record MovieNumberRuleSet(

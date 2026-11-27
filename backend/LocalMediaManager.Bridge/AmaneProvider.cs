@@ -52,14 +52,34 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         client.Timeout = budget;
         AmaneApiClient api = new(client, settings.Amane.BaseUrl, settings.Amane.ApiToken);
         Stopwatch total = Stopwatch.StartNew();
+
+        string primaryNumber = AmaneApiClient.NormalizeNumber(result.Code);
+        IReadOnlyList<string> candidates = MovieNumberFallback.QueryCandidates(primaryNumber);
+        for (int index = 0; index < candidates.Count; index++) {
+            string queryNumber = candidates[index];
+            ProviderMetadata? mapped = await TryFetchSingleNumberAsync(api, queryNumber, budget, budgetSeconds, total, settings, cancellationToken);
+            if (mapped is not null)
+                return mapped;
+            if (index + 1 < candidates.Count && budget - total.Elapsed > TimeSpan.FromMilliseconds(250)) {
+                await LogAsync(settings, $"Amane 按番号 {queryNumber} 未命中，尝试回退番号：{candidates[index + 1]}。", cancellationToken);
+                continue;
+            }
+            break;
+        }
+        return null;
+    }
+
+    private async Task<ProviderMetadata?> TryFetchSingleNumberAsync(AmaneApiClient api, string queryNumber, TimeSpan budget,
+        int budgetSeconds, Stopwatch total, MetadataProviderContext settings, CancellationToken cancellationToken)
+    {
         AmaneTask task;
         long? pendingTaskId = settings.ReadAmaneRemoteTaskId is null
             ? null
-            : await settings.ReadAmaneRemoteTaskId(result.Code, cancellationToken);
+            : await settings.ReadAmaneRemoteTaskId(queryNumber, cancellationToken);
         if (pendingTaskId is > 0) {
             Stopwatch resume = Stopwatch.StartNew();
             try {
-                task = await api.ReadTaskAsync(pendingTaskId.Value, result.Code, cancellationToken);
+                task = await api.ReadTaskAsync(pendingTaskId.Value, queryNumber, cancellationToken);
             }
             catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.NotFound) {
                 if (settings.ClearAmaneRemoteTaskId is not null)
@@ -79,11 +99,13 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         }
         else {
             Stopwatch submit = Stopwatch.StartNew();
+            TimeSpan submitBudget = budget - total.Elapsed;
+            if (submitBudget <= TimeSpan.Zero) submitBudget = TimeSpan.FromMilliseconds(1);
             using CancellationTokenSource submitDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            submitDeadline.CancelAfter(budget);
+            submitDeadline.CancelAfter(submitBudget);
             try {
-                await LogAsync(settings, $"提交单部刮削任务：番号={result.Code}；等待上限={budgetSeconds}s；缓存={(settings.ForceRefresh ? "强制重刮" : "优先命中")}。", cancellationToken);
-                task = await api.SubmitScrapeAsync(result.Code, settings.ForceRefresh, submitDeadline.Token);
+                await LogAsync(settings, $"提交单部刮削任务：番号={queryNumber}；等待上限={budgetSeconds}s；缓存={(settings.ForceRefresh ? "强制重刮" : "优先命中")}。", cancellationToken);
+                task = await api.SubmitScrapeAsync(queryNumber, settings.ForceRefresh, submitDeadline.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
                 submit.Stop(); total.Stop();
@@ -98,7 +120,7 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
             }
             submit.Stop();
             if (settings.SaveAmaneRemoteTaskId is not null)
-                await settings.SaveAmaneRemoteTaskId(result.Code, task.Id, cancellationToken);
+                await settings.SaveAmaneRemoteTaskId(queryNumber, task.Id, cancellationToken);
             await LogAsync(settings,
                 $"Amane 任务已受理：TaskId={task.Id}；初始状态={task.Status}；提交耗时={submit.ElapsedMilliseconds}ms；远端 ID 已持久化。", cancellationToken);
         }
@@ -126,7 +148,6 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
                 CancellationToken.None);
             throw new InvalidOperationException($"Amane 远端任务 {task.Id} 的轮询或详情读取失败：{DescribeError(error, settings.Amane.ApiToken)}。", error);
         }
-        total.Stop();
 
         if ((completed.Status is "done" or "no_result" or "failed" || completed.LastKnownTaskStatus is "done" or "failed")
             && settings.ClearAmaneRemoteTaskId is not null)
@@ -157,12 +178,13 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
             return null;
         }
         if (!metadata.TryGetProperty("number", out JsonElement number)
-            || !AmaneApiClient.NormalizeNumber(number.GetString() ?? "").Equals(result.Code, StringComparison.OrdinalIgnoreCase)) {
+            || !AmaneApiClient.IsCompatibleResultNumber(number.GetString() ?? "", queryNumber)) {
             string actual = metadata.TryGetProperty("number", out JsonElement actualNumber) ? actualNumber.ToString() : "缺失";
-            await LogAsync(settings, $"Amane 详情因番号校验被拒绝：TaskId={completed.TaskId}；metadata_id={(metadataId?.ToString() ?? "无")}；期望={result.Code}；实际={actual}。", cancellationToken);
+            await LogAsync(settings, $"Amane 详情因番号校验被拒绝：TaskId={completed.TaskId}；metadata_id={(metadataId?.ToString() ?? "无")}；期望={queryNumber}；实际={actual}。", cancellationToken);
             throw new InvalidOperationException("Amane 返回的番号与影片不匹配。");
         }
 
+        string returnedCode = AmaneApiClient.NormalizeNumber(number.GetString() ?? queryNumber);
         string raw = metadata.GetRawText();
         List<string> actors = Strings(metadata, "actors");
         List<string> genres = Strings(metadata, "genres", "tags");
@@ -171,13 +193,18 @@ public sealed class AmaneProvider(IHttpClientFactory? clients = null, AdaptiveMe
         AddPrimaryAndFallbacks(images, fallbackImages, metadata, "poster_urls", "Poster", settings.Amane.BaseUrl);
         AddPrimaryAndFallbacks(images, fallbackImages, metadata, "thumb_urls", "Fanart", settings.Amane.BaseUrl);
         AddPrimaryAndFallbacks(images, fallbackImages, metadata, "fanart_urls", "Fanart", settings.Amane.BaseUrl);
+        if (!images.Any(image => image.Type.Equals("Poster", StringComparison.OrdinalIgnoreCase))) {
+            AddPrimaryAndFallbacks(images, fallbackImages, metadata, "thumb_urls", "Poster", settings.Amane.BaseUrl);
+            if (!images.Any(image => image.Type.Equals("Poster", StringComparison.OrdinalIgnoreCase)))
+                AddPrimaryAndFallbacks(images, fallbackImages, metadata, "fanart_urls", "Poster", settings.Amane.BaseUrl);
+        }
         AddImages(images, metadata, "preview_urls", "Preview", settings.Amane.BaseUrl, maxCount: 30);
         AddImages(images, metadata, "extrafanart", "Preview", settings.Amane.BaseUrl, maxCount: 30);
         string? release = Text(metadata, "release") ?? Text(metadata, "release_date");
         IReadOnlyList<ActorImageMetadata>? actorImages = settings.Amane.DownloadImages
             ? await ReadCachedActorImagesAsync(api, completed.Detail, settings.Amane.BaseUrl, cancellationToken)
             : null;
-        ProviderMetadata mapped = new(Name, result.ExternalId, result.Code,
+        ProviderMetadata mapped = new(Name, queryNumber, returnedCode,
             Text(metadata, "title"), Text(metadata, "plot") ?? Text(metadata, "description"),
             Text(metadata, "director"), Text(metadata, "studio"), Text(metadata, "publisher"), Text(metadata, "series"),
             Int(metadata, "duration"), release, Text(metadata, "url"), genres, actors, images,

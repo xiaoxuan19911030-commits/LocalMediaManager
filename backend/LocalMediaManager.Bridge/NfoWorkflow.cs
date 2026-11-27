@@ -235,15 +235,76 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         try { document = await XDocument.LoadAsync(reader, LoadOptions.None, cancellationToken); }
         catch (XmlException error) { throw new InvalidDataException($"NFO XML 格式无效：{error.Message}", error); }
         XElement root = document.Root is { Name.LocalName: "movie" } movie ? movie : throw new InvalidDataException("NFO 根节点必须是 movie。");
-        string? One(params string[] names) => root.Elements().FirstOrDefault(element => names.Contains(element.Name.LocalName, StringComparer.OrdinalIgnoreCase))?.Value.Trim();
-        string[] Many(params string[] names) => root.Elements().Where(element => names.Contains(element.Name.LocalName, StringComparer.OrdinalIgnoreCase)).Select(element => element.Value.Trim()).Where(value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        string[] actors = root.Elements().Where(element => element.Name.LocalName.Equals("actor", StringComparison.OrdinalIgnoreCase)).Select(element => element.Elements().FirstOrDefault(child => child.Name.LocalName.Equals("name", StringComparison.OrdinalIgnoreCase))?.Value.Trim()).Where(value => !string.IsNullOrWhiteSpace(value)).Cast<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        string[] images = root.Descendants().Where(element => element.Name.LocalName.Equals("thumb", StringComparison.OrdinalIgnoreCase)).Select(element => (element.Attribute("preview")?.Value ?? element.Value).Trim()).Where(value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        double? rating = double.TryParse(One("rating"), NumberStyles.Float, CultureInfo.InvariantCulture, out double score) ? score : null;
+        string? One(params string[] names) => root.Elements()
+            .Where(element => names.Contains(element.Name.LocalName, StringComparer.OrdinalIgnoreCase))
+            .Select(element => element.Value.Trim())
+            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+        string[] Many(params string[] names) => root.Elements()
+            .Where(element => names.Contains(element.Name.LocalName, StringComparer.OrdinalIgnoreCase) && !element.HasElements)
+            .Select(element => element.Value.Trim())
+            .Where(value => value.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var actorList = new List<string>();
+        var actorImagePaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (XElement actorEl in root.Elements().Where(e => e.Name.LocalName.Equals("actor", StringComparison.OrdinalIgnoreCase))) {
+            string? actorName = actorEl.Elements().FirstOrDefault(c => c.Name.LocalName.Equals("name", StringComparison.OrdinalIgnoreCase))?.Value.Trim();
+            if (string.IsNullOrWhiteSpace(actorName)) continue;
+            if (!actorList.Contains(actorName, StringComparer.OrdinalIgnoreCase)) actorList.Add(actorName);
+            string? thumb = actorEl.Elements().FirstOrDefault(c => c.Name.LocalName.Equals("thumb", StringComparison.OrdinalIgnoreCase))?.Value.Trim();
+            if (!string.IsNullOrWhiteSpace(thumb)) actorImagePaths.TryAdd(actorName, thumb);
+        }
+        string[] images = root.Descendants()
+            .Where(element => element.Name.LocalName.Equals("thumb", StringComparison.OrdinalIgnoreCase))
+            .Select(element => (element.Attribute("preview")?.Value ?? element.Value).Trim())
+            .Where(value => value.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        string[] setSeries = root.Elements()
+            .Where(e => e.Name.LocalName.Equals("set", StringComparison.OrdinalIgnoreCase) && e.HasElements)
+            .Select(e => e.Elements().FirstOrDefault(c => c.Name.LocalName.Equals("name", StringComparison.OrdinalIgnoreCase))?.Value.Trim())
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Cast<string>()
+            .ToArray();
+        string[] series = Many("series").Concat(setSeries).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        double? rating = double.TryParse(One("rating"), NumberStyles.Float, CultureInfo.InvariantCulture, out double score)
+            ? score
+            : double.TryParse(root.Element("ratings")?.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("rating", StringComparison.OrdinalIgnoreCase))?.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("value", StringComparison.OrdinalIgnoreCase))?.Value.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double rVal)
+                ? rVal
+                : double.TryParse(One("criticrating"), NumberStyles.Float, CultureInfo.InvariantCulture, out double cVal) ? cVal : null;
         int? runtime = int.TryParse(One("runtime"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int minutes) ? minutes : null;
-        return new((One("id", "num") ?? "").ToUpperInvariant(), One("title"), One("originaltitle"), One("plot", "outline"), rating,
-            One("premiered", "release", "releasedate"), runtime, One("director"), One("studio"), One("publisher"), One("country"), actors,
-            Many("tag", "set"), Many("genre"), Many("series"), images, One("source"), One("sourceid"));
+        string? posterPath = One("poster")
+            ?? root.Elements().Where(e => e.Name.LocalName.Equals("thumb", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(e.Attribute("aspect")?.Value, "poster", StringComparison.OrdinalIgnoreCase))
+                .Select(e => e.Value.Trim()).FirstOrDefault(v => v.Length > 0);
+        string? fanartPath = root.Elements().Where(e => e.Name.LocalName.Equals("fanart", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(f => f.HasElements
+                ? f.Elements().Where(c => c.Name.LocalName.Equals("thumb", StringComparison.OrdinalIgnoreCase)).Select(c => (c.Attribute("preview")?.Value ?? c.Value).Trim())
+                : [f.Value.Trim()])
+            .FirstOrDefault(v => v.Length > 0) ?? One("backdrop");
+        return new((One("id", "num", "uniqueid") ?? "").ToUpperInvariant(), One("title"), One("originaltitle", "sorttitle"), One("plot", "outline"), rating,
+            One("premiered", "release", "releasedate"), runtime, One("director"), One("studio", "maker"), One("publisher", "label"), One("country"), actorList,
+            Many("tag", "set"), Many("genre"), series, images, One("source"), One("sourceid")) {
+            PosterPath = posterPath,
+            FanartPath = fanartPath,
+            ActorImagePaths = actorImagePaths,
+        };
+    }
+
+    internal static async Task<string> DetectFlavorAsync(string path, CancellationToken cancellationToken = default)
+    {
+        try {
+            await using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, Async = true };
+            using XmlReader reader = XmlReader.Create(stream, settings);
+            XDocument document = await XDocument.LoadAsync(reader, LoadOptions.None, cancellationToken);
+            XElement? root = document.Root;
+            if (root is null) return "Emby / Kodi";
+            bool hasMdcx = root.Elements().Any(e => e.Name.LocalName.ToLowerInvariant() is "num" or "maker" or "label" or "poster");
+            return hasMdcx ? "MDCX" : "Emby / Kodi";
+        } catch {
+            return "Emby / Kodi";
+        }
     }
 
     private async Task<(string? Path, bool Created)> WriteSafeAsync(long movieId, string path, NfoData data,

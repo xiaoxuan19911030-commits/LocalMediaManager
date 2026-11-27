@@ -1,6 +1,6 @@
 import NavigateBeforeRoundedIcon from '@mui/icons-material/NavigateBeforeRounded'
 import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
-import { Button, CircularProgress, IconButton, Paper, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { Button, CircularProgress, IconButton, Paper, Stack, TextField, Tooltip, Typography, useMediaQuery } from '@mui/material'
 import { useEffect, useRef, useState } from 'react'
 import { bridge } from '@/services/bridge'
 
@@ -34,6 +34,7 @@ export function FloatingPagination({
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(String(page))
   const [shortcutsEnabled, setShortcutsEnabled] = useState(true)
+  const isMobileLandscape = useMediaQuery('(orientation: landscape) and (max-height:540px) and (max-width:1024px)')
   const inputRef = useRef<HTMLInputElement | null>(null)
   const onPageChangeRef = useRef(onPageChange)
   onPageChangeRef.current = onPageChange
@@ -104,12 +105,14 @@ export function FloatingPagination({
 
   return <Paper elevation={8} sx={{
     position: 'fixed',
-    right: { xs: 12, md: 24 },
-    bottom: { xs: 'calc(68px + env(safe-area-inset-bottom))', md: 24 },
+    left: isMobileLandscape ? '50%' : { xs: '50%', md: 'auto' },
+    right: isMobileLandscape ? 'auto' : { xs: 'auto', md: 24 },
+    transform: isMobileLandscape ? 'translateX(-50%)' : { xs: 'translateX(-50%)', md: 'none' },
+    bottom: isMobileLandscape ? 'calc(48px + env(safe-area-inset-bottom))' : { xs: 'calc(58px + env(safe-area-inset-bottom))', md: 24 },
     zIndex: theme => theme.zIndex.appBar - 1,
     borderRadius: 999,
-    px: 0.75,
-    py: 0.5,
+    px: { xs: 0.25, md: 0.75 },
+    py: { xs: 0.15, md: 0.5 },
     bgcolor: theme => theme.palette.mode === 'dark' ? 'rgba(18,22,31,.82)' : 'rgba(255,255,255,.86)',
     border: 1,
     borderColor: 'divider',
@@ -134,7 +137,7 @@ export function FloatingPagination({
         />
       ) : (
         <Tooltip title="点击输入页码，Ctrl+G 可快速聚焦">
-          <Button color="inherit" size="small" onClick={() => setEditing(true)} sx={{ minWidth: 82, px: 1, borderRadius: 999, fontWeight: 850 }}>
+          <Button color="inherit" size="small" onClick={() => setEditing(true)} sx={{ minWidth: { xs: 62, md: 82 }, px: { xs: 0.75, md: 1 }, py: { xs: 0.15, md: 0.5 }, borderRadius: 999, fontWeight: 850 }}>
             <Typography component="span" variant="body2" sx={{ fontWeight: 850 }}>{page}</Typography>
             <Typography component="span" variant="body2" color="text.secondary" sx={{ mx: 0.5 }}>/</Typography>
             <Typography component="span" variant="body2" color="text.secondary">{totalPages}</Typography>

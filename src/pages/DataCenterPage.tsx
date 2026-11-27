@@ -10,6 +10,7 @@ import PublishedWithChangesRoundedIcon from '@mui/icons-material/PublishedWithCh
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SellRoundedIcon from '@mui/icons-material/SellRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
+import FolderCopyRoundedIcon from '@mui/icons-material/FolderCopyRounded'
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, InputAdornment, MenuItem, Paper, Snackbar, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material'
@@ -20,6 +21,7 @@ import { EmptyState, HealthMeter, StatCard, SurfaceSection } from '@/components/
 import { SmartImage } from '@/components/SmartImage'
 import { StatusBadge, type StatusTone } from '@/components/workspace/StatusBadges'
 import { WorkspacePage } from '@/components/workspace/Workspace'
+import { SidecarImportDialog } from '@/components/workspace/SidecarImportDialog'
 import OrganizerPage from '@/pages/OrganizerPage'
 import MetadataCompletionPage from '@/pages/MetadataCompletionPage'
 import { bridge } from '@/services/bridge'
@@ -76,6 +78,7 @@ export default function DataCenterPage() {
   const [quickHealthError, setQuickHealthError] = useState(false)
   const [orphanError, setOrphanError] = useState(false)
   const [metadataCompletionOpen, setMetadataCompletionOpen] = useState(false)
+  const [sidecarImportOpen, setSidecarImportOpen] = useState(false)
   const setTab = (next: DataCenterTab) => {
     const value = new URLSearchParams(params)
     value.set('tab', next)
@@ -126,9 +129,11 @@ export default function DataCenterPage() {
 
   return <WorkspacePage title="数据问题处理" description="统一查看完整性、诊断资源问题、处理重复影片和维护数据任务。"
     primaryActions={[
+      { key: 'sidecar-import', label: '导入 MDCX/Emby 资料', icon: <FolderCopyRoundedIcon/>, variant: 'outlined', onClick: () => setSidecarImportOpen(true) },
       { key: 'metadata-repair', label: '关联已有图片/NFO', icon: <AutoFixHighRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/metadata-repair') },
       { key: 'metadata-completion', label: metadataCompletionOpen ? '收起定向补全' : '定向元数据补全', icon: <PublishedWithChangesRoundedIcon/>, variant: 'outlined', onClick: () => setMetadataCompletionOpen(value => !value) },
     ]}>
+    <SidecarImportDialog open={sidecarImportOpen} onClose={() => setSidecarImportOpen(false)}/>
     {metadataCompletionOpen && <Paper variant="outlined" sx={{ borderRadius: 2.5, mb: 1.5, p: { xs: 1, md: 1.5 } }}><MetadataCompletionPage embedded/></Paper>}
     <Paper variant="outlined" sx={{ borderRadius: 2.5, mb: 1.5, overflow: 'hidden' }}>
       <Box sx={{ p: 1.25, display: 'flex', gap: 1.25, alignItems: 'center', flexWrap: 'wrap' }}>

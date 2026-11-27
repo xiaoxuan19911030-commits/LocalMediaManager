@@ -6,17 +6,22 @@ import CakeRoundedIcon from '@mui/icons-material/CakeRounded'
 import CollectionsRoundedIcon from '@mui/icons-material/CollectionsRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
+import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
+import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FitnessCenterRoundedIcon from '@mui/icons-material/FitnessCenterRounded'
 import LinkRoundedIcon from '@mui/icons-material/LinkRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import PlaceRoundedIcon from '@mui/icons-material/PlaceRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, List, ListItemButton, ListItemText, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { MovieWall } from '@/components/workspace/MovieWall'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { SmartImage } from '@/components/SmartImage'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge } from '@/services/bridge'
 import { chooseAndReplaceActorAvatar } from '@/services/imageReplacement'
 import { actorAvatarUrl, invalidateActorAvatar, invalidateImageResource, prefetchMovieImageTickets } from '@/services/imageResources'
@@ -148,6 +153,9 @@ export default function ActorDetailPage() {
   const [coverPickerOpen, setCoverPickerOpen] = useState(false)
   const [coverPickerLoading, setCoverPickerLoading] = useState(false)
   const [coverCandidates, setCoverCandidates] = useState<MediaItem[]>([])
+  const { isMobile } = useMobileLayout()
+  const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
+  const [mobileInfoOpen, setMobileInfoOpen] = useState(false)
   const [wallReloadSignal, setWallReloadSignal] = useState(0)
   const loadSeq = useRef(0)
 
@@ -195,6 +203,7 @@ export default function ActorDetailPage() {
 
   useEffect(() => {
     setEditOpen(false)
+    setMobileInfoOpen(false)
     setCandidateDialog(undefined)
     setCoverPickerOpen(false)
     if (!validActorId) {
@@ -376,122 +385,264 @@ export default function ActorDetailPage() {
     }
   }
 
-  return <Stack spacing={2.25}>
-    <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-      <Tooltip title="返回 (Esc)"><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button></Tooltip>
-      {isCustomActor ? (
-        <>
-          <Button variant="contained" startIcon={<AddAPhotoRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void uploadAvatar()}>
-            {uploadingAvatar ? '上传中…' : '上传头像'}
-          </Button>
-          <Button variant="outlined" startIcon={<CollectionsRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void openCoverAvatarPicker()}>
-            从作品选头像
-          </Button>
-          <Button variant="outlined" startIcon={<LinkRoundedIcon/>} disabled={linkingMatched || !actor} onClick={() => void scanAndLinkMatched()}>
-            {linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}
-          </Button>
-          <Button variant="outlined" startIcon={<EditRoundedIcon/>} disabled={!actor} onClick={() => setEditOpen(true)}>编辑资料</Button>
-          <Button variant="outlined" color="inherit" startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
-            {completing ? '正在检查来源…' : '联网补全日系资料'}
-          </Button>
-        </>
-      ) : (
-        <>
-          <Button variant="contained" startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
-            {completing ? '正在检查来源…' : '补全缺失资料与头像'}
-          </Button>
-          <Button variant="outlined" startIcon={<AddAPhotoRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void uploadAvatar()}>
-            {uploadingAvatar ? '上传中…' : '上传头像'}
-          </Button>
-          <Button variant="outlined" startIcon={<CollectionsRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void openCoverAvatarPicker()}>
-            从作品选头像
-          </Button>
-          <Button variant="outlined" startIcon={<LinkRoundedIcon/>} disabled={linkingMatched || !actor} onClick={() => void scanAndLinkMatched()}>
-            {linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}
-          </Button>
-          <Button variant="outlined" startIcon={<EditRoundedIcon/>} disabled={!actor} onClick={() => setEditOpen(true)}>编辑资料</Button>
-        </>
-      )}
-    </Stack>
+  const refreshAvatar = async () => {
+    if (!actor || uploadingAvatar || completing) return
+    setUploadingAvatar(true)
+    setCompletionMessage('')
+    try {
+      const result = await bridge.refreshActorAvatar(actor.id)
+      if (result.downloaded) {
+        invalidateImageResource({ type: 'actor', id: actor.id, path: `/api/actors/${actor.id}/image?variant=thumbnail` })
+        invalidateActorAvatar(actor.id)
+        setAvatarVersion(value => value + 1)
+        setCompletionTone('info')
+      } else {
+        setCompletionTone(result.avatarFetchStatus === 'TransientFailure' ? 'error' : 'warning')
+      }
+      setCompletionMessage(result.message)
+      try { setActor(await bridge.actor(actor.id)) } catch { }
+    } catch (reason) {
+      setCompletionTone('error')
+      setCompletionMessage((reason as Error).message)
+    } finally {
+      setUploadingAvatar(false)
+    }
+  }
+
+  return <Stack spacing={isMobile ? 1 : 2.25}>
+    {isMobile ? (
+      <>
+        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+          <Button size="small" variant="text" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ minWidth: 0, px: 0.5 }}>返回</Button>
+          <Box sx={{ flex: 1 }}/>
+          <IconButton size="small" aria-label="演员更多操作" onClick={(event) => setMobileMoreAnchor(event.currentTarget)}>
+            <MoreVertRoundedIcon/>
+          </IconButton>
+        </Stack>
+        <Menu anchorEl={mobileMoreAnchor} open={Boolean(mobileMoreAnchor)} onClose={() => setMobileMoreAnchor(null)}>
+          <MenuItem disabled={completing || !actor} onClick={() => { setMobileMoreAnchor(null); void completeProfile() }}>
+            <ListItemIcon sx={{ minWidth: 32 }}><AutoFixHighRoundedIcon fontSize="small"/></ListItemIcon>
+            <ListItemText primary={completing ? '正在检查来源…' : (isCustomActor ? '联网补全日系资料' : '补全缺失资料与头像')}/>
+          </MenuItem>
+          <MenuItem disabled={uploadingAvatar || !actor} onClick={() => { setMobileMoreAnchor(null); void uploadAvatar() }}>
+            <ListItemIcon sx={{ minWidth: 32 }}><AddAPhotoRoundedIcon fontSize="small"/></ListItemIcon>
+            <ListItemText primary={uploadingAvatar ? '上传中…' : '上传头像'}/>
+          </MenuItem>
+          <MenuItem disabled={uploadingAvatar || !actor} onClick={() => { setMobileMoreAnchor(null); void openCoverAvatarPicker() }}>
+            <ListItemIcon sx={{ minWidth: 32 }}><CollectionsRoundedIcon fontSize="small"/></ListItemIcon>
+            <ListItemText primary="从作品选头像"/>
+          </MenuItem>
+          <MenuItem disabled={uploadingAvatar || completing || !actor} onClick={() => { setMobileMoreAnchor(null); void refreshAvatar() }}>
+            <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
+            <ListItemText primary="重新拉取头像"/>
+          </MenuItem>
+          <MenuItem disabled={linkingMatched || !actor} onClick={() => { setMobileMoreAnchor(null); void scanAndLinkMatched() }}>
+            <ListItemIcon sx={{ minWidth: 32 }}><LinkRoundedIcon fontSize="small"/></ListItemIcon>
+            <ListItemText primary={linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}/>
+          </MenuItem>
+          <Divider/>
+          <MenuItem disabled={!actor} onClick={() => { setMobileMoreAnchor(null); setEditOpen(true) }}>
+            <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
+            <ListItemText primary="编辑资料"/>
+          </MenuItem>
+        </Menu>
+      </>
+    ) : (
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+        <Tooltip title="返回 (Esc)"><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)}>返回</Button></Tooltip>
+        {isCustomActor ? (
+          <>
+            <Button variant="contained" startIcon={<AddAPhotoRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void uploadAvatar()}>
+              {uploadingAvatar ? '上传中…' : '上传头像'}
+            </Button>
+            <Button variant="outlined" startIcon={<CollectionsRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void openCoverAvatarPicker()}>
+              从作品选头像
+            </Button>
+            <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={uploadingAvatar || completing || !actor} onClick={() => void refreshAvatar()}>
+              重新拉取头像
+            </Button>
+            <Button variant="outlined" startIcon={<LinkRoundedIcon/>} disabled={linkingMatched || !actor} onClick={() => void scanAndLinkMatched()}>
+              {linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}
+            </Button>
+            <Button variant="outlined" startIcon={<EditRoundedIcon/>} disabled={!actor} onClick={() => setEditOpen(true)}>编辑资料</Button>
+            <Button variant="outlined" color="inherit" startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
+              {completing ? '正在检查来源…' : '联网补全日系资料'}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="contained" startIcon={<AutoFixHighRoundedIcon/>} disabled={completing || !actor} onClick={() => void completeProfile()}>
+              {completing ? '正在检查来源…' : '补全缺失资料与头像'}
+            </Button>
+            <Button variant="outlined" startIcon={<AddAPhotoRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void uploadAvatar()}>
+              {uploadingAvatar ? '上传中…' : '上传头像'}
+            </Button>
+            <Button variant="outlined" startIcon={<CollectionsRoundedIcon/>} disabled={uploadingAvatar || !actor} onClick={() => void openCoverAvatarPicker()}>
+              从作品选头像
+            </Button>
+            <Button variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={uploadingAvatar || completing || !actor} onClick={() => void refreshAvatar()}>
+              重新拉取头像
+            </Button>
+            <Button variant="outlined" startIcon={<LinkRoundedIcon/>} disabled={linkingMatched || !actor} onClick={() => void scanAndLinkMatched()}>
+              {linkingMatched ? '扫描关联中…' : '扫描关联匹配影片'}
+            </Button>
+            <Button variant="outlined" startIcon={<EditRoundedIcon/>} disabled={!actor} onClick={() => setEditOpen(true)}>编辑资料</Button>
+          </>
+        )}
+      </Stack>
+    )}
 
     {completionMessage && <Alert severity={completionTone} onClose={() => setCompletionMessage('')}>{completionMessage}</Alert>}
 
-    <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.5 }, borderRadius: 1 }}>
-      {actor ? <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '132px minmax(0,1fr)' }, gap: 2.25, alignItems: 'start' }}>
-        <Tooltip title="点击上传自定义头像">
-          <Box
-            role="button"
-            tabIndex={0}
-            aria-label="点击上传自定义头像"
-            onClick={() => void uploadAvatar()}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void uploadAvatar() } }}
-            sx={{
-              position: 'relative',
-              width: 116,
-              height: 116,
-              mx: { xs: 'auto', md: 0 },
-              borderRadius: '50%',
-              cursor: uploadingAvatar ? 'progress' : 'pointer',
-              '&:hover .avatar-upload-badge, &:focus-visible .avatar-upload-badge': { opacity: 1 },
-            }}
-          >
-            <ResourceAvatar
-              key={avatarVersion}
-              src={avatarUrl}
-              alt={actor.name}
-              sx={{ width: 116, height: 116, bgcolor: 'action.selected', color: 'text.secondary', border: 1, borderColor: 'divider', fontSize: 42, fontWeight: 850 }}
-            >
-              {actor.name.slice(0, 1)}
-            </ResourceAvatar>
+    <Paper variant="outlined" sx={isMobile ? { p: 1.1, borderRadius: 2 } : { p: 2.5, borderRadius: 1 }}>
+      {actor ? (isMobile ? (
+        <Stack spacing={0.75}>
+          <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', minWidth: 0 }}>
             <Box
-              className="avatar-upload-badge"
+              role="button"
+              tabIndex={0}
+              aria-label="点击上传自定义头像"
+              onClick={() => void uploadAvatar()}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void uploadAvatar() } }}
+              sx={{ width: 56, height: 56, flexShrink: 0, borderRadius: '50%', cursor: uploadingAvatar ? 'progress' : 'pointer' }}
+            >
+              <ResourceAvatar
+                key={avatarVersion}
+                src={avatarUrl}
+                alt={actor.name}
+                sx={{ width: 56, height: 56, bgcolor: 'action.selected', color: 'text.secondary', border: 1, borderColor: 'divider', fontSize: 22, fontWeight: 750 }}
+              >
+                {actor.name.slice(0, 1)}
+              </ResourceAvatar>
+            </Box>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+                <Typography variant="h6" noWrap sx={{ fontWeight: 750, minWidth: 0 }}>{actor.name}</Typography>
+                <IconButton size="small" aria-label="复制姓名" onClick={() => copyActorName(actor.name)} sx={{ color: 'text.secondary', p: 0.35 }}>
+                  <ContentCopyRoundedIcon sx={{ fontSize: 15 }}/>
+                </IconButton>
+              </Stack>
+              <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
+                {fields.slice(0, 3).map(item => `${item.label}: ${item.value}`).join(' · ') || '暂无更多资料'}
+              </Typography>
+              {(fields.length > 0 || Boolean(actor.description)) && (
+                <Button
+                  size="small"
+                  variant="text"
+                  endIcon={mobileInfoOpen ? <ExpandLessRoundedIcon fontSize="small"/> : <ExpandMoreRoundedIcon fontSize="small"/>}
+                  onClick={() => setMobileInfoOpen(value => !value)}
+                  sx={{ mt: 0.25, px: 0.5, py: 0, minHeight: 22, fontSize: '0.72rem' }}
+                >
+                  {mobileInfoOpen ? '收起资料' : '查看资料'}
+                </Button>
+              )}
+            </Box>
+          </Stack>
+          <Collapse in={mobileInfoOpen}>
+            <Stack spacing={0.75} sx={{ pt: 0.5, borderTop: 1, borderColor: 'divider' }}>
+              {actor.avatarFetchStatus === 'NoSource' && <StatusBadge tone="neutral" label="无可用头像源（批量已跳过）"/>}
+              {actor.avatarFetchStatus === 'InvalidPlaceholder' && <StatusBadge tone="warning" label="已拦截占位图（批量已跳过）"/>}
+              {actor.avatarFetchReason && (actor.avatarFetchStatus === 'NoSource' || actor.avatarFetchStatus === 'InvalidPlaceholder') && (
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>{actor.avatarFetchReason}</Typography>
+              )}
+              {actor.description && <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.5 }}>{actor.description}</Typography>}
+              {fields.length > 0 && (
+                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.65 }}>
+                  {fields.map((item) => (
+                    <Paper key={item.label} variant="outlined" sx={{ px: 0.85, py: 0.6, borderRadius: 1.5, minWidth: 0 }}>
+                      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, display: 'block', fontSize: '0.68rem' }}>{item.label}</Typography>
+                      <Typography variant="body2" sx={{ overflowWrap: 'anywhere', fontSize: '0.76rem' }}>{item.value}</Typography>
+                    </Paper>
+                  ))}
+                </Box>
+              )}
+            </Stack>
+          </Collapse>
+        </Stack>
+      ) : (
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '132px minmax(0,1fr)' }, gap: 2.25, alignItems: 'start' }}>
+          <Tooltip title="点击上传自定义头像">
+            <Box
+              role="button"
+              tabIndex={0}
+              aria-label="点击上传自定义头像"
+              onClick={() => void uploadAvatar()}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void uploadAvatar() } }}
               sx={{
-                position: 'absolute',
-                inset: 0,
+                position: 'relative',
+                width: 116,
+                height: 116,
+                mx: { xs: 'auto', md: 0 },
                 borderRadius: '50%',
-                bgcolor: 'rgba(0,0,0,.45)',
-                color: '#fff',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: .25,
-                opacity: 0,
-                transition: 'opacity .15s',
+                cursor: uploadingAvatar ? 'progress' : 'pointer',
+                '&:hover .avatar-upload-badge, &:focus-visible .avatar-upload-badge': { opacity: 1 },
               }}
             >
-              <AddAPhotoRoundedIcon fontSize="small"/>
-              <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '.7rem' }}>更换头像</Typography>
+              <ResourceAvatar
+                key={avatarVersion}
+                src={avatarUrl}
+                alt={actor.name}
+                sx={{ width: 116, height: 116, bgcolor: 'action.selected', color: 'text.secondary', border: 1, borderColor: 'divider', fontSize: 42, fontWeight: 850 }}
+              >
+                {actor.name.slice(0, 1)}
+              </ResourceAvatar>
+              <Box
+                className="avatar-upload-badge"
+                sx={{
+                  position: 'absolute',
+                  inset: 0,
+                  borderRadius: '50%',
+                  bgcolor: 'rgba(0,0,0,.45)',
+                  color: '#fff',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: .25,
+                  opacity: 0,
+                  transition: 'opacity .15s',
+                }}
+              >
+                <AddAPhotoRoundedIcon fontSize="small"/>
+                <Typography variant="caption" sx={{ fontWeight: 700, fontSize: '.7rem' }}>更换头像</Typography>
+              </Box>
             </Box>
-          </Box>
-        </Tooltip>
-        <Stack spacing={1.5} sx={{ minWidth: 0 }}>
-          <Box sx={{ minWidth: 0 }}>
-            <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', minWidth: 0 }}>
-              <Typography variant="h5" sx={{ fontWeight: 850, minWidth: 0, overflowWrap: 'anywhere' }}>{actor.name}</Typography>
-              <Tooltip title="复制姓名">
-                <IconButton size="small" aria-label="复制姓名" onClick={() => copyActorName(actor.name)} sx={{ color: 'text.secondary' }}>
-                  <ContentCopyRoundedIcon sx={{ fontSize: 16 }}/>
-                </IconButton>
-              </Tooltip>
-            </Stack>
-            {actor.description && <Typography variant="body2" color="text.secondary" sx={{ mt: .75, lineHeight: 1.7, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{actor.description}</Typography>}
-          </Box>
-          {fields.length ? (
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(auto-fit, minmax(170px, 1fr))' }, gap: 1 }}>
-              {fields.map((item) => <Paper key={item.label} variant="outlined" sx={{ p: 1.25, borderRadius: 1, minWidth: 0 }}>
-                <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', color: 'primary.main', mb: .5 }}>
-                  {item.icon}
-                  <Typography variant="caption" sx={{ fontWeight: 800 }}>{item.label}</Typography>
-                </Stack>
-                <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.value}</Typography>
-              </Paper>)}
+          </Tooltip>
+          <Stack spacing={1.5} sx={{ minWidth: 0 }}>
+            <Box sx={{ minWidth: 0 }}>
+              <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+                <Typography variant="h5" sx={{ fontWeight: 850, minWidth: 0, overflowWrap: 'anywhere' }}>{actor.name}</Typography>
+                <Tooltip title="复制姓名">
+                  <IconButton size="small" aria-label="复制姓名" onClick={() => copyActorName(actor.name)} sx={{ color: 'text.secondary' }}>
+                    <ContentCopyRoundedIcon sx={{ fontSize: 16 }}/>
+                  </IconButton>
+                </Tooltip>
+                {actor.avatarFetchStatus === 'NoSource' && <StatusBadge tone="neutral" label="无可用头像源（批量已跳过）"/>}
+                {actor.avatarFetchStatus === 'InvalidPlaceholder' && <StatusBadge tone="warning" label="已拦截占位图（批量已跳过）"/>}
+              </Stack>
+              {actor.avatarFetchReason && (actor.avatarFetchStatus === 'NoSource' || actor.avatarFetchStatus === 'InvalidPlaceholder') && (
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
+                  {actor.avatarFetchReason}
+                </Typography>
+              )}
+              {actor.description && <Typography variant="body2" color="text.secondary" sx={{ mt: .75, lineHeight: 1.7, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{actor.description}</Typography>}
             </Box>
-          ) : (
-            <Typography variant="body2" color="text.secondary">暂无更多资料，可点击上方“补全缺失资料与头像”或“编辑资料”补充。</Typography>
-          )}
-        </Stack>
-      </Box> : <Box sx={{ minHeight: 132, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>}
+            {fields.length ? (
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(auto-fit, minmax(170px, 1fr))' }, gap: 1 }}>
+                {fields.map((item) => <Paper key={item.label} variant="outlined" sx={{ p: 1.25, borderRadius: 1, minWidth: 0 }}>
+                  <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', color: 'primary.main', mb: .5 }}>
+                    {item.icon}
+                    <Typography variant="caption" sx={{ fontWeight: 800 }}>{item.label}</Typography>
+                  </Stack>
+                  <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{item.value}</Typography>
+                </Paper>)}
+              </Box>
+            ) : (
+              <Typography variant="body2" color="text.secondary">暂无更多资料，可点击上方“补全缺失资料与头像”或“编辑资料”补充。</Typography>
+            )}
+          </Stack>
+        </Box>
+      )) : <Box sx={{ minHeight: isMobile ? 72 : 132, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>}
     </Paper>
 
     <MovieWall

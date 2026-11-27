@@ -2,6 +2,49 @@ using Microsoft.Data.Sqlite;
 
 namespace LocalMediaManager.Bridge;
 
+public sealed record SyncFailureSummary(string Category, string Label, string Advice, string? Detail, string? FailedAt = null);
+
+public static class MetadataSyncFailureCatalog
+{
+    public static SyncFailureSummary Classify(string? status, string? errorMessage, Exception? error = null, string? failedAt = null)
+    {
+        string text = errorMessage?.Trim() ?? error?.Message?.Trim() ?? "";
+        if (ContainsAny(text, "没有可用于同步的番号", "低于自动同步阈值", "没有番号"))
+            return new("InvalidNumber", "番号无法识别", "请核对文件名或在详情页手动修改番号后重试。", NullIfEmpty(text), failedAt);
+
+        if (ContainsAny(text, "driver-verify", "cloudflare", "cf-chl", "cf-turnstile", "authentication", "401", "403", "unauthorized", "forbidden", "cookie", "token", "需要验证", "认证失败"))
+            return new("VerificationBlocked", "需要验证拦截", "触发了站点验证或认证失败，请前往「设置 → 插件」更新 Cookie / API Token 或切换代理节点。", NullIfEmpty(text), failedAt);
+
+        if (ContainsAny(text, "429", "rate limit", "too many requests", "请求过于频繁", "限流", "限速"))
+            return new("RateLimited", "网站限流", "请求过于频繁被暂时限流，稍后会自动重试。", NullIfEmpty(text), failedAt);
+
+        if (error is TaskCanceledException or TimeoutException
+            || ContainsAny(text, "timeout", "timed out", "超时"))
+            return new("Timeout", "网络或代理超时", "请求超时，请检查网络连接、代理设置或来源服务是否繁忙。", NullIfEmpty(text), failedAt);
+
+        if (ContainsAny(text, "图片写入失败", "nfo 写入失败", "写入失败", "unauthorizedaccess", "access to the path", "disk full", "磁盘", "权限"))
+            return new("WriteError", "资料写入失败", "远端资料已拉取，但本地保存失败，请检查媒体存储目录权限或磁盘空间。", NullIfEmpty(text), failedAt);
+
+        if (error is MetadataNoResultException
+            || string.Equals(status, "NoResult", StringComparison.OrdinalIgnoreCase)
+            || ContainsAny(text, "未找到", "not found", "404", "没有返回匹配结果"))
+            return new("NotFound", "查无此片", "已启用来源未收录该番号，可核对番号或点击「选择候选匹配」手动搜索。", NullIfEmpty(text), failedAt);
+
+        return new("ServiceError", "来源服务异常", "远端服务当前不可用或返回异常，请前往「设置 → 插件」查看诊断卡片。", NullIfEmpty(text), failedAt);
+    }
+
+    public static string SummarizeForCandidateWarning(Exception error)
+    {
+        SyncFailureSummary summary = Classify(null, error.Message, error);
+        return string.IsNullOrWhiteSpace(summary.Detail) ? summary.Label : $"{summary.Label}（{summary.Detail}）";
+    }
+
+    private static string? NullIfEmpty(string value) => string.IsNullOrWhiteSpace(value) ? null : value;
+
+    private static bool ContainsAny(string text, params string[] needles) =>
+        !string.IsNullOrWhiteSpace(text) && needles.Any(needle => text.Contains(needle, StringComparison.OrdinalIgnoreCase));
+}
+
 // Tracks only stable metadata-resource failures. Network and local write failures never enter this state.
 public sealed class MetadataAutoSyncFailureService(string databasePath)
 {

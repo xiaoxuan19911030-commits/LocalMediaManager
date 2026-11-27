@@ -20,16 +20,16 @@ test('mobile LAN layout configures safe viewport, drawer, bottom nav, landscape 
   assert.match(shell, /safe-area-inset-right/)
 })
 
-test('movie wall cards and workspace chrome support mobile 2-column grid, touch menu, and safe pagination', () => {
+test('movie wall cards and workspace chrome support mobile 3-column grid, touch menu, and safe pagination', () => {
   const mediaCard = readFileSync(resolve(root, 'src/components/MediaCard.tsx'), 'utf8')
   const pagination = readFileSync(resolve(root, 'src/components/workspace/FloatingPagination.tsx'), 'utf8')
   const workspace = readFileSync(resolve(root, 'src/components/workspace/Workspace.tsx'), 'utf8')
   const movieWall = readFileSync(resolve(root, 'src/components/workspace/MovieWall.tsx'), 'utf8')
   const settings = readFileSync(resolve(root, 'src/pages/SettingsPage.tsx'), 'utf8')
 
-  assert.match(mediaCard, /posterOrientation === 'portrait' \? 'repeat\(2, minmax\(0, 1fr\)\)' : '1fr'/)
+  assert.match(mediaCard, /posterOrientation === 'portrait' \? 'repeat\(3, minmax\(0, 1fr\)\)' : 'repeat\(2, minmax\(0, 1fr\)\)'/)
   assert.match(mediaCard, /aria-label="更多操作"/)
-  assert.match(pagination, /calc\(68px \+ env\(safe-area-inset-bottom\)\)/)
+  assert.match(pagination, /calc\(58px \+ env\(safe-area-inset-bottom\)\)/)
   assert.match(workspace, /flexWrap:\s*compact \? \{ xs: 'wrap', md: 'nowrap' \} : 'wrap'/)
   assert.match(movieWall, /overflowX:\s*\{ xs: 'auto', md: 'visible' \}/)
   assert.match(settings, /flexDirection:\s*\{ xs: 'row', lg: 'column' \}/)
@@ -41,4 +41,27 @@ test('movie wall provides recent 7-day sort option, missing-media status option,
   assert.match(movieWall, /value:\s*'recent7',\s*label:\s*'最近 7 天新增'/)
   assert.match(movieWall, /value:\s*'missing-media',\s*label:\s*'仅看缺失文件'/)
   assert.match(bridge, /query\.set\('recentDays', String\(filters\.recentDays\)\)/)
+})
+
+test('mobile UI polish prevents horizontal overflow, removes redundant top bar, and applies viewing-first density', () => {
+  const shell = readFileSync(resolve(root, 'src/layouts/AppShell.tsx'), 'utf8')
+  const detail = readFileSync(resolve(root, 'src/pages/MovieDetailPage.tsx'), 'utf8')
+  const settings = readFileSync(resolve(root, 'src/pages/SettingsPage.tsx'), 'utf8')
+  const entity = readFileSync(resolve(root, 'src/pages/EntityPage.tsx'), 'utf8')
+  const home = readFileSync(resolve(root, 'src/pages/HomePage.tsx'), 'utf8')
+  const tags = readFileSync(resolve(root, 'src/pages/TagCategoriesPage.tsx'), 'utf8')
+  const actorDetail = readFileSync(resolve(root, 'src/pages/ActorDetailPage.tsx'), 'utf8')
+
+  assert.match(shell, /max-height:540px\) and \(max-width:1024px\)/)
+  assert.match(shell, /preload="metadata"/)
+  assert.doesNotMatch(shell, /aria-label="打开菜单"/)
+  assert.match(detail, /display:\s*\{\s*xs:\s*'none',\s*md:\s*'block'\s*\}/)
+  assert.doesNotMatch(detail, /资料状态与文件管理/)
+  assert.match(detail, /mobileInfoOpen/)
+  assert.match(settings, /gridTemplateColumns:\s*\{\s*xs:\s*'minmax\(0, 1fr\)',\s*lg:\s*'230px minmax\(0,1fr\)'/)
+  assert.match(settings, /mobileSettingsLevel/)
+  assert.match(entity, /xs:\s*'wrap',\s*md:\s*'nowrap'/)
+  assert.match(home, /xs:\s*'repeat\(3, minmax\(0, 1fr\)\)'/)
+  assert.match(tags, /gridTemplateColumns:\s*'repeat\(2, minmax\(0, 1fr\)\)'/)
+  assert.match(actorDetail, /aria-label="演员更多操作"/)
 })

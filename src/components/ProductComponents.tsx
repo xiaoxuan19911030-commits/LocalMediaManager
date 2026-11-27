@@ -2,18 +2,27 @@ import InboxRoundedIcon from '@mui/icons-material/InboxRounded'
 import { Box, Card, CardContent, LinearProgress, Paper, Typography } from '@mui/material'
 import type { ReactNode } from 'react'
 
-export function StatCard({ label, value, icon, tone = 'primary.main' }: { label: string; value: ReactNode; icon: ReactNode; tone?: string }) {
-  return <Card sx={{ transition: 'transform .2s ease, border-color .2s ease', '&:hover': { transform: 'translateY(-2px)', borderColor: tone } }}><CardContent sx={{ display: 'flex', alignItems: 'center', gap: 1.5, p: 2, '&:last-child': { pb: 2 } }}>
-    <Box sx={{ width: 42, height: 42, flex: '0 0 auto', borderRadius: 2.25, display: 'grid', placeItems: 'center', bgcolor: 'action.hover', color: tone }}>{icon}</Box>
-    <Box sx={{ minWidth: 0 }}><Typography variant="h5" sx={{ fontWeight: 850, lineHeight: 1.1 }}>{value}</Typography><Typography variant="body2" color="text.secondary" noWrap>{label}</Typography></Box>
+export function StatCard({ label, value, icon, tone = 'primary.main', dense = false }: { label: string; value: ReactNode; icon: ReactNode; tone?: string; dense?: boolean }) {
+  if (dense) {
+    return <Card sx={{ transition: 'transform .2s ease, border-color .2s ease', '&:hover': { transform: 'translateY(-2px)', borderColor: tone } }}><CardContent sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: 'center', justifyContent: { xs: 'center', md: 'flex-start' }, gap: { xs: 0.2, md: 1.5 }, p: { xs: '6px 4px', md: 2 }, '&:last-child': { pb: { xs: '6px', md: 2 } }, textAlign: { xs: 'center', md: 'left' } }}>
+      <Box sx={{ display: { xs: 'none', md: 'grid' }, width: 42, height: 42, flex: '0 0 auto', borderRadius: 2.25, placeItems: 'center', bgcolor: 'action.hover', color: tone }}>{icon}</Box>
+      <Box sx={{ minWidth: 0, width: { xs: '100%', md: 'auto' } }}>
+        <Typography variant="h5" noWrap sx={{ fontWeight: { xs: 800, md: 850 }, lineHeight: 1.15, fontSize: { xs: '0.98rem', md: '1.5rem' }, color: { xs: tone, md: 'text.primary' } }}>{value}</Typography>
+        <Typography variant="body2" color="text.secondary" noWrap sx={{ fontSize: { xs: '0.66rem', md: '.875rem' } }}>{label}</Typography>
+      </Box>
+    </CardContent></Card>
+  }
+  return <Card sx={{ transition: 'transform .2s ease, border-color .2s ease', '&:hover': { transform: 'translateY(-2px)', borderColor: tone } }}><CardContent sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, md: 1.5 }, p: { xs: 1, md: 2 }, '&:last-child': { pb: { xs: 1, md: 2 } } }}>
+    <Box sx={{ width: { xs: 30, md: 42 }, height: { xs: 30, md: 42 }, flex: '0 0 auto', borderRadius: 2.25, display: 'grid', placeItems: 'center', bgcolor: 'action.hover', color: tone }}>{icon}</Box>
+    <Box sx={{ minWidth: 0 }}><Typography variant="h5" sx={{ fontWeight: { xs: 750, md: 850 }, lineHeight: 1.1, fontSize: { xs: '1.08rem', md: '1.5rem' } }}>{value}</Typography><Typography variant="body2" color="text.secondary" noWrap sx={{ fontSize: { xs: '.72rem', md: '.875rem' } }}>{label}</Typography></Box>
   </CardContent></Card>
 }
 
 export function SectionTitle({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
-  return <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: { xs: 'wrap', sm: 'nowrap' }, gap: 2, mb: 1.5 }}>
+  return <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: { xs: 'wrap', sm: 'nowrap' }, gap: { xs: 1, md: 2 }, mb: { xs: 0.75, md: 1.5 } }}>
     <Box sx={{ minWidth: 0, flex: '1 1 auto' }}>
-      <Typography variant="h6" sx={{ fontWeight: 800 }}>{title}</Typography>
-      {description && <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 680 }}>{description}</Typography>}
+      <Typography variant="h6" sx={{ fontWeight: { xs: 750, md: 800 }, fontSize: { xs: '0.94rem', md: '1.25rem' } }}>{title}</Typography>
+      {description && <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 680, fontSize: { xs: '0.74rem', md: '0.875rem' } }}>{description}</Typography>}
     </Box>
     {action && <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 1, '& .MuiButton-root': { whiteSpace: 'nowrap' } }}>{action}</Box>}
   </Box>
@@ -26,7 +35,7 @@ export function EmptyState({ title, description }: { title: string; description:
 }
 
 export function SurfaceSection({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) {
-  return <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.5 }, borderRadius: 3 }}>
+  return <Paper variant="outlined" sx={{ p: { xs: 1.1, md: 2.5 }, borderRadius: { xs: 2, md: 3 } }}>
     <SectionTitle title={title} description={description} action={action}/>{children}
   </Paper>
 }

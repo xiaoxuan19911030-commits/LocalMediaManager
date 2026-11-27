@@ -1022,6 +1022,189 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
         Assert.Null(metadata);
     }
 
+    [Fact]
+    public async Task JavBusHandlesUncensoredSlugsSearchFallbackNumericPrefixAndReversedMarkup()
+    {
+        // 1. JavBusCode preserves uncensored URL slugs without truncating or replacing underscores.
+        Assert.Equal(["052615_086"], JavBusCode.DirectPathSlugs(JavBusCode.Normalize("1PONDO-052615_086")));
+        Assert.Equal(["042018-644"], JavBusCode.DirectPathSlugs(JavBusCode.Normalize("CARIB-042018-644")));
+        Assert.Equal("HEYDOUGA-1234-567", JavBusCode.Normalize("HEYDOUGA-1234-567"));
+        Assert.Equal("030416_512", JavBusCode.Normalize("030416_512"));
+
+        // 2. Direct /HEYZO-1364 404 falls back to /uncensored/search/HEYZO-1364 and parses English/CJK/reversed attributes + ignores age-verification noise on valid pages.
+        var pathsSeen = new List<string>();
+        var cookiesSeen = new List<string>();
+        const string heyzoDetailHtml = """
+            <html><body>
+              <h3>HEYZO-1364 After Six</h3>
+              <div class="movie">
+                <a href="/pics/cover/heyzo1364.jpg" class="bigImage"><img src="/pics/thumb.jpg"/></a>
+                <p><span class="header">ID:</span> <span style="color:#CC0000;">HEYZO-1364</span></p>
+                <p><span class="header">Release Date:</span> 2016-12-31</p>
+                <p><span class="header">Length:</span> 60Minutes</p>
+                <p><span class="header">Studio:</span> <a href="/uncensored/studio/heyzo">HEYZO</a></p>
+                <p><span class="header">Series:</span> <a href="/uncensored/series/after6">アフター6</a></p>
+                <a href="/genre/office">白領</a>
+                <a href="/star/miki">相本みき</a>
+              </div>
+              <footer><span class="age-verification-note">18+ only</span></footer>
+            </body></html>
+            """;
+        const string searchHtml = """
+            <html><body>
+              <div id="waterfall">
+                <a href="/movies/heyzo-1364" class="movie-box">
+                  <div class="photo-info"><span>After Six<date>HEYZO-1364</date> / <date>2016-12-31</date></span></div>
+                </a>
+              </div>
+            </body></html>
+            """;
+        var javbus = new JavBusProvider(new FakeHttpClientFactory(req => {
+            pathsSeen.Add(req.RequestUri!.AbsolutePath);
+            if (req.Headers.TryGetValues("Cookie", out var cVals)) cookiesSeen.Add(string.Join("; ", cVals));
+            if (req.RequestUri.AbsolutePath == "/HEYZO-1364")
+                return new(HttpStatusCode.NotFound);
+            if (req.RequestUri.AbsolutePath == "/uncensored/search/HEYZO-1364")
+                return new(HttpStatusCode.OK) { Content = new StringContent(searchHtml, Encoding.UTF8, "text/html") };
+            if (req.RequestUri.AbsolutePath == "/movies/heyzo-1364")
+                return new(HttpStatusCode.OK) { Content = new StringContent(heyzoDetailHtml, Encoding.UTF8, "text/html") };
+            return new(HttpStatusCode.NotFound);
+        }));
+        MetadataProviderContext jbContext = Context(javBus: SettingsDefaults.JavBus with { Enabled = true });
+        MetadataSearchResult heyzoHit = Assert.Single(await javbus.SearchAsync("HEYZO-1364", jbContext, CancellationToken.None));
+        ProviderMetadata? heyzoMeta = await javbus.GetMetadataAsync(heyzoHit, jbContext, CancellationToken.None);
+        Assert.NotNull(heyzoMeta);
+        Assert.Equal("HEYZO-1364", heyzoMeta!.Code);
+        Assert.Equal("2016-12-31", heyzoMeta.ReleaseDate);
+        Assert.Equal(3600, heyzoMeta.DurationSeconds);
+        Assert.Equal("HEYZO", heyzoMeta.Studio);
+        Assert.Equal("アフター6", heyzoMeta.Series);
+        Assert.Contains("相本みき", heyzoMeta.Actors);
+        Assert.Contains("白領", heyzoMeta.Genres);
+        Assert.Contains(heyzoMeta.Images, i => i.Type == "Poster" && i.Url == "https://www.javbus.com/pics/cover/heyzo1364.jpg");
+        Assert.Contains("/uncensored/search/HEYZO-1364", pathsSeen);
+        Assert.All(cookiesSeen, cookie => {
+            Assert.Contains("existmag=all", cookie);
+            Assert.Contains("dv=1", cookie);
+        });
+
+        // 3. Numeric-prefix + 5-digit leading zero fallback in JavBusProvider & MetaTubeProvider.
+        var jbPaths = new List<string>();
+        var jbFallback = new JavBusProvider(new FakeHttpClientFactory(req => {
+            jbPaths.Add(req.RequestUri!.AbsolutePath);
+            if (req.RequestUri.AbsolutePath == "/URKN-01402") {
+                return new(HttpStatusCode.OK) {
+                    Content = new StringContent("<html><body><h3>URKN-01402 Hit</h3><p><span class=\"header\">識別碼:</span> URKN-01402</p></body></html>", Encoding.UTF8, "text/html")
+                };
+            }
+            return new(HttpStatusCode.NotFound);
+        }));
+        MetadataSearchResult jbPrefixHit = Assert.Single(await jbFallback.SearchAsync("865URKN-01402", jbContext, CancellationToken.None));
+        Assert.Equal("URKN-01402", jbPrefixHit.Code);
+        Assert.Equal(["/865URKN-01402", "/URKN-01402"], jbPaths);
+
+        var mtQueries = new List<string>();
+        var metaTube = new MetaTubeProvider(new FakeHttpClientFactory(req => {
+            string pathAndQuery = req.RequestUri!.PathAndQuery;
+            mtQueries.Add(pathAndQuery);
+            if (pathAndQuery.Contains("q=865URKN-01402", StringComparison.Ordinal))
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"data":[]}""", Encoding.UTF8, "application/json") };
+            if (pathAndQuery.Contains("q=URKN-01402", StringComparison.Ordinal))
+                return new(HttpStatusCode.OK) { Content = new StringContent("""{"data":[{"provider":"DMM","id":"h_865urkn01402","number":"URKN-01402","title":"MT Hit"}]}""", Encoding.UTF8, "application/json") };
+            return new(HttpStatusCode.OK) { Content = new StringContent("""{"data":{"provider":"DMM","id":"h_865urkn01402","number":"URKN-01402","title":"MT Hit"}}""", Encoding.UTF8, "application/json") };
+        }));
+        var extractor = new MovieNumberExtractor(FindMovieNumberRules());
+        var composite = new CompositeMetadataProvider(new AmaneProvider(), metaTube, jbFallback, extractor);
+        MetadataProviderContext compositeCtx = Context(
+            metaTube: SettingsDefaults.Unified.MetaTube with { Enabled = true, BaseUrl = "http://metatube.test/" },
+            javBus: SettingsDefaults.JavBus with { Enabled = false });
+        ProviderMetadata? merged = await composite.GetMetadataAsync(new("Composite", "865URKN-01402", "865URKN-01402", null), compositeCtx, CancellationToken.None);
+        Assert.NotNull(merged);
+        Assert.Equal("MT Hit", merged!.Title);
+        Assert.Equal("URKN-01402", merged.Code);
+        Assert.Contains(mtQueries, q => q.Contains("q=865URKN-01402"));
+        Assert.Contains(mtQueries, q => q.Contains("q=URKN-01402"));
+    }
+
+    [Fact]
+    public async Task StandardPrimaryMovieIsNotBlockedBySecondaryOrMissingNonStandardLibraryCopies()
+    {
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var connection = await Open()) {
+            await Execute(connection, "ALTER TABLE Libraries ADD COLUMN IsFolder INTEGER NOT NULL DEFAULT 0");
+            await Execute(connection, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,IsFolder,CreatedAt,UpdatedAt) VALUES(1,'电影',1,0,'Standard',0,$at,$at)", ("$at", at));
+            await Execute(connection, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,IsFolder,CreatedAt,UpdatedAt) VALUES(2,'普通库',1,1,'Local',0,$at,$at)", ("$at", at));
+            await Execute(connection, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,IsFolder,CreatedAt,UpdatedAt) VALUES(3,'文件夹库',1,2,'Local',1,$at,$at)", ("$at", at));
+
+            // Movie 1: Present primary in Standard + secondary (IsPrimary=0) in Local library.
+            await InsertMovie(connection, 1, "HEYZO-1364");
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(1,1,'Z:\\Std\\heyzo_1364.mp4','Z:\\Std\\heyzo_1364.mp4','heyzo_1364.mp4','Video','Local',1,'Present',$at,$at)", ("$at", at));
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(1,2,'Z:\\Loc\\heyzo_hd_1364.mp4','Z:\\Loc\\heyzo_hd_1364.mp4','heyzo_hd_1364.mp4','Video','Local',0,'Present',$at,$at)", ("$at", at));
+
+            // Movie 2: Present primary in Standard + stale Missing primary row in Folder library.
+            await InsertMovie(connection, 2, "HEYZO-1365");
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(2,1,'Z:\\Std\\heyzo_1365.mp4','Z:\\Std\\heyzo_1365.mp4','heyzo_1365.mp4','Video','Local',1,'Present',$at,$at)", ("$at", at));
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(2,3,'Z:\\Fld\\heyzo_1365.mp4','Z:\\Fld\\heyzo_1365.mp4','heyzo_1365.mp4','Video','Local',1,'Missing',$at,$at)", ("$at", at));
+
+            // Movie 3 & 4: Pure non-standard (Local and Folder) must remain blocked.
+            await InsertMovie(connection, 3, "LOC-001");
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(3,2,'Z:\\Loc\\loc_001.mp4','Z:\\Loc\\loc_001.mp4','loc_001.mp4','Video','Local',1,'Present',$at,$at)", ("$at", at));
+            await InsertMovie(connection, 4, "FLD-001");
+            await Execute(connection, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(4,3,'Z:\\Fld\\fld_001.mp4','Z:\\Fld\\fld_001.mp4','fld_001.mp4','Video','Local',1,'Present',$at,$at)", ("$at", at));
+        }
+
+        var settings = new MetadataProviderSettingsService(Database);
+        await settings.SaveJavBusAsync(new(true, 1, "https://www.javbus.com/", 15, 0, "", true, true));
+        var factory = new FakeHttpClientFactory(req => {
+            if (req.RequestUri!.AbsolutePath == "/HEYZO-1364") {
+                return new(HttpStatusCode.OK) {
+                    Content = new StringContent("<html><body><h3>HEYZO-1364 Title</h3><p><span class=\"header\">識別碼:</span> HEYZO-1364</p></body></html>", Encoding.UTF8, "text/html")
+                };
+            }
+            return new(HttpStatusCode.NotFound);
+        });
+        var resolver = new MediaStoragePathResolver(Database, root);
+        var executor = new MetadataSyncExecutor(Database, resolver, settings, CreateDiagnostics(settings), new JavBusProvider(factory),
+            new MetadataWriteService(Database), new ImageDownloadService(factory), new NfoService(Database, resolver), new TaskLogService(Database));
+
+        // Movie 1 & 2 succeed in EnqueueAsync, EnqueueBatchAsync, and SearchCandidatesAsync.
+        MetadataCandidateSearchResult candidates = await executor.SearchCandidatesAsync(1, "HEYZO-1364", "JavBus", CancellationToken.None);
+        Assert.Single(candidates.Candidates);
+
+        MetadataSyncLaunchResult single1 = await executor.EnqueueAsync(1, "Manual");
+        MetadataSyncLaunchResult single2 = await executor.EnqueueAsync(2, "Manual");
+        Assert.True(single1.Created);
+        Assert.True(single2.Created);
+
+        SyncBatchLaunchResult batchMixed = await executor.EnqueueBatchAsync([1, 2]);
+        Assert.Equal(2, batchMixed.Reused);
+        Assert.Equal(0, batchMixed.Failed);
+
+        // Movie 3 & 4 (pure Local / Folder) remain blocked across all entry points.
+        var ex3 = await Assert.ThrowsAsync<InvalidOperationException>(() => executor.EnqueueAsync(3, "Manual"));
+        Assert.Contains("非标准媒体库", ex3.Message);
+        var ex4 = await Assert.ThrowsAsync<InvalidOperationException>(() => executor.SearchCandidatesAsync(4, "FLD-001", "JavBus", CancellationToken.None));
+        Assert.Contains("非标准媒体库", ex4.Message);
+
+        SyncBatchLaunchResult blockedBatch = await executor.EnqueueBatchAsync([3, 4]);
+        Assert.Equal(0, blockedBatch.Count);
+        Assert.Equal(2, blockedBatch.Failed);
+        Assert.All(blockedBatch.Issues, issue => Assert.Contains("非标准媒体库", issue.Reason));
+
+        BatchTaskMutationResult folderEnqueue = await executor.EnqueueLibraryAsync(3);
+        Assert.Equal(0, folderEnqueue.Count);
+        Assert.Contains("非标准媒体库", folderEnqueue.Message);
+    }
+
+    private static string FindMovieNumberRules()
+    {
+        for (DirectoryInfo? current = new(AppContext.BaseDirectory); current is not null; current = current.Parent) {
+            string file = Path.Combine(current.FullName, "backend", "LocalMediaManager.Bridge", "movie-number-rules.json");
+            if (File.Exists(file)) return file;
+        }
+        throw new FileNotFoundException("movie-number-rules.json");
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Forbidden, "请求被拒绝")]
     [InlineData((HttpStatusCode)429, "请求过于频繁")]

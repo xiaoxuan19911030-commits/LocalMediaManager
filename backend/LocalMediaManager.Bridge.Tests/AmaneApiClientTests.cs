@@ -257,6 +257,25 @@ public sealed class AmaneApiClientTests
             await api.ReadResultAsync(await api.ReadTaskAsync(7, "FC2-2802445", default), default));
     }
 
+    [Fact]
+    public async Task AcceptsFc2PureDigitAndPpvSourceSnapshotNumbersButRejectsMismatch()
+    {
+        using var okHttp = Client(request => Task.FromResult(Json(request.RequestUri!.AbsolutePath == "/api/tasks/7" ? Done
+            : """{"metadata":{"id":31,"number":"FC2-PPV-2802445","title":"FC2 Valid","raw":{"fc2":{"number":"2802445"},"fc2ppvdb":{"number":"PPV-2802445"},"fc2club":{"number":"FC2-2802445"}}}}""")));
+        var okApi = new AmaneApiClient(okHttp, "http://amane.test");
+        AmaneTask task = await okApi.ReadTaskAsync(7, "FC2-PPV-2802445", default);
+        AmaneResult okResult = await okApi.ReadResultAsync(task, default);
+        Assert.Equal("done", okResult.Status);
+
+        using var badHttp = Client(request => Task.FromResult(Json(request.RequestUri!.AbsolutePath == "/api/tasks/7" ? Done
+            : """{"metadata":{"id":31,"number":"FC2-PPV-2802445","title":"FC2 Mismatch","raw":{"fc2":{"number":"2802446"}}}}""")));
+        var badApi = new AmaneApiClient(badHttp, "http://amane.test");
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await badApi.ReadResultAsync(await badApi.ReadTaskAsync(7, "FC2-PPV-2802445", default), default));
+
+        Assert.False(AmaneApiClient.IsCompatibleResultNumber("2802445", "IPX-991"));
+    }
+
     private static HttpClient Client(Func<HttpRequestMessage, Task<HttpResponseMessage>> handle) => new(new Handler(handle));
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) {
         Content = new StringContent(body, Encoding.UTF8, "application/json"),

@@ -1,18 +1,22 @@
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import HandymanRoundedIcon from '@mui/icons-material/HandymanRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
+import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, MenuItem, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardActions, CardContent, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
-import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
+import { WorkspacePage, refreshAction, type WorkspaceAction } from '@/components/workspace/Workspace'
 import { useAdaptiveGridPageSize } from '@/components/workspace/useAdaptiveGridPageSize'
 import { bridge } from '@/services/bridge'
 import { prefetchActorImageTickets, actorAvatarUrl } from '@/services/imageResources'
@@ -79,6 +83,9 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   const [undoAudit, setUndoAudit] = useState<number>()
   const [profileCompleting, setProfileCompleting] = useState(false)
   const [suffixBackfilling, setSuffixBackfilling] = useState(false)
+  const { isMobile } = useMobileLayout()
+  const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const [tagCategories, setTagCategories] = useState<TagCategory[]>([])
   const [batchTagIds, setBatchTagIds] = useState<number[]>([])
   const [tagCategoryId, setTagCategoryId] = useState<number | '' | 'new'>('')
@@ -315,10 +322,10 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   }
 
   const headerSearch = <UnifiedSearchField value={input} onChange={setInput} onSubmit={() => { setPage(1); setQuery(input.trim()) }} onClear={clearSearch} placeholder={meta.searchPlaceholder} sx={customTagMode ? { width: 'min(600px, 100%)', maxWidth: '100%' } : { width: '100%', minWidth: 0, maxWidth: '100%' }}/>
-  const filters = <Box sx={{ display: 'flex', alignItems: 'center', gap: customTagMode ? 1.25 : .75, flexWrap: customTagMode ? 'wrap' : 'nowrap', minWidth: 0, overflowX: 'visible' }}>
-    {actorMode && <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ width: 156, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}><MenuItem value={0}>全部媒体库</MenuItem>{libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}</TextField>}
-    <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value) }} sx={customTagMode ? { width: 150 } : { width: 132, flex: '0 0 auto', '& .MuiInputBase-root': { height: 40 } }}><MenuItem value="count">作品数量</MenuItem><MenuItem value="name">名称排序</MenuItem></TextField>
-    {actorMode && <ToggleButtonGroup exclusive size="small" value={actorCategoryId} onChange={(_, next) => { if (next === null) return; setPage(1); setActorCategoryId(next as number) }} sx={{ flexWrap: 'nowrap', flex: '0 0 auto', gap: .75, '& .MuiToggleButtonGroup-grouped': { mx: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'nowrap', px: 1, height: 36 } }}>
+  const filters = <Box sx={{ display: 'flex', alignItems: 'center', gap: customTagMode ? 1.25 : .65, flexWrap: customTagMode ? 'wrap' : { xs: 'wrap', md: 'nowrap' }, minWidth: 0, width: '100%', overflowX: 'visible' }}>
+    {actorMode && <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ width: { xs: 'auto', md: 156 }, flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' }, minWidth: 0, '& .MuiInputBase-root': { height: { xs: 32, md: 40 } } }}><MenuItem value={0}>全部媒体库</MenuItem>{libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}</TextField>}
+    <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value) }} sx={customTagMode ? { width: 150 } : { width: { xs: 'auto', md: 132 }, flex: { xs: '1 1 calc(50% - 4px)', md: '0 0 auto' }, minWidth: 0, '& .MuiInputBase-root': { height: { xs: 32, md: 40 } } }}><MenuItem value="count">作品数量</MenuItem><MenuItem value="name">名称排序</MenuItem></TextField>
+    {actorMode && <ToggleButtonGroup exclusive size="small" value={actorCategoryId} onChange={(_, next) => { if (next === null) return; setPage(1); setActorCategoryId(next as number) }} sx={{ flexWrap: 'nowrap', flex: '0 0 auto', gap: .6, '& .MuiToggleButtonGroup-grouped': { mx: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'nowrap', px: 1, height: { xs: 30, md: 36 } } }}>
       <ToggleButton value={0}>全部</ToggleButton>
       <ToggleButton value={-1}>自定义</ToggleButton>
     </ToggleButtonGroup>}
@@ -330,26 +337,25 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
   </Stack> : undefined
   const description = customTagMode ? meta.description : actorMode ? `共 ${total} 位演员` : `共 ${total} 个${meta.noun}`
   const icon = actorMode ? <GroupsRoundedIcon/> : <LocalOfferRoundedIcon/>
-  const primaryActions = actorMode
+  const primaryActions: WorkspaceAction[] | undefined = actorMode
     ? [
-      { key: 'custom-actors', label: '自定义演员管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'contained' as const, onClick: () => navigate('/actors/custom') },
-      { key: 'repair', label: '检查关系', icon: <HandymanRoundedIcon/>, variant: 'outlined' as const, onClick: repairActors },
-      { key: 'complete-profiles', label: profileCompleting ? '创建中' : '补全全部演员', icon: <GroupsRoundedIcon/>, variant: 'outlined' as const, disabled: profileCompleting, onClick: completeActorProfiles },
+      { key: 'custom-actors', label: '自定义演员管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'contained', onClick: () => navigate('/actors/custom') },
+      { key: 'repair', label: '检查关系', icon: <HandymanRoundedIcon/>, variant: 'outlined', onClick: repairActors },
+      { key: 'complete-profiles', label: profileCompleting ? '创建中' : '补全全部演员', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: profileCompleting, onClick: completeActorProfiles },
     ]
     : customTagMode
       ? [
-        { key: 'create', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'contained' as const, onClick: startCreate },
-        { key: 'suffix-backfill', label: suffixBackfilling ? '识别补全中…' : '按文件名后缀补全标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined' as const, disabled: suffixBackfilling, onClick: backfillSuffixTags },
-        { key: 'merge', label: '合并标签', icon: <GroupsRoundedIcon/>, variant: 'outlined' as const, disabled: batchTagIds.length < 2, onClick: () => { setMergeTagIds(batchTagIds); setMergeCategoryId(tagCategories.find(category => !category.isSystem)?.id ?? ''); setMergeDialogOpen(true) } },
+        { key: 'create', label: '新建标签', icon: <AddRoundedIcon/>, variant: 'contained', onClick: startCreate },
+        { key: 'suffix-backfill', label: suffixBackfilling ? '识别补全中…' : '按文件名后缀补全标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined', disabled: suffixBackfilling, onClick: backfillSuffixTags },
+        { key: 'merge', label: '合并标签', icon: <GroupsRoundedIcon/>, variant: 'outlined', disabled: batchTagIds.length < 2, onClick: () => { setMergeTagIds(batchTagIds); setMergeCategoryId(tagCategories.find(category => !category.isSystem)?.id ?? ''); setMergeDialogOpen(true) } },
       ]
       : movieTagMode
-        ? [{ key: 'custom-tags', label: '自定义标签管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined' as const, onClick: () => navigate('/tags/custom') }]
+        ? [{ key: 'custom-tags', label: '自定义标签管理', icon: <SettingsSuggestRoundedIcon/>, variant: 'outlined', onClick: () => navigate('/tags/custom') }]
       : undefined
 
-  return <WorkspacePage listToolbar={!customTagMode} title={meta.title} description={description} stats={stats} headerSearch={headerSearch}
-    filters={filters} activeFilterCount={(query ? 1 : 0) + (sort !== 'count' ? 1 : 0) + (libraryId ? 1 : 0) + (actorCategoryId ? 1 : 0)} onClearFilters={clearFilters} loading={loading} error={error}
-    primaryActions={primaryActions}
-    secondaryActions={[refreshAction(load)]}>
+  const allActions: WorkspaceAction[] = [...(primaryActions ?? []), refreshAction(load)]
+  const activeFilterCount = (query ? 1 : 0) + (sort !== 'count' ? 1 : 0) + (libraryId ? 1 : 0) + (actorCategoryId ? 1 : 0)
+  const entityGridAndDialogs = <>
     {notice && <Alert severity="info" onClose={() => setNotice('')} action={undoAudit ? <Button color="inherit" size="small" onClick={undoDelete}>撤销</Button> : undefined} sx={{ mb: 2 }}>{notice}</Alert>}
     {customTagMode && <>
       {batchTagIds.length > 0 && <Alert severity="info" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => setBatchTagIds([])}>清除选择</Button>}>已选择 {batchTagIds.length} 个普通标签。点击“合并标签”可将它们合并。</Alert>}
@@ -374,15 +380,61 @@ export default function EntityPage({ type }: { type: EntityPageType }) {
         })}
       </Box>
       <Dialog open={mergeDialogOpen} onClose={() => setMergeDialogOpen(false)} fullWidth maxWidth="xs"><DialogTitle>合并标签</DialogTitle><DialogContent dividers><Typography variant="body2" color="text.secondary" sx={{ mb: .75 }}>已选择 {mergeTagIds.length} 个标签</Typography><Box sx={{ display: 'flex', flexWrap: 'wrap', gap: .75, mb: 1.5 }}>{mergeTagIds.map(id => { const tag = tagCategories.flatMap(category => category.tags).find(item => item.id === id); return tag ? <Box key={tag.id} sx={{ px: 1, py: .4, border: 1, borderColor: 'divider', borderRadius: 1.5, bgcolor: 'action.hover' }}>{tag.name}</Box> : null })}</Box><TextField autoFocus fullWidth size="small" label="合并后的新名称" value={mergeName} onChange={(event) => setMergeName(event.target.value)} sx={{ mb: 1.5 }} /><TextField select fullWidth size="small" label="合并后所属分类" value={mergeCategoryId} onChange={(event) => setMergeCategoryId(Number(event.target.value))}>{tagCategories.filter(category => !category.isSystem).map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}</TextField><Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>将保留来源标签的全部影片关联，并自动去重。</Typography></DialogContent><DialogActions><Button onClick={() => setMergeDialogOpen(false)}>取消</Button><Button variant="contained" disabled={mergeTagIds.length < 2 || !mergeName.trim() || mergeCategoryId === ''} onClick={mergeTags}>保存</Button></DialogActions></Dialog>
-    </>}    {!customTagMode && (items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: actorMode ? 'repeat(auto-fill,minmax(min(100%,150px),1fr))' : 'repeat(auto-fill,minmax(min(100%,155px),1fr))', gap: 1.25, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
-      {items.map((item) => <Card key={item.id} sx={{ display: 'flex', flexDirection: 'column' }}><CardActionArea onClick={() => open(item)} sx={{ flex: 1 }}><CardContent sx={{ display: 'flex', flexDirection: actorMode ? 'column' : 'row', alignItems: 'center', gap: 1.25, textAlign: actorMode ? 'center' : 'left' }}>
-        {actorMode ? <ResourceAvatar src={actorAvatarUrl(item.id)} alt={readable(item.name)} sx={{ width: 82, height: 82, bgcolor: 'action.selected' }}>{icon}</ResourceAvatar> : <Box sx={{ width: 38, height: 38, borderRadius: 2, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center' }}>{icon}</Box>}
-        <Box sx={{ minWidth: 0, flex: 1 }}><Typography noWrap sx={{ fontWeight: 800 }}>{readable(item.name)}</Typography><Typography variant="body2" color="text.secondary">{item.movieCount} 部影片</Typography></Box>
-      </CardContent></CardActionArea>{(actorMode || customTagMode) && <CardActions sx={{ justifyContent: 'flex-end', pt: 0 }}><Tooltip title="编辑"><IconButton size="small" onClick={() => startEdit(item)}><EditRoundedIcon fontSize="small"/></IconButton></Tooltip>{customTagMode && <Tooltip title="删除"><IconButton size="small" color="error" onClick={() => requestDelete(item)}><DeleteOutlineRoundedIcon fontSize="small"/></IconButton></Tooltip>}</CardActions>}</Card>)}
+    </>}    {!customTagMode && (items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: actorMode ? { xs: 'repeat(4,minmax(0,1fr))', sm: 'repeat(5,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,150px),1fr))' } : { xs: 'repeat(2,minmax(0,1fr))', md: 'repeat(auto-fill,minmax(min(100%,155px),1fr))' }, gap: { xs: 0.65, md: 1.25 }, pb: total > pageSize ? { xs: 9, md: 10 } : 0 }}>
+      {items.map((item) => <Card key={item.id} sx={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}><CardActionArea onClick={() => open(item)} sx={{ flex: 1 }}><CardContent sx={{ p: { xs: 0.65, md: 2 }, '&:last-child': { pb: { xs: 0.7, md: 2 } }, display: 'flex', flexDirection: actorMode ? 'column' : 'row', alignItems: 'center', gap: { xs: 0.45, md: 1.25 }, textAlign: actorMode ? 'center' : 'left' }}>
+        {actorMode ? <ResourceAvatar src={actorAvatarUrl(item.id)} alt={readable(item.name)} sx={{ width: { xs: 46, md: 82 }, height: { xs: 46, md: 82 }, bgcolor: 'action.selected' }}>{icon}</ResourceAvatar> : <Box sx={{ width: { xs: 28, md: 38 }, height: { xs: 28, md: 38 }, borderRadius: 1.5, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', flexShrink: 0 }}>{icon}</Box>}
+        <Box sx={{ minWidth: 0, width: actorMode ? '100%' : 'auto', flex: 1 }}><Typography noWrap sx={{ fontWeight: { xs: 700, md: 800 }, fontSize: { xs: '0.75rem', md: '1rem' } }}>{readable(item.name)}</Typography><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: { xs: '0.65rem', md: '0.75rem' } }}>{item.movieCount} 部影片</Typography></Box>
+      </CardContent></CardActionArea>{(actorMode || customTagMode) && <CardActions sx={{ display: actorMode ? { xs: 'none', md: 'flex' } : 'flex', justifyContent: 'flex-end', pt: 0, pb: { xs: 0.5, md: 1 }, px: { xs: 0.5, md: 1 } }}><Tooltip title="编辑"><IconButton size="small" onClick={() => startEdit(item)}><EditRoundedIcon fontSize="small"/></IconButton></Tooltip>{customTagMode && <Tooltip title="删除"><IconButton size="small" color="error" onClick={() => requestDelete(item)}><DeleteOutlineRoundedIcon fontSize="small"/></IconButton></Tooltip>}</CardActions>}</Card>)}
     </Box> : <EmptyState title="没有匹配内容" description="尝试清除搜索条件。"/>)}
     {!customTagMode && total > pageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
     <Dialog open={Boolean(editItem)} onClose={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }} fullWidth maxWidth={actorMode ? 'sm' : 'xs'}><DialogTitle>{creating ? (tagCategoryId === 'new' ? '新建主分类' : '新建标签') : `编辑${actorMode ? '演员' : '标签'}`}</DialogTitle><DialogContent dividers><TextField autoFocus fullWidth margin="normal" label={creating && tagCategoryId === 'new' ? '主分类名称' : '名称'} placeholder={creating && tagCategoryId === 'new' ? '输入新的主分类名称' : undefined} value={editName} onChange={(event) => setEditName(event.target.value)} slotProps={{ htmlInput: { maxLength: 100 } }}/>{customTagMode && creating && <TextField select fullWidth margin="normal" label="所属分类" value={tagCategoryId} onChange={(event) => setTagCategoryId(event.target.value === 'new' ? 'new' : Number(event.target.value))}>{tagCategories.filter(category => !category.isSystem).map(category => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}<MenuItem value="new">＋ 新建主分类</MenuItem></TextField>}{actorMode && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 160px' }, gap: 1.5 }}><TextField label="别名" value={actorAlias} onChange={(event) => setActorAlias(event.target.value)}/><TextField select label="性别" value={actorGender} onChange={(event) => setActorGender(event.target.value)}><MenuItem value="">未设置</MenuItem><MenuItem value="0">未知</MenuItem><MenuItem value="1">男</MenuItem><MenuItem value="2">女</MenuItem></TextField><TextField label="生日" type="date" value={actorBirthDate.slice(0, 10)} onChange={(event) => setActorBirthDate(event.target.value)} slotProps={{ inputLabel: { shrink: true } }}/><TextField label="简介" multiline minRows={3} value={actorDescription} onChange={(event) => setActorDescription(event.target.value)} sx={{ gridColumn: { sm: '1 / -1' } }}/></Box>}</DialogContent><DialogActions><Button onClick={() => { setEditItem(null); setCreating(false); setTagCategoryId('') }}>取消</Button><Button variant="contained" disabled={!editName.trim() || (customTagMode && creating && tagCategoryId === '')} onClick={saveEdit}>保存</Button></DialogActions></Dialog>
     <Dialog open={Boolean(deletePreview || deleteFeedback)} onClose={() => { if (deletePending) return; setDeletePreview(null); setDeleteFeedback(null) }} fullWidth maxWidth="xs"><DialogTitle>{deleteFeedback?.title ?? (deletePreview && deletePreview.count > 0 ? '无法删除标签' : '确认删除标签')}</DialogTitle><DialogContent dividers><DialogContentText>{deletePending ? '正在处理，请稍候…' : deleteFeedback?.message ?? (deletePreview && deletePreview.count > 0 ? `标签“${deletePreview.item.name}”当前关联 ${deletePreview.count} 部影片，不能直接删除。请先处理这些影片的标签关联。` : `确定删除标签“${deletePreview?.item.name ?? ''}”吗？该标签目前没有关联影片。`)}</DialogContentText></DialogContent><DialogActions>{deleteFeedback ? <><Button disabled={deletePending} onClick={() => { setDeletePreview(null); setDeleteFeedback(null) }}>关闭</Button>{deleteFeedback.canRefreshPreview && <Button variant="contained" disabled={deletePending || !deletePreview} onClick={refreshDeletePreview}>{deletePending ? '正在获取…' : '重新获取删除预览'}</Button>}</> : <><Button disabled={deletePending} onClick={() => setDeletePreview(null)}>取消</Button>{deletePreview && deletePreview.count > 0 ? <Button variant="contained" disabled={deletePending} onClick={viewRelatedMovies}>查看关联影片</Button> : <Button color="error" variant="contained" disabled={deletePending} onClick={confirmDelete}>{deletePending ? '删除中…' : '确认删除'}</Button>}</>}</DialogActions></Dialog>
     <Dialog open={Boolean(actorRepair)} onClose={() => setActorRepair(undefined)} fullWidth maxWidth="sm"><DialogTitle>修复演员关系？</DialogTitle><DialogContent dividers><Alert severity="warning" sx={{ mb: 1.5 }}>将修复 {actorRepair?.affectedRelations ?? 0} 条 ActorID=0 关系。</Alert>{actorRepair?.warnings.map((warning) => <Typography key={warning} variant="body2">{warning}</Typography>)}</DialogContent><DialogActions><Button onClick={() => setActorRepair(undefined)}>取消</Button><Button color="warning" variant="contained" onClick={confirmActorRepair}>确认修复</Button></DialogActions></Dialog>
+  </>
+
+  if (isMobile && !customTagMode) {
+    return <Box sx={{ minWidth: 0 }}>
+      <Paper variant="outlined" data-list-toolbar sx={{ px: 1.25, py: 0.75, borderRadius: 2, mb: 1, width: '100%', boxSizing: 'border-box' }}>
+        <Stack spacing={0.75}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minHeight: 36 }}>
+            <Typography variant="subtitle1" noWrap sx={{ fontWeight: 900, minWidth: 0 }}>{meta.title}</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>{description}</Typography>
+            <Stack direction="row" spacing={0.5} sx={{ ml: 'auto', alignItems: 'center', flexShrink: 0 }}>
+              <IconButton size="small" aria-label="页内搜索" color={mobileSearchOpen || query ? 'primary' : 'default'} onClick={() => setMobileSearchOpen(value => !value)}>
+                <SearchRoundedIcon fontSize="small"/>
+              </IconButton>
+              {activeFilterCount > 0 && <Button size="small" onClick={clearFilters} sx={{ minWidth: 0, px: 0.75 }}>清空</Button>}
+              <IconButton size="small" aria-label="更多页面操作" onClick={(event) => setMobileMoreAnchor(event.currentTarget)}>
+                <MoreVertRoundedIcon fontSize="small"/>
+              </IconButton>
+            </Stack>
+          </Box>
+          {(mobileSearchOpen || Boolean(query)) && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+              <Box sx={{ flex: 1, minWidth: 0 }}>{headerSearch}</Box>
+              {!query && <IconButton size="small" aria-label="收起搜索" onClick={() => setMobileSearchOpen(false)}><CloseRoundedIcon fontSize="small"/></IconButton>}
+            </Box>
+          )}
+          {filters}
+        </Stack>
+      </Paper>
+      <Menu anchorEl={mobileMoreAnchor} open={Boolean(mobileMoreAnchor)} onClose={() => setMobileMoreAnchor(null)}>
+        {allActions.map((action) => (
+          <MenuItem key={action.key} disabled={action.disabled} onClick={() => { setMobileMoreAnchor(null); action.onClick() }}>
+            {action.icon && <ListItemIcon sx={{ minWidth: 32 }}>{action.icon}</ListItemIcon>}
+            <ListItemText primary={action.label}/>
+          </MenuItem>
+        ))}
+      </Menu>
+      {error && <Alert severity="error" sx={{ mb: 1.5 }}>{error}</Alert>}
+      {loading ? <Box sx={{ minHeight: 280, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : entityGridAndDialogs}
+    </Box>
+  }
+
+  return <WorkspacePage listToolbar={!customTagMode} title={meta.title} description={description} stats={stats} headerSearch={headerSearch}
+    filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearFilters} loading={loading} error={error}
+    primaryActions={primaryActions}
+    secondaryActions={[refreshAction(load)]}>
+    {entityGridAndDialogs}
   </WorkspacePage>
 }

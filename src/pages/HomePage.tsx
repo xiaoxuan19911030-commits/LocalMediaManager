@@ -2,6 +2,8 @@ import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
+import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
+import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import MovieRoundedIcon from '@mui/icons-material/MovieRounded'
@@ -11,11 +13,12 @@ import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
-import { Alert, Box, Button, CircularProgress, IconButton, Paper, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, Paper, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { MediaCard } from '@/components/MediaCard'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { playMovie } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
@@ -73,6 +76,31 @@ function normalizeDashboard(input: DashboardSummary): DashboardSummary {
   }
 }
 
+const USER_STATE_CHANGE_PATH_RE = /^\/api\/videos\/(?:\d+\/state|batch\/(?:rating|favorite)|\d+\/playback-record)$/
+let pendingDashboardRefresh: 'none' | 'user-state' | 'full' = 'none'
+let pendingDashboardRefreshSeq = 0
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener(LMM_DATA_CHANGED_EVENT, (event: Event) => {
+    const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
+    if (path.endsWith('/playback-position')) return
+    pendingDashboardRefreshSeq += 1
+    if (USER_STATE_CHANGE_PATH_RE.test(path)) {
+      if (pendingDashboardRefresh === 'none') pendingDashboardRefresh = 'user-state'
+    } else {
+      pendingDashboardRefresh = 'full'
+    }
+  })
+  window.addEventListener('lmm:user-state-updated', () => {
+    pendingDashboardRefreshSeq += 1
+    if (pendingDashboardRefresh === 'none') pendingDashboardRefresh = 'user-state'
+  })
+  window.addEventListener(LMM_DELETION_CHANGED_EVENT, () => {
+    pendingDashboardRefreshSeq += 1
+    pendingDashboardRefresh = 'full'
+  })
+}
+
 export default function HomePage() {
   const [orphans, setOrphans] = useState<OrphanResourceSummary>()
   const [dashboard, setDashboard] = useState<DashboardSummary>()
@@ -81,6 +109,8 @@ export default function HomePage() {
   const [notice, setNotice] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [recommendationsLoading, setRecommendationsLoading] = useState(false)
+  const { isMobile } = useMobileLayout()
+  const [mobileOpsOpen, setMobileOpsOpen] = useState(false)
   const navigate = useNavigate()
   const inFlight = useRef<Promise<void> | undefined>(undefined)
   const abortController = useRef<AbortController | undefined>(undefined)
@@ -100,6 +130,10 @@ export default function HomePage() {
 
   const load = useCallback(async (showLoading = false, forceRefresh = false, userStateOnly = false, refreshOrganization = false) => {
     if (disposed.current) return
+    if (abortController.current?.signal.aborted) {
+      inFlight.current = undefined
+      abortController.current = undefined
+    }
     if (inFlight.current) {
       if (forceRefresh) {
         queuedForceRefresh.current = true
@@ -112,6 +146,7 @@ export default function HomePage() {
     setRefreshing(true)
     const controller = new AbortController()
     abortController.current = controller
+    const refreshSeqAtStart = pendingDashboardRefreshSeq
     const run = (async () => {
       const retryDelays = [0, 750, 2000, 5000]
       let failure: unknown
@@ -125,10 +160,13 @@ export default function HomePage() {
             continue
           }
           if (disposed.current) return
+          if (forceRefresh && pendingDashboardRefreshSeq === refreshSeqAtStart && (!userStateOnly || pendingDashboardRefresh === 'user-state')) {
+            pendingDashboardRefresh = 'none'
+          }
           if (value.recommendations?.length) void prefetchMovieImageTickets(value.recommendations.map(item => item.item.dataId))
           lastDashboardLoadedAt.current = Date.now()
           setDashboard(value)
-          if (!userStateOnly && !organizationInFlight.current && (refreshOrganization || Date.now() - organizationLoadedAt.current >= 60_000)) {
+          if ((!userStateOnly || organizationLoadedAt.current === 0) && !organizationInFlight.current && (refreshOrganization || Date.now() - organizationLoadedAt.current >= 60_000)) {
             const organizationController = new AbortController()
             organizationAbortController.current = organizationController
             const organizationRun = bridge.smartOrganization(undefined, 1, organizationController.signal, refreshOrganization).then(result => {
@@ -162,10 +200,11 @@ export default function HomePage() {
     try {
       await run
     } finally {
-      if (inFlight.current === run) inFlight.current = undefined
+      const isCurrent = inFlight.current === run
+      if (isCurrent) inFlight.current = undefined
       if (abortController.current === controller) abortController.current = undefined
-      setRefreshing(false)
-      if (!disposed.current && queuedForceRefresh.current) {
+      if (isCurrent) setRefreshing(false)
+      if (isCurrent && !disposed.current && queuedForceRefresh.current) {
         queuedForceRefresh.current = false
         const onlyUserState = queuedUserStateOnly.current
         queuedUserStateOnly.current = true
@@ -176,14 +215,22 @@ export default function HomePage() {
 
   useEffect(() => {
     disposed.current = false
-    // Reuse the persisted snapshot for first paint; explicit refresh still uses the
-    // force-refresh path below and avoids the cold dashboard/cleanup contention.
-    void load(false, false)
+    // Reuse the persisted snapshot for first paint unless mutations occurred while unmounted;
+    // explicit refresh and dirty return still use the force-refresh path below.
+    const pending = pendingDashboardRefresh
+    if (pending === 'full') {
+      organizationLoadedAt.current = 0
+      void load(false, true, false, true)
+    } else if (pending === 'user-state') {
+      void load(false, true, true)
+    } else {
+      void load(false, false)
+    }
     const refreshWhenVisible = () => { if (document.visibilityState === 'visible' && Date.now() - lastDashboardLoadedAt.current >= 15_000) void load() }
     const refreshAfterChange = (event: Event) => {
       const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
       if (path.endsWith('/playback-position')) return
-      const onlyUserState = /^\/api\/videos\/(?:\d+\/state|batch\/(?:rating|favorite)|\d+\/playback-record)$/.test(path)
+      const onlyUserState = USER_STATE_CHANGE_PATH_RE.test(path)
       if (onlyUserState) {
         if (document.visibilityState === 'visible') void load(false, true, true)
         return
@@ -201,7 +248,11 @@ export default function HomePage() {
     return () => {
       disposed.current = true
       abortController.current?.abort()
+      abortController.current = undefined
+      inFlight.current = undefined
       organizationAbortController.current?.abort()
+      organizationAbortController.current = undefined
+      organizationInFlight.current = undefined
       window.removeEventListener('focus', refreshWhenVisible)
       window.removeEventListener(LMM_DATA_CHANGED_EVENT, refreshAfterChange)
       document.removeEventListener('visibilitychange', refreshWhenVisible)
@@ -297,34 +348,136 @@ export default function HomePage() {
     }
   }, [recommendations])
   const organizationCount = (key: 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks') => organization ? (organization.categories.find(item => item.key === key)?.count ?? 0) : '—'
+  const mobileRecommendations = recommendations.slice(0, 6)
   const recommendationWall = recommendations.length
-    ? <Box ref={recommendationViewport} sx={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(recommendations.length, recommendationLimit)}, minmax(0, 1fr))`, gap: { xs: 1.25, md: 1.5 }, overflow: 'hidden', pb: .5, '& > *': { minWidth: 0 } }}>{recommendations.slice(0, recommendationLimit).map((recommendation) => <Box key={recommendation.item.dataId} sx={{ position: 'relative' }}>
-      <Tooltip title="不感兴趣">
-        <IconButton
-          size="small"
-          aria-label="不感兴趣"
-          onClick={(event) => { event.stopPropagation(); void dismissRecommendation(recommendation.item.dataId) }}
-          sx={{
-            position: 'absolute',
-            top: 6,
-            right: 6,
-            zIndex: 3,
-            width: 26,
-            height: 26,
-            bgcolor: 'rgba(15, 18, 25, 0.62)',
-            color: '#fff',
-            '&:hover': { bgcolor: 'rgba(15, 18, 25, 0.88)' },
-          }}
-        >
-          <CloseRoundedIcon sx={{ fontSize: 16 }}/>
-        </IconButton>
-      </Tooltip>
-      <MediaCard item={recommendation.item} onPlay={play} onOpen={openRecommendation} onRatingClick={rateRecommendation}/>
-      <Tooltip title={recommendation.reasons.join('；')}><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', mt: .5, px: .25 }}>{recommendation.reasons.length > 1 ? recommendation.reasons.slice(1).join(' · ') : recommendation.reasons[0] ?? ''}</Typography></Tooltip>
-    </Box>)}</Box>
+    ? (isMobile
+      ? <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3, minmax(0, 1fr))', sm: 'repeat(4, minmax(0, 1fr))' }, gap: 0.75, '& > *': { minWidth: 0 } }}>
+        {mobileRecommendations.map((recommendation) => <Box key={recommendation.item.dataId} sx={{ position: 'relative' }}>
+          <IconButton
+            size="small"
+            aria-label="不感兴趣"
+            onClick={(event) => { event.stopPropagation(); void dismissRecommendation(recommendation.item.dataId) }}
+            sx={{
+              position: 'absolute',
+              top: 4,
+              right: 4,
+              zIndex: 3,
+              width: 20,
+              height: 20,
+              bgcolor: 'rgba(15, 18, 25, 0.7)',
+              color: '#fff',
+              '&:hover': { bgcolor: 'rgba(15, 18, 25, 0.9)' },
+            }}
+          >
+            <CloseRoundedIcon sx={{ fontSize: 13 }}/>
+          </IconButton>
+          <MediaCard item={recommendation.item} onPlay={play} onOpen={openRecommendation} onRatingClick={rateRecommendation}/>
+          <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', mt: .2, px: .15, fontSize: '0.64rem' }}>{recommendation.reasons.length > 1 ? recommendation.reasons.slice(1).join(' · ') : recommendation.reasons[0] ?? ''}</Typography>
+        </Box>)}
+      </Box>
+      : <Box ref={recommendationViewport} sx={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(recommendations.length, recommendationLimit)}, minmax(0, 1fr))`, gap: { xs: 1.25, md: 1.5 }, overflow: 'hidden', pb: .5, '& > *': { minWidth: 0 } }}>{recommendations.slice(0, recommendationLimit).map((recommendation) => <Box key={recommendation.item.dataId} sx={{ position: 'relative' }}>
+        <Tooltip title="不感兴趣">
+          <IconButton
+            size="small"
+            aria-label="不感兴趣"
+            onClick={(event) => { event.stopPropagation(); void dismissRecommendation(recommendation.item.dataId) }}
+            sx={{
+              position: 'absolute',
+              top: 6,
+              right: 6,
+              zIndex: 3,
+              width: 26,
+              height: 26,
+              bgcolor: 'rgba(15, 18, 25, 0.62)',
+              color: '#fff',
+              '&:hover': { bgcolor: 'rgba(15, 18, 25, 0.88)' },
+            }}
+          >
+            <CloseRoundedIcon sx={{ fontSize: 16 }}/>
+          </IconButton>
+        </Tooltip>
+        <MediaCard item={recommendation.item} onPlay={play} onOpen={openRecommendation} onRatingClick={rateRecommendation}/>
+        <Tooltip title={recommendation.reasons.join('；')}><Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', mt: .5, px: .25 }}>{recommendation.reasons.length > 1 ? recommendation.reasons.slice(1).join(' · ') : recommendation.reasons[0] ?? ''}</Typography></Tooltip>
+      </Box>)}</Box>)
     : <EmptyState title="暂无可能喜欢" description="收藏、正向评分或播放记录出现后，会按已有影片资料生成本地推荐。"/>
 
   const retryDashboard = () => { void load(false, true, false, true) }
+
+  if (isMobile) {
+    const issueNum = (key: 'duplicates' | 'missing-media' | 'metadata' | 'images' | 'tasks') => organization?.categories.find(item => item.key === key)?.count ?? 0
+    const attentionTotal = organization ? issueNum('duplicates') + issueNum('missing-media') + issueNum('metadata') + issueNum('images') + issueNum('tasks') : undefined
+    return <Box sx={{ minWidth: 0 }}>
+      {error && <Alert severity="error" sx={{ mb: 1.5 }} action={<Button color="inherit" size="small" onClick={retryDashboard} disabled={refreshing}>{refreshing ? '重试中…' : '重新加载'}</Button>}>Dashboard 读取失败：{error}</Alert>}
+      {!dashboardView && !error ? <Box sx={{ minHeight: 320, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : dashboardView && <Stack spacing={1}>
+        <Paper variant="outlined" sx={{ px: 1.1, py: 0.8, borderRadius: 2 }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="h6" sx={{ fontWeight: 800, lineHeight: 1.2 }}>媒体库总览</Typography>
+              <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
+                {`已同步 ${dashboardView.completeMetadataCount} / ${dashboardView.standardMovieCount} 部`}
+              </Typography>
+            </Box>
+            <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+              <IconButton size="small" aria-label="刷新统计" disabled={refreshing} onClick={() => void load(false, true, false, true)}>
+                {refreshing ? <CircularProgress size={16}/> : <RefreshRoundedIcon fontSize="small"/>}
+              </IconButton>
+              <Button size="small" variant="contained" startIcon={<MovieRoundedIcon/>} onClick={() => navigate('/media')} sx={{ whiteSpace: 'nowrap' }}>影片墙</Button>
+            </Stack>
+          </Stack>
+        </Paper>
+        <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 0.6 }}>
+          <Box onClick={() => navigate('/media')} sx={{ cursor: 'pointer' }}><StatCard dense label="全部影片" value={dashboardView.movieCount} icon={<MovieRoundedIcon fontSize="small"/>}/></Box>
+          <Box onClick={() => navigate('/favorites')} sx={{ cursor: 'pointer' }}><StatCard dense label="收藏" value={dashboardView.favoriteCount} icon={<FavoriteRoundedIcon fontSize="small"/>} tone="error.main"/></Box>
+          <Box onClick={() => navigate('/history')} sx={{ cursor: 'pointer' }}><StatCard dense label="播放过" value={dashboardView.playedCount} icon={<PlayCircleRoundedIcon fontSize="small"/>} tone="success.main"/></Box>
+          <Box onClick={() => navigate('/tasks')} sx={{ cursor: 'pointer' }}><StatCard dense label="活动任务" value={dashboardView.activeTaskCount} icon={<SyncRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
+        </Box>
+        <SurfaceSection title="可能喜欢" description="本地智能推荐" action={<Stack direction="row" spacing={0.5}>
+          <Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={recommendationsLoading} onClick={() => void swapRecommendations()}>{recommendationsLoading ? '加载中…' : '换一批'}</Button>
+        </Stack>}>
+          {recommendationWall}
+        </SurfaceSection>
+        <Paper variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden' }}>
+          <Stack
+            component="button"
+            type="button"
+            direction="row"
+            onClick={() => setMobileOpsOpen(value => !value)}
+            sx={{
+              appearance: 'none', border: 0, bgcolor: 'transparent', width: '100%', textAlign: 'left',
+              px: 1.1, py: 0.9, alignItems: 'center', justifyContent: 'space-between', gap: 1, cursor: 'pointer', color: 'inherit', font: 'inherit',
+            }}
+          >
+            <Box sx={{ minWidth: 0 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 750 }}>资料状态与问题处理</Typography>
+              <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block' }}>
+                {`缺资料 ${dashboardView.pendingMetadataCount + dashboardView.unscrapedCount} 部${attentionTotal !== undefined ? ` · 待处理项 ${attentionTotal}` : ''}`}
+              </Typography>
+            </Box>
+            <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+              {attentionTotal !== undefined && attentionTotal > 0 && <Chip size="small" color="warning" label={`${attentionTotal} 项待处理`}/>}
+              {mobileOpsOpen ? <ExpandLessRoundedIcon/> : <ExpandMoreRoundedIcon/>}
+            </Stack>
+          </Stack>
+          <Collapse in={mobileOpsOpen}>
+            <Stack spacing={1} sx={{ px: 1.1, pb: 1.1 }}>
+              <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 0.6 }}>
+                <Box onClick={() => navigate('/media?health=complete')} sx={{ cursor: 'pointer' }}><StatCard dense label="已同步" value={dashboardView.completeMetadataCount} icon={<TaskAltRoundedIcon fontSize="small"/>} tone="success.main"/></Box>
+                <Box onClick={() => navigate('/media?health=incomplete')} sx={{ cursor: 'pointer' }}><StatCard dense label="缺少信息" value={dashboardView.pendingMetadataCount} icon={<WarningAmberRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
+                <Box onClick={() => navigate('/media?health=unscraped')} sx={{ cursor: 'pointer' }}><StatCard dense label="未同步" value={dashboardView.unscrapedCount} icon={<SyncRoundedIcon fontSize="small"/>} tone="error.main"/></Box>
+                <Box onClick={() => navigate('/smart-organization?category=duplicates')} sx={{ cursor: 'pointer' }}><StatCard dense label="重复影片" value={organizationCount('duplicates')} icon={<ContentCopyRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
+                <Box onClick={() => navigate('/tasks?status=attention')} sx={{ cursor: 'pointer' }}><StatCard dense label="失败任务" value={organizationCount('tasks')} icon={<SyncRoundedIcon fontSize="small"/>} tone="error.main"/></Box>
+                <Box onClick={() => navigate('/smart-organization?category=orphans')} sx={{ cursor: 'pointer' }}><StatCard dense label="孤立资源" value={!orphans || orphans.status === 'Never' ? '待扫描' : orphans.confirmed} icon={<WarningAmberRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
+                <Box onClick={() => navigate('/smart-organization?category=missing-media')} sx={{ cursor: 'pointer' }}><StatCard dense label="缺失文件" value={organizationCount('missing-media')} icon={<FolderOffRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
+                <Box onClick={() => navigate('/smart-organization?category=metadata')} sx={{ cursor: 'pointer' }}><StatCard dense label="资料不完整" value={organizationCount('metadata')} icon={<DescriptionRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
+                <Box onClick={() => navigate('/smart-organization?category=images')} sx={{ cursor: 'pointer' }}><StatCard dense label="图片异常" value={organizationCount('images')} icon={<BrokenImageRoundedIcon fontSize="small"/>} tone="warning.main"/></Box>
+              </Box>
+            </Stack>
+          </Collapse>
+        </Paper>
+      </Stack>}
+      <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
+    </Box>
+  }
 
   return <Box>
     {error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retryDashboard} disabled={refreshing}>{refreshing ? '重试中…' : '重新加载'}</Button>}>Dashboard 读取失败：{error}</Alert>}

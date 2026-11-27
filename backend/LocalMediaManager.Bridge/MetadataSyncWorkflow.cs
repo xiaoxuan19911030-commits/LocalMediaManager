@@ -10,6 +10,12 @@ using Microsoft.Data.Sqlite;
 namespace LocalMediaManager.Bridge;
 
 public sealed record MetadataSyncLaunchResult(long TaskId, string Status, string Message, bool Created = false);
+public sealed record MetadataCandidateDto(string Source, string Provider, string ExternalId, string Code,
+    string? Title, string? ReleaseDate, string? CoverUrl, bool ExactCodeMatch);
+public sealed record MetadataCandidateSearchResult(long MovieId, string QueryCode,
+    IReadOnlyList<MetadataCandidateDto> Candidates, IReadOnlyList<string> Warnings);
+public sealed record ApplyMetadataCandidateCommand(string Source, string Provider, string ExternalId,
+    string? Code = null, bool Overwrite = true);
 public sealed record BatchTaskMutationResult(int Count, string Message);
 public sealed record SyncBatchItemIssue(long MovieId, string Reason);
 public sealed record SyncBatchLaunchResult(int Count, int Reused, int Skipped, int Failed,
@@ -959,14 +965,125 @@ public sealed partial class MetadataSyncExecutor(
         TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
         return new(taskId, "Retrying", "同步任务已进入重试队列。");
     }
+
+    public async Task<MetadataCandidateSearchResult> SearchCandidatesAsync(long movieId, string? queryCode,
+        string? source, CancellationToken cancellationToken = default)
+    {
+        SyncMovie movie = await EnsureStandardMovieForSyncAsync(movieId, cancellationToken);
+        string? normalizedSource = NormalizeSource(source);
+        if (!string.IsNullOrWhiteSpace(source) && normalizedSource is null)
+            throw new ArgumentException("不支持的元数据源。");
+
+        string effectiveQuery = !string.IsNullOrWhiteSpace(queryCode)
+            ? queryCode.Trim()
+            : (movieNumberExtractor?.Extract(movie.Code)?.NormalizedNumber ?? NormalizeSyncCode(movie.Code) ?? movie.Code ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(effectiveQuery))
+            throw new ArgumentException("请输入要搜索的番号。");
+
+        MetadataProviderContext context = (await ReadProviderContextAsync(cancellationToken)) with {
+            PreferredSource = normalizedSource,
+        };
+        bool hasSearchable = normalizedSource switch {
+            "MetaTube" => context.MetaTube.Enabled,
+            "JavBus" => context.JavBus.Enabled,
+            "Amane" => context.Amane.Enabled,
+            _ => context.MetaTube.Enabled || context.JavBus.Enabled,
+        };
+        if (!hasSearchable)
+            return new(movieId, effectiveQuery, [], ["当前未启用 MetaTube 或 JavBus 数据源，请先在「设置 → 插件」中启用。"]);
+
+        IReadOnlyList<MetadataSearchResult> raw;
+        IReadOnlyList<string> warnings;
+        if (provider is CompositeMetadataProvider composite) {
+            (raw, warnings) = await composite.SearchCandidatesAsync(effectiveQuery, context, cancellationToken);
+        } else {
+            raw = await RunProviderCallAsync(() => provider.SearchAsync(effectiveQuery, context, cancellationToken), cancellationToken);
+            warnings = [];
+        }
+
+        string comparableQuery = JavBusCode.Normalize(effectiveQuery);
+        MetadataCandidateDto[] candidates = raw
+            .Where(item => !string.IsNullOrWhiteSpace(item.Provider) && !string.IsNullOrWhiteSpace(item.ExternalId))
+            .Select(item => {
+                string itemSource = !string.IsNullOrWhiteSpace(item.Source)
+                    ? item.Source
+                    : (normalizedSource ?? (item.Provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? "JavBus" : "MetaTube"));
+                bool exact = JavBusCode.Normalize(item.Code).Equals(comparableQuery, StringComparison.OrdinalIgnoreCase)
+                    || (movieNumberExtractor?.AreEquivalent(effectiveQuery, item.Code, item.ExternalId) ?? false);
+                return new MetadataCandidateDto(itemSource, item.Provider, item.ExternalId, item.Code,
+                    item.Title, item.ReleaseDate, item.CoverUrl, exact);
+            })
+            .DistinctBy(item => $"{item.Source}\0{item.Provider}\0{item.ExternalId}", StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(item => item.ExactCodeMatch)
+            .ThenBy(item => item.Source.Equals("MetaTube", StringComparison.OrdinalIgnoreCase) ? 0 : item.Source.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? 1 : 2)
+            .ToArray();
+        return new(movieId, effectiveQuery, candidates, warnings);
+    }
+
+    public async Task<MetadataSyncLaunchResult> EnqueueCandidateAsync(long movieId, ApplyMetadataCandidateCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        string normalizedSource = NormalizeSource(command.Source)
+            ?? throw new ArgumentException("请指定有效的候选来源（MetaTube、JavBus 或 Amane）。");
+        string selectedProvider = command.Provider?.Trim() ?? "";
+        string selectedExternalId = command.ExternalId?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(selectedProvider) || string.IsNullOrWhiteSpace(selectedExternalId))
+            throw new ArgumentException("候选元数据缺少 Provider 或 ExternalId。");
+
+        await EnsureStandardMovieForSyncAsync(movieId, cancellationToken);
+        await using var connection = await OpenAsync();
+        await using var transaction = connection.BeginTransaction(deferred: false);
+        long existing = await ScalarLongAsync(connection, "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=$movie AND Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')", transaction, ("$movie", movieId));
+        if (existing > 0) return new(existing, "Pending", "该影片已有同步任务。", false);
+        string payloadJson = JsonSerializer.Serialize(new {
+            MovieId = movieId,
+            Trigger = "ManualCandidate",
+            Overwrite = command.Overwrite,
+            Source = normalizedSource,
+            SelectedProvider = selectedProvider,
+            SelectedExternalId = selectedExternalId,
+            SelectedCode = string.IsNullOrWhiteSpace(command.Code) ? null : command.Code.Trim(),
+        });
+        long id = await InsertIdAsync(connection, transaction, """
+            INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
+            VALUES('Sync','Pending','Pending',$provider,0,1,0,$payload,$at,$at,$movie); SELECT last_insert_rowid();
+            """, ("$provider", normalizedSource), ("$payload", payloadJson), ("$at", Now()), ("$movie", movieId));
+        await transaction.CommitAsync(cancellationToken);
+        TaskQueueWakeup.Signal(TaskQueueWakeup.MetadataSync);
+        await logs.WriteAsync(id, "Info", $"已按用户选定候选创建同步任务：{normalizedSource}/{selectedProvider}（{selectedExternalId}）。", cancellationToken);
+        return new(id, "Pending", "已按选定候选创建同步任务。", true);
+    }
+
+    private async Task<SyncMovie> EnsureStandardMovieForSyncAsync(long movieId, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenReadOnlyAsync(cancellationToken);
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT Id,Code,Title,Description,ReleaseDate,DurationSeconds,NfoPath,UpdatedAt FROM Movies WHERE Id=$id";
+        cmd.Parameters.AddWithValue("$id", movieId);
+        SyncMovie? movie = null;
+        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken)) {
+            if (await reader.ReadAsync(cancellationToken)) {
+                movie = new SyncMovie(reader.GetInt64(0), reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3),
+                    reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetInt32(5), null,
+                    reader.IsDBNull(6) ? null : reader.GetString(6), reader.IsDBNull(7) ? null : reader.GetString(7));
+            }
+        }
+        if (movie is null) throw new KeyNotFoundException("影片不存在。");
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
+        string nonStandardPrimaryPredicate = BuildNonStandardPrimaryMoviePredicate("$id", hasFolderColumn);
+        if (await ScalarLongAsync(connection, $"SELECT CASE WHEN ({nonStandardPrimaryPredicate}) THEN 1 ELSE 0 END", ("$id", movieId)) > 0)
+            throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
+        if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", ("$id", movieId)) == 0)
+            throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
+        return movie;
+    }
     public async Task<MetadataSyncLaunchResult> EnqueueAsync(long movieId, string trigger, bool overwrite = false, string? source = null, IReadOnlyList<string>? targetFields = null) {
         await using var connection = await OpenAsync();
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$id", ("$id", movieId)) == 0) throw new KeyNotFoundException("影片不存在。");
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
-        string nonStandardLibraryCondition = hasFolderColumn
-            ? "(l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)"
-            : "l.LibraryType<>'Standard'";
-        if (await ScalarLongAsync(connection, $"SELECT COUNT(*) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=$id AND {nonStandardLibraryCondition}", ("$id", movieId)) > 0)
+        string nonStandardPrimaryPredicate = BuildNonStandardPrimaryMoviePredicate("$id", hasFolderColumn);
+        if (await ScalarLongAsync(connection, $"SELECT CASE WHEN ({nonStandardPrimaryPredicate}) THEN 1 ELSE 0 END", ("$id", movieId)) > 0)
             throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", ("$id", movieId)) == 0)
             throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
@@ -1017,9 +1134,7 @@ public sealed partial class MetadataSyncExecutor(
         await using SqliteConnection connection = await OpenAsync();
         await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token);
         bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder", transaction);
-        string nonStandardLibraryCondition = hasFolderColumn
-            ? "(l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)"
-            : "l.LibraryType<>'Standard'";
+        string nonStandardPrimaryPredicate = BuildNonStandardPrimaryMoviePredicate("m.Id", hasFolderColumn);
         // Load all validation facts in one query. The previous loop issued up to
         // five SELECTs per movie while holding the write transaction.
         var preloaded = new Dictionary<long, (string Code, bool NonStandard, bool HasPrimaryVideo, long ExistingTaskId)>(ids.Count);
@@ -1027,7 +1142,7 @@ public sealed partial class MetadataSyncExecutor(
             facts.Transaction = transaction;
             facts.CommandText = $"""
                 SELECT m.Id, COALESCE(m.Code, ''),
-                       EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId=m.Id AND {nonStandardLibraryCondition}),
+                       ({nonStandardPrimaryPredicate}),
                        EXISTS(SELECT 1 FROM MediaFiles WHERE MovieId=m.Id AND IsPrimary=1 AND MediaType='Video'),
                        COALESCE((SELECT MAX(Id) FROM Tasks WHERE TaskType='Sync' AND CurrentMovieId=m.Id
                            AND Status NOT IN ('Completed','CompletedWithErrors','CompletedWithWarnings','NoResult','Blocked','Failed','Cancelled')), 0)
@@ -1141,12 +1256,16 @@ public sealed partial class MetadataSyncExecutor(
 
     public async Task<BatchTaskMutationResult> EnqueueLibraryAsync(long? libraryId = null, bool onlyUnscraped = false) {
         await using var connection = await OpenAsync();
+        bool hasFolderColumn = await HasColumnAsync(connection, "Libraries", "IsFolder");
         if (libraryId.HasValue) {
             string? type = await ScalarTextAsync(connection, "SELECT LibraryType FROM Libraries WHERE Id=$id", ("$id", libraryId.Value));
             if (type is null) throw new KeyNotFoundException("Library does not exist.");
-            if (MediaLibraryType.Parse(type) != LibraryType.Standard)
+            bool isFolder = hasFolderColumn
+                && await ScalarLongAsync(connection, "SELECT COALESCE(IsFolder,0) FROM Libraries WHERE Id=$id", ("$id", libraryId.Value)) == 1;
+            if (isFolder || MediaLibraryType.Parse(type) != LibraryType.Standard)
                 return new(0, "非标准媒体库不创建元数据同步任务；仅支持截图任务。");
         }
+        string standardFolderFilter = hasFolderColumn ? " AND COALESCE(l.IsFolder,0)=0" : string.Empty;
         await using var command = connection.CreateCommand();
         command.CommandText = libraryId.HasValue
             ? """
@@ -1156,11 +1275,11 @@ public sealed partial class MetadataSyncExecutor(
               WHERE f.LibraryId=$library AND COALESCE(f.ExistsState,'')<>'Missing' AND ($onlyUnscraped = 0 OR COALESCE(m.IsScraped,0)=0)
               ORDER BY m.Id
               """
-            : """
+            : $"""
               SELECT DISTINCT m.Id
               FROM Movies m
               JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
-              JOIN Libraries l ON l.Id=f.LibraryId AND l.LibraryType='Standard'
+              JOIN Libraries l ON l.Id=f.LibraryId AND l.LibraryType='Standard'{standardFolderFilter}
               WHERE COALESCE(f.ExistsState,'')<>'Missing' AND ($onlyUnscraped = 0 OR COALESCE(m.IsScraped,0)=0)
               ORDER BY m.Id
               """;
@@ -1253,9 +1372,12 @@ public sealed partial class MetadataSyncExecutor(
             }
             bool overwrite = taskPayload.Overwrite;
             HashSet<string>? targets = taskPayload.TargetFields;
-            MovieNumberExtractionResult? extraction = movieNumberExtractor?.Extract(movie.Code);
-            string? normalizedCode = extraction?.NormalizedNumber ?? NormalizeSyncCode(movie.Code);
-            if (!string.IsNullOrWhiteSpace(extraction?.NormalizedNumber)
+            bool isManualCandidate = taskPayload.IsManualCandidate;
+            MovieNumberExtractionResult? extraction = isManualCandidate ? null : movieNumberExtractor?.Extract(movie.Code);
+            string? normalizedCode = isManualCandidate
+                ? (!string.IsNullOrWhiteSpace(movie.Code) ? movie.Code.Trim() : taskPayload.SelectedCode?.Trim())
+                : (extraction?.NormalizedNumber ?? NormalizeSyncCode(movie.Code));
+            if (!isManualCandidate && !string.IsNullOrWhiteSpace(extraction?.NormalizedNumber)
                 && extraction.Confidence < movieNumberExtractor!.MinimumAutoSyncConfidence)
                 throw new MetadataProviderBlockedException($"番号识别置信度 {extraction.Confidence:0.00} 低于自动同步阈值 {movieNumberExtractor.MinimumAutoSyncConfidence:0.00}。");
             if (string.IsNullOrWhiteSpace(normalizedCode))
@@ -1279,21 +1401,30 @@ public sealed partial class MetadataSyncExecutor(
                 ClearAmaneRemoteTaskId = token => ClearAmaneRemoteTaskIdAsync(taskId, token),
             };
             MetadataProviderContext configuredSettings = settings;
-            settings = await diagnostics.FilterMovieProvidersAsync(settings, cancellationToken);
-            bool selected(string name) => string.IsNullOrWhiteSpace(configuredSettings.PreferredSource)
-                || configuredSettings.PreferredSource.Equals(name, StringComparison.OrdinalIgnoreCase);
             var skippedSources = new List<string>();
-            if (selected("Amane") && configuredSettings.Amane.Enabled && !settings.Amane.Enabled) skippedSources.Add("Amane");
-            if (selected("MetaTube") && configuredSettings.MetaTube.Enabled && !settings.MetaTube.Enabled) skippedSources.Add("MetaTube");
-            if (selected("JavBus") && configuredSettings.JavBus.Enabled && !settings.JavBus.Enabled) skippedSources.Add("JavBus");
-            if (skippedSources.Count > 0)
-                await logs.EnqueueDetachedAsync(taskId, "Warning", $"已配置来源 {string.Join("、", skippedSources)} 未通过当前健康或路径检查，本次不会把剩余来源查空认定为全部来源无结果。", cancellationToken);
-            await StageAsync(taskId, "FetchingMetadata", 22, $"{settings.PreferredSource ?? "自动数据源"} 搜索：{movie.Code}", cancellationToken);
+            if (!isManualCandidate) {
+                settings = await diagnostics.FilterMovieProvidersAsync(settings, cancellationToken);
+                bool selected(string name) => string.IsNullOrWhiteSpace(configuredSettings.PreferredSource)
+                    || configuredSettings.PreferredSource.Equals(name, StringComparison.OrdinalIgnoreCase);
+                if (selected("Amane") && configuredSettings.Amane.Enabled && !settings.Amane.Enabled) skippedSources.Add("Amane");
+                if (selected("MetaTube") && configuredSettings.MetaTube.Enabled && !settings.MetaTube.Enabled) skippedSources.Add("MetaTube");
+                if (selected("JavBus") && configuredSettings.JavBus.Enabled && !settings.JavBus.Enabled) skippedSources.Add("JavBus");
+                if (skippedSources.Count > 0)
+                    await logs.EnqueueDetachedAsync(taskId, "Warning", $"已配置来源 {string.Join("、", skippedSources)} 未通过当前健康或路径检查，本次不会把剩余来源查空认定为全部来源无结果。", cancellationToken);
+            }
             IReadOnlyList<MetadataSearchResult> results;
-            results = provider is CompositeMetadataProvider
-                ? await provider.SearchAsync(movie.Code, settings, cancellationToken)
-                : await RunProviderCallAsync(() => provider.SearchAsync(movie.Code, settings, cancellationToken), cancellationToken);
-            await logs.EnqueueDetachedAsync(taskId, "Info", $"数据源搜索完成：找到 {results.Count} 个候选结果。", cancellationToken);
+            if (isManualCandidate) {
+                await StageAsync(taskId, "FetchingMetadata", 22, $"按选定候选拉取详情：{taskPayload.Source}/{taskPayload.SelectedProvider}", cancellationToken);
+                string candidateCode = !string.IsNullOrWhiteSpace(taskPayload.SelectedCode) ? taskPayload.SelectedCode! : movie.Code;
+                results = [new MetadataSearchResult(taskPayload.SelectedProvider!, taskPayload.SelectedExternalId!, candidateCode, null, Source: taskPayload.Source)];
+                await logs.EnqueueDetachedAsync(taskId, "Info", $"按用户选定候选拉取详情：来源={taskPayload.Source}/{taskPayload.SelectedProvider}；外部编号={taskPayload.SelectedExternalId}", cancellationToken);
+            } else {
+                await StageAsync(taskId, "FetchingMetadata", 22, $"{settings.PreferredSource ?? "自动数据源"} 搜索：{movie.Code}", cancellationToken);
+                results = provider is CompositeMetadataProvider
+                    ? await provider.SearchAsync(movie.Code, settings, cancellationToken)
+                    : await RunProviderCallAsync(() => provider.SearchAsync(movie.Code, settings, cancellationToken), cancellationToken);
+                await logs.EnqueueDetachedAsync(taskId, "Info", $"数据源搜索完成：找到 {results.Count} 个候选结果。", cancellationToken);
+            }
             if (results.Count == 0) {
                 if (skippedSources.Count > 0)
                     throw new MetadataProviderBlockedException($"已配置来源 {string.Join("、", skippedSources)} 未完成核查，不能认定 {movie.Code} 在全部来源均无结果。");
@@ -1315,7 +1446,7 @@ public sealed partial class MetadataSyncExecutor(
                         await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 返回结果缺少可用元数据，继续尝试下一个候选。", cancellationToken);
                         continue;
                     }
-                    if (!(movieNumberExtractor?.AreEquivalent(movie.Code, candidate.Code, candidate.ExternalId)
+                    if (!isManualCandidate && !(movieNumberExtractor?.AreEquivalent(movie.Code, candidate.Code, candidate.ExternalId)
                         ?? Comparable(candidate.Code).Equals(Comparable(movie.Code), StringComparison.OrdinalIgnoreCase))) {
                         attemptErrors.Add($"{candidateResult.Provider}: expected {movie.Code}, got {candidate.Code}");
                         await logs.EnqueueDetachedAsync(taskId, "Warning", $"{candidateResult.Provider} 结果番号不匹配：期望 {movie.Code}，实际 {candidate.Code}，继续尝试下一个候选。", cancellationToken);
@@ -1628,7 +1759,11 @@ public sealed partial class MetadataSyncExecutor(
         }
         return claimed.Value.Id;
     }
-    private sealed record SyncTaskPayload(bool Automatic, bool Overwrite, HashSet<string>? TargetFields, string? Source, bool IsImageRepair = false);
+    private sealed record SyncTaskPayload(bool Automatic, bool Overwrite, HashSet<string>? TargetFields, string? Source,
+        bool IsImageRepair = false, string? SelectedProvider = null, string? SelectedExternalId = null, string? SelectedCode = null)
+    {
+        public bool IsManualCandidate => !string.IsNullOrWhiteSpace(SelectedProvider) && !string.IsNullOrWhiteSpace(SelectedExternalId);
+    }
 
     private async Task<SyncMovie> ReadMovieAsync(long taskId, CancellationToken token) =>
         (await ReadMovieAndPayloadAsync(taskId, token)).Movie;
@@ -1662,12 +1797,15 @@ public sealed partial class MetadataSyncExecutor(
             bool isImageRepair = string.Equals(triggerText, "ImageRepair", StringComparison.OrdinalIgnoreCase);
             bool overwrite = root.TryGetProperty("Overwrite", out JsonElement ow) && ow.ValueKind is JsonValueKind.True;
             string? source = root.TryGetProperty("Source", out JsonElement src) && src.ValueKind == JsonValueKind.String ? NormalizeSource(src.GetString()) : null;
+            string? selectedProvider = root.TryGetProperty("SelectedProvider", out JsonElement sp) && sp.ValueKind == JsonValueKind.String ? sp.GetString()?.Trim() : null;
+            string? selectedExternalId = root.TryGetProperty("SelectedExternalId", out JsonElement se) && se.ValueKind == JsonValueKind.String ? se.GetString()?.Trim() : null;
+            string? selectedCode = root.TryGetProperty("SelectedCode", out JsonElement sc) && sc.ValueKind == JsonValueKind.String ? sc.GetString()?.Trim() : null;
             HashSet<string>? targets = null;
             if (root.TryGetProperty("TargetFields", out JsonElement tf) && tf.ValueKind == JsonValueKind.Array) {
                 var set = tf.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).Where(s => !string.IsNullOrWhiteSpace(s)).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 if (set.Count > 0) targets = set;
             }
-            return new(automatic, overwrite, targets, source, isImageRepair);
+            return new(automatic, overwrite, targets, source, isImageRepair, selectedProvider, selectedExternalId, selectedCode);
         } catch (JsonException) { return new(false, false, null, null); }
     }
 
@@ -1774,6 +1912,17 @@ public sealed partial class MetadataSyncExecutor(
         return fc2.StartsWith("FC2-PPV-", StringComparison.OrdinalIgnoreCase) ? fc2 : null;
     }
     private async Task SetProviderAsync(long id,string providerName,CancellationToken token){await SqliteBusyRetry.ExecuteAsync(async ct=>{await using var c=await OpenAsync();await ExecuteAsync(c,"UPDATE Tasks SET Provider=$provider,UpdatedAt=$at WHERE Id=$id",("$provider",providerName),("$at",Now()),("$id",id));},token, maxAttempts: 4);await logs.EnqueueDetachedAsync(id,"Info",$"使用数据源：{providerName}",token);}
+    private static string BuildNonStandardPrimaryMoviePredicate(string movieIdExpr, bool hasFolderColumn)
+    {
+        string nonStandard = hasFolderColumn
+            ? "(l.LibraryType<>'Standard' OR COALESCE(l.IsFolder,0)=1)"
+            : "l.LibraryType<>'Standard'";
+        string standard = hasFolderColumn
+            ? "l.LibraryType='Standard' AND COALESCE(l.IsFolder,0)=0"
+            : "l.LibraryType='Standard'";
+        return $"EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId={movieIdExpr} AND f.IsPrimary=1 AND f.MediaType='Video' AND {nonStandard}) AND NOT EXISTS(SELECT 1 FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE f.MovieId={movieIdExpr} AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND {standard})";
+    }
+
     private static string? NormalizeSource(string? value) => value?.Trim().ToLowerInvariant() switch { "javbus" => "JavBus", "metatube" => "MetaTube", "amane" => "Amane", _ => null };
     private static bool IsAutomaticTrigger(string? trigger) =>
         string.Equals(trigger, "ScanImport", StringComparison.OrdinalIgnoreCase)
@@ -1821,14 +1970,15 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
     MetadataSyncExecutor sync, ImageCacheTaskService imageCache, FileOrganizerService organizer,
     ImageGenerationTaskService imageGeneration, SafeDeleteWorkflowService safeDelete,
     ActorProfileCompleteTaskService actorProfileComplete, GeneratedCoverTaskService? generatedCover = null,
-    MetadataCompletionWorkflow? completion = null, MetadataRepairWorkflow? repair = null, TaskLogService? logs = null)
+    MetadataCompletionWorkflow? completion = null, MetadataRepairWorkflow? repair = null, TaskLogService? logs = null,
+    LocalSidecarImportService? sidecarImport = null)
 {
     private static readonly HashSet<string> TerminalStatuses = new(StringComparer.OrdinalIgnoreCase) { "Completed", "CompletedWithErrors", "CompletedWithWarnings", "NoResult", "Blocked", "Failed", "Cancelled" };
     private static bool IsImageGeneration(string type) => type is "Poster" or "Preview" or "Screenshot" or "GIF";
     private static bool IsDelete(string type) => type is "DeleteMetadata" or "DeleteMedia" or "OrphanResourceScan" or "DeleteResources";
     public async Task<TaskMutationResult> PauseAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.PauseAsync(id), "ImageCacheRebuild"=>await imageCache.PauseAsync(id), "Organizer"=>await organizer.PauseAsync(id), "ActorProfileComplete"=>await actorProfileComplete.PauseAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.PauseAsync(id), var type when IsDelete(type)=>await safeDelete.PauseAsync(id), _=>await libraries.PauseTaskAsync(id) };
     public async Task<TaskMutationResult> ResumeAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.ResumeAsync(id), "ImageCacheRebuild"=>await imageCache.ResumeAsync(id), "Organizer"=>await organizer.ResumeAsync(id), "ActorProfileComplete"=>await actorProfileComplete.ResumeAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.ResumeAsync(id), var type when IsDelete(type)=>await safeDelete.ResumeAsync(id), _=>await libraries.ResumeTaskAsync(id) };
-    public async Task<TaskMutationResult> CancelAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.CancelAsync(id), "MetadataCompletion" when completion is not null=>await completion.CancelAsync(id), "MetadataRepair" when repair is not null=>await repair.CancelAsync(id), "ImageCacheRebuild"=>await imageCache.CancelAsync(id), "Organizer"=>await organizer.CancelAsync(id), "ActorProfileComplete"=>await actorProfileComplete.CancelAsync(id), "GeneratedCover" when generatedCover is not null=>await generatedCover.CancelAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.CancelAsync(id), var type when IsDelete(type)=>await safeDelete.CancelAsync(id), _=>await libraries.CancelTaskAsync(id) };
+    public async Task<TaskMutationResult> CancelAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.CancelAsync(id), "MetadataCompletion" when completion is not null=>await completion.CancelAsync(id), "MetadataRepair" when repair is not null=>await repair.CancelAsync(id), "SidecarImport" when sidecarImport is not null=>await sidecarImport.CancelAsync(id), "ImageCacheRebuild"=>await imageCache.CancelAsync(id), "Organizer"=>await organizer.CancelAsync(id), "ActorProfileComplete"=>await actorProfileComplete.CancelAsync(id), "GeneratedCover" when generatedCover is not null=>await generatedCover.CancelAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.CancelAsync(id), var type when IsDelete(type)=>await safeDelete.CancelAsync(id), _=>await libraries.CancelTaskAsync(id) };
     public async Task<object> RetryAsync(long id)=>(await TypeAsync(id)) switch { "Sync"=>await sync.RetryAsync(id), "ImageCacheRebuild"=>await imageCache.RetryAsync(id), "Organizer"=>await organizer.RetryAsync(id), "ActorProfileComplete"=>await actorProfileComplete.RetryAsync(id), var type when IsImageGeneration(type)=>await imageGeneration.RetryAsync(id), var type when IsDelete(type)=>await safeDelete.RetryAsync(id), _=>await libraries.RetryTaskAsync(id) };
     public async Task<TaskCleanupResult> DeleteAsync(long id)
     {
@@ -2088,7 +2238,8 @@ public sealed class TaskCommandService(string databasePath, LibraryWorkflowServi
         || imageCache?.IsExecuting(id) == true || organizer?.IsExecuting(id) == true
         || imageGeneration?.IsExecuting(id) == true || safeDelete?.IsExecuting(id) == true
         || actorProfileComplete?.IsExecuting(id) == true || generatedCover?.IsExecuting(id) == true
-        || completion?.IsExecuting(id) == true || repair?.IsExecuting(id) == true;
+        || completion?.IsExecuting(id) == true || repair?.IsExecuting(id) == true
+        || sidecarImport?.IsExecuting(id) == true;
 
     public async Task<BatchTaskMutationResult> CancelBatchAsync(IReadOnlyList<long> ids)
     {

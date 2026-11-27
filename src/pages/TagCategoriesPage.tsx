@@ -1,10 +1,14 @@
 import BusinessRoundedIcon from '@mui/icons-material/BusinessRounded'
 import CategoryRoundedIcon from '@mui/icons-material/CategoryRounded'
+import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import MovieRoundedIcon from '@mui/icons-material/MovieRounded'
+import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
+import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsSuggestRoundedIcon from '@mui/icons-material/SettingsSuggestRounded'
-import { Box, Card, CardActionArea, CardContent, MenuItem, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, CircularProgress, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from '@mui/material'
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
@@ -12,6 +16,7 @@ import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { useAdaptiveGridPageSize } from '@/components/workspace/useAdaptiveGridPageSize'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge, invalidateBridgeCache } from '@/services/bridge'
 import { getMainScrollTop, scrollMainTo } from '@/utils/mainScroll'
 import type { EntityCard, MediaLibrary } from '@/types/media'
@@ -68,6 +73,9 @@ export default function TagCategoriesPage() {
   const [query, setQuery] = useState(saved.query ?? '')
   const [page, setPage] = useState(saved.page ?? 1)
   const { pageSize, gridRef } = useAdaptiveGridPageSize({ defaultPageSize, minCardWidth: 190 })
+  const { isMobile } = useMobileLayout()
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
+  const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const restoreScroll = useRef(saved.restoreScroll === true)
@@ -149,6 +157,85 @@ export default function TagCategoriesPage() {
       {(Object.keys(categories) as CategoryKey[]).map((key) => <ToggleButton key={key} value={key}>{categories[key].label}</ToggleButton>)}
     </ToggleButtonGroup>
   </Stack>
+
+  if (isMobile) {
+    return <Box sx={{ minWidth: 0 }}>
+      <Paper variant="outlined" data-list-toolbar sx={{ px: 1, py: 0.65, borderRadius: 2, mb: 0.85, width: '100%', boxSizing: 'border-box' }}>
+        <Stack spacing={0.65}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.65, minHeight: 32 }}>
+            <Typography variant="subtitle1" noWrap sx={{ fontWeight: 800, minWidth: 0 }}>标签</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>{`共 ${total} 个${category === 'all' ? '分类项' : meta.noun}`}</Typography>
+            <Stack direction="row" spacing={0.35} sx={{ ml: 'auto', alignItems: 'center', flexShrink: 0 }}>
+              <IconButton size="small" aria-label="页内搜索" color={mobileSearchOpen || query ? 'primary' : 'default'} onClick={() => setMobileSearchOpen(value => !value)}>
+                <SearchRoundedIcon fontSize="small"/>
+              </IconButton>
+              {dirty && <Button size="small" onClick={clearFilters} sx={{ minWidth: 0, px: 0.75 }}>清空</Button>}
+              <IconButton size="small" aria-label="更多页面操作" onClick={(event) => setMobileMoreAnchor(event.currentTarget)}>
+                <MoreVertRoundedIcon fontSize="small"/>
+              </IconButton>
+            </Stack>
+          </Box>
+          {(mobileSearchOpen || Boolean(query)) && (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+              <Box sx={{ flex: 1, minWidth: 0 }}>{headerSearch}</Box>
+              {!query && <IconButton size="small" aria-label="收起搜索" onClick={() => setMobileSearchOpen(false)}><CloseRoundedIcon fontSize="small"/></IconButton>}
+            </Box>
+          )}
+          <ToggleButtonGroup
+            exclusive
+            size="small"
+            value={category}
+            onChange={(_, next) => next && selectCategory(next as CategoryKey)}
+            sx={{
+              display: 'flex', flexWrap: 'nowrap', overflowX: 'auto', gap: 0.5, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' },
+              '& .MuiToggleButtonGroup-grouped': { mx: 0, border: 1, borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'nowrap', px: 1, height: 28, fontSize: '0.74rem', flexShrink: 0 },
+            }}
+          >
+            {(Object.keys(categories) as CategoryKey[]).map((key) => <ToggleButton key={key} value={key}>{categories[key].label}</ToggleButton>)}
+          </ToggleButtonGroup>
+          <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.75, pt: 0.45 }}>
+            <TextField select size="small" label="媒体库" value={libraryId} onChange={(event) => { setPage(1); setLibraryId(Number(event.target.value)) }} sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 32 } }}>
+              <MenuItem value={0}>全部标准库</MenuItem>
+              {libraries.map((library) => <MenuItem key={library.id} value={library.id}>{library.name}</MenuItem>)}
+            </TextField>
+            <TextField select size="small" label="排序" value={sort} onChange={(event) => { setPage(1); setSort(event.target.value as SortKey) }} sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 32 } }}>
+              <MenuItem value="count">影片数倒序</MenuItem>
+              <MenuItem value="count-asc">影片数正序</MenuItem>
+              <MenuItem value="name">名称升序</MenuItem>
+              <MenuItem value="name-desc">名称降序</MenuItem>
+            </TextField>
+          </Box>
+        </Stack>
+      </Paper>
+      <Menu anchorEl={mobileMoreAnchor} open={Boolean(mobileMoreAnchor)} onClose={() => setMobileMoreAnchor(null)}>
+        <MenuItem onClick={() => { setMobileMoreAnchor(null); navigate('/tags/custom') }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><SettingsSuggestRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary="自定义标签管理"/>
+        </MenuItem>
+        <MenuItem onClick={() => { setMobileMoreAnchor(null); invalidateBridgeCache('/api/entities'); load() }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary="刷新"/>
+        </MenuItem>
+      </Menu>
+      {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}
+      {loading ? <Box sx={{ minHeight: 240, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : (
+        items.length ? <Box ref={gridRef} sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 0.65, pb: total > pageSize ? 9 : 0 }}>
+          {items.map((item) => <Card key={`${item.categoryKey ?? category}-${item.id}`} variant="outlined" sx={{ minWidth: 0 }}>
+            <CardActionArea onClick={() => open(item)}>
+              <CardContent sx={{ display: 'flex', alignItems: 'center', gap: 0.75, p: 0.8, '&:last-child': { pb: 0.8 } }}>
+                <Box sx={{ width: 28, height: 28, flex: '0 0 auto', borderRadius: 1.25, bgcolor: 'action.hover', color: 'primary.main', display: 'grid', placeItems: 'center', '& .MuiSvgIcon-root': { fontSize: 16 } }}>{categories[item.categoryKey ?? category].icon}</Box>
+                <Box sx={{ minWidth: 0, flex: 1 }}>
+                  <Typography noWrap sx={{ fontWeight: 700, fontSize: '0.8rem' }}>{readable(item.name)}</Typography>
+                  <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: '0.68rem' }}>{category === 'all' ? `${categories[item.categoryKey ?? category].noun} · ` : ''}{item.movieCount} 部</Typography>
+                </Box>
+              </CardContent>
+            </CardActionArea>
+          </Card>)}
+        </Box> : <EmptyState title="没有匹配内容" description="当前范围下没有可展示的分类项。"/>
+      )}
+      {total > pageSize && <FloatingPagination page={page} totalPages={totalPages} onPageChange={(value) => { setPage(value); scrollMainTo(0, 'smooth') }}/>}
+    </Box>
+  }
 
   return <WorkspacePage listToolbar title="标签" description={`共 ${total} 个${category === 'all' ? '分类项' : meta.noun}`} headerSearch={headerSearch}
     filters={filters} activeFilterCount={dirty ? 1 : 0} onClearFilters={clearFilters} loading={loading} error={error}

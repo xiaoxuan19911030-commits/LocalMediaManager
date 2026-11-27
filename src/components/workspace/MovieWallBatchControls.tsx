@@ -10,6 +10,7 @@ import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import type { MovieWallRenderContext } from '@/components/workspace/MovieWall'
 import type { WorkspaceAction } from '@/components/workspace/Workspace'
 import { bridge } from '@/services/bridge'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { desktopPlatform } from '@/services/desktopPlatform'
 import type { AdvancedSearchFilters, FilteredMovieSyncResult, MediaItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand } from '@/types/media'
@@ -390,6 +391,9 @@ export function MovieWallContextOverlay({
   extraBatchMenuAfterSync,
   extraBatchMenuAfterRename,
 }: MovieWallContextOverlayProps) {
+  const { isMobile } = useMobileLayout()
+  const cropHoveredAtRef = useRef(0)
+
   const {
     contextMenu,
     cropSubmenuOpen,
@@ -432,7 +436,7 @@ export function MovieWallContextOverlay({
           <MenuItem key="sync" onClick={syncContextMovie}>同步信息</MenuItem>,
           ...(showSingleRename ? [<MenuItem key="rename" onClick={openContextRename}>重命名</MenuItem>] : []),
           <Divider key="divider-1"/>,
-          <MenuItem key="crop" onMouseEnter={() => setCropSubmenuOpen(true)} onClick={() => setCropSubmenuOpen((open) => !open)} aria-haspopup="menu" aria-expanded={cropSubmenuOpen}>裁切封面<KeyboardArrowRightRoundedIcon fontSize="small" sx={{ ml: 'auto' }}/></MenuItem>,
+          <MenuItem key="crop" onMouseEnter={!isMobile ? () => { cropHoveredAtRef.current = performance.now(); setCropSubmenuOpen(true) } : undefined} onClick={() => { if (!isMobile && performance.now() - cropHoveredAtRef.current < 350) { setCropSubmenuOpen(true); return } setCropSubmenuOpen((open) => !open) }} aria-haspopup="menu" aria-expanded={cropSubmenuOpen}>裁切封面<KeyboardArrowRightRoundedIcon fontSize="small" sx={{ ml: 'auto' }}/></MenuItem>,
           <MenuItem key="screenshot" onClick={() => generateContextImage('Screenshot')}>生成截图</MenuItem>,
           <MenuItem key="gif" onClick={() => generateContextImage('GIF')}>生成 GIF</MenuItem>,
           <Divider key="divider-2"/>,
@@ -441,7 +445,7 @@ export function MovieWallContextOverlay({
         ]}
       </MenuList>
     </Paper>}
-    {contextMenu && cropSubmenuOpen && <Paper ref={cropSubmenuRef} elevation={8} onContextMenu={(event) => event.preventDefault()} onMouseLeave={() => setCropSubmenuOpen(false)} sx={{ position: 'fixed', top: Math.max(8, Math.min(contextMenu.mouseY + 68, window.innerHeight - 168)), left: contextMenu.mouseX + 150 + 152 > window.innerWidth ? Math.max(8, contextMenu.mouseX - 150) : contextMenu.mouseX + 150, zIndex: (theme) => theme.zIndex.modal + 1, minWidth: 148, py: .5, borderRadius: 1.5, '& .MuiMenuItem-root': { minHeight: 34, py: .75, fontSize: 14 } }}>
+    {contextMenu && cropSubmenuOpen && <Paper ref={cropSubmenuRef} elevation={8} onContextMenu={(event) => event.preventDefault()} onMouseLeave={!isMobile ? () => setCropSubmenuOpen(false) : undefined} sx={{ position: 'fixed', top: Math.max(8, Math.min(contextMenu.mouseY + 68, window.innerHeight - 168)), left: Math.max(8, Math.min(contextMenu.mouseX + 150 + 152 > window.innerWidth ? contextMenu.mouseX - 150 : contextMenu.mouseX + 150, window.innerWidth - 156)), zIndex: (theme) => theme.zIndex.modal + 1, minWidth: 148, py: .5, borderRadius: 1.5, '& .MuiMenuItem-root': { minHeight: 34, py: .75, fontSize: 14 } }}>
       <MenuList dense autoFocusItem={false} aria-label="裁切封面">
         {([['AutoFace', '智能识别'], ['Left', '居左裁切'], ['Center', '居中裁切'], ['Right', '居右裁切']] as const).map(([mode, label]) => <MenuItem key={mode} selected={contextMenu.cropMode === mode} onClick={() => setContextCropMode(mode)}>{contextMenu.cropMode === mode ? <CheckRoundedIcon fontSize="small" sx={{ mr: 1 }}/> : <span style={{ width: 20, display: 'inline-block' }}/>} {label}</MenuItem>)}
       </MenuList>

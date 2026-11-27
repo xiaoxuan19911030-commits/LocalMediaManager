@@ -239,7 +239,7 @@ public sealed class AmaneApiClient
         if (!detail.TryGetProperty("metadata", out JsonElement metadata)
             || !metadata.TryGetProperty("id", out JsonElement returnedId) || !returnedId.TryGetInt64(out long actualId)
             || actualId != metadataId || Text(metadata, "number") is not string actualNumber
-            || !SameNumber(actualNumber, task.Number))
+            || !IsCompatibleResultNumber(actualNumber, task.Number))
             throw new InvalidOperationException("Amane 元数据 ID 或番号不匹配，已拒绝关联。");
         // metadata.number is the submitted number in Amane's upsert; inspect source identities too.
         if (metadata.TryGetProperty("raw", out JsonElement raw) && raw.ValueKind == JsonValueKind.Object) {
@@ -247,7 +247,7 @@ public sealed class AmaneApiClient
                 if (site.Value.ValueKind != JsonValueKind.Object) continue;
                 string? sourceNumber = Text(site.Value, "number");
                 if (string.IsNullOrWhiteSpace(sourceNumber)) continue;
-                if (TryNormalizeNumber(sourceNumber, out _) && !SameNumber(sourceNumber, task.Number))
+                if (TryNormalizeNumber(sourceNumber, out _) && !IsCompatibleResultNumber(sourceNumber, task.Number))
                     throw new InvalidOperationException("Amane 来源快照中的番号不匹配，已拒绝关联。");
             }
         }
@@ -329,12 +329,22 @@ public sealed class AmaneApiClient
     public static string NormalizeNumber(string number)
     {
         string value = (number ?? "").Trim().ToUpperInvariant().Replace('_', '-');
-        Match fc2 = Regex.Match(value, @"\AFC2(?:[-\s]*PPV)?[-\s]*(\d{5,8})\z");
+        Match fc2 = Regex.Match(value, @"\AFC2(?:[-\s]*PPV)?[-\s]*(\d{5,9})\z");
         if (fc2.Success) return "FC2-PPV-" + fc2.Groups[1].Value;
+        Match fcShort = Regex.Match(value, @"\AFC(?:[-\s]*PPV)?[-\s]*(\d{6,8})\z");
+        if (fcShort.Success) return "FC2-PPV-" + fcShort.Groups[1].Value;
         if (value.Length is 0 or > 100 || !value.Any(char.IsDigit)
             || !Regex.IsMatch(value, @"\A[A-Z0-9]+(?:[-.][A-Z0-9]+)*\z"))
             throw new ArgumentException("需要明确的影片番号，不能按标题相似度匹配。", nameof(number));
         return value;
+    }
+
+    internal static bool IsCompatibleResultNumber(string actual, string expected)
+    {
+        if (SameNumber(actual, expected)) return true;
+        string normalizedExpected = NormalizeNumber(expected);
+        string? stripped = MovieNumberFallback.StripNumericStudioPrefix(normalizedExpected);
+        return !string.IsNullOrWhiteSpace(stripped) && SameNumber(actual, stripped);
     }
 
     private static bool SameNumber(string actual, string expected)
@@ -344,8 +354,18 @@ public sealed class AmaneApiClient
         // Official sources may omit the separator (IPX991, MKBDS03) or pad leading zeros (DIC-0071 vs DIC-071).
         if (left.Replace("-", "", StringComparison.Ordinal).Equals(right.Replace("-", "", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase))
             return true;
-        Match l = Regex.Match(left, @"\A([A-Z]{2,8})-?([A-Z])?(\d{2,6})\z");
-        Match r = Regex.Match(right, @"\A([A-Z]{2,8})-?([A-Z])?(\d{2,6})\z");
+        Match expectedFc2 = Regex.Match(right, @"\AFC2-PPV-(\d{5,9})\z");
+        if (expectedFc2.Success) {
+            Match actualFc2 = Regex.Match(left, @"\A(?:FC2-PPV-|PPV-?)?(\d{5,9})\z");
+            if (actualFc2.Success) {
+                string fc2LeftDigits = actualFc2.Groups[1].Value.TrimStart('0');
+                string fc2RightDigits = expectedFc2.Groups[1].Value.TrimStart('0');
+                return fc2LeftDigits.Length > 0 && fc2LeftDigits == fc2RightDigits;
+            }
+            return false;
+        }
+        Match l = Regex.Match(left, @"\A((?:\d{2,4})?[A-Z]{2,12})-?([A-Z])?(\d{2,12})\z");
+        Match r = Regex.Match(right, @"\A((?:\d{2,4})?[A-Z]{2,12})-?([A-Z])?(\d{2,12})\z");
         if (!l.Success || !r.Success) return false;
         if (l.Groups[1].Value != r.Groups[1].Value || l.Groups[2].Value != r.Groups[2].Value) return false;
         string ld = l.Groups[3].Value, rd = r.Groups[3].Value;

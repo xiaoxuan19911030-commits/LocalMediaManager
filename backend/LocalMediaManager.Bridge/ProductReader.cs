@@ -48,7 +48,8 @@ public sealed record TaskStatusCountDto(string Type, string Status, long Count);
 public sealed record TaskPageDto(IReadOnlyList<TaskDto> Items, long Total, int Limit, int Offset, IReadOnlyList<TaskStatusCountDto> Counts);
 public sealed record TaskDto(long Id, string Type, string Status, string Name, double Progress, long TotalItems,
     long CompletedItems, string? ErrorMessage, string CreatedAt, string? StartedAt, string? CompletedAt,
-    string? Stage, string? Provider, long RetryCount, long? CurrentMovieId, string? ResultSummary, long? LibraryId = null);
+    string? Stage, string? Provider, long RetryCount, long? CurrentMovieId, string? ResultSummary, long? LibraryId = null,
+    string? FailureCategory = null, string? FailureLabel = null, string? FailureAdvice = null);
 public sealed record TaskLogDto(long Id, string Level, string Message, string CreatedAt);
 public sealed record NamedDto(long Id, string Name);
 public sealed record MediaFileDto(long Id, string Path, string FileName, string? Extension, long FileSize,
@@ -61,10 +62,12 @@ public sealed record MovieDetailDto(long Id, string? Code, string? Title, string
     string? LastPlayedAt, long LastPositionSeconds, string? Notes, string? CoverUrl, string? SourceUrl,
     MetadataStatusDto MetadataStatus, IReadOnlyList<MediaFileDto> MediaFiles, IReadOnlyList<NamedDto> Actors, IReadOnlyList<NamedDto> Directors, IReadOnlyList<NamedDto> Tags,
     IReadOnlyList<NamedDto> Genres, IReadOnlyList<NamedDto> Studios, IReadOnlyList<NamedDto> Series,
-    MovieNumberExtractionResult? NumberRecognition, string LibraryType = "Standard");
+    MovieNumberExtractionResult? NumberRecognition, string LibraryType = "Standard",
+    SyncFailureSummary? LastSyncFailure = null);
 public sealed record EntityCardDto(long Id, string Name, long MovieCount, string? ImageUrl);
 public sealed record ActorDetailDto(long Id, string Name, string? Alias, int? Gender, string? BirthDate, string? Description,
-    int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod, string? Source = null, long? CategoryId = null);
+    int? HeightCm, string? Cup, string? BirthPlace, string? ActivityPeriod, string? Source = null, long? CategoryId = null,
+    string? AvatarFetchStatus = null, string? AvatarFetchReason = null);
 public sealed record EntityPageDto(IReadOnlyList<EntityCardDto> Items, long Total, int Limit, int Offset);
 public sealed record TypedEntityCardDto(string EntityType, long Id, string Name, long MovieCount, string? ImageUrl);
 public sealed record AllEntitiesPageDto(IReadOnlyList<TypedEntityCardDto> Items, long Total, int Limit, int Offset);
@@ -921,9 +924,14 @@ public static class ProductReader
             string? stage = Text(reader, 11);
             if (normalizedStatus == "CompletedWithErrors" && stage == "Completed") stage = normalizedStatus;
             payloads[reader.GetInt64(0)] = payload;
+            string? errorMessage = Text(reader, 6);
+            SyncFailureSummary? failure = type == "Sync" && normalizedStatus is "Failed" or "NoResult" or "Blocked" or "CompletedWithErrors"
+                ? MetadataSyncFailureCatalog.Classify(normalizedStatus, errorMessage)
+                : null;
             tasks.Add(new(reader.GetInt64(0),type,normalizedStatus,type,reader.GetDouble(3),
-                reader.GetInt64(4),reader.GetInt64(5),Text(reader,6),reader.GetString(7),Text(reader,8),Text(reader,9),
-                stage,Text(reader,12),reader.GetInt64(13),currentMovieId,resultSummary));
+                reader.GetInt64(4),reader.GetInt64(5),errorMessage,reader.GetString(7),Text(reader,8),Text(reader,9),
+                stage,Text(reader,12),reader.GetInt64(13),currentMovieId,resultSummary,null,
+                failure?.Category,failure?.Label,failure?.Advice));
         }
         }
 
@@ -2114,8 +2122,32 @@ public static class ProductReader
             }
         }
 
+        SyncFailureSummary? lastSyncFailure = standardLibrary ? await ReadLastSyncFailureAsync(connection, value.Id) : null;
         return new(value.Id,value.Code,value.Title,value.Original,value.Release,value.Duration,value.Description,value.Provider,value.Scraped,value.Status,value.Nfo,value.Imported,value.Updated,value.Favorite,value.Rating,value.RatingSet,value.Plays,value.LastPlayed,value.Position,value.Notes,value.CoverRevision > 0?$"{bridgeUrl}/api/images/{movieId}/primary?source={detailImageSource}&v={value.CoverRevision}":null,
-            sourceUrl,metadataStatus!,files,actors,directors,tags,genres,studios,series,recognition,resolvedLibraryType);
+            sourceUrl,metadataStatus!,files,actors,directors,tags,genres,studios,series,recognition,resolvedLibraryType,lastSyncFailure);
+    }
+
+    private static async Task<SyncFailureSummary?> ReadLastSyncFailureAsync(SqliteConnection connection, long movieId)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT Status, ErrorMessage, COALESCE(CompletedAt, UpdatedAt)
+              FROM Tasks
+             WHERE CurrentMovieId=$id
+               AND TaskType='Sync'
+               AND Status IN ('Completed','CompletedWithWarnings','CompletedWithErrors','Failed','NoResult','Blocked')
+             ORDER BY Id DESC
+             LIMIT 1
+            """;
+        command.Parameters.AddWithValue("$id", movieId);
+        await using var reader = await command.ExecuteReaderAsync();
+        if (!await reader.ReadAsync()) return null;
+        string status = reader.GetString(0);
+        if (status is not ("Failed" or "NoResult" or "Blocked" or "CompletedWithErrors"))
+            return null;
+        string? error = Text(reader, 1);
+        string? failedAt = Text(reader, 2);
+        return MetadataSyncFailureCatalog.Classify(status, error, failedAt: failedAt);
     }
 
     private static async Task<string?> ReadSourceUrlAsync(SqliteConnection connection, string databasePath, long movieId)
@@ -2172,17 +2204,21 @@ public static class ProductReader
         await using var connection = await OpenAsync(databasePath);
         bool hasCategory = await HasColumnCachedAsync(connection, databasePath, "Actors", "CategoryId")
             && await HasColumnCachedAsync(connection, databasePath, "Actors", "Source");
+        bool hasAvatarState = await HasColumnCachedAsync(connection, databasePath, "Actors", "AvatarFetchStatus")
+            && await HasColumnCachedAsync(connection, databasePath, "Actors", "AvatarFetchReason");
         await using var command = connection.CreateCommand();
-        command.CommandText = hasCategory
-            ? "SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod,Source,CategoryId FROM Actors WHERE Id=$id"
-            : "SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod FROM Actors WHERE Id=$id";
+        string categoryCols = hasCategory ? ",Source,CategoryId" : ",NULL,NULL";
+        string avatarCols = hasAvatarState ? ",AvatarFetchStatus,AvatarFetchReason" : ",NULL,NULL";
+        command.CommandText = $"SELECT Id,Name,Alias,Gender,BirthDate,Description,HeightCm,Cup,BirthPlace,ActivityPeriod{categoryCols}{avatarCols} FROM Actors WHERE Id=$id";
         command.Parameters.AddWithValue("$id", actorId);
         await using var reader = await command.ExecuteReaderAsync();
         if (!await reader.ReadAsync()) return null;
         return new(reader.GetInt64(0), reader.GetString(1), Text(reader, 2), reader.IsDBNull(3) ? null : reader.GetInt32(3), Text(reader, 4), Text(reader, 5),
             reader.IsDBNull(6) ? null : reader.GetInt32(6), Text(reader, 7), Text(reader, 8), Text(reader, 9),
             hasCategory ? Text(reader, 10) : null,
-            hasCategory && !reader.IsDBNull(11) ? reader.GetInt64(11) : null);
+            hasCategory && !reader.IsDBNull(11) ? reader.GetInt64(11) : null,
+            hasAvatarState ? Text(reader, 12) : null,
+            hasAvatarState ? Text(reader, 13) : null);
     }
 
     public static async Task<NeighborsDto> ReadNeighborsAsync(string databasePath, long movieId, string search, string sort)

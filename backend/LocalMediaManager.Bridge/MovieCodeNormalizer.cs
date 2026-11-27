@@ -15,11 +15,28 @@ public static partial class MovieCodeNormalizer
         if (string.IsNullOrWhiteSpace(value)) return null;
         string cleaned = DomainNoisePattern().Replace(value, " ");
         cleaned = GluedFpsPattern().Replace(cleaned, " ");
+        cleaned = DmmHPrefixPattern().Replace(cleaned, "");
         string upper = cleaned.ToUpperInvariant().Replace('_', '-');
 
         Match fc2 = Fc2PpvPattern().Match(upper);
         if (fc2.Success)
             return $"FC2-PPV-{fc2.Groups["number"].Value}";
+
+        Match fcShort = FcPpvShorthandPattern().Match(upper);
+        if (fcShort.Success)
+            return $"FC2-PPV-{fcShort.Groups["number"].Value}";
+
+        Match heyzo = HeyzoPattern().Match(upper);
+        if (heyzo.Success)
+            return $"HEYZO-{heyzo.Groups["number"].Value}";
+
+        Match c0930 = C0930FamilyPattern().Match(upper);
+        if (c0930.Success)
+            return $"{c0930.Groups["prefix"].Value}-{c0930.Groups["series"].Value}{c0930.Groups["number"].Value}";
+
+        Match alphaNumeric = AlphaNumericStudioPattern().Match(upper);
+        if (alphaNumeric.Success)
+            return $"{alphaNumeric.Groups["prefix"].Value}-{alphaNumeric.Groups["number"].Value}";
 
         Match numericStudio = NumericStudioPattern().Match(upper);
         if (numericStudio.Success && !BlockedPrefixes.Contains(numericStudio.Groups["prefix"].Value)) {
@@ -61,8 +78,23 @@ public static partial class MovieCodeNormalizer
     [GeneratedRegex(@"(?i)(?<=\d{3})(?:4K)?(?:60|120)FPS(?=$|[^A-Z0-9])", RegexOptions.CultureInvariant)]
     private static partial Regex GluedFpsPattern();
 
+    [GeneratedRegex(@"(?i)(?<![A-Z0-9])h_\d{2,4}(?=[A-Z]{2,10}[-_. ]?\d{2,7})", RegexOptions.CultureInvariant)]
+    private static partial Regex DmmHPrefixPattern();
+
     [GeneratedRegex(@"(?<![A-Z0-9])FC2[-\s]*(?:PPV[-\s]*)?(?<number>\d{5,9})(?!\d)", RegexOptions.CultureInvariant)]
     private static partial Regex Fc2PpvPattern();
+
+    [GeneratedRegex(@"(?<![A-Z0-9])FC(?:[-\s]*PPV)?[-\s]*(?<number>\d{6,8})(?!\d)", RegexOptions.CultureInvariant)]
+    private static partial Regex FcPpvShorthandPattern();
+
+    [GeneratedRegex(@"(?<![A-Z0-9])HEYZO[-\s]*(?:(?:HD|FHD|SD|4K|LT)[-\s]+)?(?<number>\d{4})(?![A-Z0-9])", RegexOptions.CultureInvariant)]
+    private static partial Regex HeyzoPattern();
+
+    [GeneratedRegex(@"(?<![A-Z0-9])(?:55(?=T28))?(?<prefix>T28|S2MBD|S2M|3DSVR)[-\s]+(?<number>\d{2,6})(?![A-Z0-9])", RegexOptions.CultureInvariant)]
+    private static partial Regex AlphaNumericStudioPattern();
+
+    [GeneratedRegex(@"(?<![A-Z0-9])(?<prefix>C0930|H0930|H4610)[-\s]+(?<series>[A-Z]{2,5})[-\s]?(?<number>\d{3,6})(?![A-Z0-9])", RegexOptions.CultureInvariant)]
+    private static partial Regex C0930FamilyPattern();
 
     [GeneratedRegex(@"(?<![A-Z0-9])(?<studio>\d{2,4})(?<prefix>[A-Z]{2,10})(?<sep>[-\s]+)?(?<number>\d{2,6})(?:[-\s]*(?:C|CH|UC|U|UN|4K|HD|FHD|UHD|SD|HHB|HH|J|S|H|F))?(?![A-Z0-9])", RegexOptions.CultureInvariant)]
     private static partial Regex NumericStudioPattern();

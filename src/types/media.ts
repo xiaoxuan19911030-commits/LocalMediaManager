@@ -196,6 +196,50 @@ export interface TaskItem {
   currentMovieId?: number
   resultSummary?: string
   libraryId?: number
+  failureCategory?: string
+  failureLabel?: string
+  failureAdvice?: string
+}
+
+export interface SyncFailureSummary {
+  category: string
+  label: string
+  advice: string
+  detail?: string
+  failedAt?: string
+}
+
+export interface MetadataCandidate {
+  source: string
+  provider: string
+  externalId: string
+  code: string
+  title?: string
+  releaseDate?: string
+  coverUrl?: string
+  exactCodeMatch: boolean
+}
+
+export interface MetadataCandidateSearchResult {
+  movieId: number
+  queryCode: string
+  candidates: MetadataCandidate[]
+  warnings: string[]
+}
+
+export interface ApplyMetadataCandidateCommand {
+  source: string
+  provider: string
+  externalId: string
+  code?: string
+  overwrite?: boolean
+}
+
+export interface ActorAvatarRefreshResult {
+  actorId: number
+  downloaded: boolean
+  avatarFetchStatus: string
+  message: string
 }
 export interface TaskLogItem { id: number; level: string; message: string; createdAt: string }
 export interface TaskMutationResult { taskId: number; status: string; message: string }
@@ -333,6 +377,7 @@ export interface MovieDetail {
   series: NamedItem[]
   numberRecognition?: MovieNumberRecognition
   libraryType?: LibraryType
+  lastSyncFailure?: SyncFailureSummary
 }
 
 export interface MovieNumberRecognition {
@@ -348,7 +393,7 @@ export interface MovieNumberUpdateResult { changed: boolean; message: string; re
 
 export interface EntityCard { id: number; name: string; movieCount: number; imageUrl?: string }
 export interface TypedEntityCard extends EntityCard { entityType: string }
-export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; source?: string; categoryId?: number }
+export interface ActorDetail { id: number; name: string; alias?: string; gender?: number; birthDate?: string; description?: string; heightCm?: number; cup?: string; birthPlace?: string; activityPeriod?: string; source?: string; categoryId?: number; avatarFetchStatus?: string; avatarFetchReason?: string }
 export interface CustomActorOption { id: number; name: string; alias?: string; movieCount: number; categoryId: number; imageUrl?: string }
 export interface ActorCategory { id: number; name: string; sortOrder: number; isSystem: boolean; actors: CustomActorOption[] }
 export interface ActorRecommendation {
@@ -696,3 +741,76 @@ export interface OrphanResourcePage { items: OrphanResourceItem[]; total: number
 export interface OrphanCleanPreview { confirmationToken: string; estimatedBytes: number; items: OrphanResourceItem[] }
 export interface OrphanMissingCleanResult { cleaned: number; skipped: number; message: string }
 export interface SmartImageRepairTask { taskId: number; movieId: number; status: string; message?: string }
+
+export interface SidecarImportOptions {
+  libraryId?: number | null
+  movieIds?: number[] | null
+  importNfo: boolean
+  importImages: boolean
+  importExtrafanart: boolean
+  overwriteExisting: boolean
+}
+
+export interface SidecarImportPreviewItem {
+  movieId: number
+  code: string
+  title?: string
+  videoPath: string
+  directoryPath: string
+  dedicatedFolder: boolean
+  sourceFlavor: string
+  status: 'Ready' | 'Skipped' | 'Conflict'
+  reason: string
+  nfoPath?: string
+  posterPath?: string
+  fanartPath?: string
+  extrafanartCount: number
+  willWriteFields: string[]
+  willWriteImages: string[]
+  skippedReasons: string[]
+}
+
+export interface SidecarImportPreviewCounts {
+  scannedMovies: number
+  readyMovies: number
+  skippedMovies: number
+  conflictMovies: number
+  nfoMatchedCount: number
+  posterMatchedCount: number
+  fanartMatchedCount: number
+  extrafanartMatchedCount: number
+}
+
+export interface SidecarImportPreview {
+  confirmationToken: string
+  options: SidecarImportOptions
+  counts: SidecarImportPreviewCounts
+  items: SidecarImportPreviewItem[]
+  itemsTruncated: boolean
+  warnings: string[]
+  createdAt: string
+}
+
+export interface SidecarImportLaunchResult {
+  taskId: number
+  status: string
+  totalItems: number
+  message: string
+}
+
+export interface SidecarImportTaskStatus {
+  taskId: number
+  status: string
+  stage: string
+  progress: number
+  totalItems: number
+  completedItems: number
+  importedCount: number
+  skippedCount: number
+  failedCount: number
+  resultSummary?: string
+  errorMessage?: string
+  warnings: string[]
+  createdAt: string
+  completedAt?: string
+}

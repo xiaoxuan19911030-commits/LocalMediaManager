@@ -16,7 +16,7 @@ public sealed class ProviderNetworkException(string provider, Uri uri, string me
 
 public static class ProviderNetworkDiagnostics
 {
-    private static readonly Regex CloudflareChallenge = new("cf-chl|driver-verify|checking your browser|turnstile", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CloudflareChallenge = new("cf-chl|driver-verify|checking your browser|turnstile|Attention Required!|cf-error-details|Enable JavaScript and cookies to continue|DDoS-Guard|Verify you are human", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     // Match explicit challenge/login markers only. Generic words such as
     // "region" and "sign in" also occur in normal navigation and ad markup.
     private static readonly Regex Blocked = new("captcha|age.?check|age.?verification|(?:sign.?in|login)\\s+(?:page|required)|not-available-in-your-region|region\\s+(?:blocked|restricted)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -121,11 +121,9 @@ public static class ProviderNetworkDiagnostics
 
     public static void BrowserHeaders(HttpRequestMessage request, string? cookie = null, string? referer = null)
     {
-        request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36");
-        request.Headers.Accept.ParseAdd("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-        request.Headers.AcceptLanguage.ParseAdd("ja-JP,ja;q=0.9,en-US;q=0.7,en;q=0.5");
-        if (!string.IsNullOrWhiteSpace(cookie)) request.Headers.TryAddWithoutValidation("Cookie", cookie);
-        if (!string.IsNullOrWhiteSpace(referer) && Uri.TryCreate(referer, UriKind.Absolute, out Uri? refererUri)) request.Headers.Referrer = refererUri;
+        Uri targetUri = request.RequestUri
+            ?? (Uri.TryCreate(referer, UriKind.Absolute, out Uri? refUri) ? refUri : new Uri("https://www.javbus.com/"));
+        DirectScrapeBrowserProfiles.ApplyNavigationHeaders(request, targetUri, referer, cookie);
     }
 
     public static void JsonHeaders(HttpRequestMessage request)

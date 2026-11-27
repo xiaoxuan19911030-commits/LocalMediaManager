@@ -2,18 +2,22 @@ import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
+import FolderCopyRoundedIcon from '@mui/icons-material/FolderCopyRounded'
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import PlaylistAddRoundedIcon from '@mui/icons-material/PlaylistAddRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import StorageRoundedIcon from '@mui/icons-material/StorageRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
-import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, LinearProgress, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { appAlert } from '@/components/AppConfirmDialog'
 import { AuthorizedDirectoryDialog } from '@/components/AuthorizedDirectoryDialog'
 import { MissingMoviesCleanupDialog } from '@/components/MissingMoviesCleanupDialog'
 import { EmptyState, HealthMeter, StatCard } from '@/components/ProductComponents'
 import { StatusBadge } from '@/components/workspace/StatusBadges'
+import { SidecarImportDialog } from '@/components/workspace/SidecarImportDialog'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { HelpTip } from '@/components/HelpTip'
 import { bridge } from '@/services/bridge'
@@ -38,10 +42,13 @@ export default function LibrariesPage() {
   const [editorError, setEditorError] = useState('')
   const [deleting, setDeleting] = useState<LibraryDeletePreview>()
   const [purgeMissingLibrary, setPurgeMissingLibrary] = useState<{ id: number; name: string }>()
+  const [sidecarLibrary, setSidecarLibrary] = useState<{ id: number; name: string }>()
   const [busy, setBusy] = useState(false)
   const [scanning, setScanning] = useState<number>()
   const [activeScans, setActiveScans] = useState<TaskItem[]>([])
   const hadActiveScansRef = useRef(false)
+  const { isMobile } = useMobileLayout()
+  const [mobileMenu, setMobileMenu] = useState<{ anchor: HTMLElement; library: MediaLibrary }>()
 
   const load = useCallback(() => { setError(''); return bridge.libraries().then(setLibraries).catch((reason: Error) => setError(reason.message)) }, [])
   useEffect(() => { void load() }, [load])
@@ -118,15 +125,16 @@ export default function LibrariesPage() {
     finally { setBusy(false) }
   }
 
-  const stats = libraries && <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(190px,1fr))', gap: 1.5 }}>
-    <StatCard label="媒体库" value={libraries.length} icon={<StorageRoundedIcon/>}/>
-    <StatCard label="去重影片" value={totals.movies} icon={<StorageRoundedIcon/>} tone="success.main"/>
-    <StatCard label="文件缺失" value={totals.missing} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/>
+  const stats = libraries && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3, minmax(0, 1fr))', sm: 'repeat(auto-fit,minmax(190px,1fr))' }, gap: { xs: 0.6, sm: 1.5 } }}>
+    <StatCard dense label="媒体库" value={libraries.length} icon={<StorageRoundedIcon/>}/>
+    <StatCard dense label="去重影片" value={totals.movies} icon={<StorageRoundedIcon/>} tone="success.main"/>
+    <StatCard dense label="文件缺失" value={totals.missing} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/>
   </Box>
 
   return <WorkspacePage headerMaxWidth={false} title="媒体库" description="管理媒体库状态，并通过任务中心执行增量或全量扫描。" stats={stats} loading={!libraries && !error} error={error}
     primaryActions={[{ key: 'new', label: '新建媒体库', icon: <AddRoundedIcon/>, variant: 'contained', onClick: () => { setEditorError(''); setEditor({ value: blankLibrary() }) } }, refreshAction(() => void load())]}>
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
+    <SidecarImportDialog open={Boolean(sidecarLibrary)} initialLibraryId={sidecarLibrary?.id} initialLibraryName={sidecarLibrary?.name} onClose={() => setSidecarLibrary(undefined)} onCompleted={() => void load()}/>
     {libraries && (libraries.length ? <Stack spacing={1.5}>{libraries.map(library => {
       const health = Math.round((library.movieCount - library.missingCount) / Math.max(1, library.movieCount) * 100)
       const remoteServerMode = isWebClient() || clientCapabilities().isRemoteServer
@@ -135,17 +143,32 @@ export default function LibrariesPage() {
       const activeScan = activeScans.find(task => task.libraryId !== undefined ? task.libraryId === library.id : task.name === library.name)
       const scanBusy = scanning === library.id || Boolean(activeScan)
       return <Card key={library.id}><CardContent>
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', gap: 2, mb: 2, flexWrap: 'wrap' }}>
-          <Box sx={{ display: 'flex', gap: 1.5 }}><Box sx={{ width: 46, height: 46, borderRadius: 2.25, bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}><StorageRoundedIcon color="primary"/></Box><Box><Typography variant="h6" sx={{ fontWeight: 800 }}>{library.name}</Typography><Typography variant="body2" color="text.secondary">{library.libraryType === 'Standard' ? '标准影片库' : library.libraryType === 'Folder' ? '文件夹媒体库' : '普通媒体库'} · {sourceLabel} · {library.description || '媒体库'} · {library.movieCount} 部影片</Typography></Box></Box>
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', gap: { xs: 1, md: 2 }, mb: { xs: 1, md: 2 }, flexWrap: 'wrap' }}>
+          <Box sx={{ display: 'flex', gap: { xs: 1, md: 1.5 }, alignItems: 'center' }}><Box sx={{ width: { xs: 34, md: 46 }, height: { xs: 34, md: 46 }, flexShrink: 0, borderRadius: 2, bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}><StorageRoundedIcon color="primary" sx={{ fontSize: { xs: 20, md: 24 } }}/></Box><Box sx={{ minWidth: 0 }}><Typography variant="h6" sx={{ fontWeight: { xs: 750, md: 800 } }}>{library.name}</Typography><Typography variant="body2" color="text.secondary">{library.libraryType === 'Standard' ? '标准影片库' : library.libraryType === 'Folder' ? '文件夹媒体库' : '普通媒体库'} · {sourceLabel} · {library.description || '媒体库'} · {library.movieCount} 部影片</Typography></Box></Box>
+          <Stack direction="row" spacing={{ xs: 0.65, md: 1 }} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
             <StatusBadge tone={library.enabled ? 'success' : 'neutral'} label={library.enabled ? '已启用' : '已停用'}/>
             <StatusBadge tone={online ? 'success' : 'warning'} label={online ? '在线' : '离线'}/>
             <Button size="small" variant="outlined" onClick={() => navigate(`/media?libraryId=${library.id}&libraryName=${encodeURIComponent(library.name)}`)}>查看影片</Button>
             <Tooltip title="扫描新增、变更与已删除/移动文件（跳过未变化文件指纹，速度更快）"><span><Button size="small" variant="contained" startIcon={<RefreshRoundedIcon/>} disabled={!library.enabled || scanBusy} onClick={() => void scan(library.id, false)}>{activeScan ? '扫描中…' : '增量扫描'}</Button></span></Tooltip>
-            <Tooltip title="重新校验所有文件与缺失状态"><span><Button size="small" variant="outlined" disabled={!library.enabled || scanBusy} onClick={() => void scan(library.id, true)}>全量扫描</Button></span></Tooltip>
-            <Button size="small" variant="outlined" color="warning" startIcon={<DeleteSweepRoundedIcon/>} disabled={library.missingCount === 0 || busy} onClick={() => setPurgeMissingLibrary({ id: library.id, name: library.name })}>清理缺失记录</Button>
-            <Tooltip title="编辑媒体库"><IconButton aria-label="编辑媒体库" onClick={() => openEdit(library)}><EditRoundedIcon/></IconButton></Tooltip>
-            <Tooltip title="删除媒体库定义"><IconButton aria-label="删除媒体库定义" color="error" onClick={() => void previewDelete(library.id)}><DeleteOutlineRoundedIcon/></IconButton></Tooltip>
+            {isMobile ? (
+              <IconButton size="small" aria-label="更多媒体库操作" onClick={(event) => setMobileMenu({ anchor: event.currentTarget, library })}>
+                <MoreVertRoundedIcon fontSize="small"/>
+              </IconButton>
+            ) : <>
+              <Tooltip title="重新校验所有文件与缺失状态"><span><Button size="small" variant="outlined" disabled={!library.enabled || scanBusy} onClick={() => void scan(library.id, true)}>全量扫描</Button></span></Tooltip>
+              {library.libraryType !== 'Folder' && (
+                <Tooltip title="只读导入原目录中的 MDCX / Emby NFO 与海报/背景图（不改源目录）">
+                  <span>
+                    <Button size="small" variant="outlined" startIcon={<FolderCopyRoundedIcon/>} disabled={!library.enabled || busy} onClick={() => setSidecarLibrary({ id: library.id, name: library.name })}>
+                      导入资料
+                    </Button>
+                  </span>
+                </Tooltip>
+              )}
+              <Button size="small" variant="outlined" color="warning" startIcon={<DeleteSweepRoundedIcon/>} disabled={library.missingCount === 0 || busy} onClick={() => setPurgeMissingLibrary({ id: library.id, name: library.name })}>清理缺失记录</Button>
+              <Tooltip title="编辑媒体库"><IconButton aria-label="编辑媒体库" onClick={() => openEdit(library)}><EditRoundedIcon/></IconButton></Tooltip>
+              <Tooltip title="删除媒体库定义"><IconButton aria-label="删除媒体库定义" color="error" onClick={() => void previewDelete(library.id)}><DeleteOutlineRoundedIcon/></IconButton></Tooltip>
+            </>}
           </Stack>
         </Box>
         {activeScan && <Box sx={{ mb: 2 }}>
@@ -177,6 +200,33 @@ export default function LibrariesPage() {
         void load()
       }}
     />
+    <Menu anchorEl={mobileMenu?.anchor} open={Boolean(mobileMenu)} onClose={() => setMobileMenu(undefined)}>
+      {mobileMenu && [
+        <MenuItem key="full-scan" disabled={!mobileMenu.library.enabled || scanning === mobileMenu.library.id} onClick={() => { const id = mobileMenu.library.id; setMobileMenu(undefined); void scan(id, true) }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary="全量扫描"/>
+        </MenuItem>,
+        ...(mobileMenu.library.libraryType !== 'Folder' ? [
+          <MenuItem key="import-sidecar" disabled={!mobileMenu.library.enabled || busy} onClick={() => { const lib = mobileMenu.library; setMobileMenu(undefined); setSidecarLibrary({ id: lib.id, name: lib.name }) }}>
+            <ListItemIcon sx={{ minWidth: 32 }}><FolderCopyRoundedIcon fontSize="small"/></ListItemIcon>
+            <ListItemText primary="导入资料"/>
+          </MenuItem>,
+        ] : []),
+        <MenuItem key="purge-missing" disabled={mobileMenu.library.missingCount === 0 || busy} onClick={() => { const lib = mobileMenu.library; setMobileMenu(undefined); setPurgeMissingLibrary({ id: lib.id, name: lib.name }) }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><DeleteSweepRoundedIcon fontSize="small" color="warning"/></ListItemIcon>
+          <ListItemText primary="清理缺失记录"/>
+        </MenuItem>,
+        <Divider key="div"/>,
+        <MenuItem key="edit" onClick={() => { const lib = mobileMenu.library; setMobileMenu(undefined); openEdit(lib) }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary="编辑媒体库"/>
+        </MenuItem>,
+        <MenuItem key="delete" onClick={() => { const id = mobileMenu.library.id; setMobileMenu(undefined); void previewDelete(id) }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><DeleteOutlineRoundedIcon fontSize="small" color="error"/></ListItemIcon>
+          <ListItemText primary="删除媒体库定义" sx={{ color: 'error.main' }}/>
+        </MenuItem>,
+      ]}
+    </Menu>
   </WorkspacePage>
 }
 

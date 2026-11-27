@@ -12,7 +12,10 @@ using System.Text.Json;
 namespace LocalMediaManager.Bridge;
 
 public sealed record ActorImageMetadata(string Name, string ImageUrl);
-public sealed record MetadataSearchResult(string Provider, string ExternalId, string Code, string? Title);
+public sealed record MetadataSearchResult(string Provider, string ExternalId, string Code, string? Title,
+    string? ReleaseDate = null, string? CoverUrl = null, string? Source = null);
+public sealed record JavBusUrlTestCommand(string Url, string? Cookie = null, int TimeoutSeconds = 15,
+    ProviderNetworkSettingsDto? Network = null);
 public sealed record MetadataImage(string Type, string Url, string? Provider = null);
 public sealed record ProviderMetadata(
     string Provider, string ExternalId, string Code, string? Title, string? Description,
@@ -143,8 +146,41 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
     {
         MetaTubeSettingsDto settings = context.MetaTube;
         using HttpClient client = CreateClient(settings, context.NetworkSettings);
+        IReadOnlyList<string> queryCandidates = MovieNumberFallback.QueryCandidates(NormalizeCode(code));
+        if (queryCandidates.Count == 0) return [];
+
+        var results = new List<MetadataSearchResult>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var acceptedTargets = new HashSet<string>(queryCandidates.Select(Comparable), StringComparer.OrdinalIgnoreCase);
+
+        foreach (string query in queryCandidates) {
+            IReadOnlyList<MetadataSearchResult> round = await SearchSingleAsync(client, settings, query, context, cancellationToken);
+            foreach (MetadataSearchResult item in round) {
+                if (seen.Add($"{item.Provider}\0{item.ExternalId}"))
+                    results.Add(item);
+            }
+            string comparableQuery = Comparable(query);
+            bool hasDirectOrFallbackMatch = round.Any(item =>
+                acceptedTargets.Contains(Comparable(item.Code))
+                || acceptedTargets.Contains(Comparable(item.ExternalId))
+                || Comparable(item.Code) == comparableQuery);
+            if (hasDirectOrFallbackMatch)
+                break;
+        }
+
+        string primaryTarget = Comparable(code);
+        return results
+            .OrderByDescending(result => Comparable(result.Code) == primaryTarget)
+            .ThenByDescending(result => acceptedTargets.Contains(Comparable(result.Code)) || acceptedTargets.Contains(Comparable(result.ExternalId)))
+            .ThenBy(result => Array.FindIndex(ProviderPreference, provider => provider.Equals(result.Provider, StringComparison.OrdinalIgnoreCase)) is int index && index >= 0 ? index : int.MaxValue)
+            .ToArray();
+    }
+
+    private async Task<IReadOnlyList<MetadataSearchResult>> SearchSingleAsync(HttpClient client, MetaTubeSettingsDto settings,
+        string queryCode, MetadataProviderContext context, CancellationToken cancellationToken)
+    {
         using JsonDocument document = await GetJsonAsync(client,
-            new Uri(new Uri(settings.BaseUrl), $"v1/movies/search?q={Uri.EscapeDataString(NormalizeCode(code))}&fallback=True"), cancellationToken, notFoundAsEmpty: true);
+            new Uri(new Uri(settings.BaseUrl), $"v1/movies/search?q={Uri.EscapeDataString(queryCode)}&fallback=True"), cancellationToken, notFoundAsEmpty: true);
         if (context.ResponseCapture is not null)
             await context.ResponseCapture(Name, "json", document.RootElement.GetRawText(), cancellationToken);
         if (!document.RootElement.TryGetProperty("data", out JsonElement data) || data.ValueKind != JsonValueKind.Array)
@@ -157,13 +193,12 @@ public sealed class MetaTubeProvider(IHttpClientFactory clients) : IMetadataProv
             if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(provider)) continue;
             // A missing source number is not evidence that this result matches the query.
             // The detail endpoint may still supply a verifiable number.
-            results.Add(new(provider, id, JavBusCode.Normalize(NormalizeCode(number)), NullableString(item, "title")));
+            string? releaseDate = NormalizeDate(NullableString(item, "release_date"));
+            string? coverUrl = FirstImageUrl(item, settings.BaseUrl, "thumb_url", "cover_url", "big_thumb_url", "big_cover_url");
+            results.Add(new(provider, id, JavBusCode.Normalize(NormalizeCode(number)), NullableString(item, "title"),
+                releaseDate, coverUrl is null ? null : StripFragment(coverUrl), "MetaTube"));
         }
-        string target = Comparable(code);
-        return results
-            .OrderByDescending(result => Comparable(result.Code) == target)
-            .ThenBy(result => Array.FindIndex(ProviderPreference, provider => provider.Equals(result.Provider, StringComparison.OrdinalIgnoreCase)) is int index && index >= 0 ? index : int.MaxValue)
-            .ToArray();
+        return results;
     }
 
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext context, CancellationToken cancellationToken)
@@ -407,11 +442,16 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
 
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext settings, CancellationToken cancellationToken)
     {
-        IProviderSdk provider = providerManager.Resolve(ResolveSourceName(result.Provider));
+        string targetSource = !string.IsNullOrWhiteSpace(result.Source)
+            ? result.Source
+            : !string.IsNullOrWhiteSpace(settings.PreferredSource)
+                ? settings.PreferredSource
+                : ResolveSourceName(result.Provider);
+        IProviderSdk provider = providerManager.Resolve(targetSource);
         if (result.Provider.Equals("Composite", StringComparison.OrdinalIgnoreCase))
             return await CompositeAsync(result.Code, settings, cancellationToken);
         if (provider.Descriptor.Name.Equals("JavBus", StringComparison.OrdinalIgnoreCase) || !settings.JavBus.Enabled || !string.IsNullOrWhiteSpace(settings.PreferredSource))
-            return await provider.GetDetailAsync(result, settings, cancellationToken);
+            return await GetDetailSourceAsync(provider, result, settings, cancellationToken);
 
         ProviderMetadata? primary = null;
         Exception? primaryError = null;
@@ -481,6 +521,35 @@ public sealed class CompositeMetadataProvider(AmaneProvider amane, MetaTubeProvi
 
     public Task<ProviderConnectionResult> TestConnectionAsync(MetadataProviderContext settings, CancellationToken cancellationToken) =>
         metaTube.TestConnectionAsync(settings, cancellationToken);
+
+    public async Task<(IReadOnlyList<MetadataSearchResult> Candidates, IReadOnlyList<string> Warnings)> SearchCandidatesAsync(
+        string code, MetadataProviderContext settings, CancellationToken cancellationToken)
+    {
+        var candidates = new List<MetadataSearchResult>();
+        var warnings = new List<string>();
+        var sources = new List<(string Name, IMetadataProvider Provider, bool Enabled)> {
+            ("MetaTube", metaTube, settings.MetaTube.Enabled),
+            ("JavBus", javBus, settings.JavBus.Enabled),
+        };
+        if (!string.IsNullOrWhiteSpace(settings.PreferredSource)) {
+            if (settings.PreferredSource.Equals("Amane", StringComparison.OrdinalIgnoreCase))
+                sources = [("Amane", amane, settings.Amane.Enabled)];
+            else
+                sources = sources.Where(item => item.Name.Equals(settings.PreferredSource, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        foreach ((string name, IMetadataProvider provider, bool enabled) in sources) {
+            if (!enabled) continue;
+            try {
+                MetadataProviderContext scoped = settings with { PreferredSource = name };
+                IReadOnlyList<MetadataSearchResult> found = await SearchSourceAsync(provider, code, scoped, cancellationToken);
+                foreach (MetadataSearchResult item in found)
+                    candidates.Add(item with { Source = string.IsNullOrWhiteSpace(item.Source) ? name : item.Source });
+            } catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+                warnings.Add($"{name} 搜索失败：{MetadataSyncFailureCatalog.SummarizeForCandidateWarning(error)}");
+            }
+        }
+        return (candidates, warnings);
+    }
 
     private async Task<IReadOnlyList<MetadataSearchResult>> SearchSourceAsync(IProviderSdk source, string code,
         MetadataProviderContext settings, CancellationToken cancellationToken)
@@ -844,45 +913,135 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
 {
     private const int MaximumPageCacheEntries = 64;
     private static readonly TimeSpan PageCacheTtl = TimeSpan.FromMinutes(2);
+    private static readonly IReadOnlyDictionary<string, string> JavBusDefaultCookies = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+        ["existmag"] = "all",
+        ["dv"] = "1",
+    };
     private readonly ConcurrentDictionary<string, CachedPage> pageCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim requestPacer = new(1, 1);
+    private readonly ScopedSessionCookieJar cookieJar = new();
+    private readonly DirectScrapeDomainHealth domainHealth = new();
     private long lastNetworkRequestEndTicks;
     private int lastRequestWasRealNetwork;
     public const string DefaultBaseUrl = "https://www.javbus.com/";
     public string Name => "JavBus";
     internal int PageCacheEntryCount => pageCache.Count;
+    internal DirectScrapeDomainHealth DomainHealth => domainHealth;
 
     public async Task<IReadOnlyList<MetadataSearchResult>> SearchAsync(string code, MetadataProviderContext context, CancellationToken cancellationToken)
     {
         string normalized = JavBusCode.Normalize(code);
         if (string.IsNullOrWhiteSpace(normalized) || JavBusCode.IsUnsupported(normalized)) return [];
         JavBusSettingsDto settings = context.JavBus;
-        string urlCode = Uri.EscapeDataString(normalized);
+        IReadOnlyList<string> slugs = JavBusCode.DirectPathSlugs(normalized);
         Exception? last = null;
         bool sawDefinitiveNotFound = false;
-        foreach (JavBusSettingsDto candidate in Candidates(settings)) {
-            try {
-                Uri uri = new(new Uri(candidate.BaseUrl), urlCode);
-                using HttpClient client = CreateClient(candidate, context.NetworkSettings);
-                string html = await GetHtmlAsync(client, uri, candidate, context.NetworkSettings, cancellationToken);
-                if (context.ResponseCapture is not null && !string.IsNullOrWhiteSpace(html))
-                    await context.ResponseCapture(Name, "html", html, cancellationToken);
-                if (string.IsNullOrWhiteSpace(html)) {
-                    sawDefinitiveNotFound = true;
-                    continue;
+        IReadOnlyList<JavBusSettingsDto> orderedCandidates = OrderedCandidates(settings);
+        bool hasAlternativeMirrors = orderedCandidates.Count > 1;
+        var notFoundMirrors = new List<JavBusSettingsDto>();
+        var triedDetailUris = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string slug in slugs) {
+            string urlCode = Uri.EscapeDataString(slug);
+            foreach (JavBusSettingsDto candidate in orderedCandidates) {
+                var attemptWatch = Stopwatch.StartNew();
+                try {
+                    Uri uri = new(new Uri(candidate.BaseUrl), urlCode);
+                    triedDetailUris.Add(uri.AbsoluteUri);
+                    using HttpClient client = CreateClient(candidate, context.NetworkSettings);
+                    string html = await GetHtmlAsync(client, uri, candidate, context.NetworkSettings, hasAlternativeMirrors, cancellationToken);
+                    if (context.ResponseCapture is not null && !string.IsNullOrWhiteSpace(html))
+                        await context.ResponseCapture(Name, "html", html, cancellationToken);
+                    if (string.IsNullOrWhiteSpace(html)) {
+                        domainHealth.RecordSuccess(candidate.BaseUrl, attemptWatch.ElapsedMilliseconds);
+                        sawDefinitiveNotFound = true;
+                        if (!notFoundMirrors.Any(m => m.BaseUrl.Equals(candidate.BaseUrl, StringComparison.OrdinalIgnoreCase)))
+                            notFoundMirrors.Add(candidate);
+                        continue;
+                    }
+                    JavBusPageGuard.EnsureMoviePage(html, uri);
+                    string? parsedCode = JavBusParser.Code(html);
+                    if (!string.IsNullOrWhiteSpace(parsedCode) && (JavBusCode.CodeMatches(parsedCode, slug) || JavBusCode.CodeMatches(parsedCode, normalized))) {
+                        domainHealth.RecordSuccess(candidate.BaseUrl, attemptWatch.ElapsedMilliseconds);
+                        StorePage(uri, candidate, html);
+                        return [new("JavBus", uri.ToString(), parsedCode, JavBusParser.Title(html),
+                            JavBusParser.ReleaseDate(html), JavBusParser.CoverUrl(html, uri.ToString()), "JavBus")];
+                    }
+                } catch (InvalidOperationException blocked) when (DirectScrapeBlockExceptionHelper.TryRead(blocked, out string kind, out TimeSpan? retryAfter)) {
+                    domainHealth.RecordFailure(candidate.BaseUrl, kind, blocked.Message, retryAfter);
+                    last = blocked;
+                } catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+                    string kind = error is TaskCanceledException or TimeoutException ? "Timeout" : "NetworkError";
+                    domainHealth.RecordFailure(candidate.BaseUrl, kind, error.Message);
+                    last = error;
                 }
-                JavBusPageGuard.EnsureMoviePage(html);
-                string? parsedCode = JavBusParser.Code(html);
-                if (!string.IsNullOrWhiteSpace(parsedCode) && Comparable(parsedCode) == Comparable(normalized)) {
-                    StorePage(uri, candidate, html);
-                    return [new("JavBus", uri.ToString(), parsedCode, JavBusParser.Title(html))];
-                }
-            } catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
-                last = error;
             }
         }
+
+        if (sawDefinitiveNotFound && notFoundMirrors.Count > 0) {
+            IReadOnlyList<string> searchPaths = BuildSearchPaths(normalized, slugs);
+            foreach (JavBusSettingsDto mirror in notFoundMirrors) {
+                foreach (string searchPath in searchPaths) {
+                    try {
+                        Uri searchUri = new(new Uri(mirror.BaseUrl), searchPath);
+                        using HttpClient client = CreateClient(mirror, context.NetworkSettings);
+                        string searchHtml = await GetHtmlAsync(client, searchUri, mirror, context.NetworkSettings, hasAlternativeMirrors: false, cancellationToken);
+                        if (string.IsNullOrWhiteSpace(searchHtml)) continue;
+                        JavBusPageGuard.EnsureMoviePage(searchHtml, searchUri);
+                        foreach ((string cardCode, string detailUrl) in JavBusParser.ParseSearchResults(searchHtml, searchUri.ToString())) {
+                            if (!slugs.Any(slug => JavBusCode.CodeMatches(cardCode, slug)) && !JavBusCode.CodeMatches(cardCode, normalized))
+                                continue;
+                            if (!Uri.TryCreate(detailUrl, UriKind.Absolute, out Uri? detailUri)) continue;
+                            if (!triedDetailUris.Add(detailUri.AbsoluteUri)) continue;
+                            string detailHtml = await GetHtmlAsync(client, detailUri, mirror, context.NetworkSettings, hasAlternativeMirrors: false, cancellationToken);
+                            if (string.IsNullOrWhiteSpace(detailHtml)) continue;
+                            if (context.ResponseCapture is not null)
+                                await context.ResponseCapture(Name, "html", detailHtml, cancellationToken);
+                            JavBusPageGuard.EnsureMoviePage(detailHtml, detailUri);
+                            string? parsedCode = JavBusParser.Code(detailHtml);
+                            if (!string.IsNullOrWhiteSpace(parsedCode)
+                                && (slugs.Any(slug => JavBusCode.CodeMatches(parsedCode, slug)) || JavBusCode.CodeMatches(parsedCode, normalized))) {
+                                domainHealth.RecordSuccess(mirror.BaseUrl, 0);
+                                StorePage(detailUri, mirror, detailHtml);
+                                return [new("JavBus", detailUri.ToString(), parsedCode, JavBusParser.Title(detailHtml),
+                                    JavBusParser.ReleaseDate(detailHtml), JavBusParser.CoverUrl(detailHtml, detailUri.ToString()), "JavBus")];
+                            }
+                        }
+                    } catch (InvalidOperationException blocked) when (DirectScrapeBlockExceptionHelper.TryRead(blocked, out string kind, out TimeSpan? retryAfter)) {
+                        domainHealth.RecordFailure(mirror.BaseUrl, kind, blocked.Message, retryAfter);
+                        last ??= blocked;
+                    } catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested) {
+                        last ??= error;
+                    }
+                }
+            }
+        }
+
         if (last is not null && !sawDefinitiveNotFound) throw last;
         return [];
+    }
+
+    private static IReadOnlyList<string> BuildSearchPaths(string normalized, IReadOnlyList<string> slugs)
+    {
+        string primary = slugs.FirstOrDefault() ?? normalized;
+        string? stripped = MovieNumberFallback.StripNumericStudioPrefix(primary);
+        bool uncensored = JavBusCode.IsLikelyUncensored(normalized);
+        var paths = new List<string>(4);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddPath(string prefix, string term)
+        {
+            string path = $"{prefix}/{Uri.EscapeDataString(term)}";
+            if (seen.Add(path)) paths.Add(path);
+        }
+
+        if (uncensored) {
+            AddPath("uncensored/search", primary);
+            AddPath("search", primary);
+        } else {
+            AddPath("search", primary);
+            if (!string.IsNullOrWhiteSpace(stripped)) AddPath("search", stripped);
+        }
+        return paths;
     }
 
     public async Task<ProviderMetadata?> GetMetadataAsync(MetadataSearchResult result, MetadataProviderContext context, CancellationToken cancellationToken)
@@ -897,14 +1056,14 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         bool cacheHit = TryTakePage(uri, effective, out string html);
         if (!cacheHit) {
             using HttpClient client = CreateClient(effective, context.NetworkSettings);
-            html = await GetHtmlAsync(client, uri, effective, context.NetworkSettings, cancellationToken);
+            html = await GetHtmlAsync(client, uri, effective, context.NetworkSettings, hasAlternativeMirrors: false, cancellationToken);
         }
         if (string.IsNullOrWhiteSpace(html)) return null;
         if (context.ResponseCapture is not null && !cacheHit)
             await context.ResponseCapture(Name, "html", html, cancellationToken);
-        JavBusPageGuard.EnsureMoviePage(html);
+        JavBusPageGuard.EnsureMoviePage(html, uri);
         string? pageCode = JavBusParser.Code(html);
-        if (string.IsNullOrWhiteSpace(pageCode) || Comparable(pageCode) != Comparable(result.Code)) return null;
+        if (string.IsNullOrWhiteSpace(pageCode) || !JavBusCode.CodeMatches(pageCode, result.Code)) return null;
         ProviderMetadata parsed = JavBusParser.Parse(html, uri.ToString(), result.Code);
         ProviderMetadata metadata = ProviderMetadataEvidence.Attach(parsed with {
             Images = parsed.Images.Select(image => image with { Provider = "JavBus" }).ToArray(),
@@ -920,25 +1079,104 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
         var watch = Stopwatch.StartNew();
         string lastTrace = "JavBus 未返回有效响应。";
         foreach (JavBusSettingsDto candidate in Candidates(context.JavBus)) {
-            try {
-                Uri uri = new(candidate.BaseUrl);
-                // 连接检测使用用户配置的完整超时；此前固定最多 10 秒会把慢速 NAS/代理误报为超时。
-                string trace = await ProviderNetworkDiagnostics.ProbeHttpAsync(Name, uri, candidate.TimeoutSeconds,
-                    request => ProviderNetworkDiagnostics.BrowserHeaders(request, candidate.Cookie, candidate.BaseUrl), cancellationToken, EffectiveNetwork(context.NetworkSettings));
-                lastTrace = trace;
-                bool success = trace.Contains("HTTP 200", StringComparison.OrdinalIgnoreCase)
-                    && !trace.Contains("Cloudflare: detected", StringComparison.OrdinalIgnoreCase)
-                    && !trace.Contains("Blocked Page:", StringComparison.OrdinalIgnoreCase);
-                if (success) {
-                    watch.Stop();
-                    return new(true, Name, trace, watch.ElapsedMilliseconds);
-                }
-            } catch (Exception error) when (error is HttpRequestException or TaskCanceledException) {
-                lastTrace = error is TaskCanceledException ? "JavBus 请求超时，请检查网络或代理。" : $"JavBus 网络错误：{error.Message}";
+            ProviderConnectionResult attempt = await ProbeSingleUrlAsync(
+                candidate.BaseUrl, candidate.Cookie, candidate.TimeoutSeconds, context.NetworkSettings, cancellationToken);
+            if (attempt.Success) domainHealth.RecordSuccess(candidate.BaseUrl, attempt.ElapsedMilliseconds);
+            else domainHealth.RecordFailure(candidate.BaseUrl, ClassifyProbeFailureKind(attempt.Message), attempt.Message);
+            lastTrace = attempt.Message;
+            if (attempt.Success) {
+                watch.Stop();
+                return attempt with { ElapsedMilliseconds = watch.ElapsedMilliseconds };
             }
         }
         watch.Stop();
         return new(false, Name, lastTrace, watch.ElapsedMilliseconds);
+    }
+
+    public async Task<JavBusMirrorBatchTestResult> TestAllMirrorsAsync(JavBusMirrorBatchTestCommand command,
+        ProviderNetworkSettingsDto savedNetwork, CancellationToken cancellationToken)
+    {
+        List<string> urls = new[] { command.BaseUrl }
+            .Concat(command.MirrorUrls ?? [])
+            .Select(raw => (raw ?? string.Empty).Trim())
+            .Where(raw => Uri.TryCreate(raw, UriKind.Absolute, out Uri? u) && u.Scheme is "http" or "https")
+            .Select(raw => raw.TrimEnd('/') + "/")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(8)
+            .ToList();
+        if (urls.Count == 0)
+            throw new ArgumentException("请先提供至少一个有效的 http:// 或 https:// JavBus 域名或镜像地址。");
+
+        ProviderNetworkSettingsDto effectiveNetwork = command.Network ?? savedNetwork;
+        var results = new JavBusMirrorProbeItemDto[urls.Count];
+        using var gate = new SemaphoreSlim(3, 3);
+        await Task.WhenAll(urls.Select(async (url, index) => {
+            await gate.WaitAsync(cancellationToken);
+            try {
+                ProviderConnectionResult probe = await ProbeSingleUrlAsync(url, command.Cookie, command.TimeoutSeconds, effectiveNetwork, cancellationToken);
+                string status;
+                string label;
+                if (probe.Success) {
+                    domainHealth.RecordSuccess(url, probe.ElapsedMilliseconds);
+                    status = "Available";
+                    label = "测通可用";
+                } else {
+                    string kind = ClassifyProbeFailureKind(probe.Message);
+                    domainHealth.RecordFailure(url, kind, probe.Message);
+                    (status, label) = kind switch {
+                        "Verification" => ("VerificationBlocked", "需要验证/Cookie"),
+                        "Cloudflare" => ("CloudflareBlocked", "拦截盾/403"),
+                        "RateLimited" => ("RateLimited", "限流 429"),
+                        "Timeout" => ("Timeout", "请求超时"),
+                        _ => ("Unavailable", "不可达"),
+                    };
+                }
+                results[index] = new(url, probe.Success, status, label, probe.ElapsedMilliseconds, probe.Message);
+            } finally {
+                gate.Release();
+            }
+        }));
+
+        string? recommended = results.Where(item => item.Reachable)
+            .OrderBy(item => item.ElapsedMilliseconds)
+            .Select(item => item.Url)
+            .FirstOrDefault();
+        return new(results, recommended);
+    }
+
+    public IReadOnlyList<MirrorHealthItemDto> GetDomainHealthSnapshot(JavBusSettingsDto settings) =>
+        domainHealth.Snapshot(Candidates(settings).Select(candidate => candidate.BaseUrl).ToArray());
+
+    public Task<ProviderConnectionResult> TestSingleUrlAsync(JavBusUrlTestCommand command,
+        ProviderNetworkSettingsDto savedNetwork, CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(command.Url?.Trim(), UriKind.Absolute, out Uri? uri)
+            || uri.Scheme is not ("http" or "https"))
+            throw new ArgumentException("请输入有效的 http:// 或 https:// 域名地址。");
+        string normalizedUrl = uri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + "/";
+        return ProbeSingleUrlAsync(normalizedUrl, command.Cookie, command.TimeoutSeconds, command.Network ?? savedNetwork, cancellationToken);
+    }
+
+    private async Task<ProviderConnectionResult> ProbeSingleUrlAsync(string baseUrl, string? cookie,
+        int timeoutSeconds, ProviderNetworkSettingsDto network, CancellationToken cancellationToken)
+    {
+        var watch = Stopwatch.StartNew();
+        try {
+            Uri uri = new(baseUrl);
+            int timeout = Math.Clamp(timeoutSeconds, 5, 60);
+            string effectiveCookie = cookieJar.BuildCookieHeader(uri, uri, cookie, JavBusDefaultCookies) ?? cookie ?? "";
+            // 连接检测使用用户配置的完整超时；此前固定最多 10 秒会把慢速 NAS/代理误报为超时。
+            string trace = await ProviderNetworkDiagnostics.ProbeHttpAsync(Name, uri, timeout,
+                request => ProviderNetworkDiagnostics.BrowserHeaders(request, effectiveCookie, baseUrl), cancellationToken, EffectiveNetwork(network));
+            watch.Stop();
+            bool success = trace.Contains("HTTP 200", StringComparison.OrdinalIgnoreCase)
+                && !trace.Contains("Cloudflare: detected", StringComparison.OrdinalIgnoreCase)
+                && !trace.Contains("Blocked Page:", StringComparison.OrdinalIgnoreCase);
+            return new(success, Name, trace, watch.ElapsedMilliseconds);
+        } catch (Exception error) when (error is HttpRequestException or TaskCanceledException) {
+            watch.Stop();
+            return new(false, Name, error is TaskCanceledException ? "JavBus 请求超时，请检查网络或代理。" : $"JavBus 网络错误：{error.Message}", watch.ElapsedMilliseconds);
+        }
     }
 
     private HttpClient CreateClient(JavBusSettingsDto settings, ProviderNetworkSettingsDto network)
@@ -948,10 +1186,6 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
             ? clients.CreateClient("JavBus")
             : ProviderHttpClients.Create(settings.TimeoutSeconds, effectiveNetwork, settings.Cookie);
         client.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
-        client.DefaultRequestHeaders.UserAgent.Clear();
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36");
-        client.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-        client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("ja-JP,ja;q=0.9,en-US;q=0.7,en;q=0.5");
         return client;
     }
 
@@ -967,8 +1201,18 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
             .Select(url => settings with { BaseUrl = url })
             .ToArray();
 
+    private IReadOnlyList<JavBusSettingsDto> OrderedCandidates(JavBusSettingsDto settings)
+    {
+        string[] raw = new[] { settings.BaseUrl }.Concat(settings.MirrorUrls ?? [])
+            .Where(url => !string.IsNullOrWhiteSpace(url))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        IReadOnlyList<string> ordered = domainHealth.OrderMirrors(raw);
+        return ordered.Select(url => settings with { BaseUrl = url }).ToArray();
+    }
+
     private async Task<string> GetHtmlAsync(HttpClient client, Uri uri, JavBusSettingsDto settings,
-        ProviderNetworkSettingsDto network, CancellationToken cancellationToken)
+        ProviderNetworkSettingsDto network, bool hasAlternativeMirrors, CancellationToken cancellationToken)
     {
         await requestPacer.WaitAsync(cancellationToken);
         try {
@@ -976,18 +1220,20 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
                 long prevEnd = Volatile.Read(ref lastNetworkRequestEndTicks);
                 if (prevEnd != 0) {
                     TimeSpan elapsed = Stopwatch.GetElapsedTime(prevEnd);
-                    TimeSpan minSpacing = TimeSpan.FromMilliseconds(900);
+                    TimeSpan minSpacing = TimeSpan.FromMilliseconds(domainHealth.GetEffectiveSpacingMs(settings.BaseUrl));
                     if (elapsed < minSpacing)
                         await Task.Delay(minSpacing - elapsed, cancellationToken);
                 }
             }
             Exception? lastError = null;
             int attempts = Math.Max(1, settings.RetryCount + 1);
+            Uri credentialOrigin = new(settings.BaseUrl);
             for (int attempt = 0; attempt < attempts; attempt++) {
                 long started = Stopwatch.GetTimestamp();
                 try {
-                    using HttpResponseMessage response = await ScopedProviderHttp.GetAsync(client, uri,
-                        new Uri(settings.BaseUrl), settings.Cookie, cancellationToken);
+                    using HttpResponseMessage response = await ScopedProviderHttp.GetAsync(
+                        client, uri, credentialOrigin, settings.Cookie, cancellationToken,
+                        cookieJar, JavBusDefaultCookies, settings.BaseUrl, applyBrowserHeaders: true);
                     if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(20)) {
                         Volatile.Write(ref lastRequestWasRealNetwork, 1);
                         Volatile.Write(ref lastNetworkRequestEndTicks, Stopwatch.GetTimestamp());
@@ -995,13 +1241,31 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
                     if (response.StatusCode == HttpStatusCode.NotFound) {
                         return "";
                     }
-                    if (response.StatusCode is HttpStatusCode.Forbidden or (HttpStatusCode)429)
-                        throw new InvalidOperationException(JavBusErrors.ForStatus(response.StatusCode));
+                    TimeSpan? retryAfter = ParseRetryAfter(response);
+                    if (response.StatusCode == (HttpStatusCode)429) {
+                        if (!hasAlternativeMirrors && retryAfter is { } wait && wait > TimeSpan.Zero && wait <= TimeSpan.FromSeconds(8) && attempt < attempts - 1) {
+                            await Task.Delay(wait, cancellationToken);
+                            continue;
+                        }
+                        throw DirectScrapeBlockExceptionHelper.Create("RateLimited", JavBusErrors.ForStatus(response.StatusCode), retryAfter);
+                    }
+                    if (response.StatusCode == HttpStatusCode.Forbidden) {
+                        string forbiddenBody = await SafeReadStringAsync(response, cancellationToken);
+                        if (DirectScrapeBlockDetector.Detect(response.StatusCode, response.RequestMessage?.RequestUri, forbiddenBody) is { } forbiddenSignal)
+                            throw DirectScrapeBlockExceptionHelper.Create(forbiddenSignal.Kind, forbiddenSignal.Message);
+                        throw DirectScrapeBlockExceptionHelper.Create("Cloudflare", JavBusErrors.ForStatus(response.StatusCode));
+                    }
                     if (!response.IsSuccessStatusCode)
                         throw new HttpRequestException(JavBusErrors.ForStatus(response.StatusCode));
+                    Uri? finalUri = response.RequestMessage?.RequestUri;
+                    if (DirectScrapeBlockDetector.IsChallengeRedirectLocation(response.Headers.Location))
+                        throw DirectScrapeBlockExceptionHelper.Create("Verification",
+                            "JavBus authentication required: verification redirect returned (driver-verify). Configure a valid Cookie.");
                     string html = await response.Content.ReadAsStringAsync(cancellationToken);
                     if (string.IsNullOrWhiteSpace(html))
                         throw new InvalidDataException("JavBus 返回空页面。");
+                    if (DirectScrapeBlockDetector.Detect(response.StatusCode, finalUri, html) is { } htmlSignal)
+                        throw DirectScrapeBlockExceptionHelper.Create(htmlSignal.Kind, htmlSignal.Message);
                     return html;
                 } catch (Exception error) when (error is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested) {
                     if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(20)) {
@@ -1016,13 +1280,44 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
             probeCts.CancelAfter(TimeSpan.FromSeconds(5));
             string trace = await ProviderNetworkDiagnostics.ProbeAsync("JavBus", uri, Math.Min(settings.TimeoutSeconds, 5),
                 request => ProviderNetworkDiagnostics.BrowserHeaders(request,
-                    ScopedProviderHttp.CredentialHostMatches(uri, new Uri(settings.BaseUrl)) ? settings.Cookie : null,
+                    ScopedProviderHttp.CredentialHostMatches(uri, credentialOrigin) ? settings.Cookie : null,
                     settings.BaseUrl), probeCts.Token, EffectiveNetwork(network));
             throw new ProviderNetworkException("JavBus", uri,
                 lastError is TaskCanceledException ? $"JavBus 请求超时，请检查网络或代理。{trace}" : $"JavBus 网络错误：{lastError?.Message ?? "未知错误"}。{trace}", lastError);
         } finally {
             requestPacer.Release();
         }
+    }
+
+    private static TimeSpan? ParseRetryAfter(HttpResponseMessage response)
+    {
+        if (response.Headers.RetryAfter?.Delta is { } delta) return delta;
+        if (response.Headers.RetryAfter?.Date is { } date) {
+            TimeSpan span = date - DateTimeOffset.UtcNow;
+            return span > TimeSpan.Zero ? span : TimeSpan.Zero;
+        }
+        return null;
+    }
+
+    private static async Task<string> SafeReadStringAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try { return await response.Content.ReadAsStringAsync(cancellationToken); }
+        catch { return string.Empty; }
+    }
+
+    private static string ClassifyProbeFailureKind(string message)
+    {
+        if (message.Contains("429", StringComparison.OrdinalIgnoreCase) || message.Contains("限流", StringComparison.OrdinalIgnoreCase))
+            return "RateLimited";
+        if (message.Contains("driver-verify", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("Blocked Page:", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("authentication", StringComparison.OrdinalIgnoreCase))
+            return "Verification";
+        if (message.Contains("Cloudflare", StringComparison.OrdinalIgnoreCase) || message.Contains("403", StringComparison.OrdinalIgnoreCase))
+            return "Cloudflare";
+        if (message.Contains("Timeout", StringComparison.OrdinalIgnoreCase) || message.Contains("超时", StringComparison.OrdinalIgnoreCase))
+            return "Timeout";
+        return "NetworkError";
     }
 
     private static bool HasUsefulMetadata(ProviderMetadata value) => ProviderMetadataEvidence.HasUsefulMetadata(value);
@@ -1060,39 +1355,115 @@ public sealed class JavBusProvider(IHttpClientFactory clients) : IMetadataProvid
 
 internal static class JavBusPageGuard
 {
-    public static void EnsureMoviePage(string html)
+    public static void EnsureMoviePage(string html, Uri? finalUri = null)
     {
-        if (ContainsAny(html, "cf-chl-", "challenge-platform", "cf-turnstile", "Just a moment..."))
-            throw new InvalidOperationException("JavBus Cloudflare challenge detected.");
-        if (Regex.IsMatch(html, @"<link\b[^>]*rel\s*=\s*[""']canonical[""'][^>]*driver-verify", RegexOptions.IgnoreCase)
-            || Regex.IsMatch(html, @"<form\b[^>]*action\s*=\s*[""'][^""']*driver-verify", RegexOptions.IgnoreCase))
-            throw new InvalidOperationException("JavBus authentication required: verification page returned. Configure a valid Cookie.");
+        if (DirectScrapeBlockDetector.Detect(HttpStatusCode.OK, finalUri, html) is { } signal)
+            throw DirectScrapeBlockExceptionHelper.Create(signal.Kind, signal.Message);
     }
-
-    private static bool ContainsAny(string value, params string[] markers) =>
-        markers.Any(marker => value.Contains(marker, StringComparison.OrdinalIgnoreCase));
 }
 
 internal static class JavBusCode
 {
-    private static readonly Regex Fc2 = new(@"FC2(?:[-_\s]*PPV)?[-_\s]*(\d{5,8})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex Code = new(@"(?<![A-Z0-9])([A-Z]{2,8})[-_\s]?(\d{2,6})(?![A-Z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Fc2 = new(@"FC2(?:[-_\s]*PPV)?[-_\s]*(\d{5,9})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex FcShort = new(@"(?<![A-Z0-9])FC(?:[-_\s]*PPV)?[-_\s]*(\d{6,8})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex OnePondo = new(@"(?<![A-Z0-9])1PONDO[-_\s]*(\d{6})[_-](\d{3})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex TenMusume = new(@"(?<![A-Z0-9])10MUSUME[-_\s]*(\d{6})[_-](\d{2})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Paco = new(@"(?<![A-Z0-9])PACO(?:PACOMAMA)?[-_\s]*(\d{6})[_-](\d{3})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Carib = new(@"(?<![A-Z0-9])CARIB[-_\s]*(\d{6})[-_](\d{3})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Heydouga = new(@"(?<![A-Z0-9])HEYDOUGA[-_\s]*(\d{3,5})[-_](\d{3,5})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Heyzo = new(@"(?<![A-Z0-9])HEYZO[-_\s]*(?:(?:HD|FHD|SD|4K|LT)[-_\s]+)?(\d{4})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex UncensoredDate = new(@"(?<![A-Z0-9])(\d{6})([_-])(\d{2,3})(?!\d)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex C0930Family = new(@"(?<![A-Z0-9])(C0930|H0930|H4610)[-_\s]+([A-Z]{2,5})[-_\s]?(\d{3,6})(?![A-Z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex AlphaNumericStudio = new(@"(?<![A-Z0-9])(?:55(?=[Tt]28))?(T28|S2MBD|S2M|3DSVR)[-_\s]+(\d{2,6})(?![A-Z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex NumericStudio = new(@"(?<![A-Z0-9])(\d{2,4}[A-Z]{2,12})[-_\s]?(\d{2,12})(?![A-Z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Code = new(@"(?<![A-Z0-9])([A-Z]{2,12})[-_\s]?(\d{2,12})(?![A-Z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex SingleLetter = new(@"(?<![A-Z0-9-])([A-Z])-(\d{4})(?![A-Z0-9])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     public static string Normalize(string value)
     {
         string clean = WebUtility.HtmlDecode(value ?? "").Replace('（', ' ').Replace('）', ' ').Replace('(', ' ').Replace(')', ' ').Trim();
         Match fc2 = Fc2.Match(clean);
         if (fc2.Success) return $"FC2-PPV-{fc2.Groups[1].Value}";
-        Match code = Code.Match(clean.ToUpperInvariant());
-        return code.Success ? $"{code.Groups[1].Value}-{code.Groups[2].Value}" : clean.ToUpperInvariant().Replace('_', '-');
+        Match fcShort = FcShort.Match(clean);
+        if (fcShort.Success) return $"FC2-PPV-{fcShort.Groups[1].Value}";
+        Match pondo = OnePondo.Match(clean);
+        if (pondo.Success) return $"1PONDO-{pondo.Groups[1].Value}_{pondo.Groups[2].Value}";
+        Match musume = TenMusume.Match(clean);
+        if (musume.Success) return $"10MUSUME-{musume.Groups[1].Value}_{musume.Groups[2].Value}";
+        Match paco = Paco.Match(clean);
+        if (paco.Success) return $"PACO-{paco.Groups[1].Value}_{paco.Groups[2].Value}";
+        Match carib = Carib.Match(clean);
+        if (carib.Success) return $"CARIB-{carib.Groups[1].Value}-{carib.Groups[2].Value}";
+        Match heydouga = Heydouga.Match(clean);
+        if (heydouga.Success) return $"HEYDOUGA-{heydouga.Groups[1].Value}-{heydouga.Groups[2].Value}";
+        Match heyzo = Heyzo.Match(clean);
+        if (heyzo.Success) return $"HEYZO-{heyzo.Groups[1].Value}";
+        Match uncDate = UncensoredDate.Match(clean);
+        if (uncDate.Success) return $"{uncDate.Groups[1].Value}{uncDate.Groups[2].Value}{uncDate.Groups[3].Value}";
+
+        string upper = clean.ToUpperInvariant();
+        Match c0930 = C0930Family.Match(upper);
+        if (c0930.Success) return $"{c0930.Groups[1].Value}-{c0930.Groups[2].Value}{c0930.Groups[3].Value}";
+        Match alphaNum = AlphaNumericStudio.Match(upper);
+        if (alphaNum.Success) return $"{alphaNum.Groups[1].Value}-{alphaNum.Groups[2].Value}";
+        Match numericStudio = NumericStudio.Match(upper);
+        if (numericStudio.Success) return $"{numericStudio.Groups[1].Value}-{numericStudio.Groups[2].Value}";
+        Match code = Code.Match(upper);
+        if (code.Success) return $"{code.Groups[1].Value}-{code.Groups[2].Value}";
+        Match single = SingleLetter.Match(upper);
+        if (single.Success) return $"{single.Groups[1].Value}-{single.Groups[2].Value}";
+        return upper.Replace('_', '-');
     }
+
     public static bool IsUnsupported(string value) => value.StartsWith("FC2-", StringComparison.OrdinalIgnoreCase);
+
+    internal static IReadOnlyList<string> DirectPathSlugs(string normalized)
+    {
+        if (string.IsNullOrWhiteSpace(normalized)) return [];
+        Match siteDate = Regex.Match(normalized.Trim(), @"^(?:1PONDO|CARIB|10MUSUME|PACO)-(\d{6}[_-]\d{2,3})$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (siteDate.Success) return [siteDate.Groups[1].Value];
+        return MovieNumberFallback.QueryCandidates(normalized);
+    }
+
+    internal static bool IsLikelyUncensored(string normalized) =>
+        normalized.StartsWith("HEYZO-", StringComparison.OrdinalIgnoreCase)
+        || normalized.StartsWith("1PONDO-", StringComparison.OrdinalIgnoreCase)
+        || normalized.StartsWith("CARIB-", StringComparison.OrdinalIgnoreCase)
+        || normalized.StartsWith("10MUSUME-", StringComparison.OrdinalIgnoreCase)
+        || normalized.StartsWith("PACO-", StringComparison.OrdinalIgnoreCase)
+        || normalized.StartsWith("HEYDOUGA-", StringComparison.OrdinalIgnoreCase)
+        || Regex.IsMatch(normalized, @"^\d{6}[_-]\d{2,3}$", RegexOptions.CultureInvariant)
+        || Regex.IsMatch(normalized, @"^[NK]\d{4}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static bool CodeMatches(string left, string right)
+    {
+        string a = Normalize(left);
+        string b = Normalize(right);
+        if (Comparable(a).Equals(Comparable(b), StringComparison.OrdinalIgnoreCase)) return true;
+        if (Comparable(StripUncensoredSite(a)).Equals(Comparable(StripUncensoredSite(b)), StringComparison.OrdinalIgnoreCase)) return true;
+        Match la = Regex.Match(a, @"^((?:\d{2,4})?[A-Z]{2,12})-?(\d{2,12})$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        Match rb = Regex.Match(b, @"^((?:\d{2,4})?[A-Z]{2,12})-?(\d{2,12})$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (la.Success && rb.Success && la.Groups[1].Value.Equals(rb.Groups[1].Value, StringComparison.OrdinalIgnoreCase)) {
+            string ld = la.Groups[2].Value, rd = rb.Groups[2].Value;
+            if (ld.Length >= 3 && rd.Length >= 3 && ld.TrimStart('0').Equals(rd.TrimStart('0'), StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private static string StripUncensoredSite(string code) =>
+        Regex.Replace(code, @"^(?:1PONDO|CARIB|10MUSUME|PACO)-", "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static string Comparable(string value) => value.Replace("-", "").Replace("_", "").Replace(" ", "").Trim().ToUpperInvariant();
 }
 
 internal static class JavBusParser
 {
     private static readonly Regex H3 = new(@"<h3[^>]*>(.*?)</h3>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
-    private static readonly Regex BigImage = new(@"class\s*=\s*[""'][^""']*bigImage[^""']*[""'][^>]*href\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex BigImage = new(@"<a\b(?=(?:[^>]*?\bclass\s*=\s*[""'][^""']*\bbigImage\b[^""']*[""']))(?=(?:[^>]*?\bhref\s*=\s*[""']([^""']+)[""']))[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex Sample = new(@"<a\b(?=(?:[^>]*?\bclass\s*=\s*[""'][^""']*\bsample-box\b[^""']*[""']))(?=(?:[^>]*?\bhref\s*=\s*[""']([^""']+)[""']))[^>]*>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex MovieBox = new(@"<a\b(?=(?:[^>]*?\bclass\s*=\s*[""'][^""']*\bmovie-box\b[^""']*[""']))(?=(?:[^>]*?\bhref\s*=\s*[""']([^""']+)[""']))[^>]*>(.*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex DateTag = new(@"<date\b[^>]*>(.*?)</date>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex Genre = new(@"href\s*=\s*[""'][^""']*/genre/[^""']+[""'][^>]*>(.*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex Actor = new(@"href\s*=\s*[""'][^""']*/star/[^""']+[""'][^>]*>(.*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
     private static readonly Regex ActorLink = new(@"<a\b[^>]*href\s*=\s*[""'][^""']*/star/[^""']+[""'][^>]*>(.*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
@@ -1109,12 +1480,12 @@ internal static class JavBusParser
             .Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.OrdinalIgnoreCase).Take(30)
             .Select(value => new MetadataImage("Preview", value!)));
         return new("JavBus", code, code, title, null,
-            Field(html, "導演", "导演"),
-            Field(html, "製作商", "制作商", "メーカー"),
-            Field(html, "發行商", "发行商", "レーベル"),
-            Field(html, "系列", "シリーズ"),
-            Duration(Field(html, "長度", "长度", "収録時間")),
-            Date(Field(html, "發行日期", "发行日期", "発売日")),
+            Field(html, "導演", "导演", "監督", "Director"),
+            Field(html, "製作商", "制作商", "メーカー", "Studio"),
+            Field(html, "發行商", "发行商", "レーベル", "Label"),
+            Field(html, "系列", "シリーズ", "Series"),
+            Duration(Field(html, "長度", "长度", "収録時間", "Length")),
+            Date(Field(html, "發行日期", "发行日期", "発売日", "Release Date")),
             webUrl,
             Links(Genre, html),
             Links(Actor, html),
@@ -1122,7 +1493,28 @@ internal static class JavBusParser
             ActorImages: ActorImages(html, webUrl));
     }
 
-    public static string? Code(string html) => Field(html, "識別碼", "识别码", "品番", "番号");
+    public static IReadOnlyList<(string Code, string Url)> ParseSearchResults(string html, string baseUrl)
+    {
+        var results = new List<(string Code, string Url)>();
+        foreach (Match box in MovieBox.Matches(html)) {
+            string? url = Absolute(Html(box.Groups[1].Value), baseUrl);
+            if (string.IsNullOrWhiteSpace(url)) continue;
+            Match dateMatch = DateTag.Match(box.Groups[2].Value);
+            string? cardCode = dateMatch.Success ? Html(dateMatch.Groups[1].Value) : null;
+            if (string.IsNullOrWhiteSpace(cardCode)) {
+                cardCode = Uri.TryCreate(url, UriKind.Absolute, out Uri? u)
+                    ? Uri.UnescapeDataString(u.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "")
+                    : null;
+            }
+            if (!string.IsNullOrWhiteSpace(cardCode))
+                results.Add((cardCode.Trim(), url));
+        }
+        return results;
+    }
+
+    public static string? Code(string html) => Field(html, "識別碼", "识别码", "品番", "番号", "ID");
+    public static string? CoverUrl(string html, string webUrl) => Absolute(First(BigImage, html), webUrl);
+    public static string? ReleaseDate(string html) => Date(Field(html, "發行日期", "发行日期", "発売日", "Release Date"));
     public static string? Title(string html)
     {
         string? text = Html(First(H3, html));
@@ -1135,15 +1527,22 @@ internal static class JavBusParser
     private static string? Field(string html, params string[] labels)
     {
         foreach (string label in labels) {
-            string pattern = $@"<span[^>]*class\s*=\s*[""']header[""'][^>]*>\s*{Regex.Escape(label)}\s*:?\s*</span>\s*(?:<a[^>]*>)?(.*?)(?:</a>)?\s*</p>";
+            string pattern = $@"<span[^>]*class\s*=\s*[""'][^""']*\bheader\b[^""']*[""'][^>]*>\s*{Regex.Escape(label)}\s*[:：]?\s*</span>\s*(.*?)\s*</p>";
             Match match = Regex.Match(html, pattern, RegexOptions.IgnoreCase | RegexOptions.Singleline);
             if (match.Success) {
-                string value = Html(Regex.Replace(match.Groups[1].Value, "<.*?>", " "));
+                string value = NormalizeSpace(Html(match.Groups[1].Value));
+                if (!string.IsNullOrWhiteSpace(value)) return value;
+            }
+            string twoParagraphPattern = $@"<p[^>]*class\s*=\s*[""'][^""']*\bheader\b[^""']*[""'][^>]*>\s*{Regex.Escape(label)}\s*[:：]?\s*</p>\s*<p[^>]*>(.*?)</p>";
+            Match altMatch = Regex.Match(html, twoParagraphPattern, RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            if (altMatch.Success) {
+                string value = NormalizeSpace(Html(altMatch.Groups[1].Value));
                 if (!string.IsNullOrWhiteSpace(value)) return value;
             }
         }
         return null;
     }
+    private static string NormalizeSpace(string value) => Regex.Replace(value ?? "", @"\s+", " ").Trim();
     private static IReadOnlyList<string> Links(Regex regex, string html) => regex.Matches(html).Select(match => Html(match.Groups[1].Value))
         .Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     private static IReadOnlyList<ActorImageMetadata> ActorImages(string html, string webUrl) =>

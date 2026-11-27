@@ -208,11 +208,79 @@ public sealed class MovieNumberExtractorTests
     [Theory]
     [InlineData("FC2-PPV-123456", "FC2-PPV-123456")]
     [InlineData("fc2_ppv_7654321", "FC2-PPV-7654321")]
+    [InlineData("FC-1586940", "FC2-PPV-1586940")]
+    [InlineData("FC-PPV-1586940", "FC2-PPV-1586940")]
+    [InlineData("FC1586940", "FC2-PPV-1586940")]
+    [InlineData("FC-123", "FC-123")]
     [InlineData("300MIUM-001", "300MIUM-001")]
     [InlineData("259LUXU-1234", "259LUXU-1234")]
+    [InlineData("h_237NACR-700", "NACR-700")]
+    [InlineData("heyzo_hd_1364_full", "HEYZO-1364")]
+    [InlineData("55T28-600", "T28-600")]
+    [InlineData("C0930-KI240101", "C0930-KI240101")]
     public void NormalizerPreservesFc2PpvAndNumericStudioPrefixes(string input, string expected)
     {
         Assert.Equal(expected, MovieCodeNormalizer.Normalize(input));
+    }
+
+    [Theory]
+    [InlineData("FC-1586940.mp4", "FC2-PPV-1586940", "FcPpvShorthand")]
+    [InlineData("FC-PPV-1586940.mp4", "FC2-PPV-1586940", "FcPpvShorthand")]
+    [InlineData("FC1586940.mp4", "FC2-PPV-1586940", "FcPpvShorthand")]
+    [InlineData("FC-123.mp4", "FC-123", "StandardSeparated")]
+    [InlineData("865URKN-01402.mp4", "865URKN-01402", "NumericStudioSeparated")]
+    [InlineData("908JDH-007.mp4", "908JDH-007", "NumericStudioSeparated")]
+    [InlineData("h_237NACR-700.mp4", "NACR-700", "StandardSeparated")]
+    [InlineData("h_237nacr00700.mp4", "NACR-700", "StandardCompact")]
+    [InlineData("HEYZO-1364.mp4", "HEYZO-1364", "Heyzo")]
+    [InlineData("heyzo_hd_1364_full.mp4", "HEYZO-1364", "Heyzo")]
+    [InlineData("T28-600.mp4", "T28-600", "AlphaNumericStudio")]
+    [InlineData("55T28-600.mp4", "T28-600", "AlphaNumericStudio")]
+    [InlineData("S2MBD-001.mp4", "S2MBD-001", "AlphaNumericStudio")]
+    [InlineData("3DSVR-0123.mp4", "3DSVR-0123", "AlphaNumericStudio")]
+    [InlineData("10musume-123014_01.mp4", "10MUSUME-123014_01", "TenMusume")]
+    [InlineData("pacopacomama-030416_512.mp4", "PACO-030416_512", "Pacopacomama")]
+    [InlineData("c0930-ki240101.mp4", "C0930-KI240101", "C0930Family")]
+    [InlineData("h4610-ori-1234.mp4", "H4610-ORI1234", "C0930Family")]
+    public void ExtractsExtendedStudioAndPlatformFormats(string source, string expected, string expectedRule)
+    {
+        MovieNumberExtractionResult result = Create().Extract(source);
+        Assert.Equal(expected, result.NormalizedNumber);
+        Assert.Contains(expectedRule, result.MatchedRule ?? string.Empty, StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Warnings, w => w.StartsWith("MultipleCandidates", StringComparison.Ordinal));
+        Assert.True(result.Confidence >= Create().MinimumAutoSyncConfidence);
+    }
+
+    [Theory]
+    [InlineData("G3109.mp4")]
+    public void KeepsCompactSingleLetterNonWhitelistUnrecognized(string source)
+    {
+        MovieNumberExtractionResult result = Create().Extract(source);
+        Assert.Null(result.NormalizedNumber);
+        Assert.Equal(0, result.Confidence);
+    }
+
+    [Fact]
+    public void FallbackCandidatesAndEquivalenceHandleNumericPrefixesAndLeadingZerosSafely()
+    {
+        Assert.Equal(["865URKN-01402", "URKN-01402", "URKN-1402"], MovieNumberFallback.QueryCandidates("865URKN-01402"));
+        Assert.Equal(["908JDH-007", "JDH-007"], MovieNumberFallback.QueryCandidates("908JDH-007"));
+        Assert.Equal(["URKN-01402", "URKN-1402"], MovieNumberFallback.QueryCandidates("URKN-01402"));
+        Assert.Equal(["ABP-123"], MovieNumberFallback.QueryCandidates("ABP-123"));
+        Assert.Equal(["HEYZO-1364"], MovieNumberFallback.QueryCandidates("HEYZO-1364"));
+
+        MovieNumberExtractor extractor = Create();
+        Assert.True(extractor.AreEquivalent("865URKN-01402", "URKN-01402", "h_865urkn01402"));
+        Assert.True(extractor.AreEquivalent("865URKN-01402", "URKN-01402", "https://www.javbus.com/URKN-01402"));
+        Assert.True(extractor.AreEquivalent("865URKN-01402", "URKN-1402", "urkn01402"));
+        Assert.True(extractor.AreEquivalent("908JDH-007", "JDH-007", "https://www.javbus.com/JDH-007"));
+        Assert.True(extractor.AreEquivalent("908JDH-007", "JDH-007", "JDH-007"));
+        Assert.False(extractor.AreEquivalent("908JDH-007", "JDH-008", "JDH-008"));
+        Assert.False(extractor.AreEquivalent("908JDH-007", "XJDH-007", "XJDH-007"));
+        Assert.True(extractor.AreEquivalent("FC2-PPV-1586940", "1586940"));
+        Assert.True(extractor.AreEquivalent("FC2-PPV-1586940", "PPV-1586940"));
+        Assert.False(extractor.AreEquivalent("FC2-PPV-1586940", "1586941"));
+        Assert.False(extractor.AreEquivalent("IPX-991", "991"));
     }
 
     private static MovieNumberExtractor Create() => new(FindRuleFile());

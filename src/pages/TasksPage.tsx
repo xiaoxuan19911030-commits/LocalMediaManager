@@ -6,15 +6,17 @@ import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import ErrorRoundedIcon from '@mui/icons-material/ErrorRounded'
 import HourglassTopRoundedIcon from '@mui/icons-material/HourglassTopRounded'
 import ListAltRoundedIcon from '@mui/icons-material/ListAltRounded'
+import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import ReplayRoundedIcon from '@mui/icons-material/ReplayRounded'
-import { Alert, Box, Button, Card, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, LinearProgress, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Card, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { EmptyState, StatCard } from '@/components/ProductComponents'
 import { TaskStatusBadge } from '@/components/workspace/StatusBadges'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
 import type { TaskItem, TaskLogItem } from '@/types/media'
 import { serialPoll } from '@/services/serialPoll'
 import { bridge } from '@/services/bridge'
@@ -34,6 +36,7 @@ const taskNames: Record<string, string> = {
   ActorProfileComplete: '演员资料补全',
   MetadataCompletion: '元数据补全',
   MetadataRepair: '元数据修复预演',
+  SidecarImport: '导入 MDCX/Emby 资料',
   ImageCacheRebuild: '图片缓存重建',
   GeneratedCover: '备用封面生成',
   Organizer: '批量整理',
@@ -62,6 +65,7 @@ const sourceNames: Record<string, string> = {
   GeneratedCover: 'FFmpeg / 本地 AI',
   ActorProfileComplete: '演员资料',
   MetadataCompletion: 'Provider Pipeline',
+  SidecarImport: '本地 NFO/图片',
 }
 
 const statusOptions = [
@@ -179,6 +183,8 @@ export default function TasksPage() {
   const [page, setPage] = useState(0)
   const [total, setTotal] = useState(0)
   const [counts, setCounts] = useState<{ type: string; status: string; count: number }[]>([])
+  const { isMobile } = useMobileLayout()
+  const [mobileBulkAnchor, setMobileBulkAnchor] = useState<HTMLElement | null>(null)
   const logsAbortRef = useRef<AbortController | undefined>(undefined)
   const pollAbortRef = useRef<AbortController | undefined>(undefined)
 
@@ -401,31 +407,82 @@ export default function TasksPage() {
     ? <Button variant="contained" color="error" startIcon={<CancelRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => setBulkAction('cancel')} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除执行中的任务</Button>
     : <Button variant="contained" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(statusFilter === 'preview' ? 'preview' : 'terminal'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{statusFilter === 'preview' ? '丢弃预演' : '清除终态任务'}</Button>
 
-  const stats = tasks && <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 1.5 }}>
-    <StatCard label="任务总数" value={counts.reduce((sum, item) => sum + item.count, 0)} icon={<HourglassTopRoundedIcon/>}/>
-    <StatCard label="活动任务" value={active} icon={<HourglassTopRoundedIcon/>} tone="primary.main"/>
-    <StatCard label="已完成" value={completed} icon={<CheckCircleRoundedIcon/>} tone="success.main"/>
-    <StatCard label="部分错误" value={warning} icon={<ErrorRoundedIcon/>} tone="warning.main"/>
-    <StatCard label="失败" value={failed} icon={<ErrorRoundedIcon/>} tone="error.main"/>
+  const stats = tasks && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(5, minmax(0, 1fr))', sm: 'repeat(5, minmax(0, 1fr))', md: 'repeat(auto-fit,minmax(180px,1fr))' }, gap: { xs: 0.5, sm: 1.5 } }}>
+    <StatCard dense label="任务总数" value={counts.reduce((sum, item) => sum + item.count, 0)} icon={<HourglassTopRoundedIcon/>}/>
+    <StatCard dense label="活动任务" value={active} icon={<HourglassTopRoundedIcon/>} tone="primary.main"/>
+    <StatCard dense label="已完成" value={completed} icon={<CheckCircleRoundedIcon/>} tone="success.main"/>
+    <StatCard dense label="部分错误" value={warning} icon={<ErrorRoundedIcon/>} tone="warning.main"/>
+    <StatCard dense label="失败" value={failed} icon={<ErrorRoundedIcon/>} tone="error.main"/>
   </Box>
-  const filters = <Stack direction="row" spacing={1.25} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
-    <TextField select size="small" label="状态" value={statusFilter} onChange={event => { setPage(0); setStatusFilter(event.target.value as StatusFilter) }} sx={{ width: { xs: '100%', sm: 180 } }}>
-      {statusOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
-    </TextField>
-    <TextField select size="small" label="类型" value={typeFilter} onChange={event => { setPage(0); setTypeFilter(event.target.value) }} sx={{ width: { xs: '100%', sm: 180 } }}>
-      {typeOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
-    </TextField>
-    <Box sx={{ flex: 1, minWidth: { xs: '100%', sm: 16 } }}/>
-    {queuedCount === 0 && pausedCount > 0 ? (
-      <Button variant="outlined" color="primary" startIcon={<PlayArrowRoundedIcon/>} disabled={busy !== undefined} onClick={() => void resumeQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>继续已暂停任务 ({pausedCount})</Button>
-    ) : (
-      <Button variant="outlined" color="warning" startIcon={<PauseRoundedIcon/>} disabled={busy !== undefined || queuedCount === 0} onClick={() => void pauseQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{queuedCount > 0 ? `暂停排队任务 (${queuedCount})` : '暂停排队任务'}</Button>
-    )}
-    <Button variant="outlined" color="info" startIcon={<ReplayRoundedIcon/>} disabled={busy !== undefined || retryableCount === 0} onClick={() => void retryFailed()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>重试失败任务</Button>
-    <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || pendingCount === 0} onClick={() => { setCleanupTarget('pending'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除未开始任务</Button>
-    <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || !counts.length} onClick={() => { setCleanupTarget('all-tasks'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除所有任务</Button>
-    {mainButton}
-  </Stack>
+  const filters = isMobile ? (
+    <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) auto', gap: 0.75, alignItems: 'center', width: '100%' }}>
+      <TextField select size="small" label="状态" value={statusFilter} onChange={event => { setPage(0); setStatusFilter(event.target.value as StatusFilter) }} sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 34 } }}>
+        {statusOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
+      </TextField>
+      <TextField select size="small" label="类型" value={typeFilter} onChange={event => { setPage(0); setTypeFilter(event.target.value) }} sx={{ minWidth: 0, '& .MuiInputBase-root': { height: 34 } }}>
+        {typeOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
+      </TextField>
+      <Button
+        size="small"
+        variant="outlined"
+        endIcon={<MoreVertRoundedIcon fontSize="small"/>}
+        disabled={busy !== undefined}
+        onClick={(event) => setMobileBulkAnchor(event.currentTarget)}
+        sx={{ height: 34, px: 1, whiteSpace: 'nowrap' }}
+      >
+        批量操作
+      </Button>
+      <Menu anchorEl={mobileBulkAnchor} open={Boolean(mobileBulkAnchor)} onClose={() => setMobileBulkAnchor(null)}>
+        {queuedCount === 0 && pausedCount > 0 ? (
+          <MenuItem disabled={busy !== undefined} onClick={() => { setMobileBulkAnchor(null); void resumeQueued() }}>
+            <ListItemIcon sx={{ minWidth: 32 }}><PlayArrowRoundedIcon fontSize="small"/></ListItemIcon>
+            <ListItemText primary={`继续已暂停任务 (${pausedCount})`}/>
+          </MenuItem>
+        ) : (
+          <MenuItem disabled={busy !== undefined || queuedCount === 0} onClick={() => { setMobileBulkAnchor(null); void pauseQueued() }}>
+            <ListItemIcon sx={{ minWidth: 32 }}><PauseRoundedIcon fontSize="small" color="warning"/></ListItemIcon>
+            <ListItemText primary={queuedCount > 0 ? `暂停排队任务 (${queuedCount})` : '暂停排队任务'}/>
+          </MenuItem>
+        )}
+        <MenuItem disabled={busy !== undefined || retryableCount === 0} onClick={() => { setMobileBulkAnchor(null); void retryFailed() }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><ReplayRoundedIcon fontSize="small" color="info"/></ListItemIcon>
+          <ListItemText primary="重试失败任务"/>
+        </MenuItem>
+        <Divider/>
+        <MenuItem disabled={busy !== undefined || pendingCount === 0} onClick={() => { setMobileBulkAnchor(null); setCleanupTarget('pending'); setBulkAction('cleanup') }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><DeleteSweepRoundedIcon fontSize="small" color="error"/></ListItemIcon>
+          <ListItemText primary="清除未开始任务"/>
+        </MenuItem>
+        <MenuItem disabled={mainButtonDisabled} onClick={() => { setMobileBulkAnchor(null); if (mainButtonIsCancel) { setBulkAction('cancel') } else { setCleanupTarget(statusFilter === 'preview' ? 'preview' : 'terminal'); setBulkAction('cleanup') } }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><DeleteSweepRoundedIcon fontSize="small" color="error"/></ListItemIcon>
+          <ListItemText primary={mainButtonIsCancel ? '清除执行中的任务' : (statusFilter === 'preview' ? '丢弃预演' : '清除终态任务')}/>
+        </MenuItem>
+        <MenuItem disabled={busy !== undefined || !counts.length} onClick={() => { setMobileBulkAnchor(null); setCleanupTarget('all-tasks'); setBulkAction('cleanup') }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><DeleteSweepRoundedIcon fontSize="small" color="error"/></ListItemIcon>
+          <ListItemText primary="清除所有任务" sx={{ color: 'error.main' }}/>
+        </MenuItem>
+      </Menu>
+    </Box>
+  ) : (
+    <Stack direction="row" spacing={1.25} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', width: '100%' }}>
+      <TextField select size="small" label="状态" value={statusFilter} onChange={event => { setPage(0); setStatusFilter(event.target.value as StatusFilter) }} sx={{ width: 180 }}>
+        {statusOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
+      </TextField>
+      <TextField select size="small" label="类型" value={typeFilter} onChange={event => { setPage(0); setTypeFilter(event.target.value) }} sx={{ width: 180 }}>
+        {typeOptions.map(option => <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>)}
+      </TextField>
+      <Box sx={{ flex: 1, minWidth: 16 }}/>
+      {queuedCount === 0 && pausedCount > 0 ? (
+        <Button variant="outlined" color="primary" startIcon={<PlayArrowRoundedIcon/>} disabled={busy !== undefined} onClick={() => void resumeQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>继续已暂停任务 ({pausedCount})</Button>
+      ) : (
+        <Button variant="outlined" color="warning" startIcon={<PauseRoundedIcon/>} disabled={busy !== undefined || queuedCount === 0} onClick={() => void pauseQueued()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{queuedCount > 0 ? `暂停排队任务 (${queuedCount})` : '暂停排队任务'}</Button>
+      )}
+      <Button variant="outlined" color="info" startIcon={<ReplayRoundedIcon/>} disabled={busy !== undefined || retryableCount === 0} onClick={() => void retryFailed()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>重试失败任务</Button>
+      <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || pendingCount === 0} onClick={() => { setCleanupTarget('pending'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除未开始任务</Button>
+      <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || !counts.length} onClick={() => { setCleanupTarget('all-tasks'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除所有任务</Button>
+      {mainButton}
+    </Stack>
+  )
 
   return <WorkspacePage title="任务中心" description="统一查看扫描、同步、截图和文件操作等长任务。" stats={stats} filters={filters} activeFilterCount={(statusFilter !== 'all' ? 1 : 0) + (typeFilter !== 'all' ? 1 : 0)} onClearFilters={() => { setPage(0); setStatusFilter('all'); setTypeFilter('all') }} loading={!tasks && !error} error={error} primaryActions={[refreshAction(() => void load(false))]}>
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
@@ -440,6 +497,7 @@ export default function TasksPage() {
 }
 
 function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovie }: { task: TaskItem; busy?: number; onMutate: (task: TaskItem, action: 'pause' | 'resume' | 'retry') => void; onCancel: () => void; onDelete: () => void; onLogs: () => void; onOpenMovie: (movieId: number) => void }) {
+  const { isMobile } = useMobileLayout()
   const complete = task.status === 'Completed'
   const completedWithErrors = ['CompletedWithErrors', 'CompletedWithWarnings', 'NoResult', 'Blocked'].includes(task.status)
   const failedTask = task.status === 'Failed'
@@ -458,13 +516,8 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
   const progressLabel = noActionableItems ? '无可处理项目 · 预检完成'
     : task.status === 'PreviewReady' ? `预检完成 · ${task.totalItems} 项待确认`
       : `${completedItems}/${task.totalItems} · ${progress.toFixed(0)}%`
-  return <Card sx={{ p: 2 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 115px minmax(160px,1fr) minmax(170px,1.1fr) 155px auto' }, gap: 2, alignItems: 'center' }}>
-    <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}><Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'}/><Typography sx={{ fontWeight: 750 }}>{labelForType(task.type)}</Typography></Box>
-    <TaskStatusBadge status={task.status}/>
-    <Box sx={{ minWidth: 0 }}>{task.currentMovieId ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={task.name} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block', '&:hover': { textDecoration: 'underline' } }}>{task.name}</Typography> : <Typography noWrap title={task.name}>{task.name}</Typography>}<Typography variant="caption" color="text.secondary">{task.provider || sourceNames[task.type] || '本地任务'}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''}</Typography></Box>
-    <Box><LinearProgress variant="determinate" value={progress}/><Typography variant="caption" color="text.secondary">{progressLabel}</Typography></Box>
-    <Typography variant="body2" color="text.secondary">{formatDate(task.createdAt)}</Typography>
-    <Stack direction="row" spacing={0.25}>
+  const actionButtons = (compact = false) => (
+    <Stack direction="row" spacing={compact ? 0 : 0.25} sx={{ flexShrink: 0, ...(compact ? { '& .MuiIconButton-root': { p: 0.4 }, '& .MuiSvgIcon-root': { fontSize: 18 } } : {}) }}>
       {canPause && <Tooltip title="暂停"><span><IconButton size="small" aria-label="暂停任务" disabled={busy === task.id} onClick={() => onMutate(task, 'pause')}><PauseRoundedIcon/></IconButton></span></Tooltip>}
       {canResume && <Tooltip title="继续"><span><IconButton size="small" aria-label="继续任务" disabled={busy === task.id} onClick={() => onMutate(task, 'resume')}><PlayArrowRoundedIcon/></IconButton></span></Tooltip>}
       {canRetry && <Tooltip title="重试"><span><IconButton size="small" aria-label="重试任务" disabled={busy === task.id} onClick={() => onMutate(task, 'retry')}><ReplayRoundedIcon/></IconButton></span></Tooltip>}
@@ -472,7 +525,40 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
       {(canDelete || preview) && <Tooltip title={preview ? '丢弃预检计划' : '删除记录'}><span><IconButton size="small" aria-label={preview ? '丢弃预检计划' : '删除任务记录'} color="error" disabled={busy === task.id} onClick={onDelete}><DeleteOutlineRoundedIcon/></IconButton></span></Tooltip>}
       <Tooltip title="查看日志"><IconButton size="small" aria-label="查看任务日志" onClick={onLogs}><ListAltRoundedIcon/></IconButton></Tooltip>
     </Stack>
-  </Box>{task.resultSummary && !task.errorMessage && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>{task.resultSummary}</Typography>}{task.errorMessage && <Alert severity={failedTask ? 'error' : 'warning'} sx={{ mt: 1.5 }}>{task.errorMessage}</Alert>}</Card>
+  )
+  if (isMobile) {
+    return <Card sx={{ p: 1.1 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.65, minWidth: 0 }}>
+        <Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'} sx={{ fontSize: 18, flexShrink: 0 }}/>
+        <Typography noWrap sx={{ fontWeight: 700, fontSize: '0.84rem' }}>{labelForType(task.type)}</Typography>
+        <Box sx={{ flexShrink: 0 }}><TaskStatusBadge status={task.status}/></Box>
+        <Box sx={{ flex: 1 }}/>
+        {actionButtons(true)}
+      </Box>
+      <Box sx={{ mt: 0.45, minWidth: 0 }}>
+        {task.currentMovieId
+          ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={task.name} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', fontSize: '0.78rem', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block' }}>{task.name}</Typography>
+          : <Typography noWrap title={task.name} sx={{ fontSize: '0.78rem' }}>{task.name}</Typography>}
+        <Typography variant="caption" color="text.secondary" noWrap sx={{ display: 'block', fontSize: '0.68rem' }}>
+          {task.provider || sourceNames[task.type] || '本地任务'}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''} · {formatDate(task.createdAt)}
+        </Typography>
+      </Box>
+      <Box sx={{ mt: 0.5, display: 'flex', alignItems: 'center', gap: 1 }}>
+        <LinearProgress variant="determinate" value={progress} sx={{ flex: 1, height: 4, borderRadius: 99 }}/>
+        <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, fontSize: '0.68rem' }}>{progressLabel}</Typography>
+      </Box>
+      {task.resultSummary && !task.errorMessage && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.6 }}>{task.resultSummary}</Typography>}
+      {(task.errorMessage || task.failureLabel) && <Alert severity={failedTask ? 'error' : 'warning'} sx={{ mt: 0.75 }}>{task.failureLabel ? <><Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.76rem' }}>{task.failureLabel}</Typography>{task.failureAdvice && <Typography variant="caption" component="div" color="text.secondary">{task.failureAdvice}</Typography>}{task.errorMessage && <Typography variant="caption" component="div" color="text.secondary" sx={{ mt: 0.25, overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}</> : task.errorMessage}</Alert>}
+    </Card>
+  }
+  return <Card sx={{ p: 2 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 115px minmax(160px,1fr) minmax(170px,1.1fr) 155px auto' }, gap: 2, alignItems: 'center' }}>
+    <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}><Icon color={complete ? 'success' : completedWithErrors ? 'warning' : failedTask ? 'error' : 'primary'}/><Typography sx={{ fontWeight: 750 }}>{labelForType(task.type)}</Typography></Box>
+    <TaskStatusBadge status={task.status}/>
+    <Box sx={{ minWidth: 0 }}>{task.currentMovieId ? <Typography component="button" type="button" onClick={() => onOpenMovie(task.currentMovieId!)} noWrap title={task.name} sx={{ appearance: 'none', border: 0, bgcolor: 'transparent', p: 0, m: 0, font: 'inherit', color: 'primary.main', cursor: 'pointer', maxWidth: '100%', textAlign: 'left', display: 'block', '&:hover': { textDecoration: 'underline' } }}>{task.name}</Typography> : <Typography noWrap title={task.name}>{task.name}</Typography>}<Typography variant="caption" color="text.secondary">{task.provider || sourceNames[task.type] || '本地任务'}{task.retryCount ? ` · 重试 ${task.retryCount}` : ''}</Typography></Box>
+    <Box><LinearProgress variant="determinate" value={progress}/><Typography variant="caption" color="text.secondary">{progressLabel}</Typography></Box>
+    <Typography variant="body2" color="text.secondary">{formatDate(task.createdAt)}</Typography>
+    {actionButtons(false)}
+  </Box>{task.resultSummary && !task.errorMessage && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>{task.resultSummary}</Typography>}{(task.errorMessage || task.failureLabel) && <Alert severity={failedTask ? 'error' : 'warning'} sx={{ mt: 1.5 }}>{task.failureLabel ? <><Typography variant="body2" sx={{ fontWeight: 750 }}>{task.failureLabel}</Typography>{task.failureAdvice && <Typography variant="caption" component="div" color="text.secondary">{task.failureAdvice}</Typography>}{task.errorMessage && <Typography variant="caption" component="div" color="text.secondary" sx={{ mt: 0.25, overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}</> : task.errorMessage}</Alert>}</Card>
 }
 
 function matchesStatus(task: TaskItem, filter: StatusFilter) {

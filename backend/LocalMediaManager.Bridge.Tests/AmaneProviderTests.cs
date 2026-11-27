@@ -150,6 +150,97 @@ public sealed class AmaneProviderTests
         Assert.Equal(1, clearCalls);
     }
 
+    [Fact]
+    public async Task NumericPrefixAcceptsStrippedNumberAndFallsBackAfterNoResult()
+    {
+        var logs = new List<string>();
+        var submittedNumbers = new List<string>();
+        var provider = new AmaneProvider(new Factory((request, _) => {
+            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/api/tasks") {
+                string body = request.Content!.ReadAsStringAsync().Result;
+                using var doc = System.Text.Json.JsonDocument.Parse(body);
+                string num = doc.RootElement.GetProperty("number").GetString()!;
+                submittedNumbers.Add(num);
+                return Task.FromResult(Json(num == "865URKN-01402"
+                    ? """{"id":101,"type":"scrape","status":"failed","payload":{"number":"865URKN-01402"},"error":"未找到","result":{"type":"scrape","metadata_id":null,"outcomes":[{"site":"dmm","outcome":"failed","reason":"no_usable_metadata"}]}}"""
+                    : """{"id":102,"type":"scrape","status":"done","payload":{"number":"URKN-01402"},"result":{"type":"scrape","metadata_id":202,"outcomes":[{"site":"dmm","outcome":"ok","reason":null}]}}"""));
+            }
+            if (request.RequestUri!.AbsolutePath == "/api/tasks/102") {
+                return Task.FromResult(Json("""{"id":102,"type":"scrape","status":"done","payload":{"number":"URKN-01402"},"result":{"type":"scrape","metadata_id":202,"outcomes":[{"site":"dmm","outcome":"ok","reason":null}]}}"""));
+            }
+            if (request.RequestUri.AbsolutePath == "/api/metadata/202") {
+                return Task.FromResult(Json("""{"metadata":{"id":202,"number":"URKN-01402","title":"Fallback Hit","raw":{"dmm":{"number":"URKN-01402"}}}}"""));
+            }
+            throw new InvalidOperationException("Unexpected request: " + request.RequestUri);
+        }));
+        MetadataProviderContext context = Context(logs, timeoutSeconds: 5);
+        MetadataSearchResult candidate = Assert.Single(await provider.SearchAsync("865URKN-01402", context, default));
+
+        ProviderMetadata? metadata = await provider.GetMetadataAsync(candidate, context, default);
+        Assert.NotNull(metadata);
+        Assert.Equal("Fallback Hit", metadata!.Title);
+        Assert.Equal("URKN-01402", metadata.Code);
+        Assert.Equal(["865URKN-01402", "URKN-01402"], submittedNumbers);
+        Assert.Contains(logs, line => line.Contains("尝试回退番号：URKN-01402"));
+
+        // Direct acceptance when Amane resolves 865URKN-01402 to canonical URKN-01402 in one call.
+        var singleCallProvider = new AmaneProvider(new Factory((request, _) => {
+            if (request.Method == HttpMethod.Post)
+                return Task.FromResult(Json("""{"id":103,"type":"scrape","status":"done","payload":{"number":"865URKN-01402"},"result":{"type":"scrape","metadata_id":203,"outcomes":[{"site":"dmm","outcome":"ok"}]}}"""));
+            return Task.FromResult(Json("""{"metadata":{"id":203,"number":"URKN-01402","title":"Direct Normalized Hit","raw":{"dmm":{"number":"URKN-01402"}}}}"""));
+        }));
+        MetadataSearchResult c2 = Assert.Single(await singleCallProvider.SearchAsync("865URKN-01402", context, default));
+        ProviderMetadata? directMeta = await singleCallProvider.GetMetadataAsync(c2, context, default);
+        Assert.Equal("Direct Normalized Hit", directMeta?.Title);
+        Assert.Equal("URKN-01402", directMeta?.Code);
+    }
+
+    [Fact]
+    public async Task EmptyPosterUrlsFallsBackToThumbUrlsForFc2AndPreservesExplicitPosterUrls()
+    {
+        var logs = new List<string>();
+        var context = Context(logs, timeoutSeconds: 5);
+
+        // 1. poster_urls empty + thumb_urls present -> Poster falls back to thumb_urls, keeping Fanart and FallbackImages.
+        var fc2ThumbFallbackProvider = new AmaneProvider(new Factory((request, _) => {
+            if (request.Method == HttpMethod.Post)
+                return Task.FromResult(Json("""{"id":301,"type":"scrape","status":"done","payload":{"number":"FC2-PPV-4719763"},"result":{"type":"scrape","metadata_id":401,"outcomes":[{"site":"fc2club","outcome":"ok"}]}}"""));
+            return Task.FromResult(Json("""{"metadata":{"id":401,"number":"FC2-PPV-4719763","title":"FC2 Sample","poster_urls":[],"thumb_urls":["/api/resources/fc2thumb","https://img.example/fc2-backup.jpg"],"raw":{"fc2club":{"number":"4719763"}}}}"""));
+        }));
+        MetadataSearchResult c1 = Assert.Single(await fc2ThumbFallbackProvider.SearchAsync("FC2-PPV-4719763", context, default));
+        ProviderMetadata? m1 = await fc2ThumbFallbackProvider.GetMetadataAsync(c1, context, default);
+        Assert.NotNull(m1);
+        Assert.Contains(m1!.Images, i => i.Type == "Poster" && i.Url == "http://amane.test/api/resources/fc2thumb");
+        Assert.Contains(m1.Images, i => i.Type == "Fanart" && i.Url == "http://amane.test/api/resources/fc2thumb");
+        Assert.Contains(m1.FallbackImages!, i => i.Type == "Poster" && i.Url == "https://img.example/fc2-backup.jpg");
+        Assert.Contains(m1.FallbackImages!, i => i.Type == "Fanart" && i.Url == "https://img.example/fc2-backup.jpg");
+
+        // 2. explicit poster_urls non-empty -> Poster uses explicit URL, NOT overwritten by thumb_urls.
+        var explicitPosterProvider = new AmaneProvider(new Factory((request, _) => {
+            if (request.Method == HttpMethod.Post)
+                return Task.FromResult(Json("""{"id":302,"type":"scrape","status":"done","payload":{"number":"ABP-933"},"result":{"type":"scrape","metadata_id":402,"outcomes":[{"site":"dmm","outcome":"ok"}]}}"""));
+            return Task.FromResult(Json("""{"metadata":{"id":402,"number":"ABP-933","title":"Explicit","poster_urls":["https://img.example/explicit-poster.jpg"],"thumb_urls":["https://img.example/thumb.jpg"],"raw":{"dmm":{"number":"ABP-933"}}}}"""));
+        }));
+        MetadataSearchResult c2 = Assert.Single(await explicitPosterProvider.SearchAsync("ABP-933", context, default));
+        ProviderMetadata? m2 = await explicitPosterProvider.GetMetadataAsync(c2, context, default);
+        Assert.NotNull(m2);
+        MetadataImage poster2 = Assert.Single(m2!.Images, i => i.Type == "Poster");
+        Assert.Equal("https://img.example/explicit-poster.jpg", poster2.Url);
+        Assert.Contains(m2.Images, i => i.Type == "Fanart" && i.Url == "https://img.example/thumb.jpg");
+
+        // 3. poster_urls and thumb_urls both empty + fanart_urls present -> Poster falls back to fanart_urls.
+        var fanartFallbackProvider = new AmaneProvider(new Factory((request, _) => {
+            if (request.Method == HttpMethod.Post)
+                return Task.FromResult(Json("""{"id":303,"type":"scrape","status":"done","payload":{"number":"FC2-PPV-4719764"},"result":{"type":"scrape","metadata_id":403,"outcomes":[{"site":"fc2","outcome":"ok"}]}}"""));
+            return Task.FromResult(Json("""{"metadata":{"id":403,"number":"FC2-PPV-4719764","title":"Fanart Fallback","poster_urls":[],"thumb_urls":[],"fanart_urls":["https://img.example/fanart.jpg"],"raw":{"fc2":{"number":"FC2-PPV-4719764"}}}}"""));
+        }));
+        MetadataSearchResult c3 = Assert.Single(await fanartFallbackProvider.SearchAsync("FC2-PPV-4719764", context, default));
+        ProviderMetadata? m3 = await fanartFallbackProvider.GetMetadataAsync(c3, context, default);
+        Assert.NotNull(m3);
+        Assert.Contains(m3!.Images, i => i.Type == "Poster" && i.Url == "https://img.example/fanart.jpg");
+        Assert.Contains(m3.Images, i => i.Type == "Fanart" && i.Url == "https://img.example/fanart.jpg");
+    }
+
     private static MetadataProviderContext Context(List<string> logs, int timeoutSeconds) => new(
         new MetaTubeSettingsDto(false, "http://metatube.test", 10, false, false, false, false),
         new JavBusSettingsDto(false, 0, "https://javbus.test", 10, 0, "", false, false)) {

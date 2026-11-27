@@ -1,11 +1,77 @@
 using System.Net.Http.Headers;
 using Microsoft.Data.Sqlite;
+using SkiaSharp;
 
 namespace LocalMediaManager.Bridge;
 
 public sealed record MovieImageImportResult(PreparedFiles PreparedFiles, int MovieImagesDownloaded,
-    int ActorImagesDownloaded, IReadOnlyList<string> Warnings);
+    int ActorImagesDownloaded, IReadOnlyList<string> Warnings, bool SawPlaceholder = false);
 public sealed record ActorImageImportTarget(long ActorId, string Name, string ImageUrl, IReadOnlyList<string>? FallbackUrls = null);
+public sealed class InvalidAvatarPlaceholderException(string message) : IOException(message);
+
+public static class ActorAvatarPlaceholderDetector
+{
+    private static readonly string[] UrlMarkers = [
+        "nowprinting", "now_printing", "now-printing",
+        "noimage", "no_image", "no-image",
+        "nophoto", "no_photo", "no-photo",
+        "default_avatar", "default-avatar", "avatar_default",
+        "noavatar", "no_avatar", "no-avatar",
+        "placeholder", "blank.gif", "spacer.gif",
+        "comingsoon", "coming_soon", "coming-soon"
+    ];
+
+    public static bool IsPlaceholderUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        string target = url.Trim();
+        if (Uri.TryCreate(target, UriKind.Absolute, out Uri? uri))
+            target = uri.AbsolutePath;
+        return UrlMarkers.Any(marker => target.Contains(marker, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static Task<string?> DetectPlaceholderImageAsync(string filePath, ImageValidationResult validation,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // Keep tiny synthetic test fixtures (e.g. 1x1-16x16 PNGs) valid while catching real >=64px blank placeholders.
+        if (validation.Width < 64 || validation.Height < 64)
+            return Task.FromResult<string?>(null);
+
+        try {
+            using SKBitmap? bitmap = SKBitmap.Decode(filePath);
+            if (bitmap is null || bitmap.Width < 64 || bitmap.Height < 64)
+                return Task.FromResult<string?>(null);
+
+            const int grid = 16;
+            var samples = new List<SKColor>(grid * grid);
+            for (int y = 0; y < grid; y++) {
+                int py = Math.Clamp((int)((y + 0.5) * bitmap.Height / grid), 0, bitmap.Height - 1);
+                for (int x = 0; x < grid; x++) {
+                    int px = Math.Clamp((int)((x + 0.5) * bitmap.Width / grid), 0, bitmap.Width - 1);
+                    samples.Add(bitmap.GetPixel(px, py));
+                }
+            }
+
+            SKColor anchor = samples[0];
+            int uniformCount = 0;
+            foreach (SKColor c in samples) {
+                int dr = c.Red - anchor.Red;
+                int dg = c.Green - anchor.Green;
+                int db = c.Blue - anchor.Blue;
+                if (dr * dr + dg * dg + db * db <= 36)
+                    uniformCount++;
+            }
+            if (uniformCount >= (int)(samples.Count * 0.98))
+                return Task.FromResult<string?>("检测到纯色空白占位图，已自动拦截。");
+        } catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
+            throw;
+        } catch {
+            // Do not fail valid image import if pixel inspection encounters a codec quirk.
+        }
+        return Task.FromResult<string?>(null);
+    }
+}
 
 public sealed class MovieImageImporter(
     string databasePath,
@@ -19,16 +85,20 @@ public sealed class MovieImageImporter(
         string? restrictedOrigin = null, string? cookie = null, ProviderNetworkSettingsDto? network = null)
     {
         int actorImages = 0;
+        bool sawPlaceholder = false;
         var warnings = new List<string>();
         foreach (ActorImageMetadata actor in actors ?? []) {
             try {
                 if (await ImportActorImageAsync(actor, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie, network))
                     actorImages++;
+            } catch (InvalidAvatarPlaceholderException error) {
+                sawPlaceholder = true;
+                warnings.Add($"ActorAvatar {actor.Name}: {error.Message}");
             } catch (Exception error) when (error is not OperationCanceledException) {
                 warnings.Add($"ActorAvatar {actor.Name}: {ImageDownloadService.SafeFailureReason(error)}");
             }
         }
-        return new(new([], null, []), 0, actorImages, warnings);
+        return new(new([], null, []), 0, actorImages, warnings, sawPlaceholder);
     }
 
     public async Task<MovieImageImportResult> ImportActorImagesAsync(IReadOnlyList<ActorImageImportTarget>? actors, string provider,
@@ -36,17 +106,21 @@ public sealed class MovieImageImporter(
         string? restrictedOrigin = null, string? cookie = null, ProviderNetworkSettingsDto? network = null)
     {
         int actorImages = 0;
+        bool sawPlaceholder = false;
         var warnings = new List<string>();
         foreach (ActorImageImportTarget actor in actors ?? []) {
             try {
                 if (actor.ActorId <= 0) throw new InvalidOperationException("演员 ID 无效，未写入头像。");
                 if (await ImportActorImageAsync(actor.ActorId, actor.Name, actor.ImageUrl, provider, timeoutSeconds, overwrite, cancellationToken, bearerToken, restrictedOrigin, cookie, network, actor.FallbackUrls))
                     actorImages++;
+            } catch (InvalidAvatarPlaceholderException error) {
+                sawPlaceholder = true;
+                warnings.Add($"ActorAvatar {actor.Name}: {error.Message}");
             } catch (Exception error) when (error is not OperationCanceledException) {
                 warnings.Add($"ActorAvatar {actor.Name}: {ImageDownloadService.SafeFailureReason(error)}");
             }
         }
-        return new(new([], null, []), 0, actorImages, warnings);
+        return new(new([], null, []), 0, actorImages, warnings, sawPlaceholder);
     }
 
     private async Task<bool> ImportActorImageAsync(ActorImageMetadata actor, string provider, int timeoutSeconds,
@@ -99,6 +173,10 @@ public sealed class MovieImageImporter(
                 : [rawUrl];
 
             foreach (string candidateUrl in candidates) {
+                if (ActorAvatarPlaceholderDetector.IsPlaceholderUrl(candidateUrl)) {
+                    lastError = new InvalidAvatarPlaceholderException($"来源地址为占位图，已跳过：{candidateUrl}");
+                    continue;
+                }
                 for (int attempt = 0; attempt < 2; attempt++) {
                     string temporary = Path.Combine(directory, $"{Guid.NewGuid():N}.part");
                     try {
@@ -110,6 +188,9 @@ public sealed class MovieImageImporter(
                             await source.CopyToAsync(target, cancellationToken);
                         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(temporary, declaredType, cancellationToken);
                         if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "Actor image validation failed.");
+                        string? placeholderReason = await ActorAvatarPlaceholderDetector.DetectPlaceholderImageAsync(temporary, validation, cancellationToken);
+                        if (placeholderReason is not null)
+                            throw new InvalidAvatarPlaceholderException(placeholderReason);
                         string path = Path.Combine(directory, $"{actorId}_{SafeFileName(actorName)}{Extension(validation.ContentType)}");
                         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, null, [path], cancellationToken);
                         if (File.Exists(path) && overwrite) File.Delete(path);
@@ -246,6 +327,13 @@ public sealed class MovieImageImporter(
         command.Parameters.AddWithValue("$at", at);
         command.Parameters.AddWithValue("$content", validation.ContentType ?? "application/octet-stream");
         await command.ExecuteNonQueryAsync(cancellationToken);
+        if (await SqlitePriority.ColumnExistsAsync(connection, "Actors", "AvatarFetchStatus", cancellationToken)) {
+            await using SqliteCommand actorUpdate = connection.CreateCommand();
+            actorUpdate.CommandText = "UPDATE Actors SET AvatarFetchStatus='Ready', AvatarFetchReason=NULL, AvatarCheckedAt=$at, UpdatedAt=$at WHERE Id=$actor";
+            actorUpdate.Parameters.AddWithValue("$actor", actorId);
+            actorUpdate.Parameters.AddWithValue("$at", at);
+            await actorUpdate.ExecuteNonQueryAsync(cancellationToken);
+        }
     }
 
     private Task<SqliteConnection> OpenAsync(SqliteOpenMode mode, CancellationToken cancellationToken) =>
