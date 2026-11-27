@@ -251,6 +251,7 @@ builder.Services.AddSingleton<IMetadataProvider>(serviceProvider => new Composit
     serviceProvider.GetRequiredService<IMovieNumberExtractor>(),
     serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>()));
 builder.Services.AddSingleton<IMetadataCompletionProviderClient, MetadataCompletionProviderClient>();
+builder.Services.AddSingleton<CandidateCoverPreviewStore>();
 builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
@@ -272,7 +273,8 @@ builder.Services.AddSingleton(serviceProvider => new MetadataSyncExecutor(
     generatedCoverSettings: serviceProvider.GetRequiredService<GeneratedCoverSettingsService>(),
     httpClients: serviceProvider.GetRequiredService<IHttpClientFactory>(),
     adaptiveConcurrency: serviceProvider.GetRequiredService<AdaptiveMetadataConcurrency>(),
-    actorImageImporter: serviceProvider.GetRequiredService<MovieImageImporter>()));
+    actorImageImporter: serviceProvider.GetRequiredService<MovieImageImporter>(),
+    coverPreviews: serviceProvider.GetRequiredService<CandidateCoverPreviewStore>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataSyncExecutor>());
 builder.Services.AddSingleton<MetadataSyncAutomationHandler>();
 builder.Services.AddSingleton(serviceProvider => new LibraryScanAutomationHandler(
@@ -909,6 +911,8 @@ app.MapPost("/api/tasks/batch/retry", async (IReadOnlyList<long> taskIds, TaskCo
 app.MapPost("/api/tasks/batch/cancel-sync", async (IReadOnlyList<long> taskIds, TaskCommandService service) => Results.Ok(await service.CancelSyncBatchAsync(taskIds)));
 app.MapGet("/api/videos/{movieId:long}/sync/candidates", async (long movieId, string? query, string? source, MetadataSyncExecutor service, CancellationToken token) =>
     Results.Ok(await service.SearchCandidatesAsync(movieId, query, source, token)));
+app.MapGet("/api/videos/sync/candidate-cover/{token}", async (string token, CandidateCoverPreviewStore store, MetadataProviderSettingsService settingsService, IHttpClientFactory httpClients, CancellationToken ct) =>
+    await CandidateCoverPreviewEndpoint.FetchAsync(token, store, settingsService, httpClients, ct));
 app.MapPost("/api/videos/{movieId:long}/sync/candidate", async (long movieId, ApplyMetadataCandidateCommand command, MetadataSyncExecutor service, CancellationToken token) =>
     Results.Ok(await service.EnqueueCandidateAsync(movieId, command, token)));
 app.MapPost("/api/videos/{movieId:long}/sync", async (long movieId, string? source, MetadataSyncExecutor service) =>

@@ -7,7 +7,7 @@ namespace LocalMediaManager.Bridge;
 
 public sealed record BufferedMetadataResult(
     long TaskId, SyncMovie Movie, ProviderMetadata Metadata, PreparedFiles Files,
-    bool Overwrite, string BaseUpdatedAt);
+    bool Overwrite, string BaseUpdatedAt, bool ForceUpdateCode = false);
 
 /// <summary>
 /// Durable, bounded hand-off for completed background metadata work. Only this
@@ -98,7 +98,7 @@ public sealed class MetadataBackgroundBufferService : BackgroundService
                 await PersistAsync(connection, id, result, stoppingToken);
             Emit($"MAINWRITER_WAIT taskId={result.TaskId} timestamp={DateTimeOffset.UtcNow:O}");
             string summary = await mainWriter.ExecuteBackgroundAsync(ct => writer.ApplyAsync(
-                result.TaskId, result.Movie, result.Metadata, result.Files, result.Overwrite, ct), stoppingToken,
+                result.TaskId, result.Movie, result.Metadata, result.Files, result.Overwrite, ct, forceUpdateCode: result.ForceUpdateCode), stoppingToken,
                 $"buffer-task-{result.TaskId}");
             Emit($"MAINWRITER_TX taskId={result.TaskId} timestamp={DateTimeOffset.UtcNow:O}");
             await DeleteAsync(connection, id, stoppingToken);

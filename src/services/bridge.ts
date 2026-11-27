@@ -492,6 +492,18 @@ export const bridge = {
     const suffix = params.toString()
     return request<MetadataCandidateSearchResult>(`/api/videos/${id}/sync/candidates${suffix ? `?${suffix}` : ''}`, undefined, true, 45_000)
   },
+  fetchCandidateCoverBlob: async (coverToken: string, signal?: AbortSignal): Promise<Blob | null> => {
+    const clean = coverToken.trim()
+    if (!clean) return null
+    const headers = new Headers()
+    if (clientRuntime?.serverMode !== 'Remote') {
+      const token = await sessionToken()
+      if (token) headers.set('X-LMM-Session', token)
+    }
+    const response = await fetch(`${serverOrigin()}/api/videos/sync/candidate-cover/${encodeURIComponent(clean)}`, { headers, signal })
+    if (!response.ok) return null
+    return await response.blob()
+  },
   applyMovieSyncCandidate: (id: number, command: ApplyMetadataCandidateCommand) => request<ScanLaunchResult>(`/api/videos/${id}/sync/candidate`, { method: 'POST', body: JSON.stringify(command) }),
   previewSidecarImport: (options: import('@/types/media').SidecarImportOptions) => request<import('@/types/media').SidecarImportPreview>('/api/metadata/sidecar-import/preview', { method: 'POST', body: JSON.stringify(options) }, true, 120_000),
   executeSidecarImport: (confirmationToken: string) => request<import('@/types/media').SidecarImportLaunchResult>('/api/metadata/sidecar-import/execute', { method: 'POST', body: JSON.stringify({ confirmationToken }) }),

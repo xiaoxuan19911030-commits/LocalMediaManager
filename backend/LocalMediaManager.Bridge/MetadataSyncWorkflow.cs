@@ -11,9 +11,11 @@ namespace LocalMediaManager.Bridge;
 
 public sealed record MetadataSyncLaunchResult(long TaskId, string Status, string Message, bool Created = false);
 public sealed record MetadataCandidateDto(string Source, string Provider, string ExternalId, string Code,
-    string? Title, string? ReleaseDate, string? CoverUrl, bool ExactCodeMatch);
+    string? Title, string? ReleaseDate, string? CoverUrl, bool ExactCodeMatch, string? CoverPreviewToken = null);
 public sealed record MetadataCandidateSearchResult(long MovieId, string QueryCode,
-    IReadOnlyList<MetadataCandidateDto> Candidates, IReadOnlyList<string> Warnings);
+    IReadOnlyList<MetadataCandidateDto> Candidates, IReadOnlyList<string> Warnings,
+    string? OriginalFileName = null, IReadOnlyList<SuggestedCodeDto>? SuggestedCodes = null,
+    bool AmaneEnabled = false);
 public sealed record ApplyMetadataCandidateCommand(string Source, string Provider, string ExternalId,
     string? Code = null, bool Overwrite = true);
 public sealed record BatchTaskMutationResult(int Count, string Message);
@@ -522,7 +524,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
 public sealed class MetadataWriteService(string databasePath)
 {
     public async Task<string> ApplyAsync(long taskId, SyncMovie movie, ProviderMetadata metadata,
-        PreparedFiles files, bool overwrite, CancellationToken cancellationToken, bool markScraped = true)
+        PreparedFiles files, bool overwrite, CancellationToken cancellationToken, bool markScraped = true, bool forceUpdateCode = false)
     {
         SqliteConnection connection = await OpenAsync();
         await using SqliteConnection connectionLifetime = connection;
@@ -589,7 +591,7 @@ public sealed class MetadataWriteService(string databasePath)
         using (WriterDiagnostics.BeginStage("MW_MOVIE_WRITE", taskId.ToString(), "Movies"))
             await ExecuteAsync(connection, transaction, """
             UPDATE Movies SET
-              Code=CASE WHEN $codeLocked=1 THEN Code WHEN $overwrite=1 THEN COALESCE($code,Code) WHEN trim(ifnull(Code,''))='' OR $normalizeCode=1 THEN $code ELSE Code END,
+              Code=CASE WHEN $forceUpdateCode=1 THEN COALESCE($code,Code) WHEN $codeLocked=1 THEN Code WHEN $overwrite=1 THEN COALESCE($code,Code) WHEN trim(ifnull(Code,''))='' OR $normalizeCode=1 THEN $code ELSE Code END,
               Title=CASE WHEN $titleLocked=1 THEN Title WHEN $overwrite=1 THEN COALESCE($title,Title) WHEN trim(ifnull(Title,''))='' OR Title=Code THEN COALESCE($title,Title) ELSE Title END,
               OriginalTitle=CASE WHEN $originalLocked=1 THEN OriginalTitle WHEN $overwrite=1 THEN COALESCE($original,OriginalTitle) WHEN trim(ifnull(OriginalTitle,''))='' THEN $original ELSE OriginalTitle END,
               SortTitle=CASE WHEN $titleLocked=1 THEN SortTitle WHEN $overwrite=1 THEN COALESCE($title,SortTitle) WHEN trim(ifnull(SortTitle,''))='' OR SortTitle=Code THEN COALESCE($title,SortTitle) ELSE SortTitle END,
@@ -604,6 +606,7 @@ public sealed class MetadataWriteService(string databasePath)
             """, ("$code", metadata.Code), ("$title", metadata.Title), ("$description", metadata.Description),
             ("$original", metadata.OriginalTitle), ("$release", metadata.ReleaseDate), ("$duration", metadata.DurationSeconds),
             ("$rating", metadata.Rating), ("$nfo", files.NfoPath), ("$overwrite", overwrite ? 1 : 0),
+            ("$forceUpdateCode", forceUpdateCode ? 1 : 0),
             ("$codeLocked", codeManuallyLocked ? 1 : 0), ("$titleLocked", titleManuallyLocked ? 1 : 0),
             ("$originalLocked", originalTitleManuallyLocked ? 1 : 0), ("$descriptionLocked", descriptionManuallyLocked ? 1 : 0),
             ("$releaseLocked", releaseDateManuallyLocked ? 1 : 0), ("$durationLocked", durationManuallyLocked ? 1 : 0),
@@ -837,7 +840,8 @@ public sealed partial class MetadataSyncExecutor(
     GeneratedCoverSettingsService? generatedCoverSettings = null,
     IHttpClientFactory? httpClients = null,
     AdaptiveMetadataConcurrency? adaptiveConcurrency = null,
-    MovieImageImporter? actorImageImporter = null) : BackgroundService
+    MovieImageImporter? actorImageImporter = null,
+    CandidateCoverPreviewStore? coverPreviews = null) : BackgroundService
 {
     private readonly IHttpClientFactory? httpClientFactory = httpClients;
     // The worker pool is only the upper bound for whole movie workflows. Actual
@@ -980,17 +984,33 @@ public sealed partial class MetadataSyncExecutor(
         if (string.IsNullOrWhiteSpace(effectiveQuery))
             throw new ArgumentException("请输入要搜索的番号。");
 
+        string? originalFileName = string.IsNullOrWhiteSpace(movie.PrimaryFile)
+            ? null
+            : CandidateNumberSuggester.ExtractBaseFileName(movie.PrimaryFile);
+        IReadOnlyList<SuggestedCodeDto> suggestedCodes = CandidateNumberSuggester.Suggest(
+            movie.Code, effectiveQuery, originalFileName);
+
         MetadataProviderContext context = (await ReadProviderContextAsync(cancellationToken)) with {
             PreferredSource = normalizedSource,
         };
+        if (string.Equals(normalizedSource, "Amane", StringComparison.OrdinalIgnoreCase)) {
+            if (!context.Amane.Enabled)
+                return new(movieId, effectiveQuery, [], ["Amane 未启用，请先在「设置 → 插件」中启用。"],
+                    originalFileName, suggestedCodes, false);
+            return new(movieId, effectiveQuery, [], [], originalFileName, suggestedCodes, true);
+        }
+
         bool hasSearchable = normalizedSource switch {
             "MetaTube" => context.MetaTube.Enabled,
             "JavBus" => context.JavBus.Enabled,
-            "Amane" => context.Amane.Enabled,
             _ => context.MetaTube.Enabled || context.JavBus.Enabled,
         };
-        if (!hasSearchable)
-            return new(movieId, effectiveQuery, [], ["当前未启用 MetaTube 或 JavBus 数据源，请先在「设置 → 插件」中启用。"]);
+        if (!hasSearchable) {
+            string warning = context.Amane.Enabled && normalizedSource is null
+                ? "MetaTube 与 JavBus 未启用；可直接点击「用 Amane 按此番号同步」发起异步刮削。"
+                : "当前未启用任何元数据源，请先在「设置 → 插件」中启用。";
+            return new(movieId, effectiveQuery, [], [warning], originalFileName, suggestedCodes, context.Amane.Enabled);
+        }
 
         IReadOnlyList<MetadataSearchResult> raw;
         IReadOnlyList<string> warnings;
@@ -1010,14 +1030,15 @@ public sealed partial class MetadataSyncExecutor(
                     : (normalizedSource ?? (item.Provider.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? "JavBus" : "MetaTube"));
                 bool exact = JavBusCode.Normalize(item.Code).Equals(comparableQuery, StringComparison.OrdinalIgnoreCase)
                     || (movieNumberExtractor?.AreEquivalent(effectiveQuery, item.Code, item.ExternalId) ?? false);
+                string? previewToken = coverPreviews?.Register(item.CoverUrl, itemSource);
                 return new MetadataCandidateDto(itemSource, item.Provider, item.ExternalId, item.Code,
-                    item.Title, item.ReleaseDate, item.CoverUrl, exact);
+                    item.Title, item.ReleaseDate, item.CoverUrl, exact, previewToken);
             })
             .DistinctBy(item => $"{item.Source}\0{item.Provider}\0{item.ExternalId}", StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(item => item.ExactCodeMatch)
             .ThenBy(item => item.Source.Equals("MetaTube", StringComparison.OrdinalIgnoreCase) ? 0 : item.Source.Equals("JavBus", StringComparison.OrdinalIgnoreCase) ? 1 : 2)
             .ToArray();
-        return new(movieId, effectiveQuery, candidates, warnings);
+        return new(movieId, effectiveQuery, candidates, warnings, originalFileName, suggestedCodes, context.Amane.Enabled);
     }
 
     public async Task<MetadataSyncLaunchResult> EnqueueCandidateAsync(long movieId, ApplyMetadataCandidateCommand command,
@@ -1027,6 +1048,12 @@ public sealed partial class MetadataSyncExecutor(
             ?? throw new ArgumentException("请指定有效的候选来源（MetaTube、JavBus 或 Amane）。");
         string selectedProvider = command.Provider?.Trim() ?? "";
         string selectedExternalId = command.ExternalId?.Trim() ?? "";
+        string? selectedCode = string.IsNullOrWhiteSpace(command.Code) ? null : command.Code.Trim();
+        if (normalizedSource.Equals("Amane", StringComparison.OrdinalIgnoreCase)) {
+            selectedCode = AmaneApiClient.NormalizeNumber(!string.IsNullOrWhiteSpace(selectedCode) ? selectedCode : selectedExternalId);
+            selectedProvider = "Amane";
+            selectedExternalId = selectedCode;
+        }
         if (string.IsNullOrWhiteSpace(selectedProvider) || string.IsNullOrWhiteSpace(selectedExternalId))
             throw new ArgumentException("候选元数据缺少 Provider 或 ExternalId。");
 
@@ -1042,7 +1069,7 @@ public sealed partial class MetadataSyncExecutor(
             Source = normalizedSource,
             SelectedProvider = selectedProvider,
             SelectedExternalId = selectedExternalId,
-            SelectedCode = string.IsNullOrWhiteSpace(command.Code) ? null : command.Code.Trim(),
+            SelectedCode = selectedCode,
         });
         long id = await InsertIdAsync(connection, transaction, """
             INSERT INTO Tasks(TaskType,Status,Stage,Provider,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
@@ -1076,7 +1103,18 @@ public sealed partial class MetadataSyncExecutor(
             throw new InvalidOperationException("非标准媒体库影片不执行番号刮削或 Provider 元数据同步；仅支持截图任务。");
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video'", ("$id", movieId)) == 0)
             throw new InvalidOperationException("当前影片没有主媒体关联，不能创建同步任务。");
-        return movie;
+        string? primaryFile = null;
+        await using (var fileCmd = connection.CreateCommand()) {
+            fileCmd.CommandText = "SELECT FilePath, FileName FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 AND MediaType='Video' ORDER BY CASE WHEN COALESCE(ExistsState,'')<>'Missing' THEN 0 ELSE 1 END, Id LIMIT 1";
+            fileCmd.Parameters.AddWithValue("$id", movieId);
+            await using var fileReader = await fileCmd.ExecuteReaderAsync(cancellationToken);
+            if (await fileReader.ReadAsync(cancellationToken)) {
+                string? filePath = fileReader.IsDBNull(0) ? null : fileReader.GetString(0);
+                string? fileName = fileReader.IsDBNull(1) ? null : fileReader.GetString(1);
+                primaryFile = !string.IsNullOrWhiteSpace(filePath) ? filePath : fileName;
+            }
+        }
+        return movie with { PrimaryFile = primaryFile };
     }
     public async Task<MetadataSyncLaunchResult> EnqueueAsync(long movieId, string trigger, bool overwrite = false, string? source = null, IReadOnlyList<string>? targetFields = null) {
         await using var connection = await OpenAsync();
@@ -1375,8 +1413,9 @@ public sealed partial class MetadataSyncExecutor(
             bool isManualCandidate = taskPayload.IsManualCandidate;
             MovieNumberExtractionResult? extraction = isManualCandidate ? null : movieNumberExtractor?.Extract(movie.Code);
             string? normalizedCode = isManualCandidate
-                ? (!string.IsNullOrWhiteSpace(movie.Code) ? movie.Code.Trim() : taskPayload.SelectedCode?.Trim())
+                ? (!string.IsNullOrWhiteSpace(taskPayload.SelectedCode) ? taskPayload.SelectedCode.Trim() : movie.Code?.Trim())
                 : (extraction?.NormalizedNumber ?? NormalizeSyncCode(movie.Code));
+            bool forceUpdateCode = isManualCandidate && !string.IsNullOrWhiteSpace(taskPayload.SelectedCode);
             if (!isManualCandidate && !string.IsNullOrWhiteSpace(extraction?.NormalizedNumber)
                 && extraction.Confidence < movieNumberExtractor!.MinimumAutoSyncConfidence)
                 throw new MetadataProviderBlockedException($"番号识别置信度 {extraction.Confidence:0.00} 低于自动同步阈值 {movieNumberExtractor.MinimumAutoSyncConfidence:0.00}。");
@@ -1579,7 +1618,7 @@ public sealed partial class MetadataSyncExecutor(
             string? currentUpdatedAt = await ReadUpdatedAtAsync(movie.Id, cancellationToken);
             SyncMovie writeMovie = movie with { BaseUpdatedAt = currentUpdatedAt };
             string summary = await ApplyLocalMetadataAsync(taskId, writeMovie, metadata,
-                new(savedImages, nfoPath, createdPaths), overwrite, cancellationToken);
+                new(savedImages, nfoPath, createdPaths), overwrite, cancellationToken, forceUpdateCode);
             if (summary.StartsWith("后台结果已过期", StringComparison.Ordinal)) {
                 await SafeDeleteAsync(createdPaths);
                 await logs.EnqueueDetachedAsync(taskId, "Warning", summary, cancellationToken);
@@ -1624,20 +1663,20 @@ public sealed partial class MetadataSyncExecutor(
     }
 
     private async Task<string> ApplyLocalMetadataAsync(long taskId, SyncMovie movie, ProviderMetadata metadata,
-        PreparedFiles assets, bool overwrite, CancellationToken cancellationToken)
+        PreparedFiles assets, bool overwrite, CancellationToken cancellationToken, bool forceUpdateCode = false)
     {
         if (adaptiveConcurrency is null)
             return buffer is null
-                ? await writer.ApplyAsync(taskId, movie, metadata, assets, overwrite, cancellationToken)
+                ? await writer.ApplyAsync(taskId, movie, metadata, assets, overwrite, cancellationToken, forceUpdateCode: forceUpdateCode)
                 : await buffer.EnqueueAndWaitAsync(new BufferedMetadataResult(
-                    taskId, movie, metadata, assets, overwrite, movie.BaseUpdatedAt ?? string.Empty), cancellationToken);
+                    taskId, movie, metadata, assets, overwrite, movie.BaseUpdatedAt ?? string.Empty, forceUpdateCode), cancellationToken);
         using IDisposable lease = await adaptiveConcurrency.EnterAsync(MetadataConcurrencyLane.LocalMetadataParse, cancellationToken);
         try
         {
             string result = buffer is null
-                ? await writer.ApplyAsync(taskId, movie, metadata, assets, overwrite, cancellationToken)
+                ? await writer.ApplyAsync(taskId, movie, metadata, assets, overwrite, cancellationToken, forceUpdateCode: forceUpdateCode)
                 : await buffer.EnqueueAndWaitAsync(new BufferedMetadataResult(
-                    taskId, movie, metadata, assets, overwrite, movie.BaseUpdatedAt ?? string.Empty), cancellationToken);
+                    taskId, movie, metadata, assets, overwrite, movie.BaseUpdatedAt ?? string.Empty, forceUpdateCode), cancellationToken);
             adaptiveConcurrency.ReportSuccess(MetadataConcurrencyLane.LocalMetadataParse);
             return result;
         }

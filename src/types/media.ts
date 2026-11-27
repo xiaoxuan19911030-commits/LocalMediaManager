@@ -209,6 +209,12 @@ export interface SyncFailureSummary {
   failedAt?: string
 }
 
+export interface SuggestedMovieCode {
+  code: string
+  kind: string
+  reason: string
+}
+
 export interface MetadataCandidate {
   source: string
   provider: string
@@ -217,6 +223,7 @@ export interface MetadataCandidate {
   title?: string
   releaseDate?: string
   coverUrl?: string
+  coverPreviewToken?: string
   exactCodeMatch: boolean
 }
 
@@ -225,6 +232,9 @@ export interface MetadataCandidateSearchResult {
   queryCode: string
   candidates: MetadataCandidate[]
   warnings: string[]
+  originalFileName?: string
+  suggestedCodes?: SuggestedMovieCode[]
+  amaneEnabled?: boolean
 }
 
 export interface ApplyMetadataCandidateCommand {

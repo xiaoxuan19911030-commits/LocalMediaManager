@@ -2246,6 +2246,7 @@ export default function MovieDetailPage() {
       open={candidateDialogOpen}
       movieId={movie.id}
       initialCode={movie.code}
+      originalFileName={primaryFile?.fileName}
       onClose={() => setCandidateDialogOpen(false)}
       onApplied={(result) => {
         setCandidateDialogOpen(false)

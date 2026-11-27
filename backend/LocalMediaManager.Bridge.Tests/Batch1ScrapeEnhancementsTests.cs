@@ -299,7 +299,113 @@ public sealed class Batch1ScrapeEnhancementsTests : IAsyncLifetime
             javBus.TestSingleUrlAsync(new("not-a-url"), ProviderNetworkSettingsDto.Default, CancellationToken.None));
     }
 
-    private MetadataSyncExecutor CreateExecutor(IHttpClientFactory metaTubeHttp, IHttpClientFactory javBusHttp)
+    [Fact]
+    public void CandidateNumberSuggesterRestoresMissingAAndMissingFFromCodeAndFilename()
+    {
+        Assert.Contains(CandidateNumberSuggester.Suggest("VEM-172", "VEM-172", "VEM-172.mp4"), s => s.Code == "VEMA-172");
+        Assert.Contains(CandidateNumberSuggester.Suggest("STRS-210", "STRS-210", "STRS-210.mp4"), s => s.Code == "STARS-210");
+        Assert.Contains(CandidateNumberSuggester.Suggest("CWD-278", "CWD-278", "CWD-278.mp4"), s => s.Code == "CAWD-278");
+        Assert.Contains(CandidateNumberSuggester.Suggest("WNZ-959", "WNZ-959", "WNZ-959.mp4"), s => s.Code == "WANZ-959");
+        Assert.Contains(CandidateNumberSuggester.Suggest("OCS-020", "OCS-020", "OCS-020.mp4"), s => s.Code == "FOCS-020");
+
+        IReadOnlyList<SuggestedCodeDto> fromFilename = CandidateNumberSuggester.Suggest(
+            "AVAV-77", "AVAV-77", @"X:\downloads\[AVAV-77] CWD-278_HD.mp4");
+        Assert.Contains(fromFilename, s => s.Code == "CAWD-278");
+        Assert.Contains(fromFilename, s => s.Code == "CWD-278");
+
+        IReadOnlyList<SuggestedCodeDto> simplified = CandidateNumberSuggester.Suggest(
+            "865URKN-01402", "865URKN-01402", "865URKN-01402.mp4");
+        Assert.Contains(simplified, s => s.Code == "URKN-01402" && s.Kind == "简化");
+    }
+
+    [Fact]
+    public async Task SearchCandidatesReturnsOriginalFileNameSuggestionsAndCoverPreviewToken()
+    {
+        await SeedMovieAsync(1, "VEM-172");
+        await ConfigureProvidersAsync(metaTubeEnabled: false, javBusEnabled: false);
+        await using (SqliteConnection conn = await OpenAsync()) {
+            await using var tx = await conn.BeginTransactionAsync();
+            await MetadataProviderSettingsService.StoreAmaneAsync(conn, tx, SettingsDefaults.Amane with { Enabled = true, BaseUrl = "http://127.0.0.1:5800" });
+            await tx.CommitAsync();
+        }
+        new MetadataProviderSettingsService(Database).InvalidateCache();
+
+        var coverStore = new CandidateCoverPreviewStore();
+        MetadataSyncExecutor executor = CreateExecutor(new FakeHttpClientFactory(_ => NotFound()), new FakeHttpClientFactory(_ => NotFound()), coverStore);
+
+        MetadataCandidateSearchResult amaneOnlyResult = await executor.SearchCandidatesAsync(1, "VEM-172", null, CancellationToken.None);
+        Assert.True(amaneOnlyResult.AmaneEnabled);
+        Assert.Equal("VEM-172.mp4", amaneOnlyResult.OriginalFileName);
+        Assert.Contains(amaneOnlyResult.SuggestedCodes ?? [], s => s.Code == "VEMA-172");
+        Assert.Contains(amaneOnlyResult.Warnings, w => w.Contains("Amane"));
+
+        await ConfigureProvidersAsync(metaTubeEnabled: true, javBusEnabled: false);
+        var mtHttp = new FakeHttpClientFactory(request => request.RequestUri!.AbsolutePath.EndsWith("/search", StringComparison.OrdinalIgnoreCase)
+            ? JsonOk("""{"data":[{"provider":"FANZA","id":"vema-1","number":"VEMA-172","title":"VEMA Title","thumb_url":"https://img.example/vema.jpg"}]}""")
+            : NotFound());
+        MetadataSyncExecutor mtExecutor = CreateExecutor(mtHttp, new FakeHttpClientFactory(_ => NotFound()), coverStore);
+
+        MetadataCandidateSearchResult found = await mtExecutor.SearchCandidatesAsync(1, "VEMA-172", null, CancellationToken.None);
+        MetadataCandidateDto candidate = Assert.Single(found.Candidates);
+        Assert.False(string.IsNullOrWhiteSpace(candidate.CoverPreviewToken));
+        Assert.True(coverStore.TryResolve(candidate.CoverPreviewToken!, out Uri resolvedUri, out string resolvedSource));
+        Assert.Equal("https://img.example/vema.jpg", resolvedUri.ToString());
+        Assert.Equal("MetaTube", resolvedSource);
+        Assert.False(coverStore.TryResolve("deadbeefdeadbeefdeadbeefdeadbeef", out _, out _));
+    }
+
+    [Fact]
+    public async Task ManualCandidateUpdatesMovieCodeEvenInNonOverwriteModeAndSupportsAmaneDirectSync()
+    {
+        await SeedMovieAsync(1, "VEM-172");
+        await ConfigureProvidersAsync(metaTubeEnabled: true, javBusEnabled: false);
+
+        var metaTubeHttp = new FakeHttpClientFactory(request => {
+            if (request.RequestUri!.AbsolutePath.Equals("/v1/movies/FANZA/vema-172", StringComparison.OrdinalIgnoreCase)) {
+                return JsonOk("""{"data":{"provider":"FANZA","id":"vema-172","number":"VEMA-172","title":"Restored VEMA Title","release_date":"2024-01-01"}}""");
+            }
+            return NotFound();
+        });
+        MetadataSyncExecutor executor = CreateExecutor(metaTubeHttp, new FakeHttpClientFactory(_ => NotFound()));
+
+        MetadataSyncLaunchResult launched = await executor.EnqueueCandidateAsync(1,
+            new("MetaTube", "FANZA", "vema-172", "VEMA-172", Overwrite: false), CancellationToken.None);
+        Assert.True(launched.Created);
+        await RunSyncTaskAsync(executor, launched.TaskId);
+
+        MovieDetailDto? updated = await ProductReader.ReadMovieAsync(Database, "http://127.0.0.1:47831", 1);
+        Assert.NotNull(updated);
+        Assert.Equal("VEMA-172", updated!.Code);
+        Assert.Equal("Restored VEMA Title", updated.Title);
+
+        await SeedMovieAsync(2, "FC-4719763");
+        await using (SqliteConnection conn = await OpenAsync()) {
+            await using var tx = await conn.BeginTransactionAsync();
+            await MetadataProviderSettingsService.StoreAmaneAsync(conn, tx, SettingsDefaults.Amane with { Enabled = true, BaseUrl = "http://127.0.0.1:5800", ApiToken = "" });
+            await tx.CommitAsync();
+        }
+        new MetadataProviderSettingsService(Database).InvalidateCache();
+
+        var amaneHttp = new FakeHttpClientFactory(request => {
+            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/api/tasks")
+                return JsonOk("""{"id":77,"type":"scrape","status":"done","payload":{"number":"FC2-PPV-4719763"},"result":{"type":"scrape","metadata_id":88,"outcomes":[{"site":"fc2club","outcome":"ok"}]}}""");
+            if (request.RequestUri!.AbsolutePath == "/api/metadata/88")
+                return JsonOk("""{"metadata":{"id":88,"number":"FC2-PPV-4719763","title":"Amane FC2 Candidate Title","raw":{"fc2club":{"number":"4719763"}}}}""");
+            return NotFound();
+        });
+        MetadataSyncExecutor amaneExecutor = CreateExecutor(amaneHttp, new FakeHttpClientFactory(_ => NotFound()));
+        MetadataSyncLaunchResult amaneLaunched = await amaneExecutor.EnqueueCandidateAsync(2,
+            new("Amane", "Amane", "FC2-PPV-4719763", "FC-4719763", Overwrite: true), CancellationToken.None);
+        Assert.True(amaneLaunched.Created);
+        await RunSyncTaskAsync(amaneExecutor, amaneLaunched.TaskId);
+
+        MovieDetailDto? amaneMovie = await ProductReader.ReadMovieAsync(Database, "http://127.0.0.1:47831", 2);
+        Assert.NotNull(amaneMovie);
+        Assert.Equal("FC2-PPV-4719763", amaneMovie!.Code);
+        Assert.Equal("Amane FC2 Candidate Title", amaneMovie.Title);
+    }
+
+    private MetadataSyncExecutor CreateExecutor(IHttpClientFactory metaTubeHttp, IHttpClientFactory javBusHttp, CandidateCoverPreviewStore? coverPreviews = null)
     {
         var settings = new MetadataProviderSettingsService(Database);
         var metaTube = new MetaTubeProvider(metaTubeHttp);
@@ -322,14 +428,15 @@ public sealed class Batch1ScrapeEnhancementsTests : IAsyncLifetime
             new NfoService(Database, resolver),
             new TaskLogService(Database),
             movieNumberExtractor: extractor,
-            autoSyncFailures: new MetadataAutoSyncFailureService(Database));
+            autoSyncFailures: new MetadataAutoSyncFailureService(Database),
+            coverPreviews: coverPreviews);
     }
 
     private async Task SeedMovieAsync(long id, string code)
     {
         await using SqliteConnection conn = await OpenAsync();
         string at = DateTimeOffset.UtcNow.ToString("O");
-        await ExecuteAsync(conn, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,IsFolder,CreatedAt,UpdatedAt) VALUES(1,'Std',1,0,'Standard',0,$at,$at)", ("$at", at));
+        await ExecuteAsync(conn, "INSERT OR IGNORE INTO Libraries(Id,Name,IsEnabled,SortOrder,LibraryType,IsFolder,CreatedAt,UpdatedAt) VALUES(1,'Std',1,0,'Standard',0,$at,$at)", ("$at", at));
         await ExecuteAsync(conn, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES($id,$code,$code,0,0,'pending','Test',$at,$at)", ("$id", id), ("$code", code), ("$at", at));
         string path = $"Z:\\Videos\\{code}.mp4";
         await ExecuteAsync(conn, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES($movie,1,$path,$path,$name,'Video','Local',1,'Present',$at,$at)",
