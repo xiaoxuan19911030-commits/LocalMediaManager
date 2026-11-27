@@ -1235,6 +1235,115 @@ public sealed class LibraryWorkflowServiceTests : IAsyncLifetime
             "ParentLib", null, true, [new(otherParent)], nameof(LibraryType.Local))));
     }
 
+    [Fact]
+    public async Task StaleSecondaryMissingLinksAreReportedAndCleanedWithoutDeletingLiveMovie()
+    {
+        await using (var schemaConn = await Open()) {
+            await Execute(schemaConn, await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", "0032_ManualMovieGroups.sql")));
+        }
+
+        string livePrimaryPath = Path.Combine(MediaRoot, "LIVE-101.mp4");
+        string liveSecondaryPath = Path.Combine(MediaRoot, "LIVE-102-sec.mp4");
+        await File.WriteAllBytesAsync(livePrimaryPath, [1, 2, 3, 4]);
+        await File.WriteAllBytesAsync(liveSecondaryPath, [5, 6, 7, 8]);
+
+        LibraryMutationResult lib = await service.CreateLibraryAsync(new("StaleLinksLib", null, true, [new(MediaRoot)], nameof(LibraryType.Standard)));
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var seed = await Open()) {
+            await Execute(seed, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,CreatedAt,UpdatedAt)
+                VALUES (101,'LIVE-101','主在次缺',0,0,'pending',$at,$at),
+                       (102,'LIVE-102','主缺次在',0,0,'pending',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,MediaType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES (1001,101,$lib,$p1,$p1Norm,'LIVE-101.mp4','Video',1,'Present',$at,$at),
+                       (1002,101,$lib,'M:\gone-part2.mp4','m:\gone-part2.mp4','gone-part2.mp4','Video',0,'Missing',$at,$at),
+                       (1003,102,$lib,'M:\gone-main.mp4','m:\gone-main.mp4','gone-main.mp4','Video',1,'Missing',$at,$at),
+                       (1004,102,$lib,$p2,$p2Norm,'LIVE-102-sec.mp4','Video',0,'Present',$at,$at);
+                """,
+                ("$lib", lib.Id),
+                ("$p1", livePrimaryPath), ("$p1Norm", livePrimaryPath.ToLowerInvariant()),
+                ("$p2", liveSecondaryPath), ("$p2Norm", liveSecondaryPath.ToLowerInvariant()),
+                ("$at", at));
+        }
+
+        IReadOnlyList<LibraryDto> libraries = await ProductReader.ReadLibrariesAsync(Database);
+        LibraryDto libDto = Assert.Single(libraries, l => l.Id == lib.Id);
+        Assert.Equal(1, libDto.MissingCount);
+        Assert.Equal(2, libDto.MissingFileCount);
+
+        MissingMoviesPurgePreview preview = await service.PreviewMissingMoviesPurgeAsync(
+            new(LibraryId: lib.Id, ProtectRatedOrFavorite: true, CleanStaleMissingFileLinks: true));
+        Assert.Equal(0, preview.TotalMissingMovies);
+        Assert.Equal(0, preview.TargetDeleteCount);
+        Assert.Equal(2, preview.StaleMissingFileCount);
+        Assert.Equal(2, preview.StaleSamplePaths!.Count);
+
+        MissingMoviesPurgeResult purgeResult = await service.ExecuteMissingMoviesPurgeAsync(
+            new(null, lib.Id, null, null, true, preview.ConfirmationToken, 0, CleanStaleMissingFileLinks: true, ExpectedStaleFileCount: 2));
+        Assert.Equal(0, purgeResult.DeletedMovies);
+        Assert.Equal(2, purgeResult.RemovedStaleFileLinks);
+        Assert.Equal(0, purgeResult.RemainingMissingMovies);
+
+        await using var verify = await Open();
+        Assert.Equal(2, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id IN (101,102)"));
+        Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE ExistsState='Missing'"));
+        Assert.Equal(1, await Scalar(verify, "SELECT IsPrimary FROM MediaFiles WHERE Id=1004"));
+        Assert.True(File.Exists(livePrimaryPath));
+        Assert.True(File.Exists(liveSecondaryPath));
+    }
+
+    [Fact]
+    public async Task ScanSyncsCaseOnlyFilenameMismatchInPlaceAndClassifiesFailedScanTask()
+    {
+        string diskPath = Path.Combine(MediaRoot, "snos-210.mp4");
+        byte[] content = Enumerable.Range(0, 2048).Select(i => (byte)(i % 193)).ToArray();
+        await File.WriteAllBytesAsync(diskPath, content);
+        string fingerprint = await MediaFileIdentity.ComputeStableFingerprintAsync(diskPath, content.Length);
+
+        var extractorService = new LibraryWorkflowService(Database, new MovieNumberExtractor(FindMovieNumberRules()));
+        LibraryMutationResult lib = await extractorService.CreateLibraryAsync(new("CaseSyncLib", null, true, [new(MediaRoot)], nameof(LibraryType.Standard)));
+
+        string dbUpperPath = Path.Combine(MediaRoot, "SNOS-210.mp4");
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var seed = await Open()) {
+            await Execute(seed, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,CreatedAt,UpdatedAt)
+                VALUES(210,'SNOS-210','SNOS-210',0,0,'pending',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,FileHash,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt)
+                VALUES(210,210,$lib,$fp,$norm,'SNOS-210.mp4','.mp4',$sz,$hash,'Video','Local',1,'Present',$at,$at);
+                """,
+                ("$lib", lib.Id),
+                ("$fp", dbUpperPath),
+                ("$norm", dbUpperPath.ToUpperInvariant()),
+                ("$sz", content.Length),
+                ("$hash", fingerprint),
+                ("$at", at));
+        }
+
+        ScanLaunchResult scan = await extractorService.StartScanAsync(lib.Id, new(FullScan: true, AutoSync: false));
+        Assert.True(await extractorService.RunQueuedScanForTestsAsync(scan.TaskId));
+        Assert.Equal("Completed", await WaitForTask(scan.TaskId));
+
+        await using (var verify = await Open()) {
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM MediaFiles WHERE MovieId=210"));
+            Assert.Equal("snos-210.mp4", await TextScalar(verify, "SELECT FileName FROM MediaFiles WHERE Id=210"));
+            Assert.Equal(Path.GetFullPath(diskPath), await TextScalar(verify, "SELECT FilePath FROM MediaFiles WHERE Id=210"));
+
+            await Execute(verify, """
+                INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,ErrorMessage,PayloadJson,CreatedAt,UpdatedAt)
+                VALUES('Scan','Failed','Failed',100,10,10,$err,$payload,$at,$at)
+                """,
+                ("$err", "1 项导入失败（snos-210.mp4：同目录存在仅大小写不同的同名文件）；其余项目已安全完成。"),
+                ("$payload", $"{{\"LibraryId\":{lib.Id}}}"),
+                ("$at", at));
+        }
+
+        TaskPageDto page = await ProductReader.ReadTasksPageAsync(Database, 20, 0, "failed", "Scan");
+        TaskDto failedScan = Assert.Single(page.Items);
+        Assert.Equal("存在同目录同名/大小写冲突文件", failedScan.FailureLabel);
+        Assert.Contains("查看日志", failedScan.FailureAdvice);
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

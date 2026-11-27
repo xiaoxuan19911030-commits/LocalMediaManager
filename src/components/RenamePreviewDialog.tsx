@@ -349,13 +349,13 @@ export function RenamePreviewDialog({
       let activePreview = preview
       if (!activePreview || isDirty) {
         activePreview = await runValidation(activePreview)
-        if (activePreview.conflictItems > 0 || activePreview.validItems === 0) {
-          setLocalError('已完成重新校验，但仍存在冲突或无可重命名项目，请修正后再确认。')
+        if (activePreview.validItems === 0) {
+          setLocalError('当前没有可执行的重命名项目，请修正冲突后再确认。')
           return
         }
       }
-      if (activePreview.validItems === 0 || activePreview.conflictItems > 0) {
-        setLocalError('存在冲突或无可执行项目，请先修改。')
+      if (activePreview.validItems === 0) {
+        setLocalError('当前没有可执行的重命名项目，请修正冲突后再确认。')
         return
       }
       const chosenLearnRules = learnSuggestions.filter((rule) => selectedLearnKeys.has(learnRuleKey(rule)))
@@ -363,6 +363,7 @@ export function RenamePreviewDialog({
         syncCleanTitles: hasUncodedOrEdited && syncCleanTitles,
         linkDetectedActors: detectedActorCount > 0 && linkDetectedActors,
         learnRules: chosenLearnRules.length > 0 ? chosenLearnRules : undefined,
+        skipConflicts: activePreview.conflictItems > 0,
       })
       previewTrackerRef.current.markExecuted(activePreview.taskId)
       if (chosenLearnRules.length > 0) {
@@ -427,7 +428,7 @@ export function RenamePreviewDialog({
   const hasBothGroups = uncodedItems.length > 0 && codedItems.length > 0
   const codedConflictCount = codedItems.filter((item) => hasUnresolvedConflict(item)).length
 
-  const canConfirm = Boolean(preview) && unresolvedConflictCount === 0 && (isDirty || preview!.validItems > 0)
+  const canConfirm = Boolean(preview) && (isDirty || effectiveValidCount > 0)
 
   const softBadgeSx = (tone: 'success' | 'error' | 'warning' | 'primary') => ({
     px: 1,
@@ -575,9 +576,18 @@ export function RenamePreviewDialog({
         )}
 
         {hasConflict && (
-          <Typography variant="caption" color="error.main" sx={{ display: 'block', mt: 0.4, fontWeight: 500 }}>
-            {item.conflict}
-          </Typography>
+          <Box sx={{ mt: 0.4 }}>
+            <Typography variant="caption" color="error.main" sx={{ display: 'block', fontWeight: 500 }}>
+              {item.conflict}
+            </Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.15 }}>
+              {item.conflict?.includes('源文件不存在')
+                ? '提示：该记录对应的旧文件已不在磁盘上，建议先在「媒体库」重新扫描或点击「清理缺失记录」；本次可直接跳过继续重命名其余文件。'
+                : (item.conflict?.includes('目标已存在') || item.conflict?.includes('重复目标路径') || item.conflict?.includes('已有相同目标路径'))
+                  ? '提示：可点击上方新文件名手动微调，或直接跳过冲突项先重命名其余文件。'
+                  : '提示：可点击上方新文件名手动微调，或直接跳过该冲突项执行其余文件。'}
+            </Typography>
+          </Box>
         )}
       </Box>
     )
@@ -916,7 +926,11 @@ export function RenamePreviewDialog({
 
       <DialogActions sx={{ px: 2, py: 1.25, justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
         <Typography variant="caption" color="text.secondary">
-          {isDirty ? `已修改 ${dirtyCount} 项，确认时将自动校验` : '尚未改动磁盘文件'}
+          {isDirty
+            ? `已修改 ${dirtyCount} 项，确认时将自动校验`
+            : unresolvedConflictCount > 0 && effectiveValidCount > 0
+              ? `将跳过 ${unresolvedConflictCount} 项冲突，仅重命名其余 ${effectiveValidCount} 项`
+              : '尚未改动磁盘文件'}
         </Typography>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           {modifiedCount > 0 && (
@@ -945,13 +959,15 @@ export function RenamePreviewDialog({
           >
             {submitting
               ? '处理中…'
-              : unresolvedConflictCount > 0
-                ? `请先处理 ${unresolvedConflictCount} 项冲突`
+              : !isDirty && effectiveValidCount === 0
+                ? (unresolvedConflictCount > 0 ? `无可执行项（${unresolvedConflictCount} 项冲突）` : '无可执行项')
                 : isDirty
-                  ? '校验并确认重命名'
-                  : allItems.length > 1
-                    ? `确认重命名 (${effectiveValidCount})`
-                    : '确认重命名'}
+                  ? (unresolvedConflictCount > 0 ? '校验并重命名（跳过剩余冲突）' : '校验并确认重命名')
+                  : unresolvedConflictCount > 0
+                    ? `跳过 ${unresolvedConflictCount} 项冲突，执行其余 ${effectiveValidCount} 项`
+                    : allItems.length > 1
+                      ? `确认重命名 (${effectiveValidCount})`
+                      : '确认重命名'}
           </Button>
         </Stack>
       </DialogActions>

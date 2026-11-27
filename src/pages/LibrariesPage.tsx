@@ -80,7 +80,7 @@ export default function LibrariesPage() {
 
   const totals = useMemo(() => ({
     movies: libraries?.[0]?.uniqueMovieCount ?? 0,
-    missing: libraries?.reduce((sum, item) => sum + item.missingCount, 0) ?? 0,
+    missing: libraries?.reduce((sum, item) => sum + Math.max(item.missingCount, item.missingFileCount ?? 0), 0) ?? 0,
     folders: libraries?.reduce((sum, item) => sum + item.folders.length, 0) ?? 0,
   }), [libraries])
 
@@ -136,6 +136,8 @@ export default function LibrariesPage() {
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
     <SidecarImportDialog open={Boolean(sidecarLibrary)} initialLibraryId={sidecarLibrary?.id} initialLibraryName={sidecarLibrary?.name} onClose={() => setSidecarLibrary(undefined)} onCompleted={() => void load()}/>
     {libraries && (libraries.length ? <Stack spacing={1.5}>{libraries.map(library => {
+      const missingFileCount = library.missingFileCount ?? library.missingCount
+      const staleSecondaryCount = Math.max(0, missingFileCount - library.missingCount)
       const health = Math.round((library.movieCount - library.missingCount) / Math.max(1, library.movieCount) * 100)
       const remoteServerMode = isWebClient() || clientCapabilities().isRemoteServer
       const sourceLabel = library.sourceType === 'RemoteMount' ? '远程挂载' : remoteServerMode ? 'NAS 本地' : '本机本地'
@@ -165,7 +167,7 @@ export default function LibrariesPage() {
                   </span>
                 </Tooltip>
               )}
-              <Button size="small" variant="outlined" color="warning" startIcon={<DeleteSweepRoundedIcon/>} disabled={library.missingCount === 0 || busy} onClick={() => setPurgeMissingLibrary({ id: library.id, name: library.name })}>清理缺失记录</Button>
+              <Button size="small" variant="outlined" color="warning" startIcon={<DeleteSweepRoundedIcon/>} disabled={(library.missingCount === 0 && missingFileCount === 0) || busy} onClick={() => setPurgeMissingLibrary({ id: library.id, name: library.name })}>清理缺失记录</Button>
               <Tooltip title="编辑媒体库"><IconButton aria-label="编辑媒体库" onClick={() => openEdit(library)}><EditRoundedIcon/></IconButton></Tooltip>
               <Tooltip title="删除媒体库定义"><IconButton aria-label="删除媒体库定义" color="error" onClick={() => void previewDelete(library.id)}><DeleteOutlineRoundedIcon/></IconButton></Tooltip>
             </>}
@@ -181,7 +183,18 @@ export default function LibrariesPage() {
           <LinearProgress variant={activeScan.progress > 0 ? 'determinate' : 'indeterminate'} value={Math.max(0, Math.min(100, activeScan.progress))}/>
         </Box>}
         {!online && <Alert severity="warning" sx={{ mb: 2 }}>{library.sourceType === 'RemoteMount' ? '远程媒体库上次扫描时不可访问' : 'NAS 本地目录上次扫描时不可访问'}，已跳过该次扫描；现有影片不会删除，已入库影片仍可播放。请重新扫描以更新状态。</Alert>}
-        <HealthMeter label="文件可用率" value={health} detail={`${library.missingCount} 个缺失`} tone={health > 95 ? 'success' : health > 80 ? 'warning' : 'error'}/>
+        <HealthMeter
+          label="文件可用率"
+          value={health}
+          detail={library.missingCount > 0 && staleSecondaryCount > 0
+            ? `${library.missingCount} 部缺失 · ${staleSecondaryCount} 条失效副文件`
+            : library.missingCount > 0
+              ? `${library.missingCount} 个缺失`
+              : staleSecondaryCount > 0
+                ? `${staleSecondaryCount} 条失效副文件记录`
+                : '0 个缺失'}
+          tone={health > 95 && staleSecondaryCount === 0 ? 'success' : health > 80 ? 'warning' : 'error'}
+        />
       </CardContent></Card>
     })}</Stack> : <EmptyState title="没有媒体库" description="新建媒体库并添加至少一个绝对路径来源文件夹，即可开始扫描。"/>)}
     <LibraryEditor editor={editor} editorError={editorError} busy={busy} setEditor={(value) => { if (!value) setEditorError(''); setEditor(value) }} updateEditor={updateEditor} updateFolder={updateFolder} save={save}/>
@@ -212,7 +225,7 @@ export default function LibrariesPage() {
             <ListItemText primary="导入资料"/>
           </MenuItem>,
         ] : []),
-        <MenuItem key="purge-missing" disabled={mobileMenu.library.missingCount === 0 || busy} onClick={() => { const lib = mobileMenu.library; setMobileMenu(undefined); setPurgeMissingLibrary({ id: lib.id, name: lib.name }) }}>
+        <MenuItem key="purge-missing" disabled={(mobileMenu.library.missingCount === 0 && (mobileMenu.library.missingFileCount ?? mobileMenu.library.missingCount) === 0) || busy} onClick={() => { const lib = mobileMenu.library; setMobileMenu(undefined); setPurgeMissingLibrary({ id: lib.id, name: lib.name }) }}>
           <ListItemIcon sx={{ minWidth: 32 }}><DeleteSweepRoundedIcon fontSize="small" color="warning"/></ListItemIcon>
           <ListItemText primary="清理缺失记录"/>
         </MenuItem>,

@@ -450,6 +450,7 @@ export const bridge = {
       syncCleanTitles?: boolean
       linkDetectedActors?: boolean
       learnRules?: OrganizerLearnRule[]
+      skipConflicts?: boolean
     },
   ) => request<OrganizerLaunchResult>(`/api/organizer/${taskId}/execute`, {
     method: 'POST',
@@ -458,6 +459,7 @@ export const bridge = {
       syncCleanTitles: options?.syncCleanTitles ?? false,
       linkDetectedActors: options?.linkDetectedActors ?? false,
       learnRules: options?.learnRules,
+      skipConflicts: options?.skipConflicts ?? false,
     }),
   }),
   startMetadataRepairDryRun: (value: MetadataRepairScanCommand) => request<MetadataRepairLaunchResult>('/api/metadata/repair/dry-run', { method: 'POST', body: JSON.stringify(value) }),

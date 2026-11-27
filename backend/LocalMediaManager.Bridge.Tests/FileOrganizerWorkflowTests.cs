@@ -217,6 +217,99 @@ public sealed class FileOrganizerWorkflowTests : IAsyncLifetime
         Assert.Contains("已有", item.Conflict);
     }
 
+    [Fact]
+    public async Task DryRunSkipsMissingSecondaryMediaFilesAndAvoidsPartSuffix()
+    {
+        string staleSecondary = Path.Combine(Path.GetDirectoryName(Source)!, "old-secondary-missing.mp4");
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(2,1,$path,$normalized,'old-secondary-missing.mp4','.mp4',5,'Video','Local',0,'Missing',0,$at,$at);
+                """, ("$path", staleSecondary), ("$normalized", Normalize(staleSecondary)), ("$at", at));
+        }
+
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await service.DryRunAsync(new([1], "{Code}", Destination));
+
+        Assert.Equal("PreviewReady", preview.Status);
+        Assert.Equal(1, preview.ValidItems);
+        Assert.Equal(0, preview.ConflictItems);
+        OrganizerItem item = Assert.Single(preview.Items);
+        Assert.Equal(1, item.MediaFileId);
+        Assert.EndsWith("ORG-001.mp4", item.DestinationPath);
+        Assert.DoesNotContain("-part", item.DestinationPath, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(preview.Warnings, w => w.Contains("已自动忽略 1 条已缺失的历史文件记录"));
+
+        OrganizerLaunchResult launch = await service.ExecuteConfirmedAsync(preview.TaskId, preview.ConfirmationToken);
+        await service.StartAsync(CancellationToken.None);
+        string? status = null;
+        for (int i = 0; i < 60 && status is null or "Pending" or "Preparing" or "Running"; i++) {
+            await Task.Delay(50);
+            await using SqliteConnection check = await Open();
+            status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.Equal("Completed", status);
+        Assert.True(File.Exists(item.DestinationPath));
+    }
+
+    [Fact]
+    public async Task ExecuteConfirmedWithSkipConflictsRunsValidItemsAndMarksConflictsSkipped()
+    {
+        string conflictSource = Path.Combine(Path.GetDirectoryName(Source)!, "conflict-source.mp4");
+        await File.WriteAllBytesAsync(conflictSource, [7, 8, 9]);
+        string existingTarget = Path.Combine(Destination, "ORG-002.mp4");
+        await File.WriteAllBytesAsync(existingTarget, [1, 1, 1]);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(2,'ORG-002','Conflict Movie',0,0,'pending','Test',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(2,2,$path,$normalized,'conflict-source.mp4','.mp4',3,'Video','Local',1,'Present',0,$at,$at);
+                """, ("$path", conflictSource), ("$normalized", Normalize(conflictSource)), ("$at", at));
+        }
+
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await service.DryRunAsync(new([1, 2], "{Code}", Destination));
+
+        Assert.Equal("PreviewReady", preview.Status);
+        Assert.Equal(1, preview.ValidItems);
+        Assert.Equal(1, preview.ConflictItems);
+
+        // Default strict mode still rejects unskipped conflicts.
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.ExecuteConfirmedAsync(preview.TaskId, preview.ConfirmationToken));
+
+        // Explicit SkipConflicts runs valid item and marks conflicted journal row Skipped.
+        OrganizerLaunchResult launch = await service.ExecuteConfirmedAsync(
+            preview.TaskId,
+            new OrganizerExecuteCommand(preview.ConfirmationToken, SkipConflicts: true));
+        Assert.Equal(1, launch.TotalItems);
+
+        await service.StartAsync(CancellationToken.None);
+        string? status = null;
+        for (int i = 0; i < 60 && status is null or "Pending" or "Preparing" or "Running"; i++) {
+            await Task.Delay(50);
+            await using SqliteConnection check = await Open();
+            status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.Equal("Completed", status);
+        Assert.True(File.Exists(Path.Combine(Destination, "ORG-001.mp4")));
+        Assert.False(File.Exists(Source));
+        Assert.True(File.Exists(conflictSource));
+        Assert.Equal(new byte[] { 1, 1, 1 }, await File.ReadAllBytesAsync(existingTarget));
+
+        await using SqliteConnection verify = await Open();
+        Assert.Equal("DbUpdated", await Text(verify, $"SELECT Status FROM FileOperationJournal WHERE TaskId={preview.TaskId} AND MediaFileId=1"));
+        Assert.Equal("Skipped", await Text(verify, $"SELECT Status FROM FileOperationJournal WHERE TaskId={preview.TaskId} AND MediaFileId=2"));
+    }
+
     public Task DisposeAsync(){try{Directory.Delete(root,true);}catch{}return Task.CompletedTask;}
     private async Task<SqliteConnection> Open(){var c=new SqliteConnection($"Data Source={Database}");await c.OpenAsync();return c;}
     private static async Task Execute(SqliteConnection c,string sql,params(string,object?)[] p){await using var x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);await x.ExecuteNonQueryAsync();}

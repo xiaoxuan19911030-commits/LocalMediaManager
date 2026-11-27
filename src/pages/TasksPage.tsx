@@ -152,6 +152,8 @@ function formatTaskLogMessage(message: string) {
 
   return taskLogReplacements.reduce((value, [pattern, replacement]) => value.replace(pattern, replacement), message)
     .replace(taskLogTokenRegex, value => numberLogEmptyLabels[value] ?? value)
+    .replace(/SQLite Error 19:\s*'UNIQUE constraint failed: MediaFiles\.MovieId, MediaFiles\.NormalizedPath'\.?/gi,
+      '同目录存在仅大小写不同的同名文件，请删除多余副本或将其中一个改名后重新扫描')
 }
 
 const preferredTypeOptions: TaskTypeOption[] = [
@@ -548,7 +550,7 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
         <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, fontSize: '0.68rem' }}>{progressLabel}</Typography>
       </Box>
       {task.resultSummary && !task.errorMessage && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.6 }}>{task.resultSummary}</Typography>}
-      {(task.errorMessage || task.failureLabel) && <Alert severity={failedTask ? 'error' : 'warning'} sx={{ mt: 0.75 }}>{task.failureLabel ? <><Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.76rem' }}>{task.failureLabel}</Typography>{task.failureAdvice && <Typography variant="caption" component="div" color="text.secondary">{task.failureAdvice}</Typography>}{task.errorMessage && <Typography variant="caption" component="div" color="text.secondary" sx={{ mt: 0.25, overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}</> : task.errorMessage}</Alert>}
+      {(task.errorMessage || task.failureLabel) && <Alert severity={failedTask ? 'error' : 'warning'} action={(failedTask || completedWithErrors) ? <Button color="inherit" size="small" onClick={onLogs} sx={{ whiteSpace: 'nowrap' }}>查看日志</Button> : undefined} sx={{ mt: 0.75 }}>{task.failureLabel ? <><Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.76rem' }}>{task.failureLabel}</Typography>{task.failureAdvice && <Typography variant="caption" component="div" color="text.secondary">{task.failureAdvice}</Typography>}{task.errorMessage && <Typography variant="caption" component="div" color="text.secondary" sx={{ mt: 0.25, overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}</> : task.errorMessage}</Alert>}
     </Card>
   }
   return <Card sx={{ p: 2 }}><Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '160px 115px minmax(160px,1fr) minmax(170px,1.1fr) 155px auto' }, gap: 2, alignItems: 'center' }}>
@@ -558,7 +560,7 @@ function TaskCard({ task, busy, onMutate, onCancel, onDelete, onLogs, onOpenMovi
     <Box><LinearProgress variant="determinate" value={progress}/><Typography variant="caption" color="text.secondary">{progressLabel}</Typography></Box>
     <Typography variant="body2" color="text.secondary">{formatDate(task.createdAt)}</Typography>
     {actionButtons(false)}
-  </Box>{task.resultSummary && !task.errorMessage && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>{task.resultSummary}</Typography>}{(task.errorMessage || task.failureLabel) && <Alert severity={failedTask ? 'error' : 'warning'} sx={{ mt: 1.5 }}>{task.failureLabel ? <><Typography variant="body2" sx={{ fontWeight: 750 }}>{task.failureLabel}</Typography>{task.failureAdvice && <Typography variant="caption" component="div" color="text.secondary">{task.failureAdvice}</Typography>}{task.errorMessage && <Typography variant="caption" component="div" color="text.secondary" sx={{ mt: 0.25, overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}</> : task.errorMessage}</Alert>}</Card>
+  </Box>{task.resultSummary && !task.errorMessage && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>{task.resultSummary}</Typography>}{(task.errorMessage || task.failureLabel) && <Alert severity={failedTask ? 'error' : 'warning'} action={(failedTask || completedWithErrors) ? <Button color="inherit" size="small" onClick={onLogs} sx={{ whiteSpace: 'nowrap' }}>查看日志</Button> : undefined} sx={{ mt: 1.5 }}>{task.failureLabel ? <><Typography variant="body2" sx={{ fontWeight: 750 }}>{task.failureLabel}</Typography>{task.failureAdvice && <Typography variant="caption" component="div" color="text.secondary">{task.failureAdvice}</Typography>}{task.errorMessage && <Typography variant="caption" component="div" color="text.secondary" sx={{ mt: 0.25, overflowWrap: 'anywhere' }}>{task.errorMessage}</Typography>}</> : task.errorMessage}</Alert>}</Card>
 }
 
 function matchesStatus(task: TaskItem, filter: StatusFilter) {

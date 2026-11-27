@@ -43,7 +43,7 @@ public sealed record LibraryFolderDto(long Id, string Path, bool Enabled, bool I
     string? LastScannedAt, IReadOnlyList<string> ExcludePatterns);
 public sealed record LibraryDto(long Id, string Name, string? Description, bool Enabled, long MovieCount,
     long MissingCount, IReadOnlyList<LibraryFolderDto> Folders, string LibraryType, string SourceType,
-    string AvailabilityStatus, string? LastAvailabilityCheckAt, long UniqueMovieCount = 0);
+    string AvailabilityStatus, string? LastAvailabilityCheckAt, long UniqueMovieCount = 0, long MissingFileCount = 0);
 public sealed record TaskStatusCountDto(string Type, string Status, long Count);
 public sealed record TaskPageDto(IReadOnlyList<TaskDto> Items, long Total, int Limit, int Offset, IReadOnlyList<TaskStatusCountDto> Counts);
 public sealed record TaskDto(long Id, string Type, string Status, string Name, double Progress, long TotalItems,
@@ -672,7 +672,7 @@ public static class ProductReader
 
     public static async Task<IReadOnlyList<LibraryDto>> ReadLibrariesAsync(string databasePath)
     {
-        var libraries = new List<(long Id,string Name,string? Description,bool Enabled,long Movies,long Missing,string Type,
+        var libraries = new List<(long Id,string Name,string? Description,bool Enabled,long Movies,long Missing,long MissingFiles,string Type,
             bool IsFolder,string SourceType,string AvailabilityStatus,string? LastAvailabilityCheckAt)>();
         long uniqueMovieCount;
         var foldersByLibrary = new Dictionary<long, List<LibraryFolderDto>>();
@@ -682,10 +682,11 @@ public static class ProductReader
                 string folderProjection = hasFolderColumn ? "COALESCE(l.IsFolder,0)" : "0";
                 string movieProjection = "COUNT(DISTINCT CASE WHEN f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' THEN f.MovieId END)";
                 string missingMovieProjection = "COUNT(DISTINCT CASE WHEN f.IsPrimary=1 AND f.MediaType='Video' AND f.ExistsState='Missing' THEN f.MovieId END)";
+                string missingFileProjection = "COUNT(CASE WHEN f.MediaType='Video' AND f.ExistsState='Missing' THEN 1 END)";
                 command.CommandText = $"""
                     SELECT l.Id,l.Name,l.Description,l.IsEnabled,
                            {movieProjection},
-                           {missingMovieProjection},l.LibraryType,
+                           {missingMovieProjection},{missingFileProjection},l.LibraryType,
                            {folderProjection},
                            l.SourceType,l.AvailabilityStatus,l.LastAvailabilityCheckAt
                       FROM Libraries l LEFT JOIN MediaFiles f ON f.LibraryId=l.Id
@@ -693,7 +694,7 @@ public static class ProductReader
                     """;
                 await using var reader = await command.ExecuteReaderAsync();
                 while (await reader.ReadAsync()) libraries.Add((reader.GetInt64(0),reader.GetString(1),Text(reader,2),reader.GetInt64(3)==1,
-                    reader.GetInt64(4),reader.GetInt64(5),reader.GetString(6),reader.GetInt64(7)==1,reader.GetString(8),reader.GetString(9),Text(reader,10)));
+                    reader.GetInt64(4),reader.GetInt64(5),reader.GetInt64(6),reader.GetString(7),reader.GetInt64(8)==1,reader.GetString(9),reader.GetString(10),Text(reader,11)));
             }
             await using (var unique = connection.CreateCommand()) {
                 unique.CommandText = "SELECT COUNT(DISTINCT f.MovieId) FROM MediaFiles f JOIN Libraries l ON l.Id=f.LibraryId WHERE l.IsEnabled=1 AND f.IsPrimary=1 AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing'";
@@ -723,7 +724,7 @@ public static class ProductReader
             var library = libraries[i];
             IReadOnlyList<LibraryFolderDto> folders = foldersByLibrary.TryGetValue(library.Id, out var list) ? list : Array.Empty<LibraryFolderDto>();
             result.Add(new(library.Id,library.Name,library.Description,library.Enabled,library.Movies,library.Missing,folders,
-                library.IsFolder || string.Equals(library.Type, "Folder", StringComparison.OrdinalIgnoreCase) ? "Folder" : library.Type,library.SourceType,availabilities[i],library.LastAvailabilityCheckAt,uniqueMovieCount));
+                library.IsFolder || string.Equals(library.Type, "Folder", StringComparison.OrdinalIgnoreCase) ? "Folder" : library.Type,library.SourceType,availabilities[i],library.LastAvailabilityCheckAt,uniqueMovieCount,library.MissingFiles));
         }
         return result;
     }
@@ -927,7 +928,7 @@ public static class ProductReader
             string? errorMessage = Text(reader, 6);
             SyncFailureSummary? failure = type == "Sync" && normalizedStatus is "Failed" or "NoResult" or "Blocked" or "CompletedWithErrors"
                 ? MetadataSyncFailureCatalog.Classify(normalizedStatus, errorMessage)
-                : null;
+                : ClassifyTaskFailure(type, normalizedStatus, errorMessage);
             tasks.Add(new(reader.GetInt64(0),type,normalizedStatus,type,reader.GetDouble(3),
                 reader.GetInt64(4),reader.GetInt64(5),errorMessage,reader.GetString(7),Text(reader,8),Text(reader,9),
                 stage,Text(reader,12),reader.GetInt64(13),currentMovieId,resultSummary,null,
@@ -956,6 +957,26 @@ public static class ProductReader
             Name = TaskName(task.Type, payloads[task.Id], libraryNames, movieNames, task.CurrentMovieId),
             LibraryId = TaskLibraryId(payloads[task.Id]),
         }).ToArray();
+    }
+
+    private static SyncFailureSummary? ClassifyTaskFailure(string type, string status, string? errorMessage)
+    {
+        if (status is not ("Failed" or "CompletedWithErrors")) return null;
+        string msg = errorMessage?.Trim() ?? string.Empty;
+        string? detail = string.IsNullOrEmpty(msg) ? null : msg;
+        if (type == "Scan") {
+            if (msg.Contains("仅大小写不同", StringComparison.Ordinal) || msg.Contains("UNIQUE constraint failed", StringComparison.OrdinalIgnoreCase))
+                return new("CaseConflict", "存在同目录同名/大小写冲突文件", "点击「查看日志」定位冲突文件名；删除同目录多余副本或将其中一个改名后，重新执行「增量扫描」即可，其余文件已安全入库。", detail);
+            if (msg.Contains("不存在", StringComparison.Ordinal) || msg.Contains("不可访问", StringComparison.Ordinal) || msg.Contains("离线", StringComparison.Ordinal))
+                return new("SourceUnavailable", "媒体库来源目录不可访问", "请检查磁盘/NAS 挂载或 fnOS 目录访问权限，恢复在线后重新扫描；现有影片数据不会被删除。", detail);
+            if (msg.Contains("权限", StringComparison.Ordinal) || msg.Contains("Access", StringComparison.OrdinalIgnoreCase) || msg.Contains("denied", StringComparison.OrdinalIgnoreCase) || msg.Contains("Permission", StringComparison.OrdinalIgnoreCase))
+                return new("PermissionDenied", "部分文件缺少读取权限", "点击「查看日志」查看具体路径，检查文件权限或是否被占用后重新扫描。", detail);
+            return new("ScanPartialFailure", "部分文件导入失败（其余已完成）", "点击「查看日志」查看失败的具体文件名与原因；处理异常文件（如损坏、被占用或同名冲突）后点击重试或重新扫描即可。", detail);
+        }
+        if (type == "Organizer") {
+            return new("OrganizerFailure", "部分文件整理失败（未改动失败项）", "点击「查看日志」查看失败文件与原因；确认源文件存在且未被占用后重新预览执行。", detail);
+        }
+        return null;
     }
 
 

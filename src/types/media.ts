@@ -166,6 +166,7 @@ export interface MediaLibrary {
   enabled: boolean
   movieCount: number
   missingCount: number
+  missingFileCount?: number
   folders: LibraryFolder[]
   libraryType: LibraryType
   sourceType: LibrarySourceType
@@ -303,6 +304,7 @@ export interface MissingMoviesPurgePreviewCommand {
   actorId?: number
   ratingFilter?: string
   protectRatedOrFavorite?: boolean
+  cleanStaleMissingFileLinks?: boolean
 }
 export interface MissingMoviesLibraryBreakdown {
   libraryId?: number
@@ -318,17 +320,22 @@ export interface MissingMoviesPurgePreview {
   samplePaths: string[]
   confirmationToken: string
   warnings: string[]
+  staleMissingFileCount?: number
+  staleSamplePaths?: string[]
 }
 export interface MissingMoviesPurgeExecuteCommand extends MissingMoviesPurgePreviewCommand {
   protectRatedOrFavorite: boolean
   confirmationToken: string
   expectedCount: number
+  cleanStaleMissingFileLinks?: boolean
+  expectedStaleFileCount?: number
 }
 export interface MissingMoviesPurgeResult {
   deletedMovies: number
   remainingMissingMovies: number
   auditId: number
   message: string
+  removedStaleFileLinks?: number
 }
 export interface ScanLaunchResult { taskId: number; status: string; message: string }
 

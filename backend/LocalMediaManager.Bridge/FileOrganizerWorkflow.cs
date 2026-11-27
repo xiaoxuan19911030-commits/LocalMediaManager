@@ -50,7 +50,8 @@ public sealed record OrganizerExecuteCommand(
     string ConfirmationToken,
     bool SyncCleanTitles = false,
     bool LinkDetectedActors = false,
-    IReadOnlyList<OrganizerLearnRuleCommand>? LearnRules = null);
+    IReadOnlyList<OrganizerLearnRuleCommand>? LearnRules = null,
+    bool SkipConflicts = false);
 
 public sealed record OrganizerLaunchResult(long TaskId, string Status, long TotalItems, string Message);
 
@@ -251,7 +252,9 @@ public sealed class FileOrganizerService(
     {
         OrganizerPreview preview = await PreviewAsync(taskId, cancellationToken);
         Verify(preview.ConfirmationToken, command.ConfirmationToken);
-        if (preview.ValidItems == 0 || preview.ConflictItems > 0)
+        if (preview.ValidItems == 0)
+            throw new InvalidOperationException("预览没有可执行项目，请修正冲突后重新 Dry Run。");
+        if (preview.ConflictItems > 0 && !command.SkipConflicts)
             throw new InvalidOperationException("预览没有可执行项目或仍有冲突，必须修正后重新 Dry Run。");
 
         if (command.LearnRules is { Count: > 0 }) {
@@ -268,13 +271,44 @@ public sealed class FileOrganizerService(
                 LinkDetectedActors = command.LinkDetectedActors,
             });
 
-        int changed = await ExecutePlainAsync(connection,
-            "UPDATE Tasks SET Status='Pending',Stage='Pending',PayloadJson=$payload,ErrorMessage=NULL,CompletedAt=NULL,CancellationRequested=0,UpdatedAt=$at WHERE Id=$id AND TaskType='Organizer' AND Status='PreviewReady'",
-            cancellationToken, ("$payload", updatedPayloadJson), ("$at", Now()), ("$id", taskId));
+        long[] conflictFileIds = preview.Items
+            .Where(item => !item.Valid)
+            .Select(item => item.MediaFileId)
+            .Distinct()
+            .ToArray();
+        string now = Now();
+
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        int changed;
+        await using (SqliteCommand updateTask = connection.CreateCommand()) {
+            updateTask.Transaction = (SqliteTransaction)transaction;
+            updateTask.CommandText = "UPDATE Tasks SET Status='Pending',Stage='Pending',TotalItems=$total,PayloadJson=$payload,ErrorMessage=NULL,CompletedAt=NULL,CancellationRequested=0,UpdatedAt=$at WHERE Id=$id AND TaskType='Organizer' AND Status='PreviewReady'";
+            updateTask.Parameters.AddWithValue("$total", preview.ValidItems);
+            updateTask.Parameters.AddWithValue("$payload", (object?)updatedPayloadJson ?? DBNull.Value);
+            updateTask.Parameters.AddWithValue("$at", now);
+            updateTask.Parameters.AddWithValue("$id", taskId);
+            changed = await updateTask.ExecuteNonQueryAsync(cancellationToken);
+        }
         if (changed == 0) throw new InvalidOperationException("整理任务不在可执行的预览状态。");
-        await logs.WriteAsync(taskId, "Info", "用户已确认整理预览，任务进入执行队列。", cancellationToken);
+        if (conflictFileIds.Length > 0) {
+            await ExecuteAsync(connection, transaction, """
+                UPDATE FileOperationJournal
+                   SET Status='Skipped', UpdatedAt=$at, CompletedAt=$at
+                 WHERE TaskId=$task AND Status='Planned' AND MediaFileId IN (SELECT value FROM json_each($ids))
+                """, ("$at", now), ("$task", taskId), ("$ids", JsonSerializer.Serialize(conflictFileIds)));
+        }
+        await transaction.CommitAsync(cancellationToken);
+
+        await logs.WriteAsync(taskId, "Info",
+            conflictFileIds.Length > 0
+                ? $"用户已确认跳过 {preview.ConflictItems} 项冲突，仅执行 {preview.ValidItems} 项有效重命名。"
+                : "用户已确认整理预览，任务进入执行队列。",
+            cancellationToken);
         TaskQueueWakeup.Signal(TaskQueueWakeup.FileOrganizer);
-        return new(taskId, "Pending", preview.ValidItems, "文件整理任务已进入任务中心。");
+        return new(taskId, "Pending", preview.ValidItems,
+            conflictFileIds.Length > 0
+                ? $"已跳过 {preview.ConflictItems} 项冲突，{preview.ValidItems} 项重命名任务已进入任务中心。"
+                : "文件整理任务已进入任务中心。");
     }
 
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "文件整理任务已暂停。", false);
@@ -610,20 +644,23 @@ public sealed class FileOrganizerService(
                 : (hasLibraryType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'");
 
         var filesByMovie = new Dictionary<long, List<MediaFileRow>>(movieIds.Length);
+        int skippedMissingFiles = 0;
         await using (SqliteCommand query = c.CreateCommand()) {
             query.CommandText = hasLibrariesTable
                 ? $"""
                   SELECT mf.MovieId, mf.Id, mf.FilePath, COALESCE(mf.FileSize,0),
                          {libTypeExpr},
                          COALESCE(mf.LibraryId,0),
-                         {(hasFolderRelPath ? "COALESCE(mf.FolderRelativePath,'')" : "''")}
+                         {(hasFolderRelPath ? "COALESCE(mf.FolderRelativePath,'')" : "''")},
+                         COALESCE(mf.ExistsState,'Present')
                     FROM MediaFiles mf
                     LEFT JOIN Libraries l ON l.Id=mf.LibraryId
                    WHERE mf.MovieId IN (SELECT value FROM json_each($ids)) AND mf.MediaType='Video'
                    ORDER BY mf.MovieId, mf.IsPrimary DESC, mf.Id
                   """
                 : """
-                  SELECT mf.MovieId, mf.Id, mf.FilePath, COALESCE(mf.FileSize,0), 'Standard', 0, ''
+                  SELECT mf.MovieId, mf.Id, mf.FilePath, COALESCE(mf.FileSize,0), 'Standard', 0, '',
+                         COALESCE(mf.ExistsState,'Present')
                     FROM MediaFiles mf
                    WHERE mf.MovieId IN (SELECT value FROM json_each($ids)) AND mf.MediaType='Video'
                    ORDER BY mf.MovieId, mf.IsPrimary DESC, mf.Id
@@ -631,6 +668,10 @@ public sealed class FileOrganizerService(
             query.Parameters.AddWithValue("$ids", idsJson);
             await using SqliteDataReader r = await query.ExecuteReaderAsync(token);
             while (await r.ReadAsync(token)) {
+                if (string.Equals(r.GetString(7), "Missing", StringComparison.OrdinalIgnoreCase)) {
+                    skippedMissingFiles++;
+                    continue;
+                }
                 long movieId = r.GetInt64(0);
                 string filePath = r.GetString(2);
                 long libraryId = r.GetInt64(5);
@@ -892,6 +933,8 @@ public sealed class FileOrganizerService(
         var warnings = new List<string>();
         if (skippedUncoded > 0)
             warnings.Add($"已按设置跳过 {skippedUncoded} 部无番号影片。");
+        if (skippedMissingFiles > 0)
+            warnings.Add($"已自动忽略 {skippedMissingFiles} 条已缺失的历史文件记录（仅针对磁盘现存文件生成重命名计划）；如需彻底移除失效记录，可在「媒体库」执行清理缺失记录。");
         if (anyManualAttention)
             warnings.Add("部分文件为历史残缺名或异常翻译，建议直接在下方「新文件名」输入框微调后再确认。");
 
