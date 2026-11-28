@@ -44,11 +44,11 @@ export default function LibrariesPage() {
   const [purgeMissingLibrary, setPurgeMissingLibrary] = useState<{ id: number; name: string }>()
   const [sidecarLibrary, setSidecarLibrary] = useState<{ id: number; name: string }>()
   const [busy, setBusy] = useState(false)
-  const [scanning, setScanning] = useState<number>()
+  const [scanning, setScanning] = useState<number | 'all'>()
   const [activeScans, setActiveScans] = useState<TaskItem[]>([])
   const hadActiveScansRef = useRef(false)
   const { isMobile } = useMobileLayout()
-  const [mobileMenu, setMobileMenu] = useState<{ anchor: HTMLElement; library: MediaLibrary }>()
+  const [cardMenu, setCardMenu] = useState<{ anchor: HTMLElement; library: MediaLibrary }>()
 
   const load = useCallback(() => { setError(''); return bridge.libraries().then(setLibraries).catch((reason: Error) => setError(reason.message)) }, [])
   useEffect(() => { void load() }, [load])
@@ -116,6 +116,17 @@ export default function LibrariesPage() {
     catch (reason) { setError((reason as Error).message) }
     finally { setScanning(undefined) }
   }
+  const scanAll = async (fullScan: boolean) => {
+    setScanning('all'); setError(''); setNotice('')
+    try {
+      const result = await bridge.scanAllLibraries(fullScan, true)
+      setNotice(`${result.message}（任务 #${result.taskId}）`)
+      hadActiveScansRef.current = true
+      void loadActiveScans()
+    }
+    catch (reason) { setError((reason as Error).message) }
+    finally { setScanning(undefined) }
+  }
   const previewDelete = async (libraryId: number) => { setError(''); try { setDeleting(await bridge.previewDeleteLibrary(libraryId)) } catch (reason) { setError((reason as Error).message) } }
   const confirmDelete = async () => {
     if (!deleting) return
@@ -125,15 +136,33 @@ export default function LibrariesPage() {
     finally { setBusy(false) }
   }
 
+  const enabledLibraryCount = useMemo(() => libraries?.filter(item => item.enabled).length ?? 0, [libraries])
+  const activeAllScan = useMemo(() => activeScans.find(task => task.libraryId == null), [activeScans])
+  const allScanBusy = scanning === 'all' || Boolean(activeAllScan)
+
   const stats = libraries && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3, minmax(0, 1fr))', sm: 'repeat(auto-fit,minmax(190px,1fr))' }, gap: { xs: 0.6, sm: 1.5 } }}>
     <StatCard dense label="媒体库" value={libraries.length} icon={<StorageRoundedIcon/>}/>
     <StatCard dense label="去重影片" value={totals.movies} icon={<StorageRoundedIcon/>} tone="success.main"/>
     <StatCard dense label="文件缺失" value={totals.missing} icon={<WarningAmberRoundedIcon/>} tone="warning.main"/>
   </Box>
 
-  return <WorkspacePage headerMaxWidth={false} title="媒体库" description="管理媒体库状态，并通过任务中心执行增量或全量扫描。" stats={stats} loading={!libraries && !error} error={error}
-    primaryActions={[{ key: 'new', label: '新建媒体库', icon: <AddRoundedIcon/>, variant: 'contained', onClick: () => { setEditorError(''); setEditor({ value: blankLibrary() }) } }, refreshAction(() => void load())]}>
+  return <WorkspacePage headerMaxWidth={false} title="媒体库" description="统一增量或全量扫描全部已启用媒体库；跨库移动文件会在单次扫描内自动重链，保留全部标签、演员与评分。" stats={stats} loading={!libraries && !error} error={error}
+    primaryActions={[
+      { key: 'scan-all-inc', label: activeAllScan ? '总扫描中…' : '增量扫描', icon: <RefreshRoundedIcon/>, variant: 'contained', disabled: enabledLibraryCount === 0 || allScanBusy, onClick: () => void scanAll(false) },
+      { key: 'scan-all-full', label: '全量扫描', variant: 'outlined', disabled: enabledLibraryCount === 0 || allScanBusy, onClick: () => void scanAll(true) },
+      { key: 'new', label: '新建媒体库', icon: <AddRoundedIcon/>, variant: 'outlined', onClick: () => { setEditorError(''); setEditor({ value: blankLibrary() }) } },
+      refreshAction(() => void load()),
+    ]}>
     {notice && <Alert severity="success" onClose={() => setNotice('')} sx={{ mb: 2 }}>{notice}</Alert>}
+    {activeAllScan && <Card variant="outlined" sx={{ mb: 2, borderColor: 'primary.main' }}><CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', mb: .75 }}>
+        <Typography variant="body2" color="primary.main" sx={{ fontWeight: 750 }}>
+          {activeAllScan.name}：{activeAllScan.stage || activeAllScan.status}{activeAllScan.totalItems > 0 ? `（${activeAllScan.completedItems}/${activeAllScan.totalItems}）` : ''}
+        </Typography>
+        <Button size="small" onClick={() => navigate('/tasks')}>查看任务中心</Button>
+      </Stack>
+      <LinearProgress variant={activeAllScan.progress > 0 ? 'determinate' : 'indeterminate'} value={Math.max(0, Math.min(100, activeAllScan.progress))}/>
+    </CardContent></Card>}
     <SidecarImportDialog open={Boolean(sidecarLibrary)} initialLibraryId={sidecarLibrary?.id} initialLibraryName={sidecarLibrary?.name} onClose={() => setSidecarLibrary(undefined)} onCompleted={() => void load()}/>
     {libraries && (libraries.length ? <Stack spacing={1.5}>{libraries.map(library => {
       const missingFileCount = library.missingFileCount ?? library.missingCount
@@ -142,8 +171,7 @@ export default function LibrariesPage() {
       const remoteServerMode = isWebClient() || clientCapabilities().isRemoteServer
       const sourceLabel = library.sourceType === 'RemoteMount' ? '远程挂载' : remoteServerMode ? 'NAS 本地' : '本机本地'
       const online = library.availabilityStatus !== 'Offline'
-      const activeScan = activeScans.find(task => task.libraryId !== undefined ? task.libraryId === library.id : task.name === library.name)
-      const scanBusy = scanning === library.id || Boolean(activeScan)
+      const activeScan = activeScans.find(task => task.libraryId === library.id)
       return <Card key={library.id}><CardContent>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', gap: { xs: 1, md: 2 }, mb: { xs: 1, md: 2 }, flexWrap: 'wrap' }}>
           <Box sx={{ display: 'flex', gap: { xs: 1, md: 1.5 }, alignItems: 'center' }}><Box sx={{ width: { xs: 34, md: 46 }, height: { xs: 34, md: 46 }, flexShrink: 0, borderRadius: 2, bgcolor: 'action.hover', display: 'grid', placeItems: 'center' }}><StorageRoundedIcon color="primary" sx={{ fontSize: { xs: 20, md: 24 } }}/></Box><Box sx={{ minWidth: 0 }}><Typography variant="h6" sx={{ fontWeight: { xs: 750, md: 800 } }}>{library.name}</Typography><Typography variant="body2" color="text.secondary">{library.libraryType === 'Standard' ? '标准影片库' : library.libraryType === 'Folder' ? '文件夹媒体库' : '普通媒体库'} · {sourceLabel} · {library.description || '媒体库'} · {library.movieCount} 部影片</Typography></Box></Box>
@@ -151,26 +179,23 @@ export default function LibrariesPage() {
             <StatusBadge tone={library.enabled ? 'success' : 'neutral'} label={library.enabled ? '已启用' : '已停用'}/>
             <StatusBadge tone={online ? 'success' : 'warning'} label={online ? '在线' : '离线'}/>
             <Button size="small" variant="outlined" onClick={() => navigate(`/media?libraryId=${library.id}&libraryName=${encodeURIComponent(library.name)}`)}>查看影片</Button>
-            <Tooltip title="扫描新增、变更与已删除/移动文件（跳过未变化文件指纹，速度更快）"><span><Button size="small" variant="contained" startIcon={<RefreshRoundedIcon/>} disabled={!library.enabled || scanBusy} onClick={() => void scan(library.id, false)}>{activeScan ? '扫描中…' : '增量扫描'}</Button></span></Tooltip>
-            {isMobile ? (
-              <IconButton size="small" aria-label="更多媒体库操作" onClick={(event) => setMobileMenu({ anchor: event.currentTarget, library })}>
+            {!isMobile && library.libraryType !== 'Folder' && (
+              <Tooltip title="只读导入原目录中的 MDCX / Emby NFO 与海报/背景图（不改源目录）">
+                <span>
+                  <Button size="small" variant="outlined" startIcon={<FolderCopyRoundedIcon/>} disabled={!library.enabled || busy} onClick={() => setSidecarLibrary({ id: library.id, name: library.name })}>
+                    导入资料
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
+            {!isMobile && (library.missingCount > 0 || missingFileCount > 0) && (
+              <Button size="small" variant="outlined" color="warning" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy} onClick={() => setPurgeMissingLibrary({ id: library.id, name: library.name })}>清理缺失记录</Button>
+            )}
+            <Tooltip title="单库扫描、编辑与清理">
+              <IconButton size="small" aria-label={`更多媒体库操作：${library.name}`} onClick={(event) => setCardMenu({ anchor: event.currentTarget, library })}>
                 <MoreVertRoundedIcon fontSize="small"/>
               </IconButton>
-            ) : <>
-              <Tooltip title="重新校验所有文件与缺失状态"><span><Button size="small" variant="outlined" disabled={!library.enabled || scanBusy} onClick={() => void scan(library.id, true)}>全量扫描</Button></span></Tooltip>
-              {library.libraryType !== 'Folder' && (
-                <Tooltip title="只读导入原目录中的 MDCX / Emby NFO 与海报/背景图（不改源目录）">
-                  <span>
-                    <Button size="small" variant="outlined" startIcon={<FolderCopyRoundedIcon/>} disabled={!library.enabled || busy} onClick={() => setSidecarLibrary({ id: library.id, name: library.name })}>
-                      导入资料
-                    </Button>
-                  </span>
-                </Tooltip>
-              )}
-              <Button size="small" variant="outlined" color="warning" startIcon={<DeleteSweepRoundedIcon/>} disabled={(library.missingCount === 0 && missingFileCount === 0) || busy} onClick={() => setPurgeMissingLibrary({ id: library.id, name: library.name })}>清理缺失记录</Button>
-              <Tooltip title="编辑媒体库"><IconButton aria-label="编辑媒体库" onClick={() => openEdit(library)}><EditRoundedIcon/></IconButton></Tooltip>
-              <Tooltip title="删除媒体库定义"><IconButton aria-label="删除媒体库定义" color="error" onClick={() => void previewDelete(library.id)}><DeleteOutlineRoundedIcon/></IconButton></Tooltip>
-            </>}
+            </Tooltip>
           </Stack>
         </Box>
         {activeScan && <Box sx={{ mb: 2 }}>
@@ -213,28 +238,32 @@ export default function LibrariesPage() {
         void load()
       }}
     />
-    <Menu anchorEl={mobileMenu?.anchor} open={Boolean(mobileMenu)} onClose={() => setMobileMenu(undefined)}>
-      {mobileMenu && [
-        <MenuItem key="full-scan" disabled={!mobileMenu.library.enabled || scanning === mobileMenu.library.id} onClick={() => { const id = mobileMenu.library.id; setMobileMenu(undefined); void scan(id, true) }}>
+    <Menu anchorEl={cardMenu?.anchor} open={Boolean(cardMenu)} onClose={() => setCardMenu(undefined)}>
+      {cardMenu && [
+        <MenuItem key="inc-scan" disabled={!cardMenu.library.enabled || scanning === cardMenu.library.id || Boolean(activeAllScan)} onClick={() => { const id = cardMenu.library.id; setCardMenu(undefined); void scan(id, false) }}>
           <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
-          <ListItemText primary="全量扫描"/>
+          <ListItemText primary="单库增量扫描"/>
         </MenuItem>,
-        ...(mobileMenu.library.libraryType !== 'Folder' ? [
-          <MenuItem key="import-sidecar" disabled={!mobileMenu.library.enabled || busy} onClick={() => { const lib = mobileMenu.library; setMobileMenu(undefined); setSidecarLibrary({ id: lib.id, name: lib.name }) }}>
+        <MenuItem key="full-scan" disabled={!cardMenu.library.enabled || scanning === cardMenu.library.id || Boolean(activeAllScan)} onClick={() => { const id = cardMenu.library.id; setCardMenu(undefined); void scan(id, true) }}>
+          <ListItemIcon sx={{ minWidth: 32 }}><RefreshRoundedIcon fontSize="small"/></ListItemIcon>
+          <ListItemText primary="单库全量扫描"/>
+        </MenuItem>,
+        ...(cardMenu.library.libraryType !== 'Folder' ? [
+          <MenuItem key="import-sidecar" disabled={!cardMenu.library.enabled || busy} onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setSidecarLibrary({ id: lib.id, name: lib.name }) }}>
             <ListItemIcon sx={{ minWidth: 32 }}><FolderCopyRoundedIcon fontSize="small"/></ListItemIcon>
             <ListItemText primary="导入资料"/>
           </MenuItem>,
         ] : []),
-        <MenuItem key="purge-missing" disabled={(mobileMenu.library.missingCount === 0 && (mobileMenu.library.missingFileCount ?? mobileMenu.library.missingCount) === 0) || busy} onClick={() => { const lib = mobileMenu.library; setMobileMenu(undefined); setPurgeMissingLibrary({ id: lib.id, name: lib.name }) }}>
+        <MenuItem key="purge-missing" disabled={(cardMenu.library.missingCount === 0 && (cardMenu.library.missingFileCount ?? cardMenu.library.missingCount) === 0) || busy} onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); setPurgeMissingLibrary({ id: lib.id, name: lib.name }) }}>
           <ListItemIcon sx={{ minWidth: 32 }}><DeleteSweepRoundedIcon fontSize="small" color="warning"/></ListItemIcon>
           <ListItemText primary="清理缺失记录"/>
         </MenuItem>,
         <Divider key="div"/>,
-        <MenuItem key="edit" onClick={() => { const lib = mobileMenu.library; setMobileMenu(undefined); openEdit(lib) }}>
+        <MenuItem key="edit" onClick={() => { const lib = cardMenu.library; setCardMenu(undefined); openEdit(lib) }}>
           <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
           <ListItemText primary="编辑媒体库"/>
         </MenuItem>,
-        <MenuItem key="delete" onClick={() => { const id = mobileMenu.library.id; setMobileMenu(undefined); void previewDelete(id) }}>
+        <MenuItem key="delete" onClick={() => { const id = cardMenu.library.id; setCardMenu(undefined); void previewDelete(id) }}>
           <ListItemIcon sx={{ minWidth: 32 }}><DeleteOutlineRoundedIcon fontSize="small" color="error"/></ListItemIcon>
           <ListItemText primary="删除媒体库定义" sx={{ color: 'error.main' }}/>
         </MenuItem>,

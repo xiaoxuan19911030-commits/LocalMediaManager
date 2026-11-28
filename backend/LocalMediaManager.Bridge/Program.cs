@@ -840,6 +840,8 @@ app.MapPost("/api/libraries/{libraryId:long}/missing-cleanup", async (long libra
     Results.Ok(await service.CleanupMissingAsync(libraryId, command)));
 app.MapPost("/api/libraries/{libraryId:long}/scan", async (long libraryId, ScanLibraryCommand command, LibraryWorkflowService service) =>
     Results.Ok(await service.StartScanAsync(libraryId, command)));
+app.MapPost("/api/libraries/scan-all", async (ScanLibraryCommand command, LibraryWorkflowService service) =>
+    Results.Ok(await service.StartScanAllAsync(command)));
 
 app.MapGet("/api/tasks", async (int? limit, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadTasksAsync(databasePath, limit is > 0 ? limit : null, token))
@@ -1061,15 +1063,26 @@ app.MapDelete("/api/collections/history", async (ProductWriter writer) =>
         : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
 app.MapGet("/api/search/advanced", async (string? q, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? genreId, long? seriesId, long? studioId, bool? favorite, bool? watched, double? ratingMin,
-    string? metadata, string? fileStatus, string? metadataStatus, string? imageStatus, int? recentDays, int? playedWithinDays, string? ratingFilter, long? libraryId, string? sort, int? limit, int? offset, CancellationToken token) => File.Exists(databasePath)
+    string? metadata, string? fileStatus, string? metadataStatus, string? imageStatus, int? recentDays, int? playedWithinDays, string? ratingFilter, long? libraryId, string? sort, int? limit, int? offset, bool? collapseFolders, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.AdvancedSearchAsync(databasePath, bridgeUrl, q ?? "", actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite,
         watched, Math.Clamp(ratingMin ?? 0, 0, 5), ratingFilter ?? "all", metadata ?? "all", fileStatus ?? "all", metadataStatus ?? "all", libraryId, sort ?? "newest",
-        Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), genreId, studioId, token, imageStatus ?? "all", recentDays, playedWithinDays))
+        Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), genreId, studioId, token, imageStatus ?? "all", recentDays, playedWithinDays, collapseFolders == true))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
 
 app.MapGet("/api/libraries/{libraryId:long}/folder-page", async (long libraryId, string? path, string? sort, int? limit, int? offset, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadFolderPageAsync(databasePath, bridgeUrl, libraryId, path, sort, Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), token))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+
+app.MapGet("/api/libraries/{libraryId:long}/folder-collection", async (long libraryId, string path, string? subfolder, string? q, string? ratingFilter, string? imageStatus, string? sort, int? limit, int? offset, CancellationToken token) => File.Exists(databasePath)
+    ? Results.Ok(await ProductReader.ReadFolderCollectionDetailAsync(databasePath, bridgeUrl, libraryId, path, subfolder, q ?? "", ratingFilter ?? "all", imageStatus ?? "all", sort ?? "title:asc", Math.Clamp(limit ?? 48, 1, 96), Math.Max(offset ?? 0, 0), token))
+    : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+
+app.MapGet("/api/libraries/{libraryId:long}/folder-collection-ids", async (long libraryId, string path, string? subfolder, string? q, string? ratingFilter, string? imageStatus, string? sort, CancellationToken token) =>
+{
+    if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
+    IReadOnlyList<long> ids = await ProductReader.ReadFolderCollectionMovieIdsAsync(databasePath, libraryId, path, subfolder, q ?? "", ratingFilter ?? "all", imageStatus ?? "all", sort ?? "title:asc", token);
+    return Results.Ok(new { total = ids.Count, movieIds = ids });
+});
 
 app.MapGet("/api/search/random", async (string? q, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? genreId, long? seriesId, long? studioId, bool? favorite, bool? watched, double? ratingMin,
     string? metadata, string? fileStatus, string? metadataStatus, string? imageStatus, int? recentDays, int? playedWithinDays, string? ratingFilter, long? libraryId, string? sort, int? limit) => File.Exists(databasePath)

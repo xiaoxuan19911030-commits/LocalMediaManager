@@ -1180,12 +1180,6 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       .finally(() => setJavBusMirrorBusy(false))
   }
   return <Stack spacing={2}>
-    <DiagnosticsCardWall onConfigure={(key) => {
-      if (key === 'Amane') setExpandedPlugin('amane')
-      else if (key === 'MetaTube') setExpandedPlugin('metatube')
-      else if (key === 'JavBus') setExpandedPlugin('javbus')
-      else if (key === 'FFmpeg') void openFfmpegSettings()
-    }}/>
     <SurfaceSection title="外部同步服务" description="Amane / MetaTube 为独立外部服务（无需放入软件目录，点右侧「设置」查看获取与接入说明），JavBus 为内置直连来源。连接检测按需触发，测试操作不会写入影片数据库。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
       <Stack spacing={1}>
         <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>

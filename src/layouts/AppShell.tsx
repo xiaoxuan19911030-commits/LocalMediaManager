@@ -9,7 +9,6 @@ import PushPinRoundedIcon from '@mui/icons-material/PushPinRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import TaskRoundedIcon from '@mui/icons-material/TaskRounded'
-import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import Forward10RoundedIcon from '@mui/icons-material/Forward10Rounded'
 import FullscreenRoundedIcon from '@mui/icons-material/FullscreenRounded'
@@ -34,7 +33,7 @@ function clampPlayerRect(rect:{x:number;y:number;width:number;height:number}) { 
 
 type NavItem = readonly [string,string,ReactNode]
 const primary:NavItem[]=[['首页','/',<HomeRoundedIcon/>],['影片墙','/media',<MovieRoundedIcon/>],['媒体库','/libraries',<FolderRoundedIcon/>],['演员','/actors',<GroupsRoundedIcon/>],['标签','/tags',<LocalOfferRoundedIcon/>],['收藏','/favorites',<FavoriteRoundedIcon/>],['最近播放','/history',<HistoryRoundedIcon/>]]
-const visibleUtility:NavItem[]=[['任务中心','/tasks',<TaskRoundedIcon/>],['AI Provider','/ai-providers',<AutoAwesomeRoundedIcon/>],['设置','/settings',<SettingsRoundedIcon/>]]
+const visibleUtility:NavItem[]=[['任务中心','/tasks',<TaskRoundedIcon/>],['设置','/settings',<SettingsRoundedIcon/>]]
 
 export default function AppShell(){
   const isMobile=useMediaQuery('(max-width:899.95px), (pointer: coarse) and (max-height:540px), (orientation: landscape) and (max-height:500px) and (max-width:1024px)');const isMobileLandscape=useMediaQuery('(orientation: landscape) and (max-height:540px) and (max-width:1024px)');const[mobileDrawerOpen,setMobileDrawerOpen]=useState(false)

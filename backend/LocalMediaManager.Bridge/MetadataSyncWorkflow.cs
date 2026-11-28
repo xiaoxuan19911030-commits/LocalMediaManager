@@ -30,7 +30,8 @@ public sealed record FilteredMovieSyncCommand(
     long? CustomTagId = null, long? GenreId = null, long? SeriesId = null, long? StudioId = null, bool? Favorite = null,
     bool? Watched = null, double? RatingMin = null, string? RatingFilter = null, string? Metadata = null,
     string? FileStatus = null, string? MetadataStatus = null, long? LibraryId = null, string? Sort = null,
-    IReadOnlyList<string>? TargetFields = null, string? ImageStatus = null, int? RecentDays = null, int? PlayedWithinDays = null);
+    IReadOnlyList<string>? TargetFields = null, string? ImageStatus = null, int? RecentDays = null, int? PlayedWithinDays = null,
+    bool CollapseFolders = false);
 public sealed record FilteredMovieSyncPreview(long Count);
 public sealed record FilteredMovieSyncResult(long Count, string Message, long Reused = 0, long Skipped = 0,
     long Failed = 0, IReadOnlyList<long>? TaskIds = null, IReadOnlyList<SyncBatchItemIssue>? Issues = null);

@@ -15,6 +15,13 @@ public sealed record MediaCardDto(long DataId, string Code, string Title, string
     public long FileCount { get; init; } = 1;
     public long SegmentCount { get; init; }
     public CoverCropDto? CoverCrop { get; init; }
+    public bool IsFolderCollection { get; init; }
+    public long? FolderLibraryId { get; init; }
+    public string? FolderPath { get; init; }
+    public string? FolderLibraryName { get; init; }
+    public long FolderItemCount { get; init; }
+    public long FolderSubfolderCount { get; init; }
+    public long FolderTotalBytes { get; init; }
 }
 public sealed record DashboardActivityDto(string Type, string Title, string Detail, string? CreatedAt, long? MovieId);
 public sealed record DashboardEntityDto(long Id, string Name, long MovieCount);
@@ -89,6 +96,21 @@ internal sealed record EntityConfig(string Table, string Relation, string Key, s
 public sealed record MediaPageDto(IReadOnlyList<MediaCardDto> Items, long Total, int Limit, int Offset);
 public sealed record FolderEntryDto(string Name, int ItemCount);
 public sealed record FolderPageDto(IReadOnlyList<FolderEntryDto> Folders, MediaPageDto Movies, string CurrentPath);
+public sealed record FolderSubfolderSummaryDto(string Name, string RelativePath, long ItemCount, string? CoverUrl, long? CoverMovieId);
+public sealed record FolderCollectionDetailDto(
+    long LibraryId,
+    string LibraryName,
+    string FolderPath,
+    string FolderName,
+    string? CoverUrl,
+    long? CoverMovieId,
+    long TotalItems,
+    long MatchedItems,
+    long TotalBytes,
+    long RatedCount,
+    long DirectItemCount,
+    IReadOnlyList<FolderSubfolderSummaryDto> Subfolders,
+    MediaPageDto Movies);
 public sealed record MetadataOverviewDto(long TotalMovies, long ScrapedMovies, long CompleteMovies, long PendingMovies, long UnscrapedMovies,
     long MissingTitle, long MissingCover, long MissingFanart, long MissingPreview, long MissingActors, long MissingTags,
     long MissingDescription, long MissingNfo, long MissingFiles, long MissingScreenshots, long MissingGif, long MissingDirectors,
@@ -809,6 +831,290 @@ public static class ProductReader
         return new(folders, movies, current);
     }
 
+    private static string NormalizeFolderSegmentPath(string? value, bool allowEmpty)
+    {
+        string normalized = (value ?? string.Empty).Trim().Trim('/').Replace('\\', '/');
+        if (normalized.Length == 0) {
+            if (!allowEmpty) throw new ArgumentException("目录路径不能为空。", nameof(value));
+            return string.Empty;
+        }
+        string[] segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Any(segment => segment is "." or ".." || segment.Contains('\0')))
+            throw new ArgumentException("目录路径无效。", nameof(value));
+        return string.Join('/', segments);
+    }
+
+    private static async Task<(string LibraryName, string FolderPredicate)> RequireFolderLibraryAsync(
+        SqliteConnection connection, string databasePath, long libraryId, CancellationToken token)
+    {
+        bool hasFolderColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
+        string libraryCheck = hasFolderColumn
+            ? "(l.LibraryType='Folder' OR (l.LibraryType='Local' AND COALESCE(l.IsFolder,0)=1))"
+            : "1=0";
+        await using var check = connection.CreateCommand();
+        check.CommandText = $"SELECT l.Name FROM Libraries l WHERE l.Id=$library AND l.IsEnabled=1 AND {libraryCheck}";
+        check.Parameters.AddWithValue("$library", libraryId);
+        object? scalar = await check.ExecuteScalarAsync(token);
+        if (scalar is null or DBNull)
+            throw new InvalidOperationException("目标媒体库不是文件夹媒体库，或当前不可用。");
+        return (Convert.ToString(scalar) ?? "文件夹媒体库", libraryCheck);
+    }
+
+    private static async Task<(string Condition, List<(string Name, object Value)> Parameters, string OrderBy)> BuildFolderCollectionQueryAsync(
+        SqliteConnection connection, string databasePath, long libraryId, string normalizedFolderPath,
+        string? subfolder, string query, string ratingFilter, string imageStatus, string sort, CancellationToken token)
+    {
+        string collectionPrefix = normalizedFolderPath + "/";
+        var conditions = new List<string> {
+            "f.LibraryId=$fcLibrary",
+            "f.MediaType='Video'",
+            "COALESCE(f.ExistsState,'')<>'Missing'",
+            "f.FolderRelativePath LIKE $fcPrefix || '%' ESCAPE '\\'",
+        };
+        var parameters = new List<(string Name, object Value)> {
+            ("$fcLibrary", libraryId),
+            ("$fcPrefix", EscapeLike(collectionPrefix)),
+        };
+
+        string subNorm = NormalizeFolderSegmentPath(subfolder, allowEmpty: true);
+        if (string.Equals(subNorm, "__direct__", StringComparison.OrdinalIgnoreCase)) {
+            conditions.Add("instr(substr(f.FolderRelativePath, $fcSubStart), '/')=0");
+            parameters.Add(("$fcSubStart", collectionPrefix.Length + 1));
+        } else if (!string.IsNullOrEmpty(subNorm)
+            && !string.Equals(subNorm, normalizedFolderPath, StringComparison.OrdinalIgnoreCase)) {
+            string subFull = subNorm.StartsWith(collectionPrefix, StringComparison.OrdinalIgnoreCase)
+                ? subNorm
+                : $"{normalizedFolderPath}/{subNorm}";
+            conditions.Add("f.FolderRelativePath LIKE $fcSubFilterPrefix || '%' ESCAPE '\\'");
+            parameters.Add(("$fcSubFilterPrefix", EscapeLike(subFull + "/")));
+        }
+
+        string trimmedQuery = query.Trim();
+        if (!string.IsNullOrEmpty(trimmedQuery)) {
+            string[] tokens = trimmedQuery.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            for (int i = 0; i < tokens.Length; i++) {
+                string param = $"$fcKw{i}";
+                conditions.Add($"""
+                    (COALESCE(m.Code,'') LIKE {param} ESCAPE '\'
+                     OR COALESCE(m.Title,'') LIKE {param} ESCAPE '\'
+                     OR COALESCE(m.OriginalTitle,'') LIKE {param} ESCAPE '\'
+                     OR COALESCE(f.FileName,'') LIKE {param} ESCAPE '\'
+                     OR COALESCE(f.FilePath,'') LIKE {param} ESCAPE '\'
+                     OR COALESCE(f.FolderRelativePath,'') LIKE {param} ESCAPE '\'
+                     OR EXISTS(SELECT 1 FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=m.Id AND t.Name LIKE {param} ESCAPE '\')
+                     OR EXISTS(SELECT 1 FROM MovieActors ma JOIN Actors a ON a.Id=ma.ActorId WHERE ma.MovieId=m.Id AND a.Name LIKE {param} ESCAPE '\'))
+                    """);
+                parameters.Add((param, $"%{EscapeLike(tokens[i])}%"));
+            }
+        }
+
+        AddRatingCondition(conditions, parameters, null, false, ratingFilter ?? "all", 0);
+
+        string normalizedImageStatus = (imageStatus ?? "all").Trim().ToLowerInvariant();
+        if (normalizedImageStatus == "missing-screenshot") {
+            conditions.Add($"NOT ({MetadataHealthDefinition.ImagePhysical("m", "Screenshot")})");
+        } else if (normalizedImageStatus == "missing") {
+            conditions.Add($"NOT ({MetadataHealthDefinition.LocalVisualPhysical("m")})");
+        } else if (normalizedImageStatus == "normal") {
+            conditions.Add(MetadataHealthDefinition.LocalVisualPhysical("m"));
+        }
+
+        string rawSort = string.IsNullOrWhiteSpace(sort) ? "title:asc" : sort.Trim().ToLowerInvariant();
+        string orderBy = MovieSortOrderSql(rawSort);
+        _ = databasePath;
+        _ = token;
+        return (string.Join(" AND ", conditions), parameters, orderBy);
+    }
+
+    public static async Task<FolderCollectionDetailDto> ReadFolderCollectionDetailAsync(
+        string databasePath,
+        string bridgeUrl,
+        long libraryId,
+        string relativePath,
+        string? subfolder = null,
+        string query = "",
+        string ratingFilter = "all",
+        string imageStatus = "all",
+        string sort = "title:asc",
+        int limit = 48,
+        int offset = 0,
+        CancellationToken token = default)
+    {
+        string current = NormalizeFolderSegmentPath(relativePath, allowEmpty: false);
+        await using var connection = await OpenAsync(databasePath);
+        (string libraryName, _) = await RequireFolderLibraryAsync(connection, databasePath, libraryId, token);
+
+        string cardImageSource = await ReadImageSourceSettingAsync(connection, databasePath, "movieWall.wallImageSource", "poster");
+        string collectionPrefix = current + "/";
+        string collectionPrefixLike = EscapeLike(collectionPrefix);
+        int subStart = collectionPrefix.Length + 1;
+
+        long totalItems = 0;
+        long totalBytes = 0;
+        long ratedCount = 0;
+        long directItemCount = 0;
+        long? coverMovieId = null;
+
+        await using (var summaryCmd = connection.CreateCommand()) {
+            summaryCmd.CommandText = """
+                SELECT COUNT(DISTINCT m.Id),
+                       COALESCE(SUM(COALESCE(f.FileSize,0)), 0),
+                       COUNT(DISTINCT CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN m.Id END),
+                       COUNT(DISTINCT CASE WHEN instr(substr(f.FolderRelativePath, $subStart), '/')=0 THEN m.Id END)
+                  FROM Movies m
+                  JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                  LEFT JOIN UserMovieState s ON s.MovieId=m.Id
+                 WHERE f.LibraryId=$library
+                   AND COALESCE(f.ExistsState,'')<>'Missing'
+                   AND f.FolderRelativePath LIKE $prefix || '%' ESCAPE '\'
+                """;
+            summaryCmd.Parameters.AddWithValue("$library", libraryId);
+            summaryCmd.Parameters.AddWithValue("$prefix", collectionPrefixLike);
+            summaryCmd.Parameters.AddWithValue("$subStart", subStart);
+            await using var reader = await summaryCmd.ExecuteReaderAsync(token);
+            if (await reader.ReadAsync(token)) {
+                totalItems = reader.GetInt64(0);
+                totalBytes = reader.GetInt64(1);
+                ratedCount = reader.GetInt64(2);
+                directItemCount = reader.GetInt64(3);
+            }
+        }
+
+        string hasCoverSql = await TableExistsCachedAsync(connection, databasePath, "GeneratedCoverInfo")
+            ? "(EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND g.GeneratedCoverPath IS NOT NULL))"
+            : "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL)";
+
+        await using (var coverCmd = connection.CreateCommand()) {
+            coverCmd.CommandText = $"""
+                SELECT m.Id
+                  FROM Movies m
+                  JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                 WHERE f.LibraryId=$library
+                   AND COALESCE(f.ExistsState,'')<>'Missing'
+                   AND f.FolderRelativePath LIKE $prefix || '%' ESCAPE '\'
+                   AND {hasCoverSql}
+                 ORDER BY COALESCE(m.ImportedAt,m.CreatedAt,'') DESC, m.Id ASC
+                 LIMIT 1
+                """;
+            coverCmd.Parameters.AddWithValue("$library", libraryId);
+            coverCmd.Parameters.AddWithValue("$prefix", collectionPrefixLike);
+            object? covScalar = await coverCmd.ExecuteScalarAsync(token);
+            if (covScalar is not null and not DBNull) coverMovieId = Convert.ToInt64(covScalar);
+        }
+
+        var subfolders = new List<FolderSubfolderSummaryDto>();
+        await using (var subCmd = connection.CreateCommand()) {
+            subCmd.CommandText = $"""
+                WITH sub_rows AS (
+                    SELECT substr(f.FolderRelativePath, $subStart, instr(substr(f.FolderRelativePath, $subStart), '/') - 1) AS SubName,
+                           m.Id AS MovieId,
+                           COALESCE(m.ImportedAt,m.CreatedAt,'') AS ImportedAt,
+                           CASE WHEN {hasCoverSql} THEN 1 ELSE 0 END AS HasCover
+                      FROM Movies m
+                      JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                     WHERE f.LibraryId=$library
+                       AND COALESCE(f.ExistsState,'')<>'Missing'
+                       AND f.FolderRelativePath LIKE $prefix || '%' ESCAPE '\'
+                       AND instr(substr(f.FolderRelativePath, $subStart), '/') > 0
+                )
+                SELECT MIN(SubName) AS Name,
+                       COUNT(DISTINCT MovieId) AS ItemCount,
+                       (SELECT sr2.MovieId
+                          FROM sub_rows sr2
+                         WHERE lower(sr2.SubName) = lower(sub_rows.SubName)
+                         ORDER BY sr2.HasCover DESC, sr2.ImportedAt DESC, sr2.MovieId ASC
+                         LIMIT 1) AS RepMovieId,
+                       MAX(HasCover) AS AnyCover
+                  FROM sub_rows
+                 GROUP BY lower(SubName)
+                 ORDER BY Name COLLATE NOCASE ASC
+                """;
+            subCmd.Parameters.AddWithValue("$library", libraryId);
+            subCmd.Parameters.AddWithValue("$prefix", collectionPrefixLike);
+            subCmd.Parameters.AddWithValue("$subStart", subStart);
+            await using var reader = await subCmd.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) {
+                string subName = reader.GetString(0);
+                long count = reader.GetInt64(1);
+                long? repId = NullableLong(reader, 2);
+                bool anyCover = reader.GetInt64(3) == 1;
+                string? subCoverUrl = anyCover && repId.HasValue
+                    ? $"{bridgeUrl}/api/images/{repId.Value}/primary?variant=thumbnail&source={cardImageSource}"
+                    : null;
+                subfolders.Add(new(subName, $"{current}/{subName}", count, subCoverUrl, repId));
+            }
+        }
+
+        (string condition, List<(string Name, object Value)> parameters, string orderBy) = await BuildFolderCollectionQueryAsync(
+            connection, databasePath, libraryId, current, subfolder, query, ratingFilter, imageStatus, sort, token);
+
+        MediaPageDto movies = await ReadFilteredCardsAsync(
+            databasePath,
+            bridgeUrl,
+            condition,
+            parameters,
+            orderBy,
+            Math.Clamp(limit, 1, 96),
+            Math.Max(offset, 0),
+            filePresenceFirst: false,
+            splitPageQuery: true,
+            token: token,
+            existingConnection: connection);
+
+        string? coverUrl = coverMovieId.HasValue
+            ? $"{bridgeUrl}/api/images/{coverMovieId.Value}/primary?variant=thumbnail&source={cardImageSource}"
+            : movies.Items.FirstOrDefault(item => !string.IsNullOrWhiteSpace(item.CoverUrl))?.CoverUrl;
+        string folderName = current.Contains('/') ? current[(current.LastIndexOf('/') + 1)..] : current;
+
+        return new(
+            libraryId,
+            libraryName,
+            current,
+            folderName,
+            coverUrl,
+            coverMovieId,
+            totalItems,
+            movies.Total,
+            totalBytes,
+            ratedCount,
+            directItemCount,
+            subfolders,
+            movies);
+    }
+
+    public static async Task<IReadOnlyList<long>> ReadFolderCollectionMovieIdsAsync(
+        string databasePath,
+        long libraryId,
+        string relativePath,
+        string? subfolder = null,
+        string query = "",
+        string ratingFilter = "all",
+        string imageStatus = "all",
+        string sort = "title:asc",
+        CancellationToken token = default)
+    {
+        string current = NormalizeFolderSegmentPath(relativePath, allowEmpty: false);
+        await using var connection = await OpenAsync(databasePath);
+        _ = await RequireFolderLibraryAsync(connection, databasePath, libraryId, token);
+        (string condition, List<(string Name, object Value)> parameters, string orderBy) = await BuildFolderCollectionQueryAsync(
+            connection, databasePath, libraryId, current, subfolder, query, ratingFilter, imageStatus, sort, token);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT m.Id
+              FROM Movies m
+              JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+              LEFT JOIN UserMovieState s ON s.MovieId=m.Id
+             WHERE {condition}
+             GROUP BY m.Id
+             ORDER BY {orderBy}
+            """;
+        foreach ((string name, object value) in parameters) command.Parameters.AddWithValue(name, value);
+        var ids = new List<long>();
+        await using var reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) ids.Add(reader.GetInt64(0));
+        return ids;
+    }
+
     public static async Task<IReadOnlyList<long>> ReadFolderDirectMovieIdsAsync(
         string databasePath,
         long libraryId,
@@ -1074,6 +1380,13 @@ public static class ProductReader
         if (!string.IsNullOrWhiteSpace(payload)) {
             try {
                 using var json = System.Text.Json.JsonDocument.Parse(payload);
+                if (type == "Scan"
+                    && json.RootElement.TryGetProperty("AllLibraries", out var allLibs)
+                    && allLibs.ValueKind == System.Text.Json.JsonValueKind.True) {
+                    bool fullScan = json.RootElement.TryGetProperty("FullScan", out var full)
+                        && full.ValueKind == System.Text.Json.JsonValueKind.True;
+                    return fullScan ? "全部媒体库全量扫描" : "全部媒体库增量扫描";
+                }
                 if (json.RootElement.TryGetProperty("LibraryId", out var library) && library.TryGetInt64(out long libraryId))
                     return libraryNames.GetValueOrDefault(libraryId, "媒体库任务");
                 if (json.RootElement.TryGetProperty("MovieId", out var movie) && movie.TryGetInt64(out long movieId))
@@ -1303,7 +1616,8 @@ public static class ProductReader
 
     public static async Task<MediaPageDto> AdvancedSearchAsync(string databasePath, string bridgeUrl,
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
-        string fileStatus, string metadataStatus, long? libraryId, string sort, int limit, int offset, long? genreId = null, long? studioId = null, CancellationToken token = default, string imageStatus = "all", int? recentDays = null, int? playedWithinDays = null)
+        string fileStatus, string metadataStatus, long? libraryId, string sort, int limit, int offset, long? genreId = null, long? studioId = null, CancellationToken token = default, string imageStatus = "all", int? recentDays = null, int? playedWithinDays = null,
+        bool collapseFolders = false)
     {
         using IDisposable totalDiagnostics = PerformanceDiagnosticsRuntime.Service?.Enabled == true
             ? PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "DATABASE_TOTAL", limit,
@@ -1311,15 +1625,266 @@ public static class ProductReader
             : PerformanceDiagnosticsRuntime.BeginSpan("Database", "MovieWall.AdvancedSearch", "DATABASE_TOTAL");
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
             ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, imageStatus: imageStatus, recentDays: recentDays, playedWithinDays: playedWithinDays);
+        if (collapseFolders) {
+            await using var connection = await OpenAsync(databasePath);
+            if (await HasFolderLibrariesInScopeAsync(connection, databasePath, libraryId))
+                return await ReadCollapsedAdvancedSearchAsync(connection, databasePath, bridgeUrl, plan, sort, limit, offset, token);
+        }
         return await ReadFilteredCardsAsync(databasePath, bridgeUrl, plan.Condition, plan.Parameters, plan.OrderBy, limit, offset, plan.FilePresenceFirst, true, token);
+    }
+
+    private static async Task<bool> HasFolderLibrariesInScopeAsync(SqliteConnection connection, string databasePath, long? libraryId)
+    {
+        bool hasFolderColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
+        string folderPredicate = hasFolderColumn
+            ? "(LibraryType='Folder' OR (LibraryType='Local' AND COALESCE(IsFolder,0)=1))"
+            : "LibraryType='Folder'";
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = libraryId.HasValue
+            ? $"SELECT COUNT(*) FROM Libraries WHERE Id=$id AND {folderPredicate}"
+            : $"SELECT COUNT(*) FROM Libraries WHERE {folderPredicate}";
+        if (libraryId.HasValue) cmd.Parameters.AddWithValue("$id", libraryId.Value);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync() ?? 0L) > 0;
+    }
+
+    private static async Task<string> BuildCollapsedSearchCteSqlAsync(
+        SqliteConnection connection,
+        string databasePath,
+        AdvancedSearchPlan plan,
+        bool includeFileCounts,
+        string? extraBaseCondition = null)
+    {
+        bool hasFolderColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
+        bool hasGeneratedCover = await TableExistsCachedAsync(connection, databasePath, "GeneratedCoverInfo");
+        string folderLibExpr = hasFolderColumn
+            ? "(l.LibraryType='Folder' OR (l.LibraryType='Local' AND COALESCE(l.IsFolder,0)=1))"
+            : "l.LibraryType='Folder'";
+        string isFolderItemExpr = $"CASE WHEN l.Id IS NOT NULL AND {folderLibExpr} AND instr(COALESCE(f.FolderRelativePath,''), '/') > 0 THEN 1 ELSE 0 END";
+        string topFolderExpr = $"CASE WHEN l.Id IS NOT NULL AND {folderLibExpr} AND instr(COALESCE(f.FolderRelativePath,''), '/') > 0 THEN substr(f.FolderRelativePath, 1, instr(f.FolderRelativePath, '/') - 1) ELSE '' END";
+        string subFolderExpr = $"CASE WHEN l.Id IS NOT NULL AND {folderLibExpr} AND instr(COALESCE(f.FolderRelativePath,''), '/') > 0 AND instr(substr(f.FolderRelativePath, instr(f.FolderRelativePath, '/') + 1), '/') > 0 THEN substr(substr(f.FolderRelativePath, instr(f.FolderRelativePath, '/') + 1), 1, instr(substr(f.FolderRelativePath, instr(f.FolderRelativePath, '/') + 1), '/') - 1) ELSE '' END";
+        string hasCoverExpr = hasGeneratedCover
+            ? "CASE WHEN (EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND g.GeneratedCoverPath IS NOT NULL)) THEN 1 ELSE 0 END"
+            : "CASE WHEN EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) THEN 1 ELSE 0 END";
+        string sizeExpr = includeFileCounts
+            ? "COALESCE((SELECT SUM(sf.FileSize) FROM MediaFiles sf WHERE sf.MovieId=m.Id AND sf.MediaType='Video' AND sf.ExistsState<>'Missing' AND sf.FileSize>0), 0)"
+            : "COALESCE(f.FileSize, 0)";
+        string fileCountExpr = includeFileCounts
+            ? "(SELECT COUNT(*) FROM MediaFiles sf WHERE sf.MovieId=m.Id AND sf.MediaType='Video' AND sf.ExistsState<>'Missing')"
+            : "1";
+        string baseWhere = string.IsNullOrWhiteSpace(extraBaseCondition)
+            ? plan.Condition
+            : $"({plan.Condition}) AND ({extraBaseCondition})";
+        return $"""
+            WITH base AS (
+                SELECT m.Id AS MovieId,
+                       f.LibraryId AS LibraryId,
+                       COALESCE(l.Name, '') AS LibraryName,
+                       {isFolderItemExpr} AS IsFolderItem,
+                       {topFolderExpr} AS TopFolder,
+                       {subFolderExpr} AS SubFolder,
+                       COALESCE(m.Code, '') AS MovieCode,
+                       COALESCE(m.Title, '') AS MovieTitle,
+                       COALESCE(m.ReleaseDate, '') AS ReleaseDate,
+                       COALESCE(m.ImportedAt, m.CreatedAt, '') AS ImportedAt,
+                       COALESCE(s.LastPlayedAt, '') AS LastPlayedAt,
+                       COALESCE(s.UserRating, 0) AS UserRating,
+                       CASE WHEN COALESCE(s.HasUserRating,0)=1 AND COALESCE(s.UserRating,0)>=1 AND COALESCE(s.UserRating,0)<=5 THEN 1 ELSE 0 END AS HasUserRating,
+                       {sizeExpr} AS MovieSize,
+                       {fileCountExpr} AS MovieFileCount,
+                       CASE WHEN COALESCE(f.ExistsState,'')<>'Missing' THEN 0 ELSE 1 END AS MissingOrder,
+                       {hasCoverExpr} AS HasCover
+                  FROM Movies m
+                  LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                  LEFT JOIN Libraries l ON l.Id=f.LibraryId
+                  LEFT JOIN UserMovieState s ON s.MovieId=m.Id
+                 WHERE {baseWhere}
+                 GROUP BY m.Id
+            ),
+            grouped AS (
+                SELECT 0 AS IsFolderCollection,
+                       MovieId AS RepresentativeMovieId,
+                       LibraryId AS FolderLibraryId,
+                       LibraryName AS FolderLibraryName,
+                       '' AS FolderPath,
+                       1 AS ItemCount,
+                       0 AS SubfolderCount,
+                       MovieSize AS TotalBytes,
+                       MovieFileCount AS TotalFileCount,
+                       MovieCode AS SortCode,
+                       MovieTitle AS SortTitle,
+                       ImportedAt AS SortImportedAt,
+                       ReleaseDate AS SortReleaseDate,
+                       LastPlayedAt AS SortLastPlayedAt,
+                       UserRating AS SortRating,
+                       HasUserRating AS SortHasRating,
+                       MissingOrder AS MissingOrder,
+                       MovieId AS SortTieId
+                  FROM base
+                 WHERE IsFolderItem = 0
+                UNION ALL
+                SELECT 1 AS IsFolderCollection,
+                       (SELECT b2.MovieId
+                          FROM base b2
+                         WHERE b2.IsFolderItem = 1
+                           AND b2.LibraryId = base.LibraryId
+                           AND lower(b2.TopFolder) = lower(base.TopFolder)
+                         ORDER BY b2.HasCover DESC, b2.MissingOrder ASC, b2.ImportedAt DESC, b2.MovieId ASC
+                         LIMIT 1) AS RepresentativeMovieId,
+                       LibraryId AS FolderLibraryId,
+                       MIN(LibraryName) AS FolderLibraryName,
+                       MIN(TopFolder) AS FolderPath,
+                       COUNT(*) AS ItemCount,
+                       COUNT(DISTINCT CASE WHEN SubFolder <> '' THEN lower(SubFolder) END) AS SubfolderCount,
+                       COALESCE(SUM(MovieSize), 0) AS TotalBytes,
+                       COUNT(*) AS TotalFileCount,
+                       MIN(TopFolder) AS SortCode,
+                       MIN(TopFolder) AS SortTitle,
+                       MAX(ImportedAt) AS SortImportedAt,
+                       MAX(ReleaseDate) AS SortReleaseDate,
+                       MAX(LastPlayedAt) AS SortLastPlayedAt,
+                       MAX(CASE WHEN HasUserRating = 1 THEN UserRating ELSE 0 END) AS SortRating,
+                       MAX(HasUserRating) AS SortHasRating,
+                       MIN(MissingOrder) AS MissingOrder,
+                       MIN(MovieId) AS SortTieId
+                  FROM base
+                 WHERE IsFolderItem = 1
+                 GROUP BY LibraryId, lower(TopFolder)
+            )
+            """;
+    }
+
+    private static string CollapsedSortOrderSql(string? sort, bool filePresenceFirst)
+    {
+        string rawSort = (sort ?? "newest").ToLowerInvariant();
+        string sortKey = rawSort.Split(':', 2)[0];
+        bool ascending = rawSort.EndsWith(":asc", StringComparison.Ordinal)
+            || (!rawSort.EndsWith(":desc", StringComparison.Ordinal) && sortKey is "code" or "title" or "oldest");
+        string direction = ascending ? "ASC" : "DESC";
+        string presence = filePresenceFirst ? "MissingOrder ASC," : string.Empty;
+        return sortKey switch {
+            "code" => $"{presence}SortCode COLLATE NOCASE {direction}, SortTieId {direction}",
+            "title" => $"{presence}SortTitle COLLATE NOCASE {direction}, SortTieId {direction}",
+            "rating" => $"{presence}SortRating {direction}, SortTieId {direction}",
+            "release" => $"{presence}SortReleaseDate {direction}, SortTieId {direction}",
+            "size" => $"CASE WHEN TotalBytes > 0 THEN 0 ELSE 1 END ASC, TotalBytes {direction}, SortTieId {direction}",
+            "files" or "filecount" => $"{presence}TotalFileCount {direction}, SortTieId {direction}",
+            "played" => $"{presence}SortLastPlayedAt {direction}, SortTieId {direction}",
+            _ => $"{presence}SortImportedAt {direction}, SortTieId {direction}"
+        };
+    }
+
+    private sealed record CollapsedRowMeta(
+        bool IsFolderCollection,
+        long RepresentativeMovieId,
+        long? FolderLibraryId,
+        string FolderLibraryName,
+        string FolderPath,
+        long ItemCount,
+        long SubfolderCount,
+        long TotalBytes,
+        string ImportedAt,
+        double Rating,
+        bool HasRating);
+
+    private static async Task<MediaPageDto> ReadCollapsedAdvancedSearchAsync(
+        SqliteConnection connection,
+        string databasePath,
+        string bridgeUrl,
+        AdvancedSearchPlan plan,
+        string sort,
+        int limit,
+        int offset,
+        CancellationToken token)
+    {
+        bool needFileCounts = string.Equals(sort?.Split(':', 2)[0], "files", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(sort?.Split(':', 2)[0], "filecount", StringComparison.OrdinalIgnoreCase)
+            || IsFileSizeSort(sort);
+        string cteSql = await BuildCollapsedSearchCteSqlAsync(connection, databasePath, plan, needFileCounts);
+
+        long total;
+        await using (var countCmd = connection.CreateCommand()) {
+            countCmd.CommandText = $"{cteSql} SELECT COUNT(*) FROM grouped";
+            foreach ((string name, object value) in plan.Parameters) countCmd.Parameters.AddWithValue(name, value);
+            total = Convert.ToInt64(await countCmd.ExecuteScalarAsync(token) ?? 0L);
+        }
+        if (total <= 0) return new([], 0, limit, offset);
+
+        string orderBy = CollapsedSortOrderSql(sort, plan.FilePresenceFirst);
+        var rows = new List<CollapsedRowMeta>(Math.Max(0, limit));
+        await using (var pageCmd = connection.CreateCommand()) {
+            pageCmd.CommandText = $"""
+                {cteSql}
+                SELECT IsFolderCollection, RepresentativeMovieId, FolderLibraryId, FolderLibraryName,
+                       FolderPath, ItemCount, SubfolderCount, TotalBytes, SortImportedAt, SortRating, SortHasRating
+                  FROM grouped
+                 ORDER BY {orderBy}
+                 LIMIT $limit OFFSET $offset
+                """;
+            foreach ((string name, object value) in plan.Parameters) pageCmd.Parameters.AddWithValue(name, value);
+            pageCmd.Parameters.AddWithValue("$limit", limit);
+            pageCmd.Parameters.AddWithValue("$offset", offset);
+            await using var reader = await pageCmd.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token)) {
+                rows.Add(new(
+                    reader.GetInt64(0) == 1,
+                    reader.GetInt64(1),
+                    NullableLong(reader, 2),
+                    Text(reader, 3) ?? string.Empty,
+                    Text(reader, 4) ?? string.Empty,
+                    reader.GetInt64(5),
+                    reader.GetInt64(6),
+                    reader.GetInt64(7),
+                    Text(reader, 8) ?? string.Empty,
+                    reader.IsDBNull(9) ? 0 : reader.GetDouble(9),
+                    reader.GetInt64(10) == 1));
+            }
+        }
+        if (rows.Count == 0) return new([], total, limit, offset);
+
+        IReadOnlyList<MediaCardDto> fetched = await ReadCardsByIdsCoreAsync(connection, databasePath, bridgeUrl, rows.Select(row => row.RepresentativeMovieId));
+        var cardMap = fetched.ToDictionary(card => card.DataId);
+        var items = new List<MediaCardDto>(rows.Count);
+        foreach (CollapsedRowMeta row in rows) {
+            if (!cardMap.TryGetValue(row.RepresentativeMovieId, out MediaCardDto? card)) continue;
+            if (!row.IsFolderCollection) {
+                items.Add(card);
+                continue;
+            }
+            string folderTitle = string.IsNullOrWhiteSpace(row.FolderPath) ? card.Title : row.FolderPath;
+            items.Add(card with {
+                Code = folderTitle,
+                Title = folderTitle,
+                ImportedAt = !string.IsNullOrWhiteSpace(row.ImportedAt) ? row.ImportedAt : card.ImportedAt,
+                Grade = row.HasRating ? row.Rating : 0,
+                Favorite = row.HasRating && row.Rating >= 1,
+                FileCount = row.ItemCount,
+                SegmentCount = 0,
+                IsFolderCollection = true,
+                FolderLibraryId = row.FolderLibraryId,
+                FolderPath = row.FolderPath,
+                FolderLibraryName = string.IsNullOrWhiteSpace(row.FolderLibraryName) ? null : row.FolderLibraryName,
+                FolderItemCount = row.ItemCount,
+                FolderSubfolderCount = row.SubfolderCount,
+                FolderTotalBytes = row.TotalBytes,
+            });
+        }
+        return new(items, total, limit, offset);
     }
 
     public static async Task<long> ReadDeleteWallCountAsync(string databasePath, FilteredMovieSyncCommand filters, IReadOnlyList<long> excluded, CancellationToken token)
     {
         if(excluded.Count>10000) throw new ArgumentException("删除统计目标过多。");
-        var plan=await BuildAdvancedSearchPlanAsync(databasePath,filters.Query??"",filters.ActorId,filters.TagId,filters.DirectorId,filters.MovieTagId,filters.CustomTagId,filters.SeriesId,filters.Favorite,filters.Watched,
-            filters.RatingMin??0,filters.RatingFilter??"all",filters.Metadata??"all",filters.FileStatus??"all",filters.MetadataStatus??"all",filters.LibraryId,filters.Sort??"newest",filters.GenreId,filters.StudioId,imageStatus:filters.ImageStatus??"all",recentDays:filters.RecentDays,playedWithinDays:filters.PlayedWithinDays);
         await using var db=await OpenAsync(databasePath);
+        var plan=await BuildAdvancedSearchPlanAsync(databasePath,filters.Query??"",filters.ActorId,filters.TagId,filters.DirectorId,filters.MovieTagId,filters.CustomTagId,filters.SeriesId,filters.Favorite,filters.Watched,
+            filters.RatingMin??0,filters.RatingFilter??"all",filters.Metadata??"all",filters.FileStatus??"all",filters.MetadataStatus??"all",filters.LibraryId,filters.Sort??"newest",filters.GenreId,filters.StudioId,existingConnection:db,imageStatus:filters.ImageStatus??"all",recentDays:filters.RecentDays,playedWithinDays:filters.PlayedWithinDays);
+        if (filters.CollapseFolders && await HasFolderLibrariesInScopeAsync(db, databasePath, filters.LibraryId)) {
+            string cteSql = await BuildCollapsedSearchCteSqlAsync(db, databasePath, plan, false, "m.Id NOT IN (SELECT value FROM json_each($deleteExcluded))");
+            await using var collapsedCmd = db.CreateCommand();
+            collapsedCmd.CommandText = $"{cteSql} SELECT COUNT(*) FROM grouped";
+            foreach(var parameter in plan.Parameters) collapsedCmd.Parameters.AddWithValue(parameter.Name,parameter.Value);
+            collapsedCmd.Parameters.AddWithValue("$deleteExcluded",System.Text.Json.JsonSerializer.Serialize(excluded));
+            return Convert.ToInt64(await collapsedCmd.ExecuteScalarAsync(token));
+        }
         await using var q=db.CreateCommand();
         q.CommandText=$"SELECT COUNT(DISTINCT m.Id) FROM Movies m LEFT JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video' LEFT JOIN UserMovieState s ON s.MovieId=m.Id WHERE ({plan.Condition}) AND m.Id NOT IN (SELECT value FROM json_each($deleteExcluded))";
         foreach(var parameter in plan.Parameters) q.Parameters.AddWithValue(parameter.Name,parameter.Value);
@@ -1577,7 +2142,7 @@ public static class ProductReader
             entityClause = $" OR m.Id IN (SELECT value FROM json_each({entityParam}))";
             parameters.Add((entityParam, System.Text.Json.JsonSerializer.Serialize(matchedMovieIds)));
         }
-        conditions.Add($"""(m.Code LIKE {likeName} ESCAPE '\' OR {NormalizedCodeSql("m.Code")} LIKE {codeName} ESCAPE '\' OR m.Title LIKE {likeName} ESCAPE '\' OR m.OriginalTitle LIKE {likeName} ESCAPE '\' OR m.Description LIKE {likeName} ESCAPE '\' OR m.NfoPath LIKE {likeName} ESCAPE '\' OR f.FilePath LIKE {likeName} ESCAPE '\' OR f.FileName LIKE {likeName} ESCAPE '\'{entityClause})""");
+        conditions.Add($"""(m.Code LIKE {likeName} ESCAPE '\' OR {NormalizedCodeSql("m.Code")} LIKE {codeName} ESCAPE '\' OR m.Title LIKE {likeName} ESCAPE '\' OR m.OriginalTitle LIKE {likeName} ESCAPE '\' OR m.Description LIKE {likeName} ESCAPE '\' OR m.NfoPath LIKE {likeName} ESCAPE '\' OR f.FilePath LIKE {likeName} ESCAPE '\' OR f.FileName LIKE {likeName} ESCAPE '\' OR COALESCE(f.FolderRelativePath,'') LIKE {likeName} ESCAPE '\'{entityClause})""");
         parameters.Add((likeName, likePattern));
         parameters.Add((codeName, $"%{EscapeLike(NormalizeCode(keyword))}%"));
         return index;

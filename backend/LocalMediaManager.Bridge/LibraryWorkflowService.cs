@@ -633,6 +633,26 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         return new(taskId, "Pending", "扫描任务已创建，可在任务中心查看进度。");
     }
 
+    public async Task<ScanLaunchResult> StartScanAllAsync(ScanLibraryCommand input)
+    {
+        await using var connection = await OpenAsync();
+        long enabledCount = await ScalarLongAsync(connection, null,
+            "SELECT COUNT(*) FROM Libraries WHERE IsEnabled=1");
+        if (enabledCount == 0) throw new InvalidOperationException("当前没有已启用的媒体库，请先创建并启用媒体库。");
+        long activeScanId = await ScalarLongAsync(connection, null,
+            "SELECT COALESCE(MAX(Id),0) FROM Tasks WHERE TaskType='Scan' AND Status IN ('Pending','Preparing','Running','Retrying') AND json_valid(PayloadJson) AND COALESCE(json_extract(PayloadJson,'$.AllLibraries'),0)=1");
+        if (activeScanId > 0) return new(activeScanId, "Running", "全部媒体库已有正在进行的扫描任务，已复用当前任务。");
+        string at = Now();
+        long taskId = await InsertIdAsync(connection, null, """
+            INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt)
+            VALUES('Scan','Pending','Pending',0,0,0,$payload,$at,$at);
+            SELECT last_insert_rowid();
+            """, ("$payload", JsonSerializer.Serialize(new { AllLibraries = true, input.FullScan, input.AutoSync })), ("$at", at));
+        await LogAsync(connection, null, taskId, "Info", input.FullScan ? "全部媒体库全量扫描任务已进入队列。" : "全部媒体库增量扫描任务已进入队列。");
+        TaskQueueWakeup.Signal(TaskQueueWakeup.LibraryScan);
+        return new(taskId, "Pending", "全部媒体库扫描任务已创建，可在任务中心查看进度。");
+    }
+
     public async Task<TaskMutationResult> PauseTaskAsync(long taskId)
     {
         await using var persistentConnection = await OpenAsync();
@@ -722,7 +742,10 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         using CancellationTokenRegistration registration = cancellationToken.Register(() => {
             if (scanControls.TryGetValue(taskId, out ScanControl? control)) control.Cancellation.Cancel();
         });
-        await ExecuteScanAsync(taskId, payload.LibraryId, new(payload.FullScan, payload.AutoSync));
+        if (payload.AllLibraries)
+            await ExecuteScanAllAsync(taskId, new(payload.FullScan, payload.AutoSync));
+        else
+            await ExecuteScanAsync(taskId, payload.LibraryId!.Value, new(payload.FullScan, payload.AutoSync));
     }
 
     private async Task RecoverInterruptedScansAsync(CancellationToken token)
@@ -790,10 +813,356 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
         command.Parameters.AddWithValue("$id", taskId);
         string payload = Convert.ToString(await command.ExecuteScalarAsync(token)) ?? "{}";
         using JsonDocument json = JsonDocument.Parse(payload);
-        long libraryId = json.RootElement.GetProperty("LibraryId").GetInt64();
+        bool allLibraries = json.RootElement.TryGetProperty("AllLibraries", out JsonElement all) && all.GetBoolean();
+        long? libraryId = json.RootElement.TryGetProperty("LibraryId", out JsonElement lib) && lib.TryGetInt64(out long parsedId) ? parsedId : null;
+        if (!allLibraries && !libraryId.HasValue)
+            throw new InvalidOperationException("扫描任务缺少媒体库标识。");
         bool fullScan = json.RootElement.TryGetProperty("FullScan", out JsonElement full) && full.GetBoolean();
         bool autoSync = !json.RootElement.TryGetProperty("AutoSync", out JsonElement sync) || sync.GetBoolean();
-        return new(libraryId, fullScan, autoSync);
+        return new(libraryId, allLibraries, fullScan, autoSync);
+    }
+
+    private async Task<(Dictionary<string, long> Candidates, List<string> FolderErrors, bool SkippedOffline)> DiscoverLibraryCandidatesAsync(
+        SqliteConnection connection,
+        long taskId,
+        long libraryId,
+        LibrarySourceType sourceType,
+        IReadOnlyList<ScanFolder> folders,
+        long minimumFileSizeBytes,
+        ScanControl control,
+        PerformanceStageAggregation scanMetrics)
+    {
+        var candidates = new Dictionary<string, long>(PathComparer);
+        var folderErrors = new List<string>();
+        if (sourceType == LibrarySourceType.RemoteMount) {
+            foreach (ScanFolder folder in folders) {
+                string? availabilityError = ProbeDirectory(folder.Path);
+                if (availabilityError is not null) folderErrors.Add(availabilityError);
+            }
+            if (folderErrors.Count > 0) {
+                await SetLibraryAvailabilityAsync(connection, libraryId, LibraryAvailabilityStatus.Offline, string.Join("；", folderErrors));
+                return (candidates, folderErrors, true);
+            }
+        }
+        foreach (ScanFolder folder in folders) {
+            using (scanMetrics.Measure("CONTROL_WAIT")) await WaitIfPausedAsync(connection, taskId, control);
+            control.Cancellation.Token.ThrowIfCancellationRequested();
+            bool directoryExists;
+            using (scanMetrics.Measure("DIRECTORY_ENUM"))
+                directoryExists = Directory.Exists(folder.Path);
+            if (!directoryExists) {
+                string error = $"来源文件夹不存在：{folder.Path}";
+                folderErrors.Add(error);
+                await LogAsync(connection, null, taskId, "Warning", error);
+                continue;
+            }
+            try {
+                var options = new EnumerationOptions {
+                    RecurseSubdirectories = folder.IncludeSubfolders,
+                    IgnoreInaccessible = sourceType != LibrarySourceType.RemoteMount,
+                    ReturnSpecialDirectories = false,
+                    AttributesToSkip = FileAttributes.System
+                };
+                var enumerable = new FileSystemEnumerable<(string FullPath, long Length)>(
+                    folder.Path,
+                    (ref FileSystemEntry entry) => (entry.ToFullPath(), entry.Length),
+                    options) {
+                    ShouldRecursePredicate = (ref FileSystemEntry entry) => {
+                        ReadOnlySpan<char> name = entry.FileName;
+                        return !name.Equals("@eaDir", StringComparison.OrdinalIgnoreCase)
+                            && !name.Equals("#recycle", StringComparison.OrdinalIgnoreCase)
+                            && !name.Equals(".Trash", StringComparison.OrdinalIgnoreCase)
+                            && !name.StartsWith(".Trash-", StringComparison.OrdinalIgnoreCase)
+                            && !name.Equals(".lmm-cache", StringComparison.OrdinalIgnoreCase)
+                            && !name.Equals(".lmm-temp", StringComparison.OrdinalIgnoreCase)
+                            && !name.StartsWith(".lmm-delete", StringComparison.OrdinalIgnoreCase);
+                    },
+                    ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+                        !entry.IsDirectory && entry.Length >= minimumFileSizeBytes,
+                };
+                using (scanMetrics.Measure("FILE_DISCOVERY"))
+                    foreach ((string file, long length) in enumerable) {
+                        bool accepted;
+                        using (scanMetrics.Measure("FILE_FILTER"))
+                            accepted = MediaFileExtensions.IsLibraryVideoFile(file)
+                                && !IsExcluded(folder.Path, file, folder.ExcludePatterns);
+                        if (accepted) candidates[Path.GetFullPath(file)] = length;
+                    }
+            } catch (Exception error) {
+                string message = $"扫描来源失败：{folder.Path}；{error.Message}";
+                folderErrors.Add(message);
+                await LogAsync(connection, null, taskId, "Error", message);
+            }
+        }
+        if (folderErrors.Count > 0) {
+            await SetLibraryAvailabilityAsync(connection, libraryId, LibraryAvailabilityStatus.Offline, string.Join("；", folderErrors));
+            if (sourceType == LibrarySourceType.RemoteMount)
+                return (candidates, folderErrors, true);
+        } else {
+            await SetLibraryAvailabilityAsync(connection, libraryId, LibraryAvailabilityStatus.Online, null);
+        }
+        return (candidates, folderErrors, false);
+    }
+
+    private sealed record EnabledLibraryScanMeta(
+        long Id,
+        string Name,
+        LibraryType LibraryType,
+        LibrarySourceType SourceType,
+        IReadOnlyList<ScanFolder> Folders,
+        Dictionary<string, long> Candidates,
+        List<string> FolderErrors,
+        bool AutoSync);
+
+    private async Task ExecuteScanAllAsync(long taskId, ScanLibraryCommand input)
+    {
+        if (!scanControls.TryGetValue(taskId, out ScanControl? control)) return;
+        using IDisposable? performanceOperation = PerformanceDiagnosticsRuntime.Service?.PushOperation($"scan-all-task-{taskId}");
+        using IDisposable scanTotal = PerformanceDiagnosticsRuntime.BeginSpan("Scan", "LibraryScanAll", "SCAN_TOTAL", null,
+            new Dictionary<string, object?> { ["taskId"] = taskId, ["allLibraries"] = true });
+        using PerformanceStageAggregation scanMetrics = PerformanceDiagnosticsRuntime.BeginAggregation("Scan", "LibraryScanAll");
+        bool lockAcquired = false;
+        int completed = 0;
+        int totalCandidates = 0;
+        try {
+            await scanLock.WaitAsync(control.Cancellation.Token);
+            lockAcquired = true;
+            await using var connection = await OpenAsync();
+            await ExecuteAsync(connection, null,
+                "UPDATE Tasks SET Status='Running',Stage='发现媒体库文件…',StartedAt=COALESCE(StartedAt,$at),UpdatedAt=$at WHERE Id=$id",
+                ("$at", Now()), ("$id", taskId));
+            await LogAsync(connection, null, taskId, "Info", input.FullScan ? "开始全部媒体库全量扫描。" : "开始全部媒体库增量扫描。");
+
+            bool hasIsFolder = await HasColumnAsync(connection, "Libraries", "IsFolder");
+            var rawLibraries = new List<(long Id, string Name, LibraryType LibraryType, LibrarySourceType SourceType)>();
+            await using (var libCmd = connection.CreateCommand()) {
+                libCmd.CommandText = hasIsFolder
+                    ? "SELECT Id,Name,LibraryType,COALESCE(IsFolder,0),SourceType FROM Libraries WHERE IsEnabled=1 ORDER BY SortOrder,Id"
+                    : "SELECT Id,Name,LibraryType,0,SourceType FROM Libraries WHERE IsEnabled=1 ORDER BY SortOrder,Id";
+                await using var libReader = await libCmd.ExecuteReaderAsync(control.Cancellation.Token);
+                while (await libReader.ReadAsync(control.Cancellation.Token)) {
+                    LibraryType libType = MediaLibraryType.Parse(libReader.GetString(2));
+                    if (libReader.GetInt64(3) == 1) libType = LibraryType.Folder;
+                    LibrarySourceType srcType = MediaLibrarySourceType.Parse(libReader.GetString(4));
+                    rawLibraries.Add((libReader.GetInt64(0), libReader.GetString(1), libType, srcType));
+                }
+            }
+            if (rawLibraries.Count == 0) throw new InvalidOperationException("当前没有已启用的媒体库。");
+
+            bool autoSyncEnabled = metadataSettings is null || (await metadataSettings.ReadMetaTubeAsync()).AutoExecute;
+            bool autoScreenshotAfterLocalImport = ffmpegSettings is not null
+                && (await ffmpegSettings.ReadAsync(control.Cancellation.Token)).AutoScreenshotAfterLocalImport;
+            long minimumFileSizeBytes = await ReadMinimumFileSizeBytesAsync(connection);
+
+            var activeLibraries = new List<EnabledLibraryScanMeta>();
+            var allFolderErrors = new List<string>();
+            int offlineLibraries = 0;
+            foreach ((long libId, string libName, LibraryType libType, LibrarySourceType srcType) in rawLibraries) {
+                control.Cancellation.Token.ThrowIfCancellationRequested();
+                IReadOnlyList<ScanFolder> folders = await ReadScanFoldersAsync(connection, libId);
+                if (folders.Count == 0) {
+                    string warn = $"媒体库「{libName}」没有启用的来源文件夹，已跳过。";
+                    allFolderErrors.Add(warn);
+                    await LogAsync(connection, null, taskId, "Warning", warn);
+                    continue;
+                }
+                (Dictionary<string, long> libCandidates, List<string> libErrors, bool skippedOffline) =
+                    await DiscoverLibraryCandidatesAsync(connection, taskId, libId, srcType, folders, minimumFileSizeBytes, control, scanMetrics);
+                if (skippedOffline) {
+                    offlineLibraries++;
+                    await LogAsync(connection, null, taskId, "Warning", $"远程媒体库「{libName}」当前不可访问，已跳过，现有影片不会删除。");
+                    continue;
+                }
+                allFolderErrors.AddRange(libErrors);
+                bool autoSync = libType == LibraryType.Standard && input.AutoSync && autoSyncEnabled;
+                activeLibraries.Add(new(libId, libName, libType, srcType, folders, libCandidates, libErrors, autoSync));
+                totalCandidates += libCandidates.Count;
+            }
+
+            await ExecuteAsync(connection, null, "UPDATE Tasks SET TotalItems=$total WHERE Id=$id",
+                ("$total", totalCandidates), ("$id", taskId));
+
+            var allCandidatePaths = activeLibraries.SelectMany(lib => lib.Candidates.Keys).ToList();
+            Dictionary<string, ExistingMediaFile[]> existingMediaFilesByPath;
+            using (scanMetrics.Measure("DB_LOOKUP"))
+                existingMediaFilesByPath = await LoadExistingMediaFilesForScanAsync(connection, allCandidatePaths, control.Cancellation.Token);
+            var discoveredNormalizedPaths = new HashSet<string>(allCandidatePaths.Select(NormalizePath), PathComparer);
+
+            bool anyStandardNeedsFingerprint = activeLibraries.Any(lib =>
+                lib.LibraryType != LibraryType.Folder
+                && lib.Candidates.Any(entry => !IsUnchangedExistingFile(entry.Key, NormalizePath(entry.Key), entry.Value, lib.Id, existingMediaFilesByPath)));
+            Dictionary<string, List<long>> normalizedCodeIndex = anyStandardNeedsFingerprint
+                ? await LoadMovieCodeIndexAsync(connection)
+                : new Dictionary<string, List<long>>(StringComparer.OrdinalIgnoreCase);
+
+            int imported = 0, skipped = 0, restored = 0, failed = 0;
+            var failureSamples = new List<string>(3);
+            int lastProgressUpdate = 0;
+            long lastProgressUpdateAt = Stopwatch.GetTimestamp();
+            const int scanChunkSize = 16;
+            int maxFingerprintConcurrency = OperatingSystem.IsWindows() ? 3 : 2;
+
+            for (int libIndex = 0; libIndex < activeLibraries.Count; libIndex++) {
+                EnabledLibraryScanMeta lib = activeLibraries[libIndex];
+                string stageLabel = $"扫描中：{lib.Name} ({libIndex + 1}/{activeLibraries.Count})";
+                await ExecuteAsync(connection, null, "UPDATE Tasks SET Stage=$stage,UpdatedAt=$at WHERE Id=$id",
+                    ("$stage", stageLabel), ("$at", Now()), ("$id", taskId));
+                await LogAsync(connection, null, taskId, "Info", $"开始扫描媒体库「{lib.Name}」（{lib.Candidates.Count} 个文件，类型：{lib.LibraryType}）。");
+
+                foreach (KeyValuePair<string, long>[] chunk in lib.Candidates.Chunk(scanChunkSize)) {
+                    using (scanMetrics.Measure("CONTROL_WAIT")) await WaitIfPausedAsync(connection, taskId, control);
+                    control.Cancellation.Token.ThrowIfCancellationRequested();
+
+                    var chunkNeedingFingerprint = new List<(string Path, long Length)>();
+                    foreach ((string candidatePath, long candidateLength) in chunk) {
+                        if (!IsUnchangedExistingFile(candidatePath, NormalizePath(candidatePath), candidateLength, lib.Id, existingMediaFilesByPath))
+                            chunkNeedingFingerprint.Add((candidatePath, candidateLength));
+                    }
+                    var precomputedFingerprints = new ConcurrentDictionary<string, string>(PathComparer);
+                    if (chunkNeedingFingerprint.Count >= 2) {
+                        using (scanMetrics.Measure("MEDIA_PROBE")) {
+                            await Parallel.ForEachAsync(chunkNeedingFingerprint,
+                                new ParallelOptions { MaxDegreeOfParallelism = maxFingerprintConcurrency, CancellationToken = control.Cancellation.Token },
+                                async (entry, fpToken) => {
+                                    try {
+                                        string normalized = NormalizePath(entry.Path);
+                                        if (existingMediaFilesByPath.TryGetValue(normalized, out ExistingMediaFile[]? rows)
+                                            && rows.Length > 0
+                                            && !string.IsNullOrWhiteSpace(rows[0].FileHash)
+                                            && rows[0].FileHash!.StartsWith("sample-v1:", StringComparison.OrdinalIgnoreCase)
+                                            && rows[0].FileSize == entry.Length) {
+                                            precomputedFingerprints[entry.Path] = rows[0].FileHash!;
+                                            return;
+                                        }
+                                        precomputedFingerprints[entry.Path] = await ComputeMediaFingerprintAsync(entry.Path, entry.Length, fpToken);
+                                    } catch (OperationCanceledException) when (fpToken.IsCancellationRequested) { throw; }
+                                    catch { }
+                                });
+                        }
+                    }
+
+                    foreach ((string path, long fileLength) in chunk) {
+                        using (scanMetrics.Measure("CONTROL_WAIT")) await WaitIfPausedAsync(connection, taskId, control);
+                        control.Cancellation.Token.ThrowIfCancellationRequested();
+                        try {
+                            string? folderRelativePath = lib.LibraryType == LibraryType.Folder
+                                ? lib.Folders.Where(folder => IsWithinRoot(path, folder.Path))
+                                    .OrderByDescending(folder => folder.Path.Length)
+                                    .Select(folder => Path.GetRelativePath(folder.Path, path).Replace(Path.DirectorySeparatorChar, '/'))
+                                    .FirstOrDefault()
+                                : null;
+                            precomputedFingerprints.TryGetValue(path, out string? precomputedFingerprint);
+                            bool autoScreenshot = (lib.LibraryType == LibraryType.Local || lib.LibraryType == LibraryType.Folder)
+                                && autoScreenshotAfterLocalImport;
+                            ImportOutcome outcome;
+                            using (scanMetrics.Measure("MOVIE_IDENTIFICATION"))
+                                outcome = await ImportFileAsync(connection, taskId, lib.Id, path, fileLength, precomputedFingerprint, folderRelativePath, lib.AutoSync, autoScreenshot, lib.LibraryType, lib.SourceType, scanMetrics, normalizedCodeIndex, existingMediaFilesByPath, discoveredNormalizedPaths, control.Cancellation.Token);
+                            imported += outcome.Imported ? 1 : 0;
+                            skipped += outcome.Imported ? 0 : 1;
+                            restored += outcome.RatingRestored ? 1 : 0;
+                        } catch (OperationCanceledException) when (control.Cancellation.IsCancellationRequested) {
+                            throw;
+                        } catch (Exception error) {
+                            failed++;
+                            string displayError = error is SqliteException sqlite && sqlite.SqliteErrorCode == 19
+                                && error.Message.Contains("MediaFiles.MovieId, MediaFiles.NormalizedPath", StringComparison.OrdinalIgnoreCase)
+                                ? "同目录存在仅大小写不同的同名文件，请删除多余副本或将其中一个改名后重新扫描。"
+                                : error.Message;
+                            if (failureSamples.Count < 3)
+                                failureSamples.Add($"{Path.GetFileName(path)}：{displayError}");
+                            await LogAsync(connection, null, taskId, "Error", $"导入失败：{Path.GetFileName(path)}；{displayError}");
+                        }
+                        completed++;
+                        double progress = totalCandidates == 0 ? 100 : completed * 100d / totalCandidates;
+                        bool foregroundActive = SqlitePriority.ForegroundActive;
+                        int progressBatchSize = foregroundActive ? ForegroundProgressUpdateBatchSize : ProgressUpdateBatchSize;
+                        TimeSpan progressInterval = foregroundActive ? ForegroundProgressUpdateInterval : ProgressUpdateInterval;
+                        if (completed == totalCandidates || completed - lastProgressUpdate >= progressBatchSize
+                            || Stopwatch.GetElapsedTime(lastProgressUpdateAt) >= progressInterval) {
+                            using (scanMetrics.Measure("PROGRESS_UPDATE")) {
+                                progressUpdate?.Invoke();
+                                await ExecuteAsync(connection, null,
+                                    "UPDATE Tasks SET Progress=$progress,CompletedItems=$completed,UpdatedAt=$at WHERE Id=$id",
+                                    control.Cancellation.Token,
+                                    ("$progress", progress), ("$completed", completed), ("$at", Now()), ("$id", taskId));
+                            }
+                            lastProgressUpdate = completed;
+                            lastProgressUpdateAt = Stopwatch.GetTimestamp();
+                        }
+                    }
+                }
+            }
+
+            // Refresh missing states AFTER all online libraries finish discovery/relink so files
+            // moved across libraries relink to the destination library before source missing check.
+            int missing = 0;
+            using (scanMetrics.Measure("POST_PROCESSING")) {
+                foreach (EnabledLibraryScanMeta lib in activeLibraries) {
+                    control.Cancellation.Token.ThrowIfCancellationRequested();
+                    if (lib.FolderErrors.Count == 0)
+                        missing += await RefreshMissingStatesAsync(connection, lib.Id, lib.Candidates.Keys, scanMetrics);
+                }
+            }
+
+            control.Cancellation.Token.ThrowIfCancellationRequested();
+            string finished = Now();
+            string result = JsonSerializer.Serialize(new {
+                AllLibraries = true,
+                ScannedLibraries = activeLibraries.Count,
+                OfflineLibraries = offlineLibraries,
+                Imported = imported,
+                Skipped = skipped,
+                Failed = failed,
+                RatingRestored = restored,
+                Missing = missing,
+                FolderErrors = allFolderErrors.Count,
+            });
+            string status = failed > 0 || allFolderErrors.Count > 0 ? "Failed" : "Completed";
+            string? errorMessage = status == "Failed"
+                ? (allFolderErrors.Count > 0
+                    ? $"{failed + allFolderErrors.Count} 项失败（{allFolderErrors[0]}）；其余项目已安全完成。"
+                    : failureSamples.Count > 0
+                        ? $"{failed} 项导入失败（{failureSamples[0]}）；其余项目已安全完成。"
+                        : $"{failed + allFolderErrors.Count} 项失败；其余项目已安全完成。")
+                : null;
+            await SqliteBusyRetry.ExecuteAsync(async ct => {
+                await using var finalTx = await connection.BeginTransactionAsync(ct);
+                foreach (EnabledLibraryScanMeta lib in activeLibraries)
+                    foreach (ScanFolder folder in lib.Folders)
+                        await ExecuteAsync(connection, finalTx, "UPDATE LibraryFolders SET LastScannedAt=$at,UpdatedAt=$at WHERE Id=$id",
+                            ("$at", finished), ("$id", folder.Id));
+                await ExecuteAsync(connection, finalTx, """
+                    UPDATE Tasks SET Status=$status,Stage=$status,Progress=100,CompletedItems=$completed,ResultJson=$result,
+                                     ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id
+                    """, ("$status", status), ("$completed", completed), ("$result", result),
+                    ("$error", errorMessage), ("$at", finished), ("$id", taskId));
+                await finalTx.CommitAsync(ct);
+            }, CancellationToken.None, maxAttempts: 4);
+            LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
+            await LogAsync(connection, null, taskId, status == "Completed" ? "Info" : "Warning",
+                $"全部媒体库扫描结束：扫描 {activeLibraries.Count} 个库（离线跳过 {offlineLibraries}），新增 {imported}，跳过 {skipped}，失败 {failed}，恢复评分 {restored}，缺失 {missing}。");
+        } catch (OperationCanceledException) {
+            try {
+                await using var connection = await OpenAsync();
+                double progress = totalCandidates == 0 ? 0 : completed * 100d / totalCandidates;
+                await ExecuteAsync(connection, null, "UPDATE Tasks SET Status='Cancelled',Stage='Cancelled',Progress=$progress,CompletedItems=$completed,CompletedAt=COALESCE(CompletedAt,$at),UpdatedAt=$at WHERE Id=$id",
+                    ("$progress", progress), ("$completed", completed), ("$at", Now()), ("$id", taskId));
+            } catch (Exception persistenceError) { Console.Error.WriteLine($"Could not persist cancellation for task {taskId}: {persistenceError}"); }
+        } catch (Exception error) {
+            try {
+                await using var connection = await OpenAsync();
+                await ExecuteAsync(connection, null, "UPDATE Tasks SET Status='Failed',Stage='Failed',Progress=$progress,CompletedItems=$completed,ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",
+                    ("$progress", totalCandidates == 0 ? 0 : completed * 100d / totalCandidates), ("$completed", completed), ("$error", error.Message), ("$at", Now()), ("$id", taskId));
+                await LogAsync(connection, null, taskId, "Error", error.Message);
+            } catch (Exception persistenceError) {
+                Console.Error.WriteLine($"Scan-all task {taskId} failed and could not persist its error: {persistenceError}");
+            }
+        } finally {
+            if (lockAcquired) scanLock.Release();
+            scanControls.TryRemove(taskId, out _);
+            control.Cancellation.Dispose();
+        }
     }
 
     private async Task ExecuteScanAsync(long taskId, long libraryId, ScanLibraryCommand input)
@@ -834,78 +1203,11 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             if (folders.Count == 0) throw new InvalidOperationException("媒体库没有启用的来源文件夹。");
             long minimumFileSizeBytes = await ReadMinimumFileSizeBytesAsync(connection);
 
-            var candidates = new Dictionary<string, long>(PathComparer);
-            var folderErrors = new List<string>();
-            if (sourceType == LibrarySourceType.RemoteMount) {
-                foreach (ScanFolder folder in folders) {
-                    string? availabilityError = ProbeDirectory(folder.Path);
-                    if (availabilityError is not null) folderErrors.Add(availabilityError);
-                }
-                if (folderErrors.Count > 0) {
-                    await SetLibraryAvailabilityAsync(connection, libraryId, LibraryAvailabilityStatus.Offline, string.Join("；", folderErrors));
-                    await CompleteOfflineScanAsync(connection, taskId, folderErrors);
-                    return;
-                }
-            }
-            foreach (ScanFolder folder in folders) {
-                using (scanMetrics.Measure("CONTROL_WAIT")) await WaitIfPausedAsync(connection, taskId, control);
-                control.Cancellation.Token.ThrowIfCancellationRequested();
-                bool directoryExists;
-                using (scanMetrics.Measure("DIRECTORY_ENUM"))
-                    directoryExists = Directory.Exists(folder.Path);
-                if (!directoryExists) {
-                    string error = $"来源文件夹不存在：{folder.Path}";
-                    folderErrors.Add(error);
-                    await LogAsync(connection, null, taskId, "Warning", error);
-                    continue;
-                }
-                try {
-                    var options = new EnumerationOptions {
-                        RecurseSubdirectories = folder.IncludeSubfolders,
-                        IgnoreInaccessible = sourceType != LibrarySourceType.RemoteMount,
-                        ReturnSpecialDirectories = false,
-                        AttributesToSkip = FileAttributes.System
-                    };
-                    var enumerable = new FileSystemEnumerable<(string FullPath, long Length)>(
-                        folder.Path,
-                        (ref FileSystemEntry entry) => (entry.ToFullPath(), entry.Length),
-                        options) {
-                        ShouldRecursePredicate = (ref FileSystemEntry entry) => {
-                            ReadOnlySpan<char> name = entry.FileName;
-                            return !name.Equals("@eaDir", StringComparison.OrdinalIgnoreCase)
-                                && !name.Equals("#recycle", StringComparison.OrdinalIgnoreCase)
-                                && !name.Equals(".Trash", StringComparison.OrdinalIgnoreCase)
-                                && !name.StartsWith(".Trash-", StringComparison.OrdinalIgnoreCase)
-                                && !name.Equals(".lmm-cache", StringComparison.OrdinalIgnoreCase)
-                                && !name.Equals(".lmm-temp", StringComparison.OrdinalIgnoreCase)
-                                && !name.StartsWith(".lmm-delete", StringComparison.OrdinalIgnoreCase);
-                        },
-                        ShouldIncludePredicate = (ref FileSystemEntry entry) =>
-                            !entry.IsDirectory && entry.Length >= minimumFileSizeBytes,
-                    };
-                    using (scanMetrics.Measure("FILE_DISCOVERY"))
-                        foreach ((string file, long length) in enumerable) {
-                            bool accepted;
-                            using (scanMetrics.Measure("FILE_FILTER"))
-                                accepted = MediaFileExtensions.IsLibraryVideoFile(file)
-                                    && !IsExcluded(folder.Path, file, folder.ExcludePatterns);
-                            if (accepted) candidates[Path.GetFullPath(file)] = length;
-                        }
-                } catch (Exception error) {
-                    string message = $"扫描来源失败：{folder.Path}；{error.Message}";
-                    folderErrors.Add(message);
-                    await LogAsync(connection, null, taskId, "Error", message);
-                }
-            }
-
-            if (folderErrors.Count > 0) {
-                await SetLibraryAvailabilityAsync(connection, libraryId, LibraryAvailabilityStatus.Offline, string.Join("；", folderErrors));
-                if (sourceType == LibrarySourceType.RemoteMount) {
-                    await CompleteOfflineScanAsync(connection, taskId, folderErrors);
-                    return;
-                }
-            } else {
-                await SetLibraryAvailabilityAsync(connection, libraryId, LibraryAvailabilityStatus.Online, null);
+            (Dictionary<string, long> candidates, List<string> folderErrors, bool skippedOffline) =
+                await DiscoverLibraryCandidatesAsync(connection, taskId, libraryId, sourceType, folders, minimumFileSizeBytes, control, scanMetrics);
+            if (skippedOffline) {
+                await CompleteOfflineScanAsync(connection, taskId, folderErrors);
+                return;
             }
 
             await ExecuteAsync(connection, null, "UPDATE Tasks SET TotalItems=$total WHERE Id=$id",
@@ -1992,7 +2294,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
     private sealed record MissingMovieCandidate(long MovieId, long? LibraryId, string LibraryName, string SampleLabel, bool ProtectedByState);
     private sealed record StaleMissingFileCandidate(long MediaFileId, long MovieId, long? LibraryId, string LibraryName, string FilePath, bool IsPrimary);
     private sealed record ScanFolder(long Id, string Path, bool IncludeSubfolders, IReadOnlyList<string> ExcludePatterns);
-    private sealed record ScanTaskPayload(long LibraryId, bool FullScan, bool AutoSync);
+    private sealed record ScanTaskPayload(long? LibraryId, bool AllLibraries, bool FullScan, bool AutoSync);
     private sealed record ImportOutcome(bool Imported, bool RatingRestored);
     private sealed record MediaIdentityCandidate(long Id, long MovieId, string Path, long? LibraryId);
     private sealed class ScanControl

@@ -95,6 +95,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   const clearAll = () => invalidateBridgeCache()
   const clearUserStateViews = () => {
     invalidateBridgeCache('/api/search/advanced')
+    invalidateBridgeCache('/api/libraries/')
     invalidateBridgeCache('/api/dashboard')
     invalidateBridgeCache('/api/collections/')
   }
@@ -226,6 +227,7 @@ async function request<T>(path: string, init?: RequestInit, retrySession = true,
     if (notifyGlobal && method !== 'GET' && !isNonDataMutation) {
       if (path.endsWith('/playback-record') || isSingleMovieUserStatePath(path)) {
         invalidateBridgeCache('/api/search/advanced')
+        invalidateBridgeCache('/api/libraries/')
         invalidateBridgeCache('/api/dashboard')
         invalidateBridgeCache('/api/collections/')
       } else {
@@ -287,7 +289,7 @@ function searchParams(filters: AdvancedSearchFilters, includePaging = true) {
     query.set('limit', String(filters.limit ?? 48))
     query.set('offset', String(filters.offset ?? 0))
   }
-  if (filters.actorId) query.set('actorId', String(filters.actorId)); if (filters.tagId) query.set('tagId', String(filters.tagId)); if (filters.directorId) query.set('directorId', String(filters.directorId)); if (filters.movieTagId) query.set('movieTagId', String(filters.movieTagId)); if (filters.customTagId) query.set('customTagId', String(filters.customTagId)); if (filters.genreId) query.set('genreId', String(filters.genreId)); if (filters.seriesId) query.set('seriesId', String(filters.seriesId)); if (filters.studioId) query.set('studioId', String(filters.studioId)); if (filters.favorite !== undefined) query.set('favorite', String(filters.favorite)); if (filters.watched !== undefined) query.set('watched', String(filters.watched)); if (filters.libraryId) query.set('libraryId', String(filters.libraryId))
+  if (filters.actorId) query.set('actorId', String(filters.actorId)); if (filters.tagId) query.set('tagId', String(filters.tagId)); if (filters.directorId) query.set('directorId', String(filters.directorId)); if (filters.movieTagId) query.set('movieTagId', String(filters.movieTagId)); if (filters.customTagId) query.set('customTagId', String(filters.customTagId)); if (filters.genreId) query.set('genreId', String(filters.genreId)); if (filters.seriesId) query.set('seriesId', String(filters.seriesId)); if (filters.studioId) query.set('studioId', String(filters.studioId)); if (filters.favorite !== undefined) query.set('favorite', String(filters.favorite)); if (filters.watched !== undefined) query.set('watched', String(filters.watched)); if (filters.libraryId) query.set('libraryId', String(filters.libraryId)); if (filters.collapseFolders) query.set('collapseFolders', 'true')
   return query
 }
 
@@ -534,6 +536,7 @@ export const bridge = {
   previewLibraryMissingCleanup: (libraryId: number) => request<LibraryMissingCleanupPreview>(`/api/libraries/${libraryId}/missing-cleanup-preview`),
   cleanupLibraryMissing: (libraryId: number, confirmationToken: string) => request<LibraryMissingCleanupResult>(`/api/libraries/${libraryId}/missing-cleanup`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   scanLibrary: (libraryId: number, fullScan = false, autoSync = true) => request<ScanLaunchResult>(`/api/libraries/${libraryId}/scan`, { method: 'POST', body: JSON.stringify({ fullScan, autoSync }) }),
+  scanAllLibraries: (fullScan = false, autoSync = true) => request<ScanLaunchResult>('/api/libraries/scan-all', { method: 'POST', body: JSON.stringify({ fullScan, autoSync }) }),
   task: (taskId: number, signal?: AbortSignal) => request<TaskItem>(`/api/tasks/${taskId}`, undefined, true, bridgeRequestTimeoutMs, signal),
   tasksPage: (limit = 50, offset = 0, status = 'all', types = '', signal?: AbortSignal) => request<{ items: TaskItem[]; total: number; limit: number; offset: number; counts: { type: string; status: string; count: number }[] }>(`/api/tasks/page?${new URLSearchParams({ limit: String(limit), offset: String(offset), status, types })}`, undefined, true, bridgeRequestTimeoutMs, signal),
   taskLogs: (taskId: number, limit = 200, signal?: AbortSignal, beforeId?: number) => request<TaskLogItem[]>(`/api/tasks/${taskId}/logs?limit=${limit}${beforeId ? `&beforeId=${beforeId}` : ''}`, undefined, true, bridgeRequestTimeoutMs, signal),
@@ -586,6 +589,33 @@ export const bridge = {
       sharedSignal => request<import('@/types/media').FolderPageResult>(requestPath, undefined, true, bridgeRequestTimeoutMs, sharedSignal),
       signal,
     )
+  },
+  folderCollectionDetail: (libraryId: number, path: string, options: { subfolder?: string; query?: string; ratingFilter?: string; imageStatus?: string; sort?: string; limit?: number; offset?: number } = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ path })
+    if (options.subfolder) query.set('subfolder', options.subfolder)
+    if (options.query) query.set('q', options.query)
+    if (options.ratingFilter && options.ratingFilter !== 'all') query.set('ratingFilter', options.ratingFilter)
+    if (options.imageStatus && options.imageStatus !== 'all') query.set('imageStatus', options.imageStatus)
+    if (options.sort) query.set('sort', options.sort)
+    query.set('limit', String(options.limit ?? 48))
+    query.set('offset', String(options.offset ?? 0))
+    const requestPath = `/api/libraries/${libraryId}/folder-collection?${query}`
+    const cacheKey = `${serverOrigin()}|${requestPath}`
+    return abortableCache.getOrFetch(
+      cacheKey,
+      60_000,
+      sharedSignal => request<import('@/types/media').FolderCollectionDetail>(requestPath, undefined, true, bridgeRequestTimeoutMs, sharedSignal),
+      signal,
+    )
+  },
+  folderCollectionMovieIds: (libraryId: number, path: string, options: { subfolder?: string; query?: string; ratingFilter?: string; imageStatus?: string; sort?: string } = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ path })
+    if (options.subfolder) query.set('subfolder', options.subfolder)
+    if (options.query) query.set('q', options.query)
+    if (options.ratingFilter && options.ratingFilter !== 'all') query.set('ratingFilter', options.ratingFilter)
+    if (options.imageStatus && options.imageStatus !== 'all') query.set('imageStatus', options.imageStatus)
+    if (options.sort) query.set('sort', options.sort)
+    return request<{ total: number; movieIds: number[] }>(`/api/libraries/${libraryId}/folder-collection-ids?${query}`, undefined, true, 60_000, signal)
   },
   folderMovieIds: (libraryId: number, path = '', signal?: AbortSignal) =>
     request<{ total: number; movieIds: number[] }>(`/api/libraries/${libraryId}/folder-ids?${new URLSearchParams({ path })}`, undefined, true, 60_000, signal),

@@ -24,6 +24,13 @@ export interface MediaItem {
   fileCount?: number
   segmentCount?: number
   coverCrop?: CoverCrop
+  isFolderCollection?: boolean
+  folderLibraryId?: number
+  folderPath?: string
+  folderLibraryName?: string
+  folderItemCount?: number
+  folderSubfolderCount?: number
+  folderTotalBytes?: number
 }
 
 export interface MediaPageResult {
@@ -36,6 +43,28 @@ export interface MovieGroupMember { movieId: number; code?: string; title?: stri
 export interface MovieGroup { id: number; canonicalMovieId: number; members: MovieGroupMember[] }
 export interface FolderEntry { name: string; itemCount: number }
 export interface FolderPageResult { folders: FolderEntry[]; movies: MediaPageResult; currentPath: string }
+export interface FolderSubfolderSummary {
+  name: string
+  relativePath: string
+  itemCount: number
+  coverUrl?: string
+  coverMovieId?: number
+}
+export interface FolderCollectionDetail {
+  libraryId: number
+  libraryName: string
+  folderPath: string
+  folderName: string
+  coverUrl?: string
+  coverMovieId?: number
+  totalItems: number
+  matchedItems: number
+  totalBytes: number
+  ratedCount: number
+  directItemCount: number
+  subfolders: FolderSubfolderSummary[]
+  movies: MediaPageResult
+}
 
 export interface BridgeHealth {
   product?: string
@@ -436,7 +465,7 @@ export interface AllEntitiesPageResult { items: TypedEntityCard[]; total: number
 export interface RandomMovieResult { item?: MediaItem; items: MediaItem[]; total: number; limit: number }
 export interface AdvancedSearchFilters {
   query: string; actorId?: number; tagId?: number; directorId?: number; movieTagId?: number; customTagId?: number; genreId?: number; seriesId?: number; studioId?: number; favorite?: boolean; watched?: boolean; ratingMin?: number; ratingFilter?: string
-  metadata?: string; fileStatus?: string; metadataStatus?: string; imageStatus?: string; recentDays?: number; playedWithinDays?: number; libraryId?: number; sort?: string; limit?: number; offset?: number; targetFields?: string[]
+  metadata?: string; fileStatus?: string; metadataStatus?: string; imageStatus?: string; recentDays?: number; playedWithinDays?: number; libraryId?: number; sort?: string; limit?: number; offset?: number; targetFields?: string[]; collapseFolders?: boolean
 }
 export interface PlaybackHistoryClearResult {
   clearedMovies: number; clearedHistoryRows: number; auditId: number; message: string

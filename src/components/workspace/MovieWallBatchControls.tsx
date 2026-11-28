@@ -23,6 +23,8 @@ export interface UseMovieWallBatchControlsOptions {
   onNotice: (message: string) => void
   enableEditEscape?: boolean
   hasBlockingModal?: boolean
+  hideSyncActions?: boolean
+  resolveFilteredMovieIds?: (context: MovieWallRenderContext, signal: AbortSignal) => Promise<{ total: number; movieIds: number[] }>
   onSyncTasksCreated?: (taskIds: number[]) => void
   onFilteredSyncLaunched?: (previewCount: number, result: FilteredMovieSyncResult) => void
   confirmFilteredSyncMessage?: (count: number) => string
@@ -51,6 +53,8 @@ export function useMovieWallBatchControls({
   onNotice,
   enableEditEscape = false,
   hasBlockingModal = false,
+  hideSyncActions = false,
+  resolveFilteredMovieIds,
   onSyncTasksCreated,
   onFilteredSyncLaunched,
   confirmFilteredSyncMessage = (count) => `将同步当前筛选结果，共 ${count} 部影片。`,
@@ -89,6 +93,7 @@ export function useMovieWallBatchControls({
 
   const openContextMenu = useCallback((event: MouseEvent, item: MediaItem) => {
     event.preventDefault()
+    if (item.isFolderCollection) return
     setCropSubmenuOpen(false)
     setContextMenu({
       mouseX: Math.max(8, Math.min(event.clientX + 2, window.innerWidth - 180)),
@@ -160,7 +165,7 @@ export function useMovieWallBatchControls({
       : JSON.stringify({ ...context.filters, limit: undefined, offset: undefined })
 
   const toggleSelectPage = (items: MediaItem[]) => {
-    const pageIds = items.map((item) => item.dataId)
+    const pageIds = items.filter((item) => !item.isFolderCollection).map((item) => item.dataId)
     const allSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id))
     setFilteredSelectState(null)
     setSelected((current) => allSelected ? current.filter((id) => !pageIds.includes(id)) : Array.from(new Set([...current, ...pageIds])))
@@ -183,9 +188,11 @@ export function useMovieWallBatchControls({
     filteredSelectAbortRef.current = controller
     setSelectFilteredBusy(true)
     try {
-      const response = context.folderMode && context.libraryId
-        ? await bridge.folderMovieIds(context.libraryId, context.folderPath ?? '', controller.signal)
-        : await bridge.filteredMovieIds(context.filters, controller.signal)
+      const response = resolveFilteredMovieIds
+        ? await resolveFilteredMovieIds(context, controller.signal)
+        : context.folderMode && context.libraryId
+          ? await bridge.folderMovieIds(context.libraryId, context.folderPath ?? '', controller.signal)
+          : await bridge.filteredMovieIds(context.filters, controller.signal)
       if (controller.signal.aborted) return
       const uniqueIds = Array.from(new Set(response.movieIds.filter((id) => Number.isInteger(id) && id > 0)))
       setSelected(uniqueIds)
@@ -369,12 +376,13 @@ export function useMovieWallBatchControls({
   }
 
   const handleSelectMovie = useCallback((item: MediaItem, checked: boolean) => {
+    if (item.isFolderCollection) return
     setFilteredSelectState(null)
     setSelected((current) => checked ? Array.from(new Set([...current, item.dataId])) : current.filter((id) => id !== item.dataId))
   }, [])
 
   const handleOpenMovie = useCallback((item: MediaItem, openDefault: () => void) => {
-    if (editMode) {
+    if (editMode && !item.isFolderCollection) {
       setFilteredSelectState(null)
       setSelected((current) => current.includes(item.dataId) ? current.filter((id) => id !== item.dataId) : [...current, item.dataId])
     } else openDefault()
@@ -382,7 +390,7 @@ export function useMovieWallBatchControls({
 
   const buildPrimaryActions = (context: MovieWallRenderContext, extraEditActions: WorkspaceAction[] = []): WorkspaceAction[] => {
     const { items, folderMode } = context
-    const pageIds = items.map((item) => item.dataId)
+    const pageIds = items.filter((item) => !item.isFolderCollection).map((item) => item.dataId)
     const allSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id))
     const activeFilterKey = filterSelectionKey(context)
     const allFilteredSelected = filteredSelectState?.key === activeFilterKey
@@ -390,7 +398,7 @@ export function useMovieWallBatchControls({
       && selected.length === filteredSelectState.ids.length
     return !editMode
       ? [
-        ...(!folderMode ? [{ key: 'sync-all', label: syncAllBusy ? '同步中' : '同步当前结果', icon: <SyncRoundedIcon/>, variant: 'outlined' as const, disabled: syncAllBusy, onClick: () => { void createFilteredSync(context.filters) } }] : []),
+        ...(!folderMode && !hideSyncActions ? [{ key: 'sync-all', label: syncAllBusy ? '同步中' : '同步当前结果', icon: <SyncRoundedIcon/>, variant: 'outlined' as const, disabled: syncAllBusy, onClick: () => { void createFilteredSync(context.filters) } }] : []),
         { key: 'edit', label: '编辑', icon: <EditRoundedIcon/>, variant: 'outlined', onClick: enterEditMode },
       ]
       : [
@@ -404,7 +412,7 @@ export function useMovieWallBatchControls({
           onClick: () => { void toggleSelectFiltered(context) },
         },
         ...(selected.length > 0 ? [
-          { key: 'batch-sync', label: '批量同步', variant: 'outlined' as const, onClick: () => { void createBatchSync() } },
+          ...(!hideSyncActions ? [{ key: 'batch-sync', label: '批量同步', variant: 'outlined' as const, onClick: () => { void createBatchSync() } }] : []),
           ...extraEditActions,
           { key: 'batch-screenshot', label: '批量截图', variant: 'outlined' as const, onClick: () => { void createBatchImageTasks('Screenshot') } },
           { key: 'batch-rename', label: '批量重命名', variant: 'outlined' as const, onClick: openContextRename },
@@ -421,6 +429,7 @@ export function useMovieWallBatchControls({
     editMode,
     setEditMode,
     syncAllBusy,
+    hideSyncActions,
     contextMenu,
     cropSubmenuOpen,
     setCropSubmenuOpen,
@@ -474,6 +483,7 @@ export function MovieWallContextOverlay({
     contextMenuRef,
     cropSubmenuRef,
     editMode,
+    hideSyncActions,
     selected,
     closeContextMenu,
     createBatchSync,
@@ -497,16 +507,16 @@ export function MovieWallContextOverlay({
     {contextMenu && <Paper ref={contextMenuRef} elevation={8} onContextMenu={(event) => event.preventDefault()} sx={{ position: 'fixed', top: contextMenu.mouseY, left: contextMenu.mouseX, zIndex: (theme) => theme.zIndex.modal, minWidth: 148, py: .5, borderRadius: 1.5, '& .MuiMenuItem-root': { minHeight: 34, py: .75, fontSize: 14 } }}>
       <MenuList dense autoFocusItem={false}>
         {editMode && selected.length > 0 ? [
-          <MenuItem key="batch-sync" onClick={() => { closeContextMenu(); void createBatchSync() }}>批量同步信息</MenuItem>,
-          ...(extraBatchMenuAfterSync ?? []),
-          <MenuItem key="batch-screenshot" onClick={() => { closeContextMenu(); void createBatchImageTasks('Screenshot') }}>批量生成截图</MenuItem>,
-          <MenuItem key="batch-gif" onClick={() => { closeContextMenu(); void createBatchImageTasks('GIF') }}>批量生成 GIF</MenuItem>,
-          <MenuItem key="batch-rename" onClick={openContextRename}>批量重命名</MenuItem>,
-          ...(extraBatchMenuAfterRename ?? []),
-          <Divider key="batch-divider"/>,
-          <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>永久删除原始影片</MenuItem>,
-        ] : [
-          <MenuItem key="sync" onClick={syncContextMovie}>同步信息</MenuItem>,
+        ...(hideSyncActions ? [] : [<MenuItem key="batch-sync" onClick={() => { closeContextMenu(); void createBatchSync() }}>批量同步信息</MenuItem>]),
+        ...(extraBatchMenuAfterSync ?? []),
+        <MenuItem key="batch-screenshot" onClick={() => { closeContextMenu(); void createBatchImageTasks('Screenshot') }}>批量生成截图</MenuItem>,
+        <MenuItem key="batch-gif" onClick={() => { closeContextMenu(); void createBatchImageTasks('GIF') }}>批量生成 GIF</MenuItem>,
+        <MenuItem key="batch-rename" onClick={openContextRename}>批量重命名</MenuItem>,
+        ...(extraBatchMenuAfterRename ?? []),
+        <Divider key="batch-divider"/>,
+        <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>永久删除原始影片</MenuItem>,
+      ] : [
+        ...(hideSyncActions ? [] : [<MenuItem key="sync" onClick={syncContextMovie}>同步信息</MenuItem>]),
           ...(showSingleRename ? [<MenuItem key="rename" onClick={openContextRename}>重命名</MenuItem>] : []),
           <Divider key="divider-1"/>,
           <MenuItem key="crop" onMouseEnter={!isMobile ? () => { cropHoveredAtRef.current = performance.now(); setCropSubmenuOpen(true) } : undefined} onClick={() => { if (!isMobile && performance.now() - cropHoveredAtRef.current < 350) { setCropSubmenuOpen(true); return } setCropSubmenuOpen((open) => !open) }} aria-haspopup="menu" aria-expanded={cropSubmenuOpen}>裁切封面<KeyboardArrowRightRoundedIcon fontSize="small" sx={{ ml: 'auto' }}/></MenuItem>,

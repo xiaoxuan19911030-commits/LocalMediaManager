@@ -20,11 +20,13 @@ const MetadataRepairPage = deferred(() => import('@/pages/MetadataRepairPage'))
 const MetadataCompletionPage = deferred(() => import('@/pages/MetadataCompletionPage'))
 const SmartOrganizationPage = deferred(() => import('@/pages/SmartOrganizationPage'))
 const OrganizerPage = deferred(() => import('@/pages/OrganizerPage'))
+const FolderCollectionPage = deferred(() => import('@/pages/FolderCollectionPage'))
 
 // Keep route chunks lazy for startup, but warm the next page while a user
 // hovers or focuses navigation. React.lazy reuses the same module promise.
 const routePreloaders: Record<string, () => Promise<unknown>> = {
   '/media': () => import('@/pages/MediaPage'),
+  '/folder-collection': () => import('@/pages/FolderCollectionPage'),
   '/settings': () => import('@/pages/SettingsPage'),
   '/libraries': () => import('@/pages/LibrariesPage'),
   '/movies': () => import('@/pages/MovieDetailPage'),
@@ -60,6 +62,7 @@ function deferred<P extends object>(load: () => Promise<{ default: ComponentType
 export const router = createHashRouter([{ path: '/', Component: AppShell, children: [
   { index: true, Component: HomePage },
   { path: 'media', Component: MediaPage },
+  { path: 'folder-collection/:libraryId', Component: FolderCollectionPage },
   { path: 'movies/:id', Component: MovieDetailPage },
   { path: 'search', Component: SearchPage },
   { path: 'libraries', Component: LibrariesPage },

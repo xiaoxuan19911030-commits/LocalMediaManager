@@ -99,7 +99,7 @@ export const MovieResultContainer = memo(function MovieResultContainer({
     {title && <SectionTitle title={total === undefined ? title : `${title}（${total}）`}/>}
     {items.length === 0 ? <EmptyState title={emptyTitle} description={emptyDescription}/> : view === 'list'
       ? <MovieList items={items} selectable={selectable} selectedSet={selectedSet} onSelect={onSelect} onPlay={onPlay} onOpen={onOpen} onContextMenu={onContextMenu} onRatingClick={onRatingClick}/>
-      : <MediaCardGrid display={display} onPageCapacityChange={onPageCapacityChange} diagnostic={onDiagnostic}>{items.map(item => <MediaCard key={item.dataId} item={item} display={display} selected={selectedSet.has(item.dataId)} onSelect={selectable ? onSelect : undefined} onRatingClick={onRatingClick} onContextMenu={onContextMenu} onPlay={onPlay} onOpen={onOpen} coverCropScope={coverCropScope}/>)}</MediaCardGrid>}
+      : <MediaCardGrid display={display} onPageCapacityChange={onPageCapacityChange} diagnostic={onDiagnostic}>{items.map(item => <MediaCard key={item.isFolderCollection ? `folder-${item.folderLibraryId ?? 0}-${item.folderPath ?? item.dataId}` : item.dataId} item={item} display={display} selected={selectedSet.has(item.dataId)} onSelect={selectable ? onSelect : undefined} onRatingClick={onRatingClick} onContextMenu={onContextMenu} onPlay={onPlay} onOpen={onOpen} coverCropScope={coverCropScope}/>)}</MediaCardGrid>}
   </Stack>
 })
 
@@ -107,19 +107,21 @@ function MovieList({ items, selectable, selectedSet, onSelect, onPlay, onOpen, o
   useVisiblePathMappings()
   return <Stack spacing={1}>
     {items.map(item => {
+      const isCollection = Boolean(item.isFolderCollection)
       const title = item.title || item.code || `#${item.dataId}`
-      const isSelected = Boolean(selectedSet?.has(item.dataId))
-      return <Card key={item.dataId} variant="outlined" onClick={() => onOpen(item)} onContextMenu={(event) => onContextMenu?.(event, item)} sx={{ cursor: 'pointer', borderColor: isSelected ? 'primary.main' : undefined }}><CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}>
+      const isSelected = !isCollection && Boolean(selectedSet?.has(item.dataId))
+      const episodeCount = item.folderItemCount ?? item.fileCount ?? 0
+      return <Card key={isCollection ? `folder-${item.folderLibraryId ?? 0}-${item.folderPath ?? item.dataId}` : item.dataId} variant="outlined" onClick={() => onOpen(item)} onContextMenu={(event) => { if (!isCollection) onContextMenu?.(event, item) }} sx={{ cursor: 'pointer', borderColor: isSelected ? 'primary.main' : undefined }}><CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: selectable && onSelect ? 'auto minmax(130px,.7fr) minmax(220px,1.3fr) 120px auto' : 'minmax(130px,.7fr) minmax(220px,1.3fr) 120px auto' }, gap: 1.25, alignItems: 'center' }}>
-          {selectable && onSelect && <Checkbox size="small" checked={isSelected} onClick={(event) => event.stopPropagation()} onChange={(_, checked) => onSelect(item, checked)} slotProps={{ input: { 'aria-label': `选择 ${title}` } }} sx={{ p: .25 }}/>}
-          <Box sx={{ minWidth: 0 }}><Typography noWrap sx={{ fontWeight: 800 }}>{item.code || `#${item.dataId}`}</Typography><Typography variant="caption" color="text.secondary">ID {item.dataId}</Typography></Box>
+          {selectable && onSelect && (isCollection ? <Box sx={{ width: 26 }} /> : <Checkbox size="small" checked={isSelected} onClick={(event) => event.stopPropagation()} onChange={(_, checked) => onSelect(item, checked)} slotProps={{ input: { 'aria-label': `选择 ${title}` } }} sx={{ p: .25 }}/>)}
+          <Box sx={{ minWidth: 0 }}><Typography noWrap sx={{ fontWeight: 800 }}>{isCollection ? `合集 · ${episodeCount} 集` : (item.code || `#${item.dataId}`)}</Typography><Typography variant="caption" color="text.secondary">{isCollection ? (item.folderLibraryName || '文件夹合集') : `ID ${item.dataId}`}</Typography></Box>
           <Tooltip title={title}><Typography noWrap>{title}</Typography></Tooltip>
           <Box onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}>
-            <Rating size="small" readOnly={!onRatingClick} value={Math.max(0, Math.min(5, item.grade || 0))} onChange={(_, value) => onRatingClick?.(item, value)}/>
+            <Rating size="small" readOnly={!onRatingClick || isCollection} value={Math.max(0, Math.min(5, item.grade || 0))} onChange={(_, value) => onRatingClick?.(item, value)}/>
           </Box>
           <Stack direction="row" spacing={.5} sx={{ justifyContent: 'flex-end', alignItems: 'center' }}>
-            <Button size="small" startIcon={<PlayArrowRoundedIcon/>} onClick={(event) => { event.stopPropagation(); onPlay(item) }}>播放</Button>
-            <Button size="small" startIcon={<OpenInNewRoundedIcon/>} onClick={(event) => { event.stopPropagation(); onOpen(item) }}>详情</Button>
+            <Button size="small" startIcon={<PlayArrowRoundedIcon/>} onClick={(event) => { event.stopPropagation(); onPlay(item) }}>{isCollection ? '播首集' : '播放'}</Button>
+            <Button size="small" startIcon={<OpenInNewRoundedIcon/>} onClick={(event) => { event.stopPropagation(); onOpen(item) }}>{isCollection ? '打开合集' : '详情'}</Button>
           </Stack>
         </Box>
         {item.path && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: .75, overflowWrap: 'anywhere' }}>{formatVisiblePath(item.path)}</Typography>}

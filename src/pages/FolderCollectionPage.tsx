@@ -1,0 +1,668 @@
+import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
+import CollectionsBookmarkRoundedIcon from '@mui/icons-material/CollectionsBookmarkRounded'
+import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
+import EditRoundedIcon from '@mui/icons-material/EditRounded'
+import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
+import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
+import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
+import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
+import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
+import StarRoundedIcon from '@mui/icons-material/StarRounded'
+import { Box, Breadcrumbs, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Link, Menu, MenuItem, Paper, Rating, Snackbar, Stack, Typography } from '@mui/material'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { appConfirm } from '@/components/AppConfirmDialog'
+import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
+import { SmartImage } from '@/components/SmartImage'
+import { UnifiedSearchField } from '@/components/UnifiedSearchField'
+import { FloatingPagination } from '@/components/workspace/FloatingPagination'
+import { defaultMovieWallDisplay, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
+import { MovieResultContainer, useMovieActions } from '@/components/workspace/MovieResults'
+import { MovieWallContextOverlay, useMovieWallBatchControls } from '@/components/workspace/MovieWallBatchControls'
+import { StatusBadge } from '@/components/workspace/StatusBadges'
+import { ViewModeToggle, WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
+import { useMobileLayout } from '@/hooks/useMobileLayout'
+import { bridge, invalidateBridgeCache, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
+import { cancelPendingCoverCrops, createCoverCropScope, type CoverCropBatchScope } from '@/services/coverCropBatch'
+import { playMovieFile } from '@/services/desktopPlayback'
+import { prefetchMovieImageTickets } from '@/services/imageResources'
+import type { FolderCollectionDetail, MediaItem, MovieDetail, OrganizerLaunchResult, OrganizerPreview, TagCategory } from '@/types/media'
+import type { RenameSettings } from '@/types/settings'
+import { formatBytes } from '@/utils/format'
+import { scrollMainTo } from '@/utils/mainScroll'
+
+const ratingOptions = [
+  { value: 'all', label: '全部评分' },
+  { value: 'unrated', label: '未评分' },
+  { value: '5', label: '★★★★★' },
+  { value: '4', label: '★★★★' },
+  { value: '3', label: '★★★' },
+  { value: '2', label: '★★' },
+  { value: '1', label: '★' },
+]
+
+const imageOptions = [
+  { value: 'all', label: '全部图片' },
+  { value: 'missing', label: '缺少图片' },
+  { value: 'missing-screenshot', label: '缺少截图' },
+  { value: 'normal', label: '图片正常' },
+]
+
+const sortOptions = [
+  { value: 'title', label: '名称' },
+  { value: 'newest', label: '最新导入' },
+  { value: 'oldest', label: '最早导入' },
+  { value: 'rating', label: '个人评分' },
+  { value: 'size', label: '文件大小' },
+]
+
+function sortBase(value: string) { return value.split(':', 1)[0] }
+function sortDirection(value: string) {
+  if (value.endsWith(':asc')) return 'asc'
+  if (value.endsWith(':desc')) return 'desc'
+  return sortBase(value) === 'title' || sortBase(value) === 'oldest' ? 'asc' : 'desc'
+}
+function defaultSortDirection(value: string) { return value === 'title' || value === 'oldest' ? 'asc' : 'desc' }
+function sortLabel(value: string) {
+  const base = sortBase(value)
+  const dir = sortDirection(value) === 'asc' ? '正序' : '倒序'
+  return `${sortOptions.find(item => item.value === base)?.label ?? '名称'} ${dir}`
+}
+
+export default function FolderCollectionPage() {
+  const navigate = useNavigate()
+  const { libraryId } = useParams()
+  const numericLibraryId = Number(libraryId || 0)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const folderPath = (searchParams.get('path') ?? '').trim()
+  const activeSubfolder = (searchParams.get('sub') ?? '').trim()
+  const { isMobile } = useMobileLayout()
+
+  const [detail, setDetail] = useState<FolderCollectionDetail>()
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [page, setPage] = useState(1)
+  const [adaptivePageSize, setAdaptivePageSize] = useState(48)
+  const [view, setView] = useState<WorkspaceViewMode>('grid')
+  const [movieWallDisplay, setMovieWallDisplay] = useState<MovieWallDisplaySettings>(defaultMovieWallDisplay)
+  const [searchInput, setSearchInput] = useState('')
+  const [query, setQuery] = useState('')
+  const [ratingFilter, setRatingFilter] = useState('all')
+  const [imageStatus, setImageStatus] = useState('all')
+  const [sort, setSort] = useState('title:asc')
+  const [reloadSignal, setReloadSignal] = useState(0)
+  const [menuAnchor, setMenuAnchor] = useState<{ el: HTMLElement; kind: 'rating' | 'image' | 'sort' }>()
+  const [fileChoice, setFileChoice] = useState<{ item: MediaItem; movie: MovieDetail }>()
+  const [batchRatingDialog, setBatchRatingDialog] = useState(false)
+  const [batchRatingValue, setBatchRatingValue] = useState<number | null>(5)
+  const [batchTagDialog, setBatchTagDialog] = useState(false)
+  const [batchTagGroups, setBatchTagGroups] = useState<TagCategory[]>([])
+  const [batchAddTagIds, setBatchAddTagIds] = useState<number[]>([])
+  const [batchRemoveTagIds, setBatchRemoveTagIds] = useState<number[]>([])
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [screenshotBusy, setScreenshotBusy] = useState(false)
+  const [collectionRenameState, setCollectionRenameState] = useState<{
+    open: boolean; movieIds: number[]; preview?: OrganizerPreview; renameSettings?: RenameSettings; loading: boolean; error: string
+  }>({ open: false, movieIds: [], loading: false, error: '' })
+
+  const [coverCropScope, setCoverCropScope] = useState<CoverCropBatchScope>(() => createCoverCropScope())
+  const coverCropScopeRef = useRef(coverCropScope)
+  const loadSeqRef = useRef(0)
+  const loadAbortRef = useRef<AbortController | undefined>(undefined)
+
+  useEffect(() => {
+    bridge.allSettings()
+      .then(settings => {
+        if (settings.movieWallDisplay) setMovieWallDisplay(normalizeMovieWallDisplay(settings.movieWallDisplay))
+      })
+      .catch(() => undefined)
+  }, [])
+
+  const effectivePageSize = view === 'grid' ? adaptivePageSize : 48
+  const items = detail?.movies.items ?? []
+  const total = detail?.movies.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / effectivePageSize))
+
+  const refresh = useCallback(() => {
+    invalidateBridgeCache('/api/libraries/')
+    invalidateBridgeCache('/api/search/advanced')
+    setReloadSignal(value => value + 1)
+  }, [])
+
+  useEffect(() => {
+    const onDataChanged = (event: Event) => {
+      const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
+      if (isUserStateOrPlaybackPath(path)) return
+      refresh()
+    }
+    const onCoverUpdated = () => refresh()
+    window.addEventListener(LMM_DATA_CHANGED_EVENT, onDataChanged)
+    window.addEventListener('lmm:cover-display-updated', onCoverUpdated)
+    return () => {
+      window.removeEventListener(LMM_DATA_CHANGED_EVENT, onDataChanged)
+      window.removeEventListener('lmm:cover-display-updated', onCoverUpdated)
+    }
+  }, [refresh])
+
+  const load = useCallback(() => {
+    if (!numericLibraryId || !folderPath) {
+      setError('缺少有效的文件夹合集路径。')
+      setLoading(false)
+      return
+    }
+    cancelPendingCoverCrops(coverCropScopeRef.current)
+    const nextScope = createCoverCropScope()
+    coverCropScopeRef.current = nextScope
+    loadAbortRef.current?.abort()
+    const controller = new AbortController()
+    loadAbortRef.current = controller
+    const seq = ++loadSeqRef.current
+    setLoading(true)
+    setError('')
+    bridge.folderCollectionDetail(numericLibraryId, folderPath, {
+      subfolder: activeSubfolder || undefined,
+      query,
+      ratingFilter,
+      imageStatus,
+      sort,
+      limit: effectivePageSize,
+      offset: (page - 1) * effectivePageSize,
+    }, controller.signal)
+      .then((result) => {
+        if (seq !== loadSeqRef.current || controller.signal.aborted) return
+        if (result.movies.items.length > 0) {
+          void prefetchMovieImageTickets(result.movies.items.map(item => item.dataId))
+        }
+        setCoverCropScope(nextScope)
+        setDetail(result)
+      })
+      .catch((reason: Error) => {
+        if (seq === loadSeqRef.current && !controller.signal.aborted) setError(reason.message)
+      })
+      .finally(() => {
+        if (seq === loadSeqRef.current) setLoading(false)
+      })
+  }, [activeSubfolder, effectivePageSize, folderPath, imageStatus, numericLibraryId, page, query, ratingFilter, sort])
+
+  useEffect(() => { load() }, [load, reloadSignal])
+  useEffect(() => () => { loadAbortRef.current?.abort(); cancelPendingCoverCrops(coverCropScopeRef.current) }, [])
+
+  const movieActions = useMovieActions({
+    onNotice: setNotice,
+    onChooseFile: (item, movie) => setFileChoice({ item, movie }),
+  })
+
+  const controls = useMovieWallBatchControls({
+    resetKey: `${numericLibraryId}:${folderPath}:${activeSubfolder}`,
+    onNotice: setNotice,
+    enableEditEscape: true,
+    hideSyncActions: true,
+    hasBlockingModal: batchRatingDialog || batchTagDialog || collectionRenameState.open || Boolean(fileChoice),
+    resolveFilteredMovieIds: (_, signal) => bridge.folderCollectionMovieIds(numericLibraryId, folderPath, {
+      subfolder: activeSubfolder || undefined,
+      query,
+      ratingFilter,
+      imageStatus,
+      sort,
+    }, signal),
+  })
+  const { selected, setSelected, setEditMode } = controls
+
+  const saveRating = useCallback((item: MediaItem, value: number | null) => {
+    setDetail(current => current ? {
+      ...current,
+      movies: {
+        ...current.movies,
+        items: current.movies.items.map(movie => movie.dataId === item.dataId ? { ...movie, grade: value ?? 0, favorite: value !== null && value >= 1 } : movie),
+      },
+    } : current)
+    void bridge.setUserState(item.dataId, value === null ? { clearRating: true } : { rating: value })
+      .then(() => {
+        setNotice(value === null ? '已清除评分' : '已保存评分')
+        invalidateBridgeCache('/api/search/advanced')
+        invalidateBridgeCache('/api/libraries/')
+      })
+      .catch((reason: Error) => {
+        setNotice(reason.message)
+        load()
+      })
+  }, [load])
+
+  const openCollectionRename = async () => {
+    setCollectionRenameState({ open: true, movieIds: [], loading: true, error: '' })
+    try {
+      const [{ movieIds }, renameRule] = await Promise.all([
+        bridge.folderCollectionMovieIds(numericLibraryId, folderPath, {
+          subfolder: activeSubfolder || undefined,
+          query,
+          ratingFilter,
+          imageStatus,
+          sort,
+        }),
+        bridge.renameSettings(),
+      ])
+      if (movieIds.length === 0) {
+        setCollectionRenameState({ open: false, movieIds: [], loading: false, error: '' })
+        setNotice('当前合集下没有可重命名的视频。')
+        return
+      }
+      const codedTemplate = (renameRule?.template ?? '{VID}+{Label}+{ActorNames}').trim()
+      const uncodedTemplate = (renameRule?.uncodedTemplate ?? '{Title}+{Label}').trim()
+      const preview = await bridge.organizerDryRun(movieIds, codedTemplate, undefined, renameRule, {
+        useRenameSettings: true,
+        uncodedTemplate,
+        skipUncodedMovies: false,
+      })
+      setCollectionRenameState({ open: true, movieIds, preview, renameSettings: renameRule, loading: false, error: '' })
+    } catch (reason) {
+      setCollectionRenameState(current => ({ ...current, loading: false, error: (reason as Error).message || '生成重命名预览失败。' }))
+    }
+  }
+
+  const createCollectionScreenshots = async () => {
+    if (screenshotBusy || total === 0) return
+    if (!(await appConfirm({
+      title: '整夹生成截图',
+      message: `将为当前合集范围内 ${total} 部视频创建截图任务，任务将在后台按顺序执行。`,
+      confirmText: '开始生成',
+    }))) return
+    setScreenshotBusy(true)
+    try {
+      const { movieIds } = await bridge.folderCollectionMovieIds(numericLibraryId, folderPath, {
+        subfolder: activeSubfolder || undefined,
+        query,
+        ratingFilter,
+        imageStatus,
+        sort,
+      })
+      let succeeded = 0
+      let failed = 0
+      for (let i = 0; i < movieIds.length; i += 4) {
+        const chunk = await Promise.allSettled(movieIds.slice(i, i + 4).map(id => bridge.generateMovieImage(id, 'Screenshot', false)))
+        for (const res of chunk) {
+          if (res.status === 'fulfilled') succeeded += 1
+          else failed += 1
+        }
+      }
+      setNotice(`已为当前合集创建 ${succeeded} 个截图任务${failed ? `（${failed} 个失败）` : ''}，可在任务中心查看进度。`)
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    } finally {
+      setScreenshotBusy(false)
+    }
+  }
+
+  const applyBatchRating = async (rating: number | null) => {
+    if (!selected.length || batchBusy) return
+    setBatchBusy(true)
+    try {
+      const result = await bridge.setBatchRating(selected, rating ?? undefined, rating === null)
+      setNotice(result.message || (rating === null ? `已清除 ${selected.length} 部影片的评分` : `已为 ${selected.length} 部影片评分 ${rating} 星`))
+      setBatchRatingDialog(false)
+      refresh()
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  const openBatchTags = () => {
+    setBatchAddTagIds([])
+    setBatchRemoveTagIds([])
+    setBatchTagDialog(true)
+    bridge.tagGroups().then(setBatchTagGroups).catch((reason: Error) => setNotice(reason.message))
+  }
+
+  const toggleBatchTag = (tagId: number, mode: 'add' | 'remove') => {
+    if (mode === 'add') {
+      setBatchAddTagIds(current => current.includes(tagId) ? current.filter(id => id !== tagId) : [...current, tagId])
+      setBatchRemoveTagIds(current => current.filter(id => id !== tagId))
+    } else {
+      setBatchRemoveTagIds(current => current.includes(tagId) ? current.filter(id => id !== tagId) : [...current, tagId])
+      setBatchAddTagIds(current => current.filter(id => id !== tagId))
+    }
+  }
+
+  const applyBatchTags = async () => {
+    if (!selected.length || (!batchAddTagIds.length && !batchRemoveTagIds.length) || batchBusy) return
+    setBatchBusy(true)
+    try {
+      const result = await bridge.updateBatchTags(selected, batchAddTagIds, batchRemoveTagIds)
+      setNotice(result.message || `已更新 ${selected.length} 部影片的标签`)
+      setBatchTagDialog(false)
+      refresh()
+    } catch (reason) {
+      setNotice((reason as Error).message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  const context = useMemo(() => ({
+    total,
+    items,
+    loading,
+    query,
+    filters: { query, libraryId: numericLibraryId, sort, ratingFilter, imageStatus: imageStatus !== 'all' ? imageStatus : undefined },
+    reload: load,
+    folderMode: true,
+    libraryId: numericLibraryId,
+    folderPath: activeSubfolder ? `${folderPath}:${activeSubfolder}` : folderPath,
+  }), [activeSubfolder, folderPath, imageStatus, items, load, loading, numericLibraryId, query, ratingFilter, sort, total])
+
+  const primaryActions: WorkspaceAction[] = controls.editMode
+    ? controls.buildPrimaryActions(context, [
+      { key: 'batch-rating', label: '批量评分', icon: <StarRoundedIcon/>, variant: 'outlined', onClick: () => { setBatchRatingValue(5); setBatchRatingDialog(true) } },
+      { key: 'batch-tags', label: '批量标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined', onClick: openBatchTags },
+    ])
+    : [
+      { key: 'back', label: '返回影片墙', icon: <ArrowBackRoundedIcon/>, variant: 'outlined', onClick: () => { if (window.history.length > 1) navigate(-1); else navigate('/media') } },
+      { key: 'edit', label: '编辑分集', icon: <EditRoundedIcon/>, variant: 'outlined', onClick: controls.enterEditMode },
+      refreshAction(refresh, '刷新'),
+    ]
+
+  const selectSubfolder = (nextSub: string) => {
+    setPage(1)
+    setSelected([])
+    setEditMode(false)
+    const next = new URLSearchParams(searchParams)
+    if (nextSub) next.set('sub', nextSub)
+    else next.delete('sub')
+    setSearchParams(next, { replace: true })
+  }
+
+  const clearFilters = () => {
+    setSearchInput('')
+    setQuery('')
+    setRatingFilter('all')
+    setImageStatus('all')
+    setSort('title:asc')
+    setPage(1)
+    if (activeSubfolder) selectSubfolder('')
+  }
+
+  const activeFilterCount = (query ? 1 : 0) + (ratingFilter !== 'all' ? 1 : 0) + (imageStatus !== 'all' ? 1 : 0) + (sort !== 'title:asc' ? 1 : 0) + (activeSubfolder ? 1 : 0)
+
+  const headerSearch = <UnifiedSearchField
+    value={searchInput}
+    onChange={setSearchInput}
+    onSubmit={() => { setPage(1); setQuery(searchInput.trim()) }}
+    onClear={() => { setSearchInput(''); setQuery(''); setPage(1) }}
+    placeholder="搜索合集内文件名、标题、标签……"
+    sx={{ width: '100%', minWidth: 0, '& .MuiInputBase-root': { height: 36, borderRadius: 1.25, bgcolor: 'background.paper' } }}
+  />
+
+  const openMenu = (event: MouseEvent<HTMLButtonElement>, kind: 'rating' | 'image' | 'sort') => {
+    setMenuAnchor({ el: event.currentTarget, kind })
+  }
+
+  const filters = <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+    <Button size="small" variant="outlined" color="inherit" endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>} onClick={e => openMenu(e, 'rating')}>
+      {ratingOptions.find(item => item.value === ratingFilter)?.label ?? '全部评分'}
+    </Button>
+    <Button size="small" variant="outlined" color="inherit" endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>} onClick={e => openMenu(e, 'image')}>
+      {imageOptions.find(item => item.value === imageStatus)?.label ?? '全部图片'}
+    </Button>
+    <Button size="small" variant="outlined" color="inherit" endIcon={<KeyboardArrowDownRoundedIcon fontSize="small"/>} onClick={e => openMenu(e, 'sort')}>
+      {sortLabel(sort)}
+    </Button>
+    <ViewModeToggle value={view} onChange={setView}/>
+    <Menu open={Boolean(menuAnchor)} anchorEl={menuAnchor?.el} onClose={() => setMenuAnchor(undefined)}>
+      {menuAnchor?.kind === 'rating' && ratingOptions.map(item => (
+        <MenuItem key={item.value} selected={ratingFilter === item.value} onClick={() => { setRatingFilter(item.value); setPage(1); setMenuAnchor(undefined) }}>
+          {item.label}
+        </MenuItem>
+      ))}
+      {menuAnchor?.kind === 'image' && imageOptions.map(item => (
+        <MenuItem key={item.value} selected={imageStatus === item.value} onClick={() => { setImageStatus(item.value); setPage(1); setMenuAnchor(undefined) }}>
+          {item.label}
+        </MenuItem>
+      ))}
+      {menuAnchor?.kind === 'sort' && sortOptions.map(item => (
+        <MenuItem key={item.value} selected={sortBase(sort) === item.value} onClick={() => {
+          const next = sortBase(sort) === item.value
+            ? `${item.value}:${sortDirection(sort) === 'asc' ? 'desc' : 'asc'}`
+            : `${item.value}:${defaultSortDirection(item.value)}`
+          setSort(next)
+          setPage(1)
+          setMenuAnchor(undefined)
+        }}>
+          {item.label}
+        </MenuItem>
+      ))}
+    </Menu>
+  </Stack>
+
+  const stats = detail && (
+    <Stack spacing={1.25}>
+      <Breadcrumbs aria-label="合集路径">
+        <Link component="button" underline="hover" color="primary" onClick={() => navigate('/media')} sx={{ border: 0, bgcolor: 'transparent', cursor: 'pointer', font: 'inherit', p: 0 }}>
+          影片墙
+        </Link>
+        <Link component="button" underline="hover" color="primary" onClick={() => navigate(`/media?libraryId=${numericLibraryId}&libraryName=${encodeURIComponent(detail.libraryName)}`)} sx={{ border: 0, bgcolor: 'transparent', cursor: 'pointer', font: 'inherit', p: 0 }}>
+          {detail.libraryName}
+        </Link>
+        <Typography color="text.primary" sx={{ fontWeight: 700 }}>{detail.folderName}</Typography>
+      </Breadcrumbs>
+
+      <Paper variant="outlined" sx={{ p: { xs: 1.5, md: 2 }, borderRadius: 2.5 }}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ alignItems: { xs: 'stretch', sm: 'center' } }}>
+          <Box sx={{ width: { xs: '100%', sm: 132 }, aspectRatio: '3 / 2', borderRadius: 2, overflow: 'hidden', bgcolor: 'action.hover', flexShrink: 0, display: 'grid', placeItems: 'center' }}>
+            {detail.coverUrl ? (
+              <SmartImage src={detail.coverUrl} alt={detail.folderName}/>
+            ) : (
+              <FolderRoundedIcon sx={{ fontSize: 44, opacity: 0.45 }} color="primary"/>
+            )}
+          </Box>
+          <Stack spacing={1} sx={{ flex: 1, minWidth: 0 }}>
+            <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <StatusBadge tone="info" label="文件夹合集"/>
+              <Chip size="small" icon={<CollectionsBookmarkRoundedIcon/>} label={`${detail.totalItems} 集`}/>
+              {detail.subfolders.length > 0 && <Chip size="small" variant="outlined" label={`${detail.subfolders.length} 个子目录`}/>}
+              {detail.totalBytes > 0 && <Chip size="small" variant="outlined" label={formatBytes(detail.totalBytes)}/>}
+              {detail.ratedCount > 0 && <Chip size="small" color="warning" variant="outlined" label={`已评分 ${detail.ratedCount}`}/>}
+            </Stack>
+            <Typography variant={isMobile ? 'h6' : 'h5'} sx={{ fontWeight: 850, overflowWrap: 'anywhere' }}>{detail.folderName}</Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+              路径：{detail.folderPath} · 所属媒体库：{detail.libraryName}
+            </Typography>
+            <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', pt: .25 }}>
+              <Button size="small" variant="contained" startIcon={<PlayArrowRoundedIcon/>} disabled={items.length === 0} onClick={() => items[0] && void movieActions.playMovie(items[0])}>
+                播放首集
+              </Button>
+              <Button size="small" variant="outlined" startIcon={<DriveFileRenameOutlineRoundedIcon/>} disabled={total === 0} onClick={() => void openCollectionRename()}>
+                整夹重命名
+              </Button>
+              <Button size="small" variant="outlined" startIcon={<PhotoCameraRoundedIcon/>} disabled={screenshotBusy || total === 0} onClick={() => void createCollectionScreenshots()}>
+                {screenshotBusy ? '创建截图中…' : '整夹截图'}
+              </Button>
+            </Stack>
+          </Stack>
+        </Stack>
+      </Paper>
+
+      {detail.subfolders.length > 0 && (
+        <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center' }}>
+          <Chip
+            clickable
+            size="small"
+            color={!activeSubfolder ? 'primary' : 'default'}
+            variant={!activeSubfolder ? 'filled' : 'outlined'}
+            label={`全部 (${detail.totalItems})`}
+            onClick={() => selectSubfolder('')}
+          />
+          {detail.directItemCount > 0 && (
+            <Chip
+              clickable
+              size="small"
+              color={activeSubfolder === '__direct__' ? 'primary' : 'default'}
+              variant={activeSubfolder === '__direct__' ? 'filled' : 'outlined'}
+              label={`直接文件 (${detail.directItemCount})`}
+              onClick={() => selectSubfolder('__direct__')}
+            />
+          )}
+          {detail.subfolders.map(sub => {
+            const selectedSub = activeSubfolder === sub.relativePath || activeSubfolder === sub.name
+            return (
+              <Chip
+                key={sub.relativePath}
+                clickable
+                size="small"
+                icon={<FolderRoundedIcon fontSize="small"/>}
+                color={selectedSub ? 'primary' : 'default'}
+                variant={selectedSub ? 'filled' : 'outlined'}
+                label={`${sub.name} (${sub.itemCount})`}
+                onClick={() => selectSubfolder(selectedSub ? '' : sub.relativePath)}
+              />
+            )
+          })}
+        </Box>
+      )}
+    </Stack>
+  )
+
+  return <>
+    <WorkspacePage
+      listToolbar
+      title={detail?.folderName || folderPath || '文件夹合集'}
+      description={detail ? `共 ${detail.totalItems} 集，当前筛选 ${total} 集` : undefined}
+      stats={stats}
+      headerSearch={headerSearch}
+      primaryActions={primaryActions}
+      filters={filters}
+      activeFilterCount={activeFilterCount}
+      onClearFilters={clearFilters}
+      loading={loading && !detail}
+      error={error}
+    >
+      <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
+        <LinearProgress
+          aria-label="加载合集分集中"
+          sx={{
+            position: 'sticky',
+            top: 0,
+            zIndex: 5,
+            height: 3,
+            mb: '-3px',
+            borderRadius: 999,
+            opacity: loading && items.length > 0 ? 1 : 0,
+            pointerEvents: 'none',
+            transition: 'opacity .12s ease',
+          }}
+        />
+        <Box sx={{ opacity: loading && items.length > 0 ? 0.55 : 1, transition: 'opacity .12s ease' }}>
+          <MovieResultContainer
+            items={items}
+            total={total}
+            display={movieWallDisplay}
+            view={view}
+            selectable={controls.editMode}
+            selectedIds={selected}
+            onSelect={controls.handleSelectMovie}
+            onRatingClick={saveRating}
+            onContextMenu={controls.openContextMenu}
+            onPageCapacityChange={setAdaptivePageSize}
+            onPlay={movieActions.playMovie}
+            onOpen={(item) => controls.handleOpenMovie(item, () => movieActions.openMovie(item, { source: 'folder-collection', libraryId: numericLibraryId, folderPath }))}
+            coverCropScope={coverCropScope}
+            emptyTitle="合集内暂无分集"
+            emptyDescription="当前筛选或子目录下没有可播放的视频文件。"
+          />
+        </Box>
+      </Box>
+      {total > effectivePageSize && (
+        <FloatingPagination
+          page={page}
+          totalPages={totalPages}
+          onPageChange={(nextPage) => {
+            setPage(Math.max(1, Math.min(totalPages, nextPage)))
+            scrollMainTo(0, 'auto')
+          }}
+          loading={loading && items.length > 0}
+        />
+      )}
+    </WorkspacePage>
+
+    <MovieWallContextOverlay
+      controls={controls}
+      showSingleRename
+      extraBatchMenuAfterSync={[
+        <MenuItem key="batch-rating" onClick={() => { controls.closeContextMenu(); setBatchRatingValue(5); setBatchRatingDialog(true) }}>批量评分</MenuItem>,
+        <MenuItem key="batch-tags" onClick={() => { controls.closeContextMenu(); openBatchTags() }}>批量编辑标签</MenuItem>,
+      ]}
+    />
+
+    <RenamePreviewDialog
+      open={collectionRenameState.open}
+      mode="batch"
+      movieIds={collectionRenameState.movieIds}
+      preview={collectionRenameState.preview}
+      renameSettings={collectionRenameState.renameSettings}
+      loading={collectionRenameState.loading}
+      error={collectionRenameState.error}
+      skipUncodedOverride={false}
+      onPreviewUpdate={(next) => setCollectionRenameState(current => ({ ...current, preview: next, error: '' }))}
+      onExecuted={(result: OrganizerLaunchResult) => {
+        setCollectionRenameState({ open: false, movieIds: [], loading: false, error: '' })
+        setNotice(result.message.includes('任务') ? result.message : `${result.message} 可在任务中心查看进度。`)
+        refresh()
+      }}
+      onClose={() => setCollectionRenameState({ open: false, movieIds: [], loading: false, error: '' })}
+    />
+
+    <Dialog open={batchRatingDialog} onClose={() => !batchBusy && setBatchRatingDialog(false)} fullWidth maxWidth="xs">
+      <DialogTitle>批量评分（{selected.length} 部影片）</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.5} sx={{ alignItems: 'center', py: 1 }}>
+          <Typography variant="body2" color="text.secondary">评分即收藏：1–5 星会同步标记为已收藏，清除评分会取消收藏。</Typography>
+          <Rating size="large" value={batchRatingValue} onChange={(_, value) => setBatchRatingValue(value)}/>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button color="warning" disabled={batchBusy} onClick={() => void applyBatchRating(null)}>清除评分</Button>
+        <Button disabled={batchBusy} onClick={() => setBatchRatingDialog(false)}>取消</Button>
+        <Button variant="contained" disabled={batchBusy || !batchRatingValue} onClick={() => void applyBatchRating(batchRatingValue)}>应用评分</Button>
+      </DialogActions>
+    </Dialog>
+
+    <Dialog open={batchTagDialog} onClose={() => !batchBusy && setBatchTagDialog(false)} fullWidth maxWidth="sm">
+      <DialogTitle>批量编辑标签（{selected.length} 部影片）</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.5}>
+          <Typography variant="body2" color="text.secondary">点击“+”为所选影片添加标签，点击“−”从所选影片移除标签。</Typography>
+          {batchTagGroups.map((group) => <Box key={group.id}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>{group.name}</Typography>
+            <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+              {group.tags.filter(tag => !tag.isRating).map((tag) => {
+                const isAdd = batchAddTagIds.includes(tag.id)
+                const isRemove = batchRemoveTagIds.includes(tag.id)
+                return <Stack key={tag.id} direction="row" spacing={0} sx={{ border: 1, borderColor: isAdd ? 'primary.main' : isRemove ? 'error.main' : 'divider', borderRadius: 999, overflow: 'hidden' }}>
+                  <Button size="small" variant={isAdd ? 'contained' : 'text'} color={isAdd ? 'primary' : 'inherit'} onClick={() => toggleBatchTag(tag.id, 'add')} sx={{ minWidth: 0, px: 1.1, py: .25, borderRadius: 0, textTransform: 'none' }}>+ {tag.name}</Button>
+                  <Button size="small" variant={isRemove ? 'contained' : 'text'} color={isRemove ? 'error' : 'inherit'} onClick={() => toggleBatchTag(tag.id, 'remove')} aria-label={`移除 ${tag.name}`} sx={{ minWidth: 28, px: .6, py: .25, borderRadius: 0, borderLeft: 1, borderColor: 'divider' }}>−</Button>
+                </Stack>
+              })}
+            </Stack>
+          </Box>)}
+          {!batchTagGroups.length && <Typography variant="body2" color="text.disabled">暂无自定义标签</Typography>}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={batchBusy} onClick={() => setBatchTagDialog(false)}>取消</Button>
+        <Button variant="contained" disabled={batchBusy || (!batchAddTagIds.length && !batchRemoveTagIds.length)} onClick={() => void applyBatchTags()}>应用变更（+{batchAddTagIds.length} / −{batchRemoveTagIds.length}）</Button>
+      </DialogActions>
+    </Dialog>
+
+    <Dialog open={Boolean(fileChoice)} onClose={() => setFileChoice(undefined)} fullWidth maxWidth="sm">
+      <DialogTitle>选择播放文件</DialogTitle>
+      <DialogContent dividers><Stack spacing={1}>{fileChoice?.movie.mediaFiles.filter(file => file.existsState !== 'Missing').map(file => <Button key={file.id} variant="outlined" onClick={() => { void playMovieFile(fileChoice.movie.id, file.id).then(() => setNotice(`正在打开：${file.fileName}`)).catch((reason: Error) => setNotice(reason.message)); setFileChoice(undefined) }} sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: .25, textAlign: 'left' }}>
+        <Typography component="span" noWrap sx={{ maxWidth: '100%', fontWeight: 700 }}>{file.partIndex ? `第 ${file.partIndex} 段：` : ''}{file.edition ? `${file.edition}：` : ''}{file.fileName}</Typography>
+        <Typography component="span" variant="caption" color="text.secondary">分辨率：{file.resolutionWidth && file.resolutionHeight ? `${file.resolutionWidth} × ${file.resolutionHeight}` : '未知'}　文件大小：{formatBytes(file.fileSize)}</Typography>
+      </Button>)}</Stack></DialogContent>
+      <DialogActions><Button onClick={() => setFileChoice(undefined)}>取消</Button></DialogActions>
+    </Dialog>
+
+    <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
+  </>
+}

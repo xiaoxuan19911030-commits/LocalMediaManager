@@ -1,23 +1,22 @@
-import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import FilterListRoundedIcon from '@mui/icons-material/FilterListRounded'
-import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
 import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
-import { Alert, Box, Breadcrumbs, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, LinearProgress, Link, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Typography } from '@mui/material'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useNavigate } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
 import { MissingMoviesCleanupDialog } from '@/components/MissingMoviesCleanupDialog'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
 import { MovieResultContainer, useMovieActions } from '@/components/workspace/MovieResults'
 import { ViewModeToggle, WorkspacePage, refreshAction, type WorkspaceAction, type WorkspaceViewMode } from '@/components/workspace/Workspace'
-import { defaultMovieWallDisplay, movieWallMinWidth, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
+import { defaultMovieWallDisplay, normalizeMovieWallDisplay, type MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 import { bridge, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { cancelPendingCoverCrops, createCoverCropScope } from '@/services/coverCropBatch'
@@ -131,12 +130,6 @@ const sortOptions = [
   { value: 'size', label: '文件大小' },
   { value: 'files', label: '关联文件数量' },
 ]
-const folderSortOptions = [
-  { value: 'folderNameAsc', label: '文件夹名称正序' },
-  { value: 'folderNameDesc', label: '文件夹名称倒序' },
-  { value: 'folderCountDesc', label: '项目数量从多到少' },
-  { value: 'folderCountAsc', label: '项目数量从少到多' },
-]
 
 const ratingOptions = [
   { value: 'all', label: '全部评分' },
@@ -176,8 +169,7 @@ function libraryOptions(libraries: MediaLibrary[]) {
   ]
 }
 
-function labelForSort(value: string, folder = false) {
-  if (folder) return folderSortOptions.find(item => item.value === value)?.label ?? '文件夹名称正序'
+function labelForSort(value: string) {
   const base = value.split(':', 1)[0]
   const direction = value.endsWith(':asc') ? '正序' : value.endsWith(':desc') ? '倒序' : ''
   return `${sortOptions.find((item) => item.value === base)?.label ?? '最新导入'}${direction ? ` ${direction}` : ''}`
@@ -247,6 +239,7 @@ export function MovieWall({
   reloadSignal?: number
 }) {
   movieWallDiagnostic('MOVIEWALL_RENDER', { view: 'pending', itemsLength: 0 })
+  const navigate = useNavigate()
   const saved = useMemo(() => readSavedState(stateKey), [stateKey])
   const defaultsSignature = useMemo(() => JSON.stringify(defaults), [defaults])
   const canReuseSavedState = saved.defaultsSignature === defaultsSignature
@@ -284,8 +277,6 @@ export function MovieWall({
     ?? (canReuseSavedState ? saved.metadataStatus ?? 'all' : 'all'))
   const [imageStatus, setImageStatus] = useState(canReuseSavedState ? saved.imageStatus ?? 'all' : 'all')
   const [libraryId, setLibraryId] = useState(canReuseSavedState ? saved.libraryId ?? 0 : defaults.libraryId ?? 0)
-  const [folderPath, setFolderPath] = useState(canReuseSavedState ? saved.folderPath ?? '' : '')
-  const [folderNames, setFolderNames] = useState<{ name: string; itemCount: number }[]>([])
   const [view, setView] = useState<WorkspaceViewMode>(canReuseSavedState ? saved.view ?? 'grid' : 'grid')
   const cachedDisplay = useMemo(() => readCachedMovieWallDisplay(), [])
   const [movieWallDisplay, setMovieWallDisplay] = useState<MovieWallDisplaySettings>(() => cachedDisplay ?? defaultMovieWallDisplay)
@@ -328,19 +319,19 @@ export function MovieWall({
   const movieActions = useMovieActions({ onNotice: setNotice, onChooseFile: (item, movie) => setFileChoice({ item, movie }) })
 
   const hasEntityScope = Boolean(defaults.actorId || defaults.directorId || defaults.seriesId || defaults.studioId || defaults.genreId || defaults.customTagId || defaults.movieTagId)
-  const folderMode = !hasEntityScope && libraries.find(library => library.id === libraryId)?.libraryType === 'Folder'
-  const effectiveRecentDays = !folderMode && sortBase(sort) === 'recent7' ? 7 : (defaults.recentDays && defaults.recentDays !== 7 ? defaults.recentDays : undefined)
-  const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view }), [defaultsSignature, folderPath, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
+  const collapseFolders = !hasEntityScope && !defaults.favorite && !defaults.watched && metadataStatus !== 'missing-media' && defaults.fileStatus !== 'missing'
+  const effectiveRecentDays = sortBase(sort) === 'recent7' ? 7 : (defaults.recentDays && defaults.recentDays !== 7 ? defaults.recentDays : undefined)
+  const stateSignature = useMemo(() => JSON.stringify({ defaultsSignature, page, query, sort, rating, metadataStatus, imageStatus, libraryId, view }), [defaultsSignature, imageStatus, libraryId, metadataStatus, page, query, rating, sort, view])
   deleteView.current = { items, signature: stateSignature }
   const [visibleCoverCropScope, setVisibleCoverCropScope] = useState<CoverCropBatchScope>(() => createCoverCropScope())
   const coverCropScopeRef = useRef(visibleCoverCropScope)
   const imageProgressTimerRef = useRef<number | undefined>(undefined)
   const shouldRestoreScroll = useRef(saved.restoreScroll === true && saved.restoreSignature === stateSignature)
   const pendingScrollY = useRef(typeof saved.scrollY === 'number' ? saved.scrollY : 0)
-  const savedStateSnapshotRef = useRef<SavedMovieWallState>({ page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature })
-  savedStateSnapshotRef.current = { page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, folderPath, view, defaultsSignature }
+  const savedStateSnapshotRef = useRef<SavedMovieWallState>({ page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, view, defaultsSignature })
+  savedStateSnapshotRef.current = { page, adaptivePageSize, search, query, sort, rating, metadataStatus, imageStatus, libraryId, view, defaultsSignature }
   const buildSavedState = useCallback((): SavedMovieWallState => savedStateSnapshotRef.current, [])
-  const effectiveDefaultSort = folderMode ? 'folderNameAsc' : (defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
+  const effectiveDefaultSort = defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort
   const filterDirty = rating !== 'all' || metadataStatus !== (defaults.metadataStatus ?? 'all') || imageStatus !== 'all' || libraryId !== (defaults.libraryId ?? 0)
   const activeFilterCount = (query ? 1 : 0) + (sort !== effectiveDefaultSort ? 1 : 0) + (filterDirty ? 1 : 0)
   const effectivePageSize = view === 'grid' ? adaptivePageSize : pageSize
@@ -348,12 +339,10 @@ export function MovieWall({
 
   useEffect(() => {
     if (libraries.length === 0) return
-    if (folderMode && !folderSortOptions.some(item => item.value === sortBase(sort))) {
-      setSort('folderNameAsc')
-    } else if (!folderMode && !sortOptions.some(item => item.value === sortBase(sort))) {
+    if (!sortOptions.some(item => item.value === sortBase(sort))) {
       setSort(defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
     }
-  }, [libraries.length, folderMode, sort, defaults.playedWithinDays, defaults.recentDays, configuredDefaultSort])
+  }, [libraries.length, sort, defaults.playedWithinDays, defaults.recentDays, configuredDefaultSort])
 
   const buildSearchFilters = useCallback((nextLimit = effectivePageSize, nextOffset = (page - 1) * effectivePageSize): AdvancedSearchFilters => {
     const querySort = sortBase(sort) === 'recent7' ? (sort.includes(':') ? `newest:${sortDirection(sort)}` : 'newest') : sort
@@ -366,11 +355,12 @@ export function MovieWall({
       imageStatus: imageStatus !== 'all' ? imageStatus : undefined,
       recentDays: effectiveRecentDays,
       libraryId: libraryId || undefined,
+      collapseFolders: collapseFolders || undefined,
       sort: querySort,
       limit: nextLimit,
       offset: nextOffset,
     }
-  }, [defaults, effectivePageSize, effectiveRecentDays, imageStatus, libraryId, metadataStatus, page, query, rating, sort])
+  }, [collapseFolders, defaults, effectivePageSize, effectiveRecentDays, imageStatus, libraryId, metadataStatus, page, query, rating, sort])
 
   const deletionFilters = useRef<AdvancedSearchFilters>(buildSearchFilters())
   deletionFilters.current = buildSearchFilters()
@@ -400,10 +390,7 @@ export function MovieWall({
     setError('')
     const advancedSearchStartedAt = performance.now()
     movieWallDiagnostic('MOVIEWALL_ADVANCED_SEARCH_START', { page, pageSize: effectivePageSize, offset: (page - 1) * effectivePageSize })
-    const searchRequest = folderMode
-      ? bridge.folderPage(libraryId, folderPath, sortBase(sort), effectivePageSize, (page - 1) * effectivePageSize, abortController.signal).then(result => { setFolderNames(result.folders); return result.movies })
-      : bridge.advancedSearch(buildSearchFilters(), abortController.signal).then(result => { setFolderNames([]); return result })
-    searchRequest
+    bridge.advancedSearch(buildSearchFilters(), abortController.signal)
       .then((result) => {
         if (isInitialQuery) recordPerformanceEvent({ category: 'MovieWall', action: 'Open', stage: 'MOVIEWALL_INITIAL_QUERY',
           durationMs: performance.now() - advancedSearchStartedAt, result: 'Success', itemCount: result.items.length,
@@ -455,7 +442,7 @@ export function MovieWall({
       .catch((reason: Error) => { movieWallDiagnostic('MOVIEWALL_ADVANCED_SEARCH_FAIL', movieWallDiagnosticError(reason)); if (isInitialQuery) recordPerformanceEvent({ category: 'MovieWall', action: 'Open', stage: 'MOVIEWALL_INITIAL_QUERY',
         durationMs: performance.now() - advancedSearchStartedAt, result: abortController.signal.aborted ? 'Superseded' : 'Error', extra: { pageSize: effectivePageSize } }); diagnostics.complete(abortController.signal.aborted ? 'Superseded' : 'Error'); if (seq === loadSeq.current && !abortController.signal.aborted) { if (import.meta.env.DEV) console.debug('[MovieWall] Search Error', reason); setError(reason.message) } })
       .finally(() => { if (seq === loadSeq.current) { if (import.meta.env.DEV) console.debug('[MovieWall] Loading End', { seq }); setLoading(false) } })
-  }, [buildSearchFilters, effectivePageSize, folderMode, folderPath, initialLayoutReady, libraryId, page, sort, view])
+  }, [buildSearchFilters, effectivePageSize, initialLayoutReady, page, view])
 
   useEffect(() => {
     movieWallDiagnostic('MOVIEWALL_MOUNT', { view, itemsLength: items.length })
@@ -638,16 +625,6 @@ export function MovieWall({
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
       const nextOffset = page * effectivePageSize
-      if (folderMode) {
-        void bridge.folderPage(libraryId, folderPath, sortBase(sort), effectivePageSize, nextOffset, controller.signal)
-          .then((next) => {
-            if (!controller.signal.aborted && next.movies.items.length > 0) {
-              void prefetchMovieImageTickets(next.movies.items.map(item => item.dataId))
-            }
-          })
-          .catch(() => undefined)
-        return
-      }
       void bridge.advancedSearch(buildSearchFilters(effectivePageSize, nextOffset), controller.signal)
         .then((next) => {
           if (!controller.signal.aborted && next.items.length > 0) {
@@ -657,7 +634,7 @@ export function MovieWall({
         .catch(() => undefined)
     }, 200)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [buildSearchFilters, effectivePageSize, error, folderMode, folderPath, initialLayoutReady, libraryId, loading, page, sort, totalPages, view])
+  }, [buildSearchFilters, effectivePageSize, error, initialLayoutReady, loading, page, totalPages, view])
   const missingCoverIdsKey = useMemo(() => items.filter(item => !item.coverUrl).map(item => item.dataId).join(','), [items])
   useEffect(() => {
     if (!missingCoverIdsKey) return
@@ -866,11 +843,15 @@ export function MovieWall({
   const openMovie = useCallback((item: MediaItem) => {
     const openDefault = () => {
       rememberScrollForDetail()
+      if (item.isFolderCollection && item.folderLibraryId && item.folderPath) {
+        navigate(`/folder-collection/${item.folderLibraryId}?path=${encodeURIComponent(item.folderPath)}`)
+        return
+      }
       movieActions.openMovie(item, { source: 'movie-wall', filters: buildSearchFilters(1, 0) })
     }
     if (onOpenItemRef.current) onOpenItemRef.current(item, openDefault)
     else openDefault()
-  }, [buildSearchFilters, movieActions, rememberScrollForDetail])
+  }, [buildSearchFilters, movieActions, navigate, rememberScrollForDetail])
   const openRandomMovie = () => {
     if (randomLoading) return
     randomAbortController.current?.abort()
@@ -909,6 +890,7 @@ export function MovieWall({
   const loadRef = useRef(load)
   loadRef.current = load
   const saveRating = useCallback((item: MediaItem, value: number | null) => {
+    if (item.isFolderCollection) return
     const sequence = (ratingSaveSequence.current.get(item.dataId) ?? 0) + 1
     ratingSaveSequence.current.set(item.dataId, sequence)
     if (defaults.favorite && value === null) {
@@ -938,8 +920,7 @@ export function MovieWall({
   const clearAllFilters = () => {
     pendingPerformanceAction.current = 'FilterClear'
     const resetLibraryId = defaults.libraryId ?? 0
-    const resetFolderMode = !hasEntityScope && libraries.find(library => library.id === resetLibraryId)?.libraryType === 'Folder'
-    const resetSort = resetFolderMode ? 'folderNameAsc' : (defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
+    const resetSort = defaults.playedWithinDays ? 'played' : defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort
     setSearch('')
     setQuery('')
     setSort(resetSort)
@@ -947,10 +928,9 @@ export function MovieWall({
     setMetadataStatus(defaults.metadataStatus ?? 'all')
     setImageStatus('all')
     setLibraryId(resetLibraryId)
-    setFolderPath('')
     setPage(1)
   }
-  const context = { total, items, loading, query, filters: buildSearchFilters(1, 0), reload: load, folderMode, libraryId, folderPath } satisfies MovieWallRenderContext
+  const context = { total, items, loading, query, filters: buildSearchFilters(1, 0), reload: load, libraryId } satisfies MovieWallRenderContext
   const stats = defaultLabel || renderStats ? <Stack spacing={1}>{defaultLabel}{renderStats?.(context)}</Stack> : undefined
 
   const showingMissingOnly = metadataStatus === 'missing-media' || defaults.fileStatus === 'missing'
@@ -962,7 +942,7 @@ export function MovieWall({
     refreshAction(load, '刷新'),
   ]
   const menuOptions = menuKind === 'sort'
-    ? (folderMode ? folderSortOptions : sortOptions)
+    ? sortOptions
     : menuKind === 'rating'
       ? ratingOptions
       : menuKind === 'metadata'
@@ -985,11 +965,6 @@ export function MovieWall({
     pendingPerformanceAction.current = kind === 'sort' ? 'Sort' : kind === 'library' ? 'LibraryFilter' : 'Filter'
     setPage(1)
     if (kind === 'sort') {
-      if (folderMode) {
-        setSort(value)
-        closeMenu()
-        return
-      }
       const currentBase = sortBase(sort)
       const next = value === currentBase
         ? `${value}:${sortDirection(sort) === 'asc' ? 'desc' : 'asc'}`
@@ -1001,12 +976,8 @@ export function MovieWall({
     else if (kind === 'image') setImageStatus(value)
     else {
       const nextLibraryId = Number(value)
-      const nextFolderMode = !hasEntityScope && libraries.find(library => library.id === nextLibraryId)?.libraryType === 'Folder'
       setLibraryId(nextLibraryId)
-      setFolderPath('')
-      if (nextFolderMode && !folderSortOptions.some(item => item.value === sortBase(sort))) {
-        setSort('folderNameAsc')
-      } else if (!nextFolderMode && !sortOptions.some(item => item.value === sortBase(sort))) {
+      if (!sortOptions.some(item => item.value === sortBase(sort))) {
         setSort(defaults.recentDays === 7 ? 'recent7' : configuredDefaultSort)
       }
     }
@@ -1029,7 +1000,7 @@ export function MovieWall({
       { key: 'image', caption: '图片', value: labelForImage(imageStatus) },
       { key: 'library', caption: '媒体库', value: labelForLibrary(libraryId, libraries) },
     ].map((item) => <FloatingFilterButton key={item.key} label={item.caption} value={item.value} minWidth={{ rating: 126, metadata: 132, image: 126, library: 142 }[item.key as 'rating' | 'metadata' | 'image' | 'library']} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)}/>)}
-    <FloatingFilterButton label="排序" value={labelForSort(sort, folderMode)} minWidth={132} onClick={(event) => openMenu(event.currentTarget, 'sort')}/>
+    <FloatingFilterButton label="排序" value={labelForSort(sort)} minWidth={132} onClick={(event) => openMenu(event.currentTarget, 'sort')}/>
     <ViewModeToggle value={view} onChange={(next) => { setView(next); if (next === 'grid') setInitialLayoutReady(false) }}/>
     <Menu open={Boolean(menuAnchor && menuKind)} anchorEl={menuAnchor} onClose={closeMenu}>
       {menuOptions.map((item) => <MenuItem key={item.value} selected={menuKind === 'sort' ? sortBase(menuValue) === item.value : menuValue === item.value} onClick={() => menuKind && applyMenuValue(menuKind, item.value)}>
@@ -1054,28 +1025,6 @@ export function MovieWall({
         transition: 'opacity .12s ease',
       }}
     />
-    {folderMode && <Breadcrumbs aria-label="媒体库目录" sx={{ mb: 1.5, '& .MuiBreadcrumbs-ol': { flexWrap: 'wrap' } }}>
-      <Link component="button" underline={folderPath ? 'hover' : 'none'} color={folderPath ? 'primary' : 'text.primary'} onClick={() => { if (folderPath) { setFolderPath(''); setPage(1) } }} sx={{ border: 0, bgcolor: 'transparent', cursor: folderPath ? 'pointer' : 'default', font: 'inherit', p: 0 }}>
-        根目录
-      </Link>
-      {folderPath.split('/').filter(Boolean).map((segment, index, segments) => {
-        const target = segments.slice(0, index + 1).join('/')
-        const current = target === folderPath
-        return <Link key={target} component="button" underline={current ? 'none' : 'hover'} color={current ? 'text.primary' : 'primary'} onClick={() => { if (!current) { setFolderPath(target); setPage(1) } }} sx={{ border: 0, bgcolor: 'transparent', cursor: current ? 'default' : 'pointer', font: 'inherit', p: 0 }}>{segment}</Link>
-      })}
-    </Breadcrumbs>}
-    {folderMode && (folderPath || folderNames.length > 0) && <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${movieWallMinWidth[movieWallDisplay.posterOrientation][movieWallDisplay.posterSize]}px, 1fr))`, gap: 1.5, mb: 2 }}>
-      {folderPath && <Paper variant="outlined" sx={{ minHeight: 210, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <Button onClick={() => { setFolderPath(folderPath.split('/').slice(0, -1).join('/')); setPage(1) }} sx={{ height: '100%', width: '100%', flexDirection: 'column', gap: 1 }}>
-          <ArrowBackRoundedIcon sx={{ fontSize: 42 }}/><Typography sx={{ fontWeight: 700 }}>返回上一级</Typography>
-        </Button>
-      </Paper>}
-      {folderNames.map(folder => <Paper key={folder.name} variant="outlined" sx={{ minHeight: 210, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <Button onClick={() => { setFolderPath(folderPath ? `${folderPath}/${folder.name}` : folder.name); setPage(1) }} sx={{ height: '100%', width: '100%', flexDirection: 'column', gap: 1 }}>
-          <FolderRoundedIcon sx={{ fontSize: 52 }} color="primary"/><Typography noWrap sx={{ maxWidth: '90%', fontWeight: 700 }}>{folder.name}</Typography><Typography variant="caption" color="text.secondary">{folder.itemCount} 个项目</Typography>
-        </Button>
-      </Paper>)}
-    </Box>}
     <Box sx={{ opacity: loading && items.length > 0 ? 0.55 : 1, transition: 'opacity .12s ease' }}>
       <MovieResultContainer items={items} total={total} display={movieWallDisplay} view={view} selectable={selectable} selectedIds={selectedIds} onSelect={onSelect} onRatingClick={onRatingClick ?? saveRating} onContextMenu={onContextMenu} onPageCapacityChange={updatePageCapacity} measureOnly={displaySettingsReady && !initialLayoutReady && view === 'grid'} onDiagnostic={movieWallDiagnostic} onPlay={movieActions.playMovie} onOpen={openMovie} coverCropScope={visibleCoverCropScope} emptyTitle={emptyTitle} emptyDescription={emptyDescription}/>
     </Box>
@@ -1186,30 +1135,28 @@ export function MovieWall({
               fullWidth
               size="small"
               label="排序方式"
-              value={folderMode ? sort : sortBase(sort)}
+              value={sortBase(sort)}
               onChange={(event) => {
                 const value = event.target.value
                 pendingPerformanceAction.current = 'Sort'
                 setPage(1)
-                setSort(folderMode ? value : `${value}:${defaultSortDirection(value)}`)
+                setSort(`${value}:${defaultSortDirection(value)}`)
               }}
             >
-              {(folderMode ? folderSortOptions : sortOptions).map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
+              {sortOptions.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
             </TextField>
-            {!folderMode && (
-              <Button
-                variant="outlined"
-                onClick={() => {
-                  const base = sortBase(sort)
-                  pendingPerformanceAction.current = 'Sort'
-                  setPage(1)
-                  setSort(`${base}:${sortDirection(sort) === 'asc' ? 'desc' : 'asc'}`)
-                }}
-                sx={{ minHeight: 40, flexShrink: 0, whiteSpace: 'nowrap' }}
-              >
-                {sortDirection(sort) === 'asc' ? '正序' : '倒序'}
-              </Button>
-            )}
+            <Button
+              variant="outlined"
+              onClick={() => {
+                const base = sortBase(sort)
+                pendingPerformanceAction.current = 'Sort'
+                setPage(1)
+                setSort(`${base}:${sortDirection(sort) === 'asc' ? 'desc' : 'asc'}`)
+              }}
+              sx={{ minHeight: 40, flexShrink: 0, whiteSpace: 'nowrap' }}
+            >
+              {sortDirection(sort) === 'asc' ? '正序' : '倒序'}
+            </Button>
           </Stack>
           <TextField select fullWidth size="small" label="媒体库" value={String(libraryId || 0)} onChange={(event) => { applyMenuValue('library', event.target.value) }}>
             {libraryOptions(libraries).map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
