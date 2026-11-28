@@ -568,6 +568,274 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
         Assert.Equal("未评分视频+丝袜.mp4", Path.GetFileName(unratedItem.DestinationPath));
     }
 
+    [Fact]
+    public void IsValidRenameMovieCodeAcceptsStandardCodesAndRejectsDirtyTags()
+    {
+        Assert.True(FileOrganizerService.IsValidRenameMovieCode("IPZZ-354"));
+        Assert.True(FileOrganizerService.IsValidRenameMovieCode("FC2-3061625"));
+        Assert.True(FileOrganizerService.IsValidRenameMovieCode("061315_097"));
+        Assert.True(FileOrganizerService.IsValidRenameMovieCode("1PONDO-010123_001"));
+        Assert.True(FileOrganizerService.IsValidRenameMovieCode("MKHH-8U"));
+        Assert.True(FileOrganizerService.IsValidRenameMovieCode("ORG-001"));
+        Assert.True(FileOrganizerService.IsValidRenameMovieCode("OLD-NAME"));
+
+        Assert.False(FileOrganizerService.IsValidRenameMovieCode(""));
+        Assert.False(FileOrganizerService.IsValidRenameMovieCode(null));
+        Assert.False(FileOrganizerService.IsValidRenameMovieCode("+五星+外国+大屌+爆操"));
+        Assert.False(FileOrganizerService.IsValidRenameMovieCode("三星+外国+无码"));
+        Assert.False(FileOrganizerService.IsValidRenameMovieCode("+0+不露脸+四星+国产"));
+        Assert.False(FileOrganizerService.IsValidRenameMovieCode("[原创] 测试"));
+        Assert.False(FileOrganizerService.IsValidRenameMovieCode("RBD-871+C-800+制服+四星"));
+    }
+
+    [Fact]
+    public async Task DirtyTagCodeFallsBackToUncodedRuleAndUsesDiskFileNameInsteadOfDirtyTitle()
+    {
+        string libRoot = Path.Combine(root, "dirty-code-media");
+        string file1 = Path.Combine(libRoot, "完美身材美腿无毛嫩穴被骑操.mp4");
+        string file2 = Path.Combine(libRoot, "OnlyFans - nana_taipei.mp4");
+        string file3 = Path.Combine(libRoot, "+五星+换脸AI+高颜值.mp4");
+        Directory.CreateDirectory(libRoot);
+        await File.WriteAllBytesAsync(file1, [1, 2, 3]);
+        await File.WriteAllBytesAsync(file2, [4, 5, 6]);
+        await File.WriteAllBytesAsync(file3, [7, 8, 9]);
+
+        var settingsService = new RenameSettingsService(Database);
+        await settingsService.SaveAsync(RenameSettingsDto.Default with {
+            InformationSeparator = "+",
+            ListSeparator = "+",
+            Template = "{VID}+{Rating}+{Label}+{ActorNames}",
+            UncodedTemplate = "{Title}+{Rating}+{Label}+{ActorNames}",
+        });
+
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'非常规影片',1,0,$at,$at,'Local',0)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$normRoot,1,$at,$at)",
+                ("$root", libRoot), ("$normRoot", libRoot.ToUpperInvariant()), ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,SortTitle,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'+五星+好身材大长腿+捅主任+白虎','+五星+好身材大长腿+捅主任+白虎','+五星+好身材大长腿+捅主任+白虎',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,SortTitle,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'+不露脸+四星+国产','+不露脸+四星+国产','+不露脸+四星+国产',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,SortTitle,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(3,'+五星+换脸AI+高颜值','+五星+换脸AI+高颜值','+五星+换脸AI+高颜值',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(1,1,1,$p,$n,'完美身材美腿无毛嫩穴被骑操.mp4','.mp4',3,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", file1), ("$n", file1.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(2,2,1,$p,$n,'OnlyFans - nana_taipei.mp4','.mp4',3,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", file2), ("$n", file2.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(3,3,1,$p,$n,'+五星+换脸AI+高颜值.mp4','.mp4',3,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", file3), ("$n", file3.ToUpperInvariant()), ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,UpdatedAt) VALUES(1,0,5,1,$at),(2,0,4,1,$at),(3,0,5,1,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Actors(Id,Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(10,'捅主任','捅主任','User',NULL,$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn, "INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES(1,10,'',0)");
+
+            await ExecuteAsync(conn,
+                """
+                INSERT OR IGNORE INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES
+                (301,'好身材大长腿','好身材大长腿','User',$at,$at),
+                (302,'捅主任','捅主任','User',$at,$at),
+                (303,'白虎','白虎','User',$at,$at),
+                (304,'不露脸','不露脸','User',$at,$at),
+                (305,'国产','国产','User',$at,$at),
+                (306,'换脸AI','换脸AI','User',$at,$at),
+                (307,'高颜值','高颜值','User',$at,$at);
+                """, ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) SELECT 1, Id, $at FROM Tags WHERE Name IN ('五星','好身材大长腿','捅主任','白虎')",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) SELECT 2, Id, $at FROM Tags WHERE Name IN ('不露脸','四星','国产')",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) SELECT 3, Id, $at FROM Tags WHERE Name IN ('五星','换脸AI','高颜值')",
+                ("$at", at));
+        }
+
+        OrganizerPreview preview = await organizer.DryRunAsync(new([1, 2, 3], "{VID}+{Rating}+{Label}+{ActorNames}", null,
+            InformationSeparator: "+", ListSeparator: "+", TrimTitle: true,
+            UncodedTemplate: "{Title}+{Rating}+{Label}+{ActorNames}", UseRenameSettings: true, SkipUncodedMovies: false));
+
+        Assert.All(preview.Items, item => Assert.Equal("Uncoded", item.RuleKind));
+
+        OrganizerItem item1 = Assert.Single(preview.Items, item => item.MovieId == 1);
+        OrganizerItem item2 = Assert.Single(preview.Items, item => item.MovieId == 2);
+        OrganizerItem item3 = Assert.Single(preview.Items, item => item.MovieId == 3);
+
+        Assert.Equal("捅主任-完美身材美腿无毛嫩穴被骑操+五星+好身材大长腿+白虎.mp4", Path.GetFileName(item1.DestinationPath));
+        Assert.Equal("OnlyFans - nana_taipei+四星+不露脸+国产.mp4", Path.GetFileName(item2.DestinationPath));
+        Assert.Equal("五星+换脸AI+高颜值.mp4", Path.GetFileName(item3.DestinationPath));
+        Assert.True(item3.NeedsManualAttention);
+
+        OrganizerLaunchResult launch = await organizer.ExecuteConfirmedAsync(
+            preview.TaskId,
+            new OrganizerExecuteCommand(preview.ConfirmationToken, SyncCleanTitles: true));
+        await organizer.StartAsync(CancellationToken.None);
+        string? status = null;
+        for (int i = 0; i < 60 && status is null or "Pending" or "Preparing" or "Running"; i++) {
+            await Task.Delay(50);
+            await using var check = new SqliteConnection($"Data Source={Database}");
+            await check.OpenAsync();
+            await using var cmd = check.CreateCommand();
+            cmd.CommandText = $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}";
+            status = (await cmd.ExecuteScalarAsync())?.ToString();
+        }
+        await organizer.StopAsync(CancellationToken.None);
+        Assert.Equal("Completed", status);
+
+        await using (var verify = new SqliteConnection($"Data Source={Database}")) {
+            await verify.OpenAsync();
+            await using var cmd = verify.CreateCommand();
+            cmd.CommandText = "SELECT Id, COALESCE(Code,''), COALESCE(Title,'') FROM Movies WHERE Id IN (1,2,3) ORDER BY Id";
+            await using var reader = await cmd.ExecuteReaderAsync();
+            var rows = new List<(long Id, string Code, string Title)>();
+            while (await reader.ReadAsync()) rows.Add((reader.GetInt64(0), reader.GetString(1), reader.GetString(2)));
+            Assert.Equal(3, rows.Count);
+            Assert.Equal("", rows[0].Code);
+            Assert.Equal("捅主任-完美身材美腿无毛嫩穴被骑操", rows[0].Title);
+            Assert.Equal("", rows[1].Code);
+            Assert.Equal("OnlyFans - nana_taipei", rows[1].Title);
+            Assert.Equal("", rows[2].Code);
+        }
+    }
+
+    [Fact]
+    public async Task AlreadyRenamedBrokenTagFileRecoversOriginalTitleFromOriginalFileNameAndJournal()
+    {
+        string libRoot = Path.Combine(root, "recovery-media");
+        string fileA = Path.Combine(libRoot, "五星+外国+大屌+无码+五星.mp4");
+        string fileB = Path.Combine(libRoot, "五星+大屌+娇小可爱清纯+捅主任+白虎+五星+捅主任.mp4");
+        Directory.CreateDirectory(libRoot);
+        await File.WriteAllBytesAsync(fileA, [1, 2, 3]);
+        await File.WriteAllBytesAsync(fileB, [4, 5, 6]);
+
+        var settingsService = new RenameSettingsService(Database);
+        await settingsService.SaveAsync(RenameSettingsDto.Default with {
+            InformationSeparator = "+",
+            ListSeparator = "+",
+            Template = "{VID}+{Rating}+{Label}+{ActorNames}",
+            UncodedTemplate = "{Title}+{Rating}+{Label}+{ActorNames}",
+        });
+
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'非常规影片',1,0,$at,$at,'Local',0)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$normRoot,1,$at,$at)",
+                ("$root", libRoot), ("$normRoot", libRoot.ToUpperInvariant()), ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,SortTitle,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'+五星+外国+大屌+无码','+五星+外国+大屌+无码','+五星+外国+大屌+无码',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,SortTitle,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(2,'+五星+大屌+娇小可爱清纯+捅主任+白虎','+五星+大屌+娇小可爱清纯+捅主任+白虎','+五星+大屌+娇小可爱清纯+捅主任+白虎',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,RenamedByLmm,OriginalFileName,ManagedFileName,DurationSeconds,CreatedAt,UpdatedAt) VALUES(1,1,1,$p,$n,'五星+外国+大屌+无码+五星.mp4','.mp4',3,'Video','Local',1,'Present',1,'OnlyFans - dreddxxx.mp4','五星+外国+大屌+无码+五星.mp4',0,$at,$at)",
+                ("$p", fileA), ("$n", fileA.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,RenamedByLmm,OriginalFileName,ManagedFileName,DurationSeconds,CreatedAt,UpdatedAt) VALUES(2,2,1,$p,$n,'五星+大屌+娇小可爱清纯+捅主任+白虎+五星+捅主任.mp4','.mp4',3,'Video','Local',1,'Present',1,'','五星+大屌+娇小可爱清纯+捅主任+白虎+五星+捅主任.mp4',0,$at,$at)",
+                ("$p", fileB), ("$n", fileB.ToUpperInvariant()), ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO Tasks(Id,TaskType,Status,Stage,Progress,TotalItems,CompletedItems,CreatedAt,UpdatedAt) VALUES(100,'Organizer','Completed','Completed',100,1,1,$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO FileOperationJournal(TaskId,MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,Status,SourceFingerprint,CreatedAt,UpdatedAt) VALUES(100,2,2,$old,$new,'Rename','DbUpdated','3:0',$at,$at)",
+                ("$old", Path.Combine(libRoot, "糖心VLOG (4).mp4")), ("$new", fileB), ("$at", at));
+
+            await ExecuteAsync(conn,
+                "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,UpdatedAt) VALUES(1,0,5,1,$at),(2,0,5,1,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Actors(Id,Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(10,'捅主任','捅主任','User',NULL,$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn, "INSERT INTO MovieActors(MovieId,ActorId,RoleName,SortOrder) VALUES(2,10,'',0)");
+
+            await ExecuteAsync(conn,
+                """
+                INSERT OR IGNORE INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES
+                (401,'外国','外国','User',$at,$at),
+                (402,'大屌','大屌','User',$at,$at),
+                (403,'无码','无码','User',$at,$at),
+                (404,'娇小可爱清纯','娇小可爱清纯','User',$at,$at),
+                (405,'捅主任','捅主任','User',$at,$at),
+                (406,'白虎','白虎','User',$at,$at);
+                """, ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) SELECT 1, Id, $at FROM Tags WHERE Name IN ('五星','外国','大屌','无码')",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) SELECT 2, Id, $at FROM Tags WHERE Name IN ('五星','大屌','娇小可爱清纯','捅主任','白虎')",
+                ("$at", at));
+        }
+
+        OrganizerPreview preview = await organizer.DryRunAsync(new([1, 2], "{VID}+{Rating}+{Label}+{ActorNames}", null,
+            InformationSeparator: "+", ListSeparator: "+", TrimTitle: true,
+            UncodedTemplate: "{Title}+{Rating}+{Label}+{ActorNames}", UseRenameSettings: true, SkipUncodedMovies: false));
+
+        OrganizerItem itemA = Assert.Single(preview.Items, item => item.MovieId == 1);
+        OrganizerItem itemB = Assert.Single(preview.Items, item => item.MovieId == 2);
+
+        Assert.Equal("OnlyFans - dreddxxx+五星+外国+大屌+无码.mp4", Path.GetFileName(itemA.DestinationPath));
+        Assert.Equal("捅主任-糖心VLOG (4)+五星+大屌+娇小可爱清纯+白虎.mp4", Path.GetFileName(itemB.DestinationPath));
+        Assert.Contains("已从原始文件名恢复标题", itemA.Reason);
+        Assert.Contains("已从原始文件名恢复标题", itemB.Reason);
+        Assert.Contains(preview.Warnings, w => w.Contains("恢复 2 项此前缺失标题"));
+
+        OrganizerLaunchResult launch = await organizer.ExecuteConfirmedAsync(
+            preview.TaskId,
+            new OrganizerExecuteCommand(preview.ConfirmationToken, SyncCleanTitles: true));
+        await organizer.StartAsync(CancellationToken.None);
+        string? status = null;
+        for (int i = 0; i < 60 && status is null or "Pending" or "Preparing" or "Running"; i++) {
+            await Task.Delay(50);
+            await using var check = new SqliteConnection($"Data Source={Database}");
+            await check.OpenAsync();
+            await using var cmd = check.CreateCommand();
+            cmd.CommandText = $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}";
+            status = (await cmd.ExecuteScalarAsync())?.ToString();
+        }
+        await organizer.StopAsync(CancellationToken.None);
+        Assert.Equal("Completed", status);
+
+        await using (var verify = new SqliteConnection($"Data Source={Database}")) {
+            await verify.OpenAsync();
+            await using var cmd = verify.CreateCommand();
+            cmd.CommandText = "SELECT COALESCE(Code,''), COALESCE(Title,'') FROM Movies WHERE Id=1";
+            await using var r1 = await cmd.ExecuteReaderAsync();
+            Assert.True(await r1.ReadAsync());
+            Assert.Equal("", r1.GetString(0));
+            Assert.Equal("OnlyFans - dreddxxx", r1.GetString(1));
+        }
+        await using (var verifyFile = new SqliteConnection($"Data Source={Database}")) {
+            await verifyFile.OpenAsync();
+            await using var cmd = verifyFile.CreateCommand();
+            cmd.CommandText = "SELECT COALESCE(OriginalFileName,'') FROM MediaFiles WHERE Id=1";
+            Assert.Equal("OnlyFans - dreddxxx.mp4", (await cmd.ExecuteScalarAsync())?.ToString());
+        }
+    }
+
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)
     {
         await using var cmd = conn.CreateCommand();

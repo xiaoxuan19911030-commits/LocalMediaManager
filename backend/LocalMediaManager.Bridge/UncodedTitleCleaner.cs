@@ -342,7 +342,7 @@ public static partial class UncodedTitleCleaner
 
         // 1. Protect historical broken tag-only names (e.g. +不露脸+制服+...+四星, -三星+口交)
         if (BrokenLegacyTagNameRegex().IsMatch(stem)) {
-            string preserved = SanitizeFileNameChars(stem.Trim('+', '-', ' '));
+            string preserved = DeduplicatePlusSegments(SanitizeFileNameChars(stem));
             if (string.IsNullOrWhiteSpace(preserved)) preserved = "未命名";
             return new(preserved, preserved, "历史残缺名（已无原始主体，建议在输入框手改）", false, true, null, null, null, null);
         }
@@ -870,7 +870,53 @@ public static partial class UncodedTitleCleaner
     [GeneratedRegex(@"[\u4e00-\u9fa5]")]
     private static partial Regex CjkCharRegex();
 
-    [GeneratedRegex(@"^[+\-](?:五星|四星|三星|二星|一星|不露脸)")]
+    internal static bool IsBrokenLegacyTagName(string? rawStem) =>
+        !string.IsNullOrWhiteSpace(rawStem) && BrokenLegacyTagNameRegex().IsMatch(rawStem.Trim());
+
+    internal static string DeduplicatePlusSegments(string stem)
+    {
+        if (string.IsNullOrWhiteSpace(stem)) return string.Empty;
+        string trimmed = stem.Trim('+', '-', ' ');
+        if (!trimmed.Contains('+', StringComparison.Ordinal))
+            return trimmed;
+        string[] segments = trimmed.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var unique = new List<string>(segments.Length);
+        foreach (string seg in segments) {
+            if (seen.Add(seg))
+                unique.Add(seg);
+        }
+        return string.Join("+", unique).Trim('+', '-', ' ');
+    }
+
+    internal static bool IsBrokenTagOnlyStem(
+        string? rawStem,
+        string? dirtyCodeTrimmed,
+        IReadOnlySet<string> knownTagAndActorNames)
+    {
+        string s = rawStem?.Trim() ?? string.Empty;
+        if (s.Length == 0) return false;
+        if (IsBrokenLegacyTagName(s)) return true;
+
+        string trimmed = s.Trim('+', '-', ' ');
+        if (trimmed.Length == 0) return true;
+
+        if (!string.IsNullOrWhiteSpace(dirtyCodeTrimmed)
+            && (trimmed.Equals(dirtyCodeTrimmed, StringComparison.OrdinalIgnoreCase)
+                || trimmed.StartsWith(dirtyCodeTrimmed + "+", StringComparison.OrdinalIgnoreCase))) {
+            return true;
+        }
+
+        if (trimmed.Contains('+', StringComparison.Ordinal)) {
+            string[] segments = trimmed.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (segments.Length >= 2 && segments.All(seg => seg == "0" || knownTagAndActorNames.Contains(seg)))
+                return true;
+        }
+
+        return false;
+    }
+
+    [GeneratedRegex(@"^[+\-](?:0\+)?(?:五星|四星|三星|二星|一星|不露脸)")]
     private static partial Regex BrokenLegacyTagNameRegex();
 
     [GeneratedRegex(@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
