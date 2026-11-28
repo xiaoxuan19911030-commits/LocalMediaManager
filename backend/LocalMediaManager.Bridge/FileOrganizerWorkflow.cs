@@ -44,7 +44,8 @@ public sealed record OrganizerPreview(
     IReadOnlyList<OrganizerItem> Items,
     IReadOnlyList<string> Warnings,
     long ValidItems,
-    long ConflictItems);
+    long ConflictItems,
+    long AlreadyRenamedCount = 0);
 
 public sealed record OrganizerExecuteCommand(
     string ConfirmationToken,
@@ -155,7 +156,12 @@ public sealed class FileOrganizerService(
                     plan.ClearDirtyCodeByFileId is not null && plan.ClearDirtyCodeByFileId.GetValueOrDefault(item.MediaFileId))),
             plan.Warnings.ToArray(),
             SyncCleanTitles: false,
-            LinkDetectedActors: false);
+            LinkDetectedActors: false,
+            AlreadyRenamedCount: plan.AlreadyRenamedCount);
+
+        string summaryText = plan.AlreadyRenamedCount > 0
+            ? $"Dry Run：{items.Count(item => item.Valid)} 可执行，{items.Count(item => !item.Valid)} 冲突，已跳过 {plan.AlreadyRenamedCount} 项已符合规则。"
+            : $"Dry Run：{items.Count(item => item.Valid)} 可执行，{items.Count(item => !item.Valid)} 冲突。";
 
         long taskId;
         await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken)) {
@@ -169,7 +175,7 @@ public sealed class FileOrganizerService(
                 ("$stage", actionable ? "DryRun" : "NoResult"),
                 ("$total", items.Count),
                 ("$payload", JsonSerializer.Serialize(payload)),
-                ("$summary", $"Dry Run：{items.Count(item => item.Valid)} 可执行，{items.Count(item => !item.Valid)} 冲突。"),
+                ("$summary", summaryText),
                 ("$completed", actionable ? DBNull.Value : now),
                 ("$at", now));
             foreach ((OrganizerItem item, string fingerprint) in journalEntries) {
@@ -241,7 +247,7 @@ public sealed class FileOrganizerService(
             }
         }
         return new(taskId, status, token, items, warnings,
-            items.LongCount(item => item.Valid), items.LongCount(item => !item.Valid));
+            items.LongCount(item => item.Valid), items.LongCount(item => !item.Valid), payload?.AlreadyRenamedCount ?? 0);
     }
 
     public Task<OrganizerLaunchResult> ExecuteConfirmedAsync(long taskId, string confirmationToken,
@@ -913,6 +919,11 @@ public sealed class FileOrganizerService(
                             }
                         }
 
+                        if (settings.EnableGibberishNumbering
+                            && UncodedTitleCleaner.TryExtractLeadingPureNumericFromTaggedStem(inputStem, knownTagAndActorNames, out string numericLead)) {
+                            inputStem = numericLead;
+                        }
+
                         if (!recoveredFromHistory && !IsUsableStem(inputStem) && !UncodedTitleCleaner.IsBrokenLegacyTagName(inputStem)) {
                             string deduped = UncodedTitleCleaner.DeduplicatePlusSegments(UncodedTitleCleaner.SanitizeFileNameChars(inputStem));
                             if (string.IsNullOrWhiteSpace(deduped)) deduped = "未命名";
@@ -1000,7 +1011,14 @@ public sealed class FileOrganizerService(
 
         var items = new List<OrganizerItem>(drafts.Count);
         string operation = destination is null ? "Rename" : "MoveAndRename";
+        int alreadyRenamedCount = 0;
         foreach (var draft in drafts) {
+            bool sameExistingPath = File.Exists(draft.Source)
+                && string.Equals(Path.GetFullPath(draft.Source), Path.GetFullPath(draft.Target), StringComparison.Ordinal);
+            if (sameExistingPath && !draft.NeedsManualAttention) {
+                alreadyRenamedCount++;
+                continue;
+            }
             string? conflict = ValidateCurrent(draft.Source, draft.Target);
             if (conflict is null && batchTargetCounts.GetValueOrDefault(draft.NormalizedTarget, 0) > 1) {
                 conflict = "同批次存在重复目标路径，请修改文件名后再执行。";
@@ -1039,7 +1057,7 @@ public sealed class FileOrganizerService(
         var clearDirtyCodeByFileId = drafts
             .Where(d => d.ClearDirtyCode)
             .ToDictionary(d => d.FileId, d => true);
-        return new(items, warnings, clearDirtyCodeByFileId.Count > 0 ? clearDirtyCodeByFileId : null);
+        return new(items, warnings, clearDirtyCodeByFileId.Count > 0 ? clearDirtyCodeByFileId : null, alreadyRenamedCount);
     }
 
     private static readonly HashSet<string> StarRatingTags = new(["五星", "四星", "三星", "二星", "一星"], StringComparer.Ordinal);
@@ -1512,7 +1530,8 @@ public sealed class FileOrganizerService(
     private sealed record BuildPlanResult(
         IReadOnlyList<OrganizerItem> Items,
         IReadOnlyList<string> Warnings,
-        IReadOnlyDictionary<long, bool>? ClearDirtyCodeByFileId = null);
+        IReadOnlyDictionary<long, bool>? ClearDirtyCodeByFileId = null,
+        int AlreadyRenamedCount = 0);
 
     private sealed record OrganizerItemMeta(
         string RuleKind,
@@ -1530,7 +1549,8 @@ public sealed class FileOrganizerService(
         Dictionary<long, OrganizerItemMeta>? ItemMeta = null,
         string[]? Warnings = null,
         bool SyncCleanTitles = false,
-        bool LinkDetectedActors = false);
+        bool LinkDetectedActors = false,
+        int AlreadyRenamedCount = 0);
 
     private sealed record JournalRow(long Id, long MovieId, long MediaFileId, string SourcePath, string DestinationPath, string SourceFingerprint);
     internal sealed record RenameValues(string Code, string Title, string ReleaseDate, long DurationSeconds, double Rating, string Actors, string Labels, string Directors, string Series, string Categories, string Publishers, double UserRating = 0);

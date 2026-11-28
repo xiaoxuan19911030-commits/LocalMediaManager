@@ -744,7 +744,7 @@ export interface OrganizerItem {
   detectedActorName?: string
   needsManualAttention?: boolean
 }
-export interface OrganizerPreview { taskId: number; status: string; confirmationToken: string; items: OrganizerItem[]; warnings: string[]; validItems: number; conflictItems: number }
+export interface OrganizerPreview { taskId: number; status: string; confirmationToken: string; items: OrganizerItem[]; warnings: string[]; validItems: number; conflictItems: number; alreadyRenamedCount?: number }
 export interface OrganizerLaunchResult { taskId: number; status: string; totalItems: number; message: string }
 
 export interface DeleteTaskState {

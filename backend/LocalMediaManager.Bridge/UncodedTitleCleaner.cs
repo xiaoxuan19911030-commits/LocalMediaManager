@@ -206,26 +206,154 @@ public static partial class UncodedTitleCleaner
             reason = "无意义占位名";
             return true;
         }
-        if (ShortCounterRegex().IsMatch(s)) {
-            reason = "纯短数字序号";
-            return true;
-        }
-        if (EpochTimestampRegex().IsMatch(s)) {
-            reason = "纯时间戳数字";
+        if (PureNumericRegex().IsMatch(s)) {
+            reason = "纯数字序号";
             return true;
         }
         Match tokenMatch = RandomTokenRegex().Match(s);
-        if (tokenMatch.Success) {
-            string core = tokenMatch.Groups[1].Value;
-            int digits = core.Count(char.IsAsciiDigit);
-            bool hasLower = core.Any(char.IsAsciiLetterLower);
-            bool hasUpper = core.Any(char.IsAsciiLetterUpper);
-            if (digits > 0 && ((hasLower && hasUpper && core.Length >= 12) || (core.Length >= 16 && digits >= 4))) {
-                reason = "随机字符串乱码";
+        if (tokenMatch.Success && IsHighEntropyRandomToken(tokenMatch.Groups[1].Value, minLength: 12)) {
+            reason = "随机字符串乱码";
+            return true;
+        }
+        reason = string.Empty;
+        return false;
+    }
+
+    internal static bool IsHighEntropyRandomToken(string rawToken, int minLength)
+    {
+        if (string.IsNullOrWhiteSpace(rawToken)) return false;
+        var alnumBuilder = new StringBuilder(rawToken.Length);
+        foreach (char ch in rawToken) {
+            if (ch is '-' or '_') continue;
+            if (!char.IsAsciiLetterOrDigit(ch)) return false;
+            alnumBuilder.Append(ch);
+        }
+        string alnum = alnumBuilder.ToString();
+        if (alnum.Length < minLength) return false;
+
+        int digits = 0;
+        int uppers = 0;
+        int lowers = 0;
+        int caseTransitions = 0;
+        bool hasUpperRun = false;
+        char? prevLetter = null;
+
+        foreach (char ch in alnum) {
+            if (char.IsAsciiDigit(ch)) {
+                digits++;
+                prevLetter = null;
+                continue;
+            }
+            bool isUpper = char.IsAsciiLetterUpper(ch);
+            if (isUpper) uppers++;
+            else lowers++;
+
+            if (prevLetter is char p) {
+                bool prevUpper = char.IsAsciiLetterUpper(p);
+                if (prevUpper != isUpper)
+                    caseTransitions++;
+                if (prevUpper && isUpper)
+                    hasUpperRun = true;
+            }
+            prevLetter = ch;
+        }
+
+        if (digits == 0) {
+            if (uppers == 0 || lowers == 0) return false;
+            if (CleanCamelCaseRegex().IsMatch(alnum)) return false;
+            return uppers >= 2 && lowers >= 2 && (caseTransitions >= 4 || (caseTransitions >= 3 && hasUpperRun));
+        }
+
+        if (uppers > 0 && lowers > 0) return true;
+        if (alnum.Length >= 16 && digits >= 4) return true;
+        return false;
+    }
+
+    private static bool IsReadableAsciiWord(string word)
+    {
+        if (word.Length < 4 || !word.All(char.IsAsciiLetter)) return false;
+        bool isTitleOrLower = word.All(char.IsAsciiLetterLower)
+            || (char.IsAsciiLetterUpper(word[0]) && word.Skip(1).All(char.IsAsciiLetterLower));
+        if (!isTitleOrLower) return false;
+
+        int vowels = 0;
+        foreach (char ch in word) {
+            if (ch is 'a' or 'e' or 'i' or 'o' or 'u' or 'y' or 'A' or 'E' or 'I' or 'O' or 'U' or 'Y')
+                vowels++;
+        }
+        int requiredVowels = word.Length >= 5 ? 2 : 1;
+        return vowels >= requiredVowels && !FourConsecutiveConsonantsRegex().IsMatch(word);
+    }
+
+    private static bool IsReadablePrefixBeforeRandomSuffix(string prefix)
+    {
+        string p = prefix.Trim(' ', '-', '_');
+        if (p.Length == 0) return false;
+        if (CjkCharRegex().IsMatch(p) || p.Contains(' ')) return true;
+
+        string[] parts = p.Split(['-', '_', '.'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0) return false;
+
+        bool hasReadableWord = false;
+        foreach (string part in parts) {
+            if (part.Length is >= 1 and <= 3 && part.All(char.IsAsciiDigit))
+                continue;
+            if (IsReadableAsciiWord(part)
+                || (part.Length >= 6 && CleanCamelCaseRegex().IsMatch(part) && !FourConsecutiveConsonantsRegex().IsMatch(part))) {
+                hasReadableWord = true;
+                continue;
+            }
+            return false;
+        }
+        return hasReadableWord;
+    }
+
+    internal static bool TryStripTrailingRandomSuffix(string stem, out string stripped)
+    {
+        stripped = stem;
+        if (string.IsNullOrWhiteSpace(stem)) return false;
+
+        Match parenMatch = TrailingParenRandomIdRegex().Match(stem);
+        if (parenMatch.Success && IsHighEntropyRandomToken(parenMatch.Groups[2].Value, minLength: 6)) {
+            string inner = parenMatch.Groups[1].Value.Trim(' ', ',');
+            string replacement = string.IsNullOrWhiteSpace(inner) ? string.Empty : $"({inner})";
+            string candidate = (stem[..parenMatch.Index] + replacement + stem[(parenMatch.Index + parenMatch.Length)..]).Trim(' ', '-', '_');
+            if (!string.IsNullOrWhiteSpace(candidate)) {
+                stripped = candidate;
                 return true;
             }
         }
-        reason = string.Empty;
+
+        Match suffixMatch = TrailingRandomSuffixRegex().Match(stem);
+        if (suffixMatch.Success
+            && IsHighEntropyRandomToken(suffixMatch.Groups[2].Value, minLength: 6)
+            && IsReadablePrefixBeforeRandomSuffix(suffixMatch.Groups[1].Value)) {
+            string candidate = suffixMatch.Groups[1].Value.Trim(' ', '-', '_');
+            if (!string.IsNullOrWhiteSpace(candidate)) {
+                stripped = candidate;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool TryExtractLeadingPureNumericFromTaggedStem(
+        string? stem,
+        IReadOnlySet<string> knownTagAndActorNames,
+        out string numericLead)
+    {
+        numericLead = string.Empty;
+        if (string.IsNullOrWhiteSpace(stem) || !stem.Contains('+', StringComparison.Ordinal))
+            return false;
+
+        string[] segments = stem.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (segments.Length >= 2
+            && PureNumericRegex().IsMatch(segments[0])
+            && segments.Skip(1).All(seg => knownTagAndActorNames.Contains(seg))) {
+            numericLead = segments[0];
+            return true;
+        }
         return false;
     }
 
@@ -347,6 +475,11 @@ public static partial class UncodedTitleCleaner
             return new(preserved, preserved, "历史残缺名（已无原始主体，建议在输入框手改）", false, true, null, null, null, null);
         }
 
+        if (settings.CleanNoiseWords && TryStripTrailingRandomSuffix(stem, out string strippedRandom)) {
+            stem = strippedRandom;
+            rules.Add("去末尾随机串");
+        }
+
         bool isFolderLibrary = string.Equals(context.LibraryType, "Folder", StringComparison.OrdinalIgnoreCase);
         string? folderCreator = ExtractFolderCreator(context.SourcePath, context.LibraryRoot, context.LibraryType);
 
@@ -379,12 +512,6 @@ public static partial class UncodedTitleCleaner
                 DetectedActorName: matchedFolderActor?.Name,
                 NumberingPrefix: prefix,
                 FolderCreator: folderCreator);
-        }
-
-        // Keep 5-9 digit standalone IDs intact unless user edits manually
-        if (MediumNumericIdRegex().IsMatch(stem.Trim())) {
-            string idStem = stem.Trim();
-            return new(idStem, idStem, "纯数字ID保留原编号", false, false, null, null, null, folderCreator);
         }
 
         // 3. Extract & protect episode/part suffix before punctuation truncation
@@ -922,26 +1049,32 @@ public static partial class UncodedTitleCleaner
     [GeneratedRegex(@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
     private static partial Regex UuidRegex();
 
-    [GeneratedRegex(@"^(?:tangxin_)?[0-9a-f]{16,64}(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:tangxin_|_)?[0-9a-f]{16,64}(?:_(?:raw|source)|-\d+)?(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
     private static partial Regex HexHashRegex();
 
-    [GeneratedRegex(@"^video_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:video_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}|(?:VID|IMG|MOV|REC|DCIM|WX|MMEXPORT|SCREEN)[-_]?\d{8}[-_]\d{6}(?:[-_]\d{1,6})?)(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
     private static partial Regex ExportTimestampRegex();
 
     [GeneratedRegex(@"^(?:no-title|v|vid\d*)(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
     private static partial Regex PlaceholderNameRegex();
 
-    [GeneratedRegex(@"^\d{1,3}(?:\s*\(\d+\)|_\d+)?$")]
-    private static partial Regex ShortCounterRegex();
-
-    [GeneratedRegex(@"^\d{10,16}(?:\s*\(\d+\))?$")]
-    private static partial Regex EpochTimestampRegex();
-
-    [GeneratedRegex(@"^\d{5,9}$")]
-    private static partial Regex MediumNumericIdRegex();
+    [GeneratedRegex(@"^(?:\d{1,16}(?:\s*\(\d+\))?|\d{1,3}_\d+)$")]
+    private static partial Regex PureNumericRegex();
 
     [GeneratedRegex(@"^([A-Za-z0-9_-]{12,36})(?:_source)?(?:\s*\(\d+\))?$")]
     private static partial Regex RandomTokenRegex();
+
+    [GeneratedRegex(@"^(?:[A-Z][a-z]{1,12}|[a-z]{2,12})(?:[A-Z][a-z]{1,12})*$")]
+    private static partial Regex CleanCamelCaseRegex();
+
+    [GeneratedRegex(@"[bcdfghjklmnpqrstvwxz]{4,}", RegexOptions.IgnoreCase)]
+    private static partial Regex FourConsecutiveConsonantsRegex();
+
+    [GeneratedRegex(@"^(.+?)\s*[-_]\s*([A-Za-z0-9]{6,16})$")]
+    private static partial Regex TrailingRandomSuffixRegex();
+
+    [GeneratedRegex(@"\(([^()]*?),\s*([A-Za-z0-9]{6,16})\)\s*$")]
+    private static partial Regex TrailingParenRandomIdRegex();
 
     [GeneratedRegex(@"^(?:[vpVP]\d+)$")]
     private static partial Regex GenericShortCodeFolderRegex();

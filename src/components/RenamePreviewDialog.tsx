@@ -413,6 +413,8 @@ export function RenamePreviewDialog({
   const displayError = localError || error
 
   const allItems = preview?.items ?? []
+  const alreadyRenamedCount = preview?.alreadyRenamedCount ?? 0
+  const allAlreadyRenamed = Boolean(preview) && allItems.length === 0 && alreadyRenamedCount > 0
   const unresolvedConflictCount = allItems.filter((item) => hasUnresolvedConflict(item)).length
   const effectiveValidCount = Math.max(0, allItems.length - unresolvedConflictCount)
   const issueCount = allItems.filter((item) => hasUnresolvedConflict(item) || item.needsManualAttention).length
@@ -602,24 +604,39 @@ export function RenamePreviewDialog({
               {kind === 'move' ? '批量移动与重命名预览' : mode === 'batch' ? '批量重命名预览' : '重命名预览'}
             </Typography>
             {preview && !loading && (
-              <Box
-                component="span"
-                sx={{
-                  ...softBadgeSx(
-                    unresolvedConflictCount > 0 ? 'error' : effectiveValidCount === 0 ? 'warning' : 'success',
-                  ),
-                  borderRadius: 999,
-                  px: 1.25,
-                }}
-              >
-                {unresolvedConflictCount > 0
-                  ? `${effectiveValidCount} 项可执行 · ${unresolvedConflictCount} 项冲突`
-                  : effectiveValidCount === 0
-                    ? '0 项可执行'
-                    : modifiedCount > 0
-                      ? `${effectiveValidCount} 项可执行 · 已微调 ${modifiedCount} 项`
-                      : `${effectiveValidCount} 项可执行`}
-              </Box>
+              <>
+                <Box
+                  component="span"
+                  sx={{
+                    ...softBadgeSx(
+                      allAlreadyRenamed
+                        ? 'success'
+                        : unresolvedConflictCount > 0
+                          ? 'error'
+                          : effectiveValidCount === 0
+                            ? 'warning'
+                            : 'success',
+                    ),
+                    borderRadius: 999,
+                    px: 1.25,
+                  }}
+                >
+                  {allAlreadyRenamed
+                    ? `已符合规则（${alreadyRenamedCount} 项无需重命名）`
+                    : unresolvedConflictCount > 0
+                      ? `${effectiveValidCount} 项可执行 · ${unresolvedConflictCount} 项冲突`
+                      : effectiveValidCount === 0
+                        ? '0 项可执行'
+                        : modifiedCount > 0
+                          ? `${effectiveValidCount} 项可执行 · 已微调 ${modifiedCount} 项`
+                          : `${effectiveValidCount} 项可执行`}
+                </Box>
+                {!allAlreadyRenamed && alreadyRenamedCount > 0 && (
+                  <Box component="span" sx={{ ...softBadgeSx('primary'), borderRadius: 999, px: 1.25 }}>
+                    已跳过 {alreadyRenamedCount} 项已重命名
+                  </Box>
+                )}
+              </>
             )}
           </Stack>
           <Button
@@ -717,67 +734,85 @@ export function RenamePreviewDialog({
                 </Box>
               ))}
 
-            <Box
-              sx={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 1,
-                px: 2,
-                py: 0.9,
-                bgcolor: 'action.hover',
-                borderBottom: 1,
-                borderColor: 'divider',
-              }}
-            >
-              <Tooltip title={uniqueDirectories.length > 1 ? uniqueDirectories.join('\n') : (uniqueDirectories[0] ?? '')}>
-                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
-                  <FolderRoundedIcon sx={{ fontSize: 16, color: 'text.secondary', flexShrink: 0 }} />
-                  <Typography variant="caption" color="text.secondary" noWrap>
-                    {uniqueDirectories.length <= 1
-                      ? `目录：${uniqueDirectories[0] || '原目录'}${hasBothGroups ? `（共 ${allItems.length} 项：无番号 ${uncodedTotal} · 有番号 ${codedTotal}）` : ''}`
-                      : `涉及 ${uniqueDirectories.length} 个目录（共 ${allItems.length} 项${hasBothGroups ? `：无番号 ${uncodedTotal} · 有番号 ${codedTotal}` : ''}）`}
-                  </Typography>
-                </Stack>
-              </Tooltip>
+            {allAlreadyRenamed ? (
+              <Box sx={{ px: 2, py: 2 }}>
+                <Alert severity="success">
+                  所选 {alreadyRenamedCount} 项文件名均已符合当前重命名规则，已自动跳过，无需重复重命名。如需更换命名格式，可点击右上角「调整规则」。
+                </Alert>
+              </Box>
+            ) : (
+              <>
+                {alreadyRenamedCount > 0 && (
+                  <Box sx={{ px: 2, pt: 1, pb: 0.75 }}>
+                    <Alert severity="info">
+                      已自动跳过 {alreadyRenamedCount} 项已符合当前规则的文件（无需重复重命名），下方仅展示需要改名的文件。
+                    </Alert>
+                  </Box>
+                )}
 
-              {issueCount > 0 && allItems.length > 1 && (
-                <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
-                  <Button
-                    size="small"
-                    variant={filterMode === 'all' ? 'soft' as never : 'text'}
-                    onClick={() => setFilterMode('all')}
-                    sx={{
-                      px: 1,
-                      py: 0.2,
-                      minWidth: 0,
-                      fontSize: 12,
-                      fontWeight: filterMode === 'all' ? 600 : 400,
-                      color: filterMode === 'all' ? 'primary.main' : 'text.secondary',
-                      bgcolor: filterMode === 'all' ? alpha(theme.palette.primary.main, 0.12) : 'transparent',
-                    }}
-                  >
-                    全部 ({allItems.length})
-                  </Button>
-                  <Button
-                    size="small"
-                    onClick={() => { setFilterMode('issue'); setCodedCollapsed(false) }}
-                    sx={{
-                      px: 1,
-                      py: 0.2,
-                      minWidth: 0,
-                      fontSize: 12,
-                      fontWeight: filterMode === 'issue' ? 600 : 400,
-                      color: filterMode === 'issue' ? 'primary.main' : 'text.secondary',
-                      bgcolor: filterMode === 'issue' ? alpha(theme.palette.primary.main, 0.12) : 'transparent',
-                    }}
-                  >
-                    仅看异常 ({issueCount})
-                  </Button>
-                </Stack>
-              )}
-            </Box>
+                <Box
+                  sx={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 1,
+                    px: 2,
+                    py: 0.9,
+                    bgcolor: 'action.hover',
+                    borderBottom: 1,
+                    borderColor: 'divider',
+                  }}
+                >
+                  <Tooltip title={uniqueDirectories.length > 1 ? uniqueDirectories.join('\n') : (uniqueDirectories[0] ?? '')}>
+                    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+                      <FolderRoundedIcon sx={{ fontSize: 16, color: 'text.secondary', flexShrink: 0 }} />
+                      <Typography variant="caption" color="text.secondary" noWrap>
+                        {uniqueDirectories.length <= 1
+                          ? `目录：${uniqueDirectories[0] || '原目录'}${hasBothGroups ? `（共 ${allItems.length} 项：无番号 ${uncodedTotal} · 有番号 ${codedTotal}）` : ''}`
+                          : `涉及 ${uniqueDirectories.length} 个目录（共 ${allItems.length} 项${hasBothGroups ? `：无番号 ${uncodedTotal} · 有番号 ${codedTotal}` : ''}）`}
+                      </Typography>
+                    </Stack>
+                  </Tooltip>
+
+                  {issueCount > 0 && allItems.length > 1 && (
+                    <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+                      <Button
+                        size="small"
+                        variant={filterMode === 'all' ? 'soft' as never : 'text'}
+                        onClick={() => setFilterMode('all')}
+                        sx={{
+                          px: 1,
+                          py: 0.2,
+                          minWidth: 0,
+                          fontSize: 12,
+                          fontWeight: filterMode === 'all' ? 600 : 400,
+                          color: filterMode === 'all' ? 'primary.main' : 'text.secondary',
+                          bgcolor: filterMode === 'all' ? alpha(theme.palette.primary.main, 0.12) : 'transparent',
+                        }}
+                      >
+                        全部 ({allItems.length})
+                      </Button>
+                      <Button
+                        size="small"
+                        onClick={() => { setFilterMode('issue'); setCodedCollapsed(false) }}
+                        sx={{
+                          px: 1,
+                          py: 0.2,
+                          minWidth: 0,
+                          fontSize: 12,
+                          fontWeight: filterMode === 'issue' ? 600 : 400,
+                          color: filterMode === 'issue' ? 'primary.main' : 'text.secondary',
+                          bgcolor: filterMode === 'issue' ? alpha(theme.palette.primary.main, 0.12) : 'transparent',
+                        }}
+                      >
+                        仅看异常 ({issueCount})
+                      </Button>
+                    </Stack>
+                  )}
+                </Box>
+              </>
+            )}
 
             {uncodedItems.length > 0 && (
               <Box>
@@ -926,11 +961,13 @@ export function RenamePreviewDialog({
 
       <DialogActions sx={{ px: 2, py: 1.25, justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
         <Typography variant="caption" color="text.secondary">
-          {isDirty
-            ? `已修改 ${dirtyCount} 项，确认时将自动校验`
-            : unresolvedConflictCount > 0 && effectiveValidCount > 0
-              ? `将跳过 ${unresolvedConflictCount} 项冲突，仅重命名其余 ${effectiveValidCount} 项`
-              : '尚未改动磁盘文件'}
+          {allAlreadyRenamed
+            ? '所选文件均已符合规则，无需改动磁盘文件'
+            : isDirty
+              ? `已修改 ${dirtyCount} 项，确认时将自动校验`
+              : unresolvedConflictCount > 0 && effectiveValidCount > 0
+                ? `将跳过 ${unresolvedConflictCount} 项冲突，仅重命名其余 ${effectiveValidCount} 项`
+                : '尚未改动磁盘文件'}
         </Typography>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           {modifiedCount > 0 && (
@@ -959,15 +996,17 @@ export function RenamePreviewDialog({
           >
             {submitting
               ? '处理中…'
-              : !isDirty && effectiveValidCount === 0
-                ? (unresolvedConflictCount > 0 ? `无可执行项（${unresolvedConflictCount} 项冲突）` : '无可执行项')
-                : isDirty
-                  ? (unresolvedConflictCount > 0 ? '校验并重命名（跳过剩余冲突）' : '校验并确认重命名')
-                  : unresolvedConflictCount > 0
-                    ? `跳过 ${unresolvedConflictCount} 项冲突，执行其余 ${effectiveValidCount} 项`
-                    : allItems.length > 1
-                      ? `确认重命名 (${effectiveValidCount})`
-                      : '确认重命名'}
+              : allAlreadyRenamed
+                ? '无需重命名'
+                : !isDirty && effectiveValidCount === 0
+                  ? (unresolvedConflictCount > 0 ? `无可执行项（${unresolvedConflictCount} 项冲突）` : '无可执行项')
+                  : isDirty
+                    ? (unresolvedConflictCount > 0 ? '校验并重命名（跳过剩余冲突）' : '校验并确认重命名')
+                    : unresolvedConflictCount > 0
+                      ? `跳过 ${unresolvedConflictCount} 项冲突，执行其余 ${effectiveValidCount} 项`
+                      : allItems.length > 1
+                        ? `确认重命名 (${effectiveValidCount})`
+                        : '确认重命名'}
           </Button>
         </Stack>
       </DialogActions>

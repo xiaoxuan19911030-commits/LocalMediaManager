@@ -310,6 +310,61 @@ public sealed class FileOrganizerWorkflowTests : IAsyncLifetime
         Assert.Equal("Skipped", await Text(verify, $"SELECT Status FROM FileOperationJournal WHERE TaskId={preview.TaskId} AND MediaFileId=2"));
     }
 
+    [Fact]
+    public async Task DryRunSkipsAlreadyRenamedFilesWithoutReportingConflicts()
+    {
+        string alreadyRenamedPath = Path.Combine(Path.GetDirectoryName(Source)!, "ORG-001.mp4");
+        File.Move(Source, alreadyRenamedPath, false);
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db,
+                "UPDATE MediaFiles SET FilePath=$path,NormalizedPath=$norm,FileName='ORG-001.mp4' WHERE Id=1",
+                ("$path", alreadyRenamedPath), ("$norm", Normalize(alreadyRenamedPath)));
+        }
+
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview allSkipped = await service.DryRunAsync(new([1], "{Code}", null));
+        Assert.Equal("NoResult", allSkipped.Status);
+        Assert.Empty(allSkipped.Items);
+        Assert.Equal(0, allSkipped.ValidItems);
+        Assert.Equal(0, allSkipped.ConflictItems);
+        Assert.Equal(1, allSkipped.AlreadyRenamedCount);
+
+        string secondSource = Path.Combine(Path.GetDirectoryName(Source)!, "need-rename.mp4");
+        await File.WriteAllBytesAsync(secondSource, [10, 20, 30]);
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(2,'ORG-002','Second Movie',0,0,'pending','Test',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(2,2,$path,$normalized,'need-rename.mp4','.mp4',3,'Video','Local',1,'Present',0,$at,$at);
+                """, ("$path", secondSource), ("$normalized", Normalize(secondSource)), ("$at", at));
+        }
+
+        OrganizerPreview mixed = await service.DryRunAsync(new([1, 2], "{Code}", null));
+        Assert.Equal("PreviewReady", mixed.Status);
+        Assert.Equal(1, mixed.ValidItems);
+        Assert.Equal(0, mixed.ConflictItems);
+        Assert.Equal(1, mixed.AlreadyRenamedCount);
+        OrganizerItem remaining = Assert.Single(mixed.Items);
+        Assert.Equal(2, remaining.MovieId);
+
+        OrganizerLaunchResult launch = await service.ExecuteConfirmedAsync(mixed.TaskId, mixed.ConfirmationToken);
+        await service.StartAsync(CancellationToken.None);
+        string? status = null;
+        for (int i = 0; i < 60 && status is null or "Pending" or "Preparing" or "Running"; i++) {
+            await Task.Delay(50);
+            await using SqliteConnection check = await Open();
+            status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.Equal("Completed", status);
+        Assert.True(File.Exists(alreadyRenamedPath));
+        Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(Source)!, "ORG-002.mp4")));
+        Assert.False(File.Exists(secondSource));
+    }
+
     public Task DisposeAsync(){try{Directory.Delete(root,true);}catch{}return Task.CompletedTask;}
     private async Task<SqliteConnection> Open(){var c=new SqliteConnection($"Data Source={Database}");await c.OpenAsync();return c;}
     private static async Task Execute(SqliteConnection c,string sql,params(string,object?)[] p){await using var x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);await x.ExecuteNonQueryAsync();}
