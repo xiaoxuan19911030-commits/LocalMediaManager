@@ -68,14 +68,25 @@ test('SettingsPage streamlines rename section, merges noise switches, and preser
   assert.doesNotMatch(settingsSource, /去除无意义标点与装饰符号/)
 })
 
-test('RenamePreviewDialog groups into shortVideo, shortened, and coded buckets, keeps rules collapsible in Chinese, and supports inline editing', () => {
+test('RenamePreviewDialog groups into shortVideo, shortened, and coded buckets, supports top bucket filters, per-item checkboxes, recovery badges, and inline editing', () => {
   const source = readFileSync(resolve('src/components/RenamePreviewDialog.tsx'), 'utf8')
   assert.match(source, /renameTemplateDisplay/)
   assert.match(source, /短视频编号 · 自动编号/)
   assert.match(source, /标题缩写 · 无番号精简/)
   assert.match(source, /标准番号 · 标准规则/)
+  assert.match(source, /短视频 \(/)
+  assert.match(source, /标题缩写 \(/)
+  assert.match(source, /标准番号 \(/)
+  assert.match(source, /仅看异常 \(/)
+  assert.match(source, /excludedMediaFileIds/)
+  assert.match(source, /恢复原名/)
   assert.match(source, /全部恢复/)
   assert.match(source, /调整规则/)
+
+  const controlsSource = readFileSync(resolve('src/components/workspace/MovieWallBatchControls.tsx'), 'utf8')
+  assert.match(controlsSource, /全选当前筛选/)
+  assert.match(controlsSource, /filteredMovieIds/)
+  assert.match(controlsSource, /folderMovieIds/)
 })
 
 test('toggleRenameToken removes selected token and cleans separators for + separator', () => {

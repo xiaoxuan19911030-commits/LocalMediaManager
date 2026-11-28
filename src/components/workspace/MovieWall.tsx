@@ -113,6 +113,8 @@ export interface MovieWallRenderContext {
   filters: AdvancedSearchFilters
   reload: () => void
   folderMode?: boolean
+  libraryId?: number
+  folderPath?: string
 }
 
 type MenuKind = 'sort' | 'rating' | 'metadata' | 'image' | 'library'
@@ -948,7 +950,7 @@ export function MovieWall({
     setFolderPath('')
     setPage(1)
   }
-  const context = { total, items, loading, query, filters: buildSearchFilters(1, 0), reload: load, folderMode } satisfies MovieWallRenderContext
+  const context = { total, items, loading, query, filters: buildSearchFilters(1, 0), reload: load, folderMode, libraryId, folderPath } satisfies MovieWallRenderContext
   const stats = defaultLabel || renderStats ? <Stack spacing={1}>{defaultLabel}{renderStats?.(context)}</Stack> : undefined
 
   const showingMissingOnly = metadataStatus === 'missing-media' || defaults.fileStatus === 'missing'

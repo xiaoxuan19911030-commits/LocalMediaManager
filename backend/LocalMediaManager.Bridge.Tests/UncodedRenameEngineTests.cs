@@ -1120,6 +1120,136 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
         Assert.Equal(1, preview.AlreadyRenamedCount);
     }
 
+    [Fact]
+    public async Task BrokenSingleTagAndMultiTagDbTitlesFallBackToDiskFileNameWhilePreservingActorStems()
+    {
+        string libRoot = Path.Combine(root, "dirty-single-multi-tag");
+        Directory.CreateDirectory(libRoot);
+        string fileHuge = Path.Combine(libRoot, "It's Huge #7 (2007).avi");
+        string fileSuper = Path.Combine(libRoot, "Supergirl：Therapy.mp4");
+        string fileActor = Path.Combine(libRoot, "raw-actor-video.mp4");
+        await File.WriteAllBytesAsync(fileHuge, [1, 2]);
+        await File.WriteAllBytesAsync(fileSuper, [3, 4]);
+        await File.WriteAllBytesAsync(fileActor, [5, 6]);
+
+        await new RenameSettingsService(Database).SaveAsync(RenameSettingsDto.Default with {
+            InformationSeparator = "+",
+            ListSeparator = "+",
+            Template = "{VID}+{Label}+{ActorNames}",
+            UncodedTemplate = "{Title}+{Rating}+{Label}+{ActorNames}",
+        });
+
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'已命名电影',1,0,$at,$at,'Local',0)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$normRoot,1,$at,$at)",
+                ("$root", libRoot), ("$normRoot", libRoot.ToUpperInvariant()), ("$at", at));
+
+            await ExecuteAsync(conn,
+                """
+                INSERT INTO Movies(Id,Code,Title,SortTitle,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES
+                (1,'','大屌','大屌',0,0,'pending','Test',$at,$at),
+                (2,'','制服+剧情+四星+外国','制服+剧情+四星+外国',0,0,'pending','Test',$at,$at),
+                (3,'','HongKongDoll','HongKongDoll',0,0,'pending','Test',$at,$at);
+                """, ("$at", at));
+            await ExecuteAsync(conn,
+                """
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES
+                (1,1,1,$p1,$n1,'It''s Huge #7 (2007).avi','.avi',2,'Video','Local',1,'Present',0,$at,$at),
+                (2,2,1,$p2,$n2,'Supergirl：Therapy.mp4','.mp4',2,'Video','Local',1,'Present',0,$at,$at),
+                (3,3,1,$p3,$n3,'raw-actor-video.mp4','.mp4',2,'Video','Local',1,'Present',0,$at,$at);
+                """, ("$p1", fileHuge), ("$n1", fileHuge.ToUpperInvariant()),
+                ("$p2", fileSuper), ("$n2", fileSuper.ToUpperInvariant()),
+                ("$p3", fileActor), ("$n3", fileActor.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,UpdatedAt) VALUES(1,0,4,1,$at),(2,0,4,1,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                """
+                INSERT OR IGNORE INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES
+                (701,'大屌','大屌','User',$at,$at),
+                (702,'制服','制服','User',$at,$at),
+                (703,'剧情','剧情','User',$at,$at),
+                (704,'外国','外国','Scraper',$at,$at);
+                """, ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) SELECT 1, Id, $at FROM Tags WHERE Name IN ('大屌','四星')", ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) SELECT 2, Id, $at FROM Tags WHERE Name IN ('制服','剧情','外国','四星')", ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Actors(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES(70,'HongKongDoll','hongkongdoll','User',$at,$at)", ("$at", at));
+        }
+
+        OrganizerPreview preview = await organizer.DryRunAsync(new([1, 2, 3], "{VID}+{Label}+{ActorNames}", null,
+            InformationSeparator: "+", ListSeparator: "+", TrimTitle: true,
+            UncodedTemplate: "{Title}+{Rating}+{Label}+{ActorNames}", UseRenameSettings: true, SkipUncodedMovies: false));
+
+        OrganizerItem hugeItem = Assert.Single(preview.Items, i => i.MovieId == 1);
+        OrganizerItem superItem = Assert.Single(preview.Items, i => i.MovieId == 2);
+        OrganizerItem actorItem = Assert.Single(preview.Items, i => i.MovieId == 3);
+
+        Assert.Equal("Its Huge #7 (2007)+四星+大屌.avi", Path.GetFileName(hugeItem.DestinationPath));
+        Assert.Equal("Supergirl Therapy+四星+制服+剧情.mp4", Path.GetFileName(superItem.DestinationPath));
+        Assert.StartsWith("HongKongDoll", Path.GetFileNameWithoutExtension(actorItem.DestinationPath));
+    }
+
+    [Fact]
+    public async Task RecoveredOriginalTitlePreservesUnmatchedKnownTagsFromBrokenFilename()
+    {
+        string libRoot = Path.Combine(root, "recovered-preserve-tags");
+        Directory.CreateDirectory(libRoot);
+        string currentFile = Path.Combine(libRoot, "丝袜+制服+四星+国产+无码+四星.mp4");
+        await File.WriteAllBytesAsync(currentFile, [1, 2, 3]);
+
+        await new RenameSettingsService(Database).SaveAsync(RenameSettingsDto.Default with {
+            InformationSeparator = "+",
+            ListSeparator = "+",
+            Template = "{VID}+{Label}+{ActorNames}",
+            UncodedTemplate = "{Title}+{Label}+{Rating}",
+        });
+
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'非常规影片',1,0,$at,$at,'Local',0)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$normRoot,1,$at,$at)",
+                ("$root", libRoot), ("$normRoot", libRoot.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,SortTitle,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'+丝袜+制服+四星+国产','丝袜+制服+四星+国产+无码','丝袜+制服+四星+国产+无码',0,0,'pending','Test',$at,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,RenamedByLmm,OriginalFileName,ManagedFileName,DurationSeconds,CreatedAt,UpdatedAt) VALUES(1,1,1,$p,$n,'丝袜+制服+四星+国产+无码+四星.mp4','.mp4',3,'Video','Local',1,'Present',1,'糖心VLOG (3).mp4','丝袜+制服+四星+国产+无码+四星.mp4',0,$at,$at)",
+                ("$p", currentFile), ("$n", currentFile.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,UpdatedAt) VALUES(1,0,4,1,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                """
+                INSERT OR IGNORE INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES
+                (801,'无码','无码','User',$at,$at);
+                """, ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) SELECT 1, Id, $at FROM Tags WHERE Name IN ('无码','四星')",
+                ("$at", at));
+        }
+
+        OrganizerPreview preview = await organizer.DryRunAsync(new([1], "{VID}+{Label}+{ActorNames}", null,
+            InformationSeparator: "+", ListSeparator: "+", TrimTitle: true,
+            UncodedTemplate: "{Title}+{Label}+{Rating}", UseRenameSettings: true, SkipUncodedMovies: false));
+
+        OrganizerItem item = Assert.Single(preview.Items);
+        Assert.Equal("糖心VLOG (3)+无码+丝袜+制服+国产+四星.mp4", Path.GetFileName(item.DestinationPath));
+        Assert.Contains("已从原始文件名恢复标题", item.Reason);
+        Assert.Contains("保留旧名标签：丝袜、制服、国产", item.Reason);
+    }
+
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)
     {
         await using var cmd = conn.CreateCommand();

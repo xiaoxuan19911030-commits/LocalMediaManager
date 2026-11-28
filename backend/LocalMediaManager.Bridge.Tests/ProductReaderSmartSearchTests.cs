@@ -1693,6 +1693,48 @@ public sealed class ProductReaderSmartSearchTests : IAsyncLifetime
         Assert.Equal(33, includeMissing.Items.Count);
     }
 
+    [Fact]
+    public async Task ReadAdvancedSearchMovieIdsAndFolderDirectMovieIdsReturnAllMatchesAcrossPages()
+    {
+        IReadOnlyList<long> allIds = await ProductReader.ReadAdvancedSearchMovieIdsAsync(
+            Database, "", null, null, null, null, null, null, null, null,
+            0, "all", "all", "all", "all", null, "newest");
+        Assert.True(allIds.Count >= 3);
+        Assert.Contains(1L, allIds);
+        Assert.Contains(2L, allIds);
+
+        IReadOnlyList<long> codeFilteredIds = await ProductReader.ReadAdvancedSearchMovieIdsAsync(
+            Database, "SONE-105", null, null, null, null, null, null, null, null,
+            0, "all", "all", "all", "all", null, "newest");
+        Assert.Equal([2L], codeFilteredIds);
+
+        string folderDb = Path.Combine(root, "folder-ids.db");
+        await using (var connection = new SqliteConnection($"Data Source={folderDb}")) {
+            await connection.OpenAsync();
+            foreach (string file in new[] { "0001_InitialSchema.sql", "0003_UserStateAuditAndRatingMemory.sql", "0004_LibraryScanWorkflow.sql", "0015_LibraryTypesAndLocalMedia.sql", "0031_MediaFilePartsAndFolderPaths.sql" }) {
+                await Execute(connection, await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "migrations", file)));
+            }
+            await Execute(connection,
+                "INSERT INTO Libraries(Id,Name,LibraryType,IsFolder,IsEnabled,SortOrder,CreatedAt,UpdatedAt) VALUES(10,'FolderLib','Local',1,1,0,$at,$at)",
+                ("$at", At));
+            await Execute(connection,
+                "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(11,'','A Root',0,0,'pending','Test',$at,$at),(12,'','B Sub',0,0,'pending','Test',$at,$at),(13,'','C Deep',0,0,'pending','Test',$at,$at)",
+                ("$at", At));
+            await Execute(connection,
+                """
+                INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,FolderRelativePath,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES
+                (11,11,10,'C:\f\a.mp4','C:\F\A.MP4','a.mp4','a.mp4','.mp4',1,'Video','Local',1,'Present',0,$at,$at),
+                (12,12,10,'C:\f\sub\b.mp4','C:\F\SUB\B.MP4','b.mp4','sub/b.mp4','.mp4',1,'Video','Local',1,'Present',0,$at,$at),
+                (13,13,10,'C:\f\sub\deep\c.mp4','C:\F\SUB\DEEP\C.MP4','c.mp4','sub/deep/c.mp4','.mp4',1,'Video','Local',1,'Present',0,$at,$at);
+                """, ("$at", At));
+        }
+
+        IReadOnlyList<long> rootIds = await ProductReader.ReadFolderDirectMovieIdsAsync(folderDb, 10, "");
+        IReadOnlyList<long> subIds = await ProductReader.ReadFolderDirectMovieIdsAsync(folderDb, 10, "sub");
+        Assert.Equal([11L], rootIds);
+        Assert.Equal([12L], subIds);
+    }
+
     public Task DisposeAsync()
     {
         SqliteConnection.ClearAllPools();

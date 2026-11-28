@@ -366,6 +366,179 @@ public sealed class FileOrganizerWorkflowTests : IAsyncLifetime
         Assert.False(File.Exists(secondSource));
     }
 
+    [Fact]
+    public async Task DryRunPreservesExistingPartNumbersAcrossMultiFileMovie()
+    {
+        string dirA = Path.Combine(root, "parts-a");
+        string dirB = Path.Combine(root, "parts-b");
+        Directory.CreateDirectory(dirA);
+        Directory.CreateDirectory(dirB);
+        string p2 = Path.Combine(dirA, "IPX-811+五星-part2.mp4");
+        string p3 = Path.Combine(dirA, "IPX-811+五星-part3.mp4");
+        string p1Swapped = Path.Combine(dirB, "START-082-raw-part1.mp4");
+        string p2Swapped = Path.Combine(dirB, "START-082-raw-part2.mp4");
+        await File.WriteAllBytesAsync(p2, [2, 2]);
+        await File.WriteAllBytesAsync(p3, [3, 3]);
+        await File.WriteAllBytesAsync(p1Swapped, [4, 4]);
+        await File.WriteAllBytesAsync(p2Swapped, [5, 5]);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                UPDATE Movies SET Code='IPX-811', Title='Movie 1' WHERE Id=1;
+                UPDATE MediaFiles SET FilePath=$p2, NormalizedPath=$n2, FileName='IPX-811+五星-part2.mp4', IsPrimary=1 WHERE Id=1;
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(2,1,$p3,$n3,'IPX-811+五星-part3.mp4','.mp4',2,'Video','Local',0,'Present',0,$at,$at);
+
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(2,'START-082','Swapped Primary',0,0,'pending','Test',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(3,2,$s2,$ns2,'START-082-raw-part2.mp4','.mp4',2,'Video','Local',1,'Present',0,$at,$at),
+                      (4,2,$s1,$ns1,'START-082-raw-part1.mp4','.mp4',2,'Video','Local',0,'Present',0,$at,$at);
+                """,
+                ("$p2", p2), ("$n2", Normalize(p2)),
+                ("$p3", p3), ("$n3", Normalize(p3)),
+                ("$s2", p2Swapped), ("$ns2", Normalize(p2Swapped)),
+                ("$s1", p1Swapped), ("$ns1", Normalize(p1Swapped)),
+                ("$at", at));
+        }
+
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await service.DryRunAsync(new([1, 2], "{Code}", null));
+
+        Assert.Equal(0, preview.ConflictItems);
+        OrganizerItem ipx2 = Assert.Single(preview.Items, i => i.MediaFileId == 1);
+        OrganizerItem ipx3 = Assert.Single(preview.Items, i => i.MediaFileId == 2);
+        OrganizerItem st1 = Assert.Single(preview.Items, i => i.MediaFileId == 4);
+        OrganizerItem st2 = Assert.Single(preview.Items, i => i.MediaFileId == 3);
+
+        Assert.EndsWith("IPX-811-part2.mp4", ipx2.DestinationPath);
+        Assert.EndsWith("IPX-811-part3.mp4", ipx3.DestinationPath);
+        Assert.EndsWith("START-082-part1.mp4", st1.DestinationPath);
+        Assert.EndsWith("START-082-part2.mp4", st2.DestinationPath);
+    }
+
+    [Fact]
+    public async Task ChainRenameShiftRecognizesBatchVacatedTargetAndExecutesInSafeOrder()
+    {
+        string dir = Path.GetDirectoryName(Source)!;
+        string p2 = Path.Combine(dir, "ORG-001-part2.mp4");
+        string p3 = Path.Combine(dir, "ORG-001-part3.mp4");
+        await File.WriteAllBytesAsync(p2, [20, 21, 22]);
+        await File.WriteAllBytesAsync(p3, [30, 31, 32]);
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                UPDATE MediaFiles SET FilePath=$p2, NormalizedPath=$n2, FileName='ORG-001-part2.mp4', IsPrimary=1 WHERE Id=1;
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(2,1,$p3,$n3,'ORG-001-part3.mp4','.mp4',3,'Video','Local',0,'Present',0,$at,$at);
+                """,
+                ("$p2", p2), ("$n2", Normalize(p2)),
+                ("$p3", p3), ("$n3", Normalize(p3)),
+                ("$at", at));
+        }
+
+        var custom = new Dictionary<long, string> {
+            [1] = "ORG-001-part1.mp4",
+            [2] = "ORG-001-part2.mp4",
+        };
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await service.DryRunAsync(new([1], "{Code}", null, CustomFileNames: custom));
+
+        Assert.Equal("PreviewReady", preview.Status);
+        Assert.Equal(2, preview.ValidItems);
+        Assert.Equal(0, preview.ConflictItems);
+
+        OrganizerLaunchResult launch = await service.ExecuteConfirmedAsync(preview.TaskId, preview.ConfirmationToken);
+        await service.StartAsync(CancellationToken.None);
+        string? status = null;
+        for (int i = 0; i < 60 && status is null or "Pending" or "Preparing" or "Running"; i++) {
+            await Task.Delay(50);
+            await using SqliteConnection check = await Open();
+            status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.Equal("Completed", status);
+        string p1 = Path.Combine(dir, "ORG-001-part1.mp4");
+        Assert.True(File.Exists(p1));
+        Assert.True(File.Exists(p2));
+        Assert.False(File.Exists(p3));
+        Assert.Equal(new byte[] { 20, 21, 22 }, await File.ReadAllBytesAsync(p1));
+        Assert.Equal(new byte[] { 30, 31, 32 }, await File.ReadAllBytesAsync(p2));
+    }
+
+    [Fact]
+    public async Task ExecuteConfirmedSkipsExcludedMediaFileIdsAndBlocksBrokenDependency()
+    {
+        string dir = Path.GetDirectoryName(Source)!;
+        string second = Path.Combine(dir, "second-movie.mp4");
+        await File.WriteAllBytesAsync(second, [7, 8, 9]);
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(2,'ORG-002','Second',0,0,'pending','Test',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(2,2,$p,$n,'second-movie.mp4','.mp4',3,'Video','Local',1,'Present',0,$at,$at);
+                """, ("$p", second), ("$n", Normalize(second)), ("$at", at));
+        }
+
+        var service = new FileOrganizerService(Database, new TaskLogService(Database));
+        OrganizerPreview preview = await service.DryRunAsync(new([1, 2], "{Code}", Destination));
+        Assert.Equal(2, preview.ValidItems);
+
+        // Unchecking all valid items must fail cleanly.
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.ExecuteConfirmedAsync(preview.TaskId, new OrganizerExecuteCommand(
+                preview.ConfirmationToken, ExcludedMediaFileIds: [1, 2])));
+
+        // Unchecking item #2 runs only item #1 and marks #2 as Skipped.
+        OrganizerLaunchResult launch = await service.ExecuteConfirmedAsync(preview.TaskId, new OrganizerExecuteCommand(
+            preview.ConfirmationToken, ExcludedMediaFileIds: [2]));
+        Assert.Equal(1, launch.TotalItems);
+
+        await service.StartAsync(CancellationToken.None);
+        string? status = null;
+        for (int i = 0; i < 60 && status is null or "Pending" or "Preparing" or "Running"; i++) {
+            await Task.Delay(50);
+            await using SqliteConnection check = await Open();
+            status = await Text(check, $"SELECT Status FROM Tasks WHERE Id={launch.TaskId}");
+        }
+        await service.StopAsync(CancellationToken.None);
+
+        Assert.Equal("Completed", status);
+        Assert.True(File.Exists(Path.Combine(Destination, "ORG-001.mp4")));
+        Assert.False(File.Exists(Path.Combine(Destination, "ORG-002.mp4")));
+        Assert.True(File.Exists(second));
+        await using SqliteConnection verify = await Open();
+        Assert.Equal("DbUpdated", await Text(verify, $"SELECT Status FROM FileOperationJournal WHERE TaskId={preview.TaskId} AND MediaFileId=1"));
+        Assert.Equal("Skipped", await Text(verify, $"SELECT Status FROM FileOperationJournal WHERE TaskId={preview.TaskId} AND MediaFileId=2"));
+
+        // Chain dependency safety: if item #2 targets #3's source path while #3 is unchecked, reject cleanly.
+        string chainA = Path.Combine(dir, "chain-a.mp4");
+        string chainB = Path.Combine(dir, "chain-b.mp4");
+        await File.WriteAllBytesAsync(chainA, [1]);
+        await File.WriteAllBytesAsync(chainB, [2]);
+        await using (SqliteConnection db = await Open()) {
+            await Execute(db, """
+                INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt)
+                VALUES(3,'ORG-003','Chain3',0,0,'pending','Test',$at,$at),
+                      (4,'ORG-004','Chain4',0,0,'pending','Test',$at,$at);
+                INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt)
+                VALUES(3,3,$pa,$na,'chain-a.mp4','.mp4',1,'Video','Local',1,'Present',0,$at,$at),
+                      (4,4,$pb,$nb,'chain-b.mp4','.mp4',1,'Video','Local',1,'Present',0,$at,$at);
+                """, ("$pa", chainA), ("$na", Normalize(chainA)), ("$pb", chainB), ("$nb", Normalize(chainB)), ("$at", at));
+        }
+        OrganizerPreview chainPreview = await service.DryRunAsync(new([3, 4], "{Code}", null,
+            CustomFileNames: new Dictionary<long, string> { [3] = "chain-b.mp4", [4] = "chain-c.mp4" }));
+        Assert.Equal(2, chainPreview.ValidItems);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.ExecuteConfirmedAsync(chainPreview.TaskId, new OrganizerExecuteCommand(
+                chainPreview.ConfirmationToken, ExcludedMediaFileIds: [4])));
+    }
+
     public Task DisposeAsync(){try{Directory.Delete(root,true);}catch{}return Task.CompletedTask;}
     private async Task<SqliteConnection> Open(){var c=new SqliteConnection($"Data Source={Database}");await c.OpenAsync();return c;}
     private static async Task Execute(SqliteConnection c,string sql,params(string,object?)[] p){await using var x=c.CreateCommand();x.CommandText=sql;foreach(var(n,v)in p)x.Parameters.AddWithValue(n,v??DBNull.Value);await x.ExecuteNonQueryAsync();}

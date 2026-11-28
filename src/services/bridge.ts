@@ -442,7 +442,7 @@ export const bridge = {
       customFileNames: options?.customFileNames,
       skipUncodedMovies: options?.skipUncodedMovies,
     }),
-  }),
+  }, true, movieIds.length > 200 ? 180_000 : 60_000),
   executeOrganizer: (
     taskId: number,
     confirmationToken: string,
@@ -451,6 +451,7 @@ export const bridge = {
       linkDetectedActors?: boolean
       learnRules?: OrganizerLearnRule[]
       skipConflicts?: boolean
+      excludedMediaFileIds?: number[]
     },
   ) => request<OrganizerLaunchResult>(`/api/organizer/${taskId}/execute`, {
     method: 'POST',
@@ -460,8 +461,9 @@ export const bridge = {
       linkDetectedActors: options?.linkDetectedActors ?? false,
       learnRules: options?.learnRules,
       skipConflicts: options?.skipConflicts ?? false,
+      excludedMediaFileIds: options?.excludedMediaFileIds,
     }),
-  }),
+  }, true, 60_000),
   startMetadataRepairDryRun: (value: MetadataRepairScanCommand) => request<MetadataRepairLaunchResult>('/api/metadata/repair/dry-run', { method: 'POST', body: JSON.stringify(value) }),
   metadataRepair: (taskId: number, signal?: AbortSignal) => request<MetadataRepairPreview>(`/api/metadata/repair/${taskId}`, undefined, true, 30_000, signal),
   executeMetadataRepair: (taskId: number, confirmationToken: string) => request<MetadataRepairLaunchResult>(`/api/metadata/repair/${taskId}/execute`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
@@ -585,6 +587,10 @@ export const bridge = {
       signal,
     )
   },
+  folderMovieIds: (libraryId: number, path = '', signal?: AbortSignal) =>
+    request<{ total: number; movieIds: number[] }>(`/api/libraries/${libraryId}/folder-ids?${new URLSearchParams({ path })}`, undefined, true, 60_000, signal),
+  filteredMovieIds: (filters: AdvancedSearchFilters, signal?: AbortSignal) =>
+    request<{ total: number; movieIds: number[] }>('/api/search/filtered-ids', { method: 'POST', body: JSON.stringify(filters) }, true, 60_000, signal),
   randomMovie: (filters: AdvancedSearchFilters) => request<RandomMovieResult>(`/api/search/random?${searchParams(filters)}`),
   metadataOverview: () => request<MetadataOverview>('/api/metadata/overview'),
   duplicates: (rule: 'all' | 'code' | 'path' | 'hash' = 'all', limit = 100) => request<DuplicateResults>(`/api/duplicates?${new URLSearchParams({ rule, limit: String(limit) })}`),
@@ -613,8 +619,8 @@ export const bridge = {
   savePlaybackPosition: (dataId: number, positionSeconds: number) => request<{ saved: boolean }>(`/api/videos/${dataId}/playback-position`, { method: 'PUT', body: JSON.stringify({ positionSeconds }) }),
   setUserState: (movieId: number, value: { favorite?: boolean; rating?: number; clearRating?: boolean }) =>
     request<MutationResult>(`/api/videos/${movieId}/state`, { method: 'PATCH', body: JSON.stringify(value) }),
-  setBatchRating: (movieIds: number[], rating?: number, clearRating = false) => request<MutationResult>('/api/videos/batch/rating', { method: 'POST', body: JSON.stringify({ movieIds, rating: rating ?? null, clearRating }) }),
-  createBatchSync: (movieIds: number[]) => request<SyncBatchLaunchResult>('/api/videos/batch/sync', { method: 'POST', body: JSON.stringify(movieIds) }),
+  setBatchRating: (movieIds: number[], rating?: number, clearRating = false) => request<MutationResult>('/api/videos/batch/rating', { method: 'POST', body: JSON.stringify({ movieIds, rating: rating ?? null, clearRating }) }, true, movieIds.length > 200 ? 60_000 : bridgeRequestTimeoutMs),
+  createBatchSync: (movieIds: number[]) => request<SyncBatchLaunchResult>('/api/videos/batch/sync', { method: 'POST', body: JSON.stringify(movieIds) }, true, movieIds.length > 200 ? 60_000 : bridgeRequestTimeoutMs),
   syncBatchProgress: (taskIds: number[], signal?: AbortSignal) => request<SyncBatchProgress>('/api/videos/batch/sync-progress', { method: 'POST', body: JSON.stringify({ taskIds }) }, true, bridgeRequestTimeoutMs, signal, false),
   previewFilteredSync: (filters: AdvancedSearchFilters) => request<FilteredMovieSyncPreview>('/api/videos/filter-sync/preview', { method: 'POST', body: JSON.stringify(filters) }),
   createFilteredSync: (filters: AdvancedSearchFilters) => request<FilteredMovieSyncResult>('/api/videos/filter-sync', { method: 'POST', body: JSON.stringify(filters) }),
@@ -653,7 +659,7 @@ export const bridge = {
   deleteTag: (tagId: number, confirmationToken: string) => request<MutationResult>(`/api/tags/${tagId}/delete`, { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   updateMovieTags: (movieId: number, addTagIds: number[], removeTagIds: number[]) => request<MutationResult>(`/api/videos/${movieId}/tags`, { method: 'PATCH', body: JSON.stringify({ addTagIds, removeTagIds }) }),
   tagSuggestions: (movieId: number) => request<import('@/types/media').TagSuggestion[]>(`/api/videos/${movieId}/tag-suggestions`),
-  updateBatchTags: (movieIds: number[], addTagIds: number[], removeTagIds: number[]) => request<MutationResult>('/api/videos/batch/tags', { method: 'POST', body: JSON.stringify({ movieIds, addTagIds, removeTagIds }) }),
+  updateBatchTags: (movieIds: number[], addTagIds: number[], removeTagIds: number[]) => request<MutationResult>('/api/videos/batch/tags', { method: 'POST', body: JSON.stringify({ movieIds, addTagIds, removeTagIds }) }, true, movieIds.length > 200 ? 60_000 : bridgeRequestTimeoutMs),
   actorGroups: () => cachedGet('/api/actors/groups', 30_000, () => request<ActorCategory[]>('/api/actors/groups')),
   createActorCategory: (name: string) => request<MutationResult & { id: number }>('/api/actor-categories', { method: 'POST', body: JSON.stringify({ name }) }),
   updateActorCategory: (id: number, name: string) => request<MutationResult>(`/api/actor-categories/${id}`, { method: 'PUT', body: JSON.stringify({ name }) }),

@@ -809,6 +809,47 @@ public static class ProductReader
         return new(folders, movies, current);
     }
 
+    public static async Task<IReadOnlyList<long>> ReadFolderDirectMovieIdsAsync(
+        string databasePath,
+        long libraryId,
+        string? relativePath,
+        CancellationToken token = default)
+    {
+        await using var connection = await OpenAsync(databasePath);
+        string current = (relativePath ?? string.Empty).Trim().Trim('/').Replace('\\', '/');
+        string[] pathSegments = current.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (pathSegments.Any(segment => segment is "." or ".." || segment.Contains('\0')))
+            throw new ArgumentException("目录路径无效。", nameof(relativePath));
+        bool hasFolderColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
+        string libraryCheck = hasFolderColumn
+            ? "(l.LibraryType='Folder' OR (l.LibraryType='Local' AND COALESCE(l.IsFolder,0)=1))"
+            : "1=0";
+        await using (var check = connection.CreateCommand()) {
+            check.CommandText = $"SELECT COUNT(*) FROM Libraries l WHERE l.Id=$library AND l.IsEnabled=1 AND {libraryCheck}";
+            check.Parameters.AddWithValue("$library", libraryId);
+            if (Convert.ToInt64(await check.ExecuteScalarAsync(token) ?? 0) == 0)
+                throw new InvalidOperationException("目标媒体库不是文件夹媒体库，或当前不可用。");
+        }
+        string directCondition = current.Length == 0
+            ? "f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND instr(COALESCE(f.FolderRelativePath,''), '/')=0"
+            : "f.LibraryId=$library AND f.MediaType='Video' AND COALESCE(f.ExistsState,'')<>'Missing' AND f.FolderRelativePath LIKE $relativeLike || '/%' ESCAPE '\\' AND instr(substr(f.FolderRelativePath,length($relative)+2),'/')=0";
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT DISTINCT m.Id
+              FROM Movies m
+              JOIN MediaFiles f ON f.MovieId=m.Id
+             WHERE {directCondition}
+             ORDER BY m.Title COLLATE NOCASE ASC, m.Id ASC
+            """;
+        command.Parameters.AddWithValue("$library", libraryId);
+        command.Parameters.AddWithValue("$relative", current);
+        command.Parameters.AddWithValue("$relativeLike", EscapeLike(current));
+        var ids = new List<long>();
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) ids.Add(reader.GetInt64(0));
+        return ids;
+    }
+
     public static async Task<IReadOnlyList<TaskDto>> ReadTasksAsync(string databasePath, int? limit = null, CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenTaskConnectionAsync(databasePath, cancellationToken);
@@ -1275,7 +1316,7 @@ public static class ProductReader
 
     public static async Task<long> ReadDeleteWallCountAsync(string databasePath, FilteredMovieSyncCommand filters, IReadOnlyList<long> excluded, CancellationToken token)
     {
-        if(excluded.Count>5000) throw new ArgumentException("删除统计目标过多。");
+        if(excluded.Count>10000) throw new ArgumentException("删除统计目标过多。");
         var plan=await BuildAdvancedSearchPlanAsync(databasePath,filters.Query??"",filters.ActorId,filters.TagId,filters.DirectorId,filters.MovieTagId,filters.CustomTagId,filters.SeriesId,filters.Favorite,filters.Watched,
             filters.RatingMin??0,filters.RatingFilter??"all",filters.Metadata??"all",filters.FileStatus??"all",filters.MetadataStatus??"all",filters.LibraryId,filters.Sort??"newest",filters.GenreId,filters.StudioId,imageStatus:filters.ImageStatus??"all",recentDays:filters.RecentDays,playedWithinDays:filters.PlayedWithinDays);
         await using var db=await OpenAsync(databasePath);
@@ -1304,7 +1345,7 @@ public static class ProductReader
 
     public static async Task<IReadOnlyList<long>> ReadAdvancedSearchMovieIdsAsync(string databasePath,
         string query, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? seriesId, bool? favorite, bool? watched, double ratingMin, string ratingFilter, string metadata,
-        string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null, string imageStatus = "all", int? recentDays = null, int? playedWithinDays = null)
+        string fileStatus, string metadataStatus, long? libraryId, string sort, long? genreId = null, long? studioId = null, string imageStatus = "all", int? recentDays = null, int? playedWithinDays = null, CancellationToken token = default)
     {
         AdvancedSearchPlan plan = await BuildAdvancedSearchPlanAsync(databasePath, query, actorId, tagId, directorId, movieTagId, customTagId, seriesId, favorite, watched,
             ratingMin, ratingFilter, metadata, fileStatus, metadataStatus, libraryId, sort, genreId, studioId, imageStatus: imageStatus, recentDays: recentDays, playedWithinDays: playedWithinDays);
@@ -1320,8 +1361,8 @@ public static class ProductReader
             """;
         foreach ((string name, object value) in plan.Parameters) command.Parameters.AddWithValue(name, value);
         var ids = new List<long>();
-        await using SqliteDataReader reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync()) ids.Add(reader.GetInt64(0));
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
+        while (await reader.ReadAsync(token)) ids.Add(reader.GetInt64(0));
         return ids;
     }
 

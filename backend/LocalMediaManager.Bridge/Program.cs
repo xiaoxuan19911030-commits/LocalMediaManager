@@ -928,6 +928,23 @@ app.MapPost("/api/videos/filter-sync", async (FilteredMovieSyncCommand command, 
     Results.Ok(await service.EnqueueFilteredAsync(command, token)));
 app.MapPost("/api/videos/filter-images/screenshot", async (FilteredMovieSyncCommand command, ImageGenerationTaskService service, CancellationToken token) =>
     Results.Ok(await service.EnqueueFilteredScreenshotsAsync(command, token)));
+app.MapPost("/api/search/filtered-ids", async (FilteredMovieSyncCommand command, CancellationToken token) =>
+{
+    if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
+    IReadOnlyList<long> ids = await ProductReader.ReadAdvancedSearchMovieIdsAsync(
+        databasePath, command.Query ?? "", command.ActorId, command.TagId, command.DirectorId, command.MovieTagId,
+        command.CustomTagId, command.SeriesId, command.Favorite, command.Watched, command.RatingMin ?? 0,
+        command.RatingFilter ?? "all", command.Metadata ?? "all", command.FileStatus ?? "all",
+        command.MetadataStatus ?? "all", command.LibraryId, command.Sort ?? "newest", command.GenreId, command.StudioId,
+        command.ImageStatus ?? "all", command.RecentDays, command.PlayedWithinDays, token);
+    return Results.Ok(new { total = ids.Count, movieIds = ids });
+});
+app.MapGet("/api/libraries/{libraryId:long}/folder-ids", async (long libraryId, string? path, CancellationToken token) =>
+{
+    if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
+    IReadOnlyList<long> ids = await ProductReader.ReadFolderDirectMovieIdsAsync(databasePath, libraryId, path, token);
+    return Results.Ok(new { total = ids.Count, movieIds = ids });
+});
 app.MapGet("/api/orphan-resources/tasks/{id:long}", async (long id, SafeDeleteWorkflowService workflow, CancellationToken ct) => Results.Ok(await workflow.ReadOrphanTaskAsync(id, ct)));
 app.MapGet("/api/orphan-resources/summary", async (SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.OrphanSummaryAsync(token)));
 app.MapGet("/api/orphan-resources", async (string? kind,string? classification,int? limit,int? offset,SafeDeleteWorkflowService service,CancellationToken token) => Results.Ok(await service.OrphanPageAsync(kind,classification,limit??200,offset??0,token)));

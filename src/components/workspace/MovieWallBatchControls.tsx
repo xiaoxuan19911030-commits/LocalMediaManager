@@ -58,6 +58,8 @@ export function useMovieWallBatchControls({
   const [selected, setSelected] = useState<number[]>([])
   const [editMode, setEditMode] = useState(false)
   const [syncAllBusy, setSyncAllBusy] = useState(false)
+  const [selectFilteredBusy, setSelectFilteredBusy] = useState(false)
+  const [filteredSelectState, setFilteredSelectState] = useState<{ key: string; ids: number[] } | null>(null)
   const [contextMenu, setContextMenu] = useState<{ mouseX: number; mouseY: number; item: MediaItem; cropMode: CropMode }>()
   const [cropSubmenuOpen, setCropSubmenuOpen] = useState(false)
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
@@ -65,11 +67,15 @@ export function useMovieWallBatchControls({
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const cropSubmenuRef = useRef<HTMLDivElement>(null)
   const renameRequestSeqRef = useRef(0)
+  const filteredSelectAbortRef = useRef<AbortController | undefined>(undefined)
 
   useEffect(() => {
     if (resetKey === undefined) return
+    filteredSelectAbortRef.current?.abort()
     setEditMode(false)
     setSelected([])
+    setFilteredSelectState(null)
+    setSelectFilteredBusy(false)
     setContextMenu(undefined)
     setCropSubmenuOpen(false)
     renameRequestSeqRef.current += 1
@@ -122,8 +128,19 @@ export function useMovieWallBatchControls({
     }
   }, [closeContextMenu, contextMenu])
 
-  const enterEditMode = useCallback(() => { setEditMode(true); setSelected([]) }, [])
-  const exitEditMode = useCallback(() => { setEditMode(false); setSelected([]); closeContextMenu() }, [closeContextMenu])
+  const enterEditMode = useCallback(() => {
+    setEditMode(true)
+    setSelected([])
+    setFilteredSelectState(null)
+  }, [])
+  const exitEditMode = useCallback(() => {
+    filteredSelectAbortRef.current?.abort()
+    setEditMode(false)
+    setSelected([])
+    setFilteredSelectState(null)
+    setSelectFilteredBusy(false)
+    closeContextMenu()
+  }, [closeContextMenu])
 
   useEffect(() => {
     if (!enableEditEscape || !editMode) return
@@ -137,10 +154,52 @@ export function useMovieWallBatchControls({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [contextMenu, deleteCommand, editMode, enableEditEscape, exitEditMode, hasBlockingModal, renameState.open])
 
+  const filterSelectionKey = (context: MovieWallRenderContext) =>
+    context.folderMode
+      ? `folder:${context.libraryId ?? 0}:${context.folderPath ?? ''}`
+      : JSON.stringify({ ...context.filters, limit: undefined, offset: undefined })
+
   const toggleSelectPage = (items: MediaItem[]) => {
     const pageIds = items.map((item) => item.dataId)
     const allSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id))
+    setFilteredSelectState(null)
     setSelected((current) => allSelected ? current.filter((id) => !pageIds.includes(id)) : Array.from(new Set([...current, ...pageIds])))
+  }
+
+  const toggleSelectFiltered = async (context: MovieWallRenderContext) => {
+    if (selectFilteredBusy || context.total === 0) return
+    const key = filterSelectionKey(context)
+    const allFilteredAlready = filteredSelectState?.key === key
+      && filteredSelectState.ids.length > 0
+      && selected.length === filteredSelectState.ids.length
+    if (allFilteredAlready) {
+      setSelected([])
+      setFilteredSelectState(null)
+      onNotice('已取消全选当前筛选')
+      return
+    }
+    filteredSelectAbortRef.current?.abort()
+    const controller = new AbortController()
+    filteredSelectAbortRef.current = controller
+    setSelectFilteredBusy(true)
+    try {
+      const response = context.folderMode && context.libraryId
+        ? await bridge.folderMovieIds(context.libraryId, context.folderPath ?? '', controller.signal)
+        : await bridge.filteredMovieIds(context.filters, controller.signal)
+      if (controller.signal.aborted) return
+      const uniqueIds = Array.from(new Set(response.movieIds.filter((id) => Number.isInteger(id) && id > 0)))
+      setSelected(uniqueIds)
+      setFilteredSelectState(uniqueIds.length > 0 ? { key, ids: uniqueIds } : null)
+      onNotice(uniqueIds.length > 0 ? `已选中当前筛选的全部 ${uniqueIds.length} 部影片` : '当前筛选结果没有可选择的影片。')
+    } catch (reason) {
+      if (!controller.signal.aborted) {
+        onNotice((reason as Error).message || '全选当前筛选失败。')
+      }
+    } finally {
+      if (!controller.signal.aborted) {
+        setSelectFilteredBusy(false)
+      }
+    }
   }
 
   const syncContextMovie = () => {
@@ -310,18 +369,25 @@ export function useMovieWallBatchControls({
   }
 
   const handleSelectMovie = useCallback((item: MediaItem, checked: boolean) => {
+    setFilteredSelectState(null)
     setSelected((current) => checked ? Array.from(new Set([...current, item.dataId])) : current.filter((id) => id !== item.dataId))
   }, [])
 
   const handleOpenMovie = useCallback((item: MediaItem, openDefault: () => void) => {
-    if (editMode) setSelected((current) => current.includes(item.dataId) ? current.filter((id) => id !== item.dataId) : [...current, item.dataId])
-    else openDefault()
+    if (editMode) {
+      setFilteredSelectState(null)
+      setSelected((current) => current.includes(item.dataId) ? current.filter((id) => id !== item.dataId) : [...current, item.dataId])
+    } else openDefault()
   }, [editMode])
 
   const buildPrimaryActions = (context: MovieWallRenderContext, extraEditActions: WorkspaceAction[] = []): WorkspaceAction[] => {
     const { items, folderMode } = context
     const pageIds = items.map((item) => item.dataId)
     const allSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id))
+    const activeFilterKey = filterSelectionKey(context)
+    const allFilteredSelected = filteredSelectState?.key === activeFilterKey
+      && filteredSelectState.ids.length > 0
+      && selected.length === filteredSelectState.ids.length
     return !editMode
       ? [
         ...(!folderMode ? [{ key: 'sync-all', label: syncAllBusy ? '同步中' : '同步当前结果', icon: <SyncRoundedIcon/>, variant: 'outlined' as const, disabled: syncAllBusy, onClick: () => { void createFilteredSync(context.filters) } }] : []),
@@ -330,6 +396,13 @@ export function useMovieWallBatchControls({
       : [
         { key: 'selected-count', label: `已选择 ${selected.length} 部`, variant: 'text', color: 'inherit', disabled: true, onClick: () => undefined },
         { key: 'select-page', label: allSelected ? '取消当前页' : '全选当前页', variant: 'outlined', onClick: () => toggleSelectPage(items) },
+        {
+          key: 'select-filtered',
+          label: selectFilteredBusy ? '全选中…' : (allFilteredSelected ? '取消全选筛选' : '全选当前筛选'),
+          variant: 'outlined',
+          disabled: selectFilteredBusy || context.total === 0,
+          onClick: () => { void toggleSelectFiltered(context) },
+        },
         ...(selected.length > 0 ? [
           { key: 'batch-sync', label: '批量同步', variant: 'outlined' as const, onClick: () => { void createBatchSync() } },
           ...extraEditActions,
@@ -337,7 +410,7 @@ export function useMovieWallBatchControls({
           { key: 'batch-rename', label: '批量重命名', variant: 'outlined' as const, onClick: openContextRename },
           { key: 'batch-delete', label: '删除', variant: 'outlined' as const, color: 'error' as const, onClick: () => openSafeDelete(selected) },
         ] : []),
-        { key: 'cancel-edit', label: '取消', variant: 'outlined', color: 'inherit', onClick: () => setSelected([]) },
+        { key: 'cancel-edit', label: '取消', variant: 'outlined', color: 'inherit', onClick: () => { setFilteredSelectState(null); setSelected([]) } },
         { key: 'done', label: '完成', variant: 'contained', onClick: exitEditMode },
       ]
   }

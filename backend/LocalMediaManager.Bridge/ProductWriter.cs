@@ -119,7 +119,7 @@ public sealed class ProductWriter(string databasePath)
     public async Task<MutationResult> SetFavoritesAsync(BatchFavoriteCommand input)
     {
         long[] ids = input.MovieIds.Distinct().Where(id => id > 0).ToArray();
-        if (ids.Length is 0 or > 500) throw new ArgumentException("请选择 1 到 500 部影片。");
+        if (ids.Length is 0 or > 10000) throw new ArgumentException("请选择 1 到 10000 部影片。");
         await using var connection = await OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         var legacyFavoriteTagIds = await ReadIdsAsync(connection, transaction,
@@ -148,7 +148,7 @@ public sealed class ProductWriter(string databasePath)
     public async Task<MutationResult> SetRatingsAsync(BatchRatingCommand input)
     {
         long[] ids = input.MovieIds.Distinct().Where(id => id > 0).ToArray();
-        if (ids.Length is 0 or > 500 || (!input.ClearRating && (input.Rating is null or < 1 or > 5 || input.Rating.Value % 1 != 0))) throw new ArgumentException("Select 1 to 500 movies and an integer rating from 1 to 5.");
+        if (ids.Length is 0 or > 10000 || (!input.ClearRating && (input.Rating is null or < 1 or > 5 || input.Rating.Value % 1 != 0))) throw new ArgumentException("Select 1 to 10000 movies and an integer rating from 1 to 5.");
         await using var connection = await OpenAsync(); await using var transaction = await connection.BeginTransactionAsync();
         string at = Now();
         foreach (long id in ids) {
@@ -271,7 +271,7 @@ public sealed class ProductWriter(string databasePath)
         long[] movies = movieIds.Distinct().Where(id => id > 0).ToArray();
         long[] adds = (addTagIds ?? []).Distinct().Where(id => id > 0).ToArray();
         long[] removes = (removeTagIds ?? []).Distinct().Where(id => id > 0 && !adds.Contains(id)).ToArray();
-        if (movies.Length is 0 or > 500) throw new ArgumentException("请选择 1 到 500 部影片。");
+        if (movies.Length is 0 or > 10000) throw new ArgumentException("请选择 1 到 10000 部影片。");
         await using var connection = await OpenAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         foreach (long tagId in adds) await EnsureTagAsync(connection, tagId, transaction);

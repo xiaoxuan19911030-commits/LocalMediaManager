@@ -1146,7 +1146,7 @@ public sealed partial class MetadataSyncExecutor(
 
     public async Task<SyncBatchLaunchResult> EnqueueBatchAsync(IReadOnlyList<long> movieIds) {
         long[] ids = movieIds.Distinct().Where(id => id > 0).ToArray();
-        if (ids.Length is 0 or > 500) throw new ArgumentException("Select 1 to 500 movies.");
+        if (ids.Length is 0 or > 10000) throw new ArgumentException("Select 1 to 10000 movies.");
         (int created, int reused, int skipped, List<long> taskIds, List<SyncBatchItemIssue> issues) =
             await EnqueueManyAsync(ids, "Batch", null, CancellationToken.None);
         int failed = issues.Count - skipped;

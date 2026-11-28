@@ -100,7 +100,8 @@ export function RenamePreviewDialog({
   const [rulesOpen, setRulesOpen] = useState(false)
   const [draftCodedTemplate, setDraftCodedTemplate] = useState('')
   const [draftUncodedTemplate, setDraftUncodedTemplate] = useState('')
-  const [filterMode, setFilterMode] = useState<'all' | 'issue'>('all')
+  const [filterMode, setFilterMode] = useState<'all' | 'shortVideo' | 'shortened' | 'coded' | 'issue'>('all')
+  const [uncheckedIds, setUncheckedIds] = useState<Set<number>>(new Set())
   const [shortVideoCollapsed, setShortVideoCollapsed] = useState(false)
   const [shortenedCollapsed, setShortenedCollapsed] = useState(false)
   const [codedCollapsed, setCodedCollapsed] = useState(false)
@@ -137,6 +138,7 @@ export function RenamePreviewDialog({
       setSubmitting(false)
       setRulesOpen(false)
       setFilterMode('all')
+      setUncheckedIds(new Set())
       setShortVideoCollapsed(false)
       setShortenedCollapsed(false)
       setCodedCollapsed(false)
@@ -301,6 +303,7 @@ export function RenamePreviewDialog({
     if (resetRuleDrafts) {
       sessionInitializedRef.current = false
       setInitialDrafts({})
+      setUncheckedIds(new Set())
     }
     const next = await bridge.organizerDryRun(
       movieIds,
@@ -363,12 +366,21 @@ export function RenamePreviewDialog({
         setLocalError('当前没有可执行的重命名项目，请修正冲突后再确认。')
         return
       }
+      const excludedMediaFileIds = activePreview.items
+        .filter((item) => uncheckedIds.has(item.mediaFileId))
+        .map((item) => item.mediaFileId)
+      const hasCheckedValid = activePreview.items.some((item) => item.valid && !uncheckedIds.has(item.mediaFileId))
+      if (!hasCheckedValid) {
+        setLocalError('请至少勾选一项可执行的重命名项目。')
+        return
+      }
       const chosenLearnRules = learnSuggestions.filter((rule) => selectedLearnKeys.has(learnRuleKey(rule)))
       const result = await bridge.executeOrganizer(activePreview.taskId, activePreview.confirmationToken, {
         syncCleanTitles: hasUncodedOrEdited && syncCleanTitles,
         linkDetectedActors: detectedActorCount > 0 && linkDetectedActors,
         learnRules: chosenLearnRules.length > 0 ? chosenLearnRules : undefined,
         skipConflicts: activePreview.conflictItems > 0,
+        excludedMediaFileIds: excludedMediaFileIds.length > 0 ? excludedMediaFileIds : undefined,
       })
       previewTrackerRef.current.markExecuted(activePreview.taskId)
       if (chosenLearnRules.length > 0) {
@@ -422,29 +434,83 @@ export function RenamePreviewDialog({
   const allAlreadyRenamed = Boolean(preview) && allItems.length === 0 && alreadyRenamedCount > 0
   const unresolvedConflictCount = allItems.filter((item) => hasUnresolvedConflict(item)).length
   const effectiveValidCount = Math.max(0, allItems.length - unresolvedConflictCount)
+  const selectedValidCount = allItems.filter((item) => !hasUnresolvedConflict(item) && !uncheckedIds.has(item.mediaFileId)).length
+  const excludedValidCount = Math.max(0, effectiveValidCount - selectedValidCount)
   const issueCount = allItems.filter((item) => hasUnresolvedConflict(item) || item.needsManualAttention).length
   const dirtyCount = allItems.filter((item) => (committedNames[item.mediaFileId] ?? pathBaseName(item.destinationPath)).trim() !== pathBaseName(item.destinationPath)).length
 
-  const visibleItems = filterMode === 'issue' && issueCount > 0
-    ? allItems.filter((item) => hasUnresolvedConflict(item) || item.needsManualAttention)
-    : allItems
+  const isItemChecked = (item: OrganizerItem) => !hasUnresolvedConflict(item) && !uncheckedIds.has(item.mediaFileId)
+
+  const toggleItemChecked = (item: OrganizerItem) => {
+    if (working || hasUnresolvedConflict(item)) return
+    setUncheckedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(item.mediaFileId)) next.delete(item.mediaFileId)
+      else next.add(item.mediaFileId)
+      return next
+    })
+  }
+
+  const toggleManyChecked = (items: OrganizerItem[]) => {
+    if (working) return
+    const selectable = items.filter((item) => !hasUnresolvedConflict(item))
+    if (selectable.length === 0) return
+    const allChecked = selectable.every((item) => !uncheckedIds.has(item.mediaFileId))
+    setUncheckedIds((prev) => {
+      const next = new Set(prev)
+      for (const item of selectable) {
+        if (allChecked) next.add(item.mediaFileId)
+        else next.delete(item.mediaFileId)
+      }
+      return next
+    })
+  }
+
   const gibberishPrefix = renameSettings?.gibberishPrefix || '短视频'
   const allGrouped = useMemo(
     () => groupOrganizerPreviewItems(allItems, gibberishPrefix),
     [allItems, gibberishPrefix],
   )
+  const effectiveFilterMode = (
+    (filterMode === 'shortVideo' && allGrouped.shortVideo.length === 0)
+    || (filterMode === 'shortened' && allGrouped.shortened.length === 0)
+    || (filterMode === 'coded' && allGrouped.coded.length === 0)
+    || (filterMode === 'issue' && issueCount === 0)
+  ) ? 'all' : filterMode
+
+  const visibleItems = effectiveFilterMode === 'shortVideo'
+    ? allGrouped.shortVideo
+    : effectiveFilterMode === 'shortened'
+      ? allGrouped.shortened
+      : effectiveFilterMode === 'coded'
+        ? allGrouped.coded
+        : effectiveFilterMode === 'issue'
+          ? allItems.filter((item) => hasUnresolvedConflict(item) || item.needsManualAttention)
+          : allItems
+
   const visibleGrouped = useMemo(
     () => groupOrganizerPreviewItems(visibleItems, gibberishPrefix),
     [visibleItems, gibberishPrefix],
   )
-  const groupSummaryParts = [
-    allGrouped.shortVideo.length > 0 ? `短视频 ${allGrouped.shortVideo.length}` : null,
-    allGrouped.shortened.length > 0 ? `标题缩写 ${allGrouped.shortened.length}` : null,
-    allGrouped.coded.length > 0 ? `标准番号 ${allGrouped.coded.length}` : null,
-  ].filter((part): part is string => Boolean(part))
-  const groupSummaryText = groupSummaryParts.join(' · ')
+  const visibleSelectableItems = visibleItems.filter((item) => !hasUnresolvedConflict(item))
+  const visibleCheckedCount = visibleSelectableItems.filter((item) => !uncheckedIds.has(item.mediaFileId)).length
+  const visibleAllChecked = visibleSelectableItems.length > 0 && visibleCheckedCount === visibleSelectableItems.length
+  const visibleSomeChecked = visibleCheckedCount > 0 && visibleCheckedCount < visibleSelectableItems.length
 
-  const canConfirm = Boolean(preview) && (isDirty || effectiveValidCount > 0)
+  const canConfirm = Boolean(preview) && ((isDirty && allItems.some((item) => !uncheckedIds.has(item.mediaFileId))) || selectedValidCount > 0)
+
+  const softBadgeSx = (tone: 'success' | 'error' | 'warning' | 'primary' | 'info' | 'default') => ({
+    px: 1,
+    py: 0.25,
+    borderRadius: 1,
+    fontSize: 12,
+    fontWeight: tone === 'error' || tone === 'primary' ? 600 : 500,
+    lineHeight: 1.4,
+    color: tone === 'default' ? theme.palette.text.secondary : theme.palette[tone].main,
+    bgcolor: tone === 'default' ? alpha(theme.palette.text.primary, 0.06) : alpha(theme.palette[tone].main, 0.12),
+    border: `1px solid ${tone === 'default' ? theme.palette.divider : alpha(theme.palette[tone].main, 0.3)}`,
+    whiteSpace: 'nowrap' as const,
+  })
 
   const renderBucketSection = (
     key: string,
@@ -458,57 +524,87 @@ export function RenamePreviewDialog({
   ) => {
     if (items.length === 0) return null
     const conflictCount = items.filter((item) => hasUnresolvedConflict(item)).length
+    const selectableItems = items.filter((item) => !hasUnresolvedConflict(item))
+    const checkedCount = selectableItems.filter((item) => !uncheckedIds.has(item.mediaFileId)).length
+    const bucketAllChecked = selectableItems.length > 0 && checkedCount === selectableItems.length
+    const bucketSomeChecked = checkedCount > 0 && checkedCount < selectableItems.length
     return (
       <Box key={key}>
         <Box
-          component="button"
-          type="button"
-          onClick={onToggleCollapse}
           sx={{
             width: '100%',
             display: 'flex',
             alignItems: 'center',
-            justifyContent: 'space-between',
-            px: 2,
-            py: 0.75,
-            border: 0,
+            px: 1,
+            pr: 2,
             borderTop: hasTopBorder ? 1 : 0,
             borderBottom: 1,
             borderColor: 'divider',
             bgcolor: tone === 'primary' ? 'action.hover' : alpha(theme.palette[tone].main, 0.08),
-            cursor: 'pointer',
-            textAlign: 'left',
-            font: 'inherit',
-            '&:hover': {
-              bgcolor: tone === 'primary' ? 'action.selected' : alpha(theme.palette[tone].main, 0.14),
-            },
           }}
         >
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-            <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: `${tone}.main`, flexShrink: 0 }} />
-            <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }}>
-              {title} ({items.length})
-            </Typography>
-            {conflictCount > 0 ? (
-              <Box component="span" sx={softBadgeSx('error')}>
-                {conflictCount} 项冲突
-              </Box>
-            ) : (
-              <Typography variant="caption" color="text.secondary">
-                {stableSubtitle}
+          <Tooltip title={selectableItems.length === 0 ? '该分组无可勾选项' : bucketAllChecked ? '取消勾选本组' : '全选本组'}>
+            <span>
+              <Checkbox
+                size="small"
+                checked={bucketAllChecked}
+                indeterminate={bucketSomeChecked}
+                disabled={working || selectableItems.length === 0}
+                onChange={() => toggleManyChecked(items)}
+                slotProps={{ input: { 'aria-label': `选择${title}` } }}
+                sx={{ p: 0.5, mr: 0.25 }}
+              />
+            </span>
+          </Tooltip>
+          <Box
+            component="button"
+            type="button"
+            onClick={onToggleCollapse}
+            sx={{
+              flex: 1,
+              minWidth: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              py: 0.75,
+              border: 0,
+              bgcolor: 'transparent',
+              cursor: 'pointer',
+              textAlign: 'left',
+              font: 'inherit',
+            }}
+          >
+            <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+              <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: `${tone}.main`, flexShrink: 0 }} />
+              <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }}>
+                {title} ({items.length})
               </Typography>
-            )}
-          </Stack>
-          <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center', color: 'text.secondary' }}>
-            <Typography variant="caption">{collapsed ? '展开' : '收起'}</Typography>
-            <ExpandMoreRoundedIcon
-              sx={{
-                fontSize: 16,
-                transform: collapsed ? 'none' : 'rotate(180deg)',
-                transition: 'transform 150ms',
-              }}
-            />
-          </Stack>
+              {checkedCount < selectableItems.length && (
+                <Typography variant="caption" color="text.secondary">
+                  已选 {checkedCount}/{selectableItems.length}
+                </Typography>
+              )}
+              {conflictCount > 0 ? (
+                <Box component="span" sx={softBadgeSx('error')}>
+                  {conflictCount} 项冲突
+                </Box>
+              ) : (
+                <Typography variant="caption" color="text.secondary">
+                  {stableSubtitle}
+                </Typography>
+              )}
+            </Stack>
+            <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center', color: 'text.secondary', flexShrink: 0 }}>
+              <Typography variant="caption">{collapsed ? '展开' : '收起'}</Typography>
+              <ExpandMoreRoundedIcon
+                sx={{
+                  fontSize: 16,
+                  transform: collapsed ? 'none' : 'rotate(180deg)',
+                  transition: 'transform 150ms',
+                }}
+              />
+            </Stack>
+          </Box>
         </Box>
         <Collapse in={!collapsed}>
           <Stack divider={<Divider />}>
@@ -519,19 +615,6 @@ export function RenamePreviewDialog({
     )
   }
 
-  const softBadgeSx = (tone: 'success' | 'error' | 'warning' | 'primary') => ({
-    px: 1,
-    py: 0.25,
-    borderRadius: 1,
-    fontSize: 12,
-    fontWeight: tone === 'error' || tone === 'primary' ? 600 : 500,
-    lineHeight: 1.4,
-    color: theme.palette[tone].main,
-    bgcolor: alpha(theme.palette[tone].main, 0.12),
-    border: `1px solid ${alpha(theme.palette[tone].main, 0.3)}`,
-    whiteSpace: 'nowrap' as const,
-  })
-
   const renderRow = (item: OrganizerItem) => {
     const initialValue = initialDrafts[item.mediaFileId] ?? pathBaseName(item.destinationPath)
     const serverDestName = pathBaseName(item.destinationPath)
@@ -540,13 +623,23 @@ export function RenamePreviewDialog({
     const itemDirty = currentValue.trim() !== serverDestName
     const hasConflict = Boolean(item.conflict && !itemDirty)
     const isEditing = editingId === item.mediaFileId
+    const checked = isItemChecked(item)
+    const recoveredOriginalTitle = Boolean(item.reason?.includes('已从原始文件名恢复标题'))
+    const preservedTagNotice = item.reason
+      ?.split('；')
+      .find((part) => part.startsWith('保留旧名标签：'))
 
     return (
       <Box
         key={item.mediaFileId}
         sx={{
-          px: 2,
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: 0.75,
+          pl: 1,
+          pr: 2,
           py: 1,
+          opacity: !hasConflict && !checked ? 0.58 : 1,
           bgcolor: hasConflict
             ? alpha(theme.palette.error.main, 0.06)
             : isModified
@@ -555,129 +648,156 @@ export function RenamePreviewDialog({
           '&:hover .lmm-rename-edit-btn': { opacity: 1 },
         }}
       >
-        <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <Tooltip title={formatVisiblePath(item.sourcePath)}>
-            <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere', fontSize: 12.5 }}>
-              {pathBaseName(item.sourcePath)}
-            </Typography>
-          </Tooltip>
-          <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-            {hasConflict && <Box component="span" sx={softBadgeSx('error')}>冲突</Box>}
-            {item.needsManualAttention && !isModified && <Box component="span" sx={softBadgeSx('warning')}>建议微调</Box>}
-            {item.detectedActorName && <Box component="span" sx={softBadgeSx('success')}>识别演员：{item.detectedActorName}</Box>}
-            {isModified && <Box component="span" sx={softBadgeSx('primary')}>{itemDirty ? '已修改（待校验）' : '已手动定制'}</Box>}
-          </Stack>
-        </Stack>
-
-        {isEditing ? (
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mt: 0.75 }}>
-            <TextField
-              inputRef={editingInputRef}
+        <Tooltip title={hasConflict ? '存在冲突，需先微调文件名或自动跳过' : checked ? '取消勾选则不重命名此文件' : '勾选此文件加入重命名'}>
+          <span>
+            <Checkbox
               size="small"
-              fullWidth
-              value={editingDraft}
-              disabled={working}
-              onChange={(event) => setEditingDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  commitInlineEdit(item)
-                } else if (event.key === 'Escape') {
-                  event.stopPropagation()
-                  event.preventDefault()
-                  cancelInlineEdit()
-                }
-              }}
-              slotProps={{ htmlInput: { 'aria-label': `编辑新文件名 ${pathBaseName(item.sourcePath)}` } }}
-              sx={{ '& .MuiInputBase-input': { py: 0.6, fontSize: 13 } }}
+              checked={checked}
+              disabled={working || hasConflict}
+              onChange={() => toggleItemChecked(item)}
+              slotProps={{ input: { 'aria-label': `选择重命名 ${pathBaseName(item.sourcePath)}` } }}
+              sx={{ p: 0.5, mt: -0.15 }}
             />
-            <Button
-              size="small"
-              variant="contained"
-              disabled={working}
-              onClick={() => commitInlineEdit(item)}
-              sx={{ flexShrink: 0, minWidth: 56 }}
-            >
-              完成
-            </Button>
-          </Stack>
-        ) : (
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 0.4 }}>
-            <ArrowForwardRoundedIcon sx={{ fontSize: 15, color: 'primary.main', flexShrink: 0 }} />
-            <Typography
-              component="button"
-              type="button"
-              onClick={() => startEditing(item.mediaFileId, currentValue)}
-              title="点击修改新文件名"
-              sx={{
-                p: 0,
-                border: 0,
-                background: 'none',
-                textAlign: 'left',
-                font: 'inherit',
-                fontSize: 13.5,
-                fontWeight: 600,
-                color: 'text.primary',
-                overflowWrap: 'anywhere',
-                cursor: working ? 'default' : 'pointer',
-                '&:hover': working ? undefined : { color: 'primary.main' },
-              }}
-            >
-              {currentValue}
-            </Typography>
-            <Tooltip title="编辑文件名">
-              <span>
-                <IconButton
-                  size="small"
-                  disabled={working}
-                  className="lmm-rename-edit-btn"
-                  onClick={() => startEditing(item.mediaFileId, currentValue)}
-                  sx={{ p: 0.35, opacity: 0.45, flexShrink: 0 }}
-                >
-                  <EditRoundedIcon sx={{ fontSize: 14 }} />
-                </IconButton>
-              </span>
+          </span>
+        </Tooltip>
+
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+            <Tooltip title={formatVisiblePath(item.sourcePath)}>
+              <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere', fontSize: 12.5 }}>
+                {pathBaseName(item.sourcePath)}
+              </Typography>
             </Tooltip>
-            {isModified && (
-              <Tooltip title="恢复建议文件名">
+            <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+              {hasConflict && <Box component="span" sx={softBadgeSx('error')}>冲突</Box>}
+              {!hasConflict && !checked && <Box component="span" sx={softBadgeSx('default')}>不重命名</Box>}
+              {recoveredOriginalTitle && (
+                <Tooltip title={item.reason ?? ''}>
+                  <Box component="span" sx={softBadgeSx('info')}>恢复原名</Box>
+                </Tooltip>
+              )}
+              {item.needsManualAttention && !isModified && <Box component="span" sx={softBadgeSx('warning')}>建议微调</Box>}
+              {item.detectedActorName && <Box component="span" sx={softBadgeSx('success')}>识别演员：{item.detectedActorName}</Box>}
+              {isModified && <Box component="span" sx={softBadgeSx('primary')}>{itemDirty ? '已修改（待校验）' : '已手动定制'}</Box>}
+            </Stack>
+          </Stack>
+
+          {isEditing ? (
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mt: 0.75 }}>
+              <TextField
+                inputRef={editingInputRef}
+                size="small"
+                fullWidth
+                value={editingDraft}
+                disabled={working}
+                onChange={(event) => setEditingDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    commitInlineEdit(item)
+                  } else if (event.key === 'Escape') {
+                    event.stopPropagation()
+                    event.preventDefault()
+                    cancelInlineEdit()
+                  }
+                }}
+                slotProps={{ htmlInput: { 'aria-label': `编辑新文件名 ${pathBaseName(item.sourcePath)}` } }}
+                sx={{ '& .MuiInputBase-input': { py: 0.6, fontSize: 13 } }}
+              />
+              <Button
+                size="small"
+                variant="contained"
+                disabled={working}
+                onClick={() => commitInlineEdit(item)}
+                sx={{ flexShrink: 0, minWidth: 56 }}
+              >
+                完成
+              </Button>
+            </Stack>
+          ) : (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 0.4 }}>
+              <ArrowForwardRoundedIcon sx={{ fontSize: 15, color: 'primary.main', flexShrink: 0 }} />
+              <Typography
+                component="button"
+                type="button"
+                onClick={() => startEditing(item.mediaFileId, currentValue)}
+                title="点击修改新文件名"
+                sx={{
+                  p: 0,
+                  border: 0,
+                  background: 'none',
+                  textAlign: 'left',
+                  font: 'inherit',
+                  fontSize: 13.5,
+                  fontWeight: 600,
+                  color: 'text.primary',
+                  overflowWrap: 'anywhere',
+                  cursor: working ? 'default' : 'pointer',
+                  '&:hover': working ? undefined : { color: 'primary.main' },
+                }}
+              >
+                {currentValue}
+              </Typography>
+              <Tooltip title="编辑文件名">
                 <span>
                   <IconButton
                     size="small"
                     disabled={working}
-                    onClick={() => {
-                      setEditedNames((prev) => ({ ...prev, [item.mediaFileId]: initialValue }))
-                      if (editingId === item.mediaFileId) cancelInlineEdit()
-                    }}
-                    sx={{ p: 0.35, flexShrink: 0 }}
+                    className="lmm-rename-edit-btn"
+                    onClick={() => startEditing(item.mediaFileId, currentValue)}
+                    sx={{ p: 0.35, opacity: 0.45, flexShrink: 0 }}
                   >
-                    <RestartAltRoundedIcon sx={{ fontSize: 15 }} />
+                    <EditRoundedIcon sx={{ fontSize: 14 }} />
                   </IconButton>
                 </span>
               </Tooltip>
-            )}
-          </Box>
-        )}
+              {isModified && (
+                <Tooltip title="恢复建议文件名">
+                  <span>
+                    <IconButton
+                      size="small"
+                      disabled={working}
+                      onClick={() => {
+                        setEditedNames((prev) => ({ ...prev, [item.mediaFileId]: initialValue }))
+                        if (editingId === item.mediaFileId) cancelInlineEdit()
+                      }}
+                      sx={{ p: 0.35, flexShrink: 0 }}
+                    >
+                      <RestartAltRoundedIcon sx={{ fontSize: 15 }} />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+              )}
+            </Box>
+          )}
 
-        {uniqueDirectories.length > 1 && (
-          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 0.35, overflowWrap: 'anywhere' }}>
-            目录：{formatVisibleDir(item.destinationPath)}
-          </Typography>
-        )}
+          {preservedTagNotice && (
+            <Typography variant="caption" color="info.main" sx={{ display: 'block', mt: 0.3 }}>
+              {preservedTagNotice}
+            </Typography>
+          )}
 
-        {hasConflict && (
-          <Box sx={{ mt: 0.4 }}>
-            <Typography variant="caption" color="error.main" sx={{ display: 'block', fontWeight: 500 }}>
-              {item.conflict}
+          {uniqueDirectories.length > 1 && (
+            <Typography variant="caption" color="text.disabled" sx={{ display: 'block', mt: 0.35, overflowWrap: 'anywhere' }}>
+              目录：{formatVisibleDir(item.destinationPath)}
             </Typography>
-            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.15 }}>
-              {item.conflict?.includes('源文件不存在')
-                ? '提示：该记录对应的旧文件已不在磁盘上，建议先在「媒体库」重新扫描或点击「清理缺失记录」；本次可直接跳过继续重命名其余文件。'
-                : (item.conflict?.includes('目标已存在') || item.conflict?.includes('重复目标路径') || item.conflict?.includes('已有相同目标路径'))
-                  ? '提示：可点击上方新文件名手动微调，或直接跳过冲突项先重命名其余文件。'
-                  : '提示：可点击上方新文件名手动微调，或直接跳过该冲突项执行其余文件。'}
-            </Typography>
-          </Box>
-        )}
+          )}
+
+          {hasConflict && (
+            <Box sx={{ mt: 0.4 }}>
+              <Typography variant="caption" color="error.main" sx={{ display: 'block', fontWeight: 500 }}>
+                {item.conflict}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.15 }}>
+                {item.conflict?.includes('源文件不存在')
+                  ? '提示：该记录对应的旧文件已不在磁盘上，建议先在「媒体库」重新扫描或点击「清理缺失记录」；本次可直接跳过继续重命名其余文件。'
+                  : (item.conflict?.includes('目标已存在') || item.conflict?.includes('重复目标路径') || item.conflict?.includes('已有相同目标路径'))
+                    ? '提示：可点击上方新文件名手动微调，或直接跳过冲突项先重命名其余文件。'
+                    : '提示：可点击上方新文件名手动微调，或直接跳过该冲突项执行其余文件。'}
+              </Typography>
+            </Box>
+          )}
+        </Box>
       </Box>
     )
   }
@@ -839,67 +959,160 @@ export function RenamePreviewDialog({
 
                 <Box
                   sx={{
+                    position: 'sticky',
+                    top: 0,
+                    zIndex: 2,
                     display: 'flex',
                     flexWrap: 'wrap',
                     alignItems: 'center',
                     justifyContent: 'space-between',
                     gap: 1,
-                    px: 2,
+                    pl: 1,
+                    pr: 2,
                     py: 0.9,
-                    bgcolor: 'action.hover',
+                    bgcolor: 'background.paper',
                     borderBottom: 1,
                     borderColor: 'divider',
                   }}
                 >
-                  <Tooltip title={uniqueDirectories.length > 1 ? uniqueDirectories.join('\n') : (uniqueDirectories[0] ?? '')}>
-                    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
-                      <FolderRoundedIcon sx={{ fontSize: 16, color: 'text.secondary', flexShrink: 0 }} />
-                      <Typography variant="caption" color="text.secondary" noWrap>
-                        {uniqueDirectories.length <= 1
-                          ? `目录：${uniqueDirectories[0] || '原目录'}${groupSummaryText ? `（共 ${allItems.length} 项：${groupSummaryText}）` : ''}`
-                          : `涉及 ${uniqueDirectories.length} 个目录（共 ${allItems.length} 项${groupSummaryText ? `：${groupSummaryText}` : ''}）`}
-                      </Typography>
-                    </Stack>
-                  </Tooltip>
+                  <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+                    {visibleSelectableItems.length > 0 && (
+                      <Tooltip title={visibleAllChecked ? '取消勾选当前列表' : '全选当前列表'}>
+                        <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center', flexShrink: 0 }}>
+                          <Checkbox
+                            size="small"
+                            checked={visibleAllChecked}
+                            indeterminate={visibleSomeChecked}
+                            disabled={working}
+                            onChange={() => toggleManyChecked(visibleItems)}
+                            slotProps={{ input: { 'aria-label': '全选当前预览列表' } }}
+                            sx={{ p: 0.5 }}
+                          />
+                          <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
+                            已选 {selectedValidCount}/{effectiveValidCount}
+                          </Typography>
+                        </Stack>
+                      </Tooltip>
+                    )}
+                    <Tooltip title={uniqueDirectories.length > 1 ? uniqueDirectories.join('\n') : (uniqueDirectories[0] ?? '')}>
+                      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0, ml: 0.5 }}>
+                        <FolderRoundedIcon sx={{ fontSize: 16, color: 'text.secondary', flexShrink: 0 }} />
+                        <Typography variant="caption" color="text.secondary" noWrap>
+                          {uniqueDirectories.length <= 1
+                            ? `目录：${uniqueDirectories[0] || '原目录'}`
+                            : `涉及 ${uniqueDirectories.length} 个目录`}
+                        </Typography>
+                      </Stack>
+                    </Tooltip>
+                  </Stack>
 
-                  {issueCount > 0 && allItems.length > 1 && (
-                    <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+                  {allItems.length > 0 && (
+                    <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap', flexShrink: 0 }}>
                       <Button
                         size="small"
-                        variant={filterMode === 'all' ? 'soft' as never : 'text'}
                         onClick={() => setFilterMode('all')}
                         sx={{
                           px: 1,
-                          py: 0.2,
+                          py: 0.25,
                           minWidth: 0,
                           fontSize: 12,
-                          fontWeight: filterMode === 'all' ? 600 : 400,
-                          color: filterMode === 'all' ? 'primary.main' : 'text.secondary',
-                          bgcolor: filterMode === 'all' ? alpha(theme.palette.primary.main, 0.12) : 'transparent',
+                          fontWeight: effectiveFilterMode === 'all' ? 600 : 400,
+                          color: effectiveFilterMode === 'all' ? 'primary.main' : 'text.secondary',
+                          bgcolor: effectiveFilterMode === 'all' ? alpha(theme.palette.primary.main, 0.12) : 'transparent',
                         }}
                       >
                         全部 ({allItems.length})
                       </Button>
-                      <Button
-                        size="small"
-                        onClick={() => {
-                          setFilterMode('issue')
-                          setShortVideoCollapsed(false)
-                          setShortenedCollapsed(false)
-                          setCodedCollapsed(false)
-                        }}
-                        sx={{
-                          px: 1,
-                          py: 0.2,
-                          minWidth: 0,
-                          fontSize: 12,
-                          fontWeight: filterMode === 'issue' ? 600 : 400,
-                          color: filterMode === 'issue' ? 'primary.main' : 'text.secondary',
-                          bgcolor: filterMode === 'issue' ? alpha(theme.palette.primary.main, 0.12) : 'transparent',
-                        }}
-                      >
-                        仅看异常 ({issueCount})
-                      </Button>
+                      {allGrouped.shortVideo.length > 0 && (
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            setFilterMode('shortVideo')
+                            setShortVideoCollapsed(false)
+                          }}
+                          sx={{
+                            px: 1,
+                            py: 0.25,
+                            minWidth: 0,
+                            fontSize: 12,
+                            gap: 0.5,
+                            fontWeight: effectiveFilterMode === 'shortVideo' ? 600 : 400,
+                            color: effectiveFilterMode === 'shortVideo' ? 'info.main' : 'text.secondary',
+                            bgcolor: effectiveFilterMode === 'shortVideo' ? alpha(theme.palette.info.main, 0.14) : 'transparent',
+                          }}
+                        >
+                          <Box component="span" sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: 'info.main' }} />
+                          短视频 ({allGrouped.shortVideo.length})
+                        </Button>
+                      )}
+                      {allGrouped.shortened.length > 0 && (
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            setFilterMode('shortened')
+                            setShortenedCollapsed(false)
+                          }}
+                          sx={{
+                            px: 1,
+                            py: 0.25,
+                            minWidth: 0,
+                            fontSize: 12,
+                            gap: 0.5,
+                            fontWeight: effectiveFilterMode === 'shortened' ? 600 : 400,
+                            color: effectiveFilterMode === 'shortened' ? 'warning.main' : 'text.secondary',
+                            bgcolor: effectiveFilterMode === 'shortened' ? alpha(theme.palette.warning.main, 0.14) : 'transparent',
+                          }}
+                        >
+                          <Box component="span" sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: 'warning.main' }} />
+                          标题缩写 ({allGrouped.shortened.length})
+                        </Button>
+                      )}
+                      {allGrouped.coded.length > 0 && (
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            setFilterMode('coded')
+                            setCodedCollapsed(false)
+                          }}
+                          sx={{
+                            px: 1,
+                            py: 0.25,
+                            minWidth: 0,
+                            fontSize: 12,
+                            gap: 0.5,
+                            fontWeight: effectiveFilterMode === 'coded' ? 600 : 400,
+                            color: effectiveFilterMode === 'coded' ? 'primary.main' : 'text.secondary',
+                            bgcolor: effectiveFilterMode === 'coded' ? alpha(theme.palette.primary.main, 0.14) : 'transparent',
+                          }}
+                        >
+                          <Box component="span" sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: 'primary.main' }} />
+                          标准番号 ({allGrouped.coded.length})
+                        </Button>
+                      )}
+                      {issueCount > 0 && (
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            setFilterMode('issue')
+                            setShortVideoCollapsed(false)
+                            setShortenedCollapsed(false)
+                            setCodedCollapsed(false)
+                          }}
+                          sx={{
+                            px: 1,
+                            py: 0.25,
+                            minWidth: 0,
+                            fontSize: 12,
+                            gap: 0.5,
+                            fontWeight: effectiveFilterMode === 'issue' ? 600 : 400,
+                            color: effectiveFilterMode === 'issue' ? 'error.main' : 'text.secondary',
+                            bgcolor: effectiveFilterMode === 'issue' ? alpha(theme.palette.error.main, 0.12) : 'transparent',
+                          }}
+                        >
+                          <Box component="span" sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: 'error.main' }} />
+                          仅看异常 ({issueCount})
+                        </Button>
+                      )}
                     </Stack>
                   )}
                 </Box>
@@ -997,9 +1210,15 @@ export function RenamePreviewDialog({
             ? '所选文件均已符合规则，无需改动磁盘文件'
             : isDirty
               ? `已修改 ${dirtyCount} 项，确认时将自动校验`
-              : unresolvedConflictCount > 0 && effectiveValidCount > 0
-                ? `将跳过 ${unresolvedConflictCount} 项冲突，仅重命名其余 ${effectiveValidCount} 项`
-                : '尚未改动磁盘文件'}
+              : excludedValidCount > 0 && unresolvedConflictCount > 0
+                ? `将跳过 ${unresolvedConflictCount} 项冲突及 ${excludedValidCount} 项未勾选项，重命名其余 ${selectedValidCount} 项`
+                : excludedValidCount > 0
+                  ? `已取消 ${excludedValidCount} 项，确认将重命名其余 ${selectedValidCount} 项`
+                  : unresolvedConflictCount > 0 && selectedValidCount > 0
+                    ? `将跳过 ${unresolvedConflictCount} 项冲突，仅重命名其余 ${selectedValidCount} 项`
+                    : selectedValidCount === 0 && effectiveValidCount > 0
+                      ? '请至少勾选一项要重命名的文件'
+                      : '尚未改动磁盘文件'}
         </Typography>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           {modifiedCount > 0 && (
@@ -1032,13 +1251,15 @@ export function RenamePreviewDialog({
                 ? '无需重命名'
                 : !isDirty && effectiveValidCount === 0
                   ? (unresolvedConflictCount > 0 ? `无可执行项（${unresolvedConflictCount} 项冲突）` : '无可执行项')
-                  : isDirty
-                    ? (unresolvedConflictCount > 0 ? '校验并重命名（跳过剩余冲突）' : '校验并确认重命名')
-                    : unresolvedConflictCount > 0
-                      ? `跳过 ${unresolvedConflictCount} 项冲突，执行其余 ${effectiveValidCount} 项`
-                      : allItems.length > 1
-                        ? `确认重命名 (${effectiveValidCount})`
-                        : '确认重命名'}
+                  : !isDirty && selectedValidCount === 0
+                    ? '请至少勾选 1 项'
+                    : isDirty
+                      ? (unresolvedConflictCount > 0 ? '校验并重命名（跳过剩余冲突）' : '校验并确认重命名')
+                      : unresolvedConflictCount > 0
+                        ? `跳过 ${unresolvedConflictCount} 项冲突，执行其余 ${selectedValidCount} 项`
+                        : (allItems.length > 1 || excludedValidCount > 0)
+                          ? `确认重命名 (已选 ${selectedValidCount} 项)`
+                          : '确认重命名'}
           </Button>
         </Stack>
       </DialogActions>

@@ -53,7 +53,8 @@ public sealed record OrganizerExecuteCommand(
     bool SyncCleanTitles = false,
     bool LinkDetectedActors = false,
     IReadOnlyList<OrganizerLearnRuleCommand>? LearnRules = null,
-    bool SkipConflicts = false);
+    bool SkipConflicts = false,
+    IReadOnlyList<long>? ExcludedMediaFileIds = null);
 
 public sealed record OrganizerLaunchResult(long TaskId, string Status, long TotalItems, string Message);
 
@@ -92,7 +93,7 @@ public sealed class FileOrganizerService(
     {
         long[] movieIds = input.MovieIds.Where(id => id > 0).Distinct().Order().ToArray();
         if (movieIds.Length == 0) throw new ArgumentException("至少选择一部影片。");
-        if (movieIds.Length > 500) throw new ArgumentException("单次整理最多 500 部影片。");
+        if (movieIds.Length > 10000) throw new ArgumentException("单次整理最多 10000 部影片。");
 
         RenameSettingsDto savedSettings = await ReadRenameSettingsBestEffortAsync(cancellationToken);
         string template = string.IsNullOrWhiteSpace(input.FileNameTemplate)
@@ -213,26 +214,46 @@ public sealed class FileOrganizerService(
         OrganizerTaskPayload? payload = DeserializePayload(payloadJson);
         var metaMap = payload?.ItemMeta;
 
-        var items = new List<OrganizerItem>();
+        var rawRows = new List<(long MovieId, long MediaFileId, string Source, string Destination, string Operation, string? Error)>();
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = "SELECT MovieId,MediaFileId,SourcePath,DestinationPath,OperationType,ErrorMessage FROM FileOperationJournal WHERE TaskId=$task ORDER BY Id";
         command.Parameters.AddWithValue("$task", taskId);
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken)) {
-            long mediaFileId = reader.GetInt64(1);
-            string source = reader.GetString(2);
-            string destination = reader.GetString(3);
-            string? conflict = reader.IsDBNull(5) ? ValidateCurrent(source, destination) : reader.GetString(5);
-            OrganizerItemMeta? meta = metaMap is not null && metaMap.TryGetValue(mediaFileId, out var found) ? found : null;
-            items.Add(new(
+            rawRows.Add((
                 reader.GetInt64(0),
-                mediaFileId,
-                source,
-                destination,
+                reader.GetInt64(1),
+                reader.GetString(2),
+                reader.GetString(3),
                 reader.GetString(4),
+                reader.IsDBNull(5) ? null : reader.GetString(5)));
+        }
+
+        var previewTargetCounts = new Dictionary<string, int>(PathComparer);
+        foreach (var row in rawRows) {
+            string normDest = NormalizePath(row.Destination);
+            previewTargetCounts[normDest] = previewTargetCounts.GetValueOrDefault(normDest, 0) + 1;
+        }
+        var batchVacatedSet = new HashSet<string>(PathComparer);
+        foreach (var row in rawRows) {
+            bool samePath = string.Equals(Path.GetFullPath(row.Source), Path.GetFullPath(row.Destination), StringComparison.Ordinal);
+            if (!samePath && previewTargetCounts.GetValueOrDefault(NormalizePath(row.Destination), 0) == 1 && File.Exists(row.Source))
+                batchVacatedSet.Add(NormalizePath(row.Source));
+        }
+
+        var items = new List<OrganizerItem>(rawRows.Count);
+        foreach (var row in rawRows) {
+            string? conflict = row.Error ?? ValidateCurrent(row.Source, row.Destination, batchVacatedSet);
+            OrganizerItemMeta? meta = metaMap is not null && metaMap.TryGetValue(row.MediaFileId, out var found) ? found : null;
+            items.Add(new(
+                row.MovieId,
+                row.MediaFileId,
+                row.Source,
+                row.Destination,
+                row.Operation,
                 conflict is null,
                 conflict,
-                File.Exists(source) ? new FileInfo(source).Length : 0,
+                File.Exists(row.Source) ? new FileInfo(row.Source).Length : 0,
                 meta?.RuleKind ?? "Coded",
                 meta?.Reason,
                 meta?.SuggestedCleanTitle,
@@ -262,10 +283,31 @@ public sealed class FileOrganizerService(
     {
         OrganizerPreview preview = await PreviewAsync(taskId, cancellationToken);
         Verify(preview.ConfirmationToken, command.ConfirmationToken);
-        if (preview.ValidItems == 0)
-            throw new InvalidOperationException("预览没有可执行项目，请修正冲突后重新 Dry Run。");
-        if (preview.ConflictItems > 0 && !command.SkipConflicts)
+
+        var excludedSet = (command.ExcludedMediaFileIds ?? []).Where(id => id > 0).ToHashSet();
+        var selectedItems = preview.Items.Where(item => !excludedSet.Contains(item.MediaFileId)).ToList();
+        var excludedItems = preview.Items.Where(item => excludedSet.Contains(item.MediaFileId)).ToList();
+        var selectedValid = selectedItems.Where(item => item.Valid).ToList();
+        var selectedConflicts = selectedItems.Where(item => !item.Valid).ToList();
+
+        if (selectedValid.Count == 0) {
+            throw new InvalidOperationException(
+                excludedItems.Count > 0 && preview.ValidItems > 0
+                    ? "请至少勾选一项可执行的重命名项目。"
+                    : "预览没有可执行项目，请修正冲突后重新 Dry Run。");
+        }
+        if (selectedConflicts.Count > 0 && !command.SkipConflicts)
             throw new InvalidOperationException("预览没有可执行项目或仍有冲突，必须修正后重新 Dry Run。");
+
+        if (excludedItems.Count > 0) {
+            var excludedExistingSources = excludedItems
+                .Where(item => File.Exists(item.SourcePath))
+                .Select(item => NormalizePath(item.SourcePath))
+                .ToHashSet(PathComparer);
+            if (selectedValid.Any(item => excludedExistingSources.Contains(NormalizePath(item.DestinationPath)))) {
+                throw new InvalidOperationException("部分已勾选项目的目标路径被未勾选项目占用，请一并勾选相关项或微调目标文件名。");
+            }
+        }
 
         if (command.LearnRules is { Count: > 0 }) {
             await new RenameSettingsService(databasePath).LearnRulesAsync(command.LearnRules, cancellationToken);
@@ -281,9 +323,9 @@ public sealed class FileOrganizerService(
                 LinkDetectedActors = command.LinkDetectedActors,
             });
 
-        long[] conflictFileIds = preview.Items
-            .Where(item => !item.Valid)
+        long[] skipFileIds = excludedItems
             .Select(item => item.MediaFileId)
+            .Concat(selectedConflicts.Select(item => item.MediaFileId))
             .Distinct()
             .ToArray();
         string now = Now();
@@ -293,32 +335,43 @@ public sealed class FileOrganizerService(
         await using (SqliteCommand updateTask = connection.CreateCommand()) {
             updateTask.Transaction = (SqliteTransaction)transaction;
             updateTask.CommandText = "UPDATE Tasks SET Status='Pending',Stage='Pending',TotalItems=$total,PayloadJson=$payload,ErrorMessage=NULL,CompletedAt=NULL,CancellationRequested=0,UpdatedAt=$at WHERE Id=$id AND TaskType='Organizer' AND Status='PreviewReady'";
-            updateTask.Parameters.AddWithValue("$total", preview.ValidItems);
+            updateTask.Parameters.AddWithValue("$total", selectedValid.Count);
             updateTask.Parameters.AddWithValue("$payload", (object?)updatedPayloadJson ?? DBNull.Value);
             updateTask.Parameters.AddWithValue("$at", now);
             updateTask.Parameters.AddWithValue("$id", taskId);
             changed = await updateTask.ExecuteNonQueryAsync(cancellationToken);
         }
         if (changed == 0) throw new InvalidOperationException("整理任务不在可执行的预览状态。");
-        if (conflictFileIds.Length > 0) {
+        if (skipFileIds.Length > 0) {
             await ExecuteAsync(connection, transaction, """
                 UPDATE FileOperationJournal
                    SET Status='Skipped', UpdatedAt=$at, CompletedAt=$at
                  WHERE TaskId=$task AND Status='Planned' AND MediaFileId IN (SELECT value FROM json_each($ids))
-                """, ("$at", now), ("$task", taskId), ("$ids", JsonSerializer.Serialize(conflictFileIds)));
+                """, ("$at", now), ("$task", taskId), ("$ids", JsonSerializer.Serialize(skipFileIds)));
         }
         await transaction.CommitAsync(cancellationToken);
 
-        await logs.WriteAsync(taskId, "Info",
-            conflictFileIds.Length > 0
-                ? $"用户已确认跳过 {preview.ConflictItems} 项冲突，仅执行 {preview.ValidItems} 项有效重命名。"
-                : "用户已确认整理预览，任务进入执行队列。",
-            cancellationToken);
+        int skippedConflictCount = selectedConflicts.Count;
+        int excludedCount = excludedItems.Count;
+        string logMessage;
+        string resultMessage;
+        if (skippedConflictCount > 0 && excludedCount > 0) {
+            logMessage = $"用户已跳过 {skippedConflictCount} 项冲突并取消勾选 {excludedCount} 项，仅执行 {selectedValid.Count} 项有效重命名。";
+            resultMessage = $"已跳过 {skippedConflictCount} 项冲突及 {excludedCount} 项未勾选项，{selectedValid.Count} 项重命名任务已进入任务中心。";
+        } else if (skippedConflictCount > 0) {
+            logMessage = $"用户已确认跳过 {skippedConflictCount} 项冲突，仅执行 {selectedValid.Count} 项有效重命名。";
+            resultMessage = $"已跳过 {skippedConflictCount} 项冲突，{selectedValid.Count} 项重命名任务已进入任务中心。";
+        } else if (excludedCount > 0) {
+            logMessage = $"用户取消勾选 {excludedCount} 项，仅执行其余 {selectedValid.Count} 项有效重命名。";
+            resultMessage = $"已跳过 {excludedCount} 项未勾选项，{selectedValid.Count} 项重命名任务已进入任务中心。";
+        } else {
+            logMessage = "用户已确认整理预览，任务进入执行队列。";
+            resultMessage = "文件整理任务已进入任务中心。";
+        }
+
+        await logs.WriteAsync(taskId, "Info", logMessage, cancellationToken);
         TaskQueueWakeup.Signal(TaskQueueWakeup.FileOrganizer);
-        return new(taskId, "Pending", preview.ValidItems,
-            conflictFileIds.Length > 0
-                ? $"已跳过 {preview.ConflictItems} 项冲突，{preview.ValidItems} 项重命名任务已进入任务中心。"
-                : "文件整理任务已进入任务中心。");
+        return new(taskId, "Pending", selectedValid.Count, resultMessage);
     }
 
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "文件整理任务已暂停。", false);
@@ -334,27 +387,49 @@ public sealed class FileOrganizerService(
     private async Task ExecuteTaskAsync(long taskId, CancellationToken token)
     {
         int completed = 0, failed = 0;
+        var stagedCycleTemps = new Dictionary<long, (string TempVideoPath, List<(string OrigSub, string TempSub)> Subs)>();
         try {
             await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
             await ExecutePlainAsync(connection, "UPDATE Tasks SET Status='Running',Stage='MovingFiles',StartedAt=COALESCE(StartedAt,$at),UpdatedAt=$at WHERE Id=$id", token, ("$at", Now()), ("$id", taskId));
             string? payloadJson = await ScalarTextAsync(connection, "SELECT PayloadJson FROM Tasks WHERE Id=$id", token, ("$id", taskId));
             OrganizerTaskPayload? payload = DeserializePayload(payloadJson);
-            var rows = await ReadJournalAsync(connection, taskId, token);
-            foreach (JournalRow row in rows) {
+            var rawRows = await ReadJournalAsync(connection, taskId, token);
+            List<PlannedExecutionStep> steps = BuildSafeExecutionPlan(rawRows);
+            foreach (PlannedExecutionStep step in steps) {
+                JournalRow row = step.Row;
                 token.ThrowIfCancellationRequested();
                 string? status = await ScalarTextAsync(connection, "SELECT Status FROM Tasks WHERE Id=$id", token, ("$id", taskId));
                 if (status == "Paused") return; if (status == "Cancelled") return;
+                if (step.StagePivotsBeforeStep is { Count: > 0 }) {
+                    foreach (JournalRow pivot in step.StagePivotsBeforeStep)
+                        await StageCyclePivotAsync(pivot, stagedCycleTemps, token);
+                }
                 OrganizerItemMeta? meta = payload?.ItemMeta is not null && payload.ItemMeta.TryGetValue(row.MediaFileId, out var found) ? found : null;
+                string? actualSourceOverride = stagedCycleTemps.TryGetValue(row.Id, out var staged) ? staged.TempVideoPath : null;
                 try {
-                    await ExecuteItemAsync(connection, taskId, row, meta, payload?.SyncCleanTitles ?? false, payload?.LinkDetectedActors ?? false, token);
+                    await ExecuteItemAsync(connection, taskId, row, meta, payload?.SyncCleanTitles ?? false, payload?.LinkDetectedActors ?? false, token, actualSourceOverride);
+                    stagedCycleTemps.Remove(row.Id);
                 } catch (Exception error) {
                     failed++;
+                    if (stagedCycleTemps.TryGetValue(row.Id, out var rollbackStaged)
+                        && !File.Exists(row.SourcePath)
+                        && File.Exists(rollbackStaged.TempVideoPath)) {
+                        try {
+                            using var rollbackPermit = await MediaMutationGuard.EnterAsync(databasePath, row.MovieId, [rollbackStaged.TempVideoPath, row.SourcePath], CancellationToken.None);
+                            MoveFileWithCaseSafety(rollbackStaged.TempVideoPath, row.SourcePath);
+                            foreach ((string origSub, string tempSub) in rollbackStaged.Subs) {
+                                if (!File.Exists(origSub) && File.Exists(tempSub))
+                                    MoveFileWithCaseSafety(tempSub, origSub);
+                            }
+                            stagedCycleTemps.Remove(row.Id);
+                        } catch { /* keep temp file intact for manual inspection */ }
+                    }
                     string? currentJournalStatus = await ScalarTextAsync(connection, "SELECT Status FROM FileOperationJournal WHERE Id=$id", token, ("$id", row.Id));
                     if (currentJournalStatus is not ("RecoveryRequired" or "RolledBack"))
                         await MarkJournalAsync(connection, row.Id, "Failed", error.Message, token);
                     await logs.WriteAsync(taskId, "Error", $"整理失败：{row.SourcePath} → {row.DestinationPath}；{error.Message}", token);
                 }
-                completed++; double progress = rows.Count == 0 ? 100 : completed * 100d / rows.Count;
+                completed++; double progress = steps.Count == 0 ? 100 : completed * 100d / steps.Count;
                 await ExecutePlainAsync(connection, "UPDATE Tasks SET Progress=$progress,CompletedItems=$completed,CurrentMovieId=$movie,UpdatedAt=$at WHERE Id=$id", token, ("$progress", progress), ("$completed", completed), ("$movie", row.MovieId), ("$at", Now()), ("$id", taskId));
             }
             string summary = $"文件整理完成：{completed - failed} 成功，{failed} 失败。";
@@ -362,6 +437,151 @@ public sealed class FileOrganizerService(
             await logs.WriteAsync(taskId, failed == 0 ? "Info" : "Warning", summary, token);
         } catch (OperationCanceledException) { await using SqliteConnection c = await OpenAsync(SqliteOpenMode.ReadWrite); await ExecutePlainAsync(c, "UPDATE Tasks SET Status='Cancelled',Stage='Cancelled',CompletedAt=$at,UpdatedAt=$at WHERE Id=$id", CancellationToken.None, ("$at", Now()), ("$id", taskId)); }
         catch (Exception error) { await using SqliteConnection c = await OpenAsync(SqliteOpenMode.ReadWrite); await ExecutePlainAsync(c, "UPDATE Tasks SET Status='Failed',Stage='Failed',ErrorMessage=$error,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id", CancellationToken.None, ("$error", error.Message), ("$at", Now()), ("$id", taskId)); await logs.WriteAsync(taskId, "Error", error.Message); }
+    }
+
+    private sealed record PlannedExecutionStep(JournalRow Row, List<JournalRow>? StagePivotsBeforeStep = null);
+
+    private static List<PlannedExecutionStep> BuildSafeExecutionPlan(List<JournalRow> rows)
+    {
+        if (rows.Count <= 1)
+            return rows.Select(r => new PlannedExecutionStep(r)).ToList();
+
+        var sourceToIndex = new Dictionary<string, int>(PathComparer);
+        for (int i = 0; i < rows.Count; i++) {
+            string normSrc = NormalizePath(rows[i].SourcePath);
+            if (!sourceToIndex.ContainsKey(normSrc))
+                sourceToIndex[normSrc] = i;
+        }
+
+        // Edge blocker -> dependent: blocker must move out of blocker.SourcePath before dependent can move into it.
+        var dependents = new List<int>[rows.Count];
+        var blockerOf = new int[rows.Count];
+        var indegree = new int[rows.Count];
+        for (int i = 0; i < rows.Count; i++) {
+            dependents[i] = [];
+            blockerOf[i] = -1;
+        }
+        for (int i = 0; i < rows.Count; i++) {
+            string normDest = NormalizePath(rows[i].DestinationPath);
+            if (sourceToIndex.TryGetValue(normDest, out int blockerIdx) && blockerIdx != i) {
+                blockerOf[i] = blockerIdx;
+                dependents[blockerIdx].Add(i);
+                indegree[i]++;
+            }
+        }
+
+        var done = new bool[rows.Count];
+        var ready = new PriorityQueue<int, int>();
+        for (int i = 0; i < rows.Count; i++) {
+            if (indegree[i] == 0) ready.Enqueue(i, i);
+        }
+
+        var steps = new List<PlannedExecutionStep>(rows.Count);
+        var deferredPivots = new List<int>();
+        var deferredSet = new HashSet<int>();
+        var pendingPivotsToStage = new List<JournalRow>();
+
+        void DrainReady()
+        {
+            while (ready.Count > 0) {
+                int idx = ready.Dequeue();
+                if (done[idx]) continue;
+                done[idx] = true;
+                List<JournalRow>? pivots = null;
+                if (pendingPivotsToStage.Count > 0) {
+                    pivots = new List<JournalRow>(pendingPivotsToStage);
+                    pendingPivotsToStage.Clear();
+                }
+                steps.Add(new(rows[idx], pivots));
+                foreach (int dep in dependents[idx]) {
+                    if (done[dep]) continue;
+                    indegree[dep]--;
+                    if (indegree[dep] <= 0 && !deferredSet.Contains(dep))
+                        ready.Enqueue(dep, dep);
+                }
+            }
+        }
+
+        DrainReady();
+
+        while (steps.Count + deferredPivots.Count < rows.Count) {
+            int start = -1;
+            for (int i = 0; i < rows.Count; i++) {
+                if (!done[i] && !deferredSet.Contains(i)) { start = i; break; }
+            }
+            if (start < 0) break;
+
+            var visitedOrder = new Dictionary<int, int>();
+            int cursor = start;
+            while (cursor >= 0 && !done[cursor] && !deferredSet.Contains(cursor) && !visitedOrder.ContainsKey(cursor)) {
+                visitedOrder[cursor] = visitedOrder.Count;
+                cursor = blockerOf[cursor];
+            }
+
+            int pivot = cursor >= 0 && visitedOrder.ContainsKey(cursor) ? cursor : start;
+            deferredSet.Add(pivot);
+            deferredPivots.Add(pivot);
+            pendingPivotsToStage.Add(rows[pivot]);
+            foreach (int dep in dependents[pivot]) {
+                if (done[dep]) continue;
+                indegree[dep]--;
+                if (indegree[dep] <= 0 && !deferredSet.Contains(dep))
+                    ready.Enqueue(dep, dep);
+            }
+
+            DrainReady();
+
+            for (int d = deferredPivots.Count - 1; d >= 0; d--) {
+                int p = deferredPivots[d];
+                if (!done[p] && indegree[p] <= 0) {
+                    deferredPivots.RemoveAt(d);
+                    deferredSet.Remove(p);
+                    ready.Enqueue(p, p);
+                }
+            }
+            DrainReady();
+        }
+
+        foreach (int p in deferredPivots) {
+            if (!done[p]) {
+                List<JournalRow>? pivots = pendingPivotsToStage.Count > 0 ? [.. pendingPivotsToStage] : null;
+                pendingPivotsToStage.Clear();
+                steps.Add(new(rows[p], pivots));
+            }
+        }
+        return steps;
+    }
+
+    private async Task StageCyclePivotAsync(
+        JournalRow row,
+        Dictionary<long, (string TempVideoPath, List<(string OrigSub, string TempSub)> Subs)> stagedCycleTemps,
+        CancellationToken token)
+    {
+        if (stagedCycleTemps.ContainsKey(row.Id) || !File.Exists(row.SourcePath)) return;
+        if (Fingerprint(row.SourcePath) != row.SourceFingerprint)
+            throw new IOException("源文件在预览后发生变化，请重新 Dry Run。");
+
+        string dir = Path.GetDirectoryName(Path.GetFullPath(row.SourcePath))!;
+        string ext = Path.GetExtension(row.SourcePath);
+        string tempStem = $".lmm-swap-{Guid.NewGuid():N}";
+        string tempVideo = Path.Combine(dir, tempStem + ext);
+        using var stagePermit = await MediaMutationGuard.EnterAsync(databasePath, row.MovieId, [row.SourcePath, tempVideo], token);
+        List<(string Source, string Destination)> subs = FindCompanionSubtitles(row.SourcePath, tempVideo);
+        MoveFileWithCaseSafety(row.SourcePath, tempVideo);
+        var movedSubs = new List<(string OrigSub, string TempSub)>();
+        foreach ((string origSub, string tempSub) in subs) {
+            try {
+                MoveFileWithCaseSafety(origSub, tempSub);
+                movedSubs.Add((origSub, tempSub));
+            } catch {
+                foreach ((string prevOrig, string prevTemp) in movedSubs) {
+                    try { if (File.Exists(prevTemp) && !File.Exists(prevOrig)) MoveFileWithCaseSafety(prevTemp, prevOrig); } catch { }
+                }
+                try { if (File.Exists(tempVideo) && !File.Exists(row.SourcePath)) MoveFileWithCaseSafety(tempVideo, row.SourcePath); } catch { }
+                throw;
+            }
+        }
+        stagedCycleTemps[row.Id] = (tempVideo, movedSubs);
     }
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -375,12 +595,14 @@ public sealed class FileOrganizerService(
         OrganizerItemMeta? meta,
         bool syncCleanTitles,
         bool linkDetectedActors,
-        CancellationToken token)
+        CancellationToken token,
+        string? actualSourcePathOverride = null)
     {
-        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, row.MovieId, [row.SourcePath, row.DestinationPath], token);
+        string physicalSource = actualSourcePathOverride ?? row.SourcePath;
+        using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, row.MovieId, [row.SourcePath, row.DestinationPath, physicalSource], token);
 
-        string? conflict = ValidateCurrent(row.SourcePath, row.DestinationPath); if (conflict is not null) throw new IOException(conflict);
-        if (Fingerprint(row.SourcePath) != row.SourceFingerprint) throw new IOException("源文件在预览后发生变化，请重新 Dry Run。");
+        string? conflict = ValidateCurrent(physicalSource, row.DestinationPath); if (conflict is not null) throw new IOException(conflict);
+        if (actualSourcePathOverride is null && Fingerprint(physicalSource) != row.SourceFingerprint) throw new IOException("源文件在预览后发生变化，请重新 Dry Run。");
         string normalizedDest = NormalizePath(row.DestinationPath);
         await using (SqliteCommand conflicts = connection.CreateCommand()) {
             conflicts.CommandText = "SELECT FilePath,NormalizedPath FROM MediaFiles WHERE Id<>$file AND NormalizedPath=$normalized";
@@ -398,9 +620,9 @@ public sealed class FileOrganizerService(
 
         Directory.CreateDirectory(Path.GetDirectoryName(row.DestinationPath)!);
         var movedSubtitles = new List<(string Source, string Destination)>();
-        bool isCaseOnlyRename = IsCaseOnlyRename(row.SourcePath, row.DestinationPath);
-        List<(string Source, string Destination)> companionSubtitles = FindCompanionSubtitles(row.SourcePath, row.DestinationPath);
-        MoveFileWithCaseSafety(row.SourcePath, row.DestinationPath);
+        bool isCaseOnlyRename = IsCaseOnlyRename(physicalSource, row.DestinationPath);
+        List<(string Source, string Destination)> companionSubtitles = FindCompanionSubtitles(physicalSource, row.DestinationPath);
+        MoveFileWithCaseSafety(physicalSource, row.DestinationPath);
         foreach ((string subSource, string subDest) in companionSubtitles) {
             try {
                 bool subCaseRename = IsCaseOnlyRename(subSource, subDest);
@@ -415,8 +637,8 @@ public sealed class FileOrganizerService(
                     } catch { /* best-effort subtitle rollback before aborting */ }
                 }
                 try {
-                    if (isCaseOnlyRename || (File.Exists(row.DestinationPath) && !File.Exists(row.SourcePath)))
-                        MoveFileWithCaseSafety(row.DestinationPath, row.SourcePath);
+                    if (isCaseOnlyRename || (File.Exists(row.DestinationPath) && !File.Exists(physicalSource)))
+                        MoveFileWithCaseSafety(row.DestinationPath, physicalSource);
                 } catch { /* primary rollback failure handled below if needed */ }
                 throw;
             }
@@ -501,8 +723,8 @@ public sealed class FileOrganizerService(
                 }
             }
             try {
-                if (isCaseOnlyRename || (File.Exists(row.DestinationPath) && !File.Exists(row.SourcePath)))
-                    MoveFileWithCaseSafety(row.DestinationPath, row.SourcePath);
+                if (isCaseOnlyRename || (File.Exists(row.DestinationPath) && !File.Exists(physicalSource)))
+                    MoveFileWithCaseSafety(row.DestinationPath, physicalSource);
             } catch (Exception rollbackError) {
                 rollbackFailures.Add(rollbackError.Message);
             }
@@ -661,6 +883,7 @@ public sealed class FileOrganizerService(
                 : (hasLibraryType ? "COALESCE(l.LibraryType,'Standard')" : "'Standard'");
 
         bool hasOriginalFileName = await ColumnExistsAsync(c, "MediaFiles", "OriginalFileName");
+        bool hasPartIndex = await ColumnExistsAsync(c, "MediaFiles", "PartIndex");
         var filesByMovie = new Dictionary<long, List<MediaFileRow>>(movieIds.Length);
         int skippedMissingFiles = 0;
         await using (SqliteCommand query = c.CreateCommand()) {
@@ -671,7 +894,9 @@ public sealed class FileOrganizerService(
                          COALESCE(mf.LibraryId,0),
                          {(hasFolderRelPath ? "COALESCE(mf.FolderRelativePath,'')" : "''")},
                          COALESCE(mf.ExistsState,'Present'),
-                         {(hasOriginalFileName ? "COALESCE(mf.OriginalFileName,'')" : "''")}
+                         {(hasOriginalFileName ? "COALESCE(mf.OriginalFileName,'')" : "''")},
+                         COALESCE(mf.IsPrimary,0),
+                         {(hasPartIndex ? "mf.PartIndex" : "NULL")}
                     FROM MediaFiles mf
                     LEFT JOIN Libraries l ON l.Id=mf.LibraryId
                    WHERE mf.MovieId IN (SELECT value FROM json_each($ids)) AND mf.MediaType='Video'
@@ -680,7 +905,9 @@ public sealed class FileOrganizerService(
                 : $"""
                   SELECT mf.MovieId, mf.Id, mf.FilePath, COALESCE(mf.FileSize,0), 'Standard', 0, '',
                          COALESCE(mf.ExistsState,'Present'),
-                         {(hasOriginalFileName ? "COALESCE(mf.OriginalFileName,'')" : "''")}
+                         {(hasOriginalFileName ? "COALESCE(mf.OriginalFileName,'')" : "''")},
+                         COALESCE(mf.IsPrimary,0),
+                         {(hasPartIndex ? "mf.PartIndex" : "NULL")}
                     FROM MediaFiles mf
                    WHERE mf.MovieId IN (SELECT value FROM json_each($ids)) AND mf.MediaType='Video'
                    ORDER BY mf.MovieId, mf.IsPrimary DESC, mf.Id
@@ -696,8 +923,10 @@ public sealed class FileOrganizerService(
                 string filePath = r.GetString(2);
                 long libraryId = r.GetInt64(5);
                 string libRoot = ResolveLibraryRootForFile(filePath, libraryId, r.GetString(6), foldersByLibrary);
+                bool isPrimary = r.GetInt64(9) != 0;
+                int? partIndex = r.IsDBNull(10) ? null : Convert.ToInt32(r.GetInt64(10));
                 if (!filesByMovie.TryGetValue(movieId, out var list)) filesByMovie[movieId] = list = [];
-                list.Add(new(r.GetInt64(1), filePath, r.GetInt64(3), r.GetString(4), libRoot, r.GetString(8)));
+                list.Add(new(r.GetInt64(1), filePath, r.GetInt64(3), r.GetString(4), libRoot, r.GetString(8), isPrimary, partIndex));
             }
         }
 
@@ -738,36 +967,71 @@ public sealed class FileOrganizerService(
         }
 
         var knownTagAndActorNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var knownTagNamesOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var knownPreservableLabelNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var knownActorNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (useUncodedCleaning) {
-            foreach (string s in StarRatingTags) knownTagAndActorNames.Add(s);
-            foreach (string s in StatusBadgeTags) knownTagAndActorNames.Add(s);
-            foreach (string s in BuiltInCommonLabelNames) knownTagAndActorNames.Add(s);
+            foreach (string s in StarRatingTags) { knownTagNamesOnly.Add(s); knownTagAndActorNames.Add(s); }
+            foreach (string s in StatusBadgeTags) { knownTagNamesOnly.Add(s); knownTagAndActorNames.Add(s); }
+            foreach (string s in BuiltInCommonLabelNames) {
+                knownTagNamesOnly.Add(s);
+                knownTagAndActorNames.Add(s);
+                knownPreservableLabelNames.Add(s);
+            }
+            knownTagNamesOnly.Add(ManyActorsPlaceholder);
             knownTagAndActorNames.Add(ManyActorsPlaceholder);
             if (await SqlitePriority.TableExistsAsync(c, "Tags", token)) {
                 await using SqliteCommand tagCmd = c.CreateCommand();
                 tagCmd.CommandText = hasTagSource
-                    ? "SELECT Name FROM Tags WHERE COALESCE(Source,'User') IN ('User','LegacyLabel')"
-                    : "SELECT Name FROM Tags";
+                    ? "SELECT Name, COALESCE(Source,'User') FROM Tags"
+                    : "SELECT Name, 'User' FROM Tags";
                 await using SqliteDataReader tr = await tagCmd.ExecuteReaderAsync(token);
                 while (await tr.ReadAsync(token)) {
                     string name = tr.IsDBNull(0) ? string.Empty : tr.GetString(0).Trim();
-                    if (!string.IsNullOrEmpty(name)) knownTagAndActorNames.Add(name);
+                    string src = tr.IsDBNull(1) ? "User" : tr.GetString(1).Trim();
+                    if (string.IsNullOrEmpty(name)) continue;
+                    knownTagNamesOnly.Add(name);
+                    knownTagAndActorNames.Add(name);
+                    if ((src.Equals("User", StringComparison.OrdinalIgnoreCase) || src.Equals("LegacyLabel", StringComparison.OrdinalIgnoreCase))
+                        && !StarRatingTags.Contains(name)
+                        && !StatusBadgeTags.Contains(name)
+                        && !name.Equals(ManyActorsPlaceholder, StringComparison.OrdinalIgnoreCase)) {
+                        knownPreservableLabelNames.Add(name);
+                    }
                 }
             }
             foreach (CustomActorMatchInfo actor in customActors) {
-                if (!string.IsNullOrWhiteSpace(actor.Name)) knownTagAndActorNames.Add(actor.Name.Trim());
+                if (!string.IsNullOrWhiteSpace(actor.Name)) {
+                    string a = actor.Name.Trim();
+                    knownTagAndActorNames.Add(a);
+                    knownActorNames.Add(a);
+                }
                 foreach (string alias in actor.Aliases) {
-                    if (!string.IsNullOrWhiteSpace(alias)) knownTagAndActorNames.Add(alias.Trim());
+                    if (!string.IsNullOrWhiteSpace(alias)) {
+                        string al = alias.Trim();
+                        knownTagAndActorNames.Add(al);
+                        knownActorNames.Add(al);
+                    }
                 }
             }
             foreach (var list in linkedActorsByMovie.Values) {
                 foreach (CustomActorMatchInfo actor in list) {
-                    if (!string.IsNullOrWhiteSpace(actor.Name)) knownTagAndActorNames.Add(actor.Name.Trim());
+                    if (!string.IsNullOrWhiteSpace(actor.Name)) {
+                        string a = actor.Name.Trim();
+                        knownTagAndActorNames.Add(a);
+                        knownActorNames.Add(a);
+                    }
                     foreach (string alias in actor.Aliases) {
-                        if (!string.IsNullOrWhiteSpace(alias)) knownTagAndActorNames.Add(alias.Trim());
+                        if (!string.IsNullOrWhiteSpace(alias)) {
+                            string al = alias.Trim();
+                            knownTagAndActorNames.Add(al);
+                            knownActorNames.Add(al);
+                        }
                     }
                 }
             }
+            knownTagNamesOnly.ExceptWith(knownActorNames);
+            knownPreservableLabelNames.ExceptWith(knownActorNames);
         }
         bool hasJournalTable = useUncodedCleaning && await SqlitePriority.TableExistsAsync(c, "FileOperationJournal", token);
 
@@ -796,6 +1060,43 @@ public sealed class FileOrganizerService(
             List<CustomActorMatchInfo> linkedActors = linkedActorsByMovie.TryGetValue(movieId, out var foundLinked)
                 ? foundLinked
                 : [];
+            if (files.Count > 1) {
+                files.Sort((left, right) => {
+                    int lp = ExtractExplicitPartIndex(left.Path, left.PartIndex) ?? int.MaxValue;
+                    int rp = ExtractExplicitPartIndex(right.Path, right.PartIndex) ?? int.MaxValue;
+                    int cmp = lp.CompareTo(rp);
+                    if (cmp != 0) return cmp;
+                    cmp = (right.IsPrimary ? 1 : 0).CompareTo(left.IsPrimary ? 1 : 0);
+                    return cmp != 0 ? cmp : left.Id.CompareTo(right.Id);
+                });
+            }
+            int[] partNumbers = files.Count > 1 ? AssignPartNumbers(files) : [];
+
+            HashSet<string> movieKnownTagNamesOnly = useUncodedCleaning
+                ? new HashSet<string>(knownTagNamesOnly, StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> movieKnownTagAndActorNames = useUncodedCleaning
+                ? new HashSet<string>(knownTagAndActorNames, StringComparer.OrdinalIgnoreCase)
+                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (useUncodedCleaning) {
+                AddMovieOwnTokens(movieKnownTagNamesOnly, values.Labels);
+                AddMovieOwnTokens(movieKnownTagNamesOnly, values.Categories);
+                foreach (string t in movieKnownTagNamesOnly) movieKnownTagAndActorNames.Add(t);
+                AddMovieOwnTokens(movieKnownTagAndActorNames, values.Actors);
+                foreach (CustomActorMatchInfo actor in linkedActors) {
+                    if (!string.IsNullOrWhiteSpace(actor.Name)) {
+                        movieKnownTagNamesOnly.Remove(actor.Name.Trim());
+                        movieKnownTagAndActorNames.Add(actor.Name.Trim());
+                    }
+                    foreach (string alias in actor.Aliases) {
+                        if (!string.IsNullOrWhiteSpace(alias)) {
+                            movieKnownTagNamesOnly.Remove(alias.Trim());
+                            movieKnownTagAndActorNames.Add(alias.Trim());
+                        }
+                    }
+                }
+            }
+
             UncodedCleanResult? movieGibberishClean = null;
             bool movieGibberishRecovered = false;
 
@@ -803,7 +1104,7 @@ public sealed class FileOrganizerService(
                 MediaFileRow file = files[index];
                 string targetDir = destination ?? Path.GetDirectoryName(file.Path)!;
                 string ext = Path.GetExtension(file.Path);
-                string partSuffix = files.Count > 1 ? $"-part{index + 1}" : string.Empty;
+                string partSuffix = files.Count > 1 ? $"-part{partNumbers[index]}" : string.Empty;
 
                 if (customFileNames is not null
                     && customFileNames.TryGetValue(file.Id, out string? rawOverride)
@@ -879,6 +1180,7 @@ public sealed class FileOrganizerService(
 
                     UncodedCleanResult clean;
                     bool recoveredFromHistory = false;
+                    string currentFileStem = Path.GetFileNameWithoutExtension(file.Path).Trim();
                     if (movieGibberishClean is not null) {
                         clean = movieGibberishClean;
                         recoveredFromHistory = movieGibberishRecovered;
@@ -896,13 +1198,12 @@ public sealed class FileOrganizerService(
                             cleanContext.BatchNumberCounters[kvp.Key] = kvp.Value;
 
                         string dbTitle = values.Title.Trim();
-                        string currentFileStem = Path.GetFileNameWithoutExtension(file.Path).Trim();
                         string originalFileStem = !string.IsNullOrWhiteSpace(file.OriginalFileName)
                             ? Path.GetFileNameWithoutExtension(file.OriginalFileName).Trim()
                             : string.Empty;
                         bool IsUsableStem(string candidate) =>
                             !string.IsNullOrWhiteSpace(candidate)
-                            && !UncodedTitleCleaner.IsBrokenTagOnlyStem(candidate, dirtyCodeTrimmed, knownTagAndActorNames);
+                            && !UncodedTitleCleaner.IsBrokenTagOnlyStem(candidate, dirtyCodeTrimmed, movieKnownTagAndActorNames, movieKnownTagNamesOnly, allowSingleTag: true);
 
                         string inputStem;
                         if (IsUsableStem(dbTitle)) {
@@ -914,7 +1215,7 @@ public sealed class FileOrganizerService(
                             recoveredFromHistory = true;
                         } else {
                             string? journalStem = hasJournalTable
-                                ? await FindRecoveredJournalStemAsync(c, file.Id, dirtyCodeTrimmed, knownTagAndActorNames, token)
+                                ? await FindRecoveredJournalStemAsync(c, file.Id, dirtyCodeTrimmed, movieKnownTagAndActorNames, movieKnownTagNamesOnly, token)
                                 : null;
                             if (!string.IsNullOrWhiteSpace(journalStem)) {
                                 inputStem = journalStem;
@@ -927,20 +1228,12 @@ public sealed class FileOrganizerService(
                         }
 
                         if (settings.EnableGibberishNumbering
-                            && UncodedTitleCleaner.TryExtractLeadingPureNumericFromTaggedStem(inputStem, knownTagAndActorNames, out string numericLead)) {
+                            && UncodedTitleCleaner.TryExtractLeadingPureNumericFromTaggedStem(inputStem, movieKnownTagAndActorNames, out string numericLead)) {
                             inputStem = numericLead;
                         } else if (inputStem.Contains('+', StringComparison.Ordinal)
                             && !UncodedTitleCleaner.IsBrokenLegacyTagName(inputStem)
-                            && !UncodedTitleCleaner.IsBrokenTagOnlyStem(inputStem, dirtyCodeTrimmed, knownTagAndActorNames)) {
-                            var movieOwnTagAndActorNames = new HashSet<string>(knownTagAndActorNames, StringComparer.OrdinalIgnoreCase);
-                            AddMovieOwnTokens(movieOwnTagAndActorNames, values.Labels);
-                            AddMovieOwnTokens(movieOwnTagAndActorNames, values.Actors);
-                            foreach (CustomActorMatchInfo actor in linkedActors) {
-                                if (!string.IsNullOrWhiteSpace(actor.Name)) movieOwnTagAndActorNames.Add(actor.Name.Trim());
-                                foreach (string alias in actor.Aliases) {
-                                    if (!string.IsNullOrWhiteSpace(alias)) movieOwnTagAndActorNames.Add(alias.Trim());
-                                }
-                            }
+                            && !UncodedTitleCleaner.IsBrokenTagOnlyStem(inputStem, dirtyCodeTrimmed, movieKnownTagAndActorNames, movieKnownTagNamesOnly, allowSingleTag: true)) {
+                            var movieOwnTagAndActorNames = new HashSet<string>(movieKnownTagAndActorNames, StringComparer.OrdinalIgnoreCase);
                             string starTag = FormatStarRating(values.UserRating, values.Labels);
                             if (!string.IsNullOrEmpty(starTag)) movieOwnTagAndActorNames.Add(starTag);
                             movieOwnTagAndActorNames.Add(ManyActorsPlaceholder);
@@ -970,7 +1263,48 @@ public sealed class FileOrganizerService(
 
                     // Deduplicate labels, star ratings & actor names already represented in CleanStem
                     var stemTokens = SplitStemPlusTokens(clean.CleanStem);
-                    string filteredLabels = FilterRedundantLabels(values.Labels, clean.CleanStem, clean.DetectedActorName, linkedActors);
+                    var preservedTags = new List<string>();
+                    string effectiveRawLabels = values.Labels;
+                    if (recoveredFromHistory
+                        && currentFileStem.Contains('+', StringComparison.Ordinal)
+                        && UncodedTitleCleaner.IsBrokenTagOnlyStem(currentFileStem, dirtyCodeTrimmed, movieKnownTagAndActorNames, movieKnownTagNamesOnly, allowSingleTag: true)) {
+                        var existingLabelSet = new HashSet<string>(
+                            values.Labels.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+                            StringComparer.OrdinalIgnoreCase);
+                        var movieActorTokens = new HashSet<string>(
+                            values.Actors.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+                            StringComparer.OrdinalIgnoreCase);
+                        foreach (CustomActorMatchInfo actor in linkedActors) {
+                            if (!string.IsNullOrWhiteSpace(actor.Name)) movieActorTokens.Add(actor.Name.Trim());
+                            foreach (string alias in actor.Aliases) {
+                                if (!string.IsNullOrWhiteSpace(alias)) movieActorTokens.Add(alias.Trim());
+                            }
+                        }
+                        if (!string.IsNullOrWhiteSpace(clean.DetectedActorName))
+                            movieActorTokens.Add(clean.DetectedActorName.Trim());
+                        var seenPreserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (string seg in currentFileStem.Trim('+', '-', ' ').Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
+                            if (seg == "0"
+                                || StarRatingTags.Contains(seg)
+                                || StatusBadgeTags.Contains(seg)
+                                || seg.Equals(ManyActorsPlaceholder, StringComparison.OrdinalIgnoreCase)) {
+                                continue;
+                            }
+                            if (!knownPreservableLabelNames.Contains(seg) && !movieKnownTagNamesOnly.Contains(seg))
+                                continue;
+                            if (existingLabelSet.Contains(seg) || movieActorTokens.Contains(seg) || stemTokens.Contains(seg))
+                                continue;
+                            if (seenPreserved.Add(seg))
+                                preservedTags.Add(seg);
+                        }
+                        if (preservedTags.Count > 0) {
+                            effectiveRawLabels = string.IsNullOrWhiteSpace(values.Labels)
+                                ? string.Join(" - ", preservedTags)
+                                : $"{values.Labels} - {string.Join(" - ", preservedTags)}";
+                        }
+                    }
+
+                    string filteredLabels = FilterRedundantLabels(effectiveRawLabels, clean.CleanStem, clean.DetectedActorName, linkedActors);
                     string starWord = FormatStarRating(values.UserRating, values.Labels);
                     bool stemAlreadyHasStar = !string.IsNullOrEmpty(starWord) && stemTokens.Contains(starWord);
                     bool uncodedTemplateHasRating = uncodedTemplate.Contains("{Rating}", StringComparison.OrdinalIgnoreCase);
@@ -992,7 +1326,11 @@ public sealed class FileOrganizerService(
                     string target = Path.Combine(targetDir, finalFileName);
                     string finalStemWithoutExt = Path.GetFileNameWithoutExtension(finalFileName);
                     existingStems.Add(finalStemWithoutExt);
-                    string effectiveReason = recoveredFromHistory ? $"已从原始文件名恢复标题；{clean.Reason}" : clean.Reason;
+                    var reasonParts = new List<string>();
+                    if (recoveredFromHistory) reasonParts.Add("已从原始文件名恢复标题");
+                    if (preservedTags.Count > 0) reasonParts.Add($"保留旧名标签：{string.Join("、", preservedTags)}");
+                    if (!string.IsNullOrWhiteSpace(clean.Reason)) reasonParts.Add(clean.Reason);
+                    string effectiveReason = string.Join("；", reasonParts);
 
                     drafts.Add(new(
                         movieId,
@@ -1037,6 +1375,8 @@ public sealed class FileOrganizerService(
         var items = new List<OrganizerItem>(drafts.Count);
         string operation = destination is null ? "Rename" : "MoveAndRename";
         int alreadyRenamedCount = 0;
+        var activeDrafts = new List<DraftItem>(drafts.Count);
+        var batchVacatedByPath = new Dictionary<string, long>(PathComparer);
         foreach (var draft in drafts) {
             bool sameExistingPath = File.Exists(draft.Source)
                 && string.Equals(Path.GetFullPath(draft.Source), Path.GetFullPath(draft.Target), StringComparison.Ordinal);
@@ -1044,12 +1384,25 @@ public sealed class FileOrganizerService(
                 alreadyRenamedCount++;
                 continue;
             }
-            string? conflict = ValidateCurrent(draft.Source, draft.Target);
+            activeDrafts.Add(draft);
+            if (!sameExistingPath
+                && batchTargetCounts.GetValueOrDefault(draft.NormalizedTarget, 0) == 1
+                && File.Exists(draft.Source)) {
+                string normSrc = NormalizePath(draft.Source);
+                if (!batchVacatedByPath.ContainsKey(normSrc))
+                    batchVacatedByPath[normSrc] = draft.FileId;
+            }
+        }
+        var batchVacatedSet = batchVacatedByPath.Keys.ToHashSet(PathComparer);
+
+        foreach (var draft in activeDrafts) {
+            string? conflict = ValidateCurrent(draft.Source, draft.Target, batchVacatedSet);
             if (conflict is null && batchTargetCounts.GetValueOrDefault(draft.NormalizedTarget, 0) > 1) {
                 conflict = "同批次存在重复目标路径，请修改文件名后再执行。";
             }
             if (conflict is null && existingPaths.TryGetValue(draft.NormalizedTarget, out var matchingIds)
-                && matchingIds.Any(id => id != draft.FileId)) {
+                && matchingIds.Any(id => id != draft.FileId
+                    && !(batchVacatedByPath.TryGetValue(draft.NormalizedTarget, out long vacatingId) && vacatingId == id))) {
                 conflict = "数据库中已有相同目标路径，禁止覆盖。";
             }
             items.Add(new(
@@ -1090,10 +1443,51 @@ public sealed class FileOrganizerService(
     internal const string ManyActorsPlaceholder = "多位演员";
 
     private static readonly string[] BuiltInCommonLabelNames = [
-        "短片", "国产", "欧美", "日韩", "无码", "有码", "字幕", "AI-破解", "骑兵", "步兵",
-        "不露脸", "白虎", "丝袜", "制服", "大屌", "高颜值", "好身材", "持续", "多人", "剧情",
-        "特写", "口交"
+        "短片", "国产", "欧美", "日韩", "外国", "无码", "有码", "字幕", "国语", "中字",
+        "AI-破解", "换脸AI", "骑兵", "步兵", "不露脸", "白虎", "丝袜", "黑丝", "白丝", "肉丝",
+        "制服", "紧身裤", "大屌", "高颜值", "好身材", "好身材大长腿", "娇小可爱清纯", "清纯", "纯欲", "反差",
+        "萝莉", "人妻", "少妇", "熟女", "御姐", "巨乳", "大奶", "持续", "持续输出", "多人",
+        "双飞", "群P", "剧情", "特写", "口交", "足交", "内射", "中出", "潮吹", "颜射",
+        "后入", "爆操", "强制", "按摩", "调教", "露出", "偷拍", "自拍", "探花", "主播",
+        "网红", "福利姬", "母狗", "绿帽", "乱伦", "重命名", "寻找出处"
     ];
+
+    private static readonly Regex ExplicitPartSuffixRegex = new(
+        @"(?:[-_\s]part|[-_]cd|[-_]disc)(\d+)$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    internal static int? ExtractExplicitPartIndex(string filePath, int? dbPartIndex)
+    {
+        string stem = Path.GetFileNameWithoutExtension(filePath);
+        if (!string.IsNullOrWhiteSpace(stem)) {
+            Match match = ExplicitPartSuffixRegex.Match(stem);
+            if (match.Success
+                && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int parsed)
+                && parsed is >= 1 and <= 99) {
+                return parsed;
+            }
+        }
+        return dbPartIndex is >= 1 and <= 99 ? dbPartIndex : null;
+    }
+
+    private static int[] AssignPartNumbers(IReadOnlyList<MediaFileRow> files)
+    {
+        var assigned = new int[files.Count];
+        var used = new HashSet<int>();
+        for (int i = 0; i < files.Count; i++) {
+            int? explicitPart = ExtractExplicitPartIndex(files[i].Path, files[i].PartIndex);
+            if (explicitPart is int p && used.Add(p))
+                assigned[i] = p;
+        }
+        int next = 1;
+        for (int i = 0; i < files.Count; i++) {
+            if (assigned[i] > 0) continue;
+            while (used.Contains(next)) next++;
+            assigned[i] = next;
+            used.Add(next);
+        }
+        return assigned;
+    }
 
     private static readonly HashSet<string> StarRatingTags = new(["五星", "四星", "三星", "二星", "一星"], StringComparer.Ordinal);
     private static readonly HashSet<string> StatusBadgeTags = new(["新加入", "已收藏", "我的收藏"], StringComparer.Ordinal);
@@ -1238,6 +1632,7 @@ public sealed class FileOrganizerService(
         long mediaFileId,
         string? dirtyCodeTrimmed,
         IReadOnlySet<string> knownTagAndActorNames,
+        IReadOnlySet<string> knownTagNamesOnly,
         CancellationToken token)
     {
         await using SqliteCommand cmd = c.CreateCommand();
@@ -1250,7 +1645,7 @@ public sealed class FileOrganizerService(
             if (string.IsNullOrWhiteSpace(sourcePath)) continue;
             string stem = Path.GetFileNameWithoutExtension(sourcePath).Trim();
             if (!string.IsNullOrWhiteSpace(stem)
-                && !UncodedTitleCleaner.IsBrokenTagOnlyStem(stem, dirtyCodeTrimmed, knownTagAndActorNames)) {
+                && !UncodedTitleCleaner.IsBrokenTagOnlyStem(stem, dirtyCodeTrimmed, knownTagAndActorNames, knownTagNamesOnly, allowSingleTag: true)) {
                 return stem;
             }
         }
@@ -1471,14 +1866,18 @@ public sealed class FileOrganizerService(
         if (cleaned.Contains('{') || cleaned.Contains('}')) throw new ArgumentException("重命名模板包含不支持的字段。");
     }
 
-    private static string? ValidateCurrent(string source, string destination)
+    private static string? ValidateCurrent(string source, string destination, IReadOnlySet<string>? batchVacatedTargets = null)
     {
         if (!File.Exists(source)) return "源文件不存在或磁盘不可用。";
         string fullSource = Path.GetFullPath(source);
         string fullDest = Path.GetFullPath(destination);
         bool isCaseOnlyRename = IsCaseOnlyRename(fullSource, fullDest);
         if (string.Equals(fullSource, fullDest, StringComparison.Ordinal)) return "源路径与目标路径相同。";
-        if (!isCaseOnlyRename && (File.Exists(destination) || Directory.Exists(destination))) return "目标已存在，禁止覆盖。";
+        if (!isCaseOnlyRename
+            && (File.Exists(destination) || Directory.Exists(destination))
+            && !(batchVacatedTargets?.Contains(NormalizePath(destination)) ?? false)) {
+            return "目标已存在，禁止覆盖。";
+        }
         string? root = Path.GetPathRoot(destination);
         if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return "目标磁盘或共享路径不可用。";
         return null;
@@ -1579,7 +1978,7 @@ public sealed class FileOrganizerService(
     }
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
 
-    private sealed record MediaFileRow(long Id, string Path, long Size, string LibraryType, string LibraryRoot, string OriginalFileName = "");
+    private sealed record MediaFileRow(long Id, string Path, long Size, string LibraryType, string LibraryRoot, string OriginalFileName = "", bool IsPrimary = false, int? PartIndex = null);
 
     private sealed record DraftItem(
         long MovieId,

@@ -1111,6 +1111,10 @@ public static partial class UncodedTitleCleaner
     [GeneratedRegex(@"[\u4e00-\u9fa5]")]
     private static partial Regex CjkCharRegex();
 
+    private static readonly HashSet<string> PlaceholderDbTitles = new([
+        "未命名", "未命名影片", "无标题", "untitled", "unnamed", "no title", "no-title", "no_title"
+    ], StringComparer.OrdinalIgnoreCase);
+
     internal static bool IsBrokenLegacyTagName(string? rawStem) =>
         !string.IsNullOrWhiteSpace(rawStem) && BrokenLegacyTagNameRegex().IsMatch(rawStem.Trim());
 
@@ -1133,14 +1137,30 @@ public static partial class UncodedTitleCleaner
     internal static bool IsBrokenTagOnlyStem(
         string? rawStem,
         string? dirtyCodeTrimmed,
-        IReadOnlySet<string> knownTagAndActorNames)
+        IReadOnlySet<string> knownTagAndActorNames) =>
+        IsBrokenTagOnlyStem(rawStem, dirtyCodeTrimmed, knownTagAndActorNames, null, allowSingleTag: false);
+
+    internal static bool IsBrokenTagOnlyStem(
+        string? rawStem,
+        string? dirtyCodeTrimmed,
+        IReadOnlySet<string> knownTagAndActorNames,
+        IReadOnlySet<string>? knownTagNamesOnly,
+        bool allowSingleTag = false)
     {
         string s = rawStem?.Trim() ?? string.Empty;
         if (s.Length == 0) return false;
         if (IsBrokenLegacyTagName(s)) return true;
 
         string trimmed = s.Trim('+', '-', ' ');
-        if (trimmed.Length == 0) return true;
+        if (trimmed.Length == 0 || PlaceholderDbTitles.Contains(trimmed))
+            return true;
+
+        if ((s[0] is '+' or '-') && knownTagNamesOnly is not null) {
+            string[] leadTokens = trimmed.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            int idx = leadTokens.Length > 0 && leadTokens[0] == "0" ? 1 : 0;
+            if (idx < leadTokens.Length && knownTagNamesOnly.Contains(leadTokens[idx]))
+                return true;
+        }
 
         if (!string.IsNullOrWhiteSpace(dirtyCodeTrimmed)
             && (trimmed.Equals(dirtyCodeTrimmed, StringComparison.OrdinalIgnoreCase)
@@ -1150,12 +1170,30 @@ public static partial class UncodedTitleCleaner
 
         if (trimmed.Contains('+', StringComparison.Ordinal)) {
             string[] segments = trimmed.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (segments.Length >= 2 && segments.All(seg => seg == "0" || knownTagAndActorNames.Contains(seg)))
+            if (segments.Length >= 2
+                && segments.All(seg => seg == "0" || knownTagAndActorNames.Contains(seg))
+                && (knownTagNamesOnly is null || segments.Any(seg => knownTagNamesOnly.Contains(seg)))) {
+                return true;
+            }
+            return false;
+        }
+
+        if (knownTagNamesOnly is not null) {
+            string[] sepSegments = trimmed.Contains(" - ", StringComparison.Ordinal)
+                ? trimmed.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                : TagDelimiterRegex().Split(trimmed).Where(seg => !string.IsNullOrWhiteSpace(seg)).ToArray();
+            if (sepSegments.Length >= 2 && sepSegments.All(seg => seg == "0" || knownTagNamesOnly.Contains(seg)))
+                return true;
+
+            if (allowSingleTag && knownTagNamesOnly.Contains(trimmed))
                 return true;
         }
 
         return false;
     }
+
+    [GeneratedRegex(@"[、,，\s]+")]
+    private static partial Regex TagDelimiterRegex();
 
     [GeneratedRegex(@"^[+\-](?:0\+)?(?:五星|四星|三星|二星|一星|不露脸)")]
     private static partial Regex BrokenLegacyTagNameRegex();
