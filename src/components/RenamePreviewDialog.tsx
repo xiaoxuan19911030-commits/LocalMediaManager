@@ -33,6 +33,7 @@ import { formatVisibleDir, formatVisiblePath, useVisiblePathMappings } from '@/s
 import { pathBaseName } from '@/utils/format'
 import { suggestLearnRules } from '@/utils/renameLearning'
 import { createRenamePreviewTaskTracker } from '@/utils/renamePreviewLifecycle'
+import { groupOrganizerPreviewItems } from '@/utils/renamePreviewGrouping'
 import { renameTemplateDisplay, renameTemplateValue } from '@/utils/renameTemplate'
 import type { OrganizerItem, OrganizerLaunchResult, OrganizerLearnRule, OrganizerPreview } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
@@ -100,6 +101,8 @@ export function RenamePreviewDialog({
   const [draftCodedTemplate, setDraftCodedTemplate] = useState('')
   const [draftUncodedTemplate, setDraftUncodedTemplate] = useState('')
   const [filterMode, setFilterMode] = useState<'all' | 'issue'>('all')
+  const [shortVideoCollapsed, setShortVideoCollapsed] = useState(false)
+  const [shortenedCollapsed, setShortenedCollapsed] = useState(false)
   const [codedCollapsed, setCodedCollapsed] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [editingDraft, setEditingDraft] = useState('')
@@ -134,6 +137,8 @@ export function RenamePreviewDialog({
       setSubmitting(false)
       setRulesOpen(false)
       setFilterMode('all')
+      setShortVideoCollapsed(false)
+      setShortenedCollapsed(false)
       setCodedCollapsed(false)
       setEditingId(null)
       setEditingDraft('')
@@ -423,14 +428,96 @@ export function RenamePreviewDialog({
   const visibleItems = filterMode === 'issue' && issueCount > 0
     ? allItems.filter((item) => hasUnresolvedConflict(item) || item.needsManualAttention)
     : allItems
-  const uncodedTotal = allItems.filter((item) => item.ruleKind === 'Uncoded').length
-  const codedTotal = allItems.length - uncodedTotal
-  const uncodedItems = visibleItems.filter((item) => item.ruleKind === 'Uncoded')
-  const codedItems = visibleItems.filter((item) => item.ruleKind !== 'Uncoded')
-  const hasBothGroups = uncodedItems.length > 0 && codedItems.length > 0
-  const codedConflictCount = codedItems.filter((item) => hasUnresolvedConflict(item)).length
+  const gibberishPrefix = renameSettings?.gibberishPrefix || '短视频'
+  const allGrouped = useMemo(
+    () => groupOrganizerPreviewItems(allItems, gibberishPrefix),
+    [allItems, gibberishPrefix],
+  )
+  const visibleGrouped = useMemo(
+    () => groupOrganizerPreviewItems(visibleItems, gibberishPrefix),
+    [visibleItems, gibberishPrefix],
+  )
+  const groupSummaryParts = [
+    allGrouped.shortVideo.length > 0 ? `短视频 ${allGrouped.shortVideo.length}` : null,
+    allGrouped.shortened.length > 0 ? `标题缩写 ${allGrouped.shortened.length}` : null,
+    allGrouped.coded.length > 0 ? `标准番号 ${allGrouped.coded.length}` : null,
+  ].filter((part): part is string => Boolean(part))
+  const groupSummaryText = groupSummaryParts.join(' · ')
 
   const canConfirm = Boolean(preview) && (isDirty || effectiveValidCount > 0)
+
+  const renderBucketSection = (
+    key: string,
+    items: OrganizerItem[],
+    title: string,
+    stableSubtitle: string,
+    tone: 'info' | 'warning' | 'primary',
+    collapsed: boolean,
+    onToggleCollapse: () => void,
+    hasTopBorder: boolean,
+  ) => {
+    if (items.length === 0) return null
+    const conflictCount = items.filter((item) => hasUnresolvedConflict(item)).length
+    return (
+      <Box key={key}>
+        <Box
+          component="button"
+          type="button"
+          onClick={onToggleCollapse}
+          sx={{
+            width: '100%',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            px: 2,
+            py: 0.75,
+            border: 0,
+            borderTop: hasTopBorder ? 1 : 0,
+            borderBottom: 1,
+            borderColor: 'divider',
+            bgcolor: tone === 'primary' ? 'action.hover' : alpha(theme.palette[tone].main, 0.08),
+            cursor: 'pointer',
+            textAlign: 'left',
+            font: 'inherit',
+            '&:hover': {
+              bgcolor: tone === 'primary' ? 'action.selected' : alpha(theme.palette[tone].main, 0.14),
+            },
+          }}
+        >
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+            <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: `${tone}.main`, flexShrink: 0 }} />
+            <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }}>
+              {title} ({items.length})
+            </Typography>
+            {conflictCount > 0 ? (
+              <Box component="span" sx={softBadgeSx('error')}>
+                {conflictCount} 项冲突
+              </Box>
+            ) : (
+              <Typography variant="caption" color="text.secondary">
+                {stableSubtitle}
+              </Typography>
+            )}
+          </Stack>
+          <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center', color: 'text.secondary' }}>
+            <Typography variant="caption">{collapsed ? '展开' : '收起'}</Typography>
+            <ExpandMoreRoundedIcon
+              sx={{
+                fontSize: 16,
+                transform: collapsed ? 'none' : 'rotate(180deg)',
+                transition: 'transform 150ms',
+              }}
+            />
+          </Stack>
+        </Box>
+        <Collapse in={!collapsed}>
+          <Stack divider={<Divider />}>
+            {items.map(renderRow)}
+          </Stack>
+        </Collapse>
+      </Box>
+    )
+  }
 
   const softBadgeSx = (tone: 'success' | 'error' | 'warning' | 'primary') => ({
     px: 1,
@@ -769,8 +856,8 @@ export function RenamePreviewDialog({
                       <FolderRoundedIcon sx={{ fontSize: 16, color: 'text.secondary', flexShrink: 0 }} />
                       <Typography variant="caption" color="text.secondary" noWrap>
                         {uniqueDirectories.length <= 1
-                          ? `目录：${uniqueDirectories[0] || '原目录'}${hasBothGroups ? `（共 ${allItems.length} 项：无番号 ${uncodedTotal} · 有番号 ${codedTotal}）` : ''}`
-                          : `涉及 ${uniqueDirectories.length} 个目录（共 ${allItems.length} 项${hasBothGroups ? `：无番号 ${uncodedTotal} · 有番号 ${codedTotal}` : ''}）`}
+                          ? `目录：${uniqueDirectories[0] || '原目录'}${groupSummaryText ? `（共 ${allItems.length} 项：${groupSummaryText}）` : ''}`
+                          : `涉及 ${uniqueDirectories.length} 个目录（共 ${allItems.length} 项${groupSummaryText ? `：${groupSummaryText}` : ''}）`}
                       </Typography>
                     </Stack>
                   </Tooltip>
@@ -795,7 +882,12 @@ export function RenamePreviewDialog({
                       </Button>
                       <Button
                         size="small"
-                        onClick={() => { setFilterMode('issue'); setCodedCollapsed(false) }}
+                        onClick={() => {
+                          setFilterMode('issue')
+                          setShortVideoCollapsed(false)
+                          setShortenedCollapsed(false)
+                          setCodedCollapsed(false)
+                        }}
                         sx={{
                           px: 1,
                           py: 0.2,
@@ -814,95 +906,35 @@ export function RenamePreviewDialog({
               </>
             )}
 
-            {uncodedItems.length > 0 && (
-              <Box>
-                {(hasBothGroups || allItems.length > 1) && (
-                  <Box
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      px: 2,
-                      py: 0.75,
-                      bgcolor: alpha(theme.palette.warning.main, 0.08),
-                      borderBottom: 1,
-                      borderColor: 'divider',
-                    }}
-                  >
-                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                      <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: 'warning.main' }} />
-                      <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.primary' }}>
-                        无番号影片 · 需重点核对 ({uncodedItems.length})
-                      </Typography>
-                    </Stack>
-                    <Typography variant="caption" color="text.secondary">
-                      优先展示
-                    </Typography>
-                  </Box>
-                )}
-                <Stack divider={<Divider />}>
-                  {uncodedItems.map(renderRow)}
-                </Stack>
-              </Box>
+            {renderBucketSection(
+              'shortVideo',
+              visibleGrouped.shortVideo,
+              '短视频编号 · 自动编号',
+              '乱码 / 纯数字 / 占位名',
+              'info',
+              shortVideoCollapsed,
+              () => setShortVideoCollapsed((prev) => !prev),
+              false,
             )}
-
-            {codedItems.length > 0 && (
-              <Box>
-                {hasBothGroups && (
-                  <Box
-                    component="button"
-                    type="button"
-                    onClick={() => setCodedCollapsed((prev) => !prev)}
-                    sx={{
-                      width: '100%',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      px: 2,
-                      py: 0.75,
-                      border: 0,
-                      borderTop: 1,
-                      borderBottom: 1,
-                      borderColor: 'divider',
-                      bgcolor: 'action.hover',
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                      font: 'inherit',
-                      '&:hover': { bgcolor: 'action.selected' },
-                    }}
-                  >
-                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                      <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
-                        有番号影片 · 标准规则 ({codedItems.length})
-                      </Typography>
-                      {codedConflictCount > 0 ? (
-                        <Box component="span" sx={softBadgeSx('error')}>
-                          {codedConflictCount} 项冲突
-                        </Box>
-                      ) : (
-                        <Typography variant="caption" color="text.disabled">
-                          规则稳定
-                        </Typography>
-                      )}
-                    </Stack>
-                    <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center', color: 'text.secondary' }}>
-                      <Typography variant="caption">{codedCollapsed ? '展开' : '收起'}</Typography>
-                      <ExpandMoreRoundedIcon
-                        sx={{
-                          fontSize: 16,
-                          transform: codedCollapsed ? 'none' : 'rotate(180deg)',
-                          transition: 'transform 150ms',
-                        }}
-                      />
-                    </Stack>
-                  </Box>
-                )}
-                <Collapse in={!hasBothGroups || !codedCollapsed}>
-                  <Stack divider={<Divider />}>
-                    {codedItems.map(renderRow)}
-                  </Stack>
-                </Collapse>
-              </Box>
+            {renderBucketSection(
+              'shortened',
+              visibleGrouped.shortened,
+              '标题缩写 · 无番号精简',
+              '优先核对',
+              'warning',
+              shortenedCollapsed,
+              () => setShortenedCollapsed((prev) => !prev),
+              visibleGrouped.shortVideo.length > 0,
+            )}
+            {renderBucketSection(
+              'coded',
+              visibleGrouped.coded,
+              '标准番号 · 标准规则',
+              '规则稳定',
+              'primary',
+              codedCollapsed,
+              () => setCodedCollapsed((prev) => !prev),
+              visibleGrouped.shortVideo.length > 0 || visibleGrouped.shortened.length > 0,
             )}
 
             {(hasUncodedOrEdited || detectedActorCount > 0) && (

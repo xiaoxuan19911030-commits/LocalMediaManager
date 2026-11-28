@@ -68,11 +68,12 @@ test('SettingsPage streamlines rename section, merges noise switches, and preser
   assert.doesNotMatch(settingsSource, /去除无意义标点与装饰符号/)
 })
 
-test('RenamePreviewDialog groups uncoded first, keeps rules collapsible in Chinese, and supports inline editing', () => {
+test('RenamePreviewDialog groups into shortVideo, shortened, and coded buckets, keeps rules collapsible in Chinese, and supports inline editing', () => {
   const source = readFileSync(resolve('src/components/RenamePreviewDialog.tsx'), 'utf8')
   assert.match(source, /renameTemplateDisplay/)
-  assert.match(source, /无番号影片 · 需重点核对/)
-  assert.match(source, /有番号影片 · 标准规则/)
+  assert.match(source, /短视频编号 · 自动编号/)
+  assert.match(source, /标题缩写 · 无番号精简/)
+  assert.match(source, /标准番号 · 标准规则/)
   assert.match(source, /全部恢复/)
   assert.match(source, /调整规则/)
 })

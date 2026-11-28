@@ -967,6 +967,157 @@ public sealed class UncodedRenameEngineTests : IAsyncLifetime
 
         Assert.Equal("短视频0007+三星+白虎+国产+短片+不露脸.mp4", Path.GetFileName(item1.DestinationPath));
         Assert.Equal("短视频0008.mp4", Path.GetFileName(item2.DestinationPath));
+        Assert.True(item1.IsAutoNumbered);
+        Assert.True(item2.IsAutoNumbered);
+    }
+
+    [Fact]
+    public void RealWorldAuditFixesProtectDateAgeAndCodedSuffixWhileNumberingPlaceholders()
+    {
+        var context = new UncodedCleanContext {
+            Settings = RenameSettingsDto.Default with {
+                InformationSeparator = "+",
+                ListSeparator = "+",
+                CleanNoiseWords = true,
+                StripMeaninglessSymbols = true,
+                EnableGibberishNumbering = true,
+                GibberishPrefix = "短视频",
+                GibberishDigits = 4,
+                MaxTitleWidth = 40,
+            },
+        };
+
+        // 2-digit year/age numbers before CJK quantifiers must never be stripped as track numbers
+        UncodedCleanResult ageResult = UncodedTitleCleaner.Clean("【粉色情人】00后瑜伽老师极品身材", ".mp4", context);
+        Assert.Equal("粉色情人-00后瑜伽老师极品身材", ageResult.CleanStem);
+        UncodedCleanResult yearResult = UncodedTitleCleaner.Clean("【母狗俱乐部】08年小母狗", ".mp4", context);
+        Assert.Equal("母狗俱乐部-08年小母狗", yearResult.CleanStem);
+        UncodedCleanResult monthResult = UncodedTitleCleaner.Clean("『韦小宝』01月增强版甄选-测试", ".mp4", context);
+        Assert.StartsWith("韦小宝-01月增强版甄选", monthResult.CleanStem);
+        UncodedCleanResult teenResult = UncodedTitleCleaner.Clean("[评选]18岁深圳学妹", ".mp4", context);
+        Assert.Equal("评选18岁深圳学妹", teenResult.CleanStem);
+
+        // Actual 2-digit track number prefix still strips cleanly
+        UncodedCleanResult trackResult = UncodedTitleCleaner.Clean("『热带鱼』07徐州极品鲍鱼", ".mp4", context);
+        Assert.Equal("热带鱼-徐州极品鲍鱼", trackResult.CleanStem);
+
+        // Non-creator action/quality brackets should not be promoted as protagonist
+        UncodedCleanResult speedResult = UncodedTitleCleaner.Clean("【加速】姐夫JFgege（8分钟）", ".mp4", context);
+        Assert.DoesNotContain("加速-", speedResult.CleanStem);
+        UncodedCleanResult studioAndAd = UncodedTitleCleaner.Clean("【精品国产】【91沈先生】约操小姐姐", ".mp4", context);
+        Assert.StartsWith("91沈先生-", studioAndAd.CleanStem);
+
+        // Coded-with-suffix & readable suffix tokens must NOT be misclassified as gibberish
+        foreach (string preserveStem in new[] { "SSIS-413_restored", "SSIS-698_restored", "MKBD_S03-MaRieS", "Chizuru-2-FcSGvBDJ" }) {
+            UncodedCleanResult preserved = UncodedTitleCleaner.Clean(preserveStem, ".mp4", context);
+            Assert.False(preserved.IsGibberish, $"Expected '{preserveStem}' NOT to become gibberish, got '{preserved.CleanStem}'");
+        }
+
+        // Xvideos _SD suffix strips even after underscore
+        UncodedCleanResult xvSd = UncodedTitleCleaner.Clean("Xvideos_bucetinha_branca_SD", ".mp4", context);
+        Assert.Equal("bucetinha_branca", xvSd.CleanStem);
+
+        // Domain-only placeholder, video placeholders, embedded MD5 hash, double-hyphen ID, compact mixed ID, zero-digit camelCase gibberish, post-noise pure numeric
+        int idx = 1;
+        foreach (string gibStem in new[] {
+            "BLACKED.COM (2)",
+            "VIDEO_1 (2)",
+            "videos (1)",
+            "找这个视频22a295684524737f6abc5cf2fc427c61_wm",
+            "Bj052eP02",
+            "OzjgJytjJeJahTnz",
+            "hipat--OSVQoY10E",
+            "0000418199 - XNXX.COM",
+        }) {
+            UncodedCleanResult numbered = UncodedTitleCleaner.Clean(gibStem, ".mp4", context);
+            Assert.True(numbered.IsGibberish, $"Expected '{gibStem}' to be auto-numbered");
+            Assert.Equal($"短视频{idx:D4}", numbered.CleanStem);
+            idx++;
+        }
+    }
+
+    [Fact]
+    public void FormatActorsForTemplateCondensesMoreThanFiveActorsToPlaceholder()
+    {
+        Assert.Equal("A1+A2+A3+A4+A5", FileOrganizerService.FormatActorsForTemplate("A1 - A2 - A3 - A4 - A5", string.Empty, false, "+"));
+        Assert.Equal("多位演员", FileOrganizerService.FormatActorsForTemplate("A1 - A2 - A3 - A4 - A5 - A6", string.Empty, false, "+"));
+
+        var sixActorValues = new FileOrganizerService.RenameValues(
+            Code: "OFJE-614",
+            Title: "Sample",
+            ReleaseDate: "2026-07-01",
+            DurationSeconds: 3600,
+            Rating: 0,
+            Actors: "A1 - A2 - A3 - A4 - A5 - A6",
+            Labels: "五星 - 高颜值",
+            Directors: "",
+            Series: "",
+            Categories: "",
+            Publishers: "",
+            UserRating: 5);
+        Assert.Equal(
+            "OFJE-614+五星+高颜值+多位演员",
+            FileOrganizerService.ApplyTemplate("{VID}+{Label}+{ActorNames}", sixActorValues, "+", "+"));
+    }
+
+    [Fact]
+    public async Task DryRunSkipsLongAlreadyRenamedUncodedFileWithoutMidTagTruncation()
+    {
+        string libRoot = Path.Combine(root, "already-numbered-tagged");
+        Directory.CreateDirectory(libRoot);
+        string fullName = "短视频0002+白虎+国产+好身材+丝袜+不露脸+一只顶美+持续+四星.mp4";
+        string fullStem = Path.GetFileNameWithoutExtension(fullName);
+        string filePath = Path.Combine(libRoot, fullName);
+        await File.WriteAllBytesAsync(filePath, [1, 2, 3, 4]);
+
+        await new RenameSettingsService(Database).SaveAsync(RenameSettingsDto.Default with {
+            InformationSeparator = "+",
+            ListSeparator = "+",
+            Template = "{VID}+{Label}+{ActorNames}",
+            UncodedTemplate = "{Title}+{Label}+{Rating}",
+        });
+
+        await using (var conn = new SqliteConnection($"Data Source={Database}")) {
+            await conn.OpenAsync();
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await ExecuteAsync(conn,
+                "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt,LibraryType,IsFolder) VALUES(1,'非常规影片',1,0,$at,$at,'Local',0)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO LibraryFolders(Id,LibraryId,FolderPath,NormalizedPath,IsEnabled,CreatedAt,UpdatedAt) VALUES(1,1,$root,$normRoot,1,$at,$at)",
+                ("$root", libRoot), ("$normRoot", libRoot.ToUpperInvariant()), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO Movies(Id,Code,Title,SortTitle,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'',$title,$title,0,0,'pending','Test',$at,$at)",
+                ("$title", fullStem), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,DurationSeconds,CreatedAt,UpdatedAt) VALUES(1,1,1,$p,$n,$fn,'.mp4',4,'Video','Local',1,'Present',0,$at,$at)",
+                ("$p", filePath), ("$n", filePath.ToUpperInvariant()), ("$fn", fullName), ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,HasUserRating,UpdatedAt) VALUES(1,0,4,1,$at)",
+                ("$at", at));
+            await ExecuteAsync(conn,
+                """
+                INSERT OR IGNORE INTO Tags(Id,Name,NormalizedName,Source,CreatedAt,UpdatedAt) VALUES
+                (601,'白虎','白虎','User',$at,$at),
+                (602,'国产','国产','User',$at,$at),
+                (603,'好身材','好身材','User',$at,$at),
+                (604,'丝袜','丝袜','User',$at,$at),
+                (605,'不露脸','不露脸','User',$at,$at),
+                (606,'一只顶美','一只顶美','User',$at,$at),
+                (607,'持续','持续','User',$at,$at);
+                """, ("$at", at));
+            await ExecuteAsync(conn,
+                "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) SELECT 1, Id, $at FROM Tags WHERE Name IN ('白虎','国产','好身材','丝袜','不露脸','一只顶美','持续','四星')",
+                ("$at", at));
+        }
+
+        OrganizerPreview preview = await organizer.DryRunAsync(new([1], "{VID}+{Label}+{ActorNames}", null,
+            InformationSeparator: "+", ListSeparator: "+", TrimTitle: true,
+            UncodedTemplate: "{Title}+{Label}+{Rating}", UseRenameSettings: true, SkipUncodedMovies: false));
+
+        Assert.Equal("NoResult", preview.Status);
+        Assert.Empty(preview.Items);
+        Assert.Equal(1, preview.AlreadyRenamedCount);
     }
 
     private static async Task ExecuteAsync(SqliteConnection conn, string sql, params (string, object?)[] parameters)

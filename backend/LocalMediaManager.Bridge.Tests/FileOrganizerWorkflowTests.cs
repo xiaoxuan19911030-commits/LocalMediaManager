@@ -348,6 +348,7 @@ public sealed class FileOrganizerWorkflowTests : IAsyncLifetime
         Assert.Equal(1, mixed.AlreadyRenamedCount);
         OrganizerItem remaining = Assert.Single(mixed.Items);
         Assert.Equal(2, remaining.MovieId);
+        Assert.False(remaining.IsAutoNumbered);
 
         OrganizerLaunchResult launch = await service.ExecuteConfirmedAsync(mixed.TaskId, mixed.ConfirmationToken);
         await service.StartAsync(CancellationToken.None);

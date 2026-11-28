@@ -50,7 +50,8 @@ public static partial class UncodedTitleCleaner
         "主播", "女神", "名器", "少妇", "熟女", "人妻", "母狗", "萝莉", "学生", "校花",
         "御姐", "巨乳", "大奶", "黑丝", "白丝", "丝袜", "反差", "纯欲", "清纯", "后入",
         "翘臀", "双飞", "群p", "换妻", "绿帽", "乱伦", "调教", "露出", "颜射", "口交",
-        "足交", "内射", "中出", "潮吹", "白虎", "无毛"
+        "足交", "内射", "中出", "潮吹", "白虎", "无毛",
+        "加速", "慢插", "评选", "精品国产", "超清", "未流出"
     ], StringComparer.OrdinalIgnoreCase);
 
     private static readonly string[] NonCreatorContainsHints = [
@@ -206,14 +207,25 @@ public static partial class UncodedTitleCleaner
             reason = "无意义占位名";
             return true;
         }
+        if (DomainOnlyPlaceholderRegex().IsMatch(s)) {
+            reason = "无意义站点占位名";
+            return true;
+        }
         if (PureNumericRegex().IsMatch(s)) {
             reason = "纯数字序号";
             return true;
         }
-        Match tokenMatch = RandomTokenRegex().Match(s);
-        if (tokenMatch.Success && IsHighEntropyRandomToken(tokenMatch.Groups[1].Value, minLength: 12)) {
-            reason = "随机字符串乱码";
-            return true;
+        if (!CodedStemGuardRegex().IsMatch(s)) {
+            Match tokenMatch = RandomTokenRegex().Match(s);
+            if (tokenMatch.Success && IsHighEntropyRandomToken(tokenMatch.Groups[1].Value, minLength: 12)) {
+                reason = "随机字符串乱码";
+                return true;
+            }
+            Match shortIdMatch = ShortRandomIdRegex().Match(s);
+            if (shortIdMatch.Success && IsCompactMixedRandomId(shortIdMatch.Groups[1].Value)) {
+                reason = "随机字符串乱码";
+                return true;
+            }
         }
         reason = string.Empty;
         return false;
@@ -222,6 +234,12 @@ public static partial class UncodedTitleCleaner
     internal static bool IsHighEntropyRandomToken(string rawToken, int minLength)
     {
         if (string.IsNullOrWhiteSpace(rawToken)) return false;
+        if (CodedStemGuardRegex().IsMatch(rawToken)) return false;
+        if (rawToken.Contains('-') || rawToken.Contains('_')) {
+            string[] segments = rawToken.Split(['-', '_'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (segments.Any(seg => KnownMediaSuffixWordRegex().IsMatch(seg)))
+                return false;
+        }
         var alnumBuilder = new StringBuilder(rawToken.Length);
         foreach (char ch in rawToken) {
             if (ch is '-' or '_') continue;
@@ -260,13 +278,71 @@ public static partial class UncodedTitleCleaner
 
         if (digits == 0) {
             if (uppers == 0 || lowers == 0) return false;
-            if (CleanCamelCaseRegex().IsMatch(alnum)) return false;
+            if (IsReadableCamelCase(alnum)) return false;
             return uppers >= 2 && lowers >= 2 && (caseTransitions >= 4 || (caseTransitions >= 3 && hasUpperRun));
         }
 
         if (uppers > 0 && lowers > 0) return true;
         if (alnum.Length >= 16 && digits >= 4) return true;
         return false;
+    }
+
+    private static bool IsReadableCamelCase(string alnum)
+    {
+        if (!CleanCamelCaseRegex().IsMatch(alnum)) return false;
+        var words = new List<string>();
+        int start = 0;
+        for (int i = 1; i < alnum.Length; i++) {
+            if (char.IsAsciiLetterUpper(alnum[i])) {
+                words.Add(alnum[start..i]);
+                start = i;
+            }
+        }
+        words.Add(alnum[start..]);
+
+        static bool IsVowelOrY(char c) => c is 'a' or 'e' or 'i' or 'o' or 'u' or 'y' or 'A' or 'E' or 'I' or 'O' or 'U' or 'Y';
+        static bool IsStrictVowel(char c) => c is 'a' or 'e' or 'i' or 'o' or 'u' or 'A' or 'E' or 'I' or 'O' or 'U';
+
+        int noStrictVowelCount = 0;
+        foreach (string w in words) {
+            if (w.Length >= 3 && !w.Any(IsVowelOrY))
+                return false;
+            if (w.Length >= 3 && !w.Any(IsStrictVowel))
+                noStrictVowelCount++;
+            if (FourConsecutiveConsonantsRegex().IsMatch(w))
+                return false;
+        }
+        if (words.Count >= 4 && noStrictVowelCount >= 2)
+            return false;
+        return true;
+    }
+
+    internal static bool IsCompactMixedRandomId(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token) || token.Length is < 8 or > 11) return false;
+        int uppers = 0;
+        int lowers = 0;
+        int digits = 0;
+        int classTransitions = 0;
+        int prevClass = -1;
+        foreach (char ch in token) {
+            if (!char.IsAsciiLetterOrDigit(ch)) return false;
+            int cls;
+            if (char.IsAsciiDigit(ch)) {
+                digits++;
+                cls = 0;
+            } else if (char.IsAsciiLetterUpper(ch)) {
+                uppers++;
+                cls = 2;
+            } else {
+                lowers++;
+                cls = 1;
+            }
+            if (prevClass >= 0 && prevClass != cls)
+                classTransitions++;
+            prevClass = cls;
+        }
+        return uppers >= 1 && lowers >= 1 && digits >= 2 && classTransitions >= 4;
     }
 
     private static bool IsReadableAsciiWord(string word)
@@ -355,6 +431,29 @@ public static partial class UncodedTitleCleaner
             return true;
         }
         return false;
+    }
+
+    internal static bool TryStripTrailingKnownTags(
+        string? stem,
+        IReadOnlySet<string> allowedTags,
+        out string baseStem)
+    {
+        baseStem = string.Empty;
+        if (string.IsNullOrWhiteSpace(stem) || !stem.Contains('+', StringComparison.Ordinal))
+            return false;
+
+        string[] segments = stem.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (segments.Length < 2)
+            return false;
+
+        int end = segments.Length;
+        while (end > 1 && allowedTags.Contains(segments[end - 1]))
+            end--;
+        if (end == segments.Length)
+            return false;
+
+        baseStem = string.Join("+", segments[..end]).Trim();
+        return !string.IsNullOrWhiteSpace(baseStem);
     }
 
     public static (string Candidate, string RemainingBody)? ExtractBracketedProtagonistCandidate(string rawText)
@@ -483,8 +582,8 @@ public static partial class UncodedTitleCleaner
         bool isFolderLibrary = string.Equals(context.LibraryType, "Folder", StringComparison.OrdinalIgnoreCase);
         string? folderCreator = ExtractFolderCreator(context.SourcePath, context.LibraryRoot, context.LibraryType);
 
-        // 2. Gibberish / short numeric sequence -> 4-digit auto-incrementing numbering
-        if (settings.EnableGibberishNumbering && TryDetectGibberish(stem, out string gibReason)) {
+        UncodedCleanResult BuildGibberishResult(string gibReason)
+        {
             CustomActorMatchInfo? primaryLinked = context.LinkedActors
                 .OrderByDescending(a => a.IsUserSource)
                 .FirstOrDefault();
@@ -514,6 +613,10 @@ public static partial class UncodedTitleCleaner
                 FolderCreator: folderCreator);
         }
 
+        // 2. Gibberish / short numeric sequence -> 4-digit auto-incrementing numbering
+        if (settings.EnableGibberishNumbering && TryDetectGibberish(stem, out string gibReason))
+            return BuildGibberishResult(gibReason);
+
         // 3. Extract & protect episode/part suffix before punctuation truncation
         string episodeSuffix = string.Empty;
         Match epMatch = TrailingEpisodeRegex().Match(stem);
@@ -538,6 +641,12 @@ public static partial class UncodedTitleCleaner
         } else {
             s = ApplyAliasRulesOnly(s, settings.CustomAliasRules, out bool aliasApplied);
             if (aliasApplied) rules.Add("应用简称替换");
+        }
+
+        if (settings.EnableGibberishNumbering
+            && !string.Equals(s, stem, StringComparison.Ordinal)
+            && TryDetectGibberish(s, out string postNoiseReason)) {
+            return BuildGibberishResult(postNoiseReason);
         }
 
         // Remove duplicate trailing creator name matching folder (e.g. - MilaGrace_MilaGrace)
@@ -618,7 +727,10 @@ public static partial class UncodedTitleCleaner
         }
 
         // 6. Soft truncation preserving word boundaries, stop-words, and episode suffix
-        if (settings.MaxTitleWidth > 0) {
+        bool skipAlreadyNumberedTaggedTruncation = AlreadyNumberedTaggedPrefixRegex().IsMatch(s)
+            || (!string.IsNullOrWhiteSpace(settings.GibberishPrefix)
+                && Regex.IsMatch(s, $@"^{Regex.Escape(SanitizeFileNameChars(settings.GibberishPrefix))}\d{{3,}}\+", RegexOptions.IgnoreCase));
+        if (settings.MaxTitleWidth > 0 && !skipAlreadyNumberedTaggedTruncation) {
             int bodyMaxWidth = string.IsNullOrEmpty(protagonist)
                 ? settings.MaxTitleWidth
                 : Math.Max(16, settings.MaxTitleWidth - DisplayWidth(protagonist) - 1);
@@ -703,7 +815,9 @@ public static partial class UncodedTitleCleaner
         string s = raw;
 
         string afterDomain = DomainPrefixRegex().Replace(s, string.Empty);
-        if (!string.Equals(afterDomain, s, StringComparison.Ordinal)) {
+        if (!string.Equals(afterDomain, s, StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(afterDomain)
+            && !string.IsNullOrWhiteSpace(TrailingDuplicateNumberRegex().Replace(afterDomain.Trim(), string.Empty))) {
             s = afterDomain;
             reasons.Add("去站点域名前缀");
         }
@@ -970,7 +1084,7 @@ public static partial class UncodedTitleCleaner
     [GeneratedRegex(@"\s+Chinese homemade video\s*$", RegexOptions.IgnoreCase)]
     private static partial Regex ChineseHomemadeSuffixRegex();
 
-    [GeneratedRegex(@"[-_\s\.]*(?:\(?(?:2160p|1080p\d*|1080pNone|720p\d*|480p|4K|FHD|7680x4320)\)?|高清\d+P?原版|高清原版|\.XXX(?:\.\.MP4-KTR|-KTR)?|\bSD\b)\s*$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"[-_\s\.]*(?:\(?(?:2160p|1080p\d*|1080pNone|720p\d*|480p|4K|FHD|7680x4320)\)?|高清\d+P?原版|高清原版|\.XXX(?:\.\.MP4-KTR|-KTR)?|(?<=[\s\-_.])SD(?=\s*$))\s*$", RegexOptions.IgnoreCase)]
     private static partial Regex TrailingQualityRegex();
 
     [GeneratedRegex(@"-\(1080p(?:30|25|60|None)?\)", RegexOptions.IgnoreCase)]
@@ -1049,14 +1163,29 @@ public static partial class UncodedTitleCleaner
     [GeneratedRegex(@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
     private static partial Regex UuidRegex();
 
-    [GeneratedRegex(@"^(?:tangxin_|_)?[0-9a-f]{16,64}(?:_(?:raw|source)|-\d+)?(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:tangxin_|找这个视频[-_\s]*|_)?[0-9a-f]{16,64}(?:_(?:raw|source|wm)|-\d+)?(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
     private static partial Regex HexHashRegex();
 
     [GeneratedRegex(@"^(?:video_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}|(?:VID|IMG|MOV|REC|DCIM|WX|MMEXPORT|SCREEN)[-_]?\d{8}[-_]\d{6}(?:[-_]\d{1,6})?)(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
     private static partial Regex ExportTimestampRegex();
 
-    [GeneratedRegex(@"^(?:no-title|v|vid\d*)(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:no[-_ ]?title|unnamed|untitled|v|vid\d*|videos?(?:[-_ ]*\d+)?|clip(?:[-_ ]*\d+)?)(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
     private static partial Regex PlaceholderNameRegex();
+
+    [GeneratedRegex(@"^\[?(?:www\.)?[a-zA-Z0-9-]+\.(?:com|cc|vip|la|net|tv|xyz|top|me|bi|org|cn|info|club|live|store)\]?(?:\s*\(\d+\))?$", RegexOptions.IgnoreCase)]
+    private static partial Regex DomainOnlyPlaceholderRegex();
+
+    [GeneratedRegex(@"^(?:\d{2,4})?[A-Za-z]{2,8}[-_][A-Za-z]?\d{2,6}(?:[-_].+)?$")]
+    private static partial Regex CodedStemGuardRegex();
+
+    [GeneratedRegex(@"^([A-Za-z0-9]{8,11})(?:\s*\(\d+\))?$")]
+    private static partial Regex ShortRandomIdRegex();
+
+    [GeneratedRegex(@"^(?:restored|uncensored|subbed|dubbed|preview|trailer|sample|remux|final|fixed|edited|version|part\d+|hd|fhd|uhd|ltx|umr)$", RegexOptions.IgnoreCase)]
+    private static partial Regex KnownMediaSuffixWordRegex();
+
+    [GeneratedRegex(@"^短视频\d{3,}\+")]
+    private static partial Regex AlreadyNumberedTaggedPrefixRegex();
 
     [GeneratedRegex(@"^(?:\d{1,16}(?:\s*\(\d+\))?|\d{1,3}_\d+)$")]
     private static partial Regex PureNumericRegex();
@@ -1070,7 +1199,7 @@ public static partial class UncodedTitleCleaner
     [GeneratedRegex(@"[bcdfghjklmnpqrstvwxz]{4,}", RegexOptions.IgnoreCase)]
     private static partial Regex FourConsecutiveConsonantsRegex();
 
-    [GeneratedRegex(@"^(.+?)\s*[-_]\s*([A-Za-z0-9]{6,16})$")]
+    [GeneratedRegex(@"^(.+?)(?<![-_])\s*[-_]\s*(?![-_])([A-Za-z0-9]{6,16})$")]
     private static partial Regex TrailingRandomSuffixRegex();
 
     [GeneratedRegex(@"\(([^()]*?),\s*([A-Za-z0-9]{6,16})\)\s*$")]
@@ -1118,7 +1247,7 @@ public static partial class UncodedTitleCleaner
     [GeneratedRegex(@"^\d+[月日年PpVv]*$")]
     private static partial Regex DateOrCountBracketRegex();
 
-    [GeneratedRegex(@"^\d{2}(?=[\u4e00-\u9fa5])")]
+    [GeneratedRegex(@"^\d{2}(?=[\u4e00-\u9fa5])(?![年月日号岁后天周次期集部级分秒米斤])")]
     private static partial Regex LeadingTrackNumberRegex();
 
     [GeneratedRegex(@"^[A-Za-z0-9.\s]+?\s-\s([A-Za-z][A-Za-z\s]{4,27})\s-\s.+")]

@@ -743,6 +743,7 @@ export interface OrganizerItem {
   detectedActorId?: number
   detectedActorName?: string
   needsManualAttention?: boolean
+  isAutoNumbered?: boolean
 }
 export interface OrganizerPreview { taskId: number; status: string; confirmationToken: string; items: OrganizerItem[]; warnings: string[]; validItems: number; conflictItems: number; alreadyRenamedCount?: number }
 export interface OrganizerLaunchResult { taskId: number; status: string; totalItems: number; message: string }

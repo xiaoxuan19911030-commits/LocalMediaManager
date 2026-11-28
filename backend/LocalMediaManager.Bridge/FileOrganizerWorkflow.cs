@@ -35,7 +35,8 @@ public sealed record OrganizerItem(
     string? SuggestedCleanTitle = null,
     long? DetectedActorId = null,
     string? DetectedActorName = null,
-    bool NeedsManualAttention = false);
+    bool NeedsManualAttention = false,
+    bool IsAutoNumbered = false);
 
 public sealed record OrganizerPreview(
     long TaskId,
@@ -153,7 +154,8 @@ public sealed class FileOrganizerService(
                     item.DetectedActorId,
                     item.DetectedActorName,
                     item.NeedsManualAttention,
-                    plan.ClearDirtyCodeByFileId is not null && plan.ClearDirtyCodeByFileId.GetValueOrDefault(item.MediaFileId))),
+                    plan.ClearDirtyCodeByFileId is not null && plan.ClearDirtyCodeByFileId.GetValueOrDefault(item.MediaFileId),
+                    item.IsAutoNumbered)),
             plan.Warnings.ToArray(),
             SyncCleanTitles: false,
             LinkDetectedActors: false,
@@ -236,7 +238,8 @@ public sealed class FileOrganizerService(
                 meta?.SuggestedCleanTitle,
                 meta?.DetectedActorId,
                 meta?.DetectedActorName,
-                meta?.NeedsManualAttention ?? false));
+                meta?.NeedsManualAttention ?? false,
+                meta?.IsAutoNumbered ?? false));
         }
 
         string token = PreviewToken(taskId, items);
@@ -738,6 +741,8 @@ public sealed class FileOrganizerService(
         if (useUncodedCleaning) {
             foreach (string s in StarRatingTags) knownTagAndActorNames.Add(s);
             foreach (string s in StatusBadgeTags) knownTagAndActorNames.Add(s);
+            foreach (string s in BuiltInCommonLabelNames) knownTagAndActorNames.Add(s);
+            knownTagAndActorNames.Add(ManyActorsPlaceholder);
             if (await SqlitePriority.TableExistsAsync(c, "Tags", token)) {
                 await using SqliteCommand tagCmd = c.CreateCommand();
                 tagCmd.CommandText = hasTagSource
@@ -833,7 +838,8 @@ public sealed class FileOrganizerService(
                         customHit?.Id,
                         customHit?.Name,
                         false,
-                        clearDirtyCode));
+                        clearDirtyCode,
+                        false));
                     continue;
                 }
 
@@ -855,7 +861,8 @@ public sealed class FileOrganizerService(
                         null,
                         null,
                         false,
-                        clearDirtyCode));
+                        clearDirtyCode,
+                        false));
                 } else {
                     if (!dirStemsCache.TryGetValue(targetDir, out HashSet<string>? existingStems)) {
                         existingStems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -922,6 +929,23 @@ public sealed class FileOrganizerService(
                         if (settings.EnableGibberishNumbering
                             && UncodedTitleCleaner.TryExtractLeadingPureNumericFromTaggedStem(inputStem, knownTagAndActorNames, out string numericLead)) {
                             inputStem = numericLead;
+                        } else if (inputStem.Contains('+', StringComparison.Ordinal)
+                            && !UncodedTitleCleaner.IsBrokenLegacyTagName(inputStem)
+                            && !UncodedTitleCleaner.IsBrokenTagOnlyStem(inputStem, dirtyCodeTrimmed, knownTagAndActorNames)) {
+                            var movieOwnTagAndActorNames = new HashSet<string>(knownTagAndActorNames, StringComparer.OrdinalIgnoreCase);
+                            AddMovieOwnTokens(movieOwnTagAndActorNames, values.Labels);
+                            AddMovieOwnTokens(movieOwnTagAndActorNames, values.Actors);
+                            foreach (CustomActorMatchInfo actor in linkedActors) {
+                                if (!string.IsNullOrWhiteSpace(actor.Name)) movieOwnTagAndActorNames.Add(actor.Name.Trim());
+                                foreach (string alias in actor.Aliases) {
+                                    if (!string.IsNullOrWhiteSpace(alias)) movieOwnTagAndActorNames.Add(alias.Trim());
+                                }
+                            }
+                            string starTag = FormatStarRating(values.UserRating, values.Labels);
+                            if (!string.IsNullOrEmpty(starTag)) movieOwnTagAndActorNames.Add(starTag);
+                            movieOwnTagAndActorNames.Add(ManyActorsPlaceholder);
+                            if (UncodedTitleCleaner.TryStripTrailingKnownTags(inputStem, movieOwnTagAndActorNames, out string ownBaseStem))
+                                inputStem = ownBaseStem;
                         }
 
                         if (!recoveredFromHistory && !IsUsableStem(inputStem) && !UncodedTitleCleaner.IsBrokenLegacyTagName(inputStem)) {
@@ -983,7 +1007,8 @@ public sealed class FileOrganizerService(
                         clean.DetectedActorId,
                         clean.DetectedActorName,
                         clean.NeedsManualAttention,
-                        clearDirtyCode));
+                        clearDirtyCode,
+                        clean.IsGibberish));
                 }
             }
         }
@@ -1041,7 +1066,8 @@ public sealed class FileOrganizerService(
                 draft.SuggestedCleanTitle,
                 draft.DetectedActorId,
                 draft.DetectedActorName,
-                draft.NeedsManualAttention));
+                draft.NeedsManualAttention,
+                draft.IsAutoNumbered));
         }
 
         var warnings = new List<string>();
@@ -1060,8 +1086,26 @@ public sealed class FileOrganizerService(
         return new(items, warnings, clearDirtyCodeByFileId.Count > 0 ? clearDirtyCodeByFileId : null, alreadyRenamedCount);
     }
 
+    internal const int MaxIndividualActorsInFileName = 5;
+    internal const string ManyActorsPlaceholder = "多位演员";
+
+    private static readonly string[] BuiltInCommonLabelNames = [
+        "短片", "国产", "欧美", "日韩", "无码", "有码", "字幕", "AI-破解", "骑兵", "步兵",
+        "不露脸", "白虎", "丝袜", "制服", "大屌", "高颜值", "好身材", "持续", "多人", "剧情",
+        "特写", "口交"
+    ];
+
     private static readonly HashSet<string> StarRatingTags = new(["五星", "四星", "三星", "二星", "一星"], StringComparer.Ordinal);
     private static readonly HashSet<string> StatusBadgeTags = new(["新加入", "已收藏", "我的收藏"], StringComparer.Ordinal);
+
+    private static void AddMovieOwnTokens(HashSet<string> target, string? rawList)
+    {
+        if (string.IsNullOrWhiteSpace(rawList)) return;
+        foreach (string part in rawList.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) {
+            if (!string.IsNullOrWhiteSpace(part))
+                target.Add(part);
+        }
+    }
 
     internal static string FormatStarRating(double userRating, string rawLabels)
     {
@@ -1112,17 +1156,15 @@ public sealed class FileOrganizerService(
         bool templateHasLabel = template.Contains("{Label}", StringComparison.OrdinalIgnoreCase);
         string rating = FormatStarRating(v.UserRating, v.Labels);
         string effectiveLabels = FormatLabelsForTemplate(v.Labels, excludeStarTags: templateHasRating);
-        string effectiveActors = templateHasLabel
-            ? FilterActorsDuplicatedInLabels(v.Actors, effectiveLabels)
-            : v.Actors;
+        string formattedActors = FormatActorsForTemplate(v.Actors, effectiveLabels, templateHasLabel, listSeparator);
         string Lists(string value) => value.Replace(" - ", listSeparator, StringComparison.Ordinal);
 
         var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
             { "{VID}", MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(v.Code) },
             { "{Code}", MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(v.Code) },
             { "{Label}", Lists(effectiveLabels) },
-            { "{ActorNames}", Lists(effectiveActors) },
-            { "{Actors}", Lists(effectiveActors) },
+            { "{ActorNames}", formattedActors },
+            { "{Actors}", formattedActors },
             { "{Title}", trimTitle ? v.Title.Trim() : v.Title },
             { "{Folder}", folderName?.Trim() ?? string.Empty },
             { "{VideoType}", string.Empty },
@@ -1226,6 +1268,31 @@ public sealed class FileOrganizerService(
         return tokens;
     }
 
+    internal static string FormatActorsForTemplate(
+        string rawActors,
+        string effectiveLabels,
+        bool templateHasLabel,
+        string listSeparator)
+    {
+        if (string.IsNullOrWhiteSpace(rawActors)) return string.Empty;
+        var labelSet = templateHasLabel && !string.IsNullOrWhiteSpace(effectiveLabels)
+            ? new HashSet<string>(
+                effectiveLabels.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+                StringComparer.OrdinalIgnoreCase)
+            : null;
+        string[] actorParts = rawActors.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var keep = new List<string>(actorParts.Length);
+        foreach (string actor in actorParts) {
+            if (!seen.Add(actor)) continue;
+            if (labelSet is not null && labelSet.Contains(actor)) continue;
+            keep.Add(actor);
+        }
+        if (keep.Count == 0) return string.Empty;
+        if (keep.Count > MaxIndividualActorsInFileName) return ManyActorsPlaceholder;
+        return string.Join(listSeparator, keep);
+    }
+
     private static string FilterActorsDuplicatedInLabels(string rawActors, string effectiveLabels)
     {
         if (string.IsNullOrWhiteSpace(rawActors) || string.IsNullOrWhiteSpace(effectiveLabels))
@@ -1288,6 +1355,8 @@ public sealed class FileOrganizerService(
         if (parts.Length == 0) return string.Empty;
 
         HashSet<string> stemTokens = SplitStemPlusTokens(cleanStem);
+        if (stemTokens.Contains(ManyActorsPlaceholder) && parts.Length > MaxIndividualActorsInFileName)
+            return string.Empty;
         var labelTokens = string.IsNullOrWhiteSpace(effectiveLabels)
             ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(effectiveLabels.Split(" - ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), StringComparer.OrdinalIgnoreCase);
@@ -1525,7 +1594,8 @@ public sealed class FileOrganizerService(
         long? DetectedActorId,
         string? DetectedActorName,
         bool NeedsManualAttention,
-        bool ClearDirtyCode = false);
+        bool ClearDirtyCode = false,
+        bool IsAutoNumbered = false);
 
     private sealed record BuildPlanResult(
         IReadOnlyList<OrganizerItem> Items,
@@ -1540,7 +1610,8 @@ public sealed class FileOrganizerService(
         long? DetectedActorId,
         string? DetectedActorName,
         bool NeedsManualAttention,
-        bool ClearDirtyCode = false);
+        bool ClearDirtyCode = false,
+        bool IsAutoNumbered = false);
 
     private sealed record OrganizerTaskPayload(
         long[]? MovieIds = null,
