@@ -57,6 +57,7 @@ export interface FolderCollectionDetail {
   folderName: string
   coverUrl?: string
   coverMovieId?: number
+  customCoverMovieId?: number | null
   totalItems: number
   matchedItems: number
   totalBytes: number
@@ -733,7 +734,7 @@ export type PlaybackSource =
   | { type: 'LocalFile'; path?: string; url?: never; mediaFileId?: number; extension?: string }
   // HttpStream is retained for compatibility with the current Server contract;
   // the client normalizes it to RemoteStream before any player is invoked.
-  | { type: 'HttpStream' | 'RemoteStream'; path?: never; url?: string; mediaFileId?: number; extension?: string }
+  | { type: 'HttpStream' | 'RemoteStream'; path?: never; url?: string; mediaFileId?: number; extension?: string; fnosHostPath?: string }
   | { type: 'Unavailable'; reason?: PlaybackUnavailableReason; message?: string; mediaFileId?: number; extension?: string }
 export interface ServerInfo { product: string; version: string; apiVersion: string; platform: string; databaseSchemaVersion: number; capabilities: Record<string, boolean> }
 export interface PlaybackRecordCommand { mediaFileId: number; startedAt: string; endedAt: string; playerName?: string }

@@ -26,6 +26,28 @@ public sealed class FfmpegLocator
 
     public string PluginDirectory => Path.Combine(ResolveInstallRoot(appRoot), "plugins", "ffmpeg");
 
+    public string ResolveWritablePluginDirectory()
+    {
+        if (TryEnsureWritableDirectory(PluginDirectory))
+            return PluginDirectory;
+        if (!string.IsNullOrWhiteSpace(dataPluginDirectory) && TryEnsureWritableDirectory(dataPluginDirectory))
+            return dataPluginDirectory;
+        return PluginDirectory;
+    }
+
+    private static bool TryEnsureWritableDirectory(string directory)
+    {
+        try {
+            Directory.CreateDirectory(directory);
+            string probe = Path.Combine(directory, $".lmm-write-probe-{Guid.NewGuid():N}");
+            using (FileStream fs = File.Create(probe)) { fs.WriteByte(1); }
+            File.Delete(probe);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
     public FfmpegLookupResult Locate(string? configuredExecutablePath = null)
     {
         if (!string.IsNullOrWhiteSpace(configuredExecutablePath)) {

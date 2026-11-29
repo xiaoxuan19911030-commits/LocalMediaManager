@@ -93,7 +93,11 @@ public sealed class LogMaintenanceService(string? logRoot = null)
     }
 }
 
-public sealed class UpdateCheckService(HttpClient http, string databasePath)
+public sealed class UpdateCheckService(
+    HttpClient http,
+    string databasePath,
+    MetadataProviderSettingsService? metadataSettings = null,
+    Func<ProviderNetworkSettingsDto, HttpClient>? clientFactory = null)
 {
     private static string CurrentVersion => ProductVersion.Current;
     private const string LatestReleaseUrl = "https://api.github.com/repos/xiaoxuan19911030-commits/LocalMediaManager/releases/latest";
@@ -104,9 +108,22 @@ public sealed class UpdateCheckService(HttpClient http, string databasePath)
         string checkedAt = DateTimeOffset.UtcNow.ToString("O");
         try
         {
+            ProviderNetworkSettingsDto network = ProviderNetworkSettingsDto.Default;
+            if (metadataSettings is not null)
+            {
+                try { network = await metadataSettings.ReadNetworkAsync(); }
+                catch { network = ProviderNetworkSettingsDto.Default; }
+            }
+            using HttpClient? scopedClient = clientFactory is not null
+                ? clientFactory(network)
+                : metadataSettings is not null
+                    ? ProviderHttpClients.Create(20, network)
+                    : null;
+            HttpClient activeClient = scopedClient ?? http;
+
             using var request = new HttpRequestMessage(HttpMethod.Get, LatestReleaseUrl);
             request.Headers.UserAgent.ParseAdd($"LocalMediaManager/{ProductVersion.Current}");
-            using HttpResponseMessage response = await http.SendAsync(request, token);
+            using HttpResponseMessage response = await activeClient.SendAsync(request, token);
             if (!response.IsSuccessStatusCode)
                 return await SaveResultAsync(new(CurrentVersion, "network-error", $"无法连接更新服务：HTTP {(int)response.StatusCode}", null, ReleasesPage, null, checkedAt), token);
             GitHubRelease? release = await response.Content.ReadFromJsonAsync<GitHubRelease>(cancellationToken: token);

@@ -51,4 +51,35 @@ public sealed class ExternalImageHttpClientTests
 
         Assert.False(handler.UseProxy);
     }
+
+    [Fact]
+    public async Task CreateForDownloadAsync_UsesSettingsNetworkAndHonorsExplicitEnvOverride()
+    {
+        var namedClient = new HttpClient();
+        var factory = new StubHttpClientFactory(namedClient);
+
+        string? previousEnv = Environment.GetEnvironmentVariable("LMM_EXTERNAL_IMAGE_PROXY");
+        try {
+            Environment.SetEnvironmentVariable("LMM_EXTERNAL_IMAGE_PROXY", null);
+            using HttpClient manualClient = await ExternalImageHttpClient.CreateForDownloadAsync(
+                factory, null, new ProviderNetworkSettingsDto("Manual", "http://127.0.0.1:7890"));
+            Assert.NotSame(namedClient, manualClient);
+
+            using HttpClient systemClient = await ExternalImageHttpClient.CreateForDownloadAsync(
+                factory, null, ProviderNetworkSettingsDto.Default);
+            Assert.Same(namedClient, systemClient);
+
+            Environment.SetEnvironmentVariable("LMM_EXTERNAL_IMAGE_PROXY", "http://127.0.0.1:17890");
+            using HttpClient overriddenClient = await ExternalImageHttpClient.CreateForDownloadAsync(
+                factory, null, new ProviderNetworkSettingsDto("Manual", "http://127.0.0.1:7890"));
+            Assert.Same(namedClient, overriddenClient);
+        } finally {
+            Environment.SetEnvironmentVariable("LMM_EXTERNAL_IMAGE_PROXY", previousEnv);
+        }
+    }
+
+    private sealed class StubHttpClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
+    }
 }

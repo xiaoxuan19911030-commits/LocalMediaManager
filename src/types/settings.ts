@@ -157,6 +157,12 @@ export interface FfmpegToolStatus {
   pluginDirectory: string
   message: string
 }
+export interface FfmpegInstallResult {
+  status: FfmpegToolStatus
+  settings: FfmpegPluginSettings
+  installedDirectory: string
+  message: string
+}
 export interface FfmpegPluginSettings {
   enabled: boolean
   executablePath: string

@@ -147,6 +147,10 @@ builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequired
 builder.Services.AddSingleton(new FfmpegLocator(databasePath, AppContext.BaseDirectory));
 builder.Services.AddSingleton(serviceProvider => new FfmpegPluginSettingsService(
     databasePath, serviceProvider.GetRequiredService<FfmpegLocator>()));
+builder.Services.AddSingleton(serviceProvider => new FfmpegInstallService(
+    serviceProvider.GetRequiredService<FfmpegLocator>(),
+    serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
+    serviceProvider.GetRequiredService<MetadataProviderSettingsService>()));
 builder.Services.AddSingleton(new RenameSettingsService(databasePath));
 var aiModels = new AiModelRegistry(configuredModelRoot);
 builder.Services.AddSingleton(aiModels);
@@ -181,7 +185,10 @@ builder.Services.AddSingleton(serviceProvider => new SqliteDiagnosticScanService
     databasePath,
     serviceProvider.GetRequiredService<LibraryWorkflowService>(),
     serviceProvider.GetRequiredService<PerformanceDiagnosticsService>()));
-builder.Services.AddSingleton(serviceProvider => new UpdateCheckService(serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient(), databasePath));
+builder.Services.AddSingleton(serviceProvider => new UpdateCheckService(
+    serviceProvider.GetRequiredService<IHttpClientFactory>().CreateClient(),
+    databasePath,
+    serviceProvider.GetRequiredService<MetadataProviderSettingsService>()));
 builder.Services.AddSingleton<PlatformCommandService>();
 builder.Services.AddSingleton(new FnosPathSelectionService(fnosMediaHostPaths, fnosStorageHostPaths, fnosHostDataPath));
 builder.Services.AddSingleton(new MediaDirectoryBrowser(fnosMediaHostPaths, standardDockerMode));
@@ -751,6 +758,15 @@ app.MapPut("/api/movie-wall/generated-cover/settings", async (GeneratedCoverSett
 });
 app.MapPut("/api/plugins/ffmpeg/settings", async (FfmpegPluginSettingsDto command, FfmpegPluginSettingsService settings, CancellationToken token) =>
     Results.Ok(await settings.SaveAsync(command, token)));
+app.MapPost("/api/plugins/ffmpeg/install", async (FfmpegInstallService installer, CancellationToken token) => {
+    try {
+        return Results.Ok(await installer.InstallWindowsAsync(cancellationToken: token));
+    } catch (InvalidOperationException error) {
+        return Results.BadRequest(new { code = "FFMPEG_INSTALL_UNSUPPORTED", message = error.Message });
+    } catch (Exception error) when (error is HttpRequestException or TaskCanceledException or InvalidDataException or IOException or UnauthorizedAccessException) {
+        return Results.BadRequest(new { code = "FFMPEG_INSTALL_FAILED", message = $"下载或配置 FFmpeg 失败：{error.Message}" });
+    }
+});
 app.MapGet("/api/plugins/ffmpeg/person-detection", (IPersonDetectionService detector) =>
     Results.Ok(new { available = detector.IsAvailable, unavailableReason = detector.UnavailableReason }));
 app.MapGet("/api/settings/rename", async (RenameSettingsService settings, CancellationToken token) =>
@@ -1082,6 +1098,26 @@ app.MapGet("/api/libraries/{libraryId:long}/folder-collection-ids", async (long 
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
     IReadOnlyList<long> ids = await ProductReader.ReadFolderCollectionMovieIdsAsync(databasePath, libraryId, path, subfolder, q ?? "", ratingFilter ?? "all", imageStatus ?? "all", sort ?? "title:asc", token);
     return Results.Ok(new { total = ids.Count, movieIds = ids });
+});
+
+app.MapPut("/api/libraries/{libraryId:long}/folder-collection/cover", async (long libraryId, FolderCollectionCoverCommand command, ProductWriter writer, CancellationToken token) => {
+    if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
+    try {
+        MutationResult result = await writer.SetFolderCollectionCoverAsync(libraryId, command.Path, command.MovieId, token);
+        return Results.Ok(new { libraryId, folderPath = command.Path, customCoverMovieId = (long?)command.MovieId, message = result.Message });
+    } catch (ArgumentException error) {
+        return Results.BadRequest(new { code = "INVALID_FOLDER_COVER", message = error.Message });
+    }
+});
+
+app.MapDelete("/api/libraries/{libraryId:long}/folder-collection/cover", async (long libraryId, string path, ProductWriter writer, CancellationToken token) => {
+    if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
+    try {
+        MutationResult result = await writer.ClearFolderCollectionCoverAsync(libraryId, path, token);
+        return Results.Ok(new { libraryId, folderPath = path, customCoverMovieId = (long?)null, message = result.Message });
+    } catch (ArgumentException error) {
+        return Results.BadRequest(new { code = "INVALID_FOLDER_COVER", message = error.Message });
+    }
 });
 
 app.MapGet("/api/search/random", async (string? q, long? actorId, long? tagId, long? directorId, long? movieTagId, long? customTagId, long? genreId, long? seriesId, long? studioId, bool? favorite, bool? watched, double? ratingMin,
@@ -1480,7 +1516,7 @@ app.MapGet("/api/actors/{actorId:long}", async (long actorId) => {
     return actor is null ? Results.NotFound() : Results.Ok(actor);
 });
 
-app.MapGet("/api/videos/{dataId:long}/play-source", async (long dataId) => {
+app.MapGet("/api/videos/{dataId:long}/play-source", async (long dataId, FnosPathSelectionService fnosPaths) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
     await using var connection = await OpenReadOnlyAsync(databasePath);
     await using var command = connection.CreateCommand();
@@ -1494,14 +1530,14 @@ app.MapGet("/api/videos/{dataId:long}/play-source", async (long dataId) => {
     if (!IsVideoFile(path)) return Results.BadRequest("该记录不是可播放的影片文件。");
     bool remotePlayback = !OperatingSystem.IsWindows() || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LMM_PUBLIC_SERVER_ORIGIN"));
     return remotePlayback
-        ? Results.Ok(new PlaybackSourceDto("HttpStream", Url: $"/api/videos/{dataId}/stream", MediaFileId: mediaFileId, Extension: Path.GetExtension(path)))
+        ? Results.Ok(new PlaybackSourceDto("HttpStream", Url: $"/api/videos/{dataId}/stream", MediaFileId: mediaFileId, Extension: Path.GetExtension(path), FnosHostPath: fnosPaths.ResolveHostMediaPath(path)))
         : Results.Ok(new PlaybackSourceDto("LocalFile", Path: path, MediaFileId: mediaFileId, Extension: Path.GetExtension(path)));
 });
 
 // File-specific playback is additive: the movie-level endpoints above remain
 // the compatibility path for single-file playback. The selected MediaFile is
 // always checked against the movie before a local path or stream URL is issued.
-app.MapGet("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/play-source", async (long dataId, long mediaFileId) => {
+app.MapGet("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/play-source", async (long dataId, long mediaFileId, FnosPathSelectionService fnosPaths) => {
     if (!File.Exists(databasePath)) return Results.Problem($"找不到数据库：{databasePath}", statusCode: 503);
     await using var connection = await OpenReadOnlyAsync(databasePath);
     await using var command = connection.CreateCommand();
@@ -1516,7 +1552,7 @@ app.MapGet("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/play-source
     if (!IsVideoFile(path)) return Results.BadRequest("该记录不是可播放的影片文件。");
     bool remotePlayback = !OperatingSystem.IsWindows() || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LMM_PUBLIC_SERVER_ORIGIN"));
     return remotePlayback
-        ? Results.Ok(new PlaybackSourceDto("HttpStream", Url: $"/api/videos/{dataId}/media-files/{selectedFileId}/stream", MediaFileId: selectedFileId, Extension: Path.GetExtension(path)))
+        ? Results.Ok(new PlaybackSourceDto("HttpStream", Url: $"/api/videos/{dataId}/media-files/{selectedFileId}/stream", MediaFileId: selectedFileId, Extension: Path.GetExtension(path), FnosHostPath: fnosPaths.ResolveHostMediaPath(path)))
         : Results.Ok(new PlaybackSourceDto("LocalFile", Path: path, MediaFileId: selectedFileId, Extension: Path.GetExtension(path)));
 });
 
@@ -1853,7 +1889,8 @@ static string VideoContentType(string path) => Path.GetExtension(path).ToLowerIn
     _ => "application/octet-stream",
 };
 
-public sealed record PlaybackSourceDto(string Type, string? Path = null, string? Url = null, long? MediaFileId = null, string? Extension = null);
+public sealed record PlaybackSourceDto(string Type, string? Path = null, string? Url = null, long? MediaFileId = null, string? Extension = null, string? FnosHostPath = null);
+public sealed record FolderCollectionCoverCommand(string Path, long MovieId);
 public sealed record PlaybackRecordCommand(long MediaFileId, DateTimeOffset StartedAt, DateTimeOffset EndedAt, string? PlayerName = null);
 public sealed record StreamTicketStateCommand(string Token, long ResourceId);
 public sealed record PlaybackPositionCommand(long PositionSeconds);

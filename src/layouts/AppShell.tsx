@@ -10,19 +10,22 @@ import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import TaskRoundedIcon from '@mui/icons-material/TaskRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
-import Forward10RoundedIcon from '@mui/icons-material/Forward10Rounded'
-import FullscreenRoundedIcon from '@mui/icons-material/FullscreenRounded'
 import MoreHorizRoundedIcon from '@mui/icons-material/MoreHorizRounded'
-import Replay10RoundedIcon from '@mui/icons-material/Replay10Rounded'
-import { Alert, BottomNavigation, BottomNavigationAction, Box, Button, Divider, Drawer, IconButton, InputAdornment, List, ListItemButton, ListItemIcon, ListItemText, OutlinedInput, Paper, Typography, useMediaQuery } from '@mui/material'
+import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
+import SkipNextRoundedIcon from '@mui/icons-material/SkipNextRounded'
+import SkipPreviousRoundedIcon from '@mui/icons-material/SkipPreviousRounded'
+import { Alert, BottomNavigation, BottomNavigationAction, Box, Button, Chip, Divider, Drawer, IconButton, InputAdornment, List, ListItemButton, ListItemIcon, ListItemText, Menu, MenuItem, OutlinedInput, Paper, Typography, useMediaQuery } from '@mui/material'
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import { BrandMark } from '@/components/BrandMark'
 import { buildInfo } from '@/buildInfo'
 import { bridge } from '@/services/bridge'
-import { clearActivePlayback } from '@/services/desktopPlayback'
-import type { BridgeHealth } from '@/types/media'
-import type { PlaybackSettings } from '@/types/settings'
+import { clearActivePlayback, playMovie, type WebPlaybackQueueItem } from '@/services/desktopPlayback'
+import { launchExternalWebPlayer, type ExternalWebPlayerKind } from '@/services/externalPlayerLinks'
+import { tryOpenInFnosNativePlayer } from '@/services/fnosHostPlayback'
+import { getCachedUpdateCheckResult, LMM_UPDATE_CHECK_EVENT, runStartupUpdateCheckOnce } from '@/services/updateCheck'
+import type { AdvancedSearchFilters, BridgeHealth } from '@/types/media'
+import type { PlaybackSettings, UpdateCheckResult } from '@/types/settings'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
 import { preloadRoute } from '@/app/router'
@@ -38,7 +41,19 @@ const visibleUtility:NavItem[]=[['任务中心','/tasks',<TaskRoundedIcon/>],['�
 export default function AppShell(){
   const isMobile=useMediaQuery('(max-width:899.95px), (pointer: coarse) and (max-height:540px), (orientation: landscape) and (max-height:500px) and (max-width:1024px)');const isMobileLandscape=useMediaQuery('(orientation: landscape) and (max-height:540px) and (max-width:1024px)');const[mobileDrawerOpen,setMobileDrawerOpen]=useState(false)
   const navigate=useNavigate();const{pathname,search:locationSearch}=useLocation();const routeKey=pathname+locationSearch;const[search,setSearch]=useState('');const[bridgeOnline,setBridgeOnline]=useState<boolean>();const[health,setHealth]=useState<BridgeHealth>()
-  const [webPlayback, setWebPlayback] = useState<{ movieId: number; mediaFileId: number; url: string; displayName: string; isMultiFile?: boolean }>()
+  const [updateNotice, setUpdateNotice] = useState<UpdateCheckResult | undefined>(() => getCachedUpdateCheckResult())
+  const [webPlayback, setWebPlayback] = useState<{
+    movieId: number
+    mediaFileId: number
+    url: string
+    displayName: string
+    isMultiFile?: boolean
+    fnosHostPath?: string
+    queue?: WebPlaybackQueueItem[]
+    queueIndex?: number
+    filters?: AdvancedSearchFilters
+  }>()
+  const [mobileExternalMenuAnchor, setMobileExternalMenuAnchor] = useState<HTMLElement | null>(null)
   const [webPlaybackRecorded, setWebPlaybackRecorded] = useState(false)
   const [playerError, setPlayerError] = useState('')
   const [playbackSettings, setPlaybackSettings] = useState<PlaybackSettings>(defaultPlaybackSettings)
@@ -54,6 +69,8 @@ export default function AppShell(){
   const saveVolumeTimer = useRef<number | undefined>(undefined)
   const playbackPosition = useRef(0)
   const lastPositionSave = useRef(0)
+  const startupUpdateTimerRef = useRef<number | undefined>(undefined)
+  const mobileFullscreenAttemptedRef = useRef(false)
   const searchRef=useRef<HTMLInputElement|null>(null);const shortcutsEnabled=useRef(true);const minimizedAtStartup=useRef(false);const closeBehavior=useRef<'exit'|'minimizeToTray'>('exit');const pathRef=useRef(pathname)
   useEffect(()=>{
     let active=true
@@ -99,6 +116,9 @@ export default function AppShell(){
         setPlaybackSettings(settings.playback)
         setPlaybackSettingsLoaded(true)
       }
+      if(settings.system?.autoCheckUpdates && startupUpdateTimerRef.current===undefined){
+        startupUpdateTimerRef.current=window.setTimeout(()=>{ void runStartupUpdateCheckOnce() }, 4000)
+      }
       if(clientCapabilities().isDesktop&&settings.system?.startMinimizedToTray&&!minimizedAtStartup.current){
         minimizedAtStartup.current=true
         void import('@/services/desktopWindow').then(m=>m.hideDesktopWindow()).catch(()=>undefined)
@@ -106,7 +126,12 @@ export default function AppShell(){
     }).catch(()=>{
       if(active&&clientCapabilities().isWeb)setPlaybackSettingsLoaded(true)
     })
-    return()=>{active=false}
+    const onUpdateResult=(event:Event)=>{
+      const detail=(event as CustomEvent<UpdateCheckResult>).detail
+      if(active&&detail)setUpdateNotice(detail)
+    }
+    window.addEventListener(LMM_UPDATE_CHECK_EVENT,onUpdateResult)
+    return()=>{active=false;window.removeEventListener(LMM_UPDATE_CHECK_EVENT,onUpdateResult);if(startupUpdateTimerRef.current!==undefined){window.clearTimeout(startupUpdateTimerRef.current);startupUpdateTimerRef.current=undefined}}
   },[])
   useEffect(()=>{
     if(!clientCapabilities().isDesktop)return
@@ -137,9 +162,20 @@ export default function AppShell(){
     const applySettings=(settings:PlaybackSettings)=>{playbackSettingsRef.current=settings;setPlaybackSettings(settings);setPlaybackSettingsLoaded(true)}
     const onSettings=(event:Event)=>applySettings((event as CustomEvent<PlaybackSettings>).detail)
     const onPlayback=(event:Event)=>{
-      const detail=(event as CustomEvent<{movieId:number;mediaFileId:number;url:string;displayName:string;lastPositionSeconds?:number;isMultiFile?:boolean}>).detail
+      const detail=(event as CustomEvent<{
+        movieId: number
+        mediaFileId: number
+        url: string
+        displayName: string
+        lastPositionSeconds?: number
+        isMultiFile?: boolean
+        fnosHostPath?: string
+        queue?: WebPlaybackQueueItem[]
+        queueIndex?: number
+        filters?: AdvancedSearchFilters
+      }>).detail
       const initialPosition = detail.isMultiFile ? 0 : (detail.lastPositionSeconds ?? 0)
-      playbackPosition.current=initialPosition;lastPositionSave.current=0;setResumePosition(initialPosition);setPlayerError('')
+      playbackPosition.current=initialPosition;lastPositionSave.current=0;setResumePosition(initialPosition);setPlayerError('');mobileFullscreenAttemptedRef.current=false;setMobileExternalMenuAnchor(null)
       if (!detail.isMultiFile && detail.lastPositionSeconds === undefined) {
         void bridge.movie(detail.movieId).then(movie=>{
           const videoFiles = (movie.mediaFiles ?? []).filter(file => file.existsState !== 'Missing')
@@ -154,7 +190,7 @@ export default function AppShell(){
     window.addEventListener('lmm:web-playback',onPlayback)
     return()=>{window.removeEventListener('lmm:playback-settings-updated',onSettings);window.removeEventListener('lmm:web-playback',onPlayback)}
   },[])
-  useEffect(()=>{if(!webPlayback||!playbackSettingsLoaded)return;const settings=playbackSettings;const width=settings.rememberSize?settings.windowWidth:960;const height=settings.rememberSize?settings.windowHeight:600;const savedPosition=settings.rememberPosition&&(settings.windowX!==0||settings.windowY!==0);const x=savedPosition?settings.windowX:Math.max(16,(window.innerWidth-width)/2);const y=savedPosition?settings.windowY:Math.max(16,(window.innerHeight-height)/2);setPlayerRect(clampPlayerRect({x,y,width,height}));if(settings.defaultMode==='fullscreen')window.setTimeout(()=>{void playerRef.current?.requestFullscreen?.().catch(()=>undefined)},0)},[webPlayback?.url,playbackSettingsLoaded])
+  useEffect(()=>{if(!webPlayback||!playbackSettingsLoaded)return;const settings=playbackSettings;const width=settings.rememberSize?settings.windowWidth:960;const height=settings.rememberSize?settings.windowHeight:600;const savedPosition=settings.rememberPosition&&(settings.windowX!==0||settings.windowY!==0);const x=savedPosition?settings.windowX:Math.max(16,(window.innerWidth-width)/2);const y=savedPosition?settings.windowY:Math.max(16,(window.innerHeight-height)/2);setPlayerRect(clampPlayerRect({x,y,width,height}));if(settings.defaultMode==='fullscreen'&&!isMobile)window.setTimeout(()=>{void playerRef.current?.requestFullscreen?.().catch(()=>undefined)},0)},[webPlayback?.url,playbackSettingsLoaded,isMobile])
   useEffect(()=>()=>{if(saveRectTimer.current!==undefined)window.clearTimeout(saveRectTimer.current);if(saveVolumeTimer.current!==undefined)window.clearTimeout(saveVolumeTimer.current)},[])
   useEffect(()=>{if(!webPlayback)return;const resize=()=>{if(document.fullscreenElement)return;setPlayerRect(rect=>clampPlayerRect(rect))};window.addEventListener('resize',resize);return()=>window.removeEventListener('resize',resize)},[webPlayback])
   useEffect(()=>{const video=videoRef.current;if(!webPlayback||!video)return;if(webPlayback.isMultiFile||!playbackSettings.rememberProgress||resumePosition<=0)return;const restore=()=>{if(video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1))};if(video.readyState>=1)restore();else{video.addEventListener('loadedmetadata',restore,{once:true});return()=>video.removeEventListener('loadedmetadata',restore)}},[webPlayback?.url,webPlayback?.isMultiFile,resumePosition,playbackSettings.rememberProgress])
@@ -168,7 +204,43 @@ export default function AppShell(){
   }
   const recordWebPlayback=()=>{if(!webPlayback||webPlaybackRecorded)return;setWebPlaybackRecorded(true);void bridge.recordPlayback(webPlayback.movieId,{mediaFileId:webPlayback.mediaFileId,startedAt:new Date().toISOString(),endedAt:new Date().toISOString(),playerName:'html5-web-video'})}
   const saveCurrentPosition=()=>{const video=videoRef.current;if(!webPlayback||webPlayback.isMultiFile||!video||!playbackSettingsRef.current.rememberProgress||!Number.isFinite(video.currentTime))return;playbackPosition.current=Math.floor(video.currentTime);void bridge.savePlaybackPosition(webPlayback.movieId,playbackPosition.current).catch(()=>undefined)}
-  const closePlayback=(ended=false)=>{if(ended){if(webPlayback&&!webPlayback.isMultiFile&&playbackSettingsRef.current.rememberProgress){playbackPosition.current=0;void bridge.savePlaybackPosition(webPlayback.movieId,0).catch(()=>undefined)}}else{saveCurrentPosition()}if(videoRef.current){videoRef.current.pause();videoRef.current.removeAttribute('src');videoRef.current.load()}if(document.fullscreenElement)void document.exitFullscreen().catch(()=>undefined);clearActivePlayback();setWebPlayback(undefined)}
+  const closePlayback=(ended=false)=>{if(ended){if(webPlayback&&!webPlayback.isMultiFile&&playbackSettingsRef.current.rememberProgress){playbackPosition.current=0;void bridge.savePlaybackPosition(webPlayback.movieId,0).catch(()=>undefined)}}else{saveCurrentPosition()}if(videoRef.current){videoRef.current.pause();videoRef.current.removeAttribute('src');videoRef.current.load()}if(document.fullscreenElement)void document.exitFullscreen().catch(()=>undefined);clearActivePlayback();setMobileExternalMenuAnchor(null);setWebPlayback(undefined)}
+  const playQueueOffset=(offset:number)=>{
+    if(!webPlayback?.queue?.length)return
+    const nextIdx=(webPlayback.queueIndex??0)+offset
+    const target=webPlayback.queue[nextIdx]
+    if(!target)return
+    void playMovie(target.movieId,webPlayback.filters,target.mediaFileId,{
+      code:target.displayName,
+      queue:webPlayback.queue,
+      queueIndex:nextIdx,
+    }).catch((reason:Error)=>setPlayerError(reason.message))
+  }
+  const handleWebPlaybackEnded=()=>{
+    if(!webPlayback){closePlayback(true);return}
+    if(!webPlayback.isMultiFile&&playbackSettingsRef.current.rememberProgress){
+      playbackPosition.current=0
+      void bridge.savePlaybackPosition(webPlayback.movieId,0).catch(()=>undefined)
+    }
+    if(!isMobile&&playbackSettingsRef.current.autoPlayNext){
+      const queue=webPlayback.queue
+      const nextIdx=(webPlayback.queueIndex??0)+1
+      if(queue&&nextIdx<queue.length){
+        playQueueOffset(1)
+        return
+      }
+      if(!webPlayback.isMultiFile){
+        void bridge.neighbors(webPlayback.movieId,webPlayback.filters).then(res=>{
+          if(res.nextId){
+            return playMovie(res.nextId,webPlayback.filters)
+          }
+          closePlayback(true)
+        }).catch(()=>closePlayback(true))
+        return
+      }
+    }
+    closePlayback(true)
+  }
   useEffect(()=>{if(!webPlayback)return;const onPageHide=()=>saveCurrentPosition();window.addEventListener('pagehide',onPageHide);return()=>window.removeEventListener('pagehide',onPageHide)},[webPlayback])
   useEffect(()=>{if(webPlayback&&!playerPinned&&routeKey!==pathRef.current)closePlayback();pathRef.current=routeKey},[routeKey,playerPinned,webPlayback])
   const savePlaybackPreference=(next: PlaybackSettings)=>{playbackSettingsRef.current=next;setPlaybackSettings(next);void bridge.savePlaybackSettings(next).catch((reason: Error)=>setPlayerError(`播放器设置保存失败：${reason.message}`))}
@@ -227,45 +299,60 @@ export default function AppShell(){
     <Box sx={{px:2,py:2}}><BrandMark/></Box><Divider/>
     <Box sx={{px:1.25,pt:1.25}}>{searchInput('全局搜索 ( / )',!isMobile)}</Box>
     <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}><List sx={{px:1,py:1}}>{nav(primary)}</List><Divider sx={{mx:1}}/><List sx={{px:1,py:1}}>{nav(visibleUtility)}</List></Box>
-    <Box><Divider/><Box sx={{px:2,py:1.25}}><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'} title={buildInfo.revision} sx={{display:'block',overflowWrap:'anywhere'}}>LMM {buildInfo.version}</Typography><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'}>{bridgeOnline===false?'服务暂时无响应':`服务 ${health?.version ?? 'unknown'} 已连接`}</Typography></Box></Box>
+    <Box><Divider/><Box sx={{px:2,py:1.25}}><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'} title={buildInfo.revision} sx={{display:'block',overflowWrap:'anywhere'}}>LMM {buildInfo.version}</Typography><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'} sx={{display:'block'}}>{bridgeOnline===false?'服务暂时无响应':`服务 ${health?.version ?? 'unknown'} 已连接`}</Typography>{updateNotice?.status==='update-available'&&updateNotice.latestVersion&&<Chip size="small" color="warning" variant="outlined" label={`发现新版本 v${updateNotice.latestVersion}`} onClick={()=>{setMobileDrawerOpen(false);navigate('/settings?section=about')}} sx={{mt:.75,maxWidth:'100%',height:22,fontSize:'0.7rem',cursor:'pointer'}}/>}</Box></Box>
   </>
   const activeBottomTab = pathname === '/' ? '/' : (pathname.startsWith('/media') || pathname.startsWith('/movies/')) ? '/media' : pathname.startsWith('/actors') ? '/actors' : pathname.startsWith('/favorites') ? '/favorites' : 'more'
-  const seekVideoBy = (delta: number) => {
-    const video = videoRef.current
-    if (!video) return
-    const target = video.currentTime + delta
-    video.currentTime = Number.isFinite(video.duration) && video.duration > 0 ? Math.min(Math.max(0, target), video.duration) : Math.max(0, target)
-  }
+  const queueLength = webPlayback?.queue?.length ?? 0
+  const queueIndex = webPlayback?.queueIndex ?? 0
+  const hasPrevInQueue = queueLength > 1 && queueIndex > 0
+  const hasNextInQueue = queueLength > 1 && queueIndex + 1 < queueLength
   const enterMobileFullscreen = () => {
+    const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
+    if (video?.webkitEnterFullscreen) {
+      try { video.webkitEnterFullscreen(); return } catch { /* fallback below */ }
+    }
     if (document.fullscreenElement) { void document.exitFullscreen().catch(()=>undefined); return }
-    const container = playerRef.current
-    if (container?.requestFullscreen) {
-      void container.requestFullscreen().catch(() => {
-        const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
-        video?.webkitEnterFullscreen?.()
-      })
+    const target = video ?? playerRef.current
+    if (target?.requestFullscreen) {
+      void target.requestFullscreen().catch(() => undefined)
+    }
+  }
+  const openMobileExternal = (kind: 'fnos' | ExternalWebPlayerKind | 'copy') => {
+    setMobileExternalMenuAnchor(null)
+    if (!webPlayback) return
+    if (kind === 'fnos') {
+      if (webPlayback.fnosHostPath) {
+        void tryOpenInFnosNativePlayer(webPlayback.fnosHostPath).then(ok => {
+          if (ok) closePlayback()
+          else setPlayerError('未能直接唤起飞牛自带播放器，请尝试用浏览器新窗口或 VLC/Infuse 打开。')
+        })
+      }
       return
     }
-    const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
-    video?.webkitEnterFullscreen?.()
+    if (kind === 'copy') {
+      void navigator.clipboard?.writeText(webPlayback.url).catch(() => undefined)
+      return
+    }
+    launchExternalWebPlayer(kind, webPlayback.url)
   }
   const formatVideoError = (video: HTMLVideoElement | null) => {
     const code = video?.error?.code
     if (code === 1) return '视频加载被中止，请点击重试。'
     if (code === 2) return '网络或连接中断，请检查网络后点击重试。'
-    if (code === 3) return '视频解码失败：移动端浏览器可能不支持该编码（如 HEVC/AC3）。可尝试新窗口打开或复制地址用其他播放器播放。'
-    if (code === 4) return '当前浏览器不支持此视频格式（例如部分 MKV/AVI 文件），可尝试新窗口打开或复制地址用外部播放器。'
-    return '视频播放中断。请点击重试或重新打开播放器；若反复出现，请检查网络或文件格式。'
+    if (code === 3) return '视频解码失败：移动端浏览器可能不支持该编码（如 HEVC/AC3）。可点击右上角「外部打开」用原生窗口或 VLC/Infuse 播放。'
+    if (code === 4) return '当前浏览器不支持此视频格式（例如部分 MKV/AVI 文件），请点击右上角「外部打开」调用外部播放器或复制直链。'
+    return '视频播放中断。请点击重试或使用「外部打开」切换到系统/外部播放器。'
   }
   const playerErrorActions = webPlayback ? (
     <Box sx={{ display: 'flex', gap: .5, flexWrap: 'wrap' }}>
       <Button color="inherit" size="small" onClick={()=>{setPlayerError('');if(videoRef.current){videoRef.current.load();void videoRef.current.play().catch(()=>undefined)}}}>重试</Button>
-      <Button color="inherit" size="small" onClick={()=>window.open(webPlayback.url,'_blank','noopener,noreferrer')}>新窗口</Button>
+      <Button color="inherit" size="small" onClick={()=>launchExternalWebPlayer('native',webPlayback.url)}>新窗口</Button>
       <Button color="inherit" size="small" onClick={()=>{void navigator.clipboard?.writeText(webPlayback.url).catch(()=>undefined)}}>复制链接</Button>
     </Box>
   ) : undefined
+  const inlineAttrs = isMobile ? {} : ({ playsInline: true, 'webkit-playsinline': 'true', 'x5-playsinline': 'true' } as Record<string, unknown>)
   const videoElement = webPlayback && playbackSettingsLoaded ? (
-    <video ref={videoRef} key={webPlayback.url} src={webPlayback.url} preload="metadata" controls autoPlay playsInline {...{ 'webkit-playsinline': 'true', 'x5-playsinline': 'true' } as Record<string, string>} onPlay={recordWebPlayback} onPause={saveCurrentPosition} onVolumeChange={onVideoVolumeChange} onError={event=>setPlayerError(formatVideoError(event.currentTarget))} onEnded={()=>closePlayback(true)} onTimeUpdate={()=>{const video=videoRef.current;if(!video)return;playbackPosition.current=Math.floor(video.currentTime);if(Date.now()-lastPositionSave.current>10000){lastPositionSave.current=Date.now();saveCurrentPosition()}}} onLoadedMetadata={event=>{const video=event.currentTarget;video.playbackRate=playbackSettings.playbackRate;video.volume=playbackSettings.rememberVolume?playbackSettings.volume:1;video.muted=playbackSettings.defaultMuted;if(!webPlayback.isMultiFile&&playbackSettings.rememberProgress&&resumePosition>0&&video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1))}} style={{width:'100%',minHeight:0,flex:1,background:'#000',objectFit:'contain'}}/>
+    <video ref={videoRef} key={webPlayback.url} src={webPlayback.url} preload="metadata" controls autoPlay {...inlineAttrs} onPlay={recordWebPlayback} onPause={saveCurrentPosition} onVolumeChange={onVideoVolumeChange} onError={event=>setPlayerError(formatVideoError(event.currentTarget))} onEnded={handleWebPlaybackEnded} onTimeUpdate={()=>{const video=videoRef.current;if(!video)return;playbackPosition.current=Math.floor(video.currentTime);if(Date.now()-lastPositionSave.current>10000){lastPositionSave.current=Date.now();saveCurrentPosition()}}} onLoadedMetadata={event=>{const video=event.currentTarget;video.playbackRate=playbackSettings.playbackRate;video.volume=playbackSettings.rememberVolume?playbackSettings.volume:1;video.muted=playbackSettings.defaultMuted;if(!webPlayback.isMultiFile&&playbackSettings.rememberProgress&&resumePosition>0&&video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1));if(isMobile&&!mobileFullscreenAttemptedRef.current){mobileFullscreenAttemptedRef.current=true;window.setTimeout(()=>enterMobileFullscreen(),50)}}} style={{width:'100%',minHeight:0,flex:1,background:'#000',objectFit:'contain'}}/>
   ) : null
 
   return <Box onContextMenu={(event) => {
@@ -302,33 +389,32 @@ export default function AppShell(){
     </Paper>}
     {webPlayback&&playbackSettingsLoaded&&(isMobile ? (
       <Box ref={playerRef} sx={{position:'fixed',inset:0,width:'100vw',height:'100dvh',zIndex:1700,display:'flex',flexDirection:'column',bgcolor:'#0a0c10',color:'white',pt:'env(safe-area-inset-top)',pb:'env(safe-area-inset-bottom)',pl:'env(safe-area-inset-left)',pr:'env(safe-area-inset-right)'}}>
-        {isMobileLandscape ? (
-          <Box sx={{minHeight:40,px:1,display:'flex',alignItems:'center',gap:.5,borderBottom:'1px solid rgba(255,255,255,.12)'}}>
-            <Typography variant="subtitle2" noWrap sx={{flex:1,minWidth:0,fontWeight:750}}>{webPlayback.displayName}</Typography>
-            <Button size="small" color="inherit" startIcon={<Replay10RoundedIcon/>} onClick={()=>seekVideoBy(-playbackSettings.seekBackwardSeconds)}>{`${playbackSettings.seekBackwardSeconds}s`}</Button>
-            <Button size="small" color="inherit" aria-label="切换播放倍速" onClick={cyclePlaybackRate} sx={{minWidth:44,fontWeight:700}}>{`${playbackSettings.playbackRate || 1}x`}</Button>
-            <Button size="small" color="inherit" endIcon={<Forward10RoundedIcon/>} onClick={()=>seekVideoBy(playbackSettings.seekForwardSeconds)}>{`${playbackSettings.seekForwardSeconds}s`}</Button>
-            <Button size="small" color="inherit" startIcon={<FullscreenRoundedIcon/>} onClick={enterMobileFullscreen}>全屏</Button>
-            <IconButton size="small" color="inherit" aria-label="关闭播放器" onClick={()=>closePlayback()}><CloseRoundedIcon/></IconButton>
-          </Box>
-        ) : (
-          <Box sx={{minHeight:46,px:1.25,display:'flex',alignItems:'center',gap:.75,borderBottom:'1px solid rgba(255,255,255,.12)'}}>
-            <Typography variant="subtitle1" noWrap sx={{flex:1,minWidth:0,fontWeight:750}}>{webPlayback.displayName}</Typography>
-            <IconButton color="inherit" aria-label="关闭播放器" onClick={()=>closePlayback()}><CloseRoundedIcon/></IconButton>
-          </Box>
-        )}
+        <Box sx={{minHeight:isMobileLandscape?40:46,px:1,display:'flex',alignItems:'center',gap:.5,borderBottom:'1px solid rgba(255,255,255,.12)'}}>
+          <Typography variant="subtitle2" noWrap sx={{flex:1,minWidth:0,fontWeight:750}}>{webPlayback.displayName}</Typography>
+          <Button size="small" color="inherit" startIcon={<OpenInNewRoundedIcon fontSize="small"/>} onClick={event=>setMobileExternalMenuAnchor(event.currentTarget)} sx={{whiteSpace:'nowrap',flexShrink:0}}>外部打开</Button>
+          <IconButton size="small" color="inherit" aria-label="关闭播放器" onClick={()=>closePlayback()}><CloseRoundedIcon/></IconButton>
+        </Box>
         {playerError&&<Alert severity="warning" action={playerErrorActions} onClose={()=>setPlayerError('')}>{playerError}</Alert>}
         {videoElement}
-        {!isMobileLandscape && <Box sx={{px:1,py:.5,display:'flex',alignItems:'center',justifyContent:'space-around',borderTop:'1px solid rgba(255,255,255,.12)',bgcolor:'#101319'}}>
-          <Button size="small" color="inherit" startIcon={<Replay10RoundedIcon/>} onClick={()=>seekVideoBy(-playbackSettings.seekBackwardSeconds)} sx={{minHeight:40}}>{`${playbackSettings.seekBackwardSeconds}s`}</Button>
-          <Button size="small" color="inherit" aria-label="切换播放倍速" onClick={cyclePlaybackRate} sx={{minHeight:40,fontWeight:700}}>{`${playbackSettings.playbackRate || 1}x`}</Button>
-          <Button size="small" color="inherit" endIcon={<Forward10RoundedIcon/>} onClick={()=>seekVideoBy(playbackSettings.seekForwardSeconds)} sx={{minHeight:40}}>{`${playbackSettings.seekForwardSeconds}s`}</Button>
-          <Button size="small" color="inherit" startIcon={<FullscreenRoundedIcon/>} onClick={enterMobileFullscreen} sx={{minHeight:40}}>全屏</Button>
-        </Box>}
+        <Menu anchorEl={mobileExternalMenuAnchor} open={Boolean(mobileExternalMenuAnchor)} onClose={()=>setMobileExternalMenuAnchor(null)} sx={{zIndex:1800}}>
+          {webPlayback.fnosHostPath && <MenuItem onClick={()=>openMobileExternal('fnos')}>用飞牛自带播放器打开</MenuItem>}
+          <MenuItem onClick={()=>openMobileExternal('native')}>浏览器原生新窗口打开</MenuItem>
+          <MenuItem onClick={()=>openMobileExternal('vlc')}>VLC 播放器打开</MenuItem>
+          <MenuItem onClick={()=>openMobileExternal('nplayer')}>nPlayer 打开</MenuItem>
+          <MenuItem onClick={()=>openMobileExternal('infuse')}>Infuse 打开</MenuItem>
+          <MenuItem onClick={()=>openMobileExternal('copy')}>复制视频直链</MenuItem>
+        </Menu>
       </Box>
     ) : (
       <Box ref={playerRef} onPointerUp={()=>{if(playerRef.current){const r=playerRef.current.getBoundingClientRect();persistPlayerRect(clampPlayerRect({x:r.left,y:r.top,width:r.width,height:r.height}))}}} sx={{position:'fixed',left:playerRect.x,top:playerRect.y,width:playerRect.width,height:playerRect.height,minWidth:Math.min(480,window.innerWidth-16),minHeight:Math.min(320,window.innerHeight-16),maxWidth:'calc(100vw - 16px)',maxHeight:'calc(100vh - 16px)',zIndex:playerPinned?1600:10,resize:'both',overflow:'hidden',display:'flex',flexDirection:'column',bgcolor:'#101319',color:'white',border:'1px solid rgba(255,255,255,.18)',borderRadius:1.5,boxShadow:'0 20px 70px rgba(0,0,0,.55)'}}>
-        <Box onPointerDown={event=>{if((event.target as HTMLElement).closest('button'))return;dragRef.current={x:event.clientX,y:event.clientY,left:playerRect.x,top:playerRect.y};event.currentTarget.setPointerCapture(event.pointerId)}} onPointerMove={event=>{const drag=dragRef.current;if(!drag)return;persistPlayerRect(clampPlayerRect({...playerRect,x:drag.left+event.clientX-drag.x,y:drag.top+event.clientY-drag.y}))}} onPointerUp={()=>{dragRef.current=undefined}} onPointerCancel={()=>{dragRef.current=undefined}} sx={{height:42,flex:'0 0 42px',display:'flex',alignItems:'center',justifyContent:'center',position:'relative',px:1.25,cursor:'move',userSelect:'none',borderBottom:'1px solid rgba(255,255,255,.12)'}}><Typography variant="body1" noWrap sx={{ maxWidth: 'calc(100% - 170px)', fontWeight: 700, fontSize: '1.05rem', textAlign: 'center' }}>{webPlayback.displayName}</Typography><Box sx={{display:'flex',gap:.25,position:'absolute',right:8,alignItems:'center'}}><Button size="small" color="inherit" title="切换播放倍速" aria-label="切换播放倍速" onClick={cyclePlaybackRate} sx={{minWidth:42,px:.75,fontWeight:700}}>{`${playbackSettings.playbackRate || 1}x`}</Button><Button size="small" color={playerPinned?'primary':'inherit'} title={playerPinned?'取消置顶':'置顶播放器'} aria-label={playerPinned?'取消置顶':'置顶播放器'} aria-pressed={playerPinned} onClick={()=>setPlayerPinned(value=>!value)}><PushPinRoundedIcon fontSize="small" sx={{ opacity: playerPinned ? 1 : .55, transform: playerPinned ? 'none' : 'rotate(45deg)' }}/></Button><Button size="small" color="inherit" title="播放器设置" aria-label="播放器设置" onClick={()=>{closePlayback();navigate('/settings?section=playback')}}><SettingsRoundedIcon fontSize="small"/></Button><Button size="small" color="inherit" aria-label="关闭播放器" onClick={()=>closePlayback()}><CloseRoundedIcon fontSize="small"/></Button></Box></Box>
+        <Box onPointerDown={event=>{if((event.target as HTMLElement).closest('button'))return;dragRef.current={x:event.clientX,y:event.clientY,left:playerRect.x,top:playerRect.y};event.currentTarget.setPointerCapture(event.pointerId)}} onPointerMove={event=>{const drag=dragRef.current;if(!drag)return;persistPlayerRect(clampPlayerRect({...playerRect,x:drag.left+event.clientX-drag.x,y:drag.top+event.clientY-drag.y}))}} onPointerUp={()=>{dragRef.current=undefined}} onPointerCancel={()=>{dragRef.current=undefined}} sx={{height:42,flex:'0 0 42px',display:'flex',alignItems:'center',justifyContent:'center',position:'relative',px:1.25,cursor:'move',userSelect:'none',borderBottom:'1px solid rgba(255,255,255,.12)'}}>
+          {queueLength > 1 && <Box sx={{display:'flex',gap:.25,position:'absolute',left:8,alignItems:'center'}}>
+            <IconButton size="small" color="inherit" disabled={!hasPrevInQueue} title="上一集 / 上一段" aria-label="上一集" onClick={()=>playQueueOffset(-1)}><SkipPreviousRoundedIcon fontSize="small"/></IconButton>
+            <IconButton size="small" color="inherit" disabled={!hasNextInQueue} title="下一集 / 下一段" aria-label="下一集" onClick={()=>playQueueOffset(1)}><SkipNextRoundedIcon fontSize="small"/></IconButton>
+          </Box>}
+          <Typography variant="body1" noWrap sx={{ maxWidth: queueLength > 1 ? 'calc(100% - 260px)' : 'calc(100% - 170px)', fontWeight: 700, fontSize: '1.05rem', textAlign: 'center' }}>{webPlayback.displayName}</Typography>
+          <Box sx={{display:'flex',gap:.25,position:'absolute',right:8,alignItems:'center'}}><Button size="small" color="inherit" title="切换播放倍速" aria-label="切换播放倍速" onClick={cyclePlaybackRate} sx={{minWidth:42,px:.75,fontWeight:700}}>{`${playbackSettings.playbackRate || 1}x`}</Button><Button size="small" color={playerPinned?'primary':'inherit'} title={playerPinned?'取消置顶':'置顶播放器'} aria-label={playerPinned?'取消置顶':'置顶播放器'} aria-pressed={playerPinned} onClick={()=>setPlayerPinned(value=>!value)}><PushPinRoundedIcon fontSize="small" sx={{ opacity: playerPinned ? 1 : .55, transform: playerPinned ? 'none' : 'rotate(45deg)' }}/></Button><Button size="small" color="inherit" title="播放器设置" aria-label="播放器设置" onClick={()=>{closePlayback();navigate('/settings?section=playback')}}><SettingsRoundedIcon fontSize="small"/></Button><Button size="small" color="inherit" aria-label="关闭播放器" onClick={()=>closePlayback()}><CloseRoundedIcon fontSize="small"/></Button></Box>
+        </Box>
         {playerError&&<Alert severity="warning" action={<Button color="inherit" size="small" onClick={()=>{setPlayerError('');if(videoRef.current){videoRef.current.load();void videoRef.current.play().catch(()=>undefined)}}}>重试</Button>} onClose={()=>setPlayerError('')}>{playerError}</Alert>}
         {videoElement}
       </Box>

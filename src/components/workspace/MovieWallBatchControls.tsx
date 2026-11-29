@@ -463,6 +463,7 @@ export function useMovieWallBatchControls({
 export interface MovieWallContextOverlayProps {
   controls: ReturnType<typeof useMovieWallBatchControls>
   showSingleRename?: boolean
+  extraSingleMenu?: (item: MediaItem) => ReactNode[]
   extraBatchMenuAfterSync?: ReactNode[]
   extraBatchMenuAfterRename?: ReactNode[]
 }
@@ -470,6 +471,7 @@ export interface MovieWallContextOverlayProps {
 export function MovieWallContextOverlay({
   controls,
   showSingleRename = false,
+  extraSingleMenu,
   extraBatchMenuAfterSync,
   extraBatchMenuAfterRename,
 }: MovieWallContextOverlayProps) {
@@ -518,6 +520,7 @@ export function MovieWallContextOverlay({
       ] : [
         ...(hideSyncActions ? [] : [<MenuItem key="sync" onClick={syncContextMovie}>同步信息</MenuItem>]),
           ...(showSingleRename ? [<MenuItem key="rename" onClick={openContextRename}>重命名</MenuItem>] : []),
+          ...(extraSingleMenu ? extraSingleMenu(contextMenu.item) : []),
           <Divider key="divider-1"/>,
           <MenuItem key="crop" onMouseEnter={!isMobile ? () => { cropHoveredAtRef.current = performance.now(); setCropSubmenuOpen(true) } : undefined} onClick={() => { if (!isMobile && performance.now() - cropHoveredAtRef.current < 350) { setCropSubmenuOpen(true); return } setCropSubmenuOpen((open) => !open) }} aria-haspopup="menu" aria-expanded={cropSubmenuOpen}>裁切封面<KeyboardArrowRightRoundedIcon fontSize="small" sx={{ ml: 'auto' }}/></MenuItem>,
           <MenuItem key="screenshot" onClick={() => generateContextImage('Screenshot')}>生成截图</MenuItem>,

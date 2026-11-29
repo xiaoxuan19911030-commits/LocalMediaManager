@@ -140,7 +140,7 @@ public sealed partial class MetadataSyncWorkflowTests : IAsyncLifetime
 
         Assert.NotNull(metadata);
         Assert.Contains(metadata.Images, image => image.Type == "Poster" && image.Url == "http://127.0.0.1:8080/v1/images/primary/FANZA/118abf252");
-        Assert.Single(metadata.Images.Where(image => image.Type == "Poster"));
+        Assert.Single(metadata.Images, image => image.Type == "Poster");
         Assert.Contains(metadata.FallbackImages!, image => image.Type == "Poster" && image.Url == "https://img.example/full-jacket.jpg");
         Assert.Contains(metadata.Images, image => image.Type == "Fanart" && image.Url == "https://img.example/full-jacket.jpg");
         Assert.DoesNotContain(metadata.Images, image => image.Type == "Fanart" && image.Url == "https://img.example/preview-1.jpg");

@@ -632,6 +632,104 @@ public sealed class ProductWriter(string databasePath)
         (string.Equals(source, "User", StringComparison.OrdinalIgnoreCase) || string.Equals(source, "LegacyLabel", StringComparison.OrdinalIgnoreCase)) &&
         !ProtectedTagNames.Contains(name);
     private static string NormalizeFile(string value) => Path.GetFileName(value).Trim().ToLowerInvariant();
+    public async Task<MutationResult> SetFolderCollectionCoverAsync(long libraryId, string folderPath, long movieId, CancellationToken token = default)
+    {
+        string normalizedFolder = NormalizeFolderCollectionPath(folderPath);
+        string folderKey = normalizedFolder.ToLowerInvariant();
+        string prefixLike = normalizedFolder.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_") + "/%";
+
+        await using var connection = await OpenAsync();
+        await EnsureFolderLibraryExistsAsync(connection, libraryId, token);
+
+        await using (var verifyCmd = connection.CreateCommand()) {
+            verifyCmd.CommandText = """
+                SELECT COUNT(*)
+                  FROM Movies m
+                  JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                 WHERE m.Id=$movie
+                   AND f.LibraryId=$library
+                   AND COALESCE(f.ExistsState,'')<>'Missing'
+                   AND f.FolderRelativePath LIKE $prefix ESCAPE '\'
+                """;
+            verifyCmd.Parameters.AddWithValue("$movie", movieId);
+            verifyCmd.Parameters.AddWithValue("$library", libraryId);
+            verifyCmd.Parameters.AddWithValue("$prefix", prefixLike);
+            if (Convert.ToInt64(await verifyCmd.ExecuteScalarAsync(token) ?? 0L) == 0)
+                throw new ArgumentException("所选分集不属于当前文件夹合集，或文件当前不可用。");
+        }
+
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        await ExecuteAsync(connection, transaction, """
+            INSERT INTO FolderCollectionCovers(LibraryId,FolderKey,CoverMovieId,UpdatedAt)
+            VALUES($library,$key,$movie,$at)
+            ON CONFLICT(LibraryId,FolderKey) DO UPDATE SET
+                CoverMovieId=excluded.CoverMovieId,
+                UpdatedAt=excluded.UpdatedAt
+            """, ("$library", libraryId), ("$key", folderKey), ("$movie", movieId), ("$at", Now()));
+        long audit = await AuditAsync(connection, transaction, "FolderCollectionCoverSet", "Library", libraryId,
+            new { FolderKey = folderKey }, new { FolderKey = folderKey, CoverMovieId = movieId });
+        await transaction.CommitAsync(token);
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        return new(true, audit, "已设为文件夹合集封面。");
+    }
+
+    public async Task<MutationResult> ClearFolderCollectionCoverAsync(long libraryId, string folderPath, CancellationToken token = default)
+    {
+        string normalizedFolder = NormalizeFolderCollectionPath(folderPath);
+        string folderKey = normalizedFolder.ToLowerInvariant();
+
+        await using var connection = await OpenAsync();
+        await EnsureFolderLibraryExistsAsync(connection, libraryId, token);
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        long? previousMovieId = null;
+        await using (var readCmd = connection.CreateCommand()) {
+            readCmd.Transaction = (SqliteTransaction)transaction;
+            readCmd.CommandText = "SELECT CoverMovieId FROM FolderCollectionCovers WHERE LibraryId=$library AND FolderKey=$key LIMIT 1";
+            readCmd.Parameters.AddWithValue("$library", libraryId);
+            readCmd.Parameters.AddWithValue("$key", folderKey);
+            object? raw = await readCmd.ExecuteScalarAsync(token);
+            if (raw is not null and not DBNull) previousMovieId = Convert.ToInt64(raw);
+        }
+        await ExecuteAsync(connection, transaction,
+            "DELETE FROM FolderCollectionCovers WHERE LibraryId=$library AND FolderKey=$key",
+            ("$library", libraryId), ("$key", folderKey));
+        long audit = await AuditAsync(connection, transaction, "FolderCollectionCoverClear", "Library", libraryId,
+            new { FolderKey = folderKey, CoverMovieId = previousMovieId }, new { FolderKey = folderKey, CoverMovieId = (long?)null });
+        await transaction.CommitAsync(token);
+        LibraryCacheVersion.BumpMetadata(databasePath);
+        return new(previousMovieId.HasValue, audit, "已恢复自动挑选合集封面。");
+    }
+
+    private static string NormalizeFolderCollectionPath(string? value)
+    {
+        string trimmed = (value ?? string.Empty).Replace('\\', '/').Trim().Trim('/');
+        if (string.IsNullOrWhiteSpace(trimmed))
+            throw new ArgumentException("文件夹合集路径不能为空。");
+        var segments = new List<string>();
+        foreach (string part in trimmed.Split('/', StringSplitOptions.RemoveEmptyEntries)) {
+            if (part is "." or "..")
+                throw new ArgumentException("文件夹合集路径包含非法段。");
+            segments.Add(part);
+        }
+        if (segments.Count == 0) throw new ArgumentException("文件夹合集路径不能为空。");
+        return string.Join('/', segments);
+    }
+
+    private static async Task EnsureFolderLibraryExistsAsync(SqliteConnection connection, long libraryId, CancellationToken token)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT COUNT(*)
+              FROM Libraries
+             WHERE Id=$library
+               AND IsEnabled=1
+               AND (LibraryType='Folder' OR (LibraryType='Local' AND COALESCE(IsFolder,0)=1))
+            """;
+        cmd.Parameters.AddWithValue("$library", libraryId);
+        if (Convert.ToInt64(await cmd.ExecuteScalarAsync(token) ?? 0L) == 0)
+            throw new ArgumentException("目标媒体库不是可用的文件夹媒体库。");
+    }
+
     private static async Task EnsureMovieAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction? tx = null) { if (await ScalarAsync(c, tx, "SELECT COUNT(*) FROM Movies WHERE Id=$id", ("$id", id)) == 0) throw new KeyNotFoundException("影片不存在。"); }
     private static async Task EnsureTagAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction tx) { if (await ScalarAsync(c, tx, "SELECT COUNT(*) FROM Tags WHERE Id=$id", ("$id", id)) == 0) throw new KeyNotFoundException($"标签 {id} 不存在。"); }
     private static async Task EnsureActorAsync(SqliteConnection c, long id, System.Data.Common.DbTransaction tx) { if (await ScalarAsync(c, tx, "SELECT COUNT(*) FROM Actors WHERE Id=$id", ("$id", id)) == 0) throw new KeyNotFoundException($"演员 {id} 不存在。"); }

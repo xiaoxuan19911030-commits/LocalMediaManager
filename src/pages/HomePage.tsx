@@ -6,9 +6,11 @@ import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
+import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import MovieRoundedIcon from '@mui/icons-material/MovieRounded'
 import PlayCircleRoundedIcon from '@mui/icons-material/PlayCircleRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
+import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
@@ -23,6 +25,8 @@ import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/se
 import { playMovie } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
 import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
+
+const ONBOARDING_DISMISSED_KEY = 'lmm.onboarding.dismissed.v1'
 
 function formatDateTime(value?: string) {
   if (!value) return '暂无记录'
@@ -109,6 +113,9 @@ export default function HomePage() {
   const [notice, setNotice] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [recommendationsLoading, setRecommendationsLoading] = useState(false)
+  const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
+    try { return typeof window !== 'undefined' && window.localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1' } catch { return false }
+  })
   const { isMobile } = useMobileLayout()
   const [mobileOpsOpen, setMobileOpsOpen] = useState(false)
   const navigate = useNavigate()
@@ -401,6 +408,57 @@ export default function HomePage() {
       </Box>)}</Box>)
     : <EmptyState title="暂无可能喜欢" description="收藏、正向评分或播放记录出现后，会按已有影片资料生成本地推荐。"/>
 
+  const showOnboarding = Boolean(
+    dashboardView
+    && dashboardView.libraries.length === 0
+    && dashboardView.movieCount === 0
+    && !onboardingDismissed,
+  )
+  const dismissOnboarding = () => {
+    setOnboardingDismissed(true)
+    try { window.localStorage.setItem(ONBOARDING_DISMISSED_KEY, '1') } catch { /* ignore */ }
+  }
+  const onboardingCard = showOnboarding ? (
+    <SurfaceSection
+      title="欢迎使用 Local Media Manager · 3 步快速上手"
+      description="检测到当前还没有任何媒体库，按顺序完成以下几步即可开始管理影片。"
+      action={<Button size="small" variant="text" onClick={dismissOnboarding}>暂时隐藏</Button>}
+    >
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1.25 }}>
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 1 · 网络与刮削</Typography>
+          <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>配置代理与刮削服务</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
+            标准番号在线刮削与外部图片下载需要可用网络代理或 Amane / MetaTube 服务（仅整理本地视频可跳过）。
+          </Typography>
+          <Button size="small" variant="outlined" startIcon={<SettingsRoundedIcon/>} onClick={() => navigate('/settings?section=plugins')} sx={{ alignSelf: 'flex-start' }}>
+            前往插件与网络
+          </Button>
+        </Paper>
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 2 · 新建媒体库</Typography>
+          <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>选择视频目录并选型</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
+            在媒体库页添加文件夹，并按内容选择「标准（识别番号刮削）」「本地（单文件）」或「文件夹（按合集浏览）」。
+          </Typography>
+          <Button size="small" variant="contained" startIcon={<FolderRoundedIcon/>} onClick={() => navigate('/libraries')} sx={{ alignSelf: 'flex-start' }}>
+            创建媒体库
+          </Button>
+        </Paper>
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 3 · 扫描入库</Typography>
+          <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>一键导入全部影片</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
+            创建完成后在媒体库页顶部点击「增量扫描」或「全量扫描」，可在任务中心查看导入与刮削进度。
+          </Typography>
+          <Button size="small" variant="outlined" startIcon={<SyncRoundedIcon/>} onClick={() => navigate('/libraries')} sx={{ alignSelf: 'flex-start' }}>
+            前往媒体库扫描
+          </Button>
+        </Paper>
+      </Box>
+    </SurfaceSection>
+  ) : null
+
   const retryDashboard = () => { void load(false, true, false, true) }
 
   if (isMobile) {
@@ -409,6 +467,7 @@ export default function HomePage() {
     return <Box sx={{ minWidth: 0 }}>
       {error && <Alert severity="error" sx={{ mb: 1.5 }} action={<Button color="inherit" size="small" onClick={retryDashboard} disabled={refreshing}>{refreshing ? '重试中…' : '重新加载'}</Button>}>Dashboard 读取失败：{error}</Alert>}
       {!dashboardView && !error ? <Box sx={{ minHeight: 320, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : dashboardView && <Stack spacing={1}>
+        {onboardingCard}
         <Paper variant="outlined" sx={{ px: 1.1, py: 0.8, borderRadius: 2 }}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
             <Box sx={{ minWidth: 0 }}>
@@ -482,6 +541,7 @@ export default function HomePage() {
   return <Box>
     {error && <Alert severity="error" action={<Button color="inherit" size="small" onClick={retryDashboard} disabled={refreshing}>{refreshing ? '重试中…' : '重新加载'}</Button>}>Dashboard 读取失败：{error}</Alert>}
     {!dashboardView && !error ? <Box sx={{ minHeight: 360, display: 'grid', placeItems: 'center' }}><CircularProgress/></Box> : dashboardView && <Stack spacing={2.5}>
+      {onboardingCard}
       <Paper variant="outlined" sx={{ p: { xs: 2, md: 2.75 }, borderRadius: 3 }}>
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ alignItems: { xs: 'stretch', md: 'center' }, justifyContent: 'space-between' }}>
           <Box>

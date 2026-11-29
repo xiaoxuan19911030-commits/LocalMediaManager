@@ -13,6 +13,7 @@ test('Desktop Local mode allows local directories, reveal, and external player',
   assert.equal(caps.canOpenServerLocalDirectory, true)
   assert.equal(caps.canUseExternalPlayer, true)
   assert.equal(caps.canManageLocalDockerScrapers, true)
+  assert.equal(caps.canInstallLocalFfmpeg, true)
 })
 
 test('Desktop Remote mode disables server-local directory actions while keeping Windows external player', () => {

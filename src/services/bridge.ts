@@ -391,6 +391,7 @@ export const bridge = {
   ffmpegStatus: () => request<FfmpegToolStatus>('/api/plugins/ffmpeg/status'),
   ffmpegSettings: () => request<FfmpegPluginSettings>('/api/plugins/ffmpeg/settings'),
   saveFfmpegSettings: (value: FfmpegPluginSettings) => request<FfmpegPluginSettings>('/api/plugins/ffmpeg/settings', { method: 'PUT', body: JSON.stringify(value) }),
+  installFfmpeg: () => request<import('@/types/settings').FfmpegInstallResult>('/api/plugins/ffmpeg/install', { method: 'POST' }, true, 300_000),
   personDetectionStatus: () => request<PersonDetectionStatus>('/api/plugins/ffmpeg/person-detection'),
   renameSettings: () => request<RenameSettings>('/api/settings/rename'),
   amaneStatus: () => request<AmaneToolStatus>('/api/plugins/amane/status'),
@@ -617,6 +618,10 @@ export const bridge = {
     if (options.sort) query.set('sort', options.sort)
     return request<{ total: number; movieIds: number[] }>(`/api/libraries/${libraryId}/folder-collection-ids?${query}`, undefined, true, 60_000, signal)
   },
+  setFolderCollectionCover: (libraryId: number, path: string, movieId: number) =>
+    request<{ libraryId: number; folderPath: string; customCoverMovieId: number | null; message: string }>(`/api/libraries/${libraryId}/folder-collection/cover`, { method: 'PUT', body: JSON.stringify({ path, movieId }) }),
+  clearFolderCollectionCover: (libraryId: number, path: string) =>
+    request<{ libraryId: number; folderPath: string; customCoverMovieId: number | null; message: string }>(`/api/libraries/${libraryId}/folder-collection/cover?${new URLSearchParams({ path })}`, { method: 'DELETE' }),
   folderMovieIds: (libraryId: number, path = '', signal?: AbortSignal) =>
     request<{ total: number; movieIds: number[] }>(`/api/libraries/${libraryId}/folder-ids?${new URLSearchParams({ path })}`, undefined, true, 60_000, signal),
   filteredMovieIds: (filters: AdvancedSearchFilters, signal?: AbortSignal) =>

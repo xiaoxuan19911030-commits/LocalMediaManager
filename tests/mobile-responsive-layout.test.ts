@@ -5,16 +5,15 @@ import { resolve } from 'node:path'
 
 const root = resolve(import.meta.dirname, '..')
 
-test('mobile LAN layout configures safe viewport, drawer, bottom nav, landscape cutout, and inline theater video', () => {
+test('mobile LAN layout configures safe viewport, drawer, bottom nav, landscape cutout, and Scheme A native handoff', () => {
   const html = readFileSync(resolve(root, 'index.html'), 'utf8')
   const shell = readFileSync(resolve(root, 'src/layouts/AppShell.tsx'), 'utf8')
   assert.match(html, /viewport-fit=cover/)
   assert.match(shell, /\(pointer:\s*coarse\) and \(max-height:540px\)/)
   assert.match(shell, /<Drawer\b/)
   assert.match(shell, /<BottomNavigation\b/)
-  assert.match(shell, /<video[^>]+playsInline/)
-  assert.match(shell, /webkit-playsinline/)
-  assert.match(shell, /x5-playsinline/)
+  assert.match(shell, /isMobile \? \{\} : \(\{ playsInline: true/)
+  assert.match(shell, /enterMobileFullscreen/)
   assert.match(shell, /safe-area-inset-bottom/)
   assert.match(shell, /safe-area-inset-left/)
   assert.match(shell, /safe-area-inset-right/)

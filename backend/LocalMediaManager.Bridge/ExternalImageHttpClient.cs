@@ -15,6 +15,31 @@ internal static class ExternalImageHttpClient
         return new HttpClient(handler, disposeHandler: false);
     }
 
+    public static async Task<HttpClient> CreateForDownloadAsync(
+        IHttpClientFactory clients,
+        string? databasePath,
+        ProviderNetworkSettingsDto? network,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        string? explicitEnv = Environment.GetEnvironmentVariable("LMM_EXTERNAL_IMAGE_PROXY")?.Trim();
+        if (Uri.TryCreate(explicitEnv, UriKind.Absolute, out Uri? envUri) && envUri.Scheme is "http" or "https")
+            return clients.CreateClient("MetadataImages");
+
+        ProviderNetworkSettingsDto? resolved = network;
+        if (resolved is null && !string.IsNullOrWhiteSpace(databasePath) && File.Exists(databasePath)) {
+            try {
+                resolved = await new MetadataProviderSettingsService(databasePath).ReadNetworkAsync();
+            } catch {
+                resolved = null;
+            }
+        }
+        ProviderNetworkSettingsDto clean = MetadataProviderSettingsService.NormalizeNetwork(resolved ?? ProviderNetworkSettingsDto.Default);
+        if (clean.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase))
+            return clients.CreateClient("MetadataImages");
+        return CreateClient(clean);
+    }
+
     public static SocketsHttpHandler CreateSocketsHandler(ProviderNetworkSettingsDto? network) =>
         ProviderHttpClients.CreateSocketsHandler(
             MetadataProviderSettingsService.NormalizeNetwork(network ?? ProviderNetworkSettingsDto.Default),

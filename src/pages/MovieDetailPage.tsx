@@ -64,7 +64,9 @@ import { SmartImage, clearImageMemoryCacheForMovie, prefetchSmartImage } from '@
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { LMM_DATA_CHANGED_EVENT, bridge } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
-import { LMM_ACTIVE_PLAYBACK_EVENT, getActivePlayback, playMovie, playMovieFile, type ActivePlaybackState } from '@/services/desktopPlayback'
+import { LMM_ACTIVE_PLAYBACK_EVENT, getActivePlayback, playMovie, playMovieFile, resolveWebPlaybackStream, type ActivePlaybackState } from '@/services/desktopPlayback'
+import { launchExternalWebPlayer, type ExternalWebPlayerKind } from '@/services/externalPlayerLinks'
+import { isFnosIframeHost, isFnosMobileApp, tryOpenInFnosNativePlayer } from '@/services/fnosHostPlayback'
 import { invalidateCoverCrop } from '@/services/coverCropBatch'
 import { actorAvatarUrl, invalidateMovieImages, prefetchActorImageTickets, prefetchAssetImageTickets, useResolvedImageResource } from '@/services/imageResources'
 import { clientCapabilities } from '@/services/clientPlatform'
@@ -523,6 +525,7 @@ export default function MovieDetailPage() {
   const [shortcutsEnabled, setShortcutsEnabled] = useState(true)
   const [detailImageSource, setDetailImageSource] = useState<MovieWallDisplaySettings['detailImageSource']>('fanart')
   const [syncMenuAnchor, setSyncMenuAnchor] = useState<HTMLElement | null>(null)
+  const [webPlayerMenuAnchor, setWebPlayerMenuAnchor] = useState<HTMLElement | null>(null)
   const [mobileMoreAnchor, setMobileMoreAnchor] = useState<HTMLElement | null>(null)
   const [mobileInfoOpen, setMobileInfoOpen] = useState(false)
   const [syncTask, setSyncTask] = useState<TaskItem>()
@@ -940,9 +943,73 @@ export default function MovieDetailPage() {
     if (!movie) return
     const filters = context?.filters ?? { query: context?.search ?? '', sort: context?.sort ?? 'newest' }
     const isMultiFile = playableFiles.length > 1
-    const movieMeta = { code: movie.code, title: movie.title, lastPositionSeconds: isMultiFile ? 0 : (movie.lastPositionSeconds ?? 0), isMultiFile }
+    const queue = isMultiFile
+      ? playableFiles.map((file, idx) => ({
+          movieId: movie.id,
+          mediaFileId: file.id,
+          displayName: `${movie.code || movie.title}${file.partIndex ? ` · 第 ${file.partIndex} 段` : ` · ${idx + 1}/${playableFiles.length}`}`,
+        }))
+      : undefined
+    const selectedIdx = queue && mediaFileId ? queue.findIndex(item => item.mediaFileId === mediaFileId) : 0
+    const movieMeta = {
+      code: movie.code,
+      title: movie.title,
+      lastPositionSeconds: isMultiFile ? 0 : (movie.lastPositionSeconds ?? 0),
+      isMultiFile,
+      queue,
+      queueIndex: queue ? Math.max(0, selectedIdx) : undefined,
+    }
     const action = mediaFileId ? playMovieFile(movie.id, mediaFileId, filters, movieMeta) : playMovie(movie.id, filters, undefined, movieMeta)
     action.then(() => setNotice(`正在打开：${movie.code || movie.title}`)).catch((reason: Error) => setNotice(reason.message))
+  }
+  const openWithExternalWebPlayer = async (kind: 'fnos' | 'web' | ExternalWebPlayerKind | 'copy') => {
+    setWebPlayerMenuAnchor(null)
+    if (!movie) return
+    const selectedFileId = playableFiles[0]?.id
+    const filters = context?.filters ?? { query: context?.search ?? '', sort: context?.sort ?? 'newest' }
+    const isMultiFile = playableFiles.length > 1
+    if (kind === 'web') {
+      void playMovie(movie.id, filters, selectedFileId, {
+        code: movie.code,
+        title: movie.title,
+        lastPositionSeconds: isMultiFile ? 0 : (movie.lastPositionSeconds ?? 0),
+        isMultiFile,
+        forceWebPlayer: true,
+      }).catch((reason: Error) => setNotice(reason.message))
+      return
+    }
+    try {
+      const stream = await resolveWebPlaybackStream(movie.id, selectedFileId)
+      if (kind === 'fnos') {
+        if (!stream.fnosHostPath) {
+          setNotice('未检测到飞牛授权目录映射，尝试改用浏览器新窗口打开。')
+          launchExternalWebPlayer('native', stream.url)
+        } else {
+          const ok = await tryOpenInFnosNativePlayer(stream.fnosHostPath)
+          if (!ok) {
+            setNotice('未能直接唤起飞牛自带播放器，请尝试用浏览器新窗口或 VLC/Infuse 打开。')
+            return
+          }
+          setNotice(`已在飞牛自带播放器中打开：${movie.code || movie.title}`)
+        }
+      } else if (kind === 'copy') {
+        await navigator.clipboard.writeText(stream.url)
+        setNotice('已复制视频播放直链')
+        return
+      } else {
+        launchExternalWebPlayer(kind, stream.url)
+        setNotice(`正在外部播放器中打开：${movie.code || movie.title}`)
+      }
+      const playedAt = new Date().toISOString()
+      void bridge.recordPlayback(movie.id, {
+        mediaFileId: stream.mediaFileId,
+        startedAt: playedAt,
+        endedAt: playedAt,
+        playerName: kind === 'fnos' ? 'fnos-app-native' : `web-external-${kind}`,
+      }).catch(() => undefined)
+    } catch (reason) {
+      setNotice(reason instanceof Error ? reason.message : '打开外部播放器失败。')
+    }
   }
   const play = () => {
     if (!movie) return
@@ -1705,6 +1772,16 @@ export default function MovieDetailPage() {
                 <>
                   <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
                     <Button variant="contained" fullWidth startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ minHeight: 38, fontWeight: 800 }}>播放影片</Button>
+                    {capabilities.isWeb && (
+                      <Button
+                        variant="outlined"
+                        endIcon={<ArrowDropDownRoundedIcon/>}
+                        onClick={(event) => setWebPlayerMenuAnchor(event.currentTarget)}
+                        sx={{ minHeight: 38, flexShrink: 0, whiteSpace: 'nowrap' }}
+                      >
+                        外部
+                      </Button>
+                    )}
                     {!isNonStandardLibrary && (
                       <Button
                         variant="outlined"
@@ -1893,6 +1970,16 @@ export default function MovieDetailPage() {
             <Stack direction="row" spacing={{ xs: .75, md: 1.25 }} useFlexGap sx={{ flexWrap: 'wrap' }}>
               <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ whiteSpace: 'nowrap' }}>返回</Button></Tooltip>
               <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ whiteSpace: 'nowrap' }}>播放影片</Button></Tooltip>
+              {capabilities.isWeb && (
+                <Button
+                  variant="outlined"
+                  endIcon={<ArrowDropDownRoundedIcon/>}
+                  onClick={(event) => setWebPlayerMenuAnchor(event.currentTarget)}
+                  sx={{ whiteSpace: 'nowrap' }}
+                >
+                  更多播放
+                </Button>
+              )}
               {!isNonStandardLibrary && <>
                 <Tooltip title={syncStageTooltip}>
                   <span>
@@ -2200,6 +2287,32 @@ export default function MovieDetailPage() {
         <Button variant="contained" onClick={saveActors}>保存</Button>
       </DialogActions>
     </Dialog>
+
+    {capabilities.isWeb && (
+      <Menu
+        anchorEl={webPlayerMenuAnchor}
+        open={Boolean(webPlayerMenuAnchor)}
+        onClose={() => setWebPlayerMenuAnchor(null)}
+        anchorOrigin={isMobile ? { vertical: 'bottom', horizontal: 'right' } : { vertical: 'top', horizontal: 'left' }}
+        transformOrigin={isMobile ? { vertical: 'top', horizontal: 'right' } : { vertical: 'bottom', horizontal: 'left' }}
+      >
+        {(isFnosMobileApp() || isFnosIframeHost()) && (
+          <MenuItem onClick={() => void openWithExternalWebPlayer('fnos')}>用飞牛自带播放器打开</MenuItem>
+        )}
+        {isFnosMobileApp() && (
+          <MenuItem onClick={() => void openWithExternalWebPlayer('web')}>用网页内置播放器打开</MenuItem>
+        )}
+        <MenuItem onClick={() => void openWithExternalWebPlayer('native')}>浏览器原生新窗口打开</MenuItem>
+        <MenuItem onClick={() => void openWithExternalWebPlayer('vlc')}>VLC 播放器打开</MenuItem>
+        <MenuItem onClick={() => void openWithExternalWebPlayer('nplayer')}>nPlayer 打开</MenuItem>
+        <MenuItem onClick={() => void openWithExternalWebPlayer('infuse')}>Infuse 打开</MenuItem>
+        {!isMobile && (
+          <MenuItem onClick={() => void openWithExternalWebPlayer('potplayer')}>PotPlayer 打开</MenuItem>
+        )}
+        <Divider/>
+        <MenuItem onClick={() => void openWithExternalWebPlayer('copy')}>复制播放直链</MenuItem>
+      </Menu>
+    )}
 
     <SafeDeleteDialog command={deleteCommand} onClose={closeDeleteDialog} onLaunched={handleDeleteLaunched}/>
 

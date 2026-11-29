@@ -197,9 +197,7 @@ public sealed class ImageDownloadService(IHttpClientFactory clients, MetadataRes
         var saved = new System.Collections.Concurrent.ConcurrentBag<SavedImage>();
         var failures = new System.Collections.Concurrent.ConcurrentBag<ImageDownloadFailure>();
         if (images.Count == 0) return new(saved.ToList(), failures.ToList());
-        using HttpClient client = network is null || network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
-            ? clients.CreateClient("MetadataImages")
-            : ExternalImageHttpClient.CreateClient(network);
+        using HttpClient client = await ExternalImageHttpClient.CreateForDownloadAsync(clients, pathResolver.DatabasePath, network, cancellationToken);
         // Provider metadata timeouts can be several minutes. They must not be
         // reused for individual images: one stalled image should be recorded as
         // a partial image failure and never hold the whole sync task hostage.

@@ -57,6 +57,14 @@ public sealed class FnosPathSelectionService
         }
         catch { mediaHostRoots = new Dictionary<string, string>(StringComparer.Ordinal); }
 
+        if (mediaHostRoots.Count == 0 && NormalizePosixPath(configuredMediaHostPaths) is string legacyHostRoot)
+        {
+            mediaHostRoots = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [legacyHostRoot] = "/media"
+            };
+        }
+
         var reverse = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach ((string hostPath, string containerPath) in mediaHostRoots)
             reverse[containerPath] = hostPath;
@@ -133,6 +141,31 @@ public sealed class FnosPathSelectionService
             items.Add(new(containerPrefix, displayPrefix));
         }
         return new(items.Count > 0, items);
+    }
+
+    /// <summary>
+    /// Resolves a container media file path back to its transient fnOS host path for native
+    /// TrimApp.openFile playback without persisting host paths to the database.
+    /// </summary>
+    public string? ResolveHostMediaPath(string? containerPath)
+    {
+        string? serverPath = NormalizePosixPath(containerPath);
+        if (serverPath is null || mediaHostRoots.Count == 0)
+            return null;
+
+        KeyValuePair<string, string>? match = mediaHostRoots
+            .Where(pair => IsInside(serverPath, pair.Value))
+            .OrderByDescending(pair => pair.Value.Length)
+            .Cast<KeyValuePair<string, string>?>()
+            .FirstOrDefault();
+
+        if (match is null)
+            return null;
+
+        string hostRoot = match.Value.Key;
+        string containerRoot = match.Value.Value;
+        string relative = serverPath.Length == containerRoot.Length ? "" : serverPath[(containerRoot.Length + 1)..];
+        return relative.Length == 0 ? hostRoot : $"{hostRoot}/{relative}";
     }
 
     private async Task<string> ResolveRootDisplayAsync(string containerRoot, string hostRoot, CancellationToken token)

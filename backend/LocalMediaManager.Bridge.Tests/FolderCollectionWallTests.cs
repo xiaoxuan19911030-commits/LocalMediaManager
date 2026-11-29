@@ -19,7 +19,7 @@ public sealed class FolderCollectionWallTests : IAsyncLifetime
             "0005_MetadataSyncWorkflow.sql", "0006_ImageAssetWorkflow.sql", "0007_NfoWorkflow.sql",
             "0014_ActorProfileFields.sql", "0015_LibraryTypesAndLocalMedia.sql", "0019_LibrarySourceAvailability.sql",
             "0020_MediaFileIdentity.sql", "0023_MovieGenreFilterIndex.sql", "0024_PersonalRecommendationDuplicateIndexes.sql",
-            "0027_TaskHistoryDismissals.sql", "0031_MediaFilePartsAndFolderPaths.sql"
+            "0027_TaskHistoryDismissals.sql", "0031_MediaFilePartsAndFolderPaths.sql", "0042_FolderCollectionCovers.sql"
         })
         {
             await using var command = connection.CreateCommand();
@@ -160,6 +160,51 @@ public sealed class FolderCollectionWallTests : IAsyncLifetime
         IReadOnlyList<long> allIds = await ProductReader.ReadFolderCollectionMovieIdsAsync(
             Database, 2, "黑椒盖饭");
         Assert.Equal(3, allIds.Count);
+    }
+
+    [Fact]
+    public async Task FolderCollectionCustomCoverOverridesDefaultAndSafelyFallsBack()
+    {
+        var writer = new ProductWriter(Database);
+
+        // Movie 5 belongs to 黑椒盖饭/花絮 inside library 2
+        MutationResult setResult = await writer.SetFolderCollectionCoverAsync(2, "黑椒盖饭", 5);
+        Assert.True(setResult.Changed);
+
+        FolderCollectionDetailDto detail = await ProductReader.ReadFolderCollectionDetailAsync(
+            Database, "http://127.0.0.1:47831", 2, "黑椒盖饭");
+        Assert.Equal(5, detail.CustomCoverMovieId);
+        Assert.Equal(5, detail.CoverMovieId);
+
+        MediaPageDto collapsed = await ProductReader.AdvancedSearchAsync(
+            Database, "http://127.0.0.1:47831", "", null, null, null, null, null, null,
+            null, null, 0, "all", "all", "all", "all", 2, "newest", 48, 0, collapseFolders: true);
+        MediaCardDto collection = Assert.Single(collapsed.Items, item => item.IsFolderCollection && item.FolderPath == "黑椒盖饭");
+        Assert.Equal(5, collection.DataId);
+
+        // Movie 6 belongs to 星野, must be rejected for 黑椒盖饭
+        await Assert.ThrowsAsync<ArgumentException>(() => writer.SetFolderCollectionCoverAsync(2, "黑椒盖饭", 6));
+
+        // Simulate custom cover movie being deleted: cascade removes cover row and reader falls back to auto cover (movie 4)
+        await using (var connection = new SqliteConnection($"Data Source={Database}")) {
+            await connection.OpenAsync();
+            await Execute(connection, "PRAGMA foreign_keys=ON; DELETE FROM Movies WHERE Id=5;");
+        }
+        SqliteConnection.ClearAllPools();
+
+        FolderCollectionDetailDto afterDelete = await ProductReader.ReadFolderCollectionDetailAsync(
+            Database, "http://127.0.0.1:47831", 2, "黑椒盖饭");
+        Assert.Null(afterDelete.CustomCoverMovieId);
+        Assert.Equal(4, afterDelete.CoverMovieId);
+
+        // Set movie 3 explicitly, then clear back to auto (movie 4)
+        await writer.SetFolderCollectionCoverAsync(2, "黑椒盖饭", 3);
+        await writer.ClearFolderCollectionCoverAsync(2, "黑椒盖饭");
+
+        FolderCollectionDetailDto cleared = await ProductReader.ReadFolderCollectionDetailAsync(
+            Database, "http://127.0.0.1:47831", 2, "黑椒盖饭");
+        Assert.Null(cleared.CustomCoverMovieId);
+        Assert.Equal(4, cleared.CoverMovieId);
     }
 
     private static async Task Execute(SqliteConnection connection, string sql, params (string Name, object Value)[] parameters)

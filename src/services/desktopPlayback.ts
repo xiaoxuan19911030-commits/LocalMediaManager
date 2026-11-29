@@ -1,5 +1,6 @@
 import { bridge, currentClientRuntime, serverOrigin } from '@/services/bridge'
 import { isWebClient } from '@/services/clientPlatform'
+import { isFnosMobileApp, tryOpenInFnosNativePlayer } from '@/services/fnosHostPlayback'
 import type { AdvancedSearchFilters, PlaybackSource } from '@/types/media'
 import { resolvePlaybackSource, type PlaybackMode } from '@/services/playbackSource'
 import { pathBaseName } from '@/utils/format'
@@ -8,6 +9,22 @@ export interface ActivePlaybackState {
   movieId: number
   mediaFileId: number
   mode: 'web' | 'external'
+}
+
+export interface WebPlaybackQueueItem {
+  movieId: number
+  mediaFileId?: number
+  displayName?: string
+}
+
+export interface PlayMovieMeta {
+  code?: string
+  title?: string
+  lastPositionSeconds?: number
+  isMultiFile?: boolean
+  queue?: WebPlaybackQueueItem[]
+  queueIndex?: number
+  forceWebPlayer?: boolean
 }
 
 export const LMM_ACTIVE_PLAYBACK_EVENT = 'lmm:active-playback-changed'
@@ -75,7 +92,26 @@ async function recordRemotePlaybackAfterStream(movieId: number, selectedMediaFil
   }
 }
 
-export async function playMovie(movieId: number, _filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, mediaFileId?: number, movieMeta?: { code?: string; title?: string; lastPositionSeconds?: number; isMultiFile?: boolean }) {
+export async function resolveWebPlaybackStream(movieId: number, mediaFileId?: number): Promise<{ url: string; mediaFileId: number; fnosHostPath?: string }> {
+  let source: PlaybackSource
+  try { source = mediaFileId ? await bridge.playSourceFile(movieId, mediaFileId) : await bridge.playSource(movieId) } catch (error) {
+    if (isConnectivityError(error)) throw new Error('Server 不可达，无法获取播放源。')
+    throw error
+  }
+  const resolved = resolvePlaybackSource(source, 'Web')
+  if (resolved.type === 'Unavailable') throw new Error(resolved.message)
+  if (resolved.type !== 'RemoteStream') throw new Error('服务端没有返回远程播放流。')
+  let ticket: Awaited<ReturnType<typeof bridge.streamTicket>>
+  try { ticket = mediaFileId ? await bridge.streamTicketFile(movieId, mediaFileId) : await bridge.streamTicket(movieId) } catch (error) {
+    if (isConnectivityError(error)) throw new Error('Server 不可达，无法取得播放授权。')
+    throw error
+  }
+  const url = resolvePlaybackUrl(ticket.url)
+  if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
+  return { url, mediaFileId: resolved.mediaFileId || mediaFileId || 0, fnosHostPath: resolved.fnosHostPath }
+}
+
+export async function playMovie(movieId: number, _filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, mediaFileId?: number, movieMeta?: PlayMovieMeta) {
   let source: PlaybackSource
   try { source = mediaFileId ? await bridge.playSourceFile(movieId, mediaFileId) : await bridge.playSource(movieId) } catch (error) {
     if (isConnectivityError(error)) throw new Error('Server 不可达，无法获取播放源。')
@@ -84,6 +120,22 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
   const resolved = resolvePlaybackSource(source, playbackMode())
   if (resolved.type === 'Unavailable') throw new Error(resolved.message)
   if (isWebClient()) {
+    const resolvedMediaFileId = resolved.mediaFileId || mediaFileId || 0
+    const fnosHostPath = resolved.type === 'RemoteStream' ? resolved.fnosHostPath : undefined
+    if (!movieMeta?.forceWebPlayer && fnosHostPath && isFnosMobileApp()) {
+      const opened = await tryOpenInFnosNativePlayer(fnosHostPath)
+      if (opened) {
+        setActivePlayback({ movieId, mediaFileId: resolvedMediaFileId, mode: 'external' })
+        const playedAt = new Date().toISOString()
+        void bridge.recordPlayback(movieId, {
+          mediaFileId: resolvedMediaFileId,
+          startedAt: playedAt,
+          endedAt: playedAt,
+          playerName: 'fnos-app-native',
+        }).catch(() => undefined)
+        return
+      }
+    }
     let ticket: Awaited<ReturnType<typeof bridge.streamTicket>>
     try { ticket = mediaFileId ? await bridge.streamTicketFile(movieId, mediaFileId) : await bridge.streamTicket(movieId) } catch (error) {
       if (isConnectivityError(error)) throw new Error('Server 不可达，无法取得播放授权。')
@@ -103,10 +155,18 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
       if (!displayName) displayName = movie?.code?.trim() || fallbackName || `影片 ${movieId}`
       if (lastPositionSeconds === undefined) lastPositionSeconds = isMultiFile ? 0 : (movie?.lastPositionSeconds ?? 0)
     }
-    const resolvedMediaFileId = resolved.mediaFileId || mediaFileId || 0
     setActivePlayback({ movieId, mediaFileId: resolvedMediaFileId, mode: 'web' })
     window.dispatchEvent(new CustomEvent('lmm:web-playback', { detail: {
-      movieId, mediaFileId: resolvedMediaFileId, url, displayName, lastPositionSeconds: isMultiFile ? 0 : (lastPositionSeconds ?? 0), isMultiFile,
+      movieId,
+      mediaFileId: resolvedMediaFileId,
+      url,
+      displayName,
+      lastPositionSeconds: isMultiFile ? 0 : (lastPositionSeconds ?? 0),
+      isMultiFile,
+      fnosHostPath,
+      queue: movieMeta?.queue,
+      queueIndex: movieMeta?.queueIndex,
+      filters: _filters,
     }}))
     return
   }
@@ -140,6 +200,6 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
 }
 
 /** Play one explicitly selected file while retaining movie-level compatibility. */
-export function playMovieFile(movieId: number, mediaFileId: number, filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, movieMeta?: { code?: string; title?: string; lastPositionSeconds?: number; isMultiFile?: boolean }) {
+export function playMovieFile(movieId: number, mediaFileId: number, filters: AdvancedSearchFilters = { query: '', sort: 'newest' }, movieMeta?: PlayMovieMeta) {
   return playMovie(movieId, filters, mediaFileId, movieMeta)
 }

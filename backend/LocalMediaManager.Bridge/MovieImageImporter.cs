@@ -139,9 +139,7 @@ public sealed class MovieImageImporter(
         if (await HasProtectedActorAvatarAsync(actorId, cancellationToken)) return false;
         if (!overwrite && await HasActiveActorImageAsync(actorId, cancellationToken)) return false;
 
-        using HttpClient client = network is null || network.ProxyMode.Equals("System", StringComparison.OrdinalIgnoreCase)
-            ? clients.CreateClient("MetadataImages")
-            : ExternalImageHttpClient.CreateClient(network);
+        using HttpClient client = await ExternalImageHttpClient.CreateForDownloadAsync(clients, databasePath, network, cancellationToken);
         client.Timeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 10, 180));
         client.DefaultRequestHeaders.UserAgent.Clear();
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("LocalMediaManager", ProductVersion.Current));

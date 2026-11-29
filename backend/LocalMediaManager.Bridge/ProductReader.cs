@@ -110,7 +110,8 @@ public sealed record FolderCollectionDetailDto(
     long RatedCount,
     long DirectItemCount,
     IReadOnlyList<FolderSubfolderSummaryDto> Subfolders,
-    MediaPageDto Movies);
+    MediaPageDto Movies,
+    long? CustomCoverMovieId = null);
 public sealed record MetadataOverviewDto(long TotalMovies, long ScrapedMovies, long CompleteMovies, long PendingMovies, long UnscrapedMovies,
     long MissingTitle, long MissingCover, long MissingFanart, long MissingPreview, long MissingActors, long MissingTags,
     long MissingDescription, long MissingNfo, long MissingFiles, long MissingScreenshots, long MissingGif, long MissingDirectors,
@@ -860,9 +861,9 @@ public static class ProductReader
         return (Convert.ToString(scalar) ?? "文件夹媒体库", libraryCheck);
     }
 
-    private static async Task<(string Condition, List<(string Name, object Value)> Parameters, string OrderBy)> BuildFolderCollectionQueryAsync(
-        SqliteConnection connection, string databasePath, long libraryId, string normalizedFolderPath,
-        string? subfolder, string query, string ratingFilter, string imageStatus, string sort, CancellationToken token)
+    private static (string Condition, List<(string Name, object Value)> Parameters, string OrderBy) BuildFolderCollectionQuery(
+        long libraryId, string normalizedFolderPath,
+        string? subfolder, string query, string ratingFilter, string imageStatus, string sort)
     {
         string collectionPrefix = normalizedFolderPath + "/";
         var conditions = new List<string> {
@@ -921,8 +922,6 @@ public static class ProductReader
 
         string rawSort = string.IsNullOrWhiteSpace(sort) ? "title:asc" : sort.Trim().ToLowerInvariant();
         string orderBy = MovieSortOrderSql(rawSort);
-        _ = databasePath;
-        _ = token;
         return (string.Join(" AND ", conditions), parameters, orderBy);
     }
 
@@ -954,6 +953,7 @@ public static class ProductReader
         long ratedCount = 0;
         long directItemCount = 0;
         long? coverMovieId = null;
+        long? customCoverMovieId = null;
 
         await using (var summaryCmd = connection.CreateCommand()) {
             summaryCmd.CommandText = """
@@ -984,7 +984,32 @@ public static class ProductReader
             ? "(EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL) OR EXISTS(SELECT 1 FROM GeneratedCoverInfo g WHERE g.MovieId=m.Id AND g.GeneratedCoverPath IS NOT NULL))"
             : "EXISTS(SELECT 1 FROM Images i WHERE i.MovieId=m.Id AND i.FilePath IS NOT NULL)";
 
-        await using (var coverCmd = connection.CreateCommand()) {
+        if (await TableExistsCachedAsync(connection, databasePath, "FolderCollectionCovers")) {
+            await using var customCmd = connection.CreateCommand();
+            customCmd.CommandText = """
+                SELECT m.Id
+                  FROM FolderCollectionCovers fcc
+                  JOIN Movies m ON m.Id=fcc.CoverMovieId
+                  JOIN MediaFiles f ON f.MovieId=m.Id AND f.IsPrimary=1 AND f.MediaType='Video'
+                 WHERE fcc.LibraryId=$library
+                   AND fcc.FolderKey=$folderKey
+                   AND f.LibraryId=$library
+                   AND COALESCE(f.ExistsState,'')<>'Missing'
+                   AND f.FolderRelativePath LIKE $prefix || '%' ESCAPE '\'
+                 LIMIT 1
+                """;
+            customCmd.Parameters.AddWithValue("$library", libraryId);
+            customCmd.Parameters.AddWithValue("$folderKey", current.ToLowerInvariant());
+            customCmd.Parameters.AddWithValue("$prefix", collectionPrefixLike);
+            object? customScalar = await customCmd.ExecuteScalarAsync(token);
+            if (customScalar is not null and not DBNull) {
+                customCoverMovieId = Convert.ToInt64(customScalar);
+                coverMovieId = customCoverMovieId;
+            }
+        }
+
+        if (!coverMovieId.HasValue) {
+            await using var coverCmd = connection.CreateCommand();
             coverCmd.CommandText = $"""
                 SELECT m.Id
                   FROM Movies m
@@ -1045,8 +1070,8 @@ public static class ProductReader
             }
         }
 
-        (string condition, List<(string Name, object Value)> parameters, string orderBy) = await BuildFolderCollectionQueryAsync(
-            connection, databasePath, libraryId, current, subfolder, query, ratingFilter, imageStatus, sort, token);
+        (string condition, List<(string Name, object Value)> parameters, string orderBy) = BuildFolderCollectionQuery(
+            libraryId, current, subfolder, query, ratingFilter, imageStatus, sort);
 
         MediaPageDto movies = await ReadFilteredCardsAsync(
             databasePath,
@@ -1079,7 +1104,8 @@ public static class ProductReader
             ratedCount,
             directItemCount,
             subfolders,
-            movies);
+            movies,
+            customCoverMovieId);
     }
 
     public static async Task<IReadOnlyList<long>> ReadFolderCollectionMovieIdsAsync(
@@ -1096,8 +1122,8 @@ public static class ProductReader
         string current = NormalizeFolderSegmentPath(relativePath, allowEmpty: false);
         await using var connection = await OpenAsync(databasePath);
         _ = await RequireFolderLibraryAsync(connection, databasePath, libraryId, token);
-        (string condition, List<(string Name, object Value)> parameters, string orderBy) = await BuildFolderCollectionQueryAsync(
-            connection, databasePath, libraryId, current, subfolder, query, ratingFilter, imageStatus, sort, token);
+        (string condition, List<(string Name, object Value)> parameters, string orderBy) = BuildFolderCollectionQuery(
+            libraryId, current, subfolder, query, ratingFilter, imageStatus, sort);
         await using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT m.Id
@@ -1656,6 +1682,10 @@ public static class ProductReader
     {
         bool hasFolderColumn = await HasColumnCachedAsync(connection, databasePath, "Libraries", "IsFolder");
         bool hasGeneratedCover = await TableExistsCachedAsync(connection, databasePath, "GeneratedCoverInfo");
+        bool hasCustomFolderCovers = await TableExistsCachedAsync(connection, databasePath, "FolderCollectionCovers");
+        string customCoverOrder = hasCustomFolderCovers
+            ? "CASE WHEN b2.MovieId = (SELECT fcc.CoverMovieId FROM FolderCollectionCovers fcc WHERE fcc.LibraryId = b2.LibraryId AND fcc.FolderKey = lower(b2.TopFolder) LIMIT 1) THEN 0 ELSE 1 END ASC, "
+            : "";
         string folderLibExpr = hasFolderColumn
             ? "(l.LibraryType='Folder' OR (l.LibraryType='Local' AND COALESCE(l.IsFolder,0)=1))"
             : "l.LibraryType='Folder'";
@@ -1728,7 +1758,7 @@ public static class ProductReader
                          WHERE b2.IsFolderItem = 1
                            AND b2.LibraryId = base.LibraryId
                            AND lower(b2.TopFolder) = lower(base.TopFolder)
-                         ORDER BY b2.HasCover DESC, b2.MissingOrder ASC, b2.ImportedAt DESC, b2.MovieId ASC
+                         ORDER BY {customCoverOrder}b2.HasCover DESC, b2.MissingOrder ASC, b2.ImportedAt DESC, b2.MovieId ASC
                          LIMIT 1) AS RepresentativeMovieId,
                        LibraryId AS FolderLibraryId,
                        MIN(LibraryName) AS FolderLibraryName,

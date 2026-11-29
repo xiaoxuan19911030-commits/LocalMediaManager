@@ -3,7 +3,7 @@ import type { PlaybackSource, PlaybackUnavailableReason } from '../types/media'
 export type PlaybackMode = 'Local' | 'Remote' | 'Web'
 export type ResolvedPlaybackSource =
   | { type: 'LocalFile'; path: string; mediaFileId?: number; extension?: string }
-  | { type: 'RemoteStream'; url: string; mediaFileId?: number; extension?: string }
+  | { type: 'RemoteStream'; url: string; mediaFileId?: number; extension?: string; fnosHostPath?: string }
   | { type: 'Unavailable'; reason: PlaybackUnavailableReason; message: string; mediaFileId?: number; extension?: string }
 
 function unavailable(reason: PlaybackUnavailableReason, message: string, source: PlaybackSource): ResolvedPlaybackSource {
@@ -29,5 +29,5 @@ export function resolvePlaybackSource(source: PlaybackSource, mode: PlaybackMode
     return path ? { type: 'LocalFile', path, mediaFileId: source.mediaFileId, extension: source.extension } : unavailable('MissingFile', '服务端没有返回本地文件路径。', source)
   }
   if (!source.url || !isValidRemoteUrl(source.url)) return unavailable('NoSource', '服务端没有返回合法的远程播放地址。', source)
-  return { type: 'RemoteStream', url: source.url.trim(), mediaFileId: source.mediaFileId, extension: source.extension }
+  return { type: 'RemoteStream', url: source.url.trim(), mediaFileId: source.mediaFileId, extension: source.extension, fnosHostPath: source.fnosHostPath }
 }

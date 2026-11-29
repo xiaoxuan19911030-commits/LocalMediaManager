@@ -56,12 +56,13 @@ test('LocalFile is only valid for Local mode', () => {
 })
 
 test('HttpStream wire source normalizes to RemoteStream for Remote and Web', () => {
-  const source = { type: 'HttpStream' as const, url: '/api/videos/7/stream?ticket=x', mediaFileId: 9 }
+  const source = { type: 'HttpStream' as const, url: '/api/videos/7/stream?ticket=x', mediaFileId: 9, fnosHostPath: '/vol1/1000/movies/7.mp4' }
   for (const mode of ['Remote', 'Web'] as const) {
     const resolved = resolvePlaybackSource(source, mode)
     assert.equal(resolved.type, 'RemoteStream')
     assert.equal(resolved.url, source.url)
     assert.equal(resolved.mediaFileId, 9)
+    assert.equal(resolved.fnosHostPath, '/vol1/1000/movies/7.mp4')
   }
 })
 

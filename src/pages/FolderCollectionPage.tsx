@@ -6,9 +6,10 @@ import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
 import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
+import PhotoLibraryRoundedIcon from '@mui/icons-material/PhotoLibraryRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
-import { Box, Breadcrumbs, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Link, Menu, MenuItem, Paper, Rating, Snackbar, Stack, Typography } from '@mui/material'
+import { Box, Breadcrumbs, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Link, ListItemButton, ListItemText, Menu, MenuItem, Paper, Rating, Snackbar, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
@@ -24,7 +25,7 @@ import { ViewModeToggle, WorkspacePage, refreshAction, type WorkspaceAction, typ
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge, invalidateBridgeCache, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT } from '@/services/bridge'
 import { cancelPendingCoverCrops, createCoverCropScope, type CoverCropBatchScope } from '@/services/coverCropBatch'
-import { playMovieFile } from '@/services/desktopPlayback'
+import { playMovie, playMovieFile } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
 import type { FolderCollectionDetail, MediaItem, MovieDetail, OrganizerLaunchResult, OrganizerPreview, TagCategory } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
@@ -102,6 +103,8 @@ export default function FolderCollectionPage() {
   const [batchRemoveTagIds, setBatchRemoveTagIds] = useState<number[]>([])
   const [batchBusy, setBatchBusy] = useState(false)
   const [screenshotBusy, setScreenshotBusy] = useState(false)
+  const [coverPickerOpen, setCoverPickerOpen] = useState(false)
+  const [coverBusy, setCoverBusy] = useState(false)
   const [collectionRenameState, setCollectionRenameState] = useState<{
     open: boolean; movieIds: number[]; preview?: OrganizerPreview; renameSettings?: RenameSettings; loading: boolean; error: string
   }>({ open: false, movieIds: [], loading: false, error: '' })
@@ -129,6 +132,49 @@ export default function FolderCollectionPage() {
     invalidateBridgeCache('/api/search/advanced')
     setReloadSignal(value => value + 1)
   }, [])
+
+  const playCollectionEpisode = useCallback((targetItem: MediaItem) => {
+    const queue = items.map(ep => ({ movieId: ep.dataId, displayName: ep.code || ep.title }))
+    const queueIndex = items.findIndex(ep => ep.dataId === targetItem.dataId)
+    void playMovie(targetItem.dataId, undefined, undefined, {
+      code: targetItem.code,
+      title: targetItem.title,
+      queue: queue.length > 1 ? queue : undefined,
+      queueIndex: queueIndex >= 0 ? queueIndex : undefined,
+    })
+      .then(() => setNotice(`正在打开：${targetItem.code || targetItem.title || targetItem.dataId}`))
+      .catch((reason: Error) => setNotice(reason.message))
+  }, [items])
+
+  const setAsCollectionCover = useCallback(async (targetMovieId: number) => {
+    if (!numericLibraryId || !folderPath || coverBusy) return
+    setCoverBusy(true)
+    try {
+      const result = await bridge.setFolderCollectionCover(numericLibraryId, folderPath, targetMovieId)
+      setCoverPickerOpen(false)
+      setNotice(result.message || '已设为文件夹合集封面。')
+      refresh()
+    } catch (reason) {
+      setNotice((reason as Error).message || '设置合集封面失败。')
+    } finally {
+      setCoverBusy(false)
+    }
+  }, [coverBusy, folderPath, numericLibraryId, refresh])
+
+  const clearCustomCollectionCover = useCallback(async () => {
+    if (!numericLibraryId || !folderPath || coverBusy) return
+    setCoverBusy(true)
+    try {
+      const result = await bridge.clearFolderCollectionCover(numericLibraryId, folderPath)
+      setCoverPickerOpen(false)
+      setNotice(result.message || '已恢复自动挑选合集封面。')
+      refresh()
+    } catch (reason) {
+      setNotice((reason as Error).message || '恢复自动封面失败。')
+    } finally {
+      setCoverBusy(false)
+    }
+  }, [coverBusy, folderPath, numericLibraryId, refresh])
 
   useEffect(() => {
     const onDataChanged = (event: Event) => {
@@ -463,13 +509,14 @@ export default function FolderCollectionPage() {
               {detail.subfolders.length > 0 && <Chip size="small" variant="outlined" label={`${detail.subfolders.length} 个子目录`}/>}
               {detail.totalBytes > 0 && <Chip size="small" variant="outlined" label={formatBytes(detail.totalBytes)}/>}
               {detail.ratedCount > 0 && <Chip size="small" color="warning" variant="outlined" label={`已评分 ${detail.ratedCount}`}/>}
+              {detail.customCoverMovieId && <Chip size="small" color="primary" variant="outlined" label="已自定义封面"/>}
             </Stack>
             <Typography variant={isMobile ? 'h6' : 'h5'} sx={{ fontWeight: 850, overflowWrap: 'anywhere' }}>{detail.folderName}</Typography>
             <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
               路径：{detail.folderPath} · 所属媒体库：{detail.libraryName}
             </Typography>
             <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', pt: .25 }}>
-              <Button size="small" variant="contained" startIcon={<PlayArrowRoundedIcon/>} disabled={items.length === 0} onClick={() => items[0] && void movieActions.playMovie(items[0])}>
+              <Button size="small" variant="contained" startIcon={<PlayArrowRoundedIcon/>} disabled={items.length === 0} onClick={() => items[0] && playCollectionEpisode(items[0])}>
                 播放首集
               </Button>
               <Button size="small" variant="outlined" startIcon={<DriveFileRenameOutlineRoundedIcon/>} disabled={total === 0} onClick={() => void openCollectionRename()}>
@@ -478,6 +525,14 @@ export default function FolderCollectionPage() {
               <Button size="small" variant="outlined" startIcon={<PhotoCameraRoundedIcon/>} disabled={screenshotBusy || total === 0} onClick={() => void createCollectionScreenshots()}>
                 {screenshotBusy ? '创建截图中…' : '整夹截图'}
               </Button>
+              <Button size="small" variant="outlined" startIcon={<PhotoLibraryRoundedIcon/>} disabled={coverBusy || total === 0} onClick={() => setCoverPickerOpen(true)}>
+                更换合集封面
+              </Button>
+              {detail.customCoverMovieId && (
+                <Button size="small" variant="text" disabled={coverBusy} onClick={() => void clearCustomCollectionCover()}>
+                  恢复自动封面
+                </Button>
+              )}
             </Stack>
           </Stack>
         </Stack>
@@ -564,7 +619,7 @@ export default function FolderCollectionPage() {
             onRatingClick={saveRating}
             onContextMenu={controls.openContextMenu}
             onPageCapacityChange={setAdaptivePageSize}
-            onPlay={movieActions.playMovie}
+            onPlay={playCollectionEpisode}
             onOpen={(item) => controls.handleOpenMovie(item, () => movieActions.openMovie(item, { source: 'folder-collection', libraryId: numericLibraryId, folderPath }))}
             coverCropScope={coverCropScope}
             emptyTitle="合集内暂无分集"
@@ -588,6 +643,9 @@ export default function FolderCollectionPage() {
     <MovieWallContextOverlay
       controls={controls}
       showSingleRename
+      extraSingleMenu={(item) => detail?.customCoverMovieId === item.dataId
+        ? [<MenuItem key="clear-collection-cover" disabled={coverBusy} onClick={() => { controls.closeContextMenu(); void clearCustomCollectionCover() }}>恢复自动合集封面</MenuItem>]
+        : [<MenuItem key="set-collection-cover" disabled={coverBusy} onClick={() => { controls.closeContextMenu(); void setAsCollectionCover(item.dataId) }}>设为合集封面</MenuItem>]}
       extraBatchMenuAfterSync={[
         <MenuItem key="batch-rating" onClick={() => { controls.closeContextMenu(); setBatchRatingValue(5); setBatchRatingDialog(true) }}>批量评分</MenuItem>,
         <MenuItem key="batch-tags" onClick={() => { controls.closeContextMenu(); openBatchTags() }}>批量编辑标签</MenuItem>,
@@ -661,6 +719,49 @@ export default function FolderCollectionPage() {
         <Typography component="span" variant="caption" color="text.secondary">分辨率：{file.resolutionWidth && file.resolutionHeight ? `${file.resolutionWidth} × ${file.resolutionHeight}` : '未知'}　文件大小：{formatBytes(file.fileSize)}</Typography>
       </Button>)}</Stack></DialogContent>
       <DialogActions><Button onClick={() => setFileChoice(undefined)}>取消</Button></DialogActions>
+    </Dialog>
+
+    <Dialog open={coverPickerOpen} onClose={() => !coverBusy && setCoverPickerOpen(false)} fullWidth maxWidth="sm">
+      <DialogTitle>选择合集封面</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1}>
+          <Typography variant="body2" color="text.secondary">
+            点击当前列表中的任意分集，将其指定为该文件夹合集在影片墙显示的封面；也可以在分集卡片右键菜单中随时切换。
+          </Typography>
+          {items.map(item => {
+            const isSelected = detail?.customCoverMovieId === item.dataId
+            const displayLabel = item.code || item.title || `分集 ${item.dataId}`
+            return (
+              <ListItemButton
+                key={item.dataId}
+                selected={isSelected}
+                disabled={coverBusy}
+                onClick={() => void setAsCollectionCover(item.dataId)}
+                sx={{ borderRadius: 1.5, border: 1, borderColor: isSelected ? 'primary.main' : 'divider', gap: 1.5 }}
+              >
+                <Box sx={{ width: 64, height: 42, borderRadius: 1, overflow: 'hidden', bgcolor: 'action.hover', flexShrink: 0, display: 'grid', placeItems: 'center' }}>
+                  {item.coverUrl ? (
+                    <SmartImage src={item.coverUrl} alt={displayLabel}/>
+                  ) : (
+                    <FolderRoundedIcon fontSize="small" color="disabled"/>
+                  )}
+                </Box>
+                <ListItemText
+                  primary={displayLabel}
+                  secondary={isSelected ? '当前合集封面' : item.title && item.title !== displayLabel ? item.title : undefined}
+                  slotProps={{ primary: { noWrap: true, sx: { fontWeight: isSelected ? 800 : 600 } }, secondary: { noWrap: true } }}
+                />
+              </ListItemButton>
+            )
+          })}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        {detail?.customCoverMovieId && (
+          <Button color="warning" disabled={coverBusy} onClick={() => void clearCustomCollectionCover()}>恢复自动封面</Button>
+        )}
+        <Button disabled={coverBusy} onClick={() => setCoverPickerOpen(false)}>关闭</Button>
+      </DialogActions>
     </Dialog>
 
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>

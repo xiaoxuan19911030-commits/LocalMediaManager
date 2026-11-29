@@ -50,5 +50,30 @@ public sealed class FnosPathSelectionServiceTests
         FnosPathDisplayMappingsDto mappings = await service.GetPathDisplayMappingsAsync(CancellationToken.None);
         Assert.False(mappings.Enabled);
         Assert.Empty(mappings.Mappings);
+        Assert.Null(service.ResolveHostMediaPath("/media/movie.mp4"));
+    }
+
+    [Fact]
+    public void ResolveHostMediaPathTranslatesMediaMountsAndRejectsStorageAndDataRoots()
+    {
+        string mediaHost = "/vol3/1000/Video";
+        string stableId = FnosPathSelectionService.StableRootId(mediaHost);
+        string mediaMapJson = JsonSerializer.Serialize(new Dictionary<string, string> {
+            [mediaHost] = $"/media-roots/{stableId}",
+        });
+        string storageMapJson = JsonSerializer.Serialize(new Dictionary<string, string> {
+            ["/vol2/LMM-Media"] = "/media-storage",
+        });
+
+        var service = new FnosPathSelectionService(mediaMapJson, storageMapJson, "/vol1/1000/@appdata/localmediamanager/data");
+
+        Assert.Equal("/vol3/1000/Video/2026/sample.mp4", service.ResolveHostMediaPath($"/media-roots/{stableId}/2026/sample.mp4"));
+        Assert.Equal("/vol3/1000/Video", service.ResolveHostMediaPath($"/media-roots/{stableId}"));
+        Assert.Null(service.ResolveHostMediaPath("/data/MediaStorage/Poster/a.jpg"));
+        Assert.Null(service.ResolveHostMediaPath("/media-storage/Poster/a.jpg"));
+        Assert.Null(service.ResolveHostMediaPath($"/media-roots/{stableId}/../secret.mp4"));
+
+        var legacyService = new FnosPathSelectionService("/vol1/1000/Movies");
+        Assert.Equal("/vol1/1000/Movies/sub/test.mkv", legacyService.ResolveHostMediaPath("/media/sub/test.mkv"));
     }
 }

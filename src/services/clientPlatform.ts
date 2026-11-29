@@ -63,6 +63,7 @@ export interface ClientCapabilities {
   canConfigureRuntime: boolean
   canConfigureWindowsPathMappings: boolean
   canManageLocalDockerScrapers: boolean
+  canInstallLocalFfmpeg: boolean
 }
 
 export function clientCapabilities(override?: { isDesktop?: boolean; serverMode?: ClientServerMode }): ClientCapabilities {
@@ -84,6 +85,7 @@ export function clientCapabilities(override?: { isDesktop?: boolean; serverMode?
     canConfigureRuntime: isDesktop || isLocalPreviewPairingEnabled(),
     canConfigureWindowsPathMappings: isDesktop,
     canManageLocalDockerScrapers: isLocalServer,
+    canInstallLocalFfmpeg: isLocalServer,
   }
 }
 

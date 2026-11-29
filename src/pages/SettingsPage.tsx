@@ -19,7 +19,7 @@ import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded'
 import ScheduleRoundedIcon from '@mui/icons-material/ScheduleRounded'
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
-import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
+import { Alert, Box, Button, ButtonBase, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Divider, FormControlLabel, IconButton, LinearProgress, List, ListItemButton, ListItemIcon, ListItemText, MenuItem, Paper, Snackbar, Stack, Switch, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Tooltip, Typography, type SwitchProps } from '@mui/material'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { scrollMainTo } from '@/utils/mainScroll'
 import { alpha } from '@mui/material/styles'
@@ -81,6 +81,8 @@ import {
 } from '@/utils/renameTemplate'
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
 import { serialPoll } from '@/services/serialPoll'
+import { getCachedUpdateCheckResult, LMM_UPDATE_CHECK_EVENT, openExternalUrl, publishUpdateCheckResult } from '@/services/updateCheck'
+import { buildScraperComposeYaml } from '@/utils/scraperComposeTemplate'
 import type { BridgeHealth } from '@/types/media'
 import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
@@ -506,7 +508,7 @@ export default function SettingsPage() {
   const [defaults, setDefaults] = useState<UnifiedSettings>()
   const [diagnostics, setDiagnostics] = useState<SystemDiagnostic>()
   const [cachePreview, setCachePreview] = useState<ImageCachePreview>()
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult>()
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | undefined>(() => getCachedUpdateCheckResult())
   const [backupPath, setBackupPath] = useState('')
   const [backupValidation, setBackupValidation] = useState<BackupValidation>()
   const [notice, setNotice] = useState('')
@@ -522,7 +524,6 @@ export default function SettingsPage() {
   const closingAppRef = useRef(false)
   const hasUnsavedChangesRef = useRef(false)
   const systemSettingsRef = useRef<SystemSettings | undefined>(undefined)
-  const autoUpdateCheckStartedRef = useRef(false)
   const leaveIntentRef = useRef<LeaveIntent>('none')
   const autoSaveReadyRef = useRef(false)
   const draftRef = useRef<UnifiedSettings | undefined>(undefined)
@@ -549,10 +550,13 @@ export default function SettingsPage() {
   }, [draft?.system])
   useEffect(() => { draftRef.current = draft }, [draft])
   useEffect(() => {
-    if (!draft?.system.autoCheckUpdates || autoUpdateCheckStartedRef.current) return
-    autoUpdateCheckStartedRef.current = true
-    bridge.checkUpdates().then(setUpdateResult).catch(() => undefined)
-  }, [draft?.system.autoCheckUpdates])
+    const onUpdateResult = (event: Event) => {
+      const detail = (event as CustomEvent<UpdateCheckResult>).detail
+      if (detail) setUpdateResult(detail)
+    }
+    window.addEventListener(LMM_UPDATE_CHECK_EVENT, onUpdateResult)
+    return () => window.removeEventListener(LMM_UPDATE_CHECK_EVENT, onUpdateResult)
+  }, [])
 
   const load = useCallback(() => {
     setError('')
@@ -719,7 +723,7 @@ export default function SettingsPage() {
     finally { setBusy(false); setConfirm(undefined) }
   }
   const checkUpdates = () => run(async () => {
-    const result = await bridge.checkUpdates()
+    const result = publishUpdateCheckResult(await bridge.checkUpdates())
     setUpdateResult(result)
     setNotice(result.message)
     await load()
@@ -1065,8 +1069,32 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const [dockerError, setDockerError] = useState('')
   const [dockerProxyUrl, setDockerProxyUrl] = useState('')
   const dockerProxyInitializedRef = useRef(false)
+  const [ffmpegInstallBusy, setFfmpegInstallBusy] = useState(false)
+  const [composeAmanePort, setComposeAmanePort] = useState('18086')
+  const [composeMetaTubePort, setComposeMetaTubePort] = useState('8080')
+  const [composeProxyUrl, setComposeProxyUrl] = useState('')
+  const [composeDataDir, setComposeDataDir] = useState('./scraper-data')
+  const [composePreviewOpen, setComposePreviewOpen] = useState(false)
+  const composeProxyInitializedRef = useRef(false)
   const network = providerNetwork ?? { proxyMode: 'System', proxyUrl: '', username: '', password: '' }
   const refreshFfmpeg = () => bridge.ffmpegStatus().then(setFfmpeg).catch((reason: Error) => setFfmpegError(reason.message))
+  const installLocalFfmpeg = async () => {
+    if (!capabilities.canInstallLocalFfmpeg || ffmpegInstallBusy) return
+    setFfmpegInstallBusy(true)
+    setFfmpegError('')
+    try {
+      const result = await bridge.installFfmpeg()
+      setFfmpeg(result.status)
+      setFfmpegSettings(result.settings)
+      setNotice(result.message || 'FFmpeg 下载并配置完成。')
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : String(reason)
+      setFfmpegError(message)
+      setNotice(message)
+    } finally {
+      setFfmpegInstallBusy(false)
+    }
+  }
   const openFfmpegSettings = () => Promise.all([bridge.ffmpegSettings(), bridge.personDetectionStatus()])
     .then(([settings, detection]) => { setFfmpegSettings(settings); setPersonDetection(detection); setFfmpegSettingsOpen(true) })
     .catch((reason: Error) => setNotice(reason.message))
@@ -1106,7 +1134,28 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     void refreshFfmpeg()
     void bridge.ffmpegSettings().then(setFfmpegSettings).catch((reason: Error) => setNotice(reason.message))
     if (capabilities.canManageLocalDockerScrapers) refreshDockerScrapers()
+    if (!capabilities.canManageLocalDockerScrapers && !composeProxyInitializedRef.current) {
+      composeProxyInitializedRef.current = true
+      if (network.proxyMode === 'Manual' && network.proxyUrl.trim()) {
+        setComposeProxyUrl(network.proxyUrl.trim())
+      }
+    }
   }, [])
+  const composeYamlText = useMemo(() => buildScraperComposeYaml({
+    amanePort: Number.parseInt(composeAmanePort, 10) || 18086,
+    metaTubePort: Number.parseInt(composeMetaTubePort, 10) || 8080,
+    proxyUrl: composeProxyUrl,
+    dataDir: composeDataDir,
+  }), [composeAmanePort, composeDataDir, composeMetaTubePort, composeProxyUrl])
+  const copyScraperCompose = async () => {
+    try {
+      await navigator.clipboard.writeText(composeYamlText)
+      setNotice('已复制 AM + MU Docker Compose 模板到剪贴板。')
+    } catch {
+      setComposePreviewOpen(true)
+      setNotice('无法直接访问剪贴板，已展开下方模板请全选复制。')
+    }
+  }
   const deployDockerScrapers = async (pullLatest = false) => {
     setDockerBusy(true)
     setDockerError('')
@@ -1362,6 +1411,68 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </Stack>
       </SurfaceSection>
     )}
+    {!capabilities.canManageLocalDockerScrapers && (
+      <SurfaceSection
+        title="NAS 独立部署刮削服务模板（Amane + MetaTube）"
+        description="仅在前端生成纯文本 Docker Compose 模板供复制到飞牛 Docker / Compose 使用，不访问或操作 NAS Docker 引擎。"
+      >
+        <Stack spacing={1.5}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 1 }}>
+            <TextField
+              size="small"
+              label="Amane 端口"
+              type="number"
+              value={composeAmanePort}
+              onChange={event => setComposeAmanePort(event.target.value)}
+            />
+            <TextField
+              size="small"
+              label="MetaTube 端口"
+              type="number"
+              value={composeMetaTubePort}
+              onChange={event => setComposeMetaTubePort(event.target.value)}
+            />
+            <TextField
+              size="small"
+              label="数据目录前缀"
+              value={composeDataDir}
+              onChange={event => setComposeDataDir(event.target.value)}
+            />
+          </Box>
+          <TextField
+            size="small"
+            fullWidth
+            label="容器代理地址（可选，仅支持 http:// 或 https://）"
+            placeholder="http://192.168.1.50:7890"
+            value={composeProxyUrl}
+            onChange={event => setComposeProxyUrl(event.target.value)}
+            helperText="留空则直连；NAS 端填局域网 HTTP 代理地址，默认自动带入上方手动代理配置。"
+          />
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            <Button size="small" variant="contained" onClick={() => void copyScraperCompose()}>
+              一键复制 Compose 模板
+            </Button>
+            <Button size="small" variant="outlined" onClick={() => setComposePreviewOpen(value => !value)}>
+              {composePreviewOpen ? '收起 YAML 预览' : '展开 YAML 预览'}
+            </Button>
+          </Stack>
+          {composePreviewOpen && (
+            <TextField
+              multiline
+              minRows={10}
+              maxRows={18}
+              label="docker-compose.yml 模板"
+              value={composeYamlText}
+              slotProps={{ input: { readOnly: true } }}
+              sx={{ '& textarea': { fontFamily: 'monospace', fontSize: '0.8rem' } }}
+            />
+          )}
+          <Typography variant="caption" color="text.secondary">
+            使用方法：在飞牛 Docker「Compose」新建项目粘贴模板并启动后，Amane Token 保存在数据目录 `amane-data/token` 中，回到下方填入 `http://&lt;NAS_IP&gt;:{composeAmanePort || '18086'}/` 与 `http://&lt;NAS_IP&gt;:{composeMetaTubePort || '8080'}/` 即可。
+          </Typography>
+        </Stack>
+      </SurfaceSection>
+    )}
     <SurfaceSection title="外部同步服务" description="Amane / MetaTube 为独立外部服务（无需放入软件目录，点右侧「设置」查看获取与接入说明），JavBus 为内置直连来源。连接检测按需触发，测试操作不会写入影片数据库。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
       <Stack spacing={1}>
         <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
@@ -1529,6 +1640,17 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
           )}
         </Stack>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+          {capabilities.canInstallLocalFfmpeg && (
+            <Button
+              size="small"
+              variant={ffmpeg?.found ? 'outlined' : 'contained'}
+              startIcon={<CloudDownloadRoundedIcon/>}
+              disabled={ffmpegInstallBusy}
+              onClick={() => void installLocalFfmpeg()}
+            >
+              {ffmpegInstallBusy ? '正在下载并配置…' : (ffmpeg?.found ? '重新一键下载 FFmpeg' : '一键下载并配置 FFmpeg')}
+            </Button>
+          )}
           {capabilities.canOpenLocalFolder && (
             <Button size="small" variant="outlined" startIcon={<FolderRoundedIcon/>} onClick={() => {
               const directory = ffmpeg?.pluginDirectory
@@ -1537,11 +1659,19 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             }}>打开插件目录</Button>
           )}
           {!capabilities.isWeb && !capabilities.isRemoteServer && (
-            <Button size="small" variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => openExternalLink('https://www.gyan.dev/ffmpeg/builds/')}>下载 FFmpeg</Button>
+            <Button size="small" variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={() => openExternalLink('https://www.gyan.dev/ffmpeg/builds/')}>手动下载主页</Button>
           )}
           {ffmpeg?.version && <Chip size="small" label={ffmpeg.version}/>}
           {ffmpeg?.probeVersion && <Chip size="small" label={ffmpeg.probeVersion}/>}
         </Stack>
+        {ffmpegInstallBusy && (
+          <Stack spacing={0.5}>
+            <LinearProgress/>
+            <Typography variant="caption" color="text.secondary">
+              正在从官网下载 ffmpeg-release-essentials.zip 并自动提取 ffmpeg.exe 与 ffprobe.exe，请耐心等待…
+            </Typography>
+          </Stack>
+        )}
       </Stack>
     </SurfaceSection>
     <FfmpegSettingsDialog open={ffmpegSettingsOpen} value={ffmpegSettings} detection={personDetection}
@@ -1705,6 +1835,7 @@ function PlaybackSection({ playback, setPlayback }: { playback: PlaybackSettings
     <SettingRow label="快进一次" description="右方向键或快进操作跳过的时间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(playback.seekForwardSeconds)} options={[5, 10, 20, 30, 60].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setPlayback({ ...playback, seekForwardSeconds: Number(next) })}/></Box>}/>
     <SettingRow label="快退一次" description="左方向键或快退操作返回的时间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(playback.seekBackwardSeconds)} options={[3, 5, 10, 20, 30].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setPlayback({ ...playback, seekBackwardSeconds: Number(next) })}/></Box>}/>
     <SettingRow label="记住播放进度" control={<SettingSwitch checked={playback.rememberProgress} onChange={event => setPlayback({ ...playback, rememberProgress: event.target.checked })}/>}/>
+    <SettingRow label="播完自动播放下一部" description="桌面网页播放器播放结束时，自动续播合集下一集、分集下一段或列表下一部影片。" control={<SettingSwitch checked={playback.autoPlayNext} onChange={event => setPlayback({ ...playback, autoPlayNext: event.target.checked })}/>}/>
     <SettingRow label="记住播放音量" control={<SettingSwitch checked={playback.rememberVolume} onChange={event => setPlayback({ ...playback, rememberVolume: event.target.checked })}/>}/>
     <SettingRow label="默认静音播放" control={<SettingSwitch checked={playback.defaultMuted} onChange={event => setPlayback({ ...playback, defaultMuted: event.target.checked })}/>}/>
     {capabilities.canUseExternalPlayer && <><Divider/><FormControlLabel control={<SettingSwitch checked={playback.useSystemDefault} onChange={event => setPlayback({ ...playback, useSystemDefault: event.target.checked })}/>} label="跟随 Windows 默认播放器"/>
@@ -2060,7 +2191,7 @@ function AboutSection({ overview, health, system, setSystem, updateResult, check
         <FormControlLabel control={<SettingSwitch checked={system.autoCheckUpdates} onChange={event => setSystem({ ...system, autoCheckUpdates: event.target.checked })}/>} label="启动后自动检查更新"/>
         <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
           <Button variant="contained" onClick={checkUpdates}>检查更新</Button>
-          <Button variant="outlined" onClick={() => window.open(updateResult?.releaseUrl || 'https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases', '_blank')}>打开发布页面</Button>
+          <Button variant="outlined" onClick={() => openExternalUrl(updateResult?.releaseUrl || 'https://github.com/xiaoxuan19911030-commits/LocalMediaManager/releases')}>打开发布页面</Button>
         </Stack>
         <Typography variant="body2" color="text.secondary">最近检查：{system.lastUpdateCheckAt ? new Date(system.lastUpdateCheckAt).toLocaleString() : '暂无'}</Typography>
         {updateResult && <Alert severity={updateResult.status === 'update-available' ? 'warning' : updateResult.status === 'network-error' ? 'info' : 'success'}>
