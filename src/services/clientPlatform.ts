@@ -62,6 +62,7 @@ export interface ClientCapabilities {
   canUseExternalPlayer: boolean
   canConfigureRuntime: boolean
   canConfigureWindowsPathMappings: boolean
+  canManageLocalDockerScrapers: boolean
 }
 
 export function clientCapabilities(override?: { isDesktop?: boolean; serverMode?: ClientServerMode }): ClientCapabilities {
@@ -82,6 +83,7 @@ export function clientCapabilities(override?: { isDesktop?: boolean; serverMode?
     canUseExternalPlayer: isDesktop,
     canConfigureRuntime: isDesktop || isLocalPreviewPairingEnabled(),
     canConfigureWindowsPathMappings: isDesktop,
+    canManageLocalDockerScrapers: isLocalServer,
   }
 }
 

@@ -82,7 +82,7 @@ import {
 import { shouldShowRemoteRecovery } from '@/services/remoteRecovery'
 import { serialPoll } from '@/services/serialPoll'
 import type { BridgeHealth } from '@/types/media'
-import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, JavBusMirrorBatchTestResult, JavBusSettings, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
+import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
@@ -645,9 +645,15 @@ export default function SettingsPage() {
     if (key === 'appearance') setMode((value as UnifiedSettings['appearance']).themeMode)
   }
 
-  const saveAll = async (createMissingMediaStorageRoot = false) => {
-    if (!draft || !original) return false
-    const draftAtStart = clone(draft)
+  const saveAll = async (createMissingMediaStorageRoot = false, patch?: Partial<UnifiedSettings>) => {
+    const baseDraft = draftRef.current ?? draft
+    if (!baseDraft || !original) return false
+    const effectiveDraft = patch ? { ...baseDraft, ...patch } : baseDraft
+    if (patch) {
+      draftRef.current = effectiveDraft
+      setDraft(effectiveDraft)
+    }
+    const draftAtStart = clone(effectiveDraft)
     setBusy(true); setError(''); setSaveState('saving')
     try {
       // fnOS returns a validated container path (for example
@@ -659,8 +665,8 @@ export default function SettingsPage() {
       const capabilities = clientCapabilities()
       const remoteServerMode = capabilities.isWeb || capabilities.isRemoteServer
       const preparedDraft = remoteServerMode
-        ? { ...draft, mediaStorage: { ...draft.mediaStorage, usingFallbackDefault: false } }
-        : draft
+        ? { ...effectiveDraft, mediaStorage: { ...effectiveDraft.mediaStorage, usingFallbackDefault: false } }
+        : effectiveDraft
       if (capabilities.isDesktop) {
         await bridge.saveClientPlaybackSettings({
           useSystemDefault: preparedDraft.playback.useSystemDefault,
@@ -790,7 +796,7 @@ export default function SettingsPage() {
   const activeCategorySection = <>
     {category === 'general' && <GeneralSection system={draft.system} setSystem={(value) => updateDraft('system', value)} search={draft.search} setSearch={(value) => updateDraft('search', value)}/>}
     {category === 'dataServer' && <DataServerSection onRuntimeReady={() => void load()}/>}
-    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3 }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} initialConfigureKey={pendingPluginTarget} onInitialConfigureHandled={() => setPendingPluginTarget('')}/>}
+    {category === 'plugins' && <PluginsSection amane={draft.amane ?? { enabled: false, baseUrl: 'http://amane:8000/', apiToken: '', timeoutSeconds: 120, downloadImages: true, fillMissingOnly: true, actorProfilePriority: 3 }} setAmane={(value) => updateDraft('amane', value)} metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} providerNetwork={draft.providerNetwork} setProviderNetwork={(value) => updateDraft('providerNetwork', value)} javBus={draft.javBus} setJavBus={(value) => updateDraft('javBus', value)} setNotice={setNotice} onSave={() => saveAll()} onApplyScraperPreset={(nextAmane, nextMetaTube) => saveAll(false, { amane: nextAmane, metaTube: nextMetaTube })} initialConfigureKey={pendingPluginTarget} onInitialConfigureHandled={() => setPendingPluginTarget('')}/>}
     {category === 'rename' && <RenameSettingsSection value={draft.rename} setValue={(value) => updateDraft('rename', value)}/>}
     {category === 'mediaStorage' && <Stack spacing={2}>
       <MediaStorageSection metaTube={draft.metaTube} setMetaTube={(value) => updateDraft('metaTube', value)} mediaStorage={draft.mediaStorage} defaults={defaults.mediaStorage} runtimeStorage={runtimeStorage} setMediaStorage={(value) => updateDraft('mediaStorage', value)} setNotice={setNotice}/>
@@ -1023,7 +1029,7 @@ function MetadataSection({ metaTube, setMetaTube }: { metaTube: MetaTubeSettings
   </Stack>
 }
 
-function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave, initialConfigureKey, onInitialConfigureHandled }: {
+function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwork, setProviderNetwork, javBus, setJavBus, setNotice, onSave, onApplyScraperPreset, initialConfigureKey, onInitialConfigureHandled }: {
   amane: AmaneSettings
   setAmane: (value: AmaneSettings) => void
   metaTube: MetaTubeSettings
@@ -1034,6 +1040,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   setJavBus: (value: JavBusSettings) => void
   setNotice: (value: string) => void
   onSave: () => Promise<boolean>
+  onApplyScraperPreset: (nextAmane: AmaneSettings, nextMetaTube: MetaTubeSettings) => Promise<boolean>
   initialConfigureKey?: string
   onInitialConfigureHandled?: () => void
 }) {
@@ -1053,6 +1060,11 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const [javBusUrlTestResult, setJavBusUrlTestResult] = useState<{ success: boolean; url: string; message: string; elapsedMilliseconds: number }>()
   const [javBusMirrorBusy, setJavBusMirrorBusy] = useState(false)
   const [javBusMirrorResult, setJavBusMirrorResult] = useState<JavBusMirrorBatchTestResult>()
+  const [dockerStatus, setDockerStatus] = useState<LocalDockerScrapersStatus>()
+  const [dockerBusy, setDockerBusy] = useState(false)
+  const [dockerError, setDockerError] = useState('')
+  const [dockerProxyUrl, setDockerProxyUrl] = useState('')
+  const dockerProxyInitializedRef = useRef(false)
   const network = providerNetwork ?? { proxyMode: 'System', proxyUrl: '', username: '', password: '' }
   const refreshFfmpeg = () => bridge.ffmpegStatus().then(setFfmpeg).catch((reason: Error) => setFfmpegError(reason.message))
   const openFfmpegSettings = () => Promise.all([bridge.ffmpegSettings(), bridge.personDetectionStatus()])
@@ -1073,7 +1085,98 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       .catch((reason: Error) => setDiagnosticsError(reason.message))
       .finally(() => setDiagnosticsBusy(false))
   }, [setNotice])
-  useEffect(() => { void refreshFfmpeg(); void bridge.ffmpegSettings().then(setFfmpegSettings).catch((reason: Error) => setNotice(reason.message)) }, [])
+  const refreshDockerScrapers = useCallback(() => {
+    if (!capabilities.canManageLocalDockerScrapers) return
+    setDockerBusy(true)
+    setDockerError('')
+    desktopPlatform.getLocalDockerScrapersStatus()
+      .then(status => {
+        setDockerStatus(status)
+        if (!dockerProxyInitializedRef.current) {
+          dockerProxyInitializedRef.current = true
+          const initialProxy = status.configuredProxy
+            || (network.proxyMode === 'Manual' ? network.proxyUrl.trim() : '')
+          if (initialProxy) setDockerProxyUrl(initialProxy)
+        }
+      })
+      .catch((reason: Error) => setDockerError(reason.message))
+      .finally(() => setDockerBusy(false))
+  }, [capabilities.canManageLocalDockerScrapers, network.proxyMode, network.proxyUrl])
+  useEffect(() => {
+    void refreshFfmpeg()
+    void bridge.ffmpegSettings().then(setFfmpegSettings).catch((reason: Error) => setNotice(reason.message))
+    if (capabilities.canManageLocalDockerScrapers) refreshDockerScrapers()
+  }, [])
+  const deployDockerScrapers = async (pullLatest = false) => {
+    setDockerBusy(true)
+    setDockerError('')
+    try {
+      const status = await desktopPlatform.deployLocalDockerScrapers(dockerProxyUrl.trim(), pullLatest)
+      setDockerStatus(status)
+      if (status.configuredProxy) setDockerProxyUrl(status.configuredProxy)
+      if (status.amaneRunning || status.metaTubeRunning) {
+        const nextAmane: AmaneSettings = status.amaneRunning && status.amaneTokenReady
+          ? { ...amane, enabled: true, baseUrl: status.amaneUrl, apiToken: status.amaneToken }
+          : status.amaneRunning
+            ? { ...amane, enabled: true, baseUrl: status.amaneUrl }
+            : amane
+        const nextMetaTube: MetaTubeSettings = status.metaTubeRunning
+          ? { ...metaTube, enabled: true, baseUrl: status.metaTubeUrl }
+          : metaTube
+        const saved = await onApplyScraperPreset(nextAmane, nextMetaTube)
+        if (saved) {
+          void refreshAmane()
+          refreshDiagnostics()
+        }
+      }
+      setNotice(status.message || '已完成本机 Docker 刮削服务部署。')
+    } catch (reason) {
+      setDockerError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setDockerBusy(false)
+    }
+  }
+  const controlDockerScrapers = async (action: 'start' | 'stop' | 'remove') => {
+    if (action === 'remove') {
+      const confirmed = await appConfirm({
+        title: '移除本机刮削容器',
+        message: '确认移除本机 Docker 刮削容器（lmm-amane 与 lmm-metatube）吗？数据目录与配置将保留，随时可重新一键启动。',
+        confirmText: '移除容器',
+        tone: 'warning',
+      })
+      if (!confirmed) return
+    }
+    setDockerBusy(true)
+    setDockerError('')
+    try {
+      const status = await desktopPlatform.controlLocalDockerScrapers(action)
+      setDockerStatus(status)
+      setNotice(status.message || 'Docker 操作完成。')
+      if (action === 'start') {
+        void refreshAmane()
+        refreshDiagnostics()
+      }
+    } catch (reason) {
+      setDockerError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setDockerBusy(false)
+    }
+  }
+  const importDockerScraperArchive = async () => {
+    try {
+      const selected = await desktopPlatform.chooseArchiveFile()
+      if (!selected) return
+      setDockerBusy(true)
+      setDockerError('')
+      const status = await desktopPlatform.loadLocalDockerScraperArchive(selected)
+      setDockerStatus(status)
+      setNotice(status.message || '离线镜像导入完成。')
+    } catch (reason) {
+      setDockerError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setDockerBusy(false)
+    }
+  }
   useEffect(() => {
     if (!initialConfigureKey) return
     if (initialConfigureKey === 'Amane') setExpandedPlugin('amane')
@@ -1180,6 +1283,85 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       .finally(() => setJavBusMirrorBusy(false))
   }
   return <Stack spacing={2}>
+    {capabilities.canManageLocalDockerScrapers && (
+      <SurfaceSection
+        title="本机 Docker 刮削服务一键部署（Amane + MetaTube）"
+        description="仅 Windows 桌面端本机模式可用。在独立目录自动部署 Amane（18086）与 MetaTube（8080）并自动回填地址与 Token，不放进 LMM 安装或数据目录。"
+        action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={dockerBusy} onClick={refreshDockerScrapers}>{dockerBusy ? '检测中…' : '重新检测'}</Button>}
+      >
+        <Stack spacing={1.5}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            <StatusBadge
+              tone={dockerStatus?.dockerRunning ? 'success' : dockerStatus?.dockerInstalled ? 'warning' : 'neutral'}
+              label={dockerStatus?.dockerRunning ? 'Docker 已就绪' : dockerStatus?.dockerInstalled ? 'Docker 未启动' : '未检测到 Docker Desktop'}
+            />
+            <StatusBadge
+              tone={dockerStatus?.amaneRunning ? 'success' : dockerStatus?.amaneExists ? 'warning' : 'neutral'}
+              label={`Amane：${dockerStatus?.amaneRunning ? '运行中' : dockerStatus?.amaneStatus || '未部署'}`}
+            />
+            <StatusBadge
+              tone={dockerStatus?.metaTubeRunning ? 'success' : dockerStatus?.metaTubeExists ? 'warning' : 'neutral'}
+              label={`MetaTube：${dockerStatus?.metaTubeRunning ? '运行中' : dockerStatus?.metaTubeStatus || '未部署'}`}
+            />
+            {dockerStatus?.amaneTokenReady && <Chip size="small" color="success" variant="outlined" label="Amane Token 已就绪"/>}
+            {dockerStatus?.dockerVersion && <Chip size="small" variant="outlined" label={dockerStatus.dockerVersion}/>}
+          </Stack>
+          {!dockerStatus?.dockerInstalled && (
+            <Alert
+              severity="info"
+              action={<Button size="small" color="inherit" variant="outlined" onClick={() => openExternalLink('https://www.docker.com/products/docker-desktop/')}>下载 Docker Desktop</Button>}
+            >
+              尚未检测到 Docker Desktop。如果需要使用 Amane / MetaTube，请先安装并启动 Docker Desktop（仅用内置 JavBus 直连时无需安装）。
+            </Alert>
+          )}
+          {dockerStatus?.dockerInstalled && !dockerStatus.dockerRunning && (
+            <Alert severity="warning">
+              已安装 Docker Desktop，但后台服务尚未启动。请先打开 Docker Desktop 等待就绪后再点击「重新检测」或「一键安装并接入」。
+            </Alert>
+          )}
+          {dockerError && <Alert severity="error">{dockerError}</Alert>}
+          {dockerStatus?.message && !dockerError && dockerStatus.dockerInstalled && (
+            <Typography variant="body2" color="text.secondary">{dockerStatus.message}</Typography>
+          )}
+          <TextField
+            size="small"
+            fullWidth
+            label="容器代理地址（可选，仅支持 http:// 或 https://）"
+            placeholder="http://127.0.0.1:7890"
+            value={dockerProxyUrl}
+            disabled={dockerBusy}
+            onChange={event => setDockerProxyUrl(event.target.value)}
+            helperText="留空则直连或跟随透明代理；填写 127.0.0.1 会自动映射为 host.docker.internal（请确认代理软件已开「允许局域网连接」）。"
+          />
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            <Button
+              size="small"
+              variant="contained"
+              disabled={dockerBusy || !dockerStatus?.dockerRunning}
+              onClick={() => void deployDockerScrapers(false)}
+            >
+              {dockerBusy ? '处理中…' : '一键安装并接入'}
+            </Button>
+            {dockerStatus?.composeExists && (
+              <>
+                <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('start')}>启动</Button>
+                <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('stop')}>停止</Button>
+                <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void deployDockerScrapers(true)}>更新镜像</Button>
+                <Button size="small" variant="outlined" color="warning" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('remove')}>移除容器</Button>
+              </>
+            )}
+            <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void importDockerScraperArchive()}>
+              导入离线镜像 (.tar)
+            </Button>
+            {dockerStatus?.stackDir && (
+              <Button size="small" variant="text" onClick={() => desktopPlatform.openDirectory(dockerStatus.stackDir).catch((reason: Error) => setNotice(reason.message))}>
+                打开数据目录
+              </Button>
+            )}
+          </Stack>
+        </Stack>
+      </SurfaceSection>
+    )}
     <SurfaceSection title="外部同步服务" description="Amane / MetaTube 为独立外部服务（无需放入软件目录，点右侧「设置」查看获取与接入说明），JavBus 为内置直连来源。连接检测按需触发，测试操作不会写入影片数据库。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
       <Stack spacing={1}>
         <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
@@ -1295,7 +1477,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             <Typography variant="caption" color="text.secondary" component="div">
               • 代理工具独立运行在软件外部，无需放进 LMM 目录；此处仅支持 `http://` 或 `https://` 协议地址（不支持 `socks5://`）。<br/>
               • Windows 本机使用：开启代理软件的系统代理后选「系统代理」，或选「手动代理」填本机 HTTP 端口（例如 `http://127.0.0.1:7890`）。<br/>
-              • NAS / Docker 使用：请开放代理容器的局域网 HTTP 端口并选「手动代理」，填 `http://&lt;NAS_IP&gt;:&lt;端口&gt;`（例如 `http://192.168.10.21:17890`）。<br/>
+              • NAS / Docker 使用：请开放代理容器的局域网 HTTP 端口并选「手动代理」，填 `http://&lt;NAS_IP&gt;:&lt;端口&gt;`（例如 `http://192.168.1.50:7890`）。<br/>
               • 代理仅用于外网刮削与图片下载；局域网服务（`127.0.0.1`、`localhost`、`192.168.x.x`、`10.x.x.x` 等，如局域网部署的 Amane / MetaTube）会自动直连，不会被代理误转发。
             </Typography>
           </Stack>

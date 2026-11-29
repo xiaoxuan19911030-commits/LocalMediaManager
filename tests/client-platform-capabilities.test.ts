@@ -12,6 +12,7 @@ test('Desktop Local mode allows local directories, reveal, and external player',
   assert.equal(caps.canBrowseServerLocalDirectory, true)
   assert.equal(caps.canOpenServerLocalDirectory, true)
   assert.equal(caps.canUseExternalPlayer, true)
+  assert.equal(caps.canManageLocalDockerScrapers, true)
 })
 
 test('Desktop Remote mode disables server-local directory actions while keeping Windows external player', () => {
@@ -25,6 +26,7 @@ test('Desktop Remote mode disables server-local directory actions while keeping 
   assert.equal(caps.canOpenServerLocalDirectory, false)
   assert.equal(caps.canUseExternalPlayer, true)
   assert.equal(caps.canConfigureWindowsPathMappings, true)
+  assert.equal(caps.canManageLocalDockerScrapers, false)
 })
 
 test('Web mode disables desktop-only capabilities', () => {
@@ -37,4 +39,5 @@ test('Web mode disables desktop-only capabilities', () => {
   assert.equal(caps.canOpenLocalFolder, false)
   assert.equal(caps.canRevealLocalFile, false)
   assert.equal(caps.canUseExternalPlayer, false)
+  assert.equal(caps.canManageLocalDockerScrapers, false)
 })

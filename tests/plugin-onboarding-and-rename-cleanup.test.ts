@@ -65,6 +65,17 @@ test('SettingsPage and README document Amane/MetaTube/JavBus/Proxy onboarding an
 
   assert.ok(readmeSource.includes('https://github.com/sqzw-x/amane'))
   assert.ok(readmeSource.includes('https://github.com/metatube-community/metatube-sdk-go'))
+  assert.ok(!settingsSource.includes('192.168.10.21'))
+  assert.ok(settingsSource.includes('canManageLocalDockerScrapers'))
+  assert.ok(settingsSource.includes('https://www.docker.com/products/docker-desktop/'))
+
+  const hooksBytes = fs.readFileSync(path.join(repoRoot, 'src-tauri/nsis/hooks.nsh'))
+  assert.equal(hooksBytes[0], 0xef)
+  assert.equal(hooksBytes[1], 0xbb)
+  assert.equal(hooksBytes[2], 0xbf)
+  const hooksSource = hooksBytes.toString('utf8')
+  assert.ok(hooksSource.includes('vc_redist.x64.exe'))
+  assert.ok(hooksSource.includes('microsoft-edge/webview2'))
 })
 
 test('Organizer PreviewReady cleanup and frontend dialog discard wiring exist', () => {

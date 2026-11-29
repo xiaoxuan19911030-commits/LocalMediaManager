@@ -1,12 +1,39 @@
 import { invoke } from '@tauri-apps/api/core'
 import { clientCapabilities } from '@/services/clientPlatform'
+import type { LocalDockerScrapersStatus } from '@/types/settings'
 
 function requireDesktop() {
   if (!clientCapabilities().isDesktop) throw new Error('当前操作仅适用于 Windows Desktop。')
+}
+
+function requireLocalDockerScraperControl() {
+  if (!clientCapabilities().canManageLocalDockerScrapers) {
+    throw new Error('仅 Windows 桌面端本机模式支持本机 Docker 刮削服务一键部署。')
+  }
 }
 
 export const desktopPlatform = {
   openDirectory: async (path: string) => { requireDesktop(); return invoke<string>('open_directory_local', { path }) },
   revealFile: async (path: string) => { requireDesktop(); return invoke<string>('reveal_file_local', { path }) },
   openUrl: async (url: string) => { requireDesktop(); return invoke<string>('open_url_local', { url }) },
+  chooseArchiveFile: async () => {
+    requireLocalDockerScraperControl()
+    return invoke<string | null>('choose_file', { fileKind: 'archive', defaultDirectory: null })
+  },
+  getLocalDockerScrapersStatus: async () => {
+    requireLocalDockerScraperControl()
+    return invoke<LocalDockerScrapersStatus>('get_local_docker_scrapers_status')
+  },
+  deployLocalDockerScrapers: async (proxyUrl?: string, pullLatest = false) => {
+    requireLocalDockerScraperControl()
+    return invoke<LocalDockerScrapersStatus>('deploy_local_docker_scrapers', { proxyUrl: proxyUrl ?? '', pullLatest })
+  },
+  controlLocalDockerScrapers: async (action: 'start' | 'stop' | 'remove') => {
+    requireLocalDockerScraperControl()
+    return invoke<LocalDockerScrapersStatus>('control_local_docker_scrapers', { action })
+  },
+  loadLocalDockerScraperArchive: async (tarPath: string) => {
+    requireLocalDockerScraperControl()
+    return invoke<LocalDockerScrapersStatus>('load_local_docker_scraper_archive', { tarPath })
+  },
 }

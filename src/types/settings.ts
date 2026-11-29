@@ -262,3 +262,23 @@ export type HealthCheckSnapshot = { id: number; startedAtUtc: string; finishedAt
 export type AutomationCleanupItem = { key: string; name: string; content: string; retention: string; lastExecutedAt?: string | null; checkedCount?: number | null; deletedCount?: number | null; status?: string | null; failureReason?: string | null }
 export type AutomationScheduleUpdate = { isEnabled: boolean; scheduleKind: 'interval' | 'daily' | 'weekly' | 'manual'; intervalMinutes?: number | null; runAt?: string | null; daysOfWeekMask: number }
 export type CustomAutomationPlanRequest = { planKey: string; name: string; description?: string | null; check: string; scheduleKind: 'interval' | 'daily' | 'weekly' | 'manual'; intervalMinutes?: number | null; runAt?: string | null; daysOfWeekMask: number; enabled: boolean }
+
+export interface LocalDockerScrapersStatus {
+  dockerInstalled: boolean
+  dockerRunning: boolean
+  dockerVersion: string
+  stackDir: string
+  composeExists: boolean
+  amaneExists: boolean
+  amaneRunning: boolean
+  amaneStatus: string
+  amaneUrl: string
+  amaneTokenReady: boolean
+  amaneToken: string
+  metaTubeExists: boolean
+  metaTubeRunning: boolean
+  metaTubeStatus: string
+  metaTubeUrl: string
+  configuredProxy: string
+  message: string
+}

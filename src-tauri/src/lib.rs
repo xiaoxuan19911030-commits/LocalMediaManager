@@ -726,6 +726,7 @@ async fn choose_file(app: AppHandle, file_kind: Option<String>, default_director
                 Some("video") => &[("Video files", "*.mp4;*.mkv;*.avi;*.mov;*.wmv;*.m4v;*.ts;*.webm"), ("All files (*.*)", "*.*")],
                 Some("nfo") => &[("NFO files (*.nfo)", "*.nfo"), ("All files (*.*)", "*.*")],
                 Some("executable") => &[("Applications (*.exe)", "*.exe"), ("All files (*.*)", "*.*")],
+                Some("archive") => &[("Docker image archive (*.tar)", "*.tar"), ("All files (*.*)", "*.*")],
                 Some("config") => &[("Configuration files", "*.json;*.zip"), ("All files (*.*)", "*.*")],
                 _ => &[("All files (*.*)", "*.*")],
             };
@@ -1303,6 +1304,559 @@ fn is_local_media_manager_health(response: &[u8]) -> bool {
         && text.contains("\"status\":\"ok\"")
 }
 
+static VC_RUNTIME_DIALOG_SHOWN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn check_missing_vc_dlls(system32: &Path) -> Vec<&'static str> {
+    const REQUIRED: [&str; 3] = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"];
+    if !system32.is_dir() {
+        return Vec::new();
+    }
+    REQUIRED
+        .iter()
+        .copied()
+        .filter(|name| !system32.join(name).is_file())
+        .collect()
+}
+
+#[cfg(windows)]
+fn system32_dir() -> PathBuf {
+    let win_dir = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+    win_dir.join("System32")
+}
+
+#[cfg(windows)]
+fn open_url_shell(url: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let verb = win_dialogs::to_wide_nul("open");
+    let target = win_dialogs::to_wide_nul(url);
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn show_windows_error_dialog(title: &str, message: &str, download_url: Option<&str>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_ICONERROR, MB_OK, MB_YESNO, MessageBoxW,
+    };
+    let title_w = win_dialogs::to_wide_nul(title);
+    let body = if let Some(url) = download_url {
+        format!("{message}\n\n是否立即打开官方下载页面？\n{url}")
+    } else {
+        message.to_string()
+    };
+    let body_w = win_dialogs::to_wide_nul(&body);
+    let flags = if download_url.is_some() {
+        MB_YESNO | MB_ICONERROR
+    } else {
+        MB_OK | MB_ICONERROR
+    };
+    let clicked = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            body_w.as_ptr(),
+            title_w.as_ptr(),
+            flags,
+        )
+    };
+    if let Some(url) = download_url {
+        if clicked == IDYES {
+            open_url_shell(url);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalDockerScrapersStatus {
+    docker_installed: bool,
+    docker_running: bool,
+    docker_version: String,
+    stack_dir: String,
+    compose_exists: bool,
+    amane_exists: bool,
+    amane_running: bool,
+    amane_status: String,
+    amane_url: String,
+    amane_token_ready: bool,
+    amane_token: String,
+    meta_tube_exists: bool,
+    meta_tube_running: bool,
+    meta_tube_status: String,
+    meta_tube_url: String,
+    configured_proxy: String,
+    message: String,
+}
+
+fn normalize_container_proxy_url(proxy_url: &str) -> Result<Option<String>, String> {
+    let trimmed = proxy_url.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("代理地址不能包含空格或控制字符。".into());
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err("代理地址必须以 http:// 或 https:// 开头。".into());
+    };
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if scheme_lower != "http" && scheme_lower != "https" {
+        return Err("代理地址仅支持 http:// 或 https:// 协议（不支持 socks5://）。".into());
+    }
+    let split_idx = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, suffix) = rest.split_at(split_idx);
+    if authority.is_empty() {
+        return Err("代理地址缺少主机名或端口。".into());
+    }
+    let (userinfo, host_port) = match authority.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, authority),
+    };
+    let (host, port_part) = if host_port.starts_with('[') {
+        match host_port.find(']') {
+            Some(end) => (&host_port[..=end], &host_port[end + 1..]),
+            None => return Err("代理地址 IPv6 主机格式无效。".into()),
+        }
+    } else if let Some((h, _p)) = host_port.split_once(':') {
+        (h, &host_port[h.len()..])
+    } else {
+        (host_port, "")
+    };
+    if host.is_empty() {
+        return Err("代理地址缺少主机名。".into());
+    }
+    let container_host = if host.eq_ignore_ascii_case("127.0.0.1")
+        || host.eq_ignore_ascii_case("localhost")
+        || host == "[::1]"
+    {
+        "host.docker.internal"
+    } else {
+        host
+    };
+    let mut out = format!("{scheme_lower}://");
+    if let Some(u) = userinfo {
+        out.push_str(u);
+        out.push('@');
+    }
+    out.push_str(container_host);
+    out.push_str(port_part);
+    out.push_str(suffix);
+    Ok(Some(out))
+}
+
+fn render_local_scraper_compose() -> &'static str {
+    concat!(
+        "name: lmm-scrapers\n\n",
+        "services:\n",
+        "  amane:\n",
+        "    image: ghcr.io/sqzw-x/amane:latest\n",
+        "    container_name: lmm-amane\n",
+        "    restart: unless-stopped\n",
+        "    ports:\n",
+        "      - \"127.0.0.1:18086:8000\"\n",
+        "    environment:\n",
+        "      AMANE_DATA_DIR: /data\n",
+        "      AMANE_LOG_DIR: /data/logs\n",
+        "      HTTP_PROXY: ${SCRAPER_PROXY:-}\n",
+        "      HTTPS_PROXY: ${SCRAPER_PROXY:-}\n",
+        "      NO_PROXY: localhost,127.0.0.1,host.docker.internal\n",
+        "      TZ: Asia/Shanghai\n",
+        "    extra_hosts:\n",
+        "      - \"host.docker.internal:host-gateway\"\n",
+        "    volumes:\n",
+        "      - ./amane-data:/data\n\n",
+        "  metatube:\n",
+        "    image: ghcr.io/metatube-community/metatube-server:1.4.0\n",
+        "    container_name: lmm-metatube\n",
+        "    restart: unless-stopped\n",
+        "    command: [\"-dsn\", \"/config/metatube.db\", \"-db-auto-migrate\"]\n",
+        "    ports:\n",
+        "      - \"127.0.0.1:8080:8080\"\n",
+        "    environment:\n",
+        "      PORT: \"8080\"\n",
+        "      HTTP_PROXY: ${SCRAPER_PROXY:-}\n",
+        "      HTTPS_PROXY: ${SCRAPER_PROXY:-}\n",
+        "      NO_PROXY: localhost,127.0.0.1,host.docker.internal\n",
+        "      TZ: Asia/Shanghai\n",
+        "    extra_hosts:\n",
+        "      - \"host.docker.internal:host-gateway\"\n",
+        "    volumes:\n",
+        "      - ./metatube-data:/config\n",
+    )
+}
+
+fn render_local_scraper_env(container_proxy: Option<&str>) -> String {
+    let val = container_proxy.unwrap_or("").trim();
+    format!("SCRAPER_PROXY={val}\n")
+}
+
+fn read_configured_proxy_from_env(content: &str) -> String {
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(value) = trimmed.strip_prefix("SCRAPER_PROXY=") {
+            return value.trim().trim_matches('"').trim_matches('\'').to_string();
+        }
+    }
+    String::new()
+}
+
+fn parse_docker_inspect_running_status(raw: &str) -> (bool, bool, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (false, false, "未创建".into());
+    }
+    let mut parts = trimmed.splitn(2, '|');
+    let running_str = parts.next().unwrap_or("").trim();
+    let status_str = parts.next().unwrap_or("").trim();
+    let running = running_str.eq_ignore_ascii_case("true");
+    let display = if status_str.is_empty() {
+        if running { "running".into() } else { "exited".into() }
+    } else {
+        status_str.to_string()
+    };
+    (true, running, display)
+}
+
+fn scraper_stack_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let local_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|error| format!("无法定位本机应用数据目录：{error}"))?;
+    Ok(local_dir
+        .parent()
+        .map(|p| p.join("LocalMediaManagerScrapers"))
+        .unwrap_or_else(|| local_dir.join("LocalMediaManagerScrapers")))
+}
+
+fn ensure_desktop_local_mode(app: &AppHandle) -> Result<(), String> {
+    let runtime = read_runtime(app);
+    let remote = runtime.server_mode.eq_ignore_ascii_case("Remote")
+        || std::env::var("LMM_REMOTE_SERVER_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .is_some();
+    if remote {
+        return Err("仅 Windows 桌面端本机模式支持本机 Docker 刮削服务管理。".into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn run_docker_command(cwd: Option<&Path>, args: &[&str]) -> Result<std::process::Output, std::io::Error> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = Command::new("docker");
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.output()
+}
+
+#[cfg(windows)]
+fn inspect_docker_container(name: &str) -> (bool, bool, String) {
+    match run_docker_command(
+        None,
+        &["inspect", "-f", "{{.State.Running}}|{{.State.Status}}", name],
+    ) {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            parse_docker_inspect_running_status(&text)
+        }
+        _ => (false, false, "未创建".into()),
+    }
+}
+
+#[cfg(windows)]
+fn inspect_local_docker_scrapers(app: &AppHandle, message: String) -> Result<LocalDockerScrapersStatus, String> {
+    let stack = scraper_stack_dir(app)?;
+    let compose_path = stack.join("docker-compose.yml");
+    let env_path = stack.join(".env");
+    let token_path = stack.join("amane-data").join("token");
+    let amane_token = fs::read_to_string(&token_path)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let configured_proxy = fs::read_to_string(&env_path)
+        .map(|s| read_configured_proxy_from_env(&s))
+        .unwrap_or_default();
+
+    let mut status = LocalDockerScrapersStatus {
+        docker_installed: false,
+        docker_running: false,
+        docker_version: String::new(),
+        stack_dir: stack.to_string_lossy().to_string(),
+        compose_exists: compose_path.is_file(),
+        amane_exists: false,
+        amane_running: false,
+        amane_status: "未创建".into(),
+        amane_url: "http://127.0.0.1:18086/".into(),
+        amane_token_ready: !amane_token.is_empty(),
+        amane_token,
+        meta_tube_exists: false,
+        meta_tube_running: false,
+        meta_tube_status: "未创建".into(),
+        meta_tube_url: "http://127.0.0.1:8080/".into(),
+        configured_proxy,
+        message,
+    };
+
+    let version_out = match run_docker_command(None, &["--version"]) {
+        Ok(out) if out.status.success() => out,
+        _ => {
+            if status.message.is_empty() {
+                status.message = "未检测到 Docker Desktop，请先安装并启动后再一键部署。".into();
+            }
+            return Ok(status);
+        }
+    };
+    status.docker_installed = true;
+    status.docker_version = String::from_utf8_lossy(&version_out.stdout).trim().to_string();
+
+    let info_out = run_docker_command(None, &["info", "--format", "{{.ServerVersion}}"]);
+    if !matches!(info_out, Ok(ref out) if out.status.success()) {
+        if status.message.is_empty() {
+            status.message = "已检测到 Docker Desktop，但后台服务尚未启动；请先打开 Docker Desktop。".into();
+        }
+        return Ok(status);
+    }
+    status.docker_running = true;
+
+    let (a_exists, a_run, a_st) = inspect_docker_container("lmm-amane");
+    status.amane_exists = a_exists;
+    status.amane_running = a_run;
+    status.amane_status = a_st;
+
+    let (m_exists, m_run, m_st) = inspect_docker_container("lmm-metatube");
+    status.meta_tube_exists = m_exists;
+    status.meta_tube_running = m_run;
+    status.meta_tube_status = m_st;
+
+    if status.message.is_empty() {
+        status.message = if status.amane_running && status.meta_tube_running {
+            "Amane 与 MetaTube 容器均在运行中。".into()
+        } else if status.compose_exists {
+            "已生成本机刮削服务配置，可点击启动或一键安装。".into()
+        } else {
+            "Docker Desktop 已就绪，可点击「一键安装并接入」部署 Amane 与 MetaTube。".into()
+        };
+    }
+
+    Ok(status)
+}
+
+#[cfg(windows)]
+fn format_docker_failure(prefix: &str, out: &std::process::Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let msg = if err.is_empty() {
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    } else {
+        err
+    };
+    let clipped: String = msg.chars().take(360).collect();
+    if clipped.is_empty() {
+        format!("{prefix}（退出码 {}）", out.status.code().unwrap_or(-1))
+    } else {
+        format!("{prefix}：{clipped}")
+    }
+}
+
+#[tauri::command]
+async fn get_local_docker_scrapers_status(app: AppHandle) -> Result<LocalDockerScrapersStatus, String> {
+    ensure_desktop_local_mode(&app)?;
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || inspect_local_docker_scrapers(&app, String::new()))
+            .await
+            .map_err(|error| format!("检测本机 Docker 刮削服务状态异常：{error}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        Err("仅 Windows 桌面端支持此功能。".into())
+    }
+}
+
+#[tauri::command]
+async fn deploy_local_docker_scrapers(
+    app: AppHandle,
+    proxy_url: Option<String>,
+    pull_latest: Option<bool>,
+) -> Result<LocalDockerScrapersStatus, String> {
+    ensure_desktop_local_mode(&app)?;
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let container_proxy = normalize_container_proxy_url(proxy_url.as_deref().unwrap_or(""))?;
+            let version_ok = matches!(run_docker_command(None, &["--version"]), Ok(ref o) if o.status.success());
+            if !version_ok {
+                return Err("未检测到 Docker Desktop，请先安装 Docker Desktop 后重试。".into());
+            }
+            let info_ok = matches!(run_docker_command(None, &["info"]), Ok(ref o) if o.status.success());
+            if !info_ok {
+                return Err("Docker Desktop 未启动，请先打开 Docker Desktop 等待引擎就绪后再试。".into());
+            }
+            let compose_ok = matches!(run_docker_command(None, &["compose", "version"]), Ok(ref o) if o.status.success());
+            if !compose_ok {
+                return Err("当前 Docker 缺少 compose v2 插件，请更新 Docker Desktop 后重试。".into());
+            }
+
+            let stack = scraper_stack_dir(&app)?;
+            fs::create_dir_all(stack.join("amane-data"))
+                .map_err(|e| format!("无法创建 Amane 数据目录：{e}"))?;
+            fs::create_dir_all(stack.join("metatube-data"))
+                .map_err(|e| format!("无法创建 MetaTube 数据目录：{e}"))?;
+
+            fs::write(stack.join("docker-compose.yml"), render_local_scraper_compose())
+                .map_err(|e| format!("写入 docker-compose.yml 失败：{e}"))?;
+            fs::write(stack.join(".env"), render_local_scraper_env(container_proxy.as_deref()))
+                .map_err(|e| format!("写入 .env 失败：{e}"))?;
+
+            if pull_latest.unwrap_or(false) {
+                let pull_out = run_docker_command(Some(&stack), &["compose", "pull"])
+                    .map_err(|e| format!("执行 docker compose pull 失败：{e}"))?;
+                if !pull_out.status.success() {
+                    return Err(format_docker_failure("拉取最新镜像失败", &pull_out));
+                }
+            }
+
+            let up_out = run_docker_command(Some(&stack), &["compose", "up", "-d"])
+                .map_err(|e| format!("执行 docker compose up 失败：{e}"))?;
+            if !up_out.status.success() {
+                return Err(format_docker_failure("启动刮削容器失败（如拉取 ghcr.io 超时，请先确认代理网络或导入离线镜像包）", &up_out));
+            }
+
+            let token_path = stack.join("amane-data").join("token");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline {
+                if let Ok(tok) = fs::read_to_string(&token_path) {
+                    if !tok.trim().is_empty() {
+                        break;
+                    }
+                }
+                thread::sleep(Duration::from_millis(500));
+            }
+
+            let status = inspect_local_docker_scrapers(&app, String::new())?;
+            let msg = if status.amane_running && status.meta_tube_running {
+                if status.amane_token_ready {
+                    "已一键部署并启动 Amane 与 MetaTube，Token 已就绪。".into()
+                } else {
+                    "容器已启动，Amane 正在初始化 Token，请几秒后点「重新检测」。".into()
+                }
+            } else {
+                "部署命令已执行，请确认两个容器均为运行中状态。".into()
+            };
+            Ok(LocalDockerScrapersStatus { message: msg, ..status })
+        })
+        .await
+        .map_err(|error| format!("部署本机 Docker 刮削服务异常：{error}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (proxy_url, pull_latest);
+        Err("仅 Windows 桌面端支持此功能。".into())
+    }
+}
+
+#[tauri::command]
+async fn control_local_docker_scrapers(
+    app: AppHandle,
+    action: String,
+) -> Result<LocalDockerScrapersStatus, String> {
+    ensure_desktop_local_mode(&app)?;
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let stack = scraper_stack_dir(&app)?;
+            if !stack.join("docker-compose.yml").is_file() {
+                return Err("尚未生成本机刮削服务配置，请先点击「一键安装并接入」。".into());
+            }
+            let info_ok = matches!(run_docker_command(None, &["info"]), Ok(ref o) if o.status.success());
+            if !info_ok {
+                return Err("Docker Desktop 未启动，请先打开 Docker Desktop。".into());
+            }
+            let (args, label): (&[&str], &str) = match action.as_str() {
+                "start" => (&["compose", "up", "-d"], "已启动 Amane 与 MetaTube 容器。"),
+                "stop" => (&["compose", "stop"], "已停止 Amane 与 MetaTube 容器。"),
+                "remove" => (&["compose", "down"], "已移除刮削容器（数据目录保留）。"),
+                _ => return Err("不支持的 Docker 控制操作。".into()),
+            };
+            let out = run_docker_command(Some(&stack), args)
+                .map_err(|e| format!("执行 Docker 操作失败：{e}"))?;
+            if !out.status.success() {
+                return Err(format_docker_failure("执行 Docker 操作失败", &out));
+            }
+            inspect_local_docker_scrapers(&app, label.into())
+        })
+        .await
+        .map_err(|error| format!("控制本机 Docker 刮削服务异常：{error}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = action;
+        Err("仅 Windows 桌面端支持此功能。".into())
+    }
+}
+
+#[tauri::command]
+async fn load_local_docker_scraper_archive(
+    app: AppHandle,
+    tar_path: String,
+) -> Result<LocalDockerScrapersStatus, String> {
+    ensure_desktop_local_mode(&app)?;
+    #[cfg(windows)]
+    {
+        let path = PathBuf::from(tar_path.trim());
+        if !app.state::<ApprovedDialogPaths>().is_read_approved(&path) {
+            return Err("只能导入通过系统文件选择器选择的镜像归档。".into());
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            if !path.is_file() {
+                return Err("选择的镜像包文件不存在。".into());
+            }
+            let is_tar = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("tar"));
+            if !is_tar {
+                return Err("请选择 .tar 格式的 Docker 镜像离线包。".into());
+            }
+            let info_ok = matches!(run_docker_command(None, &["info"]), Ok(ref o) if o.status.success());
+            if !info_ok {
+                return Err("Docker Desktop 未启动，请先打开 Docker Desktop。".into());
+            }
+            let path_str = path.to_string_lossy().to_string();
+            let out = run_docker_command(None, &["load", "-i", &path_str])
+                .map_err(|e| format!("执行 docker load 失败：{e}"))?;
+            if !out.status.success() {
+                return Err(format_docker_failure("导入离线镜像失败", &out));
+            }
+            inspect_local_docker_scrapers(&app, "离线镜像导入成功，可直接点击「一键安装并接入」。".into())
+        })
+        .await
+        .map_err(|error| format!("导入离线镜像任务异常：{error}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = tar_path;
+        Err("仅 Windows 桌面端支持此功能。".into())
+    }
+}
+
 fn init_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "隐藏主窗口", true, None::<&str>)?;
@@ -1363,7 +1917,11 @@ pub fn run() {
             read_image_file,
             open_directory_local,
             reveal_file_local,
-            open_url_local
+            open_url_local,
+            get_local_docker_scrapers_status,
+            deploy_local_docker_scrapers,
+            control_local_docker_scrapers,
+            load_local_docker_scraper_archive
         ])
         .setup(|app| {
             let _ = clear_remote_auth_secrets(app.handle());
@@ -1393,6 +1951,23 @@ pub fn run() {
             if remote {
                 println!("ClientRuntime mode=Remote ServerUrl={}", runtime.server_url);
                 return Ok(());
+            }
+            #[cfg(windows)]
+            if !test_mode {
+                let missing_vc = check_missing_vc_dlls(&system32_dir());
+                if !missing_vc.is_empty() {
+                    let message = format!(
+                        "本机缺少 Microsoft Visual C++ 2015-2022 运行库 (x64) 组件（{}），本地媒体服务无法启动。\n\n请下载并安装 vc_redist.x64.exe 后重新打开本软件。",
+                        missing_vc.join("、")
+                    );
+                    VC_RUNTIME_DIALOG_SHOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+                    show_windows_error_dialog(
+                        "缺少运行环境 - Local Media Manager",
+                        &message,
+                        Some("https://aka.ms/vs/17/release/vc_redist.x64.exe"),
+                    );
+                    return Err(message.into());
+                }
             }
             match bridge_port_state() {
                 BridgePortState::Available => {}
@@ -1425,8 +2000,26 @@ pub fn run() {
             *token_state.0.lock().unwrap_or_else(|poison| poison.into_inner()) = token;
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("failed to build Local Media Manager");
+        .build(tauri::generate_context!());
+
+    let app = match app {
+        Ok(app) => app,
+        Err(error) => {
+            #[cfg(windows)]
+            {
+                let test_mode = std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1");
+                if !test_mode && !VC_RUNTIME_DIALOG_SHOWN.load(std::sync::atomic::Ordering::SeqCst) {
+                    show_windows_error_dialog(
+                        "启动失败 - Local Media Manager",
+                        &format!("Local Media Manager 启动初始化失败：\n\n{error}"),
+                        None,
+                    );
+                }
+            }
+            eprintln!("failed to build Local Media Manager: {error}");
+            std::process::exit(1);
+        }
+    };
 
     app.run(|handle, event| {
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
@@ -1441,9 +2034,11 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApprovedDialogPaths, build_binary_candidates, decode_percent_utf8,
+        ApprovedDialogPaths, build_binary_candidates, check_missing_vc_dlls, decode_percent_utf8,
         is_local_media_manager_health, migration_args_for_data_root,
-        normalize_media_extension, rotate_log,
+        normalize_container_proxy_url, normalize_media_extension,
+        parse_docker_inspect_running_status, read_configured_proxy_from_env,
+        render_local_scraper_compose, render_local_scraper_env, rotate_log,
     };
     #[cfg(windows)]
     use super::{expand_player_arguments, format_reveal_argument};
@@ -1566,5 +2161,74 @@ mod tests {
         );
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_vc_dll_check_reports_only_absent_required_libraries() {
+        let root: PathBuf = std::env::temp_dir().join(format!("lmm-vc-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(
+            check_missing_vc_dlls(&root),
+            vec!["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"]
+        );
+        fs::write(root.join("vcruntime140.dll"), b"mz").unwrap();
+        fs::write(root.join("msvcp140.dll"), b"mz").unwrap();
+        assert_eq!(check_missing_vc_dlls(&root), vec!["vcruntime140_1.dll"]);
+        fs::write(root.join("vcruntime140_1.dll"), b"mz").unwrap();
+        assert!(check_missing_vc_dlls(&root).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn container_proxy_url_normalizes_loopback_and_rejects_socks5() {
+        assert_eq!(normalize_container_proxy_url("   ").unwrap(), None);
+        assert_eq!(
+            normalize_container_proxy_url("http://127.0.0.1:7890").unwrap().as_deref(),
+            Some("http://host.docker.internal:7890")
+        );
+        assert_eq!(
+            normalize_container_proxy_url("HTTPS://localhost:7891/").unwrap().as_deref(),
+            Some("https://host.docker.internal:7891/")
+        );
+        assert_eq!(
+            normalize_container_proxy_url("http://192.168.1.50:7890").unwrap().as_deref(),
+            Some("http://192.168.1.50:7890")
+        );
+        assert!(normalize_container_proxy_url("socks5://127.0.0.1:7890").is_err());
+        assert!(normalize_container_proxy_url("127.0.0.1:7890").is_err());
+    }
+
+    #[test]
+    fn scraper_compose_and_env_rendering_include_amane_metatube_and_proxy() {
+        let compose = render_local_scraper_compose();
+        assert!(compose.contains("ghcr.io/sqzw-x/amane:latest"));
+        assert!(compose.contains("ghcr.io/metatube-community/metatube-server:1.4.0"));
+        assert!(compose.contains("127.0.0.1:18086:8000"));
+        assert!(compose.contains("127.0.0.1:8080:8080"));
+        assert!(compose.contains("host.docker.internal:host-gateway"));
+
+        let env = render_local_scraper_env(Some("http://host.docker.internal:7890"));
+        assert_eq!(env, "SCRAPER_PROXY=http://host.docker.internal:7890\n");
+        assert_eq!(
+            read_configured_proxy_from_env(&env),
+            "http://host.docker.internal:7890"
+        );
+        assert_eq!(read_configured_proxy_from_env("SCRAPER_PROXY=\n"), "");
+    }
+
+    #[test]
+    fn docker_inspect_running_status_parses_states() {
+        assert_eq!(
+            parse_docker_inspect_running_status("true|running"),
+            (true, true, "running".to_string())
+        );
+        assert_eq!(
+            parse_docker_inspect_running_status("false|exited"),
+            (true, false, "exited".to_string())
+        );
+        assert_eq!(
+            parse_docker_inspect_running_status(""),
+            (false, false, "未创建".to_string())
+        );
     }
 }
