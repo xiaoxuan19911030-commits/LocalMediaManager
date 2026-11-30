@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
 import { buildExternalPlayerHref } from '../src/services/externalPlayerLinks.ts'
 import { buildScraperComposeYaml } from '../src/utils/scraperComposeTemplate.ts'
 
+const repoRoot = path.resolve(import.meta.dirname, '..')
+
 test('buildScraperComposeYaml generates valid compose template with optional proxy', () => {
   const plain = buildScraperComposeYaml({ amanePort: 18086, metaTubePort: 8080, dataDir: './scraper-data' })
+  assert.match(plain, /^name:\s+lmm-scraper/m)
   assert.match(plain, /image:\s+ghcr\.io\/sqzw-x\/amane:latest/)
   assert.match(plain, /image:\s+ghcr\.io\/metatube-community\/metatube-server:1\.4\.0/)
   assert.match(plain, /"18086:8000"/)
@@ -23,6 +28,18 @@ test('buildScraperComposeYaml generates valid compose template with optional pro
   assert.match(withProxy, /HTTP_PROXY:\s+"http:\/\/192\.168\.1\.50:7890"/)
   assert.match(withProxy, /\/vol1\/docker\/scrapers\/metatube-data:\/config/)
   assert.doesNotMatch(withProxy, /\/scraper\/metatube-data:\/config/)
+})
+
+test('user guides and frontend copy avoid stale restart instructions and private NAS leaks', () => {
+  for (const rel of ['README.md', 'docs/USER_GUIDE.md', 'deploy/docker/README.md']) {
+    const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8')
+    assert.ok(!text.includes('192.168.10.21'), `${rel} must not contain private NAS IP`)
+    assert.ok(!text.includes('重启一次应用'), `${rel} must not contain stale restart copy`)
+  }
+  const guide = fs.readFileSync(path.join(repoRoot, 'docs/USER_GUIDE.md'), 'utf8')
+  assert.ok(guide.includes('scraper-data/amane-data/token'))
+  assert.ok(guide.includes('lmm-scraper'))
+  assert.ok(guide.includes('授权媒体目录'))
 })
 
 test('buildExternalPlayerHref formats URL schemes cleanly', () => {

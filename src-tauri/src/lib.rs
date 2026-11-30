@@ -1808,6 +1808,59 @@ async fn deploy_local_docker_scrapers(
     }
 }
 
+#[cfg(windows)]
+fn docker_desktop_candidates(program_files: Option<&str>, program_files_x86: Option<&str>, local_app_data: Option<&str>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for root in [program_files, program_files_x86].into_iter().flatten() {
+        let trimmed = root.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed).join("Docker").join("Docker").join("Docker Desktop.exe"));
+        }
+    }
+    if let Some(local) = local_app_data {
+        let trimmed = local.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed).join("Docker").join("Docker Desktop.exe"));
+        }
+    }
+    candidates
+}
+
+#[cfg(windows)]
+fn find_docker_desktop_executable_in(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|path| path.is_file()).cloned()
+}
+
+#[tauri::command]
+async fn launch_docker_desktop(app: AppHandle) -> Result<String, String> {
+    ensure_desktop_local_mode(&app)?;
+    #[cfg(windows)]
+    {
+        let program_files = std::env::var("ProgramFiles").ok();
+        let program_files_x86 = std::env::var("ProgramFiles(x86)").ok();
+        let local_app_data = std::env::var("LOCALAPPDATA").ok();
+        let candidates = docker_desktop_candidates(
+            program_files.as_deref(),
+            program_files_x86.as_deref(),
+            local_app_data.as_deref(),
+        );
+        let Some(exe) = find_docker_desktop_executable_in(&candidates) else {
+            return Err("未在系统默认安装目录找到 Docker Desktop.exe，请先安装 Docker Desktop 或从开始菜单手动打开。".into());
+        };
+        Command::new(&exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("启动 Docker Desktop 失败：{error}"))?;
+        Ok("正在启动 Docker Desktop，请等待系统托盘鲸鱼图标变为就绪状态后点击「重新检测」。".into())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("仅 Windows 桌面端支持启动 Docker Desktop。".into())
+    }
+}
+
 #[tauri::command]
 async fn control_local_docker_scrapers(
     app: AppHandle,
@@ -1828,6 +1881,7 @@ async fn control_local_docker_scrapers(
             let (args, label): (&[&str], &str) = match action.as_str() {
                 "start" => (&["compose", "up", "-d"], "已启动 Amane 与 MetaTube 容器。"),
                 "stop" => (&["compose", "stop"], "已停止 Amane 与 MetaTube 容器。"),
+                "restart" => (&["compose", "restart"], "已重启 Amane 与 MetaTube 容器。"),
                 "remove" => (&["compose", "down"], "已移除刮削容器（数据目录保留）。"),
                 _ => return Err("不支持的 Docker 控制操作。".into()),
             };
@@ -1955,6 +2009,7 @@ pub fn run() {
             reveal_file_local,
             open_url_local,
             get_local_docker_scrapers_status,
+            launch_docker_desktop,
             deploy_local_docker_scrapers,
             control_local_docker_scrapers,
             load_local_docker_scraper_archive
@@ -2279,6 +2334,31 @@ mod tests {
             "http://host.docker.internal:7890"
         );
         assert_eq!(read_configured_proxy_from_env("SCRAPER_PROXY=\n"), "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn docker_desktop_executable_lookup_finds_installed_binary() {
+        let root: PathBuf = std::env::temp_dir().join(format!("lmm-docker-bin-{}", Uuid::new_v4()));
+        let pf = root.join("Program Files");
+        let exe = pf.join("Docker").join("Docker").join("Docker Desktop.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"mz").unwrap();
+
+        let candidates = super::docker_desktop_candidates(
+            Some(pf.to_string_lossy().as_ref()),
+            None,
+            None,
+        );
+        assert_eq!(super::find_docker_desktop_executable_in(&candidates), Some(exe));
+
+        let empty_candidates = super::docker_desktop_candidates(
+            Some(root.join("Missing").to_string_lossy().as_ref()),
+            None,
+            None,
+        );
+        assert_eq!(super::find_docker_desktop_executable_in(&empty_candidates), None);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

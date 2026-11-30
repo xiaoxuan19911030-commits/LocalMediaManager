@@ -2,7 +2,7 @@ import type { TrimApp } from '@trimjs/web-app'
 import { bridge } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { selectLocalFile, selectLocalFolder, type DesktopFileKind } from '@/services/desktopFileDialogs'
-import { formatVisiblePath } from '@/services/visiblePath'
+import { ensureVisiblePathMappings, formatVisiblePath } from '@/services/visiblePath'
 import { pathBaseName } from '@/utils/format'
 
 export type FolderPurpose = 'media-library' | 'local-directory' | 'storage-directory'
@@ -23,10 +23,13 @@ export interface FileSelection {
 export interface FolderPickerOptions {
   purpose: FolderPurpose
   title?: string
+  onProgress?: (message: string) => void
 }
 
 let fnosSdk: TrimApp | undefined
 const HOST_BRIDGE_TIMEOUT_MS = 8_000
+const FNOS_REMOUNT_POLL_INTERVAL_MS = 2_500
+const FNOS_REMOUNT_WAIT_TIMEOUT_MS = 45_000
 
 async function sdk() {
   if (!fnosSdk) {
@@ -50,6 +53,72 @@ async function withHostBridgeTimeout<T>(operation: Promise<T>, label: string): P
   }
 }
 
+async function waitForFnosMountReady(
+  selectedHostPath: string,
+  initialDisplay: string,
+  onProgress?: (message: string) => void,
+): Promise<FolderSelection> {
+  const deadline = Date.now() + FNOS_REMOUNT_WAIT_TIMEOUT_MS
+  let step = 0
+  while (Date.now() < deadline) {
+    step += 1
+    onProgress?.(
+      step === 1
+        ? `已授权「${initialDisplay}」，正在自动同步挂载到容器（约 10～20 秒，无需手动重启应用）…`
+        : `正在等待「${initialDisplay}」挂载生效…`,
+    )
+    await new Promise(resolve => window.setTimeout(resolve, FNOS_REMOUNT_POLL_INTERVAL_MS))
+    try {
+      const check = await bridge.resolveFnosMediaFolder(selectedHostPath)
+      if (check.accessible && check.serverPath) {
+        await ensureVisiblePathMappings(true).catch(() => undefined)
+        return { path: check.serverPath, displayName: check.displayPath, platform: 'fnos' }
+      }
+      if (!check.requiresRemount) {
+        throw new Error(check.message)
+      }
+    } catch (reason) {
+      // Container Server + Gateway may briefly restart while applying the new mount; keep polling until deadline.
+      if (reason instanceof Error && !/timeout|超时|502|503|504|Failed to fetch|NetworkError|ECONN|socket|服务|连接/i.test(reason.message)) {
+        throw reason
+      }
+    }
+  }
+  throw new Error(`已授权「${initialDisplay}」，后台仍在同步挂载，请等待几秒后刷新或重新点击「选择文件夹」。`)
+}
+
+export async function authorizeAndSelectFnosFolder(options: { title?: string; onProgress?: (message: string) => void } = {}): Promise<FolderSelection | null> {
+  const capabilities = clientCapabilities()
+  if (capabilities.isDesktop) {
+    throw new Error('请从 fnOS 桌面打开本应用后使用应用内目录授权。')
+  }
+
+  const trim = await sdk()
+  await withHostBridgeTimeout(trim.ready(), 'fnOS 目录服务连接')
+  if (trim.isStandaloneWeb)
+    throw new Error('请从 fnOS 桌面打开本应用后授权 NAS 媒体目录；普通浏览器访问时请先在 fnOS 应用中心授权或改用标准 Docker 挂载。')
+
+  const result = await withHostBridgeTimeout(trim.pickSharedFile({
+    title: options.title ?? '授权媒体目录（推荐选择顶层媒体根文件夹）',
+    okText: '授权并挂载',
+    sidebarGroup: ['myFiles', 'otherShare', 'favorites'],
+  }), 'fnOS 目录选择')
+  if (!result) return null
+  if (result.code !== 0) throw new Error(result.msg || 'fnOS 未完成目录授权。')
+  const selectedHostPath = result.data?.at(-1)
+  if (!selectedHostPath) return null
+
+  const resolved = await bridge.resolveFnosMediaFolder(selectedHostPath)
+  if (resolved.accessible && resolved.serverPath) {
+    await ensureVisiblePathMappings(true).catch(() => undefined)
+    return { path: resolved.serverPath, displayName: resolved.displayPath, platform: 'fnos' }
+  }
+  if (!resolved.requiresRemount) {
+    throw new Error(resolved.message)
+  }
+  return waitForFnosMountReady(selectedHostPath, resolved.displayPath || selectedHostPath, options.onProgress)
+}
+
 export async function selectFolder(options: FolderPickerOptions): Promise<FolderSelection | null> {
   const capabilities = clientCapabilities()
   if (capabilities.isDesktop) {
@@ -64,25 +133,7 @@ export async function selectFolder(options: FolderPickerOptions): Promise<Folder
   if (options.purpose !== 'media-library' && options.purpose !== 'storage-directory')
     throw new Error('此目录属于服务器内部位置，浏览器不能把本机文件夹作为服务器目录。')
 
-  const trim = await sdk()
-  await withHostBridgeTimeout(trim.ready(), 'fnOS 目录服务连接')
-  if (trim.isStandaloneWeb)
-    throw new Error('请从 fnOS 桌面打开本应用后选择媒体文件夹；普通浏览器不能直接授权 NAS 目录。')
-
-  const result = await withHostBridgeTimeout(trim.pickSharedFile({
-    title: options.title ?? '选择媒体文件夹',
-    okText: '授权并选择',
-    sidebarGroup: ['myFiles', 'otherShare', 'favorites'],
-  }), 'fnOS 目录选择')
-  if (!result) return null
-  if (result.code !== 0) throw new Error(result.msg || 'fnOS 未完成目录授权。')
-  const selectedHostPath = result.data?.at(-1)
-  if (!selectedHostPath) return null
-
-  const resolved = await bridge.resolveFnosMediaFolder(selectedHostPath)
-  if (!resolved.accessible || !resolved.serverPath)
-    throw new Error(resolved.message)
-  return { path: resolved.serverPath, displayName: resolved.displayPath, platform: 'fnos' }
+  return authorizeAndSelectFnosFolder({ title: options.title ?? '选择媒体文件夹', onProgress: options.onProgress })
 }
 
 export async function describeFolder(path: string): Promise<string> {

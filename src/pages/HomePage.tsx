@@ -15,16 +15,19 @@ import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import TaskAltRoundedIcon from '@mui/icons-material/TaskAltRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
-import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, Paper, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, LinearProgress, Paper, Snackbar, Stack, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { MediaCard } from '@/components/MediaCard'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { bridge, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
+import { isWebClient } from '@/services/clientPlatform'
 import { playMovie } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
+import { authorizeAndSelectFnosFolder } from '@/services/pathPicker'
 import type { OrphanResourceSummary, DashboardPending, DashboardSummary, MediaItem, SmartOrganizationReport } from '@/types/media'
+import type { RuntimeStorageInfo } from '@/types/settings'
 
 const ONBOARDING_DISMISSED_KEY = 'lmm.onboarding.dismissed.v1'
 
@@ -116,6 +119,11 @@ export default function HomePage() {
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
     try { return typeof window !== 'undefined' && window.localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1' } catch { return false }
   })
+  const [onboardingStorage, setOnboardingStorage] = useState<RuntimeStorageInfo>()
+  const [onboardingMediaReady, setOnboardingMediaReady] = useState<boolean>()
+  const [authorizingFnos, setAuthorizingFnos] = useState(false)
+  const [fnosAuthProgress, setFnosAuthProgress] = useState('')
+  const [fnosAuthError, setFnosAuthError] = useState('')
   const { isMobile } = useMobileLayout()
   const [mobileOpsOpen, setMobileOpsOpen] = useState(false)
   const navigate = useNavigate()
@@ -414,10 +422,48 @@ export default function HomePage() {
     && dashboardView.movieCount === 0
     && !onboardingDismissed,
   )
+  useEffect(() => {
+    if (!showOnboarding || !isWebClient()) return
+    let active = true
+    void Promise.all([
+      bridge.runtimeStorage().catch(() => undefined),
+      bridge.mediaDirectories('/media-roots').then(listing => listing.available && listing.directories.length > 0).catch(() => false),
+    ]).then(([storage, hasMedia]) => {
+      if (!active) return
+      setOnboardingStorage(storage)
+      setOnboardingMediaReady(hasMedia)
+    })
+    return () => { active = false }
+  }, [showOnboarding])
+  const handleFnosQuickAuthorize = async () => {
+    if (authorizingFnos) return
+    setAuthorizingFnos(true)
+    setFnosAuthError('')
+    setFnosAuthProgress('正在打开 fnOS 目录授权窗口…')
+    try {
+      const selected = await authorizeAndSelectFnosFolder({
+        title: '授权媒体目录（推荐一次性勾选顶层媒体根目录）',
+        onProgress: setFnosAuthProgress,
+      })
+      if (!selected) {
+        setFnosAuthProgress('')
+        return
+      }
+      setOnboardingMediaReady(true)
+      setFnosAuthProgress('')
+      setNotice(`已完成目录授权并挂载：${selected.displayName}`)
+    } catch (reason) {
+      setFnosAuthProgress('')
+      setFnosAuthError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setAuthorizingFnos(false)
+    }
+  }
   const dismissOnboarding = () => {
     setOnboardingDismissed(true)
     try { window.localStorage.setItem(ONBOARDING_DISMISSED_KEY, '1') } catch { /* ignore */ }
   }
+  const needFnosQuickAuth = Boolean(isWebClient() && onboardingStorage?.fnosManaged && onboardingMediaReady === false)
   const onboardingCard = showOnboarding ? (
     <SurfaceSection
       title="欢迎使用 Local Media Manager · 3 步快速上手"
@@ -429,21 +475,37 @@ export default function HomePage() {
           <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 1 · 网络与刮削</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>配置代理与刮削服务</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-            标准番号在线刮削与外部图片下载需要可用网络代理或 Amane / MetaTube 服务（仅整理本地视频可跳过）。
+            标准番号在线刮削与外部图片下载需要可用网络代理，或直接一键部署 Amane / MetaTube 刮削器（仅整理本地视频可跳过）。
           </Typography>
           <Button size="small" variant="outlined" startIcon={<SettingsRoundedIcon/>} onClick={() => navigate('/settings?section=plugins')} sx={{ alignSelf: 'flex-start' }}>
             前往插件与网络
           </Button>
         </Paper>
         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 2 · 新建媒体库</Typography>
-          <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>选择视频目录并选型</Typography>
+          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 2 · {needFnosQuickAuth ? '授权并建库' : '新建媒体库'}</Typography>
+          <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>{needFnosQuickAuth ? '应用内一键授权媒体目录' : '选择视频目录并选型'}</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
-            在媒体库页添加文件夹，并按内容选择「标准（识别番号刮削）」「本地（单文件）」或「文件夹（按合集浏览）」。
+            {needFnosQuickAuth
+              ? '尚未检测到已挂载的媒体目录。点击下方按钮一次性授权你的顶层媒体文件夹，约 10～20 秒自动同步挂载（无需手动重启应用），此后子目录都会立即可见。'
+              : '在媒体库页添加文件夹，并按内容选择「标准（识别番号刮削）」「本地（单文件）」或「文件夹（按合集浏览）」。'}
           </Typography>
-          <Button size="small" variant="contained" startIcon={<FolderRoundedIcon/>} onClick={() => navigate('/libraries')} sx={{ alignSelf: 'flex-start' }}>
-            创建媒体库
-          </Button>
+          {authorizingFnos && (
+            <Stack spacing={0.5}>
+              <LinearProgress/>
+              <Typography variant="caption" color="primary.main">{fnosAuthProgress || '正在自动同步挂载…'}</Typography>
+            </Stack>
+          )}
+          {fnosAuthError && <Alert severity="warning">{fnosAuthError}</Alert>}
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            {needFnosQuickAuth && (
+              <Button size="small" variant="contained" disabled={authorizingFnos} startIcon={<FolderRoundedIcon/>} onClick={() => void handleFnosQuickAuthorize()}>
+                {authorizingFnos ? '授权挂载中…' : '授权媒体目录'}
+              </Button>
+            )}
+            <Button size="small" variant={needFnosQuickAuth ? 'outlined' : 'contained'} startIcon={<FolderRoundedIcon/>} onClick={() => navigate('/libraries')}>
+              创建媒体库
+            </Button>
+          </Stack>
         </Paper>
         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
           <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 3 · 扫描入库</Typography>

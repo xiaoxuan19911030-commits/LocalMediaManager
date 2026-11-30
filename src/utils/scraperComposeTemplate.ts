@@ -41,6 +41,8 @@ export function buildScraperComposeYaml(options: ScraperComposeTemplateOptions =
     : []
 
   return [
+    'name: lmm-scraper',
+    '',
     'services:',
     '  amane:',
     '    image: ghcr.io/sqzw-x/amane:latest',

@@ -23,11 +23,11 @@ import { HelpTip } from '@/components/HelpTip'
 import { bridge } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
 import { isWebClient, clientCapabilities } from '@/services/clientPlatform'
-import { describeFolder, selectFolder } from '@/services/pathPicker'
+import { describeFolder, selectFolder, authorizeAndSelectFnosFolder } from '@/services/pathPicker'
 import { useVisiblePathMappings } from '@/services/visiblePath'
 import { isMediaDirectoryUnavailableError, NAS_MEDIA_ROOT } from '@/services/mediaLibraryDirectory'
 import type { LibraryDeletePreview, LibraryFolderInput, LibraryInput, MediaLibrary, TaskItem } from '@/types/media'
-import type { MediaDirectoryListing } from '@/types/settings'
+import type { MediaDirectoryListing, RuntimeStorageInfo } from '@/types/settings'
 
 const blankFolder = (path = ''): LibraryFolderInput => ({ path, includeSubfolders: true, enabled: true, scanMode: 'normal', excludePatterns: [] })
 const blankLibrary = (): LibraryInput => ({ name: '', description: '', enabled: true, folders: [blankFolder()], libraryType: 'Standard', sourceType: 'LocalStorage' })
@@ -49,9 +49,14 @@ export default function LibrariesPage() {
   const hadActiveScansRef = useRef(false)
   const { isMobile } = useMobileLayout()
   const [cardMenu, setCardMenu] = useState<{ anchor: HTMLElement; library: MediaLibrary }>()
+  const [runtimeStorage, setRuntimeStorage] = useState<RuntimeStorageInfo>()
 
   const load = useCallback(() => { setError(''); return bridge.libraries().then(setLibraries).catch((reason: Error) => setError(reason.message)) }, [])
   useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    if (!isWebClient() && !clientCapabilities().isRemoteServer) return
+    void bridge.runtimeStorage().then(setRuntimeStorage).catch(() => undefined)
+  }, [])
 
   const loadActiveScans = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -222,7 +227,7 @@ export default function LibrariesPage() {
         />
       </CardContent></Card>
     })}</Stack> : <EmptyState title="没有媒体库" description="新建媒体库并添加至少一个绝对路径来源文件夹，即可开始扫描。"/>)}
-    <LibraryEditor editor={editor} editorError={editorError} busy={busy} setEditor={(value) => { if (!value) setEditorError(''); setEditor(value) }} updateEditor={updateEditor} updateFolder={updateFolder} save={save}/>
+    <LibraryEditor editor={editor} editorError={editorError} busy={busy} fnosManaged={Boolean(runtimeStorage?.fnosManaged)} setEditor={(value) => { if (!value) setEditorError(''); setEditor(value) }} updateEditor={updateEditor} updateFolder={updateFolder} save={save}/>
     <Dialog open={Boolean(deleting)} onClose={busy ? undefined : () => setDeleting(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>删除媒体库定义</DialogTitle>
       {deleting && <DialogContent dividers><Alert severity="warning" sx={{ mb: 2 }}>将删除“{deleting.name}”及其 {deleting.folderCount} 个来源定义。</Alert><Stack spacing={1}>{deleting.warnings.map(warning => <Typography key={warning} variant="body2">• {warning}</Typography>)}</Stack></DialogContent>}
@@ -295,11 +300,14 @@ function normalizeLibraryInput(input: LibraryInput): LibraryInput {
   return { ...input, name, description: input.description?.trim(), folders }
 }
 
-function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, updateFolder, save }: { editor?: { id?: number; value: LibraryInput }; editorError?: string; busy: boolean; setEditor: (value?: { id?: number; value: LibraryInput }) => void; updateEditor: (value: Partial<LibraryInput>) => void; updateFolder: (index: number, value: Partial<LibraryFolderInput>) => void; save: () => void }) {
+function LibraryEditor({ editor, editorError, busy, fnosManaged, setEditor, updateEditor, updateFolder, save }: { editor?: { id?: number; value: LibraryInput }; editorError?: string; busy: boolean; fnosManaged?: boolean; setEditor: (value?: { id?: number; value: LibraryInput }) => void; updateEditor: (value: Partial<LibraryInput>) => void; updateFolder: (index: number, value: Partial<LibraryFolderInput>) => void; save: () => void }) {
   const webClient = isWebClient() || clientCapabilities().isRemoteServer
+  const canInAppAuthorize = Boolean(fnosManaged && isWebClient())
   const mappingsVersion = useVisiblePathMappings()
   const [folderLabels, setFolderLabels] = useState<Record<number, string>>({})
   const [pickerError, setPickerError] = useState('')
+  const [authorizing, setAuthorizing] = useState(false)
+  const [authProgress, setAuthProgress] = useState('')
   const [directoryPicker, setDirectoryPicker] = useState<{ index?: number; listing: MediaDirectoryListing }>()
   const folderPathsKey = editor ? editor.value.folders.map(folder => folder.path).join('\0') : ''
   const editorFoldersRef = useRef(editor?.value.folders)
@@ -312,6 +320,44 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
       .then(entries => { if (active) setFolderLabels(Object.fromEntries(entries)) })
     return () => { active = false }
   }, [folderPathsKey, mappingsVersion])
+  const applySelectedFolder = (index: number | undefined, path: string, displayName: string) => {
+    if (!editor) return
+    if (index === undefined) {
+      const newIndex = editor.value.folders.length
+      setFolderLabels(current => ({ ...current, [newIndex]: displayName }))
+      updateEditor({ folders: [...editor.value.folders, { ...blankFolder(), path }] })
+    } else {
+      setFolderLabels(current => ({ ...current, [index]: displayName }))
+      updateFolder(index, { path })
+    }
+  }
+  const authorizeFnosFolder = async (index?: number) => {
+    if (!editor || authorizing) return
+    if (index === undefined && editor.value.folders.length >= maxSourceFolders) {
+      await appAlert({ title: '文件夹数量已达上限', message: '一个媒体库最多只能添加 3 个来源文件夹。' })
+      return
+    }
+    setAuthorizing(true)
+    setPickerError('')
+    setAuthProgress('正在打开 fnOS 目录授权窗口…')
+    try {
+      const selected = await authorizeAndSelectFnosFolder({
+        title: '授权媒体目录（推荐选择顶层媒体根文件夹）',
+        onProgress: setAuthProgress,
+      })
+      if (!selected) {
+        setAuthProgress('')
+        return
+      }
+      setAuthProgress('')
+      applySelectedFolder(index, selected.path, selected.displayName)
+    } catch (reason) {
+      setAuthProgress('')
+      setPickerError((reason as Error).message)
+    } finally {
+      setAuthorizing(false)
+    }
+  }
   const chooseFolder = async (index?: number) => {
     if (!editor) return
     if (index === undefined && editor.value.folders.length >= maxSourceFolders) {
@@ -327,7 +373,11 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
           return
         } catch (reason) {
           if (isMediaDirectoryUnavailableError(reason)) {
-            setPickerError((reason as Error).message || '当前媒体目录未授权，请先在 fnOS 应用设置 → 访问权限中授权整个存储空间根目录，并在应用中心重启一次应用；标准 Docker 部署请检查 Compose 中的 /media-roots 挂载。')
+            if (canInAppAuthorize) {
+              await authorizeFnosFolder(index)
+              return
+            }
+            setPickerError((reason as Error).message || '当前媒体目录尚未授权。请点击应用内「授权新媒体目录」或在 fnOS 应用设置 → 访问权限中勾选顶层媒体目录（系统约 10～20 秒自动同步挂载，无需手动重启应用）；标准 Docker 部署请检查 Compose 中的 /media-roots 挂载。')
             return
           }
           throw reason
@@ -335,33 +385,18 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
       }
       const selected = await selectFolder({ purpose: 'media-library', title: '选择媒体文件夹' })
       if (!selected) return
-      if (index === undefined) {
-        const newIndex = editor.value.folders.length
-        setFolderLabels(current => ({ ...current, [newIndex]: selected.displayName }))
-        updateEditor({ folders: [...editor.value.folders, { ...blankFolder(), path: selected.path }] })
-      } else {
-        setFolderLabels(current => ({ ...current, [index]: selected.displayName }))
-        updateFolder(index, { path: selected.path })
-      }
+      applySelectedFolder(index, selected.path, selected.displayName)
     } catch (reason) {
       setPickerError((reason as Error).message)
     }
   }
   const selectCurrentDirectory = (selectedPath: string, name: string) => {
     if (!directoryPicker) return
-    const index = directoryPicker.index
-    if (index === undefined) {
-      const newIndex = editor?.value.folders.length ?? 0
-      setFolderLabels(current => ({ ...current, [newIndex]: name }))
-      updateEditor({ folders: [...(editor?.value.folders ?? []), { ...blankFolder(), path: selectedPath }] })
-    } else {
-      setFolderLabels(current => ({ ...current, [index]: name }))
-      updateFolder(index, { path: selectedPath })
-    }
+    applySelectedFolder(directoryPicker.index, selectedPath, name)
     setDirectoryPicker(undefined)
   }
   return <>
-  <Dialog open={Boolean(editor)} onClose={busy ? undefined : () => setEditor(undefined)} fullWidth maxWidth="md">
+  <Dialog open={Boolean(editor)} onClose={busy || authorizing ? undefined : () => setEditor(undefined)} fullWidth maxWidth="md">
     <DialogTitle>{editor?.id ? '编辑媒体库' : '新建媒体库'}</DialogTitle>
     {editor && <DialogContent dividers><Stack spacing={2}>
       {editorError && <Alert severity="error">{editorError}</Alert>}
@@ -390,11 +425,24 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
       {editor.value.sourceType === 'RemoteMount' && <Alert severity="warning">远程挂载不可访问时会自动标记为离线并跳过扫描，现有影片、评分、收藏、自定义标签和元数据不会删除。</Alert>}
       <TextField label="说明" value={editor.value.description || ''} onChange={event => updateEditor({ description: event.target.value })} fullWidth/>
       <FormControlLabel control={<Checkbox checked={editor.value.enabled} onChange={event => updateEditor({ enabled: event.target.checked })}/>} label="启用媒体库"/>
-      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-        <Typography variant="h6">媒体文件夹</Typography>
-        {webClient && <HelpTip title="Web / NAS 模式会浏览容器中已挂载的 /media-roots 目录；fnOS 请在应用设置授权存储空间根目录并重启一次应用，标准 Docker 请在 Compose 中挂载到 /media-roots/<名称>。" />}
+      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+        <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+          <Typography variant="h6">媒体文件夹</Typography>
+          {webClient && <HelpTip title="Web / NAS 模式会浏览容器中已挂载的 /media-roots 目录；fnOS 推荐在应用内点击「授权新媒体目录」一次性授权顶层媒体根目录（自动同步挂载，无需手动重启应用），标准 Docker 请在 Compose 中挂载到 /media-roots/<名称>。" />}
+        </Stack>
+        {canInAppAuthorize && (
+          <Button size="small" variant="outlined" disabled={authorizing} onClick={() => void authorizeFnosFolder(editor.value.folders.length === 1 && !editor.value.folders[0].path ? 0 : undefined)}>
+            {authorizing ? '授权挂载中…' : '应用内授权新目录'}
+          </Button>
+        )}
       </Stack>
-      {pickerError && <Alert severity="warning">{pickerError}</Alert>}
+      {authorizing && (
+        <Stack spacing={0.5}>
+          <LinearProgress/>
+          <Typography variant="caption" color="primary.main">{authProgress || '正在自动同步挂载到容器…'}</Typography>
+        </Stack>
+      )}
+      {pickerError && <Alert severity="warning" action={canInAppAuthorize ? <Button size="small" color="inherit" disabled={authorizing} onClick={() => void authorizeFnosFolder(editor.value.folders.length === 1 && !editor.value.folders[0].path ? 0 : undefined)}>授权媒体目录</Button> : undefined}>{pickerError}</Alert>}
       {editor.value.folders.map((folder, index) => <Card key={index} variant="outlined" sx={{ p: 2 }}><Stack spacing={1.5}>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'minmax(0,1fr) 150px auto' }, gap: 1.5 }}>
           <TextField label="已选择" value={folderLabels[index] ?? (folder.path ? '正在读取位置…' : '尚未选择')} slotProps={{ input: { readOnly: true } }} required/>
@@ -409,6 +457,6 @@ function LibraryEditor({ editor, editorError, busy, setEditor, updateEditor, upd
     </Stack></DialogContent>}
     <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={() => setEditor(undefined)} disabled={busy}>取消</Button><Button variant="contained" onClick={() => void save()} disabled={busy}>{busy ? '保存中…' : '保存'}</Button></DialogActions>
   </Dialog>
-  <AuthorizedDirectoryDialog open={Boolean(directoryPicker)} title="选择媒体文件夹" initialListing={directoryPicker?.listing} onClose={() => setDirectoryPicker(undefined)} onSelect={selectCurrentDirectory}/>
+  <AuthorizedDirectoryDialog open={Boolean(directoryPicker)} title="选择媒体文件夹" fnosManaged={fnosManaged} initialListing={directoryPicker?.listing} onClose={() => setDirectoryPicker(undefined)} onSelect={selectCurrentDirectory}/>
   </>
 }

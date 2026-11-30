@@ -17,7 +17,7 @@ cmp /work/package/cmd/media-auth.compose.yaml /work/package/app/docker/docker-co
 for retired in cmd/image_update_controller.py cmd/lifecycle_preflight.py app/docker/docker-compose.media-template.yaml app/docker/scraper-proxy app/docker/xray-egress; do
     test ! -e "/work/package/$retired"
 done
-for item in cmd cmd/main cmd/media_auth_controller.py cmd/image_preflight.py cmd/image_retention.py cmd/data_source_guard.py cmd/lifecycle_timing.py cmd/media-auth.compose.yaml; do
+for item in cmd cmd/main cmd/media_auth_controller.py cmd/scraper_deploy_controller.py cmd/image_preflight.py cmd/image_retention.py cmd/data_source_guard.py cmd/lifecycle_timing.py cmd/media-auth.compose.yaml; do
     case "$item" in *.yaml) expected=644 ;; *) expected=755 ;; esac
     test "$(stat -c '%u:%g:%a' "/work/package/$item")" = "0:0:$expected"
 done
@@ -32,11 +32,11 @@ cd /work
 test -s /work/localmediamanager.fpk
 mkdir /work/audit
 tar -xzf /work/localmediamanager.fpk -C /work/audit
-for item in cmd cmd/main cmd/media_auth_controller.py cmd/image_preflight.py cmd/image_retention.py cmd/data_source_guard.py cmd/lifecycle_timing.py cmd/media-auth.compose.yaml; do
+for item in cmd cmd/main cmd/media_auth_controller.py cmd/scraper_deploy_controller.py cmd/image_preflight.py cmd/image_retention.py cmd/data_source_guard.py cmd/lifecycle_timing.py cmd/media-auth.compose.yaml; do
     case "$item" in *.yaml) expected=644 ;; *) expected=755 ;; esac
     test "$(stat -c '%u:%g:%a' "/work/audit/$item")" = "0:0:$expected"
 done
-for item in main media_auth_controller.py image_preflight.py image_retention.py data_source_guard.py lifecycle_timing.py media-auth.compose.yaml install_callback upgrade_callback config_callback install_init upgrade_init; do
+for item in main media_auth_controller.py scraper_deploy_controller.py image_preflight.py image_retention.py data_source_guard.py lifecycle_timing.py media-auth.compose.yaml install_callback upgrade_callback config_callback install_init upgrade_init; do
     cmp "/work/package/cmd/$item" "/work/audit/cmd/$item"
 done
 mkdir /work/audit/app

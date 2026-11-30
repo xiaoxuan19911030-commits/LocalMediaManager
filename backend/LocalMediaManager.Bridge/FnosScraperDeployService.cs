@@ -1,0 +1,368 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+namespace LocalMediaManager.Bridge;
+
+public sealed record FnosScraperDeployCommand(
+    string Action,
+    int? AmanePort = null,
+    int? MetaTubePort = null,
+    string? ProxyUrl = null);
+
+public sealed record FnosScraperDeployStatusDto(
+    bool Supported,
+    string ProjectName,
+    string StackDir,
+    bool ComposeExists,
+    bool DockerAvailable,
+    string DockerVersion,
+    string State,
+    string Stage,
+    string Action,
+    string RequestId,
+    string HostLanIp,
+    int AmanePort,
+    int MetaTubePort,
+    string AmaneUrl,
+    bool AmaneExists,
+    bool AmaneRunning,
+    string AmaneStatus,
+    bool AmaneTokenReady,
+    string AmaneToken,
+    string MetaTubeUrl,
+    bool MetaTubeExists,
+    bool MetaTubeRunning,
+    string MetaTubeStatus,
+    string ConfiguredProxy,
+    string Message,
+    string Error,
+    long UpdatedAt);
+
+/// <summary>
+/// Mediates optional, user-initiated deployment of the standalone `lmm-scraper`
+/// Docker Compose project on fnOS through the shared bounded `/run/localmediamanager`
+/// IPC directory without exposing Docker socket access to the Server container.
+/// </summary>
+public sealed partial class FnosScraperDeployService
+{
+    private const int DefaultAmanePort = 18086;
+    private const int DefaultMetaTubePort = 8080;
+    private const string DefaultProjectName = "lmm-scraper";
+    private static readonly HashSet<string> AllowedActions = new(StringComparer.Ordinal)
+    {
+        "deploy", "start", "stop", "restart", "pull", "remove", "status",
+    };
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    private readonly string runDirectory;
+    private readonly string? hostDataPath;
+
+    public FnosScraperDeployService(string? fnosHostDataPath, string runDirectory = "/run/localmediamanager")
+    {
+        hostDataPath = string.IsNullOrWhiteSpace(fnosHostDataPath) ? null : fnosHostDataPath.Trim();
+        this.runDirectory = string.IsNullOrWhiteSpace(runDirectory) ? "/run/localmediamanager" : runDirectory.Trim();
+    }
+
+    public bool IsSupported => hostDataPath is not null;
+
+    private string StatusFilePath => Path.Combine(runDirectory, "scraper-deploy-status.json");
+    private string RequestFilePath => Path.Combine(runDirectory, "scraper-deploy-request.json");
+    private string TokenFilePath => Path.Combine(runDirectory, "scraper-amane-token");
+
+    public async Task<FnosScraperDeployStatusDto> GetStatusAsync(bool requestRefresh, CancellationToken token)
+    {
+        if (!IsSupported)
+            return UnsupportedStatus();
+
+        if (requestRefresh && !File.Exists(RequestFilePath))
+        {
+            var statusSnapshot = await ReadPersistedStatusAsync(token);
+            if (!string.Equals(statusSnapshot?.State, "running", StringComparison.OrdinalIgnoreCase))
+            {
+                await WriteRequestAsync(new ScraperRequestPayload(
+                    "status",
+                    Guid.NewGuid().ToString("N")[..16],
+                    statusSnapshot?.AmanePort is > 0 ? statusSnapshot.AmanePort : DefaultAmanePort,
+                    statusSnapshot?.MetaTubePort is > 0 ? statusSnapshot.MetaTubePort : DefaultMetaTubePort,
+                    statusSnapshot?.ConfiguredProxy ?? "",
+                    DateTimeOffset.UtcNow.ToUnixTimeSeconds()), token);
+            }
+        }
+
+        PersistedStatus? current = await ReadPersistedStatusAsync(token);
+        string amaneToken = await ReadAmaneTokenAsync(token);
+        if (current is null)
+        {
+            return new FnosScraperDeployStatusDto(
+                Supported: true,
+                ProjectName: DefaultProjectName,
+                StackDir: "",
+                ComposeExists: false,
+                DockerAvailable: false,
+                DockerVersion: "",
+                State: requestRefresh || File.Exists(RequestFilePath) ? "queued" : "idle",
+                Stage: requestRefresh || File.Exists(RequestFilePath) ? "waiting-host-poll" : "idle",
+                Action: "status",
+                RequestId: "",
+                HostLanIp: "",
+                AmanePort: DefaultAmanePort,
+                MetaTubePort: DefaultMetaTubePort,
+                AmaneUrl: "",
+                AmaneExists: false,
+                AmaneRunning: false,
+                AmaneStatus: "未检测",
+                AmaneTokenReady: !string.IsNullOrWhiteSpace(amaneToken),
+                AmaneToken: amaneToken,
+                MetaTubeUrl: "",
+                MetaTubeExists: false,
+                MetaTubeRunning: false,
+                MetaTubeStatus: "未检测",
+                ConfiguredProxy: "",
+                Message: "正在同步 NAS Docker 与刮削服务状态，请稍候数秒…",
+                Error: "",
+                UpdatedAt: 0);
+        }
+
+        return ToDto(current, amaneToken);
+    }
+
+    public async Task<FnosScraperDeployStatusDto> EnqueueActionAsync(FnosScraperDeployCommand command, CancellationToken token)
+    {
+        if (!IsSupported)
+            throw new ArgumentException("当前不是由 fnOS 管理的 NAS 运行环境，不能触发 NAS 端一键部署。", nameof(command));
+
+        string action = (command.Action ?? "").Trim().ToLowerInvariant();
+        if (!AllowedActions.Contains(action))
+            throw new ArgumentException("不支持的 NAS 刮削部署操作。", nameof(command.Action));
+
+        PersistedStatus? previous = await ReadPersistedStatusAsync(token);
+        int defaultAmane = previous?.AmanePort is >= 1024 and <= 65535 ? previous.AmanePort : DefaultAmanePort;
+        int defaultMetaTube = previous?.MetaTubePort is >= 1024 and <= 65535 ? previous.MetaTubePort : DefaultMetaTubePort;
+
+        int amanePort = ValidatePort(command.AmanePort, defaultAmane, "Amane 端口");
+        int metaTubePort = ValidatePort(command.MetaTubePort, defaultMetaTube, "MetaTube 端口");
+        if (amanePort == metaTubePort)
+            throw new ArgumentException("Amane 端口与 MetaTube 端口不能相同。");
+
+        string proxyUrl = ValidateProxyUrl(command.ProxyUrl);
+        string requestId = Guid.NewGuid().ToString("N")[..16];
+
+        await WriteRequestAsync(new ScraperRequestPayload(
+            action,
+            requestId,
+            amanePort,
+            metaTubePort,
+            proxyUrl,
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds()), token);
+
+        string amaneToken = await ReadAmaneTokenAsync(token);
+        string hostIp = previous?.HostLanIp ?? "";
+        string queuedMsg = action switch
+        {
+            "deploy" => "已提交 NAS 一键部署任务（约 15～90 秒，首次拉取镜像需视网络耗时），系统正在后台自动创建独立项目 lmm-scraper…",
+            "pull" => "已提交更新刮削镜像任务，系统正在后台拉取并重启容器…",
+            "start" => "已提交启动 NAS 刮削容器任务…",
+            "stop" => "已提交停止 NAS 刮削容器任务…",
+            "restart" => "已提交重启 NAS 刮削容器任务…",
+            "remove" => "已提交移除 NAS 刮削容器任务（数据目录会保留）…",
+            _ => "已提交状态刷新任务…",
+        };
+
+        return new FnosScraperDeployStatusDto(
+            Supported: true,
+            ProjectName: DefaultProjectName,
+            StackDir: previous?.StackDir ?? "",
+            ComposeExists: previous?.ComposeExists ?? false,
+            DockerAvailable: previous?.DockerAvailable ?? true,
+            DockerVersion: previous?.DockerVersion ?? "",
+            State: "queued",
+            Stage: "queued",
+            Action: action,
+            RequestId: requestId,
+            HostLanIp: hostIp,
+            AmanePort: amanePort,
+            MetaTubePort: metaTubePort,
+            AmaneUrl: BuildServiceUrl(hostIp, amanePort),
+            AmaneExists: previous?.AmaneExists ?? false,
+            AmaneRunning: previous?.AmaneRunning ?? false,
+            AmaneStatus: previous?.AmaneStatus ?? "排队中",
+            AmaneTokenReady: !string.IsNullOrWhiteSpace(amaneToken),
+            AmaneToken: amaneToken,
+            MetaTubeUrl: BuildServiceUrl(hostIp, metaTubePort),
+            MetaTubeExists: previous?.MetaTubeExists ?? false,
+            MetaTubeRunning: previous?.MetaTubeRunning ?? false,
+            MetaTubeStatus: previous?.MetaTubeStatus ?? "排队中",
+            ConfiguredProxy: proxyUrl,
+            Message: queuedMsg,
+            Error: "",
+            UpdatedAt: DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+    }
+
+    internal static int ValidatePort(int? value, int fallback, string label)
+    {
+        if (value is null)
+            return fallback;
+        if (value < 1024 || value > 65535)
+            throw new ArgumentException($"{label}必须在 1024 到 65535 之间。");
+        return value.Value;
+    }
+
+    internal static string ValidateProxyUrl(string? raw)
+    {
+        string trimmed = (raw ?? "").Trim();
+        if (trimmed.Length == 0)
+            return "";
+        if (ForbiddenProxyCharPattern().IsMatch(trimmed))
+            throw new ArgumentException("容器代理地址包含非法空白或特殊字符。");
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri) || uri.Scheme is not ("http" or "https") || string.IsNullOrWhiteSpace(uri.Host))
+            throw new ArgumentException("容器代理地址仅支持 http:// 或 https:// 协议（不支持 socks5://）。");
+        return trimmed;
+    }
+
+    private static string BuildServiceUrl(string? hostIp, int port) =>
+        string.IsNullOrWhiteSpace(hostIp) ? "" : $"http://{hostIp.Trim()}:{port}/";
+
+    private FnosScraperDeployStatusDto ToDto(PersistedStatus persisted, string amaneToken)
+    {
+        int amanePort = persisted.AmanePort is >= 1024 and <= 65535 ? persisted.AmanePort : DefaultAmanePort;
+        int metaTubePort = persisted.MetaTubePort is >= 1024 and <= 65535 ? persisted.MetaTubePort : DefaultMetaTubePort;
+        string hostIp = persisted.HostLanIp ?? "";
+        bool hasToken = !string.IsNullOrWhiteSpace(amaneToken);
+        return new FnosScraperDeployStatusDto(
+            Supported: true,
+            ProjectName: string.IsNullOrWhiteSpace(persisted.ProjectName) ? DefaultProjectName : persisted.ProjectName,
+            StackDir: persisted.StackDir ?? "",
+            ComposeExists: persisted.ComposeExists,
+            DockerAvailable: persisted.DockerAvailable,
+            DockerVersion: persisted.DockerVersion ?? "",
+            State: string.IsNullOrWhiteSpace(persisted.State) ? "idle" : persisted.State,
+            Stage: string.IsNullOrWhiteSpace(persisted.Stage) ? "idle" : persisted.Stage,
+            Action: persisted.Action ?? "",
+            RequestId: persisted.RequestId ?? "",
+            HostLanIp: hostIp,
+            AmanePort: amanePort,
+            MetaTubePort: metaTubePort,
+            AmaneUrl: BuildServiceUrl(hostIp, amanePort),
+            AmaneExists: persisted.AmaneExists,
+            AmaneRunning: persisted.AmaneRunning,
+            AmaneStatus: persisted.AmaneStatus ?? "未创建",
+            AmaneTokenReady: persisted.AmaneTokenReady && hasToken || hasToken,
+            AmaneToken: amaneToken,
+            MetaTubeUrl: BuildServiceUrl(hostIp, metaTubePort),
+            MetaTubeExists: persisted.MetaTubeExists,
+            MetaTubeRunning: persisted.MetaTubeRunning,
+            MetaTubeStatus: persisted.MetaTubeStatus ?? "未创建",
+            ConfiguredProxy: persisted.ConfiguredProxy ?? "",
+            Message: persisted.Message ?? "",
+            Error: persisted.Error ?? "",
+            UpdatedAt: persisted.UpdatedAt);
+    }
+
+    private static FnosScraperDeployStatusDto UnsupportedStatus() =>
+        new(
+            Supported: false,
+            ProjectName: DefaultProjectName,
+            StackDir: "",
+            ComposeExists: false,
+            DockerAvailable: false,
+            DockerVersion: "",
+            State: "unsupported",
+            Stage: "unsupported",
+            Action: "",
+            RequestId: "",
+            HostLanIp: "",
+            AmanePort: DefaultAmanePort,
+            MetaTubePort: DefaultMetaTubePort,
+            AmaneUrl: "",
+            AmaneExists: false,
+            AmaneRunning: false,
+            AmaneStatus: "未启用",
+            AmaneTokenReady: false,
+            AmaneToken: "",
+            MetaTubeUrl: "",
+            MetaTubeExists: false,
+            MetaTubeRunning: false,
+            MetaTubeStatus: "未启用",
+            ConfiguredProxy: "",
+            Message: "当前运行环境不支持应用内 NAS 一键部署，请使用手动 Docker Compose 模板。",
+            Error: "",
+            UpdatedAt: 0);
+
+    private async Task<PersistedStatus?> ReadPersistedStatusAsync(CancellationToken token)
+    {
+        if (!File.Exists(StatusFilePath))
+            return null;
+        try
+        {
+            string raw = await File.ReadAllTextAsync(StatusFilePath, token);
+            return JsonSerializer.Deserialize<PersistedStatus>(raw, JsonOptions);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (JsonException) { return null; }
+    }
+
+    private async Task<string> ReadAmaneTokenAsync(CancellationToken token)
+    {
+        if (!File.Exists(TokenFilePath))
+            return "";
+        try
+        {
+            return (await File.ReadAllTextAsync(TokenFilePath, token)).Trim();
+        }
+        catch (IOException) { return ""; }
+        catch (UnauthorizedAccessException) { return ""; }
+    }
+
+    private async Task WriteRequestAsync(ScraperRequestPayload payload, CancellationToken token)
+    {
+        Directory.CreateDirectory(runDirectory);
+        string tmp = RequestFilePath + ".tmp-" + Guid.NewGuid().ToString("N");
+        string json = JsonSerializer.Serialize(payload, JsonOptions) + "\n";
+        await File.WriteAllTextAsync(tmp, json, token);
+        File.Move(tmp, RequestFilePath, true);
+    }
+
+    private sealed record ScraperRequestPayload(
+        string Action,
+        string RequestId,
+        int AmanePort,
+        int MetaTubePort,
+        string ProxyUrl,
+        long RequestedAt);
+
+    private sealed record PersistedStatus(
+        [property: JsonPropertyName("projectName")] string? ProjectName,
+        [property: JsonPropertyName("stackDir")] string? StackDir,
+        [property: JsonPropertyName("composeExists")] bool ComposeExists,
+        [property: JsonPropertyName("dockerAvailable")] bool DockerAvailable,
+        [property: JsonPropertyName("dockerVersion")] string? DockerVersion,
+        [property: JsonPropertyName("state")] string? State,
+        [property: JsonPropertyName("stage")] string? Stage,
+        [property: JsonPropertyName("action")] string? Action,
+        [property: JsonPropertyName("requestId")] string? RequestId,
+        [property: JsonPropertyName("hostLanIp")] string? HostLanIp,
+        [property: JsonPropertyName("amanePort")] int AmanePort,
+        [property: JsonPropertyName("metaTubePort")] int MetaTubePort,
+        [property: JsonPropertyName("amaneExists")] bool AmaneExists,
+        [property: JsonPropertyName("amaneRunning")] bool AmaneRunning,
+        [property: JsonPropertyName("amaneStatus")] string? AmaneStatus,
+        [property: JsonPropertyName("amaneTokenReady")] bool AmaneTokenReady,
+        [property: JsonPropertyName("metaTubeExists")] bool MetaTubeExists,
+        [property: JsonPropertyName("metaTubeRunning")] bool MetaTubeRunning,
+        [property: JsonPropertyName("metaTubeStatus")] string? MetaTubeStatus,
+        [property: JsonPropertyName("configuredProxy")] string? ConfiguredProxy,
+        [property: JsonPropertyName("message")] string? Message,
+        [property: JsonPropertyName("error")] string? Error,
+        [property: JsonPropertyName("updatedAt")] long UpdatedAt);
+
+    [GeneratedRegex("[\\s\"'`$|&;<>\\\\\\x00-\\x1f\\x7f]")]
+    private static partial Regex ForbiddenProxyCharPattern();
+}

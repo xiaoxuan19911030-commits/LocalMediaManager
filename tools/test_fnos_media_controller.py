@@ -1068,6 +1068,41 @@ class ControllerTests(unittest.TestCase):
             self.c.status('synchronized')
             self.assertFalse(m.promote_auth_change(self.c))
 
+    def test_media_auth_change_marker_bypasses_status_rate_limit_and_wakes_daemon(self):
+        self.c.paths = ['/one']
+        self.c.reconcile()
+        self.assertEqual(self.c.sync_state(), 'synchronized')
+        run_dir = Path(self.c.var) / 'run'
+        run_dir.mkdir(parents=True, exist_ok=True)
+        marker = run_dir / m.MEDIA_AUTH_CHANGE_MARKER
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m.os, 'geteuid', return_value=0),
+              patch.dict(os.environ, {'TRIM_PKGVAR': self.c.var})):
+            with patch.object(m.time, 'time', return_value=1000.0):
+                self.assertFalse(m.promote_auth_change(self.c))
+                self.c.paths = ['/two']
+                marker.write_text('2026-11-30T12:00:00Z', encoding='utf-8')
+            with patch.object(m.time, 'time', return_value=1001.0):
+                self.assertTrue(m.promote_auth_change(self.c))
+                self.assertEqual(self.c.sync_state(), 'staged-awaiting-platform-start')
+                self.assertFalse(marker.exists())
+
+    def test_dispatch_scraper_deploy_only_spawns_detached_helper_for_root_when_requested(self):
+        run_dir = Path(self.c.var) / 'run'
+        run_dir.mkdir(parents=True, exist_ok=True)
+        req = run_dir / 'scraper-deploy-request.json'
+        req.write_text('{"action":"deploy"}', encoding='utf-8')
+        helper = ROOT / 'fnos/cmd/scraper_deploy_controller.py'
+        with (patch.object(m, 'trusted_file', return_value=''),
+              patch.object(m.subprocess, 'Popen') as popen):
+            with patch.object(m.os, 'geteuid', return_value=984):
+                self.assertFalse(m.dispatch_scraper_deploy(self.c.var))
+                self.assertEqual(popen.call_count, 0)
+            with patch.object(m.os, 'geteuid', return_value=0):
+                self.assertTrue(m.dispatch_scraper_deploy(self.c.var))
+                self.assertEqual(popen.call_count, 1)
+                self.assertEqual(popen.call_args[0][0], ['/usr/bin/python3', '-I', str(helper), 'process'])
+
 
 class NoProjectOwnershipTests(unittest.TestCase):
     """fnOS App Center owns the Compose project; the controller never adopts,

@@ -50,6 +50,8 @@ LEGACY_AUTH_CACHE_NAME = 'fnos-authorized-media-path'
 MEDIA_CONTAINER_ROOT = '/media-roots'
 MEDIA_STORAGE_CONTAINER_ROOT = '/media-storage'
 BACKUP_STORAGE_CONTAINER_ROOT = '/backup-storage'
+MEDIA_AUTH_CHANGE_MARKER = 'media-auth-change'
+STORAGE_SETTINGS_CHANGE_MARKER = 'storage-settings-change'
 STORAGE_SETTING_KEYS = {
     'media': 'mediaStorage.rootPath',
     'backup': 'dataBackup.backupDirectory',
@@ -657,14 +659,20 @@ class Controller:
                 pass
             os.close(fd)
 
-    def _clear_pending_storage_marker(self):
-        marker = os.path.join(self.var, 'run', 'storage-settings-change')
+    def _clear_pending_marker(self, name):
+        marker = os.path.join(self.var, 'run', name)
         try:
             os.unlink(marker)
         except FileNotFoundError:
             pass
         except OSError:
             pass
+
+    def _clear_pending_storage_marker(self):
+        self._clear_pending_marker(STORAGE_SETTINGS_CHANGE_MARKER)
+
+    def _clear_pending_auth_marker(self):
+        self._clear_pending_marker(MEDIA_AUTH_CHANGE_MARKER)
 
     def storage_mounts(self, paths, verify_host=True):
         settings = self.storage_settings()
@@ -825,9 +833,12 @@ class Controller:
             self.status('authorization-query-failed')
             return
         stage('RESOLVE_PATHS')
-        pending_storage_change = os.path.exists(os.path.join(self.var, 'run', 'storage-settings-change'))
+        pending_storage_change = os.path.exists(os.path.join(self.var, 'run', STORAGE_SETTINGS_CHANGE_MARKER))
+        pending_auth_change = os.path.exists(os.path.join(self.var, 'run', MEDIA_AUTH_CHANGE_MARKER))
         if (steady_poll and own_running and allowed()
-                and self.sync_state() == 'synchronized' and not pending_storage_change):
+                and self.sync_state() == 'synchronized'
+                and not pending_storage_change
+                and not pending_auth_change):
             try:
                 candidate_storage = self.storage_mounts(paths, verify_host=False)
             except SyncError:
@@ -861,6 +872,8 @@ class Controller:
         if self.matches(server, paths, storage):
             if pending_storage_change:
                 self._clear_pending_storage_marker()
+            if pending_auth_change:
+                self._clear_pending_auth_marker()
             self.status('synchronized')
             return
         gateway = self.container(GATEWAY)
@@ -917,6 +930,8 @@ class Controller:
                 time.sleep(0.5)
         if pending_storage_change:
             self._clear_pending_storage_marker()
+        if pending_auth_change:
+            self._clear_pending_auth_marker()
         self.status('synchronized')
 
 
@@ -982,14 +997,18 @@ def promote_auth_change(controller):
     """Detect authorization drift in root status polls when synchronized."""
     if os.geteuid() != 0 or controller.sync_state() != 'synchronized':
         return False
+    pkgvar = os.environ.get('TRIM_PKGVAR', '/var/packages/localmediamanager')
+    auth_marker = os.path.join(pkgvar, 'run', MEDIA_AUTH_CHANGE_MARKER)
+    forced_wake = os.path.exists(auth_marker)
     check_marker = CONTROL + '/last-status-auth-check'
     now = time.time()
-    try:
-        last_checked = float(pathlib.Path(check_marker).read_text(encoding='utf-8').strip())
-        if 0 <= now - last_checked < STATUS_AUTH_POLL_SECONDS:
-            return False
-    except (FileNotFoundError, OSError, ValueError):
-        pass
+    if not forced_wake:
+        try:
+            last_checked = float(pathlib.Path(check_marker).read_text(encoding='utf-8').strip())
+            if 0 <= now - last_checked < STATUS_AUTH_POLL_SECONDS:
+                return False
+        except (FileNotFoundError, OSError, ValueError):
+            pass
     try:
         with controller._reconcile_lock(timeout=0):
             if controller.sync_state() != 'synchronized':
@@ -1007,17 +1026,57 @@ def promote_auth_change(controller):
                 paths = controller.current_paths()
             except (SyncError, subprocess.TimeoutExpired, ValueError):
                 return False
+            if forced_wake:
+                try:
+                    os.unlink(auth_marker)
+                except (FileNotFoundError, OSError):
+                    pass
             actual_mounts = _container_media_mounts(server)
             expected_mounts = _expected_media_mounts(paths)
             if actual_mounts == expected_mounts:
                 return False
             controller.status('staged-awaiting-platform-start')
-            diagnostic('auth-paths-change=staged actual=%d desired=%d' % (len(actual_mounts), len(expected_mounts)))
+            diagnostic('auth-paths-change=staged forced=%s actual=%d desired=%d' % (
+                int(forced_wake), len(actual_mounts), len(expected_mounts)))
             return True
     except SyncError as exc:
         if str(exc) == 'synchronizer-busy':
             return False
         raise
+
+
+def dispatch_scraper_deploy(pkgvar):
+    """Non-blocking launch of optional root scraper deploy helper on explicit UI request."""
+    if os.geteuid() != 0:
+        return False
+    run_dir = os.path.join(pkgvar, 'run')
+    req_path = os.path.join(run_dir, 'scraper-deploy-request.json')
+    if not os.path.exists(req_path):
+        return False
+    helper = SCRIPT.parent / 'scraper_deploy_controller.py'
+    if not helper.is_file():
+        return False
+    trusted_file(helper)
+    lock_path = os.path.join(run_dir, 'scraper-deploy.lock')
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return False
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except BlockingIOError:
+            return False
+    finally:
+        os.close(fd)
+    env = {k: v for k, v in os.environ.items()
+           if k in {'PATH', 'TRIM_PKGVAR', 'TRIM_APPDEST', 'DOCKER_HOST', 'HOME'}}
+    env['TRIM_PKGVAR'] = pkgvar
+    subprocess.Popen(['/usr/bin/python3', '-I', str(helper), 'process'], env=env, cwd='/',
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, close_fds=True)
+    return True
 
 
 def run(mode):
@@ -1064,6 +1123,10 @@ def run(mode):
             controller.consume_staged()
         except Exception:
             diagnostic('status-staged-consume-failed stage=%s traceback=\n%s' % (STAGE, traceback.format_exc()))
+        try:
+            dispatch_scraper_deploy(controller.var)
+        except Exception:
+            diagnostic('status-scraper-dispatch-failed traceback=\n%s' % traceback.format_exc())
         return 0 if server_running(controller) else 3
     if mode == 'daemon':
         current = os.environ.pop('LMM_MEDIA_GENERATION')
@@ -1080,8 +1143,10 @@ def run(mode):
                 pass
         with lock('worker.lock'):
             poll_index = 0
+            pending_wake = False
             while not stop_requested and generation() == current:
-                woken = consume_worker_wake()
+                woken = consume_worker_wake() or pending_wake
+                pending_wake = False
                 try:
                     controller.reconcile(lambda: not stop_requested and generation() == current,
                                          steady_poll=(poll_index > 0 and not woken))
@@ -1095,7 +1160,15 @@ def run(mode):
                 for _ in range(POLL_SECONDS):
                     if stop_requested or generation() != current:
                         return 0
-                    if os.path.exists(CONTROL + '/wake'):
+                    if os.geteuid() == 0:
+                        try:
+                            dispatch_scraper_deploy(controller.var)
+                        except Exception:
+                            pass
+                    if (os.path.exists(CONTROL + '/wake')
+                            or os.path.exists(os.path.join(controller.var, 'run', MEDIA_AUTH_CHANGE_MARKER))
+                            or os.path.exists(os.path.join(controller.var, 'run', STORAGE_SETTINGS_CHANGE_MARKER))):
+                        pending_wake = True
                         break
                     time.sleep(1.0)
         return 0

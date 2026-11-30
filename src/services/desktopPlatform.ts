@@ -24,11 +24,15 @@ export const desktopPlatform = {
     requireLocalDockerScraperControl()
     return invoke<LocalDockerScrapersStatus>('get_local_docker_scrapers_status')
   },
+  launchDockerDesktop: async () => {
+    requireLocalDockerScraperControl()
+    return invoke<string>('launch_docker_desktop')
+  },
   deployLocalDockerScrapers: async (proxyUrl?: string, pullLatest = false) => {
     requireLocalDockerScraperControl()
     return invoke<LocalDockerScrapersStatus>('deploy_local_docker_scrapers', { proxyUrl: proxyUrl ?? '', pullLatest })
   },
-  controlLocalDockerScrapers: async (action: 'start' | 'stop' | 'remove') => {
+  controlLocalDockerScrapers: async (action: 'start' | 'stop' | 'restart' | 'remove') => {
     requireLocalDockerScraperControl()
     return invoke<LocalDockerScrapersStatus>('control_local_docker_scrapers', { action })
   },

@@ -110,8 +110,8 @@ public sealed class PublicReleaseReadinessTests : IAsyncLifetime
         var fnosBrowser = new MediaDirectoryBrowser(null, standardDockerMode: false, rootOverride: mediaRoots);
         MediaDirectoryListing fnosListing = fnosBrowser.List("/media-roots");
         Assert.False(fnosListing.Available);
-        Assert.Contains("当前媒体目录未授权", fnosListing.Message);
-        Assert.Contains("重启一次应用", fnosListing.Message);
+        Assert.Contains("当前媒体目录尚未授权", fnosListing.Message);
+        Assert.DoesNotContain("重启一次应用", fnosListing.Message);
     }
 
     [Theory]

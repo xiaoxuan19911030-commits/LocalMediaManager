@@ -61,7 +61,7 @@ import { bridge, currentClientRuntime, type ClientRuntimeSettings } from '@/serv
 import { desktopPlatform } from '@/services/desktopPlatform'
 import { clientCapabilities, clientPlatform, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
 import { flushPerformanceEvents, performanceDiagnosticsEnabled, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
-import { describeFolder, selectFile, selectFolder } from '@/services/pathPicker'
+import { authorizeAndSelectFnosFolder, describeFolder, selectFile, selectFolder } from '@/services/pathPicker'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { closeDesktopApp, destroyDesktopWindow, hideDesktopWindow, onDesktopCloseRequested } from '@/services/desktopWindow'
 import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
@@ -84,7 +84,7 @@ import { serialPoll } from '@/services/serialPoll'
 import { getCachedUpdateCheckResult, LMM_UPDATE_CHECK_EVENT, openExternalUrl, publishUpdateCheckResult } from '@/services/updateCheck'
 import { buildScraperComposeYaml } from '@/utils/scraperComposeTemplate'
 import type { BridgeHealth } from '@/types/media'
-import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
+import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, FnosScraperDeployAction, FnosScraperDeployStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
@@ -1075,7 +1075,16 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const [composeProxyUrl, setComposeProxyUrl] = useState('')
   const [composeDataDir, setComposeDataDir] = useState('./scraper-data')
   const [composePreviewOpen, setComposePreviewOpen] = useState(false)
+  const [manualComposeExpanded, setManualComposeExpanded] = useState(false)
   const composeProxyInitializedRef = useRef(false)
+  const [fnosScraper, setFnosScraper] = useState<FnosScraperDeployStatus>()
+  const [fnosScraperBusy, setFnosScraperBusy] = useState(false)
+  const [fnosScraperError, setFnosScraperError] = useState('')
+  const [fnosAmanePort, setFnosAmanePort] = useState('18086')
+  const [fnosMetaTubePort, setFnosMetaTubePort] = useState('8080')
+  const [fnosProxyUrl, setFnosProxyUrl] = useState('')
+  const fnosInitializedRef = useRef(false)
+  const fnosAppliedRequestRef = useRef('')
   const network = providerNetwork ?? { proxyMode: 'System', proxyUrl: '', username: '', password: '' }
   const refreshFfmpeg = () => bridge.ffmpegStatus().then(setFfmpeg).catch((reason: Error) => setFfmpegError(reason.message))
   const installLocalFfmpeg = async () => {
@@ -1130,23 +1139,137 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       .catch((reason: Error) => setDockerError(reason.message))
       .finally(() => setDockerBusy(false))
   }, [capabilities.canManageLocalDockerScrapers, network.proxyMode, network.proxyUrl])
+  const resolveFnosEffectiveHost = useCallback((status: FnosScraperDeployStatus) => {
+    const reported = status.hostLanIp.trim()
+    if (reported) return reported
+    try {
+      const runtimeUrl = currentClientRuntime()?.serverUrl
+      if (runtimeUrl) {
+        const parsed = new URL(runtimeUrl)
+        if (parsed.hostname && parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
+          return parsed.hostname
+        }
+      }
+    } catch { /* ignore */ }
+    if (typeof window !== 'undefined' && window.location.hostname && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost') {
+      return window.location.hostname
+    }
+    return ''
+  }, [])
+  const applyFnosScraperPreset = useCallback(async (status: FnosScraperDeployStatus) => {
+    const host = resolveFnosEffectiveHost(status)
+    const amaneUrl = status.amaneUrl || (host ? `http://${host}:${status.amanePort || 18086}/` : '')
+    const metaTubeUrl = status.metaTubeUrl || (host ? `http://${host}:${status.metaTubePort || 8080}/` : '')
+    if (!amaneUrl && !metaTubeUrl) return
+    const nextAmane: AmaneSettings = status.amaneRunning && amaneUrl
+      ? {
+          ...amane,
+          enabled: true,
+          baseUrl: amaneUrl,
+          ...(status.amaneTokenReady && status.amaneToken ? { apiToken: status.amaneToken } : {}),
+        }
+      : amane
+    const nextMetaTube: MetaTubeSettings = status.metaTubeRunning && metaTubeUrl
+      ? { ...metaTube, enabled: true, baseUrl: metaTubeUrl }
+      : metaTube
+    const saved = await onApplyScraperPreset(nextAmane, nextMetaTube)
+    if (saved) {
+      void refreshAmane()
+      refreshDiagnostics()
+      setNotice(status.amaneTokenReady
+        ? 'NAS 刮削器地址与 Amane Token 已自动回填并保存。'
+        : 'NAS 刮削器地址已回填保存（Amane Token 就绪后可再点「同步地址与 Token」）。')
+    }
+  }, [amane, metaTube, onApplyScraperPreset, refreshDiagnostics, resolveFnosEffectiveHost, setNotice])
+  const handleFnosStatusUpdate = useCallback((status: FnosScraperDeployStatus) => {
+    setFnosScraper(status)
+    if (!fnosInitializedRef.current && status.supported) {
+      fnosInitializedRef.current = true
+      if (status.amanePort >= 1024) setFnosAmanePort(String(status.amanePort))
+      if (status.metaTubePort >= 1024) setFnosMetaTubePort(String(status.metaTubePort))
+      const initialProxy = status.configuredProxy || (network.proxyMode === 'Manual' ? network.proxyUrl.trim() : '')
+      if (initialProxy) setFnosProxyUrl(initialProxy)
+    }
+    if (status.state === 'failed' && status.error) {
+      setFnosScraperError(status.error)
+    } else if (status.state === 'succeeded') {
+      setFnosScraperError('')
+    }
+    if (
+      status.state === 'succeeded'
+      && status.requestId
+      && (status.action === 'deploy' || status.action === 'pull')
+      && (status.amaneRunning || status.metaTubeRunning)
+      && fnosAppliedRequestRef.current !== status.requestId
+    ) {
+      fnosAppliedRequestRef.current = status.requestId
+      void applyFnosScraperPreset(status)
+    }
+  }, [applyFnosScraperPreset, network.proxyMode, network.proxyUrl])
+  const refreshFnosScrapers = useCallback((forceHostRefresh = false) => {
+    if (capabilities.canManageLocalDockerScrapers) return
+    setFnosScraperBusy(true)
+    setFnosScraperError('')
+    bridge.fnosScraperStatus(forceHostRefresh)
+      .then(handleFnosStatusUpdate)
+      .catch((reason: Error) => setFnosScraperError(reason.message))
+      .finally(() => setFnosScraperBusy(false))
+  }, [capabilities.canManageLocalDockerScrapers, handleFnosStatusUpdate])
+  const triggerFnosScraperAction = async (action: FnosScraperDeployAction) => {
+    if (action === 'remove') {
+      const confirmed = await appConfirm({
+        title: '移除 NAS 刮削容器',
+        message: '确认移除 NAS 独立项目 lmm-scraper 中的容器（lmm-amane 与 lmm-metatube）吗？独立数据目录与模型配置会保留，不影响 LMM 主程序，随时可重新一键部署。',
+        confirmText: '移除容器',
+        tone: 'warning',
+      })
+      if (!confirmed) return
+    }
+    setFnosScraperBusy(true)
+    setFnosScraperError('')
+    try {
+      const status = await bridge.fnosScraperAction({
+        action,
+        amanePort: Number.parseInt(fnosAmanePort, 10) || 18086,
+        metaTubePort: Number.parseInt(fnosMetaTubePort, 10) || 8080,
+        proxyUrl: fnosProxyUrl.trim(),
+      })
+      handleFnosStatusUpdate(status)
+      setNotice(status.message || '已提交 NAS 刮削器操作。')
+    } catch (reason) {
+      setFnosScraperError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setFnosScraperBusy(false)
+    }
+  }
   useEffect(() => {
     void refreshFfmpeg()
     void bridge.ffmpegSettings().then(setFfmpegSettings).catch((reason: Error) => setNotice(reason.message))
     if (capabilities.canManageLocalDockerScrapers) refreshDockerScrapers()
-    if (!capabilities.canManageLocalDockerScrapers && !composeProxyInitializedRef.current) {
-      composeProxyInitializedRef.current = true
-      if (network.proxyMode === 'Manual' && network.proxyUrl.trim()) {
-        setComposeProxyUrl(network.proxyUrl.trim())
+    if (!capabilities.canManageLocalDockerScrapers) {
+      void bridge.fnosScraperStatus(true).then(handleFnosStatusUpdate).catch(() => undefined)
+      if (!composeProxyInitializedRef.current) {
+        composeProxyInitializedRef.current = true
+        if (network.proxyMode === 'Manual' && network.proxyUrl.trim()) {
+          setComposeProxyUrl(network.proxyUrl.trim())
+        }
       }
     }
   }, [])
+  useEffect(() => {
+    if (capabilities.canManageLocalDockerScrapers) return
+    if (fnosScraper?.state !== 'queued' && fnosScraper?.state !== 'running') return
+    const controller = new AbortController()
+    const stop = serialPoll(() => bridge.fnosScraperStatus(false, controller.signal).then(handleFnosStatusUpdate), 2_000)
+    return () => { controller.abort(); stop() }
+  }, [capabilities.canManageLocalDockerScrapers, fnosScraper?.state, handleFnosStatusUpdate])
   const composeYamlText = useMemo(() => buildScraperComposeYaml({
     amanePort: Number.parseInt(composeAmanePort, 10) || 18086,
     metaTubePort: Number.parseInt(composeMetaTubePort, 10) || 8080,
     proxyUrl: composeProxyUrl,
     dataDir: composeDataDir,
   }), [composeAmanePort, composeDataDir, composeMetaTubePort, composeProxyUrl])
+  const normalizedComposeDataDir = (composeDataDir.trim().replace(/[\\/]+$/, '') || './scraper-data').replace(/^\.[\\/]/, '')
   const copyScraperCompose = async () => {
     try {
       await navigator.clipboard.writeText(composeYamlText)
@@ -1154,6 +1277,45 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     } catch {
       setComposePreviewOpen(true)
       setNotice('无法直接访问剪贴板，已展开下方模板请全选复制。')
+    }
+  }
+  const downloadScraperCompose = () => {
+    const blob = new Blob([composeYamlText], { type: 'text/yaml;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = 'docker-compose.yml'
+    anchor.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    setNotice('已生成 docker-compose.yml 下载文件（推荐项目名称：lmm-scraper）。')
+  }
+  const syncLocalDockerPreset = async () => {
+    if (!dockerStatus) return
+    const nextAmane: AmaneSettings = dockerStatus.amaneRunning && dockerStatus.amaneTokenReady
+      ? { ...amane, enabled: true, baseUrl: dockerStatus.amaneUrl, apiToken: dockerStatus.amaneToken }
+      : dockerStatus.amaneRunning
+        ? { ...amane, enabled: true, baseUrl: dockerStatus.amaneUrl }
+        : amane
+    const nextMetaTube: MetaTubeSettings = dockerStatus.metaTubeRunning
+      ? { ...metaTube, enabled: true, baseUrl: dockerStatus.metaTubeUrl }
+      : metaTube
+    const saved = await onApplyScraperPreset(nextAmane, nextMetaTube)
+    if (saved) {
+      void refreshAmane()
+      refreshDiagnostics()
+      setNotice('已同步本机 Amane / MetaTube 地址与 Token 并保存。')
+    }
+  }
+  const launchDesktopDocker = async () => {
+    setDockerBusy(true)
+    setDockerError('')
+    try {
+      const msg = await desktopPlatform.launchDockerDesktop()
+      setNotice(msg)
+    } catch (reason) {
+      setDockerError(reason instanceof Error ? reason.message : String(reason))
+    } finally {
+      setDockerBusy(false)
     }
   }
   const deployDockerScrapers = async (pullLatest = false) => {
@@ -1185,7 +1347,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       setDockerBusy(false)
     }
   }
-  const controlDockerScrapers = async (action: 'start' | 'stop' | 'remove') => {
+  const controlDockerScrapers = async (action: 'start' | 'stop' | 'restart' | 'remove') => {
     if (action === 'remove') {
       const confirmed = await appConfirm({
         title: '移除本机刮削容器',
@@ -1335,7 +1497,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     {capabilities.canManageLocalDockerScrapers && (
       <SurfaceSection
         title="本机 Docker 刮削服务一键部署（Amane + MetaTube）"
-        description="仅 Windows 桌面端本机模式可用。在独立目录自动部署 Amane（18086）与 MetaTube（8080）并自动回填地址与 Token，不放进 LMM 安装或数据目录。"
+        description="仅 Windows 桌面端本机模式可用。Amane（18086，多源增强刮削）与 MetaTube（8080，高速备用刮削）会在独立目录运行，自动回填地址与 Token，不影响 LMM 主程序。"
         action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={dockerBusy} onClick={refreshDockerScrapers}>{dockerBusy ? '检测中…' : '重新检测'}</Button>}
       >
         <Stack spacing={1.5}>
@@ -1355,17 +1517,31 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             {dockerStatus?.amaneTokenReady && <Chip size="small" color="success" variant="outlined" label="Amane Token 已就绪"/>}
             {dockerStatus?.dockerVersion && <Chip size="small" variant="outlined" label={dockerStatus.dockerVersion}/>}
           </Stack>
+          {dockerBusy && (
+            <Stack spacing={0.5}>
+              <LinearProgress/>
+              <Typography variant="caption" color="primary.main">
+                正在操作本机 Docker 刮削服务（首次拉取镜像视网络约需 1～3 分钟），请耐心等待…
+              </Typography>
+            </Stack>
+          )}
           {!dockerStatus?.dockerInstalled && (
             <Alert
               severity="info"
               action={<Button size="small" color="inherit" variant="outlined" onClick={() => openExternalLink('https://www.docker.com/products/docker-desktop/')}>下载 Docker Desktop</Button>}
             >
-              尚未检测到 Docker Desktop。如果需要使用 Amane / MetaTube，请先安装并启动 Docker Desktop（仅用内置 JavBus 直连时无需安装）。
+              <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.25 }}>还没有安装 Docker Desktop？（仅用内置 JavBus 直连时无需安装）</Typography>
+              <Typography variant="caption" component="div">
+                三步搞定本机刮削器：1) 点击右侧下载并安装 Docker Desktop；2) 打开 Docker Desktop 等待右下角鲸鱼图标就绪；3) 回到这里点「重新检测 → 一键安装并接入」即可全自动完成。
+              </Typography>
             </Alert>
           )}
           {dockerStatus?.dockerInstalled && !dockerStatus.dockerRunning && (
-            <Alert severity="warning">
-              已安装 Docker Desktop，但后台服务尚未启动。请先打开 Docker Desktop 等待就绪后再点击「重新检测」或「一键安装并接入」。
+            <Alert
+              severity="warning"
+              action={<Button size="small" color="inherit" variant="outlined" disabled={dockerBusy} onClick={() => void launchDesktopDocker()}>一键启动 Docker Desktop</Button>}
+            >
+              已安装 Docker Desktop，但后台服务尚未启动。可点击右侧「一键启动 Docker Desktop」，待托盘鲸鱼图标就绪后点「重新检测」。
             </Alert>
           )}
           {dockerError && <Alert severity="error">{dockerError}</Alert>}
@@ -1395,7 +1571,13 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               <>
                 <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('start')}>启动</Button>
                 <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('stop')}>停止</Button>
+                <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('restart')}>重启</Button>
                 <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void deployDockerScrapers(true)}>更新镜像</Button>
+                {(dockerStatus.amaneRunning || dockerStatus.metaTubeRunning) && (
+                  <Button size="small" variant="outlined" color="success" disabled={dockerBusy} onClick={() => void syncLocalDockerPreset()}>
+                    同步地址与 Token
+                  </Button>
+                )}
                 <Button size="small" variant="outlined" color="warning" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('remove')}>移除容器</Button>
               </>
             )}
@@ -1411,12 +1593,118 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </Stack>
       </SurfaceSection>
     )}
-    {!capabilities.canManageLocalDockerScrapers && (
+    {!capabilities.canManageLocalDockerScrapers && fnosScraper?.supported && (
       <SurfaceSection
-        title="NAS 独立部署刮削服务模板（Amane + MetaTube）"
-        description="仅在前端生成纯文本 Docker Compose 模板供复制到飞牛 Docker / Compose 使用，不访问或操作 NAS Docker 引擎。"
+        title="一键部署 NAS 刮削服务（Amane + MetaTube）"
+        description="专为飞牛 fnOS 打造：在 NAS 后台独立创建 Docker 项目 `lmm-scraper`（与 LMM 主程序完全隔离，升级或卸载 LMM 不会删除刮削数据），并在完成后自动识别 NAS 局域网 IP 与 Amane Token 填入保存。"
+        action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={fnosScraperBusy} onClick={() => refreshFnosScrapers(true)}>{fnosScraperBusy ? '刷新中…' : '刷新状态'}</Button>}
       >
         <Stack spacing={1.5}>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            <Chip size="small" variant="outlined" color="primary" label={`独立项目：${fnosScraper.projectName || 'lmm-scraper'}`}/>
+            <StatusBadge
+              tone={fnosScraper.dockerAvailable ? 'success' : fnosScraper.state === 'queued' || fnosScraper.state === 'running' ? 'info' : 'warning'}
+              label={fnosScraper.dockerAvailable ? 'NAS Docker 已就绪' : fnosScraper.state === 'queued' || fnosScraper.state === 'running' ? '正在连接 NAS Docker…' : 'Docker 未就绪'}
+            />
+            <StatusBadge
+              tone={fnosScraper.amaneRunning ? 'success' : fnosScraper.amaneExists ? 'warning' : 'neutral'}
+              label={`Amane：${fnosScraper.amaneRunning ? '运行中' : fnosScraper.amaneStatus || '未创建'}`}
+            />
+            <StatusBadge
+              tone={fnosScraper.metaTubeRunning ? 'success' : fnosScraper.metaTubeExists ? 'warning' : 'neutral'}
+              label={`MetaTube：${fnosScraper.metaTubeRunning ? '运行中' : fnosScraper.metaTubeStatus || '未创建'}`}
+            />
+            {fnosScraper.amaneTokenReady && <Chip size="small" color="success" variant="outlined" label="Amane Token 已就绪"/>}
+            {fnosScraper.hostLanIp && <Chip size="small" variant="outlined" label={`NAS IP：${fnosScraper.hostLanIp}`}/>}
+          </Stack>
+          <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
+            <Typography variant="caption" color="text.secondary" component="div">
+              • <strong>Amane</strong>（端口 {fnosAmanePort || '18086'}）：多源增强刮削与高画质封面/演员补全。<br/>
+              • <strong>MetaTube</strong>（端口 {fnosMetaTubePort || '8080'}）：高速稳定备用刮削服务。两者按需一键启用，均不支持直连外网时请在下方填入代理地址。
+            </Typography>
+          </Paper>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}>
+            <TextField
+              size="small"
+              type="number"
+              label="Amane 对外端口"
+              value={fnosAmanePort}
+              disabled={fnosScraperBusy || fnosScraper.state === 'running' || fnosScraper.state === 'queued'}
+              onChange={event => setFnosAmanePort(event.target.value)}
+            />
+            <TextField
+              size="small"
+              type="number"
+              label="MetaTube 对外端口"
+              value={fnosMetaTubePort}
+              disabled={fnosScraperBusy || fnosScraper.state === 'running' || fnosScraper.state === 'queued'}
+              onChange={event => setFnosMetaTubePort(event.target.value)}
+            />
+          </Box>
+          <TextField
+            size="small"
+            fullWidth
+            label="容器代理地址（可选，仅支持 http:// 或 https://）"
+            placeholder="http://192.168.1.50:7890"
+            value={fnosProxyUrl}
+            disabled={fnosScraperBusy || fnosScraper.state === 'running' || fnosScraper.state === 'queued'}
+            onChange={event => setFnosProxyUrl(event.target.value)}
+            helperText="留空则直连；如 NAS 需要代理访问外网，请填局域网 HTTP 代理地址（不支持 socks5://），并确认代理工具已开「允许局域网连接」。"
+          />
+          {(fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running') && (
+            <Stack spacing={0.5}>
+              <LinearProgress/>
+              <Typography variant="caption" color="primary.main">
+                {fnosScraper.message || '正在后台部署 NAS 刮削器（首次拉取镜像视网络约需 30～120 秒），页面会自动刷新进度…'}
+              </Typography>
+            </Stack>
+          )}
+          {fnosScraperError && <Alert severity="error">{fnosScraperError}</Alert>}
+          {fnosScraper.message && !fnosScraperError && fnosScraper.state !== 'queued' && fnosScraper.state !== 'running' && (
+            <Typography variant="body2" color="text.secondary">{fnosScraper.message}</Typography>
+          )}
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            <Button
+              size="small"
+              variant="contained"
+              disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'}
+              onClick={() => void triggerFnosScraperAction('deploy')}
+            >
+              {fnosScraper.state === 'queued' || fnosScraper.state === 'running' ? '部署执行中…' : '一键部署并接入 NAS 刮削器'}
+            </Button>
+            {fnosScraper.composeExists && (
+              <>
+                <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('start')}>启动</Button>
+                <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('stop')}>停止</Button>
+                <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('restart')}>重启</Button>
+                <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('pull')}>更新镜像</Button>
+                {(fnosScraper.amaneRunning || fnosScraper.metaTubeRunning) && (
+                  <Button size="small" variant="outlined" color="success" disabled={fnosScraperBusy} onClick={() => void applyFnosScraperPreset(fnosScraper)}>
+                    同步地址与 Token
+                  </Button>
+                )}
+                <Button size="small" variant="outlined" color="warning" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('remove')}>移除容器</Button>
+              </>
+            )}
+            <Button size="small" variant="text" onClick={() => setManualComposeExpanded(value => !value)}>
+              {manualComposeExpanded ? '收起手动 YAML 备用模板' : '展开手动 YAML 备用模板'}
+            </Button>
+          </Stack>
+        </Stack>
+      </SurfaceSection>
+    )}
+    {!capabilities.canManageLocalDockerScrapers && (!fnosScraper?.supported || manualComposeExpanded) && (
+      <SurfaceSection
+        title={fnosScraper?.supported ? '手动部署刮削服务模板（备用方案）' : 'NAS 独立部署刮削服务模板（Amane + MetaTube）'}
+        description="如果你使用群晖 / 绿联 / 威联通等通用 NAS，或希望手工管理容器，可按下方模板在 Docker Compose 新建独立项目 `lmm-scraper`。"
+      >
+        <Stack spacing={1.5}>
+          <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
+            <Typography variant="caption" color="text.secondary" component="div">
+              • <strong>推荐项目名称：</strong>`lmm-scraper`（与 LMM 主程序完全独立，互不影响）。<br/>
+              • <strong>Amane（默认端口 18086）</strong>：多源增强刮削 · <strong>MetaTube（默认端口 8080）</strong>：备用刮削源。
+            </Typography>
+          </Paper>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, minmax(0, 1fr))' }, gap: 1 }}>
             <TextField
               size="small"
@@ -1452,6 +1740,9 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             <Button size="small" variant="contained" onClick={() => void copyScraperCompose()}>
               一键复制 Compose 模板
             </Button>
+            <Button size="small" variant="outlined" startIcon={<CloudDownloadRoundedIcon/>} onClick={downloadScraperCompose}>
+              下载 docker-compose.yml
+            </Button>
             <Button size="small" variant="outlined" onClick={() => setComposePreviewOpen(value => !value)}>
               {composePreviewOpen ? '收起 YAML 预览' : '展开 YAML 预览'}
             </Button>
@@ -1468,7 +1759,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             />
           )}
           <Typography variant="caption" color="text.secondary">
-            使用方法：在飞牛 Docker「Compose」新建项目粘贴模板并启动后，Amane Token 保存在数据目录 `amane-data/token` 中，回到下方填入 `http://&lt;NAS_IP&gt;:{composeAmanePort || '18086'}/` 与 `http://&lt;NAS_IP&gt;:{composeMetaTubePort || '8080'}/` 即可。
+            使用方法：在 NAS Docker「Compose」新建项目（项目名称建议填 `lmm-scraper`）粘贴模板或导入下载的 `docker-compose.yml` 启动；Amane Token 保存在项目目录下的 `{normalizedComposeDataDir}/amane-data/token` 文件中，回到下方填入 `http://&lt;NAS_IP&gt;:{composeAmanePort || '18086'}/`、Token 与 `http://&lt;NAS_IP&gt;:{composeMetaTubePort || '8080'}/` 并测试保存即可。
           </Typography>
         </Stack>
       </SurfaceSection>
@@ -1758,6 +2049,8 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     return () => { active = false }
   }, [remoteServerMode, mediaStorage.rootPath, mappingsVersion])
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [authorizingFnos, setAuthorizingFnos] = useState(false)
+  const [authProgress, setAuthProgress] = useState('')
   const chooseRoot = async () => {
     try {
       if (remoteServerMode) { setPickerOpen(true); return }
@@ -1765,6 +2058,30 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
       if (selected) setMediaStorage({ ...mediaStorage, rootPath: selected.path })
     } catch (reason) {
       setNotice((reason as Error).message)
+    }
+  }
+  const handleAuthorizeFnosFolder = async () => {
+    if (authorizingFnos) return
+    setAuthorizingFnos(true)
+    setAuthProgress('正在打开 fnOS 目录授权窗口…')
+    try {
+      const selected = await authorizeAndSelectFnosFolder({
+        title: '授权媒体目录（推荐选择顶层媒体根文件夹）',
+        onProgress: setAuthProgress,
+      })
+      if (!selected) {
+        setAuthProgress('')
+        return
+      }
+      setAuthProgress('')
+      const refreshed = await bridge.mediaDirectories('/media-roots').catch(() => undefined)
+      if (refreshed) setAuthorizedRoots(refreshed)
+      setNotice(`已授权并同步挂载目录：${selected.displayName}`)
+    } catch (reason) {
+      setAuthProgress('')
+      setNotice((reason as Error).message)
+    } finally {
+      setAuthorizingFnos(false)
     }
   }
   const openRoot = () => {
@@ -1775,21 +2092,36 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     desktopPlatform.openDirectory(mediaStorage.rootPath).then(setNotice).catch((reason: Error) => setNotice(reason.message))
   }
   return <Stack spacing={2}>
-    <AuthorizedDirectoryDialog open={pickerOpen} title="选择媒体文件夹" onClose={() => setPickerOpen(false)} onSelect={path => setMediaStorage({ ...mediaStorage, rootPath: path })}/>
+    <AuthorizedDirectoryDialog open={pickerOpen} title="选择媒体文件夹" fnosManaged={Boolean(runtimeStorage?.fnosManaged)} onClose={() => setPickerOpen(false)} onSelect={path => setMediaStorage({ ...mediaStorage, rootPath: path })}/>
     {remoteServerMode && <SurfaceSection
       title={runtimeStorage?.changeMethod === 'DockerCompose' ? 'Docker 挂载媒体目录' : '媒体目录授权'}
       description={runtimeStorage?.changeMethod === 'DockerCompose'
         ? '标准 Docker 模式会自动识别挂载到 /media-roots/ 下的目录，增减目录请修改 Compose volumes 后重建容器。'
-        : 'fnOS 已授权的存储根目录会显示在这里；根目录授权后需在应用中心重启一次应用使挂载生效，此后其下新增子目录无需再次授权或重建。'}
+        : 'fnOS 已授权的存储根目录会显示在这里；点击「授权新媒体目录」授权后会在 10～20 秒内自动同步挂载（无需手动重启应用），此后其下新增子目录直接可见。'}
       action={<HelpTip title={runtimeStorage?.changeMethod === 'DockerCompose'
         ? '请在 Docker Compose 的 volumes 中挂载宿主目录到 /media-roots/<名称>，例如 /volume1/movies:/media-roots/movies。'
-        : '媒体访问权限只能由 fnOS 用户在应用设置 → 访问权限中授予，建议授权整个存储空间根目录并在应用中心重启一次应用。'} />}>
+        : '建议一次性授权顶层媒体根文件夹（或在 fnOS 应用设置 → 访问权限中勾选），授权后系统会自动同步挂载。'} />}>
       <Stack spacing={1}>
         {authorizedRoots?.available
           ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>{authorizedRoots.directories.map(item => <Chip key={item.path} label={item.name}/>)}</Stack>
           : <Typography variant="body2" color="text.secondary">{authorizedRoots?.message || (runtimeStorage?.changeMethod === 'DockerCompose'
             ? '尚未检测到挂载到 /media-roots/ 的媒体目录。请在 Docker Compose 中配置挂载并重启容器。'
-            : '尚未读取到已授权的媒体根目录。请先在 fnOS 应用设置 → 访问权限中授权整个存储空间根目录，并在应用中心重启一次应用使授权生效。')}</Typography>}
+            : '尚未读取到已授权的媒体根目录。可点击下方「授权新媒体目录」一次性授权顶层媒体文件夹，授权后系统会自动同步挂载。')}</Typography>}
+        {runtimeStorage?.fnosManaged && capabilities.isWeb && (
+          <Stack spacing={1}>
+            <Box>
+              <Button size="small" variant="outlined" disabled={authorizingFnos} onClick={() => void handleAuthorizeFnosFolder()}>
+                {authorizingFnos ? '授权挂载中…' : '授权新媒体目录'}
+              </Button>
+            </Box>
+            {authorizingFnos && (
+              <Stack spacing={0.5}>
+                <LinearProgress/>
+                <Typography variant="caption" color="primary.main">{authProgress || '正在自动同步挂载到容器…'}</Typography>
+              </Stack>
+            )}
+          </Stack>
+        )}
       </Stack>
     </SurfaceSection>}
     <MetadataSection metaTube={metaTube} setMetaTube={setMetaTube}/>

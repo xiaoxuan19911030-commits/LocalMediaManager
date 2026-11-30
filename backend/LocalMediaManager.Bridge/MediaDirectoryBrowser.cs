@@ -63,10 +63,10 @@ public sealed class MediaDirectoryBrowser
         // folder merely because the stale flag still says "0".
         if (rootLabels.Count == 0)
             return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
-                "当前媒体目录未授权，请先在 fnOS 应用设置 → 访问权限中授权整个存储空间根目录，并在应用中心重启一次应用使授权生效。");
+                "当前媒体目录尚未授权。请点击应用内的「授权媒体目录」授权顶层媒体文件夹（或在 fnOS 应用设置 → 访问权限中勾选），授权后会在十余秒内自动同步挂载。");
         if (!Directory.Exists(path))
             return new(false, path, displayName, Array.Empty<MediaDirectoryItem>(),
-                "当前媒体存储尚未挂载，请先在 fnOS 应用设置 → 访问权限中授权整个存储空间根目录，并在应用中心重启一次应用。");
+                "当前媒体存储正在等待挂载生效。如刚完成授权，请稍候十余秒后刷新；如尚未授权，请点击「授权媒体目录」授权顶层媒体文件夹。");
 
         return new(true, path, displayName, EnumerateVisibleDirectories(path, useHostLabels: true), null);
     }

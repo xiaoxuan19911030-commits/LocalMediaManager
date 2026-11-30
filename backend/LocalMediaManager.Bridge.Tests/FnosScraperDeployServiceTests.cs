@@ -1,0 +1,100 @@
+using System.Text.Json;
+using LocalMediaManager.Bridge;
+using Xunit;
+
+namespace LocalMediaManager.Bridge.Tests;
+
+public sealed class FnosScraperDeployServiceTests : IDisposable
+{
+    private readonly string runDir = Path.Combine(Path.GetTempPath(), $"lmm-fnos-scraper-{Guid.NewGuid():N}");
+
+    [Fact]
+    public async Task EnqueueActionValidatesInputsAndWritesBoundedRequest()
+    {
+        Directory.CreateDirectory(runDir);
+        var service = new FnosScraperDeployService("/vol1/1000/@appdata/localmediamanager/data", runDir);
+        Assert.True(service.IsSupported);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => service.EnqueueActionAsync(new FnosScraperDeployCommand("shell", 18086, 8080, null), CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.EnqueueActionAsync(new FnosScraperDeployCommand("deploy", 80, 8080, null), CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.EnqueueActionAsync(new FnosScraperDeployCommand("deploy", 18086, 18086, null), CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.EnqueueActionAsync(new FnosScraperDeployCommand("deploy", 18086, 8080, "socks5://127.0.0.1:7890"), CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.EnqueueActionAsync(new FnosScraperDeployCommand("deploy", 18086, 8080, "http://192.168.1.50:7890;id"), CancellationToken.None));
+
+        FnosScraperDeployStatusDto queued = await service.EnqueueActionAsync(
+            new FnosScraperDeployCommand("deploy", 18087, 8081, "http://192.168.1.50:7890"),
+            CancellationToken.None);
+
+        Assert.True(queued.Supported);
+        Assert.Equal("queued", queued.State);
+        Assert.Equal("deploy", queued.Action);
+        Assert.Equal(18087, queued.AmanePort);
+        Assert.Equal(8081, queued.MetaTubePort);
+
+        string requestPath = Path.Combine(runDir, "scraper-deploy-request.json");
+        Assert.True(File.Exists(requestPath));
+        using JsonDocument doc = JsonDocument.Parse(await File.ReadAllTextAsync(requestPath));
+        Assert.Equal("deploy", doc.RootElement.GetProperty("action").GetString());
+        Assert.Equal(18087, doc.RootElement.GetProperty("amanePort").GetInt32());
+        Assert.Equal(8081, doc.RootElement.GetProperty("metaTubePort").GetInt32());
+        Assert.Equal("http://192.168.1.50:7890", doc.RootElement.GetProperty("proxyUrl").GetString());
+    }
+
+    [Fact]
+    public async Task GetStatusCombinesStatusSnapshotAndPrivateAmaneToken()
+    {
+        Directory.CreateDirectory(runDir);
+        await File.WriteAllTextAsync(Path.Combine(runDir, "scraper-deploy-status.json"), JsonSerializer.Serialize(new
+        {
+            projectName = "lmm-scraper",
+            stackDir = "/vol1/@appdata/localmediamanager/scraper",
+            composeExists = true,
+            dockerAvailable = true,
+            dockerVersion = "Docker 27",
+            state = "succeeded",
+            stage = "completed",
+            action = "deploy",
+            requestId = "req01",
+            hostLanIp = "192.168.1.88",
+            amanePort = 18086,
+            metaTubePort = 8080,
+            amaneExists = true,
+            amaneRunning = true,
+            amaneStatus = "running",
+            amaneTokenReady = true,
+            metaTubeExists = true,
+            metaTubeRunning = true,
+            metaTubeStatus = "running",
+            configuredProxy = "",
+            message = "running",
+            error = "",
+            updatedAt = 123456,
+        }));
+        await File.WriteAllTextAsync(Path.Combine(runDir, "scraper-amane-token"), "token-abc-123\n");
+
+        var service = new FnosScraperDeployService("/vol1/1000/@appdata/localmediamanager/data", runDir);
+        FnosScraperDeployStatusDto dto = await service.GetStatusAsync(false, CancellationToken.None);
+
+        Assert.True(dto.Supported);
+        Assert.Equal("succeeded", dto.State);
+        Assert.Equal("http://192.168.1.88:18086/", dto.AmaneUrl);
+        Assert.Equal("http://192.168.1.88:8080/", dto.MetaTubeUrl);
+        Assert.True(dto.AmaneTokenReady);
+        Assert.Equal("token-abc-123", dto.AmaneToken);
+    }
+
+    [Fact]
+    public async Task NonFnosEnvironmentDisablesNasScraperDeploy()
+    {
+        var service = new FnosScraperDeployService(null, runDir);
+        Assert.False(service.IsSupported);
+        FnosScraperDeployStatusDto dto = await service.GetStatusAsync(true, CancellationToken.None);
+        Assert.False(dto.Supported);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.EnqueueActionAsync(new FnosScraperDeployCommand("deploy"), CancellationToken.None));
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(runDir, recursive: true); } catch { }
+    }
+}

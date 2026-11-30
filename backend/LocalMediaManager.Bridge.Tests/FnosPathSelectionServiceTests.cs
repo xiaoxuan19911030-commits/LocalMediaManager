@@ -76,4 +76,31 @@ public sealed class FnosPathSelectionServiceTests
         var legacyService = new FnosPathSelectionService("/vol1/1000/Movies");
         Assert.Equal("/vol1/1000/Movies/sub/test.mkv", legacyService.ResolveHostMediaPath("/media/sub/test.mkv"));
     }
+
+    [Fact]
+    public async Task FirstInstallUnmountedFnosFolderSignalsImmediateWakeWithoutRestartPrompt()
+    {
+        string tempRun = Path.Combine(Path.GetTempPath(), $"lmm-fnos-wake-{Guid.NewGuid():N}");
+        string markerPath = Path.Combine(tempRun, "media-auth-change");
+        try
+        {
+            var service = new FnosPathSelectionService(
+                configuredMediaHostPaths: "",
+                configuredStorageHostPaths: null,
+                configuredHostDataPath: "/vol1/1000/@appdata/localmediamanager/data",
+                wakeMarkerPath: markerPath);
+
+            FnosMediaPathSelectionDto resolved = await service.ResolveSelectedHostPathAsync("/vol2/Movies", CancellationToken.None);
+            Assert.True(resolved.Supported);
+            Assert.False(resolved.Accessible);
+            Assert.True(resolved.RequiresRemount);
+            Assert.Null(resolved.ServerPath);
+            Assert.DoesNotContain("重启应用", resolved.Message);
+            Assert.True(File.Exists(markerPath));
+        }
+        finally
+        {
+            try { Directory.Delete(tempRun, recursive: true); } catch { }
+        }
+    }
 }

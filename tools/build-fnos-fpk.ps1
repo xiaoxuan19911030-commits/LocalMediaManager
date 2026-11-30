@@ -152,6 +152,7 @@ Write-Output "FPK_STAGING_WEB_INDEX_SHA256=$((Get-FileHash $stagingIndex -Algori
 $required = @(
   'app\docker\docker-compose.yaml'
   'cmd\media_auth_controller.py'
+  'cmd\scraper_deploy_controller.py'
   'cmd\image_preflight.py'
   'cmd\image_retention.py'
   'cmd\media-auth.compose.yaml'

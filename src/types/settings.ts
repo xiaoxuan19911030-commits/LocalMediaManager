@@ -288,3 +288,42 @@ export interface LocalDockerScrapersStatus {
   configuredProxy: string
   message: string
 }
+
+export type FnosScraperDeployAction = 'deploy' | 'start' | 'stop' | 'restart' | 'pull' | 'remove' | 'status'
+
+export interface FnosScraperDeployCommand {
+  action: FnosScraperDeployAction
+  amanePort?: number
+  metaTubePort?: number
+  proxyUrl?: string
+}
+
+export interface FnosScraperDeployStatus {
+  supported: boolean
+  projectName: string
+  stackDir: string
+  composeExists: boolean
+  dockerAvailable: boolean
+  dockerVersion: string
+  state: string
+  stage: string
+  action: string
+  requestId: string
+  hostLanIp: string
+  amanePort: number
+  metaTubePort: number
+  amaneUrl: string
+  amaneExists: boolean
+  amaneRunning: boolean
+  amaneStatus: string
+  amaneTokenReady: boolean
+  amaneToken: string
+  metaTubeUrl: string
+  metaTubeExists: boolean
+  metaTubeRunning: boolean
+  metaTubeStatus: string
+  configuredProxy: string
+  message: string
+  error: string
+  updatedAt: number
+}

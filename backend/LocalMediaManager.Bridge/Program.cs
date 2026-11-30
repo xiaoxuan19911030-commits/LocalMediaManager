@@ -191,6 +191,7 @@ builder.Services.AddSingleton(serviceProvider => new UpdateCheckService(
     serviceProvider.GetRequiredService<MetadataProviderSettingsService>()));
 builder.Services.AddSingleton<PlatformCommandService>();
 builder.Services.AddSingleton(new FnosPathSelectionService(fnosMediaHostPaths, fnosStorageHostPaths, fnosHostDataPath));
+builder.Services.AddSingleton(new FnosScraperDeployService(fnosHostDataPath));
 builder.Services.AddSingleton(new MediaDirectoryBrowser(fnosMediaHostPaths, standardDockerMode));
 builder.Services.AddSingleton<ImageDownloadService>();
 builder.Services.AddSingleton(serviceProvider => new NfoService(
@@ -673,6 +674,10 @@ app.MapGet("/api/media-directories", (string? path, MediaDirectoryBrowser browse
 });
 app.MapPost("/api/platform/fnos/media-folder/resolve", async (FnosMediaPathCommand command, FnosPathSelectionService service, CancellationToken token) =>
     Results.Ok(await service.ResolveSelectedHostPathAsync(command.Path, token)));
+app.MapGet("/api/platform/fnos/scrapers/status", async (bool? refresh, FnosScraperDeployService service, CancellationToken token) =>
+    Results.Ok(await service.GetStatusAsync(refresh == true, token)));
+app.MapPost("/api/platform/fnos/scrapers/action", async (FnosScraperDeployCommand command, FnosScraperDeployService service, CancellationToken token) =>
+    Results.Ok(await service.EnqueueActionAsync(command, token)));
 
 app.MapGet("/api/settings", async (MetadataProviderSettingsService settings) =>
     Results.Ok(await SettingsReader.ReadAsync(configDatabasePath, await settings.ReadMetaTubeAsync())));

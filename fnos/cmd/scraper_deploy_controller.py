@@ -1,0 +1,553 @@
+#!/usr/bin/python3
+"""Isolated on-demand NAS scraper deploy controller (lmm-scraper).
+
+Strictly separated from the core `localmediamanager` Compose project and only
+runs when explicitly requested by the user from Settings UI via a bounded JSON
+action file under `${TRIM_PKGVAR}/run/scraper-deploy-request.json`.
+"""
+import contextlib
+import fcntl
+import json
+import os
+import pathlib
+import pwd
+import re
+import socket
+import stat
+import subprocess
+import sys
+import time
+import urllib.parse
+import uuid
+
+PROJECT = 'localmediamanager'
+SCRAPER_PROJECT = 'lmm-scraper'
+AMANE_CONTAINER = 'lmm-amane'
+METATUBE_CONTAINER = 'lmm-metatube'
+AMANE_IMAGE = 'ghcr.io/sqzw-x/amane:latest'
+METATUBE_IMAGE = 'ghcr.io/metatube-community/metatube-server:1.4.0'
+DEFAULT_AMANE_PORT = 18086
+DEFAULT_METATUBE_PORT = 8080
+ALLOWED_ACTIONS = {'deploy', 'start', 'stop', 'restart', 'pull', 'remove', 'status'}
+REQUEST_ID_RE = re.compile(r'^[0-9A-Za-z_-]{1,64}$')
+PROXY_FORBIDDEN_CHARS_RE = re.compile(r'[\s"\'`$|&;<>\\\x00-\x1f\x7f]')
+PORT_MAPPING_RE = re.compile(r'^\s*-\s*"?(?:\d+\.\d+\.\d+\.\d+:)?(\d+):(8000|8080)"?\s*$')
+DOCKER = '/usr/bin/docker'
+SCRIPT = pathlib.Path(__file__).resolve()
+
+
+class ScraperError(Exception):
+    pass
+
+
+def safe_text(value):
+    text = str(value or '')
+    return re.sub(r'(?i)(token|password|secret|authorization)[^=:\n]*[=:][^\s\n]+', r'\1=<redacted>', text)
+
+
+def validate_port(value, default):
+    if value is None or value == '':
+        return default
+    if isinstance(value, bool):
+        raise ScraperError('端口格式无效')
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise ScraperError('端口必须是整数')
+    if port < 1024 or port > 65535:
+        raise ScraperError('端口必须在 1024 到 65535 之间')
+    return port
+
+
+def validate_proxy_url(raw):
+    text = str(raw or '').strip()
+    if not text:
+        return ''
+    if PROXY_FORBIDDEN_CHARS_RE.search(text):
+        raise ScraperError('代理地址包含非法空白或特殊字符')
+    parsed = urllib.parse.urlsplit(text)
+    scheme = parsed.scheme.lower()
+    if scheme not in ('http', 'https'):
+        raise ScraperError('代理地址仅支持 http:// 或 https://（不支持 socks5://）')
+    if not parsed.hostname:
+        raise ScraperError('代理地址缺少有效主机名')
+    return text
+
+
+def validate_request(payload):
+    if not isinstance(payload, dict):
+        raise ScraperError('请求格式无效')
+    action = str(payload.get('action') or '').strip().lower()
+    if action not in ALLOWED_ACTIONS:
+        raise ScraperError('不支持的操作类型')
+    request_id = str(payload.get('requestId') or '').strip()
+    if not request_id:
+        request_id = uuid.uuid4().hex
+    elif not REQUEST_ID_RE.match(request_id):
+        raise ScraperError('请求编号格式无效')
+    amane_port = validate_port(payload.get('amanePort'), DEFAULT_AMANE_PORT)
+    meta_tube_port = validate_port(payload.get('metaTubePort'), DEFAULT_METATUBE_PORT)
+    if amane_port == meta_tube_port:
+        raise ScraperError('Amane 与 MetaTube 不能使用相同端口')
+    proxy_url = validate_proxy_url(payload.get('proxyUrl'))
+    return {
+        'action': action,
+        'requestId': request_id,
+        'amanePort': amane_port,
+        'metaTubePort': meta_tube_port,
+        'proxyUrl': proxy_url,
+    }
+
+
+def render_scraper_compose(amane_port=DEFAULT_AMANE_PORT, meta_tube_port=DEFAULT_METATUBE_PORT):
+    return (
+        f'name: {SCRAPER_PROJECT}\n\n'
+        'services:\n'
+        '  amane:\n'
+        f'    image: {AMANE_IMAGE}\n'
+        f'    container_name: {AMANE_CONTAINER}\n'
+        '    restart: unless-stopped\n'
+        '    ports:\n'
+        f'      - "{int(amane_port)}:8000"\n'
+        '    environment:\n'
+        '      AMANE_DATA_DIR: /data\n'
+        '      AMANE_LOG_DIR: /data/logs\n'
+        '      HTTP_PROXY: ${SCRAPER_PROXY:-}\n'
+        '      HTTPS_PROXY: ${SCRAPER_PROXY:-}\n'
+        '      ALL_PROXY: ${SCRAPER_PROXY:-}\n'
+        '      http_proxy: ${SCRAPER_PROXY:-}\n'
+        '      https_proxy: ${SCRAPER_PROXY:-}\n'
+        '      NO_PROXY: localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal\n'
+        '      TZ: Asia/Shanghai\n'
+        '    extra_hosts:\n'
+        '      - "host.docker.internal:host-gateway"\n'
+        '    volumes:\n'
+        '      - ./amane-data:/data\n\n'
+        '  metatube:\n'
+        f'    image: {METATUBE_IMAGE}\n'
+        f'    container_name: {METATUBE_CONTAINER}\n'
+        '    restart: unless-stopped\n'
+        '    command: ["-dsn", "/config/metatube.db", "-db-auto-migrate"]\n'
+        '    ports:\n'
+        f'      - "{int(meta_tube_port)}:8080"\n'
+        '    environment:\n'
+        '      PORT: "8080"\n'
+        '      HTTP_PROXY: ${SCRAPER_PROXY:-}\n'
+        '      HTTPS_PROXY: ${SCRAPER_PROXY:-}\n'
+        '      ALL_PROXY: ${SCRAPER_PROXY:-}\n'
+        '      http_proxy: ${SCRAPER_PROXY:-}\n'
+        '      https_proxy: ${SCRAPER_PROXY:-}\n'
+        '      NO_PROXY: localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,host.docker.internal\n'
+        '      TZ: Asia/Shanghai\n'
+        '    extra_hosts:\n'
+        '      - "host.docker.internal:host-gateway"\n'
+        '    volumes:\n'
+        '      - ./metatube-data:/config\n'
+    )
+
+
+def render_scraper_env(proxy_url=''):
+    validated = validate_proxy_url(proxy_url)
+    return f'SCRAPER_PROXY={validated}\n'
+
+
+def read_configured_proxy(env_path):
+    try:
+        text = pathlib.Path(env_path).read_text(encoding='utf-8')
+    except (FileNotFoundError, OSError):
+        return ''
+    for line in text.splitlines():
+        trimmed = line.strip()
+        if trimmed.startswith('SCRAPER_PROXY='):
+            return trimmed.split('=', 1)[1].strip().strip('"').strip("'")
+    return ''
+
+
+def read_ports_from_compose(compose_path):
+    amane_port = DEFAULT_AMANE_PORT
+    meta_tube_port = DEFAULT_METATUBE_PORT
+    try:
+        text = pathlib.Path(compose_path).read_text(encoding='utf-8')
+    except (FileNotFoundError, OSError):
+        return amane_port, meta_tube_port
+    for line in text.splitlines():
+        match = PORT_MAPPING_RE.match(line)
+        if not match:
+            continue
+        host_port = int(match.group(1))
+        target_port = match.group(2)
+        if target_port == '8000':
+            amane_port = host_port
+        elif target_port == '8080':
+            meta_tube_port = host_port
+    return amane_port, meta_tube_port
+
+
+def trusted_file(path):
+    target = pathlib.Path(path)
+    try:
+        package_uid = pwd.getpwnam(PROJECT).pw_uid
+    except KeyError:
+        package_uid = None
+    for item in (target, *target.parents):
+        info = item.lstat()
+        owner_allowed = info.st_uid == 0 or (package_uid is not None and info.st_uid == package_uid)
+        if stat.S_ISLNK(info.st_mode) or not owner_allowed or info.st_mode & 0o022:
+            raise ScraperError('受保护脚本权限校验未通过')
+    if not target.is_file():
+        raise ScraperError('缺少控制器脚本文件')
+
+
+def _atomic_write(path, content, mode=0o644):
+    parent = os.path.dirname(path)
+    os.makedirs(parent, mode=0o755, exist_ok=True)
+    tmp = f'{path}.tmp-{uuid.uuid4().hex}'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+
+
+def _sync_token_file(run_dir, token_path):
+    handoff_path = os.path.join(run_dir, 'scraper-amane-token')
+    try:
+        raw = pathlib.Path(token_path).read_text(encoding='utf-8').strip()
+    except (FileNotFoundError, OSError):
+        raw = ''
+    if raw:
+        _atomic_write(handoff_path, raw + '\n', mode=0o600)
+        return True
+    try:
+        os.unlink(handoff_path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+    return False
+
+
+def _usable_ipv4(candidate):
+    if not candidate or ':' in candidate:
+        return False
+    if candidate.startswith('127.') or candidate.startswith('169.254.') or candidate == '0.0.0.0':
+        return False
+    return True
+
+
+def detect_host_lan_ip():
+    for target in (('192.0.2.1', 80), ('10.255.255.255', 1)):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.settimeout(0.5)
+            sock.connect(target)
+            ip = sock.getsockname()[0]
+            if _usable_ipv4(ip):
+                return ip
+        except OSError:
+            pass
+        finally:
+            sock.close()
+    try:
+        out = subprocess.run(['hostname', '-I'], capture_output=True, text=True, timeout=3)
+        if out.returncode == 0:
+            for item in out.stdout.split():
+                if _usable_ipv4(item.strip()):
+                    return item.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return ''
+
+
+def run_docker(args, cwd=None, timeout=30):
+    env = {k: v for k, v in os.environ.items() if k in {'PATH', 'DOCKER_HOST', 'HOME'}}
+    env.setdefault('PATH', '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin')
+    return subprocess.run(
+        [DOCKER, *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def format_docker_failure(prefix, result):
+    raw = (result.stderr or '').strip() or (result.stdout or '').strip()
+    cleaned = safe_text(raw)
+    if 'address already in use' in cleaned.lower() or 'port is already allocated' in cleaned.lower():
+        return f'{prefix}：目标端口已被其他容器或服务占用，请更换 Amane/MetaTube 端口后重试。'
+    if 'timeout' in cleaned.lower() or 'i/o timeout' in cleaned.lower() or 'tls' in cleaned.lower() or 'connection refused' in cleaned.lower():
+        return f'{prefix}：连接 ghcr.io 拉取镜像超时，请检查 NAS 网络或在飞牛 Docker「本地镜像」导入刮削镜像后重试。'
+    clipped = cleaned[:320]
+    if not clipped:
+        return f'{prefix}（退出码 {result.returncode}）'
+    return f'{prefix}：{clipped}'
+
+
+def inspect_container(name):
+    try:
+        res = run_docker(['inspect', '-f', '{{.State.Running}}|{{.State.Status}}', name], timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False, False, '未创建'
+    if res.returncode != 0:
+        return False, False, '未创建'
+    raw = (res.stdout or '').strip()
+    if not raw:
+        return False, False, '未创建'
+    parts = raw.split('|', 1)
+    running = parts[0].strip().lower() == 'true'
+    status = parts[1].strip() if len(parts) > 1 and parts[1].strip() else ('running' if running else 'exited')
+    return True, running, status
+
+
+def inspect_state(pkgvar, state='idle', stage='idle', message='', error='', action='', request_id=''):
+    pkgvar = os.path.realpath(pkgvar)
+    stack_dir = os.path.join(pkgvar, 'scraper')
+    run_dir = os.path.join(pkgvar, 'run')
+    compose_path = os.path.join(stack_dir, 'docker-compose.yml')
+    env_path = os.path.join(stack_dir, '.env')
+    token_path = os.path.join(stack_dir, 'amane-data', 'token')
+
+    docker_available = False
+    docker_version = ''
+    try:
+        ver = run_docker(['--version'], timeout=5)
+        if ver.returncode == 0:
+            docker_version = (ver.stdout or '').strip()
+            info = run_docker(['info', '--format', '{{.ServerVersion}}'], timeout=8)
+            docker_available = info.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        docker_available = False
+
+    amane_exists, amane_running, amane_status = inspect_container(AMANE_CONTAINER) if docker_available else (False, False, '未知')
+    meta_exists, meta_running, meta_status = inspect_container(METATUBE_CONTAINER) if docker_available else (False, False, '未知')
+    amane_port, meta_port = read_ports_from_compose(compose_path)
+    token_ready = _sync_token_file(run_dir, token_path)
+    lan_ip = detect_host_lan_ip()
+
+    if not message:
+        if not docker_available:
+            message = '无法访问 NAS Docker 引擎，请确认飞牛 Docker 服务正在运行。'
+        elif amane_running and meta_running:
+            message = 'Amane 与 MetaTube 容器均在运行中。' if token_ready else '容器已运行，等待 Amane 生成 Token。'
+        elif os.path.isfile(compose_path):
+            message = '已生成独立刮削项目 lmm-scraper，可点击一键启动或重新部署。'
+        else:
+            message = '可直接点击「一键部署并接入 NAS 刮削器」自动安装 Amane 与 MetaTube。'
+
+    return {
+        'supported': True,
+        'projectName': SCRAPER_PROJECT,
+        'stackDir': stack_dir,
+        'composeExists': os.path.isfile(compose_path),
+        'dockerAvailable': docker_available,
+        'dockerVersion': docker_version,
+        'state': state,
+        'stage': stage,
+        'action': action,
+        'requestId': request_id,
+        'hostLanIp': lan_ip,
+        'amanePort': amane_port,
+        'metaTubePort': meta_port,
+        'amaneExists': amane_exists,
+        'amaneRunning': amane_running,
+        'amaneStatus': amane_status,
+        'amaneTokenReady': token_ready,
+        'metaTubeExists': meta_exists,
+        'metaTubeRunning': meta_running,
+        'metaTubeStatus': meta_status,
+        'configuredProxy': read_configured_proxy(env_path),
+        'message': message,
+        'error': safe_text(error),
+        'updatedAt': int(time.time()),
+    }
+
+
+def write_status(pkgvar, status_obj):
+    run_dir = os.path.join(os.path.realpath(pkgvar), 'run')
+    _atomic_write(os.path.join(run_dir, 'scraper-deploy-status.json'), json.dumps(status_obj, ensure_ascii=False, indent=2) + '\n', mode=0o644)
+
+
+@contextlib.contextmanager
+def scraper_lock(run_dir):
+    os.makedirs(run_dir, mode=0o755, exist_ok=True)
+    lock_path = os.path.join(run_dir, 'scraper-deploy.lock')
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ScraperError('另一个刮削部署任务正在执行，请稍候。')
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def process_request(pkgvar):
+    pkgvar = os.path.realpath(pkgvar)
+    run_dir = os.path.join(pkgvar, 'run')
+    req_path = os.path.join(run_dir, 'scraper-deploy-request.json')
+    if not os.path.exists(req_path):
+        return 0
+
+    try:
+        lock_cm = scraper_lock(run_dir)
+        lock_cm.__enter__()
+    except ScraperError:
+        return 0
+
+    req = {'action': 'status', 'requestId': '', 'amanePort': DEFAULT_AMANE_PORT, 'metaTubePort': DEFAULT_METATUBE_PORT, 'proxyUrl': ''}
+    try:
+        try:
+            raw_text = pathlib.Path(req_path).read_text(encoding='utf-8')
+        except FileNotFoundError:
+            return 0
+        try:
+            os.unlink(req_path)
+        except FileNotFoundError:
+            pass
+        req = validate_request(json.loads(raw_text))
+        action = req['action']
+        req_id = req['requestId']
+
+        if action == 'status':
+            st = inspect_state(pkgvar, state='succeeded', stage='status-refreshed', action=action, request_id=req_id)
+            write_status(pkgvar, st)
+            return 0
+
+        stack_dir = os.path.join(pkgvar, 'scraper')
+        compose_path = os.path.join(stack_dir, 'docker-compose.yml')
+        env_path = os.path.join(stack_dir, '.env')
+        token_path = os.path.join(stack_dir, 'amane-data', 'token')
+
+        def report_progress(stage_name, msg):
+            st = inspect_state(pkgvar, state='running', stage=stage_name, message=msg, action=action, request_id=req_id)
+            write_status(pkgvar, st)
+
+        report_progress('checking-docker', '正在检查 NAS Docker 服务环境…')
+        info_res = run_docker(['info', '--format', '{{.ServerVersion}}'], timeout=10)
+        if info_res.returncode != 0:
+            raise ScraperError(format_docker_failure('Docker 引擎未就绪', info_res))
+        compose_ver = run_docker(['compose', 'version'], timeout=10)
+        if compose_ver.returncode != 0:
+            raise ScraperError('NAS 当前 Docker 缺少 Compose v2 支持。')
+
+        compose_args = ['compose', '-p', SCRAPER_PROJECT, '-f', compose_path]
+
+        if action in ('deploy', 'pull'):
+            report_progress('writing-config', '正在生成独立刮削项目配置（lmm-scraper）…')
+            os.makedirs(os.path.join(stack_dir, 'amane-data'), mode=0o755, exist_ok=True)
+            os.makedirs(os.path.join(stack_dir, 'metatube-data'), mode=0o755, exist_ok=True)
+            _atomic_write(compose_path, render_scraper_compose(req['amanePort'], req['metaTubePort']), mode=0o644)
+            _atomic_write(env_path, render_scraper_env(req['proxyUrl']), mode=0o600)
+
+            if action == 'pull':
+                report_progress('pulling-images', '正在拉取最新 Amane 与 MetaTube 镜像（视网络情况约需 1～3 分钟）…')
+                pull_res = run_docker([*compose_args, 'pull'], cwd=stack_dir, timeout=600)
+                if pull_res.returncode != 0:
+                    raise ScraperError(format_docker_failure('拉取最新刮削镜像失败', pull_res))
+
+            report_progress('starting-containers', '正在启动独立刮削容器（首次启动会自动拉取镜像，请耐心等待）…')
+            up_res = run_docker([*compose_args, 'up', '-d'], cwd=stack_dir, timeout=600)
+            if up_res.returncode != 0:
+                raise ScraperError(format_docker_failure('创建并启动 NAS 刮削容器失败', up_res))
+
+            report_progress('waiting-token', '容器已启动，正在等待 Amane 初始化 API Token…')
+            deadline = time.monotonic() + 25.0
+            while time.monotonic() < deadline:
+                if _sync_token_file(run_dir, token_path):
+                    break
+                time.sleep(0.5)
+
+            final_st = inspect_state(
+                pkgvar,
+                state='succeeded',
+                stage='completed',
+                message='已在 NAS 独立部署并启动 Amane 与 MetaTube；如地址与 Token 已就绪将自动回填保存。'
+                if _sync_token_file(run_dir, token_path)
+                else '容器已启动，Amane 正在初始化 Token，请数秒后点击「刷新状态」。',
+                action=action,
+                request_id=req_id,
+            )
+            write_status(pkgvar, final_st)
+            return 0
+
+        if not os.path.isfile(compose_path):
+            raise ScraperError('尚未部署独立刮削项目 lmm-scraper，请先点击「一键部署并接入 NAS 刮削器」。')
+
+        if action == 'start':
+            report_progress('starting-containers', '正在启动 NAS 刮削容器…')
+            res = run_docker([*compose_args, 'up', '-d'], cwd=stack_dir, timeout=180)
+            if res.returncode != 0:
+                raise ScraperError(format_docker_failure('启动刮削容器失败', res))
+            msg = '已启动 Amane 与 MetaTube 容器。'
+        elif action == 'stop':
+            report_progress('stopping-containers', '正在停止 NAS 刮削容器…')
+            res = run_docker([*compose_args, 'stop'], cwd=stack_dir, timeout=60)
+            if res.returncode != 0:
+                raise ScraperError(format_docker_failure('停止刮削容器失败', res))
+            msg = '已停止 Amane 与 MetaTube 容器（数据目录已保留）。'
+        elif action == 'restart':
+            report_progress('restarting-containers', '正在重启 NAS 刮削容器…')
+            res = run_docker([*compose_args, 'restart'], cwd=stack_dir, timeout=90)
+            if res.returncode != 0:
+                raise ScraperError(format_docker_failure('重启刮削容器失败', res))
+            msg = '已重启 Amane 与 MetaTube 容器。'
+        elif action == 'remove':
+            report_progress('removing-containers', '正在移除 NAS 刮削容器…')
+            res = run_docker([*compose_args, 'down'], cwd=stack_dir, timeout=90)
+            if res.returncode != 0:
+                raise ScraperError(format_docker_failure('移除刮削容器失败', res))
+            msg = '已移除 NAS 刮削容器 lmm-amane 与 lmm-metatube（数据目录已保留）。'
+        else:
+            raise ScraperError('不支持的操作类型')
+
+        write_status(pkgvar, inspect_state(pkgvar, state='succeeded', stage='completed', message=msg, action=action, request_id=req_id))
+        return 0
+    except Exception as exc:
+        err_msg = str(exc) if isinstance(exc, ScraperError) else f'执行异常：{safe_text(exc)}'
+        fail_st = inspect_state(
+            pkgvar,
+            state='failed',
+            stage='failed',
+            message='NAS 刮削器操作未完成',
+            error=err_msg,
+            action=req.get('action', ''),
+            request_id=req.get('requestId', ''),
+        )
+        write_status(pkgvar, fail_st)
+        return 1
+    finally:
+        lock_cm.__exit__(None, None, None)
+
+
+def main():
+    if os.geteuid() != 0:
+        print('root-privileges-required', file=sys.stderr)
+        return 1
+    trusted_file(SCRIPT)
+    pkgvar = os.environ.get('TRIM_PKGVAR', '/var/packages/localmediamanager')
+    mode = sys.argv[1] if len(sys.argv) > 1 else 'process'
+    if mode == 'process':
+        return process_request(pkgvar)
+    if mode == 'status':
+        st = inspect_state(pkgvar, state='succeeded', stage='status-refreshed', action='status')
+        write_status(pkgvar, st)
+        return 0
+    print('invalid-action', file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

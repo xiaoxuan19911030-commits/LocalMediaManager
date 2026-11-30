@@ -167,7 +167,7 @@ if ($FpkFile) {
     if ($LASTEXITCODE -ne 0) { throw 'final FPK archive extraction failed' }
     $archiveListing = @(tar -tvzf $resolvedFpk)
     if ($LASTEXITCODE -ne 0) { throw 'final FPK metadata listing failed' }
-    foreach ($protectedEntry in @('cmd', 'cmd/media_auth_controller.py', 'cmd/media-auth.compose.yaml')) {
+    foreach ($protectedEntry in @('cmd', 'cmd/media_auth_controller.py', 'cmd/scraper_deploy_controller.py', 'cmd/media-auth.compose.yaml')) {
       $escapedEntry = [regex]::Escape($protectedEntry)
       $rows = @($archiveListing | Where-Object { $_ -match "\s(?:\./)?$escapedEntry/?$" })
       if ($rows.Count -ne 1) { throw "FINAL_FPK_NATIVE_METADATA_MISSING: $protectedEntry" }
@@ -182,7 +182,7 @@ if ($FpkFile) {
     if (-not (Test-Path -LiteralPath $appArchive -PathType Leaf)) { throw 'final FPK is missing app.tgz' }
     tar -xzf $appArchive -C $payload
     if ($LASTEXITCODE -ne 0) { throw 'final FPK app payload extraction failed' }
-    foreach ($nativeFile in @('cmd/media_auth_controller.py', 'cmd/image_preflight.py', 'cmd/image_retention.py', 'cmd/data_source_guard.py', 'cmd/lifecycle_timing.py', 'cmd/media-auth.compose.yaml', 'cmd/main', 'cmd/install_init', 'cmd/install_callback', 'cmd/upgrade_init', 'cmd/upgrade_callback', 'cmd/config_callback', 'config/privilege')) {
+    foreach ($nativeFile in @('cmd/media_auth_controller.py', 'cmd/scraper_deploy_controller.py', 'cmd/image_preflight.py', 'cmd/image_retention.py', 'cmd/data_source_guard.py', 'cmd/lifecycle_timing.py', 'cmd/media-auth.compose.yaml', 'cmd/main', 'cmd/install_init', 'cmd/install_callback', 'cmd/upgrade_init', 'cmd/upgrade_callback', 'cmd/config_callback', 'config/privilege')) {
       $nativePath = Join-Path $fpkAudit $nativeFile
       if (-not (Test-Path -LiteralPath $nativePath -PathType Leaf) -or (Get-Item -LiteralPath $nativePath).Length -eq 0) {
         throw "FINAL_FPK_MISSING_NATIVE_FILE: $nativeFile"

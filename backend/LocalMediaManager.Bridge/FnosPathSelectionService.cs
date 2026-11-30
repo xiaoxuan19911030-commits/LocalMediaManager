@@ -42,12 +42,28 @@ public sealed class FnosPathSelectionService
     private readonly IReadOnlyDictionary<string, string> mediaHostRoots;
     private readonly IReadOnlyDictionary<string, string> containerToHostRoots;
     private readonly ConcurrentDictionary<string, string> resolvedRootDisplays = new(StringComparer.Ordinal);
+    private readonly bool fnosManaged;
+    private readonly string? wakeMarkerPath;
 
     public FnosPathSelectionService(
         string? configuredMediaHostPaths,
         string? configuredStorageHostPaths = null,
         string? configuredHostDataPath = null)
+        : this(
+            configuredMediaHostPaths,
+            configuredStorageHostPaths,
+            configuredHostDataPath,
+            NormalizePosixPath(configuredHostDataPath) is not null ? "/run/localmediamanager/media-auth-change" : null)
     {
+    }
+
+    internal FnosPathSelectionService(
+        string? configuredMediaHostPaths,
+        string? configuredStorageHostPaths,
+        string? configuredHostDataPath,
+        string? wakeMarkerPath)
+    {
+        this.wakeMarkerPath = string.IsNullOrWhiteSpace(wakeMarkerPath) ? null : wakeMarkerPath.Trim();
         try
         {
             mediaHostRoots = JsonSerializer.Deserialize<Dictionary<string, string>>(configuredMediaHostPaths ?? "")
@@ -64,6 +80,8 @@ public sealed class FnosPathSelectionService
                 [legacyHostRoot] = "/media"
             };
         }
+
+        fnosManaged = NormalizePosixPath(configuredHostDataPath) is not null || mediaHostRoots.Count > 0;
 
         var reverse = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach ((string hostPath, string containerPath) in mediaHostRoots)
@@ -93,14 +111,35 @@ public sealed class FnosPathSelectionService
             return Unsupported("选择结果不是有效的 fnOS 绝对目录。", "未选择有效目录");
 
         string display = await SemanticPathAsync(selected, token) ?? FriendlyFallback(selected);
-        if (mediaHostRoots.Count == 0)
+        if (!fnosManaged)
             return Unsupported("当前不是由 fnOS 管理的媒体挂载，不能保存 NAS 宿主目录。", display);
         string? root = mediaHostRoots.Keys.FirstOrDefault(root => IsInside(selected, root));
         if (root is null)
-            return new(true, false, true, null, display, "目录已由 fnOS 选择，但尚未挂载到当前容器。请在 fnOS 应用设置中将它设为应用媒体目录并重启应用后再选择；现有媒体库未更改。");
+        {
+            SignalMediaAuthWake();
+            return new(true, false, true, null, display, "目录已由 fnOS 授权，正在自动同步挂载到容器（通常 10～20 秒自动生效）。");
+        }
         string relative = selected.Length == root.Length ? "" : selected[(root.Length + 1)..];
         string serverPath = relative.Length == 0 ? mediaHostRoots[root] : $"{mediaHostRoots[root]}/{relative}";
         return new(true, true, false, serverPath, display, "目录已授权，并已转换为服务器可访问的媒体目录。");
+    }
+
+    private void SignalMediaAuthWake()
+    {
+        if (string.IsNullOrWhiteSpace(wakeMarkerPath))
+            return;
+        try
+        {
+            string? directory = Path.GetDirectoryName(wakeMarkerPath);
+            if (string.IsNullOrWhiteSpace(directory))
+                return;
+            Directory.CreateDirectory(directory);
+            string temporary = wakeMarkerPath + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.WriteAllText(temporary, DateTimeOffset.UtcNow.ToString("O"));
+            File.Move(temporary, wakeMarkerPath, true);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     public async Task<FnosMediaPathSelectionDto> DescribeServerPathAsync(string path, CancellationToken token)
