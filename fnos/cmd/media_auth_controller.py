@@ -31,6 +31,7 @@ DEFAULT_CONTROL = '/run/localmediamanager-media-auth'
 CONTROL = os.environ.get('LMM_CONTROL_DIR', DEFAULT_CONTROL)
 API_SOCKET = '/var/run/trim_open_gateway_apiscope.socket'
 POLL_SECONDS = 60
+STATUS_AUTH_POLL_SECONDS = 30
 DOCKER = '/usr/bin/docker'
 # Exit code for refusals that protect user data (wrong /data source, changed
 # non-media mounts). Lifecycle callbacks fail only on this code; every other
@@ -292,16 +293,58 @@ def query():
         else:
             remove(cache)
 
+    def read_env_paths():
+        raw = os.environ.get('TRIM_DATA_ACCESSIBLE_PATHS', '').strip()
+        if not raw:
+            return None
+        share_paths = {p.strip() for p in os.environ.get('TRIM_DATA_SHARE_PATHS', '').split(':') if p.strip()}
+        candidates = []
+        for entry in raw.split(':'):
+            item = entry.strip()
+            if not item or item in share_paths or '/@appshare/' in item:
+                continue
+            candidates.append(item)
+        if not candidates:
+            return None
+        try:
+            return parse_paths(200, json.dumps({'code': 0, 'data': {'paths': candidates}}))
+        except SyncError:
+            return None
+
     if not token:
+        env_paths = read_env_paths()
+        if env_paths:
+            print('auth-query-fallback reason=missing-cred source=env-paths count=%d' % len(env_paths), file=sys.stderr)
+            write_cache(env_paths)
+            return env_paths
         # Lifecycle workers frequently have no short-lived API token. The
         # last successful official result remains authoritative in that case.
+        print('auth-query-fallback reason=missing-cred source=cache', file=sys.stderr)
         return read_cache()
 
     body = json.dumps({'reqId': 'lmm-media-sync', 'req': 'trim.file.getSharedAccessibleFolders', 'appName': PROJECT, 'data': {}})
+    status = None
+    data = b''
     try:
         status, data = unix_request(API_SOCKET, '/api/v1/trimapp', 'POST', body, token)
         paths = parse_paths(status, data)
-    except (OSError, TimeoutError, http.client.HTTPException, ValueError, SyncError):
+    except (OSError, TimeoutError, http.client.HTTPException, ValueError, SyncError) as exc:
+        if status is not None:
+            api_code = 'unknown'
+            try:
+                payload = json.loads(data)
+                if isinstance(payload, dict) and type(payload.get('code')) is int:
+                    api_code = str(payload['code'])
+            except (ValueError, TypeError):
+                pass
+            print('auth-query-fallback reason=api-error http=%s api_code=%s' % (status, api_code), file=sys.stderr)
+        else:
+            reason = str(exc) if isinstance(exc, SyncError) else type(exc).__name__
+            print('auth-query-fallback reason=%s' % reason, file=sys.stderr)
+        env_paths = read_env_paths()
+        if env_paths:
+            write_cache(env_paths)
+            return env_paths
         cached = read_cache()
         if cached:
             return cached
@@ -311,6 +354,26 @@ def query():
     # clear persisted authorization. Empty paths explicitly revoke access.
     write_cache(paths)
     return paths
+
+
+def _container_api_token(container):
+    if not container:
+        return ''
+    for entry in container.get('Config', {}).get('Env') or ():
+        if isinstance(entry, str) and entry.startswith('TRIM_API_TOKEN='):
+            return entry[len('TRIM_API_TOKEN='):].strip()
+    return ''
+
+
+def _expected_media_mounts(paths):
+    return {MEDIA_CONTAINER_ROOT + '/' + hashlib.sha256(path.encode('utf-8')).hexdigest()[:12]: path for path in paths}
+
+
+def _container_media_mounts(container):
+    if not container:
+        return {}
+    mounts = [m for m in container.get('Mounts', ()) if m.get('Destination', '').startswith(MEDIA_CONTAINER_ROOT + '/')]
+    return {m['Destination']: m['Source'] for m in mounts if m.get('Type') == 'bind' and m.get('RW')}
 
 
 def _compose_source(path):
@@ -476,6 +539,41 @@ class Controller:
             raise SyncError('ambiguous-project-service')
         return inspected[0]
 
+    def _adopt_container_token(self, server):
+        if not self.env.get('TRIM_API_TOKEN'):
+            token = _container_api_token(server)
+            if token:
+                self.env['TRIM_API_TOKEN'] = token
+
+    def _record_query_warning(self, warning):
+        if not warning:
+            self._last_query_warning = ''
+            if os.path.isdir(CONTROL):
+                try:
+                    remove(CONTROL + '/last-query-warning')
+                except OSError:
+                    pass
+            return
+        if LOG_STAGES:
+            diagnostic(warning)
+            self._last_query_warning = warning
+            return
+        previous = getattr(self, '_last_query_warning', '')
+        marker = CONTROL + '/last-query-warning'
+        if not previous and os.path.isfile(marker):
+            try:
+                previous = pathlib.Path(marker).read_text(encoding='utf-8').strip()
+            except OSError:
+                previous = ''
+        if warning != previous:
+            diagnostic(warning)
+            self._last_query_warning = warning
+            if os.path.isdir(CONTROL):
+                try:
+                    atomic(marker, warning, 0o600)
+                except OSError:
+                    pass
+
     def current_paths(self):
         account = pwd.getpwnam(PROJECT)
         if account.pw_uid == 0:
@@ -483,9 +581,15 @@ class Controller:
         # The lifecycle already runs as the package user. Re-applying uid/gid
         # and supplementary groups from a non-root parent causes Python's
         # Popen pre-exec setup to raise EPERM on fnOS; inherit that identity.
+        query_env = {'PATH': self.env['PATH'], 'TRIM_API_TOKEN': self.env['TRIM_API_TOKEN'],
+                     'TRIM_PKGVAR': self.var}
+        if getattr(self, '_allow_env_paths', False) and os.environ.get('TRIM_DATA_ACCESSIBLE_PATHS', '').strip():
+            query_env['TRIM_DATA_ACCESSIBLE_PATHS'] = os.environ['TRIM_DATA_ACCESSIBLE_PATHS']
+            if os.environ.get('TRIM_DATA_SHARE_PATHS'):
+                query_env['TRIM_DATA_SHARE_PATHS'] = os.environ['TRIM_DATA_SHARE_PATHS']
         result = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT), 'query'], text=True, capture_output=True,
-                                timeout=10, env={'PATH': self.env['PATH'], 'TRIM_API_TOKEN': self.env['TRIM_API_TOKEN'],
-                                                'TRIM_PKGVAR': self.var})
+                                timeout=10, env=query_env)
+        self._record_query_warning((getattr(result, 'stderr', '') or '').strip())
         if result.returncode:
             raise SyncError('official-authorization-query-failed')
         # Validate the child result again across the privilege boundary.
@@ -577,10 +681,9 @@ class Controller:
         storage = storage or {'media_source': None, 'backup_source': None,
                               'image_root': '/data/MediaStorage',
                               'backup_root': '/data/data/backups'}
-        mounts = [m for m in container['Mounts'] if m['Destination'].startswith(MEDIA_CONTAINER_ROOT + '/')]
         env = container['Config']['Env']
-        expected = {MEDIA_CONTAINER_ROOT + '/' + hashlib.sha256(path.encode('utf-8')).hexdigest()[:12]: path for path in paths}
-        actual = {m['Destination']: m['Source'] for m in mounts if m['Type'] == 'bind' and m['RW']}
+        expected = _expected_media_mounts(paths)
+        actual = _container_media_mounts(container)
         custom_mounts = {target: source for target, source in (
             (MEDIA_STORAGE_CONTAINER_ROOT, storage.get('media_source')),
             (BACKUP_STORAGE_CONTAINER_ROOT, storage.get('backup_source')),
@@ -677,18 +780,12 @@ class Controller:
         if expected != actual:
             raise SyncError('non-media-mount-change-refused')
 
-    def reconcile(self, allowed=lambda: True, steady_poll=False, lock_timeout=30):
+    def reconcile(self, allowed=lambda: True, steady_poll=False, lock_timeout=30, allow_env_paths=False):
         with self._reconcile_lock(timeout=lock_timeout):
-            self._reconcile_unlocked(allowed=allowed, steady_poll=steady_poll)
+            self._reconcile_unlocked(allowed=allowed, steady_poll=steady_poll, allow_env_paths=allow_env_paths)
 
-    def _reconcile_unlocked(self, allowed=lambda: True, steady_poll=False):
+    def _reconcile_unlocked(self, allowed=lambda: True, steady_poll=False, allow_env_paths=False):
         stage('LOAD_CONTEXT')
-        query_error = False
-        try:
-            stage('RESOLVE_AUTH')
-            paths = self.current_paths()
-        except (SyncError, subprocess.TimeoutExpired, ValueError):
-            paths, query_error = [], True
         # fnOS App Center owns the project: it creates, starts and recreates
         # every service from the packaged Compose. This controller only keeps
         # the Server's media mounts in line with the persisted authorization.
@@ -710,6 +807,17 @@ class Controller:
             data = [m for m in server['Mounts'] if m['Destination'] == '/data']
             if len(data) != 1 or not self.data_mount_allowed(data[0]['Source']) or data[0]['Type'] != 'bind':
                 raise SyncError('persistent-data-mount-mismatch')
+            self._adopt_container_token(server)
+        query_error = False
+        prev_allow_env = getattr(self, '_allow_env_paths', False)
+        self._allow_env_paths = bool(allow_env_paths)
+        try:
+            stage('RESOLVE_AUTH')
+            paths = self.current_paths()
+        except (SyncError, subprocess.TimeoutExpired, ValueError):
+            paths, query_error = [], True
+        finally:
+            self._allow_env_paths = prev_allow_env
         if query_error:
             # Never replace active container mounts or compose definitions with empty
             # mounts when the authorization query transiently fails or times out.
@@ -794,7 +902,7 @@ class Controller:
             # expected nginx service and never touches Edge or volumes.
             stage('GATEWAY_RECREATE')
             self.docker(*self.compose_args(), 'up', '-d', '--force-recreate', '--no-deps', '--no-build', '--pull', 'never', GATEWAY, document=document, timeout=90)
-            for attempt in range(10):
+            for attempt in range(30):
                 if not allowed():
                     return
                 try:
@@ -804,7 +912,7 @@ class Controller:
                         break
                 except (OSError, http.client.HTTPException):
                     pass
-                if attempt == 9:
+                if attempt == 29:
                     raise SyncError('gateway-reconnect-failed')
                 time.sleep(0.5)
         if pending_storage_change:
@@ -827,6 +935,34 @@ def generation():
         return ''
 
 
+def worker_running():
+    lock_path = CONTROL + '/worker.lock'
+    try:
+        fd = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except (FileNotFoundError, OSError):
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def request_worker_wake():
+    atomic(CONTROL + '/wake', uuid.uuid4().hex, 0o600)
+
+
+def consume_worker_wake():
+    wake_path = CONTROL + '/wake'
+    if not os.path.exists(wake_path):
+        return False
+    remove(wake_path)
+    return True
+
+
 def promote_storage_change(controller):
     """Turn the server-side settings marker into the exact staged handoff."""
     marker = os.path.join(os.environ.get('TRIM_PKGVAR', '/var/packages/localmediamanager'),
@@ -840,6 +976,48 @@ def promote_storage_change(controller):
     controller.status('staged-awaiting-platform-start')
     diagnostic('storage-settings-change=staged')
     return True
+
+
+def promote_auth_change(controller):
+    """Detect authorization drift in root status polls when synchronized."""
+    if os.geteuid() != 0 or controller.sync_state() != 'synchronized':
+        return False
+    check_marker = CONTROL + '/last-status-auth-check'
+    now = time.time()
+    try:
+        last_checked = float(pathlib.Path(check_marker).read_text(encoding='utf-8').strip())
+        if 0 <= now - last_checked < STATUS_AUTH_POLL_SECONDS:
+            return False
+    except (FileNotFoundError, OSError, ValueError):
+        pass
+    try:
+        with controller._reconcile_lock(timeout=0):
+            if controller.sync_state() != 'synchronized':
+                return False
+            atomic(check_marker, '%.3f' % now, 0o600)
+            try:
+                server = controller.container(SERVER)
+            except (OSError, subprocess.TimeoutExpired, SyncError):
+                return False
+            if (not server or not server.get('State', {}).get('Running')
+                    or server.get('Config', {}).get('Image') != controller.image):
+                return False
+            controller._adopt_container_token(server)
+            try:
+                paths = controller.current_paths()
+            except (SyncError, subprocess.TimeoutExpired, ValueError):
+                return False
+            actual_mounts = _container_media_mounts(server)
+            expected_mounts = _expected_media_mounts(paths)
+            if actual_mounts == expected_mounts:
+                return False
+            controller.status('staged-awaiting-platform-start')
+            diagnostic('auth-paths-change=staged actual=%d desired=%d' % (len(actual_mounts), len(expected_mounts)))
+            return True
+    except SyncError as exc:
+        if str(exc) == 'synchronizer-busy':
+            return False
+        raise
 
 
 def run(mode):
@@ -882,6 +1060,7 @@ def run(mode):
         # status reports, so any failure is recorded and ignored here.
         try:
             promote_storage_change(controller)
+            promote_auth_change(controller)
             controller.consume_staged()
         except Exception:
             diagnostic('status-staged-consume-failed stage=%s traceback=\n%s' % (STAGE, traceback.format_exc()))
@@ -902,9 +1081,10 @@ def run(mode):
         with lock('worker.lock'):
             poll_index = 0
             while not stop_requested and generation() == current:
+                woken = consume_worker_wake()
                 try:
                     controller.reconcile(lambda: not stop_requested and generation() == current,
-                                         steady_poll=poll_index > 0)
+                                         steady_poll=(poll_index > 0 and not woken))
                 except Exception:
                     diagnostic('stage=%s traceback=\n%s' % (STAGE, traceback.format_exc()))
                     # An update failure is terminal for this worker. No automatic
@@ -915,17 +1095,32 @@ def run(mode):
                 for _ in range(POLL_SECONDS):
                     if stop_requested or generation() != current:
                         return 0
+                    if os.path.exists(CONTROL + '/wake'):
+                        break
                     time.sleep(1.0)
         return 0
     with lock('lifecycle.lock'):
         active = bool(generation())
+        if mode in {'start', 'refresh'} and not controller.env.get('TRIM_API_TOKEN') and active and worker_running():
+            if mode == 'refresh' and os.environ.get('TRIM_DATA_ACCESSIBLE_PATHS', '').strip():
+                controller.reconcile(lambda: not os.path.exists(CONTROL + '/stopped'), allow_env_paths=True)
+            request_worker_wake()
+            diagnostic('worker-preserved-and-woken mode=%s' % mode)
+            return 0
         remove(CONTROL + '/enabled')
         with lock('worker.lock'):
             if mode == 'stop':
+                remove(CONTROL + '/wake')
                 atomic(CONTROL + '/stopped', '1', 0o600)
                 return 0
             if mode == 'start' or active:
                 remove(CONTROL + '/stopped')
+                remove(CONTROL + '/wake')
+                if not controller.env.get('TRIM_API_TOKEN'):
+                    try:
+                        controller._adopt_container_token(controller.container(SERVER))
+                    except (OSError, subprocess.TimeoutExpired, SyncError):
+                        pass
                 current = uuid.uuid4().hex
                 atomic(CONTROL + '/enabled', current, 0o600)
                 env = dict(controller.env, LMM_MEDIA_GENERATION=current)
@@ -933,7 +1128,7 @@ def run(mode):
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  start_new_session=True, close_fds=True)
             elif mode == 'refresh':
-                controller.reconcile(lambda: not os.path.exists(CONTROL + '/stopped'))
+                controller.reconcile(lambda: not os.path.exists(CONTROL + '/stopped'), allow_env_paths=True)
             else:
                 raise SyncError('invalid-lifecycle-action')
     return 0

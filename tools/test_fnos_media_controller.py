@@ -3,6 +3,7 @@ ordering and proxy recovery are covered by the separate Compose experiment.
 """
 import copy
 import importlib.util
+import io
 import json
 import os
 import re
@@ -933,6 +934,139 @@ class ControllerTests(unittest.TestCase):
         recorded = log.read_text()
         self.assertLess(len(recorded), 2300)
         self.assertNotIn('private-token', recorded)
+
+    def test_upgrade_callback_starts_reconciler_and_uses_lf_line_endings(self):
+        callback = ROOT / 'fnos/cmd/upgrade_callback'
+        raw = callback.read_bytes()
+        self.assertNotIn(b'\r', raw)
+        text = raw.decode('utf-8')
+        self.assertIn('media_auth_controller.py" start', text)
+
+    def test_query_falls_back_to_nonempty_accessible_paths_without_token_and_preserves_cache_on_empty(self):
+        state = self.root / 'state'
+        media = self.root / 'movies'
+        shows = self.root / 'shows'
+        share = self.root / 'vol2/@appshare/localmediamanager'
+        stderr = io.StringIO()
+        with (patch.dict(m.os.environ, {
+                'TRIM_PKGVAR': str(state),
+                'TRIM_API_TOKEN': '',
+                'TRIM_DATA_SHARE_PATHS': str(share),
+                'TRIM_DATA_ACCESSIBLE_PATHS': f'{share}:{shows}:{media}',
+              }, clear=False),
+              patch.object(m.sys, 'stderr', stderr)):
+            result = m.query()
+        self.assertEqual(result, sorted([str(media), str(shows)]))
+        self.assertEqual((state / 'run/fnos-authorized-media-paths').read_text(), ''.join(p + '\n' for p in sorted([str(media), str(shows)])))
+        self.assertIn('auth-query-fallback reason=missing-cred source=env-paths count=2', stderr.getvalue())
+        self.assertNotIn(str(media), stderr.getvalue())
+
+        stderr_empty = io.StringIO()
+        with (patch.dict(m.os.environ, {
+                'TRIM_PKGVAR': str(state),
+                'TRIM_API_TOKEN': '',
+                'TRIM_DATA_ACCESSIBLE_PATHS': '',
+              }, clear=False),
+              patch.object(m.sys, 'stderr', stderr_empty)):
+            cached = m.query()
+        self.assertEqual(cached, sorted([str(media), str(shows)]))
+        self.assertIn('auth-query-fallback reason=missing-cred source=cache', stderr_empty.getvalue())
+
+    def test_query_api_error_emits_redacted_diagnostic_without_token_or_paths(self):
+        state = self.root / 'state/run'
+        state.mkdir(parents=True)
+        (state / 'fnos-authorized-media-paths').write_text('/vol1/1000/Cached\n')
+        stderr = io.StringIO()
+        with (patch.dict(m.os.environ, {'TRIM_PKGVAR': str(state.parent), 'TRIM_API_TOKEN': 'secret-token-xyz'}, clear=False),
+              patch.object(m, 'unix_request', return_value=(403, b'{"code":200003,"msg":"secret /vol1/1000/Cached"}')),
+              patch.object(m.sys, 'stderr', stderr)):
+            self.assertEqual(m.query(), ['/vol1/1000/Cached'])
+        self.assertIn('auth-query-fallback reason=api-error http=403 api_code=200003', stderr.getvalue())
+        self.assertNotIn('secret-token-xyz', stderr.getvalue())
+        self.assertNotIn('/vol1/1000/Cached', stderr.getvalue())
+
+    def test_reconcile_adopts_container_api_token_in_memory_without_writing_compose(self):
+        self.c.env['TRIM_API_TOKEN'] = ''
+        self.c.server['Config']['Env'].append('TRIM_API_TOKEN=adopted-secret-token')
+        self.c.paths = ['/one']
+        self.c.reconcile()
+        self.assertEqual(self.c.env['TRIM_API_TOKEN'], 'adopted-secret-token')
+        self.assertTrue(self.c.matches(self.c.server, ['/one']))
+        self.assertNotIn('adopted-secret-token', (self.root / 'app/docker/docker-compose.yaml').read_text())
+
+    def test_tokenless_refresh_and_start_preserve_running_worker_and_request_wake(self):
+        (self.root / 'enabled').write_text('live-generation')
+        self.c.env['TRIM_API_TOKEN'] = ''
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(m, 'worker_running', return_value=True),
+              patch.object(self.c, 'reconcile') as reconcile_call,
+              patch.object(m.subprocess, 'Popen') as spawn):
+            self.assertEqual(m.run('refresh'), 0)
+            self.assertEqual(m.run('start'), 0)
+            self.assertEqual(spawn.call_count, 0)
+            self.assertEqual(m.generation(), 'live-generation')
+            self.assertTrue((self.root / 'wake').exists())
+            self.assertEqual(reconcile_call.call_count, 0)
+
+            with patch.dict(m.os.environ, {'TRIM_DATA_ACCESSIBLE_PATHS': '/vol1/1000/Media'}, clear=False):
+                self.assertEqual(m.run('refresh'), 0)
+            reconcile_call.assert_called_once()
+            self.assertTrue(reconcile_call.call_args.kwargs.get('allow_env_paths'))
+            self.assertEqual(spawn.call_count, 0)
+
+            self.c.env['TRIM_API_TOKEN'] = 'fresh-token'
+            self.assertEqual(m.run('refresh'), 0)
+            self.assertEqual(spawn.call_count, 1)
+            self.assertNotEqual(m.generation(), 'live-generation')
+
+    def test_daemon_wakes_immediately_on_wake_marker_and_runs_non_steady_reconcile(self):
+        (self.root / 'enabled').write_text('generation-wake')
+        seen = []
+
+        def fake_reconcile(allowed=lambda: True, steady_poll=False):
+            seen.append(steady_poll)
+            if len(seen) == 1:
+                m.request_worker_wake()
+            else:
+                (self.root / 'enabled').unlink()
+
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.dict(os.environ, {'LMM_MEDIA_GENERATION': 'generation-wake'}),
+              patch.object(m, 'POLL_SECONDS', 60),
+              patch.object(m.time, 'sleep', side_effect=AssertionError('should not sleep when wake marker is set')),
+              patch.object(m, 'Controller', return_value=self.c),
+              patch.object(m, 'trusted_file', return_value=TEMPLATE),
+              patch.object(self.c, 'reconcile', side_effect=fake_reconcile)):
+            self.assertEqual(m.run('daemon'), 0)
+        self.assertEqual(seen, [False, False])
+        self.assertFalse((self.root / 'wake').exists())
+
+    def test_promote_auth_change_detects_drift_rate_limits_and_respects_terminal_state(self):
+        self.c.paths = ['/one']
+        self.c.reconcile()
+        self.assertEqual(self.c.sync_state(), 'synchronized')
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m.os, 'geteuid', return_value=0)):
+            with patch.object(m.time, 'time', return_value=1000.0):
+                self.assertFalse(m.promote_auth_change(self.c))
+                self.assertEqual(self.c.sync_state(), 'synchronized')
+                self.c.paths = ['/two']
+                self.assertFalse(m.promote_auth_change(self.c))
+                self.assertEqual(self.c.sync_state(), 'synchronized')
+            with patch.object(m.time, 'time', return_value=1000.0 + m.STATUS_AUTH_POLL_SECONDS):
+                self.assertTrue(m.promote_auth_change(self.c))
+                self.assertEqual(self.c.sync_state(), 'staged-awaiting-platform-start')
+            self.c.status('synchronization-failed-privileged-reconcile')
+            with patch.object(self.c, 'current_paths', side_effect=AssertionError('must not poll terminal failure')):
+                with patch.object(m.time, 'time', return_value=2000.0):
+                    self.assertFalse(m.promote_auth_change(self.c))
+        with (patch.object(m, 'CONTROL', str(self.root)),
+              patch.object(m.os, 'geteuid', return_value=984),
+              patch.object(self.c, 'current_paths', side_effect=AssertionError('must not poll non-root'))):
+            self.c.status('synchronized')
+            self.assertFalse(m.promote_auth_change(self.c))
 
 
 class NoProjectOwnershipTests(unittest.TestCase):

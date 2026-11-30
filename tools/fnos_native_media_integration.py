@@ -106,6 +106,7 @@ template = (template.replace('${LMM_ORDER_SERVER_IMAGE:?}', image)
             .replace('${LMM_ORDER_EDGE_IMAGE:?}', image.replace('localmediamanager-server:', 'localmediamanager-remote-edge:'))
             .replace('${LMM_ORDER_STATE_ROOT:?}', str(STATE)).replace('${LMM_ORDER_APP_ROOT:?}', str(APP))
             .replace('${LMM_ORDER_SERVER_IPV4:-172.30.247.10}', '172.30.247.10')
+            .replace('      LMM_MEDIA_AUTHORIZED: "0"', '      LMM_MEDIA_AUTHORIZED: "0"\n      TRIM_API_TOKEN: ${TRIM_API_TOKEN:-}')
             .replace('  gateway-check:', '  localmediamanager-gateway-proxy:').replace('    profiles: [gateway-check]\n', ''))
 (CMD / 'media-auth.compose.yaml').write_text(template)
 os.environ.update(TRIM_APPDEST=str(APP), TRIM_PKGVAR=str(STATE), TRIM_API_TOKEN=token)
@@ -210,6 +211,31 @@ try:
         check(inspect_service('localmediamanager-server')['Id'] == server_after_staged and
               inspect_service('localmediamanager-gateway-proxy')['Id'] == gateway_after_staged,
               'STATUS_POLL_DOES_NOT_RECREATE_' + str(poll))
+
+    # Simulate stop/start or NAS reboot with no daemon running: a root status poll
+    # detects official authorization drift, adopts TRIM_API_TOKEN from the running
+    # Server container if absent in status env, and recreates Server + Gateway.
+    media_c_drift = str(APP.parent / 'media-c')
+    desired[:] = [media_c_drift]
+    m.remove(m.CONTROL + '/last-status-auth-check')
+    saved_token = os.environ.pop('TRIM_API_TOKEN', '')
+    server_before_drift = inspect_service('localmediamanager-server')['Id']
+    gateway_before_drift = gateway_id
+    try:
+        check(m.run('status') == 0, 'PRIVILEGED_STATUS_DETECTS_AND_APPLIES_AUTH_DRIFT')
+    finally:
+        if saved_token:
+            os.environ['TRIM_API_TOKEN'] = saved_token
+    server_after_drift = inspect_service('localmediamanager-server')
+    check(server_after_drift['Id'] != server_before_drift, 'STATUS_AUTH_DRIFT_RECREATED_SERVER')
+    check(m.Controller().matches(server_after_drift, desired), 'STATUS_AUTH_DRIFT_MOUNT_APPLIED')
+    check(any(item == 'TRIM_API_TOKEN=' + token for item in server_after_drift['Config']['Env']),
+          'STATUS_AUTH_DRIFT_PRESERVED_CONTAINER_TOKEN')
+    check(json.loads((STATE / 'run/fnos-media-sync-status.json').read_text())['state'] == 'synchronized',
+          'STATUS_AUTH_DRIFT_STATE_SYNCHRONIZED')
+    refreshed_gateway_id = inspect_service('localmediamanager-gateway-proxy')['Id']
+    check(refreshed_gateway_id != gateway_before_drift, 'STATUS_AUTH_DRIFT_RECREATED_GATEWAY')
+    gateway_id = refreshed_gateway_id
 
     media_a = str(APP.parent / 'media-a')
     media_b = str(APP.parent / 'media-b')
