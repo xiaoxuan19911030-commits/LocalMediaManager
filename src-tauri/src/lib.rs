@@ -24,6 +24,8 @@ use std::os::windows::io::AsRawHandle;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+mod playback_relay;
+
 struct BridgeProcess(Mutex<Option<Child>>);
 struct BridgeSessionToken(Mutex<String>);
 struct BridgeLifecycle(Mutex<()>);
@@ -1088,31 +1090,43 @@ fn normalize_media_extension(extension: &str) -> String {
     }
 }
 
+#[cfg(windows)]
+fn remote_player_arguments(
+    player_path: &Path,
+    normalized_extension: &str,
+    relay_url: &str,
+    use_associated_template: bool,
+) -> Vec<String> {
+    if playback_relay::is_xmp_player(player_path) {
+        return vec![playback_relay::encode_thunder_url(relay_url)];
+    }
+    if use_associated_template {
+        default_player_arguments(normalized_extension, relay_url, true)
+    } else {
+        vec![relay_url.to_string()]
+    }
+}
+
 #[tauri::command]
 async fn open_media(player_path: String, source: String, extension: String, remote: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(move || {
             let normalized_extension = normalize_media_extension(&extension);
-            if remote && !(source.starts_with("http://") || source.starts_with("https://")) {
-                return Err("远程播放地址无效。".into());
-            }
-            if !remote && !Path::new(&source).is_file() {
+            if remote {
+                playback_relay::parse_upstream_url(&source).map_err(|_| "远程播放地址无效。".to_string())?;
+            } else if !Path::new(&source).is_file() {
                 return Err("本地视频文件不存在。".into());
             }
-            let (path, arguments) = if !player_path.trim().is_empty() {
+            let (path, use_associated_template) = if !player_path.trim().is_empty() {
                 let path = PathBuf::from(player_path.trim());
-                let arguments = if default_player_for_extension(&normalized_extension).is_some_and(|associated| {
+                let is_associated = default_player_for_extension(&normalized_extension).is_some_and(|associated| {
                     associated.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy())
-                }) {
-                    default_player_arguments(&normalized_extension, &source, remote)
-                } else {
-                    vec![source.clone()]
-                };
-                (path, arguments)
+                });
+                (path, is_associated)
             } else {
                 match default_player_for_extension(&normalized_extension) {
-                    Some(path) => (path, default_player_arguments(&normalized_extension, &source, remote)),
+                    Some(path) => (path, true),
                     None => {
                         use windows_sys::Win32::UI::Shell::{OAIF_ALLOW_REGISTRATION, OPENASINFO, SHOpenWithDialog};
                         let chooser_file = format!("LMM playback{}", normalized_extension);
@@ -1131,11 +1145,36 @@ async fn open_media(player_path: String, source: String, extension: String, remo
                 }
             };
             let exists = path.is_file();
+            if !exists {
+                if std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1") {
+                    let safe_source = if remote {
+                        format!("{}?ticket=REDACTED", source.split('?').next().unwrap_or(&source))
+                    } else {
+                        source.clone()
+                    };
+                    eprintln!(
+                        "PlaybackSourceType={} PlayerPath={} PlayerExists=false LaunchAttempt=true Source={}",
+                        if remote { "HttpStream" } else { "LocalFile" },
+                        path.display(),
+                        safe_source
+                    );
+                }
+                return Err("配置的外部播放器不存在。".into());
+            }
+            let (launch_source, arguments) = if remote {
+                let relay_url = playback_relay::register_remote_stream(&source, &normalized_extension)?;
+                let arguments = remote_player_arguments(&path, &normalized_extension, &relay_url, use_associated_template);
+                (relay_url, arguments)
+            } else if use_associated_template {
+                (source.clone(), default_player_arguments(&normalized_extension, &source, false))
+            } else {
+                (source.clone(), vec![source.clone()])
+            };
             if std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1") {
                 let safe_source = if remote {
-                    format!("{}?ticket=REDACTED", source.split('?').next().unwrap_or(&source))
+                    playback_relay::redact_relay_url(&launch_source)
                 } else {
-                    source.clone()
+                    launch_source
                 };
                 eprintln!(
                     "PlaybackSourceType={} PlayerPath={} PlayerExists={} LaunchAttempt=true Source={}",
@@ -1144,9 +1183,6 @@ async fn open_media(player_path: String, source: String, extension: String, remo
                     exists,
                     safe_source
                 );
-            }
-            if !exists {
-                return Err("配置的外部播放器不存在。".into());
             }
             let child = Command::new(path).args(&arguments).spawn().map_err(|e| format!("外部播放器启动失败：{e}"))?;
             if std::env::var("LMM_DESKTOP_TEST_MODE").ok().as_deref() == Some("1") {
@@ -2041,7 +2077,7 @@ mod tests {
         render_local_scraper_compose, render_local_scraper_env, rotate_log,
     };
     #[cfg(windows)]
-    use super::{expand_player_arguments, format_reveal_argument};
+    use super::{expand_player_arguments, format_reveal_argument, remote_player_arguments};
     use std::{
         fs::{self, OpenOptions},
         path::{Path, PathBuf},
@@ -2141,6 +2177,35 @@ mod tests {
             expand_player_arguments(&template, file, false),
             ["/play", file, "/sopenfrom", "WndExplr", "/sstartfrom", "LocalFile"]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn remote_player_arguments_wrap_xmp_in_thunder_scheme_and_pass_relay_url_to_standard_players() {
+        let relay_url = "http://127.0.0.1:9/stream/0123456789abcdef0123456789abcdef/lmm-01234567.mp4";
+        let xmp_args = remote_player_arguments(
+            Path::new(r"D:\软件\迅雷影音\Xmp\Program\Xmp.exe"),
+            ".mp4",
+            relay_url,
+            true,
+        );
+        assert_eq!(xmp_args, vec![super::playback_relay::encode_thunder_url(relay_url)]);
+
+        let wmp_args = remote_player_arguments(
+            Path::new(r"C:\Program Files\Windows Media Player\wmplayer.exe"),
+            ".mp4",
+            relay_url,
+            false,
+        );
+        assert_eq!(wmp_args, vec![relay_url.to_string()]);
+
+        let pot_args = remote_player_arguments(
+            Path::new(r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe"),
+            ".mp4",
+            relay_url,
+            false,
+        );
+        assert_eq!(pot_args, vec![relay_url.to_string()]);
     }
 
     #[test]
