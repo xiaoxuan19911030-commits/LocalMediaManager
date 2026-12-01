@@ -58,7 +58,7 @@ export function buildScraperComposeYaml(options: ScraperComposeTemplateOptions =
     `      - ${dataDir}/amane-data:/data`,
     '',
     '  metatube:',
-    '    image: ghcr.io/metatube-community/metatube-server:1.4.0',
+    '    image: ghcr.io/metatube-community/metatube-server:latest',
     '    container_name: lmm-metatube',
     '    restart: unless-stopped',
     '    command: ["-dsn", "/config/metatube.db", "-db-auto-migrate"]',

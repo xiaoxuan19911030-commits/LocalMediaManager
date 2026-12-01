@@ -1068,6 +1068,9 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const [dockerBusy, setDockerBusy] = useState(false)
   const [dockerError, setDockerError] = useState('')
   const [dockerProxyUrl, setDockerProxyUrl] = useState('')
+  const [dockerAmanePort, setDockerAmanePort] = useState('18086')
+  const [dockerMetaTubePort, setDockerMetaTubePort] = useState('8080')
+  const [dockerWaitingStart, setDockerWaitingStart] = useState(false)
   const dockerProxyInitializedRef = useRef(false)
   const [ffmpegInstallBusy, setFfmpegInstallBusy] = useState(false)
   const [composeAmanePort, setComposeAmanePort] = useState('18086')
@@ -1075,7 +1078,6 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const [composeProxyUrl, setComposeProxyUrl] = useState('')
   const [composeDataDir, setComposeDataDir] = useState('./scraper-data')
   const [composePreviewOpen, setComposePreviewOpen] = useState(false)
-  const [manualComposeExpanded, setManualComposeExpanded] = useState(false)
   const composeProxyInitializedRef = useRef(false)
   const [fnosScraper, setFnosScraper] = useState<FnosScraperDeployStatus>()
   const [fnosScraperBusy, setFnosScraperBusy] = useState(false)
@@ -1129,8 +1131,11 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     desktopPlatform.getLocalDockerScrapersStatus()
       .then(status => {
         setDockerStatus(status)
+        if (status.dockerRunning) setDockerWaitingStart(false)
         if (!dockerProxyInitializedRef.current) {
           dockerProxyInitializedRef.current = true
+          if (status.amanePort >= 1024) setDockerAmanePort(String(status.amanePort))
+          if (status.metaTubePort >= 1024) setDockerMetaTubePort(String(status.metaTubePort))
           const initialProxy = status.configuredProxy
             || (network.proxyMode === 'Manual' ? network.proxyUrl.trim() : '')
           if (initialProxy) setDockerProxyUrl(initialProxy)
@@ -1139,22 +1144,56 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       .catch((reason: Error) => setDockerError(reason.message))
       .finally(() => setDockerBusy(false))
   }, [capabilities.canManageLocalDockerScrapers, network.proxyMode, network.proxyUrl])
+  useEffect(() => {
+    if (!capabilities.canManageLocalDockerScrapers || !dockerWaitingStart) return
+    let active = true
+    let inFlight = false
+    let ticks = 0
+    const timer = window.setInterval(() => {
+      if (!active || inFlight) return
+      ticks += 1
+      if (ticks > 30) {
+        setDockerWaitingStart(false)
+        return
+      }
+      inFlight = true
+      void desktopPlatform.getLocalDockerScrapersStatus()
+        .then(status => {
+          if (!active) return
+          setDockerStatus(status)
+          if (status.dockerRunning) {
+            setDockerWaitingStart(false)
+            setNotice('Docker Desktop 已就绪，现在可以点击「一键安装并接入」。')
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => { inFlight = false })
+    }, 3_000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [capabilities.canManageLocalDockerScrapers, dockerWaitingStart, setNotice])
   const resolveFnosEffectiveHost = useCallback((status: FnosScraperDeployStatus) => {
+    const isPrivateLanIpv4 = (host: string) =>
+      /^192\.168\.\d+\.\d+$/.test(host) || /^10\.\d+\.\d+\.\d+$/.test(host) || /^172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host)
     const reported = status.hostLanIp.trim()
-    if (reported) return reported
+    let browserOrRemoteHost = ''
     try {
       const runtimeUrl = currentClientRuntime()?.serverUrl
       if (runtimeUrl) {
         const parsed = new URL(runtimeUrl)
         if (parsed.hostname && parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') {
-          return parsed.hostname
+          browserOrRemoteHost = parsed.hostname
         }
       }
     } catch { /* ignore */ }
-    if (typeof window !== 'undefined' && window.location.hostname && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost') {
-      return window.location.hostname
+    if (!browserOrRemoteHost && typeof window !== 'undefined' && window.location.hostname && window.location.hostname !== '127.0.0.1' && window.location.hostname !== 'localhost') {
+      browserOrRemoteHost = window.location.hostname
     }
-    return ''
+    if (reported && isPrivateLanIpv4(reported)) return reported
+    if (browserOrRemoteHost && isPrivateLanIpv4(browserOrRemoteHost)) return browserOrRemoteHost
+    return reported || browserOrRemoteHost
   }, [])
   const applyFnosScraperPreset = useCallback(async (status: FnosScraperDeployStatus) => {
     const host = resolveFnosEffectiveHost(status)
@@ -1311,6 +1350,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     setDockerError('')
     try {
       const msg = await desktopPlatform.launchDockerDesktop()
+      setDockerWaitingStart(true)
       setNotice(msg)
     } catch (reason) {
       setDockerError(reason instanceof Error ? reason.message : String(reason))
@@ -1322,8 +1362,17 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     setDockerBusy(true)
     setDockerError('')
     try {
-      const status = await desktopPlatform.deployLocalDockerScrapers(dockerProxyUrl.trim(), pullLatest)
+      const status = await desktopPlatform.deployLocalDockerScrapers(
+        dockerProxyUrl.trim(),
+        pullLatest,
+        {
+          amanePort: Number.parseInt(dockerAmanePort, 10) || 18086,
+          metaTubePort: Number.parseInt(dockerMetaTubePort, 10) || 8080,
+        },
+      )
       setDockerStatus(status)
+      if (status.amanePort >= 1024) setDockerAmanePort(String(status.amanePort))
+      if (status.metaTubePort >= 1024) setDockerMetaTubePort(String(status.metaTubePort))
       if (status.configuredProxy) setDockerProxyUrl(status.configuredProxy)
       if (status.amaneRunning || status.metaTubeRunning) {
         const nextAmane: AmaneSettings = status.amaneRunning && status.amaneTokenReady
@@ -1363,7 +1412,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       const status = await desktopPlatform.controlLocalDockerScrapers(action)
       setDockerStatus(status)
       setNotice(status.message || 'Docker 操作完成。')
-      if (action === 'start') {
+      if (action === 'start' || action === 'restart') {
         void refreshAmane()
         refreshDiagnostics()
       }
@@ -1497,14 +1546,14 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     {capabilities.canManageLocalDockerScrapers && (
       <SurfaceSection
         title="本机 Docker 刮削服务一键部署（Amane + MetaTube）"
-        description="仅 Windows 桌面端本机模式可用。Amane（18086，多源增强刮削）与 MetaTube（8080，高速备用刮削）会在独立目录运行，自动回填地址与 Token，不影响 LMM 主程序。"
+        description="仅 Windows 桌面端本机模式可用。Amane 与 MetaTube 会在独立目录运行，完成后自动回填地址与 Token。"
         action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={dockerBusy} onClick={refreshDockerScrapers}>{dockerBusy ? '检测中…' : '重新检测'}</Button>}
       >
         <Stack spacing={1.5}>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
             <StatusBadge
-              tone={dockerStatus?.dockerRunning ? 'success' : dockerStatus?.dockerInstalled ? 'warning' : 'neutral'}
-              label={dockerStatus?.dockerRunning ? 'Docker 已就绪' : dockerStatus?.dockerInstalled ? 'Docker 未启动' : '未检测到 Docker Desktop'}
+              tone={!dockerStatus && dockerBusy ? 'info' : dockerStatus?.dockerRunning ? 'success' : dockerStatus?.dockerInstalled ? 'warning' : 'neutral'}
+              label={!dockerStatus && dockerBusy ? '检测 Docker 中…' : dockerStatus?.dockerRunning ? 'Docker 已就绪' : dockerStatus?.dockerInstalled ? 'Docker 未启动' : '未检测到 Docker Desktop'}
             />
             <StatusBadge
               tone={dockerStatus?.amaneRunning ? 'success' : dockerStatus?.amaneExists ? 'warning' : 'neutral'}
@@ -1525,15 +1574,20 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               </Typography>
             </Stack>
           )}
-          {!dockerStatus?.dockerInstalled && (
+          {dockerWaitingStart && !dockerBusy && (
+            <Stack spacing={0.5}>
+              <LinearProgress/>
+              <Typography variant="caption" color="primary.main">
+                正在等待 Docker Desktop 启动就绪，就绪后会自动启用部署按钮…
+              </Typography>
+            </Stack>
+          )}
+          {dockerStatus && !dockerStatus.dockerInstalled && (
             <Alert
               severity="info"
               action={<Button size="small" color="inherit" variant="outlined" onClick={() => openExternalLink('https://www.docker.com/products/docker-desktop/')}>下载 Docker Desktop</Button>}
             >
-              <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.25 }}>还没有安装 Docker Desktop？（仅用内置 JavBus 直连时无需安装）</Typography>
-              <Typography variant="caption" component="div">
-                三步搞定本机刮削器：1) 点击右侧下载并安装 Docker Desktop；2) 打开 Docker Desktop 等待右下角鲸鱼图标就绪；3) 回到这里点「重新检测 → 一键安装并接入」即可全自动完成。
-              </Typography>
+              未检测到 Docker Desktop（仅用内置 JavBus 时无需安装）；安装并启动后点击「重新检测」即可一键部署。
             </Alert>
           )}
           {dockerStatus?.dockerInstalled && !dockerStatus.dockerRunning && (
@@ -1541,13 +1595,36 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
               severity="warning"
               action={<Button size="small" color="inherit" variant="outlined" disabled={dockerBusy} onClick={() => void launchDesktopDocker()}>一键启动 Docker Desktop</Button>}
             >
-              已安装 Docker Desktop，但后台服务尚未启动。可点击右侧「一键启动 Docker Desktop」，待托盘鲸鱼图标就绪后点「重新检测」。
+              已安装 Docker Desktop，但后台服务尚未启动。可点击右侧「一键启动 Docker Desktop」。
+            </Alert>
+          )}
+          {dockerStatus && !dockerStatus.composeExists && (dockerStatus.amaneExists || dockerStatus.metaTubeExists) && (
+            <Alert severity="info">
+              检测到本机已存在同名容器（lmm-amane 或 lmm-metatube）；如需改由此处一键托管，请先在 Docker Desktop 移除旧容器。
             </Alert>
           )}
           {dockerError && <Alert severity="error">{dockerError}</Alert>}
           {dockerStatus?.message && !dockerError && dockerStatus.dockerInstalled && (
             <Typography variant="body2" color="text.secondary">{dockerStatus.message}</Typography>
           )}
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}>
+            <TextField
+              size="small"
+              type="number"
+              label="Amane 端口"
+              value={dockerAmanePort}
+              disabled={dockerBusy}
+              onChange={event => setDockerAmanePort(event.target.value)}
+            />
+            <TextField
+              size="small"
+              type="number"
+              label="MetaTube 端口"
+              value={dockerMetaTubePort}
+              disabled={dockerBusy}
+              onChange={event => setDockerMetaTubePort(event.target.value)}
+            />
+          </Box>
           <TextField
             size="small"
             fullWidth
@@ -1556,7 +1633,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             value={dockerProxyUrl}
             disabled={dockerBusy}
             onChange={event => setDockerProxyUrl(event.target.value)}
-            helperText="留空则直连或跟随透明代理；填写 127.0.0.1 会自动映射为 host.docker.internal（请确认代理软件已开「允许局域网连接」）。"
+            helperText="留空则直连；填 127.0.0.1 会自动映射为 host.docker.internal（请确认代理软件已开「允许局域网连接」）。"
           />
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
             <Button
@@ -1579,16 +1656,16 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
                   </Button>
                 )}
                 <Button size="small" variant="outlined" color="warning" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('remove')}>移除容器</Button>
+                {dockerStatus.stackDir && (
+                  <Button size="small" variant="text" onClick={() => desktopPlatform.openDirectory(dockerStatus.stackDir).catch((reason: Error) => setNotice(reason.message))}>
+                    打开数据目录
+                  </Button>
+                )}
               </>
             )}
             <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void importDockerScraperArchive()}>
               导入离线镜像 (.tar)
             </Button>
-            {dockerStatus?.stackDir && (
-              <Button size="small" variant="text" onClick={() => desktopPlatform.openDirectory(dockerStatus.stackDir).catch((reason: Error) => setNotice(reason.message))}>
-                打开数据目录
-              </Button>
-            )}
           </Stack>
         </Stack>
       </SurfaceSection>
@@ -1596,7 +1673,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     {!capabilities.canManageLocalDockerScrapers && fnosScraper?.supported && (
       <SurfaceSection
         title="一键部署 NAS 刮削服务（Amane + MetaTube）"
-        description="专为飞牛 fnOS 打造：在 NAS 后台独立创建 Docker 项目 `lmm-scraper`（与 LMM 主程序完全隔离，升级或卸载 LMM 不会删除刮削数据），并在完成后自动识别 NAS 局域网 IP 与 Amane Token 填入保存。"
+        description="在 NAS 后台独立部署 Amane（多源刮削）与 MetaTube（备用刮削），与 LMM 主程序隔离，完成后自动回填地址与 Token。"
         action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={fnosScraperBusy} onClick={() => refreshFnosScrapers(true)}>{fnosScraperBusy ? '刷新中…' : '刷新状态'}</Button>}
       >
         <Stack spacing={1.5}>
@@ -1617,12 +1694,11 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             {fnosScraper.amaneTokenReady && <Chip size="small" color="success" variant="outlined" label="Amane Token 已就绪"/>}
             {fnosScraper.hostLanIp && <Chip size="small" variant="outlined" label={`NAS IP：${fnosScraper.hostLanIp}`}/>}
           </Stack>
-          <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2, bgcolor: 'action.hover' }}>
-            <Typography variant="caption" color="text.secondary" component="div">
-              • <strong>Amane</strong>（端口 {fnosAmanePort || '18086'}）：多源增强刮削与高画质封面/演员补全。<br/>
-              • <strong>MetaTube</strong>（端口 {fnosMetaTubePort || '8080'}）：高速稳定备用刮削服务。两者按需一键启用，均不支持直连外网时请在下方填入代理地址。
-            </Typography>
-          </Paper>
+          {!fnosScraper.composeExists && (fnosScraper.amaneExists || fnosScraper.metaTubeExists) && (
+            <Alert severity="info">
+              检测到宿主机已存在同名容器（lmm-amane 或 lmm-metatube）；如需改由此处一键托管，请先在飞牛 Docker 移除旧容器。
+            </Alert>
+          )}
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1 }}>
             <TextField
               size="small"
@@ -1686,16 +1762,13 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
                 <Button size="small" variant="outlined" color="warning" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('remove')}>移除容器</Button>
               </>
             )}
-            <Button size="small" variant="text" onClick={() => setManualComposeExpanded(value => !value)}>
-              {manualComposeExpanded ? '收起手动 YAML 备用模板' : '展开手动 YAML 备用模板'}
-            </Button>
           </Stack>
         </Stack>
       </SurfaceSection>
     )}
-    {!capabilities.canManageLocalDockerScrapers && (!fnosScraper?.supported || manualComposeExpanded) && (
+    {!capabilities.canManageLocalDockerScrapers && fnosScraper !== undefined && !fnosScraper.supported && (
       <SurfaceSection
-        title={fnosScraper?.supported ? '手动部署刮削服务模板（备用方案）' : 'NAS 独立部署刮削服务模板（Amane + MetaTube）'}
+        title="NAS 独立部署刮削服务模板（Amane + MetaTube）"
         description="如果你使用群晖 / 绿联 / 威联通等通用 NAS，或希望手工管理容器，可按下方模板在 Docker Compose 新建独立项目 `lmm-scraper`。"
       >
         <Stack spacing={1.5}>
@@ -1764,37 +1837,17 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </Stack>
       </SurfaceSection>
     )}
-    <SurfaceSection title="外部同步服务" description="Amane / MetaTube 为独立外部服务（无需放入软件目录，点右侧「设置」查看获取与接入说明），JavBus 为内置直连来源。连接检测按需触发，测试操作不会写入影片数据库。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
+    <SurfaceSection title="外部同步服务" description="Amane / MetaTube 支持上方一键部署自动接入；JavBus 为内置直连来源，连接检测按需触发。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
       <Stack spacing={1}>
         <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
-          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
-            <Stack spacing={0.75}>
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>获取与接入说明</Typography>
-              <Typography variant="caption" color="text.secondary" component="div">
-                1. Amane 是第三方独立开源服务，**不要放进 LMM 安装目录或 plugins 文件夹**；需单独部署运行（推荐 Docker 镜像 `ghcr.io/sqzw-x/amane:latest`，或按官方项目页在 Windows / NAS 启动）。<br/>
-                2. 下面填写部署后的访问地址（例如本机 `http://127.0.0.1:5800/` 或 NAS `http://&lt;NAS_IP&gt;:5800/`），并填入 Amane 数据目录中生成的 API Token。<br/>
-                3. 保存插件设置后点击「测试同步」；局域网地址会自动直连，不走代理。
-              </Typography>
-              <Button size="small" variant="outlined" sx={{ alignSelf: 'flex-start' }} onClick={() => openExternalLink('https://github.com/sqzw-x/amane')}>打开 Amane 项目页</Button>
-            </Stack>
-          </Paper>
-          <TextField size="small" fullWidth label="Amane 服务地址" placeholder="http://127.0.0.1:5800/" value={amane.baseUrl} onChange={event => setAmane({ ...amane, baseUrl: event.target.value })}/>
-          <TextField size="small" fullWidth label="API Token" type="password" autoComplete="new-password" helperText="用于认证任务 API 和受保护图片请求。" value={amane.apiToken} onChange={event => setAmane({ ...amane, apiToken: event.target.value })}/>
+          <TextField size="small" fullWidth label="Amane 服务地址" placeholder="http://127.0.0.1:18086/" value={amane.baseUrl} onChange={event => setAmane({ ...amane, baseUrl: event.target.value })}/>
+          <TextField size="small" fullWidth label="API Token" type="password" autoComplete="new-password" helperText="一键部署会自动填入；如需手工部署或排障，请查看安装与配置指南。" value={amane.apiToken} onChange={event => setAmane({ ...amane, apiToken: event.target.value })}/>
+          <Button size="small" variant="text" sx={{ alignSelf: 'flex-start' }} onClick={() => openExternalLink('https://github.com/sqzw-x/amane')}>打开 Amane 项目页</Button>
         </PluginRow>
         <PluginRow title="MetaTube 同步服务" description="备用同步服务：影片搜索、演员、标签、封面和图片。" status={statusFor('MetaTube', Boolean(metaTube.baseUrl.trim()))} tone={statusTone(statusFor('MetaTube', Boolean(metaTube.baseUrl.trim())))} enabled={metaTube.enabled} onEnabledChange={enabled => setMetaTube({ ...metaTube, enabled })} expanded={expandedPlugin === 'metatube'} onToggle={() => setExpandedPlugin(expandedPlugin === 'metatube' ? '' : 'metatube')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={refreshDiagnostics}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('MetaTube', bridge.testMetaTube(metaTube))}>测试同步</Button></>}>
-          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }}>
-            <Stack spacing={0.75}>
-              <Typography variant="body2" sx={{ fontWeight: 700 }}>获取与接入说明</Typography>
-              <Typography variant="caption" color="text.secondary" component="div">
-                1. MetaTube 是第三方独立刮削后端，**不要放进 LMM 安装目录或 plugins 文件夹**；需单独运行（推荐 Docker 镜像 `ghcr.io/metatube-community/metatube-server:latest`，或从官方 Releases 下载可执行文件启动）。<br/>
-                2. 下面填写它的 HTTP 服务地址（例如本机 `http://127.0.0.1:8080/` 或 NAS `http://&lt;NAS_IP&gt;:5801/`）。<br/>
-                3. 保存插件设置后点击「测试同步」；局域网地址会自动直连，不走代理。
-              </Typography>
-            </Stack>
-          </Paper>
-          <TextField size="small" fullWidth label="服务地址" placeholder="http://127.0.0.1:8080/" value={metaTube.baseUrl} onChange={event => setMetaTube({ ...metaTube, baseUrl: event.target.value })}/>
+          <TextField size="small" fullWidth label="服务地址" placeholder="http://127.0.0.1:8080/" helperText="一键部署会自动填入；如需手工部署或查看端口说明，请参考安装与配置指南。" value={metaTube.baseUrl} onChange={event => setMetaTube({ ...metaTube, baseUrl: event.target.value })}/>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            <Button size="small" variant="outlined" onClick={() => openExternalLink('https://github.com/metatube-community/metatube-sdk-go')}>打开 MetaTube 项目页</Button>
+            <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/metatube-community/metatube-sdk-go')}>打开 MetaTube 项目页</Button>
             <Button size="small" variant="outlined" disabled={!metaTube.baseUrl.trim()} onClick={() => openExternalLink(metaTube.baseUrl)}>打开服务</Button>
           </Stack>
         </PluginRow>

@@ -275,12 +275,14 @@ export interface LocalDockerScrapersStatus {
   dockerVersion: string
   stackDir: string
   composeExists: boolean
+  amanePort: number
   amaneExists: boolean
   amaneRunning: boolean
   amaneStatus: string
   amaneUrl: string
   amaneTokenReady: boolean
   amaneToken: string
+  metaTubePort: number
   metaTubeExists: boolean
   metaTubeRunning: boolean
   metaTubeStatus: string

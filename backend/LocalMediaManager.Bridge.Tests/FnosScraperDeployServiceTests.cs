@@ -84,6 +84,37 @@ public sealed class FnosScraperDeployServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task GetStatusOverlaysPendingRequestWhenStatusSnapshotBelongsToOlderRequest()
+    {
+        Directory.CreateDirectory(runDir);
+        await File.WriteAllTextAsync(Path.Combine(runDir, "scraper-deploy-status.json"), JsonSerializer.Serialize(new
+        {
+            projectName = "lmm-scraper",
+            state = "succeeded",
+            stage = "status-refreshed",
+            action = "status",
+            requestId = "old-status-req",
+            hostLanIp = "192.168.1.88",
+            amanePort = 18086,
+            metaTubePort = 8080,
+            updatedAt = 123456,
+        }));
+
+        var service = new FnosScraperDeployService("/vol1/1000/@appdata/localmediamanager/data", runDir);
+        FnosScraperDeployStatusDto enqueued = await service.EnqueueActionAsync(
+            new FnosScraperDeployCommand("deploy", 18088, 8082, ""),
+            CancellationToken.None);
+        Assert.Equal("queued", enqueued.State);
+
+        FnosScraperDeployStatusDto polled = await service.GetStatusAsync(false, CancellationToken.None);
+        Assert.Equal("queued", polled.State);
+        Assert.Equal("deploy", polled.Action);
+        Assert.Equal(enqueued.RequestId, polled.RequestId);
+        Assert.Equal(18088, polled.AmanePort);
+        Assert.Equal(8082, polled.MetaTubePort);
+    }
+
+    [Fact]
     public async Task NonFnosEnvironmentDisablesNasScraperDeploy()
     {
         var service = new FnosScraperDeployService(null, runDir);

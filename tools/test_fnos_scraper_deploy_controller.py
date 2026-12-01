@@ -54,10 +54,22 @@ class ScraperDeployValidationTests(unittest.TestCase):
         self.assertIn('name: lmm-scraper', yaml_text)
         self.assertIn('container_name: lmm-amane', yaml_text)
         self.assertIn('container_name: lmm-metatube', yaml_text)
+        self.assertIn('ghcr.io/metatube-community/metatube-server:latest', yaml_text)
         self.assertIn('./amane-data:/data', yaml_text)
         self.assertIn('./metatube-data:/config', yaml_text)
         self.assertNotIn('localmediamanager-server', yaml_text)
         self.assertEqual(s.render_scraper_env('http://192.168.1.50:7890'), 'SCRAPER_PROXY=http://192.168.1.50:7890\n')
+
+    def test_usable_ipv4_rejects_tun_cgnat_and_docker_bridge(self):
+        self.assertTrue(s._usable_ipv4('192.168.1.50'))
+        self.assertTrue(s._usable_ipv4('10.0.0.20'))
+        self.assertFalse(s._usable_ipv4('127.0.0.1'))
+        self.assertFalse(s._usable_ipv4('169.254.1.2'))
+        self.assertFalse(s._usable_ipv4('198.18.0.1'))
+        self.assertFalse(s._usable_ipv4('198.19.255.1'))
+        self.assertFalse(s._usable_ipv4('100.64.0.1'))
+        self.assertFalse(s._usable_ipv4('172.17.0.1'))
+        self.assertIn('同名容器', s.format_docker_failure('创建失败', subprocess.CompletedProcess([], 1, '', 'Conflict. The container name "/lmm-amane" is already in use by container abc')))
 
 
 class ScraperDeployExecutionTests(unittest.TestCase):
@@ -99,6 +111,7 @@ class ScraperDeployExecutionTests(unittest.TestCase):
         }), encoding='utf-8')
 
         with (patch.object(s, 'run_docker', side_effect=fake_docker),
+              patch.object(s, 'wait_http_ready', return_value=True),
               patch.object(s, 'detect_host_lan_ip', return_value='192.168.1.88')):
             rc = s.process_request(str(self.pkgvar))
 

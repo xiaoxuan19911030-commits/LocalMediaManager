@@ -28,9 +28,18 @@ export const desktopPlatform = {
     requireLocalDockerScraperControl()
     return invoke<string>('launch_docker_desktop')
   },
-  deployLocalDockerScrapers: async (proxyUrl?: string, pullLatest = false) => {
+  deployLocalDockerScrapers: async (
+    proxyUrl?: string,
+    pullLatest = false,
+    ports?: { amanePort?: number; metaTubePort?: number },
+  ) => {
     requireLocalDockerScraperControl()
-    return invoke<LocalDockerScrapersStatus>('deploy_local_docker_scrapers', { proxyUrl: proxyUrl ?? '', pullLatest })
+    return invoke<LocalDockerScrapersStatus>('deploy_local_docker_scrapers', {
+      proxyUrl: proxyUrl ?? '',
+      pullLatest,
+      amanePort: ports?.amanePort,
+      metaTubePort: ports?.metaTubePort,
+    })
   },
   controlLocalDockerScrapers: async (action: 'start' | 'stop' | 'restart' | 'remove') => {
     requireLocalDockerScraperControl()

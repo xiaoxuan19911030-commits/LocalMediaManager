@@ -17,7 +17,9 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 import uuid
 
 PROJECT = 'localmediamanager'
@@ -25,7 +27,7 @@ SCRAPER_PROJECT = 'lmm-scraper'
 AMANE_CONTAINER = 'lmm-amane'
 METATUBE_CONTAINER = 'lmm-metatube'
 AMANE_IMAGE = 'ghcr.io/sqzw-x/amane:latest'
-METATUBE_IMAGE = 'ghcr.io/metatube-community/metatube-server:1.4.0'
+METATUBE_IMAGE = 'ghcr.io/metatube-community/metatube-server:latest'
 DEFAULT_AMANE_PORT = 18086
 DEFAULT_METATUBE_PORT = 8080
 ALLOWED_ACTIONS = {'deploy', 'start', 'stop', 'restart', 'pull', 'remove', 'status'}
@@ -237,20 +239,51 @@ def _sync_token_file(run_dir, token_path):
 def _usable_ipv4(candidate):
     if not candidate or ':' in candidate:
         return False
-    if candidate.startswith('127.') or candidate.startswith('169.254.') or candidate == '0.0.0.0':
+    parts = candidate.split('.')
+    if len(parts) != 4:
+        return False
+    try:
+        octets = [int(p) for p in parts]
+    except ValueError:
+        return False
+    if any(o < 0 or o > 255 for o in octets):
+        return False
+    a, b, _, _ = octets
+    if a == 0 or a == 127:
+        return False
+    if a == 169 and b == 254:
+        return False
+    # Reject Clash/proxy fake-ip TUN ranges (198.18.0.0/15) and CGNAT (100.64.0.0/10)
+    if a == 198 and b in (18, 19):
+        return False
+    if a == 100 and 64 <= b <= 127:
+        return False
+    # Reject default docker0 bridge (172.17.0.0/16) and standard Docker bridge subnets
+    if a == 172 and b == 17:
         return False
     return True
 
 
+def _lan_priority(ip):
+    if ip.startswith('192.168.'):
+        return 0
+    if ip.startswith('10.'):
+        return 1
+    if ip.startswith('172.'):
+        return 2
+    return 3
+
+
 def detect_host_lan_ip():
+    candidates = []
     for target in (('192.0.2.1', 80), ('10.255.255.255', 1)):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             sock.settimeout(0.5)
             sock.connect(target)
             ip = sock.getsockname()[0]
-            if _usable_ipv4(ip):
-                return ip
+            if _usable_ipv4(ip) and ip not in candidates:
+                candidates.append(ip)
         except OSError:
             pass
         finally:
@@ -259,11 +292,15 @@ def detect_host_lan_ip():
         out = subprocess.run(['hostname', '-I'], capture_output=True, text=True, timeout=3)
         if out.returncode == 0:
             for item in out.stdout.split():
-                if _usable_ipv4(item.strip()):
-                    return item.strip()
+                ip = item.strip()
+                if _usable_ipv4(ip) and ip not in candidates:
+                    candidates.append(ip)
     except (OSError, subprocess.TimeoutExpired):
         pass
-    return ''
+    if not candidates:
+        return ''
+    candidates.sort(key=_lan_priority)
+    return candidates[0]
 
 
 def run_docker(args, cwd=None, timeout=30):
@@ -282,14 +319,34 @@ def run_docker(args, cwd=None, timeout=30):
 def format_docker_failure(prefix, result):
     raw = (result.stderr or '').strip() or (result.stdout or '').strip()
     cleaned = safe_text(raw)
-    if 'address already in use' in cleaned.lower() or 'port is already allocated' in cleaned.lower():
+    lower = cleaned.lower()
+    if 'is already in use by container' in lower or 'conflict. the container name' in lower:
+        return f'{prefix}：宿主机已存在同名容器（lmm-amane 或 lmm-metatube），请先在飞牛 Docker 删除旧的手动同名容器后再试。'
+    if 'address already in use' in lower or 'port is already allocated' in lower:
         return f'{prefix}：目标端口已被其他容器或服务占用，请更换 Amane/MetaTube 端口后重试。'
-    if 'timeout' in cleaned.lower() or 'i/o timeout' in cleaned.lower() or 'tls' in cleaned.lower() or 'connection refused' in cleaned.lower():
+    if 'timeout' in lower or 'i/o timeout' in lower or 'tls' in lower or 'connection refused' in lower:
         return f'{prefix}：连接 ghcr.io 拉取镜像超时，请检查 NAS 网络或在飞牛 Docker「本地镜像」导入刮削镜像后重试。'
     clipped = cleaned[:320]
     if not clipped:
         return f'{prefix}（退出码 {result.returncode}）'
     return f'{prefix}：{clipped}'
+
+
+def wait_http_ready(url, deadline):
+    """Poll a local loopback HTTP endpoint until listening (any HTTP status < 500)."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    while time.monotonic() < deadline:
+        try:
+            with opener.open(url, timeout=2.0) as resp:
+                if resp.status < 500:
+                    return True
+        except urllib.error.HTTPError as err:
+            if err.code < 500:
+                return True
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return False
 
 
 def inspect_container(name):
@@ -413,18 +470,32 @@ def process_request(pkgvar):
             raw_text = pathlib.Path(req_path).read_text(encoding='utf-8')
         except FileNotFoundError:
             return 0
-        try:
-            os.unlink(req_path)
-        except FileNotFoundError:
-            pass
         req = validate_request(json.loads(raw_text))
         action = req['action']
         req_id = req['requestId']
 
         if action == 'status':
+            try:
+                os.unlink(req_path)
+            except FileNotFoundError:
+                pass
             st = inspect_state(pkgvar, state='succeeded', stage='status-refreshed', action=action, request_id=req_id)
             write_status(pkgvar, st)
             return 0
+
+        # Persist active running status before unlinking request.json so UI polls never race back to an older completed status.
+        write_status(pkgvar, inspect_state(
+            pkgvar,
+            state='running',
+            stage='checking-docker',
+            message='正在检查 NAS Docker 服务环境…',
+            action=action,
+            request_id=req_id,
+        ))
+        try:
+            os.unlink(req_path)
+        except FileNotFoundError:
+            pass
 
         stack_dir = os.path.join(pkgvar, 'scraper')
         compose_path = os.path.join(stack_dir, 'docker-compose.yml')
@@ -435,7 +506,6 @@ def process_request(pkgvar):
             st = inspect_state(pkgvar, state='running', stage=stage_name, message=msg, action=action, request_id=req_id)
             write_status(pkgvar, st)
 
-        report_progress('checking-docker', '正在检查 NAS Docker 服务环境…')
         info_res = run_docker(['info', '--format', '{{.ServerVersion}}'], timeout=10)
         if info_res.returncode != 0:
             raise ScraperError(format_docker_failure('Docker 引擎未就绪', info_res))
@@ -470,13 +540,24 @@ def process_request(pkgvar):
                     break
                 time.sleep(0.5)
 
+            report_progress('waiting-ready', 'Token 已生成，正在等待 Amane 与 MetaTube HTTP 接口就绪…')
+            ready_deadline = time.monotonic() + 20.0
+            amane_ready = wait_http_ready(f'http://127.0.0.1:{req["amanePort"]}/api/health', ready_deadline)
+            meta_ready = wait_http_ready(f'http://127.0.0.1:{req["metaTubePort"]}/', min(time.monotonic() + 8.0, ready_deadline))
+
+            token_ok = _sync_token_file(run_dir, token_path)
+            done_msg = (
+                '已在 NAS 独立部署并启动 Amane 与 MetaTube，接口均已就绪，将自动回填保存。'
+                if token_ok and amane_ready and meta_ready
+                else '容器已启动并读取到 Token，服务仍在最后预热（若首次测通失败，稍候几秒再试即可）。'
+                if token_ok
+                else '容器已启动，Amane 正在初始化 Token，请数秒后点击「刷新状态」。'
+            )
             final_st = inspect_state(
                 pkgvar,
                 state='succeeded',
                 stage='completed',
-                message='已在 NAS 独立部署并启动 Amane 与 MetaTube；如地址与 Token 已就绪将自动回填保存。'
-                if _sync_token_file(run_dir, token_path)
-                else '容器已启动，Amane 正在初始化 Token，请数秒后点击「刷新状态」。',
+                message=done_msg,
                 action=action,
                 request_id=req_id,
             )
@@ -491,6 +572,10 @@ def process_request(pkgvar):
             res = run_docker([*compose_args, 'up', '-d'], cwd=stack_dir, timeout=180)
             if res.returncode != 0:
                 raise ScraperError(format_docker_failure('启动刮削容器失败', res))
+            ready_deadline = time.monotonic() + 15.0
+            ap, mp = read_ports_from_compose(compose_path)
+            wait_http_ready(f'http://127.0.0.1:{ap}/api/health', ready_deadline)
+            wait_http_ready(f'http://127.0.0.1:{mp}/', min(time.monotonic() + 5.0, ready_deadline))
             msg = '已启动 Amane 与 MetaTube 容器。'
         elif action == 'stop':
             report_progress('stopping-containers', '正在停止 NAS 刮削容器…')

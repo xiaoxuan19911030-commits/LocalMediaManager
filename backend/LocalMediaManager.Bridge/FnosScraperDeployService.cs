@@ -97,7 +97,44 @@ public sealed partial class FnosScraperDeployService
         }
 
         PersistedStatus? current = await ReadPersistedStatusAsync(token);
+        ScraperRequestPayload? pending = await ReadPendingRequestAsync(token);
         string amaneToken = await ReadAmaneTokenAsync(token);
+        if (pending is not null
+            && !string.Equals(current?.RequestId, pending.RequestId, StringComparison.Ordinal))
+        {
+            string hostIp = current?.HostLanIp ?? "";
+            int amanePort = pending.AmanePort is >= 1024 and <= 65535 ? pending.AmanePort : DefaultAmanePort;
+            int metaTubePort = pending.MetaTubePort is >= 1024 and <= 65535 ? pending.MetaTubePort : DefaultMetaTubePort;
+            return new FnosScraperDeployStatusDto(
+                Supported: true,
+                ProjectName: DefaultProjectName,
+                StackDir: current?.StackDir ?? "",
+                ComposeExists: current?.ComposeExists ?? false,
+                DockerAvailable: current?.DockerAvailable ?? true,
+                DockerVersion: current?.DockerVersion ?? "",
+                State: "queued",
+                Stage: "queued",
+                Action: pending.Action,
+                RequestId: pending.RequestId,
+                HostLanIp: hostIp,
+                AmanePort: amanePort,
+                MetaTubePort: metaTubePort,
+                AmaneUrl: BuildServiceUrl(hostIp, amanePort),
+                AmaneExists: current?.AmaneExists ?? false,
+                AmaneRunning: current?.AmaneRunning ?? false,
+                AmaneStatus: current?.AmaneStatus ?? "排队中",
+                AmaneTokenReady: !string.IsNullOrWhiteSpace(amaneToken),
+                AmaneToken: amaneToken,
+                MetaTubeUrl: BuildServiceUrl(hostIp, metaTubePort),
+                MetaTubeExists: current?.MetaTubeExists ?? false,
+                MetaTubeRunning: current?.MetaTubeRunning ?? false,
+                MetaTubeStatus: current?.MetaTubeStatus ?? "排队中",
+                ConfiguredProxy: pending.ProxyUrl,
+                Message: DescribeQueuedAction(pending.Action),
+                Error: "",
+                UpdatedAt: DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        }
+
         if (current is null)
         {
             return new FnosScraperDeployStatusDto(
@@ -107,8 +144,8 @@ public sealed partial class FnosScraperDeployService
                 ComposeExists: false,
                 DockerAvailable: false,
                 DockerVersion: "",
-                State: requestRefresh || File.Exists(RequestFilePath) ? "queued" : "idle",
-                Stage: requestRefresh || File.Exists(RequestFilePath) ? "waiting-host-poll" : "idle",
+                State: requestRefresh ? "queued" : "idle",
+                Stage: requestRefresh ? "waiting-host-poll" : "idle",
                 Action: "status",
                 RequestId: "",
                 HostLanIp: "",
@@ -131,6 +168,31 @@ public sealed partial class FnosScraperDeployService
         }
 
         return ToDto(current, amaneToken);
+    }
+
+    private static string DescribeQueuedAction(string action) => action switch
+    {
+        "deploy" => "已提交 NAS 一键部署任务（约 15～90 秒，首次拉取镜像需视网络耗时），系统正在后台自动创建独立项目 lmm-scraper…",
+        "pull" => "已提交更新刮削镜像任务，系统正在后台拉取并重启容器…",
+        "start" => "已提交启动 NAS 刮削容器任务…",
+        "stop" => "已提交停止 NAS 刮削容器任务…",
+        "restart" => "已提交重启 NAS 刮削容器任务…",
+        "remove" => "已提交移除 NAS 刮削容器任务（数据目录会保留）…",
+        _ => "正在排队执行 NAS 刮削器操作…",
+    };
+
+    private async Task<ScraperRequestPayload?> ReadPendingRequestAsync(CancellationToken token)
+    {
+        if (!File.Exists(RequestFilePath))
+            return null;
+        try
+        {
+            string raw = await File.ReadAllTextAsync(RequestFilePath, token);
+            return JsonSerializer.Deserialize<ScraperRequestPayload>(raw, JsonOptions);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (JsonException) { return null; }
     }
 
     public async Task<FnosScraperDeployStatusDto> EnqueueActionAsync(FnosScraperDeployCommand command, CancellationToken token)

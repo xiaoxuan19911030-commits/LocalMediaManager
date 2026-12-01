@@ -134,27 +134,68 @@
 
 ### 3. 一键部署 Amane + MetaTube 刮削器（Windows & NAS）
 
-**Amane**（多源增强刮削与演员/高画质图补全）与 **MetaTube**（高速备用刮削后端）均作为独立容器运行，**与 LMM 主程序完全隔离**（LMM 升级或卸载不会丢失它们的配置和数据，平时不看剧也能按需启停）：
+**Amane**（多源增强刮削与演员/高画质图补全）与 **MetaTube**（高速备用刮削后端）均作为独立容器运行，**不要放进 LMM 安装目录或 `plugins` 文件夹**——它们与 LMM 主程序完全隔离（LMM 升级或卸载不会丢失它们的配置和数据，平时不用也能按需启停）。
+
+> [!NOTE]
+> **关于新版本升级**：LMM 主程序内的「检查更新」目前只检查 LMM 本身的发布版本，不会弹窗提示第三方刮削器升级；但一键部署的 Amane（`ghcr.io/sqzw-x/amane:latest`）与 MetaTube（`ghcr.io/metatube-community/metatube-server:latest`）均跟踪 `:latest` 最新标签，在飞牛 Docker「镜像」页可看到上游新版本提示，也可以直接在 LMM 一键卡片里点击 **「更新镜像」** 一键拉新。
 
 #### 场景 A：Windows 纯电脑端（最傻瓜化）
-1. 在电脑上安装并启动 [**Docker Desktop**](https://www.docker.com/products/docker-desktop/)（如已安装但没开，直接在插件中心点 **「一键启动 Docker Desktop」**）。
+1. 在电脑上安装并启动 [**Docker Desktop**](https://www.docker.com/products/docker-desktop/)（如已安装但没开，直接在插件中心点 **「一键启动 Docker Desktop」**，软件会自动等待其就绪）。
 2. 打开 LMM **「设置 → 插件中心 → 本机 Docker 刮削服务一键部署」**：
+   - 默认端口分别为 Amane `18086`、MetaTube `8080`；如本机端口被占用，可直接在该卡片上修改端口。
    - 如需容器走代理，填入本机代理地址（如 `http://127.0.0.1:7890`，软件会自动转换为容器可用的 `http://host.docker.internal:7890`）。
-   - 点击 **「一键安装并接入」**，稍候片刻软件会自动创建容器、读取 Amane Token、回填地址 **`http://127.0.0.1:18086/`** 与 **`http://127.0.0.1:8080/`** 并自动保存接入！
+   - 点击 **「一键安装并接入」**，稍候片刻软件会自动创建容器、读取 Amane Token 并等待接口就绪，回填 `http://127.0.0.1:<端口>/` 与 Token 并自动保存接入。
    - 后续随时可在同一张卡片里点击 **启动 / 停止 / 重启 / 更新镜像 / 移除容器**（或导入 `.tar` 离线镜像）。
 
 #### 场景 B：飞牛 fnOS NAS 端（全新一键部署！）
 1. 在网页端（或已连上 NAS 的 Windows 桌面端）打开 **「设置 → 插件中心 → 一键部署 NAS 刮削服务（Amane + MetaTube）」**。
-2. 默认端口分别为 Amane `18086`、MetaTube `8080`；如需外网代理，填入局域网 HTTP 代理地址。
+2. 默认端口分别为 Amane `18086`、MetaTube `8080`；如需外网代理，填入局域网 HTTP 代理地址（不支持 `socks5://`）。
 3. 点击 **「一键部署并接入 NAS 刮削器」**：
-   - 后台会在 NAS 独立创建名为 **`lmm-scraper`** 的 Docker Compose 项目；
-   - 部署成功后**自动获取你的 NAS 局域网 IP 与 Amane API Token**，自动回填 `http://<NAS_IP>:18086/`、`http://<NAS_IP>:8080/` 与 Token 并测试保存！
+   - 后台会在 NAS 独立创建名为 **`lmm-scraper`** 的 Docker Compose 项目（注意：如果你之前自己建过同名容器 `lmm-amane` / `lmm-metatube`，请先删除旧同名容器以免冲突）；
+   - 等接口就绪后**自动获取你的 NAS 局域网 IP 与 Amane API Token**，回填 `http://<NAS_IP>:18086/`、`http://<NAS_IP>:8080/` 与 Token 并保存。
 
-#### 场景 C：群晖 / 威联通 / 绿联等通用 NAS 手动 Compose 部署（备用）
-1. 在「设置 → 插件中心」下方的手动模板中，点击 **「下载 docker-compose.yml」**（或 **「一键复制 Compose 模板」**）。
-2. 在 NAS Docker 的 Compose 页面新建项目，**项目名称建议填 `lmm-scraper`**，粘贴或导入模板并启动。
-3. 启动几秒后，到项目目录下的 **`<项目路径>/scraper-data/amane-data/token`** 查看生成的一串 Token（如果你在模板中修改了数据目录前缀 `<自定义>`，路径为 `<项目路径>/<自定义>/amane-data/token`）。
-4. 回到 LMM 插件中心填入 `http://<NAS_IP>:18086/`、Token 与 `http://<NAS_IP>:8080/`，点「测试同步」并保存。
+#### 场景 C：群晖 / 威联通 / 绿联等通用 NAS 手动 Compose 部署
+1. 通用 Docker NAS 在「设置 → 插件中心」可点 **「下载 docker-compose.yml」**（或展开下方完整 YAML 手动新建），在 NAS Docker Compose 新建独立项目 **`lmm-scraper`** 并启动。
+2. 启动几秒后，到项目目录下的 **`<项目路径>/scraper-data/amane-data/token`** 查看生成的一串 Token（若改过数据目录前缀 `<自定义>`，路径为 `<项目路径>/<自定义>/amane-data/token`）。
+3. 回到 LMM 插件中心展开「Amane 增强同步」和「MetaTube 同步服务」，填入 `http://<NAS_IP>:18086/`、Token 与 `http://<NAS_IP>:8080/`，点 **「测试同步」** 并保存。
+
+<details>
+<summary>手动 Docker Compose YAML 参考模板（推荐项目名：<code>lmm-scraper</code>）</summary>
+
+```yaml
+name: lmm-scraper
+
+services:
+  amane:
+    image: ghcr.io/sqzw-x/amane:latest
+    container_name: lmm-amane
+    restart: unless-stopped
+    ports:
+      - "18086:8000"
+    environment:
+      AMANE_DATA_DIR: /data
+      AMANE_LOG_DIR: /data/logs
+      # 如需容器代理，取消下面三行注释并改为实际 HTTP 代理地址（勿填 socks5://）
+      # HTTP_PROXY: "http://192.168.1.50:7890"
+      # HTTPS_PROXY: "http://192.168.1.50:7890"
+      # NO_PROXY: "localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+    volumes:
+      - ./scraper-data/amane-data:/data
+
+  metatube:
+    image: ghcr.io/metatube-community/metatube-server:latest
+    container_name: lmm-metatube
+    restart: unless-stopped
+    command: ["-dsn", "/config/metatube.db", "-db-auto-migrate"]
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+    volumes:
+      - ./scraper-data/metatube-data:/config
+```
+
+</details>
 
 ---
 

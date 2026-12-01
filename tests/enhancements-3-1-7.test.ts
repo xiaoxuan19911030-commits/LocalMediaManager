@@ -11,7 +11,7 @@ test('buildScraperComposeYaml generates valid compose template with optional pro
   const plain = buildScraperComposeYaml({ amanePort: 18086, metaTubePort: 8080, dataDir: './scraper-data' })
   assert.match(plain, /^name:\s+lmm-scraper/m)
   assert.match(plain, /image:\s+ghcr\.io\/sqzw-x\/amane:latest/)
-  assert.match(plain, /image:\s+ghcr\.io\/metatube-community\/metatube-server:1\.4\.0/)
+  assert.match(plain, /image:\s+ghcr\.io\/metatube-community\/metatube-server:latest/)
   assert.match(plain, /"18086:8000"/)
   assert.match(plain, /"8080:8080"/)
   assert.match(plain, /\.\/scraper-data\/amane-data:\/data/)

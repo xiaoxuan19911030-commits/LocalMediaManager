@@ -1422,18 +1422,35 @@ struct LocalDockerScrapersStatus {
     docker_version: String,
     stack_dir: String,
     compose_exists: bool,
+    amane_port: u16,
     amane_exists: bool,
     amane_running: bool,
     amane_status: String,
     amane_url: String,
     amane_token_ready: bool,
     amane_token: String,
+    meta_tube_port: u16,
     meta_tube_exists: bool,
     meta_tube_running: bool,
     meta_tube_status: String,
     meta_tube_url: String,
     configured_proxy: String,
     message: String,
+}
+
+fn validate_local_scraper_ports(amane_port: Option<u16>, meta_tube_port: Option<u16>) -> Result<(u16, u16), String> {
+    let amane = amane_port.unwrap_or(18086);
+    let metatube = meta_tube_port.unwrap_or(8080);
+    if amane < 1024 {
+        return Err(format!("Amane 端口无效（{amane}），请填写 1024～65535 之间的端口。"));
+    }
+    if metatube < 1024 {
+        return Err(format!("MetaTube 端口无效（{metatube}），请填写 1024～65535 之间的端口。"));
+    }
+    if amane == metatube {
+        return Err("Amane 与 MetaTube 端口不能相同。".into());
+    }
+    Ok((amane, metatube))
 }
 
 fn normalize_container_proxy_url(proxy_url: &str) -> Result<Option<String>, String> {
@@ -1492,50 +1509,63 @@ fn normalize_container_proxy_url(proxy_url: &str) -> Result<Option<String>, Stri
     Ok(Some(out))
 }
 
-fn render_local_scraper_compose() -> &'static str {
-    concat!(
-        "name: lmm-scrapers\n\n",
-        "services:\n",
-        "  amane:\n",
-        "    image: ghcr.io/sqzw-x/amane:latest\n",
-        "    container_name: lmm-amane\n",
-        "    restart: unless-stopped\n",
-        "    ports:\n",
-        "      - \"127.0.0.1:18086:8000\"\n",
-        "    environment:\n",
-        "      AMANE_DATA_DIR: /data\n",
-        "      AMANE_LOG_DIR: /data/logs\n",
-        "      HTTP_PROXY: ${SCRAPER_PROXY:-}\n",
-        "      HTTPS_PROXY: ${SCRAPER_PROXY:-}\n",
-        "      NO_PROXY: localhost,127.0.0.1,host.docker.internal\n",
-        "      TZ: Asia/Shanghai\n",
-        "    extra_hosts:\n",
-        "      - \"host.docker.internal:host-gateway\"\n",
-        "    volumes:\n",
-        "      - ./amane-data:/data\n\n",
-        "  metatube:\n",
-        "    image: ghcr.io/metatube-community/metatube-server:1.4.0\n",
-        "    container_name: lmm-metatube\n",
-        "    restart: unless-stopped\n",
-        "    command: [\"-dsn\", \"/config/metatube.db\", \"-db-auto-migrate\"]\n",
-        "    ports:\n",
-        "      - \"127.0.0.1:8080:8080\"\n",
-        "    environment:\n",
-        "      PORT: \"8080\"\n",
-        "      HTTP_PROXY: ${SCRAPER_PROXY:-}\n",
-        "      HTTPS_PROXY: ${SCRAPER_PROXY:-}\n",
-        "      NO_PROXY: localhost,127.0.0.1,host.docker.internal\n",
-        "      TZ: Asia/Shanghai\n",
-        "    extra_hosts:\n",
-        "      - \"host.docker.internal:host-gateway\"\n",
-        "    volumes:\n",
-        "      - ./metatube-data:/config\n",
+fn render_local_scraper_compose_with_ports(amane_port: u16, meta_tube_port: u16) -> String {
+    format!(
+        concat!(
+            "name: lmm-scrapers\n\n",
+            "services:\n",
+            "  amane:\n",
+            "    image: ghcr.io/sqzw-x/amane:latest\n",
+            "    container_name: lmm-amane\n",
+            "    restart: unless-stopped\n",
+            "    ports:\n",
+            "      - \"127.0.0.1:{amane_port}:8000\"\n",
+            "    environment:\n",
+            "      AMANE_DATA_DIR: /data\n",
+            "      AMANE_LOG_DIR: /data/logs\n",
+            "      HTTP_PROXY: ${{SCRAPER_PROXY:-}}\n",
+            "      HTTPS_PROXY: ${{SCRAPER_PROXY:-}}\n",
+            "      NO_PROXY: localhost,127.0.0.1,host.docker.internal\n",
+            "      TZ: Asia/Shanghai\n",
+            "    extra_hosts:\n",
+            "      - \"host.docker.internal:host-gateway\"\n",
+            "    volumes:\n",
+            "      - ./amane-data:/data\n\n",
+            "  metatube:\n",
+            "    image: ghcr.io/metatube-community/metatube-server:latest\n",
+            "    container_name: lmm-metatube\n",
+            "    restart: unless-stopped\n",
+            "    command: [\"-dsn\", \"/config/metatube.db\", \"-db-auto-migrate\"]\n",
+            "    ports:\n",
+            "      - \"127.0.0.1:{meta_tube_port}:8080\"\n",
+            "    environment:\n",
+            "      PORT: \"8080\"\n",
+            "      HTTP_PROXY: ${{SCRAPER_PROXY:-}}\n",
+            "      HTTPS_PROXY: ${{SCRAPER_PROXY:-}}\n",
+            "      NO_PROXY: localhost,127.0.0.1,host.docker.internal\n",
+            "      TZ: Asia/Shanghai\n",
+            "    extra_hosts:\n",
+            "      - \"host.docker.internal:host-gateway\"\n",
+            "    volumes:\n",
+            "      - ./metatube-data:/config\n",
+        ),
+        amane_port = amane_port,
+        meta_tube_port = meta_tube_port,
     )
+}
+
+fn render_local_scraper_compose() -> String {
+    render_local_scraper_compose_with_ports(18086, 8080)
 }
 
 fn render_local_scraper_env(container_proxy: Option<&str>) -> String {
     let val = container_proxy.unwrap_or("").trim();
     format!("SCRAPER_PROXY={val}\n")
+}
+
+fn render_local_scraper_env_with_ports(container_proxy: Option<&str>, amane_port: u16, meta_tube_port: u16) -> String {
+    let val = container_proxy.unwrap_or("").trim();
+    format!("SCRAPER_PROXY={val}\nAMANE_PORT={amane_port}\nMETATUBE_PORT={meta_tube_port}\n")
 }
 
 fn read_configured_proxy_from_env(content: &str) -> String {
@@ -1546,6 +1576,130 @@ fn read_configured_proxy_from_env(content: &str) -> String {
         }
     }
     String::new()
+}
+
+fn read_port_from_env(content: &str, key: &str, default_port: u16) -> u16 {
+    let prefix = format!("{key}=");
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(value) = trimmed.strip_prefix(&prefix) {
+            let cleaned = value.trim().trim_matches('"').trim_matches('\'');
+            if let Ok(port) = cleaned.parse::<u16>() {
+                if port >= 1024 {
+                    return port;
+                }
+            }
+        }
+    }
+    default_port
+}
+
+fn is_http_ready_status(buf: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(buf);
+    let first_line = text.lines().next().unwrap_or("");
+    if !first_line.starts_with("HTTP/") {
+        return false;
+    }
+    first_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .is_some_and(|code| (100..500).contains(&code))
+}
+
+fn parse_reg_query_value(stdout: &str, value_name: &str) -> Option<String> {
+    let target = value_name.trim().to_ascii_lowercase();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((name_part, rest)) = trimmed.split_once(char::is_whitespace) else {
+            continue;
+        };
+        if !name_part.eq_ignore_ascii_case(&target) {
+            continue;
+        }
+        let rest_trimmed = rest.trim_start();
+        for reg_type in ["REG_SZ", "REG_EXPAND_SZ"] {
+            if let Some(after_type) = rest_trimmed.strip_prefix(reg_type) {
+                if after_type.starts_with(char::is_whitespace) {
+                    let val = after_type.trim().trim_matches('"').trim();
+                    if !val.is_empty() {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn docker_install_root_from_cli(cli_path: &Path) -> Option<PathBuf> {
+    let bin_dir = cli_path.parent()?;
+    let resources_dir = bin_dir.parent()?;
+    let install_root = resources_dir.parent()?;
+    if bin_dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+        && resources_dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("resources"))
+    {
+        return Some(install_root.to_path_buf());
+    }
+    None
+}
+
+fn collect_docker_install_roots(
+    cli_in_path: Option<&Path>,
+    registry_roots: &[String],
+    program_files: Option<&str>,
+    program_files_x86: Option<&str>,
+    local_app_data: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_unique = |candidate: PathBuf| {
+        let key = candidate.to_string_lossy().to_ascii_lowercase();
+        if !key.is_empty() && seen.insert(key) {
+            roots.push(candidate);
+        }
+    };
+    if let Some(cli) = cli_in_path {
+        if let Some(root) = docker_install_root_from_cli(cli) {
+            push_unique(root);
+        }
+    }
+    for raw in registry_roots {
+        let trimmed = raw.trim().trim_matches('"');
+        if !trimmed.is_empty() {
+            push_unique(PathBuf::from(trimmed));
+        }
+    }
+    for root in [program_files, program_files_x86].into_iter().flatten() {
+        let trimmed = root.trim();
+        if !trimmed.is_empty() {
+            push_unique(PathBuf::from(trimmed).join("Docker").join("Docker"));
+        }
+    }
+    if let Some(local) = local_app_data {
+        let trimmed = local.trim();
+        if !trimmed.is_empty() {
+            push_unique(PathBuf::from(trimmed).join("Docker"));
+        }
+    }
+    roots
+}
+
+fn find_docker_desktop_in_roots(roots: &[PathBuf]) -> Option<PathBuf> {
+    roots
+        .iter()
+        .map(|root| root.join("Docker Desktop.exe"))
+        .find(|path| path.is_file())
+}
+
+fn find_docker_cli_in_roots(roots: &[PathBuf]) -> Option<PathBuf> {
+    roots
+        .iter()
+        .map(|root| root.join("resources").join("bin").join("docker.exe"))
+        .find(|path| path.is_file())
 }
 
 fn parse_docker_inspect_running_status(raw: &str) -> (bool, bool, String) {
@@ -1590,14 +1744,95 @@ fn ensure_desktop_local_mode(app: &AppHandle) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn find_executable_in_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn query_windows_registry_value(key: &str, value_name: &str) -> Option<String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new("reg.exe")
+        .args(["query", key, "/v", value_name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_reg_query_value(&text, value_name)
+}
+
+#[cfg(windows)]
+fn discover_docker_install_roots() -> Vec<PathBuf> {
+    let cli_in_path = find_executable_in_path("docker.exe");
+    let mut registry_roots = Vec::new();
+    for (key, value_name) in [
+        (r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Docker Desktop", "InstallLocation"),
+        (r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Docker Desktop", "InstallLocation"),
+        (r"HKLM\SOFTWARE\Docker Inc.\Docker\1.0", "AppPath"),
+    ] {
+        if let Some(val) = query_windows_registry_value(key, value_name) {
+            registry_roots.push(val);
+        }
+    }
+    let program_files = std::env::var("ProgramFiles").ok();
+    let program_files_x86 = std::env::var("ProgramFiles(x86)").ok();
+    let local_app_data = std::env::var("LOCALAPPDATA").ok();
+    collect_docker_install_roots(
+        cli_in_path.as_deref(),
+        &registry_roots,
+        program_files.as_deref(),
+        program_files_x86.as_deref(),
+        local_app_data.as_deref(),
+    )
+}
+
+#[cfg(windows)]
+fn resolve_docker_cli_executable() -> PathBuf {
+    if let Some(cli) = find_executable_in_path("docker.exe") {
+        return cli;
+    }
+    if let Some(cli) = find_docker_cli_in_roots(&discover_docker_install_roots()) {
+        return cli;
+    }
+    PathBuf::from("docker")
+}
+
+#[cfg(windows)]
 fn run_docker_command(cwd: Option<&Path>, args: &[&str]) -> Result<std::process::Output, std::io::Error> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = Command::new("docker");
+    let docker_exe = resolve_docker_cli_executable();
+    let mut cmd = Command::new(&docker_exe);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
+    if let Some(bin_dir) = docker_exe.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let existing = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = std::env::split_paths(&existing).collect();
+        let bin_key = bin_dir.to_string_lossy().to_ascii_lowercase();
+        if !dirs.iter().any(|d| d.to_string_lossy().to_ascii_lowercase() == bin_key) {
+            dirs.insert(0, bin_dir.to_path_buf());
+            if let Ok(joined) = std::env::join_paths(dirs) {
+                cmd.env("PATH", joined);
+            }
+        }
+    }
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -1627,9 +1862,10 @@ fn inspect_local_docker_scrapers(app: &AppHandle, message: String) -> Result<Loc
     let amane_token = fs::read_to_string(&token_path)
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let configured_proxy = fs::read_to_string(&env_path)
-        .map(|s| read_configured_proxy_from_env(&s))
-        .unwrap_or_default();
+    let env_text = fs::read_to_string(&env_path).unwrap_or_default();
+    let configured_proxy = read_configured_proxy_from_env(&env_text);
+    let amane_port = read_port_from_env(&env_text, "AMANE_PORT", 18086);
+    let meta_tube_port = read_port_from_env(&env_text, "METATUBE_PORT", 8080);
 
     let mut status = LocalDockerScrapersStatus {
         docker_installed: false,
@@ -1637,31 +1873,41 @@ fn inspect_local_docker_scrapers(app: &AppHandle, message: String) -> Result<Loc
         docker_version: String::new(),
         stack_dir: stack.to_string_lossy().to_string(),
         compose_exists: compose_path.is_file(),
+        amane_port,
         amane_exists: false,
         amane_running: false,
         amane_status: "未创建".into(),
-        amane_url: "http://127.0.0.1:18086/".into(),
+        amane_url: format!("http://127.0.0.1:{amane_port}/"),
         amane_token_ready: !amane_token.is_empty(),
         amane_token,
+        meta_tube_port,
         meta_tube_exists: false,
         meta_tube_running: false,
         meta_tube_status: "未创建".into(),
-        meta_tube_url: "http://127.0.0.1:8080/".into(),
+        meta_tube_url: format!("http://127.0.0.1:{meta_tube_port}/"),
         configured_proxy,
         message,
     };
 
-    let version_out = match run_docker_command(None, &["--version"]) {
-        Ok(out) if out.status.success() => out,
-        _ => {
+    let docker_cli_present = matches!(run_docker_command(None, &["--version"]), Ok(ref out) if out.status.success());
+    let docker_app_present = find_docker_desktop_in_roots(&discover_docker_install_roots()).is_some();
+    if !docker_cli_present {
+        if docker_app_present {
+            status.docker_installed = true;
             if status.message.is_empty() {
-                status.message = "未检测到 Docker Desktop，请先安装并启动后再一键部署。".into();
+                status.message = "已检测到 Docker Desktop，但后台服务尚未启动；可点击「一键启动 Docker Desktop」。".into();
             }
-            return Ok(status);
+        } else if status.message.is_empty() {
+            status.message = "未检测到 Docker Desktop，请先安装并启动后再一键部署。".into();
         }
-    };
+        return Ok(status);
+    }
+    if let Ok(version_out) = run_docker_command(None, &["--version"]) {
+        if version_out.status.success() {
+            status.docker_version = String::from_utf8_lossy(&version_out.stdout).trim().to_string();
+        }
+    }
     status.docker_installed = true;
-    status.docker_version = String::from_utf8_lossy(&version_out.stdout).trim().to_string();
 
     let info_out = run_docker_command(None, &["info", "--format", "{{.ServerVersion}}"]);
     if !matches!(info_out, Ok(ref out) if out.status.success()) {
@@ -1695,6 +1941,38 @@ fn inspect_local_docker_scrapers(app: &AppHandle, message: String) -> Result<Loc
     Ok(status)
 }
 
+fn classify_docker_failure_message(prefix: &str, msg: &str, exit_code: i32) -> String {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("is already in use by container") || lower.contains("conflict. the container name") {
+        return format!("{prefix}：本机 Docker 已存在同名容器（lmm-amane 或 lmm-metatube），请先在 Docker Desktop 删除旧的手动同名容器后再试。");
+    }
+    if lower.contains("port is already allocated")
+        || lower.contains("ports are not available")
+        || lower.contains("address already in use")
+        || lower.contains("only one usage of each socket address")
+    {
+        return format!("{prefix}：端口已被本机其他程序占用，请在上方修改 Amane 或 MetaTube 端口后重试。");
+    }
+    let clipped: String = msg.trim().chars().take(360).collect();
+    if clipped.is_empty() {
+        return format!("{prefix}（退出码 {exit_code}）");
+    }
+    let network_hint = if (lower.contains("timeout")
+        || lower.contains("tls")
+        || lower.contains("eof")
+        || lower.contains("dial tcp")
+        || lower.contains("connection refused")
+        || lower.contains("context deadline exceeded")
+        || lower.contains("failed to resolve reference"))
+        && !prefix.contains("ghcr.io")
+    {
+        "（如拉取 ghcr.io 超时，请确认 Docker Desktop 代理网络或使用「导入离线镜像 (.tar)」）"
+    } else {
+        ""
+    };
+    format!("{prefix}{network_hint}：{clipped}")
+}
+
 #[cfg(windows)]
 fn format_docker_failure(prefix: &str, out: &std::process::Output) -> String {
     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -1703,12 +1981,60 @@ fn format_docker_failure(prefix: &str, out: &std::process::Output) -> String {
     } else {
         err
     };
-    let clipped: String = msg.chars().take(360).collect();
-    if clipped.is_empty() {
-        format!("{prefix}（退出码 {}）", out.status.code().unwrap_or(-1))
-    } else {
-        format!("{prefix}：{clipped}")
+    classify_docker_failure_message(prefix, &msg, out.status.code().unwrap_or(-1))
+}
+
+#[cfg(windows)]
+fn wait_local_http_ready(port: u16, path: &str, timeout: Duration) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let deadline = Instant::now() + timeout;
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    while Instant::now() < deadline {
+        if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            if stream.write_all(request.as_bytes()).is_ok() {
+                let mut buf = [0u8; 64];
+                if let Ok(n) = stream.read(&mut buf) {
+                    if is_http_ready_status(&buf[..n]) {
+                        return true;
+                    }
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(500));
     }
+    false
+}
+
+#[cfg(windows)]
+fn wait_for_local_scrapers_ready(stack: &Path, amane_port: u16, meta_tube_port: u16) -> (bool, bool) {
+    let (_, amane_running, _) = inspect_docker_container("lmm-amane");
+    let (_, metatube_running, _) = inspect_docker_container("lmm-metatube");
+    let amane_ready = if amane_running {
+        let token_path = stack.join("amane-data").join("token");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(tok) = fs::read_to_string(&token_path) {
+                if !tok.trim().is_empty() {
+                    break;
+                }
+            }
+            if !inspect_docker_container("lmm-amane").1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        wait_local_http_ready(amane_port, "/api/health", Duration::from_secs(15))
+    } else {
+        false
+    };
+    let metatube_ready = if metatube_running {
+        wait_local_http_ready(meta_tube_port, "/", Duration::from_secs(8))
+    } else {
+        false
+    };
+    (amane_ready, metatube_ready)
 }
 
 #[tauri::command]
@@ -1731,11 +2057,14 @@ async fn deploy_local_docker_scrapers(
     app: AppHandle,
     proxy_url: Option<String>,
     pull_latest: Option<bool>,
+    amane_port: Option<u16>,
+    meta_tube_port: Option<u16>,
 ) -> Result<LocalDockerScrapersStatus, String> {
     ensure_desktop_local_mode(&app)?;
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(move || {
+            let (a_port, m_port) = validate_local_scraper_ports(amane_port, meta_tube_port)?;
             let container_proxy = normalize_container_proxy_url(proxy_url.as_deref().unwrap_or(""))?;
             let version_ok = matches!(run_docker_command(None, &["--version"]), Ok(ref o) if o.status.success());
             if !version_ok {
@@ -1756,9 +2085,15 @@ async fn deploy_local_docker_scrapers(
             fs::create_dir_all(stack.join("metatube-data"))
                 .map_err(|e| format!("无法创建 MetaTube 数据目录：{e}"))?;
 
-            fs::write(stack.join("docker-compose.yml"), render_local_scraper_compose())
+            fs::write(
+                stack.join("docker-compose.yml"),
+                render_local_scraper_compose_with_ports(a_port, m_port),
+            )
                 .map_err(|e| format!("写入 docker-compose.yml 失败：{e}"))?;
-            fs::write(stack.join(".env"), render_local_scraper_env(container_proxy.as_deref()))
+            fs::write(
+                stack.join(".env"),
+                render_local_scraper_env_with_ports(container_proxy.as_deref(), a_port, m_port),
+            )
                 .map_err(|e| format!("写入 .env 失败：{e}"))?;
 
             if pull_latest.unwrap_or(false) {
@@ -1772,24 +2107,17 @@ async fn deploy_local_docker_scrapers(
             let up_out = run_docker_command(Some(&stack), &["compose", "up", "-d"])
                 .map_err(|e| format!("执行 docker compose up 失败：{e}"))?;
             if !up_out.status.success() {
-                return Err(format_docker_failure("启动刮削容器失败（如拉取 ghcr.io 超时，请先确认代理网络或导入离线镜像包）", &up_out));
+                return Err(format_docker_failure("启动刮削容器失败", &up_out));
             }
 
-            let token_path = stack.join("amane-data").join("token");
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < deadline {
-                if let Ok(tok) = fs::read_to_string(&token_path) {
-                    if !tok.trim().is_empty() {
-                        break;
-                    }
-                }
-                thread::sleep(Duration::from_millis(500));
-            }
+            let (amane_ready, metatube_ready) = wait_for_local_scrapers_ready(&stack, a_port, m_port);
 
             let status = inspect_local_docker_scrapers(&app, String::new())?;
             let msg = if status.amane_running && status.meta_tube_running {
-                if status.amane_token_ready {
-                    "已一键部署并启动 Amane 与 MetaTube，Token 已就绪。".into()
+                if status.amane_token_ready && amane_ready && metatube_ready {
+                    "已一键部署并启动 Amane 与 MetaTube，接口与 Token 均已就绪。".into()
+                } else if status.amane_token_ready {
+                    "容器已启动并取得 Token，服务仍在预热，将自动尝试回填接入。".into()
                 } else {
                     "容器已启动，Amane 正在初始化 Token，请几秒后点「重新检测」。".into()
                 }
@@ -1803,7 +2131,7 @@ async fn deploy_local_docker_scrapers(
     }
     #[cfg(not(windows))]
     {
-        let _ = (proxy_url, pull_latest);
+        let _ = (proxy_url, pull_latest, amane_port, meta_tube_port);
         Err("仅 Windows 桌面端支持此功能。".into())
     }
 }
@@ -1836,16 +2164,8 @@ async fn launch_docker_desktop(app: AppHandle) -> Result<String, String> {
     ensure_desktop_local_mode(&app)?;
     #[cfg(windows)]
     {
-        let program_files = std::env::var("ProgramFiles").ok();
-        let program_files_x86 = std::env::var("ProgramFiles(x86)").ok();
-        let local_app_data = std::env::var("LOCALAPPDATA").ok();
-        let candidates = docker_desktop_candidates(
-            program_files.as_deref(),
-            program_files_x86.as_deref(),
-            local_app_data.as_deref(),
-        );
-        let Some(exe) = find_docker_desktop_executable_in(&candidates) else {
-            return Err("未在系统默认安装目录找到 Docker Desktop.exe，请先安装 Docker Desktop 或从开始菜单手动打开。".into());
+        let Some(exe) = find_docker_desktop_in_roots(&discover_docker_install_roots()) else {
+            return Err("未找到 Docker Desktop.exe（已检查当前安装目录及默认路径），请先安装 Docker Desktop 或从开始菜单手动打开。".into());
         };
         Command::new(&exe)
             .stdin(Stdio::null())
@@ -1853,7 +2173,7 @@ async fn launch_docker_desktop(app: AppHandle) -> Result<String, String> {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|error| format!("启动 Docker Desktop 失败：{error}"))?;
-        Ok("正在启动 Docker Desktop，请等待系统托盘鲸鱼图标变为就绪状态后点击「重新检测」。".into())
+        Ok("正在启动 Docker Desktop，软件将自动等待后台服务就绪。".into())
     }
     #[cfg(not(windows))]
     {
@@ -1890,7 +2210,20 @@ async fn control_local_docker_scrapers(
             if !out.status.success() {
                 return Err(format_docker_failure("执行 Docker 操作失败", &out));
             }
-            inspect_local_docker_scrapers(&app, label.into())
+            let final_message = if action == "start" || action == "restart" {
+                let env_text = fs::read_to_string(stack.join(".env")).unwrap_or_default();
+                let a_port = read_port_from_env(&env_text, "AMANE_PORT", 18086);
+                let m_port = read_port_from_env(&env_text, "METATUBE_PORT", 8080);
+                let (amane_ready, metatube_ready) = wait_for_local_scrapers_ready(&stack, a_port, m_port);
+                if amane_ready && metatube_ready {
+                    format!("{label} 接口已就绪。")
+                } else {
+                    format!("{label} 服务仍在预热，可稍后点「重新检测」。")
+                }
+            } else {
+                label.into()
+            };
+            inspect_local_docker_scrapers(&app, final_message)
         })
         .await
         .map_err(|error| format!("控制本机 Docker 刮削服务异常：{error}"))?
@@ -2125,11 +2458,15 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApprovedDialogPaths, build_binary_candidates, check_missing_vc_dlls, decode_percent_utf8,
-        is_local_media_manager_health, migration_args_for_data_root,
-        normalize_container_proxy_url, normalize_media_extension,
-        parse_docker_inspect_running_status, read_configured_proxy_from_env,
-        render_local_scraper_compose, render_local_scraper_env, rotate_log,
+        ApprovedDialogPaths, build_binary_candidates, check_missing_vc_dlls,
+        classify_docker_failure_message, collect_docker_install_roots, decode_percent_utf8,
+        docker_install_root_from_cli, find_docker_cli_in_roots, find_docker_desktop_in_roots,
+        is_http_ready_status, is_local_media_manager_health, migration_args_for_data_root,
+        normalize_container_proxy_url, normalize_media_extension, parse_docker_inspect_running_status,
+        parse_reg_query_value, read_configured_proxy_from_env, read_port_from_env,
+        render_local_scraper_compose, render_local_scraper_compose_with_ports,
+        render_local_scraper_env, render_local_scraper_env_with_ports, rotate_log,
+        validate_local_scraper_ports,
     };
     #[cfg(windows)]
     use super::{expand_player_arguments, format_reveal_argument, remote_player_arguments};
@@ -2322,7 +2659,7 @@ mod tests {
     fn scraper_compose_and_env_rendering_include_amane_metatube_and_proxy() {
         let compose = render_local_scraper_compose();
         assert!(compose.contains("ghcr.io/sqzw-x/amane:latest"));
-        assert!(compose.contains("ghcr.io/metatube-community/metatube-server:1.4.0"));
+        assert!(compose.contains("ghcr.io/metatube-community/metatube-server:latest"));
         assert!(compose.contains("127.0.0.1:18086:8000"));
         assert!(compose.contains("127.0.0.1:8080:8080"));
         assert!(compose.contains("host.docker.internal:host-gateway"));
@@ -2375,5 +2712,96 @@ mod tests {
             parse_docker_inspect_running_status(""),
             (false, false, "未创建".to_string())
         );
+    }
+
+    #[test]
+    fn scraper_port_validation_and_custom_port_rendering_work_and_keep_legacy_env_compat() {
+        assert_eq!(validate_local_scraper_ports(None, None).unwrap(), (18086, 8080));
+        assert_eq!(validate_local_scraper_ports(Some(28086), Some(28080)).unwrap(), (28086, 28080));
+        assert!(validate_local_scraper_ports(Some(80), Some(8080)).is_err());
+        assert!(validate_local_scraper_ports(Some(18086), Some(443)).is_err());
+        assert!(validate_local_scraper_ports(Some(18086), Some(18086)).is_err());
+
+        let compose = render_local_scraper_compose_with_ports(28086, 28080);
+        assert!(compose.contains("\"127.0.0.1:28086:8000\""));
+        assert!(compose.contains("\"127.0.0.1:28080:8080\""));
+
+        let env = render_local_scraper_env_with_ports(Some("http://host.docker.internal:7890"), 28086, 28080);
+        assert_eq!(read_port_from_env(&env, "AMANE_PORT", 18086), 28086);
+        assert_eq!(read_port_from_env(&env, "METATUBE_PORT", 8080), 28080);
+        assert_eq!(read_configured_proxy_from_env(&env), "http://host.docker.internal:7890");
+        // Legacy .env without port variables still falls back cleanly.
+        assert_eq!(read_port_from_env("SCRAPER_PROXY=\n", "AMANE_PORT", 18086), 18086);
+        assert_eq!(read_port_from_env("SCRAPER_PROXY=\nAMANE_PORT=80\n", "AMANE_PORT", 18086), 18086);
+    }
+
+    #[test]
+    fn http_ready_status_accepts_sub_500_responses_and_rejects_server_errors() {
+        assert!(is_http_ready_status(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"));
+        assert!(is_http_ready_status(b"HTTP/1.1 404 Not Found\r\n\r\n"));
+        assert!(!is_http_ready_status(b"HTTP/1.1 502 Bad Gateway\r\n\r\n"));
+        assert!(!is_http_ready_status(b"HTTP/1.1 503 Service Unavailable\r\n\r\n"));
+        assert!(!is_http_ready_status(b"NOT_HTTP"));
+        assert!(!is_http_ready_status(b""));
+    }
+
+    #[test]
+    fn registry_and_custom_docker_install_root_discovery_finds_custom_paths() {
+        let reg_stdout = concat!(
+            "\r\n",
+            "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Docker Desktop\r\n",
+            "    InstallLocationExtra    REG_SZ    C:\\WrongPath\r\n",
+            "    InstallLocation    REG_SZ    E:\\Docker\\Docker Desktop Custom\r\n",
+        );
+        assert_eq!(
+            parse_reg_query_value(reg_stdout, "InstallLocation").as_deref(),
+            Some("E:\\Docker\\Docker Desktop Custom")
+        );
+        assert_eq!(parse_reg_query_value(reg_stdout, "Missing"), None);
+
+        let root: PathBuf = std::env::temp_dir().join(format!("lmm-custom-docker-{}", Uuid::new_v4()));
+        let custom_install = root.join("DockerDesktop");
+        let desktop_exe = custom_install.join("Docker Desktop.exe");
+        let cli_exe = custom_install.join("resources").join("bin").join("docker.exe");
+        fs::create_dir_all(cli_exe.parent().unwrap()).unwrap();
+        fs::write(&desktop_exe, b"mz").unwrap();
+        fs::write(&cli_exe, b"mz").unwrap();
+
+        assert_eq!(docker_install_root_from_cli(&cli_exe), Some(custom_install.clone()));
+        let roots = collect_docker_install_roots(
+            Some(&cli_exe),
+            &[custom_install.to_string_lossy().to_string()],
+            Some("C:\\Program Files"),
+            None,
+            None,
+        );
+        assert_eq!(find_docker_desktop_in_roots(&roots), Some(desktop_exe));
+        assert_eq!(find_docker_cli_in_roots(&roots), Some(cli_exe));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn docker_failure_classification_highlights_conflicts_ports_and_network_timeouts() {
+        let name_conflict = classify_docker_failure_message(
+            "启动刮削容器失败",
+            "Error response from daemon: Conflict. The container name \"/lmm-amane\" is already in use by container abc.",
+            1,
+        );
+        assert!(name_conflict.contains("同名容器"));
+
+        let port_busy = classify_docker_failure_message(
+            "启动刮削容器失败",
+            "Bind for 127.0.0.1:8080 failed: port is already allocated",
+            1,
+        );
+        assert!(port_busy.contains("端口已被本机其他程序占用"));
+
+        let pull_timeout = classify_docker_failure_message(
+            "启动刮削容器失败",
+            "Head \"https://ghcr.io/v2/sqzw-x/amane/manifests/latest\": dial tcp 1.2.3.4:443: i/o timeout",
+            1,
+        );
+        assert!(pull_timeout.contains("导入离线镜像"));
+        assert!(pull_timeout.contains("ghcr.io"));
     }
 }

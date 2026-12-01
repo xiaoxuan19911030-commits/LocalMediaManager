@@ -47,15 +47,16 @@ test('createRenamePreviewTaskTracker still discards preview on close when execut
   assert.deepEqual(discarded, [301])
 })
 
-test('SettingsPage and README document Amane/MetaTube/JavBus/Proxy onboarding and unify external link opener', () => {
+test('SettingsPage, USER_GUIDE, and README document Amane/MetaTube/JavBus/Proxy onboarding and unify external link opener', () => {
   const settingsSource = fs.readFileSync(path.join(repoRoot, 'src/pages/SettingsPage.tsx'), 'utf8')
   const readmeSource = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8')
+  const guideSource = fs.readFileSync(path.join(repoRoot, 'docs/USER_GUIDE.md'), 'utf8')
 
   assert.ok(settingsSource.includes('https://github.com/sqzw-x/amane'))
-  assert.ok(settingsSource.includes('ghcr.io/sqzw-x/amane:latest'))
   assert.ok(settingsSource.includes('https://github.com/metatube-community/metatube-sdk-go'))
-  assert.ok(settingsSource.includes('ghcr.io/metatube-community/metatube-server:latest'))
-  assert.ok(settingsSource.includes('不要放进 LMM 安装目录或 plugins 文件夹'))
+  assert.ok(guideSource.includes('ghcr.io/sqzw-x/amane:latest'))
+  assert.ok(guideSource.includes('ghcr.io/metatube-community/metatube-server:latest'))
+  assert.ok(guideSource.includes('不要放进 LMM 安装目录或 `plugins` 文件夹'))
   assert.ok(settingsSource.includes('内置直连来源，无需额外下载服务或放入插件目录'))
   assert.ok(settingsSource.includes('仅支持 `http://` 或 `https://` 协议地址（不支持 `socks5://`）'))
   assert.ok(settingsSource.includes('192.168.x.x'))
