@@ -1430,18 +1430,33 @@ export default function MovieDetailPage() {
     const element = heroGridRef.current
     const leftElement = leftHeroRef.current
     if (!element) return
-    const updateHeight = () => {
-      setPreservedHeroHeight(Math.round(Math.max(320, (element.clientWidth - 652) * 9 / 16)))
+    let rafId: number | undefined
+    const applyHeight = () => {
+      rafId = undefined
+      const gridWidth = Math.round(element.clientWidth)
+      if (gridWidth > 0) {
+        const nextHero = Math.round(Math.max(320, (gridWidth - 652) * 9 / 16))
+        setPreservedHeroHeight(prev => (prev !== undefined && Math.abs(prev - nextHero) <= 1) ? prev : nextHero)
+      }
       if (leftElement) {
         const measured = Math.round(leftElement.getBoundingClientRect().height)
-        if (measured > 0) setLeftColumnHeight(measured)
+        if (measured > 0) {
+          setLeftColumnHeight(prev => (prev !== undefined && Math.abs(prev - measured) <= 1) ? prev : measured)
+        }
       }
     }
-    updateHeight()
-    const observer = new ResizeObserver(updateHeight)
+    const scheduleUpdate = () => {
+      if (rafId !== undefined) return
+      rafId = window.requestAnimationFrame(applyHeight)
+    }
+    applyHeight()
+    const observer = new ResizeObserver(scheduleUpdate)
     observer.observe(element)
     if (leftElement) observer.observe(leftElement)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      if (rafId !== undefined) window.cancelAnimationFrame(rafId)
+    }
   }, [hasMovie])
   const heroColumns = { xs: '1fr', xl: 'minmax(0, 1fr) 640px' }
   const isSyncing = Boolean(syncTask && syncTargetMovieIdRef.current === movie?.id)
@@ -1600,7 +1615,16 @@ export default function MovieDetailPage() {
           </Menu>
         </Stack>
       )}
-      <Box ref={heroGridRef} sx={{ display: 'grid', gridTemplateColumns: heroColumns, gap: 1.5, minWidth: 0, alignItems: 'start' }}>
+      <Box sx={{ position: 'relative', borderRadius: { xs: 2, md: 3 }, overflow: 'clip' }}>
+        {!isMobile && displayedHeroImageUrl && !posterFailed && (
+          <Box aria-hidden="true" sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 0, overflow: 'hidden' }}>
+            <Box sx={{ position: 'absolute', inset: -24, filter: 'blur(42px) saturate(145%)', transform: 'scale(1.1)', opacity: (theme) => theme.palette.mode === 'dark' ? 0.28 : 0.14 }}>
+              <SmartImage src={displayedHeroImageUrl} alt="" eager fit="cover" bgcolor="transparent"/>
+            </Box>
+            <Box sx={(theme) => ({ position: 'absolute', inset: 0, background: `linear-gradient(180deg, ${alpha(theme.palette.background.default, 0.25)} 0%, ${theme.palette.background.default} 100%)` })}/>
+          </Box>
+        )}
+      <Box ref={heroGridRef} sx={{ position: 'relative', zIndex: 1, display: 'grid', gridTemplateColumns: heroColumns, gap: 1.5, minWidth: 0, alignItems: 'start' }}>
         <Stack ref={leftHeroRef} spacing={{ xs: 1, md: 1.75 }} sx={{ minWidth: 0 }}>
           <Tooltip title={isMobile ? '' : (displayedHeroImageUrl && !posterFailed ? '点击查看大图' : '')} placement="bottom">
             <Box
@@ -1610,7 +1634,7 @@ export default function MovieDetailPage() {
                 const index = Math.max(0, list.findIndex((asset) => asset.url === displayedHeroImageUrl))
                 if (list.length) openViewer(list, index)
               }}
-              sx={{ position: 'relative', aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 180, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 1, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default', '&:hover .hero-nav-btn, &:focus-within .hero-nav-btn': { opacity: 1 } }}
+              sx={{ position: 'relative', aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 180, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 2.5, boxShadow: (theme) => `0 16px 38px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .46 : .14)}`, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default', '&:hover .hero-nav-btn, &:focus-within .hero-nav-btn': { opacity: 1 } }}
             >
               {displayedHeroImageUrl && !posterFailed ? <SmartImage src={displayedHeroImageUrl} alt={movie.code || movie.title || ''} fit="contain" eager fetchPriority="high" bgcolor="background.default" onError={() => setPosterFailed(true)}/> : <Typography color="text.disabled">{posterFailed ? '图片损坏或不可用' : '暂无图片'}</Typography>}
               {heroOverrideUrl && (
@@ -1718,8 +1742,9 @@ export default function MovieDetailPage() {
             overflow: { xl: 'hidden' },
             border: 1,
             borderColor: 'divider',
-            borderRadius: 1,
-            bgcolor: 'background.paper',
+            borderRadius: 2.5,
+            bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.92)' : 'rgba(255,255,255,.94)',
+            boxShadow: (theme) => `0 12px 32px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .36 : .08)}`,
           }}
         >
           <Stack
@@ -1960,14 +1985,14 @@ export default function MovieDetailPage() {
               bottom: 0,
               zIndex: 1,
               flexShrink: 0,
-              px: { xs: 1.5, md: 2.5 },
+              px: { xs: 1.5, md: 1.75 },
               py: 1.25,
               bgcolor: 'background.paper',
               borderTop: 1,
               borderColor: 'divider',
             }}
           >
-            <Stack direction="row" spacing={{ xs: .75, md: 1.25 }} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' }, overflowX: { md: 'auto' }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, '& .MuiButton-root': { minWidth: 0, px: 1.15, py: 0.65, fontSize: '0.84rem', whiteSpace: 'nowrap', flexShrink: 0 }, '& .MuiButton-startIcon': { mr: 0.45, ml: -0.25 }, '& .MuiButton-endIcon': { ml: 0.35, mr: -0.35 } }}>
               <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ whiteSpace: 'nowrap' }}>返回</Button></Tooltip>
               <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ whiteSpace: 'nowrap' }}>播放影片</Button></Tooltip>
               {capabilities.isWeb && (
@@ -1989,7 +2014,7 @@ export default function MovieDetailPage() {
                       endIcon={!isSyncing ? <ArrowDropDownRoundedIcon/> : undefined}
                       disabled={isSyncing}
                       onClick={(event) => setSyncMenuAnchor(event.currentTarget)}
-                      sx={{ whiteSpace: 'nowrap', minWidth: 118 }}
+                      sx={{ whiteSpace: 'nowrap' }}
                     >
                       {syncButtonLabel}
                     </Button>
@@ -2002,9 +2027,10 @@ export default function MovieDetailPage() {
           </Box>
         </Box>
       </Box>
+      </Box>
 
       {!isMobile && (
-      <Box sx={{ minWidth: 0, p: { xs: 1.25, md: 2 }, border: 1, borderColor: 'divider', borderRadius: 1, bgcolor: 'background.paper' }}>
+      <Box sx={{ minWidth: 0, p: { xs: 1.25, md: 2 }, border: 1, borderColor: 'divider', borderRadius: 2.5, bgcolor: 'background.paper' }}>
         <Box>
         <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
           <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', mr: .5 }}>

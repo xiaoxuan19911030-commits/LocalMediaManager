@@ -57,7 +57,7 @@ export function WorkspacePage({
   children?: ReactNode
 }) {
   return <Box sx={pageBackground === 'paper' ? { bgcolor: 'background.paper', minHeight: '100vh' } : undefined}>
-    {listToolbar ? <Paper variant="outlined" data-list-toolbar sx={{ p: 1.25, minHeight: 70, boxSizing: 'border-box', borderRadius: 2.25, mb: 1.25, width: '100%' }}>
+    {listToolbar ? <Paper variant="outlined" data-list-toolbar sx={{ p: 1.25, minHeight: 70, boxSizing: 'border-box', borderRadius: 2.5, mb: 1.25, width: '100%', bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.82)' : 'rgba(255,255,255,.88)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)' }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: .75, flexWrap: 'wrap' }}>
         <Box sx={{ flex: '0 0 auto', minWidth: 100, maxWidth: '100%' }}>
           <Typography variant="h6" sx={{ fontWeight: 900, lineHeight: 1.3 }}>{title}</Typography>
@@ -69,7 +69,7 @@ export function WorkspacePage({
         {onClearFilters && activeFilterCount > 0 && <Button size="small" color="inherit" onClick={onClearFilters} sx={{ flexShrink: 0, minWidth: 40, height: 36 }}>清空</Button>}
         <Box sx={{ ml: { xs: 0, md: 'auto' }, width: { xs: '100%', md: 'auto' } }}><WorkspaceToolbar compact primaryActions={primaryActions} secondaryActions={secondaryActions}/></Box>
       </Box>
-    </Paper> : <Paper variant="outlined" sx={{ p: { xs: 1, md: 1.5 }, minHeight: { xs: 'auto', md: 70 }, boxSizing: 'border-box', borderRadius: 2.25, mb: { xs: 1, md: 1.25 }, width: '100%', ...(headerMaxWidth === false ? { maxWidth: 'none' } : { maxWidth: headerMaxWidth, ...(headerAlign === 'left' ? { ml: 0, mr: 'auto' } : { mx: 'auto' }) }) }}>
+    </Paper> : <Paper variant="outlined" sx={{ p: { xs: 1, md: 1.5 }, minHeight: { xs: 'auto', md: 70 }, boxSizing: 'border-box', borderRadius: 2.5, mb: { xs: 1, md: 1.25 }, bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.82)' : 'rgba(255,255,255,.88)', backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)', width: '100%', ...(headerMaxWidth === false ? { maxWidth: 'none' } : { maxWidth: headerMaxWidth, ...(headerAlign === 'left' ? { ml: 0, mr: 'auto' } : { mx: 'auto' }) }) }}>
       <Stack direction={{ xs: headerSearch ? 'column' : 'row', lg: 'row' }} spacing={{ xs: 0.75, md: 1.25 }} useFlexGap sx={{ flexWrap: headerSearch ? undefined : { xs: 'wrap', lg: 'nowrap' }, alignItems: { xs: headerSearch ? 'stretch' : 'center', lg: 'center' }, justifyContent: 'space-between', '& .MuiButton-root': { minHeight: { xs: 30, md: 36 }, whiteSpace: 'nowrap' } }}>
         <Box sx={{ minWidth: 0, flex: '1 1 auto' }}>
           <Typography variant="h6" sx={{ fontWeight: { xs: 800, md: 900 } }}>{title}</Typography>
@@ -96,7 +96,7 @@ export function WorkspaceToolbar({ primaryActions, secondaryActions, compact = f
 }
 
 function FilterBar({ children, activeCount = 0, onClear }: { children: ReactNode; activeCount?: number; onClear?: () => void }) {
-  return <Paper variant="outlined" sx={{ p: { xs: 0.85, md: 1.5 }, borderRadius: { xs: 2, md: 3 }, mb: { xs: 1, md: 2 } }}>
+  return <Paper variant="outlined" sx={{ p: { xs: 0.85, md: 1.5 }, borderRadius: { xs: 2, md: 2.75 }, mb: { xs: 1, md: 2 }, bgcolor: (theme) => theme.palette.mode === 'dark' ? 'rgba(19,24,35,.78)' : 'rgba(255,255,255,.86)', backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)' }}>
     <Stack direction={{ xs: 'column', lg: 'row' }} spacing={{ xs: 0.75, md: 1.25 }} sx={{ alignItems: { xs: 'stretch', lg: 'center' } }}>
       <Box sx={{ flex: 1, minWidth: 0, '& .MuiTextField-root': { minWidth: { xs: 0, md: 126 } }, '& .MuiInputBase-root': { minHeight: { xs: 34, md: 40 } }, '& .MuiButton-root': { minHeight: { xs: 34, md: 40 } } }}>{children}</Box>
       {onClear && activeCount > 0 && <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'flex-end' }}>

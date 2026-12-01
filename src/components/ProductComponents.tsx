@@ -1,20 +1,29 @@
 import InboxRoundedIcon from '@mui/icons-material/InboxRounded'
 import { Box, Card, CardContent, LinearProgress, Paper, Typography } from '@mui/material'
+import { alpha, type Theme } from '@mui/material/styles'
 import type { ReactNode } from 'react'
+
+function statBadgeBg(theme: Theme, tone: string): string {
+  const key = tone.split('.')[0]
+  const paletteColor = key === 'primary' || key === 'secondary' || key === 'success' || key === 'error' || key === 'warning' || key === 'info'
+    ? theme.palette[key].main
+    : theme.palette.primary.main
+  return alpha(paletteColor, theme.palette.mode === 'dark' ? 0.16 : 0.1)
+}
 
 export function StatCard({ label, value, icon, tone = 'primary.main', dense = false }: { label: string; value: ReactNode; icon: ReactNode; tone?: string; dense?: boolean }) {
   if (dense) {
-    return <Card sx={{ transition: 'transform .2s ease, border-color .2s ease', '&:hover': { transform: 'translateY(-2px)', borderColor: tone } }}><CardContent sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: 'center', justifyContent: { xs: 'center', md: 'flex-start' }, gap: { xs: 0.2, md: 1.5 }, p: { xs: '6px 4px', md: 2 }, '&:last-child': { pb: { xs: '6px', md: 2 } }, textAlign: { xs: 'center', md: 'left' } }}>
-      <Box sx={{ display: { xs: 'none', md: 'grid' }, width: 42, height: 42, flex: '0 0 auto', borderRadius: 2.25, placeItems: 'center', bgcolor: 'action.hover', color: tone }}>{icon}</Box>
+    return <Card sx={{ transition: 'transform .2s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .2s ease', '&:hover': { transform: 'translateY(-2px)', borderColor: tone } }}><CardContent sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, alignItems: 'center', justifyContent: { xs: 'center', md: 'flex-start' }, gap: { xs: 0.2, md: 1.5 }, p: { xs: '6px 4px', md: 2 }, '&:last-child': { pb: { xs: '6px', md: 2 } }, textAlign: { xs: 'center', md: 'left' } }}>
+      <Box sx={{ display: { xs: 'none', md: 'grid' }, width: 42, height: 42, flex: '0 0 auto', borderRadius: 2.5, placeItems: 'center', bgcolor: (theme) => statBadgeBg(theme, tone), color: tone }}>{icon}</Box>
       <Box sx={{ minWidth: 0, width: { xs: '100%', md: 'auto' } }}>
-        <Typography variant="h5" noWrap sx={{ fontWeight: { xs: 800, md: 850 }, lineHeight: 1.15, fontSize: { xs: '0.98rem', md: '1.5rem' }, color: { xs: tone, md: 'text.primary' } }}>{value}</Typography>
+        <Typography variant="h5" noWrap sx={{ fontWeight: { xs: 800, md: 850 }, fontVariantNumeric: 'tabular-nums', lineHeight: 1.15, fontSize: { xs: '0.98rem', md: '1.5rem' }, color: { xs: tone, md: 'text.primary' } }}>{value}</Typography>
         <Typography variant="body2" color="text.secondary" noWrap sx={{ fontSize: { xs: '0.66rem', md: '.875rem' } }}>{label}</Typography>
       </Box>
     </CardContent></Card>
   }
-  return <Card sx={{ transition: 'transform .2s ease, border-color .2s ease', '&:hover': { transform: 'translateY(-2px)', borderColor: tone } }}><CardContent sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, md: 1.5 }, p: { xs: 1, md: 2 }, '&:last-child': { pb: { xs: 1, md: 2 } } }}>
-    <Box sx={{ width: { xs: 30, md: 42 }, height: { xs: 30, md: 42 }, flex: '0 0 auto', borderRadius: 2.25, display: 'grid', placeItems: 'center', bgcolor: 'action.hover', color: tone }}>{icon}</Box>
-    <Box sx={{ minWidth: 0 }}><Typography variant="h5" sx={{ fontWeight: { xs: 750, md: 850 }, lineHeight: 1.1, fontSize: { xs: '1.08rem', md: '1.5rem' } }}>{value}</Typography><Typography variant="body2" color="text.secondary" noWrap sx={{ fontSize: { xs: '.72rem', md: '.875rem' } }}>{label}</Typography></Box>
+  return <Card sx={{ transition: 'transform .22s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .22s ease', '&:hover': { transform: 'translateY(-3px)', borderColor: tone, boxShadow: (theme) => `0 12px 28px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .36 : .09)}` } }}><CardContent sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, md: 1.5 }, p: { xs: 1, md: 2 }, '&:last-child': { pb: { xs: 1, md: 2 } } }}>
+    <Box sx={{ width: { xs: 30, md: 44 }, height: { xs: 30, md: 44 }, flex: '0 0 auto', borderRadius: 2.5, display: 'grid', placeItems: 'center', bgcolor: (theme) => statBadgeBg(theme, tone), color: tone }}>{icon}</Box>
+    <Box sx={{ minWidth: 0 }}><Typography variant="h5" sx={{ fontWeight: { xs: 750, md: 850 }, fontVariantNumeric: 'tabular-nums', lineHeight: 1.1, fontSize: { xs: '1.08rem', md: '1.5rem' } }}>{value}</Typography><Typography variant="body2" color="text.secondary" noWrap sx={{ fontSize: { xs: '.72rem', md: '.875rem' } }}>{label}</Typography></Box>
   </CardContent></Card>
 }
 
@@ -30,17 +39,17 @@ export function SectionTitle({ title, description, action }: { title: string; de
 
 export function EmptyState({ title, description }: { title: string; description: string }) {
   return <Card><CardContent sx={{ minHeight: 220, display: 'grid', placeItems: 'center', textAlign: 'center' }}><Box>
-    <InboxRoundedIcon sx={{ fontSize: 44, color: 'text.disabled' }}/><Typography sx={{ mt: 1, fontWeight: 750 }}>{title}</Typography><Typography variant="body2" color="text.secondary">{description}</Typography>
+    <InboxRoundedIcon sx={{ fontSize: 44, color: 'text.disabled', opacity: 0.75 }}/><Typography sx={{ mt: 1, fontWeight: 750 }}>{title}</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{description}</Typography>
   </Box></CardContent></Card>
 }
 
 export function SurfaceSection({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) {
-  return <Paper variant="outlined" sx={{ p: { xs: 1.1, md: 2.5 }, borderRadius: { xs: 2, md: 3 } }}>
+  return <Paper variant="outlined" sx={{ p: { xs: 1.1, md: 2.5 }, borderRadius: { xs: 2.25, md: 3 } }}>
     <SectionTitle title={title} description={description} action={action}/>{children}
   </Paper>
 }
 
 export function HealthMeter({ label, value, detail, tone = 'primary' }: { label: string; value: number; detail: string; tone?: 'primary' | 'success' | 'warning' | 'error' }) {
-  return <Box><Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, mb: .75 }}><Typography variant="body2" sx={{ fontWeight: 700 }}>{label}</Typography><Typography variant="body2" color="text.secondary">{detail}</Typography></Box>
-    <LinearProgress color={tone} variant="determinate" value={Math.max(0, Math.min(100, value))} sx={{ height: 7, borderRadius: 999 }}/></Box>
+  return <Box><Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, mb: .75 }}><Typography variant="body2" sx={{ fontWeight: 700 }}>{label}</Typography><Typography variant="body2" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>{detail}</Typography></Box>
+    <LinearProgress color={tone} variant="determinate" value={Math.max(0, Math.min(100, value))} sx={{ height: 8, borderRadius: 999 }}/></Box>
 }

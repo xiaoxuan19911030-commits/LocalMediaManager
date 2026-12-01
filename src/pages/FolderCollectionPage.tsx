@@ -493,9 +493,17 @@ export default function FolderCollectionPage() {
         <Typography color="text.primary" sx={{ fontWeight: 700 }}>{detail.folderName}</Typography>
       </Breadcrumbs>
 
-      <Paper variant="outlined" sx={{ p: { xs: 1.5, md: 2 }, borderRadius: 2.5 }}>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ alignItems: { xs: 'stretch', sm: 'center' } }}>
-          <Box sx={{ width: { xs: '100%', sm: 132 }, aspectRatio: '3 / 2', borderRadius: 2, overflow: 'hidden', bgcolor: 'action.hover', flexShrink: 0, display: 'grid', placeItems: 'center' }}>
+      <Paper variant="outlined" sx={{ position: 'relative', overflow: 'hidden', p: { xs: 1.5, md: 2 }, borderRadius: 2.5 }}>
+        {detail.coverUrl && (
+          <Box aria-hidden="true" sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 0, overflow: 'hidden' }}>
+            <Box sx={{ position: 'absolute', inset: -24, filter: 'blur(40px) saturate(140%)', transform: 'scale(1.1)', opacity: (theme) => theme.palette.mode === 'dark' ? 0.22 : 0.1 }}>
+              <SmartImage src={detail.coverUrl} alt="" eager fit="cover" bgcolor="transparent"/>
+            </Box>
+            <Box sx={(theme) => ({ position: 'absolute', inset: 0, background: theme.palette.mode === 'dark' ? 'linear-gradient(95deg, rgba(19,24,35,.82) 0%, rgba(19,24,35,.68) 100%)' : 'linear-gradient(95deg, rgba(255,255,255,.88) 0%, rgba(255,255,255,.76) 100%)' })}/>
+          </Box>
+        )}
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ position: 'relative', zIndex: 1, alignItems: { xs: 'stretch', sm: 'center' } }}>
+          <Box sx={{ width: { xs: '100%', sm: 132 }, aspectRatio: '3 / 2', borderRadius: 2, overflow: 'hidden', bgcolor: 'action.hover', flexShrink: 0, display: 'grid', placeItems: 'center', boxShadow: '0 8px 22px rgba(0,0,0,.22)' }}>
             {detail.coverUrl ? (
               <SmartImage src={detail.coverUrl} alt={detail.folderName}/>
             ) : (

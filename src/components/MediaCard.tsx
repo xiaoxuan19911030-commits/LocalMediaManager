@@ -149,15 +149,17 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
     : metadataStatus.label
   return (
     <Card data-lmm-movie-card role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onContextMenu={(event) => { if (!isCollection) onContextMenu?.(event, item) }} onKeyDown={(event) => { if (event.target !== event.currentTarget) return; if (onOpen && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(item) } }}
-      onClick={() => { if (onOpen) onOpen(item) }} sx={{ overflow: 'hidden', minWidth: 0, cursor: onOpen ? 'pointer' : 'default', position: 'relative', borderColor: selected && !isCollection ? 'primary.main' : undefined,
+      onClick={() => { if (onOpen) onOpen(item) }} sx={{ overflow: 'hidden', minWidth: 0, cursor: onOpen ? 'pointer' : 'default', position: 'relative', borderRadius: 2.25, borderColor: selected && !isCollection ? 'primary.main' : undefined,
         ...(isCollection ? { borderTop: 3, borderTopColor: 'primary.main' } : {}),
-        transition: 'transform .22s cubic-bezier(.2,.8,.2,1), border-color .22s ease, box-shadow .22s ease',
-        '&:hover': onOpen ? { transform: 'translateY(-5px)', borderColor: 'primary.main', boxShadow: (theme) => `0 14px 32px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .32 : .14)}` } : undefined,
-        '&:hover .media-play': { opacity: 1, transform: 'translate(-50%,-50%) scale(1)' }, '&:hover .media-image': { transform: 'scale(1.025)' },
-        '@media (prefers-reduced-motion: reduce)': { transition: 'none', '& .media-image, & .media-play': { transition: 'none' } } }}>
+        transition: 'transform .24s cubic-bezier(.2,.8,.2,1), border-color .22s ease, box-shadow .24s ease',
+        '&:hover': onOpen ? { transform: isMobile ? 'none' : 'translateY(-6px) scale(1.01)', borderColor: 'primary.main', boxShadow: (theme) => `0 20px 42px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .52 : .16)}` } : undefined,
+        '&:hover .media-play': { opacity: 1, transform: isMobile ? 'none' : 'translate(-50%,-50%) scale(1)' },
+        '&:hover .media-image': { transform: isMobile ? 'none' : 'scale(1.05)' },
+        '&:hover .media-vignette': { opacity: 1 },
+        '@media (prefers-reduced-motion: reduce)': { transition: 'none', '& .media-image, & .media-play, & .media-vignette': { transition: 'none' } } }}>
       <Box sx={{ position: 'relative', aspectRatio: movieWallAspectRatio[display.posterOrientation], bgcolor: 'action.hover', overflow: 'hidden' }}>
         {coverUrl && !coverFailed ? (
-          <Box className="media-image" sx={{ position: 'absolute', inset: 0, transition: 'transform .35s cubic-bezier(.2,.8,.2,1)' }}>
+          <Box className="media-image" sx={{ position: 'absolute', inset: 0, transition: 'transform .38s cubic-bezier(.2,.8,.2,1)' }}>
             <SmartImage src={coverUrl} alt={primaryText} position={coverPosition} onVisible={handleCoverVisible} onError={handleCoverError}/>
           </Box>
         ) : (
@@ -166,9 +168,10 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
             <Typography variant="caption" color="inherit">{isCollection ? '暂无封面' : '暂无海报'}</Typography>
           </Box>
         )}
+        {!isMobile && <Box className="media-vignette" aria-hidden="true" sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', opacity: 0, transition: 'opacity .24s ease', background: 'linear-gradient(180deg, rgba(6,8,14,.14) 0%, rgba(6,8,14,0) 42%, rgba(6,8,14,.58) 100%)' }}/>}
         <Box sx={{ position: 'absolute', top: isMobile ? 4 : 8, left: isMobile ? 4 : 8, right: isMobile ? (onContextMenu && !isCollection ? 28 : 4) : 8, display: 'flex', gap: isMobile ? .35 : .5, alignItems: 'start', flexWrap: 'wrap' }}>
           {onSelect && !isCollection && (
-            <Checkbox checked={Boolean(selected)} onClick={(event) => event.stopPropagation()} onChange={(_, checked) => onSelect(item, checked)} slotProps={{ input: { 'aria-label': `选择 ${primaryText}` } }} sx={{ p: isMobile ? .25 : .5, bgcolor: 'rgba(10,13,20,.72)', borderRadius: 1.5, color: 'common.white', '&.Mui-checked': { color: 'primary.light' } }}/>
+            <Checkbox checked={Boolean(selected)} onClick={(event) => event.stopPropagation()} onChange={(_, checked) => onSelect(item, checked)} slotProps={{ input: { 'aria-label': `选择 ${primaryText}` } }} sx={{ p: isMobile ? .25 : .5, bgcolor: 'rgba(10,13,20,.68)', backdropFilter: 'blur(8px)', borderRadius: 1.5, color: 'common.white', '&.Mui-checked': { color: 'primary.light' } }}/>
           )}
           {isCollection && (
             <Chip
@@ -180,19 +183,20 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
                 fontWeight: 750,
                 bgcolor: (theme) => alpha(theme.palette.primary.main, .9),
                 color: 'primary.contrastText',
+                backdropFilter: 'blur(8px)',
                 '& .MuiChip-icon': { color: 'inherit' },
                 ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}),
               }}
             />
           )}
           {!isCollection && recent && (
-            <Chip size="small" color="success" icon={isMobile ? undefined : <NewReleasesRoundedIcon/>} label={isMobile ? '新' : '新加入'} sx={{ fontWeight: 750, display: (isMobile && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1)) ? 'none' : 'inline-flex', ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}) }}/>
+            <Chip size="small" color="success" icon={isMobile ? undefined : <NewReleasesRoundedIcon/>} label={isMobile ? '新' : '新加入'} sx={{ fontWeight: 750, backdropFilter: 'blur(8px)', display: (isMobile && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1)) ? 'none' : 'inline-flex', ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}) }}/>
           )}
           {!isCollection && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1) && (
-            <Chip size="small" color="info" label={(item.segmentCount ?? 0) > 1 ? (isMobile ? `${item.segmentCount}段` : `${item.segmentCount} 个分段`) : (isMobile ? `${item.fileCount ?? 0}文件` : `${item.fileCount ?? 0} 个文件`)} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white', ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}) }}/>
+            <Chip size="small" color="info" label={(item.segmentCount ?? 0) > 1 ? (isMobile ? `${item.segmentCount}段` : `${item.segmentCount} 个分段`) : (isMobile ? `${item.fileCount ?? 0}文件` : `${item.fileCount ?? 0} 个文件`)} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.68)', backdropFilter: 'blur(8px)', color: 'common.white', ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}) }}/>
           )}
           {!isCollection && !isMobile && metadataStatus.state !== 'complete' && <Tooltip title={metadataStatusTooltip}>
-            <Chip size="small" variant="outlined" color={metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.72)', color: 'common.white', borderColor: 'rgba(255,255,255,.42)' }}/>
+            <Chip size="small" variant="outlined" color={metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.68)', backdropFilter: 'blur(8px)', color: 'common.white', borderColor: 'rgba(255,255,255,.36)' }}/>
           </Tooltip>}
         </Box>
         {onContextMenu && isMobile && !isCollection && (
@@ -208,10 +212,10 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
         )}
         <Tooltip title={isCollection ? '播放首集' : '播放'}>
           <IconButton className="media-play" onClick={(event) => { event.stopPropagation(); onPlay(item) }} onDoubleClick={(event) => event.stopPropagation()} color="primary"
-            sx={{ position: 'absolute', left: isMobile ? 'auto' : '50%', right: isMobile ? 5 : 'auto', top: isMobile ? 'auto' : '50%', bottom: isMobile ? 5 : 'auto', opacity: isMobile ? 1 : 0, transform: isMobile ? 'none' : 'translate(-50%,-50%) scale(.82)',
-              transition: 'opacity .2s ease, transform .2s ease', bgcolor: 'rgba(10,13,20,.88)', width: isMobile ? 28 : 46, height: isMobile ? 28 : 46,
-              '&:hover': { bgcolor: 'primary.main', color: 'primary.contrastText' } }}>
-            <PlayArrowRoundedIcon sx={{ fontSize: isMobile ? 16 : 24 }} />
+            sx={{ position: 'absolute', left: isMobile ? 'auto' : '50%', right: isMobile ? 5 : 'auto', top: isMobile ? 'auto' : '50%', bottom: isMobile ? 5 : 'auto', opacity: isMobile ? 1 : 0, transform: isMobile ? 'none' : 'translate(-50%,-50%) scale(.78)',
+              transition: 'opacity .22s ease, transform .26s cubic-bezier(.2,.9,.3,1.25), background-color .18s ease, box-shadow .2s ease', bgcolor: 'rgba(15,23,42,.68)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,.26)', color: 'common.white', width: isMobile ? 28 : 48, height: isMobile ? 28 : 48, boxShadow: '0 8px 22px rgba(0,0,0,.38)',
+              '&:hover': { bgcolor: 'primary.main', borderColor: 'primary.light', color: 'primary.contrastText', transform: isMobile ? 'none' : 'translate(-50%,-50%) scale(1.08)' } }}>
+            <PlayArrowRoundedIcon sx={{ fontSize: isMobile ? 16 : 26 }} />
           </IconButton>
         </Tooltip>
       </Box>

@@ -1,23 +1,16 @@
-import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
-import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
-import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded'
-import HomeRoundedIcon from '@mui/icons-material/HomeRounded'
-import GroupsRoundedIcon from '@mui/icons-material/GroupsRounded'
-import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
-import MovieRoundedIcon from '@mui/icons-material/MovieRounded'
 import PushPinRoundedIcon from '@mui/icons-material/PushPinRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
-import TaskRoundedIcon from '@mui/icons-material/TaskRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
-import MoreHorizRoundedIcon from '@mui/icons-material/MoreHorizRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import SkipNextRoundedIcon from '@mui/icons-material/SkipNextRounded'
 import SkipPreviousRoundedIcon from '@mui/icons-material/SkipPreviousRounded'
 import { Alert, BottomNavigation, BottomNavigationAction, Box, Button, Chip, Divider, Drawer, IconButton, InputAdornment, List, ListItemButton, ListItemIcon, ListItemText, Menu, MenuItem, OutlinedInput, Paper, Typography, useMediaQuery } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import { BrandMark } from '@/components/BrandMark'
+import { NavActorsIcon, NavFavoritesIcon, NavHistoryIcon, NavHomeIcon, NavLibrariesIcon, NavMoreIcon, NavMoviesIcon, NavSettingsIcon, NavTagsIcon, NavTasksIcon } from '@/components/NavIcons'
 import { buildInfo } from '@/buildInfo'
 import { bridge } from '@/services/bridge'
 import { clearActivePlayback, playMovie, type WebPlaybackQueueItem } from '@/services/desktopPlayback'
@@ -35,8 +28,8 @@ const defaultPlaybackSettings: PlaybackSettings = { playerPath: '', useSystemDef
 function clampPlayerRect(rect:{x:number;y:number;width:number;height:number}) { const minWidth=Math.min(480,Math.max(240,window.innerWidth-16));const minHeight=Math.min(320,Math.max(180,window.innerHeight-16));const width=Math.min(Math.max(rect.width,minWidth),Math.max(minWidth,window.innerWidth-16));const height=Math.min(Math.max(rect.height,minHeight),Math.max(minHeight,window.innerHeight-16));return {x:Math.min(Math.max(8,rect.x),Math.max(8,window.innerWidth-width-8)),y:Math.min(Math.max(8,rect.y),Math.max(8,window.innerHeight-height-8)),width,height} }
 
 type NavItem = readonly [string,string,ReactNode]
-const primary:NavItem[]=[['首页','/',<HomeRoundedIcon/>],['影片墙','/media',<MovieRoundedIcon/>],['媒体库','/libraries',<FolderRoundedIcon/>],['演员','/actors',<GroupsRoundedIcon/>],['标签','/tags',<LocalOfferRoundedIcon/>],['收藏','/favorites',<FavoriteRoundedIcon/>],['最近播放','/history',<HistoryRoundedIcon/>]]
-const visibleUtility:NavItem[]=[['任务中心','/tasks',<TaskRoundedIcon/>],['设置','/settings',<SettingsRoundedIcon/>]]
+const primary:NavItem[]=[['首页','/',<NavHomeIcon/>],['影片墙','/media',<NavMoviesIcon/>],['媒体库','/libraries',<NavLibrariesIcon/>],['演员','/actors',<NavActorsIcon/>],['标签','/tags',<NavTagsIcon/>],['收藏','/favorites',<NavFavoritesIcon/>],['最近播放','/history',<NavHistoryIcon/>]]
+const visibleUtility:NavItem[]=[['任务中心','/tasks',<NavTasksIcon/>],['设置','/settings',<NavSettingsIcon/>]]
 
 export default function AppShell(){
   const isMobile=useMediaQuery('(max-width:899.95px), (pointer: coarse) and (max-height:540px), (orientation: landscape) and (max-height:500px) and (max-width:1024px)');const isMobileLandscape=useMediaQuery('(orientation: landscape) and (max-height:540px) and (max-width:1024px)');const[mobileDrawerOpen,setMobileDrawerOpen]=useState(false)
@@ -291,15 +284,15 @@ export default function AppShell(){
   };window.addEventListener('keydown',handle);return()=>window.removeEventListener('keydown',handle)},[])
   useEffect(()=>{setMobileDrawerOpen(false)},[routeKey])
   const submit=(event:FormEvent)=>{event.preventDefault();const value=search.trim();if(value){setMobileDrawerOpen(false);navigate(`/search?q=${encodeURIComponent(value)}`)}}
-  const nav=(items:NavItem[])=>items.map(([label,path,icon])=>{const targetPath=path.split('?')[0];return <ListItemButton key={path} selected={targetPath==='/'?pathname===targetPath:pathname.startsWith(targetPath)} onMouseEnter={()=>preloadRoute(path)} onFocus={()=>preloadRoute(path)} onClick={()=>{setMobileDrawerOpen(false);navigate(path)}} sx={{borderRadius:1.75,mb:.4}}><ListItemIcon sx={{minWidth:38}}>{icon}</ListItemIcon><ListItemText primary={label}/></ListItemButton>})
+  const nav=(items:NavItem[])=>items.map(([label,path,icon])=>{const targetPath=path.split('?')[0];return <ListItemButton key={path} selected={targetPath==='/'?pathname===targetPath:pathname.startsWith(targetPath)} onMouseEnter={()=>preloadRoute(path)} onFocus={()=>preloadRoute(path)} onClick={()=>{setMobileDrawerOpen(false);navigate(path)}} sx={(theme)=>{const dark=theme.palette.mode==='dark';return{position:'relative',borderRadius:2.25,mb:.45,py:.82,px:1.25,'&:hover':{transform:'translateX(2px)'},'&.Mui-selected':{bgcolor:alpha(theme.palette.primary.main,dark?0.18:0.11),color:'primary.main','& .MuiListItemText-primary':{fontWeight:750},'&::before':{content:'""',position:'absolute',left:-4,top:7,bottom:7,width:3.5,borderRadius:99,bgcolor:'primary.main',boxShadow:dark?`0 0 10px ${alpha(theme.palette.primary.main,0.65)}`:'none'}},'&.Mui-selected:hover':{bgcolor:alpha(theme.palette.primary.main,dark?0.24:0.16)},'@media (prefers-reduced-motion: reduce)':{transition:'none','&:hover':{transform:'none'}}}}}><ListItemIcon sx={{minWidth:34}}>{icon}</ListItemIcon><ListItemText primary={label}/></ListItemButton>})
   const searchInput=(placeholder:string,attachRef=true)=><Box component="form" onSubmit={submit} sx={{flex:1,minWidth:0}}><OutlinedInput inputRef={attachRef?searchRef:undefined} size="small" fullWidth value={search} onChange={(event)=>setSearch(event.target.value)} onKeyDown={(event)=>{if(event.key==='Escape'){event.preventDefault();if(search)setSearch('');else searchRef.current?.blur()}}} placeholder={placeholder} inputProps={{'aria-label':'全局搜索'}}
     startAdornment={<InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment>}
     endAdornment={search ? <InputAdornment position="end"><IconButton size="small" edge="end" aria-label="清空搜索" onClick={()=>{setSearch('');searchRef.current?.focus()}}><CloseRoundedIcon sx={{fontSize:16}}/></IconButton></InputAdornment> : undefined}/></Box>
   const sidebarContent=<>
     <Box sx={{px:2,py:2}}><BrandMark/></Box><Divider/>
     <Box sx={{px:1.25,pt:1.25}}>{searchInput('全局搜索 ( / )',!isMobile)}</Box>
-    <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}><List sx={{px:1,py:1}}>{nav(primary)}</List><Divider sx={{mx:1}}/><List sx={{px:1,py:1}}>{nav(visibleUtility)}</List></Box>
-    <Box><Divider/><Box sx={{px:2,py:1.25}}><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'} title={buildInfo.revision} sx={{display:'block',overflowWrap:'anywhere'}}>LMM {buildInfo.version}</Typography><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'} sx={{display:'block'}}>{bridgeOnline===false?'服务暂时无响应':`服务 ${health?.version ?? 'unknown'} 已连接`}</Typography>{updateNotice?.status==='update-available'&&updateNotice.latestVersion&&<Chip size="small" color="warning" variant="outlined" label={`发现新版本 v${updateNotice.latestVersion}`} onClick={()=>{setMobileDrawerOpen(false);navigate('/settings?section=about')}} sx={{mt:.75,maxWidth:'100%',height:22,fontSize:'0.7rem',cursor:'pointer'}}/>}</Box></Box>
+    <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}><List sx={{px:1.1,py:1}}>{nav(primary)}</List><Divider sx={{mx:1.25}}/><List sx={{px:1.1,py:1}}>{nav(visibleUtility)}</List></Box>
+    <Box><Divider/><Box sx={{px:2,py:1.25}}><Typography variant="caption" color={bridgeOnline===false?'error.main':'text.secondary'} title={buildInfo.revision} sx={{display:'block',overflowWrap:'anywhere'}}>LMM {buildInfo.version}</Typography><Typography variant="caption" color={bridgeOnline===false?'error.main':'success.main'} sx={{display:'flex',alignItems:'center',gap:.6,mt:.15}}><Box component="span" aria-hidden="true" sx={{width:6,height:6,borderRadius:'50%',bgcolor:bridgeOnline===false?'error.main':'success.main',boxShadow:bridgeOnline===false?'none':'0 0 8px rgba(48,209,88,.6)',flexShrink:0}}/>{bridgeOnline===false?'服务暂时无响应':`服务 ${health?.version ?? 'unknown'} 已连接`}</Typography>{updateNotice?.status==='update-available'&&updateNotice.latestVersion&&<Chip size="small" color="warning" variant="outlined" label={`发现新版本 v${updateNotice.latestVersion}`} onClick={()=>{setMobileDrawerOpen(false);navigate('/settings?section=about')}} sx={{mt:.75,maxWidth:'100%',height:22,fontSize:'0.7rem',cursor:'pointer'}}/>}</Box></Box>
   </>
   const activeBottomTab = pathname === '/' ? '/' : (pathname.startsWith('/media') || pathname.startsWith('/movies/')) ? '/media' : pathname.startsWith('/actors') ? '/actors' : pathname.startsWith('/favorites') ? '/favorites' : 'more'
   const queueLength = webPlayback?.queue?.length ?? 0
@@ -364,7 +357,7 @@ export default function AppShell(){
     ? {height:'100dvh',minHeight:0,maxWidth:'100vw',display:'flex',flexDirection:'column',overflow:'hidden'}
     : {height:'100%',minHeight:'100vh',display:'grid',gridTemplateColumns:'220px minmax(0,1fr)',overflow:'hidden'}}>
     {!isMobile ? (
-      <Paper square elevation={0} sx={{borderRight:1,borderColor:'divider',display:'flex',flexDirection:'column',minHeight:'100vh',height:'100%'}}>
+      <Paper square elevation={0} sx={{borderRight:1,borderColor:'divider',bgcolor:theme=>theme.palette.mode==='dark'?'#0d111a':'#fafbfd',display:'flex',flexDirection:'column',minHeight:'100vh',height:'100%'}}>
         {sidebarContent}
       </Paper>
     ) : (
@@ -374,17 +367,19 @@ export default function AppShell(){
     )}
     <Box component="main" sx={isMobile
       ? {flex:1,minHeight:0,overflowY:'auto',overflowX:'hidden',WebkitOverflowScrolling:'touch',pl:'max(8px, env(safe-area-inset-left))',pr:'max(8px, env(safe-area-inset-right))',pt:isMobileLandscape?'calc(6px + env(safe-area-inset-top))':'calc(8px + env(safe-area-inset-top))',pb:isMobileLandscape?'calc(48px + env(safe-area-inset-bottom))':'calc(58px + env(safe-area-inset-bottom))',minWidth:0,bgcolor:pathname.startsWith('/settings')?'background.paper':undefined}
-      : {overflowY:'auto',p:{xs:2,md:3},minWidth:0,bgcolor:pathname.startsWith('/settings')?'background.paper':undefined}}>
+      : {overflowY:'auto',scrollbarGutter:'stable',p:{xs:2,md:3},minWidth:0,bgcolor:pathname.startsWith('/settings')?'background.paper':undefined,backgroundImage:(theme)=>pathname.startsWith('/settings')?'none':(theme.palette.mode==='dark'?'radial-gradient(ellipse 80% 45% at 50% -10%, rgba(46,134,255,.07), transparent)':'radial-gradient(ellipse 80% 45% at 50% -10%, rgba(0,122,255,.045), transparent)')}}>
       {bridgeOnline===false&&<Alert severity="error" sx={{mb:2}}>服务已停止响应。请稍后重试；未完成的持久任务会在下次连接后恢复为可重试状态。</Alert>}
-      <Outlet/>
+      <Box key={pathname} className="lmm-motion-page" sx={{minWidth:0,animation:'lmmPageEnter .16s ease-out','@media (prefers-reduced-motion: reduce)':{animation:'none'}}}>
+        <Outlet/>
+      </Box>
     </Box>
-    {isMobile && <Paper square elevation={6} sx={{flexShrink:0,borderTop:1,borderColor:'divider',pl:'env(safe-area-inset-left)',pr:'env(safe-area-inset-right)',pb:'env(safe-area-inset-bottom)',zIndex:theme=>theme.zIndex.appBar}}>
-      <BottomNavigation showLabels value={activeBottomTab} onChange={(_,next)=>{if(next==='more'){setMobileDrawerOpen(true);return}navigate(String(next))}} sx={{height:isMobileLandscape?42:50,'& .MuiBottomNavigationAction-root':{minWidth:0,px:.25,py:.4},'& .MuiSvgIcon-root':{fontSize:isMobileLandscape?19:21}}}>
-        <BottomNavigationAction label="首页" value="/" icon={<HomeRoundedIcon/>}/>
-        <BottomNavigationAction label="影片墙" value="/media" icon={<MovieRoundedIcon/>}/>
-        <BottomNavigationAction label="演员" value="/actors" icon={<GroupsRoundedIcon/>}/>
-        <BottomNavigationAction label="收藏" value="/favorites" icon={<FavoriteRoundedIcon/>}/>
-        <BottomNavigationAction label="更多" value="more" icon={<MoreHorizRoundedIcon/>}/>
+    {isMobile && <Paper square elevation={6} sx={{flexShrink:0,borderTop:1,borderColor:'divider',bgcolor:theme=>theme.palette.mode==='dark'?'rgba(13,17,26,.88)':'rgba(255,255,255,.9)',backdropFilter:'blur(16px)',WebkitBackdropFilter:'blur(16px)',pl:'env(safe-area-inset-left)',pr:'env(safe-area-inset-right)',pb:'env(safe-area-inset-bottom)',zIndex:theme=>theme.zIndex.appBar}}>
+      <BottomNavigation showLabels value={activeBottomTab} onChange={(_,next)=>{if(next==='more'){setMobileDrawerOpen(true);return}navigate(String(next))}} sx={{height:isMobileLandscape?42:50,bgcolor:'transparent','& .MuiBottomNavigationAction-root':{minWidth:0,px:.25,py:.4,transition:'transform .15s ease'},'& .Mui-selected svg':{transform:'scale(1.08)'},'& svg':{transition:'transform .16s ease'}}}>
+        <BottomNavigationAction label="首页" value="/" icon={<NavHomeIcon size={isMobileLandscape?18:20}/>}/>
+        <BottomNavigationAction label="影片墙" value="/media" icon={<NavMoviesIcon size={isMobileLandscape?18:20}/>}/>
+        <BottomNavigationAction label="演员" value="/actors" icon={<NavActorsIcon size={isMobileLandscape?18:20}/>}/>
+        <BottomNavigationAction label="收藏" value="/favorites" icon={<NavFavoritesIcon size={isMobileLandscape?18:20}/>}/>
+        <BottomNavigationAction label="更多" value="more" icon={<NavMoreIcon size={isMobileLandscape?18:20}/>}/>
       </BottomNavigation>
     </Paper>}
     {webPlayback&&playbackSettingsLoaded&&(isMobile ? (

@@ -494,7 +494,16 @@ export default function ActorDetailPage() {
 
     {completionMessage && <Alert severity={completionTone} onClose={() => setCompletionMessage('')}>{completionMessage}</Alert>}
 
-    <Paper variant="outlined" sx={isMobile ? { p: 1.1, borderRadius: 2 } : { p: 2.5, borderRadius: 1 }}>
+    <Paper variant="outlined" sx={isMobile ? { p: 1.1, borderRadius: 2, position: 'relative', overflow: 'hidden' } : { p: 2.5, borderRadius: 2.5, position: 'relative', overflow: 'hidden' }}>
+      {!isMobile && actor && (
+        <Box aria-hidden="true" sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 0, overflow: 'hidden' }}>
+          <Box sx={{ position: 'absolute', inset: -24, filter: 'blur(42px) saturate(140%)', transform: 'scale(1.12)', opacity: (theme) => theme.palette.mode === 'dark' ? 0.22 : 0.1 }}>
+            <SmartImage src={avatarUrl} alt="" eager fit="cover" bgcolor="transparent"/>
+          </Box>
+          <Box sx={(theme) => ({ position: 'absolute', inset: 0, background: theme.palette.mode === 'dark' ? 'linear-gradient(180deg, rgba(19,24,35,.55) 0%, #131823 85%)' : 'linear-gradient(180deg, rgba(255,255,255,.65) 0%, #ffffff 85%)' })}/>
+        </Box>
+      )}
+      <Box sx={{ position: 'relative', zIndex: 1 }}>
       {actor ? (isMobile ? (
         <Stack spacing={0.75}>
           <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', minWidth: 0 }}>
@@ -582,7 +591,7 @@ export default function ActorDetailPage() {
                 key={avatarVersion}
                 src={avatarUrl}
                 alt={actor.name}
-                sx={{ width: 116, height: 116, bgcolor: 'action.selected', color: 'text.secondary', border: 1, borderColor: 'divider', fontSize: 42, fontWeight: 850 }}
+                sx={{ width: 116, height: 116, bgcolor: 'action.selected', color: 'text.secondary', border: 2, borderColor: 'background.paper', boxShadow: '0 8px 24px rgba(0,0,0,.22)', fontSize: 42, fontWeight: 850 }}
               >
                 {actor.name.slice(0, 1)}
               </ResourceAvatar>
@@ -629,7 +638,7 @@ export default function ActorDetailPage() {
             </Box>
             {fields.length ? (
               <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(auto-fit, minmax(170px, 1fr))' }, gap: 1 }}>
-                {fields.map((item) => <Paper key={item.label} variant="outlined" sx={{ p: 1.25, borderRadius: 1, minWidth: 0 }}>
+                {fields.map((item) => <Paper key={item.label} variant="outlined" sx={{ p: 1.25, borderRadius: 2, minWidth: 0 }}>
                   <Stack direction="row" spacing={.75} sx={{ alignItems: 'center', color: 'primary.main', mb: .5 }}>
                     {item.icon}
                     <Typography variant="caption" sx={{ fontWeight: 800 }}>{item.label}</Typography>
@@ -643,6 +652,7 @@ export default function ActorDetailPage() {
           </Stack>
         </Box>
       )) : <Box sx={{ minHeight: isMobile ? 72 : 132, display: 'grid', placeItems: 'center' }}><CircularProgress size={28}/></Box>}
+      </Box>
     </Paper>
 
     <MovieWall

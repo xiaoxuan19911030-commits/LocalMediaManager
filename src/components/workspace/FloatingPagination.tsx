@@ -113,10 +113,14 @@ export function FloatingPagination({
     borderRadius: 999,
     px: { xs: 0.25, md: 0.75 },
     py: { xs: 0.15, md: 0.5 },
-    bgcolor: theme => theme.palette.mode === 'dark' ? 'rgba(18,22,31,.82)' : 'rgba(255,255,255,.86)',
+    bgcolor: theme => theme.palette.mode === 'dark' ? 'rgba(13,17,26,.82)' : 'rgba(255,255,255,.88)',
     border: 1,
     borderColor: 'divider',
+    boxShadow: theme => theme.palette.mode === 'dark' ? '0 12px 32px rgba(0,0,0,.48)' : '0 10px 26px rgba(15,23,42,.12)',
     backdropFilter: 'blur(14px)',
+    WebkitBackdropFilter: 'blur(14px)',
+    transition: 'border-color .18s ease, box-shadow .18s ease',
+    '&:hover': { borderColor: 'primary.main' },
   }}>
     <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
       <Tooltip title={showShortcutHints ? '上一页 (←)' : '上一页'}>

@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import test from 'node:test'
+
+const repoRoot = path.resolve(import.meta.dirname, '..')
+const read = (rel: string) => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
+
+test('NavIcons provides custom multicolor vector icons without OS emoji glyphs', () => {
+  const navIcons = read('src/components/NavIcons.tsx')
+  for (const name of [
+    'NavHomeIcon',
+    'NavMoviesIcon',
+    'NavLibrariesIcon',
+    'NavActorsIcon',
+    'NavTagsIcon',
+    'NavFavoritesIcon',
+    'NavHistoryIcon',
+    'NavTasksIcon',
+    'NavSettingsIcon',
+    'NavMoreIcon',
+  ]) {
+    assert.ok(navIcons.includes(`export function ${name}`), `Missing ${name}`)
+  }
+  assert.doesNotMatch(navIcons, /\p{Extended_Pictographic}/u)
+  assert.match(navIcons, /aria-hidden="true"/)
+})
+
+test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish without breaking fixed pagination or causing jitter', () => {
+  const styles = read('src/styles.css')
+  const shell = read('src/layouts/AppShell.tsx')
+  const smartImage = read('src/components/SmartImage.tsx')
+  const workspace = read('src/components/workspace/Workspace.tsx')
+  const mediaCard = read('src/components/MediaCard.tsx')
+  const movieDetail = read('src/pages/MovieDetailPage.tsx')
+  const actorDetail = read('src/pages/ActorDetailPage.tsx')
+  const folderDetail = read('src/pages/FolderCollectionPage.tsx')
+  const homePage = read('src/pages/HomePage.tsx')
+
+  const pageEnterMatch = styles.match(/@keyframes\s+lmmPageEnter\s*\{[\s\S]*?\n\}/)
+  assert.ok(pageEnterMatch, 'Missing @keyframes lmmPageEnter')
+  assert.doesNotMatch(pageEnterMatch[0], /transform\s*:/)
+  assert.doesNotMatch(styles, /@keyframes\s+lmmShimmer/)
+  assert.doesNotMatch(styles, /@keyframes\s+lmmImageReveal/)
+  assert.match(styles, /prefers-reduced-motion:\s*reduce/)
+
+  assert.match(shell, /from '@\/components\/NavIcons'/)
+  assert.match(shell, /'&::before'/)
+  assert.match(shell, /scrollbarGutter:\s*'stable'/)
+  assert.match(shell, /key=\{pathname\}[\s\S]*lmmPageEnter/)
+  assert.doesNotMatch(shell, /lmmPageEnter[^']*\b(both|forwards)\b/)
+
+  assert.doesNotMatch(smartImage, /lmmShimmer|lmmImageReveal|lmm-shimmer/)
+  assert.match(smartImage, /data-lmm-loaded-image/)
+  assert.doesNotMatch(workspace, /lmmShimmer|lmm-shimmer/)
+
+  assert.match(mediaCard, /media-vignette/)
+  assert.match(mediaCard, /backdropFilter:\s*'blur\(10px\)'/)
+
+  assert.match(movieDetail, /blur\(42px\)/)
+  assert.match(movieDetail, /overflow:\s*'clip'/)
+  assert.doesNotMatch(movieDetail, /backdropFilter:\s*'blur\(16px\)'/)
+  assert.match(movieDetail, /requestAnimationFrame\(applyHeight\)/)
+  assert.match(movieDetail, /Math\.abs\(prev - nextHero\) <= 1/)
+  assert.match(movieDetail, /flexWrap:\s*\{\s*xs:\s*'wrap',\s*md:\s*'nowrap'\s*\}/)
+  assert.doesNotMatch(movieDetail, /minWidth:\s*118/)
+  assert.match(actorDetail, /blur\(42px\)/)
+  assert.match(folderDetail, /blur\(40px\)/)
+
+  assert.ok(!homePage.includes('今日焦点推荐'))
+})
