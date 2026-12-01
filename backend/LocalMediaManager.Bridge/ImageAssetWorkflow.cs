@@ -194,8 +194,25 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
     private string AssetThumbCacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "asset-thumbnails"));
     private string ActorThumbCacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "actor-thumbnails"));
-    private const string CardThumbnailCacheKind = "CardThumbnailV5";
-    private const int CardThumbnailWidth = 400;
+    private const string CardThumbnailCacheKind = "CardThumbnailV6";
+    private const int CardThumbnailPortraitWidth = 640;
+    private const int CardThumbnailLandscapeMinHeight = 640;
+    private const int CardThumbnailMaxWidth = 960;
+
+    public static (int Width, int Height) ComputeCardThumbnailSize(int sourceWidth, int sourceHeight)
+    {
+        if (sourceWidth <= 0 || sourceHeight <= 0) return (1, 1);
+        int targetWidth;
+        if (sourceWidth > sourceHeight) {
+            int widthForMinHeight = (int)Math.Round(CardThumbnailLandscapeMinHeight * (sourceWidth / (double)sourceHeight));
+            targetWidth = Math.Clamp(widthForMinHeight, CardThumbnailPortraitWidth, CardThumbnailMaxWidth);
+        } else {
+            targetWidth = CardThumbnailPortraitWidth;
+        }
+        int width = Math.Min(targetWidth, sourceWidth);
+        int height = Math.Max(1, (int)Math.Round(sourceHeight * (width / (double)sourceWidth)));
+        return (width, height);
+    }
     private static readonly string ActiveImagePredicate = MetadataHealthDefinition.ActiveImageSql();
     // Historical image rows remain valid display sources when their files are
     // present. The active predicate is reserved for health/cleanup statistics.
@@ -938,7 +955,7 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
     }
 
     private string ThumbnailPath(long movieId, string sourceFingerprint) =>
-        Path.Combine(CacheRoot, $"{movieId}-{sourceFingerprint[..Math.Min(sourceFingerprint.Length, 16)]}-card-v5-w{CardThumbnailWidth}.jpg");
+        Path.Combine(CacheRoot, $"{movieId}-{sourceFingerprint[..Math.Min(sourceFingerprint.Length, 16)]}-card-v6-w{CardThumbnailPortraitWidth}.jpg");
 
     private string ThumbnailRepairPath(long movieId, string sourceFingerprint) =>
         Path.Combine(CacheRoot, $"{Path.GetFileNameWithoutExtension(ThumbnailPath(movieId, sourceFingerprint))}-repair-{Guid.NewGuid():N}.jpg");
@@ -1027,15 +1044,14 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
             int height;
             await SkiaConcurrencyGate.WaitAsync(token);
             try {
-                using SKBitmap? bitmap = DecodeScaledBitmap(sourcePath, CardThumbnailWidth * 2);
+                using SKBitmap? bitmap = DecodeScaledBitmap(sourcePath, CardThumbnailMaxWidth * 2);
                 if (bitmap is null) throw new InvalidDataException("源图无法解码。");
                 SKRectI sourceRect = TrimSolidBlackBottom(bitmap);
-                width = Math.Min(CardThumbnailWidth, sourceRect.Width);
-                height = Math.Max(1, (int)Math.Round(sourceRect.Height * (width / (double)sourceRect.Width)));
+                (width, height) = ComputeCardThumbnailSize(sourceRect.Width, sourceRect.Height);
                 using var resized = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
                 using (var canvas = new SKCanvas(resized)) {
                     canvas.Clear(SKColors.Transparent);
-                    canvas.DrawBitmap(bitmap, new SKRect(sourceRect.Left, sourceRect.Top, sourceRect.Right, sourceRect.Bottom), new SKRect(0, 0, width, height), new SKSamplingOptions(SKFilterMode.Linear));
+                    canvas.DrawBitmap(bitmap, new SKRect(sourceRect.Left, sourceRect.Top, sourceRect.Right, sourceRect.Bottom), new SKRect(0, 0, width, height), new SKSamplingOptions(SKCubicResampler.CatmullRom));
                 }
                 using SKImage image = SKImage.FromBitmap(resized);
                 using SKData data = image.Encode(SKEncodedImageFormat.Jpeg, 88);

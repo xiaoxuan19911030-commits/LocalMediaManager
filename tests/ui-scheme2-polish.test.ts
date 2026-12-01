@@ -63,6 +63,8 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(movieDetail, /requestAnimationFrame\(applyHeight\)/)
   assert.match(movieDetail, /Math\.abs\(prev - nextHero\) <= 1/)
   assert.match(movieDetail, /flexWrap:\s*\{\s*xs:\s*'wrap',\s*md:\s*'nowrap'\s*\}/)
+  assert.match(movieDetail, /'& > \*':\s*\{\s*flex:\s*\{\s*md:\s*'1 0 auto'\s*\}/)
+  assert.match(movieDetail, /'& \.MuiButton-root':\s*\{\s*width:\s*'100%'/)
   assert.doesNotMatch(movieDetail, /minWidth:\s*118/)
   assert.match(actorDetail, /blur\(42px\)/)
   assert.match(folderDetail, /blur\(40px\)/)

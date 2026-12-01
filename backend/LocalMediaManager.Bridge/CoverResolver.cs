@@ -138,7 +138,7 @@ public sealed class CoverResolver(string databasePath)
             // its cache record now so a writer cannot block a second read after NAS file IO.
             if (includeThumbnailCache && candidates.Count > 0) {
                 await using SqliteCommand cached = connection.CreateCommand();
-                cached.CommandText = "SELECT Id,SourceImagePath,CachePath FROM ImageCacheEntries WHERE MovieId=$movie AND CacheKind='CardThumbnailV5' ORDER BY Id DESC";
+                cached.CommandText = "SELECT Id,SourceImagePath,CachePath FROM ImageCacheEntries WHERE MovieId=$movie AND CacheKind='CardThumbnailV6' ORDER BY Id DESC";
                 cached.Parameters.AddWithValue("$movie", movieId);
                 using IDisposable sqlStage = diagEnabled
                     ? PerformanceDiagnosticsRuntime.BeginSpan("Image", "Database", "IMAGE_SQL_QUERY", null, new Dictionary<string, object?> { ["query"] = "cached" })

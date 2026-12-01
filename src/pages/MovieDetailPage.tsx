@@ -1992,7 +1992,7 @@ export default function MovieDetailPage() {
               borderColor: 'divider',
             }}
           >
-            <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' }, overflowX: { md: 'auto' }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, '& .MuiButton-root': { minWidth: 0, px: 1.15, py: 0.65, fontSize: '0.84rem', whiteSpace: 'nowrap', flexShrink: 0 }, '& .MuiButton-startIcon': { mr: 0.45, ml: -0.25 }, '& .MuiButton-endIcon': { ml: 0.35, mr: -0.35 } }}>
+            <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' }, width: '100%', minWidth: 0, overflowX: { md: 'auto' }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, '& > *': { flex: { md: '1 0 auto' }, display: 'flex', minWidth: 0 }, '& .MuiButton-root': { width: '100%', minWidth: 0, px: 1.1, py: 0.65, fontSize: '0.84rem', whiteSpace: 'nowrap' }, '& .MuiButton-startIcon': { mr: 0.45, ml: -0.2 }, '& .MuiButton-endIcon': { ml: 0.35, mr: -0.2 } }}>
               <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ whiteSpace: 'nowrap' }}>返回</Button></Tooltip>
               <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ whiteSpace: 'nowrap' }}>播放影片</Button></Tooltip>
               {capabilities.isWeb && (

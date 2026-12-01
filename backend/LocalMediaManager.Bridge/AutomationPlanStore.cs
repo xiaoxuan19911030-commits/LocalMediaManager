@@ -23,6 +23,14 @@ public sealed record AutomationScheduleUpdateCommand(bool IsEnabled, string Sche
 
 public sealed class AutomationPlanStore
 {
+    private static readonly (string PlanKey, string ScheduleKey, string LegacyKind, string LegacyRunAt, int LegacyMask)[] LegacyMigrationScheduleDefaults =
+    [
+        (AutomationSchedulerCore.MetadataSyncPlanKey, "default", "daily", "04:00", 127),
+        (AutomationSchedulerCore.CleanupPlanKey, "default", "daily", "11:00", 127),
+        (AutomationSchedulerCore.HealthCheckPlanKey, "incremental", "daily", "01:30", 127),
+        (AutomationSchedulerCore.HealthCheckPlanKey, "full", "weekly", "01:30", 64),
+    ];
+
     private readonly string databasePath;
     public AutomationPlanStore(string databasePath) => this.databasePath = databasePath;
 
@@ -94,6 +102,42 @@ public sealed class AutomationPlanStore
                 insertSched.Parameters.AddWithValue("$at", at);
                 await insertSched.ExecuteNonQueryAsync(token);
             }
+        }
+        foreach (var legacy in LegacyMigrationScheduleDefaults)
+        {
+            AutomationScheduleDefinition? target = AutomationSchedulerCore.FindBuiltInSchedule(legacy.PlanKey, legacy.ScheduleKey);
+            if (target is null) continue;
+            string newKind = target.ScheduleKind switch
+            {
+                AutomationScheduleKind.Interval => "interval",
+                AutomationScheduleKind.DailyLocalTime => "daily",
+                AutomationScheduleKind.WeeklyLocalTime => "weekly",
+                _ => "manual",
+            };
+            await using SqliteCommand reconcile = c.CreateCommand();
+            reconcile.Transaction = tx;
+            reconcile.CommandText = """
+                UPDATE AutomationPlanSchedules
+                   SET ScheduleKind=$newKind, IntervalMinutes=$newInterval, RunAt=$newRunAt, DaysOfWeekMask=$newDays
+                 WHERE PlanId=(SELECT Id FROM AutomationPlans WHERE PlanKey=$planKey AND IsBuiltIn=1 AND IsEnabled=0)
+                   AND ScheduleKey=$scheduleKey
+                   AND LastRunAt IS NULL
+                   AND NextRunAt IS NULL
+                   AND CreatedAt = UpdatedAt
+                   AND ScheduleKind=$legacyKind
+                   AND RunAt=$legacyRunAt
+                   AND DaysOfWeekMask=$legacyMask
+                """;
+            reconcile.Parameters.AddWithValue("$newKind", newKind);
+            reconcile.Parameters.AddWithValue("$newInterval", target.Interval is { } interval ? (int)interval.TotalMinutes : DBNull.Value);
+            reconcile.Parameters.AddWithValue("$newRunAt", target.RunAt is { } runAt ? runAt.ToString("HH:mm") : DBNull.Value);
+            reconcile.Parameters.AddWithValue("$newDays", target.DaysOfWeekMask);
+            reconcile.Parameters.AddWithValue("$planKey", legacy.PlanKey);
+            reconcile.Parameters.AddWithValue("$scheduleKey", legacy.ScheduleKey);
+            reconcile.Parameters.AddWithValue("$legacyKind", legacy.LegacyKind);
+            reconcile.Parameters.AddWithValue("$legacyRunAt", legacy.LegacyRunAt);
+            reconcile.Parameters.AddWithValue("$legacyMask", legacy.LegacyMask);
+            await reconcile.ExecuteNonQueryAsync(token);
         }
         await tx.CommitAsync(token);
     }

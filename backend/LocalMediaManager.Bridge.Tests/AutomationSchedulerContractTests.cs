@@ -267,6 +267,69 @@ public sealed class AutomationSchedulerContractTests
         });
     }
 
+    [Fact]
+    public async Task EnsureBuiltInPlansAppliesStaggeredFactoryDefaultsOnFreshDatabase()
+    {
+        await WithFreshDatabaseAsync(async c =>
+        {
+            var store = new AutomationPlanStore(c.DataSource);
+            await store.EnsureBuiltInPlansAsync();
+            IReadOnlyList<AutomationPlan> plans = await store.ReadPlansAsync();
+            Assert.All(plans, plan => Assert.False(plan.IsEnabled));
+
+            AutomationSchedule Find(string planKey, string scheduleKey) =>
+                plans.Single(p => p.PlanKey == planKey).Schedules.Single(s => s.ScheduleKey == scheduleKey);
+
+            var expected = new (string PlanKey, string ScheduleKey, string Kind, string RunAt, int Mask)[]
+            {
+                (AutomationSchedulerCore.CleanupPlanKey, "default", "daily", "01:05", 127),
+                (AutomationSchedulerCore.OrphanResourceScanPlanKey, "default", "weekly", "01:15", 64),
+                (AutomationSchedulerCore.ActorProfileCompletePlanKey, "default", "weekly", "01:20", 64),
+                (AutomationSchedulerCore.SmartAutoTagPlanKey, "default", "daily", "01:25", 127),
+                (AutomationSchedulerCore.LibraryScanPlanKey, "incremental", "daily", "01:30", 127),
+                (AutomationSchedulerCore.LibraryScanPlanKey, "full", "weekly", "01:30", 64),
+                (AutomationSchedulerCore.MetadataSyncPlanKey, "default", "weekly", "01:35", 1),
+                (AutomationSchedulerCore.HealthCheckPlanKey, "incremental", "daily", "01:40", 127),
+                (AutomationSchedulerCore.HealthCheckPlanKey, "full", "weekly", "01:40", 64),
+                (AutomationSchedulerCore.MissingScreenshotBackfillPlanKey, "default", "daily", "01:45", 127),
+                (AutomationSchedulerCore.DatabaseBackupPlanKey, "default", "daily", "10:00", 127),
+            };
+            foreach (var item in expected)
+            {
+                AutomationSchedule actual = Find(item.PlanKey, item.ScheduleKey);
+                Assert.Equal(item.Kind, actual.ScheduleKind);
+                Assert.Equal(item.RunAt, actual.RunAt);
+                Assert.Equal(item.Mask, actual.DaysOfWeekMask);
+            }
+        });
+    }
+
+    [Fact]
+    public async Task EnsureBuiltInPlansPreservesUserCustomizedOrEnabledLegacySchedules()
+    {
+        await WithFreshDatabaseAsync(async c =>
+        {
+            var store = new AutomationPlanStore(c.DataSource);
+            IReadOnlyList<AutomationPlan> initial = await store.ReadPlansAsync();
+            AutomationPlan cleanup = initial.Single(p => p.PlanKey == AutomationSchedulerCore.CleanupPlanKey);
+            AutomationPlan metadataSync = initial.Single(p => p.PlanKey == AutomationSchedulerCore.MetadataSyncPlanKey);
+
+            await store.SetScheduleAsync(cleanup.Schedules.Single().Id, new(false, "daily", null, "11:00", 127));
+            await store.SetPlanEnabledAsync(metadataSync.Id, true);
+
+            await store.EnsureBuiltInPlansAsync();
+            IReadOnlyList<AutomationPlan> after = await store.ReadPlansAsync();
+            AutomationSchedule afterCleanup = after.Single(p => p.PlanKey == AutomationSchedulerCore.CleanupPlanKey).Schedules.Single();
+            AutomationPlan afterMeta = after.Single(p => p.PlanKey == AutomationSchedulerCore.MetadataSyncPlanKey);
+
+            Assert.Equal("daily", afterCleanup.ScheduleKind);
+            Assert.Equal("11:00", afterCleanup.RunAt);
+            Assert.True(afterMeta.IsEnabled);
+            Assert.Equal("daily", afterMeta.Schedules.Single().ScheduleKind);
+            Assert.Equal("04:00", afterMeta.Schedules.Single().RunAt);
+        });
+    }
+
     private static async Task WithFreshDatabaseAsync(Func<SqliteConnection, Task> action)
     {
         string root = Path.Combine(Path.GetTempPath(), "lmm-automation-contract-tests", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);

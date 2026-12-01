@@ -34,7 +34,7 @@ public static class AutomationSchedulerCore
     public static IReadOnlyList<AutomationPlanDefinition> BuiltInPlans { get; } =
     [
         new(LibraryScanPlanKey, "媒体库自动扫描", "增量和全库扫描由同一计划管理。", "LibraryScan", true, false),
-        new(MetadataSyncPlanKey, "元数据自动同步", "每天同步需要更新的影片元数据。", "MetadataSync", true, false),
+        new(MetadataSyncPlanKey, "元数据自动同步", "定期同步需要更新的影片元数据。", "MetadataSync", true, false),
         new(DatabaseBackupPlanKey, "数据库自动备份", "每天创建并校验数据库备份。", "DatabaseBackup", true, false),
         new(CleanupPlanKey, "自动清理", "按固定规则清理过期任务记录、30 天历史日志、过期报告及残留临时文件。", "Cleanup", true, false),
         new(HealthCheckPlanKey, "媒体库健康检查", "按顺序检查媒体、资料、图片、路径和任务状态，只记录问题。", "HealthCheck", true, false),
@@ -48,15 +48,15 @@ public static class AutomationSchedulerCore
     [
         new(LibraryScanPlanKey, IncrementalScanScheduleKey, "增量扫描", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(1, 30), 127),
         new(LibraryScanPlanKey, FullScanScheduleKey, "全库扫描", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(1, 30), 64),
-        new(MetadataSyncPlanKey, "default", "元数据同步", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(4, 0), 127),
+        new(MetadataSyncPlanKey, "default", "元数据同步", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(1, 35), 1),
         new(DatabaseBackupPlanKey, "default", "数据库备份", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(10, 0), 127),
-        new(CleanupPlanKey, "default", "自动清理", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(11, 0), 127),
-        new(HealthCheckPlanKey, "incremental", "增量健康检查", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(2, 30), 127),
-        new(HealthCheckPlanKey, "full", "全量健康检查", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(2, 30), 64),
-        new(ActorProfileCompletePlanKey, "default", "补全缺失演员资料与头像", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(3, 30), 64),
-        new(SmartAutoTagPlanKey, "default", "智能补全自定义标签", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(2, 0), 127),
-        new(OrphanResourceScanPlanKey, "default", "只读扫描孤立资源", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(3, 0), 64),
-        new(MissingScreenshotBackfillPlanKey, "default", "分批补全缺失截图与封面", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(3, 15), 127),
+        new(CleanupPlanKey, "default", "自动清理", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(1, 5), 127),
+        new(HealthCheckPlanKey, "incremental", "增量健康检查", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(1, 40), 127),
+        new(HealthCheckPlanKey, "full", "全量健康检查", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(1, 40), 64),
+        new(ActorProfileCompletePlanKey, "default", "补全缺失演员资料与头像", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(1, 20), 64),
+        new(SmartAutoTagPlanKey, "default", "智能补全自定义标签", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(1, 25), 127),
+        new(OrphanResourceScanPlanKey, "default", "只读扫描孤立资源", AutomationScheduleKind.WeeklyLocalTime, null, new TimeOnly(1, 15), 64),
+        new(MissingScreenshotBackfillPlanKey, "default", "分批补全缺失截图与封面", AutomationScheduleKind.DailyLocalTime, null, new TimeOnly(1, 45), 127),
     ];
 
     public static AutomationPlanDefinition? FindBuiltIn(string key) => BuiltInPlans.FirstOrDefault(p => string.Equals(p.PlanKey, key, StringComparison.OrdinalIgnoreCase));

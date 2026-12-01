@@ -3211,7 +3211,7 @@ public static class ProductReader
     private static MediaCardDto Card(SqliteDataReader reader,string bridgeUrl,string imageSource, int aggregateStart = -1, string globalCoverCropMode = "AutoFace", int coverRevisionColumn = -1)
     {
         long coverRevision = coverRevisionColumn >= 0 && !reader.IsDBNull(coverRevisionColumn) ? reader.GetInt64(coverRevisionColumn) : 0;
-        string wallVersionTag = coverRevision > 0 ? $"wall-v5-{coverRevision}" : "wall-thumbnail-v5";
+        string wallVersionTag = coverRevision > 0 ? $"wall-v6-{coverRevision}" : "wall-thumbnail-v6";
         MediaCardDto card = new(reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetDouble(4),reader.GetInt64(5)==1,reader.GetString(6),reader.GetString(7),reader.GetInt64(8)==1?$"{bridgeUrl}/api/images/{reader.GetInt64(0)}/primary?variant=thumbnail&source={imageSource}&v={wallVersionTag}":null,MetadataStatusFromReader(reader,9));
         if (aggregateStart >= 0) {
             CoverCropDto? crop = null;
