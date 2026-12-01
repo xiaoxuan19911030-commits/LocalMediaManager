@@ -26,7 +26,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
     private string CacheRoot => Path.GetFullPath(Path.Combine(imageRoot, ".lmm-cache", "thumbnails"));
 
     public async Task<ImageMutationResult> ReplaceAsync(long movieId, string type, string sourcePath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool allowOverwriteLocked = false)
     {
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [], cancellationToken);
 
@@ -38,10 +38,12 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         ImageValidationResult validation = await ImageFileValidator.ValidateAsync(fullSource, null, cancellationToken);
         if (!validation.Valid) throw new InvalidDataException(validation.Error ?? "图片校验失败。");
 
+        bool multiAssetType = normalized is "Preview" or "Screenshot";
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, cancellationToken);
         if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Movies WHERE Id=$movie", cancellationToken, ("$movie", movieId)) == 0)
             throw new KeyNotFoundException("影片不存在。");
-        if (await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Images WHERE MovieId=$movie AND ImageType=$type AND IsLocked=1 AND COALESCE(SourceProvider,'')<>'ManualDisplay'",
+        if (!multiAssetType && !allowOverwriteLocked
+            && await ScalarLongAsync(connection, "SELECT COUNT(*) FROM Images WHERE MovieId=$movie AND ImageType=$type AND IsLocked=1 AND COALESCE(SourceProvider,'')<>'ManualDisplay'",
                 cancellationToken, ("$movie", movieId), ("$type", normalized)) > 0)
             throw new InvalidOperationException("该类型图片已锁定，请先解除锁定再替换。");
 
@@ -60,8 +62,14 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                 await ClearAutoFaceCoverCropAsync(connection, transaction, movieId, cancellationToken);
             } else if (normalized == "Fanart")
                 oldManualDisplayPaths.AddRange(await RemovePreviousManualDisplayAsync(connection, transaction, movieId, removeWall: false, removeDetail: true, cancellationToken));
+            if (allowOverwriteLocked && !multiAssetType) {
+                await ExecuteAsync(connection, transaction,
+                    "UPDATE Images SET IsPrimary=0,UpdatedAt=$at WHERE MovieId=$movie AND ActorId IS NULL AND ImageType=$type AND IsPrimary=1",
+                    cancellationToken, ("$at", Now()), ("$movie", movieId), ("$type", normalized));
+            }
+            bool markPrimary = !multiAssetType && normalized is "Poster" or "Thumbnail" or "Fanart" or "GeneratedCard";
             await RegisterImageAsync(connection, movieId, normalized, target, validation, "User", false,
-                normalized is "Poster" or "Thumbnail" or "Fanart" or "Preview" or "GeneratedCard", "LocalReplace", cancellationToken, transaction);
+                markPrimary, "LocalReplace", cancellationToken, transaction);
             await transaction.CommitAsync(cancellationToken);
             committed = true;
             diagnostics?.Complete("commit");
@@ -69,8 +77,10 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                 if (await pathResolver.IsInsideMediaStorageAsync(oldPath, cancellationToken)) TryDelete(oldPath);
             }
             LibraryCacheVersion.BumpMetadata(databasePath);
+            SmartOrganizationReader.Invalidate(databasePath);
             await InvalidateMovieCacheAsync(connection, movieId, cancellationToken);
-            return new(true, $"{Label(normalized)} 已替换并锁定，缓存已刷新。");
+            string actionLabel = multiAssetType ? "已上传并锁定" : "已替换并锁定";
+            return new(true, $"{Label(normalized)} {actionLabel}，缓存已刷新。");
         } catch {
             if (!committed) {
                 try { await transaction.RollbackAsync(CancellationToken.None); } catch { }

@@ -4,6 +4,7 @@ import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRigh
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import { Divider, MenuItem, MenuList, Paper } from '@mui/material'
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useNavigate } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
@@ -476,6 +477,7 @@ export function MovieWallContextOverlay({
   extraBatchMenuAfterRename,
 }: MovieWallContextOverlayProps) {
   const { isMobile } = useMobileLayout()
+  const navigate = useNavigate()
   const cropHoveredAtRef = useRef(0)
 
   const {
@@ -519,6 +521,11 @@ export function MovieWallContextOverlay({
         <MenuItem key="batch-delete-file" onClick={() => selected.length && openSafeDelete(selected)}>永久删除原始影片</MenuItem>,
       ] : [
         ...(hideSyncActions ? [] : [<MenuItem key="sync" onClick={syncContextMovie}>同步信息</MenuItem>]),
+          <MenuItem key="edit-metadata-nfo" onClick={() => {
+            const targetId = contextMenu.item.dataId
+            closeContextMenu()
+            navigate(`/movies/${targetId}`, { state: { openMetadataEditor: true } })
+          }}>编辑元数据 / NFO</MenuItem>,
           ...(showSingleRename ? [<MenuItem key="rename" onClick={openContextRename}>重命名</MenuItem>] : []),
           ...(extraSingleMenu ? extraSingleMenu(contextMenu.item) : []),
           <Divider key="divider-1"/>,

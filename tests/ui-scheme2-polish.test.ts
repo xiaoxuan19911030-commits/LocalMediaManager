@@ -55,7 +55,7 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.doesNotMatch(workspace, /lmmShimmer|lmm-shimmer/)
 
   assert.match(mediaCard, /media-vignette/)
-  assert.match(mediaCard, /backdropFilter:\s*'blur\(10px\)'/)
+  assert.doesNotMatch(mediaCard, /backdropFilter\s*:/)
 
   assert.match(movieDetail, /blur\(42px\)/)
   assert.match(movieDetail, /overflow:\s*'clip'/)
@@ -64,10 +64,21 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(movieDetail, /Math\.abs\(prev - nextHero\) <= 1/)
   assert.match(movieDetail, /flexWrap:\s*\{\s*xs:\s*'wrap',\s*md:\s*'nowrap'\s*\}/)
   assert.match(movieDetail, /'& > \*':\s*\{\s*flex:\s*\{\s*md:\s*'1 0 auto'\s*\}/)
-  assert.match(movieDetail, /'& \.MuiButton-root':\s*\{\s*width:\s*'100%'/)
+  assert.match(movieDetail, /'& > span > \.MuiButton-root':\s*\{\s*flex:\s*'1 1 auto'\s*\}/)
+  assert.doesNotMatch(movieDetail, /'& \.MuiButton-root':\s*\{[^}]*width:\s*'100%'/)
   assert.doesNotMatch(movieDetail, /minWidth:\s*118/)
   assert.match(actorDetail, /blur\(42px\)/)
   assert.match(folderDetail, /blur\(40px\)/)
 
   assert.ok(!homePage.includes('今日焦点推荐'))
+
+  const editorDialog = read('src/components/workspace/MovieMetadataEditorDialog.tsx')
+  const wallBatch = read('src/components/workspace/MovieWallBatchControls.tsx')
+  assert.match(editorDialog, /uploadMovieImage/)
+  assert.match(editorDialog, /setScreenshotAsDisplay/)
+  assert.match(editorDialog, /generateMovieImage/)
+  assert.match(editorDialog, /saveMovieMetadataEditor/)
+  assert.match(editorDialog, /previewMovieMetadataNfo/)
+  assert.match(movieDetail, /MovieMetadataEditorDialog/)
+  assert.match(wallBatch, /openMetadataEditor:\s*true/)
 })

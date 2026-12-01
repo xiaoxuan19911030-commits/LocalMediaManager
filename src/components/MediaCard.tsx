@@ -171,7 +171,7 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
         {!isMobile && <Box className="media-vignette" aria-hidden="true" sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', opacity: 0, transition: 'opacity .24s ease', background: 'linear-gradient(180deg, rgba(6,8,14,.14) 0%, rgba(6,8,14,0) 42%, rgba(6,8,14,.58) 100%)' }}/>}
         <Box sx={{ position: 'absolute', top: isMobile ? 4 : 8, left: isMobile ? 4 : 8, right: isMobile ? (onContextMenu && !isCollection ? 28 : 4) : 8, display: 'flex', gap: isMobile ? .35 : .5, alignItems: 'start', flexWrap: 'wrap' }}>
           {onSelect && !isCollection && (
-            <Checkbox checked={Boolean(selected)} onClick={(event) => event.stopPropagation()} onChange={(_, checked) => onSelect(item, checked)} slotProps={{ input: { 'aria-label': `选择 ${primaryText}` } }} sx={{ p: isMobile ? .25 : .5, bgcolor: 'rgba(10,13,20,.68)', backdropFilter: 'blur(8px)', borderRadius: 1.5, color: 'common.white', '&.Mui-checked': { color: 'primary.light' } }}/>
+            <Checkbox checked={Boolean(selected)} onClick={(event) => event.stopPropagation()} onChange={(_, checked) => onSelect(item, checked)} slotProps={{ input: { 'aria-label': `选择 ${primaryText}` } }} sx={{ p: isMobile ? .25 : .5, bgcolor: 'rgba(10,13,20,.78)', borderRadius: 1.5, color: 'common.white', '&.Mui-checked': { color: 'primary.light' } }}/>
           )}
           {isCollection && (
             <Chip
@@ -181,22 +181,21 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
               label={isMobile ? `${episodeCount}集` : `合集 · ${episodeCount} 集`}
               sx={{
                 fontWeight: 750,
-                bgcolor: (theme) => alpha(theme.palette.primary.main, .9),
+                bgcolor: (theme) => alpha(theme.palette.primary.main, .94),
                 color: 'primary.contrastText',
-                backdropFilter: 'blur(8px)',
                 '& .MuiChip-icon': { color: 'inherit' },
                 ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}),
               }}
             />
           )}
           {!isCollection && recent && (
-            <Chip size="small" color="success" icon={isMobile ? undefined : <NewReleasesRoundedIcon/>} label={isMobile ? '新' : '新加入'} sx={{ fontWeight: 750, backdropFilter: 'blur(8px)', display: (isMobile && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1)) ? 'none' : 'inline-flex', ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}) }}/>
+            <Chip size="small" color="success" icon={isMobile ? undefined : <NewReleasesRoundedIcon/>} label={isMobile ? '新' : '新加入'} sx={{ fontWeight: 750, display: (isMobile && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1)) ? 'none' : 'inline-flex', ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}) }}/>
           )}
           {!isCollection && ((item.fileCount ?? 1) > 1 || (item.segmentCount ?? 0) > 1) && (
-            <Chip size="small" color="info" label={(item.segmentCount ?? 0) > 1 ? (isMobile ? `${item.segmentCount}段` : `${item.segmentCount} 个分段`) : (isMobile ? `${item.fileCount ?? 0}文件` : `${item.fileCount ?? 0} 个文件`)} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.68)', backdropFilter: 'blur(8px)', color: 'common.white', ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}) }}/>
+            <Chip size="small" color="info" label={(item.segmentCount ?? 0) > 1 ? (isMobile ? `${item.segmentCount}段` : `${item.segmentCount} 个分段`) : (isMobile ? `${item.fileCount ?? 0}文件` : `${item.fileCount ?? 0} 个文件`)} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.78)', color: 'common.white', ...(isMobile ? { height: 18, fontSize: '0.62rem', '& .MuiChip-label': { px: 0.6 } } : {}) }}/>
           )}
           {!isCollection && !isMobile && metadataStatus.state !== 'complete' && <Tooltip title={metadataStatusTooltip}>
-            <Chip size="small" variant="outlined" color={metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.68)', backdropFilter: 'blur(8px)', color: 'common.white', borderColor: 'rgba(255,255,255,.36)' }}/>
+            <Chip size="small" variant="outlined" color={metadataStatus.state === 'partial' ? 'warning' : 'default'} label={metadataStatus.label} sx={{ fontWeight: 750, bgcolor: 'rgba(10,13,20,.78)', color: 'common.white', borderColor: 'rgba(255,255,255,.36)' }}/>
           </Tooltip>}
         </Box>
         {onContextMenu && isMobile && !isCollection && (
@@ -213,7 +212,7 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
         <Tooltip title={isCollection ? '播放首集' : '播放'}>
           <IconButton className="media-play" onClick={(event) => { event.stopPropagation(); onPlay(item) }} onDoubleClick={(event) => event.stopPropagation()} color="primary"
             sx={{ position: 'absolute', left: isMobile ? 'auto' : '50%', right: isMobile ? 5 : 'auto', top: isMobile ? 'auto' : '50%', bottom: isMobile ? 5 : 'auto', opacity: isMobile ? 1 : 0, transform: isMobile ? 'none' : 'translate(-50%,-50%) scale(.78)',
-              transition: 'opacity .22s ease, transform .26s cubic-bezier(.2,.9,.3,1.25), background-color .18s ease, box-shadow .2s ease', bgcolor: 'rgba(15,23,42,.68)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255,255,255,.26)', color: 'common.white', width: isMobile ? 28 : 48, height: isMobile ? 28 : 48, boxShadow: '0 8px 22px rgba(0,0,0,.38)',
+              transition: 'opacity .22s ease, transform .26s cubic-bezier(.2,.9,.3,1.25), background-color .18s ease, box-shadow .2s ease', bgcolor: 'rgba(15,23,42,.82)', border: '1px solid rgba(255,255,255,.26)', color: 'common.white', width: isMobile ? 28 : 48, height: isMobile ? 28 : 48, boxShadow: '0 8px 22px rgba(0,0,0,.38)',
               '&:hover': { bgcolor: 'primary.main', borderColor: 'primary.light', color: 'primary.contrastText', transform: isMobile ? 'none' : 'translate(-50%,-50%) scale(1.08)' } }}>
             <PlayArrowRoundedIcon sx={{ fontSize: isMobile ? 16 : 26 }} />
           </IconButton>

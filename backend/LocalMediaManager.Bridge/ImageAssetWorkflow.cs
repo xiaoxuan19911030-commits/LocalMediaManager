@@ -129,7 +129,10 @@ public static class ImageFileValidator
 
 public sealed class ImageAssetService(string databasePath, string imageRoot, CoverResolver? coverResolver = null, MainWriter? mainWriter = null) : IAsyncDisposable
 {
-    private static readonly SemaphoreSlim SkiaConcurrencyGate = new(Math.Clamp(Environment.ProcessorCount, 2, 4), Math.Clamp(Environment.ProcessorCount, 2, 4));
+    internal static int ComputeSkiaConcurrency(int processorCount) =>
+        Math.Clamp(processorCount <= 4 ? processorCount : Math.Max(4, processorCount / 2), 2, 8);
+
+    private static readonly SemaphoreSlim SkiaConcurrencyGate = new(ComputeSkiaConcurrency(Environment.ProcessorCount), ComputeSkiaConcurrency(Environment.ProcessorCount));
     private const int ReadOnlyOpenTimeoutSeconds = 2;
     private readonly ImageValidationMemo readValidationMemo = new(capacity: 4096, lifetime: TimeSpan.FromMinutes(5));
 
@@ -1051,10 +1054,10 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 using var resized = new SKBitmap(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
                 using (var canvas = new SKCanvas(resized)) {
                     canvas.Clear(SKColors.Transparent);
-                    canvas.DrawBitmap(bitmap, new SKRect(sourceRect.Left, sourceRect.Top, sourceRect.Right, sourceRect.Bottom), new SKRect(0, 0, width, height), new SKSamplingOptions(SKCubicResampler.CatmullRom));
+                    canvas.DrawBitmap(bitmap, new SKRect(sourceRect.Left, sourceRect.Top, sourceRect.Right, sourceRect.Bottom), new SKRect(0, 0, width, height), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
                 }
                 using SKImage image = SKImage.FromBitmap(resized);
-                using SKData data = image.Encode(SKEncodedImageFormat.Jpeg, 88);
+                using SKData data = image.Encode(SKEncodedImageFormat.Jpeg, 84);
                 encodedBytes = data.ToArray();
             } finally {
                 SkiaConcurrencyGate.Release();

@@ -862,3 +862,99 @@ export interface SidecarImportTaskStatus {
   createdAt: string
   completedAt?: string
 }
+
+export interface NfoEditorStatus {
+  hasNfo: boolean
+  path?: string
+  ownership: string
+  locked: boolean
+  defaultWriteNfo: boolean
+  targetPath?: string
+}
+
+export interface MovieMetadataEditorState {
+  movieId: number
+  libraryType: string
+  primaryFileName?: string
+  primaryFilePath?: string
+  code: string
+  title: string
+  originalTitle: string
+  releaseDate: string
+  runtimeMinutes: number
+  providerRating: number
+  userRating: number
+  userRatingSet: boolean
+  studio: string
+  director: string
+  series: string
+  publisher: string
+  description: string
+  actors: string[]
+  genres: string[]
+  tags: string[]
+  lockedFields: string[]
+  nfo: NfoEditorStatus
+}
+
+export interface MovieMetadataEditorSaveCommand {
+  code?: string
+  title?: string
+  originalTitle?: string
+  releaseDate?: string
+  runtimeMinutes: number
+  providerRating?: number
+  userRating?: number
+  clearUserRating: boolean
+  studio?: string
+  director?: string
+  series?: string
+  publisher?: string
+  description?: string
+  actors: string[]
+  genres: string[]
+  tags: string[]
+  lockedFields: string[]
+  writeNfo: boolean
+  nfoPolicy?: string
+}
+
+export interface MovieMetadataEditorSaveResult {
+  changed: boolean
+  message: string
+  lockedFields: string[]
+  nfoWritten: boolean
+  nfoPath?: string
+  nfoMessage?: string
+}
+
+export interface MovieMetadataFilenameParseResult {
+  code: string
+  title: string
+  releaseDate: string
+  genres: string[]
+  tags: string[]
+}
+
+export interface MovieMetadataNfoImportDraft {
+  code: string
+  title: string
+  originalTitle: string
+  releaseDate: string
+  runtimeMinutes: number
+  providerRating: number
+  studio: string
+  director: string
+  series: string
+  publisher: string
+  description: string
+  actors: string[]
+  genres: string[]
+  tags: string[]
+}
+
+export interface MovieMetadataNfoPreview {
+  xml: string
+  targetPath?: string
+}
+

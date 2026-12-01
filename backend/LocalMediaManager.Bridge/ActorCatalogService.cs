@@ -1222,7 +1222,7 @@ public sealed class ActorCatalogService(string databasePath)
         return fallback;
     }
 
-    private static async Task<(long Id, string? Name, string? Source, string? Alias)> FindMatchingActorAsync(
+    internal static async Task<(long Id, string? Name, string? Source, string? Alias)> FindMatchingActorAsync(
         SqliteConnection connection,
         SqliteTransaction tx,
         string name,

@@ -1392,6 +1392,19 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Assert.Equal(640, decoded.Height);
     }
 
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 2)]
+    [InlineData(4, 4)]
+    [InlineData(8, 4)]
+    [InlineData(12, 6)]
+    [InlineData(16, 8)]
+    [InlineData(32, 8)]
+    public void ComputeSkiaConcurrencyScalesWithCoresAndCapsAtEight(int processorCount, int expected)
+    {
+        Assert.Equal(expected, ImageAssetService.ComputeSkiaConcurrency(processorCount));
+    }
+
     public Task DisposeAsync() { try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
     private MediaStoragePathResolver Resolver() => new(Database, root);
     private async Task<SqliteConnection> Open() { var connection = new SqliteConnection($"Data Source={Database}"); await connection.OpenAsync(); return connection; }

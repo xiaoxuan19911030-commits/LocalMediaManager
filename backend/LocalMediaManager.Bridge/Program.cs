@@ -198,6 +198,10 @@ builder.Services.AddSingleton(serviceProvider => new NfoService(
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
 builder.Services.AddSingleton<MovieNfoExporter>();
+builder.Services.AddSingleton(serviceProvider => new MovieMetadataEditorService(
+    databasePath,
+    serviceProvider.GetRequiredService<NfoService>(),
+    serviceProvider.GetRequiredService<IMovieNumberExtractor>()));
 builder.Services.AddSingleton(serviceProvider => new SettingsSaveCoordinator(
     databasePath,
     installRoot,
@@ -998,14 +1002,14 @@ app.MapPost("/api/delete/execute", async (SafeDeleteExecuteRequest command, Safe
 });
 app.MapPost("/api/videos/{movieId:long}/images/{imageType}/replace", async (long movieId, string imageType, ImageReplaceCommand command, ImageWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.ReplaceAsync(movieId, imageType, command.Path, token)));
-app.MapPost("/api/videos/{movieId:long}/images/{imageType}/upload", async (long movieId, string imageType, HttpRequest request, ImageWorkflowService service, CancellationToken token) => {
+app.MapPost("/api/videos/{movieId:long}/images/{imageType}/upload", async (long movieId, string imageType, bool? force, HttpRequest request, ImageWorkflowService service, CancellationToken token) => {
     IHttpMaxRequestBodySizeFeature? requestSize = request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
     if (requestSize is { IsReadOnly: false }) requestSize.MaxRequestBodySize = 65L * 1024 * 1024;
     if (!request.HasFormContentType) return Results.BadRequest("必须使用 multipart/form-data。");
     IFormFile? file = (await request.ReadFormAsync(token)).Files.GetFile("file");
     if (file is null) return Results.BadRequest("图片文件缺失。");
     await using StagedImageUpload staged = await ImageUploadStaging.StageAsync(file, token);
-    return Results.Ok(await service.ReplaceAsync(movieId, imageType, staged.Path, token));
+    return Results.Ok(await service.ReplaceAsync(movieId, imageType, staged.Path, token, allowOverwriteLocked: force ?? false));
 }).DisableAntiforgery();
 app.MapPost("/api/videos/{movieId:long}/images/{imageType}/generate", async (long movieId, string imageType, ImageGenerationTaskService service, CancellationToken token) =>
     Results.Ok(await service.EnqueueAsync(movieId, imageType, token)));
@@ -1384,6 +1388,16 @@ app.MapGet("/api/videos/{movieId:long}/nfo/import-preview", async (long movieId,
     Results.Ok(await nfo.PreviewImportAsync(movieId, token)));
 app.MapPost("/api/videos/{movieId:long}/nfo/import", async (long movieId, NfoConfirmCommand command, NfoService nfo, CancellationToken token) =>
     Results.Ok(await nfo.ImportAsync(movieId, command.ConfirmationToken, token)));
+app.MapGet("/api/videos/{movieId:long}/metadata-editor", async (long movieId, MovieMetadataEditorService editor, CancellationToken token) =>
+    Results.Ok(await editor.ReadStateAsync(movieId, token)));
+app.MapPut("/api/videos/{movieId:long}/metadata-editor", async (long movieId, MovieMetadataEditorSaveCommand command, MovieMetadataEditorService editor, CancellationToken token) =>
+    Results.Ok(await editor.SaveAsync(movieId, command, token)));
+app.MapPost("/api/videos/{movieId:long}/metadata-editor/parse-filename", async (long movieId, MovieMetadataEditorService editor, CancellationToken token) =>
+    Results.Ok(await editor.ParseFromFilenameAsync(movieId, token)));
+app.MapPost("/api/videos/{movieId:long}/metadata-editor/read-nfo", async (long movieId, MovieMetadataEditorService editor, CancellationToken token) =>
+    Results.Ok(await editor.ReadFromNfoAsync(movieId, token)));
+app.MapPost("/api/videos/{movieId:long}/metadata-editor/nfo-preview", async (long movieId, MovieMetadataEditorSaveCommand command, MovieMetadataEditorService editor, CancellationToken token) =>
+    Results.Ok(await editor.RenderNfoPreviewAsync(movieId, command, token)));
 app.MapGet("/api/settings/playback", async (PlaybackSettingsService playback, CancellationToken token) =>
     Results.Ok(await playback.ReadAsync(token)));
 app.MapPut("/api/settings/playback", async (PlaybackSettingsDto command, PlaybackSettingsService playback, CancellationToken token) =>

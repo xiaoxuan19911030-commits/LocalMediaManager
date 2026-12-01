@@ -590,7 +590,7 @@ public sealed class ProductWriter(string databasePath)
 
     private static readonly string[] RatingTagNames = ["五星", "四星", "三星", "二星", "一星"];
 
-    private static async Task SyncRatingTagAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId, int? rating)
+    internal static async Task SyncRatingTagAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId, int? rating)
     {
         try
         {
@@ -621,7 +621,7 @@ public sealed class ProductWriter(string databasePath)
 
     private static async Task<bool> IsRatingTagAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long id) => await ScalarAsync(connection, transaction, "SELECT CASE WHEN Name IN ('五星','四星','三星','二星','一星') THEN 1 ELSE 0 END FROM Tags WHERE Id=$id", ("$id", id)) == 1;
 
-    private static Task UpdateRatingStateAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId, int? rating) =>
+    internal static Task UpdateRatingStateAsync(SqliteConnection connection, System.Data.Common.DbTransaction transaction, long movieId, int? rating) =>
         ExecuteAsync(connection, transaction, "INSERT INTO UserMovieState(MovieId,IsFavorite,UserRating,PlayCount,LastPositionSeconds,UpdatedAt,HasUserRating) VALUES($id,0,$rating,0,0,$at,$has) ON CONFLICT(MovieId) DO UPDATE SET UserRating=excluded.UserRating,HasUserRating=excluded.HasUserRating,UpdatedAt=excluded.UpdatedAt", ("$id", movieId), ("$rating", rating ?? 0), ("$has", rating.HasValue ? 1 : 0), ("$at", Now()));
 
     private string Grant(string operation, long entityId) { string token = Convert.ToHexString(Guid.NewGuid().ToByteArray()); grants[token] = new(operation, entityId, DateTimeOffset.UtcNow.AddMinutes(5)); return token; }

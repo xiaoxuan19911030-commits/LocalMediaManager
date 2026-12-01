@@ -23,6 +23,7 @@ public sealed record NfoPreview(long MovieId, string Path, string Ownership, boo
 public sealed record NfoConfirmCommand(string ConfirmationToken);
 public sealed record NfoMutationResult(bool Changed, string Path, string Ownership, bool Locked, string Message);
 public sealed record NfoSettingsDto(string ExportPolicy, string OutputDirectory, bool FillEmptyOnly, bool IncludeImages);
+public sealed record NfoEditorStatusDto(bool HasNfo, string? Path, string Ownership, bool Locked, bool DefaultWriteNfo, string? TargetPath);
 
 public sealed class NfoService(string databasePath, MediaStoragePathResolver pathResolver)
 {
@@ -308,14 +309,14 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
     }
 
     private async Task<(string? Path, bool Created)> WriteSafeAsync(long movieId, string path, NfoData data,
-        string provider, CancellationToken cancellationToken, bool includeImages = true)
+        string provider, CancellationToken cancellationToken, bool includeImages = true, bool allowOverwriteLocked = false)
     {
         using var deletePermit = await MediaMutationGuard.EnterAsync(databasePath, movieId, [path], cancellationToken);
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         (string ownership, bool locked) = await ReadOwnershipAsync(movieId, path, cancellationToken);
         bool existed = File.Exists(path);
-        if (existed && (ownership != "LMM" || locked)) {
+        if (!allowOverwriteLocked && existed && (ownership != "LMM" || locked)) {
             await RegisterExistingUserDocumentAsync(movieId, path, cancellationToken);
             return (path, false);
         }
@@ -390,17 +391,125 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
         return safe.ToString();
     }
 
-    private async Task<(NfoData Data, string Path)> ReadDatabaseDataAsync(long movieId, CancellationToken token)
+    public async Task<NfoEditorStatusDto> ReadEditorStatusAsync(long movieId, CancellationToken cancellationToken = default)
     {
-        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        string? existingPath = await ResolveExistingPathAsync(movieId, cancellationToken);
+        string? targetPath = existingPath;
+        if (string.IsNullOrWhiteSpace(targetPath)) {
+            await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken);
+            string? primary = await ScalarTextAsync(connection, "SELECT FilePath FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 ORDER BY Id LIMIT 1", cancellationToken, ("$id", movieId));
+            if (!string.IsNullOrWhiteSpace(primary)) {
+                targetPath = Path.ChangeExtension(primary, ".nfo");
+                NfoSettingsDto exportSettings = await ReadSettingsAsync(cancellationToken);
+                if (!string.IsNullOrWhiteSpace(exportSettings.OutputDirectory))
+                    targetPath = Path.Combine(exportSettings.OutputDirectory, Path.GetFileName(targetPath));
+            } else {
+                DatabaseMovie movie = await ReadMovieAsync(connection, movieId, cancellationToken);
+                targetPath = (await pathResolver.ResolveForMovieAsync(
+                    new MediaStorageMovie(movieId, movie.Code ?? string.Empty, movie.Title), "NFO", ".nfo", null, null, cancellationToken)).FullPath;
+            }
+        }
+        bool hasNfo = !string.IsNullOrWhiteSpace(existingPath) && File.Exists(existingPath);
+        string ownership = "None";
+        bool locked = false;
+        if (hasNfo && existingPath is not null) {
+            (ownership, locked) = await ReadOwnershipAsync(movieId, existingPath, cancellationToken);
+        }
+        bool defaultWriteNfo = true;
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken)) {
+            string? raw = await ScalarTextAsync(connection, "SELECT ValueJson FROM AppSettings WHERE Key='metadata.metatube.writeNfo'", cancellationToken);
+            if (!string.IsNullOrWhiteSpace(raw)) {
+                try { defaultWriteNfo = JsonSerializer.Deserialize<bool>(raw); } catch (JsonException) { }
+            }
+        }
+        return new(hasNfo, hasNfo ? existingPath : null, ownership, locked, defaultWriteNfo, targetPath);
+    }
+
+    public async Task<NfoData?> TryReadExistingNfoAsync(long movieId, CancellationToken cancellationToken = default)
+    {
+        string? path = await ResolveExistingPathAsync(movieId, cancellationToken);
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        return await ParseAsync(path, cancellationToken);
+    }
+
+    public string RenderPreviewXml(NfoData data, bool includeImages = true)
+    {
+        XDocument doc = BuildDocument(data, includeImages);
+        var settings = new XmlWriterSettings {
+            OmitXmlDeclaration = false,
+            Indent = true,
+            NewLineChars = "\n",
+            Encoding = new UTF8Encoding(false),
+        };
+        using var buffer = new StringWriter(CultureInfo.InvariantCulture);
+        using (var writer = XmlWriter.Create(buffer, settings)) {
+            doc.Save(writer);
+        }
+        return buffer.ToString().Replace("encoding=\"utf-16\"", "encoding=\"utf-8\"");
+    }
+
+    public async Task<NfoMutationResult> WriteFromEditorAsync(long movieId, string policy, CancellationToken cancellationToken = default)
+    {
+        string normalizedPolicy = policy?.Trim().ToLowerInvariant() switch {
+            "none" => "none",
+            "separate" => "separate",
+            "overwrite" => "overwrite",
+            _ => "auto",
+        };
+        if (normalizedPolicy == "none") return new(false, string.Empty, "None", false, "仅保存数据库，未写入磁盘 NFO。");
+
+        NfoData data;
+        string path;
+        await using (SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken)) {
+            string? primary = await ScalarTextAsync(connection, "SELECT FilePath FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 ORDER BY Id LIMIT 1", cancellationToken, ("$id", movieId));
+            if (!string.IsNullOrWhiteSpace(primary)) {
+                (data, path) = await ReadDatabaseDataAsync(movieId, cancellationToken);
+                NfoSettingsDto exportSettings = await ReadSettingsAsync(cancellationToken);
+                if (!string.IsNullOrWhiteSpace(exportSettings.OutputDirectory))
+                    path = Path.Combine(exportSettings.OutputDirectory, Path.GetFileName(path));
+            } else {
+                data = await ReadMovieNfoDataAsync(connection, movieId, cancellationToken);
+                path = (await pathResolver.ResolveForMovieAsync(
+                    new MediaStorageMovie(movieId, data.Code, data.Title), "NFO", ".nfo", null, null, cancellationToken)).FullPath;
+            }
+        }
+
+        NfoSettingsDto settings = await ReadSettingsAsync(cancellationToken);
+        (string ownership, bool locked) = await ReadOwnershipAsync(movieId, path, cancellationToken);
+        bool exists = File.Exists(path);
+        bool isProtectedUserFile = exists && (ownership != "LMM" || locked);
+        bool allowOverwriteLocked = false;
+
+        if (isProtectedUserFile) {
+            if (normalizedPolicy == "overwrite") {
+                allowOverwriteLocked = true;
+            } else if (normalizedPolicy == "separate" || settings.ExportPolicy == "SeparateFile") {
+                path = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path) + ".lmm.nfo");
+                allowOverwriteLocked = false;
+            } else {
+                await RegisterExistingUserDocumentAsync(movieId, path, cancellationToken);
+                return new(false, path, ownership, locked, "检测到已受保护的用户 NFO，未覆盖原文件。");
+            }
+        }
+
+        (string? written, _) = await WriteSafeAsync(movieId, path, data, "LocalMediaManager", cancellationToken, settings.IncludeImages, allowOverwriteLocked);
+        return new(true, written ?? path, "LMM", false, "NFO 已同步写入。");
+    }
+
+    internal async Task<NfoData> ReadMovieNfoDataAsync(SqliteConnection connection, long movieId, CancellationToken token)
+    {
         DatabaseMovie movie = await ReadMovieAsync(connection, movieId, token);
-        string? primary = await ScalarTextAsync(connection, "SELECT FilePath FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 ORDER BY Id LIMIT 1", token, ("$id", movieId));
-        if (string.IsNullOrWhiteSpace(primary)) throw new InvalidOperationException("影片没有主媒体文件，无法确定 NFO 输出位置。");
-        string path = Path.ChangeExtension(primary, ".nfo");
-        var data = new NfoData(movie.Code ?? "", movie.Title, movie.OriginalTitle, movie.Description, movie.ProviderRating,
+        string? studio = await ScalarTextAsync(connection,
+            "SELECT e.Name FROM Studios e JOIN MovieStudios r ON r.StudioId=e.Id WHERE r.MovieId=$movie AND r.RelationType='Studio' ORDER BY e.Name LIMIT 1",
+            token, ("$movie", movieId))
+            ?? await FirstRelationAsync(connection, movieId, "Studios", "MovieStudios", "StudioId", token);
+        string? publisher = await ScalarTextAsync(connection,
+            "SELECT e.Name FROM Studios e JOIN MovieStudios r ON r.StudioId=e.Id WHERE r.MovieId=$movie AND r.RelationType='Publisher' ORDER BY e.Name LIMIT 1",
+            token, ("$movie", movieId));
+        return new NfoData(movie.Code ?? "", movie.Title, movie.OriginalTitle, movie.Description, movie.ProviderRating,
             movie.ReleaseDate, movie.DurationSeconds > 0 ? movie.DurationSeconds / 60 : null,
             await FirstRelationAsync(connection, movieId, "Directors", "MovieDirectors", "DirectorId", token),
-            await FirstRelationAsync(connection, movieId, "Studios", "MovieStudios", "StudioId", token), null, null,
+            studio, publisher, null,
             await RelationsAsync(connection, movieId, "Actors", "MovieActors", "ActorId", token),
             await RelationsAsync(connection, movieId, "Tags", "MovieTags", "TagId", token),
             await RelationsAsync(connection, movieId, "Genres", "MovieGenres", "GenreId", token),
@@ -410,6 +519,15 @@ public sealed class NfoService(string databasePath, MediaStoragePathResolver pat
             FanartPath = await ImagePathAsync(connection, movieId, "Fanart", token),
             ActorImagePaths = await ActorImagePathsAsync(connection, movieId, token),
         };
+    }
+
+    private async Task<(NfoData Data, string Path)> ReadDatabaseDataAsync(long movieId, CancellationToken token)
+    {
+        await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
+        string? primary = await ScalarTextAsync(connection, "SELECT FilePath FROM MediaFiles WHERE MovieId=$id AND IsPrimary=1 ORDER BY Id LIMIT 1", token, ("$id", movieId));
+        if (string.IsNullOrWhiteSpace(primary)) throw new InvalidOperationException("影片没有主媒体文件，无法确定 NFO 输出位置。");
+        string path = Path.ChangeExtension(primary, ".nfo");
+        NfoData data = await ReadMovieNfoDataAsync(connection, movieId, token);
         return (data, path);
     }
 

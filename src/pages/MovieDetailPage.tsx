@@ -60,6 +60,7 @@ import { useLocation, useNavigate, useParams } from 'react-router'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
 import { SafeDeleteDialog } from '@/components/SafeDeleteDialog'
 import { MetadataCandidateDialog } from '@/components/workspace/MetadataCandidateDialog'
+import { MovieMetadataEditorDialog } from '@/components/workspace/MovieMetadataEditorDialog'
 import { SmartImage, clearImageMemoryCacheForMovie, prefetchSmartImage } from '@/components/SmartImage'
 import { ResourceAvatar } from '@/components/ResourceAvatar'
 import { LMM_DATA_CHANGED_EVENT, bridge } from '@/services/bridge'
@@ -517,7 +518,10 @@ export default function MovieDetailPage() {
   const { id } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
-  const context = (location.state as { context?: { source?: string; filters?: AdvancedSearchFilters; search?: string; sort?: string } } | null)?.context
+  const locationState = location.state as { context?: { source?: string; filters?: AdvancedSearchFilters; search?: string; sort?: string }; openMetadataEditor?: boolean } | null
+  const context = locationState?.context
+  const [metadataEditorOpen, setMetadataEditorOpen] = useState(Boolean(locationState?.openMetadataEditor))
+  const keepMetadataEditorOpenRef = useRef(false)
 
   const [movie, setMovie] = useState<MovieDetail>()
   const [imageAssets, setImageAssets] = useState<ImageAsset[]>([])
@@ -674,6 +678,12 @@ export default function MovieDetailPage() {
     setRenameDialogOpen(false)
     setTagDialog(false)
     setActorDialog(false)
+    if (keepMetadataEditorOpenRef.current) {
+      keepMetadataEditorOpenRef.current = false
+      setMetadataEditorOpen(true)
+    } else {
+      setMetadataEditorOpen(Boolean((location.state as { openMetadataEditor?: boolean } | null)?.openMetadataEditor))
+    }
     setDeleteCommand(undefined)
     setDisplayConfirmation(undefined)
     setScreenshotContext(undefined)
@@ -816,7 +826,7 @@ export default function MovieDetailPage() {
   }, [])
 
   useEffect(() => {
-    if (currentViewer || tagDialog || actorDialog || numberDialog || renameDialogOpen || rescrapeDialogOpen || candidateDialogOpen || Boolean(deleteCommand) || Boolean(displayConfirmation)) return
+    if (currentViewer || metadataEditorOpen || tagDialog || actorDialog || numberDialog || renameDialogOpen || rescrapeDialogOpen || candidateDialogOpen || Boolean(deleteCommand) || Boolean(displayConfirmation)) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return
       const target = event.target
@@ -847,7 +857,7 @@ export default function MovieDetailPage() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [actorDialog, candidateDialogOpen, context, currentViewer, deleteCommand, displayConfirmation, navigate, neighbors.nextId, neighbors.previousId, numberDialog, renameDialogOpen, rescrapeDialogOpen, shortcutsEnabled, tagDialog])
+  }, [actorDialog, candidateDialogOpen, context, currentViewer, deleteCommand, displayConfirmation, metadataEditorOpen, navigate, neighbors.nextId, neighbors.previousId, numberDialog, renameDialogOpen, rescrapeDialogOpen, shortcutsEnabled, tagDialog])
 
   const stills = useMemo(() => imageAssets.filter(asset => asset.type === 'Preview' && asset.url), [imageAssets])
   const screenshots = useMemo(() => imageAssets.filter(asset => asset.type === 'Screenshot' && asset.url), [imageAssets])
@@ -1593,6 +1603,10 @@ export default function MovieDetailPage() {
               <ListItemIcon sx={{ minWidth: 32 }}><DriveFileRenameOutlineRoundedIcon fontSize="small"/></ListItemIcon>
               <ListItemText primary="重命名"/>
             </MenuItem>
+            <MenuItem disabled={busy} onClick={() => { setMobileMoreAnchor(null); setMetadataEditorOpen(true) }}>
+              <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
+              <ListItemText primary="编辑元数据 / NFO"/>
+            </MenuItem>
             <MenuItem disabled={busy} onClick={() => { setMobileMoreAnchor(null); openActors() }}>
               <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
               <ListItemText primary="编辑演员"/>
@@ -1771,10 +1785,19 @@ export default function MovieDetailPage() {
                   </Tooltip>
                 )}
                 {movie.playCount > 0 && (
-                  <Typography variant="caption" color="text.secondary" sx={{ ml: 'auto', flexShrink: 0, px: 1, py: .25, borderRadius: 999, bgcolor: 'action.hover', fontWeight: 700 }}>
+                  <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, px: 1, py: .25, borderRadius: 999, bgcolor: 'action.hover', fontWeight: 700 }}>
                     {`已播 ${movie.playCount} 次`}
                   </Typography>
                 )}
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<EditRoundedIcon sx={{ fontSize: 15 }}/>}
+                  onClick={() => setMetadataEditorOpen(true)}
+                  sx={{ ml: movie.playCount > 0 ? 0.5 : 'auto', flexShrink: 0, minHeight: 28, px: 1.1, py: 0.25, fontSize: '0.78rem', whiteSpace: 'nowrap' }}
+                >
+                  编辑 / NFO
+                </Button>
               </Stack>
               <Stack direction="row" spacing={.5} sx={{ mt: .75, alignItems: 'flex-start', minWidth: 0 }}>
                 <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.7, overflowWrap: 'anywhere', minWidth: 0, flex: '0 1 auto' }}>
@@ -1992,7 +2015,7 @@ export default function MovieDetailPage() {
               borderColor: 'divider',
             }}
           >
-            <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' }, width: '100%', minWidth: 0, overflowX: { md: 'auto' }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, '& > *': { flex: { md: '1 0 auto' }, display: 'flex', minWidth: 0 }, '& .MuiButton-root': { width: '100%', minWidth: 0, px: 1.1, py: 0.65, fontSize: '0.84rem', whiteSpace: 'nowrap' }, '& .MuiButton-startIcon': { mr: 0.45, ml: -0.2 }, '& .MuiButton-endIcon': { ml: 0.35, mr: -0.2 } }}>
+            <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' }, width: '100%', minWidth: 0, overflowX: { md: 'auto' }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, '& > *': { flex: { md: '1 0 auto' }, display: 'flex', minWidth: 0 }, '& > span > .MuiButton-root': { flex: '1 1 auto' }, '& .MuiButton-root': { minWidth: 0, px: 1.1, py: 0.65, fontSize: '0.84rem', whiteSpace: 'nowrap' }, '& .MuiButton-startIcon': { mr: 0.45, ml: -0.2 }, '& .MuiButton-endIcon': { ml: 0.35, mr: -0.2 } }}>
               <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ whiteSpace: 'nowrap' }}>返回</Button></Tooltip>
               <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ whiteSpace: 'nowrap' }}>播放影片</Button></Tooltip>
               {capabilities.isWeb && (
@@ -2039,13 +2062,17 @@ export default function MovieDetailPage() {
           </Stack>
           {statusRows.map(item => {
             const pillDisabled = item.label === '截图' && (busy || isGeneratingScreenshots)
-            const clickable = !item.complete && !pillDisabled && (item.label === '截图' || item.label === '演员')
-            const tip = !item.complete
-              ? (item.label === '截图' ? (isGeneratingScreenshots ? '正在生成截图…' : '点击生成截图') : item.label === '演员' ? '点击编辑演员' : '')
-              : ''
-            const onPillClick = !item.complete && !pillDisabled
-              ? (item.label === '截图' ? generateScreenshots : item.label === '演员' ? openActors : undefined)
-              : undefined
+            const clickable = item.label === 'NFO' || (!item.complete && !pillDisabled && (item.label === '截图' || item.label === '演员'))
+            const tip = item.label === 'NFO'
+              ? '点击打开元数据 / NFO 编辑器'
+              : !item.complete
+                ? (item.label === '截图' ? (isGeneratingScreenshots ? '正在生成截图…' : '点击生成截图') : item.label === '演员' ? '点击编辑演员' : '')
+                : ''
+            const onPillClick = item.label === 'NFO'
+              ? () => setMetadataEditorOpen(true)
+              : !item.complete && !pillDisabled
+                ? (item.label === '截图' ? generateScreenshots : item.label === '演员' ? openActors : undefined)
+                : undefined
             const pill = <Box
               component={clickable ? 'button' : 'span'}
               type={clickable ? 'button' : undefined}
@@ -2440,6 +2467,35 @@ export default function MovieDetailPage() {
         <Button onClick={() => setViewerItems([])}>关闭</Button>
       </DialogActions>
     </Dialog>
+
+    <MovieMetadataEditorDialog
+      open={metadataEditorOpen}
+      movieId={movie?.id}
+      nextMovieId={neighbors.nextId}
+      onClose={() => setMetadataEditorOpen(false)}
+      onSaved={async (savedMovieId, message, goNext) => {
+        invalidateCoverCrop(savedMovieId)
+        invalidateMovieImages(savedMovieId)
+        clearImageMemoryCacheForMovie(savedMovieId)
+        invalidateMovieDetailCache(savedMovieId)
+        setNotice(message)
+        if (goNext && neighbors.nextId) {
+          keepMetadataEditorOpenRef.current = true
+          go(neighbors.nextId)
+        } else {
+          await loadMovie(savedMovieId)
+        }
+      }}
+      onImagesChanged={async (targetMovieId, message) => {
+        invalidateCoverCrop(targetMovieId)
+        invalidateMovieImages(targetMovieId)
+        clearImageMemoryCacheForMovie(targetMovieId)
+        invalidateMovieDetailCache(targetMovieId)
+        setHeroOverrideUrl(undefined)
+        if (movieRef.current?.id === targetMovieId) await loadMovie(targetMovieId)
+        if (message) setNotice(message)
+      }}
+    />
 
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </Box>
