@@ -14,7 +14,12 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
   const [notice, setNotice] = useState('')
   const [reloadSignal, setReloadSignal] = useState(0)
   const [clearingHistory, setClearingHistory] = useState(false)
-  const controls = useMovieWallBatchControls({ resetKey: kind, onNotice: setNotice })
+  const controls = useMovieWallBatchControls({
+    resetKey: kind,
+    onNotice: setNotice,
+    enableEditEscape: true,
+    onBatchUpdated: () => setReloadSignal((current) => current + 1),
+  })
 
   const clearHistory = async () => {
     if (clearingHistory) return
@@ -38,7 +43,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
 
   const buildActions = (context: MovieWallRenderContext) => {
     const batchActions = controls.buildPrimaryActions(context)
-    if (favorite) return batchActions
+    if (favorite || controls.editMode) return batchActions
     return [
       ...batchActions,
       {
@@ -64,6 +69,7 @@ export default function CollectionPage({ kind }: { kind: 'favorites' | 'history'
       onSelect={controls.handleSelectMovie}
       onOpenItem={controls.handleOpenMovie}
       primaryActions={buildActions}
+      batchBar={controls.renderBatchBar}
       onContextMenu={controls.openContextMenu}
       emptyTitle={favorite ? '暂无收藏' : '暂无播放历史'}
       emptyDescription={favorite ? '数据存在时会显示在这里。' : '最近 30 天有播放记录的影片会显示在这里。'}/>

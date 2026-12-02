@@ -32,6 +32,7 @@ public sealed partial class SafeDeleteWorkflowService
 
     private bool TryClassifySoftwareGeneratedAsset(
         string? fullPath,
+        IReadOnlyList<string> managedRoots,
         HashSet<long> pendingMovies,
         HashSet<long> existingMovies,
         IReadOnlyDictionary<string, List<long>> movieIdsByCode,
@@ -40,9 +41,18 @@ public sealed partial class SafeDeleteWorkflowService
     {
         classification = string.Empty;
         reason = string.Empty;
-        if (string.IsNullOrWhiteSpace(fullPath) || !IsPathInsideOrphanImageRoot(fullPath)) return false;
+        if (string.IsNullOrWhiteSpace(fullPath)) return false;
 
-        string relative = Path.GetRelativePath(OrphanImageRoot, Path.GetFullPath(fullPath)).Replace('\\', '/');
+        string normalizedFull = Path.GetFullPath(fullPath);
+        StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string? matchingRoot = managedRoots
+            .Where(root => normalizedFull.StartsWith(root + Path.DirectorySeparatorChar, cmp)
+                || (Path.AltDirectorySeparatorChar != Path.DirectorySeparatorChar && normalizedFull.StartsWith(root + Path.AltDirectorySeparatorChar, cmp)))
+            .OrderByDescending(root => root.Length)
+            .FirstOrDefault();
+        if (matchingRoot is null) return false;
+
+        string relative = Path.GetRelativePath(matchingRoot, normalizedFull).Replace('\\', '/');
         Match match = GeneratedAssetRelPathRegex().Match(relative);
         if (!match.Success) match = GeneratedWallCropRelPathRegex().Match(relative);
         if (!match.Success) return false;
@@ -77,15 +87,21 @@ public sealed partial class SafeDeleteWorkflowService
     private async Task RunOrphanScanAsync(long taskId,CancellationToken token)
     {
         if(permanentFiles is null) throw new PlatformNotSupportedException("受控文件能力未配置，不能把未验证路径列为可清理。");
+        IReadOnlyList<string> managedRoots = await ResolveManagedVisualRootsAsync(token);
         await using var db=await OpenAsync(SqliteOpenMode.ReadWrite,token);
         long revision=await ScalarLongAsync(db,"SELECT Revision FROM OrphanResourceScan WHERE Id=1",token);
         await ExecuteAsync(db,"UPDATE OrphanResourceScan SET Status='Running',LastTaskId=$id,StartedAt=$at,IsStale=1 WHERE Id=1",token,("$id",taskId),("$at",Now()));
-        // Reuse the existing maintenance scope: application image/cache storage,
-        // plus authoritative retained paths. No whole-NAS media traversal.
+        // Reuse the existing maintenance scope: all active managed image/cache roots
+        // (configured MediaStorage + default root), plus authoritative retained paths. No whole-NAS media traversal.
         int discovered=0;
         long lastRunnableCheck=System.Diagnostics.Stopwatch.GetTimestamp();
-        if(Directory.Exists(OrphanImageRoot)) {
-            var stack=new Stack<string>();stack.Push(OrphanImageRoot);
+        string[] scanRoots = (managedRoots.Count > 0 ? managedRoots : [OrphanImageRoot])
+            .Where(Directory.Exists)
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+            .ToArray();
+        if(scanRoots.Length > 0) {
+            var stack=new Stack<string>(scanRoots);
+            var visitedDirs = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             var pendingInserts=new List<(string Kind,string Path,string Key)>(500);
             async Task FlushDiscoveredAsync() {
                 if(pendingInserts.Count==0) return;
@@ -112,6 +128,7 @@ public sealed partial class SafeDeleteWorkflowService
                     lastRunnableCheck=System.Diagnostics.Stopwatch.GetTimestamp();
                 }
                 string directory=stack.Pop();
+                if (!visitedDirs.Add(directory)) continue;
                 IEnumerable<FileSystemInfo> entries;
                 try {
                     entries=new DirectoryInfo(directory).EnumerateFileSystemInfos();
@@ -209,7 +226,12 @@ public sealed partial class SafeDeleteWorkflowService
             foreach(var item in chunk) {
                 try {
                     bool movieExists=item.OriginalMovieId.HasValue && existingMovies.Contains(item.OriginalMovieId.Value);
-                    if(movieExists) { resolvedChunk[item.Id]=("Referenced","原影片仍存在，禁止清理。",0,null); }
+                    if(movieExists) {
+                        if (item.Path is not null && !SafeFileExists(item.Path))
+                            resolvedChunk[item.Id]=("Missing","关联文件在磁盘上已不存在（历史失效登记，可安全清理数据库登记）。",0,null);
+                        else
+                            resolvedChunk[item.Id]=("Referenced","原影片仍存在，禁止清理。",0,null);
+                    }
                     else if(item.OriginalMovieId.HasValue && pendingMovies.Contains(item.OriginalMovieId.Value)) { resolvedChunk[item.Id]=("Possible","未完成任务仍可能使用此资源，请在任务结束后重新扫描。",0,null); }
                     else if(item.Kind=="Metadata" && item.MetadataJson is not null) {
                         string idTicket=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(item.MetadataJson)));
@@ -218,10 +240,20 @@ public sealed partial class SafeDeleteWorkflowService
                     } else if(item.Path is not null && references.Contains(ReferenceKey(item.Path))) {
                         string refKey = ReferenceKey(item.Path);
                         bool existsOnDisk = SafeFileExists(item.Path);
-                        string refReason = referenceProvenance.TryGetValue(refKey, out List<string>? owners) && owners.Count > 0
-                            ? $"仍被引用：{string.Join("、", owners.Take(3))}{(owners.Count > 3 ? $" 等 {owners.Count} 处" : "")}。{(existsOnDisk ? "保留。" : "（磁盘文件不存在，可能是历史/失效登记）")}"
-                            : (existsOnDisk ? "有效影片、演员或共享资源仍登记引用，保留。" : "有效影片、演员或共享资源仍登记引用（磁盘文件不存在，可能是历史/失效登记）。");
-                        resolvedChunk[item.Id]=("Referenced",refReason,0,null);
+                        string? ownerSummary = referenceProvenance.TryGetValue(refKey, out List<string>? owners) && owners.Count > 0
+                            ? $"{string.Join("、", owners.Take(3))}{(owners.Count > 3 ? $" 等 {owners.Count} 处" : "")}"
+                            : null;
+                        if (existsOnDisk) {
+                            string refReason = ownerSummary is not null
+                                ? $"仍被引用：{ownerSummary}。保留。"
+                                : "有效影片、演员或共享资源仍登记引用，保留。";
+                            resolvedChunk[item.Id]=("Referenced",refReason,0,null);
+                        } else {
+                            string missingReason = ownerSummary is not null
+                                ? $"失效历史引用（磁盘文件不存在）：{ownerSummary}。可安全清理数据库失效登记，不触碰任何磁盘文件。"
+                                : "有效影片或历史表仍登记指向不存在的磁盘文件，可安全清理数据库失效登记，不触碰任何磁盘文件。";
+                            resolvedChunk[item.Id]=("Missing",missingReason,0,null);
+                        }
                     }
                     else if(item.Path is not null) {
                         if (TryGetFence(item.Path, out var fence)) {
@@ -271,7 +303,7 @@ public sealed partial class SafeDeleteWorkflowService
                                     : "来自已删除影片的持久资源清单，当前无有效引用或使用任务。";
                                 resolvedChunk[item.Id]=("Confirmed",confirmedReason,sz,idTicket);
                             }
-                            else if(TryClassifySoftwareGeneratedAsset(item.Path, pendingMovies, existingMovies, movieIdsByCode, out string generatedClass, out string generatedReason)) {
+                            else if(TryClassifySoftwareGeneratedAsset(item.Path, managedRoots, pendingMovies, existingMovies, movieIdsByCode, out string generatedClass, out string generatedReason)) {
                                 resolvedChunk[item.Id]=(generatedClass,generatedReason,sz,idTicket);
                             }
                             else resolvedChunk[item.Id]=("Possible","未发现登记引用，但缺少可靠归属记录，禁止自动清理。如确认不再使用，可在确认后手工清理受控目录内文件。",sz,idTicket);

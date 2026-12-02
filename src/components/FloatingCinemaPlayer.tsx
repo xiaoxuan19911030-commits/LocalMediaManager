@@ -2,22 +2,25 @@ import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import FullscreenExitRoundedIcon from '@mui/icons-material/FullscreenExitRounded'
 import FullscreenRoundedIcon from '@mui/icons-material/FullscreenRounded'
+import HighQualityRoundedIcon from '@mui/icons-material/HighQualityRounded'
 import LocalMoviesRoundedIcon from '@mui/icons-material/LocalMoviesRounded'
+import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import PauseRoundedIcon from '@mui/icons-material/PauseRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import PushPinRoundedIcon from '@mui/icons-material/PushPinRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import SkipNextRoundedIcon from '@mui/icons-material/SkipNextRounded'
 import SkipPreviousRoundedIcon from '@mui/icons-material/SkipPreviousRounded'
+import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
 import VolumeOffRoundedIcon from '@mui/icons-material/VolumeOffRounded'
 import VolumeUpRoundedIcon from '@mui/icons-material/VolumeUpRounded'
 import { Alert, Box, Button, ButtonBase, CircularProgress, Typography } from '@mui/material'
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { clearImageMemoryCacheForMovie } from '@/components/SmartImage'
 import { bridge } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
 import type { WebPlaybackLaunchDetail } from '@/services/desktopPlayback'
-import { launchExternalWebPlayer } from '@/services/externalPlayerLinks'
+import { launchExternalWebPlayer, type ExternalWebPlayerKind } from '@/services/externalPlayerLinks'
 import { invalidateMovieImages } from '@/services/imageResources'
 import type { PlaybackSettings } from '@/types/settings'
 
@@ -60,17 +63,33 @@ function formatMediaTime(seconds: number) {
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
 }
 
+function buildStreamSrc(baseUrl: string, compat: boolean, startSeconds: number): string {
+  if (!compat) return baseUrl
+  const floored = startSeconds > 0.5 ? Math.floor(startSeconds) : 0
+  try {
+    const parsed = new URL(baseUrl, window.location.href)
+    parsed.searchParams.set('compat', '1')
+    if (floored > 0) parsed.searchParams.set('start', String(floored))
+    else parsed.searchParams.delete('start')
+    return parsed.toString()
+  } catch {
+    const sep = baseUrl.includes('?') ? '&' : '?'
+    return floored > 0 ? `${baseUrl}${sep}compat=1&start=${floored}` : `${baseUrl}${sep}compat=1`
+  }
+}
+
 export function fitAspectRect(rect: PlayerWindowRect, aspect: number): PlayerWindowRect {
   const safeAspect = Number.isFinite(aspect) ? Math.min(2.8, Math.max(0.45, aspect)) : DEFAULT_ASPECT
   const availW = Math.max(320, window.innerWidth - 16)
   const availH = Math.max(200, window.innerHeight - 16)
   const minW = Math.min(460, availW)
-  let width = Math.min(Math.max(rect.width, minW), availW)
-  let height = Math.round(width / safeAspect)
+  const roundEven = (val: number) => Math.max(2, Math.round(val / 2) * 2)
+  let width = roundEven(Math.min(Math.max(rect.width, minW), availW))
+  let height = roundEven(width / safeAspect)
   if (height > availH) {
-    height = availH
-    width = Math.min(availW, Math.max(minW, Math.round(height * safeAspect)))
-    height = Math.min(availH, Math.round(width / safeAspect))
+    height = roundEven(Math.min(availH, Math.floor(availH / 2) * 2))
+    width = roundEven(Math.min(availW, Math.max(minW, height * safeAspect)))
+    height = roundEven(Math.min(availH, width / safeAspect))
   }
   const x = Math.min(Math.max(8, Math.round(rect.x)), Math.max(8, window.innerWidth - width - 8))
   const y = Math.min(Math.max(8, Math.round(rect.y)), Math.max(8, window.innerHeight - height - 8))
@@ -98,6 +117,9 @@ export function FloatingCinemaPlayer({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const progressRef = useRef<HTMLDivElement | null>(null)
+  const bufferedBarRef = useRef<HTMLDivElement | null>(null)
+  const playedBarRef = useRef<HTMLDivElement | null>(null)
+  const timeTextRef = useRef<HTMLSpanElement | null>(null)
   const playbackSettingsRef = useRef(playbackSettings)
   playbackSettingsRef.current = playbackSettings
 
@@ -107,9 +129,18 @@ export function FloatingCinemaPlayer({
   rectRef.current = rect
 
   const [paused, setPaused] = useState(false)
-  const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
-  const [bufferedPercent, setBufferedPercent] = useState(0)
+  const currentTimeRef = useRef(0)
+  const durationRef = useRef(0)
+  const knownDurationRef = useRef(0)
+  const bufferedPercentRef = useRef(0)
+  const pendingRestoreTimeRef = useRef<number | null>(null)
+  const scrubbingPreviewTimeRef = useRef<number | null>(null)
+
+  const [compatMode, setCompatMode] = useState(false)
+  const [compatSeek, setCompatSeek] = useState<{ start: number; nonce: number }>({ start: 0, nonce: 0 })
+  const [externalMenuOpen, setExternalMenuOpen] = useState(false)
+
   const [volume, setVolume] = useState(() => Math.round((playbackSettings.rememberVolume ? playbackSettings.volume : 1) * 100))
   const [muted, setMuted] = useState(() => playbackSettings.defaultMuted)
   const [playbackRate, setPlaybackRate] = useState(() => playbackSettings.playbackRate || 1)
@@ -135,22 +166,44 @@ export function FloatingCinemaPlayer({
   const hasPrevInQueue = queueLength > 1 && queueIndex > 0
   const hasNextInQueue = queueLength > 1 && queueIndex + 1 < queueLength
 
+  const activeVideoSrc = useMemo(
+    () => buildStreamSrc(playback.url, compatMode, compatSeek.start),
+    [compatMode, compatSeek.start, playback.url],
+  )
+  const videoRenderKey = compatMode ? `${activeVideoSrc}#${compatSeek.nonce}` : playback.url
+
+  const syncTimelineDom = useCallback((nextTime = currentTimeRef.current, nextDuration = durationRef.current, nextBuffered = bufferedPercentRef.current) => {
+    currentTimeRef.current = nextTime
+    durationRef.current = nextDuration
+    bufferedPercentRef.current = nextBuffered
+    const safeDur = Number.isFinite(nextDuration) && nextDuration > 0 ? nextDuration : 0
+    const safeTime = Number.isFinite(nextTime) && nextTime > 0 ? nextTime : 0
+    const playedPct = safeDur > 0 ? Math.min(100, Math.max(0, (safeTime / safeDur) * 100)) : 0
+    if (playedBarRef.current) playedBarRef.current.style.width = `${playedPct}%`
+    if (bufferedBarRef.current) bufferedBarRef.current.style.width = `${Math.min(100, Math.max(0, nextBuffered))}%`
+    if (timeTextRef.current) timeTextRef.current.textContent = `${formatMediaTime(safeTime)} / ${formatMediaTime(safeDur)}`
+  }, [])
+
   useEffect(() => {
     setVideoAspect(DEFAULT_ASPECT)
     setRect(fitAspectRect(initialRect, DEFAULT_ASPECT))
-    setCurrentTime(0)
+    setCompatMode(false)
+    setCompatSeek({ start: 0, nonce: 0 })
+    setExternalMenuOpen(false)
+    pendingRestoreTimeRef.current = null
+    knownDurationRef.current = 0
     setDuration(0)
-    setBufferedPercent(0)
     setPaused(false)
     setSpeedMenuOpen(false)
     lastPositionSaveRef.current = 0
+    syncTimelineDom(0, 0, 0)
     if (playbackSettingsRef.current.defaultMode === 'fullscreen') {
       const timer = window.setTimeout(() => {
         void containerRef.current?.requestFullscreen?.().catch(() => undefined)
       }, 0)
       return () => window.clearTimeout(timer)
     }
-  }, [playback.url])
+  }, [playback.url, syncTimelineDom])
 
   useEffect(() => {
     setRect(prev => fitAspectRect(prev, videoAspect))
@@ -192,21 +245,24 @@ export function FloatingCinemaPlayer({
   const bumpIdle = useCallback(() => {
     setControlsIdle(false)
     if (idleTimerRef.current !== undefined) window.clearTimeout(idleTimerRef.current)
-    if (!paused && !scrubbing && !speedMenuOpen && !playerError) {
+    if (!paused && !scrubbing && !speedMenuOpen && !externalMenuOpen && !playerError) {
       idleTimerRef.current = window.setTimeout(() => setControlsIdle(true), 2300)
     }
-  }, [paused, scrubbing, speedMenuOpen, playerError])
+  }, [paused, scrubbing, speedMenuOpen, externalMenuOpen, playerError])
 
   useEffect(() => {
     bumpIdle()
   }, [bumpIdle])
 
   useEffect(() => {
-    if (!speedMenuOpen) return
-    const closeMenu = () => setSpeedMenuOpen(false)
-    window.addEventListener('click', closeMenu)
-    return () => window.removeEventListener('click', closeMenu)
-  }, [speedMenuOpen])
+    if (!speedMenuOpen && !externalMenuOpen) return
+    const closeMenus = () => {
+      setSpeedMenuOpen(false)
+      setExternalMenuOpen(false)
+    }
+    window.addEventListener('click', closeMenus)
+    return () => window.removeEventListener('click', closeMenus)
+  }, [speedMenuOpen, externalMenuOpen])
 
   useEffect(() => {
     const rate = playbackSettings.playbackRate || 1
@@ -271,14 +327,48 @@ export function FloatingCinemaPlayer({
   const seekBySeconds = useCallback((deltaSeconds: number) => {
     const video = videoRef.current
     if (!video) return
-    const targetMax = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity
-    const nextTime = Math.max(0, Math.min(targetMax, video.currentTime + deltaSeconds))
-    video.currentTime = nextTime
-    setCurrentTime(nextTime)
+    const baseCurrent = compatMode ? compatSeek.start + (Number.isFinite(video.currentTime) ? video.currentTime : 0) : video.currentTime
+    const effectiveDur = compatMode ? (knownDurationRef.current > 0 ? knownDurationRef.current : Infinity) : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity)
+    const nextTime = Math.max(0, Math.min(effectiveDur, baseCurrent + deltaSeconds))
+    if (compatMode) {
+      const targetSec = Math.floor(nextTime)
+      setCompatSeek(prev => ({ start: targetSec, nonce: prev.nonce + 1 }))
+      syncTimelineDom(targetSec, durationRef.current, 0)
+    } else {
+      video.currentTime = nextTime
+      syncTimelineDom(nextTime, durationRef.current, bufferedPercentRef.current)
+    }
     const sign = deltaSeconds >= 0 ? `+${Math.round(deltaSeconds)}` : `${Math.round(deltaSeconds)}`
     showHud(`${deltaSeconds >= 0 ? '快进' : '快退'} ${sign}s · ${formatMediaTime(nextTime)}`)
     bumpIdle()
-  }, [bumpIdle, showHud])
+  }, [bumpIdle, compatMode, compatSeek.start, showHud, syncTimelineDom])
+
+  const toggleCompatMode = useCallback((forceNext?: boolean) => {
+    const nextCompat = typeof forceNext === 'boolean' ? forceNext : !compatMode
+    const video = videoRef.current
+    if (video && Number.isFinite(video.duration) && video.duration > 0 && !compatMode) {
+      knownDurationRef.current = video.duration
+    }
+    const currentEffective = compatMode
+      ? compatSeek.start + (video && Number.isFinite(video.currentTime) ? video.currentTime : 0)
+      : (video && Number.isFinite(video.currentTime) ? video.currentTime : currentTimeRef.current)
+    onPlayerError('')
+    setPaused(false)
+    if (nextCompat) {
+      const startSec = Math.max(0, Math.floor(currentEffective))
+      pendingRestoreTimeRef.current = null
+      setCompatSeek(prev => ({ start: startSec, nonce: prev.nonce + 1 }))
+      setCompatMode(true)
+      syncTimelineDom(startSec, knownDurationRef.current || durationRef.current, 0)
+      showHud('防抖兼容模式已开启（FFmpeg 实时反交错）')
+    } else {
+      pendingRestoreTimeRef.current = currentEffective
+      setCompatMode(false)
+      setCompatSeek({ start: 0, nonce: 0 })
+      showHud('已切回原画直出播放')
+    }
+    bumpIdle()
+  }, [bumpIdle, compatMode, compatSeek.start, onPlayerError, showHud, syncTimelineDom])
 
   const toggleFullscreen = useCallback(() => {
     const host = containerRef.current
@@ -320,7 +410,7 @@ export function FloatingCinemaPlayer({
       const blob = await new Promise<Blob>((resolve, reject) => {
         canvas.toBlob(result => (result ? resolve(result) : reject(new Error('截图编码失败。'))), 'image/jpeg', 0.92)
       })
-      const stamp = Math.max(0, Math.floor(video.currentTime || 0))
+      const stamp = Math.max(0, Math.floor((compatMode ? compatSeek.start : 0) + (video.currentTime || 0)))
       const fileName = `player-shot-${playback.movieId}-${stamp}s.jpg`
       await bridge.uploadMovieImage(playback.movieId, 'Screenshot', blob, fileName, true)
       invalidateMovieImages(playback.movieId)
@@ -472,15 +562,27 @@ export function FloatingCinemaPlayer({
     handle.addEventListener('pointercancel', onUp)
   }
 
-  const seekToPointer = (clientX: number) => {
+  const seekToPointer = (clientX: number, commitCompatSeek = true) => {
     const bar = progressRef.current
     const video = videoRef.current
-    if (!bar || !video || !Number.isFinite(video.duration) || video.duration <= 0) return
+    const effectiveDur = compatMode
+      ? (knownDurationRef.current > 0 ? knownDurationRef.current : (video && Number.isFinite(video.duration) ? compatSeek.start + video.duration : durationRef.current))
+      : (video && Number.isFinite(video.duration) ? video.duration : 0)
+    if (!bar || !video || !Number.isFinite(effectiveDur) || effectiveDur <= 0) return
     const bounds = bar.getBoundingClientRect()
     const ratio = Math.max(0, Math.min(1, (clientX - bounds.left) / Math.max(1, bounds.width)))
-    const nextTime = ratio * video.duration
-    video.currentTime = nextTime
-    setCurrentTime(nextTime)
+    const nextTime = ratio * effectiveDur
+    if (compatMode) {
+      scrubbingPreviewTimeRef.current = nextTime
+      syncTimelineDom(nextTime, effectiveDur, bufferedPercentRef.current)
+      if (commitCompatSeek) {
+        const startSec = Math.floor(nextTime)
+        setCompatSeek(prev => ({ start: startSec, nonce: prev.nonce + 1 }))
+      }
+    } else {
+      video.currentTime = nextTime
+      syncTimelineDom(nextTime, effectiveDur, bufferedPercentRef.current)
+    }
     showHud(`跳转到 ${formatMediaTime(nextTime)}`)
   }
 
@@ -488,12 +590,16 @@ export function FloatingCinemaPlayer({
     event.stopPropagation()
     event.preventDefault()
     setScrubbing(true)
-    seekToPointer(event.clientX)
+    seekToPointer(event.clientX, false)
     const bar = event.currentTarget
     bar.setPointerCapture(event.pointerId)
-    const onMove = (ev: PointerEvent) => seekToPointer(ev.clientX)
-    const onUp = () => {
+    const onMove = (ev: PointerEvent) => seekToPointer(ev.clientX, false)
+    const onUp = (ev: PointerEvent) => {
       setScrubbing(false)
+      if (compatMode) {
+        seekToPointer(ev.clientX, true)
+      }
+      scrubbingPreviewTimeRef.current = null
       bar.removeEventListener('pointermove', onMove)
       bar.removeEventListener('pointerup', onUp)
       bar.removeEventListener('pointercancel', onUp)
@@ -506,31 +612,50 @@ export function FloatingCinemaPlayer({
 
   const openWithSystemDefaultFallback = async () => {
     try {
+      const preferredPlayer = playbackSettingsRef.current.useSystemDefault
+        ? ''
+        : playbackSettingsRef.current.playerPath.trim()
       if (playback.localFilePath) {
-        await bridge.openMedia('', playback.localFilePath, playback.extension || '.mp4', false)
+        await bridge.openMedia(preferredPlayer, playback.localFilePath, playback.extension || '.mp4', false)
       } else {
-        await bridge.openMedia('', playback.url, playback.extension || '.mp4', true)
+        await bridge.openMedia(preferredPlayer, playback.url, playback.extension || '.mp4', true)
       }
       onClose()
     } catch (reason) {
-      onPlayerError(reason instanceof Error ? reason.message : '未能唤起系统默认播放器。')
+      onPlayerError(reason instanceof Error ? reason.message : '未能唤起外部播放器。')
     }
+  }
+
+  const openExternalWebChoice = (kind: ExternalWebPlayerKind) => {
+    setExternalMenuOpen(false)
+    launchExternalWebPlayer(kind, playback.url)
+  }
+
+  const copyStreamUrl = () => {
+    setExternalMenuOpen(false)
+    void navigator.clipboard?.writeText(playback.url)
+      .then(() => showHud('已复制视频直链'))
+      .catch(() => showHud('复制直链失败'))
   }
 
   const formatVideoError = (video: HTMLVideoElement | null) => {
     const code = video?.error?.code
+    if (compatMode) {
+      return clientCapabilities().isDesktop
+        ? '防抖兼容转码流启动失败（请确认「设置 → 插件」已安装启用 FFmpeg），也可点击「外部打开」用本地播放器播放。'
+        : '防抖兼容转码流加载失败（请确认服务端 FFmpeg 就绪），可使用「外部打开」或复制直链播放。'
+    }
     if (code === 1) return '视频加载被中止，请点击重试。'
     if (code === 2) return '网络或连接中断，请检查网络后点击重试。'
     if (code === 3 || code === 4) {
       return clientCapabilities().isDesktop
-        ? '内置播放器暂不支持此视频编码/封装格式，可点击右侧「系统播放器打开」或在设置中指定外部播放器。'
-        : '当前浏览器不支持此视频编码或封装格式，可使用「新窗口」或复制直链调用外部播放器。'
+        ? '当前视频编码/封装触发硬件解码异常，可尝试开启「防抖兼容播放」或点击「外部打开」用系统/外部播放器。'
+        : '当前浏览器不直接兼容该视频编码或时间戳格式，可尝试开启「防抖兼容播放」或点「新窗口 / 外部打开」。'
     }
-    return '视频播放中断，请点击重试或改用外部播放器。'
+    return '视频播放中断，可尝试「防抖兼容播放」或改用外部播放器。'
   }
 
-  const playedPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0
-  const showOverlay = !controlsIdle || paused || scrubbing || speedMenuOpen || Boolean(playerError)
+  const showOverlay = !controlsIdle || paused || scrubbing || speedMenuOpen || externalMenuOpen || Boolean(playerError)
 
   return (
     <Box
@@ -577,9 +702,9 @@ export function FloatingCinemaPlayer({
     >
       <video
         ref={videoRef}
-        key={playback.url}
+        key={videoRenderKey}
         crossOrigin="anonymous"
-        src={playback.url}
+        src={activeVideoSrc}
         preload="metadata"
         autoPlay
         playsInline
@@ -590,7 +715,7 @@ export function FloatingCinemaPlayer({
         onPause={() => {
           setPaused(true)
           if (videoRef.current && Number.isFinite(videoRef.current.currentTime)) {
-            onSavePosition(videoRef.current.currentTime)
+            onSavePosition((compatMode ? compatSeek.start : 0) + videoRef.current.currentTime)
           }
         }}
         onVolumeChange={(event) => {
@@ -612,33 +737,63 @@ export function FloatingCinemaPlayer({
           setPlaybackRate(activeRate)
           setVolume(Math.round(activeVol * 100))
           setMuted(activeMute)
-          if (Number.isFinite(video.duration)) setDuration(video.duration)
-          if (!playback.isMultiFile && playbackSettingsRef.current.rememberProgress && resumePosition > 0 && video.duration > 0) {
-            const restored = Math.min(resumePosition, Math.max(0, video.duration - 1))
-            video.currentTime = restored
-            setCurrentTime(restored)
+          if (!compatMode && Number.isFinite(video.duration) && video.duration > 0) {
+            knownDurationRef.current = video.duration
+            setDuration(video.duration)
+            durationRef.current = video.duration
           }
+          const totalDur = compatMode
+            ? (knownDurationRef.current > 0 ? knownDurationRef.current : (Number.isFinite(video.duration) && video.duration > 0 ? compatSeek.start + video.duration : 0))
+            : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0)
+          if (totalDur > 0 && totalDur !== durationRef.current) {
+            setDuration(totalDur)
+            durationRef.current = totalDur
+          }
+          if (!compatMode) {
+            const restoreTarget = pendingRestoreTimeRef.current !== null
+              ? pendingRestoreTimeRef.current
+              : (!playback.isMultiFile && playbackSettingsRef.current.rememberProgress && resumePosition > 0 ? resumePosition : null)
+            pendingRestoreTimeRef.current = null
+            if (restoreTarget !== null && restoreTarget > 0 && video.duration > 0) {
+              const restored = Math.min(restoreTarget, Math.max(0, video.duration - 1))
+              video.currentTime = restored
+              syncTimelineDom(restored, video.duration, bufferedPercentRef.current)
+              return
+            }
+          }
+          const effectiveTime = (compatMode ? compatSeek.start : 0) + (Number.isFinite(video.currentTime) ? video.currentTime : 0)
+          syncTimelineDom(effectiveTime, totalDur, bufferedPercentRef.current)
         }}
         onTimeUpdate={(event) => {
           const video = event.currentTarget
-          setCurrentTime(video.currentTime)
-          if (Number.isFinite(video.duration) && video.duration > 0) {
-            setDuration(video.duration)
-            if (video.buffered.length > 0) {
-              const end = video.buffered.end(video.buffered.length - 1)
-              setBufferedPercent(Math.min(100, Math.max(0, (end / video.duration) * 100)))
-            }
+          const effectiveTime = scrubbingPreviewTimeRef.current !== null
+            ? scrubbingPreviewTimeRef.current
+            : (compatMode ? compatSeek.start : 0) + (Number.isFinite(video.currentTime) ? video.currentTime : 0)
+          const rawDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0
+          const effectiveDur = compatMode
+            ? (knownDurationRef.current > 0 ? knownDurationRef.current : (rawDur > 0 ? compatSeek.start + rawDur : durationRef.current))
+            : rawDur
+          if (!compatMode && rawDur > 0) knownDurationRef.current = rawDur
+          if (effectiveDur > 0 && Math.abs(effectiveDur - durationRef.current) >= 1) {
+            setDuration(effectiveDur)
           }
+          let nextBuf = bufferedPercentRef.current
+          if (effectiveDur > 0 && video.buffered.length > 0) {
+            const end = (compatMode ? compatSeek.start : 0) + video.buffered.end(video.buffered.length - 1)
+            nextBuf = Math.min(100, Math.max(0, (end / effectiveDur) * 100))
+          }
+          syncTimelineDom(effectiveTime, effectiveDur, nextBuf)
           if (Date.now() - lastPositionSaveRef.current > 10_000) {
             lastPositionSaveRef.current = Date.now()
-            onSavePosition(video.currentTime)
+            onSavePosition(effectiveTime)
           }
         }}
         onProgress={(event) => {
           const video = event.currentTarget
-          if (Number.isFinite(video.duration) && video.duration > 0 && video.buffered.length > 0) {
-            const end = video.buffered.end(video.buffered.length - 1)
-            setBufferedPercent(Math.min(100, Math.max(0, (end / video.duration) * 100)))
+          const effectiveDur = compatMode ? (knownDurationRef.current || durationRef.current) : (Number.isFinite(video.duration) ? video.duration : 0)
+          if (effectiveDur > 0 && video.buffered.length > 0) {
+            const end = (compatMode ? compatSeek.start : 0) + video.buffered.end(video.buffered.length - 1)
+            syncTimelineDom(currentTimeRef.current, effectiveDur, Math.min(100, Math.max(0, (end / effectiveDur) * 100)))
           }
         }}
         onError={(event) => onPlayerError(formatVideoError(event.currentTarget))}
@@ -702,6 +857,96 @@ export function FloatingCinemaPlayer({
         </Box>
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.4, flexShrink: 0 }}>
+          <Box sx={{ position: 'relative' }}>
+            <ButtonBase
+              title="用外部播放器打开（推荐用于特殊编码/老片）"
+              aria-label="外部打开"
+              onClick={(e) => {
+                e.stopPropagation()
+                if (clientCapabilities().isDesktop) {
+                  void openWithSystemDefaultFallback()
+                } else {
+                  setSpeedMenuOpen(false)
+                  setExternalMenuOpen(open => !open)
+                }
+              }}
+              sx={{
+                height: 28,
+                px: 0.75,
+                gap: 0.4,
+                borderRadius: '7px',
+                fontSize: 11.5,
+                fontWeight: 700,
+                color: 'rgba(255,255,255,0.92)',
+                '&:hover': { bgcolor: 'rgba(255,255,255,0.18)', color: '#fff' },
+              }}
+            >
+              <OpenInNewRoundedIcon sx={{ fontSize: 15 }} />
+              <span>外部打开</span>
+            </ButtonBase>
+
+            {!clientCapabilities().isDesktop && externalMenuOpen && (
+              <Box
+                onClick={(e) => e.stopPropagation()}
+                sx={{
+                  position: 'absolute',
+                  top: 34,
+                  right: 0,
+                  zIndex: 12,
+                  p: 0.5,
+                  borderRadius: '9px',
+                  bgcolor: 'rgba(14, 19, 30, 0.94)',
+                  border: '1px solid rgba(255,255,255,0.16)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  minWidth: 132,
+                  boxShadow: '0 12px 28px rgba(0,0,0,0.45)',
+                }}
+              >
+                {([
+                  ['native', '浏览器新窗口'],
+                  ['potplayer', 'PotPlayer'],
+                  ['vlc', 'VLC 播放器'],
+                  ['iina', 'IINA'],
+                ] as const).map(([kind, label]) => (
+                  <ButtonBase
+                    key={kind}
+                    onClick={() => openExternalWebChoice(kind)}
+                    sx={{
+                      justifyContent: 'flex-start',
+                      px: 1.25,
+                      py: 0.65,
+                      borderRadius: '6px',
+                      fontSize: 12,
+                      fontWeight: 650,
+                      color: 'rgba(255,255,255,0.92)',
+                      '&:hover': { bgcolor: 'rgba(255,255,255,0.14)' },
+                    }}
+                  >
+                    {label}
+                  </ButtonBase>
+                ))}
+                <ButtonBase
+                  onClick={copyStreamUrl}
+                  sx={{
+                    justifyContent: 'flex-start',
+                    px: 1.25,
+                    py: 0.65,
+                    borderRadius: '6px',
+                    fontSize: 12,
+                    fontWeight: 650,
+                    color: 'rgba(255,255,255,0.88)',
+                    borderTop: '1px solid rgba(255,255,255,0.1)',
+                    mt: 0.25,
+                    '&:hover': { bgcolor: 'rgba(255,255,255,0.14)' },
+                  }}
+                >
+                  复制视频直链
+                </ButtonBase>
+              </Box>
+            )}
+          </Box>
+
           <ButtonBase
             title={pinned ? '取消置顶' : '置顶窗口'}
             aria-label={pinned ? '取消置顶' : '置顶窗口'}
@@ -761,65 +1006,63 @@ export function FloatingCinemaPlayer({
         </Box>
       </Box>
 
-      {/* Center play badge when paused */}
-      <Box
-        sx={{
-          position: 'absolute',
-          left: '50%',
-          top: '50%',
-          transform: paused && !playerError ? 'translate(-50%, -50%) scale(1)' : 'translate(-50%, -50%) scale(0.92)',
-          width: 60,
-          height: 60,
-          borderRadius: '50%',
-          border: '1px solid rgba(255,255,255,0.26)',
-          bgcolor: 'rgba(10, 14, 22, 0.5)',
-          backdropFilter: 'blur(10px)',
-          display: 'grid',
-          placeItems: 'center',
-          color: '#fff',
-          opacity: paused && !playerError ? 1 : 0,
-          pointerEvents: 'none',
-          transition: 'opacity .18s ease, transform .18s ease',
-          zIndex: 3,
-        }}
-      >
-        <PlayArrowRoundedIcon sx={{ fontSize: 32, ml: 0.35 }} />
-      </Box>
+      {/* Center play badge when paused (unmounted during playback so hardware video overlay stays undisturbed) */}
+      {paused && !playerError && (
+        <Box
+          sx={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            transform: 'translate(-50%, -50%)',
+            width: 60,
+            height: 60,
+            borderRadius: '50%',
+            border: '1px solid rgba(255,255,255,0.28)',
+            bgcolor: 'rgba(10, 14, 22, 0.74)',
+            display: 'grid',
+            placeItems: 'center',
+            color: '#fff',
+            pointerEvents: 'none',
+            zIndex: 3,
+          }}
+        >
+          <PlayArrowRoundedIcon sx={{ fontSize: 32, ml: 0.35 }} />
+        </Box>
+      )}
 
-      {/* HUD feedback pill */}
-      <Box
-        sx={{
-          position: 'absolute',
-          top: 50,
-          left: '50%',
-          transform: hud.visible ? 'translateX(-50%) translateY(0)' : 'translateX(-50%) translateY(-6px)',
-          zIndex: 9,
-          pointerEvents: 'none',
-          opacity: hud.visible ? 1 : 0,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 1.1,
-          px: 1.75,
-          py: 0.75,
-          borderRadius: 999,
-          bgcolor: 'rgba(12, 16, 24, 0.74)',
-          backdropFilter: 'blur(14px)',
-          border: '1px solid rgba(255, 255, 255, 0.18)',
-          fontSize: 12.5,
-          fontWeight: 750,
-          color: '#fff',
-          boxShadow: '0 10px 26px rgba(0,0,0,0.38)',
-          transition: 'opacity .16s ease, transform .16s ease',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        <span>{hud.text}</span>
-        {typeof hud.percent === 'number' && (
-          <Box sx={{ width: 76, height: 4.5, borderRadius: 999, bgcolor: 'rgba(255,255,255,0.22)', overflow: 'hidden' }}>
-            <Box sx={{ width: `${Math.max(0, Math.min(100, hud.percent))}%`, height: '100%', bgcolor: '#2e86ff', borderRadius: 999 }} />
-          </Box>
-        )}
-      </Box>
+      {/* HUD feedback pill (unmounted when hidden so no persistent blur layer covers <video>) */}
+      {hud.visible && (
+        <Box
+          sx={{
+            position: 'absolute',
+            top: 50,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 9,
+            pointerEvents: 'none',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1.1,
+            px: 1.75,
+            py: 0.75,
+            borderRadius: 999,
+            bgcolor: 'rgba(12, 16, 24, 0.84)',
+            border: '1px solid rgba(255, 255, 255, 0.18)',
+            fontSize: 12.5,
+            fontWeight: 750,
+            color: '#fff',
+            boxShadow: '0 10px 26px rgba(0,0,0,0.38)',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <span>{hud.text}</span>
+          {typeof hud.percent === 'number' && (
+            <Box sx={{ width: 76, height: 4.5, borderRadius: 999, bgcolor: 'rgba(255,255,255,0.22)', overflow: 'hidden' }}>
+              <Box sx={{ width: `${Math.max(0, Math.min(100, hud.percent))}%`, height: '100%', bgcolor: '#2e86ff', borderRadius: 999 }} />
+            </Box>
+          )}
+        </Box>
+      )}
 
       {/* Shutter flash */}
       {flashTick > 0 && (
@@ -840,40 +1083,38 @@ export function FloatingCinemaPlayer({
         />
       )}
 
-      {/* Top-right screenshot preview toast */}
-      <Box
-        sx={{
-          position: 'absolute',
-          top: 46,
-          right: 14,
-          zIndex: 11,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 1.1,
-          p: '6px 10px 6px 6px',
-          borderRadius: '10px',
-          bgcolor: 'rgba(13, 18, 28, 0.86)',
-          backdropFilter: 'blur(14px)',
-          border: '1px solid rgba(255, 255, 255, 0.18)',
-          boxShadow: '0 12px 28px rgba(0,0,0,0.42)',
-          opacity: shotToast.visible ? 1 : 0,
-          transform: shotToast.visible ? 'translateY(0) scale(1)' : 'translateY(-8px) scale(0.96)',
-          pointerEvents: 'none',
-          transition: 'all .22s ease',
-        }}
-      >
-        {shotToast.previewUrl && (
-          <img
-            src={shotToast.previewUrl}
-            alt="截图预览"
-            style={{ width: 56, height: 32, objectFit: 'cover', borderRadius: 6, border: '1px solid rgba(255,255,255,0.22)' }}
-          />
-        )}
-        <Box>
-          <Typography sx={{ fontSize: 12, fontWeight: 750, color: '#fff', lineHeight: 1.3 }}>已存入影片截图并置顶</Typography>
-          <Typography sx={{ fontSize: 10.5, fontWeight: 650, color: '#54e38e', lineHeight: 1.3 }}>已锁定 · 重截不会覆盖</Typography>
+      {/* Top-right screenshot preview toast (unmounted when hidden) */}
+      {shotToast.visible && (
+        <Box
+          sx={{
+            position: 'absolute',
+            top: 46,
+            right: 14,
+            zIndex: 11,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1.1,
+            p: '6px 10px 6px 6px',
+            borderRadius: '10px',
+            bgcolor: 'rgba(13, 18, 28, 0.9)',
+            border: '1px solid rgba(255, 255, 255, 0.18)',
+            boxShadow: '0 12px 28px rgba(0,0,0,0.42)',
+            pointerEvents: 'none',
+          }}
+        >
+          {shotToast.previewUrl && (
+            <img
+              src={shotToast.previewUrl}
+              alt="截图预览"
+              style={{ width: 56, height: 32, objectFit: 'cover', borderRadius: 6, border: '1px solid rgba(255,255,255,0.22)' }}
+            />
+          )}
+          <Box>
+            <Typography sx={{ fontSize: 12, fontWeight: 750, color: '#fff', lineHeight: 1.3 }}>已存入影片截图并置顶</Typography>
+            <Typography sx={{ fontSize: 10.5, fontWeight: 650, color: '#54e38e', lineHeight: 1.3 }}>已锁定 · 重截不会覆盖</Typography>
+          </Box>
         </Box>
-      </Box>
+      )}
 
       {/* Inline playback error overlay */}
       {playerError && (
@@ -887,6 +1128,11 @@ export function FloatingCinemaPlayer({
             onClose={() => onPlayerError('')}
             action={
               <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
+                {!compatMode && (
+                  <Button color="inherit" size="small" onClick={() => toggleCompatMode(true)}>
+                    防抖兼容播放
+                  </Button>
+                )}
                 <Button
                   color="inherit"
                   size="small"
@@ -996,19 +1242,21 @@ export function FloatingCinemaPlayer({
             }}
           >
             <Box
+              ref={bufferedBarRef}
               sx={{
                 position: 'absolute',
                 inset: '0 auto 0 0',
-                width: `${bufferedPercent}%`,
+                width: '0%',
                 borderRadius: 999,
                 bgcolor: 'rgba(255,255,255,0.32)',
               }}
             />
             <Box
+              ref={playedBarRef}
               sx={{
                 position: 'relative',
                 height: '100%',
-                width: `${playedPercent}%`,
+                width: '0%',
                 borderRadius: 999,
                 background: 'linear-gradient(90deg, #2e86ff, #60a5fa)',
               }}
@@ -1087,6 +1335,8 @@ export function FloatingCinemaPlayer({
             )}
 
             <Typography
+              component="span"
+              ref={timeTextRef}
               sx={{
                 ml: 0.5,
                 fontSize: 12,
@@ -1096,11 +1346,11 @@ export function FloatingCinemaPlayer({
                 textShadow: '0 1px 3px rgba(0,0,0,0.72)',
               }}
             >
-              {`${formatMediaTime(currentTime)} / ${formatMediaTime(duration)}`}
+              {`${formatMediaTime(currentTimeRef.current)} / ${formatMediaTime(duration)}`}
             </Typography>
           </Box>
 
-          {/* Bottom-right: Screenshot · Speed · Volume · Fullscreen */}
+          {/* Bottom-right: Screenshot · Compat Mode · Speed · Volume · Fullscreen */}
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.4, flexShrink: 0 }}>
             <ButtonBase
               disabled={capturingShot}
@@ -1125,6 +1375,30 @@ export function FloatingCinemaPlayer({
                 <CameraAltRoundedIcon sx={{ fontSize: 16 }} />
               )}
               <span>截图</span>
+            </ButtonBase>
+
+            <ButtonBase
+              title={compatMode
+                ? '防抖兼容模式已开启（服务端 FFmpeg 实时反交错），点击切回原画直出'
+                : '遇到画面抖动、花屏或无法硬解时点击开启防抖兼容模式'}
+              aria-label="防抖兼容模式"
+              aria-pressed={compatMode}
+              onClick={() => toggleCompatMode()}
+              sx={{
+                height: 28,
+                px: 0.8,
+                gap: 0.4,
+                borderRadius: '7px',
+                fontSize: 11.5,
+                fontWeight: 700,
+                color: compatMode ? '#fff' : 'rgba(255,255,255,0.92)',
+                bgcolor: compatMode ? 'rgba(46, 134, 255, 0.82)' : 'transparent',
+                textShadow: '0 1px 3px rgba(0,0,0,0.65)',
+                '&:hover': { bgcolor: compatMode ? 'rgba(46, 134, 255, 0.95)' : 'rgba(255,255,255,0.18)', color: '#fff' },
+              }}
+            >
+              {compatMode ? <TuneRoundedIcon sx={{ fontSize: 15 }} /> : <HighQualityRoundedIcon sx={{ fontSize: 15 }} />}
+              <span>{compatMode ? '防抖 · 开' : '原画'}</span>
             </ButtonBase>
 
             <Box sx={{ position: 'relative' }}>

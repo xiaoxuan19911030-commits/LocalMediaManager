@@ -492,6 +492,76 @@ public sealed partial class SafeDeleteWorkflowTests
         } finally { await service.StopAsync(default); }
     }
 
+    [Fact]
+    public async Task OrphanScan_ClassifiesDanglingNfoReferenceAsMissing_AndCleanMissingDetachesPointerWithoutDeletingMovie()
+    {
+        string mediaStorage = Path.Combine(root, "MediaStorage");
+        Directory.CreateDirectory(mediaStorage);
+        string danglingNfo = Path.Combine(root, "missing-nfo-dir", "DEMO-404.nfo");
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await Open()) {
+            await Execute(db, """
+                UPDATE Movies SET Code='DEMO-404', NfoPath=$dangling WHERE Id=1;
+                INSERT INTO NfoDocuments(MovieId,FilePath,Ownership,IsLocked,CreatedAt,UpdatedAt)
+                VALUES(1,$dangling,'Scraped',0,$at,$at);
+                INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,UpdatedAt)
+                VALUES(7101,1,'NFO',$dangling,$dangling,$at);
+                """, ("$dangling", danglingNfo), ("$at", at));
+        }
+
+        using var service = new SafeDeleteWorkflowService(Database, writer, new TaskLogService(Database), permanentFiles: new OutOfRootBoundaryFiles(), orphanImageRoot: mediaStorage);
+        await service.StartAsync(default);
+        try {
+            var scan = await service.StartOrphanScanAsync();
+            Assert.Equal("Completed", await AwaitDelete(scan.TaskId));
+
+            var referenced = await service.OrphanPageAsync(null, "Referenced", 100, 0);
+            Assert.DoesNotContain(referenced.Items, i => i.Path == danglingNfo);
+
+            var missing = await service.OrphanPageAsync(null, "Missing", 100, 0);
+            OrphanResourceItem deadItem = Assert.Single(missing.Items, i => i.Path == danglingNfo);
+            Assert.Equal("Missing", deadItem.Classification);
+
+            OrphanMissingCleanResult cleaned = await service.CleanMissingOrphanHistoryAsync(new([deadItem.Id], Classification: "Missing"));
+            Assert.Equal(1, cleaned.Cleaned);
+            Assert.Equal(0, cleaned.Skipped);
+
+            await using var verify = await Open();
+            Assert.Equal(1, await Scalar(verify, "SELECT COUNT(*) FROM Movies WHERE Id=1"));
+            Assert.True(string.IsNullOrEmpty(await Text(verify, "SELECT NfoPath FROM Movies WHERE Id=1")));
+            Assert.Equal(0, await Scalar(verify, "SELECT COUNT(*) FROM NfoDocuments WHERE MovieId=1"));
+            Assert.Equal("Deleted", await Text(verify, "SELECT Classification FROM RetainedResources WHERE Id=7101"));
+        } finally { await service.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task OrphanScan_IncludesConfiguredMediaStorageRoot()
+    {
+        string defaultStorage = Path.Combine(root, "DefaultStorage");
+        string customStorage = Path.Combine(root, "CustomMediaStorage");
+        Directory.CreateDirectory(defaultStorage);
+        Directory.CreateDirectory(customStorage);
+        string extraAsset = Path.Combine(customStorage, "MOVIE-909", "MOVIE-909-poster-generated-20261201120000.jpg");
+        WriteOrphanTestJpeg(extraAsset);
+
+        var resolver = new MediaStoragePathResolver(Database, root, runtimeRootOverride: customStorage);
+        using var service = new SafeDeleteWorkflowService(
+            Database,
+            writer,
+            new TaskLogService(Database),
+            permanentFiles: new OutOfRootBoundaryFiles(),
+            orphanImageRoot: defaultStorage,
+            mediaStorageResolver: resolver);
+        await service.StartAsync(default);
+        try {
+            var scan = await service.StartOrphanScanAsync();
+            Assert.Equal("Completed", await AwaitDelete(scan.TaskId));
+
+            var confirmed = await service.OrphanPageAsync(null, "Confirmed", 100, 0);
+            Assert.Contains(confirmed.Items, i => string.Equals(Path.GetFullPath(i.Path!), Path.GetFullPath(extraAsset), StringComparison.OrdinalIgnoreCase));
+        } finally { await service.StopAsync(default); }
+    }
+
     private static void WriteOrphanTestJpeg(string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

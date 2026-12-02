@@ -3,14 +3,12 @@ import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import FilterListRoundedIcon from '@mui/icons-material/FilterListRounded'
 import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded'
-import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import ShuffleRoundedIcon from '@mui/icons-material/ShuffleRounded'
 import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, TextField, Typography } from '@mui/material'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
-import { appConfirm } from '@/components/AppConfirmDialog'
 import { MissingMoviesCleanupDialog } from '@/components/MissingMoviesCleanupDialog'
 import { UnifiedSearchField } from '@/components/UnifiedSearchField'
 import { FloatingPagination } from '@/components/workspace/FloatingPagination'
@@ -113,14 +111,14 @@ export interface MovieWallRenderContext {
   reload: () => void
   folderMode?: boolean
   libraryId?: number
+  libraryType?: string
   folderPath?: string
 }
 
 type MenuKind = 'sort' | 'rating' | 'metadata' | 'image' | 'library'
 
 const sortOptions = [
-  { value: 'newest', label: '最新导入' },
-  { value: 'oldest', label: '最早导入' },
+  { value: 'newest', label: '导入时间' },
   { value: 'played', label: '最近播放' },
   { value: 'recent7', label: '最近 7 天新增' },
   { value: 'code', label: '番号' },
@@ -128,7 +126,7 @@ const sortOptions = [
   { value: 'release', label: '发行日期' },
   { value: 'rating', label: '个人评分' },
   { value: 'size', label: '文件大小' },
-  { value: 'files', label: '关联文件数量' },
+  { value: 'files', label: '文件数量' },
 ]
 
 const ratingOptions = [
@@ -142,14 +140,14 @@ const ratingOptions = [
 ]
 
 const metadataOptions = [
-  { value: 'all', label: '全部数据' },
+  { value: 'all', label: '全部状态' },
   { value: 'complete', label: '已同步' },
   { value: 'incomplete', label: '缺少信息' },
   { value: 'unscraped', label: '未同步' },
   { value: 'missing-media', label: '仅看缺失文件' },
   { value: 'missing-nfo', label: '缺 NFO' },
   { value: 'missing-actors', label: '缺演员' },
-  { value: 'missing-tags', label: '缺 Provider 标签' },
+  { value: 'missing-tags', label: '缺刮削标签' },
   { value: 'missing-description', label: '缺简介' },
 ]
 
@@ -170,14 +168,28 @@ function libraryOptions(libraries: MediaLibrary[]) {
 }
 
 function labelForSort(value: string) {
-  const base = value.split(':', 1)[0]
-  const direction = value.endsWith(':asc') ? '正序' : value.endsWith(':desc') ? '倒序' : ''
-  return `${sortOptions.find((item) => item.value === base)?.label ?? '最新导入'}${direction ? ` ${direction}` : ''}`
+  const base = sortBase(value)
+  const label = sortOptions.find((item) => item.value === base)?.label ?? '导入时间'
+  if (base === 'recent7') return label
+  const direction = value.startsWith('oldest')
+    ? (value.endsWith(':desc') ? '倒序' : '正序')
+    : value.endsWith(':asc')
+      ? '正序'
+      : value.endsWith(':desc')
+        ? '倒序'
+        : ''
+  return `${label}${direction ? ` ${direction}` : ''}`
 }
 
-function sortBase(value: string) { return value.split(':', 1)[0] }
-function sortDirection(value: string) { return value.endsWith(':asc') ? 'asc' : value.endsWith(':desc') ? 'desc' : defaultSortDirection(sortBase(value)) }
-function defaultSortDirection(value: string) { return value === 'code' || value === 'title' || value === 'oldest' ? 'asc' : 'desc' }
+function sortBase(value: string) {
+  const raw = value.split(':', 1)[0]
+  return raw === 'oldest' ? 'newest' : raw
+}
+function sortDirection(value: string) {
+  if (value.startsWith('oldest')) return value.endsWith(':desc') ? 'desc' : 'asc'
+  return value.endsWith(':asc') ? 'asc' : value.endsWith(':desc') ? 'desc' : defaultSortDirection(sortBase(value))
+}
+function defaultSortDirection(value: string) { return value === 'code' || value === 'title' ? 'asc' : 'desc' }
 
 function labelForRating(value: string) {
   return ratingOptions.find((item) => item.value === value)?.label ?? '全部评分'
@@ -185,7 +197,7 @@ function labelForRating(value: string) {
 
 function labelForMetadata(value: string) {
   return metadataOptions.find((item) => item.value === value)?.label
-    ?? (isMetadataHealthFilter(value) ? metadataHealthFilters[value] : '全部数据')
+    ?? (isMetadataHealthFilter(value) ? metadataHealthFilters[value] : '全部状态')
 }
 
 function labelForImage(value: string) {
@@ -215,6 +227,7 @@ export function MovieWall({
   onOpenItem,
   renderStats,
   primaryActions,
+  batchBar,
   childrenAfterResults,
   reloadSignal = 0,
 }: {
@@ -235,6 +248,7 @@ export function MovieWall({
   onOpenItem?: (item: MediaItem, openDefault: () => void) => void
   renderStats?: (context: MovieWallRenderContext) => ReactNode
   primaryActions?: (context: MovieWallRenderContext) => WorkspaceAction[]
+  batchBar?: (context: MovieWallRenderContext) => ReactNode
   childrenAfterResults?: (context: MovieWallRenderContext) => ReactNode
   reloadSignal?: number
 }) {
@@ -300,7 +314,6 @@ export function MovieWall({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [randomLoading, setRandomLoading] = useState(false)
-  const [screenshotLoading, setScreenshotLoading] = useState(false)
   const [missingCleanupOpen, setMissingCleanupOpen] = useState(false)
   const ratingSaveChains = useRef(new Map<number, Promise<unknown>>())
   const ratingSaveSequence = useRef(new Map<number, number>())
@@ -877,16 +890,6 @@ export function MovieWall({
       .catch((reason: Error) => { if (!controller.signal.aborted) setNotice(reason.message) })
       .finally(() => { if (!controller.signal.aborted) setRandomLoading(false) })
   }
-  const createFilteredScreenshots = async () => {
-    if (screenshotLoading) return
-    if (total === 0) { setNotice('当前筛选结果没有可生成截图的影片。'); return }
-    if (!(await appConfirm({ title: '批量生成截图', message: `将为当前筛选结果的 ${total} 部影片创建截图任务。任务会在后台按顺序执行。`, confirmText: '开始生成' }))) return
-    setScreenshotLoading(true)
-    bridge.createFilteredScreenshots(buildSearchFilters(1, 0))
-      .then((result) => setNotice(result.message))
-      .catch((reason: Error) => setNotice(reason.message))
-      .finally(() => setScreenshotLoading(false))
-  }
   const loadRef = useRef(load)
   loadRef.current = load
   const saveRating = useCallback((item: MediaItem, value: number | null) => {
@@ -930,16 +933,18 @@ export function MovieWall({
     setLibraryId(resetLibraryId)
     setPage(1)
   }
-  const context = { total, items, loading, query, filters: buildSearchFilters(1, 0), reload: load, libraryId } satisfies MovieWallRenderContext
+  const activeLibraryType = libraryId ? libraries.find((item) => item.id === libraryId)?.libraryType : undefined
+  const context = { total, items, loading, query, filters: buildSearchFilters(1, 0), reload: load, libraryId, libraryType: activeLibraryType } satisfies MovieWallRenderContext
   const stats = defaultLabel || renderStats ? <Stack spacing={1}>{defaultLabel}{renderStats?.(context)}</Stack> : undefined
 
   const showingMissingOnly = metadataStatus === 'missing-media' || defaults.fileStatus === 'missing'
   const actionItems: WorkspaceAction[] = [
-    ...(showingMissingOnly && total > 0 ? [{ key: 'purge-missing', label: '一键清理缺失影片', icon: <DeleteSweepRoundedIcon/>, variant: 'contained' as const, color: 'error' as const, onClick: () => setMissingCleanupOpen(true) }] : []),
+    ...(showingMissingOnly && total > 0 && !selectable ? [{ key: 'purge-missing', label: '一键清理缺失影片', icon: <DeleteSweepRoundedIcon/>, variant: 'contained' as const, color: 'error' as const, onClick: () => setMissingCleanupOpen(true) }] : []),
     ...(primaryActions?.(context) ?? []),
-    ...(title === '影片墙' ? [{ key: 'filtered-screenshot', label: screenshotLoading ? '创建截图中' : '生成截图', icon: <PhotoCameraRoundedIcon/>, variant: 'outlined' as const, disabled: screenshotLoading, onClick: () => void createFilteredScreenshots() }] : []),
-    { key: 'random', label: '随机', icon: <ShuffleRoundedIcon/>, variant: 'outlined', disabled: randomLoading, onClick: openRandomMovie },
-    refreshAction(load, '刷新'),
+    ...(!selectable ? [
+      { key: 'random', label: '随机', icon: <ShuffleRoundedIcon/>, variant: 'outlined' as const, disabled: randomLoading, onClick: openRandomMovie },
+      refreshAction(load, '刷新'),
+    ] : []),
   ]
   const menuOptions = menuKind === 'sort'
     ? sortOptions
@@ -965,11 +970,15 @@ export function MovieWall({
     pendingPerformanceAction.current = kind === 'sort' ? 'Sort' : kind === 'library' ? 'LibraryFilter' : 'Filter'
     setPage(1)
     if (kind === 'sort') {
-      const currentBase = sortBase(sort)
-      const next = value === currentBase
-        ? `${value}:${sortDirection(sort) === 'asc' ? 'desc' : 'asc'}`
-        : `${value}:${defaultSortDirection(value)}`
-      setSort(next)
+      if (value === 'recent7') {
+        setSort('recent7')
+      } else {
+        const currentBase = sortBase(sort)
+        const next = value === currentBase
+          ? `${value}:${sortDirection(sort) === 'asc' ? 'desc' : 'asc'}`
+          : `${value}:${defaultSortDirection(value)}`
+        setSort(next)
+      }
     }
     else if (kind === 'rating') setRating(value)
     else if (kind === 'metadata') setMetadataStatus(value)
@@ -1010,6 +1019,7 @@ export function MovieWall({
   </Stack>
 
   const wallContent = <>
+    {batchBar?.(context)}
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
     <LinearProgress
       aria-label="加载页面中"
@@ -1096,7 +1106,7 @@ export function MovieWall({
               {!query && <IconButton size="small" aria-label="收起搜索" onClick={() => setMobileSearchOpen(false)}><CloseRoundedIcon fontSize="small"/></IconButton>}
             </Box>
           )}
-          {selectable && (
+          {selectable && actionItems.length > 0 && (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, overflowX: 'auto', pb: 0.25, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' } }}>
               {actionItems.map((action) => (
                 <Button key={action.key} size="small" variant={action.variant ?? 'outlined'} color={action.color ?? 'primary'} startIcon={action.icon} onClick={action.onClick} disabled={action.disabled} sx={{ flexShrink: 0, whiteSpace: 'nowrap', minHeight: 32 }}>
@@ -1140,22 +1150,24 @@ export function MovieWall({
                 const value = event.target.value
                 pendingPerformanceAction.current = 'Sort'
                 setPage(1)
-                setSort(`${value}:${defaultSortDirection(value)}`)
+                setSort(value === 'recent7' ? 'recent7' : `${value}:${defaultSortDirection(value)}`)
               }}
             >
               {sortOptions.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
             </TextField>
             <Button
               variant="outlined"
+              disabled={sortBase(sort) === 'recent7'}
               onClick={() => {
                 const base = sortBase(sort)
+                if (base === 'recent7') return
                 pendingPerformanceAction.current = 'Sort'
                 setPage(1)
                 setSort(`${base}:${sortDirection(sort) === 'asc' ? 'desc' : 'asc'}`)
               }}
               sx={{ minHeight: 40, flexShrink: 0, whiteSpace: 'nowrap' }}
             >
-              {sortDirection(sort) === 'asc' ? '正序' : '倒序'}
+              {sortBase(sort) === 'recent7' ? '近7天' : (sortDirection(sort) === 'asc' ? '正序' : '倒序')}
             </Button>
           </Stack>
           <TextField select fullWidth size="small" label="媒体库" value={String(libraryId || 0)} onChange={(event) => { applyMenuValue('library', event.target.value) }}>

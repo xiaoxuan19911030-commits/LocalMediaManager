@@ -4,12 +4,10 @@ import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRena
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import KeyboardArrowDownRoundedIcon from '@mui/icons-material/KeyboardArrowDownRounded'
-import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
 import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
 import PhotoLibraryRoundedIcon from '@mui/icons-material/PhotoLibraryRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
-import StarRoundedIcon from '@mui/icons-material/StarRounded'
-import { Box, Breadcrumbs, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Link, ListItemButton, ListItemText, Menu, MenuItem, Paper, Rating, Snackbar, Stack, Typography } from '@mui/material'
+import { Box, Breadcrumbs, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Link, ListItemButton, ListItemText, Menu, MenuItem, Paper, Snackbar, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
@@ -27,7 +25,7 @@ import { bridge, invalidateBridgeCache, isUserStateOrPlaybackPath, LMM_DATA_CHAN
 import { cancelPendingCoverCrops, createCoverCropScope, type CoverCropBatchScope } from '@/services/coverCropBatch'
 import { playMovie, playMovieFile } from '@/services/desktopPlayback'
 import { prefetchMovieImageTickets } from '@/services/imageResources'
-import type { FolderCollectionDetail, MediaItem, MovieDetail, OrganizerLaunchResult, OrganizerPreview, TagCategory } from '@/types/media'
+import type { FolderCollectionDetail, MediaItem, MovieDetail, OrganizerLaunchResult, OrganizerPreview } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
 import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
@@ -51,19 +49,22 @@ const imageOptions = [
 
 const sortOptions = [
   { value: 'title', label: '名称' },
-  { value: 'newest', label: '最新导入' },
-  { value: 'oldest', label: '最早导入' },
+  { value: 'newest', label: '导入时间' },
   { value: 'rating', label: '个人评分' },
   { value: 'size', label: '文件大小' },
 ]
 
-function sortBase(value: string) { return value.split(':', 1)[0] }
+function sortBase(value: string) {
+  const raw = value.split(':', 1)[0]
+  return raw === 'oldest' ? 'newest' : raw
+}
 function sortDirection(value: string) {
+  if (value.startsWith('oldest')) return value.endsWith(':desc') ? 'desc' : 'asc'
   if (value.endsWith(':asc')) return 'asc'
   if (value.endsWith(':desc')) return 'desc'
-  return sortBase(value) === 'title' || sortBase(value) === 'oldest' ? 'asc' : 'desc'
+  return sortBase(value) === 'title' ? 'asc' : 'desc'
 }
-function defaultSortDirection(value: string) { return value === 'title' || value === 'oldest' ? 'asc' : 'desc' }
+function defaultSortDirection(value: string) { return value === 'title' ? 'asc' : 'desc' }
 function sortLabel(value: string) {
   const base = sortBase(value)
   const dir = sortDirection(value) === 'asc' ? '正序' : '倒序'
@@ -95,13 +96,6 @@ export default function FolderCollectionPage() {
   const [reloadSignal, setReloadSignal] = useState(0)
   const [menuAnchor, setMenuAnchor] = useState<{ el: HTMLElement; kind: 'rating' | 'image' | 'sort' }>()
   const [fileChoice, setFileChoice] = useState<{ item: MediaItem; movie: MovieDetail }>()
-  const [batchRatingDialog, setBatchRatingDialog] = useState(false)
-  const [batchRatingValue, setBatchRatingValue] = useState<number | null>(5)
-  const [batchTagDialog, setBatchTagDialog] = useState(false)
-  const [batchTagGroups, setBatchTagGroups] = useState<TagCategory[]>([])
-  const [batchAddTagIds, setBatchAddTagIds] = useState<number[]>([])
-  const [batchRemoveTagIds, setBatchRemoveTagIds] = useState<number[]>([])
-  const [batchBusy, setBatchBusy] = useState(false)
   const [screenshotBusy, setScreenshotBusy] = useState(false)
   const [coverPickerOpen, setCoverPickerOpen] = useState(false)
   const [coverBusy, setCoverBusy] = useState(false)
@@ -242,9 +236,10 @@ export default function FolderCollectionPage() {
   const controls = useMovieWallBatchControls({
     resetKey: `${numericLibraryId}:${folderPath}:${activeSubfolder}`,
     onNotice: setNotice,
+    onBatchUpdated: refresh,
     enableEditEscape: true,
     hideSyncActions: true,
-    hasBlockingModal: batchRatingDialog || batchTagDialog || collectionRenameState.open || Boolean(fileChoice),
+    hasBlockingModal: collectionRenameState.open || Boolean(fileChoice),
     resolveFilteredMovieIds: (_, signal) => bridge.folderCollectionMovieIds(numericLibraryId, folderPath, {
       subfolder: activeSubfolder || undefined,
       query,
@@ -339,53 +334,6 @@ export default function FolderCollectionPage() {
     }
   }
 
-  const applyBatchRating = async (rating: number | null) => {
-    if (!selected.length || batchBusy) return
-    setBatchBusy(true)
-    try {
-      const result = await bridge.setBatchRating(selected, rating ?? undefined, rating === null)
-      setNotice(result.message || (rating === null ? `已清除 ${selected.length} 部影片的评分` : `已为 ${selected.length} 部影片评分 ${rating} 星`))
-      setBatchRatingDialog(false)
-      refresh()
-    } catch (reason) {
-      setNotice((reason as Error).message)
-    } finally {
-      setBatchBusy(false)
-    }
-  }
-
-  const openBatchTags = () => {
-    setBatchAddTagIds([])
-    setBatchRemoveTagIds([])
-    setBatchTagDialog(true)
-    bridge.tagGroups().then(setBatchTagGroups).catch((reason: Error) => setNotice(reason.message))
-  }
-
-  const toggleBatchTag = (tagId: number, mode: 'add' | 'remove') => {
-    if (mode === 'add') {
-      setBatchAddTagIds(current => current.includes(tagId) ? current.filter(id => id !== tagId) : [...current, tagId])
-      setBatchRemoveTagIds(current => current.filter(id => id !== tagId))
-    } else {
-      setBatchRemoveTagIds(current => current.includes(tagId) ? current.filter(id => id !== tagId) : [...current, tagId])
-      setBatchAddTagIds(current => current.filter(id => id !== tagId))
-    }
-  }
-
-  const applyBatchTags = async () => {
-    if (!selected.length || (!batchAddTagIds.length && !batchRemoveTagIds.length) || batchBusy) return
-    setBatchBusy(true)
-    try {
-      const result = await bridge.updateBatchTags(selected, batchAddTagIds, batchRemoveTagIds)
-      setNotice(result.message || `已更新 ${selected.length} 部影片的标签`)
-      setBatchTagDialog(false)
-      refresh()
-    } catch (reason) {
-      setNotice((reason as Error).message)
-    } finally {
-      setBatchBusy(false)
-    }
-  }
-
   const context = useMemo(() => ({
     total,
     items,
@@ -399,10 +347,7 @@ export default function FolderCollectionPage() {
   }), [activeSubfolder, folderPath, imageStatus, items, load, loading, numericLibraryId, query, ratingFilter, sort, total])
 
   const primaryActions: WorkspaceAction[] = controls.editMode
-    ? controls.buildPrimaryActions(context, [
-      { key: 'batch-rating', label: '批量评分', icon: <StarRoundedIcon/>, variant: 'outlined', onClick: () => { setBatchRatingValue(5); setBatchRatingDialog(true) } },
-      { key: 'batch-tags', label: '批量标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined', onClick: openBatchTags },
-    ])
+    ? []
     : [
       { key: 'back', label: '返回影片墙', icon: <ArrowBackRoundedIcon/>, variant: 'outlined', onClick: () => { if (window.history.length > 1) navigate(-1); else navigate('/media') } },
       { key: 'edit', label: '编辑分集', icon: <EditRoundedIcon/>, variant: 'outlined', onClick: controls.enterEditMode },
@@ -600,6 +545,7 @@ export default function FolderCollectionPage() {
       loading={loading && !detail}
       error={error}
     >
+      {controls.renderBatchBar(context)}
       <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
         <LinearProgress
           aria-label="加载合集分集中"
@@ -654,10 +600,6 @@ export default function FolderCollectionPage() {
       extraSingleMenu={(item) => detail?.customCoverMovieId === item.dataId
         ? [<MenuItem key="clear-collection-cover" disabled={coverBusy} onClick={() => { controls.closeContextMenu(); void clearCustomCollectionCover() }}>恢复自动合集封面</MenuItem>]
         : [<MenuItem key="set-collection-cover" disabled={coverBusy} onClick={() => { controls.closeContextMenu(); void setAsCollectionCover(item.dataId) }}>设为合集封面</MenuItem>]}
-      extraBatchMenuAfterSync={[
-        <MenuItem key="batch-rating" onClick={() => { controls.closeContextMenu(); setBatchRatingValue(5); setBatchRatingDialog(true) }}>批量评分</MenuItem>,
-        <MenuItem key="batch-tags" onClick={() => { controls.closeContextMenu(); openBatchTags() }}>批量编辑标签</MenuItem>,
-      ]}
     />
 
     <RenamePreviewDialog
@@ -677,48 +619,6 @@ export default function FolderCollectionPage() {
       }}
       onClose={() => setCollectionRenameState({ open: false, movieIds: [], loading: false, error: '' })}
     />
-
-    <Dialog open={batchRatingDialog} onClose={() => !batchBusy && setBatchRatingDialog(false)} fullWidth maxWidth="xs">
-      <DialogTitle>批量评分（{selected.length} 部影片）</DialogTitle>
-      <DialogContent dividers>
-        <Stack spacing={1.5} sx={{ alignItems: 'center', py: 1 }}>
-          <Typography variant="body2" color="text.secondary">评分即收藏：1–5 星会同步标记为已收藏，清除评分会取消收藏。</Typography>
-          <Rating size="large" value={batchRatingValue} onChange={(_, value) => setBatchRatingValue(value)}/>
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button color="warning" disabled={batchBusy} onClick={() => void applyBatchRating(null)}>清除评分</Button>
-        <Button disabled={batchBusy} onClick={() => setBatchRatingDialog(false)}>取消</Button>
-        <Button variant="contained" disabled={batchBusy || !batchRatingValue} onClick={() => void applyBatchRating(batchRatingValue)}>应用评分</Button>
-      </DialogActions>
-    </Dialog>
-
-    <Dialog open={batchTagDialog} onClose={() => !batchBusy && setBatchTagDialog(false)} fullWidth maxWidth="sm">
-      <DialogTitle>批量编辑标签（{selected.length} 部影片）</DialogTitle>
-      <DialogContent dividers>
-        <Stack spacing={1.5}>
-          <Typography variant="body2" color="text.secondary">点击“+”为所选影片添加标签，点击“−”从所选影片移除标签。</Typography>
-          {batchTagGroups.map((group) => <Box key={group.id}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>{group.name}</Typography>
-            <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
-              {group.tags.filter(tag => !tag.isRating).map((tag) => {
-                const isAdd = batchAddTagIds.includes(tag.id)
-                const isRemove = batchRemoveTagIds.includes(tag.id)
-                return <Stack key={tag.id} direction="row" spacing={0} sx={{ border: 1, borderColor: isAdd ? 'primary.main' : isRemove ? 'error.main' : 'divider', borderRadius: 999, overflow: 'hidden' }}>
-                  <Button size="small" variant={isAdd ? 'contained' : 'text'} color={isAdd ? 'primary' : 'inherit'} onClick={() => toggleBatchTag(tag.id, 'add')} sx={{ minWidth: 0, px: 1.1, py: .25, borderRadius: 0, textTransform: 'none' }}>+ {tag.name}</Button>
-                  <Button size="small" variant={isRemove ? 'contained' : 'text'} color={isRemove ? 'error' : 'inherit'} onClick={() => toggleBatchTag(tag.id, 'remove')} aria-label={`移除 ${tag.name}`} sx={{ minWidth: 28, px: .6, py: .25, borderRadius: 0, borderLeft: 1, borderColor: 'divider' }}>−</Button>
-                </Stack>
-              })}
-            </Stack>
-          </Box>)}
-          {!batchTagGroups.length && <Typography variant="body2" color="text.disabled">暂无自定义标签</Typography>}
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button disabled={batchBusy} onClick={() => setBatchTagDialog(false)}>取消</Button>
-        <Button variant="contained" disabled={batchBusy || (!batchAddTagIds.length && !batchRemoveTagIds.length)} onClick={() => void applyBatchTags()}>应用变更（+{batchAddTagIds.length} / −{batchRemoveTagIds.length}）</Button>
-      </DialogActions>
-    </Dialog>
 
     <Dialog open={Boolean(fileChoice)} onClose={() => setFileChoice(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>选择播放文件</DialogTitle>

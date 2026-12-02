@@ -169,4 +169,38 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   const orphanPanel = read('src/components/workspace/OrphanResourcePanel.tsx')
   assert.match(orphanPanel, /可安全清理/)
   assert.doesNotMatch(orphanPanel, /读取最新结果/)
+
+  // 3.2.9: NSIS data protection, orphan denoising + live storage roots, playback anti-jitter & compat stream,
+  // and localized MovieWall filters + standalone 3-zone batch bar
+  const tauriConf = read('src-tauri/tauri.conf.json')
+  assert.match(tauriConf, /"template":\s*"nsis\/installer\.nsi"/)
+  const nsiBuf = fs.readFileSync(path.join(repoRoot, 'src-tauri/nsis/installer.nsi'))
+  assert.equal(nsiBuf[0], 0xef)
+  assert.equal(nsiBuf[1], 0xbb)
+  assert.equal(nsiBuf[2], 0xbf)
+  const nsiText = nsiBuf.toString('utf8')
+  assert.match(nsiText, /卸载仅移除程序文件/)
+  assert.match(nsiText, /\$\{ElseIf\} \$R0 = 1[\s\S]*?\$\{If\} \$WixMode = 0[\s\S]*?Abort/)
+  assert.doesNotMatch(nsiText, /DeleteAppData|deleteAppData/)
+  assert.doesNotMatch(nsiText, /RmDir \/r "\$(LOCALAPPDATA|APPDATA)\\\$\{BUNDLEID\}"/)
+
+  assert.doesNotMatch(orphanPanel, /'仍有引用'|label="仍有引用"|label:\s*'仍有引用'/)
+  assert.match(orphanPanel, /正常在用/)
+
+  assert.match(cinemaPlayer, /防抖/)
+  assert.match(cinemaPlayer, /外部打开/)
+  assert.match(cinemaPlayer, /compat=1/)
+  assert.doesNotMatch(cinemaPlayer, /opacity:\s*paused\s*\?\s*1\s*:\s*0/)
+
+  const movieWall = read('src/components/workspace/MovieWall.tsx')
+  const metadataHealth = read('src/features/metadataHealth.ts')
+  assert.match(movieWall, /导入时间/)
+  assert.match(movieWall, /全部状态/)
+  assert.match(movieWall, /缺刮削标签/)
+  assert.match(movieWall, /文件数量/)
+  assert.match(metadataHealth, /缺刮削标签/)
+  assert.doesNotMatch(metadataHealth, /缺 Provider 标签|缺 Poster/)
+  assert.doesNotMatch(movieWall, /缺 Provider 标签|同步当前结果|生成截图|全部数据/)
+  assert.match(wallBatch, /renderBatchBar/)
+  assert.match(wallBatch, /清空选择/)
 })

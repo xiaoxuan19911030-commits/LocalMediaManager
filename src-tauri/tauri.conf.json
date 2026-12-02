@@ -37,6 +37,7 @@
         "uninstallerHeaderImage": "../assets/brand/installer/header.bmp",
         "sidebarImage": "../assets/brand/installer/sidebar.bmp",
         "installerHooks": "nsis/hooks.nsh",
+        "template": "nsis/installer.nsi",
         "languages": ["SimpChinese"],
         "displayLanguageSelector": false
       }

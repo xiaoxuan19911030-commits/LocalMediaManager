@@ -110,6 +110,9 @@ public sealed partial class SafeDeleteWorkflowService
         var summary=await OrphanSummaryAsync(token);
         if(summary.CompletedAt is null) throw new InvalidOperationException("扫描结果需要更新，请先完成一次资源扫描。");
         var plans=new List<OrphanResourceItem>();
+        IReadOnlyList<string> managedRoots = command.AllowControlledPossible
+            ? await ResolveManagedVisualRootsAsync(token)
+            : [];
         await using var db=await OpenAsync(SqliteOpenMode.ReadOnly,token);
         long[] ids;
         if(command.AllMatching) {
@@ -126,7 +129,7 @@ public sealed partial class SafeDeleteWorkflowService
             while(await rows.ReadAsync(token)) {
                 if (command.AllowControlledPossible) {
                     string? candidatePath = rows.IsDBNull(1) ? null : rows.GetString(1);
-                    if (!IsPathInsideOrphanImageRoot(candidatePath)) continue;
+                    if (!IsPathInsideAnyManagedRoot(candidatePath, managedRoots)) continue;
                 }
                 matching.Add(rows.GetInt64(0));
             }
@@ -159,7 +162,7 @@ public sealed partial class SafeDeleteWorkflowService
             if (!byId.TryGetValue(id, out var item)) throw new InvalidOperationException("资源结果已改变，请重新扫描。");
             bool allowedControlledPossible = command.AllowControlledPossible
                 && item.Classification == "Possible"
-                && IsPathInsideOrphanImageRoot(item.Path);
+                && IsPathInsideAnyManagedRoot(item.Path, managedRoots);
             if (item.Classification != "Confirmed" && !allowedControlledPossible)
                 throw new InvalidOperationException("可能孤立或无法确认归属的资源不能自动清理。");
             if (protectedIds.Contains(id)) { plans.Add(item); continue; }
@@ -413,13 +416,34 @@ public sealed partial class SafeDeleteWorkflowService
         }
 
         var cleanIds = new List<long>(candidates.Count);
+        var deadRefAliases = new HashSet<string>(pathComparer);
+        IReadOnlyList<string> managedRoots = targetClassification == "Missing"
+            ? await ResolveManagedVisualRootsAsync(token)
+            : [];
         int skipped = 0;
         foreach (var item in candidates) {
             bool isProtected = protectedIds.Contains(item.Id)
                 || (item.Path is not null && protectedPathSet.Count > 0 && MediaMutationGuard.Aliases(item.Path).Any(protectedPathSet.Contains));
+            if (isProtected) {
+                skipped++;
+                continue;
+            }
+            if (targetClassification == "Missing") {
+                bool existsOnDisk = item.Path is not null && SafeFileExists(item.Path);
+                if (existsOnDisk) {
+                    skipped++;
+                    continue;
+                }
+                cleanIds.Add(item.Id);
+                if (item.Path is not null && (item.Path.EndsWith(".nfo", StringComparison.OrdinalIgnoreCase) || IsPathInsideAnyManagedRoot(item.Path, managedRoots))) {
+                    foreach (string alias in MediaMutationGuard.Aliases(item.Path))
+                        deadRefAliases.Add(alias);
+                }
+                continue;
+            }
             bool hasLiveMovie = item.OriginalMovieId is > 0 && existingMovies.Contains(item.OriginalMovieId.Value);
             bool hasLiveRef = item.Path is not null && referencedPaths.Contains(ReferenceKey(item.Path));
-            if (isProtected || hasLiveMovie || hasLiveRef) {
+            if (hasLiveMovie || hasLiveRef) {
                 skipped++;
                 continue;
             }
@@ -441,6 +465,45 @@ public sealed partial class SafeDeleteWorkflowService
                 upd.Parameters.AddWithValue("$at", at);
                 upd.Parameters.AddWithValue("$ids", idsJson);
                 await upd.ExecuteNonQueryAsync(token);
+            }
+
+            if (deadRefAliases.Count > 0) {
+                bool hasMoviesTable = await HasTableAsync(db, "Movies", token, tx);
+                bool hasNfoDocsTable = await HasTableAsync(db, "NfoDocuments", token, tx);
+                bool hasImagesTable = await HasTableAsync(db, "Images", token, tx);
+                bool hasCacheTable = await HasTableAsync(db, "ImageCacheEntries", token, tx);
+                foreach (string[] aliasChunk in deadRefAliases.Chunk(400)) {
+                    string pathsJson = JsonSerializer.Serialize(aliasChunk);
+                    if (hasMoviesTable) {
+                        await using var cmd = db.CreateCommand();
+                        cmd.Transaction = tx;
+                        cmd.CommandText = "UPDATE Movies SET NfoPath=NULL, UpdatedAt=$at WHERE NfoPath IN (SELECT value FROM json_each($paths))";
+                        cmd.Parameters.AddWithValue("$at", at);
+                        cmd.Parameters.AddWithValue("$paths", pathsJson);
+                        await cmd.ExecuteNonQueryAsync(token);
+                    }
+                    if (hasNfoDocsTable) {
+                        await using var cmd = db.CreateCommand();
+                        cmd.Transaction = tx;
+                        cmd.CommandText = "DELETE FROM NfoDocuments WHERE FilePath IN (SELECT value FROM json_each($paths))";
+                        cmd.Parameters.AddWithValue("$paths", pathsJson);
+                        await cmd.ExecuteNonQueryAsync(token);
+                    }
+                    if (hasCacheTable) {
+                        await using var cmd = db.CreateCommand();
+                        cmd.Transaction = tx;
+                        cmd.CommandText = "DELETE FROM ImageCacheEntries WHERE CachePath IN (SELECT value FROM json_each($paths)) OR SourceImagePath IN (SELECT value FROM json_each($paths))";
+                        cmd.Parameters.AddWithValue("$paths", pathsJson);
+                        await cmd.ExecuteNonQueryAsync(token);
+                    }
+                    if (hasImagesTable) {
+                        await using var cmd = db.CreateCommand();
+                        cmd.Transaction = tx;
+                        cmd.CommandText = "DELETE FROM Images WHERE FilePath IN (SELECT value FROM json_each($paths))";
+                        cmd.Parameters.AddWithValue("$paths", pathsJson);
+                        await cmd.ExecuteNonQueryAsync(token);
+                    }
+                }
             }
 
             await using var reconcile = db.CreateCommand();

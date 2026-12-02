@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, LinearProgress, MenuItem, Pagination, Stack, TextField, Typography } from '@mui/material'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
@@ -9,12 +9,11 @@ import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
 import type { OrphanCleanPreview, OrphanResourcePage, OrphanResourceSummary, TaskItem } from '@/types/media'
 
-const classificationTabs: { value: 'Confirmed' | 'Possible' | 'Unknown' | 'Missing' | 'Referenced'; label: string }[] = [
+const classificationTabs: { value: 'Confirmed' | 'Missing' | 'Possible' | 'Unknown'; label: string }[] = [
   { value: 'Confirmed', label: '可安全清理' },
   { value: 'Missing', label: '历史失效登记' },
   { value: 'Possible', label: '可能孤立' },
   { value: 'Unknown', label: '无法确认归属' },
-  { value: 'Referenced', label: '仍有引用' },
 ]
 const kinds: Record<string, string> = { Image: '图片', Poster: '海报', Fanart: '封面', Screenshot: '截图', Thumbnail: '缩略图', NFO: 'NFO', Cache: '媒体缓存', Metadata: '元数据存档', MetadataFile: '元数据文件' }
 const pageSize = 50
@@ -37,10 +36,27 @@ export default function OrphanResourcePanel() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const autoPickedRef = useRef(false)
 
   const load = useCallback(async () => {
     const [snapshot, resources] = await Promise.all([bridge.orphanSummary(), bridge.orphanResources(kind, classification, pageSize, (page - 1) * pageSize)])
     setSummary(snapshot); setData(resources)
+    if (!autoPickedRef.current && snapshot.status !== 'Never') {
+      autoPickedRef.current = true
+      if (classification === 'Confirmed' && snapshot.confirmed === 0) {
+        const nextTab = (snapshot.missing ?? 0) > 0
+          ? 'Missing'
+          : snapshot.possible > 0
+            ? 'Possible'
+            : snapshot.unknown > 0
+              ? 'Unknown'
+              : ''
+        if (nextTab) {
+          setPage(1)
+          setClassification(nextTab)
+        }
+      }
+    }
     if (page > 1 && resources.items.length === 0) setPage(Math.max(1, Math.ceil(resources.total / pageSize)))
     if (snapshot.taskId && ['Pending', 'Running', 'Paused'].includes(snapshot.status)) setTask(await bridge.orphanTask(snapshot.taskId))
   }, [kind, classification, page])
@@ -81,13 +97,12 @@ export default function OrphanResourcePanel() {
   const canSelectTab = isConfirmedTab || isPossibleTab || isHistoryCleanTab
   const selectedCount = allMatching ? Math.max(0, (data?.total ?? 0) - excluded.length) : selected.length
 
-  const tabCount = (tab: 'Confirmed' | 'Possible' | 'Unknown' | 'Missing' | 'Referenced') => {
+  const tabCount = (tab: 'Confirmed' | 'Possible' | 'Unknown' | 'Missing') => {
     if (!summary || summary.status === 'Never') return 0
     if (tab === 'Confirmed') return summary.confirmed
     if (tab === 'Possible') return summary.possible
     if (tab === 'Unknown') return summary.unknown
-    if (tab === 'Missing') return summary.missing ?? 0
-    return summary.referenced ?? 0
+    return summary.missing ?? 0
   }
 
   return <Stack spacing={1.5}>
@@ -97,7 +112,7 @@ export default function OrphanResourcePanel() {
       <Typography variant="body2" color="text.secondary">
         {!summary || summary.status === 'Never'
           ? '尚未扫描孤立资源，点击右侧「重新扫描」可安全盘点未引用的图片与缓存。'
-          : `最近扫描：${summary.completedAt ? new Date(summary.completedAt).toLocaleString() : '尚未完成'} · 可清理 ${summary.confirmed} 项（预计释放 ${formatBytes(summary.estimatedBytes, { empty: '0 MB' })}）`}
+          : `最近扫描：${summary.completedAt ? new Date(summary.completedAt).toLocaleString() : '尚未完成'} · 可清理 ${summary.confirmed} 项（预计释放 ${formatBytes(summary.estimatedBytes, { empty: '0 MB' })}） · 正常在用 ${summary.referenced ?? 0} 项已受保护`}
       </Typography>
       <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
         <Button variant="contained" size="small" disabled={busy} onClick={() => void action(async () => { const result = await bridge.scanOrphans(); setTask(await bridge.orphanTask(result.taskId)); await load() })}>

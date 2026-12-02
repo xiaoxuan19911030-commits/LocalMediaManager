@@ -1,6 +1,4 @@
-import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
-import StarRoundedIcon from '@mui/icons-material/StarRounded'
-import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, MenuItem, Paper, Rating, Snackbar, Stack, Typography } from '@mui/material'
+import { Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, MenuItem, Paper, Snackbar, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
@@ -11,7 +9,7 @@ import { bridge, invalidateBridgeCache, isUserStateOrPlaybackPath, LMM_DATA_CHAN
 import { clearCoverCropCache } from '@/services/coverCropBatch'
 import { serialPoll } from '@/services/serialPoll'
 import { isMetadataHealthFilter, metadataHealthFilters } from '@/features/metadataHealth'
-import type { FilteredMovieSyncResult, MovieGroup, SyncBatchProgress, TagCategory } from '@/types/media'
+import type { FilteredMovieSyncResult, MovieGroup, SyncBatchProgress } from '@/types/media'
 
 const numericParam = (params: URLSearchParams, name: string) => {
   const value = Number(params.get(name) || 0)
@@ -50,13 +48,6 @@ export default function MediaPage() {
   const [syncTaskIds, setSyncTaskIds] = useState<number[]>([])
   const [syncProgress, setSyncProgress] = useState<SyncBatchProgress>()
   const [cancelSyncBusy, setCancelSyncBusy] = useState(false)
-  const [batchRatingDialog, setBatchRatingDialog] = useState(false)
-  const [batchRatingValue, setBatchRatingValue] = useState<number | null>(5)
-  const [batchTagDialog, setBatchTagDialog] = useState(false)
-  const [batchTagGroups, setBatchTagGroups] = useState<TagCategory[]>([])
-  const [batchAddTagIds, setBatchAddTagIds] = useState<number[]>([])
-  const [batchRemoveTagIds, setBatchRemoveTagIds] = useState<number[]>([])
-  const [batchBusy, setBatchBusy] = useState(false)
   const [groupDialog, setGroupDialog] = useState<{ group?: MovieGroup; busy: boolean }>()
   const refresh = useCallback(() => {
     invalidateBridgeCache('/api/search/advanced')
@@ -77,8 +68,9 @@ export default function MediaPage() {
   }
   const controls = useMovieWallBatchControls({
     onNotice: setNotice,
+    onBatchUpdated: refresh,
     enableEditEscape: true,
-    hasBlockingModal: batchRatingDialog || batchTagDialog || Boolean(groupDialog) || Boolean(syncLaunchSummary),
+    hasBlockingModal: Boolean(groupDialog) || Boolean(syncLaunchSummary),
     onSyncTasksCreated: trackSyncTasks,
     onFilteredSyncLaunched: (previewCount, result) => setSyncLaunchSummary({ previewCount, result }),
     confirmFilteredSyncMessage: (count) => `当前筛选匹配 ${count} 部影片。已有任务将复用，不符合入队条件的影片会列明原因。继续提交？`,
@@ -132,49 +124,6 @@ export default function MediaPage() {
       setNotice((reason as Error).message)
     } finally {
       setCancelSyncBusy(false)
-    }
-  }
-  const applyBatchRating = async (rating: number | null) => {
-    if (!selected.length || batchBusy) return
-    setBatchBusy(true)
-    try {
-      const result = await bridge.setBatchRating(selected, rating ?? undefined, rating === null)
-      setNotice(result.message || (rating === null ? `已清除 ${selected.length} 部影片的评分` : `已为 ${selected.length} 部影片评分 ${rating} 星`))
-      setBatchRatingDialog(false)
-      refresh()
-    } catch (reason) {
-      setNotice((reason as Error).message)
-    } finally {
-      setBatchBusy(false)
-    }
-  }
-  const openBatchTags = () => {
-    setBatchAddTagIds([])
-    setBatchRemoveTagIds([])
-    setBatchTagDialog(true)
-    bridge.tagGroups().then(setBatchTagGroups).catch((reason: Error) => setNotice(reason.message))
-  }
-  const toggleBatchTag = (tagId: number, mode: 'add' | 'remove') => {
-    if (mode === 'add') {
-      setBatchAddTagIds((current) => current.includes(tagId) ? current.filter((id) => id !== tagId) : [...current, tagId])
-      setBatchRemoveTagIds((current) => current.filter((id) => id !== tagId))
-    } else {
-      setBatchRemoveTagIds((current) => current.includes(tagId) ? current.filter((id) => id !== tagId) : [...current, tagId])
-      setBatchAddTagIds((current) => current.filter((id) => id !== tagId))
-    }
-  }
-  const applyBatchTags = async () => {
-    if (!selected.length || (!batchAddTagIds.length && !batchRemoveTagIds.length) || batchBusy) return
-    setBatchBusy(true)
-    try {
-      const result = await bridge.updateBatchTags(selected, batchAddTagIds, batchRemoveTagIds)
-      setNotice(result.message || `已更新 ${selected.length} 部影片的标签`)
-      setBatchTagDialog(false)
-      refresh()
-    } catch (reason) {
-      setNotice((reason as Error).message)
-    } finally {
-      setBatchBusy(false)
     }
   }
   const createMovieGroup = async () => {
@@ -231,61 +180,15 @@ export default function MediaPage() {
     <MovieWall key={JSON.stringify(category.defaults)} title="影片墙" description={(total) => `共 ${total} 部影片`} stateKey={Object.values(category.defaults).some((value) => value !== undefined) ? `lmm.movieWall.media:${JSON.stringify(category.defaults)}` : 'lmm.movieWall.media'} defaults={category.defaults} defaultLabel={category.label && !category.defaults.metadataStatus ? <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}><StatusBadge tone="info" label={category.label}/><Button size="small" variant="text" onClick={() => navigate('/media')} sx={{ minHeight: 22, py: 0, px: 0.75, fontSize: '0.72rem', minWidth: 0 }}>查看全部</Button></Stack> : undefined}
       selectable={controls.editMode} selectedIds={selected} onSelect={controls.handleSelectMovie} onContextMenu={controls.openContextMenu}
       onOpenItem={controls.handleOpenMovie} reloadSignal={reloadSignal}
-      primaryActions={(context) => controls.buildPrimaryActions(context, [
-        { key: 'batch-rating', label: '批量评分', icon: <StarRoundedIcon/>, variant: 'outlined' as const, onClick: () => { setBatchRatingValue(5); setBatchRatingDialog(true) } },
-        { key: 'batch-tags', label: '批量标签', icon: <LocalOfferRoundedIcon/>, variant: 'outlined' as const, onClick: openBatchTags },
-      ])}
+      primaryActions={controls.buildPrimaryActions}
+      batchBar={controls.renderBatchBar}
       emptyTitle="暂无影片" emptyDescription="当前媒体库还没有可展示的影片。"/>
     <MovieWallContextOverlay controls={controls} showSingleRename
-      extraBatchMenuAfterSync={[
-        <MenuItem key="batch-rating" onClick={() => { controls.closeContextMenu(); setBatchRatingValue(5); setBatchRatingDialog(true) }}>批量评分</MenuItem>,
-        <MenuItem key="batch-tags" onClick={() => { controls.closeContextMenu(); openBatchTags() }}>批量编辑标签</MenuItem>,
-      ]}
       extraBatchMenuAfterRename={[
         <MenuItem key="group-create" onClick={() => { controls.closeContextMenu(); void createMovieGroup() }} disabled={selected.length < 2}>创建影片聚合</MenuItem>,
         <MenuItem key="group-append" onClick={() => { controls.closeContextMenu(); void appendMovieGroup() }} disabled={selected.length < 2}>追加到已有聚合</MenuItem>,
         <MenuItem key="group-view" onClick={() => { controls.closeContextMenu(); void openMovieGroup() }} disabled={selected.length !== 1}>查看聚合成员</MenuItem>,
       ]}/>
-    <Dialog open={batchRatingDialog} onClose={() => !batchBusy && setBatchRatingDialog(false)} fullWidth maxWidth="xs">
-      <DialogTitle>批量评分（{selected.length} 部影片）</DialogTitle>
-      <DialogContent dividers>
-        <Stack spacing={1.5} sx={{ alignItems: 'center', py: 1 }}>
-          <Typography variant="body2" color="text.secondary">评分即收藏：1–5 星会同步标记为已收藏，清除评分会取消收藏。</Typography>
-          <Rating size="large" value={batchRatingValue} onChange={(_, value) => setBatchRatingValue(value)}/>
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button color="warning" disabled={batchBusy} onClick={() => void applyBatchRating(null)}>清除评分</Button>
-        <Button disabled={batchBusy} onClick={() => setBatchRatingDialog(false)}>取消</Button>
-        <Button variant="contained" disabled={batchBusy || !batchRatingValue} onClick={() => void applyBatchRating(batchRatingValue)}>应用评分</Button>
-      </DialogActions>
-    </Dialog>
-    <Dialog open={batchTagDialog} onClose={() => !batchBusy && setBatchTagDialog(false)} fullWidth maxWidth="sm">
-      <DialogTitle>批量编辑标签（{selected.length} 部影片）</DialogTitle>
-      <DialogContent dividers>
-        <Stack spacing={1.5}>
-          <Typography variant="body2" color="text.secondary">点击“+”为所选影片添加标签，点击“−”从所选影片移除标签。</Typography>
-          {batchTagGroups.map((group) => <Box key={group.id}>
-            <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>{group.name}</Typography>
-            <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
-              {group.tags.filter(tag => !tag.isRating).map((tag) => {
-                const isAdd = batchAddTagIds.includes(tag.id)
-                const isRemove = batchRemoveTagIds.includes(tag.id)
-                return <Stack key={tag.id} direction="row" spacing={0} sx={{ border: 1, borderColor: isAdd ? 'primary.main' : isRemove ? 'error.main' : 'divider', borderRadius: 999, overflow: 'hidden' }}>
-                  <Button size="small" variant={isAdd ? 'contained' : 'text'} color={isAdd ? 'primary' : 'inherit'} onClick={() => toggleBatchTag(tag.id, 'add')} sx={{ minWidth: 0, px: 1.1, py: .25, borderRadius: 0, textTransform: 'none' }}>+ {tag.name}</Button>
-                  <Button size="small" variant={isRemove ? 'contained' : 'text'} color={isRemove ? 'error' : 'inherit'} onClick={() => toggleBatchTag(tag.id, 'remove')} aria-label={`移除 ${tag.name}`} sx={{ minWidth: 28, px: .6, py: .25, borderRadius: 0, borderLeft: 1, borderColor: 'divider' }}>−</Button>
-                </Stack>
-              })}
-            </Stack>
-          </Box>)}
-          {!batchTagGroups.length && <Typography variant="body2" color="text.disabled">暂无自定义标签</Typography>}
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button disabled={batchBusy} onClick={() => setBatchTagDialog(false)}>取消</Button>
-        <Button variant="contained" disabled={batchBusy || (!batchAddTagIds.length && !batchRemoveTagIds.length)} onClick={() => void applyBatchTags()}>应用变更（+{batchAddTagIds.length} / −{batchRemoveTagIds.length}）</Button>
-      </DialogActions>
-    </Dialog>
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
     <Dialog open={Boolean(syncLaunchSummary)} onClose={() => setSyncLaunchSummary(undefined)} fullWidth maxWidth="sm">
       <DialogTitle>本次筛选同步提交结果</DialogTitle>

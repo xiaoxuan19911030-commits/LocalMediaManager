@@ -34,6 +34,7 @@ export default function AppShell(){
   const [updateNotice, setUpdateNotice] = useState<UpdateCheckResult | undefined>(() => getCachedUpdateCheckResult())
   const [webPlayback, setWebPlayback] = useState<WebPlaybackLaunchDetail>()
   const [mobileExternalMenuAnchor, setMobileExternalMenuAnchor] = useState<HTMLElement | null>(null)
+  const [mobileCompatMode, setMobileCompatMode] = useState(false)
   const [webPlaybackRecorded, setWebPlaybackRecorded] = useState(false)
   const [playerError, setPlayerError] = useState('')
   const [playbackSettings, setPlaybackSettings] = useState<PlaybackSettings>(defaultPlaybackSettings)
@@ -147,7 +148,7 @@ export default function AppShell(){
     const onPlayback=(event:Event)=>{
       const detail=(event as CustomEvent<WebPlaybackLaunchDetail>).detail
       const initialPosition = detail.isMultiFile ? 0 : (detail.lastPositionSeconds ?? 0)
-      playbackPosition.current=initialPosition;lastPositionSave.current=0;setResumePosition(initialPosition);setPlayerError('');mobileFullscreenAttemptedRef.current=false;setMobileExternalMenuAnchor(null)
+      playbackPosition.current=initialPosition;lastPositionSave.current=0;setResumePosition(initialPosition);setPlayerError('');mobileFullscreenAttemptedRef.current=false;setMobileExternalMenuAnchor(null);setMobileCompatMode(false)
       if (!detail.isMultiFile && detail.lastPositionSeconds === undefined) {
         void bridge.movie(detail.movieId).then(movie=>{
           const videoFiles = (movie.mediaFiles ?? []).filter(file => file.existsState !== 'Missing')
@@ -289,8 +290,13 @@ export default function AppShell(){
     </Box>
   ) : undefined
   const inlineAttrs = isMobile ? {} : ({ playsInline: true, 'webkit-playsinline': 'true', 'x5-playsinline': 'true' } as Record<string, unknown>)
+  const activeMobileSrc = webPlayback
+    ? (mobileCompatMode
+      ? `${webPlayback.url}${webPlayback.url.includes('?') ? '&' : '?'}compat=1`
+      : webPlayback.url)
+    : ''
   const videoElement = webPlayback && playbackSettingsLoaded ? (
-    <video ref={videoRef} key={webPlayback.url} src={webPlayback.url} preload="metadata" controls autoPlay {...inlineAttrs} onPlay={recordWebPlayback} onPause={saveCurrentPosition} onVolumeChange={onVideoVolumeChange} onError={event=>setPlayerError(formatVideoError(event.currentTarget))} onEnded={handleWebPlaybackEnded} onTimeUpdate={()=>{const video=videoRef.current;if(!video)return;playbackPosition.current=Math.floor(video.currentTime);if(Date.now()-lastPositionSave.current>10000){lastPositionSave.current=Date.now();saveCurrentPosition()}}} onLoadedMetadata={event=>{const video=event.currentTarget;video.playbackRate=playbackSettings.playbackRate;video.volume=playbackSettings.rememberVolume?playbackSettings.volume:1;video.muted=playbackSettings.defaultMuted;if(!webPlayback.isMultiFile&&playbackSettings.rememberProgress&&resumePosition>0&&video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1));if(isMobile&&!mobileFullscreenAttemptedRef.current){mobileFullscreenAttemptedRef.current=true;window.setTimeout(()=>enterMobileFullscreen(),50)}}} style={{width:'100%',minHeight:0,flex:1,background:'#000',objectFit:'contain'}}/>
+    <video ref={videoRef} key={activeMobileSrc} src={activeMobileSrc} preload="metadata" controls autoPlay {...inlineAttrs} onPlay={recordWebPlayback} onPause={saveCurrentPosition} onVolumeChange={onVideoVolumeChange} onError={event=>setPlayerError(formatVideoError(event.currentTarget))} onEnded={handleWebPlaybackEnded} onTimeUpdate={()=>{const video=videoRef.current;if(!video)return;playbackPosition.current=Math.floor(video.currentTime);if(Date.now()-lastPositionSave.current>10000){lastPositionSave.current=Date.now();saveCurrentPosition()}}} onLoadedMetadata={event=>{const video=event.currentTarget;video.playbackRate=playbackSettings.playbackRate;video.volume=playbackSettings.rememberVolume?playbackSettings.volume:1;video.muted=playbackSettings.defaultMuted;if(!mobileCompatMode&&!webPlayback.isMultiFile&&playbackSettings.rememberProgress&&resumePosition>0&&video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1));if(isMobile&&!mobileFullscreenAttemptedRef.current){mobileFullscreenAttemptedRef.current=true;window.setTimeout(()=>enterMobileFullscreen(),50)}}} style={{width:'100%',minHeight:0,flex:1,background:'#000',objectFit:'contain'}}/>
   ) : null
 
   return <Box onContextMenu={(event) => {
@@ -331,6 +337,7 @@ export default function AppShell(){
       <Box ref={playerRef} sx={{position:'fixed',inset:0,width:'100vw',height:'100dvh',zIndex:1700,display:'flex',flexDirection:'column',bgcolor:'#0a0c10',color:'white',pt:'env(safe-area-inset-top)',pb:'env(safe-area-inset-bottom)',pl:'env(safe-area-inset-left)',pr:'env(safe-area-inset-right)'}}>
         <Box sx={{minHeight:isMobileLandscape?40:46,px:1,display:'flex',alignItems:'center',gap:.5,borderBottom:'1px solid rgba(255,255,255,.12)'}}>
           <Typography variant="subtitle2" noWrap sx={{flex:1,minWidth:0,fontWeight:750}}>{webPlayback.displayName}</Typography>
+          <Button size="small" color={mobileCompatMode ? 'primary' : 'inherit'} variant={mobileCompatMode ? 'contained' : 'text'} onClick={() => { setPlayerError(''); setMobileCompatMode(v => !v) }} sx={{whiteSpace:'nowrap',flexShrink:0}}>{mobileCompatMode ? '防抖·开' : '防抖'}</Button>
           <Button size="small" color="inherit" startIcon={<OpenInNewRoundedIcon fontSize="small"/>} onClick={event=>setMobileExternalMenuAnchor(event.currentTarget)} sx={{whiteSpace:'nowrap',flexShrink:0}}>外部打开</Button>
           <IconButton size="small" color="inherit" aria-label="关闭播放器" onClick={()=>closePlayback()}><CloseRoundedIcon/></IconButton>
         </Box>

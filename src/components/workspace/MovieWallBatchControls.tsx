@@ -1,8 +1,13 @@
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded'
+import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
+import DriveFileRenameOutlineRoundedIcon from '@mui/icons-material/DriveFileRenameOutlineRounded'
 import EditRoundedIcon from '@mui/icons-material/EditRounded'
 import KeyboardArrowRightRoundedIcon from '@mui/icons-material/KeyboardArrowRightRounded'
+import LocalOfferRoundedIcon from '@mui/icons-material/LocalOfferRounded'
+import PhotoCameraRoundedIcon from '@mui/icons-material/PhotoCameraRounded'
+import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
-import { Divider, MenuItem, MenuList, Paper } from '@mui/material'
+import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, MenuItem, MenuList, Paper, Rating, Stack, Typography } from '@mui/material'
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { appConfirm } from '@/components/AppConfirmDialog'
@@ -14,7 +19,7 @@ import { bridge } from '@/services/bridge'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { desktopPlatform } from '@/services/desktopPlatform'
-import type { AdvancedSearchFilters, FilteredMovieSyncResult, MediaItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand } from '@/types/media'
+import type { AdvancedSearchFilters, FilteredMovieSyncResult, MediaItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
 
 export type CropMode = 'AutoFace' | 'Left' | 'Center' | 'Right'
@@ -22,6 +27,7 @@ export type CropMode = 'AutoFace' | 'Left' | 'Center' | 'Right'
 export interface UseMovieWallBatchControlsOptions {
   resetKey?: string | number
   onNotice: (message: string) => void
+  onBatchUpdated?: () => void
   enableEditEscape?: boolean
   hasBlockingModal?: boolean
   hideSyncActions?: boolean
@@ -52,6 +58,7 @@ const INITIAL_RENAME_STATE: InPlaceRenameState = {
 export function useMovieWallBatchControls({
   resetKey,
   onNotice,
+  onBatchUpdated,
   enableEditEscape = false,
   hasBlockingModal = false,
   hideSyncActions = false,
@@ -63,12 +70,20 @@ export function useMovieWallBatchControls({
   const [selected, setSelected] = useState<number[]>([])
   const [editMode, setEditMode] = useState(false)
   const [syncAllBusy, setSyncAllBusy] = useState(false)
+  const [screenshotBusy, setScreenshotBusy] = useState(false)
   const [selectFilteredBusy, setSelectFilteredBusy] = useState(false)
   const [filteredSelectState, setFilteredSelectState] = useState<{ key: string; ids: number[] } | null>(null)
   const [contextMenu, setContextMenu] = useState<{ mouseX: number; mouseY: number; item: MediaItem; cropMode: CropMode }>()
   const [cropSubmenuOpen, setCropSubmenuOpen] = useState(false)
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
   const [renameState, setRenameState] = useState<InPlaceRenameState>(INITIAL_RENAME_STATE)
+  const [batchRatingDialog, setBatchRatingDialog] = useState(false)
+  const [batchRatingValue, setBatchRatingValue] = useState<number | null>(5)
+  const [batchTagDialog, setBatchTagDialog] = useState(false)
+  const [batchTagGroups, setBatchTagGroups] = useState<TagCategory[]>([])
+  const [batchAddTagIds, setBatchAddTagIds] = useState<number[]>([])
+  const [batchRemoveTagIds, setBatchRemoveTagIds] = useState<number[]>([])
+  const [batchBusy, setBatchBusy] = useState(false)
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const cropSubmenuRef = useRef<HTMLDivElement>(null)
   const renameRequestSeqRef = useRef(0)
@@ -83,6 +98,8 @@ export function useMovieWallBatchControls({
     setSelectFilteredBusy(false)
     setContextMenu(undefined)
     setCropSubmenuOpen(false)
+    setBatchRatingDialog(false)
+    setBatchTagDialog(false)
     renameRequestSeqRef.current += 1
     setRenameState(INITIAL_RENAME_STATE)
   }, [resetKey])
@@ -151,14 +168,14 @@ export function useMovieWallBatchControls({
   useEffect(() => {
     if (!enableEditEscape || !editMode) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || contextMenu || deleteCommand || renameState.open || hasBlockingModal) return
+      if (event.key !== 'Escape' || contextMenu || deleteCommand || renameState.open || batchRatingDialog || batchTagDialog || hasBlockingModal) return
       if (document.querySelector('.MuiModal-root, .MuiPopover-root')) return
       event.preventDefault()
       exitEditMode()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [contextMenu, deleteCommand, editMode, enableEditEscape, exitEditMode, hasBlockingModal, renameState.open])
+  }, [batchRatingDialog, batchTagDialog, contextMenu, deleteCommand, editMode, enableEditEscape, exitEditMode, hasBlockingModal, renameState.open])
 
   const filterSelectionKey = (context: MovieWallRenderContext) =>
     context.folderMode
@@ -334,19 +351,21 @@ export function useMovieWallBatchControls({
     setSelected([])
   }
 
-  const createFilteredSync = async (filters: AdvancedSearchFilters) => {
-    if (syncAllBusy) return
+  const createFilteredSync = async (filters: AdvancedSearchFilters): Promise<boolean> => {
+    if (syncAllBusy) return false
     setSyncAllBusy(true)
     try {
       const preview = await bridge.previewFilteredSync(filters)
-      if (preview.count === 0) { onNotice('当前筛选结果没有匹配影片。'); return }
-      if (!(await appConfirm({ title: '确认批量同步', message: confirmFilteredSyncMessage(preview.count), confirmText: '开始同步' }))) return
+      if (preview.count === 0) { onNotice('当前筛选结果没有匹配影片。'); return false }
+      if (!(await appConfirm({ title: '确认批量同步', message: confirmFilteredSyncMessage(preview.count), confirmText: '开始同步' }))) return false
       const result = await bridge.createFilteredSync(filters)
       if (onFilteredSyncLaunched) onFilteredSyncLaunched(preview.count, result)
       else onNotice(result.message)
       if (result.taskIds?.length) onSyncTasksCreated?.(result.taskIds)
+      return true
     } catch (reason) {
       onNotice((reason as Error).message)
+      return false
     } finally {
       setSyncAllBusy(false)
     }
@@ -356,24 +375,126 @@ export function useMovieWallBatchControls({
     .then((result) => {
       onNotice(result.message)
       if (result.taskIds?.length) onSyncTasksCreated?.(result.taskIds)
+      setFilteredSelectState(null)
       setSelected([])
     })
     .catch((reason: Error) => onNotice(reason.message))
 
   const createBatchImageTasks = async (type: string) => {
-    if (!selected.length) return
+    if (!selected.length || screenshotBusy) return
     const ids = [...selected]
-    let succeeded = 0
-    let failed = 0
-    for (let i = 0; i < ids.length; i += 4) {
-      const chunk = await Promise.allSettled(ids.slice(i, i + 4).map((id) => bridge.generateMovieImage(id, type, false)))
-      for (const item of chunk) {
-        if (item.status === 'fulfilled') succeeded += 1
-        else failed += 1
+    setScreenshotBusy(true)
+    try {
+      let succeeded = 0
+      let failed = 0
+      for (let i = 0; i < ids.length; i += 4) {
+        const chunk = await Promise.allSettled(ids.slice(i, i + 4).map((id) => bridge.generateMovieImage(id, type, false)))
+        for (const item of chunk) {
+          if (item.status === 'fulfilled') succeeded += 1
+          else failed += 1
+        }
       }
+      onNotice(`已创建 ${succeeded} 个${type === 'GIF' ? ' GIF' : '截图'}任务${failed ? `（${failed} 个失败）` : ''}，可在任务中心查看进度。`)
+      setFilteredSelectState(null)
+      setSelected([])
+    } finally {
+      setScreenshotBusy(false)
     }
-    onNotice(`已创建 ${succeeded} 个${type === 'GIF' ? ' GIF' : '截图'}任务${failed ? `（${failed} 个失败）` : ''}，可在任务中心查看进度。`)
-    setSelected([])
+  }
+
+  const openBatchRating = useCallback(() => {
+    setBatchRatingValue(5)
+    setBatchRatingDialog(true)
+  }, [])
+
+  const applyBatchRating = async (rating: number | null) => {
+    if (!selected.length || batchBusy) return
+    setBatchBusy(true)
+    try {
+      const result = await bridge.setBatchRating(selected, rating ?? undefined, rating === null)
+      onNotice(result.message || (rating === null ? `已清除 ${selected.length} 部影片的评分` : `已为 ${selected.length} 部影片评分 ${rating} 星`))
+      setBatchRatingDialog(false)
+      onBatchUpdated?.()
+    } catch (reason) {
+      onNotice((reason as Error).message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  const openBatchTags = useCallback(() => {
+    setBatchAddTagIds([])
+    setBatchRemoveTagIds([])
+    setBatchTagDialog(true)
+    bridge.tagGroups().then(setBatchTagGroups).catch((reason: Error) => onNotice(reason.message))
+  }, [onNotice])
+
+  const toggleBatchTag = (tagId: number, mode: 'add' | 'remove') => {
+    if (mode === 'add') {
+      setBatchAddTagIds((current) => current.includes(tagId) ? current.filter((id) => id !== tagId) : [...current, tagId])
+      setBatchRemoveTagIds((current) => current.filter((id) => id !== tagId))
+    } else {
+      setBatchRemoveTagIds((current) => current.includes(tagId) ? current.filter((id) => id !== tagId) : [...current, tagId])
+      setBatchAddTagIds((current) => current.filter((id) => id !== tagId))
+    }
+  }
+
+  const applyBatchTags = async () => {
+    if (!selected.length || (!batchAddTagIds.length && !batchRemoveTagIds.length) || batchBusy) return
+    setBatchBusy(true)
+    try {
+      const result = await bridge.updateBatchTags(selected, batchAddTagIds, batchRemoveTagIds)
+      onNotice(result.message || `已更新 ${selected.length} 部影片的标签`)
+      setBatchTagDialog(false)
+      onBatchUpdated?.()
+    } catch (reason) {
+      onNotice((reason as Error).message)
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  const runBatchSyncFromBar = async (context: MovieWallRenderContext, allFilteredSelected: boolean) => {
+    if (!selected.length || syncAllBusy) return
+    if (allFilteredSelected && !context.folderMode) {
+      const launched = await createFilteredSync(context.filters)
+      if (launched) {
+        setFilteredSelectState(null)
+        setSelected([])
+      }
+      return
+    }
+    if (!(await appConfirm({
+      title: '确认批量同步',
+      message: `将为已选的 ${selected.length} 部影片创建同步任务？`,
+      confirmText: '开始同步',
+    }))) return
+    await createBatchSync()
+  }
+
+  const runBatchScreenshotFromBar = async (context: MovieWallRenderContext, allFilteredSelected: boolean) => {
+    if (!selected.length || screenshotBusy) return
+    const targetLabel = allFilteredSelected && !context.folderMode ? '当前筛选结果的' : '已选的'
+    if (!(await appConfirm({
+      title: '确认批量截图',
+      message: `将为${targetLabel} ${selected.length} 部影片创建截图任务，任务会在后台按顺序执行。`,
+      confirmText: '开始生成',
+    }))) return
+    if (allFilteredSelected && !context.folderMode) {
+      setScreenshotBusy(true)
+      try {
+        const result = await bridge.createFilteredScreenshots(context.filters)
+        onNotice(result.message)
+        setFilteredSelectState(null)
+        setSelected([])
+      } catch (reason) {
+        onNotice((reason as Error).message)
+      } finally {
+        setScreenshotBusy(false)
+      }
+      return
+    }
+    await createBatchImageTasks('Screenshot')
   }
 
   const handleSelectMovie = useCallback((item: MediaItem, checked: boolean) => {
@@ -389,39 +510,130 @@ export function useMovieWallBatchControls({
     } else openDefault()
   }, [editMode])
 
-  const buildPrimaryActions = (context: MovieWallRenderContext, extraEditActions: WorkspaceAction[] = []): WorkspaceAction[] => {
-    const { items, folderMode } = context
+  const buildPrimaryActions = (_context: MovieWallRenderContext, _extraEditActions: WorkspaceAction[] = []): WorkspaceAction[] => {
+    if (editMode) return []
+    return [{ key: 'edit', label: '编辑', icon: <EditRoundedIcon/>, variant: 'outlined', onClick: enterEditMode }]
+  }
+
+  const renderBatchBar = (context: MovieWallRenderContext): ReactNode => {
+    if (!editMode) return null
+    const { items, folderMode, libraryType } = context
     const pageIds = items.filter((item) => !item.isFolderCollection).map((item) => item.dataId)
     const allSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id))
     const activeFilterKey = filterSelectionKey(context)
     const allFilteredSelected = filteredSelectState?.key === activeFilterKey
       && filteredSelectState.ids.length > 0
       && selected.length === filteredSelectState.ids.length
-    return !editMode
-      ? [
-        ...(!folderMode && !hideSyncActions ? [{ key: 'sync-all', label: syncAllBusy ? '同步中' : '同步当前结果', icon: <SyncRoundedIcon/>, variant: 'outlined' as const, disabled: syncAllBusy, onClick: () => { void createFilteredSync(context.filters) } }] : []),
-        { key: 'edit', label: '编辑', icon: <EditRoundedIcon/>, variant: 'outlined', onClick: enterEditMode },
-      ]
-      : [
-        { key: 'selected-count', label: `已选择 ${selected.length} 部`, variant: 'text', color: 'inherit', disabled: true, onClick: () => undefined },
-        { key: 'select-page', label: allSelected ? '取消当前页' : '全选当前页', variant: 'outlined', onClick: () => toggleSelectPage(items) },
-        {
-          key: 'select-filtered',
-          label: selectFilteredBusy ? '全选中…' : (allFilteredSelected ? '取消全选筛选' : '全选当前筛选'),
-          variant: 'outlined',
-          disabled: selectFilteredBusy || context.total === 0,
-          onClick: () => { void toggleSelectFiltered(context) },
-        },
-        ...(selected.length > 0 ? [
-          ...(!hideSyncActions ? [{ key: 'batch-sync', label: '批量同步', variant: 'outlined' as const, onClick: () => { void createBatchSync() } }] : []),
-          ...extraEditActions,
-          { key: 'batch-screenshot', label: '批量截图', variant: 'outlined' as const, onClick: () => { void createBatchImageTasks('Screenshot') } },
-          { key: 'batch-rename', label: '批量重命名', variant: 'outlined' as const, onClick: openContextRename },
-          { key: 'batch-delete', label: '删除', variant: 'outlined' as const, color: 'error' as const, onClick: () => openSafeDelete(selected) },
-        ] : []),
-        { key: 'cancel-edit', label: '取消', variant: 'outlined', color: 'inherit', onClick: () => { setFilteredSelectState(null); setSelected([]) } },
-        { key: 'done', label: '完成', variant: 'contained', onClick: exitEditMode },
-      ]
+    const showSync = !hideSyncActions && !folderMode && libraryType !== 'Local' && libraryType !== 'FolderCollection'
+
+    return (
+      <Paper
+        variant="outlined"
+        data-testid="movie-wall-batch-bar"
+        sx={{
+          px: 1.25,
+          py: 0.85,
+          mb: 1.25,
+          borderRadius: 2,
+          borderColor: 'primary.main',
+          bgcolor: 'background.paper',
+        }}
+      >
+        <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <Chip
+            size="small"
+            color={selected.length > 0 ? 'primary' : 'default'}
+            variant={selected.length > 0 ? 'filled' : 'outlined'}
+            label={`已选 ${selected.length} 部`}
+            sx={{ fontWeight: 750 }}
+          />
+          <Button size="small" variant="outlined" onClick={() => toggleSelectPage(items)}>
+            {allSelected ? '取消当前页' : '全选当前页'}
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={selectFilteredBusy || context.total === 0}
+            onClick={() => { void toggleSelectFiltered(context) }}
+          >
+            {selectFilteredBusy ? '全选中…' : (allFilteredSelected ? '取消全选' : '全选当前筛选')}
+          </Button>
+          {selected.length > 0 && (
+            <Button
+              size="small"
+              variant="text"
+              color="inherit"
+              onClick={() => { setFilteredSelectState(null); setSelected([]) }}
+            >
+              清空选择
+            </Button>
+          )}
+          <Divider orientation="vertical" flexItem sx={{ display: { xs: 'none', md: 'block' }, mx: 0.25 }}/>
+          {showSync && (
+            <Button
+              size="small"
+              variant="outlined"
+              startIcon={<SyncRoundedIcon fontSize="small"/>}
+              disabled={selected.length === 0 || syncAllBusy}
+              onClick={() => { void runBatchSyncFromBar(context, allFilteredSelected) }}
+            >
+              {syncAllBusy ? '同步中…' : '同步'}
+            </Button>
+          )}
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<StarRoundedIcon fontSize="small"/>}
+            disabled={selected.length === 0}
+            onClick={openBatchRating}
+          >
+            评分
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<LocalOfferRoundedIcon fontSize="small"/>}
+            disabled={selected.length === 0}
+            onClick={openBatchTags}
+          >
+            标签
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<PhotoCameraRoundedIcon fontSize="small"/>}
+            disabled={selected.length === 0 || screenshotBusy}
+            onClick={() => { void runBatchScreenshotFromBar(context, allFilteredSelected) }}
+          >
+            {screenshotBusy ? '截图中…' : '截图'}
+          </Button>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<DriveFileRenameOutlineRoundedIcon fontSize="small"/>}
+            disabled={selected.length === 0}
+            onClick={openContextRename}
+          >
+            重命名
+          </Button>
+          <Stack direction="row" spacing={0.75} sx={{ ml: 'auto', alignItems: 'center' }}>
+            <Button
+              size="small"
+              variant="outlined"
+              color="error"
+              startIcon={<DeleteOutlineRoundedIcon fontSize="small"/>}
+              disabled={selected.length === 0}
+              onClick={() => openSafeDelete(selected)}
+            >
+              删除
+            </Button>
+            <Button size="small" variant="contained" onClick={exitEditMode}>
+              完成
+            </Button>
+          </Stack>
+        </Stack>
+      </Paper>
+    )
   }
 
   return {
@@ -436,6 +648,21 @@ export function useMovieWallBatchControls({
     setCropSubmenuOpen,
     deleteCommand,
     renameState,
+    batchRatingDialog,
+    setBatchRatingDialog,
+    batchRatingValue,
+    setBatchRatingValue,
+    batchTagDialog,
+    setBatchTagDialog,
+    batchTagGroups,
+    batchAddTagIds,
+    batchRemoveTagIds,
+    batchBusy,
+    openBatchRating,
+    applyBatchRating,
+    openBatchTags,
+    toggleBatchTag,
+    applyBatchTags,
     contextMenuRef,
     cropSubmenuRef,
     closeContextMenu,
@@ -458,6 +685,7 @@ export function useMovieWallBatchControls({
     handleSelectMovie,
     handleOpenMovie,
     buildPrimaryActions,
+    renderBatchBar,
   }
 }
 
@@ -505,6 +733,21 @@ export function MovieWallContextOverlay({
     closeRenameDialog,
     handleRenamePreviewUpdate,
     handleRenameExecuted,
+    batchRatingDialog,
+    setBatchRatingDialog,
+    batchRatingValue,
+    setBatchRatingValue,
+    batchTagDialog,
+    setBatchTagDialog,
+    batchTagGroups,
+    batchAddTagIds,
+    batchRemoveTagIds,
+    batchBusy,
+    openBatchRating,
+    applyBatchRating,
+    openBatchTags,
+    toggleBatchTag,
+    applyBatchTags,
   } = controls
 
   return <>
@@ -512,6 +755,8 @@ export function MovieWallContextOverlay({
       <MenuList dense autoFocusItem={false}>
         {editMode && selected.length > 0 ? [
         ...(hideSyncActions ? [] : [<MenuItem key="batch-sync" onClick={() => { closeContextMenu(); void createBatchSync() }}>批量同步信息</MenuItem>]),
+        <MenuItem key="batch-rating" onClick={() => { closeContextMenu(); openBatchRating() }}>批量评分</MenuItem>,
+        <MenuItem key="batch-tags" onClick={() => { closeContextMenu(); openBatchTags() }}>批量编辑标签</MenuItem>,
         ...(extraBatchMenuAfterSync ?? []),
         <MenuItem key="batch-screenshot" onClick={() => { closeContextMenu(); void createBatchImageTasks('Screenshot') }}>批量生成截图</MenuItem>,
         <MenuItem key="batch-gif" onClick={() => { closeContextMenu(); void createBatchImageTasks('GIF') }}>批量生成 GIF</MenuItem>,
@@ -557,5 +802,45 @@ export function MovieWallContextOverlay({
       onExecuted={handleRenameExecuted}
       onClose={closeRenameDialog}
     />
+    <Dialog open={batchRatingDialog} onClose={() => !batchBusy && setBatchRatingDialog(false)} fullWidth maxWidth="xs">
+      <DialogTitle>批量评分（{selected.length} 部影片）</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.5} sx={{ alignItems: 'center', py: 1 }}>
+          <Typography variant="body2" color="text.secondary">评分即收藏：1–5 星会同步标记为已收藏，清除评分会取消收藏。</Typography>
+          <Rating size="large" value={batchRatingValue} onChange={(_, value) => setBatchRatingValue(value)}/>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button color="warning" disabled={batchBusy} onClick={() => void applyBatchRating(null)}>清除评分</Button>
+        <Button disabled={batchBusy} onClick={() => setBatchRatingDialog(false)}>取消</Button>
+        <Button variant="contained" disabled={batchBusy || !batchRatingValue} onClick={() => void applyBatchRating(batchRatingValue)}>应用评分</Button>
+      </DialogActions>
+    </Dialog>
+    <Dialog open={batchTagDialog} onClose={() => !batchBusy && setBatchTagDialog(false)} fullWidth maxWidth="sm">
+      <DialogTitle>批量编辑标签（{selected.length} 部影片）</DialogTitle>
+      <DialogContent dividers>
+        <Stack spacing={1.5}>
+          <Typography variant="body2" color="text.secondary">点击“+”为所选影片添加标签，点击“−”从所选影片移除标签。</Typography>
+          {batchTagGroups.map((group) => <Box key={group.id}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: .75 }}>{group.name}</Typography>
+            <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+              {group.tags.filter(tag => !tag.isRating).map((tag) => {
+                const isAdd = batchAddTagIds.includes(tag.id)
+                const isRemove = batchRemoveTagIds.includes(tag.id)
+                return <Stack key={tag.id} direction="row" spacing={0} sx={{ border: 1, borderColor: isAdd ? 'primary.main' : isRemove ? 'error.main' : 'divider', borderRadius: 999, overflow: 'hidden' }}>
+                  <Button size="small" variant={isAdd ? 'contained' : 'text'} color={isAdd ? 'primary' : 'inherit'} onClick={() => toggleBatchTag(tag.id, 'add')} sx={{ minWidth: 0, px: 1.1, py: .25, borderRadius: 0, textTransform: 'none' }}>+ {tag.name}</Button>
+                  <Button size="small" variant={isRemove ? 'contained' : 'text'} color={isRemove ? 'error' : 'inherit'} onClick={() => toggleBatchTag(tag.id, 'remove')} aria-label={`移除 ${tag.name}`} sx={{ minWidth: 28, px: .6, py: .25, borderRadius: 0, borderLeft: 1, borderColor: 'divider' }}>−</Button>
+                </Stack>
+              })}
+            </Stack>
+          </Box>)}
+          {!batchTagGroups.length && <Typography variant="body2" color="text.disabled">暂无自定义标签</Typography>}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={batchBusy} onClick={() => setBatchTagDialog(false)}>取消</Button>
+        <Button variant="contained" disabled={batchBusy || (!batchAddTagIds.length && !batchRemoveTagIds.length)} onClick={() => void applyBatchTags()}>应用变更（+{batchAddTagIds.length} / −{batchRemoveTagIds.length}）</Button>
+      </DialogActions>
+    </Dialog>
   </>
 }

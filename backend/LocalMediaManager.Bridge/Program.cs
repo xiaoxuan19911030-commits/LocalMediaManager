@@ -147,6 +147,7 @@ builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequired
 builder.Services.AddSingleton(new FfmpegLocator(databasePath, AppContext.BaseDirectory));
 builder.Services.AddSingleton(serviceProvider => new FfmpegPluginSettingsService(
     databasePath, serviceProvider.GetRequiredService<FfmpegLocator>()));
+builder.Services.AddSingleton<CompatVideoStreamService>();
 builder.Services.AddSingleton(serviceProvider => new FfmpegInstallService(
     serviceProvider.GetRequiredService<FfmpegLocator>(),
     serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
@@ -1587,7 +1588,7 @@ app.MapGet("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/play-source
         : Results.Ok(new PlaybackSourceDto("LocalFile", Path: path, MediaFileId: selectedFileId, Extension: Path.GetExtension(path)));
 });
 
-app.MapMethods("/api/videos/{dataId:long}/stream", new[] { "GET", "HEAD" }, async (long dataId, HttpContext context, ResourceAccessTicketService tickets) => {
+app.MapMethods("/api/videos/{dataId:long}/stream", new[] { "GET", "HEAD" }, async (long dataId, HttpContext context, ResourceAccessTicketService tickets, CompatVideoStreamService compatStream) => {
     string suppliedTicket = context.Items["LMM.ResourceTicket"] as string ?? string.Empty;
     if (!tickets.Validate(suppliedTicket, dataId, "stream"))
         return Results.Unauthorized();
@@ -1610,19 +1611,10 @@ app.MapMethods("/api/videos/{dataId:long}/stream", new[] { "GET", "HEAD" }, asyn
         contentType = VideoContentType(path);
         tickets.SetStreamFile(suppliedTicket, dataId, path, contentType);
     }
-    if (HttpMethods.IsGet(context.Request.Method)) context.Response.OnStarting(() => {
-        if (context.Response.StatusCode is StatusCodes.Status200OK or StatusCodes.Status206PartialContent)
-            tickets.MarkStreamRequested(suppliedTicket, dataId);
-        return Task.CompletedTask;
-    });
-    FileInfo streamFile = new(path);
-    if (!streamFile.Exists) return Results.NotFound("影片没有可播放的主文件。");
-    return Results.File(path, contentType, lastModified: streamFile.LastWriteTimeUtc,
-        entityTag: new EntityTagHeaderValue($"\"lmm-s-{streamFile.Length:x}-{streamFile.LastWriteTimeUtc.Ticks:x}\""),
-        enableRangeProcessing: true);
+    return await HandleVideoStreamResultAsync(context, tickets, dataId, suppliedTicket, path, contentType, compatStream);
 });
 
-app.MapMethods("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/stream", new[] { "GET", "HEAD" }, async (long dataId, long mediaFileId, HttpContext context, ResourceAccessTicketService tickets) => {
+app.MapMethods("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/stream", new[] { "GET", "HEAD" }, async (long dataId, long mediaFileId, HttpContext context, ResourceAccessTicketService tickets, CompatVideoStreamService compatStream) => {
     string suppliedTicket = context.Items["LMM.ResourceTicket"] as string ?? string.Empty;
     if (!tickets.Validate(suppliedTicket, mediaFileId, "stream")) return Results.Unauthorized();
     string? path;
@@ -1645,17 +1637,46 @@ app.MapMethods("/api/videos/{dataId:long}/media-files/{mediaFileId:long}/stream"
         contentType = VideoContentType(path);
         tickets.SetStreamFile(suppliedTicket, mediaFileId, path, contentType);
     }
-    if (HttpMethods.IsGet(context.Request.Method)) context.Response.OnStarting(() => {
-        if (context.Response.StatusCode is StatusCodes.Status200OK or StatusCodes.Status206PartialContent)
-            tickets.MarkStreamRequested(suppliedTicket, mediaFileId);
-        return Task.CompletedTask;
-    });
+    return await HandleVideoStreamResultAsync(context, tickets, mediaFileId, suppliedTicket, path, contentType, compatStream);
+});
+
+static async Task<IResult> HandleVideoStreamResultAsync(
+    HttpContext context,
+    ResourceAccessTicketService tickets,
+    long resourceId,
+    string suppliedTicket,
+    string path,
+    string contentType,
+    CompatVideoStreamService compatStream)
+{
     FileInfo streamFile = new(path);
     if (!streamFile.Exists) return Results.NotFound("选中的影片文件不存在。");
+    if (HttpMethods.IsGet(context.Request.Method)) {
+        context.Response.OnStarting(() => {
+            if (context.Response.StatusCode is StatusCodes.Status200OK or StatusCodes.Status206PartialContent)
+                tickets.MarkStreamRequested(suppliedTicket, resourceId);
+            return Task.CompletedTask;
+        });
+    }
+    bool compatMode = string.Equals(context.Request.Query["compat"].FirstOrDefault(), "1", StringComparison.Ordinal);
+    if (compatMode) {
+        if (HttpMethods.IsHead(context.Request.Method)) {
+            string? ffmpegPath = await compatStream.ResolveExecutableAsync(context.RequestAborted);
+            if (ffmpegPath is null)
+                return Results.Json(new { code = "FFMPEG_NOT_FOUND", message = "未检测到 FFmpeg，请先在「设置 → 插件」安装 FFmpeg 后再开启防抖兼容模式。" }, statusCode: StatusCodes.Status422UnprocessableEntity);
+            context.Response.ContentType = "video/mp4";
+            context.Response.Headers["X-LMM-Playback-Mode"] = "compat-transcode";
+            return Results.Ok();
+        }
+        double startSeconds = double.TryParse(context.Request.Query["start"].FirstOrDefault(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double parsedStart)
+            ? parsedStart : 0d;
+        await compatStream.StreamAsync(context, suppliedTicket, path, startSeconds, context.RequestAborted);
+        return Results.Empty;
+    }
     return Results.File(path, contentType, lastModified: streamFile.LastWriteTimeUtc,
         entityTag: new EntityTagHeaderValue($"\"lmm-s-{streamFile.Length:x}-{streamFile.LastWriteTimeUtc.Ticks:x}\""),
         enableRangeProcessing: true);
-});
+}
 
 app.MapPost("/api/system/shutdown", (HttpContext context, IHostApplicationLifetime lifetime) => {
     // Strictly local desktop managed Bridge graceful shutdown (requires exact X-LMM-Session on loopback).
