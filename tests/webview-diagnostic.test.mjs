@@ -25,6 +25,16 @@ for (const confPath of ['src-tauri/tauri.conf.json', 'src-tauri/tauri.docker-tes
   const conf = JSON.parse(fs.readFileSync(confPath, 'utf8'))
   const disabled = conf?.app?.security?.dangerousDisableAssetCspModification
   assert.ok(Array.isArray(disabled) && disabled.includes('style-src'), `${confPath} must disable asset CSP modification for style-src`)
+  const csp = String(conf?.app?.security?.csp || '')
+  assert.match(csp, /media-src[^;]*'self'/, `${confPath} CSP must allow 'self' in media-src`)
+  assert.match(csp, /media-src[^;]*blob:/, `${confPath} CSP must allow blob: in media-src`)
+  assert.match(csp, /media-src[^;]*http/, `${confPath} CSP must allow http in media-src`)
+  if (confPath === 'src-tauri/tauri.conf.json') {
+    assert.match(csp, /media-src[^;]*https:/, `${confPath} CSP must allow https: in media-src`)
+    const nsis = conf?.bundle?.windows?.nsis
+    assert.ok(Array.isArray(nsis?.languages) && nsis.languages.includes('SimpChinese'), 'NSIS must enable SimpChinese UI')
+    assert.equal(nsis?.displayLanguageSelector, false, 'NSIS must disable language selector for direct SimpChinese')
+  }
 }
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'))
 assert.match(pkg.scripts['build:web'], /--emptyOutDir/, 'build:web must include --emptyOutDir')

@@ -33,8 +33,8 @@
   "suffixRules": [
     { "id": "UncensoredSuffix", "pattern": "(?i)^[\\s._-]*(?:UNCENSORED|UNCUT|LEAKED|LEAK|UC|UN|U|WM|无码|流出)(?=$|[^A-Z0-9])" },
     { "id": "SubtitleSuffix", "pattern": "(?i)^[\\s._-]*(?:中文字幕|中字|CHS|CHT|CH|SUB)(?=$|[^A-Z0-9])" },
-    { "id": "AiCrackedSuffix", "pattern": "(?i)^[\\s._-]*(?:CRACKED|LTX(?:MAX)?|LXT|UMR|PJ|破解)(?=$|[^A-Z0-9])" },
-    { "id": "QualitySuffix", "pattern": "(?i)^[\\s._-]*(?:AI4K|AI|UPSCALE|2160P|1080P|HDR|REMASTER|RESTORED|FINAL|FIX|HHB|HH|FHD|UHD|HD|SD|4KS|8K|4K|2K|1K|VR)(?=$|[^A-Z0-9])" },
+    { "id": "AiCrackedSuffix", "pattern": "(?i)^[\\s._-]*(?:CRACKED|RESTORED|LTX(?:MAX)?|LXT|UMR|PJ|破解)(?=$|[^A-Z0-9])" },
+    { "id": "QualitySuffix", "pattern": "(?i)^[\\s._-]*(?:AI4K|AI|UPSCALE|2160P|1080P|HDR|REMASTER|FINAL|FIX|HHB|HH|FHD|UHD|HD|SD|4KS|8K|4K|2K|1K|VR)(?=$|[^A-Z0-9])" },
     { "id": "EditionSuffix", "pattern": "(?i)^[\\s._-]*(?:J|A|B|C|S|H|F)(?=$|[^A-Z0-9])" }
   ],
   "partRules": [

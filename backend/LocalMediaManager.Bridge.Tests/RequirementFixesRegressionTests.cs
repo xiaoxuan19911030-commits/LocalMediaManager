@@ -85,6 +85,9 @@ public sealed class RequirementFixesRegressionTests : IDisposable
     [InlineData("FNS-083_UN.mp4", new[] { "无码" })]
     [InlineData("@fsdss-525_PJ.mp4", new[] { "AI-破解" })]
     [InlineData("@SNOS-334_LTX.mp4", new[] { "AI-破解" })]
+    [InlineData("PRWF-017_restored.mp4", new[] { "AI-破解" })]
+    [InlineData("PRWF-017_restored-C.mp4", new[] { "AI-破解", "字幕" })]
+    [InlineData("PRWF-017_AI_restored.mp4", new[] { "AI-破解" })]
     [InlineData("SONE-104 无码破解.mp4", new[] { "AI-破解" })]
     [InlineData("SONE-104 无码流出.mp4", new[] { "无码" })]
     [InlineData("C-2237.mp4", new string[0])]
@@ -95,6 +98,16 @@ public sealed class RequirementFixesRegressionTests : IDisposable
         foreach (string expected in expectedTags)
             Assert.Contains(expected, detected);
         Assert.Equal(expectedTags.Length, detected.Count);
+    }
+
+    [Fact]
+    public void MovieNumberExtractorPreservesPrwfCodeAndRecognizesRestoredAsAiCracked()
+    {
+        var rulesPath = Path.Combine(AppContext.BaseDirectory, "movie-number-rules.json");
+        var extractor = new MovieNumberExtractor(rulesPath);
+        MovieNumberExtractionResult result = extractor.Extract("PRWF-017_restored.mp4");
+        Assert.Equal("PRWF-017", result.NormalizedNumber);
+        Assert.Contains("AiCrackedSuffix", result.MatchedRule);
     }
 
     [Fact]
@@ -114,10 +127,47 @@ public sealed class RequirementFixesRegressionTests : IDisposable
 
         await using var verify = new SqliteConnection($"Data Source={Database}");
         await verify.OpenAsync();
-        Assert.Equal(1, await ScalarAsync(verify, "SELECT COUNT(*) FROM TagCategories WHERE Name='骑兵 / 步兵'"));
-        Assert.Equal(0, await ScalarAsync(verify, "SELECT COUNT(*) FROM TagCategories WHERE Name='骑兵/步兵'"));
+        Assert.Equal(1, await ScalarAsync(verify, "SELECT COUNT(*) FROM TagCategories WHERE Name='马赛克'"));
+        Assert.Equal(0, await ScalarAsync(verify, "SELECT COUNT(*) FROM TagCategories WHERE Name IN ('骑兵 / 步兵','骑兵/步兵')"));
         Assert.Equal(1, await ScalarAsync(verify, "SELECT COUNT(*) FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=1 AND t.Name='无码' AND t.Source='User'"));
         Assert.Equal(1, await ScalarAsync(verify, "SELECT COUNT(*) FROM MovieTags mt JOIN Tags t ON t.Id=mt.TagId WHERE mt.MovieId=1 AND t.Name='字幕' AND t.Source='User'"));
+    }
+
+    [Fact]
+    public async Task LegacyCavalryInfantryCategoryMigratesToMosaicPreservingTagsAndMovies()
+    {
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        long legacyId;
+        int legacySortOrder;
+        await using (var db = new SqliteConnection($"Data Source={Database}")) {
+            await db.OpenAsync();
+            legacyId = await ScalarAsync(db, "SELECT Id FROM TagCategories WHERE Name='骑兵 / 步兵'");
+            legacySortOrder = (int)await ScalarAsync(db, $"SELECT SortOrder FROM TagCategories WHERE Id={legacyId}");
+            await ExecuteAsync(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'PRWF-017','t',0,0,'pending','Test',$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO TagCategories(Id,Name,NormalizedName,SortOrder,IsSystem,CreatedAt,UpdatedAt) VALUES(11,'骑兵/步兵','骑兵/步兵',6,0,$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO Tags(Id,Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(101,'无码','无码','User',$legacy,$at,$at),(102,'AI-破解','ai-破解','User',11,$at,$at)", ("$legacy", legacyId), ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO MovieTags(MovieId,TagId,CreatedAt) VALUES(1,101,$at),(1,102,$at)", ("$at", at));
+        }
+
+        IReadOnlyList<TagCategoryDto> groups = await new TagCatalogService(Database).ReadGroupsAsync();
+        TagCategoryDto mosaic = Assert.Single(groups, c => c.Name == "马赛克");
+        Assert.Equal(legacyId, mosaic.Id);
+        Assert.Equal(legacySortOrder, mosaic.SortOrder);
+        Assert.Contains(mosaic.Tags, t => t.Name == "无码");
+        Assert.Contains(mosaic.Tags, t => t.Name == "AI-破解");
+        Assert.DoesNotContain(groups, c => c.Name is "骑兵 / 步兵" or "骑兵/步兵");
+
+        // Case B: already-existing 马赛克 plus legacy 骑兵 / 步兵 merges cleanly into 马赛克
+        await using (var db = new SqliteConnection($"Data Source={Database}")) {
+            await db.OpenAsync();
+            await ExecuteAsync(db, "INSERT INTO TagCategories(Id,Name,NormalizedName,SortOrder,IsSystem,CreatedAt,UpdatedAt) VALUES(12,'骑兵 / 步兵','骑兵 / 步兵',7,0,$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO Tags(Id,Name,NormalizedName,Source,CategoryId,CreatedAt,UpdatedAt) VALUES(103,'有码','有码','User',12,$at,$at)", ("$at", at));
+        }
+        IReadOnlyList<TagCategoryDto> mergedGroups = await new TagCatalogService(Database).ReadGroupsAsync();
+        TagCategoryDto mergedMosaic = Assert.Single(mergedGroups, c => c.Name == "马赛克");
+        Assert.Equal(legacyId, mergedMosaic.Id);
+        Assert.Contains(mergedMosaic.Tags, t => t.Name == "有码");
+        Assert.DoesNotContain(mergedGroups, c => c.Name == "骑兵 / 步兵");
     }
 
     // #4: Proxy LAN bypass for BOTH Manual and System modes

@@ -21,7 +21,7 @@
       "resizable": true
     }],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: http: https: data:; connect-src 'self' http: https: http://localhost:1420; style-src 'self' 'unsafe-inline'; font-src 'self' data:",
+      "csp": "default-src 'self'; img-src 'self' asset: http: https: data:; media-src 'self' asset: http: https: blob: data:; connect-src 'self' http: https: http://localhost:1420; style-src 'self' 'unsafe-inline'; font-src 'self' data:",
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
@@ -36,7 +36,9 @@
         "headerImage": "../assets/brand/installer/header.bmp",
         "uninstallerHeaderImage": "../assets/brand/installer/header.bmp",
         "sidebarImage": "../assets/brand/installer/sidebar.bmp",
-        "installerHooks": "nsis/hooks.nsh"
+        "installerHooks": "nsis/hooks.nsh",
+        "languages": ["SimpChinese"],
+        "displayLanguageSelector": false
       }
     },
     "resources": [

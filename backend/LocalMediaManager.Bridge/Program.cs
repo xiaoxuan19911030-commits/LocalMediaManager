@@ -369,6 +369,9 @@ var app = builder.Build();
 // plans remain inert; no scan, sync, backup or cleanup is started during startup.
 {
     await app.Services.GetRequiredService<AutomationPlanStore>().EnsureBuiltInPlansAsync();
+    if (File.Exists(databasePath)) {
+        await FilenameSuffixTagService.ReconcileLegacyMosaicCategoriesAsync(databasePath);
+    }
     UnifiedAutomationScheduler scheduler = app.Services.GetRequiredService<UnifiedAutomationScheduler>();
     scheduler.RegisterHandler("LibraryScan", app.Services.GetRequiredService<LibraryScanAutomationHandler>().AsSchedulerHandler());
     scheduler.RegisterHandler("MetadataSync", app.Services.GetRequiredService<MetadataSyncAutomationHandler>().ExecuteAsync);

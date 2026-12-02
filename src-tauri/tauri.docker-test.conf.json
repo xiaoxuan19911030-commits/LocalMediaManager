@@ -12,7 +12,7 @@
       "resizable": true
     }],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: http://127.0.0.1:47833 data:; connect-src 'self' http://127.0.0.1:47833 http://localhost:1420; style-src 'self' 'unsafe-inline'; font-src 'self' data:",
+      "csp": "default-src 'self'; img-src 'self' asset: http://127.0.0.1:47833 data:; media-src 'self' asset: http://127.0.0.1:47833 blob: data:; connect-src 'self' http://127.0.0.1:47833 http://localhost:1420; style-src 'self' 'unsafe-inline'; font-src 'self' data:",
       "dangerousDisableAssetCspModification": ["style-src"]
     }
   },

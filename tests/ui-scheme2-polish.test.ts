@@ -117,4 +117,36 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.doesNotMatch(cinemaPlayer, /-5s|\+30s|left-rail/)
   assert.match(shell, /FloatingCinemaPlayer/)
   assert.doesNotMatch(shell, /if\s*\(!clientCapabilities\(\)\.isWeb\)\s*\{\s*setPlaybackSettingsLoaded\(true\)/)
+
+  // 3.2.7: left-aligned sidebar footer, BrandMark no truncation, StatCard container responsiveness,
+  // detail column lg responsiveness + 修改番号 label, AutoTagBackfillDialog, compact inline task resultSummary
+  assert.match(shell, /LMM \{buildInfo\.version\}/)
+  assert.match(shell, /服务 \$\{health\?\.version \?\? 'unknown'\}/)
+  assert.doesNotMatch(shell, /已连接<\/Typography>/)
+  assert.doesNotMatch(shell, /borderRadius:'50%'/)
+
+  const brandMark = read('src/components/BrandMark.tsx')
+  assert.match(brandMark, /fontSize:\s*'0\.88rem'/)
+
+  const productComponents = read('src/components/ProductComponents.tsx')
+  assert.match(productComponents, /containerType:\s*'inline-size'/)
+  assert.match(productComponents, /@container \(max-width:\s*172px\)/)
+
+  assert.match(movieDetail, /lg:\s*'minmax\(0, 1fr\) minmax\(380px, 44%\)'/)
+  assert.match(movieDetail, />修改番号</)
+  assert.doesNotMatch(movieDetail, /手动修改番号/)
+
+  const autoTagDialog = read('src/components/AutoTagBackfillDialog.tsx')
+  assert.match(autoTagDialog, />补全自定义标签</)
+  assert.match(autoTagDialog, /category:\s*'马赛克'/)
+  assert.match(autoTagDialog, /_restored/)
+  const entityPage = read('src/pages/EntityPage.tsx')
+  const smartOrg = read('src/pages/SmartOrganizationPage.tsx')
+  assert.match(entityPage, /AutoTagBackfillDialog/)
+  assert.match(entityPage, /按文件名后缀补全标签/)
+  assert.match(smartOrg, /AutoTagBackfillDialog/)
+  assert.match(smartOrg, /补全后缀自定义标签/)
+
+  const tasksPage = read('src/pages/TasksPage.tsx')
+  assert.match(tasksPage, /inlineResultSummary[\s\S]*Tooltip[\s\S]*borderLeft:\s*1/)
 })

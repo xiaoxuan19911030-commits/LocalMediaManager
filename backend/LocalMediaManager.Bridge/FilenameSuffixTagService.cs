@@ -24,11 +24,11 @@ public sealed class FilenameSuffixTagService
     public const string SubtitleTag = "字幕";
     public const string SubtitleCategory = "其他";
     public const string UncensoredTag = "无码";
-    public const string UncensoredCategory = "骑兵 / 步兵";
+    public const string UncensoredCategory = "马赛克";
     public const string CrackedTag = "AI-破解";
-    public const string CrackedCategory = "骑兵 / 步兵";
+    public const string CrackedCategory = "马赛克";
     public const string CensoredTag = "有码";
-    public const string CensoredCategory = "骑兵 / 步兵";
+    public const string CensoredCategory = "马赛克";
 
     private static readonly HashSet<string> RatingTagNames = new(
         ["五星", "四星", "三星", "二星", "一星"],
@@ -43,13 +43,13 @@ public sealed class FilenameSuffixTagService
         StringComparer.OrdinalIgnoreCase);
 
     // Strip compound "cracked uncensored" / "de-mosaic" phrases before testing native uncensored keywords
-    // so AI-cracked files ("无码破解", "去码") are never misclassified as native uncensored ("无码").
+    // so AI-cracked files ("无码破解", "去码", "_restored") are never misclassified as native uncensored ("无码").
     private static readonly Regex StripCrackedPhrasesBeforeUncensoredPattern = new(
-        @"(?:AI[-_. ]?破解|无码破解|無碼破解|破解无码|破解無碼|去码|去碼|CRACKED|HACKED|DECODED)",
+        @"(?:AI[-_. ]?破解|无码破解|無碼破解|破解无码|破解無碼|去码|去碼|AI[-_. ]?RESTORED)|(?<![A-Z0-9])(?:CRACKED|HACKED|DECODED|RESTORED)(?![A-Z0-9])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex GlobalCrackedPattern = new(
-        @"(?:AI[-_. ]?破解|无码破解|無碼破解|破解无码|破解無碼|破解|去码|去碼)|(?<![A-Z0-9])(?:CRACKED|HACKED|DECODED)(?![A-Z0-9])",
+        @"(?:AI[-_. ]?破解|无码破解|無碼破解|破解无码|破解無碼|破解|去码|去碼|AI[-_. ]?RESTORED)|(?<![A-Z0-9])(?:CRACKED|HACKED|DECODED|RESTORED)(?![A-Z0-9])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex GlobalSubtitlePattern = new(
@@ -80,7 +80,7 @@ public sealed class FilenameSuffixTagService
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex TailUncensoredPattern = new(
-        @"(?:^|(?<=\d)|[-_. \[\]【】()（）+])(?:UN|UNC|LEAK|WM)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?:(?:^|[-_.+]|(?<=\d))(?<![A-Za-z]\s+)U|[\[\【\(（]U[\]\】\)）])(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])(?!-(?!(?:C|CH|CHS|CHT|SUB|UC|CU|UN|UNC|LEAK|WM|HD|FHD|UHD|SD|4K|2K|8K|VR|AI|CD|PART|DISC|LTX|UMR|PJ)(?=$|[^A-Z0-9]))[A-Za-z]{2,})",
+        @"(?:^|(?<=\d)|[-_. \[\]【】()（）+])(?:UN|UNC|LEAK|WM)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?:(?:^|[-_.+]|(?<=\d))(?<![A-Za-z]\s+)U|[\[\【\(（]U[\]\】\)）])(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])(?!-(?!(?:C|CH|CHS|CHT|SUB|UC|CU|UN|UNC|LEAK|WM|HD|FHD|UHD|SD|4K|2K|8K|VR|AI|CD|PART|DISC|RESTORED|LTX|UMR|PJ)(?=$|[^A-Z0-9]))[A-Za-z]{2,})",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex CodecSpanNoisePattern = new(
@@ -92,7 +92,7 @@ public sealed class FilenameSuffixTagService
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex TailCrackedPattern = new(
-        @"(?:^|[-_. \[\]【】()（）+])(?:LTX(?:MAX)?|LXT|UMR|PJ)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?<=[0-9A-Za-z])LTX(?:MAX)?(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?<=\p{IsCJKUnifiedIdeographs})LTX(?:MAX)?(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])",
+        @"(?:^|[-_. \[\]【】()（）+])(?:LTX(?:MAX)?|LXT|UMR|PJ|RESTORED)(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?<=[0-9A-Za-z])LTX(?:MAX)?(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])|(?<=\p{IsCJKUnifiedIdeographs})LTX(?:MAX)?(?=$|[-_. \[\]【】()（）+]|[^A-Z0-9])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex CodeSpanPattern = new(
@@ -104,7 +104,7 @@ public sealed class FilenameSuffixTagService
         StringComparer.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> CrackedGenreKeywords = new(
-        ["破解", "AI破解", "AI-破解", "无码破解", "無碼破解", "去码", "去碼"],
+        ["破解", "AI破解", "AI-破解", "无码破解", "無碼破解", "去码", "去碼", "restored", "AI-restored", "AI restored"],
         StringComparer.OrdinalIgnoreCase);
 
     private static readonly HashSet<string> UncensoredGenreKeywords = new(
@@ -537,7 +537,7 @@ public sealed class FilenameSuffixTagService
         else
             await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadWrite, cancellationToken);
 
-        int mergedCategories = await ReconcileDuplicateSlashCategoriesAsync(connection, cancellationToken);
+        int mergedCategories = await ReconcileLegacyMosaicCategoriesAsync(connection, cancellationToken);
 
         var movieIds = new List<long>();
         await using (SqliteCommand read = connection.CreateCommand()) {
@@ -734,24 +734,59 @@ public sealed class FilenameSuffixTagService
         return MovieManualEditLocks.IsLocked(locked, fieldName);
     }
 
-    private static async Task<int> ReconcileDuplicateSlashCategoriesAsync(SqliteConnection connection, CancellationToken token)
+    internal static async Task<int> ReconcileLegacyMosaicCategoriesAsync(string databasePath, CancellationToken token = default)
+    {
+        if (string.IsNullOrWhiteSpace(databasePath) || !File.Exists(databasePath)) return 0;
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = databasePath,
+            Mode = SqliteOpenMode.ReadWrite,
+            Cache = SqliteCacheMode.Private,
+        }.ToString());
+        await connection.OpenAsync(token);
+        await SqlitePriority.ConfigureForegroundConnectionAsync(connection, SqliteOpenMode.ReadWrite, token);
+        return await ReconcileLegacyMosaicCategoriesAsync(connection, token);
+    }
+
+    internal static async Task<int> ReconcileLegacyMosaicCategoriesAsync(SqliteConnection connection, CancellationToken token)
     {
         if (!await TableExistsAsync(connection, null, "TagCategories", token)) return 0;
-        long canonicalId = await ScalarLongAsync(connection, null,
-            "SELECT COALESCE(MAX(Id),0) FROM TagCategories WHERE Name='骑兵 / 步兵'", token);
-        long duplicateId = await ScalarLongAsync(connection, null,
-            "SELECT COALESCE(MAX(Id),0) FROM TagCategories WHERE Name='骑兵/步兵'", token);
-        if (canonicalId <= 0 || duplicateId <= 0 || canonicalId == duplicateId) return 0;
+        var legacyIds = new List<long>();
+        await using (SqliteCommand q = connection.CreateCommand()) {
+            q.CommandText = """
+                SELECT Id
+                  FROM TagCategories
+                 WHERE Name IN ('骑兵 / 步兵','骑兵/步兵')
+                    OR NormalizedName IN ('骑兵 / 步兵','骑兵/步兵')
+                 ORDER BY CASE WHEN Name='骑兵 / 步兵' THEN 0 ELSE 1 END, SortOrder, Id
+                """;
+            await using SqliteDataReader r = await q.ExecuteReaderAsync(token);
+            while (await r.ReadAsync(token)) legacyIds.Add(r.GetInt64(0));
+        }
+        if (legacyIds.Count == 0) return 0;
+
+        long existingMosaicId = await ScalarLongAsync(connection, null,
+            "SELECT COALESCE(MAX(Id),0) FROM TagCategories WHERE NormalizedName='马赛克' COLLATE NOCASE OR Name='马赛克' COLLATE NOCASE", token);
+        string at = DateTimeOffset.UtcNow.ToString("O");
 
         await using var tx = await connection.BeginTransactionAsync(token);
-        await ExecuteNonQueryAsync(connection, tx,
-            "UPDATE Tags SET CategoryId=$canonical WHERE CategoryId=$dup",
-            token, ("$canonical", canonicalId), ("$dup", duplicateId));
-        await ExecuteNonQueryAsync(connection, tx,
-            "DELETE FROM TagCategories WHERE Id=$dup",
-            token, ("$dup", duplicateId));
+        long targetId = existingMosaicId > 0 ? existingMosaicId : legacyIds[0];
+        if (existingMosaicId <= 0) {
+            await ExecuteNonQueryAsync(connection, tx,
+                "UPDATE TagCategories SET Name='马赛克', NormalizedName='马赛克', UpdatedAt=$at WHERE Id=$target",
+                token, ("$at", at), ("$target", targetId));
+        }
+
+        foreach (long legacyId in legacyIds) {
+            if (legacyId == targetId) continue;
+            await ExecuteNonQueryAsync(connection, tx,
+                "UPDATE Tags SET CategoryId=$target, UpdatedAt=$at WHERE CategoryId=$legacy",
+                token, ("$target", targetId), ("$at", at), ("$legacy", legacyId));
+            await ExecuteNonQueryAsync(connection, tx,
+                "DELETE FROM TagCategories WHERE Id=$legacy",
+                token, ("$legacy", legacyId));
+        }
         await tx.CommitAsync(token);
-        return 1;
+        return legacyIds.Count;
     }
 
     private static async Task<long> EnsureCategoryAsync(

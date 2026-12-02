@@ -10,6 +10,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { useNavigate, useSearchParams } from 'react-router'
 import { HelpTip } from '@/components/HelpTip'
 import { EmptyState } from '@/components/ProductComponents'
+import { AutoTagBackfillDialog } from '@/components/AutoTagBackfillDialog'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
@@ -58,6 +59,7 @@ export default function SmartOrganizationPage() {
   const [selectedNumberRepairIds, setSelectedNumberRepairIds] = useState<number[]>([])
   const [numberRepairBusy, setNumberRepairBusy] = useState(false)
   const [suffixTagBusy, setSuffixTagBusy] = useState(false)
+  const [autoTagPromptOpen, setAutoTagPromptOpen] = useState(false)
   const [toolNotice, setToolNotice] = useState('')
   const applied = useRef(new Set<number>())
   const applyRepairResults = useCallback((states: SmartImageRepairTask[]) => {
@@ -194,8 +196,10 @@ export default function SmartOrganizationPage() {
     setSuffixTagBusy(true); setError(''); setToolNotice('')
     try {
       const result = await bridge.backfillFilenameSuffixTags()
+      setAutoTagPromptOpen(false)
       setToolNotice(result.message)
     } catch (reason) {
+      setAutoTagPromptOpen(false)
       setError((reason as Error).message)
     } finally {
       setSuffixTagBusy(false)
@@ -245,7 +249,7 @@ export default function SmartOrganizationPage() {
         numberRepairBusy={numberRepairBusy}
         onPreviewNumberRepair={() => void openNumberRepairPreview()}
         suffixTagBusy={suffixTagBusy}
-        onBackfillSuffixTags={() => void runSuffixTagBackfill()}
+        onBackfillSuffixTags={() => setAutoTagPromptOpen(true)}
       />}
       {inlineRepairOpen && category === 'images' && <InlineMetadataRepairPanel onClose={() => setInlineRepairOpen(false)}/>}
       {inlineCompletionOpen && category === 'metadata' && <Suspense fallback={embeddedFallback}><MetadataCompletionPage embedded/></Suspense>}
@@ -357,6 +361,7 @@ export default function SmartOrganizationPage() {
         </Button>
       </DialogActions>
     </Dialog>
+    <AutoTagBackfillDialog open={autoTagPromptOpen} running={suffixTagBusy} onClose={() => setAutoTagPromptOpen(false)} onConfirm={() => void runSuffixTagBackfill()}/>
   </WorkspacePage>
 }
 

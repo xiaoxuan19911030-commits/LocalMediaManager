@@ -21,9 +21,9 @@ export function StatCard({ label, value, icon, tone = 'primary.main', dense = fa
       </Box>
     </CardContent></Card>
   }
-  return <Card sx={{ transition: 'transform .22s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .22s ease', '&:hover': { transform: 'translateY(-3px)', borderColor: tone, boxShadow: (theme) => `0 12px 28px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .36 : .09)}` } }}><CardContent sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, md: 1.5 }, p: { xs: 1, md: 2 }, '&:last-child': { pb: { xs: 1, md: 2 } } }}>
-    <Box sx={{ width: { xs: 30, md: 44 }, height: { xs: 30, md: 44 }, flex: '0 0 auto', borderRadius: 2.5, display: 'grid', placeItems: 'center', bgcolor: (theme) => statBadgeBg(theme, tone), color: tone }}>{icon}</Box>
-    <Box sx={{ minWidth: 0 }}><Typography variant="h5" sx={{ fontWeight: { xs: 750, md: 850 }, fontVariantNumeric: 'tabular-nums', lineHeight: 1.1, fontSize: { xs: '1.08rem', md: '1.5rem' } }}>{value}</Typography><Typography variant="body2" color="text.secondary" noWrap sx={{ fontSize: { xs: '.72rem', md: '.875rem' } }}>{label}</Typography></Box>
+  return <Card sx={{ height: '100%', containerType: 'inline-size', transition: 'transform .22s cubic-bezier(.2,.8,.2,1), border-color .2s ease, box-shadow .22s ease', '&:hover': { transform: 'translateY(-3px)', borderColor: tone, boxShadow: (theme) => `0 12px 28px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .36 : .09)}` } }}><CardContent sx={{ display: 'flex', alignItems: 'center', gap: { xs: 1, md: 1.25 }, p: { xs: 1, md: 1.5 }, '&:last-child': { pb: { xs: 1, md: 1.5 } }, '@container (max-width: 172px)': { flexDirection: 'column', alignItems: 'flex-start', gap: 0.65, p: 1.15, '&:last-child': { pb: 1.15 }, '& [data-stat-icon]': { width: 30, height: 30, borderRadius: 1.75 }, '& [data-stat-value]': { fontSize: '1.18rem' }, '& [data-stat-label]': { fontSize: '0.76rem' } } }}>
+    <Box data-stat-icon="" sx={{ width: { xs: 30, md: 38 }, height: { xs: 30, md: 38 }, flex: '0 0 auto', borderRadius: 2.25, display: 'grid', placeItems: 'center', bgcolor: (theme) => statBadgeBg(theme, tone), color: tone }}>{icon}</Box>
+    <Box sx={{ minWidth: 0, width: '100%' }}><Typography data-stat-value="" variant="h5" noWrap sx={{ fontWeight: { xs: 750, md: 850 }, fontVariantNumeric: 'tabular-nums', lineHeight: 1.1, fontSize: { xs: '1.08rem', md: '1.35rem' } }}>{value}</Typography><Typography data-stat-label="" variant="body2" color="text.secondary" noWrap title={label} sx={{ fontSize: { xs: '.72rem', md: '.8125rem' } }}>{label}</Typography></Box>
   </CardContent></Card>
 }
 
@@ -44,7 +44,7 @@ export function EmptyState({ title, description }: { title: string; description:
 }
 
 export function SurfaceSection({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) {
-  return <Paper variant="outlined" sx={{ p: { xs: 1.1, md: 2.5 }, borderRadius: { xs: 2.25, md: 3 } }}>
+  return <Paper variant="outlined" sx={{ p: { xs: 1.1, md: 2, xl: 2.5 }, borderRadius: { xs: 2.25, md: 3 } }}>
     <SectionTitle title={title} description={description} action={action}/>{children}
   </Paper>
 }

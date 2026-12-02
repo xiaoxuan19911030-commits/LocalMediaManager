@@ -176,7 +176,9 @@ public sealed class SmartTaggingAndRecommendationsTests : IAsyncLifetime
         var store = new AutomationPlanStore(Database);
         await store.EnsureBuiltInPlansAsync();
         IReadOnlyList<AutomationPlan> plans = await store.ReadPlansAsync();
-        Assert.Contains(plans, p => p.PlanKey == AutomationSchedulerCore.SmartAutoTagPlanKey && !p.IsEnabled);
+        AutomationPlan smartTagPlan = Assert.Single(plans, p => p.PlanKey == AutomationSchedulerCore.SmartAutoTagPlanKey);
+        Assert.False(smartTagPlan.IsEnabled);
+        Assert.All(smartTagPlan.Schedules, s => Assert.False(s.IsEnabled));
         Assert.Contains(plans, p => p.PlanKey == AutomationSchedulerCore.OrphanResourceScanPlanKey && !p.IsEnabled);
         Assert.Contains(plans, p => p.PlanKey == AutomationSchedulerCore.MissingScreenshotBackfillPlanKey && !p.IsEnabled);
 

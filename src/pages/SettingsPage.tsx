@@ -278,7 +278,7 @@ function AutomationSection() {
     finally { setBusy(key, false) }
   }
   const openSchedule = (plan: (typeof plans)[number], schedule: (typeof plans)[number]['schedules'][number]) => {
-    const nextDraft = { name: schedule.name, description: plan.description || '', check: '', kind: schedule.scheduleKind as AutomationDraft['kind'], intervalHours: String(Math.max(1, Math.round((schedule.intervalMinutes || 60) / 60))), runAt: schedule.runAt || '', day: String(automationDays.find(item => item.value === (schedule.daysOfWeekMask & 127))?.value || 1), enabled: schedule.isEnabled }
+    const nextDraft = { name: schedule.name, description: plan.description || '', check: '', kind: schedule.scheduleKind as AutomationDraft['kind'], intervalHours: String(Math.max(1, Math.round((schedule.intervalMinutes || 60) / 60))), runAt: schedule.runAt || '', day: String(automationDays.find(item => item.value === (schedule.daysOfWeekMask & 127))?.value || 1), enabled: plan.schedules.length === 1 ? (plan.isEnabled && schedule.isEnabled) : schedule.isEnabled }
     setEditing({ planId: plan.id, scheduleId: schedule.id }); setDraft(nextDraft); setDraftBaseline(stable(nextDraft))
     if (plan.planKey === 'cleanup') {
       setCleanupLoadError(''); setCleanupItems([])

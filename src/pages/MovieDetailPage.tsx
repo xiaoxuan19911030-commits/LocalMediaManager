@@ -1585,7 +1585,9 @@ export default function MovieDetailPage() {
       rafId = undefined
       const gridWidth = Math.round(element.clientWidth)
       if (gridWidth > 0) {
-        const nextHero = Math.round(Math.max(320, (gridWidth - 652) * 9 / 16))
+        const leftWidth = leftElement ? Math.round(leftElement.getBoundingClientRect().width) : 0
+        const estimatedLeft = leftWidth > 200 ? leftWidth : Math.max(320, gridWidth - Math.min(600, Math.max(380, Math.round(gridWidth * 0.44))) - 12)
+        const nextHero = Math.round(Math.max(320, estimatedLeft * 9 / 16))
         setPreservedHeroHeight(prev => (prev !== undefined && Math.abs(prev - nextHero) <= 1) ? prev : nextHero)
       }
       if (leftElement) {
@@ -1608,7 +1610,7 @@ export default function MovieDetailPage() {
       if (rafId !== undefined) window.cancelAnimationFrame(rafId)
     }
   }, [hasMovie])
-  const heroColumns = { xs: '1fr', xl: 'minmax(0, 1fr) 640px' }
+  const heroColumns = { xs: '1fr', lg: 'minmax(0, 1fr) minmax(380px, 44%)', xl: 'minmax(0, 1fr) minmax(480px, 600px)' }
   const isSyncing = Boolean(syncTask && syncTargetMovieIdRef.current === movie?.id)
   const syncButtonLabel = isSyncing
     ? (syncTask && syncTask.progress > 0 ? `同步 ${Math.round(syncTask.progress)}%` : '同步中…')
@@ -1758,7 +1760,7 @@ export default function MovieDetailPage() {
               </MenuItem>,
               <MenuItem key="manual-code" disabled={busy} onClick={() => { setMobileMoreAnchor(null); setManualNumber(movie.code || ''); setNumberDialog(true) }}>
                 <ListItemIcon sx={{ minWidth: 32 }}><EditRoundedIcon fontSize="small"/></ListItemIcon>
-                <ListItemText primary="手动修改番号"/>
+                <ListItemText primary="修改番号"/>
               </MenuItem>,
             ]}
             <Divider/>
@@ -2236,7 +2238,7 @@ export default function MovieDetailPage() {
           {capabilities.canRevealLocalFile && <Button variant="outlined" size="small" startIcon={<FolderRoundedIcon/>} onClick={openMovieFolder}>打开目录</Button>}
           {capabilities.canOpenLocalFolder && <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} onClick={openImageFolder}>打开图片目录</Button>}
           {movie.numberRecognition && <Button variant="outlined" size="small" startIcon={<RefreshRoundedIcon/>} disabled={busy} onClick={reidentifyNumber}>重新识别</Button>}
-          {movie.numberRecognition && <Button variant="outlined" size="small" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>手动修改番号</Button>}
+          {movie.numberRecognition && <Button variant="outlined" size="small" disabled={busy} onClick={() => { setManualNumber(movie.code || ''); setNumberDialog(true) }}>修改番号</Button>}
           <Button variant="text" size="small" color="error" startIcon={<DeleteOutlineRoundedIcon/>} onClick={previewDelete} sx={{ ml: 'auto' }}>永久删除原始影片</Button>
         </Stack>
 
@@ -2312,7 +2314,7 @@ export default function MovieDetailPage() {
     </Stack>}
 
     <Dialog open={numberDialog} onClose={() => !busy && setNumberDialog(false)} fullWidth maxWidth="xs">
-      <DialogTitle>手动修改番号</DialogTitle>
+      <DialogTitle>修改番号</DialogTitle>
       <DialogContent>
         <TextField
           autoFocus

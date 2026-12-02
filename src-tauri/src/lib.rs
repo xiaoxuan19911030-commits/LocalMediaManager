@@ -150,6 +150,257 @@ struct ClientRuntimeSettings {
     server_url: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct MainWindowState {
+    width: f64,
+    height: f64,
+    x: Option<f64>,
+    y: Option<f64>,
+    maximized: bool,
+}
+
+struct MainWindowGeometry(Mutex<Option<MainWindowState>>);
+
+fn window_state_path(app: &AppHandle) -> PathBuf {
+    runtime_root(app).join("main-window-state.json")
+}
+
+fn read_main_window_state(app: &AppHandle) -> Option<MainWindowState> {
+    let bytes = fs::read(window_state_path(app)).ok()?;
+    let state: MainWindowState = serde_json::from_slice(&bytes).ok()?;
+    if !state.width.is_finite() || !state.height.is_finite() || state.width < 400.0 || state.height < 300.0 {
+        return None;
+    }
+    Some(state)
+}
+
+fn persist_main_window_state(app: &AppHandle, state: &MainWindowState) -> Result<(), String> {
+    if !state.width.is_finite() || !state.height.is_finite() || state.width < 400.0 || state.height < 300.0 {
+        return Ok(());
+    }
+    let root = runtime_root(app);
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let path = window_state_path(app);
+    let tmp = root.join("main-window-state.json.tmp");
+    let bytes = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
+    fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+fn compute_default_window_size(work_w: f64, work_h: f64) -> (f64, f64) {
+    let safe_w = if work_w.is_finite() && work_w > 0.0 { work_w } else { 1200.0 };
+    let safe_h = if work_h.is_finite() && work_h > 0.0 { work_h } else { 760.0 };
+    let max_w = (safe_w * 0.94).max(640.0);
+    let max_h = (safe_h * 0.92).max(480.0);
+    let min_w = 900.0_f64.min(max_w);
+    let min_h = 600.0_f64.min(max_h);
+    let width = (safe_w * 0.84).clamp(min_w, 1520.0_f64.min(max_w)).round();
+    let height = (safe_h * 0.86).clamp(min_h, 940.0_f64.min(max_h)).round();
+    (width, height)
+}
+
+fn clamp_window_state_to_monitors(
+    saved: &MainWindowState,
+    monitors: &[(f64, f64, f64, f64)],
+) -> MainWindowState {
+    if monitors.is_empty() {
+        return MainWindowState {
+            width: saved.width.max(900.0).round(),
+            height: saved.height.max(600.0).round(),
+            x: saved.x,
+            y: saved.y,
+            maximized: saved.maximized,
+        };
+    }
+
+    let target = match (saved.x, saved.y) {
+        (Some(sx), Some(sy)) if sx.is_finite() && sy.is_finite() => {
+            let cx = sx + saved.width / 2.0;
+            let cy = sy + saved.height / 2.0;
+            monitors
+                .iter()
+                .copied()
+                .find(|&(mx, my, mw, mh)| cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh)
+                .or_else(|| {
+                    monitors
+                        .iter()
+                        .copied()
+                        .max_by(|a, b| {
+                            let area = |m: (f64, f64, f64, f64)| -> f64 {
+                                let ix = (sx + saved.width).min(m.0 + m.2) - sx.max(m.0);
+                                let iy = (sy + saved.height).min(m.1 + m.3) - sy.max(m.1);
+                                if ix > 0.0 && iy > 0.0 { ix * iy } else { 0.0 }
+                            };
+                            area(*a).total_cmp(&area(*b))
+                        })
+                })
+                .unwrap_or(monitors[0])
+        }
+        _ => monitors[0],
+    };
+
+    let (mx, my, mw, mh) = target;
+    let max_w = (mw * 0.98).max(640.0);
+    let max_h = (mh * 0.98).max(480.0);
+    let min_w = 900.0_f64.min(mw * 0.96).max(640.0_f64.min(max_w));
+    let min_h = 600.0_f64.min(mh * 0.96).max(480.0_f64.min(max_h));
+    let width = saved.width.clamp(min_w, max_w).round();
+    let height = saved.height.clamp(min_h, max_h).round();
+    let (x, y) = match (saved.x, saved.y) {
+        (Some(sx), Some(sy)) if sx.is_finite() && sy.is_finite() => (
+            Some(sx.clamp(mx, (mx + mw - width).max(mx)).round()),
+            Some(sy.clamp(my, (my + mh - height).max(my)).round()),
+        ),
+        _ => (None, None),
+    };
+
+    MainWindowState {
+        width,
+        height,
+        x,
+        y,
+        maximized: saved.maximized,
+    }
+}
+
+fn collect_monitor_work_areas(window: &tauri::WebviewWindow) -> Vec<(f64, f64, f64, f64)> {
+    let mut areas = Vec::new();
+    let to_logical = |monitor: &tauri::Monitor| -> Option<(f64, f64, f64, f64)> {
+        let scale = monitor.scale_factor();
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let work = monitor.work_area();
+        Some((
+            work.position.x as f64 / scale,
+            work.position.y as f64 / scale,
+            work.size.width as f64 / scale,
+            work.size.height as f64 / scale,
+        ))
+    };
+    if let Ok(Some(primary)) = window.primary_monitor() {
+        if let Some(area) = to_logical(&primary) {
+            areas.push(area);
+        }
+    }
+    if let Ok(available) = window.available_monitors() {
+        for monitor in available {
+            if let Some(area) = to_logical(&monitor) {
+                if !areas.iter().any(|existing| {
+                    (existing.0 - area.0).abs() < 1.0
+                        && (existing.1 - area.1).abs() < 1.0
+                        && (existing.2 - area.2).abs() < 1.0
+                        && (existing.3 - area.3).abs() < 1.0
+                }) {
+                    areas.push(area);
+                }
+            }
+        }
+    }
+    areas
+}
+
+fn flush_main_window_state(app: &AppHandle) {
+    if let Some(geometry) = app.try_state::<MainWindowGeometry>() {
+        let snapshot = geometry.0.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(state) = snapshot {
+            let _ = persist_main_window_state(app, &state);
+        }
+    }
+}
+
+fn restore_and_track_main_window(app: &tauri::App, test_mode: bool) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let monitors = collect_monitor_work_areas(&window);
+    let initial_state = if let Some(saved) = read_main_window_state(app.handle()) {
+        let clamped = clamp_window_state_to_monitors(&saved, &monitors);
+        let _ = window.set_size(tauri::LogicalSize::new(clamped.width, clamped.height));
+        match (clamped.x, clamped.y) {
+            (Some(x), Some(y)) => {
+                let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+            }
+            _ => {
+                let _ = window.center();
+            }
+        }
+        if clamped.maximized && !test_mode {
+            let _ = window.maximize();
+        }
+        Some(clamped)
+    } else if let Some(&(_, _, work_w, work_h)) = monitors.first() {
+        let (width, height) = compute_default_window_size(work_w, work_h);
+        let _ = window.set_size(tauri::LogicalSize::new(width, height));
+        let _ = window.center();
+        Some(MainWindowState {
+            width,
+            height,
+            x: None,
+            y: None,
+            maximized: false,
+        })
+    } else {
+        None
+    };
+
+    if let Some(geometry) = app.try_state::<MainWindowGeometry>() {
+        *geometry.0.lock().unwrap_or_else(|p| p.into_inner()) = initial_state;
+    }
+
+    let app_handle = app.handle().clone();
+    let tracked_window = window.clone();
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
+            if tracked_window.is_minimized().unwrap_or(false) {
+                return;
+            }
+            let maximized = tracked_window.is_maximized().unwrap_or(false);
+            let scale = tracked_window.scale_factor().unwrap_or(1.0);
+            if !scale.is_finite() || scale <= 0.0 {
+                return;
+            }
+            if let Some(geometry) = app_handle.try_state::<MainWindowGeometry>() {
+                let mut guard = geometry.0.lock().unwrap_or_else(|p| p.into_inner());
+                if maximized {
+                    if let Some(state) = guard.as_mut() {
+                        state.maximized = true;
+                    }
+                    return;
+                }
+                if let Ok(size) = tracked_window.inner_size() {
+                    let width = (size.width as f64 / scale).round();
+                    let height = (size.height as f64 / scale).round();
+                    if width >= 400.0 && height >= 300.0 {
+                        let (x, y) = match tracked_window.outer_position() {
+                            Ok(pos) => (
+                                Some((pos.x as f64 / scale).round()),
+                                Some((pos.y as f64 / scale).round()),
+                            ),
+                            Err(_) => (
+                                guard.as_ref().and_then(|s| s.x),
+                                guard.as_ref().and_then(|s| s.y),
+                            ),
+                        };
+                        *guard = Some(MainWindowState {
+                            width,
+                            height,
+                            x,
+                            y,
+                            maximized: false,
+                        });
+                    }
+                }
+            }
+        }
+        tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+            flush_main_window_state(&app_handle);
+        }
+        _ => {}
+    });
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ClientPlaybackSettings {
@@ -477,6 +728,7 @@ fn bridge_session_token(token: tauri::State<'_, BridgeSessionToken>) -> String {
 
 #[tauri::command]
 fn close_local_media_manager(app: AppHandle) {
+    flush_main_window_state(&app);
     app.exit(0);
 }
 
@@ -2355,6 +2607,8 @@ pub fn run() {
                     let _ = window.set_title("Local Media Manager [Docker Test]");
                 }
             }
+            app.manage(MainWindowGeometry(Mutex::new(None)));
+            restore_and_track_main_window(app, test_mode);
             app.manage(BridgeProcess(Mutex::new(None)));
             app.manage(BridgeSessionToken(Mutex::new(String::new())));
             app.manage(BridgeLifecycle(Mutex::new(())));
@@ -2447,6 +2701,7 @@ pub fn run() {
 
     app.run(|handle, event| {
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+            flush_main_window_state(handle);
             if let Some(process) = handle.try_state::<BridgeProcess>() {
                 let token = handle.try_state::<BridgeSessionToken>();
                 stop_managed_bridge(&process, token.as_deref());
@@ -2458,15 +2713,15 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApprovedDialogPaths, build_binary_candidates, check_missing_vc_dlls,
-        classify_docker_failure_message, collect_docker_install_roots, decode_percent_utf8,
-        docker_install_root_from_cli, find_docker_cli_in_roots, find_docker_desktop_in_roots,
-        is_http_ready_status, is_local_media_manager_health, migration_args_for_data_root,
-        normalize_container_proxy_url, normalize_media_extension, parse_docker_inspect_running_status,
-        parse_reg_query_value, read_configured_proxy_from_env, read_port_from_env,
-        render_local_scraper_compose, render_local_scraper_compose_with_ports,
-        render_local_scraper_env, render_local_scraper_env_with_ports, rotate_log,
-        validate_local_scraper_ports,
+        ApprovedDialogPaths, MainWindowState, build_binary_candidates, check_missing_vc_dlls,
+        clamp_window_state_to_monitors, classify_docker_failure_message, collect_docker_install_roots,
+        compute_default_window_size, decode_percent_utf8, docker_install_root_from_cli,
+        find_docker_cli_in_roots, find_docker_desktop_in_roots, is_http_ready_status,
+        is_local_media_manager_health, migration_args_for_data_root, normalize_container_proxy_url,
+        normalize_media_extension, parse_docker_inspect_running_status, parse_reg_query_value,
+        read_configured_proxy_from_env, read_port_from_env, render_local_scraper_compose,
+        render_local_scraper_compose_with_ports, render_local_scraper_env,
+        render_local_scraper_env_with_ports, rotate_log, validate_local_scraper_ports,
     };
     #[cfg(windows)]
     use super::{expand_player_arguments, format_reveal_argument, remote_player_arguments};
@@ -2803,5 +3058,56 @@ mod tests {
         );
         assert!(pull_timeout.contains("导入离线镜像"));
         assert!(pull_timeout.contains("ghcr.io"));
+    }
+
+    #[test]
+    fn compute_default_window_size_scales_cleanly_across_resolutions_and_dpi() {
+        // 1920x1040 @ 100% DPI -> capped comfortable widescreen ~1520x894
+        assert_eq!(compute_default_window_size(1920.0, 1040.0), (1520.0, 894.0));
+        // 2560x1400 @ 100% DPI -> capped cleanly at 1520x940
+        assert_eq!(compute_default_window_size(2560.0, 1400.0), (1520.0, 940.0));
+        // 1920x1040 @ 125% DPI (1536x832 logical)
+        assert_eq!(compute_default_window_size(1536.0, 832.0), (1290.0, 716.0));
+        // 1920x1040 @ 150% DPI (1280x693 logical)
+        assert_eq!(compute_default_window_size(1280.0, 693.0), (1075.0, 600.0));
+        // 1366x728 @ 100% DPI
+        let (w_hd, h_hd) = compute_default_window_size(1366.0, 728.0);
+        assert!(w_hd >= 900.0 && w_hd <= 1366.0 * 0.94);
+        assert!(h_hd >= 600.0 && h_hd <= 728.0 * 0.92);
+    }
+
+    #[test]
+    fn clamp_window_state_keeps_offscreen_window_visible_on_monitor() {
+        let monitors = [(0.0, 0.0, 1536.0, 832.0)];
+        let offscreen = MainWindowState {
+            width: 1900.0,
+            height: 1100.0,
+            x: Some(-500.0),
+            y: Some(2000.0),
+            maximized: false,
+        };
+        let clamped = clamp_window_state_to_monitors(&offscreen, &monitors);
+        assert!(clamped.width <= (1536.0_f64 * 0.98).round());
+        assert!(clamped.height <= (832.0_f64 * 0.98).round());
+        assert!(clamped.x.unwrap() >= 0.0 && clamped.x.unwrap() + clamped.width <= 1536.0);
+        assert!(clamped.y.unwrap() >= 0.0 && clamped.y.unwrap() + clamped.height <= 832.0);
+    }
+
+    #[test]
+    fn clamp_window_state_preserves_maximized_and_valid_multi_monitor_bounds() {
+        let monitors = [(0.0, 0.0, 1920.0, 1040.0), (1920.0, 0.0, 1440.0, 860.0)];
+        let saved = MainWindowState {
+            width: 1280.0,
+            height: 760.0,
+            x: Some(1980.0),
+            y: Some(40.0),
+            maximized: true,
+        };
+        let clamped = clamp_window_state_to_monitors(&saved, &monitors);
+        assert_eq!(clamped.width, 1280.0);
+        assert_eq!(clamped.height, 760.0);
+        assert_eq!(clamped.x, Some(1980.0));
+        assert_eq!(clamped.y, Some(40.0));
+        assert!(clamped.maximized);
     }
 }

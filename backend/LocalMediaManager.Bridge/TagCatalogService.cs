@@ -235,16 +235,19 @@ public sealed class TagCatalogService(string databasePath)
     public async Task<IReadOnlyList<TagCategoryDto>> ReadGroupsAsync()
     {
         string today = DateTimeOffset.Now.ToString("yyyy-MM-dd");
-        bool needsRefresh;
+        bool hasLegacyMosaic = false;
         await using (var readCheck = await OpenAsync(SqliteOpenMode.ReadOnly))
         {
             long tagCount = await ScalarAsync(readCheck, null, $"SELECT COUNT(*) FROM Tags WHERE {UserTagPredicate} AND CategoryId IS NOT NULL");
             long cachedCount = await ScalarAsync(readCheck, null, $"SELECT COUNT(*) FROM TagSortCache c JOIN Tags t ON t.Id=c.TagId WHERE c.SortDate=$date AND {UserTagPredicate.Replace("Source", "t.Source").Replace("Name", "t.Name")} AND t.CategoryId IS NOT NULL", ("$date", today));
-            needsRefresh = cachedCount < tagCount;
-            if (!needsRefresh) return await ReadGroupsCoreAsync(readCheck, today);
+            hasLegacyMosaic = await ScalarAsync(readCheck, null, "SELECT COUNT(*) FROM TagCategories WHERE Name IN ('骑兵 / 步兵','骑兵/步兵') OR NormalizedName IN ('骑兵 / 步兵','骑兵/步兵')") > 0;
+            if (cachedCount >= tagCount && !hasLegacyMosaic) return await ReadGroupsCoreAsync(readCheck, today);
         }
         await using (var writeConn = await OpenAsync(SqliteOpenMode.ReadWrite))
         {
+            if (hasLegacyMosaic) {
+                await FilenameSuffixTagService.ReconcileLegacyMosaicCategoriesAsync(writeConn, CancellationToken.None);
+            }
             await ExecuteAsync(writeConn, null, """
                 INSERT INTO TagSortCache(TagId,MovieCount,SortDate)
                 SELECT t.Id,COUNT(mt.MovieId),$date FROM Tags t LEFT JOIN MovieTags mt ON mt.TagId=t.Id

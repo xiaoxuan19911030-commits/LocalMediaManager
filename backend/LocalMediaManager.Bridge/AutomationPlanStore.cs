@@ -88,12 +88,13 @@ public sealed class AutomationPlanStore
                 insertSched.Transaction = tx;
                 insertSched.CommandText = """
                     INSERT OR IGNORE INTO AutomationPlanSchedules(PlanId,ScheduleKey,Name,TaskType,IsEnabled,ScheduleKind,IntervalMinutes,RunAt,DaysOfWeekMask,PayloadJson,SortOrder,CreatedAt,UpdatedAt)
-                    VALUES($planId,$key,$name,$type,1,$kind,$interval,$runAt,$days,'{}',$sort,$at,$at)
+                    VALUES($planId,$key,$name,$type,$enabled,$kind,$interval,$runAt,$days,'{}',$sort,$at,$at)
                     """;
                 insertSched.Parameters.AddWithValue("$planId", planId);
                 insertSched.Parameters.AddWithValue("$key", s.ScheduleKey);
                 insertSched.Parameters.AddWithValue("$name", s.Name);
                 insertSched.Parameters.AddWithValue("$type", plan.TaskType);
+                insertSched.Parameters.AddWithValue("$enabled", plan.DefaultEnabled ? 1 : 0);
                 insertSched.Parameters.AddWithValue("$kind", kind);
                 insertSched.Parameters.AddWithValue("$interval", s.Interval is { } interval ? (int)interval.TotalMinutes : DBNull.Value);
                 insertSched.Parameters.AddWithValue("$runAt", s.RunAt is { } runAt ? runAt.ToString("HH:mm") : DBNull.Value);
@@ -138,6 +139,20 @@ public sealed class AutomationPlanStore
             reconcile.Parameters.AddWithValue("$legacyRunAt", legacy.LegacyRunAt);
             reconcile.Parameters.AddWithValue("$legacyMask", legacy.LegacyMask);
             await reconcile.ExecuteNonQueryAsync(token);
+        }
+        await using (SqliteCommand normalizeDisabledSchedules = c.CreateCommand())
+        {
+            normalizeDisabledSchedules.Transaction = tx;
+            normalizeDisabledSchedules.CommandText = """
+                UPDATE AutomationPlanSchedules
+                   SET IsEnabled=0
+                 WHERE PlanId IN (SELECT Id FROM AutomationPlans WHERE IsBuiltIn=1 AND IsEnabled=0)
+                   AND IsEnabled=1
+                   AND LastRunAt IS NULL
+                   AND NextRunAt IS NULL
+                   AND CreatedAt = UpdatedAt
+                """;
+            await normalizeDisabledSchedules.ExecuteNonQueryAsync(token);
         }
         await tx.CommitAsync(token);
     }
