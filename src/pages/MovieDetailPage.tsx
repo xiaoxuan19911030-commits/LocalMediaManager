@@ -1169,7 +1169,7 @@ export default function MovieDetailPage() {
     const targetId = movie.id
     setBusy(true)
     screenshotTargetMovieIdRef.current = targetId
-    bridge.generateMovieImage(targetId, 'Screenshot')
+    bridge.generateMovieImage(targetId, 'Screenshot', true, true)
       .then((result) => {
         if (result.taskId > 0) {
           observeScreenshots(result.taskId)
@@ -1789,15 +1789,6 @@ export default function MovieDetailPage() {
                     {`已播 ${movie.playCount} 次`}
                   </Typography>
                 )}
-                <Button
-                  size="small"
-                  variant="outlined"
-                  startIcon={<EditRoundedIcon sx={{ fontSize: 15 }}/>}
-                  onClick={() => setMetadataEditorOpen(true)}
-                  sx={{ ml: movie.playCount > 0 ? 0.5 : 'auto', flexShrink: 0, minHeight: 28, px: 1.1, py: 0.25, fontSize: '0.78rem', whiteSpace: 'nowrap' }}
-                >
-                  编辑 / NFO
-                </Button>
               </Stack>
               <Stack direction="row" spacing={.5} sx={{ mt: .75, alignItems: 'flex-start', minWidth: 0 }}>
                 <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.7, overflowWrap: 'anywhere', minWidth: 0, flex: '0 1 auto' }}>
@@ -2018,16 +2009,6 @@ export default function MovieDetailPage() {
             <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: { xs: 'wrap', md: 'nowrap' }, width: '100%', minWidth: 0, overflowX: { md: 'auto' }, scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, '& > *': { flex: { md: '1 0 auto' }, display: 'flex', minWidth: 0 }, '& > span > .MuiButton-root': { flex: '1 1 auto' }, '& .MuiButton-root': { minWidth: 0, px: 1.1, py: 0.65, fontSize: '0.84rem', whiteSpace: 'nowrap' }, '& .MuiButton-startIcon': { mr: 0.45, ml: -0.2 }, '& .MuiButton-endIcon': { ml: 0.35, mr: -0.2 } }}>
               <Tooltip title={shortcutsEnabled ? '返回 (Esc)' : ''}><Button variant="outlined" startIcon={<ArrowBackRoundedIcon/>} onClick={() => navigate(-1)} sx={{ whiteSpace: 'nowrap' }}>返回</Button></Tooltip>
               <Tooltip title={shortcutsEnabled ? '播放影片 (P)' : ''}><Button variant="contained" startIcon={<PlayArrowRoundedIcon/>} onClick={play} sx={{ whiteSpace: 'nowrap' }}>播放影片</Button></Tooltip>
-              {capabilities.isWeb && (
-                <Button
-                  variant="outlined"
-                  endIcon={<ArrowDropDownRoundedIcon/>}
-                  onClick={(event) => setWebPlayerMenuAnchor(event.currentTarget)}
-                  sx={{ whiteSpace: 'nowrap' }}
-                >
-                  更多播放
-                </Button>
-              )}
               {!isNonStandardLibrary && <>
                 <Tooltip title={syncStageTooltip}>
                   <span>
@@ -2097,8 +2078,8 @@ export default function MovieDetailPage() {
                 transition: theme.transitions.create(['background-color', 'border-color'], { duration: theme.transitions.duration.shortest }),
                 ...(clickable ? {
                   '&:hover': {
-                    bgcolor: alpha(theme.palette.warning.main, 0.2),
-                    borderColor: 'warning.main',
+                    bgcolor: item.complete ? alpha(theme.palette.success.main, 0.18) : alpha(theme.palette.warning.main, 0.2),
+                    borderColor: item.complete ? 'success.main' : 'warning.main',
                   },
                 } : {}),
               })}
@@ -2109,6 +2090,7 @@ export default function MovieDetailPage() {
             return tip ? <Tooltip key={item.label} title={tip}>{pill}</Tooltip> : <Box key={item.label} sx={{ display: 'inline-flex' }}>{pill}</Box>
           })}
           <Divider orientation="vertical" flexItem sx={{ mx: .25, my: .25, display: { xs: 'none', sm: 'block' } }}/>
+          <Button variant="outlined" size="small" startIcon={<EditRoundedIcon/>} onClick={() => setMetadataEditorOpen(true)}>编辑 / NFO</Button>
           <Button variant="outlined" size="small" startIcon={<CameraAltRoundedIcon/>} disabled={busy || isGeneratingScreenshots} onClick={generateScreenshots}>{screenshotButtonLabel}</Button>
           <Button variant="outlined" size="small" startIcon={<DriveFileRenameOutlineRoundedIcon/>} disabled={busy || playableFiles.length === 0} onClick={openRenameDialog}>重命名</Button>
           {capabilities.canRevealLocalFile && <Button variant="outlined" size="small" startIcon={<FolderRoundedIcon/>} onClick={openMovieFolder}>打开目录</Button>}
@@ -2341,7 +2323,7 @@ export default function MovieDetailPage() {
       </DialogActions>
     </Dialog>
 
-    {capabilities.isWeb && (
+    {capabilities.isWeb && isMobile && (
       <Menu
         anchorEl={webPlayerMenuAnchor}
         open={Boolean(webPlayerMenuAnchor)}
@@ -2359,9 +2341,6 @@ export default function MovieDetailPage() {
         <MenuItem onClick={() => void openWithExternalWebPlayer('vlc')}>VLC 播放器打开</MenuItem>
         <MenuItem onClick={() => void openWithExternalWebPlayer('nplayer')}>nPlayer 打开</MenuItem>
         <MenuItem onClick={() => void openWithExternalWebPlayer('infuse')}>Infuse 打开</MenuItem>
-        {!isMobile && (
-          <MenuItem onClick={() => void openWithExternalWebPlayer('potplayer')}>PotPlayer 打开</MenuItem>
-        )}
         <Divider/>
         <MenuItem onClick={() => void openWithExternalWebPlayer('copy')}>复制播放直链</MenuItem>
       </Menu>

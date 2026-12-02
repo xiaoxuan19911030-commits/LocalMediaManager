@@ -59,6 +59,7 @@ import { buildInfo } from '@/buildInfo'
 import { defaultMovieWallDisplay, normalizeMovieWallDisplay } from '@/components/workspace/movieWallDisplay'
 import { bridge, currentClientRuntime, type ClientRuntimeSettings } from '@/services/bridge'
 import { desktopPlatform } from '@/services/desktopPlatform'
+import { buildCustomPlayerHref, loadWebDesktopPlayerConfig, saveWebDesktopPlayerConfig, type WebDesktopPlayerKind } from '@/services/externalPlayerLinks'
 import { clientCapabilities, clientPlatform, SERVER_MEDIA_STORAGE_ROOT } from '@/services/clientPlatform'
 import { flushPerformanceEvents, performanceDiagnosticsEnabled, savePerformanceDiagnosticsPreference, startBrowserPerformanceObservers } from '@/services/performanceDiagnostics'
 import { authorizeAndSelectFnosFolder, describeFolder, selectFile, selectFolder } from '@/services/pathPicker'
@@ -567,10 +568,39 @@ export default function SettingsPage() {
       capabilities.isDesktop ? bridge.clientPlaybackSettings().catch(() => undefined) : Promise.resolve(undefined),
     ])
       .then(([all, defaultValues, clientPlayback]) => {
-        const synced = clientPlayback
-          ? { ...all, playback: { ...all.playback, useSystemDefault: clientPlayback.useSystemDefault, playerPath: clientPlayback.playerPath } }
-          : all
-        setOriginal(clone(synced)); setDraft(clone(synced)); setDefaults(defaultValues); autoSaveReadyRef.current = true; setSaveState('idle')
+        let synced = all
+        if (clientPlayback) {
+          const trimmedPlayer = clientPlayback.playerPath.trim()
+          synced = {
+            ...all,
+            playback: {
+              ...all.playback,
+              useSystemDefault: clientPlayback.useSystemDefault || trimmedPlayer.length === 0,
+              playerPath: trimmedPlayer,
+            },
+          }
+        } else if (capabilities.isWeb) {
+          const webPlayer = loadWebDesktopPlayerConfig()
+          synced = {
+            ...all,
+            playback: {
+              ...all.playback,
+              webPlayerKind: webPlayer.kind,
+              webCustomPlayerTemplate: webPlayer.customTemplate,
+            },
+          }
+        }
+        const normalizedDefaults = capabilities.isWeb
+          ? {
+              ...defaultValues,
+              playback: {
+                ...defaultValues.playback,
+                webPlayerKind: 'default' as const,
+                webCustomPlayerTemplate: '',
+              },
+            }
+          : defaultValues
+        setOriginal(clone(synced)); setDraft(clone(synced)); setDefaults(normalizedDefaults); autoSaveReadyRef.current = true; setSaveState('idle')
         setMode(synced.appearance.themeMode)
         if (capabilities.canOpenLocalFolder && synced.mediaStorage.usingFallbackDefault && window.localStorage.getItem(mediaStorageFallbackNoticeKey) !== 'shown') {
           setNotice('检测到软件安装在 Windows 受保护目录。媒体资源默认保存到：我的文档\\Local Media Manager\\MediaStorage。你可以随时在：设置 → 媒体存储 修改保存位置。')
@@ -671,15 +701,30 @@ export default function SettingsPage() {
       const preparedDraft = remoteServerMode
         ? { ...effectiveDraft, mediaStorage: { ...effectiveDraft.mediaStorage, usingFallbackDefault: false } }
         : effectiveDraft
+      let nextPlaybackOverride: Partial<PlaybackSettings> | undefined
       if (capabilities.isDesktop) {
+        const trimmedPlayerPath = preparedDraft.playback.playerPath.trim()
+        const useSystemDefault = trimmedPlayerPath.length === 0
         await bridge.saveClientPlaybackSettings({
-          useSystemDefault: preparedDraft.playback.useSystemDefault,
-          playerPath: preparedDraft.playback.playerPath,
+          useSystemDefault,
+          playerPath: trimmedPlayerPath,
         })
+        nextPlaybackOverride = { useSystemDefault, playerPath: trimmedPlayerPath }
+      } else if (capabilities.isWeb) {
+        const kind = preparedDraft.playback.webPlayerKind ?? 'default'
+        const customTemplate = (preparedDraft.playback.webCustomPlayerTemplate ?? '').trim()
+        if (kind === 'custom' && customTemplate && !buildCustomPlayerHref(customTemplate, 'https://example.invalid/v.mp4')) {
+          throw new Error('自定义播放器协议格式无效，请输入如 potplayer://{url} 或 vlc:// 的协议地址。')
+        }
+        const savedWeb = saveWebDesktopPlayerConfig({ kind, customTemplate })
+        nextPlaybackOverride = {
+          webPlayerKind: savedWeb.kind,
+          webCustomPlayerTemplate: savedWeb.customTemplate,
+        }
       }
       const result = await bridge.saveAllSettings(preparedDraft, createMissingMediaStorageRoot)
-      const nextSettings = capabilities.isDesktop
-        ? { ...result.settings, playback: { ...result.settings.playback, useSystemDefault: preparedDraft.playback.useSystemDefault, playerPath: preparedDraft.playback.playerPath } }
+      const nextSettings = nextPlaybackOverride
+        ? { ...result.settings, playback: { ...result.settings.playback, ...nextPlaybackOverride } }
         : result.settings
       setOriginal(clone(nextSettings))
       window.dispatchEvent(new CustomEvent('lmm:playback-settings-updated', { detail: nextSettings.playback }))
@@ -812,7 +857,7 @@ export default function SettingsPage() {
       <AppearanceSection mode={draft.appearance.themeMode} setMode={(value) => updateDraft('appearance', { themeMode: value })}/>
       <MovieWallSection value={normalizeMovieWallDisplay(draft.movieWallDisplay ?? defaultMovieWallDisplay)} setValue={(value) => updateDraft('movieWallDisplay', normalizeMovieWallDisplay(value))}/>
     </Stack>}
-    {category === 'playback' && <PlaybackSection playback={draft.playback} setPlayback={(value) => updateDraft('playback', value)}/>}
+    {category === 'playback' && <PlaybackSection playback={draft.playback} setPlayback={(value) => updateDraft('playback', value)} isMobile={isMobile}/>}
     {category === 'data' && <DataSection overview={overview ?? emptyDataSafetyOverview} dataBackup={draft.dataBackup} setDataBackup={(value) => updateDraft('dataBackup', value)} backupPath={backupPath} setBackupPath={setBackupPath} validation={backupValidation} setValidation={setBackupValidation} setNotice={setNotice} onBackup={() => setConfirm('backup')} onRestore={() => setConfirm('restore')}/>}
     {category === 'automation' && <AutomationSection/>}
     {category === 'diagnostics' && <Stack spacing={2}>
@@ -2202,7 +2247,7 @@ function MediaStorageSection({ metaTube, setMetaTube, mediaStorage, defaults, ru
     </SurfaceSection>
   </Stack>
 }
-function PlaybackSection({ playback, setPlayback }: { playback: PlaybackSettings; setPlayback: (v: PlaybackSettings) => void }) {
+function PlaybackSection({ playback, setPlayback, isMobile }: { playback: PlaybackSettings; setPlayback: (v: PlaybackSettings) => void; isMobile: boolean }) {
   const capabilities = clientCapabilities()
   const [pickerError, setPickerError] = useState('')
   const choosePlayer = async () => {
@@ -2212,8 +2257,101 @@ function PlaybackSection({ playback, setPlayback }: { playback: PlaybackSettings
       if (selected?.path) setPlayback({ ...playback, playerPath: selected.path, useSystemDefault: false })
     } catch (reason) { setPickerError((reason as Error).message) }
   }
-  const playerName = pathBaseName(playback.playerPath, '尚未选择')
+  const hasDesktopCustomPlayer = Boolean(playback.playerPath.trim()) && !playback.useSystemDefault
+  const playerName = hasDesktopCustomPlayer ? pathBaseName(playback.playerPath, 'Windows 默认播放器') : 'Windows 默认播放器'
+  const webKind = playback.webPlayerKind ?? 'default'
+  const webTemplate = playback.webCustomPlayerTemplate ?? ''
+  const webTemplateInvalid = webKind === 'custom' && Boolean(webTemplate.trim()) && !buildCustomPlayerHref(webTemplate, 'https://example.invalid/v.mp4')
   return <SurfaceSection title="播放器设置" description="这些偏好保存在当前 LMM 数据库中，升级时随现有设置保留。"><Stack spacing={1.5}>
+    {capabilities.canUseExternalPlayer && <>
+      <SettingRow
+        label="自定义播放器"
+        description="指定 Windows 外部播放器（.exe）；未设置时自动使用 Windows 默认播放器。"
+        control={
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', width: '100%', minWidth: 0 }}>
+            <Tooltip title={hasDesktopCustomPlayer ? playback.playerPath : '当前使用 Windows 默认关联播放器'}>
+              <TextField
+                size="small"
+                fullWidth
+                value={playerName}
+                slotProps={{ input: { readOnly: true } }}
+              />
+            </Tooltip>
+            <Button variant="outlined" size="small" onClick={() => void choosePlayer()} sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
+              选择播放器
+            </Button>
+            {hasDesktopCustomPlayer && (
+              <Button
+                variant="text"
+                size="small"
+                color="inherit"
+                onClick={() => setPlayback({ ...playback, playerPath: '', useSystemDefault: true })}
+                sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+              >
+                恢复默认
+              </Button>
+            )}
+          </Stack>
+        }
+      />
+      {pickerError && <Alert severity="warning">{pickerError}</Alert>}
+      <Divider/>
+    </>}
+    {capabilities.isWeb && !isMobile && <>
+      <SettingRow
+        label="自定义播放器"
+        description="仅对当前电脑浏览器生效；未设置时使用网页内置默认播放器（不影响手机端）。"
+        control={
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', width: '100%', minWidth: 0 }}>
+            <TextField
+              select
+              size="small"
+              fullWidth
+              value={webKind}
+              onChange={(event) => {
+                const nextKind = event.target.value as WebDesktopPlayerKind
+                setPlayback({
+                  ...playback,
+                  webPlayerKind: nextKind,
+                  ...(nextKind === 'default' ? { webCustomPlayerTemplate: '' } : {}),
+                })
+              }}
+            >
+              <MenuItem value="default">默认（网页内置播放器）</MenuItem>
+              <MenuItem value="potplayer">PotPlayer</MenuItem>
+              <MenuItem value="vlc">VLC</MenuItem>
+              <MenuItem value="iina">IINA（macOS）</MenuItem>
+              <MenuItem value="native">浏览器新窗口</MenuItem>
+              <MenuItem value="custom">自定义协议模板</MenuItem>
+            </TextField>
+            {webKind !== 'default' && (
+              <Button
+                variant="text"
+                size="small"
+                color="inherit"
+                onClick={() => setPlayback({ ...playback, webPlayerKind: 'default', webCustomPlayerTemplate: '' })}
+                sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+              >
+                恢复默认
+              </Button>
+            )}
+          </Stack>
+        }
+      />
+      {webKind === 'custom' && (
+        <TextField
+          size="small"
+          fullWidth
+          label="自定义播放器协议模板"
+          placeholder="例如 potplayer://{url}、mpv://{url} 或 vlc://"
+          value={webTemplate}
+          onChange={(event) => setPlayback({ ...playback, webCustomPlayerTemplate: event.target.value })}
+          error={webTemplateInvalid}
+          helperText={webTemplateInvalid ? '请输入合法的自定义协议前缀或包含 {url} / {encodedUrl} 的模板。' : '留空时自动使用网页内置默认播放器；支持 {url} / {encodedUrl} 占位符或直接填写协议前缀。'}
+        />
+      )}
+      <Divider/>
+    </>}
     <SettingRow label="记住播放器位置" description="下次打开播放器时恢复窗口位置。" control={<SettingSwitch checked={playback.rememberPosition} onChange={event => setPlayback({ ...playback, rememberPosition: event.target.checked })}/>}/>
     <SettingRow label="记住播放器大小" description="下次打开播放器时恢复窗口尺寸。" control={<SettingSwitch checked={playback.rememberSize} onChange={event => setPlayback({ ...playback, rememberSize: event.target.checked })}/>}/>
     <SettingRow label="默认播放模式" description="选择播放器打开时的窗口模式。" control={<Box sx={{ width: { xs: 'auto', sm: 220 }, minWidth: { xs: 148, sm: 220 } }}><SegmentedControl label="" value={playback.defaultMode} options={[{ value: 'floating', label: '悬浮窗口' }, { value: 'fullscreen', label: '全屏播放' }]} onChange={defaultMode => setPlayback({ ...playback, defaultMode })}/></Box>}/>
@@ -2223,9 +2361,6 @@ function PlaybackSection({ playback, setPlayback }: { playback: PlaybackSettings
     <SettingRow label="播完自动播放下一部" description="桌面网页播放器播放结束时，自动续播合集下一集、分集下一段或列表下一部影片。" control={<SettingSwitch checked={playback.autoPlayNext} onChange={event => setPlayback({ ...playback, autoPlayNext: event.target.checked })}/>}/>
     <SettingRow label="记住播放音量" control={<SettingSwitch checked={playback.rememberVolume} onChange={event => setPlayback({ ...playback, rememberVolume: event.target.checked })}/>}/>
     <SettingRow label="默认静音播放" control={<SettingSwitch checked={playback.defaultMuted} onChange={event => setPlayback({ ...playback, defaultMuted: event.target.checked })}/>}/>
-    {capabilities.canUseExternalPlayer && <><Divider/><FormControlLabel control={<SettingSwitch checked={playback.useSystemDefault} onChange={event => setPlayback({ ...playback, useSystemDefault: event.target.checked })}/>} label="跟随 Windows 默认播放器"/>
-    {!playback.useSystemDefault && <><TextField size="small" label="指定播放器" value={playerName} slotProps={{ input: { readOnly: true } }}/><Button variant="outlined" onClick={() => void choosePlayer()}>选择播放器</Button></>}</>}
-    {pickerError && <Alert severity="warning">{pickerError}</Alert>}
   </Stack></SurfaceSection>
 }
 function MovieWallSection({ value, setValue }: { value: MovieWallDisplaySettings; setValue: (value: MovieWallDisplaySettings) => void }) {

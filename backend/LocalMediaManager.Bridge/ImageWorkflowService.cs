@@ -903,7 +903,7 @@ public sealed class ImageGenerationTaskService(
         return new(probed.Count, probed);
     }
 
-    public async Task<ImageTaskLaunchResult> EnqueueAsync(long movieId, string type, CancellationToken cancellationToken = default)
+    public async Task<ImageTaskLaunchResult> EnqueueAsync(long movieId, string type, CancellationToken cancellationToken = default, bool force = false)
     {
         string normalized = ImageWorkflowService.NormalizeType(type);
         if (!Types.Contains(normalized)) throw new ArgumentException("该图片类型不支持生成任务。");
@@ -915,7 +915,7 @@ public sealed class ImageGenerationTaskService(
             cancellationToken, ("$type", normalized), ("$movie", movieId));
         if (active > 0) return new(active, "Pending", normalized, $"{ImageWorkflowService.Label(normalized)} 生成任务已在队列中。");
 
-        string payload = JsonSerializer.Serialize(new { MovieId = movieId, Type = normalized });
+        string payload = JsonSerializer.Serialize(new { MovieId = movieId, Type = normalized, Force = force });
         await using SqliteCommand command = connection.CreateCommand();
         command.CommandText = """
             INSERT INTO Tasks(TaskType,Status,Stage,Progress,TotalItems,CompletedItems,PayloadJson,CreatedAt,UpdatedAt,CurrentMovieId)
@@ -1205,15 +1205,17 @@ public sealed class ImageGenerationTaskService(
             FfmpegPluginSettingsDto settings = await pluginSettings.ReadAsync(token);
             if (!settings.Enabled)
             {
+                if (input.Force)
+                    throw new InvalidOperationException("FFmpeg 截图工具尚未启用，请先到「设置 → 插件 → FFmpeg」启用后再生成截图。");
                 await logs.WriteAsync(taskId, "Info", "FFmpeg 截图工具已关闭，跳过图片生成。", token);
-                await CompleteAsync(taskId, input, token);
+                await CompleteAsync(taskId, input, token, "FFmpeg 截图工具已关闭，跳过图片生成。");
                 return;
             }
-            if (input.Type.Equals("Screenshot", StringComparison.OrdinalIgnoreCase) && settings.SkipWhenScreenshotsExist
+            if (input.Type.Equals("Screenshot", StringComparison.OrdinalIgnoreCase) && !input.Force && settings.SkipWhenScreenshotsExist
                 && await HasGeneratedScreenshotsAsync(input.MovieId, token))
             {
                 await logs.WriteAsync(taskId, "Info", "已有截图，按 FFmpeg 插件设置跳过生成。", token);
-                await CompleteAsync(taskId, input, token);
+                await CompleteAsync(taskId, input, token, "已有截图，按 FFmpeg 插件设置跳过生成。");
                 return;
             }
             FfmpegLookupResult lookup = !string.IsNullOrWhiteSpace(settings.ExecutablePath) && File.Exists(settings.ExecutablePath)
@@ -1268,11 +1270,24 @@ public sealed class ImageGenerationTaskService(
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadOnly, token);
         await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = "SELECT TaskType,CurrentMovieId FROM Tasks WHERE Id=$id";
+        command.CommandText = "SELECT TaskType,CurrentMovieId,PayloadJson FROM Tasks WHERE Id=$id";
         command.Parameters.AddWithValue("$id", taskId);
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
         if (!await reader.ReadAsync(token)) throw new KeyNotFoundException("图片生成任务不存在。");
-        return new(reader.GetInt64(1), reader.GetString(0));
+        bool force = false;
+        if (!reader.IsDBNull(2)) {
+            string rawPayload = reader.GetString(2);
+            if (!string.IsNullOrWhiteSpace(rawPayload)) {
+                try {
+                    using JsonDocument doc = JsonDocument.Parse(rawPayload);
+                    if (doc.RootElement.TryGetProperty("Force", out JsonElement forceEl)
+                        && forceEl.ValueKind is JsonValueKind.True or JsonValueKind.False) {
+                        force = forceEl.GetBoolean();
+                    }
+                } catch (JsonException) { }
+            }
+        }
+        return new(reader.GetInt64(1), reader.GetString(0), force);
     }
 
     private async Task<string?> ReadPrimaryVideoAsync(long movieId, CancellationToken token)
@@ -1810,10 +1825,12 @@ public sealed class ImageGenerationTaskService(
 
     private static void TryDelete(string path) { try { if (File.Exists(path)) File.Delete(path); } catch { } }
 
-    private async Task CompleteAsync(long taskId, TaskInput input, CancellationToken token)
+    private async Task CompleteAsync(long taskId, TaskInput input, CancellationToken token, string? customSummary = null)
     {
         await using SqliteConnection connection = await OpenAsync(SqliteOpenMode.ReadWrite, token);
-        string summary = $"{ImageWorkflowService.Label(input.Type)} 已生成，详情页图片缓存已刷新。";
+        string summary = string.IsNullOrWhiteSpace(customSummary)
+            ? $"{ImageWorkflowService.Label(input.Type)} 已生成，详情页图片缓存已刷新。"
+            : customSummary;
         await ExecuteAsync(connection,
             "UPDATE Tasks SET Status='Completed',Stage='Completed',Progress=100,CompletedItems=1,ResultSummary=$summary,ErrorMessage=NULL,CompletedAt=$at,UpdatedAt=$at WHERE Id=$id",
             token, ("$summary", summary), ("$at", Now()), ("$id", taskId));
@@ -1908,7 +1925,7 @@ public sealed class ImageGenerationTaskService(
     }
 
     private static string Now() => DateTimeOffset.UtcNow.ToString("O");
-    private sealed record TaskInput(long MovieId, string Type);
+    private sealed record TaskInput(long MovieId, string Type, bool Force = false);
     private sealed record ScreenshotCandidateResult(ScreenshotCandidate? Candidate, string? Error);
     private sealed record ScreenshotCandidate(int Index, string Path, double Seconds, ScreenshotQuality Quality,
         PersonDetectionResult Person, double Score, bool Filtered, string? FilterReason, bool IsRetry, int DuplicateDistance,

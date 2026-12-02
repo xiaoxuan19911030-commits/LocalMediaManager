@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
-import { buildExternalPlayerHref } from '../src/services/externalPlayerLinks.ts'
+import {
+  buildCustomPlayerHref,
+  buildExternalPlayerHref,
+  resolveWebDesktopPlayerHref,
+} from '../src/services/externalPlayerLinks.ts'
 import { buildScraperComposeYaml } from '../src/utils/scraperComposeTemplate.ts'
 
 const repoRoot = path.resolve(import.meta.dirname, '..')
@@ -52,4 +56,33 @@ test('buildExternalPlayerHref formats URL schemes cleanly', () => {
     buildExternalPlayerHref('infuse', stream),
     `infuse://x-callback-url/play?url=${encodeURIComponent(stream)}`,
   )
+  assert.equal(
+    buildExternalPlayerHref('iina', stream),
+    `iina://weblink?url=${encodeURIComponent(stream)}`,
+  )
+})
+
+test('buildCustomPlayerHref and resolveWebDesktopPlayerHref handle presets, custom templates, and default fallback', () => {
+  const stream = 'https://nas.test/api/videos/12/stream?ticket=abc'
+  assert.equal(buildCustomPlayerHref('   ', stream), null)
+  assert.equal(buildCustomPlayerHref('javascript:alert(1)', stream), null)
+  assert.equal(buildCustomPlayerHref('potplayer://{url}', stream), `potplayer://${stream}`)
+  assert.equal(
+    buildCustomPlayerHref('iina://weblink?url={encodedUrl}', stream),
+    `iina://weblink?url=${encodeURIComponent(stream)}`,
+  )
+  assert.equal(buildCustomPlayerHref('vlc://', stream), `vlc://${stream}`)
+
+  assert.deepEqual(resolveWebDesktopPlayerHref({ kind: 'default', customTemplate: '' }, stream), { mode: 'default' })
+  assert.deepEqual(resolveWebDesktopPlayerHref({ kind: 'custom', customTemplate: '' }, stream), { mode: 'default' })
+  assert.deepEqual(resolveWebDesktopPlayerHref({ kind: 'potplayer', customTemplate: '' }, stream), {
+    mode: 'scheme',
+    href: `potplayer://${stream}`,
+    label: 'potplayer',
+  })
+  assert.deepEqual(resolveWebDesktopPlayerHref({ kind: 'custom', customTemplate: 'mpv://{url}' }, stream), {
+    mode: 'scheme',
+    href: `mpv://${stream}`,
+    label: 'custom',
+  })
 })

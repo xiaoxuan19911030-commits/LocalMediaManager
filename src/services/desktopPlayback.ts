@@ -1,5 +1,6 @@
 import { bridge, currentClientRuntime, serverOrigin } from '@/services/bridge'
 import { isWebClient } from '@/services/clientPlatform'
+import { launchWebDesktopPlayer, loadWebDesktopPlayerConfig } from '@/services/externalPlayerLinks'
 import { isFnosMobileApp, tryOpenInFnosNativePlayer } from '@/services/fnosHostPlayback'
 import type { AdvancedSearchFilters, PlaybackSource } from '@/types/media'
 import { resolvePlaybackSource, type PlaybackMode } from '@/services/playbackSource'
@@ -50,6 +51,12 @@ export function clearActivePlayback() {
 function playbackMode(): PlaybackMode {
   if (isWebClient()) return 'Web'
   return currentClientRuntime()?.serverMode === 'Remote' ? 'Remote' : 'Local'
+}
+
+function isMobileWebViewport(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia('(max-width: 899.95px)').matches
+    || window.matchMedia('(pointer: coarse) and (max-height: 540px) and (max-width: 1024px)').matches
 }
 
 function isConnectivityError(error: unknown) {
@@ -143,6 +150,21 @@ export async function playMovie(movieId: number, _filters: AdvancedSearchFilters
     }
     const url = resolvePlaybackUrl(ticket.url)
     if (!url) throw new Error('Server 没有返回合法的远程播放地址。')
+    if (!movieMeta?.forceWebPlayer && !isMobileWebViewport()) {
+      const webPlayer = loadWebDesktopPlayerConfig()
+      const launched = launchWebDesktopPlayer(webPlayer, url)
+      if (launched.launched) {
+        setActivePlayback({ movieId, mediaFileId: resolvedMediaFileId, mode: 'external' })
+        const playedAt = new Date().toISOString()
+        void bridge.recordPlayback(movieId, {
+          mediaFileId: resolvedMediaFileId,
+          startedAt: playedAt,
+          endedAt: playedAt,
+          playerName: `web-desktop-${launched.label}`,
+        }).catch(() => undefined)
+        return
+      }
+    }
     let displayName = movieMeta?.code?.trim() || movieMeta?.title?.trim() || ''
     let isMultiFile = movieMeta?.isMultiFile ?? Boolean(mediaFileId)
     let lastPositionSeconds = isMultiFile ? 0 : movieMeta?.lastPositionSeconds

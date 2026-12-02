@@ -1011,8 +1011,8 @@ app.MapPost("/api/videos/{movieId:long}/images/{imageType}/upload", async (long 
     await using StagedImageUpload staged = await ImageUploadStaging.StageAsync(file, token);
     return Results.Ok(await service.ReplaceAsync(movieId, imageType, staged.Path, token, allowOverwriteLocked: force ?? false));
 }).DisableAntiforgery();
-app.MapPost("/api/videos/{movieId:long}/images/{imageType}/generate", async (long movieId, string imageType, ImageGenerationTaskService service, CancellationToken token) =>
-    Results.Ok(await service.EnqueueAsync(movieId, imageType, token)));
+app.MapPost("/api/videos/{movieId:long}/images/{imageType}/generate", async (long movieId, string imageType, bool? force, ImageGenerationTaskService service, CancellationToken token) =>
+    Results.Ok(await service.EnqueueAsync(movieId, imageType, token, force ?? false)));
 app.MapGet("/api/image-assets/{imageId:long}/delete-preview", async (long imageId, ImageWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.PreviewDeleteAsync(imageId, token)));
 app.MapPost("/api/image-assets/{imageId:long}/delete", async (long imageId, ImageDeleteCommand command, ImageWorkflowService service, CancellationToken token) =>

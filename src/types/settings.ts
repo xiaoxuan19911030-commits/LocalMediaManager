@@ -1,3 +1,5 @@
+import type { WebDesktopPlayerKind } from '@/services/externalPlayerLinks'
+
 export interface MetaTubeSettings {
   enabled: boolean; baseUrl: string; timeoutSeconds: number; downloadImages: boolean
   writeNfo: boolean; autoExecute: boolean; nonDestructive: boolean; skipRepeatedResourceFailures: boolean
@@ -28,6 +30,8 @@ export interface PlaybackSettings {
   seekForwardSeconds: number; seekBackwardSeconds: number; rememberProgress: boolean
   playbackRate: number; autoPlayNext: boolean; rememberVolume: boolean; defaultMuted: boolean; volume: number
   windowX: number; windowY: number; windowWidth: number; windowHeight: number
+  webPlayerKind?: WebDesktopPlayerKind
+  webCustomPlayerTemplate?: string
 }
 export interface ClientPlaybackSettings {
   playerPath: string

@@ -965,6 +965,74 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ForcedScreenshotGenerationSurfacesDisabledFfmpegAndBypassesSkipExisting()
+    {
+        string video = Path.Combine(root, "force-shot.mp4");
+        string existingShot = Path.Combine(root, "existing-shot.jpg");
+        await File.WriteAllBytesAsync(video, [0, 1, 2, 3, 4]);
+        await File.WriteAllBytesAsync(existingShot, CreatePng(320, 180, SKColors.SteelBlue));
+        await using (SqliteConnection connection = await Open()) {
+            string at = DateTimeOffset.UtcNow.ToString("O");
+            await Execute(connection, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(11,'FRC-011','Force',0,0,'pending','Test',$at,$at)", ("$at", at));
+            await Execute(connection, "INSERT INTO MediaFiles(Id,MovieId,FilePath,NormalizedPath,FileName,Extension,MediaType,SourceType,FileSize,ExistsState,IsPrimary,CreatedAt,UpdatedAt) VALUES(11,11,$path,$path,'force.mp4','.mp4','Video','Test',5,'Exists',1,$at,$at)", ("$path", video), ("$at", at));
+            await Execute(connection, "INSERT INTO Images(MovieId,ImageType,FilePath,IsPrimary,SourceProvider,Ownership,IsDerived,ValidationStatus,CreatedAt,UpdatedAt) VALUES(11,'Screenshot',$shot,1,'FFmpeg','Generated',1,'Valid',$at,$at)", ("$shot", existingShot), ("$at", at));
+        }
+
+        var pluginSettings = new FfmpegPluginSettingsService(Database);
+        var workflow = new ImageWorkflowService(Database, ImageRoot, Resolver());
+        var logs = new TaskLogService(Database);
+        var personDetection = new OnnxPersonDetectionService(Path.Combine(root, "missing-person.onnx"));
+        var generator = new ImageGenerationTaskService(Database, Resolver(), workflow, logs, new FfmpegLocator(Database, root), pluginSettings, personDetection);
+
+        using var cts = new CancellationTokenSource();
+        await generator.StartAsync(cts.Token);
+        try {
+            await pluginSettings.SaveAsync(FfmpegPluginSettingsService.Normalize((await pluginSettings.ReadAsync()) with { Enabled = false }));
+            ImageTaskLaunchResult forcedDisabled = await generator.EnqueueAsync(11, "Screenshot", force: true);
+            await WaitUntilAsync(async () => {
+                await using SqliteConnection check = await Open();
+                return await Scalar(check, $"SELECT COUNT(*) FROM Tasks WHERE Id={forcedDisabled.TaskId} AND Status IN ('Completed','Failed')") == 1;
+            });
+
+            ImageTaskLaunchResult batchDisabled = await generator.EnqueueAsync(11, "Screenshot", force: false);
+            await WaitUntilAsync(async () => {
+                await using SqliteConnection check = await Open();
+                return await Scalar(check, $"SELECT COUNT(*) FROM Tasks WHERE Id={batchDisabled.TaskId} AND Status IN ('Completed','Failed')") == 1;
+            });
+
+            await using (SqliteConnection verify = await Open()) {
+                Assert.Equal("Failed", await Text(verify, $"SELECT Status FROM Tasks WHERE Id={forcedDisabled.TaskId}"));
+                Assert.Contains("FFmpeg 截图工具尚未启用", await Text(verify, $"SELECT ErrorMessage FROM Tasks WHERE Id={forcedDisabled.TaskId}") ?? "");
+                Assert.Equal("Completed", await Text(verify, $"SELECT Status FROM Tasks WHERE Id={batchDisabled.TaskId}"));
+                Assert.Contains("跳过", await Text(verify, $"SELECT ResultSummary FROM Tasks WHERE Id={batchDisabled.TaskId}") ?? "");
+            }
+
+            await pluginSettings.SaveAsync(FfmpegPluginSettingsService.Normalize((await pluginSettings.ReadAsync()) with { Enabled = true, SkipWhenScreenshotsExist = true }));
+            ImageTaskLaunchResult batchSkipExisting = await generator.EnqueueAsync(11, "Screenshot", force: false);
+            await WaitUntilAsync(async () => {
+                await using SqliteConnection check = await Open();
+                return await Scalar(check, $"SELECT COUNT(*) FROM Tasks WHERE Id={batchSkipExisting.TaskId} AND Status IN ('Completed','Failed')") == 1;
+            });
+
+            ImageTaskLaunchResult forcedBypassSkip = await generator.EnqueueAsync(11, "Screenshot", force: true);
+            await WaitUntilAsync(async () => {
+                await using SqliteConnection check = await Open();
+                return await Scalar(check, $"SELECT COUNT(*) FROM Tasks WHERE Id={forcedBypassSkip.TaskId} AND Status IN ('Completed','Failed')") == 1;
+            });
+
+            await using (SqliteConnection verify2 = await Open()) {
+                Assert.Equal("Completed", await Text(verify2, $"SELECT Status FROM Tasks WHERE Id={batchSkipExisting.TaskId}"));
+                Assert.Contains("已有截图", await Text(verify2, $"SELECT ResultSummary FROM Tasks WHERE Id={batchSkipExisting.TaskId}") ?? "");
+                // Forced task bypassed SkipWhenScreenshotsExist and proceeded to FFmpeg lookup (which fails here because test sandbox has no ffmpeg.exe).
+                Assert.Equal("Failed", await Text(verify2, $"SELECT Status FROM Tasks WHERE Id={forcedBypassSkip.TaskId}"));
+            }
+        } finally {
+            cts.Cancel();
+            await generator.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task LocalRecommendedScreenshotCanResolveAsPosterSource()
     {
         string screenshot = Path.Combine(root, "recommended.jpg");

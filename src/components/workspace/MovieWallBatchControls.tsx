@@ -240,7 +240,7 @@ export function useMovieWallBatchControls({
     const item = contextMenu?.item
     closeContextMenu()
     if (item) {
-      bridge.generateMovieImage(item.dataId, type)
+      bridge.generateMovieImage(item.dataId, type, true, true)
         .then((result) => onNotice(`${result.message} 可在任务中心查看进度。`))
         .catch((reason: Error) => onNotice(reason.message))
     }

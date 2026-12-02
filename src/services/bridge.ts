@@ -419,7 +419,7 @@ export const bridge = {
   coverCrop: (movieId: number) => request<CoverCrop>(`/api/videos/${movieId}/cover-crop`),
   coverCrops: (movieIds: number[], signal?: AbortSignal) => request<Record<string, CoverCrop>>(`/api/videos/cover-crops?ids=${movieIds.join(',')}`, undefined, true, bridgeRequestTimeoutMs, signal),
   setCoverCrop: (movieId: number, mode: CoverCrop['mode']) => request<CoverCrop>(`/api/videos/${movieId}/cover-crop`, { method: 'PUT', body: JSON.stringify({ mode }) }),
-  generateMovieImage: (movieId: number, type: string, notifyGlobal = true) => request<ImageTaskLaunchResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/generate`, { method: 'POST' }, true, bridgeRequestTimeoutMs, undefined, notifyGlobal),
+  generateMovieImage: (movieId: number, type: string, notifyGlobal = true, force = false) => request<ImageTaskLaunchResult>(`/api/videos/${movieId}/images/${encodeURIComponent(type)}/generate${force ? '?force=true' : ''}`, { method: 'POST' }, true, bridgeRequestTimeoutMs, undefined, notifyGlobal),
   imageCachePreview: () => request<ImageCachePreview>('/api/images/cache/cleanup-preview'),
   cleanupImageCache: (confirmationToken: string) => request<ImageCacheCleanupResult>('/api/images/cache/cleanup', { method: 'POST', body: JSON.stringify({ confirmationToken }) }),
   rebuildImageCache: () => request<ImageCacheRebuildLaunchResult>('/api/images/cache/rebuild', { method: 'POST' }),

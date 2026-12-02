@@ -1,6 +1,5 @@
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
 import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
-import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
@@ -41,7 +40,6 @@ import { SmartImage, clearImageMemoryCacheForMovie } from '@/components/SmartIma
 import { bridge } from '@/services/bridge'
 import { invalidateCoverCrop } from '@/services/coverCropBatch'
 import { invalidateMovieImages, prefetchAssetImageTickets } from '@/services/imageResources'
-import { useTaskResult } from '@/services/useTaskResult'
 import type {
   ImageAsset,
   MovieMetadataEditorSaveCommand,
@@ -169,6 +167,7 @@ export function MovieMetadataEditorDialog({
   onImagesChanged,
 }: MovieMetadataEditorDialogProps) {
   const theme = useTheme()
+  const subtleSurface = alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.035 : 0.025)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
@@ -196,7 +195,6 @@ export function MovieMetadataEditorDialog({
   const fanartInputRef = useRef<HTMLInputElement>(null)
   const stillsInputRef = useRef<HTMLInputElement>(null)
   const screenshotsInputRef = useRef<HTMLInputElement>(null)
-  const screenshotTaskMovieRef = useRef<number | undefined>(undefined)
 
   const refreshImages = useCallback(async (targetMovieId: number, notifyParent = false, notice = '') => {
     invalidateCoverCrop(targetMovieId)
@@ -211,23 +209,6 @@ export function MovieMetadataEditorDialog({
       await onImagesChanged?.(targetMovieId, notice)
     }
   }, [onImagesChanged])
-
-  const observeScreenshots = useTaskResult(
-    () => {
-      const targetId = screenshotTaskMovieRef.current
-      screenshotTaskMovieRef.current = undefined
-      setBusyAction(null)
-      if (targetId && targetId === movieId) {
-        void refreshImages(targetId, true, '截图已生成并刷新')
-        setStatusMessage('已生成新截图')
-      }
-    },
-    (msg) => {
-      screenshotTaskMovieRef.current = undefined
-      setBusyAction(null)
-      setError(msg)
-    },
-  )
 
   useEffect(() => {
     if (!open || !movieId) return
@@ -512,29 +493,6 @@ export function MovieMetadataEditorDialog({
     }
   }
 
-  const handleGenerateScreenshot = async () => {
-    if (!movieId) return
-    setBusyAction('generate-shot')
-    setError('')
-    try {
-      screenshotTaskMovieRef.current = movieId
-      const result = await bridge.generateMovieImage(movieId, 'Screenshot', false)
-      if (result.taskId > 0) {
-        observeScreenshots(result.taskId)
-        setStatusMessage('正在后台截屏，完成后自动刷新…')
-      } else {
-        screenshotTaskMovieRef.current = undefined
-        setBusyAction(null)
-        await refreshImages(movieId, true, result.message)
-        setStatusMessage(result.message)
-      }
-    } catch (reason) {
-      screenshotTaskMovieRef.current = undefined
-      setBusyAction(null)
-      setError((reason as Error).message)
-    }
-  }
-
   const handleSave = async (goNext: boolean) => {
     if (!movieId || !draft) return
     if (!draft.title.trim() && !draft.code.trim()) {
@@ -732,7 +690,7 @@ export function MovieMetadataEditorDialog({
         </DialogTitle>
 
         {state && (
-          <Box sx={{ px: 3, py: 1, borderBottom: 1, borderColor: 'divider', bgcolor: alpha(theme.palette.action.hover, 0.35) }}>
+          <Box sx={{ px: 3, py: 1, borderBottom: 1, borderColor: 'divider', bgcolor: subtleSurface }}>
             <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
               <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
                 <Chip size="small" color={nfoBadge.color} variant={nfoBadge.color === 'default' ? 'outlined' : 'filled'} label={nfoBadge.label} sx={{ height: 22, fontWeight: 700 }} />
@@ -866,7 +824,7 @@ export function MovieMetadataEditorDialog({
                     <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>来源评分</Typography>
                     {renderLockButton('ProviderRating')}
                   </Stack>
-                  <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', height: 40, px: 1.5, borderRadius: '10px', border: 1, borderColor: 'divider', bgcolor: alpha(theme.palette.action.hover, 0.25) }}>
+                  <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', height: 40, px: 1.5, borderRadius: '10px', border: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
                     <Slider
                       size="small"
                       min={0}
@@ -883,7 +841,7 @@ export function MovieMetadataEditorDialog({
 
                 <Box>
                   <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, display: 'block', mb: 0.35 }}>个人评分</Typography>
-                  <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', height: 40, px: 1.25, borderRadius: '10px', border: 1, borderColor: 'divider', bgcolor: alpha(theme.palette.action.hover, 0.25) }}>
+                  <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', height: 40, px: 1.25, borderRadius: '10px', border: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
                     <Rating
                       size="small"
                       value={draft.userRating}
@@ -977,7 +935,7 @@ export function MovieMetadataEditorDialog({
               </Box>
 
               {/* 第 5 行：快捷特征 + 影片标签 + 我的标签 */}
-              <Box sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider', bgcolor: alpha(theme.palette.action.hover, 0.28) }}>
+              <Box sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider', bgcolor: subtleSurface }}>
                 <Stack spacing={1.25}>
                   <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
                     <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1059,7 +1017,7 @@ export function MovieMetadataEditorDialog({
               </Box>
 
               {/* 第 7 行：封面、详情图、剧照、截图 */}
-              <Box sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider', bgcolor: alpha(theme.palette.action.hover, 0.25) }}>
+              <Box sx={{ p: 1.5, borderRadius: 2, border: 1, borderColor: 'divider', bgcolor: subtleSurface }}>
                 <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ alignItems: 'flex-start' }}>
                   <Stack direction="row" spacing={1.5} sx={{ flexShrink: 0 }}>
                     {renderSingleImageSlot('封面', 'Poster', posterAsset, 96, posterInputRef)}
@@ -1090,18 +1048,6 @@ export function MovieMetadataEditorDialog({
                       </Stack>
 
                       <Stack direction="row" spacing={0.75}>
-                        {galleryTab === 'screenshots' && (
-                          <Button
-                            size="small"
-                            variant="outlined"
-                            startIcon={<CameraAltRoundedIcon sx={{ fontSize: 15 }} />}
-                            disabled={Boolean(busyAction)}
-                            onClick={() => void handleGenerateScreenshot()}
-                            sx={{ minHeight: 26, px: 1, fontSize: '0.75rem' }}
-                          >
-                            自动截屏
-                          </Button>
-                        )}
                         <Button
                           size="small"
                           variant="outlined"
@@ -1281,7 +1227,7 @@ export function MovieMetadataEditorDialog({
         </DialogContent>
 
         {state && draft && (
-          <Box sx={{ px: 3, py: 1.5, borderTop: 1, borderColor: 'divider', bgcolor: alpha(theme.palette.action.hover, 0.25) }}>
+          <Box sx={{ px: 3, py: 1.5, borderTop: 1, borderColor: 'divider', bgcolor: subtleSurface }}>
             <Stack spacing={1.25}>
               {state.nfo.hasNfo && (state.nfo.ownership !== 'LMM' || state.nfo.locked) && writeNfo && (
                 <Stack
