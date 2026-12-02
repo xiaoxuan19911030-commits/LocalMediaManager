@@ -11,9 +11,21 @@ public sealed class CompatVideoStreamTests
         string[] args = CompatVideoStreamService.BuildFfmpegArguments(@"C:\media\EKDV-693.mp4", 0, 4);
 
         Assert.Contains("+genpts+discardcorrupt", args);
-        Assert.Contains("yadif=0:-1:0,format=yuv420p", args);
+        Assert.Contains("yadif=0:-1:1,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p", args);
+        Assert.Contains("-fps_mode", args);
+        Assert.Contains("vfr", args);
+        Assert.Contains("-enc_time_base", args);
+        Assert.Contains("1/90000", args);
+        Assert.Contains("-video_track_timescale", args);
+        Assert.Contains("90000", args);
         Assert.Contains("libx264", args);
         Assert.Contains("veryfast", args);
+        Assert.Contains("-tune", args);
+        Assert.Contains("zerolatency", args);
+        Assert.Contains("-bf", args);
+        Assert.Contains("0", args);
+        Assert.Contains("-g", args);
+        Assert.Contains("15", args);
         Assert.Contains("frag_keyframe+empty_moov+default_base_moof", args);
         Assert.Contains("-f", args);
         Assert.Contains("mp4", args);

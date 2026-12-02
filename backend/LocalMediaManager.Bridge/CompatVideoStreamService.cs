@@ -35,12 +35,17 @@ public sealed class CompatVideoStreamService(
             "-map", "0:a:0?",
             "-sn",
             "-dn",
-            "-vf", "yadif=0:-1:0,format=yuv420p",
+            "-vf", "yadif=0:-1:1,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+            "-fps_mode", "vfr",
+            "-enc_time_base", "1/90000",
+            "-video_track_timescale", "90000",
             "-c:v", "libx264",
             "-preset", "veryfast",
+            "-tune", "zerolatency",
+            "-bf", "0",
             "-crf", "21",
-            "-g", "48",
-            "-keyint_min", "48",
+            "-g", "15",
+            "-keyint_min", "15",
             "-sc_threshold", "0",
             "-threads", safeThreads.ToString(CultureInfo.InvariantCulture),
             "-c:a", "aac",
@@ -138,14 +143,16 @@ public sealed class CompatVideoStreamService(
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers["X-LMM-Playback-Mode"] = "compat-transcode";
             context.Response.Headers["Accept-Ranges"] = "none";
+            context.Response.Headers["X-Accel-Buffering"] = "no";
 
             await context.Response.Body.WriteAsync(buffer.AsMemory(0, firstRead), sessionCts.Token);
+            await context.Response.Body.FlushAsync(sessionCts.Token);
             while (true) {
                 int read = await stdout.ReadAsync(buffer.AsMemory(0, buffer.Length), sessionCts.Token);
                 if (read == 0) break;
                 await context.Response.Body.WriteAsync(buffer.AsMemory(0, read), sessionCts.Token);
+                await context.Response.Body.FlushAsync(sessionCts.Token);
             }
-            await context.Response.Body.FlushAsync(sessionCts.Token);
         } catch (OperationCanceledException) {
             // Client aborted, seeked to a new timestamp, or switched back to original stream.
         } catch (IOException) when (sessionCts.IsCancellationRequested || requestAborted.IsCancellationRequested) {

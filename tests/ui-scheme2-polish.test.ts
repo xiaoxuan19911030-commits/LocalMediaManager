@@ -189,7 +189,15 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(cinemaPlayer, /防抖/)
   assert.match(cinemaPlayer, /外部打开/)
   assert.match(cinemaPlayer, /compat=1/)
+  assert.match(cinemaPlayer, /computeAspectBounds/)
+  assert.match(cinemaPlayer, /lmm\.portraitPlayerRect\.v1/)
+  assert.match(cinemaPlayer, /preload=\{compatMode \? 'auto' : 'metadata'\}/)
+  assert.match(cinemaPlayer, /正在启动防抖兼容播放/)
   assert.doesNotMatch(cinemaPlayer, /opacity:\s*paused\s*\?\s*1\s*:\s*0/)
+
+  const compatStream = read('backend/LocalMediaManager.Bridge/CompatVideoStreamService.cs')
+  assert.match(compatStream, /X-Accel-Buffering/)
+  assert.match(compatStream, /FlushAsync/)
 
   const movieWall = read('src/components/workspace/MovieWall.tsx')
   const metadataHealth = read('src/features/metadataHealth.ts')

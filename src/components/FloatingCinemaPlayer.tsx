@@ -26,12 +26,97 @@ import type { PlaybackSettings } from '@/types/settings'
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
 const DEFAULT_ASPECT = 16 / 9
+const PORTRAIT_RECT_STORAGE_KEY = 'lmm.portraitPlayerRect.v1'
 
 export interface PlayerWindowRect {
   x: number
   y: number
   width: number
   height: number
+}
+
+const roundEven = (val: number) => Math.max(2, Math.round(val / 2) * 2)
+const floorEven = (val: number) => Math.max(2, Math.floor(val / 2) * 2)
+
+export function computeAspectBounds(
+  aspect: number,
+  viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280,
+  viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 720,
+) {
+  const safeAspect = Number.isFinite(aspect) ? Math.min(3.0, Math.max(0.4, aspect)) : DEFAULT_ASPECT
+  const availW = Math.max(240, floorEven(viewportWidth - 16))
+  const availH = Math.max(200, floorEven(viewportHeight - 16))
+  const maxW = Math.max(160, Math.min(availW, floorEven(availH * safeAspect)))
+  const desiredMinW = safeAspect < 1 ? 240 : 420
+  const minW = Math.min(desiredMinW, maxW)
+  return { safeAspect, availW, availH, minW, maxW }
+}
+
+function readSavedPortraitRect(): PlayerWindowRect | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(PORTRAIT_RECT_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<PlayerWindowRect>
+    if (
+      typeof parsed.width === 'number' && parsed.width > 0
+      && typeof parsed.height === 'number' && parsed.height > 0
+    ) {
+      return {
+        x: typeof parsed.x === 'number' ? parsed.x : 0,
+        y: typeof parsed.y === 'number' ? parsed.y : 0,
+        width: parsed.width,
+        height: parsed.height,
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return null
+}
+
+function savePortraitRect(rect: PlayerWindowRect) {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(PORTRAIT_RECT_STORAGE_KEY, JSON.stringify({
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    }))
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function computeInitialRectForAspect(
+  aspect: number,
+  landscapeRect: PlayerWindowRect,
+  rememberSize: boolean,
+  rememberPosition: boolean,
+  viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280,
+  viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 720,
+): PlayerWindowRect {
+  const { safeAspect, availH } = computeAspectBounds(aspect, viewportWidth, viewportHeight)
+  if (safeAspect >= 1) {
+    return fitAspectRect(landscapeRect, safeAspect, viewportWidth, viewportHeight)
+  }
+  const savedPortrait = rememberSize ? readSavedPortraitRect() : null
+  const targetH = savedPortrait?.height && savedPortrait.height >= 240
+    ? savedPortrait.height
+    : Math.round(Math.min(availH * 0.82, 760))
+  const targetW = savedPortrait?.width && savedPortrait.width >= 200
+    ? savedPortrait.width
+    : Math.round(targetH * safeAspect)
+  const hasPos = Boolean(rememberPosition && savedPortrait && (savedPortrait.x !== 0 || savedPortrait.y !== 0))
+  const centeredX = Math.max(8, Math.round((viewportWidth - targetW) / 2))
+  const centeredY = Math.max(8, Math.round((viewportHeight - targetH) / 2))
+  return fitAspectRect({
+    x: hasPos ? savedPortrait!.x : centeredX,
+    y: hasPos ? savedPortrait!.y : centeredY,
+    width: targetW,
+    height: targetH,
+  }, safeAspect, viewportWidth, viewportHeight)
 }
 
 export interface FloatingCinemaPlayerProps {
@@ -78,21 +163,21 @@ function buildStreamSrc(baseUrl: string, compat: boolean, startSeconds: number):
   }
 }
 
-export function fitAspectRect(rect: PlayerWindowRect, aspect: number): PlayerWindowRect {
-  const safeAspect = Number.isFinite(aspect) ? Math.min(2.8, Math.max(0.45, aspect)) : DEFAULT_ASPECT
-  const availW = Math.max(320, window.innerWidth - 16)
-  const availH = Math.max(200, window.innerHeight - 16)
-  const minW = Math.min(460, availW)
-  const roundEven = (val: number) => Math.max(2, Math.round(val / 2) * 2)
-  let width = roundEven(Math.min(Math.max(rect.width, minW), availW))
+export function fitAspectRect(
+  rect: PlayerWindowRect,
+  aspect: number,
+  viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280,
+  viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 720,
+): PlayerWindowRect {
+  const { safeAspect, availH, minW, maxW } = computeAspectBounds(aspect, viewportWidth, viewportHeight)
+  let width = roundEven(Math.min(Math.max(rect.width, minW), maxW))
   let height = roundEven(width / safeAspect)
   if (height > availH) {
-    height = roundEven(Math.min(availH, Math.floor(availH / 2) * 2))
-    width = roundEven(Math.min(availW, Math.max(minW, height * safeAspect)))
-    height = roundEven(Math.min(availH, width / safeAspect))
+    height = availH
+    width = Math.max(160, Math.min(maxW, floorEven(height * safeAspect)))
   }
-  const x = Math.min(Math.max(8, Math.round(rect.x)), Math.max(8, window.innerWidth - width - 8))
-  const y = Math.min(Math.max(8, Math.round(rect.y)), Math.max(8, window.innerHeight - height - 8))
+  const x = Math.min(Math.max(8, Math.round(rect.x)), Math.max(8, viewportWidth - width - 8))
+  const y = Math.min(Math.max(8, Math.round(rect.y)), Math.max(8, viewportHeight - height - 8))
   return { x, y, width, height }
 }
 
@@ -122,8 +207,13 @@ export function FloatingCinemaPlayer({
   const timeTextRef = useRef<HTMLSpanElement | null>(null)
   const playbackSettingsRef = useRef(playbackSettings)
   playbackSettingsRef.current = playbackSettings
+  const initialRectRef = useRef(initialRect)
+  initialRectRef.current = initialRect
 
   const [videoAspect, setVideoAspect] = useState(DEFAULT_ASPECT)
+  const videoAspectRef = useRef(videoAspect)
+  videoAspectRef.current = videoAspect
+  const lastAspectKindRef = useRef<'landscape' | 'portrait'>('landscape')
   const [rect, setRect] = useState<PlayerWindowRect>(() => fitAspectRect(initialRect, DEFAULT_ASPECT))
   const rectRef = useRef(rect)
   rectRef.current = rect
@@ -138,6 +228,7 @@ export function FloatingCinemaPlayer({
   const scrubbingPreviewTimeRef = useRef<number | null>(null)
 
   const [compatMode, setCompatMode] = useState(false)
+  const [compatLoading, setCompatLoading] = useState(false)
   const [compatSeek, setCompatSeek] = useState<{ start: number; nonce: number }>({ start: 0, nonce: 0 })
   const [externalMenuOpen, setExternalMenuOpen] = useState(false)
 
@@ -161,6 +252,12 @@ export function FloatingCinemaPlayer({
   const clickTimerRef = useRef<number | undefined>(undefined)
   const lastPositionSaveRef = useRef(0)
 
+  const compactBar = !isFullscreen && rect.width < 460
+  const ultraCompactBar = !isFullscreen && rect.width < 340
+  const hideExternalText = !isFullscreen && rect.width < 360
+  const ultraCompactBarRef = useRef(ultraCompactBar)
+  ultraCompactBarRef.current = ultraCompactBar
+
   const queueLength = playback.queue?.length ?? 0
   const queueIndex = playback.queueIndex ?? 0
   const hasPrevInQueue = queueLength > 1 && queueIndex > 0
@@ -172,6 +269,14 @@ export function FloatingCinemaPlayer({
   )
   const videoRenderKey = compatMode ? `${activeVideoSrc}#${compatSeek.nonce}` : playback.url
 
+  const persistWindowRect = useCallback((nextRect: PlayerWindowRect) => {
+    if (videoAspectRef.current < 1) {
+      savePortraitRect(nextRect)
+      return
+    }
+    onPersistRect(nextRect)
+  }, [onPersistRect])
+
   const syncTimelineDom = useCallback((nextTime = currentTimeRef.current, nextDuration = durationRef.current, nextBuffered = bufferedPercentRef.current) => {
     currentTimeRef.current = nextTime
     durationRef.current = nextDuration
@@ -181,13 +286,19 @@ export function FloatingCinemaPlayer({
     const playedPct = safeDur > 0 ? Math.min(100, Math.max(0, (safeTime / safeDur) * 100)) : 0
     if (playedBarRef.current) playedBarRef.current.style.width = `${playedPct}%`
     if (bufferedBarRef.current) bufferedBarRef.current.style.width = `${Math.min(100, Math.max(0, nextBuffered))}%`
-    if (timeTextRef.current) timeTextRef.current.textContent = `${formatMediaTime(safeTime)} / ${formatMediaTime(safeDur)}`
+    if (timeTextRef.current) {
+      timeTextRef.current.textContent = ultraCompactBarRef.current
+        ? formatMediaTime(safeTime)
+        : `${formatMediaTime(safeTime)} / ${formatMediaTime(safeDur)}`
+    }
   }, [])
 
   useEffect(() => {
+    lastAspectKindRef.current = 'landscape'
     setVideoAspect(DEFAULT_ASPECT)
-    setRect(fitAspectRect(initialRect, DEFAULT_ASPECT))
+    setRect(fitAspectRect(initialRectRef.current, DEFAULT_ASPECT))
     setCompatMode(false)
+    setCompatLoading(false)
     setCompatSeek({ start: 0, nonce: 0 })
     setExternalMenuOpen(false)
     pendingRestoreTimeRef.current = null
@@ -206,6 +317,17 @@ export function FloatingCinemaPlayer({
   }, [playback.url, syncTimelineDom])
 
   useEffect(() => {
+    const nextKind = videoAspect < 1 ? 'portrait' : 'landscape'
+    if (nextKind !== lastAspectKindRef.current) {
+      lastAspectKindRef.current = nextKind
+      setRect(computeInitialRectForAspect(
+        videoAspect,
+        initialRectRef.current,
+        playbackSettingsRef.current.rememberSize,
+        playbackSettingsRef.current.rememberPosition,
+      ))
+      return
+    }
     setRect(prev => fitAspectRect(prev, videoAspect))
   }, [videoAspect])
 
@@ -328,10 +450,15 @@ export function FloatingCinemaPlayer({
     const video = videoRef.current
     if (!video) return
     const baseCurrent = compatMode ? compatSeek.start + (Number.isFinite(video.currentTime) ? video.currentTime : 0) : video.currentTime
-    const effectiveDur = compatMode ? (knownDurationRef.current > 0 ? knownDurationRef.current : Infinity) : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity)
+    const knownDur = knownDurationRef.current > 0 ? knownDurationRef.current : durationRef.current
+    const effectiveDur = compatMode
+      ? (knownDur > 0 ? knownDur : Infinity)
+      : (Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity)
     const nextTime = Math.max(0, Math.min(effectiveDur, baseCurrent + deltaSeconds))
     if (compatMode) {
-      const targetSec = Math.floor(nextTime)
+      const maxStart = Number.isFinite(effectiveDur) && effectiveDur > 3 ? Math.floor(effectiveDur - 2) : Infinity
+      const targetSec = Math.max(0, Math.min(Math.floor(nextTime), maxStart))
+      setCompatLoading(true)
       setCompatSeek(prev => ({ start: targetSec, nonce: prev.nonce + 1 }))
       syncTimelineDom(targetSec, durationRef.current, 0)
     } else {
@@ -355,13 +482,17 @@ export function FloatingCinemaPlayer({
     onPlayerError('')
     setPaused(false)
     if (nextCompat) {
-      const startSec = Math.max(0, Math.floor(currentEffective))
+      const effectiveDur = knownDurationRef.current || durationRef.current
+      const maxStart = Number.isFinite(effectiveDur) && effectiveDur > 3 ? Math.floor(effectiveDur - 2) : Infinity
+      const startSec = Math.max(0, Math.min(Math.floor(currentEffective), maxStart))
       pendingRestoreTimeRef.current = null
+      setCompatLoading(true)
       setCompatSeek(prev => ({ start: startSec, nonce: prev.nonce + 1 }))
       setCompatMode(true)
-      syncTimelineDom(startSec, knownDurationRef.current || durationRef.current, 0)
+      syncTimelineDom(startSec, effectiveDur, 0)
       showHud('防抖兼容模式已开启（FFmpeg 实时反交错）')
     } else {
+      setCompatLoading(false)
       pendingRestoreTimeRef.current = currentEffective
       setCompatMode(false)
       setCompatSeek({ start: 0, nonce: 0 })
@@ -528,7 +659,7 @@ export function FloatingCinemaPlayer({
       dragHost.removeEventListener('pointermove', onMove)
       dragHost.removeEventListener('pointerup', onUp)
       dragHost.removeEventListener('pointercancel', onUp)
-      onPersistRect(rectRef.current)
+      persistWindowRect(rectRef.current)
     }
     dragHost.addEventListener('pointermove', onMove)
     dragHost.addEventListener('pointerup', onUp)
@@ -540,22 +671,29 @@ export function FloatingCinemaPlayer({
     event.preventDefault()
     event.stopPropagation()
     const startX = event.clientX
+    const startY = event.clientY
     const origin = rectRef.current
+    const safeAspect = Number.isFinite(videoAspect) ? Math.min(3.0, Math.max(0.4, videoAspect)) : DEFAULT_ASPECT
     const handle = event.currentTarget
     handle.setPointerCapture(event.pointerId)
     const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX
+      const dy = ev.clientY - startY
+      const widthFromX = origin.width + dx
+      const widthFromY = (origin.height + dy) * safeAspect
+      const nextWidth = Math.abs(dx) >= Math.abs(dy * safeAspect) ? widthFromX : widthFromY
       const next = fitAspectRect({
         ...origin,
-        width: origin.width + (ev.clientX - startX),
-        height: Math.round((origin.width + (ev.clientX - startX)) / videoAspect),
-      }, videoAspect)
+        width: nextWidth,
+        height: Math.round(nextWidth / safeAspect),
+      }, safeAspect)
       setRect(next)
     }
     const onUp = () => {
       handle.removeEventListener('pointermove', onMove)
       handle.removeEventListener('pointerup', onUp)
       handle.removeEventListener('pointercancel', onUp)
-      onPersistRect(rectRef.current)
+      persistWindowRect(rectRef.current)
     }
     handle.addEventListener('pointermove', onMove)
     handle.addEventListener('pointerup', onUp)
@@ -576,7 +714,9 @@ export function FloatingCinemaPlayer({
       scrubbingPreviewTimeRef.current = nextTime
       syncTimelineDom(nextTime, effectiveDur, bufferedPercentRef.current)
       if (commitCompatSeek) {
-        const startSec = Math.floor(nextTime)
+        const maxStart = effectiveDur > 3 ? Math.floor(effectiveDur - 2) : Infinity
+        const startSec = Math.max(0, Math.min(Math.floor(nextTime), maxStart))
+        setCompatLoading(true)
         setCompatSeek(prev => ({ start: startSec, nonce: prev.nonce + 1 }))
       }
     } else {
@@ -705,12 +845,25 @@ export function FloatingCinemaPlayer({
         key={videoRenderKey}
         crossOrigin="anonymous"
         src={activeVideoSrc}
-        preload="metadata"
+        preload={compatMode ? 'auto' : 'metadata'}
         autoPlay
         playsInline
         onPlay={() => {
           setPaused(false)
           onPlaybackStarted()
+        }}
+        onPlaying={() => {
+          setCompatLoading(false)
+          setPaused(false)
+        }}
+        onLoadedData={() => {
+          setCompatLoading(false)
+        }}
+        onCanPlay={(event) => {
+          setCompatLoading(false)
+          if (compatMode && !paused && event.currentTarget.paused) {
+            void event.currentTarget.play().catch(() => undefined)
+          }
         }}
         onPause={() => {
           setPaused(true)
@@ -796,7 +949,10 @@ export function FloatingCinemaPlayer({
             syncTimelineDom(currentTimeRef.current, effectiveDur, Math.min(100, Math.max(0, (end / effectiveDur) * 100)))
           }
         }}
-        onError={(event) => onPlayerError(formatVideoError(event.currentTarget))}
+        onError={(event) => {
+          setCompatLoading(false)
+          onPlayerError(formatVideoError(event.currentTarget))
+        }}
         onEnded={onEnded}
         style={{
           width: '100%',
@@ -817,14 +973,14 @@ export function FloatingCinemaPlayer({
           left: 0,
           right: 0,
           height: 48,
-          px: 1.75,
+          px: compactBar ? 1 : 1.75,
           pt: 1,
           pb: 1.25,
           background: 'linear-gradient(180deg, rgba(0, 0, 0, 0.44) 0%, rgba(0, 0, 0, 0.14) 68%, transparent 100%)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 1.25,
+          gap: compactBar ? 0.6 : 1.25,
           cursor: isFullscreen ? 'default' : 'move',
           zIndex: 5,
           opacity: showOverlay ? 1 : 0,
@@ -872,7 +1028,7 @@ export function FloatingCinemaPlayer({
               }}
               sx={{
                 height: 28,
-                px: 0.75,
+                px: hideExternalText ? 0.6 : 0.75,
                 gap: 0.4,
                 borderRadius: '7px',
                 fontSize: 11.5,
@@ -882,7 +1038,7 @@ export function FloatingCinemaPlayer({
               }}
             >
               <OpenInNewRoundedIcon sx={{ fontSize: 15 }} />
-              <span>外部打开</span>
+              {!hideExternalText && <span>外部打开</span>}
             </ButtonBase>
 
             {!clientCapabilities().isDesktop && externalMenuOpen && (
@@ -1006,8 +1162,38 @@ export function FloatingCinemaPlayer({
         </Box>
       </Box>
 
+      {/* Compat stream initializing/seeking spinner (unmounted when loaded) */}
+      {compatLoading && !playerError && (
+        <Box
+          sx={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            transform: 'translate(-50%, -50%)',
+            zIndex: 6,
+            pointerEvents: 'none',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1.1,
+            px: 1.6,
+            py: 0.9,
+            borderRadius: 999,
+            bgcolor: 'rgba(10, 14, 22, 0.84)',
+            border: '1px solid rgba(255,255,255,0.2)',
+            color: '#fff',
+            fontSize: 12,
+            fontWeight: 700,
+            whiteSpace: 'nowrap',
+            boxShadow: '0 10px 26px rgba(0,0,0,0.45)',
+          }}
+        >
+          <CircularProgress size={16} color="inherit" />
+          <span>正在启动防抖兼容播放…</span>
+        </Box>
+      )}
+
       {/* Center play badge when paused (unmounted during playback so hardware video overlay stays undisturbed) */}
-      {paused && !playerError && (
+      {paused && !compatLoading && !playerError && (
         <Box
           sx={{
             position: 'absolute',
@@ -1173,7 +1359,7 @@ export function FloatingCinemaPlayer({
           right: 0,
           bottom: 0,
           zIndex: 5,
-          px: 1.75,
+          px: compactBar ? 0.9 : 1.75,
           pt: 2.25,
           pb: 1,
           background: 'linear-gradient(0deg, rgba(0, 0, 0, 0.56) 0%, rgba(0, 0, 0, 0.18) 65%, transparent 100%)',
@@ -1280,9 +1466,9 @@ export function FloatingCinemaPlayer({
           </Box>
         </Box>
 
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: compactBar ? 0.5 : 1 }}>
           {/* Bottom-left: Play/Pause (+ Prev/Next if multi-part) + Timestamp */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.35, minWidth: 0 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: compactBar ? 0.2 : 0.35, minWidth: 0 }}>
             <ButtonBase
               title="播放 / 暂停 (Space)"
               aria-label="播放 / 暂停"
@@ -1290,7 +1476,7 @@ export function FloatingCinemaPlayer({
               sx={{
                 height: 28,
                 minWidth: 28,
-                px: 0.75,
+                px: compactBar ? 0.5 : 0.75,
                 borderRadius: '7px',
                 color: 'rgba(255,255,255,0.95)',
                 '&:hover': { bgcolor: 'rgba(255,255,255,0.18)', color: '#fff' },
@@ -1338,20 +1524,22 @@ export function FloatingCinemaPlayer({
               component="span"
               ref={timeTextRef}
               sx={{
-                ml: 0.5,
-                fontSize: 12,
+                ml: compactBar ? 0.25 : 0.5,
+                fontSize: ultraCompactBar ? 11 : 12,
                 fontFamily: 'ui-monospace, monospace',
                 color: 'rgba(255,255,255,0.92)',
                 whiteSpace: 'nowrap',
                 textShadow: '0 1px 3px rgba(0,0,0,0.72)',
               }}
             >
-              {`${formatMediaTime(currentTimeRef.current)} / ${formatMediaTime(duration)}`}
+              {ultraCompactBar
+                ? formatMediaTime(currentTimeRef.current)
+                : `${formatMediaTime(currentTimeRef.current)} / ${formatMediaTime(duration)}`}
             </Typography>
           </Box>
 
           {/* Bottom-right: Screenshot · Compat Mode · Speed · Volume · Fullscreen */}
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.4, flexShrink: 0 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: compactBar ? 0.2 : 0.4, flexShrink: 0 }}>
             <ButtonBase
               disabled={capturingShot}
               title="一键截图并置顶锁定 (S)"
@@ -1359,7 +1547,7 @@ export function FloatingCinemaPlayer({
               onClick={() => void captureScreenshot()}
               sx={{
                 height: 28,
-                px: 0.85,
+                px: compactBar ? 0.6 : 0.85,
                 gap: 0.5,
                 borderRadius: '7px',
                 fontSize: 12,
@@ -1374,19 +1562,19 @@ export function FloatingCinemaPlayer({
               ) : (
                 <CameraAltRoundedIcon sx={{ fontSize: 16 }} />
               )}
-              <span>截图</span>
+              {!compactBar && <span>截图</span>}
             </ButtonBase>
 
             <ButtonBase
               title={compatMode
-                ? '防抖兼容模式已开启（服务端 FFmpeg 实时反交错），点击切回原画直出'
+                ? '防抖兼容模式已开启（服务端 FFmpeg 实时去抖），点击切回原画直出'
                 : '遇到画面抖动、花屏或无法硬解时点击开启防抖兼容模式'}
               aria-label="防抖兼容模式"
               aria-pressed={compatMode}
               onClick={() => toggleCompatMode()}
               sx={{
                 height: 28,
-                px: 0.8,
+                px: compactBar ? 0.6 : 0.8,
                 gap: 0.4,
                 borderRadius: '7px',
                 fontSize: 11.5,
@@ -1398,7 +1586,7 @@ export function FloatingCinemaPlayer({
               }}
             >
               {compatMode ? <TuneRoundedIcon sx={{ fontSize: 15 }} /> : <HighQualityRoundedIcon sx={{ fontSize: 15 }} />}
-              <span>{compatMode ? '防抖 · 开' : '原画'}</span>
+              {!compactBar && <span>{compatMode ? '防抖 · 开' : '原画'}</span>}
             </ButtonBase>
 
             <Box sx={{ position: 'relative' }}>
