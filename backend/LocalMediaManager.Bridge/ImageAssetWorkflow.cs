@@ -234,7 +234,9 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                    ,FilePath
               FROM Images
              WHERE MovieId=$movie AND {DisplayImagePredicate}
-             ORDER BY IsLocked DESC,IsPrimary DESC,Id
+             ORDER BY CASE WHEN ImageType='Screenshot' AND (IsLocked=1 OR Ownership='User') THEN 1 ELSE 0 END DESC,
+                      IsLocked DESC,IsPrimary DESC,
+                      CASE WHEN ImageType='Screenshot' AND (IsLocked=1 OR Ownership='User') THEN -Id ELSE Id END
             """;
         command.Parameters.AddWithValue("$movie", movieId);
         var items = new List<ImageAssetDto>();
@@ -288,7 +290,9 @@ public sealed class ImageAssetService(string databasePath, string imageRoot, Cov
                 SELECT Id,ImageType,FilePath,ValidationStatus
                   FROM Images
                  WHERE MovieId=$movie AND {ActiveImagePredicate}
-                 ORDER BY IsLocked DESC,IsPrimary DESC,Id
+                 ORDER BY CASE WHEN ImageType='Screenshot' AND (IsLocked=1 OR Ownership='User') THEN 1 ELSE 0 END DESC,
+                          IsLocked DESC,IsPrimary DESC,
+                          CASE WHEN ImageType='Screenshot' AND (IsLocked=1 OR Ownership='User') THEN -Id ELSE Id END
                 """;
             command.Parameters.AddWithValue("$movie", movieId);
             await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);

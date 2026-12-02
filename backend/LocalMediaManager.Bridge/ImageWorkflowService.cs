@@ -47,7 +47,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
                 cancellationToken, ("$movie", movieId), ("$type", normalized)) > 0)
             throw new InvalidOperationException("该类型图片已锁定，请先解除锁定再替换。");
 
-        string suffix = $"user-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
+        string suffix = $"user-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}-{Guid.NewGuid().ToString("N")[..4]}";
         string target = (await pathResolver.ResolveForMovieAsync(movieId, normalized, Extension(validation.ContentType), null, suffix, cancellationToken)).FullPath;
         pathResolver.EnsureDirectoryForWrite(target);
         // Copy outside SQLite write transaction so slow NAS file I/O never holds the DB write lock.
@@ -525,7 +525,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
         await using (SqliteCommand oldQuery = connection.CreateCommand())
         {
             oldQuery.Transaction = transaction;
-            oldQuery.CommandText = "SELECT FilePath,FileHash,COALESCE(FileSize,0) FROM Images WHERE MovieId=$movie AND ImageType='Screenshot' AND SourceProvider='GeneratedCover' AND FilePath IS NOT NULL";
+            oldQuery.CommandText = "SELECT FilePath,FileHash,COALESCE(FileSize,0) FROM Images WHERE MovieId=$movie AND ImageType='Screenshot' AND SourceProvider='GeneratedCover' AND IsLocked=0 AND COALESCE(Ownership,'')<>'User' AND FilePath IS NOT NULL";
             oldQuery.Parameters.AddWithValue("$movie", movieId);
             await using SqliteDataReader reader = await oldQuery.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -536,7 +536,7 @@ public sealed partial class ImageWorkflowService(string databasePath, string ima
             }
         }
         await ExecuteAsync(connection, transaction,
-            "DELETE FROM Images WHERE MovieId=$movie AND ImageType='Screenshot' AND SourceProvider='GeneratedCover'",
+            "DELETE FROM Images WHERE MovieId=$movie AND ImageType='Screenshot' AND SourceProvider='GeneratedCover' AND IsLocked=0 AND COALESCE(Ownership,'')<>'User'",
             cancellationToken, ("$movie", movieId));
         foreach ((string path, ImageValidationResult validation) in validated)
         {

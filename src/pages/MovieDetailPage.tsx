@@ -54,7 +54,7 @@ import {
 } from '@mui/material'
 import { useMobileLayout } from '@/hooks/useMobileLayout'
 import { alpha } from '@mui/material/styles'
-import type { ReactNode, WheelEvent, MouseEvent as ReactMouseEvent } from 'react'
+import type { PointerEvent as ReactPointerEvent, ReactNode, WheelEvent, MouseEvent as ReactMouseEvent } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { RenamePreviewDialog } from '@/components/RenamePreviewDialog'
@@ -275,10 +275,70 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
   busy?: boolean
 }) {
   const railRef = useRef<HTMLDivElement | null>(null)
+  const trackRef = useRef<HTMLDivElement | null>(null)
+  const [scrollMetrics, setScrollMetrics] = useState({ canScroll: false, thumbPercent: 100, thumbLeftPercent: 0 })
+  const [draggingScroll, setDraggingScroll] = useState(false)
+
   useEffect(() => {
     const active = railRef.current?.querySelector<HTMLElement>('[data-active-thumb="true"]')
     active?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
   }, [activeImageUrl, imageTab])
+
+  useEffect(() => {
+    const rail = railRef.current
+    if (!rail) return
+    const syncScroll = () => {
+      const maxScroll = rail.scrollWidth - rail.clientWidth
+      if (maxScroll <= 2 || rail.scrollWidth <= 0) {
+        setScrollMetrics(prev => prev.canScroll ? { canScroll: false, thumbPercent: 100, thumbLeftPercent: 0 } : prev)
+        return
+      }
+      const thumbPercent = Math.max(12, Math.min(100, (rail.clientWidth / rail.scrollWidth) * 100))
+      const thumbLeftPercent = (rail.scrollLeft / maxScroll) * (100 - thumbPercent)
+      setScrollMetrics({ canScroll: true, thumbPercent, thumbLeftPercent })
+    }
+    syncScroll()
+    rail.addEventListener('scroll', syncScroll, { passive: true })
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(syncScroll) : undefined
+    observer?.observe(rail)
+    return () => {
+      rail.removeEventListener('scroll', syncScroll)
+      observer?.disconnect()
+    }
+  }, [displayedImages.length, imageTab])
+
+  const handleTrackPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const rail = railRef.current
+    const track = trackRef.current
+    if (!rail || !track) return
+    const maxScroll = rail.scrollWidth - rail.clientWidth
+    if (maxScroll <= 2) return
+    event.preventDefault()
+    const trackRect = track.getBoundingClientRect()
+    const thumbWidth = Math.max(36, (scrollMetrics.thumbPercent / 100) * trackRect.width)
+    const currentThumbLeft = (scrollMetrics.thumbLeftPercent / 100) * trackRect.width
+    const clickX = event.clientX - trackRect.left
+    const insideThumb = clickX >= currentThumbLeft && clickX <= currentThumbLeft + thumbWidth
+    const grabOffset = insideThumb ? clickX - currentThumbLeft : thumbWidth / 2
+    const applyClientX = (clientX: number) => {
+      const movable = Math.max(1, trackRect.width - thumbWidth)
+      const leftPx = Math.max(0, Math.min(movable, clientX - trackRect.left - grabOffset))
+      rail.scrollLeft = (leftPx / movable) * maxScroll
+    }
+    if (!insideThumb) applyClientX(event.clientX)
+    setDraggingScroll(true)
+    track.setPointerCapture(event.pointerId)
+    const onMove = (ev: PointerEvent) => applyClientX(ev.clientX)
+    const onUp = () => {
+      setDraggingScroll(false)
+      track.removeEventListener('pointermove', onMove)
+      track.removeEventListener('pointerup', onUp)
+      track.removeEventListener('pointercancel', onUp)
+    }
+    track.addEventListener('pointermove', onMove)
+    track.addEventListener('pointerup', onUp)
+    track.addEventListener('pointercancel', onUp)
+  }
 
   return <Box>
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', mb: .5, flexWrap: 'wrap' }}>
@@ -317,6 +377,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
     <Box ref={railRef} onWheel={horizontalWheel} sx={{ display: 'flex', gap: { xs: 1, md: 1.25 }, overflowX: 'auto', pb: 0, minHeight: { xs: 82, md: 180 }, ...horizontalScrollSx }}>
       {displayedImages.length ? displayedImages.map((asset, index) => {
         const isActive = Boolean(activeImageUrl && asset.url === activeImageUrl)
+        const isPinnedUserShot = asset.type === 'Screenshot' && (asset.locked || asset.ownership === 'User')
         return <Box
           key={`${asset.type}-${asset.id}`}
           data-active-thumb={isActive ? 'true' : undefined}
@@ -329,7 +390,7 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
             height: { xs: 78, md: 180 },
             bgcolor: 'background.default',
             border: 1,
-            borderColor: isActive ? 'primary.main' : 'divider',
+            borderColor: isActive ? 'primary.main' : isPinnedUserShot ? 'warning.main' : 'divider',
             borderRadius: 1,
             overflow: 'hidden',
             cursor: 'pointer',
@@ -350,6 +411,27 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
           }}
         >
         <SmartImage src={asset.thumbnailUrl || asset.url} alt={asset.type}/>
+        {isPinnedUserShot && (
+          <Box
+            sx={{
+              position: 'absolute',
+              top: 6,
+              left: 6,
+              zIndex: 3,
+              px: 0.7,
+              py: 0.2,
+              borderRadius: 1,
+              bgcolor: 'rgba(217, 119, 6, 0.9)',
+              color: '#fff',
+              fontSize: '0.68rem',
+              fontWeight: 750,
+              lineHeight: 1.25,
+              pointerEvents: 'none',
+            }}
+          >
+            置顶锁定
+          </Box>
+        )}
         {isActive && (
           <Box
             aria-label="当前展示"
@@ -400,6 +482,52 @@ function DetailImageRail({ imageTab, stillsCount, screenshotsCount, displayedIma
         <Typography color="text.secondary">{imageTab === 'stills' ? '暂无剧照' : '暂无截图'}</Typography>
       </Box>}
     </Box>
+    {scrollMetrics.canScroll && (
+      <Box
+        ref={trackRef}
+        data-testid="detail-image-rail-scrollbar"
+        onPointerDown={handleTrackPointerDown}
+        sx={{
+          mt: 0.75,
+          height: 14,
+          display: 'flex',
+          alignItems: 'center',
+          cursor: draggingScroll ? 'grabbing' : 'pointer',
+          touchAction: 'none',
+          '&:hover .detail-rail-thumb': {
+            bgcolor: 'primary.main',
+          },
+        }}
+      >
+        <Box
+          sx={{
+            position: 'relative',
+            width: '100%',
+            height: 6,
+            borderRadius: 999,
+            bgcolor: (theme) => alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.14 : 0.1),
+            overflow: 'hidden',
+          }}
+        >
+          <Box
+            className="detail-rail-thumb"
+            sx={{
+              position: 'absolute',
+              top: 0,
+              bottom: 0,
+              left: `${scrollMetrics.thumbLeftPercent}%`,
+              width: `${scrollMetrics.thumbPercent}%`,
+              minWidth: 36,
+              borderRadius: 999,
+              bgcolor: draggingScroll
+                ? 'primary.main'
+                : (theme) => alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.36 : 0.28),
+              transition: draggingScroll ? 'background-color .12s ease' : 'background-color .15s ease',
+            }}
+          />
+        </Box>
+      </Box>
+    )}
   </Box>
 }
 
@@ -622,12 +750,24 @@ export default function MovieDetailPage() {
       if (detail?.system !== undefined) setShortcutsEnabled(detail.system.globalShortcutsEnabled ?? true)
       if (detail?.movieWallDisplay?.detailImageSource) setDetailImageSource(detail.movieWallDisplay.detailImageSource)
     }
+    const onImagesUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ movieId?: number }>).detail
+      const targetId = detail?.movieId
+      if (targetId && movieRef.current?.id === targetId) {
+        invalidateMovieImages(targetId)
+        clearImageMemoryCacheForMovie(targetId)
+        invalidateMovieDetailCache(targetId)
+        void loadMovie(targetId, ++loadSeq.current, { bypassCache: true })
+      }
+    }
     window.addEventListener('lmm:movie-wall-display-updated', onDisplayUpdated)
     window.addEventListener('lmm:settings-updated', onSettingsUpdated)
+    window.addEventListener('lmm:movie-images-updated', onImagesUpdated)
     return () => {
       active = false
       window.removeEventListener('lmm:movie-wall-display-updated', onDisplayUpdated)
       window.removeEventListener('lmm:settings-updated', onSettingsUpdated)
+      window.removeEventListener('lmm:movie-images-updated', onImagesUpdated)
     }
   }, [])
 

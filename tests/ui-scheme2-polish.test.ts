@@ -89,4 +89,32 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
   assert.match(wallBatch, /openMetadataEditor:\s*true/)
   assert.match(wallBatch, /generateMovieImage\(item\.dataId,\s*type,\s*true,\s*true\)/)
   assert.match(settings, /label="自定义播放器"/)
+  assert.match(settings, /软件内置播放器（默认）/)
+  assert.match(settings, /\['S',\s*'播放器一键截图'/)
+
+  // 3.2.6: editor image alignment, detail rail scrollbar, desktop built-in cinema player & pinned screenshots
+  assert.match(editorDialog, /height:\s*32,\s*mb:\s*0\.75/)
+  assert.match(editorDialog, /height:\s*140,\s*\r?\n\s*overflowX:\s*'auto'/)
+  assert.match(editorDialog, /lmm:movie-images-updated/)
+  assert.match(editorDialog, /置顶锁定/)
+
+  assert.match(movieDetail, /data-testid="detail-image-rail-scrollbar"/)
+  assert.match(movieDetail, /lmm:movie-images-updated/)
+  assert.match(movieDetail, /置顶锁定/)
+
+  const desktopPlayback = read('src/services/desktopPlayback.ts')
+  assert.match(desktopPlayback, /dispatchBuiltInPlayback/)
+  assert.match(desktopPlayback, /useCustomExternalPlayer/)
+
+  const cinemaPlayer = read('src/components/FloatingCinemaPlayer.tsx')
+  assert.match(cinemaPlayer, /export function fitAspectRect/)
+  assert.match(cinemaPlayer, /crossOrigin="anonymous"/)
+  assert.match(cinemaPlayer, /uploadMovieImage\(playback\.movieId,\s*'Screenshot'/)
+  assert.match(cinemaPlayer, /lmm:movie-images-updated/)
+  assert.match(cinemaPlayer, /aria-label="截图"/)
+  assert.match(cinemaPlayer, /objectFit:\s*isFullscreen \? 'contain' : 'cover'/)
+  assert.doesNotMatch(cinemaPlayer, /MuiPopover-root/)
+  assert.doesNotMatch(cinemaPlayer, /-5s|\+30s|left-rail/)
+  assert.match(shell, /FloatingCinemaPlayer/)
+  assert.doesNotMatch(shell, /if\s*\(!clientCapabilities\(\)\.isWeb\)\s*\{\s*setPlaybackSettingsLoaded\(true\)/)
 })

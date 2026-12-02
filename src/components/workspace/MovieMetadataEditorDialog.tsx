@@ -212,6 +212,18 @@ export function MovieMetadataEditorDialog({
 
   useEffect(() => {
     if (!open || !movieId) return
+    const onImagesUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ movieId?: number }>).detail
+      if (detail?.movieId === movieId) {
+        void refreshImages(movieId, false)
+      }
+    }
+    window.addEventListener('lmm:movie-images-updated', onImagesUpdated)
+    return () => window.removeEventListener('lmm:movie-images-updated', onImagesUpdated)
+  }, [open, movieId, refreshImages])
+
+  useEffect(() => {
+    if (!open || !movieId) return
     const controller = new AbortController()
     setLoading(true)
     setError('')
@@ -559,10 +571,10 @@ export function MovieMetadataEditorDialog({
     inputRef: React.RefObject<HTMLInputElement | null>,
   ) => (
     <Box sx={{ flexShrink: 0 }}>
-      <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 0.5 }}>
-        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700 }}>{title}</Typography>
+      <Stack direction="row" sx={{ height: 32, mb: 0.75, alignItems: 'center', justifyContent: 'space-between' }}>
+        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 700, lineHeight: 1.2 }}>{title}</Typography>
         {asset && asset.id > 0 && (
-          <Button size="small" color="inherit" onClick={() => void handleDeleteAsset(asset)} disabled={Boolean(busyAction)} sx={{ minWidth: 0, minHeight: 20, px: 0.5, py: 0, fontSize: '0.72rem', color: 'text.secondary', '&:hover': { color: 'error.main' } }}>
+          <Button size="small" color="inherit" onClick={() => void handleDeleteAsset(asset)} disabled={Boolean(busyAction)} sx={{ minWidth: 0, minHeight: 24, px: 0.5, py: 0, fontSize: '0.72rem', color: 'text.secondary', '&:hover': { color: 'error.main' } }}>
             移除
           </Button>
         )}
@@ -1025,7 +1037,7 @@ export function MovieMetadataEditorDialog({
                   </Stack>
 
                   <Box sx={{ flex: 1, minWidth: 0, width: '100%' }}>
-                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 0.75, flexWrap: 'wrap' }}>
+                    <Stack direction="row" spacing={1} sx={{ minHeight: 32, mb: 0.75, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
                       <Stack direction="row" spacing={0.5} sx={{ p: 0.35, borderRadius: 1.5, bgcolor: 'background.paper', border: 1, borderColor: 'divider' }}>
                         <Button
                           size="small"
@@ -1054,7 +1066,7 @@ export function MovieMetadataEditorDialog({
                           startIcon={<AddRoundedIcon sx={{ fontSize: 15 }} />}
                           disabled={Boolean(busyAction)}
                           onClick={() => (galleryTab === 'stills' ? stillsInputRef : screenshotsInputRef).current?.click()}
-                          sx={{ minHeight: 26, px: 1, fontSize: '0.75rem' }}
+                          sx={{ minHeight: 28, px: 1.1, fontSize: '0.75rem' }}
                         >
                           上传
                         </Button>
@@ -1065,29 +1077,34 @@ export function MovieMetadataEditorDialog({
                       {...dropHandlers(galleryTab === 'stills' ? 'Preview' : 'Screenshot')}
                       sx={{
                         display: 'flex',
-                        alignItems: 'center',
+                        alignItems: 'stretch',
                         gap: 1,
-                        height: 118,
+                        height: 140,
                         overflowX: 'auto',
-                        pb: 0.5,
+                        pb: 0.75,
                         borderRadius: 1.5,
+                        scrollbarWidth: 'thin',
+                        '&::-webkit-scrollbar': { height: 6 },
+                        '&::-webkit-scrollbar-thumb': { bgcolor: alpha(theme.palette.text.primary, 0.28), borderRadius: 999 },
                         outline: dragTarget === (galleryTab === 'stills' ? 'Preview' : 'Screenshot')
                           ? `2px solid ${theme.palette.primary.main}`
                           : 'none',
                       }}
                     >
-                      {galleryAssets.map((asset) => (
+                      {galleryAssets.map((asset) => {
+                        const pinnedUserShot = galleryTab === 'screenshots' && (asset.locked || asset.ownership === 'User')
+                        return (
                         <Box
                           key={asset.id}
                           onClick={() => asset.url && setLightbox({ url: asset.url, caption: `${galleryTab === 'stills' ? '剧照' : '截图'} #${asset.id}` })}
                           sx={{
                             position: 'relative',
                             flexShrink: 0,
-                            width: 148,
-                            height: 104,
+                            width: 172,
+                            height: '100%',
                             borderRadius: 1.5,
                             border: 1,
-                            borderColor: 'divider',
+                            borderColor: pinnedUserShot ? 'warning.main' : 'divider',
                             bgcolor: 'background.default',
                             overflow: 'hidden',
                             cursor: 'pointer',
@@ -1095,6 +1112,27 @@ export function MovieMetadataEditorDialog({
                           }}
                         >
                           <SmartImage src={asset.thumbnailUrl || asset.url!} alt={asset.type} fit="cover" />
+                          {pinnedUserShot && (
+                            <Box
+                              sx={{
+                                position: 'absolute',
+                                top: 5,
+                                left: 5,
+                                zIndex: 2,
+                                px: 0.65,
+                                py: 0.15,
+                                borderRadius: 1,
+                                bgcolor: 'rgba(217, 119, 6, 0.9)',
+                                color: '#fff',
+                                fontSize: '0.64rem',
+                                fontWeight: 750,
+                                lineHeight: 1.3,
+                                pointerEvents: 'none',
+                              }}
+                            >
+                              置顶锁定
+                            </Box>
+                          )}
                           <Box
                             className="gal-overlay"
                             sx={{
@@ -1141,7 +1179,8 @@ export function MovieMetadataEditorDialog({
                             )}
                           </Box>
                         </Box>
-                      ))}
+                        )
+                      })}
 
                       <Button
                         variant="outlined"
@@ -1149,8 +1188,8 @@ export function MovieMetadataEditorDialog({
                         disabled={Boolean(busyAction)}
                         sx={{
                           flexShrink: 0,
-                          width: 108,
-                          height: 104,
+                          width: 112,
+                          height: '100%',
                           borderStyle: 'dashed',
                           borderColor: 'divider',
                           color: 'text.secondary',

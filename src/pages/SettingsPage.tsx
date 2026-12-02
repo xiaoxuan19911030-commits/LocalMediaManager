@@ -2258,7 +2258,7 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
     } catch (reason) { setPickerError((reason as Error).message) }
   }
   const hasDesktopCustomPlayer = Boolean(playback.playerPath.trim()) && !playback.useSystemDefault
-  const playerName = hasDesktopCustomPlayer ? pathBaseName(playback.playerPath, 'Windows 默认播放器') : 'Windows 默认播放器'
+  const playerName = hasDesktopCustomPlayer ? pathBaseName(playback.playerPath, '软件内置播放器（默认）') : '软件内置播放器（默认）'
   const webKind = playback.webPlayerKind ?? 'default'
   const webTemplate = playback.webCustomPlayerTemplate ?? ''
   const webTemplateInvalid = webKind === 'custom' && Boolean(webTemplate.trim()) && !buildCustomPlayerHref(webTemplate, 'https://example.invalid/v.mp4')
@@ -2266,10 +2266,10 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
     {capabilities.canUseExternalPlayer && <>
       <SettingRow
         label="自定义播放器"
-        description="指定 Windows 外部播放器（.exe）；未设置时自动使用 Windows 默认播放器。"
+        description="指定 Windows 外部播放器（.exe）；未设置时自动使用软件内置播放器，下方所有播放偏好均生效。"
         control={
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center', width: '100%', minWidth: 0 }}>
-            <Tooltip title={hasDesktopCustomPlayer ? playback.playerPath : '当前使用 Windows 默认关联播放器'}>
+            <Tooltip title={hasDesktopCustomPlayer ? playback.playerPath : '当前使用软件内置播放器'}>
               <TextField
                 size="small"
                 fullWidth
@@ -2358,7 +2358,7 @@ function PlaybackSection({ playback, setPlayback, isMobile }: { playback: Playba
     <SettingRow label="快进一次" description="右方向键或快进操作跳过的时间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(playback.seekForwardSeconds)} options={[5, 10, 20, 30, 60].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setPlayback({ ...playback, seekForwardSeconds: Number(next) })}/></Box>}/>
     <SettingRow label="快退一次" description="左方向键或快退操作返回的时间。" control={<Box sx={{ width: { xs: '100%', sm: 220 } }}><SegmentedControl label="" value={String(playback.seekBackwardSeconds)} options={[3, 5, 10, 20, 30].map(item => ({ value: String(item), label: String(item) }))} onChange={next => setPlayback({ ...playback, seekBackwardSeconds: Number(next) })}/></Box>}/>
     <SettingRow label="记住播放进度" control={<SettingSwitch checked={playback.rememberProgress} onChange={event => setPlayback({ ...playback, rememberProgress: event.target.checked })}/>}/>
-    <SettingRow label="播完自动播放下一部" description="桌面网页播放器播放结束时，自动续播合集下一集、分集下一段或列表下一部影片。" control={<SettingSwitch checked={playback.autoPlayNext} onChange={event => setPlayback({ ...playback, autoPlayNext: event.target.checked })}/>}/>
+    <SettingRow label="播完自动播放下一部" description="使用内置播放器播放结束时，自动续播合集下一集、分集下一段或列表下一部影片。" control={<SettingSwitch checked={playback.autoPlayNext} onChange={event => setPlayback({ ...playback, autoPlayNext: event.target.checked })}/>}/>
     <SettingRow label="记住播放音量" control={<SettingSwitch checked={playback.rememberVolume} onChange={event => setPlayback({ ...playback, rememberVolume: event.target.checked })}/>}/>
     <SettingRow label="默认静音播放" control={<SettingSwitch checked={playback.defaultMuted} onChange={event => setPlayback({ ...playback, defaultMuted: event.target.checked })}/>}/>
   </Stack></SurfaceSection>
@@ -2471,8 +2471,9 @@ function ShortcutSection({ system, setSystem }: { system: SystemSettings; setSys
     ['→', '影片墙下一页', '输入框、弹窗、菜单打开时不触发'],
     ['Space', '播放器播放 / 暂停', '播放器打开时切换播放状态'],
     ['← / →', '播放器快退 / 快进', '按播放器设置中的快退和快进时长调整'],
-    ['↑ / ↓', '播放器音量调整', '播放器打开时每次调整 5% 音量'],
+    ['↑ / ↓', '播放器音量调整', '播放器打开时每次调整 5% 音量（也可用鼠标滚轮）'],
     ['M', '播放器静音切换', '播放器打开时切换静音'],
+    ['S', '播放器一键截图', '播放器打开时截取当前画面并置顶锁定'],
     ['F', '播放器全屏切换', '播放器打开时进入或退出全屏'],
     ['Ctrl+G', '聚焦页码输入', '仅影片墙分页出现时可用'],
     ['Enter', '确认搜索或页码输入', '仅当前输入控件内生效'],

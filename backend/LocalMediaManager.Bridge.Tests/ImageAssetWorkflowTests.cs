@@ -1473,6 +1473,45 @@ public sealed class ImageAssetWorkflowTests : IAsyncLifetime
         Assert.Equal(expected, ImageAssetService.ComputeSkiaConcurrency(processorCount));
     }
 
+    [Fact]
+    public async Task UserUploadedScreenshotsArePinnedFirstAndProtectedFromGeneratedScreenshotReplacement()
+    {
+        await using (SqliteConnection connection = await Open()) await InsertMovie(connection, 95, "CAP-095", "Capture Pin Test");
+        string gen1 = Path.Combine(root, "gen-01.jpg");
+        string gen2 = Path.Combine(root, "gen-02.jpg");
+        string genNext = Path.Combine(root, "gen-next.jpg");
+        string manual1 = Path.Combine(root, "manual-01.jpg");
+        string manual2 = Path.Combine(root, "manual-02.jpg");
+        await File.WriteAllBytesAsync(gen1, CreatePng(320, 180, SKColors.Navy));
+        await File.WriteAllBytesAsync(gen2, CreatePng(320, 180, SKColors.Teal));
+        await File.WriteAllBytesAsync(genNext, CreatePng(320, 180, SKColors.Purple));
+        await File.WriteAllBytesAsync(manual1, CreatePng(320, 180, SKColors.Orange));
+        await File.WriteAllBytesAsync(manual2, CreatePng(320, 180, SKColors.Crimson));
+
+        var workflow = new ImageWorkflowService(Database, ImageRoot, Resolver());
+        await workflow.ReplaceGeneratedScreenshotsAsync(95, [gen1, gen2], gen1);
+        await workflow.ReplaceAsync(95, "Screenshot", manual1);
+        await workflow.ReplaceAsync(95, "Screenshot", manual2);
+
+        // Even after regenerating automated screenshots, user-locked screenshots remain intact and pinned first.
+        await workflow.ReplaceGeneratedScreenshotsAsync(95, [genNext], genNext);
+
+        await using ImageAssetService assetService = new(Database, ImageRoot);
+        ImageAssetDto[] shots = (await assetService.ReadMovieAssetsAsync(95, "http://localhost"))
+            .Where(asset => asset.Type == "Screenshot")
+            .ToArray();
+
+        Assert.Equal(3, shots.Length);
+        Assert.True(shots[0].Locked);
+        Assert.Equal("User", shots[0].Ownership);
+        Assert.True(shots[1].Locked);
+        Assert.Equal("User", shots[1].Ownership);
+        Assert.True(shots[0].Id > shots[1].Id);
+        Assert.False(shots[2].Locked);
+        Assert.Equal("GeneratedCover", shots[2].Provider);
+        Assert.True(shots[2].Primary);
+    }
+
     public Task DisposeAsync() { try { Directory.Delete(root, true); } catch { } return Task.CompletedTask; }
     private MediaStoragePathResolver Resolver() => new(Database, root);
     private async Task<SqliteConnection> Open() { var connection = new SqliteConnection($"Data Source={Database}"); await connection.OpenAsync(); return connection; }
