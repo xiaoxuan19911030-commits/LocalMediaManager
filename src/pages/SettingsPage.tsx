@@ -324,7 +324,7 @@ function AutomationSection() {
     : editingPlan?.planKey === 'actor_profile_complete'
       ? '按批次补全缺失头像或基础资料的演员（优先使用 Amane / MetaTube 缓存头像），不会覆盖已手动编辑的字段。'
       : editingPlan?.planKey === 'smart_auto_tag'
-        ? '扫描文件名、外挂字幕与刮削词，高可信度自动补打字幕 / 无码 / AI-破解 / 有码等非评分标签；尊重人工纠错记忆且绝不自动打评分标签。'
+        ? '扫描文件名后缀与同目录外挂字幕，自动补打字幕 / AI-破解 / 无码 / 有码标签；尊重人工纠错记忆且绝不自动打评分标签。'
         : editingPlan?.planKey === 'orphan_resource_scan'
           ? '定期只读扫描磁盘孤立资源并刷新统计，不会自动删除任何文件。'
           : editingPlan?.planKey === 'missing_screenshot_backfill'

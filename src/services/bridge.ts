@@ -648,6 +648,7 @@ export const bridge = {
   repairSmartImages: (movieIds: number[], all = false) => request<import('@/types/media').SmartImageRepairTask[]>('/api/smart-organization/images/repair', { method: 'POST', body: JSON.stringify({ movieIds, all }) }, true, bridgeRequestTimeoutMs, undefined, false),
   smartImageRepairStates: (taskIds: number[], signal?: AbortSignal) => request<import('@/types/media').SmartImageRepairTask[]>('/api/smart-organization/images/repair-state', { method: 'POST', body: JSON.stringify(taskIds) }, true, bridgeRequestTimeoutMs, signal, false),
   controlQueuedImageRepairs: (taskIds: number[], action: 'pause' | 'resume' | 'cancel') => request<{ count: number; message: string }>('/api/smart-organization/images/repair-control', { method: 'POST', body: JSON.stringify({ taskIds, action }) }, true, bridgeRequestTimeoutMs, undefined, false),
+  backfillSmartScreenshots: (movieIds?: number[], maxCount = 50) => request<import('@/types/media').SmartScreenshotBackfillResult>('/api/smart-organization/images/backfill-screenshots', { method: 'POST', body: JSON.stringify({ movieIds: movieIds?.length ? movieIds : null, maxCount }) }, true, 60_000),
   playSource: (dataId: number) => request<PlaybackSource>(`/api/videos/${dataId}/play-source`),
   playSourceFile: (dataId: number, mediaFileId: number) => request<PlaybackSource>(`/api/videos/${dataId}/media-files/${mediaFileId}/play-source`),
   streamTicket: (dataId: number) => request<{ token: string; expiresAt: string; url: string }>(`/api/videos/${dataId}/stream-ticket`),

@@ -18,6 +18,8 @@ public sealed record ImageDeletePreview(long ImageId, string Type, string FileNa
     string ConfirmationToken, IReadOnlyList<string> Warnings);
 public sealed record ImageDeleteCommand(string ConfirmationToken);
 public sealed record ImageTaskLaunchResult(long TaskId, string Status, string Type, string Message);
+public sealed record SmartScreenshotBackfillCommand(IReadOnlyList<long>? MovieIds = null, int? MaxCount = null);
+public sealed record SmartScreenshotBackfillResult(int Created, int Skipped, IReadOnlyList<long> TaskIds, string Message);
 
 public sealed partial class ImageWorkflowService(string databasePath, string imageRoot, MediaStoragePathResolver pathResolver, ResourceAccessTicketService? tickets = null)
 {
@@ -1113,6 +1115,71 @@ public sealed class ImageGenerationTaskService(
         foreach (long taskId in createdTaskIds)
             await logs.EnqueueDetachedAsync(taskId, "Info", "截图自动补全任务已创建（自动化计划）。", cancellationToken);
         return createdTaskIds;
+    }
+
+    public async Task<SmartScreenshotBackfillResult> EnqueueSmartMissingScreenshotsAsync(
+        IReadOnlyList<long>? movieIds,
+        int maxCount = DefaultMissingScreenshotBatchLimit,
+        CancellationToken cancellationToken = default)
+    {
+        FfmpegPluginSettingsDto settings = await pluginSettings.ReadAsync(cancellationToken);
+        if (!settings.Enabled) {
+            throw new InvalidOperationException("FFmpeg 截图功能未启用，请先在「设置 → 截图与媒体处理」开启 FFmpeg。");
+        }
+
+        if (movieIds is { Count: > 0 }) {
+            long[] targets = movieIds.Where(id => id > 0).Distinct().Take(200).ToArray();
+            if (targets.Length == 0) {
+                return new(0, 0, [], "当前没有需要补抽截图的影片。");
+            }
+            var activeByMovie = new Dictionary<long, long>(targets.Length);
+            await using (SqliteConnection read = await OpenAsync(SqliteOpenMode.ReadOnly, cancellationToken)) {
+                await using SqliteCommand activeCmd = read.CreateCommand();
+                activeCmd.CommandText = """
+                    SELECT CurrentMovieId, MAX(Id)
+                      FROM Tasks
+                     WHERE TaskType='Screenshot'
+                       AND CurrentMovieId IN (SELECT value FROM json_each($ids))
+                       AND Status NOT IN ('Completed','Failed','Cancelled')
+                     GROUP BY CurrentMovieId
+                    """;
+                activeCmd.Parameters.AddWithValue("$ids", JsonSerializer.Serialize(targets));
+                await using SqliteDataReader reader = await activeCmd.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken)) {
+                    activeByMovie[reader.GetInt64(0)] = reader.GetInt64(1);
+                }
+            }
+
+            int created = 0, skipped = 0;
+            var taskIds = new List<long>(targets.Length);
+            foreach (long movieId in targets) {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (activeByMovie.TryGetValue(movieId, out long existingTaskId)) {
+                    skipped++;
+                    taskIds.Add(existingTaskId);
+                    continue;
+                }
+                try {
+                    ImageTaskLaunchResult launched = await EnqueueAsync(movieId, "Screenshot", cancellationToken, force: true);
+                    created++;
+                    taskIds.Add(launched.TaskId);
+                } catch (KeyNotFoundException) {
+                    skipped++;
+                }
+            }
+            string msg = created > 0
+                ? $"已为 {created} 部缺少截图的影片创建截图生成任务{(skipped > 0 ? $"（{skipped} 部已有排队任务）" : "")}，可在任务中心查看进度。"
+                : $"所选 {skipped} 部影片均已有排队中的截图任务。";
+            return new(created, skipped, taskIds.Distinct().ToArray(), msg);
+        }
+
+        IReadOnlyList<long> batchIds = await EnqueueMissingScreenshotsBatchAsync(
+            Math.Clamp(maxCount, 1, MaxMissingScreenshotBatchLimit),
+            cancellationToken);
+        string batchMsg = batchIds.Count > 0
+            ? $"已为 {batchIds.Count} 部缺少截图的影片创建截图生成任务，可在任务中心查看进度。"
+            : "当前没有需要补抽截图的影片（或均在排队/冷却期内）。";
+        return new(batchIds.Count, 0, batchIds, batchMsg);
     }
 
     public Task<TaskMutationResult> PauseAsync(long id) => UpdateCommandAsync(id, "Paused", "Paused", "图片生成任务已暂停。", false);

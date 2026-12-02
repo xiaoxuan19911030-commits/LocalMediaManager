@@ -1,16 +1,19 @@
 import BlockRoundedIcon from '@mui/icons-material/BlockRounded'
 import BrokenImageRoundedIcon from '@mui/icons-material/BrokenImageRounded'
+import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteSweepRoundedIcon from '@mui/icons-material/DeleteSweepRounded'
 import DescriptionRoundedIcon from '@mui/icons-material/DescriptionRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
-import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
-import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Pagination, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from '@mui/material'
+import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
+import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, InputAdornment, LinearProgress, Pagination, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { HelpTip } from '@/components/HelpTip'
 import { EmptyState } from '@/components/ProductComponents'
 import { AutoTagBackfillDialog } from '@/components/AutoTagBackfillDialog'
+import { MissingMoviesCleanupDialog } from '@/components/MissingMoviesCleanupDialog'
 import { WorkspacePage, refreshAction } from '@/components/workspace/Workspace'
 import { bridge, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
 import { serialPoll } from '@/services/serialPoll'
@@ -24,9 +27,15 @@ const embeddedFallback = <Box sx={{ display: 'grid', placeItems: 'center', minHe
 
 type OrganizationViewCategoryKey = SmartOrganizationCategoryKey | 'orphans'
 type OrganizationViewCategory = { key: OrganizationViewCategoryKey; label: string; count: number }
+type MetadataSubFilter = 'all' | 'unscraped' | 'partial'
+type ImageSubFilter = 'all' | 'standard' | 'local-shot' | 'no-number'
 
 const repairTerminal = new Set(['Completed', 'CompletedWithErrors', 'CompletedWithWarnings', 'Failed', 'Blocked', 'NoResult', 'Cancelled', 'Skipped'])
 const repairLabel = (status: string) => status === 'Completed' ? '修复成功' : status === 'Pending' || status === 'Retrying' ? '等待修复' : status === 'Paused' ? '已暂停' : status === 'CompletedWithErrors' ? '部分修复' : status === 'Skipped' ? '已跳过' : repairTerminal.has(status) ? '修复失败' : '修复中'
+
+const isLocalScreenshotIssue = (item: SmartOrganizationIssue) => item.category === 'images' && item.title === '缺少截图或封面'
+const isNoNumberImageIssue = (item: SmartOrganizationIssue) => item.category === 'images' && !isLocalScreenshotIssue(item) && item.detail.includes('未保存番号')
+const isStandardRepairableImageIssue = (item: SmartOrganizationIssue) => item.category === 'images' && !isLocalScreenshotIssue(item) && !isNoNumberImageIssue(item)
 
 const icons: Record<SmartOrganizationCategoryKey, ReactNode> = {
   duplicates: <ContentCopyRoundedIcon/>,
@@ -43,16 +52,28 @@ export default function SmartOrganizationPage() {
   const [data, setData] = useState<SmartOrganizationReport>()
   const [orphanSummary, setOrphanSummary] = useState<OrphanResourceSummary>()
   const routeCategory = params.get('category')
-  const category: OrganizationViewCategoryKey | undefined = routeCategory === 'orphans' ? 'orphans' : routeCategory === 'missing-media' || routeCategory === 'metadata' || routeCategory === 'images' || routeCategory === 'duplicates' ? routeCategory : undefined
+  const category: OrganizationViewCategoryKey | undefined = routeCategory === 'orphans'
+    ? 'orphans'
+    : routeCategory === 'missing-media' || routeCategory === 'metadata' || routeCategory === 'images' || routeCategory === 'duplicates'
+      ? routeCategory
+      : undefined
   const backendCategory: SmartOrganizationCategoryKey | undefined = category === 'orphans' ? undefined : category
   const [error, setError] = useState('')
-  useEffect(() => { setInlineRepairOpen(false); setInlineCompletionOpen(false) }, [category])
   const [repairNotice, setRepairNotice] = useState('')
   const [inlineRepairOpen, setInlineRepairOpen] = useState(false)
   const [inlineCompletionOpen, setInlineCompletionOpen] = useState(false)
+  const [missingCleanupOpen, setMissingCleanupOpen] = useState(false)
   const [selected, setSelected] = useState<number[]>([])
+  const [selectedMeta, setSelectedMeta] = useState<number[]>([])
+  const [metadataSubFilter, setMetadataSubFilter] = useState<MetadataSubFilter>('all')
+  const [imageSubFilter, setImageSubFilter] = useState<ImageSubFilter>('all')
+  const [issueQuery, setIssueQuery] = useState('')
   const [repairs, setRepairs] = useState<SmartImageRepairTask[]>([])
   const [submitting, setSubmitting] = useState(false)
+  const [syncingMovieId, setSyncingMovieId] = useState<number>()
+  const [batchSyncing, setBatchSyncing] = useState(false)
+  const [screenshotMovieId, setScreenshotMovieId] = useState<number>()
+  const [screenshotBackfilling, setScreenshotBackfilling] = useState(false)
   const [health, setHealth] = useState<Awaited<ReturnType<typeof bridge.healthCheckLatest>>>(null)
   const [healthRunning, setHealthRunning] = useState(false)
   const [numberRepairPreview, setNumberRepairPreview] = useState<BatchNumberRepairPreview>()
@@ -62,6 +83,17 @@ export default function SmartOrganizationPage() {
   const [autoTagPromptOpen, setAutoTagPromptOpen] = useState(false)
   const [toolNotice, setToolNotice] = useState('')
   const applied = useRef(new Set<number>())
+
+  useEffect(() => {
+    setInlineRepairOpen(false)
+    setInlineCompletionOpen(false)
+    setSelected([])
+    setSelectedMeta([])
+    setMetadataSubFilter('all')
+    setImageSubFilter('all')
+    setIssueQuery('')
+  }, [category])
+
   const applyRepairResults = useCallback((states: SmartImageRepairTask[]) => {
     const fresh = states.filter(item => item.status === 'Completed' && !applied.current.has(item.taskId))
     fresh.forEach(item => applied.current.add(item.taskId))
@@ -76,6 +108,7 @@ export default function SmartOrganizationPage() {
     }))
     if (fixed.size) setSelected(current => current.filter(id => !fixed.has(id)))
   }, [])
+
   const activeRepairIds = repairs.filter(item => item.taskId > 0 && !repairTerminal.has(item.status)).map(item => item.taskId).join(',')
   useEffect(() => {
     if (!activeRepairIds) return
@@ -90,6 +123,7 @@ export default function SmartOrganizationPage() {
     }, 3000)
     return () => { controller.abort(); stop() }
   }, [activeRepairIds, applyRepairResults])
+
   const repair = async (ids: number[], all = false) => {
     setSubmitting(true); setError(''); setRepairNotice('')
     try {
@@ -101,6 +135,7 @@ export default function SmartOrganizationPage() {
     } catch (reason) { setError((reason as Error).message) }
     finally { setSubmitting(false) }
   }
+
   const controlRepairs = async (action: 'pause' | 'resume' | 'cancel') => {
     setSubmitting(true); setError('')
     try {
@@ -112,6 +147,7 @@ export default function SmartOrganizationPage() {
     } catch (reason) { setError((reason as Error).message) }
     finally { setSubmitting(false) }
   }
+
   const issueLimit = category === 'orphans' || category === 'duplicates' ? 1 : 500
   const abortController = useRef<AbortController | undefined>(undefined)
   const load = useCallback((refresh = false) => {
@@ -126,10 +162,12 @@ export default function SmartOrganizationPage() {
       if (!controller.signal.aborted) setError(reason.message)
     })
   }, [backendCategory, issueLimit])
+
   useEffect(() => {
     void load()
     return () => abortController.current?.abort()
   }, [load])
+
   useEffect(() => {
     const reloadOnChange = (event: Event) => {
       const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
@@ -143,21 +181,61 @@ export default function SmartOrganizationPage() {
       window.removeEventListener(LMM_DELETION_CHANGED_EVENT, reloadOnChange)
     }
   }, [load])
+
   const loadOrphanSummary = useCallback(() => {
     void bridge.orphanSummary().then(setOrphanSummary).catch(() => undefined)
   }, [])
   useEffect(() => { void bridge.healthCheckLatest().then(setHealth).catch(() => undefined) }, [])
   useEffect(() => {
     loadOrphanSummary()
-    window.addEventListener('lmm:deletion-changed', loadOrphanSummary)
-    return () => window.removeEventListener('lmm:deletion-changed', loadOrphanSummary)
+    window.addEventListener(LMM_DELETION_CHANGED_EVENT, loadOrphanSummary)
+    return () => window.removeEventListener(LMM_DELETION_CHANGED_EVENT, loadOrphanSummary)
   }, [loadOrphanSummary])
+
+  const select = useCallback((next?: OrganizationViewCategoryKey, replace = false) => {
+    const value = new URLSearchParams(params)
+    if (!next) value.delete('category')
+    else value.set('category', next)
+    setParams(value, { replace })
+  }, [params, setParams])
+
+  const visibleCategories: OrganizationViewCategory[] = useMemo(() => (
+    data
+      ? [
+          ...data.categories.filter(item => item.key !== 'tasks'),
+          {
+            key: 'orphans',
+            label: `孤立资源${orphanSummary?.stale && orphanSummary.status !== 'Never' ? ' · 待更新' : ''}`,
+            count: orphanSummary?.status === 'Never' ? 0 : orphanSummary?.confirmed ?? 0,
+          },
+        ]
+      : []
+  ), [data, orphanSummary])
+
+  useEffect(() => {
+    if (category || !data || visibleCategories.length === 0) return
+    const firstWithIssues = visibleCategories.find(item => item.count > 0)?.key ?? 'duplicates'
+    select(firstWithIssues, true)
+  }, [category, data, select, visibleCategories])
+
   const runHealthCheck = async () => {
-    setHealthRunning(true); setError('')
-    try { const result = await bridge.runHealthCheck(true); setHealth(result); await load(false); loadOrphanSummary() }
-    catch (reason) { setError((reason as Error).message) }
-    finally { setHealthRunning(false) }
+    setHealthRunning(true); setError(''); setToolNotice('')
+    try {
+      const [result] = await Promise.all([
+        bridge.runHealthCheck(true),
+        bridge.scanOrphans().catch(() => undefined),
+      ])
+      setHealth(result)
+      await load(true)
+      loadOrphanSummary()
+      setToolNotice('已完成问题检查，并同步发起孤立资源扫描。')
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setHealthRunning(false)
+    }
   }
+
   const openNumberRepairPreview = async () => {
     setNumberRepairBusy(true); setError(''); setToolNotice('')
     try {
@@ -170,6 +248,7 @@ export default function SmartOrganizationPage() {
       setNumberRepairBusy(false)
     }
   }
+
   const executeNumberRepair = async () => {
     if (!numberRepairPreview?.confirmationToken || selectedNumberRepairIds.length === 0) return
     setNumberRepairBusy(true); setError('')
@@ -185,6 +264,7 @@ export default function SmartOrganizationPage() {
       setNumberRepairBusy(false)
     }
   }
+
   const safeRepairCandidates = useMemo(
     () => (numberRepairPreview?.candidates ?? []).filter(c => c.status === 'SafeUpdate'),
     [numberRepairPreview],
@@ -192,6 +272,7 @@ export default function SmartOrganizationPage() {
   const selectedNumberRepairSet = useMemo(() => new Set(selectedNumberRepairIds), [selectedNumberRepairIds])
   const allSafeRepairSelected = safeRepairCandidates.length > 0 && safeRepairCandidates.every(c => selectedNumberRepairSet.has(c.movieId))
   const someSafeRepairSelected = selectedNumberRepairIds.length > 0 && !allSafeRepairSelected
+
   const runSuffixTagBackfill = async () => {
     setSuffixTagBusy(true); setError(''); setToolNotice('')
     try {
@@ -206,70 +287,188 @@ export default function SmartOrganizationPage() {
     }
   }
 
-  const select = (next?: OrganizationViewCategoryKey) => {
-    const value = new URLSearchParams(params)
-    if (!next) value.delete('category')
-    else value.set('category', next)
-    setParams(value)
+  const syncSingleMovie = async (movieId: number) => {
+    setSyncingMovieId(movieId); setError(''); setToolNotice('')
+    try {
+      const launched = await bridge.syncMovie(movieId)
+      setToolNotice(launched.message || `已将影片 #${movieId} 提交同步。`)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setSyncingMovieId(undefined)
+    }
   }
-  const imageIds = data?.issues.filter(item => item.category === 'images' && item.movieId).map(item => item.movieId!) ?? []
-  const visibleCategories: OrganizationViewCategory[] = data ? [...data.categories.filter(item => item.key !== 'tasks'), { key: 'orphans', label: `孤立资源${orphanSummary?.stale && orphanSummary.status !== 'Never' ? ' · 待更新' : ''}`, count: orphanSummary?.status === 'Never' ? 0 : orphanSummary?.confirmed ?? 0 }] : []
-  const visibleIssues = data?.issues.filter(item => item.category !== 'tasks') ?? []
+
+  const syncSelectedMovies = async () => {
+    if (selectedMeta.length === 0) return
+    setBatchSyncing(true); setError(''); setToolNotice('')
+    try {
+      const result = await bridge.createBatchSync(selectedMeta)
+      setSelectedMeta([])
+      setToolNotice(result.message || `已将 ${result.count} 部影片加入元数据同步队列。`)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setBatchSyncing(false)
+    }
+  }
+
+  const generateSingleScreenshot = async (movieId: number) => {
+    setScreenshotMovieId(movieId); setError(''); setToolNotice('')
+    try {
+      const result = await bridge.generateMovieImage(movieId, 'Screenshot', true, true)
+      setToolNotice(result.message || `已为影片 #${movieId} 创建截图任务。`)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setScreenshotMovieId(undefined)
+    }
+  }
+
+  const rawIssues = data?.issues.filter(item => item.category !== 'tasks') ?? []
+  const metadataUnscrapedCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title === '未刮削').length, [rawIssues])
+  const metadataPartialCount = useMemo(() => rawIssues.filter(item => item.category === 'metadata' && item.title !== '未刮削').length, [rawIssues])
+  const imageStandardCount = useMemo(() => rawIssues.filter(isStandardRepairableImageIssue).length, [rawIssues])
+  const localMissingShotIds = useMemo(() => rawIssues.filter(item => isLocalScreenshotIssue(item) && item.movieId).map(item => item.movieId!), [rawIssues])
+  const imageNoNumberCount = useMemo(() => rawIssues.filter(isNoNumberImageIssue).length, [rawIssues])
+
+  const filteredIssues = useMemo(() => {
+    const q = issueQuery.trim().toLowerCase()
+    return rawIssues.filter(item => {
+      if (category === 'metadata') {
+        if (metadataSubFilter === 'unscraped' && item.title !== '未刮削') return false
+        if (metadataSubFilter === 'partial' && item.title === '未刮削') return false
+      } else if (category === 'images') {
+        if (imageSubFilter === 'standard' && !isStandardRepairableImageIssue(item)) return false
+        if (imageSubFilter === 'local-shot' && !isLocalScreenshotIssue(item)) return false
+        if (imageSubFilter === 'no-number' && !isNoNumberImageIssue(item)) return false
+      }
+      if (!q) return true
+      return `${item.title} ${item.detail} ${item.movieId ?? ''}`.toLowerCase().includes(q)
+    })
+  }, [category, imageSubFilter, issueQuery, metadataSubFilter, rawIssues])
+
+  const selectableImageIds = useMemo(
+    () => filteredIssues.filter(item => isStandardRepairableImageIssue(item) && item.movieId).map(item => item.movieId!),
+    [filteredIssues],
+  )
+  const selectableMetaIds = useMemo(
+    () => filteredIssues.filter(item => item.category === 'metadata' && item.movieId).map(item => item.movieId!),
+    [filteredIssues],
+  )
+
+  const runMissingScreenshotBackfill = async () => {
+    setScreenshotBackfilling(true); setError(''); setToolNotice('')
+    try {
+      const result = await bridge.backfillSmartScreenshots(localMissingShotIds)
+      setToolNotice(result.message)
+    } catch (reason) {
+      setError((reason as Error).message)
+    } finally {
+      setScreenshotBackfilling(false)
+    }
+  }
+
   const completed = repairs.filter(item => repairTerminal.has(item.status)).length
   const repairing = repairs.some(item => !repairTerminal.has(item.status))
-  return <WorkspacePage title="数据问题处理" description="集中查看和处理缺失文件、资料、图片、重复影片与孤立资源。" primaryActions={[{ key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'contained', disabled: healthRunning, onClick: () => void runHealthCheck() }, refreshAction(() => { void load(true); loadOrphanSummary() }, '刷新')]}
+  const hasBatchIssues = category === 'missing-media' || category === 'metadata' || category === 'images'
+
+  return <WorkspacePage title="数据问题处理" description="按分类一站式排查并直接修复重复影片、缺失文件、资料缺项、图片异常与孤立资源。" primaryActions={[{ key: 'scan', label: healthRunning ? '扫描中…' : '一键扫描所有问题', variant: 'contained', disabled: healthRunning, onClick: () => void runHealthCheck() }, refreshAction(() => { void load(true); loadOrphanSummary() }, '刷新')]}
     error={error} loading={!data}>
-    {data && <Stack spacing={2}>
+    {data && <Stack spacing={1.75}>
       <Box role="tablist" aria-label="数据问题分类" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.25 }}>
         {visibleCategories.map(item => <CategoryCard key={item.key} item={item} active={category === item.key} onClick={() => select(item.key)} imageBreakdown={item.key === 'images' ? data.imageRepairBreakdown : undefined}/>) }
       </Box>
       {toolNotice && <Alert severity="success" onClose={() => setToolNotice('')}>{toolNotice}</Alert>}
       {health?.status === 'Failed' && <Alert severity="error">最近健康检查失败：{health.errorMessage || '请重试健康检查。'}</Alert>}
-      {category && category !== 'orphans' && (
-        <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
-            <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 700 }}>
-              正在查看：{data.categories.find(item => item.key === category)?.label}
-            </Typography>
-            <HelpTip title={category === 'images'
-              ? '先恢复磁盘已有图片，仍缺失时才使用已配置的数据源；标准媒体库检查 Poster/Fanart，普通与文件夹媒体库只要有有效截图或封面即视为正常。'
-              : '仅展示检测结果，需点击下方操作按钮才会执行修复。'}
-            />
+
+      {category && category !== 'orphans' && category !== 'duplicates' && (
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+          <Stack spacing={1.25}>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+              <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', minWidth: 0, flexWrap: 'wrap' }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+                  {data.categories.find(item => item.key === category)?.label}
+                </Typography>
+                <HelpTip title="「资料不完整」仅统计标准媒体库中缺少核心资料的影片；「图片异常」对标准媒体库检查 Poster/Fanart，对普通与文件夹媒体库只要有有效截图或封面即视为正常；每类列表最多展示前 500 项。" />
+                {health && health.status !== 'Failed' && (
+                  <Typography variant="caption" color="text.secondary" sx={{ ml: { sm: 0.75 } }}>
+                    · 最近检查：{health.status === 'Running' ? `检查中 (${health.completedChecks}/${health.totalChecks})` : (health.finishedAtUtc ? new Date(health.finishedAtUtc).toLocaleString() : '尚未完成')}
+                  </Typography>
+                )}
+              </Stack>
+              <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                {category === 'missing-media' && <>
+                  <Button variant="contained" color="error" size="small" disabled={(data.categories.find(c => c.key === 'missing-media')?.count ?? 0) === 0} onClick={() => setMissingCleanupOpen(true)}>一键清理缺失记录</Button>
+                  <Button variant="outlined" size="small" onClick={() => navigate('/media?health=missing-media')}>在影片墙查看</Button>
+                </>}
+                {category === 'metadata' && <>
+                  <Button variant="contained" size="small" startIcon={<SyncRoundedIcon/>} disabled={selectedMeta.length === 0 || batchSyncing} onClick={() => void syncSelectedMovies()}>{batchSyncing ? '同步入队中…' : `同步选中 (${selectedMeta.length})`}</Button>
+                  <Button variant="outlined" size="small" disabled={numberRepairBusy} onClick={() => void openNumberRepairPreview()}>{numberRepairBusy ? '扫描番号中…' : '批量修复番号'}</Button>
+                  <Button variant="outlined" size="small" disabled={suffixTagBusy} onClick={() => setAutoTagPromptOpen(true)}>{suffixTagBusy ? '补全标签中…' : '补全后缀自定义标签'}</Button>
+                  <Button variant={inlineCompletionOpen ? 'contained' : 'outlined'} size="small" onClick={() => setInlineCompletionOpen(current => !current)}>{inlineCompletionOpen ? '收起高级补全' : '高级补全 / CSV'}</Button>
+                  <Button variant="text" size="small" onClick={() => navigate('/media?health=incomplete-all')}>影片墙</Button>
+                </>}
+                {category === 'images' && <>
+                  {localMissingShotIds.length > 0 && (
+                    <Button variant="contained" size="small" startIcon={<CameraAltRoundedIcon/>} disabled={screenshotBackfilling} onClick={() => void runMissingScreenshotBackfill()}>
+                      {screenshotBackfilling ? '创建截图任务中…' : `一键补抽缺失截图 (${localMissingShotIds.length})`}
+                    </Button>
+                  )}
+                  <Button variant={localMissingShotIds.length === 0 ? 'contained' : 'outlined'} size="small" disabled={!selectableImageIds.length || submitting} onClick={() => setSelected(selected.length ? [] : selectableImageIds)}>
+                    {selected.length ? `取消全选 (${selected.length})` : `全选可刮削项 (${selectableImageIds.length})`}
+                  </Button>
+                  <Button variant="outlined" size="small" disabled={!selected.length || submitting || repairing} onClick={() => void repair(selected)}>修复选中 ({selected.length})</Button>
+                  <Button variant="outlined" size="small" disabled={submitting || repairing || !(data.imageRepairBreakdown ? (data.imageRepairBreakdown.missingPoster + data.imageRepairBreakdown.missingFanart > 0) : Boolean(data.categories.find(item => item.key === 'images')?.count))} onClick={() => void repair([], true)}>补全全部标准库缺图</Button>
+                  <Button variant={inlineRepairOpen ? 'contained' : 'outlined'} size="small" onClick={() => setInlineRepairOpen(current => !current)}>{inlineRepairOpen ? '收起磁盘关联' : '关联磁盘图片/NFO'}</Button>
+                </>}
+              </Stack>
+            </Stack>
+
+            {hasBatchIssues && (
+              <Stack direction={{ xs: 'column', md: 'row' }} spacing={1} sx={{ alignItems: { md: 'center' }, justifyContent: 'space-between', pt: 0.75, borderTop: 1, borderColor: 'divider' }}>
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}>
+                  {category === 'metadata' && <>
+                    <Chip clickable size="small" color={metadataSubFilter === 'all' ? 'primary' : 'default'} variant={metadataSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${metadataUnscrapedCount + metadataPartialCount})`} onClick={() => setMetadataSubFilter('all')}/>
+                    <Chip clickable size="small" color={metadataSubFilter === 'unscraped' ? 'primary' : 'default'} variant={metadataSubFilter === 'unscraped' ? 'filled' : 'outlined'} label={`未刮削 (${metadataUnscrapedCount})`} onClick={() => setMetadataSubFilter('unscraped')}/>
+                    <Chip clickable size="small" color={metadataSubFilter === 'partial' ? 'primary' : 'default'} variant={metadataSubFilter === 'partial' ? 'filled' : 'outlined'} label={`缺核心资料 (${metadataPartialCount})`} onClick={() => setMetadataSubFilter('partial')}/>
+                    {selectableMetaIds.length > 0 && (
+                      <Button size="small" variant="text" onClick={() => setSelectedMeta(current => current.length === selectableMetaIds.length ? [] : selectableMetaIds)} sx={{ minWidth: 0, px: 0.75 }}>
+                        {selectedMeta.length === selectableMetaIds.length && selectableMetaIds.length > 0 ? '取消全选' : `全选当前 (${selectableMetaIds.length})`}
+                      </Button>
+                    )}
+                  </>}
+                  {category === 'images' && <>
+                    <Chip clickable size="small" color={imageSubFilter === 'all' ? 'primary' : 'default'} variant={imageSubFilter === 'all' ? 'filled' : 'outlined'} label={`全部 (${imageStandardCount + localMissingShotIds.length + imageNoNumberCount})`} onClick={() => setImageSubFilter('all')}/>
+                    <Chip clickable size="small" color={imageSubFilter === 'standard' ? 'primary' : 'default'} variant={imageSubFilter === 'standard' ? 'filled' : 'outlined'} label={`标准库缺海报/背景 (${imageStandardCount})`} onClick={() => setImageSubFilter('standard')}/>
+                    <Chip clickable size="small" color={imageSubFilter === 'local-shot' ? 'primary' : 'default'} variant={imageSubFilter === 'local-shot' ? 'filled' : 'outlined'} label={`普通/文件夹库缺截图 (${localMissingShotIds.length})`} onClick={() => setImageSubFilter('local-shot')}/>
+                    <Chip clickable size="small" color={imageSubFilter === 'no-number' ? 'primary' : 'default'} variant={imageSubFilter === 'no-number' ? 'filled' : 'outlined'} label={`无番号需核对 (${imageNoNumberCount})`} onClick={() => setImageSubFilter('no-number')}/>
+                  </>}
+                  {category === 'missing-media' && (
+                    <Typography variant="caption" color="text.secondary">可安全批量移除失效数据库记录（默认自动跳过已评分、已收藏影片，清理前自动备份数据库并可同步清理关联的受控图片/缓存）。</Typography>
+                  )}
+                </Box>
+                <TextField
+                  size="small"
+                  placeholder="筛选番号 / 详情关键词"
+                  value={issueQuery}
+                  onChange={e => setIssueQuery(e.target.value)}
+                  slotProps={{
+                    input: {
+                      startAdornment: <InputAdornment position="start"><SearchRoundedIcon fontSize="small"/></InputAdornment>,
+                    },
+                  }}
+                  sx={{ width: { xs: '100%', md: 240 } }}
+                />
+              </Stack>
+            )}
           </Stack>
-          <Button size="small" startIcon={<RefreshRoundedIcon/>} onClick={() => select()}>查看全部</Button>
-        </Stack>
+        </Paper>
       )}
-      {category && category !== 'orphans' && <CategoryRepairActions
-        category={category}
-        navigate={navigate}
-        inlineRepairOpen={inlineRepairOpen}
-        onToggleInlineRepair={() => setInlineRepairOpen(current => !current)}
-        inlineCompletionOpen={inlineCompletionOpen}
-        onToggleInlineCompletion={() => setInlineCompletionOpen(current => !current)}
-        numberRepairBusy={numberRepairBusy}
-        onPreviewNumberRepair={() => void openNumberRepairPreview()}
-        suffixTagBusy={suffixTagBusy}
-        onBackfillSuffixTags={() => setAutoTagPromptOpen(true)}
-      />}
+
       {inlineRepairOpen && category === 'images' && <InlineMetadataRepairPanel onClose={() => setInlineRepairOpen(false)}/>}
       {inlineCompletionOpen && category === 'metadata' && <Suspense fallback={embeddedFallback}><MetadataCompletionPage embedded/></Suspense>}
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
-        {health && health.status !== 'Failed' && (
-          <Typography variant="caption" color="text.secondary">
-            最近健康检查：{health.status === 'Running' ? `正在检查 ${health.currentCheck || '准备中'}（${health.completedChecks}/${health.totalChecks}）` : `${health.finishedAtUtc ? new Date(health.finishedAtUtc).toLocaleString() : '未完成'}（${health.results.length} 项已保存，仅记录不自动修复）`}
-          </Typography>
-        )}
-        <Box component="details" sx={{ px: 1.25, py: .5, border: 1, borderColor: 'divider', borderRadius: 1.5, color: 'text.secondary' }}>
-          <Typography component="summary" variant="caption" sx={{ cursor: 'pointer', fontWeight: 700 }}>统计口径说明</Typography>
-          <Typography variant="caption" sx={{ display: 'block', mt: .5 }}>“资料不完整”仅统计标准媒体库中缺少核心资料的影片；“图片异常”对标准媒体库检查 Poster 与 Fanart，对普通媒体库和文件夹媒体库仅在缺少任何有效截图或封面时提示。离线元数据修复只关联磁盘已有资源；每类最多显示前 500 项。</Typography>
-        </Box>
-      </Stack>
-      {category === 'images' && <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-        <Button disabled={!imageIds.length || submitting} onClick={() => setSelected(selected.length ? [] : imageIds)}>{selected.length ? '取消全选' : '全选当前列表'}</Button>
-        <Button variant="contained" disabled={!selected.length || submitting || repairing} onClick={() => void repair(selected)}>修复选中（{selected.length}）</Button>
-        <Button disabled={submitting || repairing || !(data.imageRepairBreakdown ? (data.imageRepairBreakdown.missingPoster + data.imageRepairBreakdown.missingFanart > 0) : Boolean(data.categories.find(item => item.key === 'images')?.count))} onClick={() => void repair([], true)}>尝试修复全部标准库缺图</Button>
-      </Stack>}
-      {repairNotice && <Alert severity="info">{repairNotice}</Alert>}
+      {repairNotice && <Alert severity="info" onClose={() => setRepairNotice('')}>{repairNotice}</Alert>}
       {repairs.length > 0 && <Stack spacing={1}>
         <Typography>处理进度 {completed}/{repairs.length} · 成功 {repairs.filter(item => item.status === 'Completed').length} · 部分修复 {repairs.filter(item => item.status === 'CompletedWithErrors').length} · 失败 {repairs.filter(item => repairTerminal.has(item.status) && !['Completed', 'CompletedWithErrors'].includes(item.status)).length}</Typography>
         <LinearProgress variant="determinate" value={completed * 100 / repairs.length}/>
@@ -284,10 +483,24 @@ export default function SmartOrganizationPage() {
         ? <Suspense fallback={embeddedFallback}><OrphanResourcePanel /></Suspense>
         : category === 'duplicates'
           ? <Suspense fallback={embeddedFallback}><DuplicateOrganizerView embedded /></Suspense>
-          : <IssueList issues={visibleIssues} onMovie={(id) => navigate(`/movies/${id}`)} onTask={() => navigate('/tasks')}
-              selected={selected} onSelect={id => setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])}
-              repairs={repairs} onRepair={id => void repair([id])} busy={submitting || repairing}/>}
+          : <IssueList
+              issues={filteredIssues}
+              onMovie={(id) => navigate(`/movies/${id}`)}
+              onTask={() => navigate('/tasks')}
+              selectedImages={selected}
+              onSelectImage={id => setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])}
+              selectedMetadata={selectedMeta}
+              onSelectMetadata={id => setSelectedMeta(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])}
+              onSyncMovie={(id) => void syncSingleMovie(id)}
+              syncingMovieId={syncingMovieId}
+              onScreenshot={(id) => void generateSingleScreenshot(id)}
+              screenshotMovieId={screenshotMovieId}
+              repairs={repairs}
+              onRepair={id => void repair([id])}
+              busy={submitting || repairing}
+            />}
     </Stack>}
+
     <Dialog open={Boolean(numberRepairPreview)} onClose={() => !numberRepairBusy && setNumberRepairPreview(undefined)} maxWidth="md" fullWidth>
       <DialogTitle>批量修复标准番号预览</DialogTitle>
       <DialogContent dividers>
@@ -361,6 +574,16 @@ export default function SmartOrganizationPage() {
         </Button>
       </DialogActions>
     </Dialog>
+    <MissingMoviesCleanupDialog
+      open={missingCleanupOpen}
+      onClose={() => setMissingCleanupOpen(false)}
+      onCompleted={(result) => {
+        setMissingCleanupOpen(false)
+        setToolNotice(result.message)
+        void load(true)
+        loadOrphanSummary()
+      }}
+    />
     <AutoTagBackfillDialog open={autoTagPromptOpen} running={suffixTagBusy} onClose={() => setAutoTagPromptOpen(false)} onConfirm={() => void runSuffixTagBackfill()}/>
   </WorkspacePage>
 }
@@ -378,10 +601,7 @@ function InlineMetadataRepairPanel({ onClose }: { onClose: () => void }) {
   const [notice, setNotice] = useState('')
   const load = useCallback(async (signal?: AbortSignal) => {
     if (!taskId) return
-    try {
-      const result = await bridge.metadataRepair(taskId, signal)
-      if (!signal?.aborted) { setPreview(result); setError('') }
-    }
+    try { const next = await bridge.metadataRepair(taskId, signal); if (!signal?.aborted) setPreview(next) }
     catch (reason) { if (!signal?.aborted) setError((reason as Error).message) }
   }, [taskId])
   useEffect(() => {
@@ -453,56 +673,66 @@ function CategoryCard({ item, active, onClick, imageBreakdown }: { item: Organiz
   </Card>
 }
 
-function CategoryRepairActions({ category, navigate, inlineRepairOpen, onToggleInlineRepair, inlineCompletionOpen, onToggleInlineCompletion, numberRepairBusy, onPreviewNumberRepair, suffixTagBusy, onBackfillSuffixTags }: {
-  category: OrganizationViewCategoryKey
-  navigate: ReturnType<typeof useNavigate>
-  inlineRepairOpen: boolean
-  onToggleInlineRepair: () => void
-  inlineCompletionOpen: boolean
-  onToggleInlineCompletion: () => void
-  numberRepairBusy: boolean
-  onPreviewNumberRepair: () => void
-  suffixTagBusy: boolean
-  onBackfillSuffixTags: () => void
+function IssueList({
+  issues,
+  onMovie,
+  onTask,
+  selectedImages,
+  onSelectImage,
+  selectedMetadata,
+  onSelectMetadata,
+  onSyncMovie,
+  syncingMovieId,
+  onScreenshot,
+  screenshotMovieId,
+  repairs,
+  onRepair,
+  busy,
+}: {
+  issues: SmartOrganizationIssue[]
+  onMovie: (id: number) => void
+  onTask: () => void
+  selectedImages: number[]
+  onSelectImage: (id: number) => void
+  selectedMetadata: number[]
+  onSelectMetadata: (id: number) => void
+  onSyncMovie: (id: number) => void
+  syncingMovieId?: number
+  onScreenshot: (id: number) => void
+  screenshotMovieId?: number
+  repairs: SmartImageRepairTask[]
+  onRepair: (id: number) => void
+  busy: boolean
 }) {
-  if (category === 'missing-media') return <RepairActionBar description="在影片墙中查看缺失文件，或前往媒体库管理执行清理。"><Button variant="contained" size="small" onClick={() => navigate('/media?health=missing-media')}>打开影片墙处理</Button><Button variant="outlined" size="small" onClick={() => navigate('/libraries')}>打开媒体库清理</Button></RepairActionBar>
-  if (category === 'metadata') return <RepairActionBar description="可在本页执行定向补全、批量修复误识别番号，或补全文件名后缀自定义标签。"><Button variant={inlineCompletionOpen ? 'contained' : 'outlined'} size="small" onClick={onToggleInlineCompletion}>{inlineCompletionOpen ? '收起定向补全' : '定向元数据补全'}</Button><Button variant="outlined" size="small" disabled={numberRepairBusy} onClick={onPreviewNumberRepair}>{numberRepairBusy ? '扫描番号中…' : '批量修复番号'}</Button><Button variant="outlined" size="small" disabled={suffixTagBusy} onClick={onBackfillSuffixTags}>{suffixTagBusy ? '补全标签中…' : '补全后缀自定义标签'}</Button><Button variant="outlined" size="small" onClick={() => navigate('/media?health=incomplete-all')}>打开影片墙同步</Button></RepairActionBar>
-  if (category === 'images') return <RepairActionBar description="支持勾选逐项修复，或在本页下方关联磁盘上已有的图片与 NFO。"><Button variant={inlineRepairOpen ? 'contained' : 'outlined'} size="small" onClick={onToggleInlineRepair}>{inlineRepairOpen ? '收起关联修复' : '关联已有图片/NFO'}</Button></RepairActionBar>
-  return null
-}
-
-function RepairActionBar({ description, children }: { description: string; children: ReactNode }) {
-  return <Paper variant="outlined" sx={{ px: 1.5, py: 1, borderRadius: 2 }}>
-    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
-      <Typography variant="body2" color="text.secondary">{description}</Typography>
-      <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>{children}</Stack>
-    </Stack>
-  </Paper>
-}
-
-function IssueList({ issues, onMovie, onTask, selected, onSelect, repairs, onRepair, busy }: { issues: SmartOrganizationIssue[]; onMovie: (id: number) => void; onTask: () => void; selected: number[]; onSelect: (id: number) => void; repairs: SmartImageRepairTask[]; onRepair: (id: number) => void; busy: boolean }) {
   const [page, setPage] = useState(1)
   const pageSize = 50
   const repairsByMovieId = useMemo(() => new Map(repairs.map(state => [state.movieId, state])), [repairs])
-  const selectedSet = useMemo(() => new Set(selected), [selected])
+  const selectedImageSet = useMemo(() => new Set(selectedImages), [selectedImages])
+  const selectedMetadataSet = useMemo(() => new Set(selectedMetadata), [selectedMetadata])
   const totalPages = Math.max(1, Math.ceil(issues.length / pageSize))
   useEffect(() => { if (page > totalPages) setPage(1) }, [page, totalPages])
-  if (!issues.length) return <EmptyState title="未发现需要处理的问题" description="当前检测范围内的媒体、资料、图片和任务都没有异常。"/>
+  if (!issues.length) return <EmptyState title="未发现需要处理的问题" description="当前检测范围内没有异常项。"/>
   const visible = issues.slice((page - 1) * pageSize, page * pageSize)
   return <Stack spacing={1}>
     {visible.map((item, index) => {
       const repairState = item.category === 'images' && item.movieId ? repairsByMovieId.get(item.movieId) : undefined
+      const canSelectImage = isStandardRepairableImageIssue(item) && Boolean(item.movieId)
+      const isLocalShot = isLocalScreenshotIssue(item) && Boolean(item.movieId)
+      const canSelectMetadata = item.category === 'metadata' && Boolean(item.movieId)
       return <Card key={`${item.category}-${item.movieId ?? ''}-${item.taskId ?? ''}-${(page - 1) * pageSize + index}`} variant="outlined">
-      <CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}>
+      <CardContent sx={{ py: 1.15, '&:last-child': { pb: 1.15 } }}>
         <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-          {item.category === 'images' && item.movieId && <Checkbox checked={selectedSet.has(item.movieId)} onChange={() => onSelect(item.movieId!)} slotProps={{ input: { 'aria-label': '选择修复图片' } }}/ >}
+          {canSelectImage && <Checkbox size="small" checked={selectedImageSet.has(item.movieId!)} onChange={() => onSelectImage(item.movieId!)} slotProps={{ input: { 'aria-label': '选择修复图片' } }}/>}
+          {canSelectMetadata && <Checkbox size="small" checked={selectedMetadataSet.has(item.movieId!)} onChange={() => onSelectMetadata(item.movieId!)} slotProps={{ input: { 'aria-label': '选择同步影片' } }}/>}
           <Chip size="small" color={item.severity === 'error' ? 'error' : 'warning'} label={item.title}/>
           {item.movieId && <Button size="small" onClick={() => onMovie(item.movieId!)}>查看影片</Button>}
-          {item.category === 'images' && item.movieId && <Button size="small" disabled={busy} onClick={() => onRepair(item.movieId!)}>修复图片</Button>}
+          {canSelectMetadata && <Button size="small" disabled={busy || syncingMovieId === item.movieId} onClick={() => onSyncMovie(item.movieId!)}>{syncingMovieId === item.movieId ? '同步中…' : '立即同步'}</Button>}
+          {canSelectImage && <Button size="small" disabled={busy} onClick={() => onRepair(item.movieId!)}>修复图片</Button>}
+          {isLocalShot && <Button size="small" disabled={busy || screenshotMovieId === item.movieId} onClick={() => onScreenshot(item.movieId!)}>{screenshotMovieId === item.movieId ? '生成中…' : '生成截图'}</Button>}
           {repairState && <Chip size="small" label={repairLabel(repairState.status)}/>}
           {item.taskId && <Button size="small" onClick={onTask}>查看任务 #{item.taskId}</Button>}
         </Stack>
-        <Typography variant="body2" color="text.secondary" sx={{ mt: .75 }}>{item.detail}</Typography>
+        <Typography variant="body2" color="text.secondary" sx={{ mt: .65 }}>{item.detail}</Typography>
         {repairState?.message && <Typography variant="body2">{repairState.message}</Typography>}
       </CardContent>
     </Card>

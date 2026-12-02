@@ -281,6 +281,46 @@ public sealed class RequirementFixesRegressionTests : IDisposable
         Assert.Equal(["full"], executed);
     }
 
+    [Fact]
+    public async Task SmartMissingScreenshotBackfillChecksFfmpegAndEnqueuesTargetMoviesAndOrphanSummaryTracksMissingAndReferenced()
+    {
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = new SqliteConnection($"Data Source={Database}")) {
+            await db.OpenAsync();
+            await ExecuteAsync(db, "INSERT INTO Libraries(Id,Name,LibraryType,IsFolder,IsEnabled,SortOrder,CreatedAt,UpdatedAt) VALUES(1,'Local','Local',0,1,0,$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(1,'','No Shot 1',0,0,'pending','Test',$at,$at),(2,'','No Shot 2',0,0,'pending','Test',$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO MediaFiles(MovieId,LibraryId,FilePath,NormalizedPath,FileName,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(1,1,'/l/1.mp4','/l/1.mp4','1.mp4',10,'Video','Local',1,'Present',$at,$at),(2,1,'/l/2.mp4','/l/2.mp4','2.mp4',10,'Video','Local',1,'Present',$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO Tasks(Id,TaskType,Status,CreatedAt,CompletedAt,UpdatedAt) VALUES(50,'OrphanResourceScan','Completed',$at,$at,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO RetainedResources(Id,OriginalMovieId,Kind,Path,PathKey,Classification,Size,UpdatedAt) VALUES(1,99,'Poster','/p/m.jpg','/p/m.jpg','Missing',100,$at),(2,1,'Poster','/p/r.jpg','/p/r.jpg','Referenced',100,$at)", ("$at", at));
+            await ExecuteAsync(db, "INSERT INTO OrphanResourceScanItems(ScanTaskId,ResourceId,Classification,Reason,Size,IdentityTicket) VALUES(50,1,'Missing','missing',100,'t1'),(50,2,'Referenced','referenced',100,'t2')");
+            await ExecuteAsync(db, "UPDATE OrphanResourceScan SET Status='Completed',CompletedTaskId=50,Total=2 WHERE Id=1");
+        }
+
+        var safeDelete = new SafeDeleteWorkflowService(Database, new ProductWriter(Database), new TaskLogService(Database));
+        OrphanResourceSummary summary = await safeDelete.OrphanSummaryAsync();
+        Assert.Equal(1, summary.Missing);
+        Assert.Equal(1, summary.Referenced);
+
+        var pathResolver = new MediaStoragePathResolver(Database, root);
+        var imageWorkflow = new ImageWorkflowService(Database, Path.Combine(root, "MediaStorage"), pathResolver);
+        await using var logs = new TaskLogService(Database);
+        var gen = new ImageGenerationTaskService(Database, pathResolver, imageWorkflow, logs, new FfmpegLocator(Database, root));
+
+        var ffmpegSettings = new FfmpegPluginSettingsService(Database);
+        await ffmpegSettings.SaveAsync((await ffmpegSettings.ReadAsync()) with { Enabled = false });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => gen.EnqueueSmartMissingScreenshotsAsync([1, 2]));
+
+        await ffmpegSettings.SaveAsync((await ffmpegSettings.ReadAsync()) with { Enabled = true });
+        SmartScreenshotBackfillResult launched = await gen.EnqueueSmartMissingScreenshotsAsync([1, 2]);
+        Assert.Equal(2, launched.Created);
+        Assert.Equal(0, launched.Skipped);
+
+        // Second call detects already-queued tasks cleanly.
+        SmartScreenshotBackfillResult second = await gen.EnqueueSmartMissingScreenshotsAsync([1, 2]);
+        Assert.Equal(0, second.Created);
+        Assert.Equal(2, second.Skipped);
+    }
+
     private static byte[] CreatePng()
     {
         using var bmp = new SKBitmap(32, 32);

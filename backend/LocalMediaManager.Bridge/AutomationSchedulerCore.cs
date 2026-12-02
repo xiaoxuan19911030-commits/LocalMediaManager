@@ -39,7 +39,7 @@ public static class AutomationSchedulerCore
         new(CleanupPlanKey, "自动清理", "按固定规则清理过期任务记录、30 天历史日志、过期报告及残留临时文件。", "Cleanup", true, false),
         new(HealthCheckPlanKey, "媒体库健康检查", "按顺序检查媒体、资料、图片、路径和任务状态，只记录问题。", "HealthCheck", true, false),
         new(ActorProfileCompletePlanKey, "演员资料与头像自动补全", "定期从 Amane、MetaTube 和 JavBus 补全缺失的演员资料与头像。", "ActorProfileComplete", true, false),
-        new(SmartAutoTagPlanKey, "自定义标签自动补全", "扫描文件名、外挂字幕与刮削词，高可信度自动补打字幕/无码/AI-破解/有码等非评分标签，尊重人工纠错记忆。", "SmartAutoTag", true, false),
+        new(SmartAutoTagPlanKey, "自定义标签自动补全", "扫描文件名后缀与同目录外挂字幕，自动补打字幕 / AI-破解 / 无码 / 有码标签，尊重人工纠错记忆。", "SmartAutoTag", true, false),
         new(OrphanResourceScanPlanKey, "孤立资源自动扫描", "定期只读扫描孤立资源与未引用文件并刷新首页统计，不自动删除任何文件。", "OrphanResourceScan", true, false),
         new(MissingScreenshotBackfillPlanKey, "缺失截图自动补全", "为缺少截图的影片自动分批抽取最佳截图；普通/文件夹库缺封面时自动设为封面，标准库不覆盖海报。", "MissingScreenshotBackfill", true, false),
     ];

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Alert, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, LinearProgress, MenuItem, Pagination, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, LinearProgress, MenuItem, Pagination, Stack, TextField, Typography } from '@mui/material'
 import { useNavigate } from 'react-router'
 import { EmptyState } from '@/components/ProductComponents'
 import { bridge, LMM_DELETION_CHANGED_EVENT } from '@/services/bridge'
@@ -9,7 +9,13 @@ import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
 import type { OrphanCleanPreview, OrphanResourcePage, OrphanResourceSummary, TaskItem } from '@/types/media'
 
-const classifications = { Confirmed: '已确认孤立', Possible: '可能孤立', Unknown: '无法确认归属', Referenced: '仍有引用', Missing: '缺失或离线' }
+const classificationTabs: { value: 'Confirmed' | 'Possible' | 'Unknown' | 'Missing' | 'Referenced'; label: string }[] = [
+  { value: 'Confirmed', label: '可安全清理' },
+  { value: 'Missing', label: '历史失效登记' },
+  { value: 'Possible', label: '可能孤立' },
+  { value: 'Unknown', label: '无法确认归属' },
+  { value: 'Referenced', label: '仍有引用' },
+]
 const kinds: Record<string, string> = { Image: '图片', Poster: '海报', Fanart: '封面', Screenshot: '截图', Thumbnail: '缩略图', NFO: 'NFO', Cache: '媒体缓存', Metadata: '元数据存档', MetadataFile: '元数据文件' }
 const pageSize = 50
 
@@ -75,54 +81,90 @@ export default function OrphanResourcePanel() {
   const canSelectTab = isConfirmedTab || isPossibleTab || isHistoryCleanTab
   const selectedCount = allMatching ? Math.max(0, (data?.total ?? 0) - excluded.length) : selected.length
 
-  return <Stack spacing={2}>
-    {error && <Alert severity="error">{error}</Alert>}
-    {notice && <Alert severity="info">{notice}</Alert>}
-    <Typography>{!summary || summary.status === 'Never' ? '待扫描' : `最近扫描：${summary.completedAt ? new Date(summary.completedAt).toLocaleString() : '尚未完成'} · 已确认 ${summary.confirmed} 项 · 预计可释放 ${formatBytes(summary.estimatedBytes, { empty: '0 MB' })}`}</Typography>
-    {summary?.stale && summary.status !== 'Never' && <Alert severity="warning">扫描结果需要更新。执行清理前会再次检查最新引用、文件身份及权限。</Alert>}
-    {task && <Stack spacing={1}>
-      <Typography>任务 #{task.id} · {task.status} · {task.completedItems}/{task.totalItems} · {task.resultSummary}</Typography>
+  const tabCount = (tab: 'Confirmed' | 'Possible' | 'Unknown' | 'Missing' | 'Referenced') => {
+    if (!summary || summary.status === 'Never') return 0
+    if (tab === 'Confirmed') return summary.confirmed
+    if (tab === 'Possible') return summary.possible
+    if (tab === 'Unknown') return summary.unknown
+    if (tab === 'Missing') return summary.missing ?? 0
+    return summary.referenced ?? 0
+  }
+
+  return <Stack spacing={1.5}>
+    {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
+    {notice && <Alert severity="info" onClose={() => setNotice('')}>{notice}</Alert>}
+    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: { sm: 'center' }, justifyContent: 'space-between' }}>
+      <Typography variant="body2" color="text.secondary">
+        {!summary || summary.status === 'Never'
+          ? '尚未扫描孤立资源，点击右侧「重新扫描」可安全盘点未引用的图片与缓存。'
+          : `最近扫描：${summary.completedAt ? new Date(summary.completedAt).toLocaleString() : '尚未完成'} · 可清理 ${summary.confirmed} 项（预计释放 ${formatBytes(summary.estimatedBytes, { empty: '0 MB' })}）`}
+      </Typography>
+      <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+        <Button variant="contained" size="small" disabled={busy} onClick={() => void action(async () => { const result = await bridge.scanOrphans(); setTask(await bridge.orphanTask(result.taskId)); await load() })}>
+          重新扫描
+        </Button>
+        <Button variant="outlined" size="small" disabled={busy} onClick={() => navigate('/tasks')}>任务中心</Button>
+      </Stack>
+    </Stack>
+    {summary?.stale && summary.status !== 'Never' && <Alert severity="warning">上次扫描后影片或图片库有变化，建议先点击「重新扫描」再清理；清理前也会自动二次核对最新引用。</Alert>}
+    {task && <Stack spacing={0.75}>
+      <Typography variant="body2">任务 #{task.id} · {task.status} · {task.completedItems}/{task.totalItems} · {task.resultSummary}</Typography>
       <LinearProgress variant="determinate" value={Math.min(100, task.progress)}/>
       <Stack direction="row" spacing={1}>
-        {['Pending', 'Running'].includes(task.status) && <Button disabled={busy} onClick={() => void action(async () => { await bridge.pauseTask(task.id, true); setTask(await bridge.orphanTask(task.id)) })}>暂停</Button>}
-        {task.status === 'Paused' && <Button disabled={busy} onClick={() => void action(async () => { await bridge.resumeTask(task.id, true); setTask(await bridge.orphanTask(task.id)) })}>继续</Button>}
-        {['Pending', 'Running', 'Paused'].includes(task.status) && <Button disabled={busy} onClick={() => void action(async () => { await bridge.cancelTask(task.id, true); setTask(await bridge.orphanTask(task.id)); await load() })}>取消</Button>}
-        {['Failed', 'Cancelled', 'CompletedWithErrors'].includes(task.status) && <Button disabled={busy} onClick={() => void action(async () => { await bridge.retryTask(task.id, true); setTask(await bridge.orphanTask(task.id)) })}>安全重试原任务</Button>}
+        {['Pending', 'Running'].includes(task.status) && <Button size="small" disabled={busy} onClick={() => void action(async () => { await bridge.pauseTask(task.id, true); setTask(await bridge.orphanTask(task.id)) })}>暂停</Button>}
+        {task.status === 'Paused' && <Button size="small" disabled={busy} onClick={() => void action(async () => { await bridge.resumeTask(task.id, true); setTask(await bridge.orphanTask(task.id)) })}>继续</Button>}
+        {['Pending', 'Running', 'Paused'].includes(task.status) && <Button size="small" disabled={busy} onClick={() => void action(async () => { await bridge.cancelTask(task.id, true); setTask(await bridge.orphanTask(task.id)); await load() })}>取消</Button>}
+        {['Failed', 'Cancelled', 'CompletedWithErrors'].includes(task.status) && <Button size="small" disabled={busy} onClick={() => void action(async () => { await bridge.retryTask(task.id, true); setTask(await bridge.orphanTask(task.id)) })}>安全重试</Button>}
       </Stack>
     </Stack>}
-    <Stack direction="row" spacing={2} useFlexGap sx={{ flexWrap: 'wrap' }}>
-      <Button disabled={busy} onClick={() => void action(async () => { const result = await bridge.scanOrphans(); setTask(await bridge.orphanTask(result.taskId)); await load() })}>后台扫描</Button>
-      <Button disabled={busy} onClick={() => void action(load)}>读取最新结果</Button>
-      <Button disabled={busy} onClick={() => navigate('/tasks')}>任务中心</Button>
-      <TextField select label="状态" size="small" value={classification} onChange={e => { setPage(1); setClassification(e.target.value) }}>
-        {Object.entries(classifications).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
-      </TextField>
-      <TextField select label="分类" size="small" value={kind} onChange={e => { setPage(1); setKind(e.target.value) }} sx={{ minWidth: 140 }}>
-        <MenuItem value="">全部</MenuItem>{Object.entries(kinds).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
-      </TextField>
-      {isHistoryCleanTab ? (
-        <Button disabled={busy || !selectedCount} color="warning" onClick={() => setConfirmMissingOpen(true)}>
-          {isUnknownTab ? `清理历史登记 ${selectedCount} 项…` : `清理缺失记录 ${selectedCount} 项…`}
-        </Button>
-      ) : (
-        <Button disabled={busy || !selectedCount} color="error" onClick={() => void action(async () => { setPreview(await bridge.previewOrphanCleanup(allMatching ? [] : selected, allMatching, kind, excluded, isPossibleTab)) })}>
-          {isPossibleTab ? `手工清理所选 ${selectedCount} 项…` : `清理所选 ${selectedCount} 项…`}
-        </Button>
-      )}
+    <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25} sx={{ alignItems: { md: 'center' }, justifyContent: 'space-between' }}>
+      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+        {classificationTabs.map((tab) => {
+          const count = tabCount(tab.value)
+          const active = classification === tab.value
+          return (
+            <Chip
+              key={tab.value}
+              clickable
+              color={active ? 'primary' : 'default'}
+              variant={active ? 'filled' : 'outlined'}
+              label={`${tab.label} (${count})`}
+              onClick={() => { setPage(1); setClassification(tab.value) }}
+              sx={{ fontWeight: active ? 700 : 500 }}
+            />
+          )
+        })}
+      </Box>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+        <TextField select label="资源类型" size="small" value={kind} onChange={e => { setPage(1); setKind(e.target.value) }} sx={{ minWidth: 132 }}>
+          <MenuItem value="">全部类型</MenuItem>{Object.entries(kinds).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
+        </TextField>
+        {isHistoryCleanTab ? (
+          <Button variant="contained" size="small" disabled={busy || !selectedCount} color="warning" onClick={() => setConfirmMissingOpen(true)}>
+            {isUnknownTab ? `清理历史登记 (${selectedCount})` : `清理失效记录 (${selectedCount})`}
+          </Button>
+        ) : (
+          <Button variant="contained" size="small" disabled={busy || !selectedCount || !canSelectTab} color="error" onClick={() => void action(async () => { setPreview(await bridge.previewOrphanCleanup(allMatching ? [] : selected, allMatching, kind, excluded, isPossibleTab)) })}>
+            {isPossibleTab ? `手工清理所选 (${selectedCount})` : `清理所选 (${selectedCount})`}
+          </Button>
+        )}
+      </Stack>
     </Stack>
     {isUnknownTab && <Alert severity="info">「无法确认归属」多为历史迁移前的旧目录登记。可在此仅移除数据库历史登记（绝不删除或触碰任何磁盘文件）。</Alert>}
     {isPossibleTab && <Alert severity="warning">「可能孤立」缺少原影片归属登记，禁止自动清理；如需清理受控图片目录内冗余文件，请核对路径后再手工勾选清理。</Alert>}
-    <FormControlLabel
-      label={isMissingTab
-        ? `全选当前筛选下全部缺失历史记录（${data?.total ?? 0} 项）`
-        : isUnknownTab
-          ? `全选当前筛选下全部无法确认归属历史登记（${data?.total ?? 0} 项）`
-          : isPossibleTab
-            ? `全选当前筛选下全部受控目录可能孤立资源（${data?.total ?? 0} 项）`
-            : `全选当前筛选下全部已确认资源（${isConfirmedTab ? data?.total ?? 0 : 0} 项）`}
-      control={<Checkbox disabled={busy || !canSelectTab || !data?.total} checked={allMatching} onChange={(_, checked) => { setAllMatching(checked); setSelected([]); setExcluded([]) }}/>}
-    />
-    {!data?.items.length ? <EmptyState title="暂无对应资源" description="尚未扫描时请手动发起扫描。仍有引用的资源不能清理。"/> : data.items.map(item => <Stack key={item.id} direction="row" spacing={1}>
+    {canSelectTab && (
+      <FormControlLabel
+        label={isMissingTab
+          ? `全选当前筛选下全部失效历史记录（${data?.total ?? 0} 项）`
+          : isUnknownTab
+            ? `全选当前筛选下全部无法确认归属历史登记（${data?.total ?? 0} 项）`
+            : isPossibleTab
+              ? `全选当前筛选下全部受控目录可能孤立资源（${data?.total ?? 0} 项）`
+              : `全选当前筛选下全部可清理资源（${isConfirmedTab ? data?.total ?? 0 : 0} 项）`}
+        control={<Checkbox size="small" disabled={busy || !canSelectTab || !data?.total} checked={allMatching} onChange={(_, checked) => { setAllMatching(checked); setSelected([]); setExcluded([]) }}/>}
+      />
+    )}
+    {!data?.items.length ? <EmptyState title="暂无对应资源" description="当前分组下没有记录。仍被有效影片引用的资源不会显示为可清理。"/> : data.items.map(item => <Stack key={item.id} direction="row" spacing={1}>
       <Checkbox checked={allMatching ? !excluded.includes(item.id) : selected.includes(item.id)} disabled={item.classification === 'Referenced' || busy} onChange={(_, checked) => allMatching
         ? setExcluded(ids => checked ? ids.filter(id => id !== item.id) : [...ids, item.id])
         : setSelected(ids => checked ? [...ids, item.id] : ids.filter(id => id !== item.id))}/>

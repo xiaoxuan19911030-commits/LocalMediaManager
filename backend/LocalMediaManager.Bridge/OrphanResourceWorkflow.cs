@@ -5,7 +5,7 @@ using Microsoft.Data.Sqlite;
 
 namespace LocalMediaManager.Bridge;
 
-public sealed record OrphanResourceSummary(string Status,long? TaskId,string? CompletedAt,long Total,long Confirmed,long Possible,long Unknown,long EstimatedBytes,bool Stale);
+public sealed record OrphanResourceSummary(string Status,long? TaskId,string? CompletedAt,long Total,long Confirmed,long Possible,long Unknown,long EstimatedBytes,bool Stale,long Missing=0,long Referenced=0);
 public sealed record OrphanResourceItem(long Id,long? OriginalMovieId,string Kind,string? Path,long Size,string Classification,string Reason,string? IdentityTicket,string? MetadataJson);
 public sealed record OrphanResourcePage(IReadOnlyList<OrphanResourceItem> Items,long Total,int Limit,int Offset);
 public sealed record OrphanCleanCommand(IReadOnlyList<long> ResourceIds, bool AllMatching = false,
@@ -36,11 +36,36 @@ public sealed partial class SafeDeleteWorkflowService
     public async Task<OrphanResourceSummary> OrphanSummaryAsync(CancellationToken token = default)
     {
         await using var db=await OpenAsync(SqliteOpenMode.ReadOnly,token);
-        await using var q=db.CreateCommand();
-        q.CommandText="SELECT Status,LastTaskId,CompletedAt,Total,Confirmed,Possible,Unknown,EstimatedBytes,IsStale FROM OrphanResourceScan WHERE Id=1";
-        await using var r=await q.ExecuteReaderAsync(token);
-        if(!await r.ReadAsync(token)) throw new InvalidOperationException("孤立资源检查结构尚未初始化。");
-        return new(r.GetString(0),r.IsDBNull(1)?null:r.GetInt64(1),r.IsDBNull(2)?null:r.GetString(2),r.GetInt64(3),r.GetInt64(4),r.GetInt64(5),r.GetInt64(6),r.GetInt64(7),r.GetInt64(8)!=0);
+        string status;
+        long? taskId;
+        string? completedAt;
+        long total, confirmed, possible, unknown, estimatedBytes;
+        bool stale;
+        await using (var q=db.CreateCommand()) {
+            q.CommandText="SELECT Status,LastTaskId,CompletedAt,Total,Confirmed,Possible,Unknown,EstimatedBytes,IsStale FROM OrphanResourceScan WHERE Id=1";
+            await using var r=await q.ExecuteReaderAsync(token);
+            if(!await r.ReadAsync(token)) throw new InvalidOperationException("孤立资源检查结构尚未初始化。");
+            status=r.GetString(0); taskId=r.IsDBNull(1)?null:r.GetInt64(1); completedAt=r.IsDBNull(2)?null:r.GetString(2);
+            total=r.GetInt64(3); confirmed=r.GetInt64(4); possible=r.GetInt64(5); unknown=r.GetInt64(6);
+            estimatedBytes=r.GetInt64(7); stale=r.GetInt64(8)!=0;
+        }
+        long missing = 0, referenced = 0;
+        await using (var counts = db.CreateCommand()) {
+            counts.CommandText = """
+                SELECT COALESCE(SUM(CASE WHEN s.Classification='Missing' THEN 1 ELSE 0 END),0),
+                       COALESCE(SUM(CASE WHEN s.Classification='Referenced' THEN 1 ELSE 0 END),0)
+                  FROM OrphanResourceScanItems s
+                  JOIN RetainedResources r ON r.Id=s.ResourceId
+                 WHERE s.ScanTaskId=(SELECT CompletedTaskId FROM OrphanResourceScan WHERE Id=1)
+                   AND r.Classification<>'Deleted'
+                """;
+            await using var cr = await counts.ExecuteReaderAsync(token);
+            if (await cr.ReadAsync(token)) {
+                missing = cr.GetInt64(0);
+                referenced = cr.GetInt64(1);
+            }
+        }
+        return new(status, taskId, completedAt, total, confirmed, possible, unknown, estimatedBytes, stale, missing, referenced);
     }
 
     public async Task<OrphanResourcePage> OrphanPageAsync(string? kind,string? classification,int limit,int offset,CancellationToken token=default)

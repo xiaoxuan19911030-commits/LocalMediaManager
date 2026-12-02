@@ -153,7 +153,7 @@ export default function LibrariesPage() {
 
   return <WorkspacePage headerMaxWidth={false} title="媒体库" description="统一增量或全量扫描全部已启用媒体库；跨库移动文件会在单次扫描内自动重链，保留全部标签、演员与评分。" stats={stats} loading={!libraries && !error} error={error}
     primaryActions={[
-      { key: 'scan-all-inc', label: activeAllScan ? '总扫描中…' : '增量扫描', icon: <RefreshRoundedIcon/>, variant: 'contained', disabled: enabledLibraryCount === 0 || allScanBusy, onClick: () => void scanAll(false) },
+      { key: 'scan-all-inc', label: activeAllScan ? '总扫描中…' : '增量扫描', icon: <RefreshRoundedIcon/>, variant: 'outlined', disabled: enabledLibraryCount === 0 || allScanBusy, onClick: () => void scanAll(false) },
       { key: 'scan-all-full', label: '全量扫描', variant: 'outlined', disabled: enabledLibraryCount === 0 || allScanBusy, onClick: () => void scanAll(true) },
       { key: 'new', label: '新建媒体库', icon: <AddRoundedIcon/>, variant: 'outlined', onClick: () => { setEditorError(''); setEditor({ value: blankLibrary() }) } },
       refreshAction(() => void load()),

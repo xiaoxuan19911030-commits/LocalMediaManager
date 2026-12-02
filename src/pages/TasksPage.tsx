@@ -406,8 +406,8 @@ export default function TasksPage() {
   const mainButtonIsCancel = statusFilter === 'active'
   const mainButtonDisabled = busy !== undefined || (mainButtonIsCancel ? activeCount === 0 : statusFilter === 'preview' ? previewCount === 0 : terminalCount === 0)
   const mainButton = mainButtonIsCancel
-    ? <Button variant="contained" color="error" startIcon={<CancelRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => setBulkAction('cancel')} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除执行中的任务</Button>
-    : <Button variant="contained" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(statusFilter === 'preview' ? 'preview' : 'terminal'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{statusFilter === 'preview' ? '丢弃预演' : '清除终态任务'}</Button>
+    ? <Button variant="outlined" color="error" startIcon={<CancelRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => setBulkAction('cancel')} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除执行中的任务</Button>
+    : <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={mainButtonDisabled} onClick={() => { setCleanupTarget(statusFilter === 'preview' ? 'preview' : 'terminal'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>{statusFilter === 'preview' ? '丢弃预演' : '清除终态任务'}</Button>
 
   const stats = tasks && <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(5, minmax(0, 1fr))', sm: 'repeat(5, minmax(0, 1fr))', md: 'repeat(auto-fit,minmax(180px,1fr))' }, gap: { xs: 0.5, sm: 1.5 } }}>
     <StatCard dense label="任务总数" value={counts.reduce((sum, item) => sum + item.count, 0)} icon={<HourglassTopRoundedIcon/>}/>
@@ -481,8 +481,8 @@ export default function TasksPage() {
       )}
       <Button variant="outlined" color="info" startIcon={<ReplayRoundedIcon/>} disabled={busy !== undefined || retryableCount === 0} onClick={() => void retryFailed()} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>重试失败任务</Button>
       <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || pendingCount === 0} onClick={() => { setCleanupTarget('pending'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除未开始任务</Button>
-      <Button variant="outlined" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || !counts.length} onClick={() => { setCleanupTarget('all-tasks'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除所有任务</Button>
       {mainButton}
+      <Button variant="contained" color="error" startIcon={<DeleteSweepRoundedIcon/>} disabled={busy !== undefined || !counts.length} onClick={() => { setCleanupTarget('all-tasks'); setBulkAction('cleanup') }} sx={{ minHeight: 40, whiteSpace: 'nowrap' }}>清除所有任务</Button>
     </Stack>
   )
 

@@ -79,7 +79,8 @@ public sealed record MissingMoviesPurgeResult(
     int RemainingMissingMovies,
     long AuditId,
     string Message,
-    int RemovedStaleFileLinks = 0);
+    int RemovedStaleFileLinks = 0,
+    IReadOnlyList<long>? DeletedMovieIds = null);
 
 public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtractor? movieNumberExtractor = null,
     MetadataProviderSettingsService? metadataSettings = null,
@@ -472,7 +473,7 @@ public sealed class LibraryWorkflowService(string databasePath, IMovieNumberExtr
             (0, > 0) => $"已清理 {removedStaleLinks} 条失效副文件记录，现存影片与资料已完整保留（已自动备份数据库）。",
             _ => "未删除任何缺失影片或失效副文件记录。"
         };
-        return new(deleted, (int)remaining, auditId, summaryMessage, removedStaleLinks);
+        return new(deleted, (int)remaining, auditId, summaryMessage, removedStaleLinks, deleted > 0 ? targetIds : null);
     }
 
     private async Task<List<MissingMovieCandidate>> QueryMissingPurgeCandidatesAsync(

@@ -421,22 +421,6 @@ public sealed class FilenameSuffixTagService
             }
         }
 
-        // High-confidence objective genre -> existing user custom tag auto-tagging (never creates new tags).
-        if (genres.Count > 0) {
-            IReadOnlyList<long> matchedObjectiveTagIds = await MatchExistingObjectiveCustomTagsAsync(
-                connection, transaction, genres, cancellationToken);
-            foreach (long tagId in matchedObjectiveTagIds) {
-                if (excludedTagIds.Contains(tagId)) continue;
-                int affected = await ExecuteNonQueryAsync(connection, transaction,
-                    "INSERT OR IGNORE INTO MovieTags(MovieId,TagId,CreatedAt) VALUES($movie,$tag,$at)",
-                    cancellationToken, ("$movie", movieId), ("$tag", tagId), ("$at", at));
-                if (affected > 0) {
-                    inserted += affected;
-                    touchedTagIds.Add(tagId);
-                }
-            }
-        }
-
         if (hasTagSortCache && touchedTagIds.Count > 0) {
             foreach (long tagId in touchedTagIds.Distinct()) {
                 await ExecuteNonQueryAsync(connection, transaction,
@@ -599,41 +583,6 @@ public sealed class FilenameSuffixTagService
             $"已检查 {checkedMovies} 部影片，为 {updatedMovies} 部影片补打 {tagsAdded} 个自定义标签"
             + (editionChanges > 0 ? $"（更新 {editionChanges} 部版本标识）" : string.Empty)
             + (mergedCategories > 0 ? $"，并合并 {mergedCategories} 个重复分类。" : "。"));
-    }
-
-    private static async Task<IReadOnlyList<long>> MatchExistingObjectiveCustomTagsAsync(
-        SqliteConnection connection,
-        System.Data.Common.DbTransaction? tx,
-        IReadOnlyList<string> genres,
-        CancellationToken token)
-    {
-        if (genres.Count == 0) return [];
-        var existingTags = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        await using (SqliteCommand cmd = connection.CreateCommand()) {
-            cmd.Transaction = tx as SqliteTransaction;
-            cmd.CommandText = """
-                SELECT Id, Name
-                  FROM Tags
-                 WHERE Source IN ('User','LegacyLabel')
-                   AND Name NOT IN ('五星','四星','三星','二星','一星','已收藏','我的收藏','新加入')
-                """;
-            await using SqliteDataReader r = await cmd.ExecuteReaderAsync(token);
-            while (await r.ReadAsync(token)) {
-                if (r.IsDBNull(0) || r.IsDBNull(1)) continue;
-                string name = r.GetString(1).Trim();
-                if (!string.IsNullOrEmpty(name) && !existingTags.ContainsKey(name))
-                    existingTags[name] = r.GetInt64(0);
-            }
-        }
-        if (existingTags.Count == 0) return [];
-
-        var matchedIds = new List<long>();
-        foreach ((string tagName, HashSet<string> keywords) in ObjectiveGenreToCustomTagMap) {
-            if (!existingTags.TryGetValue(tagName, out long tagId)) continue;
-            if (genres.Any(g => !string.IsNullOrWhiteSpace(g) && keywords.Contains(g.Trim())))
-                matchedIds.Add(tagId);
-        }
-        return matchedIds;
     }
 
     private sealed record MovieVideoFile(long Id, string FilePath, string FileName, int? PartIndex, string? Edition, bool IsPrimary);

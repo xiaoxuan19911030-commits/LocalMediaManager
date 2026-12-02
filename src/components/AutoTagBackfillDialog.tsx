@@ -45,11 +45,11 @@ const ruleCards: RuleCardSpec[] = [
     description: '原生无码或流出片源标记为「无码」；-UC / -CU 同时标记「无码 + 字幕」。',
   },
   {
-    title: '有码 & 客观词',
+    title: '有码',
     category: '马赛克',
     tone: 'success',
-    tokens: ['标准库已刮削', '白虎 / 丝袜 / 制服 / 多人'],
-    description: '标准库已刮削且非无码/破解自动标「有码」；高可信客观词仅匹配已有标签，不新建。',
+    tokens: ['标准库已刮削', '非无码 / 非 AI-破解'],
+    description: '标准媒体库已刮削且未包含无码或 AI-破解特征时，自动标记为「有码」。',
   },
 ]
 
@@ -89,7 +89,7 @@ export function AutoTagBackfillDialog({ open, running, onClose, onConfirm }: Aut
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <Typography variant="h6" sx={{ fontWeight: 800, lineHeight: 1.25 }}>补全自定义标签</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.45 }}>
-            将扫描全库影片文件名后缀、同目录外挂字幕与刮削词，自动补全以下自定义标签：
+            将扫描全库影片文件名后缀与同目录外挂字幕，自动补全以下自定义标签：
           </Typography>
         </Box>
         <IconButton size="small" aria-label="关闭弹窗" disabled={running} onClick={onClose} sx={{ mt: -0.5, mr: -0.5 }}>

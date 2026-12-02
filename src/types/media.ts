@@ -783,12 +783,13 @@ export interface DeleteTaskState {
   items: { movieId: number; status: string; message: string }[]
 }
 
-export interface OrphanResourceSummary { status: string; taskId?: number; completedAt?: string; total: number; confirmed: number; possible: number; unknown: number; estimatedBytes: number; stale: boolean }
+export interface OrphanResourceSummary { status: string; taskId?: number; completedAt?: string; total: number; confirmed: number; possible: number; unknown: number; estimatedBytes: number; stale: boolean; missing?: number; referenced?: number }
 export interface OrphanResourceItem { id: number; originalMovieId?: number; kind: string; path?: string; size: number; classification: string; reason: string }
 export interface OrphanResourcePage { items: OrphanResourceItem[]; total: number; limit: number; offset: number }
 export interface OrphanCleanPreview { confirmationToken: string; estimatedBytes: number; items: OrphanResourceItem[] }
 export interface OrphanMissingCleanResult { cleaned: number; skipped: number; message: string }
 export interface SmartImageRepairTask { taskId: number; movieId: number; status: string; message?: string }
+export interface SmartScreenshotBackfillResult { created: number; skipped: number; taskIds: number[]; message: string }
 
 export interface SidecarImportOptions {
   libraryId?: number | null

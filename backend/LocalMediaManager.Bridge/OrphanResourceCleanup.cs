@@ -420,12 +420,28 @@ public sealed partial class SafeDeleteWorkflowService
     }
 
     private static readonly HashSet<string> AutoCleanManagedVisualKinds = new(StringComparer.OrdinalIgnoreCase) {
-        "Screenshot", "Preview", "GIF", "Poster", "Fanart", "BigPic", "ExtraPic", "Thumbnail", "WallCrop", "GeneratedCover"
+        "Screenshot", "Preview", "GIF", "Poster", "Fanart", "BigPic", "ExtraPic", "Thumbnail", "WallCrop", "GeneratedCover", "GeneratedCard", "Image", "Cache"
     };
+
+    private static readonly HashSet<string> ReservedManagedTopDirectories = new(StringComparer.OrdinalIgnoreCase) {
+        "Actors", "WallCrops", "Cache", "Thumbnails", "Nfo"
+    };
+
+    private long externalCleanupSeq;
+
+    internal void ScheduleExternalDeletedMovieCleanup(IReadOnlyList<long> deletedMovieIds)
+    {
+        if (!autoCleanupManagedResources || deletedMovieIds.Count == 0 || postDeleteShutdown.IsCancellationRequested)
+            return;
+        long[] ids = deletedMovieIds.Distinct().Where(id => id > 0).ToArray();
+        if (ids.Length == 0) return;
+        long key = Interlocked.Decrement(ref externalCleanupSeq);
+        ScheduleManagedResourceCleanup(key, ids);
+    }
 
     private void ScheduleManagedResourceCleanup(long taskId, long[] deletedMovieIds, Task? startAfter = null)
     {
-        if (!autoCleanupManagedResources || string.IsNullOrWhiteSpace(orphanImageRoot) || deletedMovieIds.Length == 0 || postDeleteShutdown.IsCancellationRequested)
+        if (!autoCleanupManagedResources || deletedMovieIds.Length == 0 || postDeleteShutdown.IsCancellationRequested)
             return;
         Task cleanupTask = Task.Run(async () => {
             try {
@@ -441,9 +457,84 @@ public sealed partial class SafeDeleteWorkflowService
             CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
+    private async Task<IReadOnlyList<string>> ResolveManagedVisualRootsAsync(CancellationToken token)
+    {
+        var roots = new List<string>(2);
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        void AddRoot(string? candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) return;
+            try {
+                string full = Path.GetFullPath(candidate.Trim()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (full.Length > 0 && seen.Add(full)) roots.Add(full);
+            } catch { /* ignore invalid path */ }
+        }
+        AddRoot(orphanImageRoot);
+        if (mediaStorageResolver is not null) {
+            try {
+                MediaStorageSettingsDto settings = await mediaStorageResolver.GetSettingsAsync(token);
+                AddRoot(settings.RootPath);
+            } catch (OperationCanceledException) { throw; }
+            catch { /* settings table/config unavailable in lightweight tests */ }
+        }
+        return roots;
+    }
+
+    private static bool IsPathInsideAnyManagedRoot(string? path, IReadOnlyList<string> roots)
+    {
+        if (string.IsNullOrWhiteSpace(path) || roots.Count == 0) return false;
+        try {
+            string full = Path.GetFullPath(path);
+            StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            foreach (string root in roots) {
+                if (full.StartsWith(root + Path.DirectorySeparatorChar, cmp)
+                    || (Path.AltDirectorySeparatorChar != Path.DirectorySeparatorChar && full.StartsWith(root + Path.AltDirectorySeparatorChar, cmp)))
+                    return true;
+            }
+        } catch {
+            return false;
+        }
+        return false;
+    }
+
+    private static void TryPruneEmptyManagedDirectories(string deletedFilePath, IReadOnlyList<string> managedRoots)
+    {
+        try {
+            string fullFile = Path.GetFullPath(deletedFilePath);
+            StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string? matchingRoot = managedRoots
+                .Where(root => fullFile.StartsWith(root + Path.DirectorySeparatorChar, cmp)
+                    || (Path.AltDirectorySeparatorChar != Path.DirectorySeparatorChar && fullFile.StartsWith(root + Path.AltDirectorySeparatorChar, cmp)))
+                .OrderByDescending(root => root.Length)
+                .FirstOrDefault();
+            if (matchingRoot is null) return;
+
+            string? dir = Path.GetDirectoryName(fullFile);
+            while (!string.IsNullOrEmpty(dir)) {
+                string normalizedDir = dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(normalizedDir, matchingRoot, cmp)) break;
+                if (!normalizedDir.StartsWith(matchingRoot + Path.DirectorySeparatorChar, cmp)
+                    && (Path.AltDirectorySeparatorChar == Path.DirectorySeparatorChar || !normalizedDir.StartsWith(matchingRoot + Path.AltDirectorySeparatorChar, cmp)))
+                    break;
+                string? parent = Path.GetDirectoryName(normalizedDir)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string leafName = Path.GetFileName(normalizedDir);
+                if (string.Equals(parent, matchingRoot, cmp) && ReservedManagedTopDirectories.Contains(leafName))
+                    break;
+                if (Directory.Exists(normalizedDir) && !Directory.EnumerateFileSystemEntries(normalizedDir).Any()) {
+                    Directory.Delete(normalizedDir, recursive: false);
+                    dir = parent;
+                    continue;
+                }
+                break;
+            }
+        } catch { /* best-effort empty folder cleanup inside MediaStorage only */ }
+    }
+
     internal async Task CleanupDeletedMovieManagedResourcesAsync(long[] deletedMovieIds, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(orphanImageRoot) || deletedMovieIds.Length == 0) return;
+        if (deletedMovieIds.Length == 0) return;
+        IReadOnlyList<string> managedRoots = await ResolveManagedVisualRootsAsync(token);
+        if (managedRoots.Count == 0) return;
 
         var candidates = new List<(long Id, long OriginalMovieId, string Kind, string Path)>();
         var protectedIds = new HashSet<long>();
@@ -469,7 +560,7 @@ public sealed partial class SafeDeleteWorkflowService
                     if (rows.IsDBNull(1) || rows.IsDBNull(2) || rows.IsDBNull(3)) continue;
                     string kind = rows.GetString(2);
                     string path = rows.GetString(3);
-                    if (!AutoCleanManagedVisualKinds.Contains(kind) || !IsPathInsideOrphanImageRoot(path)) continue;
+                    if (!AutoCleanManagedVisualKinds.Contains(kind) || !IsPathInsideAnyManagedRoot(path, managedRoots)) continue;
                     candidates.Add((rows.GetInt64(0), rows.GetInt64(1), kind, path));
                 }
             }
@@ -525,6 +616,7 @@ public sealed partial class SafeDeleteWorkflowService
                 var info = new FileInfo(item.Path);
                 if (info.LinkTarget is not null) continue;
                 File.Delete(item.Path);
+                TryPruneEmptyManagedDirectories(item.Path, managedRoots);
                 cleaned.Add(item);
             } catch (OperationCanceledException) { throw; }
             catch {

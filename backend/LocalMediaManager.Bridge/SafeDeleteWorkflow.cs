@@ -39,7 +39,8 @@ public sealed partial class SafeDeleteWorkflowService(
     Func<bool>? recycleBinAvailable = null,
     IPermanentFileDeletion? permanentFiles = null,
     string? orphanImageRoot = null,
-    bool autoCleanupManagedResources = false) : BackgroundService
+    bool autoCleanupManagedResources = false,
+    MediaStoragePathResolver? mediaStorageResolver = null) : BackgroundService
 {
     private static readonly HashSet<string> Modes = new(StringComparer.OrdinalIgnoreCase) { "metadata", "media", "permanent" };
     private readonly ConcurrentDictionary<string, (string Token, DateTimeOffset Expires)> confirmations = new();
@@ -91,12 +92,12 @@ public sealed partial class SafeDeleteWorkflowService(
         int sharedVideoCount = items.SelectMany(item => item.Files).Count(file => file.Kind == "Video" && !file.WillDelete && file.Status == "Shared");
         var warnings = new List<string> {
             mode == "metadata"
-                ? "删除信息只移除数据库中的影片记录与关联关系，不删除原始媒体文件。"
+                ? "删除信息只移除数据库中的影片记录与关联关系，不删除原始媒体文件；明确归属该影片的受控图片与缓存将同步清理。"
                 : mode == "permanent"
                     ? (sharedVideoCount > 0 && willDeleteVideoCount == 0
                         ? "不会删除物理视频文件，仅清理多余资料库记录；共享同一路径的原视频文件完整保留。"
-                        : "删除选中影片的全部视频和资料库记录；图片、NFO、缓存及元数据存档保留供孤立资源检查。")
-                    : "此操作将删除原始影片文件，默认移动到系统回收站。",
+                        : "删除选中影片的全部视频和资料库记录；明确归属该影片的受控图片与缓存将同步清理，共享图片及原视频目录内外部文件完整保留。")
+                    : "此操作将删除原始影片文件，默认移动到系统回收站；明确归属该影片的受控图片与缓存将同步清理。",
             "只删除数据库已登记且可明确归属当前影片的文件；无法确认归属的附近文件不会被删除。"
         };
         if (mode == "media" && command.DeleteDatabaseInfo)
@@ -406,17 +407,18 @@ public sealed partial class SafeDeleteWorkflowService(
             }
             var completeTimer = Stopwatch.StartNew();
             TaskCompletionSource? cleanupGate = null;
-            if (autoCleanupManagedResources && payload.Mode == "permanent" && !(payload.PreserveMovies && payload.MediaFileIds is { Count: > 0 })) {
-                if (!string.IsNullOrWhiteSpace(orphanImageRoot)) {
-                    long[] succeededMovieIds = results
-                        .Where(item => item.Status == "Success")
-                        .Select(item => item.MovieId)
-                        .Distinct()
-                        .ToArray();
-                    if (succeededMovieIds.Length > 0) {
-                        cleanupGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                        ScheduleManagedResourceCleanup(taskId, succeededMovieIds, cleanupGate.Task);
-                    }
+            bool deletedFullMovies = payload.Mode == "metadata"
+                || (payload.Mode == "permanent" && !(payload.PreserveMovies && payload.MediaFileIds is { Count: > 0 }))
+                || (payload.Mode == "media" && payload.DeleteDatabaseInfo && !payload.PreserveMovies);
+            if (autoCleanupManagedResources && deletedFullMovies) {
+                long[] succeededMovieIds = results
+                    .Where(item => item.Status == "Success")
+                    .Select(item => item.MovieId)
+                    .Distinct()
+                    .ToArray();
+                if (succeededMovieIds.Length > 0) {
+                    cleanupGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    ScheduleManagedResourceCleanup(taskId, succeededMovieIds, cleanupGate.Task);
                 }
             }
             try {

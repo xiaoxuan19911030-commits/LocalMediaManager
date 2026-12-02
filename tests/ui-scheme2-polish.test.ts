@@ -149,4 +149,24 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
 
   const tasksPage = read('src/pages/TasksPage.tsx')
   assert.match(tasksPage, /inlineResultSummary[\s\S]*Tooltip[\s\S]*borderLeft:\s*1/)
+
+  // 3.2.8: remove objective tag mentions, fix AppShell footer color sx, LibrariesPage outlined scan,
+  // TasksPage swapped buttons, and streamlined one-stop SmartOrganizationPage + OrphanResourcePanel
+  assert.doesNotMatch(autoTagDialog, /客观词|白虎/)
+  assert.match(shell, /color:bridgeOnline===false\?'error\.main':'success\.main'/)
+  assert.doesNotMatch(shell, /<Typography variant="caption" color=/)
+
+  const librariesPage = read('src/pages/LibrariesPage.tsx')
+  assert.match(librariesPage, /key:\s*'scan-all-inc'[\s\S]*variant:\s*'outlined'/)
+
+  assert.match(tasksPage, /\{mainButton\}[\s\S]*variant="contained"[\s\S]*清除所有任务/)
+
+  assert.match(smartOrg, /MissingMoviesCleanupDialog/)
+  assert.match(smartOrg, /backfillSmartScreenshots/)
+  assert.match(smartOrg, /createBatchSync/)
+  assert.match(smartOrg, /一键补抽缺失截图/)
+
+  const orphanPanel = read('src/components/workspace/OrphanResourcePanel.tsx')
+  assert.match(orphanPanel, /可安全清理/)
+  assert.doesNotMatch(orphanPanel, /读取最新结果/)
 })

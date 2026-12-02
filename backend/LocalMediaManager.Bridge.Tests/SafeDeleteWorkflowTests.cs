@@ -889,6 +889,74 @@ public sealed partial class SafeDeleteWorkflowTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task MetadataAndMissingPurgeDeleteAlsoCleanExclusiveManagedVisualsAndPruneEmptyMovieFolder()
+    {
+        string customRoot = Path.Combine(root, "CustomMediaStorage");
+        string metaFolder = Path.Combine(customRoot, "META-101");
+        string metaPoster = Path.Combine(metaFolder, "poster.jpg");
+        string purgeFolder = Path.Combine(customRoot, "PURGE-202");
+        string purgeThumb = Path.Combine(purgeFolder, "thumb.jpg");
+        string sharedPoster = Path.Combine(customRoot, "shared.jpg");
+        string outsideImage = Path.Combine(root, "outside-fanart.jpg");
+        Directory.CreateDirectory(metaFolder);
+        Directory.CreateDirectory(purgeFolder);
+        await File.WriteAllTextAsync(metaPoster, "meta-poster");
+        await File.WriteAllTextAsync(purgeThumb, "purge-thumb");
+        await File.WriteAllTextAsync(sharedPoster, "shared");
+        await File.WriteAllTextAsync(outsideImage, "external");
+
+        string at = DateTimeOffset.UtcNow.ToString("O");
+        await using (var db = await Open()) {
+            await Execute(db, "INSERT INTO Libraries(Id,Name,IsEnabled,SortOrder,CreatedAt,UpdatedAt) VALUES(1,'Std',1,0,$at,$at)", ("$at", at));
+            await Execute(db, "INSERT INTO Movies(Id,Code,Title,DurationSeconds,IsScraped,ScrapeStatus,LegacySource,CreatedAt,UpdatedAt) VALUES(10,'META-101','Meta Delete',0,0,'pending','Test',$at,$at),(20,'PURGE-202','Purge Missing',0,0,'pending','Test',$at,$at),(30,'KEEP-303','Keeper',0,0,'pending','Test',$at,$at)", ("$at", at));
+            await Execute(db, "INSERT INTO MediaFiles(Id,MovieId,LibraryId,FilePath,NormalizedPath,FileName,Extension,FileSize,MediaType,SourceType,IsPrimary,ExistsState,CreatedAt,UpdatedAt) VALUES(10,10,1,'/m/meta.mp4','/m/meta.mp4','meta.mp4','.mp4',10,'Video','Local',1,'Present',$at,$at),(20,20,1,'/m/purge.mp4','/m/purge.mp4','purge.mp4','.mp4',10,'Video','Local',1,'Missing',$at,$at),(30,30,1,'/m/keep.mp4','/m/keep.mp4','keep.mp4','.mp4',10,'Video','Local',1,'Present',$at,$at)", ("$at", at));
+            await Execute(db, "INSERT INTO Images(MovieId,ImageType,FilePath,CreatedAt,UpdatedAt) VALUES(10,'Poster',$mp,$at,$at),(10,'Fanart',$sh,$at,$at),(10,'Preview',$ex,$at,$at),(20,'Thumbnail',$pt,$at,$at),(30,'Poster',$sh,$at,$at)",
+                ("$mp", metaPoster), ("$sh", sharedPoster), ("$ex", outsideImage), ("$pt", purgeThumb), ("$at", at));
+        }
+
+        var resolver = new MediaStoragePathResolver(Database, root, runtimeRootOverride: customRoot);
+        using var service = new SafeDeleteWorkflowService(
+            Database,
+            writer,
+            new TaskLogService(Database),
+            orphanImageRoot: Path.Combine(root, "DefaultEmptyMediaStorage"),
+            autoCleanupManagedResources: true,
+            mediaStorageResolver: resolver);
+
+        var metaPreview = await service.PreviewAsync(new([10], "metadata"));
+        var metaTask = await service.ExecuteAsync(new SafeDeletePreviewCommand([10], "metadata"), new(metaPreview.ConfirmationToken));
+        await service.StartAsync(default);
+        try {
+            Assert.Equal("Completed", await AwaitDelete(metaTask.TaskId));
+            await service.WaitForPostDeleteCleanupAsync();
+
+            Assert.False(File.Exists(metaPoster));
+            Assert.False(Directory.Exists(metaFolder));
+            Assert.True(File.Exists(sharedPoster));
+            Assert.True(File.Exists(outsideImage));
+
+            var libService = new LibraryWorkflowService(Database);
+            MissingMoviesPurgePreview purgePreview = await libService.PreviewMissingMoviesPurgeAsync(new(ProtectRatedOrFavorite: false));
+            Assert.Equal(1, purgePreview.TargetDeleteCount);
+            MissingMoviesPurgeResult purgeResult = await libService.ExecuteMissingMoviesPurgeAsync(
+                new(null, null, null, null, false, purgePreview.ConfirmationToken, purgePreview.TargetDeleteCount));
+            Assert.NotNull(purgeResult.DeletedMovieIds);
+            service.ScheduleExternalDeletedMovieCleanup(purgeResult.DeletedMovieIds!);
+            await service.WaitForPostDeleteCleanupAsync();
+
+            Assert.False(File.Exists(purgeThumb));
+            Assert.False(Directory.Exists(purgeFolder));
+            Assert.True(File.Exists(sharedPoster));
+
+            await using var verify = await Open();
+            Assert.Equal("Deleted", await Text(verify, "SELECT Classification FROM RetainedResources WHERE Path=$p", ("$p", metaPoster)));
+            Assert.Equal("Deleted", await Text(verify, "SELECT Classification FROM RetainedResources WHERE Path=$p", ("$p", purgeThumb)));
+        } finally {
+            await service.StopAsync(default);
+        }
+    }
+
     private sealed class RootScopedPermanentFiles(string authorizedRoot) : IPermanentFileDeletion
     {
         private readonly object gate = new();

@@ -338,7 +338,8 @@ builder.Services.AddSingleton(serviceProvider => new SafeDeleteWorkflowService(
     serviceProvider.GetRequiredService<TaskLogService>(),
     permanentFiles: permanentFiles,
     orphanImageRoot: imageRoot,
-    autoCleanupManagedResources: true));
+    autoCleanupManagedResources: true,
+    mediaStorageResolver: serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<SafeDeleteWorkflowService>());
 builder.Services.AddSingleton(serviceProvider => new DuplicateOrganizerWorkflowService(
     databasePath,
@@ -916,6 +917,8 @@ app.MapPost("/api/smart-organization/images/repair-state", async (long[] taskIds
     Results.Ok(await service.ReadImageRepairStatesAsync(taskIds, token)));
 app.MapPost("/api/smart-organization/images/repair-control", async (ImageRepairControl command, MetadataSyncExecutor service, CancellationToken token) =>
     Results.Ok(await service.ControlQueuedImageRepairsAsync(command, token)));
+app.MapPost("/api/smart-organization/images/backfill-screenshots", async (SmartScreenshotBackfillCommand? command, ImageGenerationTaskService service, CancellationToken token) =>
+    Results.Ok(await service.EnqueueSmartMissingScreenshotsAsync(command?.MovieIds, command?.MaxCount ?? ImageGenerationTaskService.DefaultMissingScreenshotBatchLimit, token)));
 app.MapGet("/api/tasks/page", async (int? limit, int? offset, string? status, string? types, CancellationToken token) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadTasksPageAsync(databasePath, limit ?? 50, offset ?? 0, status, types, token))
     : Results.Ok(new TaskPageDto([], 0, 50, 0, [])));
@@ -986,8 +989,14 @@ app.MapPost("/api/orphan-resources/clean-missing", async (OrphanMissingCleanComm
 app.MapPost("/api/delete/wall-count", async (DeleteWallCountCommand command, CancellationToken ct) => Results.Ok(new { total = await ProductReader.ReadDeleteWallCountAsync(databasePath, command.Filters, command.ExcludedMovieIds, ct) }));
 app.MapPost("/api/delete/missing-movies/preview", async (MissingMoviesPurgePreviewCommand command, LibraryWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.PreviewMissingMoviesPurgeAsync(command, token)));
-app.MapPost("/api/delete/missing-movies/execute", async (MissingMoviesPurgeExecuteCommand command, LibraryWorkflowService service, CancellationToken token) =>
-    Results.Ok(await service.ExecuteMissingMoviesPurgeAsync(command, token)));
+app.MapPost("/api/delete/missing-movies/execute", async (MissingMoviesPurgeExecuteCommand command, LibraryWorkflowService service, SafeDeleteWorkflowService safeDelete, CancellationToken token) =>
+{
+    MissingMoviesPurgeResult result = await service.ExecuteMissingMoviesPurgeAsync(command, token);
+    if (result.DeletedMovieIds is { Count: > 0 }) {
+        safeDelete.ScheduleExternalDeletedMovieCleanup(result.DeletedMovieIds);
+    }
+    return Results.Ok(result);
+});
 app.MapGet("/api/delete/tasks/active", async (SafeDeleteWorkflowService service, CancellationToken token) =>
     Results.Ok(await service.ActiveDeleteStatesAsync(token)));
 app.MapGet("/api/delete/tasks/{id:long}/state", async (long id, SafeDeleteWorkflowService service, CancellationToken token) =>
