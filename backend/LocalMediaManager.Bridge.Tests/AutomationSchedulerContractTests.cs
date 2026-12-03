@@ -275,7 +275,27 @@ public sealed class AutomationSchedulerContractTests
             var store = new AutomationPlanStore(c.DataSource);
             await store.EnsureBuiltInPlansAsync();
             IReadOnlyList<AutomationPlan> plans = await store.ReadPlansAsync();
-            Assert.All(plans, plan => Assert.False(plan.IsEnabled));
+            foreach (AutomationPlan plan in plans)
+            {
+                if (plan.PlanKey == AutomationSchedulerCore.SmartAutoTagPlanKey)
+                {
+                    Assert.False(plan.IsEnabled);
+                    Assert.All(plan.Schedules, s =>
+                    {
+                        Assert.False(s.IsEnabled);
+                        Assert.Null(s.NextRunAt);
+                    });
+                }
+                else
+                {
+                    Assert.True(plan.IsEnabled, $"Built-in plan {plan.PlanKey} should default to enabled.");
+                    Assert.All(plan.Schedules, s =>
+                    {
+                        Assert.True(s.IsEnabled, $"Schedule {plan.PlanKey}.{s.ScheduleKey} should default to enabled.");
+                        Assert.NotNull(s.NextRunAt);
+                    });
+                }
+            }
 
             AutomationSchedule Find(string planKey, string scheduleKey) =>
                 plans.Single(p => p.PlanKey == planKey).Schedules.Single(s => s.ScheduleKey == scheduleKey);
@@ -324,9 +344,18 @@ public sealed class AutomationSchedulerContractTests
 
             Assert.Equal("daily", afterCleanup.ScheduleKind);
             Assert.Equal("11:00", afterCleanup.RunAt);
+            Assert.False(after.Single(p => p.PlanKey == AutomationSchedulerCore.CleanupPlanKey).IsEnabled);
             Assert.True(afterMeta.IsEnabled);
             Assert.Equal("daily", afterMeta.Schedules.Single().ScheduleKind);
             Assert.Equal("04:00", afterMeta.Schedules.Single().RunAt);
+
+            // Turning a default-enabled plan off manually must persist across future EnsureBuiltInPlansAsync runs.
+            AutomationPlan libScan = after.Single(p => p.PlanKey == AutomationSchedulerCore.LibraryScanPlanKey);
+            Assert.True(libScan.IsEnabled);
+            await store.SetPlanEnabledAsync(libScan.Id, false);
+            await store.EnsureBuiltInPlansAsync();
+            IReadOnlyList<AutomationPlan> afterUserDisable = await store.ReadPlansAsync();
+            Assert.False(afterUserDisable.Single(p => p.PlanKey == AutomationSchedulerCore.LibraryScanPlanKey).IsEnabled);
         });
     }
 

@@ -676,6 +676,16 @@ export const bridge = {
     const query = mediaFileId && mediaFileId > 0 ? `?mediaFileId=${mediaFileId}` : ''
     return request<VideoSubtitleList>(`/api/videos/${dataId}/subtitles${query}`, undefined, true, bridgeRequestTimeoutMs, signal, false)
   },
+  uploadVideoSubtitle: (dataId: number, file: File, mediaFileId?: number) => {
+    const query = mediaFileId && mediaFileId > 0 ? `?mediaFileId=${mediaFileId}` : ''
+    const form = new FormData()
+    form.append('file', file, file.name)
+    return request<VideoSubtitleList>(`/api/videos/${dataId}/subtitles${query}`, { method: 'POST', body: form }, true, 60_000)
+  },
+  deleteVideoSubtitle: (dataId: number, fileName: string, mediaFileId?: number) => {
+    const query = mediaFileId && mediaFileId > 0 ? `?mediaFileId=${mediaFileId}` : ''
+    return request<VideoSubtitleList>(`/api/videos/${dataId}/subtitles/${encodeURIComponent(fileName)}${query}`, { method: 'DELETE' })
+  },
   clientPlaybackSettings: () => invoke<ClientPlaybackSettings>('get_client_playback'),
   saveClientPlaybackSettings: (settings: ClientPlaybackSettings) => invoke<ClientPlaybackSettings>('save_client_playback', { settings }),
   savePlaybackSettings: (settings: UnifiedSettings['playback']) => request<UnifiedSettings['playback']>('/api/settings/playback/preferences', { method: 'PUT', body: JSON.stringify(settings) }),

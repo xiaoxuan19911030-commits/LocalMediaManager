@@ -33,15 +33,15 @@ public static class AutomationSchedulerCore
 
     public static IReadOnlyList<AutomationPlanDefinition> BuiltInPlans { get; } =
     [
-        new(LibraryScanPlanKey, "媒体库自动扫描", "增量和全库扫描由同一计划管理。", "LibraryScan", true, false),
-        new(MetadataSyncPlanKey, "元数据自动同步", "定期同步需要更新的影片元数据。", "MetadataSync", true, false),
-        new(DatabaseBackupPlanKey, "数据库自动备份", "每天创建并校验数据库备份。", "DatabaseBackup", true, false),
-        new(CleanupPlanKey, "自动清理", "按固定规则清理过期任务记录、30 天历史日志、过期报告及残留临时文件。", "Cleanup", true, false),
-        new(HealthCheckPlanKey, "媒体库健康检查", "按顺序检查媒体、资料、图片、路径和任务状态，只记录问题。", "HealthCheck", true, false),
-        new(ActorProfileCompletePlanKey, "演员资料与头像自动补全", "定期从 Amane、MetaTube 和 JavBus 补全缺失的演员资料与头像。", "ActorProfileComplete", true, false),
+        new(LibraryScanPlanKey, "媒体库自动扫描", "增量和全库扫描由同一计划管理。", "LibraryScan", true, true),
+        new(MetadataSyncPlanKey, "元数据自动同步", "定期同步需要更新的影片元数据。", "MetadataSync", true, true),
+        new(DatabaseBackupPlanKey, "数据库自动备份", "每天创建并校验数据库备份。", "DatabaseBackup", true, true),
+        new(CleanupPlanKey, "自动清理", "按固定规则清理过期任务记录、30 天历史日志、过期报告及残留临时文件。", "Cleanup", true, true),
+        new(HealthCheckPlanKey, "媒体库健康检查", "按顺序检查媒体、资料、图片、路径和任务状态，只记录问题。", "HealthCheck", true, true),
+        new(ActorProfileCompletePlanKey, "演员资料与头像自动补全", "定期从 Amane、MetaTube 和 JavBus 补全缺失的演员资料与头像。", "ActorProfileComplete", true, true),
         new(SmartAutoTagPlanKey, "自定义标签自动补全", "扫描文件名后缀与同目录外挂字幕，自动补打字幕 / AI-破解 / 无码 / 有码标签，尊重人工纠错记忆。", "SmartAutoTag", true, false),
-        new(OrphanResourceScanPlanKey, "孤立资源自动扫描", "定期只读扫描孤立资源与未引用文件并刷新首页统计，不自动删除任何文件。", "OrphanResourceScan", true, false),
-        new(MissingScreenshotBackfillPlanKey, "缺失截图自动补全", "为缺少截图的影片自动分批抽取最佳截图；普通/文件夹库缺封面时自动设为封面，标准库不覆盖海报。", "MissingScreenshotBackfill", true, false),
+        new(OrphanResourceScanPlanKey, "孤立资源自动扫描", "定期只读扫描孤立资源与未引用文件并刷新首页统计，不自动删除任何文件。", "OrphanResourceScan", true, true),
+        new(MissingScreenshotBackfillPlanKey, "缺失截图自动补全", "为缺少截图的影片自动分批抽取最佳截图；普通/文件夹库缺封面时自动设为封面，标准库不覆盖海报。", "MissingScreenshotBackfill", true, true),
     ];
 
     public static IReadOnlyList<AutomationScheduleDefinition> BuiltInSchedules { get; } =

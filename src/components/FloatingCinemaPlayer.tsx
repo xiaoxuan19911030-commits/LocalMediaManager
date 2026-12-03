@@ -174,6 +174,8 @@ export function FloatingCinemaPlayer({
   const [subtitleTracks, setSubtitleTracks] = useState<VideoSubtitleTrack[]>([])
   const [activeSubtitleIndex, setActiveSubtitleIndex] = useState(-1)
   const [subtitleMenuOpen, setSubtitleMenuOpen] = useState(false)
+  const [uploadingSubtitle, setUploadingSubtitle] = useState(false)
+  const subtitleInputRef = useRef<HTMLInputElement | null>(null)
 
   const [volume, setVolume] = useState(() => Math.round((playbackSettings.rememberVolume ? playbackSettings.volume : 1) * 100))
   const [muted, setMuted] = useState(() => playbackSettings.defaultMuted)
@@ -319,23 +321,63 @@ export function FloatingCinemaPlayer({
   useEffect(() => {
     let active = true
     const controller = new AbortController()
-    void bridge.videoSubtitles(playback.movieId, playback.mediaFileId, controller.signal)
-      .then(result => {
-        if (!active) return
-        const list = result?.items ?? []
-        setSubtitleTracks(list)
-        setActiveSubtitleIndex(list.length > 0 && readSubtitlePreference() ? 0 : -1)
-      })
-      .catch(() => {
-        if (!active) return
-        setSubtitleTracks([])
-        setActiveSubtitleIndex(-1)
-      })
+    const loadSubtitles = (preferFileName?: string) => {
+      void bridge.videoSubtitles(playback.movieId, playback.mediaFileId, controller.signal)
+        .then(result => {
+          if (!active) return
+          const list = result?.items ?? []
+          setSubtitleTracks(list)
+          if (preferFileName) {
+            const matchedIdx = list.findIndex(item => item.fileName === preferFileName)
+            if (matchedIdx >= 0) {
+              setActiveSubtitleIndex(matchedIdx)
+              return
+            }
+          }
+          setActiveSubtitleIndex(list.length > 0 && readSubtitlePreference() ? 0 : -1)
+        })
+        .catch(() => {
+          if (!active) return
+          setSubtitleTracks([])
+          setActiveSubtitleIndex(-1)
+        })
+    }
+    loadSubtitles()
+    const onSubtitlesUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ movieId?: number; fileName?: string }>).detail
+      if (detail?.movieId === playback.movieId) {
+        loadSubtitles(detail.fileName)
+      }
+    }
+    window.addEventListener('lmm:movie-subtitles-updated', onSubtitlesUpdated)
     return () => {
       active = false
       controller.abort()
+      window.removeEventListener('lmm:movie-subtitles-updated', onSubtitlesUpdated)
     }
   }, [playback.mediaFileId, playback.movieId])
+
+  const handleSubtitleFileUpload = async (file: File) => {
+    if (uploadingSubtitle) return
+    setUploadingSubtitle(true)
+    try {
+      const result = await bridge.uploadVideoSubtitle(playback.movieId, file, playback.mediaFileId)
+      const list = result?.items ?? []
+      setSubtitleTracks(list)
+      const lowerName = file.name.toLowerCase()
+      const targetIdx = list.findIndex(item => item.fileName.toLowerCase() === lowerName)
+      const nextIdx = targetIdx >= 0 ? targetIdx : (list.length > 0 ? 0 : -1)
+      setActiveSubtitleIndex(nextIdx)
+      writeSubtitlePreference(true)
+      setSubtitleMenuOpen(false)
+      showHud(`已导入字幕：${file.name}`)
+      window.dispatchEvent(new CustomEvent('lmm:movie-subtitles-updated', { detail: { movieId: playback.movieId, fileName: list[nextIdx]?.fileName ?? file.name } }))
+    } catch (reason) {
+      showHud(`导入字幕失败：${reason instanceof Error ? reason.message : String(reason)}`)
+    } finally {
+      setUploadingSubtitle(false)
+    }
+  }
 
   useEffect(() => {
     applyVideoTextTrackModes()
@@ -980,7 +1022,7 @@ export function FloatingCinemaPlayer({
             : baseSrc
           return (
             <track
-              key={`${track.index}:${trackSrc}`}
+              key={`${track.source ?? 'sidecar'}:${track.fileName}:${trackSrc}`}
               kind="subtitles"
               label={track.label}
               srcLang={track.language}
@@ -1672,63 +1714,70 @@ export function FloatingCinemaPlayer({
               {!compactBar && <span>{compatMode ? '防抖 · 开' : '原画'}</span>}
             </ButtonBase>
 
-            {subtitleTracks.length > 0 && (
-              <Box sx={{ position: 'relative' }}>
-                <ButtonBase
-                  title={activeSubtitleIndex >= 0
-                    ? `字幕已开启：${subtitleTracks[activeSubtitleIndex]?.label ?? '外挂字幕'}`
-                    : '字幕已关闭，点击开启'}
-                  aria-label="字幕切换"
-                  aria-pressed={activeSubtitleIndex >= 0}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    if (subtitleTracks.length === 1) {
-                      const next = activeSubtitleIndex >= 0 ? -1 : 0
-                      setActiveSubtitleIndex(next)
-                      writeSubtitlePreference(next >= 0)
-                      showHud(next >= 0 ? `字幕已开启：${subtitleTracks[0].label}` : '字幕已关闭')
-                    } else {
-                      setSpeedMenuOpen(false)
-                      setSubtitleMenuOpen(open => !open)
-                    }
-                  }}
+            <Box sx={{ position: 'relative' }}>
+              <input
+                ref={subtitleInputRef}
+                type="file"
+                accept=".srt,.ass,.ssa,.vtt"
+                style={{ display: 'none' }}
+                onChange={(event) => {
+                  const chosen = event.target.files?.[0]
+                  event.target.value = ''
+                  if (chosen) void handleSubtitleFileUpload(chosen)
+                }}
+              />
+              <ButtonBase
+                title={activeSubtitleIndex >= 0
+                  ? `字幕已开启：${subtitleTracks[activeSubtitleIndex]?.label ?? '外挂字幕'}`
+                  : subtitleTracks.length > 0
+                    ? '字幕已关闭，点击开启或导入字幕'
+                    : '暂无字幕，点击导入字幕'}
+                aria-label="字幕切换"
+                aria-pressed={activeSubtitleIndex >= 0}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setSpeedMenuOpen(false)
+                  setExternalMenuOpen(false)
+                  setSubtitleMenuOpen(open => !open)
+                }}
+                sx={{
+                  height: 28,
+                  px: compactBar ? 0.55 : 0.75,
+                  gap: 0.4,
+                  borderRadius: '7px',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  color: activeSubtitleIndex >= 0 ? '#fff' : 'rgba(255,255,255,0.85)',
+                  bgcolor: activeSubtitleIndex >= 0 ? 'rgba(46, 134, 255, 0.78)' : 'transparent',
+                  textShadow: '0 1px 3px rgba(0,0,0,0.65)',
+                  '&:hover': { bgcolor: activeSubtitleIndex >= 0 ? 'rgba(46, 134, 255, 0.92)' : 'rgba(255,255,255,0.18)', color: '#fff' },
+                }}
+              >
+                <SubtitlesRoundedIcon sx={{ fontSize: 16 }} />
+                {!compactBar && <span>{activeSubtitleIndex >= 0 ? '字幕 · 开' : '字幕'}</span>}
+              </ButtonBase>
+
+              {subtitleMenuOpen && (
+                <Box
+                  onClick={(e) => e.stopPropagation()}
                   sx={{
-                    height: 28,
-                    px: compactBar ? 0.55 : 0.75,
-                    gap: 0.4,
-                    borderRadius: '7px',
-                    fontSize: 11.5,
-                    fontWeight: 700,
-                    color: activeSubtitleIndex >= 0 ? '#fff' : 'rgba(255,255,255,0.85)',
-                    bgcolor: activeSubtitleIndex >= 0 ? 'rgba(46, 134, 255, 0.78)' : 'transparent',
-                    textShadow: '0 1px 3px rgba(0,0,0,0.65)',
-                    '&:hover': { bgcolor: activeSubtitleIndex >= 0 ? 'rgba(46, 134, 255, 0.92)' : 'rgba(255,255,255,0.18)', color: '#fff' },
+                    position: 'absolute',
+                    bottom: 34,
+                    right: 0,
+                    zIndex: 12,
+                    p: 0.5,
+                    borderRadius: '9px',
+                    bgcolor: 'rgba(14, 19, 30, 0.94)',
+                    backdropFilter: 'blur(14px)',
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    minWidth: 168,
+                    maxWidth: 260,
+                    boxShadow: '0 12px 28px rgba(0,0,0,0.48)',
                   }}
                 >
-                  <SubtitlesRoundedIcon sx={{ fontSize: 16 }} />
-                  {!compactBar && <span>{activeSubtitleIndex >= 0 ? '字幕 · 开' : '字幕'}</span>}
-                </ButtonBase>
-
-                {subtitleMenuOpen && subtitleTracks.length > 1 && (
-                  <Box
-                    onClick={(e) => e.stopPropagation()}
-                    sx={{
-                      position: 'absolute',
-                      bottom: 34,
-                      right: 0,
-                      zIndex: 12,
-                      p: 0.5,
-                      borderRadius: '9px',
-                      bgcolor: 'rgba(14, 19, 30, 0.94)',
-                      backdropFilter: 'blur(14px)',
-                      border: '1px solid rgba(255,255,255,0.16)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      minWidth: 136,
-                      maxWidth: 220,
-                      boxShadow: '0 12px 28px rgba(0,0,0,0.48)',
-                    }}
-                  >
+                  {subtitleTracks.length > 0 && (
                     <ButtonBase
                       onClick={() => {
                         setSubtitleMenuOpen(false)
@@ -1750,38 +1799,60 @@ export function FloatingCinemaPlayer({
                     >
                       关闭字幕
                     </ButtonBase>
-                    {subtitleTracks.map((track, idx) => {
-                      const active = activeSubtitleIndex === idx
-                      return (
-                        <ButtonBase
-                          key={track.index}
-                          onClick={() => {
-                            setSubtitleMenuOpen(false)
-                            setActiveSubtitleIndex(idx)
-                            writeSubtitlePreference(true)
-                            showHud(`字幕：${track.label}`)
-                          }}
-                          sx={{
-                            px: 1.25,
-                            py: 0.65,
-                            borderRadius: '6px',
-                            fontSize: 12,
-                            fontWeight: 700,
-                            justifyContent: 'flex-start',
-                            textAlign: 'left',
-                            color: active ? '#fff' : 'rgba(255,255,255,0.88)',
-                            bgcolor: active ? '#2e86ff' : 'transparent',
-                            '&:hover': active ? {} : { bgcolor: 'rgba(255,255,255,0.14)' },
-                          }}
-                        >
-                          <Typography noWrap sx={{ fontSize: 12, fontWeight: 'inherit' }}>{track.label}</Typography>
-                        </ButtonBase>
-                      )
-                    })}
-                  </Box>
-                )}
-              </Box>
-            )}
+                  )}
+                  {subtitleTracks.map((track, idx) => {
+                    const active = activeSubtitleIndex === idx
+                    const sourceBadge = track.source === 'managed' ? '托管' : '同目录'
+                    return (
+                      <ButtonBase
+                        key={`${track.source ?? 'sidecar'}:${track.fileName}:${track.index}`}
+                        onClick={() => {
+                          setSubtitleMenuOpen(false)
+                          setActiveSubtitleIndex(idx)
+                          writeSubtitlePreference(true)
+                          showHud(`字幕：${track.label}`)
+                        }}
+                        sx={{
+                          px: 1.25,
+                          py: 0.65,
+                          borderRadius: '6px',
+                          fontSize: 12,
+                          fontWeight: 700,
+                          justifyContent: 'space-between',
+                          gap: 1,
+                          textAlign: 'left',
+                          color: active ? '#fff' : 'rgba(255,255,255,0.88)',
+                          bgcolor: active ? '#2e86ff' : 'transparent',
+                          '&:hover': active ? {} : { bgcolor: 'rgba(255,255,255,0.14)' },
+                        }}
+                      >
+                        <Typography noWrap sx={{ fontSize: 12, fontWeight: 'inherit' }}>{track.label}</Typography>
+                        <Typography sx={{ fontSize: 10.5, opacity: 0.78, flexShrink: 0 }}>{sourceBadge}</Typography>
+                      </ButtonBase>
+                    )
+                  })}
+                  <ButtonBase
+                    disabled={uploadingSubtitle}
+                    onClick={() => subtitleInputRef.current?.click()}
+                    sx={{
+                      mt: subtitleTracks.length > 0 ? 0.4 : 0,
+                      pt: subtitleTracks.length > 0 ? 0.75 : 0.65,
+                      borderTop: subtitleTracks.length > 0 ? '1px solid rgba(255,255,255,0.12)' : 'none',
+                      px: 1.25,
+                      py: 0.65,
+                      borderRadius: '6px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      justifyContent: 'flex-start',
+                      color: 'rgba(255,255,255,0.92)',
+                      '&:hover': { bgcolor: 'rgba(255,255,255,0.14)' },
+                    }}
+                  >
+                    {uploadingSubtitle ? '正在导入字幕…' : '导入字幕…'}
+                  </ButtonBase>
+                </Box>
+              )}
+            </Box>
 
             <Box sx={{ position: 'relative' }}>
               <ButtonBase

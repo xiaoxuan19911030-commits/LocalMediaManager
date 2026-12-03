@@ -42,7 +42,8 @@ public sealed class AutomationPlanStore
             check.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='AutomationPlans' LIMIT 1";
             if (await check.ExecuteScalarAsync(token) is null) return;
         }
-        string at = Now();
+        DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+        string at = nowUtc.ToString("O");
         await using var tx = (SqliteTransaction)await c.BeginTransactionAsync(token);
         for (int index = 0; index < AutomationSchedulerCore.BuiltInPlans.Count; index++)
         {
@@ -84,11 +85,12 @@ public sealed class AutomationPlanStore
                     AutomationScheduleKind.WeeklyLocalTime => "weekly",
                     _ => "manual",
                 };
+                DateTimeOffset? initialNext = plan.DefaultEnabled ? AutomationSchedulerCore.GetNextOccurrence(s, nowUtc) : null;
                 await using SqliteCommand insertSched = c.CreateCommand();
                 insertSched.Transaction = tx;
                 insertSched.CommandText = """
-                    INSERT OR IGNORE INTO AutomationPlanSchedules(PlanId,ScheduleKey,Name,TaskType,IsEnabled,ScheduleKind,IntervalMinutes,RunAt,DaysOfWeekMask,PayloadJson,SortOrder,CreatedAt,UpdatedAt)
-                    VALUES($planId,$key,$name,$type,$enabled,$kind,$interval,$runAt,$days,'{}',$sort,$at,$at)
+                    INSERT OR IGNORE INTO AutomationPlanSchedules(PlanId,ScheduleKey,Name,TaskType,IsEnabled,ScheduleKind,IntervalMinutes,RunAt,DaysOfWeekMask,PayloadJson,NextRunAt,SortOrder,CreatedAt,UpdatedAt)
+                    VALUES($planId,$key,$name,$type,$enabled,$kind,$interval,$runAt,$days,'{}',$next,$sort,$at,$at)
                     """;
                 insertSched.Parameters.AddWithValue("$planId", planId);
                 insertSched.Parameters.AddWithValue("$key", s.ScheduleKey);
@@ -99,6 +101,7 @@ public sealed class AutomationPlanStore
                 insertSched.Parameters.AddWithValue("$interval", s.Interval is { } interval ? (int)interval.TotalMinutes : DBNull.Value);
                 insertSched.Parameters.AddWithValue("$runAt", s.RunAt is { } runAt ? runAt.ToString("HH:mm") : DBNull.Value);
                 insertSched.Parameters.AddWithValue("$days", s.DaysOfWeekMask);
+                insertSched.Parameters.AddWithValue("$next", (object?)initialNext?.ToString("O") ?? DBNull.Value);
                 insertSched.Parameters.AddWithValue("$sort", sIdx + 1);
                 insertSched.Parameters.AddWithValue("$at", at);
                 await insertSched.ExecuteNonQueryAsync(token);
@@ -139,6 +142,85 @@ public sealed class AutomationPlanStore
             reconcile.Parameters.AddWithValue("$legacyRunAt", legacy.LegacyRunAt);
             reconcile.Parameters.AddWithValue("$legacyMask", legacy.LegacyMask);
             await reconcile.ExecuteNonQueryAsync(token);
+        }
+        // Enable untouched built-in plans whose factory default is enabled (all except smart_auto_tag),
+        // without touching any plan or schedule customized or explicitly disabled by the user.
+        foreach (AutomationPlanDefinition plan in AutomationSchedulerCore.BuiltInPlans.Where(p => p.DefaultEnabled))
+        {
+            long untouchedPlanId = 0;
+            await using (SqliteCommand findUntouched = c.CreateCommand())
+            {
+                findUntouched.Transaction = tx;
+                findUntouched.CommandText = """
+                    SELECT Id FROM AutomationPlans
+                     WHERE PlanKey=$key AND IsBuiltIn=1 AND IsEnabled=0 AND CreatedAt = UpdatedAt
+                       AND NOT EXISTS (
+                           SELECT 1 FROM AutomationPlanSchedules s
+                            WHERE s.PlanId = AutomationPlans.Id
+                              AND (s.LastRunAt IS NOT NULL OR s.NextRunAt IS NOT NULL OR s.CreatedAt <> s.UpdatedAt)
+                       )
+                     LIMIT 1
+                    """;
+                findUntouched.Parameters.AddWithValue("$key", plan.PlanKey);
+                untouchedPlanId = Convert.ToInt64(await findUntouched.ExecuteScalarAsync(token) ?? 0L);
+            }
+            if (untouchedPlanId <= 0) continue;
+
+            await using (SqliteCommand enablePlan = c.CreateCommand())
+            {
+                enablePlan.Transaction = tx;
+                enablePlan.CommandText = "UPDATE AutomationPlans SET IsEnabled=1, UpdatedAt=$at WHERE Id=$id";
+                enablePlan.Parameters.AddWithValue("$at", at);
+                enablePlan.Parameters.AddWithValue("$id", untouchedPlanId);
+                await enablePlan.ExecuteNonQueryAsync(token);
+            }
+
+            var toEnable = new List<(long Id, string ScheduleKey, string Name, string Kind, int? Interval, string? RunAt, int Mask)>();
+            await using (SqliteCommand listSched = c.CreateCommand())
+            {
+                listSched.Transaction = tx;
+                listSched.CommandText = "SELECT Id, ScheduleKey, Name, ScheduleKind, IntervalMinutes, RunAt, DaysOfWeekMask FROM AutomationPlanSchedules WHERE PlanId=$planId";
+                listSched.Parameters.AddWithValue("$planId", untouchedPlanId);
+                await using SqliteDataReader sr = await listSched.ExecuteReaderAsync(token);
+                while (await sr.ReadAsync(token))
+                {
+                    toEnable.Add((
+                        sr.GetInt64(0),
+                        sr.GetString(1),
+                        sr.GetString(2),
+                        sr.GetString(3),
+                        sr.IsDBNull(4) ? null : sr.GetInt32(4),
+                        sr.IsDBNull(5) ? null : sr.GetString(5),
+                        sr.GetInt32(6)));
+                }
+            }
+
+            foreach (var s in toEnable)
+            {
+                DateTimeOffset? next = AutomationSchedulerCore.GetNextOccurrence(
+                    new AutomationScheduleDefinition(
+                        plan.PlanKey,
+                        s.ScheduleKey,
+                        s.Name,
+                        s.Kind switch
+                        {
+                            "interval" => AutomationScheduleKind.Interval,
+                            "daily" => AutomationScheduleKind.DailyLocalTime,
+                            "weekly" => AutomationScheduleKind.WeeklyLocalTime,
+                            _ => AutomationScheduleKind.Manual,
+                        },
+                        s.Interval is { } minutes ? TimeSpan.FromMinutes(minutes) : null,
+                        TimeOnly.TryParse(s.RunAt, out TimeOnly parsedTime) ? parsedTime : null,
+                        s.Mask),
+                    nowUtc);
+                await using SqliteCommand enableSched = c.CreateCommand();
+                enableSched.Transaction = tx;
+                enableSched.CommandText = "UPDATE AutomationPlanSchedules SET IsEnabled=1, NextRunAt=$next, UpdatedAt=$at WHERE Id=$id";
+                enableSched.Parameters.AddWithValue("$next", (object?)next?.ToString("O") ?? DBNull.Value);
+                enableSched.Parameters.AddWithValue("$at", at);
+                enableSched.Parameters.AddWithValue("$id", s.Id);
+                await enableSched.ExecuteNonQueryAsync(token);
+            }
         }
         await using (SqliteCommand normalizeDisabledSchedules = c.CreateCommand())
         {

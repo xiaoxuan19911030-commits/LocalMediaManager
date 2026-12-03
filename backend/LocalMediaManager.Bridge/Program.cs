@@ -113,7 +113,8 @@ builder.Services.AddSingleton(serviceProvider => new LibraryWorkflowService(
     serviceProvider.GetRequiredService<ImageGenerationTaskService>(),
     allowedLibraryRoot));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<LibraryWorkflowService>());
-builder.Services.AddSingleton(new MediaStoragePathResolver(databasePath, installRoot, configuredImageRoot));
+var mediaStorageResolver = new MediaStoragePathResolver(databasePath, installRoot, configuredImageRoot);
+builder.Services.AddSingleton(mediaStorageResolver);
 builder.Services.AddSingleton(new MetadataProviderSettingsService(databasePath));
 builder.Services.AddSingleton(new MetadataWriteService(databasePath));
 builder.Services.AddSingleton<MainWriter>();
@@ -158,7 +159,8 @@ builder.Services.AddSingleton(serviceProvider => new VideoSubtitleService(
     databasePath,
     serviceProvider.GetRequiredService<FfmpegLocator>(),
     serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
-    serviceProvider.GetRequiredService<ResourceAccessTicketService>()));
+    serviceProvider.GetRequiredService<ResourceAccessTicketService>(),
+    serviceProvider.GetRequiredService<MediaStoragePathResolver>()));
 builder.Services.AddSingleton(serviceProvider => new VisualDuplicateService(
     databasePath,
     serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
@@ -350,7 +352,10 @@ builder.Services.AddSingleton(serviceProvider => new MetadataCompletionWorkflow(
     actorImageImporter: serviceProvider.GetRequiredService<MovieImageImporter>(),
     coverCrops: serviceProvider.GetRequiredService<CoverCropService>()));
 builder.Services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<MetadataCompletionWorkflow>());
-IPermanentFileDeletion? permanentFiles = PermanentFileDeletion.FromEnvironment();
+IPermanentFileDeletion? permanentFiles = PermanentFileDeletion.FromEnvironment()
+    ?? (OperatingSystem.IsWindows()
+        ? new WindowsPermanentFileDeletion(databasePath, imageRoot, mediaStorageResolver)
+        : null);
 builder.Services.AddSingleton(serviceProvider => new SafeDeleteWorkflowService(
     databasePath,
     serviceProvider.GetRequiredService<ProductWriter>(),
@@ -1721,6 +1726,19 @@ app.MapGet("/api/videos/{movieId:long}/seek-preview/image", async (long movieId,
 
 app.MapGet("/api/videos/{movieId:long}/subtitles", async (long movieId, long? mediaFileId, VideoSubtitleService subtitles, CancellationToken token) =>
     Results.Ok(await subtitles.ListAsync(movieId, mediaFileId, token)));
+
+app.MapPost("/api/videos/{movieId:long}/subtitles", async (long movieId, long? mediaFileId, HttpRequest request, VideoSubtitleService subtitles, CancellationToken token) => {
+    IHttpMaxRequestBodySizeFeature? requestSize = request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+    if (requestSize is { IsReadOnly: false }) requestSize.MaxRequestBodySize = 11L * 1024 * 1024;
+    if (!request.HasFormContentType) return Results.BadRequest(new { message = "必须使用 multipart/form-data。" });
+    IFormFile? file = (await request.ReadFormAsync(token)).Files.GetFile("file");
+    if (file is null) return Results.BadRequest(new { message = "字幕文件缺失。" });
+    await using Stream stream = file.OpenReadStream();
+    return Results.Ok(await subtitles.UploadManagedSubtitleAsync(movieId, mediaFileId, file.FileName, stream, file.Length, token));
+}).DisableAntiforgery();
+
+app.MapDelete("/api/videos/{movieId:long}/subtitles/{fileName}", async (long movieId, string fileName, long? mediaFileId, VideoSubtitleService subtitles, CancellationToken token) =>
+    Results.Ok(await subtitles.DeleteManagedSubtitleAsync(movieId, mediaFileId, fileName, token)));
 
 app.MapGet("/api/videos/{movieId:long}/subtitles/{index:int}/content", async (long movieId, int index, long? mediaFileId, double? offset, HttpContext context, ResourceAccessTicketService tickets, VideoSubtitleService subtitles, CancellationToken token) => {
     string suppliedTicket = context.Items["LMM.ResourceTicket"] as string ?? string.Empty;

@@ -8,6 +8,7 @@ import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
 import FolderOffRoundedIcon from '@mui/icons-material/FolderOffRounded'
 import FolderRoundedIcon from '@mui/icons-material/FolderRounded'
 import MovieRoundedIcon from '@mui/icons-material/MovieRounded'
+import PermMediaRoundedIcon from '@mui/icons-material/PermMediaRounded'
 import PlayCircleRoundedIcon from '@mui/icons-material/PlayCircleRounded'
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
@@ -466,13 +467,23 @@ export default function HomePage() {
   const needFnosQuickAuth = Boolean(isWebClient() && onboardingStorage?.fnosManaged && onboardingMediaReady === false)
   const onboardingCard = showOnboarding ? (
     <SurfaceSection
-      title="欢迎使用 Local Media Manager · 3 步快速上手"
+      title="欢迎使用 Local Media Manager · 4 步快速上手"
       description="检测到当前还没有任何媒体库，按顺序完成以下几步即可开始管理影片。"
       action={<Button size="small" variant="text" onClick={dismissOnboarding}>暂时隐藏</Button>}
     >
-      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1.25 }}>
+      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }, gap: 1.25 }}>
         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 1 · 网络与刮削</Typography>
+          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 1 · 媒体资源目录</Typography>
+          <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>设置同步图片与 NFO 存储目录</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
+            仅用于存储同步下载的海报、缩略图、背景图、截图、GIF 与 NFO，不会移动或修改你的电影原文件；建议提前设好独立文件夹，卸载或迁移更安心。
+          </Typography>
+          <Button size="small" variant="outlined" startIcon={<PermMediaRoundedIcon/>} onClick={() => navigate('/settings?section=mediaStorage')} sx={{ alignSelf: 'flex-start' }}>
+            前往媒体资源设置
+          </Button>
+        </Paper>
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 2 · 网络与刮削</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>配置代理与刮削服务</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
             标准番号在线刮削与外部图片下载需要可用网络代理，或直接一键部署 Amane / MetaTube 刮削器（仅整理本地视频可跳过）。
@@ -482,7 +493,7 @@ export default function HomePage() {
           </Button>
         </Paper>
         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 2 · {needFnosQuickAuth ? '授权并建库' : '新建媒体库'}</Typography>
+          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 3 · {needFnosQuickAuth ? '授权并建库' : '新建媒体库'}</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>{needFnosQuickAuth ? '应用内一键授权媒体目录' : '选择视频目录并选型'}</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
             {needFnosQuickAuth
@@ -508,7 +519,7 @@ export default function HomePage() {
           </Stack>
         </Paper>
         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 3 · 扫描入库</Typography>
+          <Typography variant="overline" color="primary.main" sx={{ fontWeight: 850, lineHeight: 1.2 }}>步骤 4 · 扫描入库</Typography>
           <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>一键导入全部影片</Typography>
           <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
             创建完成后在媒体库页顶部点击「增量扫描」或「全量扫描」，可在任务中心查看导入与刮削进度。

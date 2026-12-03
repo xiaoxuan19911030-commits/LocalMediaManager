@@ -133,6 +133,28 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         return Path.Combine(settings.RootPath, ".lmm-cache", "visual-fingerprints");
     }
 
+    public async Task<string> ResolveMovieSubtitleDirectoryAsync(long movieId, CancellationToken cancellationToken = default)
+    {
+        MediaStorageMovie movie = await ReadMovieAsync(movieId, cancellationToken);
+        MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
+        string movieFolder = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(movie.Code, movie.Id));
+        return Path.Combine(settings.RootPath, movieFolder, "subtitles");
+    }
+
+    public async Task<IReadOnlyList<string>> ResolveMovieSubtitleDirectoriesAsync(long movieId, CancellationToken cancellationToken = default)
+    {
+        MediaStorageMovie movie = await ReadMovieAsync(movieId, cancellationToken);
+        MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
+        string primaryFolder = SafePathSegment(MetadataNamingPolicy.NormalizeMovieNumber(movie.Code, movie.Id));
+        string primaryDir = Path.Combine(settings.RootPath, primaryFolder, "subtitles");
+        string fallbackDir = Path.Combine(settings.RootPath, $"MOVIE-{movieId}", "subtitles");
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var dirs = new List<string>(2);
+        if (seen.Add(Path.GetFullPath(primaryDir))) dirs.Add(primaryDir);
+        if (seen.Add(Path.GetFullPath(fallbackDir))) dirs.Add(fallbackDir);
+        return dirs;
+    }
+
     public async Task<bool> IsInsideMediaStorageAsync(string path, CancellationToken cancellationToken = default)
     {
         MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);

@@ -978,6 +978,8 @@ export interface VideoSubtitleTrack {
   format: string
   fileName: string
   url: string
+  source?: 'managed' | 'sidecar'
+  deletable?: boolean
 }
 
 export interface VideoSubtitleList {

@@ -263,4 +263,19 @@ test('AppShell, SmartImage, MediaCard, and detail headers apply Scheme 2 polish 
 
   const nginxTemplate = read('fnos/app/docker/nginx.conf.template')
   assert.match(nginxTemplate, /proxy_set_header X-Forwarded-Host \$http_host;/)
+
+  const homeOnboardingSource = read('src/pages/HomePage.tsx')
+  assert.match(homeOnboardingSource, /4 步快速上手/)
+  assert.match(homeOnboardingSource, /步骤 1 · 媒体资源目录/)
+  assert.match(homeOnboardingSource, /\/settings\?section=mediaStorage/)
+  assert.match(homeOnboardingSource, /不会移动或修改你的电影原文件/)
+  assert.match(settings, /不会移动或修改你的电影原文件/)
+
+  // 3.3.3: managed subtitle upload/delete in detail & player + 4-step media storage onboarding
+  assert.match(movieDetail, /外挂字幕/)
+  assert.match(movieDetail, /导入字幕/)
+  assert.match(movieDetail, /uploadVideoSubtitle/)
+  const playerSource = read('src/components/FloatingCinemaPlayer.tsx')
+  assert.match(playerSource, /导入字幕/)
+  assert.match(playerSource, /uploadVideoSubtitle/)
 })

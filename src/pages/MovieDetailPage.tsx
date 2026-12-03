@@ -19,6 +19,7 @@ import NavigateNextRoundedIcon from '@mui/icons-material/NavigateNextRounded'
 import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
+import SubtitlesRoundedIcon from '@mui/icons-material/SubtitlesRounded'
 import SyncRoundedIcon from '@mui/icons-material/SyncRounded'
 import WarningAmberRoundedIcon from '@mui/icons-material/WarningAmberRounded'
 import ZoomInRoundedIcon from '@mui/icons-material/ZoomInRounded'
@@ -75,7 +76,7 @@ import { actorAvatarUrl, invalidateMovieImages, prefetchActorImageTickets, prefe
 import { clientCapabilities } from '@/services/clientPlatform'
 import { formatBytes } from '@/utils/format'
 import { scrollMainTo } from '@/utils/mainScroll'
-import type { ActorRecommendation, AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem } from '@/types/media'
+import type { ActorRecommendation, AdvancedSearchFilters, ImageAsset, MovieDetail, NamedItem, OrganizerLaunchResult, OrganizerPreview, SafeDeletePreviewCommand, TagCategory, TagSuggestion, TaskItem, VideoSubtitleTrack } from '@/types/media'
 import type { RenameSettings } from '@/types/settings'
 import type { MovieWallDisplaySettings } from '@/components/workspace/movieWallDisplay'
 
@@ -710,6 +711,9 @@ export default function MovieDetailPage() {
   const [deleteCommand, setDeleteCommand] = useState<SafeDeletePreviewCommand>()
   const [serverDeleteCaps, setServerDeleteCaps] = useState<{ permanentDelete: boolean; recycleBin: boolean }>({ permanentDelete: !capabilities.canRevealLocalFile, recycleBin: capabilities.canRevealLocalFile })
   const [activePlayback, setActivePlayback] = useState<ActivePlaybackState | undefined>(() => getActivePlayback())
+  const [subtitleTracks, setSubtitleTracks] = useState<VideoSubtitleTrack[]>([])
+  const [subtitleBusy, setSubtitleBusy] = useState(false)
+  const subtitleUploadInputRef = useRef<HTMLInputElement | null>(null)
   const probedMediaMovieIds = useRef(new Set<number>())
   const singleFileDeleteMovieIdRef = useRef<number | undefined>(undefined)
 
@@ -1085,6 +1089,66 @@ export default function MovieDetailPage() {
       } : current)
     }).catch(() => undefined)
   }, [movie?.id, playableFiles])
+  const selectedPrimaryFileId = playableFiles[0]?.id
+  useEffect(() => {
+    const movieId = movie?.id
+    if (!movieId) {
+      setSubtitleTracks([])
+      return
+    }
+    let active = true
+    const controller = new AbortController()
+    const refreshSubtitles = () => {
+      void bridge.videoSubtitles(movieId, selectedPrimaryFileId, controller.signal)
+        .then(res => { if (active) setSubtitleTracks(res?.items ?? []) })
+        .catch(() => { if (active) setSubtitleTracks([]) })
+    }
+    refreshSubtitles()
+    const onSubtitlesUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ movieId?: number }>).detail
+      if (detail?.movieId === movieId) refreshSubtitles()
+    }
+    window.addEventListener('lmm:movie-subtitles-updated', onSubtitlesUpdated)
+    return () => {
+      active = false
+      controller.abort()
+      window.removeEventListener('lmm:movie-subtitles-updated', onSubtitlesUpdated)
+    }
+  }, [movie?.id, selectedPrimaryFileId])
+
+  const handleUploadSubtitles = async (fileList: FileList | null) => {
+    if (!movie || !fileList?.length || subtitleBusy) return
+    setSubtitleBusy(true)
+    try {
+      let latestItems: VideoSubtitleTrack[] = subtitleTracks
+      for (const file of Array.from(fileList)) {
+        const res = await bridge.uploadVideoSubtitle(movie.id, file, selectedPrimaryFileId)
+        latestItems = res?.items ?? latestItems
+      }
+      setSubtitleTracks(latestItems)
+      setNotice('已导入字幕到媒体资源目录（未改动电影原目录）')
+      window.dispatchEvent(new CustomEvent('lmm:movie-subtitles-updated', { detail: { movieId: movie.id } }))
+    } catch (reason) {
+      setNotice(`导入字幕失败：${reason instanceof Error ? reason.message : String(reason)}`)
+    } finally {
+      setSubtitleBusy(false)
+    }
+  }
+
+  const handleDeleteSubtitle = async (track: VideoSubtitleTrack) => {
+    if (!movie || !track.deletable || subtitleBusy) return
+    setSubtitleBusy(true)
+    try {
+      const res = await bridge.deleteVideoSubtitle(movie.id, track.fileName, selectedPrimaryFileId)
+      setSubtitleTracks(res?.items ?? [])
+      setNotice(`已删除托管字幕：${track.fileName}`)
+      window.dispatchEvent(new CustomEvent('lmm:movie-subtitles-updated', { detail: { movieId: movie.id } }))
+    } catch (reason) {
+      setNotice(`删除字幕失败：${reason instanceof Error ? reason.message : String(reason)}`)
+    } finally {
+      setSubtitleBusy(false)
+    }
+  }
   const metadataChecks = movie?.metadataStatus?.checks ?? []
   const metadataComplete = (matcher: (value: string) => boolean) => metadataChecks.some(item => matcher(`${item.key} ${item.label}`.toLowerCase()) && item.complete)
   const hasImageType = (type: string) => imageAssets.some(asset => asset.type === type && asset.url)
@@ -2345,6 +2409,45 @@ export default function MovieDetailPage() {
                   </IconButton>
                 </Tooltip>
               )}
+            </Stack>
+          </Box>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '64px minmax(0,1fr)', sm: '72px minmax(0,1fr)' }, columnGap: 1.5, alignItems: 'center', minWidth: 0 }}>
+            <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 750 }}>外挂字幕</Typography>
+            <Stack direction="row" spacing={.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+              <input
+                ref={subtitleUploadInputRef}
+                type="file"
+                accept=".srt,.ass,.ssa,.vtt"
+                multiple
+                style={{ display: 'none' }}
+                onChange={(event) => {
+                  const files = event.target.files
+                  void handleUploadSubtitles(files).finally(() => { event.target.value = '' })
+                }}
+              />
+              {subtitleTracks.length > 0 ? subtitleTracks.map(track => (
+                <Chip
+                  key={`${track.source ?? 'sidecar'}:${track.fileName}:${track.index}`}
+                  size="small"
+                  variant="outlined"
+                  color={track.source === 'managed' ? 'primary' : 'default'}
+                  label={`${track.label} · ${track.source === 'managed' ? '托管' : '同目录'}`}
+                  title={track.fileName}
+                  onDelete={track.deletable && !subtitleBusy ? () => void handleDeleteSubtitle(track) : undefined}
+                />
+              )) : <Typography variant="body2" color="text.secondary">暂无</Typography>}
+              <Tooltip title="保存到媒体资源目录，不改动电影原目录（支持 .srt / .ass / .ssa / .vtt）">
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<SubtitlesRoundedIcon sx={{ fontSize: 15 }}/>}
+                  disabled={subtitleBusy}
+                  onClick={() => subtitleUploadInputRef.current?.click()}
+                  sx={{ py: .2, px: 1 }}
+                >
+                  {subtitleBusy ? '处理中…' : '导入字幕'}
+                </Button>
+              </Tooltip>
             </Stack>
           </Box>
           {movie.numberRecognition && (

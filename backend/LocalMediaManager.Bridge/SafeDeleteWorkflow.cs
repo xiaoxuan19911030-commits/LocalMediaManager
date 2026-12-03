@@ -131,7 +131,7 @@ public sealed partial class SafeDeleteWorkflowService(
     private void EnsureMediaDeleteSupported(string mode)
     {
         if (mode == "permanent" && permanentFiles is null)
-            throw new PlatformNotSupportedException("Server 受控永久删除能力未配置，文件与数据库均未修改。");
+            throw new PlatformNotSupportedException("当前运行环境未启用受控永久删除能力，文件与数据库均未修改。");
         if (mode == "media" && !(recycleBinAvailable?.Invoke() ?? OperatingSystem.IsWindows()))
             throw new PlatformNotSupportedException("当前 Server 运行环境不支持将原始媒体文件移入系统回收站；原始文件和影片资料均未修改。若只需从资料库移除影片，请在影片详情页选择“从资料库移除”。");
     }

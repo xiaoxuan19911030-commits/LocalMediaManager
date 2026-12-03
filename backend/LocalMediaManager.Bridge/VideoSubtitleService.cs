@@ -12,7 +12,9 @@ public sealed record VideoSubtitleTrackDto(
     string Language,
     string Format,
     string FileName,
-    string Url);
+    string Url,
+    string Source = "sidecar",
+    bool Deletable = false);
 
 public sealed record VideoSubtitleListDto(
     IReadOnlyList<VideoSubtitleTrackDto> Items);
@@ -23,14 +25,19 @@ public sealed record DiscoveredSubtitleFile(
     string Extension,
     string Label,
     string Language,
-    int LanguagePriority);
+    int LanguagePriority,
+    string Source = "sidecar",
+    long LastWriteTicks = 0);
 
 public sealed class VideoSubtitleService(
     string databasePath,
     FfmpegLocator ffmpegLocator,
     FfmpegPluginSettingsService ffmpegSettings,
-    ResourceAccessTicketService tickets)
+    ResourceAccessTicketService tickets,
+    MediaStoragePathResolver? mediaStorage = null)
 {
+    private const long MaxSubtitleFileBytes = 10L * 1024 * 1024;
+
     private static readonly HashSet<string> SupportedSubtitleExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".vtt", ".srt", ".ass", ".ssa"
@@ -44,22 +51,23 @@ public sealed class VideoSubtitleService(
 
     public async Task<VideoSubtitleListDto> ListAsync(long movieId, long? mediaFileId, CancellationToken token)
     {
-        VideoTarget? target = await ResolveVideoTargetAsync(movieId, mediaFileId, token);
-        if (target is null || !File.Exists(target.FilePath))
+        MovieVideoContext? context = await ResolveMovieVideoContextAsync(movieId, mediaFileId, token);
+        if (context is null)
             return new([]);
 
-        IReadOnlyList<DiscoveredSubtitleFile> discovered = DiscoverSidecarSubtitles(target.FilePath);
+        IReadOnlyList<DiscoveredSubtitleFile> discovered = await DiscoverAllSubtitlesAsync(movieId, context, token);
         if (discovered.Count == 0)
             return new([]);
 
         var ticket = tickets.Issue(movieId, "subtitle", ResourceAccessTicketService.DefaultImageLifetime, "subtitle");
-        string fileQuery = target.MediaFileId > 0 ? $"mediaFileId={target.MediaFileId}&" : "";
+        string fileQuery = context.MediaFileId > 0 ? $"mediaFileId={context.MediaFileId}&" : "";
         var items = new List<VideoSubtitleTrackDto>(discovered.Count);
         for (int i = 0; i < discovered.Count; i++)
         {
             DiscoveredSubtitleFile sub = discovered[i];
-            string url = $"/api/videos/{movieId}/subtitles/{i}/content?{fileQuery}ticket={Uri.EscapeDataString(ticket.Token)}";
-            items.Add(new(i, sub.Label, sub.Language, sub.Extension.TrimStart('.').ToUpperInvariant(), sub.FileName, url));
+            string url = $"/api/videos/{movieId}/subtitles/{i}/content?{fileQuery}v={sub.LastWriteTicks}&ticket={Uri.EscapeDataString(ticket.Token)}";
+            bool deletable = string.Equals(sub.Source, "managed", StringComparison.OrdinalIgnoreCase);
+            items.Add(new(i, sub.Label, sub.Language, sub.Extension.TrimStart('.').ToUpperInvariant(), sub.FileName, url, sub.Source, deletable));
         }
         return new(items);
     }
@@ -72,10 +80,10 @@ public sealed class VideoSubtitleService(
         CancellationToken token)
     {
         if (index < 0) return null;
-        VideoTarget? target = await ResolveVideoTargetAsync(movieId, mediaFileId, token);
-        if (target is null || !File.Exists(target.FilePath)) return null;
+        MovieVideoContext? context = await ResolveMovieVideoContextAsync(movieId, mediaFileId, token);
+        if (context is null) return null;
 
-        IReadOnlyList<DiscoveredSubtitleFile> discovered = DiscoverSidecarSubtitles(target.FilePath);
+        IReadOnlyList<DiscoveredSubtitleFile> discovered = await DiscoverAllSubtitlesAsync(movieId, context, token);
         if (index >= discovered.Count) return null;
 
         DiscoveredSubtitleFile track = discovered[index];
@@ -86,7 +94,177 @@ public sealed class VideoSubtitleService(
         return await ReadAndConvertFileToWebVttAsync(track.FilePath, track.Extension, safeOffset, ffmpegPath, token);
     }
 
-    internal static IReadOnlyList<DiscoveredSubtitleFile> DiscoverSidecarSubtitles(string videoPath)
+    public async Task<VideoSubtitleListDto> UploadManagedSubtitleAsync(
+        long movieId,
+        long? mediaFileId,
+        string originalFileName,
+        Stream content,
+        long contentLength,
+        CancellationToken token)
+    {
+        if (mediaStorage is null)
+            throw new PlatformNotSupportedException("当前环境未配置媒体资源存储服务。");
+        if (contentLength <= 0)
+            throw new ArgumentException("字幕文件不能为空。");
+        if (contentLength > MaxSubtitleFileBytes)
+            throw new ArgumentException("字幕文件不能超过 10 MB。");
+
+        string rawName = Path.GetFileName((originalFileName ?? string.Empty).Trim());
+        string ext = Path.GetExtension(rawName).ToLowerInvariant();
+        if (!SupportedSubtitleExtensions.Contains(ext))
+            throw new ArgumentException("仅支持 .srt、.ass、.ssa、.vtt 格式的字幕文件。");
+
+        MovieVideoContext? context = await ResolveMovieVideoContextAsync(movieId, mediaFileId, token);
+        if (context is null)
+            throw new KeyNotFoundException("影片不存在。");
+
+        string stem = SanitizeSubtitleStem(Path.GetFileNameWithoutExtension(rawName));
+        string targetDir = await mediaStorage.ResolveMovieSubtitleDirectoryAsync(movieId, token);
+        Directory.CreateDirectory(targetDir);
+
+        string targetPath = ResolveUniqueSubtitlePath(targetDir, stem, ext);
+        string tempPath = Path.Combine(targetDir, $".{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous))
+            {
+                await content.CopyToAsync(fs, token);
+            }
+            if (new FileInfo(tempPath).Length == 0)
+                throw new ArgumentException("字幕文件不能为空。");
+            File.Move(tempPath, targetPath);
+        }
+        catch
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            throw;
+        }
+
+        return await ListAsync(movieId, mediaFileId, token);
+    }
+
+    public async Task<VideoSubtitleListDto> DeleteManagedSubtitleAsync(
+        long movieId,
+        long? mediaFileId,
+        string fileName,
+        CancellationToken token)
+    {
+        if (mediaStorage is null)
+            throw new PlatformNotSupportedException("当前环境未配置媒体资源存储服务。");
+
+        string trimmed = (fileName ?? string.Empty).Trim();
+        if (trimmed.Length == 0
+            || trimmed.Contains('/')
+            || trimmed.Contains('\\')
+            || trimmed.Contains("..", StringComparison.Ordinal)
+            || !string.Equals(trimmed, Path.GetFileName(trimmed), StringComparison.Ordinal)
+            || !SupportedSubtitleExtensions.Contains(Path.GetExtension(trimmed)))
+        {
+            throw new ArgumentException("字幕文件名无效。");
+        }
+
+        IReadOnlyList<string> dirs = await mediaStorage.ResolveMovieSubtitleDirectoriesAsync(movieId, token);
+        string? deletedPath = null;
+        foreach (string dir in dirs)
+        {
+            if (!Directory.Exists(dir)) continue;
+            string candidate = Path.Combine(dir, trimmed);
+            string fullDir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string fullCandidate = Path.GetFullPath(candidate);
+            if (!fullCandidate.StartsWith(fullDir, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                continue;
+            if (!File.Exists(fullCandidate)) continue;
+            var info = new FileInfo(fullCandidate);
+            if (info.LinkTarget is not null) continue;
+            info.Delete();
+            deletedPath = fullCandidate;
+            break;
+        }
+
+        if (deletedPath is null)
+            throw new KeyNotFoundException("未找到对应的托管字幕文件。");
+
+        return await ListAsync(movieId, mediaFileId, token);
+    }
+
+    private async Task<IReadOnlyList<DiscoveredSubtitleFile>> DiscoverAllSubtitlesAsync(
+        long movieId,
+        MovieVideoContext context,
+        CancellationToken token)
+    {
+        string videoStem = !string.IsNullOrWhiteSpace(context.FilePath)
+            ? Path.GetFileNameWithoutExtension(context.FilePath)
+            : MetadataNamingPolicy.NormalizeMovieNumber(context.MovieCode, movieId);
+
+        IReadOnlyList<DiscoveredSubtitleFile> managed = await DiscoverManagedSubtitlesAsync(movieId, videoStem, token);
+        IReadOnlyList<DiscoveredSubtitleFile> sidecar = !string.IsNullOrWhiteSpace(context.FilePath) && File.Exists(context.FilePath)
+            ? DiscoverSidecarSubtitles(context.FilePath, context.MovieCode)
+            : [];
+
+        if (managed.Count == 0) return sidecar;
+        if (sidecar.Count == 0) return managed;
+
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var merged = new List<DiscoveredSubtitleFile>(managed.Count + sidecar.Count);
+        foreach (DiscoveredSubtitleFile item in managed.Concat(sidecar))
+        {
+            if (seen.Add(Path.GetFullPath(item.FilePath)))
+                merged.Add(item);
+        }
+
+        return merged
+            .OrderBy(item => item.LanguagePriority)
+            .ThenBy(item => string.Equals(item.Source, "managed", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(item => item.FileName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    private async Task<IReadOnlyList<DiscoveredSubtitleFile>> DiscoverManagedSubtitlesAsync(
+        long movieId,
+        string videoStem,
+        CancellationToken token)
+    {
+        if (mediaStorage is null) return [];
+        IReadOnlyList<string> dirs;
+        try
+        {
+            dirs = await mediaStorage.ResolveMovieSubtitleDirectoriesAsync(movieId, token);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { return []; }
+
+        var result = new List<DiscoveredSubtitleFile>();
+        var seen = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (string dir in dirs)
+        {
+            if (!Directory.Exists(dir)) continue;
+            IEnumerable<FileInfo> files;
+            try
+            {
+                files = new DirectoryInfo(dir).EnumerateFiles();
+            }
+            catch
+            {
+                continue;
+            }
+            foreach (FileInfo file in files)
+            {
+                token.ThrowIfCancellationRequested();
+                if (file.LinkTarget is not null) continue;
+                if (!SupportedSubtitleExtensions.Contains(file.Extension)) continue;
+                string full = Path.GetFullPath(file.FullName);
+                if (!seen.Add(full)) continue;
+                (string label, string lang, int priority) = DetectLanguageAndLabel(file.Name, videoStem, file.Extension, source: "managed");
+                result.Add(new DiscoveredSubtitleFile(full, file.Name, file.Extension, label, lang, priority, "managed", file.LastWriteTimeUtc.Ticks));
+            }
+        }
+        return result
+            .OrderBy(item => item.LanguagePriority)
+            .ThenBy(item => item.FileName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    internal static IReadOnlyList<DiscoveredSubtitleFile> DiscoverSidecarSubtitles(string videoPath, string? movieCode = null)
     {
         if (string.IsNullOrWhiteSpace(videoPath)) return [];
         string? directory = Path.GetDirectoryName(videoPath);
@@ -117,7 +295,11 @@ public sealed class VideoSubtitleService(
         if (subtitleCandidates.Count == 0) return [];
 
         List<string> matched = subtitleCandidates
-            .Where(sub => MatchesVideoStem(Path.GetFileNameWithoutExtension(sub), videoStem))
+            .Where(sub =>
+            {
+                string subStem = Path.GetFileNameWithoutExtension(sub);
+                return MatchesVideoStem(subStem, videoStem) || MatchesMovieCode(subStem, movieCode);
+            })
             .ToList();
 
         if (matched.Count == 0 && siblingVideoCount <= 1)
@@ -128,8 +310,10 @@ public sealed class VideoSubtitleService(
             {
                 string fileName = Path.GetFileName(path);
                 string ext = Path.GetExtension(path);
+                long ticks = 0;
+                try { ticks = File.GetLastWriteTimeUtc(path).Ticks; } catch { }
                 (string label, string lang, int priority) = DetectLanguageAndLabel(fileName, videoStem, ext);
-                return new DiscoveredSubtitleFile(path, fileName, ext, label, lang, priority);
+                return new DiscoveredSubtitleFile(path, fileName, ext, label, lang, priority, "sidecar", ticks);
             })
             .OrderBy(item => item.LanguagePriority)
             .ThenBy(item => item.FileName, StringComparer.OrdinalIgnoreCase)
@@ -146,10 +330,28 @@ public sealed class VideoSubtitleService(
         return next is '.' or '_' or '-' or ' ';
     }
 
+    internal static bool MatchesMovieCode(string subStem, string? movieCode)
+    {
+        if (string.IsNullOrWhiteSpace(subStem) || string.IsNullOrWhiteSpace(movieCode)) return false;
+        string normalized = MetadataNamingPolicy.NormalizeMovieNumberOrEmpty(movieCode);
+        if (normalized.Length == 0) return false;
+        string[] tokens = Regex.Matches(normalized, @"[A-Za-z0-9]+", RegexOptions.CultureInvariant)
+            .Select(m => m.Value)
+            .ToArray();
+        if (tokens.Length == 0 || tokens.Sum(t => t.Length) < 3) return false;
+
+        string inner = tokens.Length == 1
+            ? Regex.Escape(tokens[0])
+            : string.Join(@"[-_\s]?", tokens.Select(Regex.Escape));
+        string pattern = $"(?<![A-Za-z0-9]){inner}(?![A-Za-z0-9])";
+        return Regex.IsMatch(subStem, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
     internal static (string Label, string Language, int Priority) DetectLanguageAndLabel(
         string fileName,
         string videoStem,
-        string extension)
+        string extension,
+        string source = "sidecar")
     {
         string stem = Path.GetFileNameWithoutExtension(fileName);
         string suffix = stem.StartsWith(videoStem, StringComparison.OrdinalIgnoreCase)
@@ -174,9 +376,29 @@ public sealed class VideoSubtitleService(
             return ($"英文字幕 ({extUpper})", "en", 4);
 
         string friendly = string.IsNullOrWhiteSpace(suffix)
-            ? $"外挂字幕 ({extUpper})"
+            ? (string.Equals(source, "managed", StringComparison.OrdinalIgnoreCase) ? $"托管字幕 ({extUpper})" : $"外挂字幕 ({extUpper})")
             : $"{suffix} ({extUpper})";
         return (friendly, "und", 5);
+    }
+
+    private static string SanitizeSubtitleStem(string? stem)
+    {
+        string clean = string.Concat((stem ?? string.Empty).Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch)).Trim();
+        while (clean.EndsWith('.') || clean.EndsWith(' ')) clean = clean[..^1];
+        if (string.IsNullOrWhiteSpace(clean) || clean is "." or "..") return "subtitle";
+        return clean.Length > 120 ? clean[..120].TrimEnd('.', ' ') : clean;
+    }
+
+    private static string ResolveUniqueSubtitlePath(string directory, string stem, string extension)
+    {
+        string candidate = Path.Combine(directory, stem + extension);
+        if (!File.Exists(candidate)) return candidate;
+        for (int index = 2; index < 10_000; index++)
+        {
+            string numbered = Path.Combine(directory, $"{stem}-{index}{extension}");
+            if (!File.Exists(numbered)) return numbered;
+        }
+        return Path.Combine(directory, $"{stem}-{Guid.NewGuid():N}{extension}");
     }
 
     private static bool ContainsAny(string text, params string[] needles) =>
@@ -534,12 +756,22 @@ public sealed class VideoSubtitleService(
         return lookup.Found && !string.IsNullOrWhiteSpace(lookup.Path) ? lookup.Path : null;
     }
 
-    private async Task<VideoTarget?> ResolveVideoTargetAsync(long movieId, long? mediaFileId, CancellationToken token)
+    private async Task<MovieVideoContext?> ResolveMovieVideoContextAsync(long movieId, long? mediaFileId, CancellationToken token)
     {
         if (!File.Exists(databasePath)) return null;
         using (SqlitePriority.EnterForeground())
         {
             await using SqliteConnection connection = await SqlitePriority.OpenAsync(databasePath, SqliteOpenMode.ReadOnly, token);
+            string? movieCode = null;
+            await using (SqliteCommand movieCmd = connection.CreateCommand())
+            {
+                movieCmd.CommandText = "SELECT COALESCE(Code,'') FROM Movies WHERE Id=$movieId LIMIT 1";
+                movieCmd.Parameters.AddWithValue("$movieId", movieId);
+                object? rawCode = await movieCmd.ExecuteScalarAsync(token);
+                if (rawCode is null) return null;
+                movieCode = rawCode.ToString();
+            }
+
             await using SqliteCommand command = connection.CreateCommand();
             if (mediaFileId is > 0)
             {
@@ -564,12 +796,13 @@ public sealed class VideoSubtitleService(
                 command.Parameters.AddWithValue("$movieId", movieId);
             }
             await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
-            if (!await reader.ReadAsync(token)) return null;
+            if (!await reader.ReadAsync(token))
+                return new(mediaFileId ?? 0, string.Empty, movieCode);
             string path = reader.GetString(1);
-            return string.IsNullOrWhiteSpace(path) ? null : new(reader.GetInt64(0), path);
+            return new(reader.GetInt64(0), path, movieCode);
         }
     }
 
-    private sealed record VideoTarget(long MediaFileId, string FilePath);
+    private sealed record MovieVideoContext(long MediaFileId, string FilePath, string? MovieCode);
     private sealed record SubtitleCue(double Start, double End, string Text);
 }
