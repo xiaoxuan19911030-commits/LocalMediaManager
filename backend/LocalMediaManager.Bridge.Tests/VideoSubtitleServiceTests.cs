@@ -6,6 +6,7 @@ using Xunit;
 
 namespace LocalMediaManager.Bridge.Tests;
 
+[Collection(RuntimeDiagnosticsCollection.Name)]
 public sealed class VideoSubtitleServiceTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "lmm-subtitle-tests", Guid.NewGuid().ToString("N"));

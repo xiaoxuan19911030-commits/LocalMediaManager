@@ -272,6 +272,8 @@ public sealed class AutomationSchedulerContractTests
     {
         await WithFreshDatabaseAsync(async c =>
         {
+            // Simulate a 1-second tick between 0030 and 0036 SQL migrations updating LibraryScan schedules.
+            await Execute(c, "UPDATE AutomationPlanSchedules SET UpdatedAt = datetime(CreatedAt, '+1 second') WHERE ScheduleKey IN ('incremental','full') AND TaskType='LibraryScan'");
             var store = new AutomationPlanStore(c.DataSource);
             await store.EnsureBuiltInPlansAsync();
             IReadOnlyList<AutomationPlan> plans = await store.ReadPlansAsync();

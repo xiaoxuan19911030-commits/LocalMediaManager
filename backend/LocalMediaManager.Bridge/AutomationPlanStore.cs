@@ -157,7 +157,7 @@ public sealed class AutomationPlanStore
                        AND NOT EXISTS (
                            SELECT 1 FROM AutomationPlanSchedules s
                             WHERE s.PlanId = AutomationPlans.Id
-                              AND (s.LastRunAt IS NOT NULL OR s.NextRunAt IS NOT NULL OR s.CreatedAt <> s.UpdatedAt)
+                              AND (s.LastRunAt IS NOT NULL OR s.NextRunAt IS NOT NULL OR (s.CreatedAt <> s.UpdatedAt AND instr(s.UpdatedAt, 'T') > 0))
                        )
                      LIMIT 1
                     """;
