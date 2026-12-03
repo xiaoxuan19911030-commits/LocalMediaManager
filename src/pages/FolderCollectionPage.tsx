@@ -531,9 +531,15 @@ export default function FolderCollectionPage() {
     </Stack>
   )
 
+  const inlineBatchBar = !isMobile && controls.editMode
+    ? controls.renderBatchBar(context, { inline: true })
+    : undefined
+
   return <>
     <WorkspacePage
       listToolbar
+      toolbarExtra={inlineBatchBar}
+      toolbarHighlighted={Boolean(inlineBatchBar)}
       title={detail?.folderName || folderPath || '文件夹合集'}
       description={detail ? `共 ${detail.totalItems} 集，当前筛选 ${total} 集` : undefined}
       stats={stats}
@@ -545,7 +551,7 @@ export default function FolderCollectionPage() {
       loading={loading && !detail}
       error={error}
     >
-      {controls.renderBatchBar(context)}
+      {isMobile && controls.renderBatchBar(context, { inline: false })}
       <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
         <LinearProgress
           aria-label="加载合集分集中"

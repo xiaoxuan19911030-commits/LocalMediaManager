@@ -148,6 +148,24 @@ builder.Services.AddSingleton(new FfmpegLocator(databasePath, AppContext.BaseDir
 builder.Services.AddSingleton(serviceProvider => new FfmpegPluginSettingsService(
     databasePath, serviceProvider.GetRequiredService<FfmpegLocator>()));
 builder.Services.AddSingleton<CompatVideoStreamService>();
+builder.Services.AddSingleton(serviceProvider => new SeekPreviewService(
+    databasePath,
+    serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
+    serviceProvider.GetRequiredService<FfmpegLocator>(),
+    serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
+    serviceProvider.GetRequiredService<ResourceAccessTicketService>()));
+builder.Services.AddSingleton(serviceProvider => new VideoSubtitleService(
+    databasePath,
+    serviceProvider.GetRequiredService<FfmpegLocator>(),
+    serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
+    serviceProvider.GetRequiredService<ResourceAccessTicketService>()));
+builder.Services.AddSingleton(serviceProvider => new VisualDuplicateService(
+    databasePath,
+    serviceProvider.GetRequiredService<MediaStoragePathResolver>(),
+    serviceProvider.GetRequiredService<FfmpegLocator>(),
+    serviceProvider.GetRequiredService<FfmpegPluginSettingsService>()));
+builder.Services.AddSingleton(serviceProvider => new ScraperVersionService(
+    serviceProvider.GetRequiredService<MetadataProviderSettingsService>()));
 builder.Services.AddSingleton(serviceProvider => new FfmpegInstallService(
     serviceProvider.GetRequiredService<FfmpegLocator>(),
     serviceProvider.GetRequiredService<FfmpegPluginSettingsService>(),
@@ -736,6 +754,10 @@ app.MapPost("/api/settings/providers/javbus/test-mirrors", async (JavBusMirrorBa
     Results.Ok(await provider.TestAllMirrorsAsync(command, command.Network ?? await settingsService.ReadNetworkAsync(), token)));
 app.MapGet("/api/settings/providers/javbus/health", async (JavBusProvider provider, MetadataProviderSettingsService settingsService) =>
     Results.Ok(provider.GetDomainHealthSnapshot(await settingsService.ReadJavBusAsync())));
+app.MapGet("/api/settings/providers/versions", async (bool? force, ScraperVersionService versions, CancellationToken token) =>
+    Results.Ok(await versions.GetOverviewAsync(force == true, token)));
+app.MapPost("/api/settings/providers/amane/web-session", async (AmaneWebSessionCommand? command, HttpContext context, MetadataProviderSettingsService settingsService) =>
+    await AmaneWebSessionHelper.PrepareAsync(command, context, settingsService));
 app.MapPost("/api/settings/providers/diagnostics", async (ProviderDiagnosticsService service, CancellationToken token) =>
     Results.Ok(await service.ProbeAsync(token)));
 app.MapGet("/api/settings/diagnostics/overview", async (ProviderDiagnosticsService service, CancellationToken token) =>
@@ -1160,6 +1182,11 @@ app.MapGet("/api/diagnostics", async (bool? deep) => File.Exists(databasePath)
 app.MapGet("/api/duplicates", async (string? rule, int? limit) => File.Exists(databasePath)
     ? Results.Ok(await ProductReader.ReadDuplicateResultsAsync(databasePath, rule ?? "all", Math.Clamp(limit ?? 100, 1, 200)))
     : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+app.MapPost("/api/duplicates/visual/scan", async (VisualDuplicateScanCommand? command, VisualDuplicateService visual, CancellationToken token) => File.Exists(databasePath)
+    ? Results.Ok(await visual.StartScanAsync(command, token))
+    : Results.Problem($"找不到数据库：{databasePath}", statusCode: 503));
+app.MapGet("/api/duplicates/visual/status", (VisualDuplicateService visual) => Results.Ok(visual.GetStatus()));
+app.MapPost("/api/duplicates/visual/cancel", (VisualDuplicateService visual) => Results.Ok(visual.Cancel()));
 
 app.MapGet("/api/maintenance/report", async (int? limit, int? offset) => File.Exists(databasePath)
     ? Results.Ok(await MaintenanceReader.ReadAsync(databasePath, imageRoot, bridgeUrl, Math.Clamp(limit ?? 50, 1, 200), Math.Max(offset ?? 0, 0)))
@@ -1678,6 +1705,34 @@ static async Task<IResult> HandleVideoStreamResultAsync(
         enableRangeProcessing: true);
 }
 
+app.MapGet("/api/videos/{movieId:long}/seek-preview", async (long movieId, long? mediaFileId, double? duration, SeekPreviewService seekPreviews, CancellationToken token) =>
+    Results.Ok(await seekPreviews.GetOrStartAsync(movieId, mediaFileId, token, duration)));
+
+app.MapGet("/api/videos/{movieId:long}/seek-preview/image", async (long movieId, long? mediaFileId, HttpContext context, ResourceAccessTicketService tickets, SeekPreviewService seekPreviews, CancellationToken token) => {
+    string suppliedTicket = context.Items["LMM.ResourceTicket"] as string ?? string.Empty;
+    if (!tickets.Validate(suppliedTicket, movieId, "image", "seek-preview"))
+        return Results.Unauthorized();
+    SeekPreviewSpriteFile? sprite = await seekPreviews.ReadSpriteFileAsync(movieId, mediaFileId, token);
+    if (sprite is null || !File.Exists(sprite.Path))
+        return Results.NotFound();
+    context.Response.Headers.CacheControl = "private, max-age=3600";
+    return Results.File(sprite.Path, sprite.ContentType, enableRangeProcessing: true);
+});
+
+app.MapGet("/api/videos/{movieId:long}/subtitles", async (long movieId, long? mediaFileId, VideoSubtitleService subtitles, CancellationToken token) =>
+    Results.Ok(await subtitles.ListAsync(movieId, mediaFileId, token)));
+
+app.MapGet("/api/videos/{movieId:long}/subtitles/{index:int}/content", async (long movieId, int index, long? mediaFileId, double? offset, HttpContext context, ResourceAccessTicketService tickets, VideoSubtitleService subtitles, CancellationToken token) => {
+    string suppliedTicket = context.Items["LMM.ResourceTicket"] as string ?? string.Empty;
+    if (!tickets.Validate(suppliedTicket, movieId, "subtitle", "subtitle"))
+        return Results.Unauthorized();
+    string? vtt = await subtitles.ReadWebVttContentAsync(movieId, mediaFileId, index, offset ?? 0d, token);
+    if (vtt is null)
+        return Results.NotFound();
+    context.Response.Headers.CacheControl = "private, max-age=300";
+    return Results.Text(vtt, "text/vtt; charset=utf-8");
+});
+
 app.MapPost("/api/system/shutdown", (HttpContext context, IHostApplicationLifetime lifetime) => {
     // Strictly local desktop managed Bridge graceful shutdown (requires exact X-LMM-Session on loopback).
     if (remoteLanMode || string.IsNullOrWhiteSpace(sessionToken))
@@ -1951,4 +2006,86 @@ public sealed record RemotePairingCompleteCommand(string? DeviceCode);
 public sealed record RemoteRefreshCommand(string? RefreshToken);
 public sealed record ImageTicketBatchCommand(long[] Ids);
 public sealed record FilenameSuffixBackfillCommand(long? LibraryId = null);
+public sealed record AmaneWebSessionCommand(string? BaseUrl = null, string? ApiToken = null);
+public sealed record AmaneWebSessionResult(string Mode, string TargetUrl, bool SameHost, string Message);
 public sealed record ServerInfoDto(string Product, string Version, string ApiVersion, string Platform, int DatabaseSchemaVersion, IReadOnlyDictionary<string, bool> Capabilities);
+
+internal static class AmaneWebSessionHelper
+{
+    public static async Task<IResult> PrepareAsync(
+        AmaneWebSessionCommand? command,
+        HttpContext context,
+        MetadataProviderSettingsService settingsService)
+    {
+        AmaneSettingsDto saved = await settingsService.ReadAmaneAsync();
+        string rawUrl = !string.IsNullOrWhiteSpace(command?.BaseUrl) ? command.BaseUrl!.Trim() : saved.BaseUrl.Trim();
+        string rawToken = !string.IsNullOrWhiteSpace(command?.ApiToken) ? command.ApiToken!.Trim() : saved.ApiToken.Trim();
+        return PrepareCore(rawUrl, rawToken, context);
+    }
+
+    internal static IResult PrepareCore(string rawUrl, string rawToken, HttpContext context)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl)
+            || rawUrl.Any(ch => char.IsWhiteSpace(ch) || char.IsControl(ch))
+            || !Uri.TryCreate(rawUrl, UriKind.Absolute, out Uri? target)
+            || target.Scheme is not ("http" or "https")
+            || string.IsNullOrWhiteSpace(target.Host)
+            || !string.IsNullOrEmpty(target.UserInfo))
+        {
+            throw new ArgumentException("Amane 服务地址必须是没有凭据的合法 HTTP 或 HTTPS 网址。");
+        }
+
+        string cleanToken = (rawToken ?? string.Empty).Trim();
+        string? requestHost = ResolveRequestHost(context);
+        bool sameHost = !string.IsNullOrWhiteSpace(requestHost)
+            && string.Equals(requestHost, target.Host, StringComparison.OrdinalIgnoreCase);
+
+        if (sameHost && !string.IsNullOrEmpty(cleanToken))
+        {
+            context.Response.Cookies.Append("amane_token", cleanToken, new CookieOptions
+            {
+                Path = "/api",
+                HttpOnly = true,
+                SameSite = Microsoft.AspNetCore.Http.SameSiteMode.Lax,
+                Secure = target.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase),
+                MaxAge = TimeSpan.FromDays(30),
+            });
+            return Results.Ok(new AmaneWebSessionResult(
+                "cookie",
+                target.AbsoluteUri,
+                true,
+                "已自动写入同主机登录会话，正在打开 Amane 网页。"));
+        }
+
+        if (!string.IsNullOrEmpty(cleanToken))
+        {
+            return Results.Ok(new AmaneWebSessionResult(
+                "clipboard",
+                target.AbsoluteUri,
+                false,
+                "Amane 与当前网页不在同一主机，已尝试复制 API Token，打开后粘贴即可登录。"));
+        }
+
+        return Results.Ok(new AmaneWebSessionResult(
+            "open",
+            target.AbsoluteUri,
+            sameHost,
+            "当前未填写 Amane API Token，已直接打开 Amane 网页。"));
+    }
+
+    internal static string? ResolveRequestHost(HttpContext context)
+    {
+        string? forwarded = context.Request.Headers["X-Forwarded-Host"].FirstOrDefault();
+        string? raw = !string.IsNullOrWhiteSpace(forwarded)
+            ? forwarded.Split(',')[0].Trim()
+            : context.Request.Host.HasValue ? context.Request.Host.Host : null;
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        if (raw.StartsWith('[') && raw.Contains(']'))
+        {
+            int close = raw.IndexOf(']');
+            return raw[..(close + 1)];
+        }
+        int colon = raw.IndexOf(':');
+        return colon > 0 ? raw[..colon] : raw;
+    }
+}

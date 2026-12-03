@@ -12,6 +12,7 @@ import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
 import KeyboardRoundedIcon from '@mui/icons-material/KeyboardRounded'
 import LightModeRoundedIcon from '@mui/icons-material/LightModeRounded'
 import MonitorHeartRoundedIcon from '@mui/icons-material/MonitorHeartRounded'
+import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
 import PaletteRoundedIcon from '@mui/icons-material/PaletteRounded'
 import PermMediaRoundedIcon from '@mui/icons-material/PermMediaRounded'
 import PlayCircleOutlineRoundedIcon from '@mui/icons-material/PlayCircleOutlineRounded'
@@ -85,7 +86,7 @@ import { serialPoll } from '@/services/serialPoll'
 import { getCachedUpdateCheckResult, LMM_UPDATE_CHECK_EVENT, openExternalUrl, publishUpdateCheckResult } from '@/services/updateCheck'
 import { buildScraperComposeYaml } from '@/utils/scraperComposeTemplate'
 import type { BridgeHealth } from '@/types/media'
-import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, FnosScraperDeployAction, FnosScraperDeployStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
+import type { AmaneSettings, AmaneToolStatus, AutomationPlanRun, BackupValidation, DataBackupSettings, DataSafetyOverview, DiagnosticCheck, FfmpegPluginSettings, FfmpegToolStatus, FnosScraperDeployAction, FnosScraperDeployStatus, JavBusMirrorBatchTestResult, JavBusSettings, LocalDockerScrapersStatus, MediaStorageSettings, MetaTubeSettings, MovieWallDisplaySettings, PerformanceDiagnosticsStatus, PersonDetectionStatus, PlaybackSettings, ProviderDiagnosticResult, ProviderNetworkSettings, RenameSettings, RuntimeStorageInfo, ScanSettings, ScraperServiceVersion, ScraperVersionsOverview, SearchSettings, SystemDiagnostic, SystemSettings, UnifiedSettings, UpdateCheckResult } from '@/types/settings'
 import type { ImageCachePreview } from '@/types/media'
 import type { MediaDirectoryListing } from '@/types/settings'
 
@@ -1132,7 +1133,12 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   const [fnosProxyUrl, setFnosProxyUrl] = useState('')
   const fnosInitializedRef = useRef(false)
   const fnosAppliedRequestRef = useRef('')
+  const [scraperVersions, setScraperVersions] = useState<ScraperVersionsOverview>()
+  const [amaneWebOpening, setAmaneWebOpening] = useState(false)
   const network = providerNetwork ?? { proxyMode: 'System', proxyUrl: '', username: '', password: '' }
+  const refreshScraperVersions = useCallback((force = false) => {
+    bridge.scraperVersions(force).then(setScraperVersions).catch(() => undefined)
+  }, [])
   const refreshFfmpeg = () => bridge.ffmpegStatus().then(setFfmpeg).catch((reason: Error) => setFfmpegError(reason.message))
   const installLocalFfmpeg = async () => {
     if (!capabilities.canInstallLocalFfmpeg || ffmpegInstallBusy) return
@@ -1260,6 +1266,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
     if (saved) {
       void refreshAmane()
       refreshDiagnostics()
+      refreshScraperVersions(true)
       setNotice(status.amaneTokenReady
         ? 'NAS 刮削器地址与 Amane Token 已自动回填并保存。'
         : 'NAS 刮削器地址已回填保存（Amane Token 就绪后可再点「同步地址与 Token」）。')
@@ -1328,6 +1335,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   }
   useEffect(() => {
     void refreshFfmpeg()
+    refreshScraperVersions(false)
     void bridge.ffmpegSettings().then(setFfmpegSettings).catch((reason: Error) => setNotice(reason.message))
     if (capabilities.canManageLocalDockerScrapers) refreshDockerScrapers()
     if (!capabilities.canManageLocalDockerScrapers) {
@@ -1432,7 +1440,10 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         if (saved) {
           void refreshAmane()
           refreshDiagnostics()
+          refreshScraperVersions(pullLatest)
         }
+      } else if (pullLatest) {
+        refreshScraperVersions(true)
       }
       setNotice(status.message || '已完成本机 Docker 刮削服务部署。')
     } catch (reason) {
@@ -1551,6 +1562,82 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
       window.open(url, '_blank', 'noopener,noreferrer')
     }
   }
+  const openAmaneWebConsole = async () => {
+    const targetUrl = amane.baseUrl.trim()
+    const apiToken = amane.apiToken.trim()
+    if (!targetUrl) {
+      setNotice('请先填写 Amane 服务地址。')
+      return
+    }
+    setAmaneWebOpening(true)
+    if (capabilities.isDesktop) {
+      try {
+        const message = await desktopPlatform.openAmaneWeb(targetUrl, apiToken)
+        setNotice(message)
+      } catch (reason) {
+        setNotice(reason instanceof Error ? reason.message : '打开 Amane 网页失败。')
+      } finally {
+        setAmaneWebOpening(false)
+      }
+      return
+    }
+    const popup = window.open('about:blank', '_blank')
+    try {
+      const session = await bridge.prepareAmaneWebSession(targetUrl, apiToken)
+      if (session.mode === 'clipboard' && apiToken) {
+        try {
+          await navigator.clipboard?.writeText(apiToken)
+        } catch {
+          // Clipboard permission may be restricted on HTTP; keep the fallback hint.
+        }
+      }
+      if (popup && !popup.closed) {
+        popup.opener = null
+        popup.location.href = session.targetUrl
+      } else {
+        window.open(session.targetUrl, '_blank', 'noopener,noreferrer')
+      }
+      setNotice(session.message)
+    } catch (reason) {
+      if (popup && !popup.closed) popup.close()
+      setNotice(reason instanceof Error ? reason.message : '打开 Amane 网页失败。')
+    } finally {
+      setAmaneWebOpening(false)
+    }
+  }
+  const scraperUpdateItems = [
+    scraperVersions?.amane?.status === 'update-available' && scraperVersions.amane.latestVersion
+      ? `Amane v${scraperVersions.amane.latestVersion}`
+      : '',
+    scraperVersions?.metaTube?.status === 'update-available' && scraperVersions.metaTube.latestVersion
+      ? `MetaTube v${scraperVersions.metaTube.latestVersion}`
+      : '',
+  ].filter(Boolean)
+  const scraperUpdateSummary = scraperUpdateItems.join(' · ')
+  const renderVersionBadge = (info?: ScraperServiceVersion) => {
+    if (!info) return undefined
+    const hasUpdate = info.status === 'update-available' && Boolean(info.latestVersion)
+    if (!info.currentVersion && !hasUpdate) return undefined
+    return (
+      <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+        {info.currentVersion && (
+          <Chip size="small" variant="outlined" label={`v${info.currentVersion}`} sx={{ height: 22, fontSize: '0.7rem' }}/>
+        )}
+        {hasUpdate && (
+          <Tooltip title={info.message || `上游已发布新版本 v${info.latestVersion}，可在上方点击「更新镜像」拉取升级`}>
+            <Chip
+              size="small"
+              color="warning"
+              label={`有新版本 v${info.latestVersion}`}
+              clickable={Boolean(info.releaseUrl)}
+              onClick={() => info.releaseUrl && openExternalLink(info.releaseUrl)}
+              sx={{ height: 22, fontSize: '0.7rem', fontWeight: 700 }}
+            />
+          </Tooltip>
+        )}
+      </Stack>
+    )
+  }
   const testCandidateJavBusUrl = () => {
     const raw = javBusCandidateUrl.trim()
     if (!raw) {
@@ -1610,6 +1697,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             />
             {dockerStatus?.amaneTokenReady && <Chip size="small" color="success" variant="outlined" label="Amane Token 已就绪"/>}
             {dockerStatus?.dockerVersion && <Chip size="small" variant="outlined" label={dockerStatus.dockerVersion}/>}
+            {scraperUpdateSummary && <Chip size="small" color="warning" label={`有新版可更新：${scraperUpdateSummary}`}/>}
           </Stack>
           {dockerBusy && (
             <Stack spacing={0.5}>
@@ -1694,7 +1782,9 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
                 <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('start')}>启动</Button>
                 <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('stop')}>停止</Button>
                 <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void controlDockerScrapers('restart')}>重启</Button>
-                <Button size="small" variant="outlined" disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void deployDockerScrapers(true)}>更新镜像</Button>
+                <Button size="small" variant={scraperUpdateSummary ? 'contained' : 'outlined'} color={scraperUpdateSummary ? 'warning' : 'primary'} disabled={dockerBusy || !dockerStatus?.dockerRunning} onClick={() => void deployDockerScrapers(true)}>
+                  {scraperUpdateSummary ? '更新镜像（有新版）' : '更新镜像'}
+                </Button>
                 {(dockerStatus.amaneRunning || dockerStatus.metaTubeRunning) && (
                   <Button size="small" variant="outlined" color="success" disabled={dockerBusy} onClick={() => void syncLocalDockerPreset()}>
                     同步地址与 Token
@@ -1738,6 +1828,7 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
             />
             {fnosScraper.amaneTokenReady && <Chip size="small" color="success" variant="outlined" label="Amane Token 已就绪"/>}
             {fnosScraper.hostLanIp && <Chip size="small" variant="outlined" label={`NAS IP：${fnosScraper.hostLanIp}`}/>}
+            {scraperUpdateSummary && <Chip size="small" color="warning" label={`有新版可更新：${scraperUpdateSummary}`}/>}
           </Stack>
           {!fnosScraper.composeExists && (fnosScraper.amaneExists || fnosScraper.metaTubeExists) && (
             <Alert severity="info">
@@ -1798,7 +1889,9 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
                 <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('start')}>启动</Button>
                 <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('stop')}>停止</Button>
                 <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('restart')}>重启</Button>
-                <Button size="small" variant="outlined" disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('pull')}>更新镜像</Button>
+                <Button size="small" variant={scraperUpdateSummary ? 'contained' : 'outlined'} color={scraperUpdateSummary ? 'warning' : 'primary'} disabled={fnosScraperBusy || fnosScraper.state === 'queued' || fnosScraper.state === 'running'} onClick={() => void triggerFnosScraperAction('pull')}>
+                  {scraperUpdateSummary ? '更新镜像（有新版）' : '更新镜像'}
+                </Button>
                 {(fnosScraper.amaneRunning || fnosScraper.metaTubeRunning) && (
                   <Button size="small" variant="outlined" color="success" disabled={fnosScraperBusy} onClick={() => void applyFnosScraperPreset(fnosScraper)}>
                     同步地址与 Token
@@ -1882,14 +1975,19 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
         </Stack>
       </SurfaceSection>
     )}
-    <SurfaceSection title="外部同步服务" description="Amane / MetaTube 支持上方一键部署自动接入；JavBus 为内置直连来源，连接检测按需触发。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
+    <SurfaceSection title="外部同步服务" description="Amane / MetaTube 支持上方一键部署自动接入；JavBus 为内置直连来源，连接检测按需触发。" action={<Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshScraperVersions(true); refreshDiagnostics() }}>{diagnosticsBusy ? '检测中…' : '检测全部来源'}</Button>}>
       <Stack spacing={1}>
-        <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
+        <PluginRow title="Amane 增强同步" description="多源影片元数据、演员和图片资料补充。" status={amaneStatusLabel} tone={amaneStatusTone} versionBadge={renderVersionBadge(scraperVersions?.amane)} enabled={amane.enabled} onEnabledChange={enabled => setAmane({ ...amane, enabled })} expanded={expandedPlugin === 'amane'} onToggle={() => setExpandedPlugin(expandedPlugin === 'amane' ? '' : 'amane')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { void refreshAmane(); refreshScraperVersions(true); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('Amane', bridge.testAmane(amane))}>测试同步</Button></>}>
           <TextField size="small" fullWidth label="Amane 服务地址" placeholder="http://127.0.0.1:18086/" value={amane.baseUrl} onChange={event => setAmane({ ...amane, baseUrl: event.target.value })}/>
           <TextField size="small" fullWidth label="API Token" type="password" autoComplete="new-password" helperText="一键部署会自动填入；如需手工部署或排障，请查看安装与配置指南。" value={amane.apiToken} onChange={event => setAmane({ ...amane, apiToken: event.target.value })}/>
-          <Button size="small" variant="text" sx={{ alignSelf: 'flex-start' }} onClick={() => openExternalLink('https://github.com/sqzw-x/amane')}>打开 Amane 项目页</Button>
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+            <Button size="small" variant="outlined" startIcon={<OpenInNewRoundedIcon/>} disabled={amaneWebOpening || !amane.baseUrl.trim()} onClick={() => void openAmaneWebConsole()}>
+              {amaneWebOpening ? '打开中…' : '打开 Amane 网页'}
+            </Button>
+            <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/sqzw-x/amane')}>打开 Amane 项目页</Button>
+          </Stack>
         </PluginRow>
-        <PluginRow title="MetaTube 同步服务" description="备用同步服务：影片搜索、演员、标签、封面和图片。" status={statusFor('MetaTube', Boolean(metaTube.baseUrl.trim()))} tone={statusTone(statusFor('MetaTube', Boolean(metaTube.baseUrl.trim())))} enabled={metaTube.enabled} onEnabledChange={enabled => setMetaTube({ ...metaTube, enabled })} expanded={expandedPlugin === 'metatube'} onToggle={() => setExpandedPlugin(expandedPlugin === 'metatube' ? '' : 'metatube')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={refreshDiagnostics}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('MetaTube', bridge.testMetaTube(metaTube))}>测试同步</Button></>}>
+        <PluginRow title="MetaTube 同步服务" description="备用同步服务：影片搜索、演员、标签、封面和图片。" status={statusFor('MetaTube', Boolean(metaTube.baseUrl.trim()))} tone={statusTone(statusFor('MetaTube', Boolean(metaTube.baseUrl.trim())))} versionBadge={renderVersionBadge(scraperVersions?.metaTube)} enabled={metaTube.enabled} onEnabledChange={enabled => setMetaTube({ ...metaTube, enabled })} expanded={expandedPlugin === 'metatube'} onToggle={() => setExpandedPlugin(expandedPlugin === 'metatube' ? '' : 'metatube')} onSave={onSave} actions={<><Button size="small" variant="outlined" startIcon={<RefreshRoundedIcon/>} disabled={diagnosticsBusy} onClick={() => { refreshScraperVersions(true); refreshDiagnostics() }}>刷新检测</Button><Button size="small" variant="outlined" onClick={() => updateTestResult('MetaTube', bridge.testMetaTube(metaTube))}>测试同步</Button></>}>
           <TextField size="small" fullWidth label="服务地址" placeholder="http://127.0.0.1:8080/" helperText="一键部署会自动填入；如需手工部署或查看端口说明，请参考安装与配置指南。" value={metaTube.baseUrl} onChange={event => setMetaTube({ ...metaTube, baseUrl: event.target.value })}/>
           <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
             <Button size="small" variant="text" onClick={() => openExternalLink('https://github.com/metatube-community/metatube-sdk-go')}>打开 MetaTube 项目页</Button>
@@ -2068,12 +2166,13 @@ function PluginsSection({ amane, setAmane, metaTube, setMetaTube, providerNetwor
   </Stack>
 }
 
-function PluginRow({ title, description, status, tone, enabled, onEnabledChange, expanded, onToggle, onSave, actions, children, showSettingsButton = true }: { title: string; description: string; status: string; tone: 'success' | 'info' | 'neutral' | 'warning' | 'error'; enabled?: boolean; onEnabledChange?: (enabled: boolean) => void; expanded: boolean; onToggle: () => void; onSave?: () => Promise<boolean>; actions?: ReactNode; children: ReactNode; showSettingsButton?: boolean }) {
+function PluginRow({ title, description, status, tone, versionBadge, enabled, onEnabledChange, expanded, onToggle, onSave, actions, children, showSettingsButton = true }: { title: string; description: string; status: string; tone: 'success' | 'info' | 'neutral' | 'warning' | 'error'; versionBadge?: ReactNode; enabled?: boolean; onEnabledChange?: (enabled: boolean) => void; expanded: boolean; onToggle: () => void; onSave?: () => Promise<boolean>; actions?: ReactNode; children: ReactNode; showSettingsButton?: boolean }) {
   return <Paper variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden' }}>
     <Box sx={{ px: { xs: 1.5, md: 2 }, py: 1.25 }}>
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.5} sx={{ alignItems: { md: 'center' }, justifyContent: 'space-between' }}>
         <Box sx={{ minWidth: 0, flex: 1 }}><Typography sx={{ fontWeight: 850 }}>{title}</Typography><Typography variant="body2" color="text.secondary">{description}</Typography></Box>
         <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
+          {versionBadge}
           <StatusBadge tone={tone} label={status}/>
           {onEnabledChange && <SettingSwitch size="small" checked={Boolean(enabled)} onChange={event => onEnabledChange(event.target.checked)}/>}
           {actions}

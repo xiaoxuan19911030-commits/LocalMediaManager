@@ -1,10 +1,13 @@
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded'
+import CompareRoundedIcon from '@mui/icons-material/CompareRounded'
 import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded'
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded'
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded'
-import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Paper, Radio, Snackbar, Stack, TextField, Tooltip, Typography } from '@mui/material'
+import PlayArrowRoundedIcon from '@mui/icons-material/PlayArrowRounded'
+import StopRoundedIcon from '@mui/icons-material/StopRounded'
+import { Alert, Box, Button, Card, CardContent, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, MenuItem, Paper, Radio, Snackbar, Stack, Tab, Tabs, TextField, Tooltip, Typography } from '@mui/material'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 import { EmptyState, StatCard, SurfaceSection } from '@/components/ProductComponents'
@@ -15,9 +18,10 @@ import { bridge, isUserStateOrPlaybackPath, LMM_DATA_CHANGED_EVENT, LMM_DELETION
 import { movieThumbnailUrl, prefetchMovieImageTickets } from '@/services/imageResources'
 import { formatVisiblePath, useVisiblePathMappings } from '@/services/visiblePath'
 import { formatBytes, pathBaseName } from '@/utils/format'
-import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults } from '@/types/media'
+import type { DuplicateDeleteGroupCommand, DuplicateDeletePreview, DuplicateGroup, DuplicateMovie, DuplicateResults, VisualDuplicateGroup, VisualDuplicateItem, VisualDuplicateStatus } from '@/types/media'
 
 type DuplicateRule = 'all' | 'code' | 'path' | 'hash'
+type DuplicateTabMode = 'rules' | 'visual'
 
 export default function OrganizerPage({ search = '', embedded = false }: { search?: string; embedded?: boolean }) {
   const location = useLocation()
@@ -27,6 +31,7 @@ export default function OrganizerPage({ search = '', embedded = false }: { searc
 
 export function DuplicateOrganizerView({ search = '', embedded = false }: { search?: string; embedded?: boolean }) {
   const navigate = useNavigate()
+  const [mode, setMode] = useState<DuplicateTabMode>('rules')
   const [rule, setRule] = useState<DuplicateRule>('all')
   const [data, setData] = useState<DuplicateResults>()
   const [error, setError] = useState('')
@@ -37,6 +42,46 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
   const [keepByGroup, setKeepByGroup] = useState<Record<string, number>>({})
   const [deletePreview, setDeletePreview] = useState<DuplicateDeletePreview>()
   const [deletePlan, setDeletePlan] = useState<DuplicateDeleteGroupCommand[]>([])
+  const [deleteSourceMode, setDeleteSourceMode] = useState<DuplicateTabMode>('rules')
+
+  const [visualScope, setVisualScope] = useState<'uncoded' | 'all'>('uncoded')
+  const [visualMaxDistance, setVisualMaxDistance] = useState<number>(10)
+  const [visualStatus, setVisualStatus] = useState<VisualDuplicateStatus>()
+  const [visualError, setVisualError] = useState('')
+  const [visualExpanded, setVisualExpanded] = useState<Record<string, boolean>>({})
+  const [visualSelectedGroups, setVisualSelectedGroups] = useState<string[]>([])
+  const [visualKeepByGroup, setVisualKeepByGroup] = useState<Record<string, number>>({})
+
+  const syncVisualGroupDefaults = useCallback((status: VisualDuplicateStatus) => {
+    void prefetchMovieImageTickets(status.groups.flatMap((group) => group.items.map((item) => item.movieId)))
+    setVisualExpanded((current) => {
+      const next = { ...current }
+      for (const group of status.groups) next[group.groupKey] ??= true
+      return next
+    })
+    setVisualKeepByGroup((current) => {
+      const next = { ...current }
+      for (const group of status.groups) {
+        if (!next[group.groupKey]) {
+          next[group.groupKey] = group.items.find((item) => item.recommendation === '建议保留')?.movieId ?? group.items[0]?.movieId ?? 0
+        }
+      }
+      return next
+    })
+  }, [])
+
+  const loadVisualStatus = useCallback((signal?: AbortSignal) => {
+    setVisualError('')
+    return bridge.visualDuplicateStatus(signal).then((status) => {
+      if (signal?.aborted) return status
+      setVisualStatus(status)
+      syncVisualGroupDefaults(status)
+      return status
+    }).catch((reason: Error) => {
+      if (!signal?.aborted) setVisualError(reason.message)
+      return undefined
+    })
+  }, [syncVisualGroupDefaults])
 
   const loadSeqRef = useRef(0)
   const load = useCallback(() => {
@@ -67,11 +112,31 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     return () => { loadSeqRef.current += 1 }
   }, [load])
   useEffect(() => {
-    const refresh = () => load()
+    if (mode !== 'visual') return
+    const controller = new AbortController()
+    void loadVisualStatus(controller.signal)
+    return () => controller.abort()
+  }, [loadVisualStatus, mode])
+  useEffect(() => {
+    if (mode !== 'visual' || visualStatus?.state !== 'Running') return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void loadVisualStatus(controller.signal)
+    }, 1200)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [loadVisualStatus, mode, visualStatus?.processed, visualStatus?.state])
+  useEffect(() => {
+    const refresh = () => {
+      load()
+      if (mode === 'visual') void loadVisualStatus()
+    }
     const onDataChanged = (event: Event) => {
       const path = (event as CustomEvent<{ path?: string }>).detail?.path ?? ''
       if (isUserStateOrPlaybackPath(path)) return
-      load()
+      refresh()
     }
     window.addEventListener(LMM_DELETION_CHANGED_EVENT, refresh)
     window.addEventListener(LMM_DATA_CHANGED_EVENT, onDataChanged)
@@ -79,37 +144,105 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
       window.removeEventListener(LMM_DELETION_CHANGED_EVENT, refresh)
       window.removeEventListener(LMM_DATA_CHANGED_EVENT, onDataChanged)
     }
-  }, [load])
+  }, [load, loadVisualStatus, mode])
 
   const groupsByKey = useMemo(() => new Map((data?.groups ?? []).map((group) => [groupKey(group), group])), [data])
   const visibleGroups = useMemo(() => filterDuplicateGroups(data?.groups ?? [], search), [data, search])
+  const visualGroupsByKey = useMemo(() => new Map((visualStatus?.groups ?? []).map((group) => [group.groupKey, group])), [visualStatus])
+  const visibleVisualGroups = useMemo(() => filterVisualDuplicateGroups(visualStatus?.groups ?? [], search), [visualStatus, search])
+
   const buildPlan = (keys = selectedGroups) => keys.map((key) => {
     const group = groupsByKey.get(key)
     return group ? { groupKey: key, keepMovieId: keepByGroup[key] ?? 0, candidateMovieIds: group.items.map((item) => item.movieId) } : undefined
   }).filter(Boolean) as DuplicateDeleteGroupCommand[]
+
+  const buildVisualPlan = (keys = visualSelectedGroups) => keys.map((key) => {
+    const group = visualGroupsByKey.get(key)
+    return group ? { groupKey: key, keepMovieId: visualKeepByGroup[key] ?? 0, candidateMovieIds: group.items.map((item) => item.movieId) } : undefined
+  }).filter(Boolean) as DuplicateDeleteGroupCommand[]
+
   const previewDuplicateDelete = (keys = selectedGroups) => {
     const plan = buildPlan(keys)
     if (!plan.length) { setNotice('请选择至少一个重复组'); return }
     if (plan.some((item) => !item.keepMovieId)) { setNotice('每个重复组必须选择一个保留版本'); return }
     setBusy('duplicate-preview')
     bridge.previewDuplicateDelete(plan, 'permanent', true).then((preview) => {
+      setDeleteSourceMode('rules')
       setDeletePlan(plan)
       setDeletePreview(preview)
     }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
   }
+
+  const previewVisualDuplicateDelete = (keys = visualSelectedGroups) => {
+    const plan = buildVisualPlan(keys)
+    if (!plan.length) { setNotice('请选择至少一个视觉相似组'); return }
+    if (plan.some((item) => !item.keepMovieId)) { setNotice('每个视觉相似组必须选择一个保留版本'); return }
+    setBusy('visual-preview')
+    bridge.previewDuplicateDelete(plan, 'permanent', true).then((preview) => {
+      setDeleteSourceMode('visual')
+      setDeletePlan(plan)
+      setDeletePreview(preview)
+    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
+  }
+
   const previewAllUnkept = () => {
     const keys = visibleGroups.map(groupKey)
     setSelectedGroups(keys)
     previewDuplicateDelete(keys)
   }
+
+  const previewAllVisualUnkept = () => {
+    const keys = visibleVisualGroups.map((group) => group.groupKey)
+    setVisualSelectedGroups(keys)
+    previewVisualDuplicateDelete(keys)
+  }
+
+  const startVisualScan = () => {
+    if (busy) return
+    setBusy('visual-start')
+    setVisualError('')
+    bridge.startVisualDuplicateScan({ scope: visualScope, maxDistance: visualMaxDistance }).then((status) => {
+      setVisualStatus(status)
+      setVisualSelectedGroups([])
+      syncVisualGroupDefaults(status)
+      setNotice('已启动视觉查重扫描')
+    }).catch((reason: Error) => {
+      setVisualError(reason.message)
+      setNotice(reason.message)
+    }).finally(() => setBusy(''))
+  }
+
+  const cancelVisualScan = () => {
+    if (busy) return
+    setBusy('visual-cancel')
+    bridge.cancelVisualDuplicateScan().then((status) => {
+      setVisualStatus(status)
+      setNotice('已发送取消视觉扫描请求')
+    }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
+  }
+
   const executeDuplicateDelete = () => {
     if (!deletePreview || busy) return
     setBusy('duplicate-execute')
     bridge.executeDuplicateDelete(deletePlan, 'permanent', true, deletePreview.confirmationToken, true, deletePreview.safeDelete.movieCount)
       .then((result) => {
+        const deletedMovieIds = new Set(deletePlan.flatMap((plan) => plan.candidateMovieIds.filter((id) => id !== plan.keepMovieId)))
         setNotice(result.message)
         setDeletePreview(undefined)
-        setSelectedGroups([])
+        if (deleteSourceMode === 'visual') {
+          setVisualSelectedGroups([])
+          setVisualStatus((current) => current ? {
+            ...current,
+            groups: current.groups
+              .map((group) => {
+                const items = group.items.filter((item) => !deletedMovieIds.has(item.movieId))
+                return { ...group, items, count: items.length }
+              })
+              .filter((group) => group.items.length >= 2),
+          } : current)
+        } else {
+          setSelectedGroups([])
+        }
         load()
       }).catch((reason: Error) => setNotice(reason.message)).finally(() => setBusy(''))
   }
@@ -146,17 +279,132 @@ export function DuplicateOrganizerView({ search = '', embedded = false }: { sear
     <Button size="small" variant="outlined" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={selectedGroups.length === 0 || Boolean(busy)} onClick={() => previewDuplicateDelete()}>删除所选未保留</Button>
     <Button size="small" variant="outlined" disabled={Boolean(busy)} onClick={load}>重新扫描</Button>
   </Stack>
+
+  const visualRunning = visualStatus?.state === 'Running'
+  const visualTotal = visualStatus?.totalCandidates ?? 0
+  const visualProcessed = visualStatus?.processed ?? 0
+  const visualProgress = visualTotal > 0 ? Math.min(100, Math.round((visualProcessed / visualTotal) * 100)) : 0
+  const visualMovieCount = useMemo(() => (visualStatus?.groups ?? []).reduce((sum, group) => sum + group.items.length, 0), [visualStatus])
+
+  const visualStats = visualStatus && <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 1.5 }}>
+    <StatCard label="视觉相似组" value={visualStatus.groups.length} icon={<CompareRoundedIcon/>} tone={visualStatus.groups.length ? 'warning.main' : 'success.main'}/>
+    <StatCard label="涉及影片" value={visualMovieCount} icon={<CompareRoundedIcon/>} tone={visualMovieCount ? 'warning.main' : 'success.main'}/>
+    <StatCard label="已分析 / 候选" value={`${visualProcessed} / ${visualTotal}`} icon={<CompareRoundedIcon/>}/>
+    <StatCard label="缓存命中 / 新提取" value={`${visualStatus.cachedHits} / ${visualStatus.newlyExtracted}`} icon={<CompareRoundedIcon/>}/>
+  </Box>
+
+  const visualFilters = <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} useFlexGap sx={{ alignItems: { xs: 'stretch', sm: 'center' }, flexWrap: 'wrap' }}>
+    <TextField select size="small" label="扫描范围" value={visualScope} onChange={event => setVisualScope(event.target.value as 'uncoded' | 'all')} sx={{ width: { xs: '100%', sm: 220 } }} disabled={visualRunning}>
+      <MenuItem value="uncoded">仅无番号 / 未识别影片</MenuItem>
+      <MenuItem value="all">全部本地可访问影片</MenuItem>
+    </TextField>
+    <TextField select size="small" label="视觉严格度" value={visualMaxDistance} onChange={event => setVisualMaxDistance(Number(event.target.value))} sx={{ width: { xs: '100%', sm: 210 } }} disabled={visualRunning}>
+      <MenuItem value={6}>严格（汉明距 ≤ 6 / ≥90%）</MenuItem>
+      <MenuItem value={10}>标准推荐（汉明距 ≤ 10 / ≥84%）</MenuItem>
+      <MenuItem value={14}>宽松（汉明距 ≤ 14 / ≥78%）</MenuItem>
+    </TextField>
+    {visualSelectedGroups.length > 0 && <StatusBadge tone="info" label={`已纳入 ${visualSelectedGroups.length} 组`}/>}
+  </Stack>
+
+  const visualActions = <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+    {visualRunning
+      ? <Button size="small" variant="outlined" color="warning" startIcon={<StopRoundedIcon/>} disabled={Boolean(busy)} onClick={cancelVisualScan}>取消扫描</Button>
+      : <Button size="small" variant="contained" startIcon={<PlayArrowRoundedIcon/>} disabled={Boolean(busy)} onClick={startVisualScan}>开始视觉扫描</Button>}
+    <Button size="small" variant="contained" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={!visibleVisualGroups.length || Boolean(busy) || visualRunning} onClick={previewAllVisualUnkept}>{search.trim() ? '删除当前筛选未保留' : '删除所有未保留影片'}</Button>
+    <Button size="small" variant="outlined" color="error" startIcon={<DeleteOutlineRoundedIcon/>} disabled={visualSelectedGroups.length === 0 || Boolean(busy) || visualRunning} onClick={() => previewVisualDuplicateDelete()}>删除所选未保留</Button>
+  </Stack>
+
+  const visualBody = <Stack spacing={1.5}>
+    {visualStatus && !visualStatus.ffmpegAvailable && (
+      <Alert severity="warning">当前运行环境未检测到 FFmpeg，无法抽取关键帧进行视觉指纹计算；请先安装 FFmpeg 或配置其路径。</Alert>
+    )}
+    {visualError && <Alert severity="error">{visualError}</Alert>}
+    {visualStatus?.error && <Alert severity="error">视觉查重异常：{visualStatus.error}</Alert>}
+    {visualRunning && (
+      <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
+        <Stack spacing={1}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}>
+            <Typography variant="body2" sx={{ fontWeight: 750 }}>
+              正在提取关键帧视觉指纹：{visualProcessed} / {visualTotal}（缓存命中 {visualStatus.cachedHits}，新提取 {visualStatus.newlyExtracted}{visualStatus.failedCount > 0 ? `，失败 ${visualStatus.failedCount}` : ''}）
+            </Typography>
+            <StatusBadge tone="info" label={`${visualProgress}%`}/>
+          </Stack>
+          <LinearProgress variant={visualTotal > 0 ? 'determinate' : 'indeterminate'} value={visualProgress} sx={{ borderRadius: 999 }}/>
+        </Stack>
+      </Paper>
+    )}
+    {!visualStatus && !visualError ? (
+      <Typography color="text.secondary">正在读取视觉查重状态…</Typography>
+    ) : visualStatus && visualStatus.state === 'Idle' && visualStatus.groups.length === 0 ? (
+      <EmptyState
+        title="尚未执行视觉指纹扫描"
+        description="选择扫描范围与严格度后点击「开始视觉扫描」，系统会抽取多点关键帧 pHash/dHash 并缓存结果，同时对比分辨率与估算码率。"
+      />
+    ) : visualStatus && visualStatus.groups.length === 0 && !visualRunning ? (
+      <EmptyState
+        title="未发现视觉相似影片"
+        description={`已检查 ${visualStatus.totalCandidates} 个候选影片（当前严格度：汉明距 ≤ ${visualStatus.maxDistance}）。`}
+      />
+    ) : visibleVisualGroups.length === 0 && !visualRunning ? (
+      <EmptyState title="没有匹配的视觉相似组" description="当前搜索条件下没有匹配的番号、标题或路径。"/>
+    ) : (
+      <Stack spacing={1.5}>
+        {visibleVisualGroups.map((group) => (
+          <VisualDuplicateGroupCard
+            key={group.groupKey}
+            group={group}
+            expanded={visualExpanded[group.groupKey] ?? true}
+            keepId={visualKeepByGroup[group.groupKey] ?? 0}
+            selectedForProcessing={visualSelectedGroups.includes(group.groupKey)}
+            onProcessingChange={(checked) => setVisualSelectedGroups((current) => checked ? uniqueStrings([...current, group.groupKey]) : current.filter((item) => item !== group.groupKey))}
+            onKeepChange={(movieId) => setVisualKeepByGroup((current) => ({ ...current, [group.groupKey]: movieId }))}
+            onExpandedChange={(open) => setVisualExpanded((current) => ({ ...current, [group.groupKey]: open }))}
+            onOpen={(id) => navigate(`/movies/${id}`)}
+          />
+        ))}
+      </Stack>
+    )}
+  </Stack>
+
+  const modeTabs = (
+    <Tabs value={mode} onChange={(_, next: DuplicateTabMode) => setMode(next)} sx={{ borderBottom: 1, borderColor: 'divider' }}>
+      <Tab value="rules" label="规则查重（番号 / 路径 / Hash）"/>
+      <Tab value="visual" label="视觉查重（无番号 / 画质对比）"/>
+    </Tabs>
+  )
+
   return <>
-    {embedded ? <SurfaceSection title="重复整理" description="按真实规则选择保留版本，确认后一次性删除其余候选。" action={duplicateActions}>
-      <Stack spacing={1.5}>{stats}{filters}{duplicateBody}</Stack>
-    </SurfaceSection> : <WorkspacePage title="重复影片" description="按真实规则选择每组保留版本，确认后一次性删除其余候选。"
-      stats={stats} filters={filters} activeFilterCount={rule === 'all' ? 0 : 1} onClearFilters={() => setRule('all')}
-      loading={!data && !error} error={error}
-      primaryActions={[
+    {embedded ? <SurfaceSection title="重复整理" description={mode === 'visual' ? '通过多点关键帧 pHash 指纹比对无番号重复片并对比分辨率与码率。' : '按真实规则选择保留版本，确认后一次性删除其余候选。'} action={mode === 'rules' ? duplicateActions : visualActions}>
+      <Stack spacing={1.5}>
+        {modeTabs}
+        {mode === 'rules' ? <>{stats}{filters}{duplicateBody}</> : <>{visualStats}{visualFilters}{visualBody}</>}
+      </Stack>
+    </SurfaceSection> : <WorkspacePage
+      title="重复影片"
+      description={mode === 'visual' ? '通过多点关键帧 pHash 指纹比对无番号重复片并对比分辨率与码率。' : '按真实规则选择每组保留版本，确认后一次性删除其余候选。'}
+      stats={mode === 'rules' ? stats : visualStats}
+      filters={mode === 'rules' ? filters : visualFilters}
+      activeFilterCount={mode === 'rules' ? (rule === 'all' ? 0 : 1) : 0}
+      onClearFilters={() => { if (mode === 'rules') setRule('all') }}
+      loading={mode === 'rules' ? (!data && !error) : (!visualStatus && !visualError)}
+      error={mode === 'rules' ? error : visualError}
+      primaryActions={mode === 'rules' ? [
         { key: 'delete-all-unkept', label: search.trim() ? '删除当前筛选未保留' : '删除所有未保留影片', icon: <DeleteOutlineRoundedIcon/>, variant: 'contained', color: 'error', disabled: !visibleGroups.length || Boolean(busy), onClick: previewAllUnkept },
         { key: 'preview-delete', label: '删除所选未保留', icon: <DeleteOutlineRoundedIcon/>, variant: 'outlined', color: 'error', disabled: selectedGroups.length === 0 || Boolean(busy), onClick: () => previewDuplicateDelete() },
         refreshAction(load, '重新扫描')
-      ]}>{duplicateBody}</WorkspacePage>}
+      ] : [
+        visualRunning
+          ? { key: 'visual-cancel', label: '取消扫描', icon: <StopRoundedIcon/>, variant: 'outlined', color: 'warning', disabled: Boolean(busy), onClick: cancelVisualScan }
+          : { key: 'visual-start', label: '开始视觉扫描', icon: <PlayArrowRoundedIcon/>, variant: 'contained', disabled: Boolean(busy), onClick: startVisualScan },
+        { key: 'visual-delete-all', label: search.trim() ? '删除当前筛选未保留' : '删除所有未保留影片', icon: <DeleteOutlineRoundedIcon/>, variant: 'contained', color: 'error', disabled: !visibleVisualGroups.length || Boolean(busy) || visualRunning, onClick: previewAllVisualUnkept },
+        { key: 'visual-delete-selected', label: '删除所选未保留', icon: <DeleteOutlineRoundedIcon/>, variant: 'outlined', color: 'error', disabled: visualSelectedGroups.length === 0 || Boolean(busy) || visualRunning, onClick: () => previewVisualDuplicateDelete() },
+      ]}
+    >
+      <Stack spacing={1.5}>
+        {modeTabs}
+        {mode === 'rules' ? duplicateBody : visualBody}
+      </Stack>
+    </WorkspacePage>}
     <DuplicateDeleteDialog preview={deletePreview} busy={Boolean(busy)} onClose={() => setDeletePreview(undefined)} onExecute={executeDuplicateDelete}/>
     <Snackbar open={Boolean(notice)} autoHideDuration={3500} onClose={() => setNotice('')} message={notice}/>
   </>
@@ -295,6 +543,103 @@ function DuplicatePoster({ movieId, title }: { movieId: number; title: string })
   </Box>
 }
 
+function VisualDuplicateGroupCard({ group, expanded, keepId, selectedForProcessing, onProcessingChange, onKeepChange, onExpandedChange, onOpen }: {
+  group: VisualDuplicateGroup
+  expanded: boolean
+  keepId: number
+  selectedForProcessing: boolean
+  onProcessingChange: (checked: boolean) => void
+  onKeepChange: (movieId: number) => void
+  onExpandedChange: (open: boolean) => void
+  onOpen: (id: number) => void
+}) {
+  const recommended = group.items.find((item) => item.recommendation === '建议保留')
+  const similarity = Math.max(0, Math.min(100, Math.round(group.similarityPercent)))
+  return <Card variant="outlined" sx={{ borderRadius: 2 }}>
+    <CardContent sx={{ py: 1.25, '&:last-child': { pb: 1.25 } }}>
+      <Stack direction={{ xs: 'column', md: 'row' }} spacing={1.25} useFlexGap sx={{ alignItems: { xs: 'stretch', md: 'center' }, justifyContent: 'space-between' }}>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
+          <Checkbox checked={selectedForProcessing} onChange={(event) => onProcessingChange(event.target.checked)} slotProps={{ input: { 'aria-label': `纳入视觉处理 ${group.groupKey}` } }}/>
+          <StatusBadge label={`视觉相似 ${similarity}%`} tone={similarity >= 90 ? 'warning' : 'info'}/>
+          <Chip size="small" variant="outlined" label={`汉明距 ${group.averageHammingDistance.toFixed(1)}`}/>
+          <StatusBadge label={`${group.count} 部`} tone="neutral"/>
+          {keepId > 0 && <StatusBadge label={`保留 ID ${keepId}`} tone="success"/>}
+        </Stack>
+        <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', justifyContent: { xs: 'flex-start', md: 'flex-end' } }}>
+          <Button size="small" variant="outlined" onClick={() => onExpandedChange(!expanded)} startIcon={expanded ? <ExpandLessRoundedIcon/> : <ExpandMoreRoundedIcon/>}>{expanded ? '收起' : '展开'}</Button>
+          <Button size="small" variant="outlined" onClick={() => onProcessingChange(true)}>纳入处理</Button>
+          <Button size="small" color="inherit" variant="outlined" disabled={!selectedForProcessing} onClick={() => onProcessingChange(false)}>取消</Button>
+        </Stack>
+      </Stack>
+      {recommended && <Stack direction="row" spacing={.75} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center', mt: .75 }}>
+        <Chip size="small" icon={<CheckCircleRoundedIcon/>} color="info" label={`建议保留：${recommended.code || recommended.title || `ID ${recommended.movieId}`}`}/>
+        {recommended.recommendationReasons.map((reason) => <Chip key={reason} size="small" variant="outlined" label={`✓ ${reason}`}/>)}
+      </Stack>}
+      <Collapse in={expanded} unmountOnExit>
+        <Stack spacing={1} sx={{ mt: 1.25 }}>
+          {group.items.map((item) => (
+            <VisualDuplicateItemRow
+              key={item.movieId}
+              item={item}
+              keep={keepId === item.movieId}
+              onKeep={() => onKeepChange(item.movieId)}
+              onOpen={() => onOpen(item.movieId)}
+            />
+          ))}
+        </Stack>
+      </Collapse>
+    </CardContent>
+  </Card>
+}
+
+function VisualDuplicateItemRow({ item, keep, onKeep, onOpen }: {
+  item: VisualDuplicateItem
+  keep: boolean
+  onKeep: () => void
+  onOpen: () => void
+}) {
+  useVisiblePathMappings()
+  const editionParts = (item.edition || '').split('·').map((part) => part.trim()).filter(Boolean)
+  const visiblePath = item.filePath ? formatVisiblePath(item.filePath) : '无文件路径'
+  const recommended = item.recommendation === '建议保留'
+  return <Paper variant="outlined" sx={{ p: 1, borderRadius: 2, bgcolor: keep ? 'action.selected' : 'background.paper' }}>
+    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'auto 76px minmax(0,1fr)', md: 'auto 88px minmax(210px,1.1fr) minmax(220px,1fr) minmax(260px,1.2fr) auto' }, gap: 1.25, alignItems: 'center' }}>
+      <Radio checked={keep} onChange={onKeep} slotProps={{ input: { 'aria-label': `保留视觉版本 ${item.title || item.code || item.movieId}` } }}/>
+      <DuplicatePoster movieId={item.movieId} title={item.title || item.code}/>
+      <Stack sx={{ minWidth: 0 }} spacing={.35}>
+        <Stack direction="row" spacing={.5} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <Typography sx={{ fontWeight: 900 }} noWrap>{item.title || '未命名影片'}</Typography>
+          {recommended && <Chip size="small" color="info" label="建议保留"/>}
+        </Stack>
+        <Stack direction="row" spacing={.5} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
+          <Typography variant="body2" color="text.secondary" noWrap>{item.code || `无番号 · ID ${item.movieId}`}</Typography>
+          {editionParts.map((part) => <Chip key={part} size="small" variant="outlined" color={editionChipColor(part)} label={part}/>)}
+        </Stack>
+        <Typography variant="caption" color="text.secondary" noWrap>{item.fileName || pathBaseName(item.filePath) || '无文件名'}</Typography>
+        <Stack direction="row" spacing={1} useFlexGap sx={{ display: { xs: 'flex', md: 'none' }, flexWrap: 'wrap' }}>
+          <Typography variant="caption" color="text.secondary">{resolutionText(item.resolutionWidth, item.resolutionHeight)}</Typography>
+          <Typography variant="caption" color="text.secondary">{formatBitrate(item.estimatedBitrateKbps)}</Typography>
+          <Typography variant="caption" color="text.secondary">{formatDurationText(item.durationSeconds)}</Typography>
+          <Typography variant="caption" color="text.secondary">{formatBytes(item.fileSize, { decimals: 1 })}</Typography>
+          {item.favorite && <Typography variant="caption" color="warning.main">已收藏</Typography>}
+        </Stack>
+      </Stack>
+      <Stack sx={{ minWidth: 0, display: { xs: 'none', md: 'flex' } }}>
+        <Typography variant="body2">分辨率：{resolutionText(item.resolutionWidth, item.resolutionHeight)}</Typography>
+        <Typography variant="body2">估算码率：{formatBitrate(item.estimatedBitrateKbps)}</Typography>
+        <Typography variant="body2">时长：{formatDurationText(item.durationSeconds)}</Typography>
+        <Typography variant="body2">大小：{formatBytes(item.fileSize, { decimals: 1 })}</Typography>
+      </Stack>
+      <Stack sx={{ minWidth: 0, display: { xs: 'none', md: 'flex' } }}>
+        <Typography variant="body2" noWrap>媒体库：{item.libraryName || item.sourceType || '未归属'}</Typography>
+        <Tooltip title={visiblePath}><Typography variant="body2" color="text.secondary" noWrap>路径：{visiblePath}</Typography></Tooltip>
+        <Typography variant="body2" color="text.secondary">评分：{item.rating > 0 ? `${item.rating.toFixed(1)} / 5` : '未评分'}{item.favorite ? ' · 已收藏' : ''}</Typography>
+      </Stack>
+      <Button size="small" variant="outlined" startIcon={<OpenInNewRoundedIcon/>} onClick={onOpen} sx={{ gridColumn: { xs: '2 / 4', md: 'auto' }, justifySelf: { xs: 'start', md: 'end' } }}>详情</Button>
+    </Box>
+  </Paper>
+}
+
 function duplicateReasonLabel(rule: DuplicateGroup['rule']) {
   if (rule === 'code') return '编号重复'
   if (rule === 'path') return '文件重复'
@@ -310,6 +655,27 @@ function filterDuplicateGroups(groups: DuplicateGroup[], search: string) {
     items: group.items.filter((item) => `${group.key} ${item.code} ${item.title} ${item.fileName} ${item.filePath}`.toLowerCase().includes(query))
   })).filter((group) => group.key.toLowerCase().includes(query) || group.items.length > 0)
 }
+function filterVisualDuplicateGroups(groups: VisualDuplicateGroup[], search: string) {
+  const query = search.trim().toLowerCase()
+  if (!query) return groups
+  return groups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => `${group.groupKey} ${item.code} ${item.title} ${item.fileName} ${item.filePath}`.toLowerCase().includes(query))
+  })).filter((group) => group.groupKey.toLowerCase().includes(query) || group.items.length > 0)
+}
 function uniqueStrings(values: string[]) { return [...new Set(values)] }
 function resolutionText(width: number, height: number) { return width > 0 && height > 0 ? `${width}x${height}` : '未知' }
 function ratingText(item: DuplicateMovie) { return item.userRatingSet ? `${item.userRating.toFixed(1)} / 5` : '未评分' }
+function formatBitrate(kbps: number) {
+  if (!kbps || kbps <= 0) return '未知'
+  return kbps >= 1000 ? `${(kbps / 1000).toFixed(2)} Mbps` : `${Math.round(kbps)} kbps`
+}
+function formatDurationText(seconds: number) {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '未知'
+  const total = Math.round(seconds)
+  const hrs = Math.floor(total / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}

@@ -11,6 +11,7 @@ import PushPinRoundedIcon from '@mui/icons-material/PushPinRounded'
 import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import SkipNextRoundedIcon from '@mui/icons-material/SkipNextRounded'
 import SkipPreviousRoundedIcon from '@mui/icons-material/SkipPreviousRounded'
+import SubtitlesRoundedIcon from '@mui/icons-material/SubtitlesRounded'
 import TuneRoundedIcon from '@mui/icons-material/TuneRounded'
 import VolumeOffRoundedIcon from '@mui/icons-material/VolumeOffRounded'
 import VolumeUpRoundedIcon from '@mui/icons-material/VolumeUpRounded'
@@ -19,14 +20,16 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 import { clearImageMemoryCacheForMovie } from '@/components/SmartImage'
 import { bridge } from '@/services/bridge'
 import { clientCapabilities } from '@/services/clientPlatform'
-import type { WebPlaybackLaunchDetail } from '@/services/desktopPlayback'
+import { resolvePlaybackUrl, type WebPlaybackLaunchDetail } from '@/services/desktopPlayback'
 import { launchExternalWebPlayer, type ExternalWebPlayerKind } from '@/services/externalPlayerLinks'
 import { invalidateMovieImages } from '@/services/imageResources'
+import type { SeekPreviewInfo, VideoSubtitleTrack } from '@/types/media'
 import type { PlaybackSettings } from '@/types/settings'
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const
-const DEFAULT_ASPECT = 16 / 9
-const PORTRAIT_RECT_STORAGE_KEY = 'lmm.portraitPlayerRect.v1'
+const SUBTITLE_ENABLED_KEY = 'lmm.subtitleEnabled.v1'
+export const MIN_PLAYER_WIDTH = 360
+export const MIN_PLAYER_HEIGHT = 240
 
 export interface PlayerWindowRect {
   x: number
@@ -38,85 +41,38 @@ export interface PlayerWindowRect {
 const roundEven = (val: number) => Math.max(2, Math.round(val / 2) * 2)
 const floorEven = (val: number) => Math.max(2, Math.floor(val / 2) * 2)
 
-export function computeAspectBounds(
-  aspect: number,
-  viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280,
-  viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 720,
-) {
-  const safeAspect = Number.isFinite(aspect) ? Math.min(3.0, Math.max(0.4, aspect)) : DEFAULT_ASPECT
-  const availW = Math.max(240, floorEven(viewportWidth - 16))
-  const availH = Math.max(200, floorEven(viewportHeight - 16))
-  const maxW = Math.max(160, Math.min(availW, floorEven(availH * safeAspect)))
-  const desiredMinW = safeAspect < 1 ? 240 : 420
-  const minW = Math.min(desiredMinW, maxW)
-  return { safeAspect, availW, availH, minW, maxW }
-}
-
-function readSavedPortraitRect(): PlayerWindowRect | null {
-  if (typeof window === 'undefined') return null
-  try {
-    const raw = window.localStorage.getItem(PORTRAIT_RECT_STORAGE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<PlayerWindowRect>
-    if (
-      typeof parsed.width === 'number' && parsed.width > 0
-      && typeof parsed.height === 'number' && parsed.height > 0
-    ) {
-      return {
-        x: typeof parsed.x === 'number' ? parsed.x : 0,
-        y: typeof parsed.y === 'number' ? parsed.y : 0,
-        width: parsed.width,
-        height: parsed.height,
-      }
-    }
-  } catch {
-    // ignore storage read errors
-  }
-  return null
-}
-
-function savePortraitRect(rect: PlayerWindowRect) {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(PORTRAIT_RECT_STORAGE_KEY, JSON.stringify({
-      x: Math.round(rect.x),
-      y: Math.round(rect.y),
-      width: Math.round(rect.width),
-      height: Math.round(rect.height),
-    }))
-  } catch {
-    // ignore quota errors
-  }
-}
-
-export function computeInitialRectForAspect(
-  aspect: number,
-  landscapeRect: PlayerWindowRect,
-  rememberSize: boolean,
-  rememberPosition: boolean,
+export function clampFreeRect(
+  rect: PlayerWindowRect,
   viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280,
   viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 720,
 ): PlayerWindowRect {
-  const { safeAspect, availH } = computeAspectBounds(aspect, viewportWidth, viewportHeight)
-  if (safeAspect >= 1) {
-    return fitAspectRect(landscapeRect, safeAspect, viewportWidth, viewportHeight)
+  const availW = Math.max(240, floorEven(viewportWidth - 16))
+  const availH = Math.max(200, floorEven(viewportHeight - 16))
+  const minW = Math.min(MIN_PLAYER_WIDTH, availW)
+  const minH = Math.min(MIN_PLAYER_HEIGHT, availH)
+  const width = roundEven(Math.min(Math.max(Number.isFinite(rect.width) ? rect.width : 960, minW), availW))
+  const height = roundEven(Math.min(Math.max(Number.isFinite(rect.height) ? rect.height : 540, minH), availH))
+  const x = Math.min(Math.max(8, Math.round(Number.isFinite(rect.x) ? rect.x : 40)), Math.max(8, viewportWidth - width - 8))
+  const y = Math.min(Math.max(8, Math.round(Number.isFinite(rect.y) ? rect.y : 40)), Math.max(8, viewportHeight - height - 8))
+  return { x, y, width, height }
+}
+
+function readSubtitlePreference(): boolean {
+  if (typeof window === 'undefined') return true
+  try {
+    return window.localStorage.getItem(SUBTITLE_ENABLED_KEY) !== 'false'
+  } catch {
+    return true
   }
-  const savedPortrait = rememberSize ? readSavedPortraitRect() : null
-  const targetH = savedPortrait?.height && savedPortrait.height >= 240
-    ? savedPortrait.height
-    : Math.round(Math.min(availH * 0.82, 760))
-  const targetW = savedPortrait?.width && savedPortrait.width >= 200
-    ? savedPortrait.width
-    : Math.round(targetH * safeAspect)
-  const hasPos = Boolean(rememberPosition && savedPortrait && (savedPortrait.x !== 0 || savedPortrait.y !== 0))
-  const centeredX = Math.max(8, Math.round((viewportWidth - targetW) / 2))
-  const centeredY = Math.max(8, Math.round((viewportHeight - targetH) / 2))
-  return fitAspectRect({
-    x: hasPos ? savedPortrait!.x : centeredX,
-    y: hasPos ? savedPortrait!.y : centeredY,
-    width: targetW,
-    height: targetH,
-  }, safeAspect, viewportWidth, viewportHeight)
+}
+
+function writeSubtitlePreference(enabled: boolean) {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(SUBTITLE_ENABLED_KEY, enabled ? 'true' : 'false')
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export interface FloatingCinemaPlayerProps {
@@ -163,24 +119,6 @@ function buildStreamSrc(baseUrl: string, compat: boolean, startSeconds: number):
   }
 }
 
-export function fitAspectRect(
-  rect: PlayerWindowRect,
-  aspect: number,
-  viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280,
-  viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 720,
-): PlayerWindowRect {
-  const { safeAspect, availH, minW, maxW } = computeAspectBounds(aspect, viewportWidth, viewportHeight)
-  let width = roundEven(Math.min(Math.max(rect.width, minW), maxW))
-  let height = roundEven(width / safeAspect)
-  if (height > availH) {
-    height = availH
-    width = Math.max(160, Math.min(maxW, floorEven(height * safeAspect)))
-  }
-  const x = Math.min(Math.max(8, Math.round(rect.x)), Math.max(8, viewportWidth - width - 8))
-  const y = Math.min(Math.max(8, Math.round(rect.y)), Math.max(8, viewportHeight - height - 8))
-  return { x, y, width, height }
-}
-
 export function FloatingCinemaPlayer({
   playback,
   playbackSettings,
@@ -210,11 +148,7 @@ export function FloatingCinemaPlayer({
   const initialRectRef = useRef(initialRect)
   initialRectRef.current = initialRect
 
-  const [videoAspect, setVideoAspect] = useState(DEFAULT_ASPECT)
-  const videoAspectRef = useRef(videoAspect)
-  videoAspectRef.current = videoAspect
-  const lastAspectKindRef = useRef<'landscape' | 'portrait'>('landscape')
-  const [rect, setRect] = useState<PlayerWindowRect>(() => fitAspectRect(initialRect, DEFAULT_ASPECT))
+  const [rect, setRect] = useState<PlayerWindowRect>(() => clampFreeRect(initialRect))
   const rectRef = useRef(rect)
   rectRef.current = rect
 
@@ -232,6 +166,14 @@ export function FloatingCinemaPlayer({
   const [compatSeek, setCompatSeek] = useState<{ start: number; nonce: number }>({ start: 0, nonce: 0 })
   const [externalMenuOpen, setExternalMenuOpen] = useState(false)
 
+  const [seekPreview, setSeekPreview] = useState<SeekPreviewInfo | null>(null)
+  const [spriteReadyUrl, setSpriteReadyUrl] = useState('')
+  const [seekDurationHint, setSeekDurationHint] = useState<number>()
+
+  const [subtitleTracks, setSubtitleTracks] = useState<VideoSubtitleTrack[]>([])
+  const [activeSubtitleIndex, setActiveSubtitleIndex] = useState(-1)
+  const [subtitleMenuOpen, setSubtitleMenuOpen] = useState(false)
+
   const [volume, setVolume] = useState(() => Math.round((playbackSettings.rememberVolume ? playbackSettings.volume : 1) * 100))
   const [muted, setMuted] = useState(() => playbackSettings.defaultMuted)
   const [playbackRate, setPlaybackRate] = useState(() => playbackSettings.playbackRate || 1)
@@ -239,7 +181,7 @@ export function FloatingCinemaPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [controlsIdle, setControlsIdle] = useState(false)
   const [scrubbing, setScrubbing] = useState(false)
-  const [hoverSeek, setHoverSeek] = useState<{ leftPercent: number; timeLabel: string } | null>(null)
+  const [hoverSeek, setHoverSeek] = useState<{ leftPercent: number; timeSeconds: number; timeLabel: string } | null>(null)
   const [hud, setHud] = useState<{ text: string; percent?: number; visible: boolean }>({ text: '', visible: false })
   const [flashTick, setFlashTick] = useState(0)
   const [capturingShot, setCapturingShot] = useState(false)
@@ -270,10 +212,6 @@ export function FloatingCinemaPlayer({
   const videoRenderKey = compatMode ? `${activeVideoSrc}#${compatSeek.nonce}` : playback.url
 
   const persistWindowRect = useCallback((nextRect: PlayerWindowRect) => {
-    if (videoAspectRef.current < 1) {
-      savePortraitRect(nextRect)
-      return
-    }
     onPersistRect(nextRect)
   }, [onPersistRect])
 
@@ -293,14 +231,41 @@ export function FloatingCinemaPlayer({
     }
   }, [])
 
+  const applyVideoTextTrackModes = useCallback(() => {
+    const video = videoRef.current
+    if (!video?.textTracks) return
+    for (let i = 0; i < video.textTracks.length; i++) {
+      try {
+        video.textTracks[i].mode = i === activeSubtitleIndex ? 'showing' : 'hidden'
+      } catch {
+        // Ignore read-only text track list in non-browser stubs.
+      }
+    }
+  }, [activeSubtitleIndex])
+
   useEffect(() => {
-    lastAspectKindRef.current = 'landscape'
-    setVideoAspect(DEFAULT_ASPECT)
-    setRect(fitAspectRect(initialRectRef.current, DEFAULT_ASPECT))
+    setRect(prev => {
+      const clamped = clampFreeRect(initialRect)
+      return (Math.abs(prev.width - clamped.width) <= 1
+        && Math.abs(prev.height - clamped.height) <= 1
+        && Math.abs(prev.x - clamped.x) <= 1
+        && Math.abs(prev.y - clamped.y) <= 1)
+        ? prev
+        : clamped
+    })
+  }, [initialRect.x, initialRect.y, initialRect.width, initialRect.height])
+
+  useEffect(() => {
     setCompatMode(false)
     setCompatLoading(false)
     setCompatSeek({ start: 0, nonce: 0 })
     setExternalMenuOpen(false)
+    setSubtitleMenuOpen(false)
+    setSeekPreview(null)
+    setSpriteReadyUrl('')
+    setSeekDurationHint(undefined)
+    setSubtitleTracks([])
+    setActiveSubtitleIndex(-1)
     pendingRestoreTimeRef.current = null
     knownDurationRef.current = 0
     setDuration(0)
@@ -317,28 +282,72 @@ export function FloatingCinemaPlayer({
   }, [playback.url, syncTimelineDom])
 
   useEffect(() => {
-    const nextKind = videoAspect < 1 ? 'portrait' : 'landscape'
-    if (nextKind !== lastAspectKindRef.current) {
-      lastAspectKindRef.current = nextKind
-      setRect(computeInitialRectForAspect(
-        videoAspect,
-        initialRectRef.current,
-        playbackSettingsRef.current.rememberSize,
-        playbackSettingsRef.current.rememberPosition,
-      ))
-      return
+    let active = true
+    const controller = new AbortController()
+    let pollTimer: number | undefined
+    let attempts = 0
+    const poll = () => {
+      attempts += 1
+      void bridge.videoSeekPreview(playback.movieId, playback.mediaFileId, seekDurationHint, controller.signal)
+        .then(info => {
+          if (!active) return
+          setSeekPreview(info)
+          if (info.status === 'ready' && info.imageUrl) {
+            const fullUrl = resolvePlaybackUrl(info.imageUrl)
+            if (fullUrl) {
+              const probe = new Image()
+              probe.onload = () => { if (active) setSpriteReadyUrl(fullUrl) }
+              probe.src = fullUrl
+            }
+            return
+          }
+          if (info.status === 'generating' && attempts < 16) {
+            pollTimer = window.setTimeout(poll, 1500)
+          }
+        })
+        .catch(() => undefined)
     }
-    setRect(prev => fitAspectRect(prev, videoAspect))
-  }, [videoAspect])
+    poll()
+    return () => {
+      active = false
+      controller.abort()
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer)
+    }
+  }, [playback.mediaFileId, playback.movieId, seekDurationHint])
+
+  useEffect(() => {
+    let active = true
+    const controller = new AbortController()
+    void bridge.videoSubtitles(playback.movieId, playback.mediaFileId, controller.signal)
+      .then(result => {
+        if (!active) return
+        const list = result?.items ?? []
+        setSubtitleTracks(list)
+        setActiveSubtitleIndex(list.length > 0 && readSubtitlePreference() ? 0 : -1)
+      })
+      .catch(() => {
+        if (!active) return
+        setSubtitleTracks([])
+        setActiveSubtitleIndex(-1)
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [playback.mediaFileId, playback.movieId])
+
+  useEffect(() => {
+    applyVideoTextTrackModes()
+  }, [applyVideoTextTrackModes, subtitleTracks, compatMode, compatSeek.start, compatSeek.nonce])
 
   useEffect(() => {
     const onWindowResize = () => {
       if (document.fullscreenElement) return
-      setRect(prev => fitAspectRect(prev, videoAspect))
+      setRect(prev => clampFreeRect(prev))
     }
     window.addEventListener('resize', onWindowResize)
     return () => window.removeEventListener('resize', onWindowResize)
-  }, [videoAspect])
+  }, [])
 
   useEffect(() => {
     const onFsChange = () => {
@@ -367,24 +376,25 @@ export function FloatingCinemaPlayer({
   const bumpIdle = useCallback(() => {
     setControlsIdle(false)
     if (idleTimerRef.current !== undefined) window.clearTimeout(idleTimerRef.current)
-    if (!paused && !scrubbing && !speedMenuOpen && !externalMenuOpen && !playerError) {
+    if (!paused && !scrubbing && !speedMenuOpen && !subtitleMenuOpen && !externalMenuOpen && !playerError) {
       idleTimerRef.current = window.setTimeout(() => setControlsIdle(true), 2300)
     }
-  }, [paused, scrubbing, speedMenuOpen, externalMenuOpen, playerError])
+  }, [paused, scrubbing, speedMenuOpen, subtitleMenuOpen, externalMenuOpen, playerError])
 
   useEffect(() => {
     bumpIdle()
   }, [bumpIdle])
 
   useEffect(() => {
-    if (!speedMenuOpen && !externalMenuOpen) return
+    if (!speedMenuOpen && !subtitleMenuOpen && !externalMenuOpen) return
     const closeMenus = () => {
       setSpeedMenuOpen(false)
+      setSubtitleMenuOpen(false)
       setExternalMenuOpen(false)
     }
     window.addEventListener('click', closeMenus)
     return () => window.removeEventListener('click', closeMenus)
-  }, [speedMenuOpen, externalMenuOpen])
+  }, [speedMenuOpen, subtitleMenuOpen, externalMenuOpen])
 
   useEffect(() => {
     const rate = playbackSettings.playbackRate || 1
@@ -648,11 +658,11 @@ export function FloatingCinemaPlayer({
     const dragHost = event.currentTarget
     dragHost.setPointerCapture(event.pointerId)
     const onMove = (ev: PointerEvent) => {
-      const next = fitAspectRect({
+      const next = clampFreeRect({
         ...origin,
         x: origin.x + ev.clientX - startX,
         y: origin.y + ev.clientY - startY,
-      }, videoAspect)
+      })
       setRect(next)
     }
     const onUp = () => {
@@ -666,27 +676,23 @@ export function FloatingCinemaPlayer({
     dragHost.addEventListener('pointercancel', onUp)
   }
 
-  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const startResizePointerDown = (axis: 'se' | 'e' | 's') => (event: ReactPointerEvent<HTMLDivElement>) => {
     if (isFullscreen) return
     event.preventDefault()
     event.stopPropagation()
     const startX = event.clientX
     const startY = event.clientY
     const origin = rectRef.current
-    const safeAspect = Number.isFinite(videoAspect) ? Math.min(3.0, Math.max(0.4, videoAspect)) : DEFAULT_ASPECT
     const handle = event.currentTarget
     handle.setPointerCapture(event.pointerId)
     const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX
-      const dy = ev.clientY - startY
-      const widthFromX = origin.width + dx
-      const widthFromY = (origin.height + dy) * safeAspect
-      const nextWidth = Math.abs(dx) >= Math.abs(dy * safeAspect) ? widthFromX : widthFromY
-      const next = fitAspectRect({
+      const dx = axis === 's' ? 0 : ev.clientX - startX
+      const dy = axis === 'e' ? 0 : ev.clientY - startY
+      const next = clampFreeRect({
         ...origin,
-        width: nextWidth,
-        height: Math.round(nextWidth / safeAspect),
-      }, safeAspect)
+        width: origin.width + dx,
+        height: origin.height + dy,
+      })
       setRect(next)
     }
     const onUp = () => {
@@ -710,6 +716,7 @@ export function FloatingCinemaPlayer({
     const bounds = bar.getBoundingClientRect()
     const ratio = Math.max(0, Math.min(1, (clientX - bounds.left) / Math.max(1, bounds.width)))
     const nextTime = ratio * effectiveDur
+    setHoverSeek({ leftPercent: ratio * 100, timeSeconds: nextTime, timeLabel: formatMediaTime(nextTime) })
     if (compatMode) {
       scrubbingPreviewTimeRef.current = nextTime
       syncTimelineDom(nextTime, effectiveDur, bufferedPercentRef.current)
@@ -795,7 +802,7 @@ export function FloatingCinemaPlayer({
     return '视频播放中断，可尝试「防抖兼容播放」或改用外部播放器。'
   }
 
-  const showOverlay = !controlsIdle || paused || scrubbing || speedMenuOpen || externalMenuOpen || Boolean(playerError)
+  const showOverlay = !controlsIdle || paused || scrubbing || speedMenuOpen || subtitleMenuOpen || externalMenuOpen || Boolean(playerError)
 
   return (
     <Box
@@ -858,6 +865,7 @@ export function FloatingCinemaPlayer({
         }}
         onLoadedData={() => {
           setCompatLoading(false)
+          applyVideoTextTrackModes()
         }}
         onCanPlay={(event) => {
           setCompatLoading(false)
@@ -878,9 +886,6 @@ export function FloatingCinemaPlayer({
         }}
         onLoadedMetadata={(event) => {
           const video = event.currentTarget
-          if (video.videoWidth > 0 && video.videoHeight > 0) {
-            setVideoAspect(video.videoWidth / video.videoHeight)
-          }
           const activeRate = playbackSettingsRef.current.playbackRate || 1
           const activeVol = playbackSettingsRef.current.rememberVolume ? playbackSettingsRef.current.volume : 1
           const activeMute = playbackSettingsRef.current.defaultMuted
@@ -902,6 +907,10 @@ export function FloatingCinemaPlayer({
             setDuration(totalDur)
             durationRef.current = totalDur
           }
+          if (totalDur > 0 && seekPreview?.status === 'unavailable' && seekPreview.durationSeconds <= 0 && !seekDurationHint) {
+            setSeekDurationHint(Math.round(totalDur))
+          }
+          applyVideoTextTrackModes()
           if (!compatMode) {
             const restoreTarget = pendingRestoreTimeRef.current !== null
               ? pendingRestoreTimeRef.current
@@ -958,10 +967,28 @@ export function FloatingCinemaPlayer({
           width: '100%',
           height: '100%',
           display: 'block',
-          objectFit: isFullscreen ? 'contain' : 'cover',
+          objectFit: 'contain',
           background: '#000',
         }}
-      />
+      >
+        {subtitleTracks.map((track, idx) => {
+          const baseSrc = resolvePlaybackUrl(track.url)
+          if (!baseSrc) return null
+          const trackSrc = compatMode && compatSeek.start > 0
+            ? `${baseSrc}${baseSrc.includes('?') ? '&' : '?'}offset=${compatSeek.start}`
+            : baseSrc
+          return (
+            <track
+              key={`${track.index}:${trackSrc}`}
+              kind="subtitles"
+              label={track.label}
+              srcLang={track.language}
+              src={trackSrc}
+              default={idx === activeSubtitleIndex}
+            />
+          )
+        })}
+      </video>
 
       {/* Ultra-light semi-transparent top bar floating directly over video */}
       <Box
@@ -1379,7 +1406,8 @@ export function FloatingCinemaPlayer({
             if (!progressRef.current || duration <= 0) return
             const bounds = progressRef.current.getBoundingClientRect()
             const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / Math.max(1, bounds.width)))
-            setHoverSeek({ leftPercent: ratio * 100, timeLabel: formatMediaTime(ratio * duration) })
+            const seconds = ratio * duration
+            setHoverSeek({ leftPercent: ratio * 100, timeSeconds: seconds, timeLabel: formatMediaTime(seconds) })
           }}
           onMouseLeave={() => setHoverSeek(null)}
           sx={{
@@ -1393,28 +1421,82 @@ export function FloatingCinemaPlayer({
             '&:hover .lmm-progress-thumb': { transform: 'translateY(-50%) scale(1.15)' },
           }}
         >
-          {hoverSeek && (
-            <Box
-              sx={{
-                position: 'absolute',
-                bottom: 20,
-                left: `${hoverSeek.leftPercent}%`,
-                transform: 'translateX(-50%)',
-                px: 0.9,
-                py: 0.25,
-                borderRadius: '6px',
-                bgcolor: 'rgba(12, 16, 24, 0.92)',
-                border: '1px solid rgba(255,255,255,0.16)',
-                color: '#fff',
-                fontSize: 11,
-                fontWeight: 700,
-                fontFamily: 'ui-monospace, monospace',
-                pointerEvents: 'none',
-              }}
-            >
-              {hoverSeek.timeLabel}
-            </Box>
-          )}
+          {hoverSeek && (() => {
+            const hasSprite = Boolean(
+              spriteReadyUrl
+              && seekPreview?.status === 'ready'
+              && seekPreview.count > 0
+              && seekPreview.cols > 0
+              && seekPreview.tileWidth > 0
+              && seekPreview.tileHeight > 0,
+            )
+            const tileW = hasSprite ? seekPreview!.tileWidth : 0
+            const tileH = hasSprite ? seekPreview!.tileHeight : 0
+            const cols = hasSprite ? seekPreview!.cols : 1
+            const rows = hasSprite ? seekPreview!.rows : 1
+            const interval = hasSprite ? Math.max(1, seekPreview!.intervalSeconds) : 5
+            const frameIndex = hasSprite
+              ? Math.min(seekPreview!.count - 1, Math.max(0, Math.floor(hoverSeek.timeSeconds / interval)))
+              : 0
+            const col = frameIndex % cols
+            const row = Math.floor(frameIndex / cols)
+            const barWidth = progressRef.current?.clientWidth || rect.width
+            const halfWidth = hasSprite ? (tileW / 2) + 4 : 34
+            const rawLeft = (hoverSeek.leftPercent / 100) * barWidth
+            const clampedLeft = Math.max(halfWidth, Math.min(Math.max(halfWidth, barWidth - halfWidth), rawLeft))
+            return (
+              <Box
+                data-testid="cinema-hover-preview"
+                sx={{
+                  position: 'absolute',
+                  bottom: 22,
+                  left: `${clampedLeft}px`,
+                  transform: 'translateX(-50%)',
+                  p: hasSprite ? 0.5 : 0,
+                  borderRadius: hasSprite ? '8px' : '6px',
+                  bgcolor: 'rgba(12, 16, 24, 0.94)',
+                  border: '1px solid rgba(255,255,255,0.18)',
+                  boxShadow: hasSprite ? '0 10px 26px rgba(0,0,0,0.62)' : undefined,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: hasSprite ? 0.35 : 0,
+                  pointerEvents: 'none',
+                  zIndex: 14,
+                }}
+              >
+                {hasSprite && (
+                  <Box
+                    sx={{
+                      width: tileW,
+                      height: tileH,
+                      borderRadius: '5px',
+                      overflow: 'hidden',
+                      bgcolor: '#000',
+                      backgroundImage: `url("${spriteReadyUrl}")`,
+                      backgroundRepeat: 'no-repeat',
+                      backgroundSize: `${cols * tileW}px ${rows * tileH}px`,
+                      backgroundPosition: `-${col * tileW}px -${row * tileH}px`,
+                    }}
+                  />
+                )}
+                <Box
+                  component="span"
+                  sx={{
+                    px: hasSprite ? 0.6 : 0.9,
+                    py: hasSprite ? 0.1 : 0.25,
+                    color: '#fff',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    fontFamily: 'ui-monospace, monospace',
+                    lineHeight: 1.3,
+                  }}
+                >
+                  {hoverSeek.timeLabel}
+                </Box>
+              </Box>
+            )
+          })()}
           <Box
             className="lmm-progress-track"
             sx={{
@@ -1589,6 +1671,117 @@ export function FloatingCinemaPlayer({
               {!compactBar && <span>{compatMode ? '防抖 · 开' : '原画'}</span>}
             </ButtonBase>
 
+            {subtitleTracks.length > 0 && (
+              <Box sx={{ position: 'relative' }}>
+                <ButtonBase
+                  title={activeSubtitleIndex >= 0
+                    ? `字幕已开启：${subtitleTracks[activeSubtitleIndex]?.label ?? '外挂字幕'}`
+                    : '字幕已关闭，点击开启'}
+                  aria-label="字幕切换"
+                  aria-pressed={activeSubtitleIndex >= 0}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    if (subtitleTracks.length === 1) {
+                      const next = activeSubtitleIndex >= 0 ? -1 : 0
+                      setActiveSubtitleIndex(next)
+                      writeSubtitlePreference(next >= 0)
+                      showHud(next >= 0 ? `字幕已开启：${subtitleTracks[0].label}` : '字幕已关闭')
+                    } else {
+                      setSpeedMenuOpen(false)
+                      setSubtitleMenuOpen(open => !open)
+                    }
+                  }}
+                  sx={{
+                    height: 28,
+                    px: compactBar ? 0.55 : 0.75,
+                    gap: 0.4,
+                    borderRadius: '7px',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    color: activeSubtitleIndex >= 0 ? '#fff' : 'rgba(255,255,255,0.85)',
+                    bgcolor: activeSubtitleIndex >= 0 ? 'rgba(46, 134, 255, 0.78)' : 'transparent',
+                    textShadow: '0 1px 3px rgba(0,0,0,0.65)',
+                    '&:hover': { bgcolor: activeSubtitleIndex >= 0 ? 'rgba(46, 134, 255, 0.92)' : 'rgba(255,255,255,0.18)', color: '#fff' },
+                  }}
+                >
+                  <SubtitlesRoundedIcon sx={{ fontSize: 16 }} />
+                  {!compactBar && <span>{activeSubtitleIndex >= 0 ? '字幕 · 开' : '字幕'}</span>}
+                </ButtonBase>
+
+                {subtitleMenuOpen && subtitleTracks.length > 1 && (
+                  <Box
+                    onClick={(e) => e.stopPropagation()}
+                    sx={{
+                      position: 'absolute',
+                      bottom: 34,
+                      right: 0,
+                      zIndex: 12,
+                      p: 0.5,
+                      borderRadius: '9px',
+                      bgcolor: 'rgba(14, 19, 30, 0.94)',
+                      backdropFilter: 'blur(14px)',
+                      border: '1px solid rgba(255,255,255,0.16)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      minWidth: 136,
+                      maxWidth: 220,
+                      boxShadow: '0 12px 28px rgba(0,0,0,0.48)',
+                    }}
+                  >
+                    <ButtonBase
+                      onClick={() => {
+                        setSubtitleMenuOpen(false)
+                        setActiveSubtitleIndex(-1)
+                        writeSubtitlePreference(false)
+                        showHud('字幕已关闭')
+                      }}
+                      sx={{
+                        px: 1.25,
+                        py: 0.65,
+                        borderRadius: '6px',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        justifyContent: 'flex-start',
+                        color: activeSubtitleIndex === -1 ? '#fff' : 'rgba(255,255,255,0.86)',
+                        bgcolor: activeSubtitleIndex === -1 ? '#2e86ff' : 'transparent',
+                        '&:hover': activeSubtitleIndex === -1 ? {} : { bgcolor: 'rgba(255,255,255,0.14)' },
+                      }}
+                    >
+                      关闭字幕
+                    </ButtonBase>
+                    {subtitleTracks.map((track, idx) => {
+                      const active = activeSubtitleIndex === idx
+                      return (
+                        <ButtonBase
+                          key={track.index}
+                          onClick={() => {
+                            setSubtitleMenuOpen(false)
+                            setActiveSubtitleIndex(idx)
+                            writeSubtitlePreference(true)
+                            showHud(`字幕：${track.label}`)
+                          }}
+                          sx={{
+                            px: 1.25,
+                            py: 0.65,
+                            borderRadius: '6px',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            justifyContent: 'flex-start',
+                            textAlign: 'left',
+                            color: active ? '#fff' : 'rgba(255,255,255,0.88)',
+                            bgcolor: active ? '#2e86ff' : 'transparent',
+                            '&:hover': active ? {} : { bgcolor: 'rgba(255,255,255,0.14)' },
+                          }}
+                        >
+                          <Typography noWrap sx={{ fontSize: 12, fontWeight: 'inherit' }}>{track.label}</Typography>
+                        </ButtonBase>
+                      )
+                    })}
+                  </Box>
+                )}
+              </Box>
+            )}
+
             <Box sx={{ position: 'relative' }}>
               <ButtonBase
                 title="切换播放倍速"
@@ -1720,35 +1913,65 @@ export function FloatingCinemaPlayer({
         </Box>
       </Box>
 
-      {/* Bottom-right aspect-locked resize corner */}
+      {/* Free-resize strips (right edge, bottom edge, bottom-right corner) */}
       {!isFullscreen && (
-        <Box
-          data-player-ui="true"
-          title="拖拽等比调整窗口大小"
-          onPointerDown={handleResizePointerDown}
-          sx={{
-            position: 'absolute',
-            right: 0,
-            bottom: 0,
-            width: 16,
-            height: 16,
-            cursor: 'nwse-resize',
-            zIndex: 8,
-            opacity: showOverlay ? 0.78 : 0,
-            transition: 'opacity .15s ease',
-            '&::after': {
-              content: '""',
+        <>
+          <Box
+            data-player-ui="true"
+            title="拖拽右侧边框调整宽度"
+            onPointerDown={startResizePointerDown('e')}
+            sx={{
               position: 'absolute',
-              right: 4,
-              bottom: 4,
-              width: 7,
-              height: 7,
-              borderRight: '2px solid rgba(255,255,255,0.65)',
-              borderBottom: '2px solid rgba(255,255,255,0.65)',
-              borderRadius: '0 0 2px 0',
-            },
-          }}
-        />
+              right: 0,
+              top: 48,
+              bottom: 52,
+              width: 8,
+              cursor: 'ew-resize',
+              zIndex: 7,
+            }}
+          />
+          <Box
+            data-player-ui="true"
+            title="拖拽底边调整高度"
+            onPointerDown={startResizePointerDown('s')}
+            sx={{
+              position: 'absolute',
+              left: 12,
+              right: 24,
+              bottom: 0,
+              height: 8,
+              cursor: 'ns-resize',
+              zIndex: 7,
+            }}
+          />
+          <Box
+            data-player-ui="true"
+            title="拖拽自由调整窗口大小"
+            onPointerDown={startResizePointerDown('se')}
+            sx={{
+              position: 'absolute',
+              right: 0,
+              bottom: 0,
+              width: 22,
+              height: 22,
+              cursor: 'nwse-resize',
+              zIndex: 8,
+              opacity: showOverlay ? 0.85 : 0,
+              transition: 'opacity .15s ease',
+              '&::after': {
+                content: '""',
+                position: 'absolute',
+                right: 4,
+                bottom: 4,
+                width: 8,
+                height: 8,
+                borderRight: '2px solid rgba(255,255,255,0.72)',
+                borderBottom: '2px solid rgba(255,255,255,0.72)',
+                borderRadius: '0 0 2px 0',
+              },
+            }}
+          />
+        </>
       )}
     </Box>
   )

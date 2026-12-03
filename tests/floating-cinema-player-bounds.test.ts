@@ -21,16 +21,12 @@ interface AspectBounds {
 
 function loadFloatingPlayerGeometry() {
   const source = readFileSync(new URL('../src/components/FloatingCinemaPlayer.tsx', import.meta.url), 'utf8')
-  const start = source.indexOf('const PLAYBACK_RATES')
-  const end = source.indexOf('export function FloatingCinemaPlayer')
-  assert.ok(start >= 0 && end > start, 'Failed to locate geometry helpers in FloatingCinemaPlayer.tsx')
+  const start = source.indexOf('export const MIN_PLAYER_WIDTH')
+  const end = source.indexOf('function readSubtitlePreference')
+  assert.ok(start >= 0 && end > start, 'Failed to locate free-resize geometry helpers in FloatingCinemaPlayer.tsx')
   const slice = source
     .slice(start, end)
     .replace(/\bexport\s+/g, '')
-    .replace(/const PLAYBACK_RATES[\s\S]*?as const\s*\r?\n/, '')
-    .replace(/export interface FloatingCinemaPlayerProps[\s\S]*?\r?\n\}\r?\n/, '')
-    .replace(/function formatMediaTime[\s\S]*?\r?\n\}\r?\n/, '')
-    .replace(/function buildStreamSrc[\s\S]*?\r?\n\}\r?\n/, '')
   const compiled = ts.transpileModule(slice, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText
@@ -46,35 +42,21 @@ function loadFloatingPlayerGeometry() {
       },
     },
   }) as vm.Context & {
-    computeAspectBounds: (aspect: number, vw?: number, vh?: number) => AspectBounds
-    fitAspectRect: (rect: PlayerWindowRect, aspect: number, vw?: number, vh?: number) => PlayerWindowRect
-    computeInitialRectForAspect: (
-      aspect: number,
-      landscapeRect: PlayerWindowRect,
-      rememberSize: boolean,
-      rememberPosition: boolean,
-      vw?: number,
-      vh?: number,
-    ) => PlayerWindowRect
+    MIN_PLAYER_WIDTH: number
+    MIN_PLAYER_HEIGHT: number
+    clampFreeRect: (rect: PlayerWindowRect, vw?: number, vh?: number) => PlayerWindowRect
   }
 
   vm.runInContext(
-    `${compiled}\nglobalThis.computeAspectBounds = computeAspectBounds;\nglobalThis.fitAspectRect = fitAspectRect;\nglobalThis.computeInitialRectForAspect = computeInitialRectForAspect;`,
+    `${compiled}\nglobalThis.MIN_PLAYER_WIDTH = MIN_PLAYER_WIDTH;\nglobalThis.MIN_PLAYER_HEIGHT = MIN_PLAYER_HEIGHT;\nglobalThis.clampFreeRect = clampFreeRect;`,
     context,
   )
   return { ...context, store }
 }
 
-const { computeAspectBounds, fitAspectRect, computeInitialRectForAspect, store } = loadFloatingPlayerGeometry()
+const { MIN_PLAYER_WIDTH, MIN_PLAYER_HEIGHT, clampFreeRect } = loadFloatingPlayerGeometry()
 
-test('portrait, square, landscape, and ultrawide videos remain freely resizable across desktop viewports', () => {
-  const aspects = [
-    { name: 'portrait 9:16', ratio: 1078 / 1920 },
-    { name: 'ultra-tall 9:20', ratio: 0.45 },
-    { name: 'square 1:1', ratio: 1 },
-    { name: 'landscape 16:9', ratio: 16 / 9 },
-    { name: 'ultrawide 21:9', ratio: 21 / 9 },
-  ]
+test('player window resizes freely in width and height without aspect-ratio locking across desktop viewports', () => {
   const viewports = [
     { name: '720p (1280x720)', w: 1280, h: 720 },
     { name: '1080p@125% (1536x824)', w: 1536, h: 824 },
@@ -83,48 +65,38 @@ test('portrait, square, landscape, and ultrawide videos remain freely resizable 
   ]
 
   for (const vp of viewports) {
-    for (const aspect of aspects) {
-      const bounds = computeAspectBounds(aspect.ratio, vp.w, vp.h)
-      assert.ok(
-        bounds.minW < bounds.maxW,
-        `${aspect.name} @ ${vp.name}: minW (${bounds.minW}) must be strictly smaller than maxW (${bounds.maxW})`,
-      )
+    // Wide user-chosen window stays wide regardless of portrait/landscape video content
+    const wideRect = clampFreeRect({ x: 40, y: 40, width: 1080, height: 600 }, vp.w, vp.h)
+    assert.ok(wideRect.width >= MIN_PLAYER_WIDTH)
+    assert.ok(wideRect.height >= MIN_PLAYER_HEIGHT)
+    assert.ok(wideRect.width <= vp.w - 16)
+    assert.ok(wideRect.height <= vp.h - 16)
+    assert.equal(wideRect.width % 2, 0)
+    assert.equal(wideRect.height % 2, 0)
 
-      const smallest = fitAspectRect({ x: 40, y: 40, width: bounds.minW, height: bounds.minW / aspect.ratio }, aspect.ratio, vp.w, vp.h)
-      const largest = fitAspectRect({ x: 40, y: 40, width: bounds.maxW, height: bounds.maxW / aspect.ratio }, aspect.ratio, vp.w, vp.h)
+    // Independent horizontal shrink without altering height
+    const narrowed = clampFreeRect({ x: 40, y: 40, width: 420, height: 600 }, vp.w, vp.h)
+    assert.equal(narrowed.width, 420)
+    assert.equal(narrowed.height, 600)
 
-      assert.ok(largest.width > smallest.width, `${aspect.name} @ ${vp.name}: largest.width must exceed smallest.width`)
-      for (const rect of [smallest, largest]) {
-        assert.equal(rect.width % 2, 0, `${aspect.name} @ ${vp.name}: even width required`)
-        assert.equal(rect.height % 2, 0, `${aspect.name} @ ${vp.name}: even height required`)
-        assert.ok(rect.width <= vp.w - 16, `${aspect.name} @ ${vp.name}: width exceeds viewport`)
-        assert.ok(rect.height <= vp.h - 16, `${aspect.name} @ ${vp.name}: height exceeds viewport`)
-        const actualRatio = rect.width / rect.height
-        assert.ok(
-          Math.abs(actualRatio - bounds.safeAspect) <= 0.03,
-          `${aspect.name} @ ${vp.name}: aspect drift ${actualRatio} vs ${bounds.safeAspect}`,
-        )
-      }
-    }
+    // Independent vertical shrink without altering width
+    const shortened = clampFreeRect({ x: 40, y: 40, width: 960, height: 320 }, vp.w, vp.h)
+    assert.equal(shortened.width, 960)
+    assert.equal(shortened.height, 320)
+
+    // Minimum floor clamps at MIN_PLAYER_WIDTH x MIN_PLAYER_HEIGHT
+    const minimum = clampFreeRect({ x: 0, y: 0, width: 120, height: 100 }, vp.w, vp.h)
+    assert.equal(minimum.width, MIN_PLAYER_WIDTH)
+    assert.equal(minimum.height, MIN_PLAYER_HEIGHT)
+    assert.equal(minimum.x, 8)
+    assert.equal(minimum.y, 8)
   }
 })
 
-test('portrait and landscape remembered window sizes remain isolated', () => {
-  store.clear()
-  const landscapeRect = { x: 100, y: 80, width: 960, height: 540 }
-
-  // First portrait open centers cleanly without inheriting 960px landscape width
-  const portraitDefault = computeInitialRectForAspect(1078 / 1920, landscapeRect, true, true, 1536, 824)
-  assert.ok(portraitDefault.height <= 824 - 16)
-  assert.ok(portraitDefault.width < 460)
-
-  // Saving custom portrait size restores only for portrait, while landscape keeps 960x540
-  store.set('lmm.portraitPlayerRect.v1', JSON.stringify({ x: 120, y: 60, width: 300, height: 534 }))
-  const portraitRestored = computeInitialRectForAspect(1078 / 1920, landscapeRect, true, true, 1536, 824)
-  assert.equal(portraitRestored.width, 300)
-  assert.equal(portraitRestored.height, 534)
-
-  const landscapeRestored = computeInitialRectForAspect(16 / 9, landscapeRect, true, true, 1536, 824)
-  assert.equal(landscapeRestored.width, 960)
-  assert.equal(landscapeRestored.height, 540)
+test('oversized saved rect clamps cleanly into viewport bounds and keeps finite position', () => {
+  const clamped = clampFreeRect({ x: 1400, y: 780, width: 1920, height: 1080 }, 1536, 824)
+  assert.ok(clamped.width <= 1536 - 16)
+  assert.ok(clamped.height <= 824 - 16)
+  assert.ok(clamped.x >= 8 && clamped.x + clamped.width <= 1536 - 8)
+  assert.ok(clamped.y >= 8 && clamped.y + clamped.height <= 824 - 8)
 })

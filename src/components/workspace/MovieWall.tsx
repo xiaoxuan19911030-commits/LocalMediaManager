@@ -248,7 +248,7 @@ export function MovieWall({
   onOpenItem?: (item: MediaItem, openDefault: () => void) => void
   renderStats?: (context: MovieWallRenderContext) => ReactNode
   primaryActions?: (context: MovieWallRenderContext) => WorkspaceAction[]
-  batchBar?: (context: MovieWallRenderContext) => ReactNode
+  batchBar?: (context: MovieWallRenderContext, options?: { inline?: boolean }) => ReactNode
   childrenAfterResults?: (context: MovieWallRenderContext) => ReactNode
   reloadSignal?: number
 }) {
@@ -1002,14 +1002,16 @@ export function MovieWall({
     sx={{ width: '100%', minWidth: 0, '& .MuiInputBase-root': { height: 36, borderRadius: 1.25, bgcolor: 'background.paper', boxShadow: 'inset 0 1px 0 rgba(255,255,255,.04)' } }}
   />
 
+  const inlineBatchBar = !isMobile ? batchBar?.(context, { inline: true }) : undefined
+
   const filters = <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexWrap: { xs: 'nowrap', md: 'wrap' }, overflowX: { xs: 'auto', md: 'visible' }, pb: { xs: .5, md: 0 }, maxWidth: '100%', WebkitOverflowScrolling: 'touch', scrollbarWidth: 'none', '&::-webkit-scrollbar': { display: 'none' }, minWidth: 0 }}>
     {[
       { key: 'rating', caption: '评分', value: labelForRating(rating) },
       { key: 'metadata', caption: '资料状态', value: labelForMetadata(metadataStatus) },
       { key: 'image', caption: '图片', value: labelForImage(imageStatus) },
       { key: 'library', caption: '媒体库', value: labelForLibrary(libraryId, libraries) },
-    ].map((item) => <FloatingFilterButton key={item.key} label={item.caption} value={item.value} minWidth={{ rating: 126, metadata: 132, image: 126, library: 142 }[item.key as 'rating' | 'metadata' | 'image' | 'library']} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)}/>)}
-    <FloatingFilterButton label="排序" value={labelForSort(sort)} minWidth={132} onClick={(event) => openMenu(event.currentTarget, 'sort')}/>
+    ].map((item) => <FloatingFilterButton key={item.key} label={item.caption} value={item.value} minWidth={(inlineBatchBar ? { rating: 108, metadata: 118, image: 108, library: 124 } : { rating: 126, metadata: 132, image: 126, library: 142 })[item.key as 'rating' | 'metadata' | 'image' | 'library']} onClick={(event) => openMenu(event.currentTarget, item.key as MenuKind)}/>)}
+    <FloatingFilterButton label="排序" value={labelForSort(sort)} minWidth={inlineBatchBar ? 116 : 132} onClick={(event) => openMenu(event.currentTarget, 'sort')}/>
     <ViewModeToggle value={view} onChange={(next) => { setView(next); if (next === 'grid') setInitialLayoutReady(false) }}/>
     <Menu open={Boolean(menuAnchor && menuKind)} anchorEl={menuAnchor} onClose={closeMenu}>
       {menuOptions.map((item) => <MenuItem key={item.value} selected={menuKind === 'sort' ? sortBase(menuValue) === item.value : menuValue === item.value} onClick={() => menuKind && applyMenuValue(menuKind, item.value)}>
@@ -1019,7 +1021,7 @@ export function MovieWall({
   </Stack>
 
   const wallContent = <>
-    {batchBar?.(context)}
+    {isMobile && batchBar?.(context, { inline: false })}
     <Box sx={{ position: 'relative', pb: total > effectivePageSize ? { xs: 9, md: 10 } : 0 }}>
     <LinearProgress
       aria-label="加载页面中"
@@ -1198,7 +1200,7 @@ export function MovieWall({
     </Box>
   }
 
-  return <WorkspacePage listToolbar title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearAllFilters} loading={loading && items.length === 0} error={error}
+  return <WorkspacePage listToolbar toolbarExtra={inlineBatchBar} toolbarHighlighted={Boolean(inlineBatchBar)} title={title} description={description?.(total)} stats={stats} headerSearch={headerSearch} primaryActions={actionItems} filters={filters} activeFilterCount={activeFilterCount} onClearFilters={clearAllFilters} loading={loading && items.length === 0} error={error}
     layoutMeasurement={displaySettingsReady && !initialLayoutReady && view === 'grid'
       ? <MovieResultContainer items={[]} display={movieWallDisplay} onPageCapacityChange={updatePageCapacity} measureOnly onPlay={movieActions.playMovie} onOpen={openMovie}/>
       : undefined}>

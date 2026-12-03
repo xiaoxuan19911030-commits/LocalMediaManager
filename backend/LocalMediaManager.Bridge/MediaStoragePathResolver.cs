@@ -121,6 +121,18 @@ public sealed class MediaStoragePathResolver(string databasePath, string install
         return path;
     }
 
+    public async Task<string> ResolveSeekPreviewCacheDirectoryAsync(CancellationToken cancellationToken = default)
+    {
+        MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
+        return Path.Combine(settings.RootPath, ".lmm-cache", "seek-previews");
+    }
+
+    public async Task<string> ResolveVisualFingerprintCacheDirectoryAsync(CancellationToken cancellationToken = default)
+    {
+        MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);
+        return Path.Combine(settings.RootPath, ".lmm-cache", "visual-fingerprints");
+    }
+
     public async Task<bool> IsInsideMediaStorageAsync(string path, CancellationToken cancellationToken = default)
     {
         MediaStorageSettingsDto settings = await GetSettingsAsync(cancellationToken);

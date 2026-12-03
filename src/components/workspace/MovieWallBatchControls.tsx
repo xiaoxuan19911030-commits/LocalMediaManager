@@ -515,8 +515,9 @@ export function useMovieWallBatchControls({
     return [{ key: 'edit', label: '编辑', icon: <EditRoundedIcon/>, variant: 'outlined', onClick: enterEditMode }]
   }
 
-  const renderBatchBar = (context: MovieWallRenderContext): ReactNode => {
+  const renderBatchBar = (context: MovieWallRenderContext, options?: { inline?: boolean }): ReactNode => {
     if (!editMode) return null
+    const inline = Boolean(options?.inline)
     const { items, folderMode, libraryType } = context
     const pageIds = items.filter((item) => !item.isFolderCollection).map((item) => item.dataId)
     const allSelected = pageIds.length > 0 && pageIds.every((id) => selected.includes(id))
@@ -525,6 +526,122 @@ export function useMovieWallBatchControls({
       && filteredSelectState.ids.length > 0
       && selected.length === filteredSelectState.ids.length
     const showSync = !hideSyncActions && !folderMode && libraryType !== 'Local' && libraryType !== 'FolderCollection'
+
+    const content = (
+      <Stack
+        direction="row"
+        spacing={inline ? 0.5 : 0.75}
+        useFlexGap
+        sx={{
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          justifyContent: inline ? 'flex-end' : 'flex-start',
+          '& .MuiButton-root': inline
+            ? { minHeight: 32, py: 0.25, px: 1, fontSize: '0.78rem', whiteSpace: 'nowrap' }
+            : { whiteSpace: 'nowrap' },
+        }}
+      >
+        <Chip
+          size="small"
+          color={selected.length > 0 ? 'primary' : 'default'}
+          variant={selected.length > 0 ? 'filled' : 'outlined'}
+          label={`已选 ${selected.length} 部`}
+          sx={{ fontWeight: 750 }}
+        />
+        <Button size="small" variant="outlined" onClick={() => toggleSelectPage(items)}>
+          {allSelected ? '取消当前页' : '全选当前页'}
+        </Button>
+        <Button
+          size="small"
+          variant="outlined"
+          disabled={selectFilteredBusy || context.total === 0}
+          onClick={() => { void toggleSelectFiltered(context) }}
+        >
+          {selectFilteredBusy ? '全选中…' : (allFilteredSelected ? '取消全选' : '全选当前筛选')}
+        </Button>
+        {selected.length > 0 && (
+          <Button
+            size="small"
+            variant="text"
+            color="inherit"
+            onClick={() => { setFilteredSelectState(null); setSelected([]) }}
+          >
+            清空选择
+          </Button>
+        )}
+        <Divider orientation="vertical" flexItem sx={{ display: { xs: 'none', md: 'block' }, mx: 0.25 }}/>
+        {showSync && (
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<SyncRoundedIcon fontSize="small"/>}
+            disabled={selected.length === 0 || syncAllBusy}
+            onClick={() => { void runBatchSyncFromBar(context, allFilteredSelected) }}
+          >
+            {syncAllBusy ? '同步中…' : '同步'}
+          </Button>
+        )}
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={<StarRoundedIcon fontSize="small"/>}
+          disabled={selected.length === 0}
+          onClick={openBatchRating}
+        >
+          评分
+        </Button>
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={<LocalOfferRoundedIcon fontSize="small"/>}
+          disabled={selected.length === 0}
+          onClick={openBatchTags}
+        >
+          标签
+        </Button>
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={<PhotoCameraRoundedIcon fontSize="small"/>}
+          disabled={selected.length === 0 || screenshotBusy}
+          onClick={() => { void runBatchScreenshotFromBar(context, allFilteredSelected) }}
+        >
+          {screenshotBusy ? '截图中…' : '截图'}
+        </Button>
+        <Button
+          size="small"
+          variant="outlined"
+          startIcon={<DriveFileRenameOutlineRoundedIcon fontSize="small"/>}
+          disabled={selected.length === 0}
+          onClick={openContextRename}
+        >
+          重命名
+        </Button>
+        <Stack direction="row" spacing={inline ? 0.5 : 0.75} sx={{ ...(inline ? {} : { ml: 'auto' }), alignItems: 'center' }}>
+          <Button
+            size="small"
+            variant="outlined"
+            color="error"
+            startIcon={<DeleteOutlineRoundedIcon fontSize="small"/>}
+            disabled={selected.length === 0}
+            onClick={() => openSafeDelete(selected)}
+          >
+            删除
+          </Button>
+          <Button size="small" variant="contained" onClick={exitEditMode}>
+            完成
+          </Button>
+        </Stack>
+      </Stack>
+    )
+
+    if (inline) {
+      return (
+        <Box data-testid="movie-wall-batch-bar" sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap' }}>
+          {content}
+        </Box>
+      )
+    }
 
     return (
       <Paper
@@ -539,99 +656,7 @@ export function useMovieWallBatchControls({
           bgcolor: 'background.paper',
         }}
       >
-        <Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-          <Chip
-            size="small"
-            color={selected.length > 0 ? 'primary' : 'default'}
-            variant={selected.length > 0 ? 'filled' : 'outlined'}
-            label={`已选 ${selected.length} 部`}
-            sx={{ fontWeight: 750 }}
-          />
-          <Button size="small" variant="outlined" onClick={() => toggleSelectPage(items)}>
-            {allSelected ? '取消当前页' : '全选当前页'}
-          </Button>
-          <Button
-            size="small"
-            variant="outlined"
-            disabled={selectFilteredBusy || context.total === 0}
-            onClick={() => { void toggleSelectFiltered(context) }}
-          >
-            {selectFilteredBusy ? '全选中…' : (allFilteredSelected ? '取消全选' : '全选当前筛选')}
-          </Button>
-          {selected.length > 0 && (
-            <Button
-              size="small"
-              variant="text"
-              color="inherit"
-              onClick={() => { setFilteredSelectState(null); setSelected([]) }}
-            >
-              清空选择
-            </Button>
-          )}
-          <Divider orientation="vertical" flexItem sx={{ display: { xs: 'none', md: 'block' }, mx: 0.25 }}/>
-          {showSync && (
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<SyncRoundedIcon fontSize="small"/>}
-              disabled={selected.length === 0 || syncAllBusy}
-              onClick={() => { void runBatchSyncFromBar(context, allFilteredSelected) }}
-            >
-              {syncAllBusy ? '同步中…' : '同步'}
-            </Button>
-          )}
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<StarRoundedIcon fontSize="small"/>}
-            disabled={selected.length === 0}
-            onClick={openBatchRating}
-          >
-            评分
-          </Button>
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<LocalOfferRoundedIcon fontSize="small"/>}
-            disabled={selected.length === 0}
-            onClick={openBatchTags}
-          >
-            标签
-          </Button>
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<PhotoCameraRoundedIcon fontSize="small"/>}
-            disabled={selected.length === 0 || screenshotBusy}
-            onClick={() => { void runBatchScreenshotFromBar(context, allFilteredSelected) }}
-          >
-            {screenshotBusy ? '截图中…' : '截图'}
-          </Button>
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<DriveFileRenameOutlineRoundedIcon fontSize="small"/>}
-            disabled={selected.length === 0}
-            onClick={openContextRename}
-          >
-            重命名
-          </Button>
-          <Stack direction="row" spacing={0.75} sx={{ ml: 'auto', alignItems: 'center' }}>
-            <Button
-              size="small"
-              variant="outlined"
-              color="error"
-              startIcon={<DeleteOutlineRoundedIcon fontSize="small"/>}
-              disabled={selected.length === 0}
-              onClick={() => openSafeDelete(selected)}
-            >
-              删除
-            </Button>
-            <Button size="small" variant="contained" onClick={exitEditMode}>
-              完成
-            </Button>
-          </Stack>
-        </Stack>
+        {content}
       </Paper>
     )
   }

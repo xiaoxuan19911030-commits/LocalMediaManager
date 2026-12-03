@@ -333,3 +333,27 @@ export interface FnosScraperDeployStatus {
   error: string
   updatedAt: number
 }
+
+export interface AmaneWebSessionResult {
+  mode: 'cookie' | 'clipboard' | 'open'
+  targetUrl: string
+  sameHost: boolean
+  message: string
+}
+
+export interface ScraperServiceVersion {
+  key: 'amane' | 'metatube' | string
+  name: string
+  currentVersion?: string | null
+  latestVersion?: string | null
+  status: 'update-available' | 'up-to-date' | 'current-newer' | 'unconfigured' | 'unreachable' | 'upstream-error' | string
+  releaseUrl?: string | null
+  message?: string | null
+  checkedAt: string
+}
+
+export interface ScraperVersionsOverview {
+  checkedAt: string
+  amane: ScraperServiceVersion
+  metaTube: ScraperServiceVersion
+}

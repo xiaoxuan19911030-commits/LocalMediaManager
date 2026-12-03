@@ -79,6 +79,9 @@ export function MediaCardGrid({ children, display = defaultMovieWallDisplay, onP
   }}>{measureOnly ? <Box aria-hidden sx={{ width: '100%', '&::before': { content: '""', display: 'block', aspectRatio: movieWallAspectRatio[display.posterOrientation] }, '&::after': { content: '""', display: 'block', height: 114 } }} /> : children}</Box>
 }
 
+const isInteractiveCardControl = (target: EventTarget | null) =>
+  Boolean((target as HTMLElement | null)?.closest('button, input, [role="checkbox"], .MuiRating-root, .media-play'))
+
 export const MediaCard = memo(function MediaCard({ item, display = defaultMovieWallDisplay, onPlay, onOpen, selected, onSelect, onRatingClick, onContextMenu, coverCropScope }: { item: MediaItem; display?: MovieWallDisplaySettings; onPlay: (item: MediaItem) => void; onOpen?: (item: MediaItem) => void; selected?: boolean; onSelect?: (item: MediaItem, selected: boolean) => void; onRatingClick?: (item: MediaItem, value: number | null) => void; onContextMenu?: (event: MouseEvent, item: MediaItem) => void; coverCropScope?: CoverCropBatchScope }) {
   const { isMobile } = useMobileLayout()
   const [coverFailed, setCoverFailed] = useState(false)
@@ -87,6 +90,7 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
   const [coverPosition, setCoverPosition] = useState(() => item.coverCrop ? `${(item.coverCrop.focusX * 100).toFixed(2)}% ${(item.coverCrop.focusY * 100).toFixed(2)}%` : '50% 50%')
   const coverVisible = useRef(false)
   const coverScopeRef = useRef<CoverCropBatchScope | undefined>(coverCropScope)
+  const pointerDownOnControlRef = useRef(false)
   if (import.meta.env.DEV) console.debug('[MediaCard] Render Start', { id: item.dataId, code: item.code })
   useEffect(() => {
     setCoverFailed(false)
@@ -149,11 +153,17 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
     : metadataStatus.label
   return (
     <Card data-lmm-movie-card role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onContextMenu={(event) => { if (!isCollection) onContextMenu?.(event, item) }} onKeyDown={(event) => { if (event.target !== event.currentTarget) return; if (onOpen && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen(item) } }}
-      onClick={() => { if (onOpen) onOpen(item) }} sx={{ overflow: 'hidden', minWidth: 0, cursor: onOpen ? 'pointer' : 'default', position: 'relative', borderRadius: 2.25, borderColor: selected && !isCollection ? 'primary.main' : undefined,
+      onPointerDown={(event) => { pointerDownOnControlRef.current = isInteractiveCardControl(event.target) }}
+      onClick={(event) => {
+        const startedOnControl = pointerDownOnControlRef.current
+        pointerDownOnControlRef.current = false
+        if (startedOnControl || event.defaultPrevented || isInteractiveCardControl(event.target)) return
+        if (onOpen) onOpen(item)
+      }} sx={{ overflow: 'hidden', minWidth: 0, cursor: onOpen ? 'pointer' : 'default', position: 'relative', borderRadius: 2.25, borderColor: selected && !isCollection ? 'primary.main' : undefined,
         ...(isCollection ? { borderTop: 3, borderTopColor: 'primary.main' } : {}),
         transition: 'transform .24s cubic-bezier(.2,.8,.2,1), border-color .22s ease, box-shadow .24s ease',
         '&:hover': onOpen ? { transform: isMobile ? 'none' : 'translateY(-6px) scale(1.01)', borderColor: 'primary.main', boxShadow: (theme) => `0 20px 42px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .52 : .16)}` } : undefined,
-        '&:hover .media-play': { opacity: 1, transform: isMobile ? 'none' : 'translate(-50%,-50%) scale(1)' },
+        '&:hover .media-play': { opacity: 1 },
         '&:hover .media-image': { transform: isMobile ? 'none' : 'scale(1.05)' },
         '&:hover .media-vignette': { opacity: 1 },
         '@media (prefers-reduced-motion: reduce)': { transition: 'none', '& .media-image, & .media-play, & .media-vignette': { transition: 'none' } } }}>
@@ -209,11 +219,11 @@ export const MediaCard = memo(function MediaCard({ item, display = defaultMovieW
             <MoreVertRoundedIcon sx={{ fontSize: 15 }}/>
           </IconButton>
         )}
-        <Tooltip title={isCollection ? '播放首集' : '播放'}>
-          <IconButton className="media-play" onClick={(event) => { event.stopPropagation(); onPlay(item) }} onDoubleClick={(event) => event.stopPropagation()} color="primary"
-            sx={{ position: 'absolute', left: isMobile ? 'auto' : '50%', right: isMobile ? 5 : 'auto', top: isMobile ? 'auto' : '50%', bottom: isMobile ? 5 : 'auto', opacity: isMobile ? 1 : 0, transform: isMobile ? 'none' : 'translate(-50%,-50%) scale(.78)',
-              transition: 'opacity .22s ease, transform .26s cubic-bezier(.2,.9,.3,1.25), background-color .18s ease, box-shadow .2s ease', bgcolor: 'rgba(15,23,42,.82)', border: '1px solid rgba(255,255,255,.26)', color: 'common.white', width: isMobile ? 28 : 48, height: isMobile ? 28 : 48, boxShadow: '0 8px 22px rgba(0,0,0,.38)',
-              '&:hover': { bgcolor: 'primary.main', borderColor: 'primary.light', color: 'primary.contrastText', transform: isMobile ? 'none' : 'translate(-50%,-50%) scale(1.08)' } }}>
+        <Tooltip title={isCollection ? '播放首集' : '播放'} disableInteractive slotProps={{ popper: { sx: { pointerEvents: 'none' } } }}>
+          <IconButton className="media-play" onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.preventDefault(); event.stopPropagation(); onPlay(item) }} onDoubleClick={(event) => event.stopPropagation()} color="primary"
+            sx={{ position: 'absolute', zIndex: 3, left: isMobile ? 'auto' : '50%', right: isMobile ? 5 : 'auto', top: isMobile ? 'auto' : '50%', bottom: isMobile ? 5 : 'auto', opacity: isMobile ? 1 : 0, transform: isMobile ? 'none' : 'translate(-50%,-50%)',
+              transition: 'opacity .22s ease, background-color .18s ease, box-shadow .2s ease', bgcolor: 'rgba(15,23,42,.82)', border: '1px solid rgba(255,255,255,.26)', color: 'common.white', width: isMobile ? 28 : 48, height: isMobile ? 28 : 48, boxShadow: '0 8px 22px rgba(0,0,0,.38)',
+              '&:hover': { bgcolor: 'primary.main', borderColor: 'primary.light', color: 'primary.contrastText', boxShadow: '0 10px 26px rgba(0,0,0,.48)' } }}>
             <PlayArrowRoundedIcon sx={{ fontSize: isMobile ? 16 : 26 }} />
           </IconButton>
         </Tooltip>

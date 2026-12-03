@@ -31,7 +31,7 @@ public sealed class ResourceAccessTicketService : BackgroundService
         foreach (KeyValuePair<string, ResourceAccessTicket> pair in tickets) {
             if (pair.Value.ExpiresAt <= now && tickets.TryRemove(pair.Key, out var expired)) {
                 removed++;
-                if (expired.Purpose == "image")
+                if (expired.Purpose is "image" or "subtitle")
                     activeImageTokens.TryRemove(new KeyValuePair<(string, long), string>((expired.ResourceType, expired.ResourceId), expired.Token));
             }
         }
@@ -49,13 +49,13 @@ public sealed class ResourceAccessTicketService : BackgroundService
     public ResourceAccessTicket Issue(long resourceId, string purpose = "stream", TimeSpan? lifetime = null, string resourceType = "video")
     {
         if (resourceId <= 0) throw new ArgumentOutOfRangeException(nameof(resourceId));
-        if (purpose is not ("stream" or "image")) throw new ArgumentException("不支持的资源访问用途。", nameof(purpose));
-        if (resourceType is not ("video" or "movie" or "asset" or "actor")) throw new ArgumentException("不支持的资源类型。", nameof(resourceType));
+        if (purpose is not ("stream" or "image" or "subtitle")) throw new ArgumentException("不支持的资源访问用途。", nameof(purpose));
+        if (resourceType is not ("video" or "movie" or "asset" or "actor" or "seek-preview" or "subtitle")) throw new ArgumentException("不支持的资源类型。", nameof(resourceType));
         DateTimeOffset now = DateTimeOffset.UtcNow;
         TimeSpan effectiveLifetime = lifetime ?? TimeSpan.FromMinutes(2);
-        // Reuse an active image ticket for the same resource while enough lifetime
+        // Reuse an active read ticket for the same resource while enough lifetime
         // remains so browser disk cache and HTTP 304 stay hot across reloads/tabs.
-        if (purpose == "image" && effectiveLifetime > TimeSpan.Zero) {
+        if (purpose is "image" or "subtitle" && effectiveLifetime > TimeSpan.Zero) {
             TimeSpan reuseThreshold = effectiveLifetime >= DefaultImageLifetime
                 ? MinimumImageReuseLeadTime
                 : TimeSpan.FromTicks(effectiveLifetime.Ticks / 3);
@@ -67,7 +67,7 @@ public sealed class ResourceAccessTicketService : BackgroundService
         string token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
         var ticket = new ResourceAccessTicket(token, resourceId, now.Add(effectiveLifetime), purpose, resourceType);
         tickets[token] = ticket;
-        if (purpose == "image" && effectiveLifetime > TimeSpan.Zero)
+        if (purpose is "image" or "subtitle" && effectiveLifetime > TimeSpan.Zero)
             activeImageTokens[(resourceType, resourceId)] = token;
         return ticket;
     }

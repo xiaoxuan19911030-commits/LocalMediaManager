@@ -999,6 +999,22 @@ export default function MovieDetailPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [actorDialog, candidateDialogOpen, context, currentViewer, deleteCommand, displayConfirmation, metadataEditorOpen, navigate, neighbors.nextId, neighbors.previousId, numberDialog, renameDialogOpen, rescrapeDialogOpen, shortcutsEnabled, tagDialog])
 
+  useEffect(() => {
+    if (!viewerItems.length) return
+    const onViewerKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        setViewerIndex(value => Math.max(0, value - 1))
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        setViewerIndex(value => Math.min(viewerItems.length - 1, value + 1))
+      }
+    }
+    window.addEventListener('keydown', onViewerKeyDown)
+    return () => window.removeEventListener('keydown', onViewerKeyDown)
+  }, [viewerItems.length])
+
   const stills = useMemo(() => imageAssets.filter(asset => asset.type === 'Preview' && asset.url), [imageAssets])
   const screenshots = useMemo(() => imageAssets.filter(asset => asset.type === 'Screenshot' && asset.url), [imageAssets])
 
@@ -1784,13 +1800,14 @@ export default function MovieDetailPage() {
         <Stack ref={leftHeroRef} spacing={{ xs: 1, md: 1.75 }} sx={{ minWidth: 0 }}>
           <Tooltip title={isMobile ? '' : (displayedHeroImageUrl && !posterFailed ? '点击查看大图' : '')} placement="bottom">
             <Box
-              onClick={() => {
+              onClick={(event) => {
+                if ((event.target as HTMLElement | null)?.closest('.hero-nav-zone, button')) return
                 if (!displayedHeroImageUrl || posterFailed) return
                 const list = displayedImages.length ? displayedImages : (defaultHeroAsset ? [defaultHeroAsset] : [])
                 const index = Math.max(0, list.findIndex((asset) => asset.url === displayedHeroImageUrl))
                 if (list.length) openViewer(list, index)
               }}
-              sx={{ position: 'relative', aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 180, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 2.5, boxShadow: (theme) => `0 16px 38px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .46 : .14)}`, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default', '&:hover .hero-nav-btn, &:focus-within .hero-nav-btn': { opacity: 1 } }}
+              sx={{ position: 'relative', aspectRatio: { xs: '16 / 9', xl: 'auto' }, height: { xl: preservedHeroHeight ? `${preservedHeroHeight}px` : undefined }, minHeight: { xs: 180, md: 360 }, bgcolor: 'background.default', display: 'grid', placeItems: 'center', overflow: 'hidden', border: 1, borderColor: 'divider', borderRadius: 2.5, boxShadow: (theme) => `0 16px 38px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? .46 : .14)}`, cursor: displayedHeroImageUrl && !posterFailed ? 'zoom-in' : 'default', '&:hover .hero-nav-btn, &:focus-within .hero-nav-btn': { opacity: 0.96 } }}
             >
               {displayedHeroImageUrl && !posterFailed ? <SmartImage src={displayedHeroImageUrl} alt={movie.code || movie.title || ''} fit="contain" eager fetchPriority="high" bgcolor="background.default" onError={() => setPosterFailed(true)}/> : <Typography color="text.disabled">{posterFailed ? '图片损坏或不可用' : '暂无图片'}</Typography>}
               {heroOverrideUrl && (
@@ -1821,46 +1838,82 @@ export default function MovieDetailPage() {
                 </Button>
               )}
               {displayedImages.length > 1 && !posterFailed && <>
-                <IconButton
-                  className="hero-nav-btn"
-                  aria-label="上一张预览图"
-                  size="small"
-                  onClick={(event) => { event.stopPropagation(); stepHeroImage(-1) }}
-                  sx={(theme) => ({
+                <Box
+                  className="hero-nav-zone"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={(event) => { event.preventDefault(); event.stopPropagation(); stepHeroImage(-1) }}
+                  sx={{
                     position: 'absolute',
-                    left: 10,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    zIndex: 2,
-                    opacity: { xs: 0.85, md: 0 },
-                    transition: 'opacity .15s ease',
-                    bgcolor: alpha(theme.palette.common.black, 0.52),
-                    color: theme.palette.common.white,
-                    '&:hover': { bgcolor: alpha(theme.palette.common.black, 0.78) },
-                  })}
+                    left: 0,
+                    top: '18%',
+                    height: '64%',
+                    width: { xs: 52, md: 68 },
+                    zIndex: 3,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
                 >
-                  <NavigateBeforeRoundedIcon/>
-                </IconButton>
-                <IconButton
-                  className="hero-nav-btn"
-                  aria-label="下一张预览图"
-                  size="small"
-                  onClick={(event) => { event.stopPropagation(); stepHeroImage(1) }}
-                  sx={(theme) => ({
+                  <IconButton
+                    className="hero-nav-btn"
+                    aria-label="上一张预览图"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => { event.preventDefault(); event.stopPropagation(); stepHeroImage(-1) }}
+                    sx={(theme) => ({
+                      width: 44,
+                      height: 44,
+                      opacity: 0.72,
+                      transition: 'opacity .15s ease, background-color .15s ease, transform .15s ease',
+                      bgcolor: alpha(theme.palette.common.black, 0.58),
+                      border: '1px solid rgba(255,255,255,0.22)',
+                      color: theme.palette.common.white,
+                      '&:hover': { opacity: 1, bgcolor: alpha(theme.palette.common.black, 0.85), transform: 'scale(1.06)' },
+                    })}
+                  >
+                    <NavigateBeforeRoundedIcon sx={{ fontSize: 28 }}/>
+                  </IconButton>
+                </Box>
+                <Box
+                  className="hero-nav-zone"
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onClick={(event) => { event.preventDefault(); event.stopPropagation(); stepHeroImage(1) }}
+                  sx={{
                     position: 'absolute',
-                    right: 10,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    zIndex: 2,
-                    opacity: { xs: 0.85, md: 0 },
-                    transition: 'opacity .15s ease',
-                    bgcolor: alpha(theme.palette.common.black, 0.52),
-                    color: theme.palette.common.white,
-                    '&:hover': { bgcolor: alpha(theme.palette.common.black, 0.78) },
-                  })}
+                    right: 0,
+                    top: '18%',
+                    height: '64%',
+                    width: { xs: 52, md: 68 },
+                    zIndex: 3,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
                 >
-                  <NavigateNextRoundedIcon/>
-                </IconButton>
+                  <IconButton
+                    className="hero-nav-btn"
+                    aria-label="下一张预览图"
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => { event.preventDefault(); event.stopPropagation(); stepHeroImage(1) }}
+                    sx={(theme) => ({
+                      width: 44,
+                      height: 44,
+                      opacity: 0.72,
+                      transition: 'opacity .15s ease, background-color .15s ease, transform .15s ease',
+                      bgcolor: alpha(theme.palette.common.black, 0.58),
+                      border: '1px solid rgba(255,255,255,0.22)',
+                      color: theme.palette.common.white,
+                      '&:hover': { opacity: 1, bgcolor: alpha(theme.palette.common.black, 0.85), transform: 'scale(1.06)' },
+                    })}
+                  >
+                    <NavigateNextRoundedIcon sx={{ fontSize: 28 }}/>
+                  </IconButton>
+                </Box>
               </>}
               {displayedImages.length > 1 && currentHeroIndex >= 0 && !posterFailed && (
                 <Typography
@@ -2567,10 +2620,54 @@ export default function MovieDetailPage() {
 
     <Dialog open={Boolean(currentViewer)} onClose={() => setViewerItems([])} maxWidth="lg" fullWidth>
       <DialogTitle>{imageTab === 'stills' ? '剧照' : '截图'} {viewerItems.length ? `${viewerIndex + 1} / ${viewerItems.length}` : ''}</DialogTitle>
-      <DialogContent ref={viewerContentRef} sx={{ height: '72vh', display: 'grid', placeItems: 'center', overflow: 'auto', bgcolor: 'background.default' }}>
+      <DialogContent ref={viewerContentRef} sx={{ position: 'relative', height: '72vh', display: 'grid', placeItems: 'center', overflow: 'auto', bgcolor: 'background.default' }}>
         {currentViewerImage.url && (
           <Box component="img" ref={viewerImageRef} src={currentViewerImage.url} alt={currentViewer?.type} decoding="async" onError={() => { void currentViewerImage.retryOnce() }} onDoubleClick={enterFullscreen} sx={{ maxWidth: zoom === 1 ? '100%' : 'none', maxHeight: zoom === 1 ? '100%' : 'none', transform: `scale(${zoom})`, transformOrigin: 'center', transition: 'transform .12s ease' }}/>
         )}
+        {viewerItems.length > 1 && <>
+          <IconButton
+            aria-label="上一张大图"
+            disabled={viewerIndex <= 0}
+            onClick={() => setViewerIndex(value => Math.max(0, value - 1))}
+            sx={(theme) => ({
+              position: 'fixed',
+              left: { xs: 16, md: 36 },
+              top: '50%',
+              transform: 'translateY(-50%)',
+              zIndex: 3,
+              width: 48,
+              height: 48,
+              opacity: viewerIndex <= 0 ? 0.25 : 0.78,
+              bgcolor: alpha(theme.palette.common.black, 0.58),
+              border: '1px solid rgba(255,255,255,0.22)',
+              color: theme.palette.common.white,
+              '&:hover': { opacity: 1, bgcolor: alpha(theme.palette.common.black, 0.85) },
+            })}
+          >
+            <NavigateBeforeRoundedIcon sx={{ fontSize: 30 }}/>
+          </IconButton>
+          <IconButton
+            aria-label="下一张大图"
+            disabled={viewerIndex >= viewerItems.length - 1}
+            onClick={() => setViewerIndex(value => Math.min(viewerItems.length - 1, value + 1))}
+            sx={(theme) => ({
+              position: 'fixed',
+              right: { xs: 16, md: 36 },
+              top: '50%',
+              transform: 'translateY(-50%)',
+              zIndex: 3,
+              width: 48,
+              height: 48,
+              opacity: viewerIndex >= viewerItems.length - 1 ? 0.25 : 0.78,
+              bgcolor: alpha(theme.palette.common.black, 0.58),
+              border: '1px solid rgba(255,255,255,0.22)',
+              color: theme.palette.common.white,
+              '&:hover': { opacity: 1, bgcolor: alpha(theme.palette.common.black, 0.85) },
+            })}
+          >
+            <NavigateNextRoundedIcon sx={{ fontSize: 30 }}/>
+          </IconButton>
+        </>}
       </DialogContent>
       <DialogActions sx={{ flexWrap: 'wrap', gap: 0.5 }}>
         {currentViewer?.type === 'Screenshot' && (

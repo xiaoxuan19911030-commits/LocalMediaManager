@@ -1333,6 +1333,73 @@ async fn open_url_local(url: String) -> Result<String, String> {
     }
 }
 
+fn validate_http_url(raw: &str) -> Result<tauri::Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("Amane 服务地址格式无效。".into());
+    }
+    let parsed = tauri::Url::parse(trimmed).map_err(|_| "Amane 服务地址必须是合法的 HTTP 或 HTTPS 网址。".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() || !parsed.username().is_empty() {
+        return Err("仅支持不含账号密码的 HTTP 或 HTTPS 网址。".into());
+    }
+    Ok(parsed)
+}
+
+fn build_amane_autologin_script(token: &str) -> String {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let json_token = serde_json::to_string(trimmed).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(function(){{
+  try {{
+    if (window.sessionStorage.getItem('__lmm_amane_autologin') === '1') return;
+    window.sessionStorage.setItem('__lmm_amane_autologin', '1');
+    var tk = {json_token};
+    fetch('/api/system/desktop', {{
+      headers: {{ Authorization: 'Bearer ' + tk }},
+      credentials: 'same-origin'
+    }}).then(function(res){{
+      if (res && res.ok) {{
+        window.location.reload();
+      }}
+    }}).catch(function(){{}});
+  }} catch (_e) {{}}
+}})();"#
+    )
+}
+
+#[tauri::command]
+async fn open_amane_web_window(app: AppHandle, url: String, token: String) -> Result<String, String> {
+    let parsed = validate_http_url(&url)?;
+    if let Some(existing) = app.get_webview_window("lmm-amane-web") {
+        let _ = existing.close();
+    }
+    let script = build_amane_autologin_script(&token);
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        "lmm-amane-web",
+        tauri::WebviewUrl::External(parsed),
+    )
+    .title("Amane 管理控制台")
+    .inner_size(1280.0, 820.0)
+    .center();
+    if !script.is_empty() {
+        builder = builder.initialization_script(&script);
+    }
+    builder
+        .build()
+        .map_err(|error| format!("打开 Amane 网页窗口失败：{error}"))?;
+    Ok(if token.trim().is_empty() {
+        "已打开 Amane 网页窗口（未填写 Token）。".into()
+    } else {
+        "已打开 Amane 网页窗口并自动填入登录凭证。".into()
+    })
+}
+
 fn normalize_media_extension(extension: &str) -> String {
     let trimmed = extension.trim().trim_start_matches('.');
     if !trimmed.is_empty() && trimmed.len() <= 12 && trimmed.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -2593,6 +2660,7 @@ pub fn run() {
             open_directory_local,
             reveal_file_local,
             open_url_local,
+            open_amane_web_window,
             get_local_docker_scrapers_status,
             launch_docker_desktop,
             deploy_local_docker_scrapers,
@@ -3109,5 +3177,23 @@ mod tests {
         assert_eq!(clamped.x, Some(1980.0));
         assert_eq!(clamped.y, Some(40.0));
         assert!(clamped.maximized);
+    }
+
+    #[test]
+    fn validate_http_url_accepts_lan_http_and_rejects_bad_schemes() {
+        assert!(crate::validate_http_url("http://192.168.10.21:18086/").is_ok());
+        assert!(crate::validate_http_url("https://amane.local/app").is_ok());
+        assert!(crate::validate_http_url("ftp://192.168.10.21").is_err());
+        assert!(crate::validate_http_url("javascript:alert(1)").is_err());
+        assert!(crate::validate_http_url("http://user:pass@192.168.10.21:18086/").is_err());
+    }
+
+    #[test]
+    fn build_amane_autologin_script_escapes_token_safely_and_skips_empty() {
+        assert!(crate::build_amane_autologin_script("   ").is_empty());
+        let script = crate::build_amane_autologin_script("abc\"def\\ghi");
+        assert!(script.contains("__lmm_amane_autologin"));
+        assert!(script.contains("/api/system/desktop"));
+        assert!(script.contains("\"abc\\\"def\\\\ghi\""));
     }
 }

@@ -959,3 +959,73 @@ export interface MovieMetadataNfoPreview {
   targetPath?: string
 }
 
+export interface SeekPreviewInfo {
+  status: 'ready' | 'generating' | 'unavailable'
+  intervalSeconds: number
+  cols: number
+  rows: number
+  tileWidth: number
+  tileHeight: number
+  count: number
+  durationSeconds: number
+  imageUrl?: string | null
+}
+
+export interface VideoSubtitleTrack {
+  index: number
+  label: string
+  language: string
+  format: string
+  fileName: string
+  url: string
+}
+
+export interface VideoSubtitleList {
+  items: VideoSubtitleTrack[]
+}
+
+export interface VisualDuplicateItem {
+  movieId: number
+  mediaFileId: number
+  code: string
+  title: string
+  fileName: string
+  filePath: string
+  fileSize: number
+  resolutionWidth: number
+  resolutionHeight: number
+  durationSeconds: number
+  estimatedBitrateKbps: number
+  libraryName: string
+  sourceType: string
+  edition?: string | null
+  rating: number
+  favorite: boolean
+  recommendation: string
+  recommendationReasons: string[]
+}
+
+export interface VisualDuplicateGroup {
+  groupKey: string
+  similarityPercent: number
+  averageHammingDistance: number
+  count: number
+  items: VisualDuplicateItem[]
+}
+
+export interface VisualDuplicateStatus {
+  state: 'Idle' | 'Running' | 'Completed' | 'Cancelled' | 'Failed'
+  scope: 'uncoded' | 'all' | string
+  libraryId?: number | null
+  maxDistance: number
+  totalCandidates: number
+  processed: number
+  cachedHits: number
+  newlyExtracted: number
+  failedCount: number
+  ffmpegAvailable: boolean
+  scannedAt?: string | null
+  error?: string | null
+  groups: VisualDuplicateGroup[]
+}
+

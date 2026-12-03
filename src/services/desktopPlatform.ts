@@ -16,6 +16,7 @@ export const desktopPlatform = {
   openDirectory: async (path: string) => { requireDesktop(); return invoke<string>('open_directory_local', { path }) },
   revealFile: async (path: string) => { requireDesktop(); return invoke<string>('reveal_file_local', { path }) },
   openUrl: async (url: string) => { requireDesktop(); return invoke<string>('open_url_local', { url }) },
+  openAmaneWeb: async (url: string, token: string) => { requireDesktop(); return invoke<string>('open_amane_web_window', { url, token }) },
   chooseArchiveFile: async () => {
     requireLocalDockerScraperControl()
     return invoke<string | null>('choose_file', { fileKind: 'archive', defaultDirectory: null })

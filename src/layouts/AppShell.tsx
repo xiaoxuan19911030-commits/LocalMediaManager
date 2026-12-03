@@ -10,11 +10,11 @@ import { FloatingCinemaPlayer, type PlayerWindowRect } from '@/components/Floati
 import { NavActorsIcon, NavFavoritesIcon, NavHistoryIcon, NavHomeIcon, NavLibrariesIcon, NavMoreIcon, NavMoviesIcon, NavSettingsIcon, NavTagsIcon, NavTasksIcon } from '@/components/NavIcons'
 import { buildInfo } from '@/buildInfo'
 import { bridge } from '@/services/bridge'
-import { clearActivePlayback, playMovie, type WebPlaybackLaunchDetail } from '@/services/desktopPlayback'
+import { clearActivePlayback, playMovie, resolvePlaybackUrl, type WebPlaybackLaunchDetail } from '@/services/desktopPlayback'
 import { launchExternalWebPlayer, type ExternalWebPlayerKind } from '@/services/externalPlayerLinks'
 import { tryOpenInFnosNativePlayer } from '@/services/fnosHostPlayback'
 import { getCachedUpdateCheckResult, LMM_UPDATE_CHECK_EVENT, runStartupUpdateCheckOnce } from '@/services/updateCheck'
-import type { BridgeHealth } from '@/types/media'
+import type { BridgeHealth, VideoSubtitleTrack } from '@/types/media'
 import type { PlaybackSettings, UpdateCheckResult } from '@/types/settings'
 import { clientCapabilities } from '@/services/clientPlatform'
 import { confirmExitIfTasksRunning, runAutoBackupIfDue } from '@/services/desktopShutdown'
@@ -22,7 +22,7 @@ import { preloadRoute } from '@/app/router'
 import { ensureVisiblePathMappings } from '@/services/visiblePath'
 
 const defaultPlaybackSettings: PlaybackSettings = { playerPath: '', useSystemDefault: true, rememberPosition: true, rememberSize: true, defaultMode: 'floating', seekForwardSeconds: 30, seekBackwardSeconds: 5, rememberProgress: true, playbackRate: 1, autoPlayNext: false, rememberVolume: true, defaultMuted: false, volume: 1, windowX: 0, windowY: 0, windowWidth: 960, windowHeight: 540 }
-function clampPlayerRect(rect: PlayerWindowRect) { const minWidth=Math.min(240,Math.max(200,window.innerWidth-16));const minHeight=Math.min(240,Math.max(180,window.innerHeight-16));const width=Math.min(Math.max(rect.width,minWidth),Math.max(minWidth,window.innerWidth-16));const height=Math.min(Math.max(rect.height,minHeight),Math.max(minHeight,window.innerHeight-16));return {x:Math.min(Math.max(8,rect.x),Math.max(8,window.innerWidth-width-8)),y:Math.min(Math.max(8,rect.y),Math.max(8,window.innerHeight-height-8)),width,height} }
+function clampPlayerRect(rect: PlayerWindowRect) { const minWidth=Math.min(360,Math.max(240,window.innerWidth-16));const minHeight=Math.min(240,Math.max(180,window.innerHeight-16));const width=Math.min(Math.max(rect.width,minWidth),Math.max(minWidth,window.innerWidth-16));const height=Math.min(Math.max(rect.height,minHeight),Math.max(minHeight,window.innerHeight-16));return {x:Math.min(Math.max(8,rect.x),Math.max(8,window.innerWidth-width-8)),y:Math.min(Math.max(8,rect.y),Math.max(8,window.innerHeight-height-8)),width,height} }
 
 type NavItem = readonly [string,string,ReactNode]
 const primary:NavItem[]=[['首页','/',<NavHomeIcon/>],['影片墙','/media',<NavMoviesIcon/>],['媒体库','/libraries',<NavLibrariesIcon/>],['演员','/actors',<NavActorsIcon/>],['标签','/tags',<NavTagsIcon/>],['收藏','/favorites',<NavFavoritesIcon/>],['最近播放','/history',<NavHistoryIcon/>]]
@@ -35,7 +35,9 @@ export default function AppShell(){
   const [webPlayback, setWebPlayback] = useState<WebPlaybackLaunchDetail>()
   const [mobileExternalMenuAnchor, setMobileExternalMenuAnchor] = useState<HTMLElement | null>(null)
   const [mobileCompatMode, setMobileCompatMode] = useState(false)
+  const [mobileSubtitles, setMobileSubtitles] = useState<VideoSubtitleTrack[]>([])
   const [webPlaybackRecorded, setWebPlaybackRecorded] = useState(false)
+  const playerInitializedRef = useRef(false)
   const [playerError, setPlayerError] = useState('')
   const [playbackSettings, setPlaybackSettings] = useState<PlaybackSettings>(defaultPlaybackSettings)
   const [playbackSettingsLoaded, setPlaybackSettingsLoaded] = useState(false)
@@ -163,7 +165,8 @@ export default function AppShell(){
     window.addEventListener('lmm:web-playback',onPlayback)
     return()=>{window.removeEventListener('lmm:playback-settings-updated',onSettings);window.removeEventListener('lmm:web-playback',onPlayback)}
   },[])
-  useEffect(()=>{if(!webPlayback||!playbackSettingsLoaded)return;const settings=playbackSettings;const width=settings.rememberSize&&settings.windowWidth>=460?settings.windowWidth:960;const height=settings.rememberSize&&settings.windowHeight>=260?settings.windowHeight:Math.round(width/(16/9));const savedPosition=settings.rememberPosition&&(settings.windowX!==0||settings.windowY!==0);const x=savedPosition?settings.windowX:Math.max(16,(window.innerWidth-width)/2);const y=savedPosition?settings.windowY:Math.max(16,(window.innerHeight-height)/2);setPlayerRect(clampPlayerRect({x,y,width,height}))},[webPlayback?.url,playbackSettingsLoaded])
+  useEffect(()=>{if(!webPlayback||!playbackSettingsLoaded){if(!webPlayback)playerInitializedRef.current=false;return}if(playerInitializedRef.current)return;playerInitializedRef.current=true;const settings=playbackSettings;const width=settings.rememberSize&&settings.windowWidth>=360?settings.windowWidth:960;const height=settings.rememberSize&&settings.windowHeight>=240?settings.windowHeight:Math.round(width/(16/9));const savedPosition=settings.rememberPosition&&(settings.windowX!==0||settings.windowY!==0);const x=savedPosition?settings.windowX:Math.max(16,(window.innerWidth-width)/2);const y=savedPosition?settings.windowY:Math.max(16,(window.innerHeight-height)/2);setPlayerRect(clampPlayerRect({x,y,width,height}))},[webPlayback,playbackSettingsLoaded])
+  useEffect(()=>{if(!isMobile||!webPlayback){setMobileSubtitles([]);return}const controller=new AbortController();void bridge.videoSubtitles(webPlayback.movieId,webPlayback.mediaFileId,controller.signal).then(res=>setMobileSubtitles(res?.items??[])).catch(()=>setMobileSubtitles([]));return()=>controller.abort()},[isMobile,webPlayback?.movieId,webPlayback?.mediaFileId])
   useEffect(()=>()=>{if(saveRectTimer.current!==undefined)window.clearTimeout(saveRectTimer.current);if(saveVolumeTimer.current!==undefined)window.clearTimeout(saveVolumeTimer.current)},[])
   useEffect(()=>{const video=videoRef.current;if(!isMobile||!webPlayback||!video)return;if(webPlayback.isMultiFile||!playbackSettings.rememberProgress||resumePosition<=0)return;const restore=()=>{if(video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1))};if(video.readyState>=1)restore();else{video.addEventListener('loadedmetadata',restore,{once:true});return()=>video.removeEventListener('loadedmetadata',restore)}},[isMobile,webPlayback?.url,webPlayback?.isMultiFile,resumePosition,playbackSettings.rememberProgress])
   const persistPlayerRect=(rect:PlayerWindowRect)=>{
@@ -296,7 +299,12 @@ export default function AppShell(){
       : webPlayback.url)
     : ''
   const videoElement = webPlayback && playbackSettingsLoaded ? (
-    <video ref={videoRef} key={activeMobileSrc} src={activeMobileSrc} preload="metadata" {...(mobileCompatMode ? { preload: 'auto' as const } : {})} controls autoPlay {...inlineAttrs} onPlay={recordWebPlayback} onPause={saveCurrentPosition} onCanPlay={event=>{if(mobileCompatMode&&event.currentTarget.paused)void event.currentTarget.play().catch(()=>undefined)}} onVolumeChange={onVideoVolumeChange} onError={event=>setPlayerError(formatVideoError(event.currentTarget))} onEnded={handleWebPlaybackEnded} onTimeUpdate={()=>{const video=videoRef.current;if(!video)return;playbackPosition.current=Math.floor(video.currentTime);if(Date.now()-lastPositionSave.current>10000){lastPositionSave.current=Date.now();saveCurrentPosition()}}} onLoadedMetadata={event=>{const video=event.currentTarget;video.playbackRate=playbackSettings.playbackRate;video.volume=playbackSettings.rememberVolume?playbackSettings.volume:1;video.muted=playbackSettings.defaultMuted;if(!mobileCompatMode&&!webPlayback.isMultiFile&&playbackSettings.rememberProgress&&resumePosition>0&&video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1));if(isMobile&&!mobileFullscreenAttemptedRef.current){mobileFullscreenAttemptedRef.current=true;window.setTimeout(()=>enterMobileFullscreen(),50)}}} style={{width:'100%',minHeight:0,flex:1,background:'#000',objectFit:'contain'}}/>
+    <video ref={videoRef} key={activeMobileSrc} src={activeMobileSrc} preload="metadata" {...(mobileCompatMode ? { preload: 'auto' as const } : {})} controls autoPlay {...inlineAttrs} onPlay={recordWebPlayback} onPause={saveCurrentPosition} onCanPlay={event=>{if(mobileCompatMode&&event.currentTarget.paused)void event.currentTarget.play().catch(()=>undefined)}} onVolumeChange={onVideoVolumeChange} onError={event=>setPlayerError(formatVideoError(event.currentTarget))} onEnded={handleWebPlaybackEnded} onTimeUpdate={()=>{const video=videoRef.current;if(!video)return;playbackPosition.current=Math.floor(video.currentTime);if(Date.now()-lastPositionSave.current>10000){lastPositionSave.current=Date.now();saveCurrentPosition()}}} onLoadedMetadata={event=>{const video=event.currentTarget;video.playbackRate=playbackSettings.playbackRate;video.volume=playbackSettings.rememberVolume?playbackSettings.volume:1;video.muted=playbackSettings.defaultMuted;if(!mobileCompatMode&&!webPlayback.isMultiFile&&playbackSettings.rememberProgress&&resumePosition>0&&video.duration>0)video.currentTime=Math.min(resumePosition,Math.max(0,video.duration-1));if(isMobile&&!mobileFullscreenAttemptedRef.current){mobileFullscreenAttemptedRef.current=true;window.setTimeout(()=>enterMobileFullscreen(),50)}}} style={{width:'100%',minHeight:0,flex:1,background:'#000',objectFit:'contain'}}>
+      {mobileSubtitles.map((track, idx) => {
+        const subSrc = resolvePlaybackUrl(track.url)
+        return subSrc ? <track key={`${track.index}:${subSrc}`} kind="subtitles" label={track.label} srcLang={track.language} src={subSrc} default={idx === 0} /> : null
+      })}
+    </video>
   ) : null
 
   return <Box onContextMenu={(event) => {
